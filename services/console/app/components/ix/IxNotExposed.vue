@@ -63,6 +63,6 @@ withDefaults(
   font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ix-fg-off);
+  color: var(--ix-fg-3);
 }
 </style>

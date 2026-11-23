@@ -147,10 +147,34 @@ describe("v2 token contrast", () => {
     expect(darkOnly, "tokens declared only in .dark are undefined in light mode").toEqual([])
   })
 
-  it("keeps every status token resolvable in both themes", () => {
-    for (const tokens of [lightTokens, darkTokens]) {
+  it("keeps every status token resolvable in both themes", () => {    for (const tokens of [lightTokens, darkTokens]) {
       for (const token of ["--ix-accent", "--ix-signal", "--ix-info", "--ix-info-tint", "--ix-memory", "--ix-ok", "--ix-warn", "--ix-crit"]) {
         expect(() => resolveToken(tokens, token)).not.toThrow()
+      }
+    }
+  })
+
+  it("keeps every tone's ink readable on its own tint", () => {
+    // Board 93 measures each status colour on `surface`. A tinted chip puts that
+    // text on the tint instead, so the ink tokens get their own 4.5:1 floor —
+    // this is the rule the axe pass applies to a badge.
+    const pairs: Array<[string, string]> = [
+      ["--ix-ok-ink", "--ix-ok-tint"],
+      ["--ix-warn-ink", "--ix-warn-tint"],
+      ["--ix-crit-ink", "--ix-crit-tint"],
+      ["--ix-info-ink", "--ix-info-tint"],
+      ["--ix-memory-ink", "--ix-memory-tint"],
+    ]
+    for (const [theme, tokens] of [
+      ["dark", darkTokens],
+      ["light", lightTokens],
+    ] as const) {
+      for (const [ink, tint] of pairs) {
+        const ratio = contrastRatio(
+          parseOklch(resolveToken(tokens, ink)),
+          parseOklch(resolveToken(tokens, tint)),
+        )
+        expect(ratio, `${ink} on ${tint} in ${theme}: ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(4.5)
       }
     }
   })

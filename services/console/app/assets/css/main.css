@@ -40,6 +40,11 @@
   --color-memory-tint: var(--ix-memory-tint);
   --color-info: var(--ix-info);
   --color-info-tint: var(--ix-info-tint);
+  --color-ok-ink: var(--ix-ok-ink);
+  --color-warn-ink: var(--ix-warn-ink);
+  --color-crit-ink: var(--ix-crit-ink);
+  --color-info-ink: var(--ix-info-ink);
+  --color-memory-ink: var(--ix-memory-ink);
   --color-signal: var(--ix-signal);
   --color-span-internal: var(--ix-span-internal);
   --color-span-retrieval: var(--ix-span-retrieval);
@@ -155,6 +160,14 @@
   --ix-line-subtle: oklch(0.94 0.005 255);
   --ix-line: oklch(0.9 0.006 255);
   --ix-line-strong: oklch(0.84 0.008 255);
+  /* Text-on-tint inks: a tinted chip needs a darker label than the status hue
+     itself, which is tuned for surface contrast. Board 93 only publishes the
+     on-surface ratios; the ink-on-tint floor is asserted separately. */
+  --ix-ok-ink: oklch(0.44 0.14 150);
+  --ix-warn-ink: oklch(0.44 0.14 70);
+  --ix-crit-ink: oklch(0.44 0.2 25);
+  --ix-info-ink: oklch(0.44 0.15 245);
+  --ix-memory-ink: oklch(0.44 0.17 300);
   --ix-fg-1: oklch(0.2 0.01 255);
   --ix-fg-2: oklch(0.36 0.01 255);
   --ix-fg-3: oklch(0.52 0.01 255);
@@ -269,6 +282,12 @@
   --ix-line-subtle: oklch(0.235 0.009 255);
   --ix-line: oklch(0.285 0.01 255);
   --ix-line-strong: oklch(0.38 0.012 255);
+  /* On a dark tint the status hue is already the readable ink. */
+  --ix-ok-ink: var(--ix-ok);
+  --ix-warn-ink: var(--ix-warn);
+  --ix-crit-ink: var(--ix-crit);
+  --ix-info-ink: var(--ix-info);
+  --ix-memory-ink: var(--ix-memory);
   --ix-fg-1: oklch(0.96 0.004 255);
   --ix-fg-2: oklch(0.8 0.008 255);
   --ix-fg-3: oklch(0.66 0.01 255);

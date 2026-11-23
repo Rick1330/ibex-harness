@@ -33,7 +33,7 @@ withDefaults(
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  color: var(--ix-fg-off);
+  color: var(--ix-fg-3);
 }
 
 .ix-source-prefix {
