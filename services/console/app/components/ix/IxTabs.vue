@@ -32,7 +32,6 @@ const baseId = useId()
 const tablist = ref<HTMLElement | null>(null)
 
 const tabId = (value: string): string => `${baseId}-tab-${value}`
-const panelId = (value: string): string => `${baseId}-panel-${value}`
 
 function select(value: string): void {
   if (value !== props.modelValue) emit("update:modelValue", value)
@@ -74,7 +73,6 @@ function onKeydown(event: KeyboardEvent): void {
       role="tab"
       class="ix-tab"
       :aria-selected="tab.value === modelValue"
-      :aria-controls="panelId(tab.value)"
       :tabindex="tab.value === modelValue ? 0 : -1"
       :data-active="tab.value === modelValue ? 'true' : undefined"
       @click="select(tab.value)"
@@ -124,7 +122,7 @@ function onKeydown(event: KeyboardEvent): void {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  color: var(--ix-fg-off);
+  color: var(--ix-fg-3);
 }
 
 .ix-tabs-trailing {

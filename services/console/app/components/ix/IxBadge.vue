@@ -49,27 +49,27 @@ withDefaults(
 
 .ix-badge[data-tone="ok"] {
   background: var(--ix-ok-tint);
-  color: var(--ix-ok);
+  color: var(--ix-ok-ink);
 }
 
 .ix-badge[data-tone="warn"] {
   background: var(--ix-warn-tint);
-  color: var(--ix-warn);
+  color: var(--ix-warn-ink);
 }
 
 .ix-badge[data-tone="crit"] {
   background: var(--ix-crit-tint);
-  color: var(--ix-crit);
+  color: var(--ix-crit-ink);
 }
 
 .ix-badge[data-tone="info"] {
   background: var(--ix-info-tint);
-  color: var(--ix-info);
+  color: var(--ix-info-ink);
 }
 
 .ix-badge[data-tone="memory"] {
   background: var(--ix-memory-tint);
-  color: var(--ix-memory);
+  color: var(--ix-memory-ink);
 }
 
 .ix-badge[data-dashed="true"] {

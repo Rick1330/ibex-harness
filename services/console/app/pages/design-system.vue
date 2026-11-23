@@ -342,7 +342,7 @@ const sparkValues = [12, 9, 14, 11, 16, 13, 18, 15, 21, 17, 22, 19, 24, 20, 26]
       </IxPanel>
     </div>
 
-    <p class="ix-mono text-fg-off">
+    <p class="ix-mono text-fg-3">
       <ArrowUpRight :size="12" :stroke-width="1.75" aria-hidden="true" />
       tokens.css → main.css · no component hard-codes a colour
     </p>

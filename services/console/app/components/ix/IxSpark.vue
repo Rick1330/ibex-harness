@@ -93,7 +93,7 @@ const geometry = computed(() => {
 
 .ix-spark-area {
   fill: currentColor;
-  opacity: 0.12;
+  opacity: 0.1;
   stroke: none;
 }
 
