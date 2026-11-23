@@ -43,6 +43,8 @@ export type SurfaceDataOptions<T> = {
   isPartial?: (data: T) => boolean
   /** Reader-facing reason attached to a partial read. */
   partialReason?: string
+  /** Cache key override, for a surface read in more than one component. */
+  cacheKey?: string
 }
 
 export function surfaceDefinition(surfaceKey: SurfaceKey): SurfaceDefinition {
@@ -140,7 +142,7 @@ export function useSurfaceData<T>(options: SurfaceDataOptions<T>): SurfaceData<T
   const preview = surface.availability === "preview"
 
   const asyncData = useAsyncData<SurfaceResolution<T>>(
-    `surface-data:${options.surfaceKey}`,
+    `surface-data:${options.cacheKey ?? options.surfaceKey}`,
     () => resolveSurfaceResult({ ...options, availability: surface.availability }),
     { immediate: !preview, server: !preview, watch: [] },
   )

@@ -1,14 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import {
-  ChevronRight,
-  CircleHelp,
-  Command,
-  ExternalLink,
-  Lock,
-  LogOut,
-  Search,
-} from "@lucide/vue"
+import { ChevronRight, Command, LogOut, Lock, Search } from "@lucide/vue"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,41 +9,31 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { findNavigationItem, navigationGroupFor } from "@/lib/navigation"
+import { breadcrumbFor } from "@/lib/navigation"
 import { formatUtc } from "@/lib/format"
+import { useConsoleChrome } from "@/composables/useConsoleChrome"
 import CommandMenu from "@/components/console/CommandMenu.vue"
 import ThemeToggle from "@/components/console/ThemeToggle.vue"
+import ContentModeControl from "@/components/console/shell/ContentModeControl.vue"
+import LiveTailControl from "@/components/console/shell/LiveTailControl.vue"
 
+/**
+ * Top bar, 52px (board 02 `.top`, spec §4).
+ *
+ * Left: sidebar trigger and `Group › Page [› Object] [› Tab]` breadcrumbs.
+ * Right: the ⌘K search field (340px), the capture-policy chip, the time range, the
+ * live tail, the theme control and the org/role chip.
+ */
 const route = useRoute()
 const config = useRuntimeConfig()
 const commandMenu = ref<InstanceType<typeof CommandMenu> | null>(null)
 const contextState = useOperatorContext()
 const context = computed(() => contextState.data.value ?? null)
+const chrome = useConsoleChrome()
 
-const current = computed(() => {
-  if (route.path.startsWith("/explore/t/")) {
-    return { label: "Trace runs", group: "Investigate", availability: "live" as const }
-  }
-  if (route.path.startsWith("/explore/r/")) {
-    return { label: "Run detail", group: "Investigate", availability: "live" as const }
-  }
-  const item = findNavigationItem(route.path)
-  if (!item) return { label: "Console", group: "Workspace", availability: "live" as const }
-  return { label: item.label, group: navigationGroupFor(item), availability: item.availability }
-})
-
+const crumb = computed(() => breadcrumbFor(route.path))
 const orgInitial = computed(() => (context.value?.org_name ?? "I").slice(0, 1).toUpperCase())
-const sessionCrumb = computed(() => {
-  const match = route.path.match(/^\/sessions\/([^/]+)$/)
-  return match ? decodeURIComponent(match[1]!) : null
-})
-
-const agentCrumb = computed(() => {
-  const match = route.path.match(/^\/agents\/([^/]+)$/)
-  return match ? decodeURIComponent(match[1]!) : null
-})
 
 function openCommand(): void {
   commandMenu.value?.open()
@@ -64,79 +46,78 @@ function openCommand(): void {
 function signOut(): void {
   void navigateTo("/logout")
 }
+
+const range = computed({
+  get: () => chrome.range.value,
+  set: (value: string) => chrome.setRange(value),
+})
 </script>
 
 <template>
-  <header
-    class="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-3 border-b border-line-subtle bg-canvas/95 px-3 backdrop-blur-sm sm:px-4"
-  >
-    <SidebarTrigger class="ix-header-button shrink-0" />
-    <nav class="flex min-w-0 items-center gap-1.5" aria-label="Breadcrumb">
-      <span class="hidden truncate text-xs text-fg-3 lg:inline">{{ current.group }}</span>
-      <ChevronRight class="hidden shrink-0 text-fg-3/60 lg:block" :size="13" :stroke-width="1.75" aria-hidden="true" />
-      <span class="truncate text-xs font-medium text-fg-1">{{ current.label }}</span>
-      <template v-if="sessionCrumb">
-        <ChevronRight class="shrink-0 text-fg-3/60" :size="13" :stroke-width="1.75" aria-hidden="true" />
-        <span class="truncate font-mono text-[0.6875rem] text-fg-3">{{ sessionCrumb }}</span>
-      </template>
-      <template v-if="agentCrumb">
-        <ChevronRight class="shrink-0 text-fg-3/60" :size="13" :stroke-width="1.75" aria-hidden="true" />
-        <span class="truncate font-mono text-[0.6875rem] text-fg-3">{{ agentCrumb }}</span>
-      </template>
+  <header class="ix-top-bar">
+    <SidebarTrigger class="ix-top-bar-button" />
+    <nav class="ix-crumbs" aria-label="Breadcrumb">
+      <ol class="ix-crumbs-list">
+        <li class="ix-crumb-group">{{ crumb.group }}</li>
+        <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+        <li class="ix-crumb-page">{{ crumb.label }}</li>
+        <template v-if="crumb.object">
+          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+          <li class="ix-crumb-object">{{ crumb.object }}</li>
+        </template>
+        <template v-if="crumb.tab">
+          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+          <li class="ix-crumb-page">{{ crumb.tab }}</li>
+        </template>
+      </ol>
     </nav>
 
-    <div class="ml-auto flex items-center gap-1">
+    <div class="ix-top-bar-actions">
       <button
         type="button"
-        class="ix-command-field hidden md:flex"
+        class="ix-command-field"
         aria-label="Search pages and surfaces"
         @click="openCommand"
       >
-        <Search :size="14" :stroke-width="1.75" aria-hidden="true" />
-        <span class="truncate">Search or jump</span>
-        <kbd class="ix-kbd ml-auto">
+        <Search :size="15" :stroke-width="1.75" aria-hidden="true" />
+        <span class="truncate">Search, filter or jump</span>
+        <kbd class="ix-kbd">
           <Command :size="11" :stroke-width="1.9" aria-hidden="true" />K
         </kbd>
       </button>
 
-
       <button
         type="button"
-        class="ix-header-button md:!hidden"
+        class="ix-top-bar-button md:!hidden"
         aria-label="Search pages and surfaces"
         @click="openCommand"
       >
-        <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <Search :size="17" :stroke-width="1.75" aria-hidden="true" />
       </button>
 
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <a
-            href="https://ibexharness.com/docs/architecture/status-and-evidence"
-            target="_blank"
-            rel="noreferrer"
-            class="ix-header-button hidden sm:inline-flex"
-            aria-label="Status and evidence documentation"
-          >
-            <CircleHelp :size="15" :stroke-width="1.75" aria-hidden="true" />
-          </a>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" :side-offset="6" class="!bg-overlay !text-fg-1 !border !border-line">
-          Status and evidence
-        </TooltipContent>
-      </Tooltip>
+      <div class="hidden 2xl:block">
+        <ContentModeControl />
+      </div>
+
+      <div class="hidden lg:block">
+        <IxTimeRange v-model="range" />
+      </div>
+
+      <div class="hidden lg:block">
+        <LiveTailControl />
+      </div>
 
       <ThemeToggle />
 
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
-          <button type="button" class="ix-session-trigger" aria-label="Session and organization menu">
-            <span class="ix-session-avatar">{{ orgInitial }}</span>
-            <span class="hidden min-w-0 text-left xl:block">
-              <span class="block max-w-40 truncate text-[0.75rem] font-medium leading-4">
+          <button type="button" class="ix-org-chip" aria-label="Session and organization menu">
+            <span class="ix-org-avatar">{{ orgInitial }}</span>
+            <span class="hidden min-w-0 flex-col text-left xl:flex">
+              <span class="block max-w-40 truncate text-[0.8125rem] font-medium leading-4">
                 {{ context?.org_name ?? "Organization" }}
               </span>
-              <span class="block max-w-40 truncate font-mono text-[0.625rem] leading-3 text-fg-3">
+              <span class="block max-w-40 truncate font-mono text-[0.6875rem] leading-[0.9375rem] text-fg-3">
                 {{ context?.role ?? "session" }} · read-only
               </span>
             </span>
@@ -145,7 +126,7 @@ function signOut(): void {
         <DropdownMenuContent align="end" class="w-72 p-1.5">
           <DropdownMenuLabel class="px-2 py-1.5">
             <span class="block text-xs font-semibold text-fg-1">{{ context?.org_name ?? "Organization context" }}</span>
-            <span class="mt-0.5 block font-mono text-[0.8125rem] font-normal text-fg-3">
+            <span class="mt-0.5 block font-mono text-2xs font-normal text-fg-3">
               {{ context?.org_slug ?? "no verified context" }}
             </span>
           </DropdownMenuLabel>
@@ -161,44 +142,21 @@ function signOut(): void {
             </div>
             <div class="flex items-center justify-between gap-3">
               <dt class="text-fg-3">Verified</dt>
-              <dd class="font-mono text-[0.8125rem] text-fg-1">{{ formatUtc(context.observed_at) }}</dd>
+              <dd class="font-mono text-2xs text-fg-1">{{ formatUtc(context.observed_at) }}</dd>
             </div>
           </dl>
           <div v-else class="px-2 py-2 text-xs leading-4 text-fg-2">
             Organization context is unavailable. No identity is inferred from the URL.
           </div>
           <DropdownMenuSeparator />
-          <div class="flex items-center gap-2 px-2 py-1.5 text-[0.8125rem] text-fg-3">
-            <Lock :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <div class="flex items-center gap-2 px-2 py-1.5 text-xs text-fg-3">
+            <Lock :size="15" :stroke-width="1.75" aria-hidden="true" />
             Read-only session · {{ config.public.ibexEnv }}
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem as-child>
-            <a
-              href="https://ibexharness.com/docs"
-              target="_blank"
-              rel="noreferrer"
-              class="flex items-center gap-2"
-            >
-              <ExternalLink :size="16" :stroke-width="1.75" aria-hidden="true" />
-              Documentation
-            </a>
-          </DropdownMenuItem>
-          <DropdownMenuItem as-child>
-            <a
-              href="https://ibexharness.com/docs/architecture/status-and-evidence"
-              target="_blank"
-              rel="noreferrer"
-              class="flex items-center gap-2"
-            >
-              <ExternalLink :size="16" :stroke-width="1.75" aria-hidden="true" />
-              Status and evidence
-            </a>
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem as-child>
             <button type="button" class="flex w-full items-center gap-2" @click="signOut">
-              <LogOut :size="16" :stroke-width="1.75" aria-hidden="true" />
+              <LogOut :size="15" :stroke-width="1.75" aria-hidden="true" />
               Sign out
             </button>
           </DropdownMenuItem>
@@ -210,82 +168,165 @@ function signOut(): void {
 </template>
 
 <style scoped>
-.ix-header-button {
-  display: inline-flex;
-  width: 2rem;
-  height: 2rem;
+.ix-top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  height: var(--ix-top-bar-height);
+  flex: none;
   align-items: center;
-  justify-content: center;
-  border-radius: 5px;
-  color: var(--ix-fg-3);
-  transition: color 100ms, background-color 100ms;
+  gap: 0.625rem;
+  border-bottom: 1px solid var(--ix-line-subtle);
+  padding: 0 1.5rem;
+  background: var(--ix-canvas);
 }
 
-.ix-header-button:hover {
+.ix-top-bar-actions {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.ix-top-bar-button {
+  display: inline-flex;
+  width: var(--ix-control-height);
+  height: var(--ix-control-height);
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--ix-fg-3);
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.ix-top-bar-button:hover {
   background: var(--ix-raised);
   color: var(--ix-fg-1);
 }
 
-.ix-command-field {
-  width: 17rem;
-  height: 2rem;
+.ix-crumbs {
+  min-width: 6rem;
+  flex: 1 1 auto;
+}
+
+.ix-crumbs-list {
+  display: flex;
+  min-width: 0;
   align-items: center;
   gap: 0.5rem;
-  border: 1px solid var(--ix-line-subtle);
-  border-radius: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.84375rem;
+}
+
+.ix-crumb-group {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ix-fg-3);
+}
+
+.ix-crumb-sep {
+  display: flex;
+  flex: none;
+  color: var(--ix-fg-3);
+}
+
+.ix-crumb-page {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ix-fg-1);
+}
+
+.ix-crumb-object {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ix-fg-3);
+}
+
+.ix-command-field {
+  display: flex;
+  width: 21.25rem;
+  height: var(--ix-control-height);
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--ix-line);
+  border-radius: 8px;
   padding: 0 0.625rem;
   background: var(--ix-surface);
-  font-size: 0.8125rem;
+  font-size: 0.84375rem;
   color: var(--ix-fg-3);
-  transition: border-color 100ms, color 100ms;
+  transition: border-color 120ms ease, color 120ms ease;
 }
 
 .ix-command-field:hover {
-  border-color: var(--ix-line);
+  border-color: var(--ix-line-strong);
   color: var(--ix-fg-2);
 }
 
 .ix-kbd {
   display: inline-flex;
   height: 1.125rem;
+  margin-left: auto;
   align-items: center;
   gap: 0.125rem;
-  border: 1px solid var(--ix-line-subtle);
-  border-radius: 4px;
+  border: 1px solid var(--ix-line);
+  border-radius: 5px;
   padding: 0 0.3125rem;
+  background: var(--ix-raised);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.71875rem;
   color: var(--ix-fg-3);
 }
 
-.ix-session-trigger {
+.ix-org-chip {
   display: flex;
-  height: 2rem;
+  height: var(--ix-control-height);
   align-items: center;
   gap: 0.5rem;
-  border: 1px solid var(--ix-line-subtle);
-  border-radius: 5px;
-  padding: 0 0.375rem;
-  transition: border-color 100ms, background-color 100ms;
+  border: 1px solid var(--ix-line);
+  border-radius: 9px;
+  padding: 0 0.5rem 0 0.3125rem;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.ix-session-trigger:hover {
-  border-color: var(--ix-line);
+.ix-org-chip:hover {
+  border-color: var(--ix-line-strong);
   background: var(--ix-raised);
 }
 
-.ix-session-avatar {
+.ix-org-avatar {
   display: inline-flex;
-  width: 1.375rem;
-  height: 1.375rem;
+  width: 1.5rem;
+  height: 1.5rem;
   flex: none;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
-  background: var(--ix-accent-tint);
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  border: 1px solid var(--ix-line-strong);
+  border-radius: 6px;
+  background: var(--ix-raised);
+  font-size: 0.75rem;
   font-weight: 600;
-  color: var(--ix-accent);
+  color: var(--ix-fg-1);
+}
+
+@media (max-width: 767px) {
+  .ix-top-bar {
+    padding: 0 0.75rem;
+  }
+
+  .ix-command-field {
+    display: none;
+  }
 }
 </style>
