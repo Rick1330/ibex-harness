@@ -1,0 +1,86 @@
+<script setup lang="ts">
+/**
+ * `IxPanel`: the surface container (board 02 `.panel`).
+ *
+ * 44px header with title, optional subtitle and a right-hand slot; 10px radius;
+ * 1px `line` border. `flush` drops the body padding for tables and charts that
+ * own their own edges.
+ */
+withDefaults(
+  defineProps<{
+    title?: string
+    sub?: string
+    /** Heading level for the panel title. Panels nest under the page `h1`. */
+    headingLevel?: 2 | 3 | 4
+    flush?: boolean
+  }>(),
+  { title: undefined, sub: undefined, headingLevel: 2, flush: false },
+)
+
+defineSlots<{
+  default?: () => unknown
+  actions?: () => unknown
+  sub?: () => unknown
+  icon?: () => unknown
+}>()
+</script>
+
+<template>
+  <section class="ix-panel">
+    <div v-if="title || $slots.actions" class="ix-panel-header">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <slot name="icon" />
+        <component :is="`h${headingLevel}`" v-if="title" class="ix-panel-title truncate">{{ title }}</component>
+        <span v-if="sub" class="ix-panel-sub truncate">
+          <slot name="sub">{{ sub }}</slot>
+        </span>
+      </div>
+      <div v-if="$slots.actions" class="flex shrink-0 items-center gap-2">
+        <slot name="actions" />
+      </div>
+    </div>
+    <div class="ix-panel-body" :data-flush="flush ? 'true' : undefined">
+      <slot />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.ix-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border: 1px solid var(--ix-line);
+  border-radius: 10px;
+  background: var(--ix-surface);
+}
+
+.ix-panel-header {
+  display: flex;
+  height: var(--ix-panel-header-height);
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border-bottom: 1px solid var(--ix-line-subtle);
+  padding: 0 1rem;
+}
+
+.ix-panel-sub {
+  font-size: 0.78125rem;
+  line-height: 1rem;
+  font-weight: 400;
+  color: var(--ix-fg-3);
+}
+
+.ix-panel-body {
+  min-height: 0;
+  flex: 1;
+  padding: 0.875rem 1rem;
+}
+
+.ix-panel-body[data-flush="true"] {
+  padding: 0;
+}
+</style>
