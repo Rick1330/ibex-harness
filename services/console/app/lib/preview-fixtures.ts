@@ -37,3 +37,36 @@ export const PREVIEW_FIXTURE_FILES: string[] = FIXTURE_MODULES.filter((module) =
 export const DEMO_FIXTURE_FILES: string[] = FIXTURE_MODULES.filter((module) => module.kind === "demo").map(
   (module) => module.file,
 )
+
+/**
+ * The v2 proposed-contract fixture layer (`app/lib/v2-fixtures`).
+ *
+ * These fixtures are shared across surfaces rather than owned by one preview
+ * surface, and they are typed against `app/lib/v2-contracts` instead of a served
+ * contract. They are enumerated here so the fixture set stays closed and
+ * reviewable, but they are deliberately not `PREVIEW_FIXTURE_FILES`: a surface key
+ * would be a false claim about which surface reads them. Only `useSurfaceData`
+ * hands one to a view, and only for a preview surface.
+ */
+export const V2_FIXTURE_FILES: string[] = [
+  "audit.ts",
+  "chrome.ts",
+  "conversation.ts",
+  "directive.ts",
+  "index.ts",
+  "memory.ts",
+  "timeseries.ts",
+  "trace.ts",
+]
+
+/** Fixture module -> the proposed contract module it conforms to. */
+export const V2_FIXTURE_CONTRACTS: Record<string, string> = {
+  "audit.ts": "v2-contracts/audit",
+  "chrome.ts": "v2-contracts/chrome",
+  "conversation.ts": "v2-contracts/conversation",
+  "directive.ts": "v2-contracts/directive",
+  "memory.ts": "v2-contracts/memory",
+  "timeseries.ts": "v2-contracts/timeseries",
+  "trace.ts": "v2-contracts/trace",
+}
+
