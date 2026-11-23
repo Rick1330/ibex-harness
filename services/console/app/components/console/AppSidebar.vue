@@ -1,248 +1,327 @@
 <script setup lang="ts">
+import { onMounted, ref } from "vue"
 import { BookOpen, ChevronDown, ExternalLink } from "@lucide/vue"
+import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader } from "@/components/ui/sidebar"
 import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-} from "@/components/ui/sidebar"
-import { footerNavigation, platformNavigation, primaryNavigation, type NavItem } from "@/lib/navigation"
+  footerNavigation,
+  platformTierNavigation,
+  shellNavigation,
+  type ShellNavGroup,
+  type ShellNavItem,
+} from "@/lib/navigation"
 
+/**
+ * Sidebar, 248px (board 02 `.nav`, spec §4).
+ *
+ * Groups are collapsible and the open state persists per browser. Groups render
+ * open by default except the Platform tier, which stays closed because it is not
+ * part of the memory/context console.
+ *
+ * Reading rules:
+ * - the active item is a 2px accent marker plus `raised` and `fg-1`, never colour
+ *   alone (the label is also `aria-current="page"`);
+ * - a preview item carries the dashed `PREVIEW` pill inside the link, so the
+ *   marker is part of the link's accessible name;
+ * - the Design group exists only in a development build.
+ */
 const route = useRoute()
+
+const STORAGE_KEY = "ibex-console-nav-groups"
+
+const groups: ShellNavGroup[] = [...shellNavigation, platformTierNavigation]
+
+const openState = ref<Record<string, boolean>>(
+  Object.fromEntries(groups.map((group) => [group.key, group.defaultOpen])),
+)
+
+onMounted(() => {
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY)
+    if (!stored) return
+    const parsed = JSON.parse(stored) as Record<string, unknown>
+    const next = { ...openState.value }
+    for (const group of groups) {
+      if (typeof parsed[group.key] === "boolean") next[group.key] = parsed[group.key] as boolean
+    }
+    openState.value = next
+  } catch {
+    // A blocked or corrupt store keeps the defaults; state is a preference, not data.
+  }
+})
+
+function isOpen(group: ShellNavGroup): boolean {
+  return openState.value[group.key] ?? group.defaultOpen
+}
+
+function toggleGroup(group: ShellNavGroup): void {
+  openState.value = { ...openState.value, [group.key]: !isOpen(group) }
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(openState.value))
+  } catch {
+    // Ignore: the toggle still works for this page view.
+  }
+}
 
 function isActive(to: string): boolean {
   if (to === "/") return route.path === "/"
   return route.path === to || route.path.startsWith(`${to}/`)
 }
 
-function itemClass(item: NavItem): string[] {
-  return [isActive(item.to) ? "nav-active" : "nav-live"]
+const panelId = (group: ShellNavGroup): string => `ix-nav-group-${group.key}`
+
+/**
+ * The Platform tier group is already marked preview in its header, so its items
+ * do not repeat the pill; only the core surfaces carry it, which also keeps the
+ * link's accessible name as its label.
+ */
+function showPreviewPill(group: ShellNavGroup, item: ShellNavItem): boolean {
+  return item.availability === "preview" && group.key !== "platform"
 }
 </script>
 
 <template>
   <Sidebar collapsible="offcanvas" class="console-sidebar">
-    <SidebarHeader class="border-b border-sidebar-border px-2.5 py-2.5">
+    <SidebarHeader class="ix-sidebar-brand">
       <NuxtLink
         to="/"
-        class="flex min-w-0 items-center gap-2.5 rounded-md px-0.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         aria-label="IBEX Console overview"
       >
-        <span class="brand-mark">
-          <img src="/brand/ibex-mark-light.png" alt="" class="size-6 dark:hidden" >
-          <img src="/brand/ibex-mark-dark.png" alt="" class="hidden size-6 dark:block" >
+        <span class="ix-logo" aria-hidden="true">
+          <span class="ix-logo-letter">I</span>
+          <span class="ix-logo-signal" />
         </span>
         <span class="min-w-0">
-          <span class="block truncate text-[0.9375rem] leading-5 font-semibold tracking-tight text-fg-1">IBEX Console</span>
-          <span class="block truncate text-[0.6875rem] leading-3.5 text-fg-3">Operator workspace</span>
+          <span class="block truncate text-[0.9375rem] leading-[1.125rem] font-semibold tracking-tight text-fg-1">
+            IBEX Console
+          </span>
+          <span class="block truncate text-xs leading-4 text-fg-3">Operator workspace</span>
         </span>
       </NuxtLink>
     </SidebarHeader>
 
     <SidebarContent class="ix-sidebar-scroll">
-      <SidebarGroup v-for="group in primaryNavigation" :key="group.label" class="py-1">
-        <details open class="group/nav">
-          <summary class="ix-nav-group">
-            <ChevronDown
-              :size="12"
-              :stroke-width="1.9"
-              class="ix-nav-chevron"
-              aria-hidden="true"
-            />
+      <nav aria-label="Console sections">
+        <div v-for="group in groups" :key="group.key" class="ix-nav-group">
+          <button
+            type="button"
+            class="ix-nav-group-toggle"
+            :aria-expanded="isOpen(group)"
+            :aria-controls="panelId(group)"
+            @click="toggleGroup(group)"
+          >
+            <ChevronDown class="ix-nav-chevron" :size="13" :stroke-width="1.9" aria-hidden="true" />
             <span>{{ group.label }}</span>
-          </summary>
-          <SidebarGroupContent>
-            <SidebarMenu class="gap-px">
-              <SidebarMenuItem v-for="item in group.items" :key="item.to">
-                <SidebarMenuButton
-                  as-child
-                  :is-active="isActive(item.to)"
-                  :tooltip="item.label"
-                  class="ix-nav-item h-[1.875rem]"
-                  :class="itemClass(item)"
-                >
-                  <NuxtLink :to="item.to">
-                    <component :is="item.icon" :size="15" :stroke-width="1.75" aria-hidden="true" />
-                    <span>{{ item.label }}</span>
-                    <span
-                      v-if="item.availability === 'preview'"
-                      class="ml-auto shrink-0 rounded-full border border-dashed border-line-strong px-1.5 py-0.5 font-mono text-[0.75rem] text-fg-3"
-                    >
-                      Preview
-                    </span>
-                  </NuxtLink>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </details>
-      </SidebarGroup>
-
-      <SidebarGroup class="py-1">
-        <details class="group/nav">
-          <summary class="ix-nav-group">
-            <ChevronDown
-              :size="12"
-              :stroke-width="1.9"
-              class="ix-nav-chevron"
-              aria-hidden="true"
-            />
-            <span>Platform tier</span>
-            <span class="ix-tier-badge">Preview</span>
-          </summary>
-          <SidebarGroupContent>
-            <p class="ix-tier-note">
-              Not part of the memory/context console. Promotion needs a design partner and an owning contract.
-            </p>
-            <SidebarMenu class="gap-px">
-              <SidebarMenuItem v-for="item in platformNavigation" :key="item.to">
-                <SidebarMenuButton
-                  as-child
-                  :is-active="isActive(item.to)"
-                  :tooltip="item.label"
-                  class="ix-nav-item h-[1.875rem]"
-                  :class="itemClass(item)"
-                >
-                  <NuxtLink :to="item.to">
-                    <component :is="item.icon" :size="15" :stroke-width="1.75" aria-hidden="true" />
-                    <span>{{ item.label }}</span>
-                  </NuxtLink>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </details>
-      </SidebarGroup>
+            <span v-if="group.key === 'platform'" class="ix-nav-pill">Preview</span>
+          </button>
+          <ul v-show="isOpen(group)" :id="panelId(group)" class="ix-nav-list">
+            <li v-for="item in group.items" :key="item.key">
+              <NuxtLink
+                :to="item.to"
+                class="ix-nav-item"
+                :data-active="isActive(item.to) ? 'true' : undefined"
+                :aria-current="isActive(item.to) ? 'page' : undefined"
+              >
+                <component :is="item.icon" :size="17" :stroke-width="1.75" aria-hidden="true" />
+                <span class="ix-nav-label">{{ item.label }}</span>
+                <span v-if="showPreviewPill(group, item)" class="ix-nav-pill">Preview</span>
+              </NuxtLink>
+            </li>
+          </ul>
+        </div>
+      </nav>
     </SidebarContent>
 
-    <SidebarFooter class="border-t border-sidebar-border px-2.5 py-2.5">
-      <p class="mb-1.5 flex items-center gap-1.5 px-2 font-mono text-[0.5625rem] tracking-[0.06em] text-fg-3 uppercase">
-        <span class="size-1 rounded-full bg-ok" aria-hidden="true" />
-        Local · read-only
+    <SidebarFooter class="ix-sidebar-footer">
+      <p class="ix-sidebar-status">
+        <IxDot tone="ok" />
+        <span>Local · read-only</span>
       </p>
-      <div class="space-y-0.5">
-        <a
-          v-for="link in footerNavigation"
-          :key="link.href"
-          :href="link.href"
-          target="_blank"
-          rel="noreferrer"
-          class="flex min-h-7 items-center gap-2 rounded-md px-2 text-[0.75rem] text-fg-3 transition-colors hover:bg-sidebar-accent hover:text-fg-1"
-        >
-          <BookOpen v-if="link.label === 'Documentation'" :size="14" :stroke-width="1.75" aria-hidden="true" />
-          <span v-else class="size-2 rounded-full bg-accent" aria-hidden="true" />
-          <span>{{ link.label.replace(" and ", " & ") }}</span>
-          <ExternalLink class="ml-auto text-fg-3/70" :size="13" :stroke-width="1.75" aria-hidden="true" />
-        </a>
-      </div>
+      <ul class="ix-sidebar-links">
+        <li v-for="link in footerNavigation" :key="link.href">
+          <a :href="link.href" target="_blank" rel="noreferrer" class="ix-nav-item ix-nav-item-link">
+            <BookOpen v-if="link.label === 'Documentation'" :size="17" :stroke-width="1.75" aria-hidden="true" />
+            <IxDot v-else tone="ok" />
+            <span class="ix-nav-label">{{ link.label.replace(" and ", " & ") }}</span>
+            <ExternalLink class="ix-nav-external" :size="14" :stroke-width="1.75" aria-hidden="true" />
+          </a>
+        </li>
+      </ul>
     </SidebarFooter>
   </Sidebar>
 </template>
 
 <style scoped>
-.brand-mark {
+.ix-sidebar-brand {
+  padding: 0.875rem 0.625rem 0.5rem;
+}
+
+.ix-logo {
+  position: relative;
   display: inline-flex;
   width: 1.75rem;
   height: 1.75rem;
   flex: none;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--sidebar-border);
-  border-radius: 6px;
-  background: var(--sidebar-accent);
+  border-radius: 7px;
+  background: var(--ix-fg-1);
+  color: var(--ix-canvas);
+}
+
+.ix-logo-letter {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ix-logo-signal {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--ix-signal);
 }
 
 .ix-nav-group {
-  display: flex;
-  height: 1.5rem;
-  cursor: pointer;
-  list-style: none;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0 0.5rem;
-  font-size: 0.6875rem;
-  font-weight: 500;
-  color: var(--ix-fg-3);
-  user-select: none;
+  padding: 0 0.625rem;
 }
 
-.ix-nav-group::-webkit-details-marker {
-  display: none;
+.ix-nav-group + .ix-nav-group {
+  margin-top: 0.375rem;
+}
+
+.ix-nav-group-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: 4px;
+  padding: 0.875rem 0.625rem 0.3125rem;
+  font-size: 0.75rem;
+  color: var(--ix-fg-3);
+  letter-spacing: 0.02em;
+  text-align: left;
+}
+
+.ix-nav-group-toggle:hover {
+  color: var(--ix-fg-2);
 }
 
 .ix-nav-chevron {
   flex: none;
-  transform: rotate(-90deg);
   transition: transform 150ms ease;
 }
 
-details[open] > .ix-nav-group .ix-nav-chevron {
-  transform: rotate(0deg);
+.ix-nav-group-toggle[aria-expanded="false"] .ix-nav-chevron {
+  transform: rotate(-90deg);
 }
 
-.ix-nav-group:hover {
-  color: var(--ix-fg-2);
-}
-
-.ix-tier-badge {
+.ix-nav-pill {
   margin-left: auto;
-  border: 1px solid var(--sidebar-border);
-  border-radius: 999px;
+  flex: none;
+  border: 1px dashed var(--ix-line-strong);
+  border-radius: 5px;
   padding: 0 0.375rem;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.5rem;
-  line-height: 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.65625rem;
+  line-height: 1.0625rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ix-fg-3);
 }
 
-.ix-tier-note {
-  padding: 0 0.5rem 0.375rem;
-  font-size: 0.625rem;
-  line-height: 0.9375rem;
-  color: var(--ix-fg-3);
-}
-
-.ix-nav-group:focus-visible {
-  outline: 2px solid var(--ix-accent);
-  outline-offset: 1px;
-  border-radius: 4px;
+.ix-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0.25rem 0 0.25rem 0;
+  list-style: none;
 }
 
 .ix-nav-item {
-  padding: 0 0.5rem;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--sidebar-foreground);
-  transition: background-color 120ms, color 120ms;
-}
-
-.ix-nav-item.nav-live {
+  position: relative;
+  display: flex;
+  height: 2rem;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 7px;
+  padding: 0 0.625rem;
+  font-size: 0.875rem;
   color: var(--ix-fg-2);
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .ix-nav-item:hover {
-  color: var(--sidebar-accent-foreground);
+  background: var(--ix-raised);
+  color: var(--ix-fg-1);
 }
 
-.ix-nav-item.nav-active {
-  background: color-mix(in srgb, var(--ix-accent) 9%, var(--sidebar-accent));
-  color: var(--ix-accent);
-  font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--ix-accent);
+.ix-nav-item:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: 2px;
 }
 
-.ix-nav-item.nav-active :deep(svg) {
-  color: var(--ix-accent);
+.ix-nav-item[data-active="true"] {
+  background: var(--ix-raised);
+  color: var(--ix-fg-1);
+  font-weight: 500;
 }
 
-:deep([data-slot="sidebar-menu-button"]) {
-  border-radius: 6px;
+.ix-nav-item[data-active="true"]::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: -10px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--ix-signal);
+}
+
+.ix-nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ix-sidebar-footer {
+  padding: 0.625rem;
+  border-top: 1px solid var(--ix-line-subtle);
+}
+
+.ix-sidebar-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.625rem 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ix-fg-3);
+}
+
+.ix-sidebar-links {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ix-nav-item-link {
+  font-size: 0.875rem;
+}
+
+.ix-nav-external {
+  margin-left: auto;
+  flex: none;
+  color: var(--ix-fg-3);
 }
 </style>

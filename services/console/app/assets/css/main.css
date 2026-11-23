@@ -381,15 +381,6 @@
     line-height: 1.25rem;
   }
 
-  /*
-   * Board 02 sizes the sidebar at 248px. The sidebar primitive derives its width
-   * from a custom property, so the v2 value is applied here instead of editing
-   * the primitive; the mobile sheet keeps its own inline width.
-   */
-  [data-slot="sidebar-wrapper"] {
-    --sidebar-width: var(--ix-sidebar-width);
-  }
-
   ::selection {
     background: var(--ix-accent);
     color: var(--ix-accent-ink);
