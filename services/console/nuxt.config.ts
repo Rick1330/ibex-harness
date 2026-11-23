@@ -12,7 +12,9 @@ export default defineNuxtConfig({
   components: [{ path: "~/components", pathPrefix: false }],
   colorMode: {
     classSuffix: "",
-    preference: "system",
+    // v2 is dark-first (spec §2, plan D8): dark unless the operator chose
+    // otherwise. `system` stays available from the three-way toggle.
+    preference: "dark",
     fallback: "dark",
     storageKey: "ibex-console-theme",
   },
@@ -44,8 +46,8 @@ export default defineNuxtConfig({
           content:
             "IBEX operator console for evidence-backed sessions, traces, memories, directives, and platform health.",
         },
-        { name: "theme-color", content: "#f1f1ec", media: "(prefers-color-scheme: light)" },
-        { name: "theme-color", content: "#090a0b", media: "(prefers-color-scheme: dark)" },
+        { name: "theme-color", content: "#f9fafc", media: "(prefers-color-scheme: light)" },
+        { name: "theme-color", content: "#0a0c10", media: "(prefers-color-scheme: dark)" },
         { name: "color-scheme", content: "light dark" },
       ],
     },
