@@ -1,0 +1,10 @@
+# 04 Sessions and session detail
+Context: the console is `services/console` (Nuxt 4, Tailwind 4, shadcn-vue, reka-ui, Tabler, TanStack Table). Read `AGENTS.md` (console) and the root `AGENTS.md` first, then `docs/design-v2/DESIGN-SPEC.md`. The files in `docs/design-v2/reference/` are visual references only; never copy their HTML/CSS. Use only `--ix-*` token utilities. Follow the Definition of Done in AGENTS.md. Do not touch `shared/operator/*`, `server/**`, auth code, e2e expectations or lint/type configs. If the contract lacks data for something in the design, render `IxNotExposed`; never invent data. Work in small steps and run `pnpm lint && pnpm typecheck && pnpm test` before reporting.
+
+Boards: Sessions, SessionConversation, SessionTimeline, SessionMemories, SessionEvidence, SessionRaw (+ light twins), States, ContentModes.
+Task:
+1. `/sessions`: list rows lead with the human title + snippet (first user message / last assistant line when the contract exposes it; otherwise the session id with `IxNotExposed`), agent, user, turns, memory ↑/↓ counts, status, time. Facet panel, query bar, saved views, group-by, side preview pane. Wire the filter system from step 03.
+2. Convert `[sessionId].vue` into a parent layout (header: title, status, agent, user, tabs Conversation / Timeline / Memories / Evidence / Raw) with child routes. Keep existing deep links working (`/sessions/:id` = Conversation).
+3. Conversation: transcript with turn inspector, memory events inline (extracted, inserted, updated, merged) using IxMemoryEvent, tool calls, policy events. All text is gated by capture policy and carries IxProposedChip until the contract exists. In metadata-only mode show the structural skeleton and redacted placeholders.
+4. Timeline (waterfall of spans with the span colours), Memories (what this session read and wrote), Evidence (verdict + sources), Raw (event JSON, content-gated).
+Do each tab as its own commit-sized step and stop after Sessions list + Conversation for my review.
