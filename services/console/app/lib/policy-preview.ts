@@ -1549,3 +1549,141 @@ export function policySnapshotJson(snapshotId: string): Record<string, unknown> 
     rules: policyRawSnapshot(snapshotId),
   }
 }
+
+/* -------------------------------------------------------------------------
+ * Board 33: the "snapshot for a session" panel and the published diff.
+ *
+ * These are illustrative fixtures, not a served read. A policy read model that
+ * resolved a session would carry them per session; until it exists the panel is
+ * labelled `Preview · fixtures` and never claimed as live.
+ * ---------------------------------------------------------------------- */
+
+export type PolicySessionSnapshot = {
+  sessionId: string
+  at: string
+  snapshotId: string
+  capture: { mode: "full_content" | "metadata_only"; overridden: boolean }
+  retentionDays: number
+  memoryWrite: { categories: string[]; confidenceFloor: number }
+  tools: string[]
+}
+
+export const policySessionSnapshot: PolicySessionSnapshot = {
+  sessionId: "7c3f9e21",
+  at: "2026-10-30T09:20:00Z",
+  snapshotId: CURRENT_SNAPSHOT,
+  capture: { mode: "full_content", overridden: true },
+  retentionDays: 30,
+  memoryWrite: { categories: ["preference", "factual", "episodic", "procedural"], confidenceFloor: 0.6 },
+  tools: ["lookup_order", "reroute_parcel", "issue_refund"],
+}
+
+export type PolicyDiffLine = {
+  kind: "same" | "added" | "removed"
+  text: string
+}
+
+export type PolicyPreviewDiff = {
+  policyId: string
+  fromVersion: number
+  toVersion: number
+  at: string
+  by: string
+  lines: PolicyDiffLine[]
+}
+
+export const policyPreviewDiff: PolicyPreviewDiff = {
+  policyId: "content.pii",
+  fromVersion: 5,
+  toVersion: 6,
+  at: "2026-11-21T09:14:00Z",
+  by: "admin@helio.com",
+  lines: [
+    { kind: "same", text: "capture.default: metadata_only" },
+    { kind: "removed", text: "agents.support-concierge.capture: metadata_only" },
+    { kind: "added", text: "agents.support-concierge.capture: full_content" },
+    { kind: "same", text: "retention.days: 30" },
+  ],
+}
+
+/**
+ * Board 33's policy catalogue: five named policies, each pointing at the rule
+ * that carries its latest revision. The catalogue is the board's abstraction
+ * (a policy can be edited as one unit); the rules below it are the revisions the
+ * engine evaluates. `ruleId` is how the two stay joined.
+ */
+export type PolicyCatalogueEntry = {
+  id: string
+  ruleId: string
+  label: string
+  description: string
+  scope: "org default" | "org" | "per agent"
+  version: string
+  agentsBound: number
+  changedAt: string
+  state: "enforced" | "audit only"
+  effectiveFor: string[]
+}
+
+export const policyCatalogue: PolicyCatalogueEntry[] = [
+  {
+    id: "catalogue.capture",
+    ruleId: "content.pii",
+    label: "Capture policy",
+    description: "What content is stored and who can reveal it",
+    scope: "org default",
+    version: "v6",
+    agentsBound: 24,
+    changedAt: "2026-11-21T09:14:00Z",
+    state: "enforced",
+    effectiveFor: ["Support triage · v14", "Incident responder · v5"],
+  },
+  {
+    id: "catalogue.retention",
+    ruleId: "data.retention",
+    label: "Retention",
+    description: "How long runs, memories and content are kept",
+    scope: "org",
+    version: "v3",
+    agentsBound: 24,
+    changedAt: "2026-11-02T03:00:00Z",
+    state: "enforced",
+    effectiveFor: ["Support triage · v14", "Incident responder · v5"],
+  },
+  {
+    id: "catalogue.memory_write",
+    ruleId: "context.injection",
+    label: "Memory write rules",
+    description: "Allowed categories, confidence floor, dedup threshold",
+    scope: "per agent",
+    version: "v9",
+    agentsBound: 24,
+    changedAt: "2026-11-18T03:00:00Z",
+    state: "enforced",
+    effectiveFor: ["Support triage · v14"],
+  },
+  {
+    id: "catalogue.tools",
+    ruleId: "tools.approval",
+    label: "Tool allowlist",
+    description: "Which tools an agent may call",
+    scope: "per agent",
+    version: "v5",
+    agentsBound: 24,
+    changedAt: "2026-11-12T03:00:00Z",
+    state: "enforced",
+    effectiveFor: ["Support triage · v14"],
+  },
+  {
+    id: "catalogue.budget",
+    ruleId: "budget.ceiling",
+    label: "Budget guard",
+    description: "Spend and token limits per agent",
+    scope: "org",
+    version: "v2",
+    agentsBound: 24,
+    changedAt: "2026-10-28T03:00:00Z",
+    state: "audit only",
+    effectiveFor: ["Support triage · v14", "Billing assistant · v9"],
+  },
+]

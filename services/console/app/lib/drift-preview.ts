@@ -770,3 +770,80 @@ export function driftMarkerValues(signal: DriftSignal): DriftMarker[] {
     return time >= from && time <= to
   })
 }
+
+/* -------------------------------------------------------------------------
+ * Board 42: the baseline comparison that heads the Drift page.
+ *
+ * A certified baseline and the current week, as the board draws them. This is
+ * illustrative fixture data: no drift read model is served, and the panel is
+ * labelled `Preview · fixtures`.
+ * ---------------------------------------------------------------------- */
+
+export type DriftComparisonMetric = {
+  metric: string
+  unit: "tokens" | "count" | "seconds" | "percent" | "calls"
+  baseline: number
+  observed: number
+  changeLabel: string
+  state: "drifting" | "stable"
+}
+
+export type DriftComparisonPoint = {
+  at: string
+  baseline: number
+  observed: number
+}
+
+export type DriftComparison = {
+  metric: string
+  description: string
+  window: string
+  agent: { name: string; version: string }
+  yMax: number
+  budgetShare: number | null
+  marker: { label: string; at: string } | null
+  points: DriftComparisonPoint[]
+  metrics: DriftComparisonMetric[]
+  causes: { label: string; value: string; tone: "neutral" | "warn" | "ok" }[]
+}
+
+function comparisonPoints(): DriftComparisonPoint[] {
+  const start = Date.parse("2026-10-01T09:00:00Z")
+  const step = 7.5 * 3_600_000
+  return Array.from({ length: 96 }, (_, index) => {
+    const at = new Date(start + index * step).toISOString()
+    const ramp = index < 48 ? 0 : (index - 48) / 47
+    return {
+      at,
+      baseline: 1810 + Math.sin(index / 3.1) * 90,
+      observed: 1810 + ramp * 1180 + Math.sin(index / 2.3 + 1) * 150,
+    }
+  })
+}
+
+export const driftComparison: DriftComparison = {
+  metric: "Recall packed tokens per turn",
+  description: "Tokens the context assembly packs into each model turn.",
+  window: "30 d vs this week",
+  agent: { name: "support-concierge", version: "v14" },
+  yMax: 3620,
+  budgetShare: 2700,
+  marker: { label: "directive v4", at: "2026-10-18T09:00:00Z" },
+  points: comparisonPoints(),
+  metrics: [
+    { metric: "Recall packed tokens / turn", unit: "tokens", baseline: 2410, observed: 3096, changeLabel: "+28%", state: "drifting" },
+    { metric: "Memories inserted / session", unit: "count", baseline: 0.8, observed: 1.1, changeLabel: "+37%", state: "drifting" },
+    { metric: "Median latency", unit: "seconds", baseline: 3.2, observed: 3.1, changeLabel: "−3%", state: "stable" },
+    { metric: "Error rate", unit: "percent", baseline: 1.1, observed: 0.8, changeLabel: "−0.3 pt", state: "stable" },
+    { metric: "Tool calls / turn", unit: "calls", baseline: 1.4, observed: 1.5, changeLabel: "+7%", state: "stable" },
+  ],
+  causes: [
+    { label: "Directive v4", value: "published 18 Nov", tone: "warn" },
+    { label: "Model", value: "unchanged", tone: "neutral" },
+    { label: "Memory count", value: "+12 today", tone: "warn" },
+  ],
+}
+
+export function driftComparisonRowCount(): number {
+  return driftComparison.metrics.length
+}

@@ -45,6 +45,11 @@ const FIXTURE_LIBRARY = [
   "lib/audit-preview.ts",
   "lib/govern-format.ts",
   "components/console/RelativeTime.vue",
+  // Board 41/42 presentation helpers. They only serve the preview surfaces above
+  // (Incidents, Drift) and are listed here for the same reason those component
+  // trees are: the guard fails the moment the surface stops being preview.
+  "lib/incident-view.ts",
+  "lib/drift-view.ts",
 ]
 
 const PREVIEW_ROOTS = [...PREVIEW_DIRECTORIES.map((entry) => entry.root), ...FIXTURE_LIBRARY]

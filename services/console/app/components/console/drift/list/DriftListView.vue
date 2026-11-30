@@ -1,449 +1,333 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
-import { TriangleAlert, UserRound } from "@lucide/vue"
-import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
-import GovernFilterBar from "@/components/console/govern/primitives/GovernFilterBar.vue"
-import GovernFilterSelect from "@/components/console/govern/primitives/GovernFilterSelect.vue"
-import GovernPeekSheet from "@/components/console/govern/primitives/GovernPeekSheet.vue"
-import GovernSeverityChip from "@/components/console/govern/primitives/GovernSeverityChip.vue"
-import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
-import GovernSparkline from "@/components/console/govern/primitives/GovernSparkline.vue"
-import GovernStateChip from "@/components/console/govern/primitives/GovernStateChip.vue"
-import DriftListHeader from "./DriftListHeader.vue"
-import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { useTriageTable } from "@/composables/useTriageTable"
-import { formatGovernDate, formatGovernStamp, formatGovernRelative, GOVERN_NOW } from "@/lib/govern-format"
+import { computed, onMounted, ref, watch } from "vue"
+import { ArrowDownUp, Search } from "@lucide/vue"
+import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
+import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
+import IxChip from "@/components/ix/IxChip.vue"
+import IxKpi from "@/components/ix/IxKpi.vue"
+import IxKpiRow from "@/components/ix/IxKpiRow.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
+import IxVerdict from "@/components/console/IxVerdict.vue"
+import DriftComparisonChart from "./DriftComparisonChart.vue"
+import DriftMetricsTable from "./DriftMetricsTable.vue"
+import DriftPreviewPanel from "./DriftPreviewPanel.vue"
+import DriftSignalTable from "./DriftSignalTable.vue"
+import { formatGovernNumber } from "@/lib/govern-format"
+import { DRIFT_SORTS, type DriftListState } from "@/lib/govern-query"
 import {
-  DRIFT_LIST_DEFAULT,
-  DRIFT_SEVERITY_FILTERS,
-  DRIFT_SORTS,
-  DRIFT_STATE_FILTERS,
-  driftListHref,
-  driftSignalHref,
-  type DriftListState,
-} from "@/lib/govern-query"
-import {
-  DRIFT_SEVERITY_LABELS,
-  DRIFT_STATE_LABELS,
-  driftAgentOptions,
-  driftAttention,
-  driftChange,
-  driftOwnerOptions,
-  driftSignals,
-  driftSummarySentence,
+  driftComparison,
   driftSuspectedCauses,
-  filterDriftSignals,
-  formatDriftValue,
-  sortDriftSignals,
-  type DriftSignal,
   type DriftSeverity,
   type DriftState,
 } from "@/lib/drift-preview"
+import {
+  driftComparisonRows,
+  driftFacets,
+  driftSignalRows,
+  driftStats,
+} from "@/lib/drift-view"
+import { useDriftPreview } from "@/lib/drift-content"
 
+/**
+ * Drift (board 42), platform tier, preview.
+ *
+ * The head is the board's comparison: one certified baseline against the current
+ * week, the five metrics, and a "likely cause" strip that says "correlation only".
+ * Below it is the signal inbox the surface already had. Both read labelled
+ * fixtures through `useSurfaceData`; no request is issued.
+ *
+ * The drift codec in `govern-query` owns the URL (state, severity, owner, agent,
+ * cause, sort and free text), so every filter round-trips.
+ */
 const props = defineProps<{ state: DriftListState }>()
 const emit = defineEmits<{ update: [state: DriftListState] }>()
+
+const preview = useDriftPreview()
 
 function update(patch: Partial<DriftListState>): void {
   emit("update", { ...props.state, ...patch })
 }
 
-const header = ref<InstanceType<typeof DriftListHeader> | null>(null)
-const search = ref<InstanceType<typeof GovernFilterBar> | null>(null)
-const attention = computed(() => driftAttention())
+const comparison = computed(() => preview.data?.comparison ?? driftComparison)
+const comparisonRows = computed(() => driftComparisonRows(comparison.value))
+const signals = computed(() => preview.data?.signals ?? [])
+const rows = computed(() => driftSignalRows(props.state))
+const stats = computed(() => driftStats(rows.value))
+const facets = computed(() => driftFacets(props.state))
 
-const stateOptions = [
-  { value: "active", label: "Open or acknowledged" },
-  { value: "all", label: "All signals" },
-  ...(DRIFT_STATE_FILTERS.filter((entry) => entry !== "active" && entry !== "all") as DriftState[]).map((entry) => ({
-    value: entry,
-    label: DRIFT_STATE_LABELS[entry],
-  })),
-]
-
-const severityOptions = DRIFT_SEVERITY_FILTERS.map((value) => ({
-  value,
-  label: value === "all" ? "All severities" : DRIFT_SEVERITY_LABELS[value as DriftSeverity],
-}))
-
-const ownerOptions = computed(() => [
-  { value: "all", label: "All owners" },
-  { value: "none", label: "No owner" },
-  ...driftOwnerOptions().map((owner) => ({ value: owner, label: owner })),
-])
-
-const agentOptions = computed(() => [
-  { value: "all", label: "All agents" },
-  ...driftAgentOptions().map((entry) => ({ value: entry.id, label: entry.label })),
-])
-
-const sortOptions = DRIFT_SORTS.map((value) => ({
-  value,
-  label: value === "severity" ? "Severity, then oldest" : value === "opened" ? "Oldest first" : "Biggest change",
-}))
-
-const filtered = computed(() => filterDriftSignals(driftSignals, props.state))
-const rows = computed(() => sortDriftSignals(filtered.value, props.state.sort))
-
-const activeFilters = computed(() =>
-  [
-    props.state.q.trim(),
-    props.state.state !== DRIFT_LIST_DEFAULT.state,
-    props.state.severity !== "all",
-    props.state.owner !== "all",
-    props.state.agent !== "all",
-    props.state.cause !== "all",
-  ].filter(Boolean).length,
-)
-
-const peekId = ref<string | null>(null)
-const peekOpen = ref(false)
-const peekSignal = computed(() => rows.value.find((signal) => signal.id === peekId.value) ?? null)
-
-const triage = useTriageTable({
-  rows,
-  enabled: () => !peekOpen.value,
-  onOpen: (signal) => void navigateTo(driftSignalHref(signal.id)),
-  onPeek: (signal) => {
-    peekId.value = signal.id
-    peekOpen.value = true
-  },
+const selectedId = ref<string | null>(null)
+onMounted(() => {
+  if (!selectedId.value && rows.value[0]) selectedId.value = rows.value[0].id
 })
+watch(rows, (next) => {
+  if (selectedId.value && next.some((row) => row.id === selectedId.value)) return
+  selectedId.value = next[0]?.id ?? null
+})
+const selected = computed(() => signals.value.find((signal) => signal.id === selectedId.value) ?? null)
+
+const unavailable = computed(() => preview.status === "unavailable")
+const partial = computed(() => preview.status === "partial")
+const authStatus = computed<401 | 403 | null>(() => null)
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+function onSearch(value: string): void {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => update({ q: value }), 150)
+}
+
+function onFacetToggle(field: string, value: string, selectedValue: boolean): void {
+  if (field === "state") {
+    update({ state: selectedValue ? (value as DriftState) : "active" })
+    return
+  }
+  if (field === "severity") {
+    update({ severity: selectedValue ? (value as DriftSeverity) : "all" })
+    return
+  }
+  if (field === "owner") {
+    update({ owner: selectedValue ? value : "all" })
+    return
+  }
+  if (field === "agent") {
+    update({ agent: selectedValue ? value : "all" })
+    return
+  }
+  if (field === "cause") {
+    update({ cause: selectedValue ? "recent" : "all" })
+  }
+}
 
 function clearFilters(): void {
-  emit("update", { ...DRIFT_LIST_DEFAULT, sort: props.state.sort })
+  update({ q: "", state: "active", severity: "all", owner: "all", agent: "all", cause: "all" })
 }
 
-function showAll(): void {
-  update({ state: "all" })
+function onSort(value: string): void {
+  update({ sort: value as DriftListState["sort"] })
 }
 
-function copyCurrentLink(): void {
-  if (!import.meta.client) return
-  void navigator.clipboard.writeText(`${window.location.origin}${driftListHref(props.state)}`)
-}
+const sortValue = computed(() => props.state.sort)
 
-const { helpOpen } = useGovernShortcuts({
-  onSearch: () => search.value?.focus(),
-  onEscape: () => {
-    if (peekOpen.value) {
-      peekOpen.value = false
-      return
-    }
-    triage.select(null)
-  },
-  keys: { y: copyCurrentLink },
-})
+const causeFacet = computed(() => ({
+  field: "cause",
+  label: "Cause",
+  values: [
+    {
+      value: "recent",
+      label: "Has a suspected cause",
+      count: rows.value.filter((row) => driftSuspectedCauses(row).length > 0).length,
+      selected: props.state.cause === "recent",
+    },
+  ],
+}))
 
-const shortcutGroups = [
+const allFacets = computed(() => [...facets.value, causeFacet.value])
+
+const headerNotes = [
   {
-    title: "Move",
-    rows: [
-      { keys: "j / k", label: "Next / previous signal" },
-      { keys: "Enter", label: "Open the selected signal" },
-      { keys: "Space", label: "Open the 480px peek" },
-      { keys: "/", label: "Focus search" },
-      { keys: "Esc", label: "Close the peek or clear selection" },
-    ],
+    lead: "What this surface is.",
+    body: "Drift is a platform-tier preview. No drift route is served, so the comparison and the inbox are illustrative fixtures and the page issues no request.",
   },
   {
-    title: "This page",
-    rows: [
-      { keys: "y", label: "Copy link to this view" },
-      { keys: "g p", label: "Go to policies" },
-      { keys: "g d", label: "Go to drift" },
-      { keys: "g a", label: "Go to audit log" },
-      { keys: "?", label: "Show this sheet" },
-    ],
+    lead: "Correlation is not a cause.",
+    body: "A suspected cause is a recorded change near the first out-of-band point. It is shown as correlation only; nothing here attributes the drift to it.",
+  },
+  {
+    lead: "The band is the certified baseline.",
+    body: "Inside/outside uses the baseline ± tolerance. A sampled baseline is labelled sampled; it is never presented as certified.",
   },
 ]
 
-function causeLabel(signal: DriftSignal): string {
-  const cause = driftSuspectedCauses(signal)[0]
-  return cause ? `${cause.label} · ${formatGovernDate(cause.cause.at)}` : "No recorded change in 72h"
-}
-
-function causeTitle(signal: DriftSignal): string | null {
-  return driftSuspectedCauses(signal)[0]?.cause.title ?? null
+function retry(): void {
+  void preview.refresh()
 }
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
-    <DriftListHeader ref="header" />
-
-    <div class="grid gap-2 sm:grid-cols-3">
-      <button
-        type="button"
-        class="flex min-w-0 flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        :class="state.owner === 'none' && state.state === 'active' ? 'border-warn/40 bg-warn-tint/40' : 'border-line-subtle bg-surface-1 hover:border-line'"
-        @click="update({ state: 'active', owner: 'none' })"
-      >
-        <span class="flex items-center gap-1.5 text-[0.6875rem] font-medium text-fg-3">
-          <UserRound :size="12" :stroke-width="1.9" aria-hidden="true" />
-          Needs an owner
-        </span>
-        <span class="mt-1 flex items-baseline gap-2">
-          <span class="ix-kpi" :class="attention.needsOwner.count ? 'text-fg-1' : 'text-fg-2'">{{ attention.needsOwner.count }}</span>
-          <span class="text-xs text-fg-3">{{ attention.needsOwner.critical }} critical</span>
-        </span>
-        <span class="mt-0.5 text-[0.6875rem] leading-4 text-fg-3">
-          {{ attention.needsOwner.count ? "Open signals nobody has picked up." : "Every open signal has an owner." }}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        class="flex min-w-0 flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        :class="state.state === 'active' && state.sort === 'change' ? 'border-warn/40 bg-warn-tint/40' : 'border-line-subtle bg-surface-1 hover:border-line'"
-        @click="update({ state: 'active', sort: 'change' })"
-      >
-        <span class="flex items-center gap-1.5 text-[0.6875rem] font-medium text-fg-3">
-          <TriangleAlert :size="12" :stroke-width="1.9" aria-hidden="true" />
-          Out of band now
-        </span>
-        <span class="mt-1 flex items-baseline gap-2">
-          <span class="ix-kpi" :class="attention.outOfBand.count ? 'text-warn' : 'text-fg-2'">{{ attention.outOfBand.count }}</span>
-          <span v-if="attention.outOfBand.worst" class="font-mono text-[0.6875rem] text-fg-3">
-            worst {{ driftChange(attention.outOfBand.worst).label }}
-          </span>
-        </span>
-        <span class="mt-0.5 text-[0.6875rem] leading-4 text-fg-3">
-          {{ attention.outOfBand.worst ? attention.outOfBand.worst.metric : "Every active signal is inside its band." }}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        class="flex min-w-0 flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        :class="state.cause === 'recent' ? 'border-accent/40 bg-accent-tint' : 'border-line-subtle bg-surface-1 hover:border-line'"
-        @click="update({ state: 'active', cause: 'recent' })"
-      >
-        <span class="flex items-center gap-1.5 text-[0.6875rem] font-medium text-fg-3">
-          <TriangleAlert :size="12" :stroke-width="1.9" aria-hidden="true" />
-          Recent changes with drift after
-        </span>
-        <span class="mt-1 flex items-baseline gap-2">
-          <span class="ix-kpi text-fg-1">{{ attention.recentChanges.count }}</span>
-          <span v-if="attention.recentChanges.label" class="truncate text-[0.6875rem] text-fg-3" :title="attention.recentChanges.label">
-            {{ attention.recentChanges.label }}
-          </span>
-        </span>
-        <span class="mt-0.5 text-[0.6875rem] leading-4 text-fg-3">
-          A recorded change in the 72 hours before the first out-of-band point.
-        </span>
-      </button>
-    </div>
-
-    <GovernFilterBar
-      ref="search"
-      :model-value="state.q"
-      label="Search drift signals"
-      placeholder="Search metric, agent, or description"
-      :result-text="`${rows.length} of ${driftSignals.length} signals`"
-      :active="activeFilters > 0"
-      @update:model-value="update({ q: $event })"
-      @clear="clearFilters"
+  <div class="mx-auto flex w-full max-w-[120rem] min-w-0 flex-1 flex-col gap-4 pb-2">
+    <ConsolePageHeader
+      title="Drift"
+      state="illustrative"
+      verdict="Platform-tier preview. No drift route is served; the comparison and signals are illustrative fixtures."
+      contract="operator.drift.read.v1 [needs backend]"
+      scope="Platform · organization"
+      range="30 d baseline vs this week"
+      coverage="Preview fixtures · no drift read model connected"
+      :notes="headerNotes"
     >
-      <template #filters>
-        <GovernFilterSelect
-          label="State"
-          :model-value="state.state"
-          :options="stateOptions"
-          default-value="active"
-          @update:model-value="update({ state: $event as DriftListState['state'] })"
-        />
-        <GovernFilterSelect
-          label="Severity"
-          :model-value="state.severity"
-          :options="severityOptions"
-          default-value="all"
-          @update:model-value="update({ severity: $event as DriftListState['severity'] })"
-        />
-        <GovernFilterSelect
-          label="Owner"
-          :model-value="state.owner"
-          :options="ownerOptions"
-          default-value="all"
-          @update:model-value="update({ owner: $event })"
-        />
-        <GovernFilterSelect
-          label="Agent"
-          :model-value="state.agent"
-          :options="agentOptions"
-          default-value="all"
-          @update:model-value="update({ agent: $event })"
-        />
-        <GovernFilterSelect
-          label="Cause"
-          :model-value="state.cause"
-          :options="[
-            { value: 'all', label: 'Any cause' },
-            { value: 'recent', label: 'Has a suspected cause' },
-          ]"
-          default-value="all"
-          @update:model-value="update({ cause: $event as DriftListState['cause'] })"
-        />
-      </template>
-      <template #right>
-        <GovernFilterSelect
-          label="Sort"
-          :model-value="state.sort"
-          :options="sortOptions"
-          default-value="severity"
-          @update:model-value="update({ sort: $event as DriftListState['sort'] })"
-        />
-      </template>
-    </GovernFilterBar>
+      <div class="text-sm text-fg-3">Has behaviour moved away from its baseline?</div>
+    </ConsolePageHeader>
 
-    <div v-if="rows.length === 0" class="rounded-lg border border-line-subtle bg-surface-1 p-2">
-      <GovernEmptyState
-        title="No drift signals match these filters"
-        :reason="state.state === 'active' ? 'No open or acknowledged signal matches the current filters.' : 'No recorded signal matches the current filters.'"
-        next-step="Clear the filters, or include resolved signals to review the full history."
-        action-label="Show all signals"
-        @action="showAll"
-      />
-    </div>
+    <IxVerdict
+      v-if="authStatus === 401"
+      tone="unavailable"
+      eyebrow="Live operator read"
+      title="An operator session is required to read drift"
+      body="Sign in with a session that can read this organization. No fixture rows are substituted."
+      sign-in
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
 
-    <div v-else class="ix-scroll overflow-x-auto rounded-lg border border-line-subtle">
-      <table class="ix-agent-table min-w-[860px]" aria-label="Drift signals">
-        <thead>
-          <tr>
-            <th scope="col" class="min-w-32">Signal</th>
-            <th scope="col" class="w-20">Change</th>
-            <th scope="col" class="hidden w-20 min-[1280px]:table-cell">Trend</th>
-            <th scope="col" class="w-20">Severity</th>
-            <th scope="col" class="w-16">Opened</th>
-            <th scope="col" class="min-w-32">Suspected cause</th>
-            <th scope="col" class="w-20">Owner</th>
-            <th scope="col" class="w-36">State</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="signal in rows" :key="signal.id" v-bind="triage.rowAttrs(signal)">
-            <td>
-              <NuxtLink
-                :to="driftSignalHref(signal.id)"
-                class="text-[0.8125rem] font-medium text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
+    <IxVerdict
+      v-else-if="authStatus === 403"
+      tone="unavailable"
+      eyebrow="Live operator read"
+      title="This session cannot read drift"
+      body="The signed-in session lacks the drift read grant."
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
+
+    <IxVerdict
+      v-else-if="unavailable"
+      tone="unavailable"
+      eyebrow="Preview read"
+      title="Drift comparison unavailable"
+      :body="`${preview.reason ?? 'The drift fixture did not resolve.'} Showing nothing rather than stale rows. Your filters are kept.`"
+      meta="operator.drift.read.v1 · no route served · no request id (preview)"
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
+
+    <IxVerdict
+      v-else-if="partial"
+      tone="attention"
+      eyebrow="Degraded"
+      :title="preview.reason ?? 'Drift data is partial'"
+      body="Missing fields render as not exposed; no value is estimated."
+    />
+
+    <template v-else>
+      <IxKpiRow label="Drift counters" wrap>
+        <IxKpi label="Signals" :value="formatGovernNumber(rows.length)" helper="matching this view" />
+        <IxKpi label="Open" :value="formatGovernNumber(stats.open)" helper="not reviewed" />
+        <IxKpi label="Acknowledged" :value="formatGovernNumber(stats.acknowledged)" helper="someone is looking" />
+        <IxKpi label="Critical" :value="formatGovernNumber(stats.critical)" helper="severity, not state" />
+        <IxKpi label="Unowned" :value="formatGovernNumber(stats.unowned)" helper="no owner recorded" />
+      </IxKpiRow>
+
+      <IxPanel :title="comparison.metric" :sub="comparison.window" flush>
+        <template #actions>
+          <span class="inline-flex items-center gap-4 text-xs text-fg-2">
+            <span class="inline-flex items-center gap-1.5">
+              <span class="block h-0.5 w-4 rounded bg-fg-off" aria-hidden="true" />
+              baseline
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="block h-0.5 w-4 rounded bg-viz-1" aria-hidden="true" />
+              now
+            </span>
+          </span>
+          <IxChip mono dashed>Preview · fixtures</IxChip>
+        </template>
+        <div class="px-4 py-3">
+          <DriftComparisonChart :comparison="comparison" />
+        </div>
+      </IxPanel>
+
+      <div class="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <IxPanel title="Metrics against baseline" :sub="`agent: ${comparison.agent.name}`" flush>
+          <template #actions>
+            <IxChip mono dashed>Preview · fixtures</IxChip>
+          </template>
+          <DriftMetricsTable :rows="comparisonRows" />
+        </IxPanel>
+
+        <IxPanel title="Likely cause" sub="correlation only">
+          <dl class="flex flex-col">
+            <div
+              v-for="cause in comparison.causes"
+              :key="cause.label"
+              class="flex items-center justify-between gap-3 border-b border-line-subtle py-2 last:border-b-0"
+            >
+              <dt class="text-xs text-fg-3">{{ cause.label }}</dt>
+              <dd
+                class="font-mono text-xs"
+                :class="cause.tone === 'warn' ? 'text-warn' : cause.tone === 'ok' ? 'text-ok' : 'text-fg-2'"
               >
-                {{ signal.metric }}
-              </NuxtLink>
-              <span class="mt-0.5 block text-[0.6875rem] text-fg-3">
-                {{ signal.agent.name }} · {{ signal.agent.version }}
-              </span>
-            </td>
-            <td>
-              <span class="block font-mono text-xs font-medium text-fg-1 tabular-nums">{{ driftChange(signal).label }}</span>
-              <span class="mt-0.5 block text-[0.625rem] text-fg-3">
-                {{ formatDriftValue(signal.observed, signal.unit) }}
-              </span>
-            </td>
-            <td class="hidden min-[1280px]:table-cell">
-              <GovernSparkline
-                :points="signal.series.map((point) => point.observed)"
-                :label="`${signal.metric} trend`"
-                :band="{ low: signal.baseline - signal.tolerance, high: signal.baseline + signal.tolerance }"
-                :width="48"
-                :height="18"
-              />
-            </td>
-            <td><GovernSeverityChip :severity="signal.severity" /></td>
-            <td>
-              <span class="text-xs text-fg-2" :title="formatGovernStamp(signal.openedAt)">
-                {{ formatGovernRelative(signal.openedAt, GOVERN_NOW) }}
-              </span>
-            </td>
-            <td>
-              <span class="block truncate text-xs text-fg-2" :title="causeTitle(signal) ?? undefined">
-                {{ causeLabel(signal) }}
-              </span>
-              <span v-if="causeTitle(signal)" class="mt-0.5 block max-w-56 truncate text-[0.625rem] text-fg-3" :title="causeTitle(signal) ?? undefined">
-                {{ causeTitle(signal) }}
-              </span>
-            </td>
-            <td>
-              <span v-if="signal.owner" class="whitespace-nowrap text-xs text-fg-2">{{ signal.owner }}</span>
-              <span v-else class="inline-flex items-center gap-1 whitespace-nowrap text-xs text-warn">
-                <UserRound :size="11" :stroke-width="2" aria-hidden="true" />
-                No owner
-              </span>
-            </td>
-            <td><GovernStateChip :state="signal.state" /></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <p class="text-[0.6875rem] leading-4 text-fg-3">
-      Default view shows open and acknowledged signals, sorted by severity then oldest. Bands use the certified baseline ± tolerance.
-    </p>
-
-    <GovernPeekSheet
-      v-if="peekSignal"
-      v-model:open="peekOpen"
-      :title="peekSignal.metric"
-      :description="`${peekSignal.agent.name} · ${peekSignal.agent.version}`"
-      :href="driftSignalHref(peekSignal.id)"
-      href-label="Open the full signal"
-    >
-      <div class="flex flex-col gap-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <GovernSeverityChip :severity="peekSignal.severity" />
-          <GovernStateChip :state="peekSignal.state" />
-          <span class="text-xs text-fg-3">Opened {{ formatGovernStamp(peekSignal.openedAt) }}</span>
-        </div>
-
-        <p class="text-sm leading-6 text-fg-2">{{ driftSummarySentence(peekSignal) }}</p>
-
-        <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line-subtle bg-line-subtle">
-          <div class="bg-surface-1 px-3 py-2">
-            <dt class="text-[0.6875rem] text-fg-3">Change</dt>
-            <dd class="mt-0.5 font-mono text-sm font-medium text-fg-1">{{ driftChange(peekSignal).label }}</dd>
-          </div>
-          <div class="bg-surface-1 px-3 py-2">
-            <dt class="text-[0.6875rem] text-fg-3">Baseline</dt>
-            <dd class="mt-0.5 font-mono text-sm text-fg-2">{{ formatDriftValue(peekSignal.baseline, peekSignal.unit) }}</dd>
-          </div>
-          <div class="bg-surface-1 px-3 py-2">
-            <dt class="text-[0.6875rem] text-fg-3">Band</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-2">
-              {{ formatDriftValue(peekSignal.baseline - peekSignal.tolerance, peekSignal.unit) }} –
-              {{ formatDriftValue(peekSignal.baseline + peekSignal.tolerance, peekSignal.unit) }}
-            </dd>
-          </div>
-          <div class="bg-surface-1 px-3 py-2">
-            <dt class="text-[0.6875rem] text-fg-3">Threshold</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-2">{{ formatDriftValue(peekSignal.threshold, peekSignal.unit) }}</dd>
-          </div>
-          <div class="bg-surface-1 px-3 py-2">
-            <dt class="text-[0.6875rem] text-fg-3">Owner</dt>
-            <dd class="mt-0.5 text-xs" :class="peekSignal.owner ? 'text-fg-1' : 'text-warn'">{{ peekSignal.owner ?? "No owner" }}</dd>
-          </div>
-          <div class="bg-surface-1 px-3 py-2">
-            <dt class="text-[0.6875rem] text-fg-3">Monitor</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-2">{{ peekSignal.monitorId }}</dd>
-          </div>
-        </dl>
-
-        <div>
-          <p class="text-xs font-medium text-fg-1">Suspected causes</p>
-          <ul v-if="driftSuspectedCauses(peekSignal).length" class="mt-1.5 divide-y divide-line-subtle rounded-lg border border-line-subtle">
-            <li v-for="cause in driftSuspectedCauses(peekSignal)" :key="cause.cause.id" class="px-3 py-2">
-              <p class="text-xs font-medium text-fg-1">{{ cause.cause.title }}</p>
-              <p class="mt-0.5 text-[0.6875rem] text-fg-3">{{ cause.label }} · {{ formatGovernStamp(cause.cause.at) }}</p>
-            </li>
-          </ul>
-          <p v-else class="mt-1.5 text-xs leading-5 text-fg-3">
-            No recorded change in the 72 hours before the first out-of-band point.
+                {{ cause.value }}
+              </dd>
+            </div>
+          </dl>
+          <p class="mt-2 text-[0.6875rem] leading-4 text-fg-3">
+            A cause is a recorded change near the first out-of-band point. It is not proof of causation.
           </p>
-        </div>
-
-        <NuxtLink :to="driftSignalHref(peekSignal.id)" class="ix-button-secondary h-8 w-fit px-3 text-xs">
-          Open overview
-        </NuxtLink>
+        </IxPanel>
       </div>
-    </GovernPeekSheet>
 
-    <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="flex h-8 min-w-64 flex-1 items-center gap-2 rounded-lg border border-line-strong bg-surface px-2.5">
+          <Search :size="15" :stroke-width="1.75" class="shrink-0 text-fg-3" aria-hidden="true" />
+          <span class="sr-only">Search drift signals</span>
+          <input
+            type="search"
+            aria-label="Search drift signals"
+            class="min-w-0 flex-1 bg-transparent text-[0.84375rem] text-fg-1 placeholder:text-fg-3 focus:outline-none"
+            placeholder="Filter by metric, agent, cause…"
+            :value="state.q"
+            @input="onSearch(($event.target as HTMLInputElement).value)"
+          >
+        </label>
+        <label class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2 text-xs text-fg-2">
+          <ArrowDownUp :size="12" :stroke-width="1.9" aria-hidden="true" />
+          <span class="sr-only">Sort drift signals</span>
+          <select
+            class="cursor-pointer border-0 bg-transparent pr-1 text-xs text-fg-1 outline-none"
+            aria-label="Sort drift signals"
+            :value="sortValue"
+            @change="onSort(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="sort in DRIFT_SORTS" :key="sort" :value="sort">
+              {{ sort === "severity" ? "Severity, then oldest" : sort === "opened" ? "Oldest first" : "Biggest change" }}
+            </option>
+          </select>
+        </label>
+      </div>
+
+      <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)_380px]">
+        <IxFacetPanel
+          class="min-w-0"
+          :facets="allFacets"
+          :local-count="signals.length"
+          local-note="Filtered locally · illustrative fixture"
+          @toggle="onFacetToggle"
+          @clear="clearFilters"
+        />
+
+        <IxPanel title="Drift signals" :sub="`${rows.length} shown`" flush class="min-w-0">
+          <template #actions>
+            <IxChip mono dashed>Preview · fixtures</IxChip>
+          </template>
+
+          <div v-if="rows.length === 0" class="p-4">
+            <div class="rounded-lg border border-line-subtle bg-surface px-4 py-6" role="status">
+              <h3 class="text-sm font-semibold text-fg-1">No drift signals match these filters</h3>
+              <p class="mt-1 max-w-prose text-xs leading-5 text-fg-2">
+                No open or acknowledged signal matches the current filters. Clear the filters, or widen the state
+                facet to include resolved signals.
+              </p>
+              <button type="button" class="ix-button-secondary mt-3 h-8 px-3 text-xs" @click="clearFilters">
+                Clear filters
+              </button>
+            </div>
+          </div>
+
+          <DriftSignalTable v-else :rows="rows" :selected-id="selectedId" :loading="preview.pending" @select="selectedId = $event" />
+        </IxPanel>
+
+        <DriftPreviewPanel :signal="selected" class="min-w-0" />
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-[0.6875rem] leading-4 text-fg-3">
+        <span>Default view shows open and acknowledged signals, sorted by severity then oldest. Bands use the certified baseline ± tolerance.</span>
+      </div>
+
+      <IxNotExposed
+        label="Live drift feed"
+        reason="no operator route is served for this surface yet"
+        source="operator.drift.read.v1"
+      />
+    </template>
   </div>
 </template>
