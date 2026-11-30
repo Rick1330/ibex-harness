@@ -3,49 +3,63 @@ import { onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import LiveSessionListView from "@/components/console/session/live/LiveSessionListView.vue"
 import {
-  parseLiveSessionQuery,
-  parseLiveSessionQueryLenient,
-  serializeLiveSessionQuery,
-  type LiveSessionQuery,
-} from "~~/shared/operator/session-query"
+  parseSessionsView,
+  serializeSessionsView,
+  sessionsViewQueryString,
+  type SessionsViewState,
+} from "@/lib/session-view"
 
+/**
+ * Sessions: the URL is the state (spec §7, plan §2).
+ *
+ * Two layers round-trip through `app/lib/session-view`:
+ *
+ * - the request fields the API accepts (`agent_id`, `status`, `cursor`, `limit`),
+ *   so an existing link keeps filtering the read and the codec stays the same;
+ * - the query language (`q`, `range`, `from`, `to`, `sort`, `group`, `view`), so a
+ *   copied URL reproduces the filters, the window and the grouping.
+ *
+ * A URL this page can reproduce is left exactly as it arrived — that is what
+ * keeps `/sessions?status=completed` byte-identical through a row round-trip. A
+ * URL it cannot reproduce is rewritten to the state it was read as, so the
+ * address bar never claims a filter the list is not applying.
+ */
 const route = useRoute()
 const router = useRouter()
-const state = ref<LiveSessionQuery>(stateFromQuery(route.query))
+
+const state = ref<SessionsViewState>(stateFromQuery(route.query))
 const returnTo = ref(route.fullPath)
 
 useHead({ title: "Sessions · IBEX Console" })
 
-function strictStateFromQuery(query: Record<string, unknown>): LiveSessionQuery | null {
+function strictStateFromQuery(query: Record<string, unknown>): SessionsViewState | null {
   try {
-    return parseLiveSessionQuery(query)
+    return parseSessionsView(query, true)
   } catch {
     return null
   }
 }
 
-// A stale or hand-edited link must not widen the read: keep the filters that
-// parse, and let `normalizeUrl` drop the rest from the address bar so it always
-// describes the list on screen.
-function stateFromQuery(query: Record<string, unknown>): LiveSessionQuery {
-  return strictStateFromQuery(query) ?? parseLiveSessionQueryLenient(query)
+function stateFromQuery(query: Record<string, unknown>): SessionsViewState {
+  return strictStateFromQuery(query) ?? parseSessionsView(query, false)
 }
 
-function serialized(value: LiveSessionQuery): string {
-  return serializeLiveSessionQuery(value).toString()
+function serialized(value: SessionsViewState): string {
+  return sessionsViewQueryString(value)
 }
 
-function normalizeUrl(): void {
-  if (strictStateFromQuery(route.query)) return
+function rewrite(next: SessionsViewState): void {
   void router
-    .replace({ query: Object.fromEntries(serializeLiveSessionQuery(state.value)) })
+    .replace({ query: Object.fromEntries(serializeSessionsView(next)) })
     .then(() => {
       returnTo.value = route.fullPath
     })
     .catch(() => undefined)
 }
 
-onMounted(normalizeUrl)
+onMounted(() => {
+  if (!strictStateFromQuery(route.query)) rewrite(state.value)
+})
 
 watch(
   state,
@@ -56,12 +70,7 @@ watch(
       returnTo.value = route.fullPath
       return
     }
-    void router
-      .replace({ query: Object.fromEntries(serializeLiveSessionQuery(next)) })
-      .then(() => {
-        returnTo.value = route.fullPath
-      })
-      .catch(() => undefined)
+    rewrite(next)
   },
   { deep: true },
 )
@@ -71,9 +80,9 @@ watch(
   () => {
     if (route.path !== "/sessions") return
     const strict = strictStateFromQuery(route.query)
-    const parsed = strict ?? parseLiveSessionQueryLenient(route.query)
-    // Assigning a fresh object also fires the state watcher, which rewrites the
-    // address bar. Returning early on an equal parse would leave a URL that
+    const parsed = strict ?? parseSessionsView(route.query, false)
+    // Assigning a fresh object also fires the state watcher, which finishes the
+    // normalisation. Returning early on an equal parse would leave a URL that
     // still claims a field the read ignores.
     if (strict && serialized(parsed) === serialized(state.value)) {
       returnTo.value = route.fullPath
