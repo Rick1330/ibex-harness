@@ -198,8 +198,15 @@ const hasSelection = computed(() => props.facets.some((facet) => facet.values.so
 }
 
 .ix-facet-bar {
+  /* The bar is its own column between the label and the count (board 02): drawn
+     behind the label it made the value hard to read, which the design never
+     intended and a selected row made worse. */
   position: absolute;
-  inset: 0.3125rem 3.25rem 0.3125rem 1.375rem;
+  top: 0.3125rem;
+  right: 2.5rem;
+  bottom: 0.3125rem;
+  left: auto;
+  width: 3.5rem;
   z-index: 0;
   overflow: hidden;
   border-radius: 2px;
@@ -224,7 +231,9 @@ const hasSelection = computed(() => props.facets.some((facet) => facet.values.so
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* Clears the bar and the count when the facet draws bars. */
   padding-left: 0.25rem;
+  padding-right: 4.25rem;
 }
 
 .ix-facet-row[data-selected="true"] .ix-facet-label {
