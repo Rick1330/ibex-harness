@@ -1,45 +1,65 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import DirectiveListView from "@/components/console/directive/live/DirectiveListView.vue"
+import DirectiveListView from "@/components/console/directive/list/DirectiveListView.vue"
 import {
-  parseLiveDirectiveListQuery,
-  parseLiveDirectiveListQueryLenient,
-  serializeLiveDirectiveListQuery,
-  type LiveDirectiveListQuery,
-} from "~~/shared/operator/directive-query"
+  directivesViewQueryString,
+  parseDirectivesView,
+  serializeDirectivesView,
+  type DirectivesViewState,
+} from "@/lib/directive-view"
 
+/**
+ * Directives: the URL is the state (spec §7, plan §2).
+ *
+ * Two layers round-trip through `app/lib/directive-view`:
+ *
+ * - the request fields the API accepts (`state`, `agent_id`, `cursor`, `limit`),
+ *   through the frozen `shared/operator/directive-query` codec, so an existing
+ *   link keeps filtering the read byte for byte;
+ * - the query language (`q`, `range`, `from`, `to`, `sort`, `group`, `view`), so a
+ *   copied URL reproduces the filters, the ordering and the grouping.
+ *
+ * A URL this page can reproduce is left as it arrived. One it cannot reproduce is
+ * rewritten to the state it was read as, so the address bar never claims a filter
+ * the list is not applying.
+ */
 const route = useRoute()
 const router = useRouter()
-const state = ref<LiveDirectiveListQuery>(stateFromQuery(route.query))
+
+const state = ref<DirectivesViewState>(stateFromQuery(route.query))
 const returnTo = ref(route.fullPath)
 
 useHead({ title: "Directives · IBEX Console" })
 
-function strictStateFromQuery(query: Record<string, unknown>): LiveDirectiveListQuery | null {
+function strictStateFromQuery(query: Record<string, unknown>): DirectivesViewState | null {
   try {
-    return parseLiveDirectiveListQuery(query)
+    return parseDirectivesView(query, true)
   } catch {
     return null
   }
 }
 
-function stateFromQuery(query: Record<string, unknown>): LiveDirectiveListQuery {
-  return strictStateFromQuery(query) ?? parseLiveDirectiveListQueryLenient(query)
+function stateFromQuery(query: Record<string, unknown>): DirectivesViewState {
+  return strictStateFromQuery(query) ?? parseDirectivesView(query, false)
 }
 
-function serialized(value: LiveDirectiveListQuery): string {
-  return serializeLiveDirectiveListQuery(value).toString()
+function serialized(value: DirectivesViewState): string {
+  return directivesViewQueryString(value)
 }
 
-function normalizeUrl(): void {
-  if (strictStateFromQuery(route.query)) return
+function rewrite(next: DirectivesViewState): void {
   void router
-    .replace({ query: Object.fromEntries(serializeLiveDirectiveListQuery(state.value)) })
+    .replace({ query: Object.fromEntries(serializeDirectivesView(next)) })
+    .then(() => {
+      returnTo.value = route.fullPath
+    })
     .catch(() => undefined)
 }
 
-onMounted(normalizeUrl)
+onMounted(() => {
+  if (!strictStateFromQuery(route.query)) rewrite(state.value)
+})
 
 watch(
   state,
@@ -50,12 +70,7 @@ watch(
       returnTo.value = route.fullPath
       return
     }
-    void router
-      .replace({ query: Object.fromEntries(serializeLiveDirectiveListQuery(next)) })
-      .then(() => {
-        returnTo.value = route.fullPath
-      })
-      .catch(() => undefined)
+    rewrite(next)
   },
   { deep: true },
 )
@@ -65,7 +80,10 @@ watch(
   () => {
     if (route.path !== "/directives") return
     const strict = strictStateFromQuery(route.query)
-    const parsed = strict ?? parseLiveDirectiveListQueryLenient(route.query)
+    const parsed = strict ?? parseDirectivesView(route.query, false)
+    // Assigning a fresh object also fires the state watcher, which finishes the
+    // normalisation. Returning early on an equal parse would leave a URL that
+    // still claims a field the read ignores.
     if (strict && serialized(parsed) === serialized(state.value)) {
       returnTo.value = route.fullPath
       return
