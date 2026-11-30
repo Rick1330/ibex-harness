@@ -1,10 +1,28 @@
 <script setup lang="ts">
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
-import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
-import GovernPendingData from "@/components/console/govern/primitives/GovernPendingData.vue"
-import GovernSeverityChip from "@/components/console/govern/primitives/GovernSeverityChip.vue"
-import { PLATFORM_CONTRACT, PLATFORM_PENDING, type PlatformDependencyRow } from "@/lib/platform-view"
+import { shallowRef } from "vue"
+import IxBadge, { type IxBadgeTone } from "@/components/ix/IxBadge.vue"
+import IxDataTable from "@/components/ix/IxDataTable.vue"
+import IxDot from "@/components/ix/IxDot.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
+import { PLATFORM_CONTRACT, PLATFORM_GAPS, type PlatformDependencyRow, type PlatformDependencyTone } from "@/lib/platform-view"
 
+/**
+ * Dependency health (board 38 `.panel` "Dependencies").
+ *
+ * Three states, and each one is a sentence rather than a blank table:
+ *
+ * - a read that did not resolve says "No dependency snapshot was read" and
+ *   offers a re-read; nothing is substituted;
+ * - a snapshot that resolved with no checks says so, because an empty report is
+ *   not a healthy report;
+ * - rows are the platform's own status words, paired with the meaning of each
+ *   word so severity never rests on colour.
+ *
+ * Latency and role are the board's two extra columns. The contract carries
+ * neither, so they are named once, below the table, instead of repeated as a
+ * dash in every row.
+ */
 const props = defineProps<{
   rows: PlatformDependencyRow[]
   /** The snapshot resolved but came back with no checks. */
@@ -15,93 +33,121 @@ const props = defineProps<{
 
 const emit = defineEmits<{ retry: [] }>()
 
-const STATUS_CLASS = {
-  ok: "text-ok",
-  degraded: "text-warn",
-  unavailable: "text-crit",
-} as const
+const tableColumns = shallowRef([
+  { key: "dependency", header: "Dependency", width: "18rem" },
+  { key: "state", header: "State", width: "9rem" },
+  { key: "reported", header: "What the platform reported", width: "auto" },
+])
+
+const BADGE_TONE: Record<PlatformDependencyTone, IxBadgeTone> = {
+  ok: "ok",
+  warn: "warn",
+  crit: "crit",
+  neutral: "neutral",
+}
+
+const DOT_TONE: Record<PlatformDependencyTone, "ok" | "warn" | "crit" | "neutral"> = {
+  ok: "ok",
+  warn: "warn",
+  crit: "crit",
+  neutral: "neutral",
+}
+
+const ROW_TONE: Record<PlatformDependencyTone, "ok" | "warn" | "crit" | undefined> = {
+  ok: undefined,
+  warn: "warn",
+  crit: "crit",
+  neutral: undefined,
+}
+
+function rowKey(row: never): string {
+  return (row as PlatformDependencyRow).code
+}
+
+function toneOf(row: never): "ok" | "warn" | "crit" | undefined {
+  return ROW_TONE[(row as PlatformDependencyRow).tone]
+}
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-3" aria-label="Dependency ledger">
-    <div v-if="props.authIssue" class="rounded-lg border border-line-subtle bg-surface p-1">
-      <GovernEmptyState
-        title="Platform health needs an operator session that allows platform reads"
-        reason="The snapshot was refused, so no dependency is shown. An unverified session is never replaced with a sample report."
-        next-step="Re-read once the session carries the platform read permission."
-        action-label="Re-read"
-        @action="emit('retry')"
-      />
+  <IxPanel title="Dependencies" sub="each reports its own state" flush>
+    <div v-if="props.authIssue" class="flex flex-col gap-2 p-4">
+      <p class="text-sm font-medium text-fg-1">Platform health needs an operator session that allows platform reads</p>
+      <p class="text-xs leading-5 text-fg-3">
+        The snapshot was refused, so no dependency is shown. An unverified session is never replaced with a sample report.
+      </p>
+      <div>
+        <button type="button" class="ix-button-secondary" @click="emit('retry')">Re-read</button>
+      </div>
     </div>
 
-    <GovernPendingData
-      v-else-if="props.loading && !props.resolved"
-      title="Platform snapshot"
-      :contract="PLATFORM_CONTRACT"
-    />
+    <div v-else-if="props.loading && !props.resolved" class="flex flex-col gap-2 p-4" aria-busy="true" aria-live="polite">
+      <p class="sr-only">Reading the platform snapshot</p>
+      <span v-for="index in 6" :key="index" class="h-8 rounded bg-raised motion-safe:animate-pulse" />
+    </div>
 
-    <div
-      v-else-if="!props.rows.length"
-      class="rounded-lg border border-line-subtle bg-surface p-1"
-    >
-      <GovernEmptyState
-        :title="props.resolved ? 'The snapshot reported no dependency checks' : 'No dependency snapshot was read'"
-        :reason="
+    <div v-else-if="!props.rows.length" class="flex flex-col gap-2 p-4">
+      <p class="text-sm font-medium text-fg-1">
+        {{ props.resolved ? "The snapshot reported no dependency checks" : "No dependency snapshot was read" }}
+      </p>
+      <p class="text-xs leading-5 text-fg-3">
+        {{
           props.resolved
-            ? 'dependency_health came back empty. Every check the platform normally runs is unknown to this page, which is not the same as every check passing.'
-            : 'operator.platform.health.v1 did not resolve for this session, so there is no status to list.'
-        "
-        :next-step="props.resolved ? 'The ingestion, recovery and deployment tabs report the same absence field by field.' : null"
-        :action-label="props.resolved ? null : 'Re-read'"
-        @action="emit('retry')"
-      />
+            ? "dependency_health came back empty. Every check the platform normally runs is unknown to this page, which is not the same as every check passing."
+            : "operator.platform.health.v1 did not resolve for this session, so there is no status to list."
+        }}
+      </p>
+      <div v-if="!props.resolved">
+        <button type="button" class="ix-button-secondary" @click="emit('retry')">Re-read</button>
+      </div>
     </div>
 
     <template v-else>
-      <div class="ix-scroll min-w-0 overflow-x-auto rounded-lg border border-line-subtle">
-        <table class="ix-agent-table table-fixed" style="min-width: 820px" aria-label="Dependency status as reported">
-          <thead>
-            <tr>
-              <th scope="col" style="width: 220px">Dependency</th>
-              <th scope="col" style="width: 130px">Status</th>
-              <th scope="col" style="width: 120px">Severity</th>
-              <th scope="col" style="width: 350px">What the platform reported</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in props.rows" :key="row.code" class="align-top">
-              <td>
-                <p class="truncate text-xs font-medium text-fg-1" :title="row.label">{{ row.label }}</p>
-                <p class="truncate font-mono text-[0.625rem] leading-4 text-fg-3" :title="row.code">{{ row.code }}</p>
-              </td>
-              <td>
-                <span class="text-xs" :class="STATUS_CLASS[row.status]">{{ row.statusLabel }}</span>
-              </td>
-              <td>
-                <GovernSeverityChip v-if="row.severity" :severity="row.severity" />
-                <span v-else class="text-[0.6875rem] text-fg-3">No finding</span>
-              </td>
-              <td class="text-[0.6875rem] leading-4 text-fg-3">{{ row.meaning }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <IxDataTable
+        :columns="tableColumns"
+        :rows="props.rows"
+        label="Dependency status as reported"
+        :row-key="rowKey"
+        :row-tone="toneOf"
+        tabindex="0"
+      >
+        <template #cell-dependency="{ row }">
+          <span class="flex min-w-0 flex-col gap-px">
+            <span class="truncate text-[0.84375rem] text-fg-1" :title="(row as PlatformDependencyRow).label">
+              {{ (row as PlatformDependencyRow).label }}
+            </span>
+            <span class="truncate font-mono text-[0.6875rem] leading-4 text-fg-3">
+              {{ (row as PlatformDependencyRow).code }}
+            </span>
+          </span>
+        </template>
+        <template #cell-state="{ row }">
+          <span class="inline-flex items-center gap-2">
+            <IxDot :tone="DOT_TONE[(row as PlatformDependencyRow).tone]" />
+            <IxBadge :tone="BADGE_TONE[(row as PlatformDependencyRow).tone]">
+              {{ (row as PlatformDependencyRow).statusLabel }}
+            </IxBadge>
+          </span>
+        </template>
+        <template #cell-reported="{ row }">
+          <span class="text-xs leading-4 text-fg-3">{{ (row as PlatformDependencyRow).meaning }}</span>
+        </template>
+      </IxDataTable>
 
-      <GovernCaveat tone="info" title="Status words, not a legend">
-        The status column repeats the platform's own value as text, so severity is never carried by colour alone.
-        A row with no severity chip is a dependency reporting ok, which is an observation inside this snapshot and
-        not a statement that the dependency was reachable a minute later.
-      </GovernCaveat>
-
-      <div class="grid gap-2 sm:grid-cols-2">
-        <GovernPendingData
-          v-for="slot in PLATFORM_PENDING"
-          :key="slot.title"
-          :title="slot.title"
-          :contract="slot.contract"
-          :description="slot.description"
+      <div class="flex flex-col gap-2 border-t border-line-subtle p-3">
+        <IxNotExposed
+          v-for="gap in PLATFORM_GAPS.filter((entry) => entry.label.startsWith('Per-dependency'))"
+          :key="gap.label"
+          :label="gap.label"
+          :reason="gap.reason"
+          :source="gap.source"
         />
+        <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.6875rem] leading-4 text-fg-3">
+          <span>Status is the platform's own check word.</span>
+          <span aria-hidden="true">·</span>
+          <span class="font-mono">{{ PLATFORM_CONTRACT }}</span>
+        </p>
       </div>
     </template>
-  </section>
+  </IxPanel>
 </template>
