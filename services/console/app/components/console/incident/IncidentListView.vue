@@ -1,438 +1,268 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import type { Component } from "vue"
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronRight,
-  CircleAlert,
-  CircleDot,
-  Clock,
-  Eye,
-  Search,
-  Siren,
-  TriangleAlert,
-  UserRound,
-  Wrench,
-} from "@lucide/vue"
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import AgentMultiFilter from "@/components/console/agent/list/primitives/AgentMultiFilter.vue"
-import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
-import GovernFilterSelect from "@/components/console/govern/primitives/GovernFilterSelect.vue"
-import GovernLockedAction from "@/components/console/govern/primitives/GovernLockedAction.vue"
-import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
-import GovernStatTile from "@/components/console/govern/primitives/GovernStatTile.vue"
-import KeyHint from "@/components/console/primitives/KeyHint.vue"
+import { computed, onMounted, ref, watch } from "vue"
+import { ArrowDownUp, Search } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
+import IxBadge from "@/components/ix/IxBadge.vue"
+import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
+import IxKpi from "@/components/ix/IxKpi.vue"
+import IxKv, { type IxKvItem } from "@/components/ix/IxKv.vue"
+import IxKpiRow from "@/components/ix/IxKpiRow.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
+import IxChip from "@/components/ix/IxChip.vue"
+import IxVerdict from "@/components/console/IxVerdict.vue"
+import { formatGovernClock, formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
 import {
-  formatGovernRelative,
-  formatGovernStamp,
-  GOVERN_NOW,
-} from "@/lib/govern-format"
-import {
-  INCIDENT_DEFAULT_SORT_DIRECTION,
-  INCIDENT_SEVERITIES,
   INCIDENT_SORT_LABELS,
+  INCIDENT_SORT_KEYS,
   INCIDENT_STATE_LABELS,
-  INCIDENT_STATES,
   INCIDENT_VIEW_LABELS,
   INCIDENT_VIEWS,
-  formatIncidentAge,
   incidentById,
-  incidentMatches,
-  incidentOwners,
-  incidentSummary,
-  incidents,
-  isOpenIncident,
-  sortIncidents,
   type Incident,
   type IncidentListState,
-  type IncidentSeverity,
   type IncidentSortKey,
-  type IncidentState,
   type IncidentView,
 } from "@/lib/incident-preview"
+import {
+  INCIDENT_BAND_LABELS,
+  incidentAffected,
+  incidentFacets,
+  incidentOpenedLabel,
+  incidentRows,
+  incidentSeverityBand,
+  incidentSeverityTone,
+  incidentStateTone,
+  incidentStats,
+  incidentTimeline,
+  incidentWindow,
+} from "@/lib/incident-view"
+import { useIncidentPreview } from "@/lib/incident-content"
 
+/**
+ * Incidents (board 41), platform tier, preview.
+ *
+ * Board 41 draws a six-column header over rows that merge Affected and Owner into
+ * one cell. This view keeps the six declared columns and renders six body cells —
+ * the defect is corrected, not copied (plan §4). State rides in the Incident cell
+ * as a word, severity keeps the fixture's own `SEV-n` vocabulary with a band word
+ * beside it, and started/detected/resolved are a secondary line under Opened, so
+ * the six cells carry everything the brief asks for without a seventh column.
+ *
+ * The incident codec in `incident-preview` owns the URL: search, view, severity,
+ * state, owner, sort and the selected incident all round-trip.
+ */
 const props = defineProps<{ state: IncidentListState }>()
 const emit = defineEmits<{ update: [state: IncidentListState] }>()
+
+const preview = useIncidentPreview()
 
 function update(patch: Partial<IncidentListState>): void {
   emit("update", { ...props.state, ...patch })
 }
 
-const summary = incidentSummary()
+const data = computed(() => preview.data?.incidents ?? [])
+const rows = computed(() => incidentRows(props.state))
+const stats = computed(() => incidentStats(data.value))
+const facets = computed(() => incidentFacets(props.state))
+const observedAt = computed(() => preview.data?.observedAt ?? null)
 
-// ---- filtering -----------------------------------------------------------
-const filtered = computed(() =>
-  sortIncidents(incidents.filter((incident) => incidentMatches(incident, props.state)), props.state.sort, props.state.direction),
-)
-const openCount = computed(() => incidents.filter(isOpenIncident).length)
-const severityCounts = computed(() =>
-  Object.fromEntries(INCIDENT_SEVERITIES.map((severity) => [severity, incidents.filter((incident) => isOpenIncident(incident) && incident.severity === severity).length])),
-)
-const ownerOptions = computed(() => {
-  const owners = incidentOwners()
-  return owners.map((owner) => ({
-    value: owner,
-    label: owner,
-    count: incidents.filter((incident) => (incident.owner ?? "Unassigned") === owner).length,
-  }))
+const selectedId = ref<string | null>(props.state.incident || null)
+onMounted(() => {
+  if (!selectedId.value && rows.value[0]) selectedId.value = rows.value[0].id
 })
-const severityOptions = computed(() =>
-  INCIDENT_SEVERITIES.map((severity) => ({
-    value: severity,
-    label: severity,
-    count: incidents.filter((incident) => incident.severity === severity).length,
-  })),
-)
-const stateOptions = computed(() =>
-  INCIDENT_STATES.map((state) => ({
-    value: state,
-    label: INCIDENT_STATE_LABELS[state],
-    count: incidents.filter((incident) => incident.state === state).length,
-  })),
-)
 
-const activeFilterCount = computed(
-  () => props.state.severities.length + props.state.states.length + props.state.owners.length + (props.state.search ? 1 : 0),
-)
+watch(rows, (next) => {
+  if (selectedId.value && next.some((row) => row.id === selectedId.value)) return
+  selectedId.value = next[0]?.id ?? null
+})
+
+const selected = computed<Incident | null>(() => {
+  const active = selectedId.value
+  if (!active) return null
+  return rows.value.find((row) => row.id === active) ?? incidentById(active)
+})
+const timeline = computed(() => incidentTimeline(selected.value))
+
+function windowLine(incident: Incident): string {
+  const detected = `detected ${formatGovernClock(incident.detectedAt).slice(0, 5)}`
+  if (!incident.resolvedAt) return detected
+  return `${detected} · resolved ${formatGovernClock(incident.resolvedAt).slice(0, 5)}`
+}
+
+function windowRows(incident: Incident): IxKvItem[] {
+  const window = incidentWindow(incident)
+  return [
+    { label: "Started", value: formatGovernStamp(window.started), mono: true },
+    { label: "Detected", value: formatGovernStamp(window.detected), mono: true },
+    {
+      label: "Acknowledged",
+      value: window.acknowledged ? formatGovernStamp(window.acknowledged) : "Not reported",
+      mono: true,
+      tone: window.acknowledged ? "default" : "muted",
+    },
+    {
+      label: "Resolved",
+      value: window.resolved ? formatGovernStamp(window.resolved) : "Not resolved",
+      mono: true,
+      tone: window.resolved ? "ok" : "muted",
+    },
+  ]
+}
+
+function select(incident: Incident): void {
+  selectedId.value = incident.id
+  update({ incident: incident.id })
+}
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+function onSearchInput(value: string): void {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => update({ search: value }), 150)
+}
+
+function onFacetToggle(field: string, value: string, selectedValue: boolean): void {
+  if (field === "state") {
+    const states = selectedValue
+      ? [...props.state.states, value as IncidentListState["states"][number]]
+      : props.state.states.filter((entry) => entry !== value)
+    update({ states: [...new Set(states)] })
+    return
+  }
+  if (field === "severity") {
+    const severities = selectedValue
+      ? [...props.state.severities, value as IncidentListState["severities"][number]]
+      : props.state.severities.filter((entry) => entry !== value)
+    update({ severities: [...new Set(severities)] })
+    return
+  }
+  if (field === "owner") {
+    const owners = selectedValue ? [...props.state.owners, value] : props.state.owners.filter((entry) => entry !== value)
+    update({ owners: [...new Set(owners)] })
+  }
+}
 
 function clearFilters(): void {
   update({ search: "", severities: [], states: [], owners: [] })
 }
 
-// ---- search --------------------------------------------------------------
-const searchInput = ref<HTMLInputElement | null>(null)
-const searchDraft = ref(props.state.search)
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+const unavailable = computed(() => preview.status === "unavailable")
+const partial = computed(() => preview.status === "partial")
+const authStatus = computed<401 | 403 | null>(() => null)
 
-watch(
-  () => props.state.search,
-  (value) => {
-    if (value !== searchDraft.value) searchDraft.value = value
-  },
-)
+const viewTabs = INCIDENT_VIEWS
+const sortValue = `${props.state.sort}:${props.state.direction}`
 
-function onSearchInput(value: string): void {
-  searchDraft.value = value
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    if (value !== props.state.search) update({ search: value })
-  }, 150)
+function onSort(value: string): void {
+  const [sort, direction] = value.split(":") as [IncidentSortKey, "asc" | "desc"]
+  update({ sort, direction })
 }
 
-function focusSearch(): void {
-  searchInput.value?.focus()
-  searchInput.value?.select()
-}
-
-// ---- sorting -------------------------------------------------------------
-function toggleSort(key: IncidentSortKey): void {
-  if (props.state.sort === key) {
-    update({ direction: props.state.direction === "asc" ? "desc" : "asc" })
-  } else {
-    update({ sort: key, direction: INCIDENT_DEFAULT_SORT_DIRECTION[key] })
-  }
-}
-
-function ariaSort(key: IncidentSortKey): "ascending" | "descending" | "none" {
-  if (props.state.sort !== key) return "none"
-  return props.state.direction === "asc" ? "ascending" : "descending"
-}
-
-function sortIcon(key: IncidentSortKey) {
-  if (props.state.sort !== key) return ArrowUp
-  return props.state.direction === "asc" ? ArrowUp : ArrowDown
-}
-
-// ---- row presentation ----------------------------------------------------
-function severityTone(severity: IncidentSeverity): string {
-  if (severity === "SEV-1") return "border-crit/35 bg-crit-tint text-crit"
-  if (severity === "SEV-2") return "border-warn/35 bg-warn-tint text-warn"
-  if (severity === "SEV-4") return "border-dashed border-line text-fg-3"
-  return "border-line bg-raised text-fg-2"
-}
-
-function severityDot(severity: IncidentSeverity): string {
-  if (severity === "SEV-1") return "bg-crit"
-  if (severity === "SEV-2") return "bg-warn"
-  return "bg-line-strong"
-}
-
-const stateConfig: Record<IncidentState, { icon: Component; tone: string }> = {
-  investigating: { icon: CircleDot, tone: "border-warn/35 bg-warn-tint text-warn" },
-  identified: { icon: TriangleAlert, tone: "border-warn/35 bg-warn-tint text-warn" },
-  mitigating: { icon: Wrench, tone: "border-accent/35 bg-accent-tint text-accent" },
-  monitoring: { icon: Eye, tone: "border-line bg-raised text-fg-2" },
-  resolved: { icon: CircleDot, tone: "border-transparent bg-transparent text-ok" },
-}
-
-function edgeFor(incident: Incident): "critical" | "warning" | undefined {
-  if (incident.state === "resolved") return undefined
-  if (incident.severity === "SEV-1" || (!incident.acknowledgedAt && incident.severity === "SEV-2")) return "critical"
-  if (!incident.acknowledgedAt || !incident.owner) return "warning"
-  return undefined
-}
-
-function ageOf(incident: Incident): string {
-  return formatIncidentAge(incident.startedAt, incident.resolvedAt)
-}
-
-function lastUpdate(incident: Incident): string {
-  return formatGovernRelative(incident.updatedAt, GOVERN_NOW)
-}
-
-// ---- detail drawer -------------------------------------------------------
-const selected = computed(() => (props.state.incident ? incidentById(props.state.incident) : null))
-const detailOpen = computed(() => Boolean(selected.value))
-
-function openIncident(incident: Incident, event?: MouseEvent): void {
-  if (event && (event.metaKey || event.ctrlKey || event.shiftKey)) {
-    window.open(`/incidents?incident=${incident.id}`, "_blank", "noopener")
-    return
-  }
-  update({ incident: incident.id })
-}
-
-function closeDetail(open: boolean): void {
-  if (!open) update({ incident: "" })
-}
-
-/* Focus the drawer itself, not the first control: focusing the copy button used
-   to pop its tooltip over the incident title the moment the drawer opened. */
-function focusDrawer(event: Event): void {
-  event.preventDefault()
-  void nextTick(() => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')?.focus())
-}
-
-function onRowKeydown(event: KeyboardEvent, incident: Incident): void {
-  if (event.key === "Enter" || event.key === " ") {
-    event.preventDefault()
-    openIncident(incident)
-  }
-}
-
-// ---- keyboard ------------------------------------------------------------
-const selectedIndex = ref(-1)
-const shortcutsOpen = ref(false)
-
-function moveSelection(delta: number): void {
-  if (!filtered.value.length) return
-  const next = (selectedIndex.value + delta + filtered.value.length) % filtered.value.length
-  selectedIndex.value = next
-  void nextTick(() => {
-    document.querySelector<HTMLElement>(`[data-incident-row="${filtered.value[next]!.id}"]`)?.focus()
-  })
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && Boolean(target.closest("input, textarea, select, [contenteditable]"))
-}
-
-function onGlobalKeydown(event: KeyboardEvent): void {
-  if (event.metaKey || event.ctrlKey || event.altKey) return
-  if (isTypingTarget(event.target)) return
-  if (event.key === "/") {
-    event.preventDefault()
-    focusSearch()
-  } else if (event.key === "j" || event.key === "J") {
-    event.preventDefault()
-    moveSelection(1)
-  } else if (event.key === "k" || event.key === "K") {
-    event.preventDefault()
-    moveSelection(-1)
-  } else if (event.key === "?") {
-    event.preventDefault()
-    shortcutsOpen.value = true
-  } else if (event.key === "Escape") {
-    if (selected.value) update({ incident: "" })
-    else if (searchDraft.value) {
-      searchDraft.value = ""
-      update({ search: "" })
-    }
-  }
-}
-
-onMounted(() => window.addEventListener("keydown", onGlobalKeydown))
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onGlobalKeydown)
-  if (searchTimer) clearTimeout(searchTimer)
-})
-
-const shortcutGroups = [
+const headerNotes = [
   {
-    title: "Everywhere",
-    rows: [
-      { keys: "/", label: "Focus search" },
-      { keys: "?", label: "Show this sheet" },
-      { keys: "Esc", label: "Close the drawer or clear search" },
-    ],
+    lead: "What this surface is.",
+    body: "Incidents is a platform-tier preview. No incident response route is served, so every value is an illustrative fixture and the page issues no request.",
   },
   {
-    title: "This page",
-    rows: [
-      { keys: "j / k", label: "Move between incidents" },
-      { keys: "Enter", label: "Open the focused incident" },
-      { keys: "Space", label: "Open the focused incident" },
-    ],
+    lead: "Severity is the recorded value.",
+    body: "SEV-1…SEV-4 are shown as recorded. The band word (major/minor/info) is a label for scanning, never a replacement for the recorded severity.",
+  },
+  {
+    lead: "Timelines only contain recorded events.",
+    body: "An event that is absent is absent. The timeline does not infer acknowledgements or mitigations from state.",
   },
 ]
 
-
-const tiles = computed(() => [
-  {
-    label: "Open incidents",
-    value: String(summary.open),
-    helper: `${summary.sev1} SEV-1 · ${summary.sev2} SEV-2`,
-    tone: summary.sev1 ? ("critical" as const) : ("default" as const),
-  },
-  {
-    label: "Unacknowledged",
-    value: String(summary.unacknowledged),
-    helper: summary.unacknowledged ? "No owner has acknowledged" : "Every open incident is acknowledged",
-    tone: summary.unacknowledged ? ("warning" as const) : ("default" as const),
-  },
-  {
-    label: "Oldest open",
-    value: summary.oldest ? formatIncidentAge(summary.oldest.startedAt, null) : "—",
-    helper: summary.oldest ? summary.oldest.title : "No open incidents",
-    tone: "default" as const,
-  },
-  {
-    label: "Resolved",
-    value: String(summary.resolved),
-    helper: "In the 14-day preview window",
-    tone: "success" as const,
-  },
-])
-
-const aboutNotes = [
-  {
-    lead: "One queue, two windows.",
-    body: "The table defaults to open incidents. Resolved incidents stay in the same fixture set so age and resolution can be compared without inventing history.",
-  },
-  {
-    lead: "Severity is not status.",
-    body: "Severity says how bad it is (SEV-1…SEV-4). State says where the response is (investigating, identified, mitigating, monitoring, resolved).",
-  },
-  {
-    lead: "Impact is recorded, not guessed.",
-    body: "The impact summary is part of the incident record. When the contract lands, affected sessions and runs will join to Explore; this preview does not claim those joins.",
-  },
-]
+function retry(): void {
+  void preview.refresh()
+}
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
+  <div class="mx-auto flex w-full max-w-[120rem] min-w-0 flex-1 flex-col gap-4 pb-2">
     <ConsolePageHeader
       title="Incidents"
       state="illustrative"
-      :verdict="`Preview renders ${incidents.length} illustrative incidents. The incident object contract is not connected, so no live count, owner, or severity is claimed.`"
-      contract="operator.incidents.v1 [NEEDS-BACKEND]"
-      scope="org_demo_42 · all environments"
-      range="Open queue + 14-day resolved window"
-      coverage="0% live · illustrative only"
-      :notes="aboutNotes"
+      verdict="Platform-tier preview. No incident route is served; every value on this page is an illustrative fixture."
+      contract="operator.incidents.read.v1 [needs backend]"
+      scope="Platform · organization"
+      range="Illustrative window"
+      :coverage="observedAt ? `Fixture observed ${formatGovernStamp(observedAt)}` : 'Preview fixtures'"
+      :notes="headerNotes"
     >
-      <template #actions>
-        <GovernLockedAction label="Declare incident" :icon="Siren" variant="primary" />
-      </template>
-      <div
-        class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-4 text-fg-3"
-        role="group"
-        aria-label="Filter incidents by state and severity"
-      >
-        <button
-          type="button"
-          class="font-mono font-medium text-fg-2 tabular-nums underline-offset-2 hover:text-fg-1 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          @click="update({ view: 'open', severities: [] })"
-        >{{ openCount }} open</button>
-        <span class="text-fg-off" aria-hidden="true">·</span>
-        <button
-          v-for="(severity, index) in INCIDENT_SEVERITIES"
-          :key="severity"
-          type="button"
-          class="inline-flex items-center gap-1.5 underline-offset-2 hover:text-fg-1 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          :class="severityCounts[severity] ? 'text-fg-2' : 'text-fg-3'"
-          :aria-label="`Filter to ${severityCounts[severity]} open ${severity} incidents`"
-          @click="update({ view: 'open', severities: [severity] })"
-        >
-          <span class="size-1.5 rounded-full" :class="severityDot(severity)" aria-hidden="true" />
-          <span class="font-mono tabular-nums">{{ severityCounts[severity] }}</span>
-          {{ severity }}
-          <span v-if="index < INCIDENT_SEVERITIES.length - 1" class="sr-only">,</span>
-        </button>
-        <span class="text-fg-off" aria-hidden="true">·</span>
-        <button
-          type="button"
-          class="underline-offset-2 hover:text-fg-1 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          @click="update({ view: 'resolved', severities: [] })"
-        >{{ summary.resolved }} resolved</button>
-      </div>
+      <div class="text-sm text-fg-3">What is broken now, and who owns it?</div>
     </ConsolePageHeader>
 
-    <section class="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-label="Incident summary">
-      <GovernStatTile
-        v-for="tile in tiles"
-        :key="tile.label"
-        :label="tile.label"
-        :value="tile.value"
-        :helper="tile.helper"
-        :tone="tile.tone"
-      />
-    </section>
+    <IxVerdict
+      v-if="authStatus === 401"
+      tone="unavailable"
+      eyebrow="Live operator read"
+      title="An operator session is required to read incidents"
+      body="Sign in with a session that can read this organization. No fixture rows are substituted."
+      sign-in
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
 
-    <section class="overflow-hidden rounded-lg border border-line-subtle bg-surface">
-      <div class="flex flex-wrap items-center gap-2 border-b border-line-subtle px-3 py-2">
-        <div class="relative w-full min-w-0 sm:w-64">
-          <Search :size="13" :stroke-width="1.9" class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-3" aria-hidden="true" />
+    <IxVerdict
+      v-else-if="authStatus === 403"
+      tone="unavailable"
+      eyebrow="Live operator read"
+      title="This session cannot read incidents"
+      body="The signed-in session lacks the incident read grant."
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
+
+    <IxVerdict
+      v-else-if="unavailable"
+      tone="unavailable"
+      eyebrow="Preview read"
+      title="Incident list unavailable"
+      :body="`${preview.reason ?? 'The incident fixture did not resolve.'} Showing nothing rather than stale rows. Your filters are kept.`"
+      meta="operator.incidents.read.v1 · no route served · no request id (preview)"
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
+
+    <IxVerdict
+      v-else-if="partial"
+      tone="attention"
+      eyebrow="Degraded"
+      :title="preview.reason ?? 'Incident data is partial'"
+      body="Missing fields render as not exposed; no value is estimated."
+    />
+
+    <template v-else>
+      <IxKpiRow label="Incident counters" wrap>
+        <IxKpi label="Open" :value="formatGovernNumber(stats.open)" helper="not resolved" />
+        <IxKpi label="Unacknowledged" :value="formatGovernNumber(stats.unacknowledged)" helper="no acknowledgement" />
+        <IxKpi label="Major" :value="formatGovernNumber(stats.major)" helper="SEV-1 and SEV-2 open" />
+        <IxKpi label="Affected services" :value="formatGovernNumber(stats.affectedSurfaces)" helper="distinct, open" />
+        <IxKpi label="Resolved" :value="formatGovernNumber(stats.resolved)" helper="in the fixture" />
+      </IxKpiRow>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="flex h-8 min-w-64 flex-1 items-center gap-2 rounded-lg border border-line-strong bg-surface px-2.5">
+          <Search :size="15" :stroke-width="1.75" class="shrink-0 text-fg-3" aria-hidden="true" />
+          <span class="sr-only">Search incidents</span>
           <input
-            ref="searchInput"
-            :value="searchDraft"
             type="search"
-            placeholder="Search title, id, service, owner"
             aria-label="Search incidents"
-            class="ix-input h-8 pr-9 pl-8 text-xs"
+            class="min-w-0 flex-1 bg-transparent text-[0.84375rem] text-fg-1 placeholder:text-fg-3 focus:outline-none"
+            placeholder="Filter incidents by title, owner, service…"
+            :value="state.search"
             @input="onSearchInput(($event.target as HTMLInputElement).value)"
-            @keydown.enter.prevent="update({ search: searchDraft })"
           >
-          <span class="pointer-events-none absolute inset-y-0 right-2 flex items-center"><KeyHint>/</KeyHint></span>
-        </div>
+        </label>
 
-        <AgentMultiFilter
-          label="Severity"
-          :options="severityOptions"
-          :model-value="state.severities"
-          @update:model-value="update({ severities: $event as IncidentSeverity[] })"
-        />
-        <AgentMultiFilter
-          label="State"
-          :options="stateOptions"
-          :model-value="state.states"
-          @update:model-value="update({ states: $event as IncidentState[] })"
-        />
-        <AgentMultiFilter
-          label="Owner"
-          :options="ownerOptions"
-          :model-value="state.owners"
-          @update:model-value="update({ owners: $event })"
-        />
-
-        <GovernFilterSelect
-          label="Sort"
-          :model-value="state.sort"
-          :options="Object.entries(INCIDENT_SORT_LABELS).map(([value, label]) => ({ value, label }))"
-          @update:model-value="update({ sort: $event as IncidentSortKey, direction: INCIDENT_DEFAULT_SORT_DIRECTION[$event as IncidentSortKey] })"
-        />
-
-        <div class="inline-flex h-8 items-center rounded-full border border-line-subtle bg-surface-1 p-0.5" role="group" aria-label="Incident view">
+        <div class="inline-flex h-8 items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5" role="group" aria-label="Incident view">
           <button
-            v-for="view in INCIDENT_VIEWS"
+            v-for="view in viewTabs"
             :key="view"
             type="button"
-            class="inline-flex h-7 items-center rounded-full px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-            :class="state.view === view ? 'bg-raised text-fg-1 shadow-sm' : 'text-fg-3 hover:text-fg-1'"
+            class="inline-flex h-7 items-center rounded-md px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            :class="state.view === view ? 'bg-raised text-fg-1' : 'text-fg-3 hover:text-fg-1'"
             :aria-pressed="state.view === view"
             @click="update({ view: view as IncidentView })"
           >
@@ -440,258 +270,183 @@ const aboutNotes = [
           </button>
         </div>
 
-        <div class="ml-auto flex items-center gap-2 text-[0.6875rem] leading-4 text-fg-3">
-          <span class="font-mono tabular-nums">{{ filtered.length }} of {{ incidents.length }}</span>
-          <button
-            v-if="activeFilterCount"
-            type="button"
-            class="rounded px-1 text-xs font-medium text-fg-2 underline decoration-line-strong underline-offset-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-            @click="clearFilters"
-          >Clear filters</button>
-        </div>
+        <label class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2 text-xs text-fg-2">
+          <ArrowDownUp :size="12" :stroke-width="1.9" aria-hidden="true" />
+          <span class="sr-only">Sort incidents</span>
+          <select
+            class="cursor-pointer border-0 bg-transparent pr-1 text-xs text-fg-1 outline-none"
+            aria-label="Sort incidents"
+            :value="sortValue"
+            @change="onSort(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="key in INCIDENT_SORT_KEYS" :key="key" :value="`${key}:asc`">
+              {{ INCIDENT_SORT_LABELS[key] }} ↑
+            </option>
+            <option v-for="key in INCIDENT_SORT_KEYS" :key="`${key}:desc`" :value="`${key}:desc`">
+              {{ INCIDENT_SORT_LABELS[key] }} ↓
+            </option>
+          </select>
+        </label>
       </div>
 
-      <div class="overflow-x-auto">
-        <table class="ix-list-table min-w-[46rem]" aria-label="Incidents">
-          <thead>
-            <tr>
-              <th scope="col" class="w-24" :aria-sort="ariaSort('severity')">
-                <button type="button" class="ix-sort-button" @click="toggleSort('severity')">
-                  Severity
-                  <component :is="sortIcon('severity')" :size="10" :stroke-width="2" :class="state.sort === 'severity' ? 'text-fg-2' : 'text-fg-off'" aria-hidden="true" />
-                </button>
-              </th>
-              <th scope="col" :aria-sort="ariaSort('title')">
-                <button type="button" class="ix-sort-button" @click="toggleSort('title')">
-                  Incident
-                  <component :is="sortIcon('title')" :size="10" :stroke-width="2" :class="state.sort === 'title' ? 'text-fg-2' : 'text-fg-off'" aria-hidden="true" />
-                </button>
-              </th>
-              <th scope="col" class="hidden w-36 md:table-cell">Owner</th>
-              <th scope="col" class="w-20" :aria-sort="ariaSort('started')">
-                <button type="button" class="ix-sort-button" @click="toggleSort('started')">
-                  Age
-                  <component :is="sortIcon('started')" :size="10" :stroke-width="2" :class="state.sort === 'started' ? 'text-fg-2' : 'text-fg-off'" aria-hidden="true" />
-                </button>
-              </th>
-              <th scope="col" class="hidden w-44 lg:table-cell">Impact</th>
-              <th scope="col" class="w-32">State</th>
-              <th scope="col" class="hidden w-28 text-right xl:table-cell" :aria-sort="ariaSort('updated')">
-                <button type="button" class="ix-sort-button ml-auto flex-row-reverse" @click="toggleSort('updated')">
-                  Updated
-                  <component :is="sortIcon('updated')" :size="10" :stroke-width="2" :class="state.sort === 'updated' ? 'text-fg-2' : 'text-fg-off'" aria-hidden="true" />
-                </button>
-              </th>
-              <th scope="col" class="w-10"><span class="sr-only">Open</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="incident in filtered"
-              :key="incident.id"
-              :data-incident-row="incident.id"
-              :data-edge="edgeFor(incident)"
-              :data-selected="state.incident === incident.id"
-              tabindex="0"
-              :aria-label="`Open ${incident.id}: ${incident.title}`"
-              @click="openIncident(incident, $event)"
-              @keydown="onRowKeydown($event, incident)"
-            >
-              <td>
-                <span class="inline-flex h-5.5 items-center gap-1.5 rounded-full border px-2 font-mono text-[0.6875rem] leading-none font-medium whitespace-nowrap tabular-nums" :class="severityTone(incident.severity)">
-                  <span class="size-1.5 rounded-full" :class="severityDot(incident.severity)" aria-hidden="true" />
-                  {{ incident.severity }}
-                </span>
-              </td>
-              <td>
-                <div class="min-w-0">
-                  <p class="truncate text-[0.8125rem] leading-5 font-medium text-fg-1">{{ incident.title }}</p>
-                  <p class="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[0.6875rem] leading-4 text-fg-3">
-                    <span>{{ incident.id }}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{{ incident.service }}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{{ incident.env }}</span>
-                  </p>
-                </div>
-              </td>
-              <td class="hidden md:table-cell">
-                <span v-if="incident.owner" class="flex items-center gap-1.5 text-xs text-fg-2">
-                  <UserRound :size="12" :stroke-width="1.8" class="shrink-0 text-fg-3" aria-hidden="true" />
-                  {{ incident.owner }}
-                </span>
-                <span v-else class="inline-flex items-center gap-1.5 text-xs text-warn">
-                  <CircleAlert :size="12" :stroke-width="1.9" aria-hidden="true" />
-                  Unassigned
-                </span>
-              </td>
-              <td class="font-mono text-xs text-fg-2 tabular-nums" :title="formatGovernStamp(incident.startedAt)">{{ ageOf(incident) }}</td>
-              <td class="hidden lg:table-cell">
-                <span class="text-xs" :class="incident.impact === 'none' ? 'text-fg-3' : incident.impact === 'partial' ? 'text-crit' : 'text-fg-2'">
-                  {{ incident.impactSummary }}
-                </span>
-              </td>
-              <td>
-                <span class="inline-flex h-5.5 items-center gap-1.5 rounded-full border px-2 text-[0.6875rem] leading-none font-medium whitespace-nowrap" :class="stateConfig[incident.state].tone">
-                  <component :is="stateConfig[incident.state].icon" :size="11" :stroke-width="2" aria-hidden="true" />
-                  {{ INCIDENT_STATE_LABELS[incident.state] }}
-                </span>
-              </td>
-              <td class="hidden text-right text-xs text-fg-3 xl:table-cell" :title="formatGovernStamp(incident.updatedAt)">
-                {{ lastUpdate(incident) }}
-              </td>
-              <td>
-                <ChevronRight :size="14" :stroke-width="1.8" class="text-fg-off" aria-hidden="true" />
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[300px_minmax(0,1.35fr)_minmax(0,1fr)]">
+        <IxFacetPanel
+          class="min-w-0"
+          :facets="facets"
+          :local-count="data.length"
+          local-note="Filtered locally · illustrative fixture"
+          @toggle="onFacetToggle"
+          @clear="clearFilters"
+        />
 
-      <GovernEmptyState
-        v-if="!filtered.length"
-        title="No incidents match this view"
-        reason="Adjust the severity, state, or owner filters, or switch back to the open queue."
-        action-label="Clear filters"
-        class="m-3"
-        @action="clearFilters"
-      />
+        <IxPanel title="Incidents" :sub="`${stats.open} open`" flush class="min-w-0">
+          <template #actions>
+            <IxChip mono dashed>Preview · fixtures</IxChip>
+          </template>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-4 py-2 text-[0.6875rem] leading-4 text-fg-3">
-        <span class="inline-flex items-center gap-1.5">
-          <Clock :size="12" :stroke-width="1.8" aria-hidden="true" />
-          Ages are relative to the fixture clock; open the drawer for absolute UTC.
-        </span>
-        <span class="font-mono">Read-only · incident writes need a contract</span>
-      </div>
-    </section>
-
-    <Sheet :open="detailOpen" @update:open="closeDetail">
-      <SheetContent side="right" tabindex="-1" class="w-[min(38rem,100vw)] overflow-y-auto focus:outline-none sm:!max-w-[38rem]" @open-auto-focus="focusDrawer">
-        <template v-if="selected">
-          <SheetHeader class="gap-2 border-b border-line-subtle pr-12 pb-3">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="inline-flex h-5.5 items-center gap-1.5 rounded-full border px-2 font-mono text-[0.6875rem] leading-none font-medium whitespace-nowrap tabular-nums" :class="severityTone(selected.severity)">
-                <span class="size-1.5 rounded-full" :class="severityDot(selected.severity)" aria-hidden="true" />
-                {{ selected.severity }}
-              </span>
-              <span class="inline-flex h-5.5 items-center gap-1.5 rounded-full border px-2 text-[0.6875rem] leading-none font-medium" :class="stateConfig[selected.state].tone">
-                <component :is="stateConfig[selected.state].icon" :size="11" :stroke-width="2" aria-hidden="true" />
-                {{ INCIDENT_STATE_LABELS[selected.state] }}
-              </span>
-              <GovernCopyId :id="selected.id" label="Incident ID" />
-            </div>
-            <SheetTitle class="text-lg leading-6 text-pretty">{{ selected.title }}</SheetTitle>
-            <SheetDescription class="flex flex-wrap items-center gap-x-1.5 text-xs leading-4 text-fg-3">
-              <span>{{ selected.service }}</span>
-              <span aria-hidden="true">·</span>
-              <span>{{ selected.env }}</span>
-              <span aria-hidden="true">·</span>
-              <span>opened {{ formatGovernRelative(selected.startedAt, GOVERN_NOW) }}</span>
-            </SheetDescription>
-          </SheetHeader>
-
-          <div class="mt-4 space-y-4">
-            <section class="rounded-lg border border-line-subtle bg-surface px-4 py-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p class="text-[0.6875rem] text-fg-3">Impact</p>
-                  <p class="mt-0.5 text-sm font-medium" :class="selected.impact === 'none' ? 'text-fg-2' : selected.impact === 'partial' ? 'text-crit' : 'text-warn'">
-                    {{ selected.impactSummary }}
-                  </p>
-                </div>
-                <p class="font-mono text-xs text-fg-3" :title="formatGovernStamp(selected.updatedAt)">
-                  updated {{ formatGovernRelative(selected.updatedAt, GOVERN_NOW) }}
-                </p>
-              </div>
-              <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line-subtle pt-3 text-xs sm:grid-cols-3">
-                <div>
-                  <dt class="text-fg-3">Owner</dt>
-                  <dd class="mt-0.5 text-fg-1">{{ selected.owner ?? "Unassigned" }}</dd>
-                </div>
-                <div>
-                  <dt class="text-fg-3">Sessions</dt>
-                  <dd class="mt-0.5 font-mono text-fg-1 tabular-nums">{{ selected.affectedSessions ?? "—" }}</dd>
-                </div>
-                <div>
-                  <dt class="text-fg-3">Runs</dt>
-                  <dd class="mt-0.5 font-mono text-fg-1 tabular-nums">{{ selected.affectedRuns ?? "—" }}</dd>
-                </div>
-              </dl>
-            </section>
-
-            <section>
-              <h3 class="text-xs font-semibold text-fg-1">Timestamps</h3>
-              <dl class="mt-2 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-surface text-xs">
-                <div v-for="row in [
-                  { label: 'Started', value: selected.startedAt },
-                  { label: 'Detected', value: selected.detectedAt },
-                  { label: 'Acknowledged', value: selected.acknowledgedAt },
-                  { label: 'Mitigated', value: selected.mitigatedAt },
-                  { label: 'Resolved', value: selected.resolvedAt },
-                ]" :key="row.label" class="flex items-center justify-between gap-3 px-4 py-2">
-                  <dt class="text-fg-3">{{ row.label }}</dt>
-                  <dd class="font-mono text-fg-2" :class="!row.value && 'text-fg-off'">{{ row.value ? formatGovernStamp(row.value) : "—" }}</dd>
-                </div>
-              </dl>
-            </section>
-
-            <section>
-              <h3 class="text-xs font-semibold text-fg-1">Response timeline</h3>
-              <ol class="mt-2 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-surface">
-                <li v-for="event in selected.timeline" :key="`${event.at}-${event.action}`" class="flex gap-3 px-4 py-2.5">
-                  <span class="mt-1.5 size-1.5 shrink-0 rounded-full bg-line-strong" aria-hidden="true" />
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-baseline justify-between gap-x-2">
-                      <p class="text-xs font-medium text-fg-1">{{ event.action }}</p>
-                      <p class="font-mono text-[0.625rem] text-fg-3">{{ formatGovernStamp(event.at) }}</p>
-                    </div>
-                    <p v-if="event.detail" class="mt-0.5 text-xs leading-5 text-fg-3">{{ event.detail }}</p>
-                    <p class="mt-0.5 text-[0.6875rem] text-fg-3">{{ event.actor }}</p>
-                  </div>
-                </li>
-              </ol>
-            </section>
-
-            <section v-if="selected.responders.length">
-              <h3 class="text-xs font-semibold text-fg-1">Responders</h3>
-              <ul class="mt-2 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-surface">
-                <li v-for="responder in selected.responders" :key="responder.name" class="flex items-center justify-between gap-3 px-4 py-2 text-xs">
-                  <span class="text-fg-2">{{ responder.name }}</span>
-                  <span class="font-mono text-[0.6875rem] text-fg-3">{{ responder.role }}</span>
-                </li>
-              </ul>
-            </section>
-
-            <section v-if="selected.related.length">
-              <h3 class="text-xs font-semibold text-fg-1">Related evidence</h3>
-              <ul class="mt-2 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-surface">
-                <li v-for="item in selected.related" :key="item.label" class="flex items-center justify-between gap-3 px-4 py-2.5">
-                  <div class="min-w-0">
-                    <p class="text-xs font-medium text-fg-1">{{ item.label }}</p>
-                    <p class="mt-0.5 text-[0.6875rem] text-fg-3">{{ item.detail }}</p>
-                  </div>
-                  <NuxtLink :to="item.href" class="ix-link shrink-0 text-[0.6875rem]">Open</NuxtLink>
-                </li>
-              </ul>
-            </section>
-
-            <section class="rounded-lg border border-line-subtle bg-surface-2 px-4 py-3">
-              <p class="text-xs font-medium text-fg-1">Actions stay visible</p>
-              <p class="mt-0.5 text-[0.6875rem] leading-4 text-fg-3">
-                Acknowledge, escalate, and resolve need the incident write contract. This console never hides where an action will live.
+          <div v-if="rows.length === 0" class="p-4">
+            <div class="rounded-lg border border-line-subtle bg-surface px-4 py-6" role="status">
+              <h3 class="text-sm font-semibold text-fg-1">No incidents match these filters</h3>
+              <p class="mt-1 max-w-prose text-xs leading-5 text-fg-2">
+                The search and facets exclude every recorded incident. Clear the filters to see the full list.
               </p>
-              <div class="mt-2 flex flex-wrap gap-1.5">
-                <GovernLockedAction label="Acknowledge" :icon="Eye" size="sm" />
-                <GovernLockedAction label="Escalate" :icon="Siren" size="sm" />
-                <GovernLockedAction label="Resolve" :icon="CircleDot" size="sm" />
-              </div>
-            </section>
+              <button type="button" class="ix-button-secondary mt-3 h-8 px-3 text-xs" @click="clearFilters">
+                Clear filters
+              </button>
+            </div>
           </div>
-        </template>
-      </SheetContent>
-    </Sheet>
 
-    <GovernShortcutsDialog v-model:open="shortcutsOpen" :groups="shortcutGroups" />
+          <div v-else class="min-w-0 overflow-x-auto" role="region" aria-label="Incidents table" tabindex="0">
+            <table class="w-full min-w-[48rem] border-collapse text-[0.84375rem]" aria-label="Incidents">
+              <caption class="sr-only">
+                Incidents with severity, state, affected service, owner and opened time. Severity is the recorded
+                SEV-n; the band word is a scanning label.
+              </caption>
+              <thead>
+                <tr class="border-b border-line">
+                  <th scope="col" class="h-8 w-6 px-3"><span class="sr-only">Status</span></th>
+                  <th scope="col" class="h-8 px-3 text-left text-xs font-medium text-fg-3">Incident</th>
+                  <th scope="col" class="h-8 w-[6.5rem] px-3 text-left text-xs font-medium text-fg-3">Severity</th>
+                  <th scope="col" class="h-8 w-[8rem] px-3 text-left text-xs font-medium text-fg-3">Affected</th>
+                  <th scope="col" class="h-8 w-[7.5rem] px-3 text-left text-xs font-medium text-fg-3">Owner</th>
+                  <th scope="col" class="h-8 w-[12rem] px-3 text-left text-xs font-medium text-fg-3">Opened</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template v-if="preview.pending">
+                  <tr v-for="index in 6" :key="`skeleton-${index}`" aria-hidden="true" class="border-b border-line-subtle">
+                    <td colspan="6" class="px-3 py-3">
+                      <span class="block h-3 w-1/3 animate-pulse rounded bg-raised" />
+                      <span class="mt-1.5 block h-2.5 w-1/5 animate-pulse rounded bg-raised" />
+                    </td>
+                  </tr>
+                </template>
+                <tr
+                  v-for="incident in preview.pending ? [] : rows"
+                  :key="incident.id"
+                  :aria-label="`Open ${incident.title}`"
+                  :data-selected="selectedId === incident.id ? 'true' : undefined"
+                  class="cursor-pointer border-b border-line-subtle transition-colors last:border-b-0 hover:bg-raised/40 data-[selected=true]:bg-raised"
+                  @click="select(incident)"
+                >
+                  <td class="px-3 py-2">
+                    <span
+                      class="block size-2 rounded-full"
+                      :class="{
+                        'bg-crit': incidentSeverityTone(incident.severity) === 'crit' && incident.state !== 'resolved',
+                        'bg-warn': incidentSeverityTone(incident.severity) === 'warn' && incident.state !== 'resolved',
+                        'bg-fg-off': incident.state === 'resolved' || incidentSeverityTone(incident.severity) === 'neutral',
+                      }"
+                      :title="`${incident.severity} · ${INCIDENT_STATE_LABELS[incident.state]}`"
+                      role="img"
+                      :aria-label="`${incident.severity}, ${INCIDENT_STATE_LABELS[incident.state]}`"
+                    />
+                  </td>
+                  <td class="px-3 py-2">
+                    <span class="flex min-w-0 items-center gap-2">
+                      <span class="truncate text-[0.8125rem] font-medium" :class="incident.state === 'resolved' ? 'text-fg-2' : 'text-fg-1'">
+                        {{ incident.title }}
+                      </span>
+                      <IxBadge :tone="incidentStateTone(incident.state)">{{ INCIDENT_STATE_LABELS[incident.state] }}</IxBadge>
+                    </span>
+                    <span class="mt-0.5 block truncate text-[0.625rem] text-fg-3">
+                      {{ incident.id }} · {{ incident.impactSummary }}
+                    </span>
+                  </td>
+                  <td class="px-3 py-2">
+                    <span class="inline-flex items-center gap-1.5">
+                      <IxBadge :tone="incidentSeverityTone(incident.severity)">{{ incident.severity }}</IxBadge>
+                      <span class="text-[0.625rem] text-fg-3">{{ INCIDENT_BAND_LABELS[incidentSeverityBand(incident.severity)] }}</span>
+                    </span>
+                  </td>
+                  <td class="px-3 py-2">
+                    <span class="block truncate text-xs text-fg-2">{{ incidentAffected(incident).join(", ") }}</span>
+                  </td>
+                  <td class="px-3 py-2">
+                    <span v-if="incident.owner" class="truncate text-xs text-fg-2">{{ incident.owner }}</span>
+                    <span v-else class="text-xs text-warn">unassigned</span>
+                  </td>
+                  <td class="px-3 py-2">
+                    <span class="block font-mono text-xs whitespace-nowrap text-fg-3">{{ incidentOpenedLabel(incident) }}</span>
+                    <span
+                      class="mt-0.5 block truncate text-[0.625rem] text-fg-3"
+                      :title="`${formatGovernStamp(incident.startedAt)} → ${incident.resolvedAt ? formatGovernStamp(incident.resolvedAt) : 'not resolved'}`"
+                    >
+                      {{ windowLine(incident) }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </IxPanel>
+
+        <IxPanel
+          :title="selected ? selected.title : 'Timeline'"
+          sub="timeline"
+          :heading-level="3"
+          class="min-w-0"
+        >
+          <template #actions>
+            <IxChip mono dashed>Preview · fixtures</IxChip>
+          </template>
+
+          <template v-if="selected">
+            <IxKv class="mb-3" :items="windowRows(selected)" label="Incident window" />
+
+            <ol v-if="timeline.length" class="flex flex-col" aria-label="Incident timeline">
+              <li
+                v-for="event in timeline"
+                :key="`${event.at}-${event.action}`"
+                class="flex gap-3 border-t border-line-subtle py-2 first:border-t-0"
+              >
+                <span class="w-10 shrink-0 font-mono text-[0.6875rem] text-fg-3" :title="event.stamp">{{ event.clock }}</span>
+                <span class="min-w-0">
+                  <span class="block text-xs font-medium text-fg-1">{{ event.action }}</span>
+                  <span v-if="event.detail" class="mt-0.5 block text-xs leading-5 text-fg-2">{{ event.detail }}</span>
+                  <span class="mt-0.5 block text-[0.625rem] text-fg-3">{{ event.actor }}</span>
+                </span>
+              </li>
+            </ol>
+            <p v-else class="text-xs leading-5 text-fg-3">No timeline event was recorded for this incident.</p>
+
+            <div v-if="selected.affectedSessions === null || selected.affectedRuns === null" class="mt-3">
+              <IxNotExposed
+                label="Affected counts"
+                reason="the incident fixture records no affected session or run count for this row"
+                source="operator.incidents.read.v1.impact"
+              />
+            </div>
+          </template>
+          <p v-else class="text-xs leading-5 text-fg-3">Select an incident to read its timeline.</p>
+        </IxPanel>
+      </div>
+
+      <IxNotExposed
+        label="Live incident feed"
+        reason="no operator route is served for this surface yet"
+        source="operator.incidents.read.v1"
+      />
+    </template>
   </div>
 </template>
