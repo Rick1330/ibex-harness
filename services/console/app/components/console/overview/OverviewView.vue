@@ -2,25 +2,23 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
-import CompositionBar from "@/components/console/CompositionBar.vue"
-import MiniBarChart from "@/components/console/MiniBarChart.vue"
-import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
-import GovernStatTile from "@/components/console/govern/primitives/GovernStatTile.vue"
+import IxKpi from "@/components/ix/IxKpi.vue"
+import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
-import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
+import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import OverviewAttentionPanel from "./OverviewAttentionPanel.vue"
+import OverviewCapturePanel from "./OverviewCapturePanel.vue"
+import OverviewChangePanel from "./OverviewChangePanel.vue"
+import OverviewLatencyPanel from "./OverviewLatencyPanel.vue"
+import OverviewRunsErrorsPanel from "./OverviewRunsErrorsPanel.vue"
 import OverviewRunsPanel from "./OverviewRunsPanel.vue"
 import OverviewSourcesPanel from "./OverviewSourcesPanel.vue"
-import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { useConsoleDemo } from "@/composables/useConsoleDemo"
-import { formatGovernClock, formatGovernStamp } from "@/lib/govern-format"
+import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
+import { useOperatorAgents, useOperatorContext, useOperatorOverview, usePlatformHealth, useTraceList } from "@/composables/useOperatorData"
 import { DEMO_CONTEXT, DEMO_OVERVIEW, DEMO_PLATFORM_HEALTH, DEMO_TRACE_LIST } from "@/lib/console-demo"
-import {
-  OVERVIEW_TAB_LABELS,
-  overviewHref,
-  type OverviewState,
-  type OverviewTab,
-} from "@/lib/govern-query"
+import { formatGovernStamp } from "@/lib/govern-format"
+import { useProposedRunSeries } from "@/lib/run-series"
 import { isOperatorAuthError, operatorAuthStatus, operatorFailureDetail } from "@/lib/operator-error"
 import {
   OVERVIEW_CONTRACT,
@@ -28,32 +26,54 @@ import {
   OVERVIEW_RUNS_LIMIT,
   buildOverviewAttention,
   buildOverviewSources,
+  overviewCaptureBands,
+  overviewKpis,
+  overviewLatency,
+  overviewRunRows,
   overviewStaleness,
-  overviewTiles,
   overviewVerdict,
-  type OverviewFlags,
 } from "@/lib/overview-view"
 
-const props = defineProps<{ state: OverviewState }>()
-const emit = defineEmits<{ update: [state: OverviewState] }>()
+/**
+ * Overview (board 11).
+ *
+ * Five live reads and one proposed contract:
+ *
+ * - `operator.context.v1`, `operator.overview.v1`, `operator.platform.health.v1`
+ *   and `operator.trace-list.v1` are read live through the shell's composables;
+ * - `operator.agents.v1` is read for the Agent column join, because a trace row
+ *   carries an agent id and no name;
+ * - the two charts need bucketed run and latency series, which no contract
+ *   serves. They go through the seam as the proposed timeseries contract and are
+ *   labelled wherever they appear; the panels name `operator.timeseries.read`.
+ *
+ * Every other figure is a field a read returned or a statistic of the rows this
+ * page read, scoped in words. A failed read renders its own state: no figure is
+ * carried over from an earlier visit and no preview fixture is substituted for a
+ * refused one.
+ */
+const AGENT_PAGE_QUERY = new URLSearchParams({ limit: "100" })
 
 const contextState = useOperatorContext()
 const overviewState = useOperatorOverview()
 const healthState = usePlatformHealth()
 const tracesState = useTraceList(new URLSearchParams(`limit=${OVERVIEW_RUNS_LIMIT}`))
+const agentsState = useOperatorAgents(() => AGENT_PAGE_QUERY)
 
 const demo = useConsoleDemo()
-const context = computed(() => contextState.data.value ?? (demo.value ? DEMO_CONTEXT : null))
-const overview = computed(() => overviewState.data.value ?? (demo.value ? DEMO_OVERVIEW : null))
-const health = computed(() => healthState.data.value ?? (demo.value ? DEMO_PLATFORM_HEALTH : null))
-const traces = computed(() => tracesState.data.value ?? (demo.value ? DEMO_TRACE_LIST : null))
+
+const overview = computed(() => overviewState.data.value ?? (demoActive.value ? DEMO_OVERVIEW : null))
+const health = computed(() => healthState.data.value ?? (demoActive.value ? DEMO_PLATFORM_HEALTH : null))
+const traces = computed(() => tracesState.data.value ?? (demoActive.value ? DEMO_TRACE_LIST : null))
+const context = computed(() => contextState.data.value ?? (demoActive.value ? DEMO_CONTEXT : null))
+const agents = computed(() => agentsState.data.value?.data ?? [])
+
+/** Demo fixtures only fill a gap the live read left; a production build never enables them. */
 const demoActive = computed(
   () => demo.value && (!overviewState.data.value || !healthState.data.value || !tracesState.data.value),
 )
 
-const refreshing = ref(false)
-
-/* The page reads live data, so ages are measured against a clock the page owns and re-ticks. */
+/* The page reads live data, so ages are measured against a clock the page owns. */
 const nowMs = ref<number | null>(null)
 let clock: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
@@ -66,15 +86,30 @@ onBeforeUnmount(() => {
   if (clock) clearInterval(clock)
 })
 
+const refreshing = ref(false)
+
+const overviewLoading = computed(
+  () => !overview.value && !demoActive.value && !overviewState.error.value && overviewState.status.value === "pending",
+)
+const healthLoading = computed(
+  () => !health.value && !demoActive.value && !healthState.error.value && healthState.status.value === "pending",
+)
+const tracesLoading = computed(
+  () => !traces.value && !demoActive.value && !tracesState.error.value && tracesState.status.value === "pending",
+)
+const agentsLoading = computed(
+  () => !agentsState.data.value && !demoActive.value && !agentsState.error.value && agentsState.status.value === "pending",
+)
+
+const tracesAuth = computed(() => operatorAuthStatus(tracesState.error.value))
+const tracesFailed = computed(() => !demoActive.value && Boolean(tracesState.error.value))
+const agentsFailed = computed(() => !demoActive.value && Boolean(agentsState.error.value))
+const agentAuth = computed(() => operatorAuthStatus(agentsState.error.value))
+
 /**
- * The page verdict refuses only when a read the whole screen rests on was
- * refused: the organization snapshot, the session context or platform health.
- *
- * The trace read is deliberately not part of this. It feeds one panel, and the
- * other reads on the same screen are still readable with this session, so a
- * page-level refusal would hide data the operator can legitimately see — and a
- * 403 there is not a session problem at all. The runs panel carries that
- * refusal and its remedy instead (see `OverviewRunsPanel`).
+ * A page-level refusal is shown only when a read the whole screen rests on was
+ * refused. The trace read feeds two panels; the other reads on the same screen
+ * are still readable with this session, so those panels carry their own refusal.
  */
 const authIssue = computed(
   () =>
@@ -83,25 +118,8 @@ const authIssue = computed(
       isOperatorAuthError(contextState.error.value) ||
       isOperatorAuthError(healthState.error.value)),
 )
-const loading = computed(() => !overview.value && !demoActive.value && !overviewState.error.value && overviewState.status.value === "pending")
-const healthLoading = computed(() => !health.value && !demoActive.value && !healthState.error.value && healthState.status.value === "pending")
-const tracesLoading = computed(() => !traces.value && !demoActive.value && !tracesState.error.value && tracesState.status.value === "pending")
-
-const failureDetail = computed(() =>
-  !demoActive.value && overviewState.error.value && !authIssue.value ? operatorFailureDetail(overviewState.error.value) : null,
-)
 
 const staleness = computed(() => overviewStaleness(health.value?.observed_at ?? null, nowMs.value))
-
-/**
- * The platform snapshot's own read time, which the relative age beside it cannot
- * carry. The header's `Observed` value is the newest of four reads, so it is not
- * a substitute: health read at 10:00 with traces read at 10:05 reports 10:05.
- *
- * Null when no snapshot was read, so the Health value renders without a stamp
- * rather than with the formatter's "Not recorded" placeholder.
- */
-const healthStamp = computed(() => (health.value ? formatGovernStamp(health.value.observed_at) : null))
 
 const issues = computed(() =>
   buildOverviewAttention({
@@ -109,20 +127,23 @@ const issues = computed(() =>
     traces: traces.value,
     staleness: staleness.value,
     healthFailed: !demoActive.value && Boolean(healthState.error.value),
-    tracesFailed: !demoActive.value && Boolean(tracesState.error.value),
+    tracesFailed: tracesFailed.value,
   }),
 )
 
-const flags = computed<OverviewFlags>(() => ({
-  hasOverview: Boolean(overview.value),
-  hasHealth: Boolean(health.value),
-  hasTraces: Boolean(traces.value),
-  authIssue: authIssue.value,
-  loading: loading.value || healthLoading.value,
-}))
-
 const verdict = computed(() =>
-  overviewVerdict({ flags: flags.value, issues: issues.value, health: health.value, staleness: staleness.value }),
+  overviewVerdict({
+    flags: {
+      hasOverview: Boolean(overview.value),
+      hasHealth: Boolean(health.value),
+      hasTraces: Boolean(traces.value),
+      authIssue: authIssue.value,
+      loading: overviewLoading.value || healthLoading.value,
+    },
+    issues: issues.value,
+    health: health.value,
+    staleness: staleness.value,
+  }),
 )
 
 const verdictTone = computed(() => {
@@ -131,42 +152,26 @@ const verdictTone = computed(() => {
   return "unknown" as const
 })
 
-const tiles = computed(() => overviewTiles({ overview: overview.value, health: health.value, traces: traces.value }))
-
-const runSegments = computed(() => {
-  const items = traces.value?.items ?? []
-  const ok = items.filter((trace) => trace.status === "ok").length
-  return [
-    { label: "OK", value: ok, color: "bg-s1" },
-    { label: "Error", value: items.length - ok, color: "bg-crit" },
-  ]
+const verdictBody = computed(() => {
+  const parts: string[] = []
+  if (demoActive.value) {
+    parts.push(
+      "Illustrative development data: the operator API is not connected in this environment, so no live claim is made.",
+    )
+  }
+  if (verdict.value.caveat) parts.push(verdict.value.caveat)
+  const lead = issues.value[0]
+  if (lead) parts.push(`${lead.title}. ${lead.detail}`)
+  return parts.join(" ")
 })
 
-const dependencySegments = computed(() => {
-  const values = Object.values(health.value?.dependency_health ?? {})
-  return [
-    { label: "Ok", value: values.filter((value) => value === "ok").length, color: "bg-s1" },
-    { label: "Degraded", value: values.filter((value) => value === "degraded").length, color: "bg-warn" },
-    { label: "Unavailable", value: values.filter((value) => value === "unavailable").length, color: "bg-crit" },
-  ]
-})
+const kpis = computed(() => overviewKpis({ overview: overview.value, health: health.value, traces: traces.value }))
+const latency = computed(() => overviewLatency(traces.value))
+const captureBands = computed(() => overviewCaptureBands(traces.value))
+const runRows = computed(() => overviewRunRows(traces.value, agents.value))
+const runCount = computed(() => traces.value?.returned_count ?? 0)
 
-const orderedRuns = computed(() =>
-  [...(traces.value?.items ?? [])]
-    .sort((left, right) => Date.parse(left.started_at) - Date.parse(right.started_at))
-    .slice(-8),
-)
-const runDurations = computed(() => orderedRuns.value.map((trace) => trace.duration_ms ?? 0))
-const runDurationLabels = computed(() => orderedRuns.value.map((trace) => formatGovernClock(trace.started_at)))
-
-const agentSegments = computed(() => {
-  const total = overview.value?.counts.agents ?? 0
-  const active = overview.value?.counts.active_agents ?? 0
-  return [
-    { label: "Active", value: active, color: "bg-s1" },
-    { label: "Inactive", value: Math.max(0, total - active), color: "bg-fg-off" },
-  ]
-})
+const series = useProposedRunSeries({ cacheKey: "overview-runs-series", surfaceKey: "overview" })
 
 const sources = computed(() =>
   buildOverviewSources({
@@ -174,118 +179,90 @@ const sources = computed(() =>
     overview: overview.value,
     health: health.value,
     traces: traces.value,
+    agents: agents.value,
     healthFailed: !demoActive.value && Boolean(healthState.error.value),
-    tracesFailed: !demoActive.value && Boolean(tracesState.error.value),
-    loading: loading.value || healthLoading.value || tracesLoading.value,
+    tracesFailed: tracesFailed.value,
+    agentsFailed: agentsFailed.value,
+    loading: overviewLoading.value || healthLoading.value || tracesLoading.value || agentsLoading.value,
   }),
 )
 
-const settled = computed(() => !loading.value && !healthLoading.value && !tracesLoading.value)
-
-// The read stamp is the header's Observed value; only the absence case still needs a visible line.
-const snapshotLabel = computed(() =>
-  health.value ? "" : "No platform snapshot has been read on this visit, so no finding is claimed.",
+const settled = computed(
+  () => !(overviewLoading.value || healthLoading.value || tracesLoading.value || agentsLoading.value),
 )
 
-const tabs = [
-  { id: "attention", label: OVERVIEW_TAB_LABELS.attention },
-  { id: "runs", label: OVERVIEW_TAB_LABELS.runs },
-  { id: "sources", label: OVERVIEW_TAB_LABELS.sources },
-]
+const healthStamp = computed(() => (health.value ? formatGovernStamp(health.value.observed_at) : null))
 
-const badges = computed<Record<string, string>>(() => ({
-  attention: String(issues.value.length),
-  runs: traces.value ? String(traces.value.items.length) : "—",
-  sources: `${sources.value.filter((source) => source.state === "ok").length}/${sources.value.length}`,
-}))
+const observedAt = computed(() => {
+  const stamps = [health.value?.observed_at, overview.value?.observed_at, context.value?.observed_at, traces.value?.observed_at].filter(
+    (stamp): stamp is string => Boolean(stamp),
+  )
+  if (!stamps.length) return null
+  return stamps.reduce((newest, stamp) => (Date.parse(stamp) > Date.parse(newest) ? stamp : newest))
+})
 
 const headerState = computed<"live" | "partial" | "illustrative">(() =>
   demoActive.value ? "illustrative" : overview.value && health.value && !authIssue.value ? "live" : "partial",
 )
-const observedAt = computed(() => {
-  const stamps = [
-    health.value?.observed_at,
-    overview.value?.observed_at,
-    context.value?.observed_at,
-    traces.value?.observed_at,
-  ].filter((stamp): stamp is string => Boolean(stamp))
-  if (!stamps.length) return null
-  return stamps.reduce((newest, stamp) => (Date.parse(stamp) > Date.parse(newest) ? stamp : newest))
-})
+
+/**
+ * The scope line states the tenant the read was scoped to, not its display name:
+ * the name and slug ride in the status line below the title, where a reader looks
+ * for them, and a second copy in the About disclosure would read as two claims.
+ */
 const scopeText = computed(() => {
   const slug = overview.value?.org_slug ?? context.value?.org_slug
   if (demoActive.value) return slug ? `${slug} · illustrative development read` : "Illustrative development read"
   return slug ? `${slug} · tenant-scoped read` : "Organization not verified"
 })
-const rangeText = computed(() =>
+
+const windowLabel = computed(() =>
   traces.value
-    ? `One read per load · newest ${OVERVIEW_RUNS_LIMIT} runs · server window ${formatGovernStamp(traces.value.query_start)} → ${formatGovernStamp(traces.value.query_end)}`
-    : `One read per load · newest ${OVERVIEW_RUNS_LIMIT} runs · no window observed`,
+    ? `Query window ${formatGovernStamp(traces.value.query_start)} → ${formatGovernStamp(traces.value.query_end)}.`
+    : "No run window was read.",
 )
 
+/** What the About popover says the page is resting on. */
 const headerVerdict = computed(() => {
   if (demoActive.value) {
-    return "Illustrative development data. The operator API is not connected in this environment, so this page is showing recorded design fixtures. It is not a live organization read and makes no production claim."
+    return "Illustrative development read. The operator API is not connected in this environment, so this page is showing recorded design fixtures and makes no production claim."
   }
-  if (failureDetail.value) {
-    return `${verdict.value.text} ${failureDetail.value} No preview or fixture organization is substituted for this gap.`
-  }
-  return `${verdict.value.text} Every value comes from a live tenant-scoped read on this visit; nothing here is carried over from an earlier read or from a preview fixture.`
+  const detail = !authIssue.value && overviewState.error.value ? operatorFailureDetail(overviewState.error.value) : null
+  const base = `${verdict.value.text} Every value comes from a read on this visit; nothing is carried over from an earlier read.`
+  return detail ? `${base} ${detail}` : base
 })
 
-function update(patch: Partial<OverviewState>): void {
-  emit("update", { ...props.state, ...patch })
-}
+const coverageText = computed(
+  () => (demoActive.value ? "illustrative fixture read" : "5 live reads · 2 panels on the proposed timeseries contract"),
+)
 
-async function refreshAll(): Promise<void> {
+function refreshAll(): void {
   refreshing.value = true
-  try {
-    await Promise.allSettled([
-      contextState.refresh(),
-      overviewState.refresh(),
-      healthState.refresh(),
-      tracesState.refresh(),
-    ])
-    nowMs.value = Date.now()
-  } finally {
-    refreshing.value = false
-  }
-}
-
-function openRun(runId: string): void {
-  void navigateTo(`/explore/r/${encodeURIComponent(runId)}?return=%2F`)
-}
-
-function goto(href: string): void {
-  void navigateTo(href)
+  void Promise.allSettled([contextState.refresh(), overviewState.refresh(), healthState.refresh(), tracesState.refresh(), agentsState.refresh()])
+    .then(() => {
+      nowMs.value = Date.now()
+    })
+    .finally(() => {
+      refreshing.value = false
+    })
 }
 
 function copyCurrentLink(): void {
   if (!import.meta.client) return
-  void navigator.clipboard.writeText(`${window.location.origin}${overviewHref(props.state)}`)
+  void navigator.clipboard.writeText(`${window.location.origin}/`)
 }
 
 const { helpOpen } = useGovernShortcuts({
-  keys: {
-    r: refreshAll,
-    y: copyCurrentLink,
-    "1": () => update({ tab: "attention" }),
-    "2": () => update({ tab: "runs" }),
-    "3": () => update({ tab: "sources" }),
-  },
+  keys: { r: refreshAll, y: copyCurrentLink },
 })
 
 const shortcutGroups = [
   {
     title: "This page",
     rows: [
-      { keys: "1 / 2 / 3", label: "Needs attention · Recent runs · Sources" },
-      { keys: "j / k", label: "Move through the run rows (on the runs view)" },
-      { keys: "Enter", label: "Open the selected run in Explore" },
       { keys: "r", label: "Re-read every source on this page" },
-      { keys: "y", label: "Copy link to this view" },
+      { keys: "y", label: "Copy the canonical link to this page" },
       { keys: "g x", label: "Go to Explore" },
-      { keys: "g n", label: "Go to Analytics" },
       { keys: "?", label: "Show this sheet" },
     ],
   },
@@ -293,7 +270,7 @@ const shortcutGroups = [
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
+  <div class="flex min-w-0 flex-col gap-4">
     <ConsolePageHeader
       title="Overview"
       :state="headerState"
@@ -301,109 +278,91 @@ const shortcutGroups = [
       :scope="scopeText"
       :contract="OVERVIEW_CONTRACT"
       :verdict="headerVerdict"
-      :range="rangeText"
-      coverage="3 live contracts read · no evidence-coverage contract connected"
+      range="one read per load · no window aggregate"
+      :coverage="coverageText"
       :notes="OVERVIEW_NOTES"
     >
+      <p class="text-sm leading-5 text-fg-3">What is the organization's memory and context doing right now?</p>
       <template #actions>
         <span class="sr-only" aria-live="polite">{{ refreshing ? "Re-reading the overview sources" : "" }}</span>
-        <button type="button" class="ix-button-secondary" :disabled="refreshing" @click="refreshAll">
-          <RefreshCw :size="14" :stroke-width="1.75" :class="refreshing && 'animate-spin'" aria-hidden="true" />
+        <button type="button" class="ix-button-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-xs" :disabled="refreshing" @click="refreshAll">
+          <RefreshCw :size="13" :stroke-width="2" :class="{ 'animate-spin': refreshing }" aria-hidden="true" />
           Re-read
         </button>
       </template>
-      <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.6875rem] leading-4 text-fg-3">
-        <span class="text-fg-2">{{ overview?.org_name ?? context?.org_name ?? "Organization not verified" }}</span>
-        <span v-if="overview?.org_slug" class="font-mono"> · {{ overview.org_slug }}</span>
-        <span aria-hidden="true">·</span>
-        <span :title="healthStamp ?? undefined">Health
-          <span :class="staleness.stale ? 'text-warn' : 'text-fg-2'">{{ staleness.label }}</span>
-          <span v-if="healthStamp" class="sr-only"> (read {{ healthStamp }})</span>
-        </span>
-      </p>
     </ConsolePageHeader>
 
-    <IxVerdict
-      :tone="verdictTone"
-      eyebrow="Current read"
-      :title="verdict.text"
-      :body="verdict.caveat ?? undefined"
-      :meta="observedAt ? formatGovernStamp(observedAt) : undefined"
-      :sign-in="authIssue"
-    />
+    <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.6875rem] leading-4 text-fg-3">
+      <span class="text-fg-2">{{ overview?.org_name ?? context?.org_name ?? "Organization not verified" }}</span>
+      <span v-if="overview?.org_slug" class="font-mono"> · {{ overview.org_slug }}</span>
+      <span aria-hidden="true">·</span>
+      <span :title="healthStamp ?? undefined">
+        Health
+        <span :class="staleness.stale ? 'text-warn' : 'text-fg-2'">{{ staleness.label }}</span>
+        <span v-if="healthStamp" class="sr-only"> (read {{ healthStamp }})</span>
+      </span>
+      <span aria-hidden="true">·</span>
+      <span>{{ windowLabel }}</span>
+    </p>
 
-    <section class="grid grid-cols-2 gap-2 xl:grid-cols-4" aria-label="What this read reported">
-      <GovernStatTile
-        v-for="tile in tiles"
-        :key="tile.label"
-        :label="tile.label"
-        :value="tile.value"
-        :helper="tile.helper"
-        :tone="tile.tone"
-        compact
+    <IxVerdict :tone="verdictTone" eyebrow="Current read" :title="verdict.text" :body="verdictBody" :sign-in="authIssue">
+      <template #meta>
+        <span class="font-mono text-[0.6875rem] text-fg-3">operator.overview.read.v1 · operator.platform.health.v1</span>
+      </template>
+    </IxVerdict>
+
+    <IxKpiRow label="Organization figures">
+      <IxKpi
+        v-for="kpi in kpis"
+        :key="kpi.id"
+        :label="kpi.label"
+        :value="kpi.value"
+        :delta="kpi.delta ?? undefined"
+        :helper="kpi.detail"
       />
+    </IxKpiRow>
+
+    <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[1.45fr_1fr_0.85fr]" aria-label="Snapshot charts">
+      <OverviewRunsErrorsPanel :series="series.data" />
+      <OverviewLatencyPanel :latency="latency" />
+      <OverviewChangePanel />
     </section>
 
-    <section class="grid gap-3 sm:grid-cols-3" aria-label="Snapshot composition">
-      <div class="console-panel p-3">
-        <CompositionBar title="Run outcome" :segments="runSegments" />
+    <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]" aria-label="Snapshot detail">
+      <div class="flex min-w-0 flex-col gap-4">
+        <OverviewAttentionPanel
+          :rows="issues"
+          :settled="settled"
+          :loading="overviewLoading || healthLoading || tracesLoading"
+          :empty-note="
+            !settled
+              ? undefined
+              : health
+                ? undefined
+                : 'No platform snapshot has been read on this visit, so no finding is claimed.'
+          "
+        />
+        <OverviewCapturePanel :bands="captureBands" :total="runCount" />
+        <OverviewSourcesPanel
+          :sources="sources"
+          :context="context"
+          :now-ms="nowMs"
+          :stream-enabled="!demoActive && Boolean(overview)"
+        />
       </div>
-      <div class="console-panel p-3">
-        <CompositionBar title="Dependency state" :segments="dependencySegments" />
-      </div>
-      <div class="console-panel p-3">
-        <CompositionBar title="Agent inventory" :segments="agentSegments" />
-      </div>
-    </section>
 
-    <div v-if="traces?.items.length" class="console-panel p-3">
-      <div class="flex items-baseline justify-between gap-2">
-        <h3 class="text-[0.6875rem] font-medium text-fg-3">Run duration</h3>
-        <span class="font-mono text-[0.6875rem] text-fg-3">ms</span>
-      </div>
-      <MiniBarChart
-        class="mt-2"
-        :values="runDurations"
-        :labels="runDurationLabels"
-        label="Duration of the newest runs on this page"
-        color="var(--ix-s1)"
-        :height="96"
+      <OverviewRunsPanel
+        :rows="runRows"
+        :loading="tracesLoading || agentsLoading"
+        :failed="tracesFailed || agentsFailed"
+        :auth-status="tracesAuth ?? agentAuth"
+        :truncated="traces?.truncated ?? false"
+        :matched="traces?.matched_count ?? null"
+        :window-label="windowLabel"
+        :page-refusal="authIssue"
+        @refresh="refreshAll"
       />
-    </div>
-
-    <GovernTabBar
-      :tabs="tabs"
-      :model-value="state.tab"
-      :badges="badges"
-      aria-label="Overview sections"
-      @update:model-value="update({ tab: $event as OverviewTab })"
-    />
-
-    <OverviewAttentionPanel
-      v-if="state.tab === 'attention'"
-      :rows="issues"
-      :settled="settled"
-      :snapshot-label="snapshotLabel"
-      @open="goto"
-    />
-    <OverviewRunsPanel
-      v-else-if="state.tab === 'runs'"
-      :traces="traces"
-      :loading="tracesLoading"
-      :failed="Boolean(tracesState.error.value) && !traces"
-      :auth-status="operatorAuthStatus(tracesState.error.value)"
-      :now-ms="nowMs"
-      @open-run="openRun"
-      @goto="goto"
-      @refresh="refreshAll"
-    />
-    <OverviewSourcesPanel
-      v-else
-      :sources="sources"
-      :context="context"
-      :now-ms="nowMs"
-      :stream-enabled="Boolean(overview)"
-    />
+    </section>
 
     <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
   </div>

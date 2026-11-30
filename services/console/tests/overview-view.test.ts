@@ -4,9 +4,13 @@ import {
   OVERVIEW_RUNS_LIMIT,
   buildOverviewAttention,
   buildOverviewSources,
+  overviewCaptureBands,
+  overviewKpis,
+  overviewLatency,
+  overviewRunRows,
   overviewStaleness,
-  overviewTiles,
   overviewVerdict,
+  percentile,
 } from "../app/lib/overview-view"
 import type {
   PublicOperatorContext,
@@ -180,7 +184,7 @@ describe("overview attention", () => {
   })
 })
 
-describe("overview verdict and tiles", () => {
+describe("overview verdict and figures", () => {
   const flags = {
     hasOverview: true,
     hasHealth: true,
@@ -221,33 +225,100 @@ describe("overview verdict and tiles", () => {
     expect(result.text).toContain("2 dependencies")
   })
 
-  it("keeps tiles unreported when a source did not resolve", () => {
-    const tiles = overviewTiles({ overview: null, health: null, traces: null })
-    expect(tiles.map((tile) => tile.value)).toEqual(["Not reported", "Not reported", "Not reported", "Not reported"])
+  it("keeps every figure unreported when a source did not resolve", () => {
+    const kpis = overviewKpis({ overview: null, health: null, traces: null })
+    expect(kpis.map((kpi) => kpi.label)).toEqual([
+      "Runs",
+      "Error rate",
+      "p95 latency",
+      "Complete capture",
+      "Ingestion lag",
+      "Active users",
+    ])
+    expect(kpis.every((kpi) => kpi.value === "Not reported" || kpi.value === "Not recorded")).toBe(true)
+    expect(kpis.every((kpi) => kpi.delta === null)).toBe(true)
   })
 
-  it("only counts runs that the list itself reported", () => {
-    const tiles = overviewTiles({
-      overview: {
-        schema_version: "operator.overview.v1",
-        org_name: "Northwind",
-        org_slug: "org_demo_42",
-        org_status: "active",
-        counts: { active_users: 4, agents: 9, active_agents: 6 },
-        observed_at: FRESH,
-        completeness: "complete",
-      } satisfies PublicOperatorOverview,
-      health: health({ dependency_health: { postgres: "ok", redis: "degraded" } }),
-      traces: list([trace(), trace()]),
+  it("counts only the rows the list itself reported, and says so", () => {
+    const snapshot = {
+      schema_version: "operator.overview.v1",
+      org_name: "Northwind",
+      org_slug: "org_demo_42",
+      org_status: "active",
+      counts: { active_users: 4, agents: 9, active_agents: 6 },
+      observed_at: FRESH,
+      completeness: "complete",
+    } satisfies PublicOperatorOverview
+    const failing = trace({
+      run_id: "22222222-2222-4222-8222-222222222222",
+      trace_id: "trace-b",
+      status: "error",
+      duration_ms: 3_000,
+      evidence: { ...trace().evidence, completeness: "partial", publication_state: "failed" },
     })
-    expect(tiles[0]?.value).toBe("9")
-    expect(tiles[0]?.helper).toBe("6 active")
-    expect(tiles[1]?.value).toBe("4")
-    expect(tiles[1]?.helper).toBeNull()
-    expect(tiles[2]?.value).toBe("1 of 2")
-    expect(tiles[2]?.tone).toBe("warning")
-    expect(tiles[3]?.value).toBe("2")
-    expect(tiles[3]?.helper).toBe("No matched total reported by the source.")
+    const kpis = overviewKpis({
+      overview: snapshot,
+      health: health({ ingestion_lag_seconds: 12 }),
+      traces: list([trace(), failing], { matched_count: 40 }),
+    })
+    const byId = Object.fromEntries(kpis.map((kpi) => [kpi.id, kpi]))
+
+    expect(byId.runs?.value).toBe("40")
+    expect(byId.runs?.detail).toBe("2 rows read · 40 matched")
+    expect(byId["error-rate"]?.value).toBe("50.0%")
+    expect(byId["error-rate"]?.detail).toBe("1 of 2 rows read reported an error")
+    expect(byId["p95-latency"]?.value).toBe("3.00 s")
+    expect(byId["p95-latency"]?.detail).toContain("p95 of 2 durations read")
+    expect(byId.capture?.value).toBe("50.0%")
+    expect(byId["ingestion-lag"]?.value).toBe("12 s")
+    expect(byId["active-users"]?.value).toBe("4")
+    expect(byId["active-users"]?.detail).toBe("6 of 9 agents active")
+  })
+
+  it("says a page is a page when the list reports no matched total", () => {
+    const kpis = overviewKpis({ overview: null, health: null, traces: list([trace()]) })
+    expect(kpis[0]?.value).toBe("1")
+    expect(kpis[0]?.detail).toBe("1 row read · no matched total reported")
+  })
+
+  it("computes nearest-rank percentiles and refuses an empty set", () => {
+    expect(percentile([], 95)).toBeNull()
+    expect(percentile([4_000, 1_000, 3_000, 2_000], 50)).toBe(2_000)
+    expect(percentile([4_000, 1_000, 3_000, 2_000], 95)).toBe(4_000)
+    expect(percentile([10], 95)).toBe(10)
+  })
+
+  it("bins reported durations only, so a run with no endpoint is not a zero", () => {
+    const latency = overviewLatency(list([trace({ duration_ms: null }), trace({ duration_ms: 1_000 })]), 4)
+    expect(latency.count).toBe(1)
+    expect(latency.p50).toBe(1_000)
+    expect(latency.counts.reduce((sum, count) => sum + count, 0)).toBe(1)
+    expect(overviewLatency(null).p95).toBeNull()
+  })
+
+  it("folds every contract capture code into a band instead of dropping it", () => {
+    const codes = ["complete", "partial", "sampled", "late", "redacted", "expired", "deleted", "simulated"] as const
+    const rows = codes.map((completeness, index) =>
+      trace({ run_id: `00000000-0000-4000-8000-00000000000${index}`, evidence: { ...trace().evidence, completeness } }),
+    )
+    const bands = overviewCaptureBands(list(rows))
+    const byId = Object.fromEntries(bands.map((band) => [band.id, band]))
+    expect(byId.complete?.count).toBe(1)
+    expect(byId.other?.count).toBe(3)
+    expect(byId.other?.codes).toEqual(["expired", "deleted", "simulated"])
+    expect(bands.reduce((sum, band) => sum + band.count, 0)).toBe(rows.length)
+    expect(byId.complete?.share).toBeCloseTo(12.5)
+  })
+
+  it("joins an agent name and keeps the id when the agent is outside the page", () => {
+    const withAgent = trace({ agent_id: "agent-1" })
+    const withoutAgent = trace({ run_id: "33333333-3333-4333-8333-333333333333", trace_id: "trace-c", agent_id: "agent-2" })
+    const rows = overviewRunRows(list([withAgent, withoutAgent]), [{ id: "agent-1", name: "Support Concierge" }])
+    expect(rows[0]?.agentName).toBe("Support Concierge")
+    expect(rows[1]?.agentName).toBeNull()
+    expect(rows[1]?.agentId).toBe("agent-2")
+    expect(rows[0]?.durationLabel).toBe("1.00 s")
+    expect(rows[0]?.evidenceTone).toBe("ok")
   })
 })
 
@@ -265,8 +336,10 @@ describe("overview sources", () => {
       overview: null,
       health: health(),
       traces: null,
+      agents: [],
       healthFailed: false,
       tracesFailed: false,
+      agentsFailed: false,
       loading: false,
       ...overrides,
     })
@@ -279,6 +352,7 @@ describe("overview sources", () => {
       ["overview", "missing"],
       ["health", "ok"],
       ["traces", "missing"],
+      ["agents", "missing"],
     ])
   })
 
@@ -292,5 +366,32 @@ describe("overview sources", () => {
   it("shows a source that is still being read as pending", () => {
     const rows = sources({ loading: true })
     expect(rows.find((row) => row.id === "overview")?.state).toBe("pending")
+  })
+
+  it("declares the agent join and what it can see", () => {
+    const rows = sources({
+      agents: [
+        {
+          id: "agent-1",
+          slug: "support-concierge",
+          name: "Support Concierge",
+          description: null,
+          status: "active",
+          default_provider: null,
+          default_model: null,
+          tags: [],
+          total_sessions: 0,
+          total_memories: 0,
+          total_tokens_used: 0,
+          last_active_at: null,
+          created_at: FRESH,
+          updated_at: FRESH,
+        },
+      ],
+    })
+    const row = rows.find((entry) => entry.id === "agents")
+    expect(row?.state).toBe("ok")
+    expect(row?.contract).toBe("operator.agents.v1")
+    expect(row?.detail).toContain("1 agents on one page")
   })
 })
