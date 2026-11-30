@@ -1,170 +1,208 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
+import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
+import IxKpi from "@/components/ix/IxKpi.vue"
+import IxKpiRow from "@/components/ix/IxKpiRow.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxQueryBar from "@/components/ix/IxQueryBar.vue"
+import PreviewStatePanel from "@/components/console/preview/PreviewStatePanel.vue"
 import AnalyticsBreakdownPanel from "./AnalyticsBreakdownPanel.vue"
-import AnalyticsHeader from "./AnalyticsHeader.vue"
 import AnalyticsLatencyPanel from "./AnalyticsLatencyPanel.vue"
-import AnalyticsUsagePanel from "./AnalyticsUsagePanel.vue"
-import GovernFilterSelect from "@/components/console/govern/primitives/GovernFilterSelect.vue"
-import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
-import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
-import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { formatGovernDate, formatGovernPercent } from "@/lib/govern-format"
+import AnalyticsTokensPanel from "./AnalyticsTokensPanel.vue"
+import { useAnalyticsSurface, ANALYTICS_USAGE_CONTRACT } from "@/lib/analytics-content"
+import { analyticsKpis, rangeShortLabel } from "@/lib/analytics-detail"
 import {
-  ANALYTICS_TAB_LABELS,
-  analyticsHref,
-  type AnalyticsListState,
-  type AnalyticsTab,
-} from "@/lib/govern-query"
-import {
-  ANALYTICS_DAYS,
-  ANALYTICS_USAGE_CONTRACT,
+  ANALYTICS_RANGES,
+  ANALYTICS_RANGE_LABELS,
   DIMENSIONS,
   DIMENSION_LABELS,
-  METRIC_KEYS,
-  METRIC_LABELS,
-  analyticsCoverageText,
-  analyticsDays,
-  analyticsIsPartial,
-  formatMetric,
-  metricTotal,
   type AnalyticsRange,
   type Dimension,
-  type MetricKey,
 } from "@/lib/analytics-preview"
+import type { AnalyticsListState } from "@/lib/govern-query"
+import type { PreviewState } from "@/lib/preview-state"
 
-const props = defineProps<{ state: AnalyticsListState }>()
+/**
+ * The Analytics page (board 44).
+ *
+ * The fixture is read through `useAnalyticsSurface`; the surface is a design-only
+ * preview, so `readLive` throws and the seam renders the labelled fixture.
+ *
+ * The query bar edits the two choices the URL already carries — `range` and
+ * `dimension` — and the local text field narrows the breakdown rows on screen
+ * only. It is not written to the URL because `AnalyticsListState` has no query
+ * field and the console's query language belongs to the contracts that support
+ * server filtering; the panel says "Filtered locally" so the reader is not told
+ * otherwise.
+ *
+ * The KPI row covers the selected range. Both charts cover the last 24 hours,
+ * which is what their axes and sub-labels say. The About disclosure names the
+ * difference, so the two windows are never read as one number.
+ */
+const props = defineProps<{ state: AnalyticsListState; previewState: PreviewState }>()
 const emit = defineEmits<{ update: [state: AnalyticsListState] }>()
+
+const surfaceData = useAnalyticsSurface()
+const search = ref("")
+
+const totals = computed(() => surfaceData.data?.ranges[props.state.range] ?? null)
+const kpis = computed(() => (totals.value ? analyticsKpis(totals.value, props.state.range) : []))
+
+const agents = computed(() => {
+  const rows = surfaceData.data?.agents ?? []
+  const needle = search.value.trim().toLowerCase()
+  if (!needle) return rows
+  return rows.filter((row) => row.agent.toLowerCase().includes(needle))
+})
+
+const effectiveState = computed<PreviewState>(() =>
+  props.previewState === "fixture" && agents.value.length === 0 ? "empty" : props.previewState,
+)
+
+const rangeOptions = ANALYTICS_RANGES.map((value) => ({ value, label: ANALYTICS_RANGE_LABELS[value] }))
+const dimensionOptions = DIMENSIONS.map((value) => ({ value, label: DIMENSION_LABELS[value] }))
+
+const notes = [
+  {
+    lead: "Nothing here is served.",
+    body: "operator.analytics.usage.v1 is the intended contract. No operator route serves it, so every figure and series is a labelled fixture.",
+  },
+  {
+    lead: "Two windows, each labelled.",
+    body: "The KPI row covers the selected range (7, 14 or 30 days). Both charts plot the last 24 hours, which is what their axes and sub-labels say. Reading a chart as a range total would be wrong.",
+  },
+  {
+    lead: "A projection is not a certified record.",
+    body: "Usage analytics would be derived from ClickHouse-style projections. A projection can show a trend; it cannot certify billing, deletion, or audit completeness.",
+  },
+  {
+    lead: "What the table does not cover.",
+    body: "Only the agent grouping is modelled, and the four rows are the largest agent scopes. The KPI row covers every scope, so the rows do not sum to it. Model and provider groupings are not modelled and say so.",
+  },
+  {
+    lead: "The text filter is local.",
+    body: "The search field narrows the four rows on screen only. It is not written to the URL, because this state has no query field and a copied link would not reproduce it.",
+  },
+]
 
 function update(patch: Partial<AnalyticsListState>): void {
   emit("update", { ...props.state, ...patch })
 }
 
-const header = ref<InstanceType<typeof AnalyticsHeader> | null>(null)
-
-const points = computed(() => analyticsDays(props.state.range))
-const partial = computed(() => analyticsIsPartial(props.state.range))
-
-const tabs = [
-  { id: "usage", label: ANALYTICS_TAB_LABELS.usage },
-  { id: "latency", label: ANALYTICS_TAB_LABELS.latency },
-  { id: "breakdown", label: ANALYTICS_TAB_LABELS.breakdown },
-]
-
-const metricOptions = METRIC_KEYS.map((key) => ({ value: key, label: METRIC_LABELS[key] }))
-const dimensionOptions = DIMENSIONS.map((dimension) => ({ value: dimension, label: DIMENSION_LABELS[dimension] }))
-
-const windowSpend = computed(() => formatMetric("spendUsd", metricTotal(points.value, "spendUsd")))
-const windowRequests = computed(() => formatMetric("requests", metricTotal(points.value, "requests")))
-const recordedSpan = computed(() => {
-  const first = ANALYTICS_DAYS[0]
-  const last = ANALYTICS_DAYS.at(-1)
-  if (!first || !last) return "no recorded days"
-  return `${formatGovernDate(first.day)} to ${formatGovernDate(last.day)}`
-})
-
-const worstDay = computed(() => {
-  const ranked = [...points.value].sort(
-    (left, right) => right.errors / right.requests - left.errors / left.requests,
-  )
-  const worst = ranked[0]
-  if (!worst || worst.requests === 0) return null
-  return `${formatGovernDate(worst.day)} at ${formatGovernPercent((worst.errors / worst.requests) * 100, 2)}`
-})
-
-function toggleTable(): void {
-  update({ asTable: !props.state.asTable })
+function onRange(value: string): void {
+  const range = (ANALYTICS_RANGES as readonly string[]).includes(value) ? (value as AnalyticsRange) : "14d"
+  update({ range })
 }
 
-function copyCurrentLink(): void {
-  if (!import.meta.client) return
-  void navigator.clipboard.writeText(`${window.location.origin}${analyticsHref(props.state)}`)
+function onDimension(value: string): void {
+  const dimension = (DIMENSIONS as readonly string[]).includes(value) ? (value as Dimension) : "agent"
+  update({ dimension })
 }
-
-const { helpOpen } = useGovernShortcuts({
-  keys: {
-    y: copyCurrentLink,
-    t: toggleTable,
-    "1": () => update({ tab: "usage" }),
-    "2": () => update({ tab: "latency" }),
-    "3": () => update({ tab: "breakdown" }),
-  },
-})
-
-const shortcutGroups = [
-  {
-    title: "This page",
-    rows: [
-      { keys: "1 / 2 / 3", label: "Usage · Latency · By dimension" },
-      { keys: "t", label: "Show or hide the day-by-day values" },
-      { keys: "y", label: "Copy link to this view" },
-      { keys: "g e", label: "Go to evidence" },
-      { keys: "g b", label: "Go to budgets" },
-      { keys: "?", label: "Show this sheet" },
-    ],
-  },
-]
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
-    <AnalyticsHeader ref="header" :range="state.range" @update:range="update({ range: $event as AnalyticsRange })" />
+  <div class="flex min-w-0 flex-col gap-4">
+    <ConsolePageHeader
+      title="Analytics"
+      state="illustrative"
+      :verdict="
+        totals
+          ? `Preview renders ${rangeShortLabel(state.range)} of usage analytics over the modelled agent scopes. The usage contract is not served, so no figure is billing or service-objective evidence.`
+          : 'Preview renders usage analytics. The usage contract is not served, so no figure is billing evidence.'
+      "
+      :contract="`${ANALYTICS_USAGE_CONTRACT} · design only`"
+      scope="Organization · projected usage"
+      :range="`${rangeShortLabel(state.range)} totals · last 24 h charts`"
+      :observed="surfaceData.data?.observedAt"
+      coverage="0% live · illustrative only"
+      :notes="notes"
+    >
+      <div class="text-sm text-fg-3">Where do spend, tokens and latency go over time?</div>
+    </ConsolePageHeader>
 
-    <section class="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[0.6875rem] text-fg-3" aria-label="Window summary">
-      <span :class="partial ? 'text-warn' : 'text-fg-3'">{{ analyticsCoverageText(state.range) }}</span>
-      <span>
-        Window: <span class="font-mono text-fg-2 tabular-nums">{{ windowRequests }}</span> requests ·
-        <span class="font-mono text-fg-2 tabular-nums">{{ windowSpend }}</span>
-      </span>
-      <span v-if="worstDay">Worst recorded error day: {{ worstDay }}</span>
-      <span>Recorded days available: {{ recordedSpan }}</span>
-      <GovernCopyId :id="ANALYTICS_USAGE_CONTRACT" label="Usage contract" truncate />
-    </section>
+    <IxQueryBar
+      :tokens="[]"
+      :text="search"
+      label="Filter analytics"
+      placeholder="Filter the breakdown by agent name…"
+      @submit="search = $event"
+    >
+      <template #actions>
+        <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
+          <span class="text-fg-3">Range</span>
+          <select
+            class="cursor-pointer border-0 bg-transparent pr-1 text-xs text-fg-1 outline-none"
+            aria-label="Analytics range"
+            :value="state.range"
+            @change="onRange(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="option in rangeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
 
-    <GovernTabBar :tabs="tabs" :model-value="state.tab" aria-label="Analytics views" @update:model-value="update({ tab: $event as AnalyticsTab })" />
+        <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
+          <span class="text-fg-3">Group</span>
+          <select
+            class="cursor-pointer border-0 bg-transparent pr-1 text-xs text-fg-1 outline-none"
+            aria-label="Group analytics by"
+            :value="state.dimension"
+            @change="onDimension(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="option in dimensionOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+      </template>
+    </IxQueryBar>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <GovernFilterSelect
-        v-if="state.tab === 'usage'"
-        label="Metric"
-        :model-value="state.metric"
-        :options="metricOptions"
-        default-value="spendUsd"
-        @update:model-value="update({ metric: $event as MetricKey })"
-      />
-      <GovernFilterSelect
-        v-if="state.tab === 'breakdown'"
-        label="Split by"
-        :model-value="state.dimension"
-        :options="dimensionOptions"
-        default-value="provider"
-        @update:model-value="update({ dimension: $event as Dimension })"
-      />
-      <GovernFilterSelect
-        v-if="state.tab !== 'breakdown'"
-        label="Values"
-        :model-value="state.asTable ? 'table' : 'chart'"
-        :options="[
-          { value: 'chart', label: 'Chart only' },
-          { value: 'table', label: 'Chart and table' },
-        ]"
-        default-value="chart"
-        @update:model-value="update({ asTable: $event === 'table' })"
-      />
-      <button
-        v-if="state.tab !== 'breakdown'"
-        type="button"
-        class="text-[0.6875rem] text-fg-3 underline decoration-line-strong underline-offset-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        @click="toggleTable"
-      >
-        {{ state.asTable ? "Hide the day-by-day values" : "Show the day-by-day values" }} (t)
-      </button>
-    </div>
+    <PreviewStatePanel
+      :state="effectiveState"
+      surface="Analytics"
+      :contract="ANALYTICS_USAGE_CONTRACT"
+      empty-title="No agent matches this view"
+      empty-body="Clear the text filter to show the four modelled agent scopes."
+    >
+      <template #skeleton>
+        <div class="flex min-w-0 flex-col gap-3">
+          <div class="ix-kpi-row" aria-hidden="true">
+            <span v-for="index in 5" :key="index" class="h-16 flex-1 animate-pulse border-r border-line-subtle bg-raised/40" />
+          </div>
+          <div class="grid gap-4 lg:grid-cols-2">
+            <span v-for="index in 2" :key="index" class="h-64 animate-pulse rounded-[10px] bg-raised" />
+          </div>
+        </div>
+      </template>
 
-    <AnalyticsUsagePanel v-if="state.tab === 'usage'" :range="state.range" :metric="state.metric" :as-table="state.asTable" />
-    <AnalyticsLatencyPanel v-else-if="state.tab === 'latency'" :range="state.range" :as-table="state.asTable" />
-    <AnalyticsBreakdownPanel v-else :range="state.range" :dimension="state.dimension" />
+      <div v-if="surfaceData.data" class="flex min-w-0 flex-col gap-4">
+        <IxKpiRow label="Analytics key figures">
+          <IxKpi
+            v-for="kpi in kpis"
+            :key="kpi.id"
+            :label="kpi.label"
+            :value="kpi.value"
+            :delta="kpi.delta"
+            :delta-tone="kpi.deltaTone"
+            :helper="kpi.helper"
+          />
+        </IxKpiRow>
 
-    <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
+        <div class="grid min-w-0 gap-4 lg:grid-cols-2">
+          <AnalyticsTokensPanel :hours="surfaceData.data.hours" />
+          <AnalyticsLatencyPanel :hours="surfaceData.data.hours" />
+        </div>
+
+        <AnalyticsBreakdownPanel :rows="agents" :dimension="state.dimension" />
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <IxNotExposed
+            label="Illustrative fixtures"
+            reason="no operator route is served for this surface yet"
+            source="design only"
+          />
+          <span v-if="search.trim()" class="font-mono text-[0.6875rem] text-fg-3">
+            Filtered locally · {{ agents.length }} of {{ surfaceData.data.agents.length }} agent scopes
+          </span>
+        </div>
+      </div>
+    </PreviewStatePanel>
   </div>
 </template>
