@@ -1,67 +1,125 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
-import MemoryDetailView from "@/components/console/memory/live/LiveMemoryDetailView.vue"
-import { useOperatorMemory } from "@/composables/useOperatorData"
-import { isOperatorAuthError, operatorFailureDetail } from "@/lib/operator-error"
-import { safeMemoryReturn } from "@/lib/return-to"
+import LiveMemoryDetailView from "@/components/console/memory/live/LiveMemoryDetailView.vue"
+import { operatorFailureDetail } from "@/lib/operator-error"
+import { memoryFailureMeta } from "@/lib/memory-read"
+import { readableMemoryText, useProposedMemory } from "@/lib/memory-content"
+import {
+  MEMORY_TABS,
+  memoryDetailTitle,
+  memoryEventRows,
+  useMemoryDetail,
+} from "@/lib/memory-detail"
 
-const route = useRoute()
-const memoryId = computed(() => String(route.params.memoryId ?? ""))
-const memoryState = useOperatorMemory(() => memoryId.value)
-const memory = computed(() => memoryState.data.value ?? null)
-const error = computed(() => memoryState.error.value)
-const loading = computed(
-  () => !memory.value && !error.value && memoryState.status.value === "pending",
+/**
+ * The memory detail shell (plan D6: `[memoryId].vue` is the parent).
+ *
+ * It owns the live read, the entity header and the tab row; each tab is a child
+ * route rendered by `NuxtPage`. The shell resolves the proposed memory contract
+ * too, because the header title and the `History` badge belong to it — the tabs
+ * resolve the same cache keys, so nothing is fetched twice and the SSR payload
+ * carries each resolution once.
+ *
+ * A failed read renders the verdict here and no `NuxtPage`: a tab cannot show a
+ * record the shell could not read, and no fixture is substituted.
+ */
+const read = useMemoryDetail()
+const proposed = useProposedMemory()
+
+const readable = computed(() => readableMemoryText(proposed.content))
+
+/**
+ * The `h1`: the remembered text when the proposed contract covers this memory,
+ * the served record id otherwise. A fixture sentence must never be printed as a
+ * real record's name.
+ */
+const title = computed(() =>
+  memoryDetailTitle({
+    memoryId: read.memoryId,
+    proposedMemoryId: proposed.content.memory_id,
+    proposedText: readable.value.text,
+  }),
 )
-const notFound = computed(
-  () => (error.value as { statusCode?: number } | null)?.statusCode === 404,
-)
-const authIssue = computed(() => isOperatorAuthError(error.value))
-const failureDetail = computed(() =>
-  error.value && !notFound.value && !authIssue.value ? operatorFailureDetail(error.value) : null,
-)
-const returnTo = computed(() => safeMemoryReturn(route.query.return))
+
+const historyCount = computed(() => memoryEventRows(proposed.events, proposed.content.memory_id).length)
+
+
+const tabLabel = computed(() => MEMORY_TABS.find((tab) => tab.id === read.tab)?.label ?? "Overview")
+const failureDetail = computed(() => operatorFailureDetail(read.error))
 
 useHead(() => ({
-  title: `Memory ${memoryId.value.slice(0, 8)} · Memories · IBEX Console`,
+  title: `${tabLabel.value} · Memory ${read.memoryId.slice(0, 8)} · IBEX Console`,
 }))
 </script>
 
 <template>
-  <MemoryDetailView v-if="memory" :memory="memory" :return-to="returnTo" />
+  <LiveMemoryDetailView
+    v-if="read.memory || read.loading"
+    :memory-id="read.memoryId"
+    :memory="read.memory"
+    :return-to="read.returnTo"
+    :tab="read.tab"
+    :title="title"
+    :agent-name="read.agentName"
+    :history-count="historyCount"
+    :loading="read.loading"
+  >
+    <NuxtPage v-if="read.memory" />
+  </LiveMemoryDetailView>
+
   <div v-else class="flex min-w-0 flex-col gap-4">
-    <NuxtLink :to="returnTo" class="inline-flex text-xs text-fg-3 hover:text-fg-1">
+    <NuxtLink
+      :to="read.returnTo"
+      class="inline-flex w-fit rounded-sm text-xs text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
       ← Back to memories
     </NuxtLink>
+
     <IxVerdict
-      v-if="loading"
-      tone="unknown"
-      eyebrow="Live operator read"
-      title="Reading the memory record…"
-      body="The console is waiting for the operator API."
-    />
-    <IxVerdict
-      v-else-if="notFound"
+      v-if="read.notFound"
       tone="unknown"
       eyebrow="Live operator read"
       title="Memory not found"
-      body="This memory does not exist in the current organization, or the operator session cannot see it."
+      body="This memory does not exist in the current organization, was logically deleted, or the operator session cannot see it."
+      :meta="memoryFailureMeta(read.failure)"
     />
     <IxVerdict
-      v-else-if="authIssue"
+      v-else-if="read.authStatus === 401"
       tone="unavailable"
       eyebrow="Live operator read"
       title="An operator session is required to read this memory"
       body="Sign in with a session that can read this organization. No fixture record is substituted."
+      :meta="memoryFailureMeta(read.failure)"
       sign-in
-    />
+    >
+      <template #actions>
+        <button type="button" class="ix-button-secondary" @click="read.retry">Retry</button>
+      </template>
+    </IxVerdict>
+    <IxVerdict
+      v-else-if="read.authStatus === 403"
+      tone="unavailable"
+      eyebrow="Live operator read"
+      title="This session cannot read this memory record"
+      body="The signed-in session lacks the operator.memories.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
+      :meta="memoryFailureMeta(read.failure)"
+    >
+      <template #actions>
+        <button type="button" class="ix-button-secondary" @click="read.retry">Retry</button>
+      </template>
+    </IxVerdict>
     <IxVerdict
       v-else
       tone="unavailable"
       eyebrow="Live operator read"
       title="Memory record unavailable"
-      :body="failureDetail ?? 'The operator API did not return a verified record.'"
-    />
+      :body="failureDetail"
+      :meta="memoryFailureMeta(read.failure)"
+    >
+      <template #actions>
+        <button type="button" class="ix-button-secondary" @click="read.retry">Retry</button>
+      </template>
+    </IxVerdict>
   </div>
 </template>
