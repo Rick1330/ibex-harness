@@ -1,5 +1,5 @@
 # golang:1.26.11-alpine3.24 — bumped for GO-2026-6859 (net/http); 1.26.10 for GO-2026-6809 (crypto/x509)
-FROM golang@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+FROM golang@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
 WORKDIR /src
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
