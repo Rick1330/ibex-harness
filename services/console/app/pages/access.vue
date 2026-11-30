@@ -3,6 +3,7 @@ import { ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import AccessView from "@/components/console/access/AccessView.vue"
 import { parseAccessQuery, serializeAccessQuery, type AccessState } from "@/lib/access-query"
+import { parsePreviewState } from "@/lib/preview-state"
 
 const route = useRoute()
 const router = useRouter()
@@ -36,5 +37,5 @@ watch(
 </script>
 
 <template>
-  <AccessView :state="state" @update="state = $event" />
+  <AccessView :state="state" :preview-state="parsePreviewState(route.query.state)" @update="state = $event" />
 </template>

@@ -1,207 +1,205 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
-import BudgetHeader from "./BudgetHeader.vue"
-import BudgetLifecyclePanel from "./BudgetLifecyclePanel.vue"
+import { computed } from "vue"
+import { Filter, X } from "@lucide/vue"
+import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
+import IxChip from "@/components/ix/IxChip.vue"
+import IxFilterPopover from "@/components/ix/IxFilterPopover.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxQueryBar from "@/components/ix/IxQueryBar.vue"
+import PreviewStatePanel from "@/components/console/preview/PreviewStatePanel.vue"
+import BudgetBurnPanel from "./BudgetBurnPanel.vue"
 import BudgetReservationsPanel from "./BudgetReservationsPanel.vue"
-import GovernFilterBar from "@/components/console/govern/primitives/GovernFilterBar.vue"
-import GovernFilterSelect from "@/components/console/govern/primitives/GovernFilterSelect.vue"
-import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
-import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
-import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { formatGovernRelative, GOVERN_NOW } from "@/lib/govern-format"
-import {
-  BUDGET_LIST_DEFAULT,
-  BUDGET_TAB_LABELS,
-  budgetHref,
-  type BudgetListState,
-  type BudgetTab,
-} from "@/lib/govern-query"
-import {
-  BUDGET_LIFECYCLE,
-  BUDGET_SCOPE_KINDS,
-  BUDGET_SCOPE_LABELS,
-  BUDGET_STATE_LABELS,
-  ENFORCEMENTS,
-  ENFORCEMENT_LABELS,
-  budgetState,
-  budgetUsd,
-  filterLifecycle,
-  filterReservations,
-  reservationsFor,
-  type BudgetWindow,
-  type Enforcement,
-  type BudgetScopeKind,
-} from "@/lib/budget-preview"
+import { budgetWindowData, useBudgetSurface, BUDGET_RESERVATIONS_CONTRACT } from "@/lib/budget-content"
+import { budgetTotals, filterBudgetRows } from "@/lib/budget-detail"
+import { BUDGET_WINDOW_LABELS, BUDGET_WINDOWS, type BudgetWindow } from "@/lib/budget-preview"
+import type { BudgetListState } from "@/lib/govern-query"
+import type { PreviewState } from "@/lib/preview-state"
 
-const props = defineProps<{ state: BudgetListState }>()
+/**
+ * The Budgets page (board 43).
+ *
+ * Three reads, one seam:
+ * - the fixture through `useBudgetSurface`, because the surface is a design-only
+ *   preview and the registry says so. `readLive` throws rather than returning a
+ *   fixture, so promoting this surface later cannot silently keep the fixture;
+ * - the window choice from `BudgetListState.window`, which is the existing URL
+ *   contract; the period chip in the query bar is a readout of that value;
+ * - the design-state override from `?state=`, which lets the page render the
+ *   skeleton, empty, failed, refused and unavailable states the design specifies.
+ *
+ * The scope and enforcement filters the older URL carries are not rendered: this
+ * fixture has one scope kind (agent) and no enforcement column, and a filter that
+ * cannot change the rows would be a control that lies.
+ */
+const props = defineProps<{ state: BudgetListState; previewState: PreviewState }>()
 const emit = defineEmits<{ update: [state: BudgetListState] }>()
+
+const surfaceData = useBudgetSurface()
+
+const windowData = computed(() =>
+  surfaceData.data ? budgetWindowData(surfaceData.data, props.state.window) : null,
+)
+const totals = computed(() => (windowData.value ? budgetTotals(windowData.value.agents) : null))
+const filtered = computed(() =>
+  windowData.value ? filterBudgetRows(windowData.value.agents, props.state.q) : [],
+)
+
+const effectiveState = computed<PreviewState>(() =>
+  props.previewState === "fixture" && filtered.value.length === 0 ? "empty" : props.previewState,
+)
+
+const filterFields = computed(() =>
+  (windowData.value?.agents ?? []).map((row) => ({
+    group: "Agent",
+    field: `agent:${row.agent}`,
+    label: row.agent,
+  })),
+)
+
+/**
+ * The period control names the window it selects. The v2 query bar renders only
+ * removable filter tokens, so the window is a labelled select beside it rather
+ * than a chip a reader could remove without changing anything.
+ */
+const windowOptions = computed(() =>
+  BUDGET_WINDOWS.map((value) => ({
+    value,
+    label: surfaceData.data ? budgetWindowData(surfaceData.data, value).label : BUDGET_WINDOW_LABELS[value],
+  })),
+)
+
+const notes = [
+  {
+    lead: "Nothing here is served.",
+    body: `operator.budgets.reservations.v1 is the intended contract. No operator route serves it, so every amount, percentage and series on this page is a labelled fixture.`,
+  },
+  {
+    lead: "How a percentage is derived.",
+    body: "Used is (committed + held) ÷ limit. Held money has not settled, so it is not spend until the hold commits or releases. The committed and limit amounts are printed in the same cell so the share can be checked.",
+  },
+  {
+    lead: "No certified accounting watermark.",
+    body: "These figures are not joined to a certified accounting record. A budget view cannot certify cost, billing, or a refund.",
+  },
+  {
+    lead: "What the older URL still carries.",
+    body: "The scope and enforcement filters remain valid query parameters, but this fixture is agent-scoped and carries no enforcement column, so neither control is rendered: a filter that cannot narrow the rows would be a control that lies.",
+  },
+]
 
 function update(patch: Partial<BudgetListState>): void {
   emit("update", { ...props.state, ...patch })
 }
 
-const header = ref<InstanceType<typeof BudgetHeader> | null>(null)
-const search = ref<InstanceType<typeof GovernFilterBar> | null>(null)
-
-
-const allRows = computed(() => reservationsFor(props.state.window))
-const allEvents = computed(() => BUDGET_LIFECYCLE)
-const rows = computed(() => filterReservations(allRows.value, props.state))
-const events = computed(() => filterLifecycle(allEvents.value, props.state))
-
-const tabs = [
-  { id: "reservations", label: BUDGET_TAB_LABELS.reservations },
-  { id: "lifecycle", label: BUDGET_TAB_LABELS.lifecycle },
-]
-
-const tabBadges = computed(() => ({
-  reservations: String(rows.value.length),
-  lifecycle: String(events.value.length),
-}))
-
-const scopeOptions = [
-  { value: "all", label: "All scopes" },
-  ...BUDGET_SCOPE_KINDS.map((kind) => ({ value: kind, label: BUDGET_SCOPE_LABELS[kind] })),
-]
-
-const enforcementOptions = [
-  { value: "all", label: "All enforcement" },
-  ...ENFORCEMENTS.map((value) => ({ value, label: ENFORCEMENT_LABELS[value] })),
-]
-
-const atLimit = computed(() => allRows.value.filter((row) => budgetState(row) === "exhausted"))
-const closeToLimit = computed(() => allRows.value.filter((row) => budgetState(row) === "tight"))
-const newestHold = computed(() =>
-  allRows.value
-    .map((row) => row.lastReservationAt)
-    .filter((value): value is string => value !== null)
-    .sort((left, right) => Date.parse(right) - Date.parse(left))[0] ?? null,
-)
-
-const activeFilters = computed(
-  () =>
-    [
-      props.state.q.trim() !== "",
-      props.state.scope !== "all",
-      props.state.enforcement !== "all",
-    ].filter(Boolean).length,
-)
-
-function clearFilters(): void {
-  emit("update", { ...BUDGET_LIST_DEFAULT, tab: props.state.tab, window: props.state.window })
+function onWindow(value: string): void {
+  const window = (BUDGET_WINDOWS as readonly string[]).includes(value) ? (value as BudgetWindow) : "current"
+  update({ window })
 }
 
-function copyCurrentLink(): void {
-  if (!import.meta.client) return
-  void navigator.clipboard.writeText(`${window.location.origin}${budgetHref(props.state)}`)
+function onFilterField(field: string): void {
+  const [, value] = field.split(":")
+  if (value) update({ q: value })
 }
 
-const { helpOpen } = useGovernShortcuts({
-  onSearch: () => search.value?.focus(),
-  keys: {
-    y: copyCurrentLink,
-    "1": () => update({ tab: "reservations" }),
-    "2": () => update({ tab: "lifecycle" }),
-  },
-})
+function onQuerySubmit(text: string): void {
+  update({ q: text.slice(0, 120) })
+}
 
-const shortcutGroups = [
-  {
-    title: "This page",
-    rows: [
-      { keys: "/", label: "Focus the filter box" },
-      { keys: "1 / 2", label: "Reservations · Lifecycle" },
-      { keys: "y", label: "Copy link to this view" },
-      { keys: "g p", label: "Go to policies" },
-      { keys: "g a", label: "Go to audit log" },
-      { keys: "?", label: "Show this sheet" },
-    ],
-  },
-]
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
-    <BudgetHeader ref="header" :window="state.window" @update:window="update({ window: $event as BudgetWindow })" />
-
-    <section v-if="atLimit.length > 0 || closeToLimit.length > 0" class="flex flex-wrap items-center gap-2" aria-label="Needs attention">
-      <button
-        v-if="atLimit.length > 0"
-        type="button"
-        class="inline-flex items-center gap-2 rounded-full border border-crit/40 bg-crit-tint px-2.5 py-1 text-xs text-crit transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        title="These scopes are at their hard ceiling; the runtime refuses further work."
-        @click="update({ tab: 'reservations', scope: 'all', enforcement: 'hard' })"
-      >
-        <span class="font-mono text-sm leading-5 font-semibold tabular-nums">{{ atLimit.length }}</span>
-        {{ BUDGET_STATE_LABELS.exhausted }}
-      </button>
-      <button
-        v-if="closeToLimit.length > 0"
-        type="button"
-        class="inline-flex items-center gap-2 rounded-full border border-warn/40 bg-warn-tint px-2.5 py-1 text-xs text-warn transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        title="Ninety percent of the ceiling is used."
-        @click="update({ tab: 'reservations', scope: 'all', enforcement: 'all' })"
-      >
-        <span class="font-mono text-sm leading-5 font-semibold tabular-nums">{{ closeToLimit.length }}</span>
-        {{ BUDGET_STATE_LABELS.tight }}
-      </button>
-      <NuxtLink
-        to="/audit?view=config"
-        class="ml-auto inline-flex items-center gap-1 text-[0.6875rem] text-fg-3 underline decoration-line-strong underline-offset-2 hover:text-fg-1"
-      >
-        Limit changes in the audit log
-      </NuxtLink>
-    </section>
-
-    <p v-else class="text-[0.6875rem] leading-4 text-fg-3">
-      Every scope has headroom in this window.
-      <span v-if="newestHold">Newest hold {{ formatGovernRelative(newestHold, GOVERN_NOW) }}.</span>
-    </p>
-
-    <GovernTabBar
-      :tabs="tabs"
-      :model-value="state.tab"
-      aria-label="Budget views"
-      :badges="tabBadges"
-      @update:model-value="update({ tab: $event as BudgetTab })"
-    />
-
-    <GovernFilterBar
-      ref="search"
-      :model-value="state.q"
-      :label="state.tab === 'reservations' ? 'Filter reservations' : 'Filter lifecycle events'"
-      :placeholder="state.tab === 'reservations' ? 'Filter scopes: workspace, agent, key' : 'Filter events: hold, release, refusal'"
-      :result-text="
-        state.tab === 'reservations'
-          ? `${rows.length} of ${allRows.length} scopes · ${budgetUsd(allRows.reduce((sum, row) => sum + row.committedUsd, 0))} committed`
-          : `${events.length} of ${allEvents.length} lifecycle events`
+  <div class="flex min-w-0 flex-col gap-4">
+    <ConsolePageHeader
+      title="Budgets"
+      state="illustrative"
+      :verdict="
+        totals
+          ? `Preview renders ${totals.agents} agent reservations for ${windowData?.label}. The reservations contract is not served, so no figure on this page is cost and no enforcement is claimed.`
+          : 'Preview renders agent reservations. The reservations contract is not served, so no figure on this page is cost.'
       "
-      :active="activeFilters > 0"
-      @update:model-value="update({ q: $event })"
-      @clear="clearFilters"
+      :contract="`${BUDGET_RESERVATIONS_CONTRACT} · design only`"
+      scope="5 agent scopes · one billing window"
+      :range="`${windowData?.label ?? 'No window'} · 24 h burn series`"
+      :observed="surfaceData.data?.observedAt"
+      coverage="0% live · illustrative only"
+      :notes="notes"
     >
-      <template #filters>
-        <GovernFilterSelect
-          label="Scope"
-          :model-value="state.scope"
-          :options="scopeOptions"
-          default-value="all"
-          @update:model-value="update({ scope: $event as BudgetScopeKind | 'all' })"
-        />
-        <GovernFilterSelect
-          v-if="state.tab === 'reservations'"
-          label="Enforcement"
-          :model-value="state.enforcement"
-          :options="enforcementOptions"
-          default-value="all"
-          @update:model-value="update({ enforcement: $event as Enforcement | 'all' })"
-        />
+      <div class="text-sm text-fg-3">Which reservations are close to their limit?</div>
+    </ConsolePageHeader>
+
+    <IxQueryBar
+      :tokens="[]"
+      :text="state.q"
+      label="Filter budget reservations"
+      placeholder="Filter by agent…"
+      @submit="onQuerySubmit"
+    >
+      <template #actions>
+        <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
+          <span class="text-fg-3">Period</span>
+          <select
+            class="cursor-pointer border-0 bg-transparent pr-1 text-xs text-fg-1 outline-none"
+            aria-label="Budget window"
+            :value="state.window"
+            @change="onWindow(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="option in windowOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+
+        <IxFilterPopover :fields="filterFields" label="Filter by agent" @select="onFilterField">
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex h-6 items-center gap-1.5 rounded border border-line bg-raised px-2 text-xs text-fg-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              title="Build a filter (F)"
+            >
+              <Filter :size="13" :stroke-width="1.75" aria-hidden="true" />
+              Filters
+            </button>
+          </template>
+        </IxFilterPopover>
+
+        <button
+          v-if="state.q"
+          type="button"
+          class="inline-flex h-6 items-center gap-1.5 rounded border border-line bg-raised px-2 text-xs text-fg-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          @click="update({ q: '' })"
+        >
+          <X :size="12" :stroke-width="2" aria-hidden="true" />
+          Clear
+        </button>
       </template>
-    </GovernFilterBar>
+    </IxQueryBar>
 
-    <BudgetReservationsPanel v-if="state.tab === 'reservations'" :rows="rows" :all-rows="allRows" />
-    <BudgetLifecyclePanel v-else :rows="events" :all-rows="allEvents" />
+    <PreviewStatePanel
+      :state="effectiveState"
+      surface="Budgets"
+      :contract="BUDGET_RESERVATIONS_CONTRACT"
+      empty-title="No reservation matches this view"
+      empty-body="Clear or change the agent filter to widen the search. The fixture holds five agent scopes for this window."
+    >
+      <template #skeleton>
+        <div class="ix-panel" aria-busy="true" aria-live="polite">
+          <p class="sr-only">Reading budget reservations</p>
+          <div class="flex flex-col gap-3 p-4">
+            <span v-for="index in 6" :key="index" class="h-8 animate-pulse rounded bg-raised" />
+          </div>
+        </div>
+      </template>
 
-    <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
+      <div v-if="windowData && surfaceData.data" class="flex min-w-0 flex-col gap-4">
+        <BudgetReservationsPanel :rows="filtered" />
+        <BudgetBurnPanel :burn="surfaceData.data.burn" />
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <IxNotExposed
+            label="Illustrative fixtures"
+            reason="no operator route is served for this surface yet"
+            source="design only"
+          />
+          <IxChip mono dashed>observed {{ surfaceData.data.observedAt }}</IxChip>
+        </div>
+      </div>
+    </PreviewStatePanel>
   </div>
 </template>

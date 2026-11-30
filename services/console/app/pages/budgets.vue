@@ -3,6 +3,7 @@ import { ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import BudgetView from "@/components/console/budget/BudgetView.vue"
 import { parseBudgetQuery, serializeBudgetQuery, type BudgetListState } from "@/lib/govern-query"
+import { parsePreviewState } from "@/lib/preview-state"
 
 const route = useRoute()
 const router = useRouter()
@@ -36,5 +37,5 @@ watch(
 </script>
 
 <template>
-  <BudgetView :state="state" @update="state = $event" />
+  <BudgetView :state="state" :preview-state="parsePreviewState(route.query.state)" @update="state = $event" />
 </template>

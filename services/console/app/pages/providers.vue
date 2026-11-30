@@ -7,6 +7,7 @@ import {
   serializeProviderQuery,
   type ProviderListState,
 } from "@/lib/provider-preview"
+import { parsePreviewState } from "@/lib/preview-state"
 
 const route = useRoute()
 const router = useRouter()
@@ -39,5 +40,9 @@ watch(
 </script>
 
 <template>
-  <ProviderListView :state="state" @update="state = $event" />
+  <ProviderListView
+    :state="state"
+    :preview-state="parsePreviewState(route.query.state)"
+    @update="state = $event"
+  />
 </template>
