@@ -1,72 +1,50 @@
 <script setup lang="ts">
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
-import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import GovernPendingData from "@/components/console/govern/primitives/GovernPendingData.vue"
-import { shortDigest } from "@/lib/govern-format"
-import type { PlatformDigest, PlatformField } from "@/lib/platform-view"
+import { LifeBuoy } from "@lucide/vue"
+import IxKv from "@/components/ix/IxKv.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
+import { formatGovernStamp } from "@/lib/govern-format"
+import { formatLiveRelative } from "@/lib/live-format"
+import type { PlatformKvItem } from "@/lib/platform-view"
 
-const props = defineProps<{
-  fields: PlatformField[]
-  digest: PlatformDigest
-  resolved: boolean
-}>()
-
-const VALUE_CLASS = {
-  default: "text-fg-1",
-  warning: "text-warn",
-  muted: "text-fg-3",
-} as const
+/**
+ * Recovery evidence (board 38's Recovery panel).
+ *
+ * Four facts, each one a field the snapshot returned: last backup, retention
+ * horizon, restore-drill status, and the deployed digest. A null is "Not
+ * recorded" — a backup that has never been restored is not proven restorable,
+ * and the panel says so in its note rather than by inventing a drill.
+ */
+const props = defineProps<{ items: PlatformKvItem[]; lastBackupAt: string | null; nowMs: number | null; resolved: boolean }>()
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-3" aria-label="Recovery and deployment evidence">
-    <div class="divide-y divide-line-subtle rounded-lg border border-line-subtle bg-surface">
-      <div v-for="field in props.fields" :key="field.label" class="flex items-start gap-4 px-3.5 py-3">
-        <div class="w-52 shrink-0">
-          <p class="text-xs font-medium text-fg-1">{{ field.label }}</p>
-          <p class="mt-0.5 font-mono text-[0.6875rem] leading-4" :class="VALUE_CLASS[field.tone]">
-            {{ field.value }}
-          </p>
-        </div>
-        <p class="min-w-0 flex-1 text-[0.6875rem] leading-4 text-fg-3">{{ field.detail }}</p>
-      </div>
+  <IxPanel title="Recovery">
+    <template #icon>
+      <LifeBuoy :size="14" :stroke-width="1.75" class="text-fg-3" aria-hidden="true" />
+    </template>
 
-      <div class="flex items-start gap-4 px-3.5 py-3">
-        <div class="w-52 shrink-0">
-          <p class="text-xs font-medium text-fg-1">Deployed image digest</p>
-          <p v-if="props.digest.value" class="mt-0.5 min-w-0">
-            <GovernCopyId
-              :id="props.digest.value"
-              label="deployed image digest"
-              :display="shortDigest(props.digest.value)"
-              truncate
-            />
-          </p>
-          <p v-else class="mt-0.5 font-mono text-[0.6875rem] leading-4 text-fg-3">Not recorded</p>
-        </div>
-        <p class="min-w-0 flex-1 text-[0.6875rem] leading-4 text-fg-3">{{ props.digest.detail }}</p>
-      </div>
-    </div>
+    <IxKv :items="items" label="Recovery readout" />
 
-    <div v-if="props.resolved" class="grid gap-2 sm:grid-cols-2">
-      <GovernPendingData
-        title="Restore drill history"
-        contract="operator.platform.drills.history.v1"
-        description="The snapshot carries one drill record, not the series. Nothing here shows how long it has been since the last successful restore."
-      />
-      <GovernPendingData
-        title="Backup verification"
-        contract="operator.platform.backups.v1"
-        description="A recorded backup time is a claim that a backup ran. Verification that it can be read back is a separate contract."
+    <p class="mt-3 text-[0.6875rem] leading-4 text-fg-3">
+      <template v-if="props.lastBackupAt">
+        Backup age {{ formatLiveRelative(props.lastBackupAt, props.nowMs) }} · reported
+        {{ formatGovernStamp(props.lastBackupAt) }}.
+      </template>
+      <template v-else>No backup time was reported by this snapshot.</template>
+      A drill is the only evidence a backup can be restored; without one, restorability is unproven.
+    </p>
+
+    <div class="mt-3">
+      <IxNotExposed
+        label="Recovery time objective"
+        :reason="
+          resolved
+            ? 'the snapshot reports a drill record, not a target, an achieved time, or a compliance verdict'
+            : 'no snapshot resolved, so no recovery claim is made'
+        "
+        source="operator.platform.recovery.v1"
       />
     </div>
-
-    <GovernCaveat tone="warning" title="A backup without a drill is not a recovery plan">
-      {{
-        props.resolved
-          ? "Last backup and last restore drill are two different fields. The first says work was scheduled and ran; only the second says the data was read back. When the drill is not recorded, this page says so in the same voice as every other value."
-          : "No snapshot was read, so recovery evidence is unreported rather than assumed. Recovery claims need a recorded drill, and there is none to quote."
-      }}
-    </GovernCaveat>
-  </section>
+  </IxPanel>
 </template>

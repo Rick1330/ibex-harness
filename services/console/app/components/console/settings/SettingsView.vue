@@ -1,198 +1,78 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue"
-import {
-  Bot,
-  Building2,
-  Check,
-  Database,
-  Globe2,
-  Lock,
-  Palette,
-  Pencil,
-  ScanSearch,
-  Server,
-  ShieldCheck,
-  TriangleAlert,
-} from "@lucide/vue"
+import { computed, nextTick, onBeforeUnmount, onMounted } from "vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
-import GovernLockedAction from "@/components/console/govern/primitives/GovernLockedAction.vue"
-import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
+import IxChip from "@/components/ix/IxChip.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxPreviewChip from "@/components/ix/IxPreviewChip.vue"
+import IxTabs from "@/components/ix/IxTabs.vue"
 import SettingsGroup from "@/components/console/SettingsGroup.vue"
-import SettingsRow from "@/components/console/settings/SettingsRow.vue"
+import PreviewStatePanel from "@/components/console/preview/PreviewStatePanel.vue"
+import SettingsRows from "./SettingsRows.vue"
+import SettingsSectionNav from "./SettingsSectionNav.vue"
+import type { PreviewState } from "@/lib/preview-state"
+import { SETTINGS_READ_CONTRACT, settingsGroupsById, useSettingsSurface } from "@/lib/settings-content"
 import {
-  SETTINGS_AGENT_DEFAULTS,
-  SETTINGS_AUTHORITY,
+  CONTROL_PLANE_MARKER,
   SETTINGS_CATEGORIES,
-  SETTINGS_DANGER,
-  SETTINGS_ENVIRONMENTS,
-  SETTINGS_EVIDENCE,
-  SETTINGS_ORGANIZATION,
-  SETTINGS_ORIGINS,
-  SETTINGS_PRIVACY,
-  SETTINGS_RETENTION,
+  SETTINGS_SECTION_LABELS,
   firstSectionForCategory,
   nextSettingsCategory,
   settingsCategoryFor,
+  settingsDisplayRows,
+  settingsSectionLinks,
   type SettingsCategory,
   type SettingsSection,
-} from "@/lib/settings-preview"
+} from "@/lib/settings-detail"
 
-const props = defineProps<{ section: SettingsSection }>()
+/**
+ * Settings (board 40).
+ *
+ * The surface is preview: `useSurfaceData` hands back the labelled fixture and
+ * never issues a request. The page renders the board's sections as an
+ * effective-state readout — there is no editor anywhere, and every control the
+ * board draws is a value with a lock beside it.
+ *
+ * The URL contract is unchanged: `?section=` names one of the existing sections,
+ * the category is derived from it, and `[` / `]` move between categories the way
+ * they always have. A design state can be requested with `?state=` on top of that
+ * (board 05), and it renders through the shared `PreviewStatePanel`.
+ */
+const props = defineProps<{ section: SettingsSection; previewState: PreviewState }>()
 const emit = defineEmits<{ update: [section: SettingsSection] }>()
 
 const colorMode = useColorMode()
+const surfaceData = useSettingsSurface()
 
-const SECTIONS: Record<SettingsSection, { label: string; icon: unknown }> = {
-  organization: {
-    label: "Organization",
-    icon: Building2,
-  },
-  environments: {
-    label: "Environments",
-    icon: Globe2,
-  },
-  "agent-defaults": {
-    label: "Agent defaults",
-    icon: Bot,
-  },
-  "data-mode": {
-    label: "Data mode",
-    icon: Database,
-  },
-  "read-only": {
-    label: "Read-only",
-    icon: Lock,
-  },
-  retention: {
-    label: "Retention",
-    icon: Database,
-  },
-  privacy: {
-    label: "Privacy and redaction",
-    icon: ScanSearch,
-  },
-  "evidence-relay": {
-    label: "Evidence and relay",
-    icon: ShieldCheck,
-  },
-  display: {
-    label: "Display",
-    icon: Palette,
-  },
-  "api-origin": {
-    label: "API and origin health",
-    icon: Server,
-  },
-  "danger-zone": {
-    label: "Danger zone",
-    icon: TriangleAlert,
-  },
-}
-
-/**
- * The scope a section's values cannot exceed. These are limitations, not
- * descriptions: each one is rendered above the rows it qualifies so the reader
- * meets the boundary before the values, and no section header carries a
- * subtitle that could suggest the rest do too.
- */
-const CONSTRAINTS: Partial<Record<SettingsSection, string>> = {
-  "read-only": "The enforced write boundary. No mutation path exists in this console.",
-  retention: "Separate windows for separate evidence. Analytics TTL is not canonical evidence retention.",
-  "evidence-relay": "Canonical authority versus derived projection. A projection never certifies billing or deletion.",
-  "api-origin": "The delivery path behind these settings. Reachability is not evidence certification.",
-}
-
+const groups = computed(() => (surfaceData.data ? settingsGroupsById(surfaceData.data) : new Map()))
 const category = computed<SettingsCategory>(() => settingsCategoryFor(props.section))
-const activeSections = computed<SettingsSection[]>(() => {
-  const entry = SETTINGS_CATEGORIES.find((item) => item.id === category.value)
-  return entry ? [...(entry.sections as readonly SettingsSection[])] : ["organization"]
-})
+const links = computed(() => settingsSectionLinks(category.value))
+const activeSections = computed<SettingsSection[]>(() => links.value.map((link) => link.id))
+const effectiveTheme = computed<"light" | "dark">(() => (colorMode.value === "light" ? "light" : "dark"))
 
-const tabs = SETTINGS_CATEGORIES.map((entry) => ({ id: entry.id, label: entry.label }))
+const tabs = SETTINGS_CATEGORIES.map((entry) => ({ value: entry.id, label: entry.label }))
 
-type Row = {
-  label: string
-  hint?: string
-  value?: string
-  owner?: string
-  changedAt?: string
-  audit?: string
-  enabled?: boolean
-  tone?: "default" | "ok" | "warn" | "crit" | "neutral"
-  actionLabel?: string
-}
-
-function rowsFor(section: SettingsSection): Row[] {
-  switch (section) {
-    case "organization":
-      return SETTINGS_ORGANIZATION
-    case "agent-defaults":
-      return SETTINGS_AGENT_DEFAULTS
-    case "retention":
-      return SETTINGS_RETENTION
-    case "privacy":
-      return SETTINGS_PRIVACY
-    case "environments":
-      return SETTINGS_ENVIRONMENTS.map((environment) => ({
-        label: environment.name,
-        hint: environment.traffic,
-        value: environment.state,
-        owner: environment.owner,
-        changedAt: environment.changedAt,
-        tone: environment.state === "active" ? "ok" : "neutral",
-      }))
-    case "data-mode":
-    case "read-only":
-      return SETTINGS_AUTHORITY.map((item) => ({
-        label: item.label,
-        hint: item.detail,
-        value: item.value,
-        tone: item.tone,
-      }))
-    case "evidence-relay":
-      return SETTINGS_EVIDENCE.map((item) => ({
-        label: item.label,
-        hint: item.detail,
-        value: item.value,
-        owner: item.owner,
-        changedAt: item.changedAt,
-      }))
-    case "api-origin":
-      return SETTINGS_ORIGINS.map((origin) => ({
-        label: origin.name,
-        hint: `${origin.endpoint} · ${origin.detail}`,
-        value: origin.state,
-        tone: origin.state === "degraded" ? "warn" : "ok",
-      }))
-    case "danger-zone":
-      return SETTINGS_DANGER.map((item) => ({
-        label: item.label,
-        hint: item.reason,
-        actionLabel: item.actionLabel,
-      }))
-    default:
-      return []
-  }
-}
-
-const aboutNotes = [
+const headerNotes = [
   {
     lead: "Configuration is evidence.",
-    body: "Every changed value names its owner, the time it changed, and the audit event that recorded it. A value without that trail is not treated as authoritative.",
+    body: "Where the fixture records an owner, the row names it, the time it changed, and the audit event that recorded it. A value without that trail is not treated as authoritative.",
   },
   {
     lead: "Read-only is enforced, not decorative.",
-    body: "There is no mutation path in this console. Edit, rotate, and delete controls are present so the missing contract is visible, but they cannot fire.",
+    body: "There is no mutation path in this console. The lock beside a value is a statement about the console, not a disabled checkbox that someone could enable.",
   },
   {
     lead: "Display never grants authority.",
-    body: "Theme, density, number format, and timezone are presentation preferences. They never change tenant scope or expand what an operator may read.",
+    body: "Theme, density, time zone and range are presentation preferences. They never change tenant scope and never expand what an operator may read.",
+  },
+  {
+    lead: "Nothing here is live.",
+    body: "operator.settings.read has no served route. Every value is a labelled fixture in the design's own vocabulary, and this page issues no request.",
   },
 ]
 
-function selectCategory(next: string): void {
-  const entry = SETTINGS_CATEGORIES.find((item) => item.id === next)
+const CATEGORY_SELECT = (next: string): void => {
+  const entry = SETTINGS_CATEGORIES.find((candidate) => candidate.id === next)
   const first = entry?.sections[0] as SettingsSection | undefined
   if (first && first !== props.section) emit("update", first)
 }
@@ -215,106 +95,138 @@ function onKeydown(event: KeyboardEvent): void {
 onMounted(() => window.addEventListener("keydown", onKeydown))
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
 
-function setTheme(theme: "light" | "dark" | "system"): void {
-  colorMode.preference = theme
+/**
+ * The panel group is rendered for every section in the category, so selecting a
+ * section has to move the reader to it. The URL is the state; the scroll is the
+ * affordance.
+ */
+function selectSection(next: SettingsSection): void {
+  emit("update", next)
+  void nextTick(() => {
+    if (!import.meta.client) return
+    document.getElementById(`settings-${next}`)?.scrollIntoView({ block: "start" })
+  })
 }
+
+onMounted(() => {
+  if (!import.meta.client) return
+  if (props.section !== activeSections.value[0]) {
+    void nextTick(() => document.getElementById(`settings-${props.section}`)?.scrollIntoView({ block: "start" }))
+  }
+})
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[72rem] min-w-0 flex-1 flex-col gap-5 pb-8">
+  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-4 pb-8">
     <ConsolePageHeader
       title="Settings"
       state="illustrative"
       verdict="Every value on this page is a recorded preview fixture. The settings, identity, and audit contracts are not connected, so no configuration here is live organization state."
-      contract="operator.settings.organization.v1 [NEEDS-BACKEND]"
+      :contract="`${SETTINGS_READ_CONTRACT} · design only`"
       scope="org_demo_42 · organization"
       range="Current configuration · fixture clock"
       coverage="0% live · illustrative only"
-      :notes="aboutNotes"
-    />
+      :notes="headerNotes"
+    >
+      <div class="text-sm text-fg-3">How is this organization configured? Local preferences are saved in this browser.</div>
+    </ConsolePageHeader>
 
-    <GovernTabBar
-      :tabs="tabs"
-      :model-value="category"
-      aria-label="Settings categories"
-      @update:model-value="selectCategory"
-    />
+    <IxTabs :tabs="tabs" :model-value="category" label="Settings categories" @update:model-value="CATEGORY_SELECT" />
 
-    <div class="flex flex-col gap-7">
-      <SettingsGroup
-        v-for="entry in activeSections"
-        :id="`settings-${entry}`"
-        :key="entry"
-        :title="SECTIONS[entry].label"
-      >
-        <template v-if="entry !== 'display' && entry !== 'danger-zone'" #actions>
-          <GovernLockedAction label="Edit" :icon="Pencil" size="sm" />
-        </template>
+    <PreviewStatePanel
+      :state="previewState"
+      surface="Settings"
+      :contract="SETTINGS_READ_CONTRACT"
+      empty-title="No settings section matches this view"
+      empty-body="The fixture carries every section; an empty section here would mean the registry and the fixture disagree."
+    >
+      <template #skeleton>
+        <div class="grid min-w-0 gap-4 xl:grid-cols-[260px_minmax(0,1fr)]" aria-busy="true" aria-live="polite">
+          <p class="sr-only">Reading settings</p>
+          <div class="flex flex-col gap-1">
+            <span v-for="index in 5" :key="index" class="h-[34px] rounded-md bg-raised motion-safe:animate-pulse" />
+          </div>
+          <div class="flex flex-col gap-4">
+            <span v-for="index in 3" :key="index" class="h-40 rounded-[10px] border border-line bg-surface motion-safe:animate-pulse" />
+          </div>
+        </div>
+      </template>
 
-        <div v-if="entry === 'display'" class="divide-y divide-line-subtle">
-          <div class="flex flex-wrap items-start justify-between gap-4 px-4 py-3.5">
-            <div class="min-w-0 flex-1">
-              <p class="text-xs font-medium text-fg-1">Theme</p>
-              <p class="mt-0.5 text-[0.6875rem] leading-4 text-fg-3">A local presentation preference. It never changes tenant scope.</p>
-            </div>
-            <div class="flex h-8 items-center gap-1 rounded-md border border-line-subtle bg-raised p-0.5">
-              <button
-                v-for="option in ([
-                  { id: 'light', label: 'Light' },
-                  { id: 'dark', label: 'Dark' },
-                  { id: 'system', label: 'System' },
-                ] as const)"
-                :key="option.id"
-                type="button"
-                class="flex h-7 items-center justify-center rounded px-2.5 text-xs transition-colors"
-                :class="colorMode.preference === option.id ? 'bg-surface text-fg-1' : 'text-fg-3 hover:text-fg-1'"
-                :aria-pressed="colorMode.preference === option.id"
-                @click="setTheme(option.id)"
+      <div class="grid min-w-0 gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
+        <div class="flex min-w-0 flex-col gap-3">
+          <SettingsSectionNav :links="links" :active="section" @select="selectSection" />
+          <p class="px-3 text-[0.6875rem] leading-4 text-fg-3">
+            {{ category }} category · {{ activeSections.length }} sections · `[` and `]` move between categories.
+          </p>
+        </div>
+
+        <div class="flex min-w-0 flex-col gap-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <IxPreviewChip />
+            <span class="text-[0.6875rem] leading-4 text-fg-3">
+              No operator route serves this surface. Every value is an illustrative fixture in the design's own
+              vocabulary; nothing here is live organization state.
+            </span>
+          </div>
+
+          <SettingsGroup
+            v-for="entry in activeSections"
+            :id="`settings-${entry}`"
+            :key="entry"
+            :title="SETTINGS_SECTION_LABELS[entry]"
+          >
+            <template #actions>
+              <IxChip dashed mono>read-only</IxChip>
+            </template>
+
+            <div class="flex flex-col gap-3 px-4 py-3">
+              <GovernCaveat v-if="groups.get(entry)?.constraint" tone="info">
+                {{ groups.get(entry)?.constraint }}
+              </GovernCaveat>
+
+              <SettingsRows
+                v-if="entry === 'display'"
+                :rows="settingsDisplayRows(effectiveTheme)"
+                :show-lock="false"
+              />
+              <SettingsRows
+                v-else
+                :rows="groups.get(entry)?.rows ?? []"
+                :show-lock="entry !== 'danger-zone'"
+              />
+
+              <IxNotExposed
+                v-for="gap in groups.get(entry)?.gaps ?? []"
+                :key="gap.label"
+                :label="gap.label"
+                :reason="gap.reason"
+                :source="gap.source"
+              />
+
+              <p
+                v-if="entry === 'privacy'"
+                class="text-[0.6875rem] leading-4 text-fg-3"
               >
-                <Check v-if="colorMode.preference === option.id" :size="12" :stroke-width="2" class="mr-1" aria-hidden="true" />
-                {{ option.label }}
-              </button>
-            </div>
-          </div>
-          <SettingsRow label="Density" hint="Compact is the console default." value="Compact" />
-          <SettingsRow label="Time format" hint="Absolute timestamps use 24-hour UTC." value="24-hour UTC" />
-          <SettingsRow label="Number format" hint="Used for counts and money outside mono cells." value="en-US" />
-        </div>
+                <span class="font-medium text-fg-2">Read-only here; change in the control plane.</span>
+                {{ CONTROL_PLANE_MARKER }}. The console renders the effective values and cannot mutate them.
+              </p>
 
-        <div v-else class="divide-y divide-line-subtle">
-          <div v-if="CONSTRAINTS[entry]" class="px-4 py-3.5">
-            <GovernCaveat tone="info">{{ CONSTRAINTS[entry] }}</GovernCaveat>
-          </div>
-          <SettingsRow
-            v-for="row in rowsFor(entry)"
-            :key="row.label"
-            :label="row.label"
-            :hint="row.hint"
-            :value="row.value"
-            :owner="row.owner"
-            :changed-at="row.changedAt"
-            :audit="row.audit"
-            :enabled="row.enabled"
-            :tone="row.tone"
-            :show-lock="entry !== 'danger-zone'"
-          >
-            <GovernLockedAction
-              v-if="row.actionLabel"
-              :label="row.actionLabel"
-              :icon="Lock"
-              variant="destructive"
-              size="sm"
-            />
-          </SettingsRow>
-          <div
-            v-if="entry === 'danger-zone'"
-            class="flex items-start gap-2 border-t border-crit/25 bg-crit-tint/40 px-4 py-2.5 text-[0.6875rem] leading-4 text-fg-3"
-          >
-            <TriangleAlert :size="12" :stroke-width="1.8" class="mt-0.5 shrink-0 text-crit" aria-hidden="true" />
-            No destructive control is enabled without confirmation, approval, rollback, and audit.
-          </div>
+              <div
+                v-if="entry === 'danger-zone'"
+                class="flex items-start gap-2 rounded-lg border border-crit/25 bg-crit-tint/40 px-3 py-2.5 text-[0.6875rem] leading-4 text-fg-3"
+              >
+                No destructive control is enabled without confirmation, approval, rollback, and audit.
+              </div>
+            </div>
+          </SettingsGroup>
         </div>
-      </SettingsGroup>
-    </div>
+      </div>
+
+      <IxNotExposed
+        label="Illustrative fixtures"
+        reason="no operator route is served for this surface yet"
+        source="design only"
+      />
+    </PreviewStatePanel>
   </div>
 </template>
