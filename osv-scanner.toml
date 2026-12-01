@@ -28,6 +28,17 @@ reason = "Fix exists only in zod 4.6.6+; @nuxt/content 3.16.2 for the static Doc
 # 4.3.1; if the advisory is ever re-published, the ignore must come back with a
 # new dated entry and a re-audited reason.
 
+# tar (GHSA-25mm-r35j-6hgm): fixed only in tar 8, a major bump from the 7.x that
+# @mapbox/node-pre-gyp drives at install time to fetch prebuilt native binaries.
+# It is build tooling, not a runtime dependency: grep over a fresh console build
+# (`services/console/.output`) finds no `node_modules/tar`, no `node-pre-gyp` and
+# no bundled tar, so nothing that ships is affected. Overriding to 8 would break
+# node-pre-gyp's 7.x API. Remove when node-pre-gyp moves to tar 8, when a runtime
+# dependency starts shipping tar, or before any hosted rollout.
+[[IgnoredVulns]]
+id = "GHSA-25mm-r35j-6hgm"
+ignoreUntil = 2027-03-01
+reason = "Fixed only in tar 8; @mapbox/node-pre-gyp drives tar 7 at install time to fetch prebuilt native binaries. Build tooling only: absent from the console build output (no tar, no node-pre-gyp). Overriding to 8 would break node-pre-gyp's API. Re-audit when node-pre-gyp adopts tar 8, if tar reaches a runtime dependency, or before any hosted rollout."
 # nuxt / nitro-server case-variant route-rule advisory (GHSA-vjh5-4x84-xrqp,
 # CVE-2026-114132). The 4.x line was fixed upstream in 4.6.2, and this lock now
 # resolves nuxt and @nuxt/nitro-server 4.6.4, so the code actually installed is
