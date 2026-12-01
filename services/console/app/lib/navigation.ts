@@ -345,70 +345,139 @@ export const allShellNavigationItems: ShellNavItem[] = [
   ...platformTierNavigation.items,
 ]
 
-const TAB_LABELS: Record<string, string> = {
-  timeline: "Timeline",
-  memories: "Memories",
-  evidence: "Evidence",
-  raw: "Raw",
-  retrievals: "Retrievals",
-  lineage: "Lineage",
-  conversation: "Conversation",
-  behavior: "Behavior",
-  sessions: "Sessions",
-  directive: "Directive",
-  configuration: "Configuration",
-  deliveries: "Deliveries",
-  events: "Events",
-  integrity: "Integrity",
-  objects: "Objects",
-  baselines: "Baselines",
-  monitors: "Monitors",
-  signals: "Signals",
+/**
+ * Child routes that are pages of their own, keyed by the surface they belong to.
+ *
+ * A section is the deepest static page in a path, so it replaces the surface
+ * label instead of adding a crumb the reader has to decode:
+ * `/evidence/deliveries` reads `Evidence › Deliveries`, not `Evidence › deliveries`
+ * in a mono font. A deeper segment under a section is that page's record:
+ * `/evidence/erasure/:receiptId` reads `Evidence › Erasure receipt › <id>`.
+ */
+const SECTION_LABELS: Record<string, Record<string, string>> = {
+  "/explore": { t: "Trace runs", r: "Run detail" },
+  "/evidence": { deliveries: "Deliveries", audit: "Audit log", erasure: "Erasure receipt" },
+  "/policies": { rules: "Rules", snapshots: "Snapshots", compare: "Compare snapshots", resolve: "Resolve a run" },
+  "/audit": { events: "Events", integrity: "Integrity", objects: "Objects" },
+  "/drift": { baselines: "Baselines", monitors: "Monitors", signals: "Signals" },
 }
 
-const TAB_SEGMENTS = new Set(Object.keys(TAB_LABELS))
+/**
+ * Tabs under a record, keyed by the surface whose detail route owns them. A tab
+ * is scoped to its surface: `history` labels a memory tab and says nothing about
+ * an agent's second segment.
+ */
+const DETAIL_TABS: Record<string, Record<string, string>> = {
+  "/sessions": {
+    timeline: "Timeline",
+    conversation: "Conversation",
+    memories: "Memories",
+    evidence: "Evidence",
+    raw: "Raw",
+  },
+  "/memories": {
+    history: "History",
+    retrievals: "Retrievals",
+    lineage: "Lineage",
+    evidence: "Evidence",
+  },
+  "/agents": {
+    behavior: "Behavior",
+    sessions: "Sessions",
+    memories: "Memories",
+    directive: "Directive",
+    configuration: "Configuration",
+  },
+}
 
 export type Breadcrumb = {
   group: string
   label: string
-  /** Object identifier for a detail route, mono in the breadcrumb. */
+  /**
+   * Object for a detail route: the record's display label when a page published
+   * one, otherwise the identifier from the address bar.
+   */
   object: string | null
+  /** True while `object` is the address-bar identifier, drawn in mono. */
+  objectIsId: boolean
   /** Tab beneath a detail route, when the route has one. */
   tab: string | null
 }
 
 /**
+ * A segment outside the label maps still gets a readable crumb.
+ *
+ * A renamed or newly added tab must degrade to `Unknown tab`, never to a blank
+ * crumb and never to the raw `unknown-tab` slug.
+ */
+export function humaniseSegment(segment: string): string {
+  const words = segment.replace(/[-_]+/g, " ").trim()
+  if (!words) return segment
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
+}
+
+/** A malformed percent-escape in the address bar must not throw during render. */
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
+/**
  * `Group › Page [› Object] [› Tab]` (design spec §4).
  *
- * Detail routes are recognised by the segments after the list path: the first is
- * the object, a known second segment is the tab. Unknown shapes keep the list
- * crumb, which is better than inventing a group.
+ * The page crumb is the deepest static route (the surface, or a section beneath
+ * it), the object is the record segment, and the tab is the segment under a
+ * record. Only the path and the label maps are read: nothing here fetches, so a
+ * crumb never costs a request. An unknown shape keeps the surface crumb rather
+ * than inventing a group.
  */
 export function breadcrumbFor(path: string): Breadcrumb {
   const clean = path.replace(/\/+$/, "") || "/"
-
-  if (clean.startsWith("/explore/t/")) {
-    return { group: "Investigate", label: "Trace runs", object: clean.slice("/explore/t/".length), tab: null }
-  }
-  if (clean.startsWith("/explore/r/")) {
-    return { group: "Investigate", label: "Run detail", object: clean.slice("/explore/r/".length), tab: null }
-  }
 
   const ownItem = allShellNavigationItems
     .filter((item) => (item.to === "/" ? clean === "/" : clean === item.to || clean.startsWith(`${item.to}/`)))
     .sort((left, right) => right.to.length - left.to.length)[0]
 
   const item = ownItem ?? findNavigationItem(clean)
-  if (!item) return { group: "Workspace", label: "Console", object: null, tab: null }
+  if (!item) return { group: "Workspace", label: "Console", object: null, objectIsId: true, tab: null }
 
   const group =
     shellNavigation.find((candidate) => candidate.items.some((entry) => entry.key === item.key))?.label ??
     platformTierNavigation.label
 
   const rest = item.to === "/" ? [] : clean.slice(item.to.length).split("/").filter(Boolean)
-  const object = rest[0] ? decodeURIComponent(rest[0]) : null
-  const tabSegment = rest.length > 1 ? rest[rest.length - 1] : undefined
-  const tab = tabSegment && TAB_SEGMENTS.has(tabSegment) ? (TAB_LABELS[tabSegment] ?? null) : null
+  const surface = { group, label: item.label, object: null, objectIsId: true, tab: null } as const
 
-  return { group, label: item.label, object, tab }
+  const tabs = DETAIL_TABS[item.to]
+  if (tabs) {
+    const [record, tabSegment] = rest
+    if (record === undefined) return { ...surface }
+    return {
+      group,
+      label: item.label,
+      object: decodeSegment(record),
+      objectIsId: true,
+      tab: tabSegment === undefined ? null : (tabs[tabSegment] ?? humaniseSegment(decodeSegment(tabSegment))),
+    }
+  }
+
+  const section = rest[0]
+  if (section === undefined) return { ...surface }
+
+  const sectionLabel = SECTION_LABELS[item.to]?.[section]
+  if (sectionLabel === undefined) {
+    // Not a page of this surface, so it can only be the record it owns.
+    return { group, label: item.label, object: decodeSegment(section), objectIsId: true, tab: null }
+  }
+
+  return {
+    group,
+    label: sectionLabel,
+    object: rest.length > 1 ? decodeSegment(rest[rest.length - 1] as string) : null,
+    objectIsId: true,
+    tab: null,
+  }
 }

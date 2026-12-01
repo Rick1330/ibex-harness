@@ -9,6 +9,7 @@ import IxPanel from "@/components/ix/IxPanel.vue"
 import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
+import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
 import DirectiveColumnsMenu from "./DirectiveColumnsMenu.vue"
 import DirectiveEmptyState from "./DirectiveEmptyState.vue"
 import DirectiveFilterBar from "./DirectiveFilterBar.vue"
@@ -137,6 +138,23 @@ const failureDetail = computed(
 )
 const meta = computed(() => directiveFailureMeta(failure.value))
 const observedAt = computed(() => page.value?.observed_at ?? null)
+
+/**
+ * The refusal sentence this page has always shown. `AuthVerdict` owns the block,
+ * the tone, the contract line and the 401/403 remedy; only the page's own
+ * wording is passed in, so no page re-implements the refusal to keep its copy.
+ */
+const authCopy = computed(() =>
+  authStatus.value === 403
+    ? {
+        title: "This session cannot read the directive index",
+        body: "The signed-in session lacks the operator.directives.read.v1 grant. Signing in again does not grant it; an owner has to change the role.",
+      }
+    : {
+        title: "An operator session is required to read directives",
+        body: "Sign in with a session that can read this organization. No fixture rows are substituted.",
+      },
+)
 
 const filtered = computed(() => filterDirectiveRows(allRows.value, built.value.predicates, props.state.query))
 const sorted = computed(() => sortDirectiveRows(filtered.value, props.state.query.sort))
@@ -438,30 +456,18 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
       </template>
     </ConsolePageHeader>
 
-    <IxVerdict
-      v-if="authStatus === 401"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="An operator session is required to read directives"
-      body="Sign in with a session that can read this organization. No fixture rows are substituted."
-      sign-in
+    <AuthVerdict
+      v-if="authStatus"
+      :status="authStatus"
+      resource="directives"
+      contract="operator.directives.read.v1"
+      :title="authCopy.title"
+      :body="authCopy.body"
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
       </template>
-    </IxVerdict>
-
-    <IxVerdict
-      v-else-if="authStatus === 403"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="This session cannot read the directive index"
-      body="The signed-in session lacks the operator.directives.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
-    >
-      <template #actions>
-        <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
-      </template>
-    </IxVerdict>
+    </AuthVerdict>
 
     <template v-else>
       <!-- The filters stay on screen through a failed read: the verdict says the

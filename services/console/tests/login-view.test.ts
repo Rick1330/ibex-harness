@@ -36,6 +36,22 @@ const HEADER = readFileSync(
   "utf8",
 )
 
+/**
+ * The pages that render a session refusal. They are read as source because the
+ * defect was structural: every one of them carried its own 401/403 block.
+ */
+const REFUSAL_PAGES = [
+  "../app/components/console/session/live/LiveSessionListView.vue",
+  "../app/components/console/memory/live/LiveMemoryListView.vue",
+  "../app/components/console/agent/detail/AgentSessionsView.vue",
+  "../app/components/console/explore/ExploreView.vue",
+  "../app/components/console/directive/list/DirectiveListView.vue",
+  "../app/components/console/directive/detail/DirectiveDetailView.vue",
+].map((relative) => ({
+  file: relative,
+  source: readFileSync(path.resolve(import.meta.dirname, relative), "utf8"),
+}))
+
 /** The shape `$fetch` sees from a Nitro `createError`, as the login page catches it. */
 function bffError(status: number, message: string, code = "INVALID_TOKEN") {
   return {
@@ -290,6 +306,61 @@ describe("in-console auth presentation (board 10)", () => {
       tone: "crit",
       action: "another-token",
     })
+  })
+
+  it("keeps a page's own sentence when that page's copy is frozen", () => {
+    const view = authVerdictView({
+      status: 401,
+      resource: "sessions",
+      contract: "operator.sessions.read.v1",
+      title: "An operator session is required to read sessions",
+      body: "Sign in with a session that can read this organization. No fixture rows are substituted.",
+    })
+    expect(view.title).toBe("An operator session is required to read sessions")
+    expect(view.body).toBe(
+      "Sign in with a session that can read this organization. No fixture rows are substituted.",
+    )
+    // The overridden sentence does not change the remedy or the source line.
+    expect(view.tone).toBe("warn")
+    expect(view.action).toBe("sign-in")
+    expect(view.source).toBe("operator.sessions.read.v1 · 401")
+  })
+
+  it("words the overridden 403 remedy the same way", () => {
+    const view = authVerdictView({
+      status: 403,
+      resource: "directives",
+      contract: "operator.directives.get.v1",
+      body: "The signed-in session lacks the operator.directives.get.v1 grant.",
+    })
+    expect(view.title).toBe("Your session cannot read this")
+    expect(view.body).toBe("The signed-in session lacks the operator.directives.get.v1 grant.")
+    expect(view.action).toBe("another-token")
+    expect(view.source).toBe("operator.directives.get.v1 · 403")
+  })
+
+  it("treats a blank override as no override", () => {
+    const view = authVerdictView({
+      status: 401,
+      resource: "sessions",
+      contract: "operator.sessions.read.v1",
+      title: "  ",
+      body: "",
+    })
+    expect(view.title).toBe("Sign in to read sessions")
+    expect(view.body).toContain("There is no signed-in session.")
+  })
+
+  it("has every refusal page render the shared block, not its own", () => {
+    for (const page of REFUSAL_PAGES) {
+      expect(page.source, page.file).toContain("<AuthVerdict")
+      expect(page.source, page.file).toContain(':status="authStatus"')
+      // The hand-rolled shape this defect was reported for: one verdict per
+      // status, each with its own title/body and sign-in flag.
+      expect(page.source, page.file).not.toContain('v-if="authStatus === 401"')
+      expect(page.source, page.file).not.toContain('v-else-if="authStatus === 401"')
+      expect(page.source, page.file).not.toContain('v-else-if="authStatus === 403"')
+    }
   })
 
   it("words the role chip as read-only and never invents a role", () => {

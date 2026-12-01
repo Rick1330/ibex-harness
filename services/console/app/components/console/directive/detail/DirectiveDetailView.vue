@@ -7,6 +7,7 @@ import IxKpi from "@/components/ix/IxKpi.vue"
 import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
+import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
 import DirectiveAgentsPanel from "./DirectiveAgentsPanel.vue"
 import DirectiveDiffPanel from "./DirectiveDiffPanel.vue"
 import DirectiveMetricCompare from "./DirectiveMetricCompare.vue"
@@ -87,6 +88,23 @@ const failureDetail = computed(
 const meta = computed(() => directiveDetailFailureMeta(failure.value))
 const loading = computed(() => !detail.value && !error.value && read.status.value === "pending")
 const observedAt = computed(() => detail.value?.observed_at ?? null)
+
+/**
+ * The refusal sentence this page has always shown. `AuthVerdict` owns the block,
+ * the tone, the remedy and — through `meta` — the contract, status and request id
+ * line the page already computed; only the page's own wording is passed in.
+ */
+const authCopy = computed(() =>
+  authStatus.value === 403
+    ? {
+        title: "This session cannot read this directive",
+        body: "The signed-in session lacks the operator.directives.get.v1 grant. Signing in again does not grant it; an owner has to change the role.",
+      }
+    : {
+        title: "An operator session is required to read this directive",
+        body: "Sign in with a session that can read this organization. No fixture record is substituted.",
+      },
+)
 
 const title = computed(() => directiveTitle(detail.value))
 const badge = computed(() => (detail.value ? directiveStateBadge(detail.value) : null))
@@ -351,32 +369,19 @@ function retry(): void {
           <div v-for="index in 3" :key="index" class="h-64 rounded-[10px] border border-line bg-surface motion-safe:animate-pulse" />
         </div>
 
-        <IxVerdict
-          v-else-if="authStatus === 401"
-          tone="unavailable"
-          eyebrow="Live operator read"
-          title="An operator session is required to read this directive"
-          body="Sign in with a session that can read this organization. No fixture record is substituted."
-          :meta="meta"
-          sign-in
-        >
-          <template #actions>
-            <button type="button" class="ix-button-secondary" @click="retry">Retry</button>
-          </template>
-        </IxVerdict>
-
-        <IxVerdict
-          v-else-if="authStatus === 403"
-          tone="unavailable"
-          eyebrow="Live operator read"
-          title="This session cannot read this directive"
-          body="The signed-in session lacks the operator.directives.get.v1 grant. Signing in again does not grant it; an owner has to change the role."
+        <AuthVerdict
+          v-else-if="authStatus"
+          :status="authStatus"
+          resource="this directive"
+          contract="operator.directives.get.v1"
+          :title="authCopy.title"
+          :body="authCopy.body"
           :meta="meta"
         >
           <template #actions>
             <button type="button" class="ix-button-secondary" @click="retry">Retry</button>
           </template>
-        </IxVerdict>
+        </AuthVerdict>
 
         <IxVerdict
           v-else-if="notFound"

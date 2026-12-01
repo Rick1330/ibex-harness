@@ -6,6 +6,7 @@ import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
+import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
 import AgentActivityChart from "./AgentActivityChart.vue"
 import AgentSessionFilters from "./AgentSessionFilters.vue"
 import SessionEmptyState from "@/components/console/session/list/SessionEmptyState.vue"
@@ -114,6 +115,23 @@ const loading = computed(
 const refreshing = computed(() => sessions.status.value === "pending" && sessions.data.value !== null)
 const failure = computed(() => sessions.error.value)
 const authStatus = computed<401 | 403 | null>(() => operatorAuthStatus(failure.value))
+
+/**
+ * The refusal sentence this tab has always shown. `AuthVerdict` owns the block,
+ * the tone, the contract line and the 401/403 remedy; only the page's own
+ * wording is passed in, so no page re-implements the refusal to keep its copy.
+ */
+const authCopy = computed(() =>
+  authStatus.value === 403
+    ? {
+        title: "This session cannot read the session index",
+        body: "The signed-in session lacks the operator.sessions.read.v1 grant. Signing in again does not grant it; an owner has to change the role.",
+      }
+    : {
+        title: "An operator session is required to read this agent's sessions",
+        body: "Sign in with a session that can read this organization. No fixture rows are substituted.",
+      },
+)
 
 const activeView = computed(() => {
   const declared = activeSavedView(props.state.query)
@@ -319,30 +337,18 @@ function onNextPage(): void {
       {{ viewNote }}
     </p>
 
-    <IxVerdict
-      v-if="authStatus === 401"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="An operator session is required to read this agent's sessions"
-      body="Sign in with a session that can read this organization. No fixture rows are substituted."
-      sign-in
+    <AuthVerdict
+      v-if="authStatus"
+      :status="authStatus"
+      resource="this agent's sessions"
+      contract="operator.sessions.read.v1"
+      :title="authCopy.title"
+      :body="authCopy.body"
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
       </template>
-    </IxVerdict>
-
-    <IxVerdict
-      v-else-if="authStatus === 403"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="This session cannot read the session index"
-      body="The signed-in session lacks the operator.sessions.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
-    >
-      <template #actions>
-        <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
-      </template>
-    </IxVerdict>
+    </AuthVerdict>
 
     <IxVerdict
       v-else-if="failure"

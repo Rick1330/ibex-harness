@@ -7,6 +7,7 @@ import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
+import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
 import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
 import MemoryColumnsMenu from "./MemoryColumnsMenu.vue"
 import MemoryFilterPanel from "./MemoryFilterPanel.vue"
@@ -115,6 +116,23 @@ const failureDetail = computed(
   () => failure.value?.message ?? "The operator API did not return a verified snapshot.",
 )
 const meta = computed(() => memoryFailureMeta(failure.value))
+
+/**
+ * The refusal sentence this page has always shown. `AuthVerdict` owns the block,
+ * the tone, the contract line and the 401/403 remedy; only the page's own
+ * wording is passed in, so no page re-implements the refusal to keep its copy.
+ */
+const authCopy = computed(() =>
+  authStatus.value === 403
+    ? {
+        title: "This session cannot read the memory index",
+        body: "The signed-in session lacks the operator.memories.read.v1 grant. Signing in again does not grant it; an owner has to change the role.",
+      }
+    : {
+        title: "An operator session is required to read memories",
+        body: "Sign in with a session that can read this organization. No fixture rows are substituted.",
+      },
+)
 
 const proposed = useProposedMemoryIndex()
 const contentByMemoryId = computed(() => memoryContentByMemory(proposed))
@@ -481,30 +499,18 @@ function copyRequestId(): void {
       </template>
     </ConsolePageHeader>
 
-    <IxVerdict
-      v-if="authStatus === 401"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="An operator session is required to read memories"
-      body="Sign in with a session that can read this organization. No fixture rows are substituted."
-      sign-in
+    <AuthVerdict
+      v-if="authStatus"
+      :status="authStatus"
+      resource="memories"
+      contract="operator.memories.read.v1"
+      :title="authCopy.title"
+      :body="authCopy.body"
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
       </template>
-    </IxVerdict>
-
-    <IxVerdict
-      v-else-if="authStatus === 403"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="This session cannot read the memory index"
-      body="The signed-in session lacks the operator.memories.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
-    >
-      <template #actions>
-        <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
-      </template>
-    </IxVerdict>
+    </AuthVerdict>
 
     <template v-else>
       <!-- The filters stay on screen through a failed read: the verdict says the

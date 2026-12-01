@@ -390,13 +390,24 @@ export function authVerdictView(input: {
   resource: string
   /** The contract path the refusal came from, e.g. `operator.sessions.read.v1`. */
   contract: string
+  /**
+   * The board's copy, or the page's when the page's sentence is already frozen.
+   * A page that overrides a sentence still renders the shared verdict: the icon,
+   * the tone, the contract line and the 401/403 remedy stay in one place.
+   */
+  title?: string
+  body?: string
 }): AuthVerdictView {
   const { status, resource, contract } = input
+  const title = input.title?.trim() || null
+  const body = input.body?.trim() || null
   if (status === 401) {
     return {
       status,
-      title: `Sign in to read ${resource}`,
-      body: "There is no signed-in session. Nothing is shown because the console never keeps old data after a sign-out.",
+      title: title ?? `Sign in to read ${resource}`,
+      body:
+        body ??
+        "There is no signed-in session. Nothing is shown because the console never keeps old data after a sign-out.",
       source: `${contract} · 401`,
       tone: "warn",
       action: "sign-in",
@@ -404,8 +415,10 @@ export function authVerdictView(input: {
   }
   return {
     status,
-    title: "Your session cannot read this",
-    body: `You are signed in, but this token lacks the grant for ${resource} reads. Signing in again with the same token will not change that. Ask an organization admin for a token with this permission.`,
+    title: title ?? "Your session cannot read this",
+    body:
+      body ??
+      `You are signed in, but this token lacks the grant for ${resource} reads. Signing in again with the same token will not change that. Ask an organization admin for a token with this permission.`,
     source: `${contract} · 403`,
     tone: "crit",
     action: "another-token",

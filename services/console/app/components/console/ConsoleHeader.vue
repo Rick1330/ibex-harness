@@ -13,6 +13,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { breadcrumbFor } from "@/lib/navigation"
 import { formatUtc } from "@/lib/format"
 import { useConsoleChrome } from "@/composables/useConsoleChrome"
+import { useBreadcrumbRecord } from "@/composables/useBreadcrumbRecord"
 import CommandMenu from "@/components/console/CommandMenu.vue"
 import ThemeToggle from "@/components/console/ThemeToggle.vue"
 import ContentModeControl from "@/components/console/shell/ContentModeControl.vue"
@@ -31,8 +32,19 @@ const commandMenu = ref<InstanceType<typeof CommandMenu> | null>(null)
 const contextState = useOperatorContext()
 const context = computed(() => contextState.data.value ?? null)
 const chrome = useConsoleChrome()
+const record = useBreadcrumbRecord()
 
-const crumb = computed(() => breadcrumbFor(route.path))
+/**
+ * The crumb names a record when the page published a label for exactly this id.
+ * The label is the one the page already read; nothing is fetched for the crumb.
+ * Otherwise the address-bar id stays, in mono, so the reader can match it to the
+ * URL and to the refusal a missing record shows.
+ */
+const crumb = computed(() => {
+  const base = breadcrumbFor(route.path)
+  const label = base.objectIsId ? record.labelFor(base.object) : null
+  return label ? { ...base, object: label, objectIsId: false } : base
+})
 const orgInitial = computed(() => (context.value?.org_name ?? "I").slice(0, 1).toUpperCase())
 
 function openCommand(): void {
@@ -63,7 +75,7 @@ const range = computed({
         <li class="ix-crumb-page">{{ crumb.label }}</li>
         <template v-if="crumb.object">
           <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
-          <li class="ix-crumb-object">{{ crumb.object }}</li>
+          <li class="ix-crumb-object" :class="{ 'ix-crumb-object-name': !crumb.objectIsId }">{{ crumb.object }}</li>
         </template>
         <template v-if="crumb.tab">
           <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
@@ -250,6 +262,13 @@ const range = computed({
   font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--ix-fg-3);
+}
+
+/* A published display name is a name, not an identifier. */
+.ix-crumb-object-name {
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--ix-fg-2);
 }
 
 .ix-command-field {
