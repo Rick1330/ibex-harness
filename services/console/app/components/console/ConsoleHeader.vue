@@ -239,7 +239,7 @@ const range = computed({
   </header>
 </template>
 
-<style scoped><template>
+<style scoped>
 .ix-top-bar {
   position: sticky;
   top: 0;

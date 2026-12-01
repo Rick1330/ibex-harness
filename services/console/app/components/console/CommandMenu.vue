@@ -249,7 +249,7 @@ function onDialogKeydown(event: KeyboardEvent): void {
     (element) => element.tabIndex >= 0 && element.getClientRects().length > 0,
   )
   const first = items[0]
-  const last = items[items.length - 1]
+  const last = items.at(-1)
   if (!first || !last) return
   if (!event.shiftKey && document.activeElement === last) {
     event.preventDefault()
@@ -314,7 +314,7 @@ defineExpose({ open: openMenu })
         <span class="ix-palette-count">{{ summary }}</span>
       </div>
 
-      <p class="sr-only" role="status" aria-live="polite">{{ summary }}</p>
+      <output class="sr-only" aria-live="polite">{{ summary }}</output>
     </div>
 
     <p class="ix-palette-caption">
