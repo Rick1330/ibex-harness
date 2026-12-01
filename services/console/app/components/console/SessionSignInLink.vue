@@ -12,5 +12,5 @@ const href = computed(() => loginHref(route.fullPath))
 </script>
 
 <template>
-  <NuxtLink :to="href" class="ix-button-secondary">Sign in</NuxtLink>
+  <NuxtLink :to="href" class="ix-button-primary">Sign in</NuxtLink>
 </template>
