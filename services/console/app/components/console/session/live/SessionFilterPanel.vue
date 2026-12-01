@@ -4,6 +4,7 @@ import { X } from "@lucide/vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
 import SessionEvidenceFacet from "@/components/console/session/list/SessionEvidenceFacet.vue"
 import SessionLatencyFacet from "@/components/console/session/list/SessionLatencyFacet.vue"
+import { FILTER_PANEL_IDS } from "@/lib/filter-panels"
 import {
   AGENT_ID_FILTER_INVALID,
   SESSION_STATUS_LABELS,
@@ -95,7 +96,7 @@ function onFacetToggle(field: string, value: string, selected: boolean): void {
 </script>
 
 <template>
-  <aside id="session-filters" class="min-w-0" aria-label="Session filters">
+  <aside :id="FILTER_PANEL_IDS.sessions" class="min-w-0" aria-label="Session filters">
     <IxFacetPanel
       :facets="facets"
       :local-count="loaded"

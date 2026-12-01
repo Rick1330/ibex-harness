@@ -4,6 +4,7 @@ import { X } from "@lucide/vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
 import MemoryConfidenceFacet from "@/components/console/memory/list/MemoryConfidenceFacet.vue"
 import MemoryFlagsFacet from "@/components/console/memory/list/MemoryFlagsFacet.vue"
+import { FILTER_PANEL_IDS } from "@/lib/filter-panels"
 import { MEMORY_CATEGORY_LABELS, MEMORY_ID_FILTER_INVALID, MEMORY_STATUS_LABELS, parseMemoryIdFilter } from "@/lib/memory-list"
 import type { MemoryConfidenceBucket, MemoryFilterOption, MemoryFlag } from "@/lib/memory-list"
 import type { MemoryFacet, MemoryFacetValue } from "@/lib/memory-view"
@@ -115,7 +116,7 @@ const activeScopes = computed(
 </script>
 
 <template>
-  <aside id="memory-filters" class="min-w-0" aria-label="Memory filters">
+  <aside :id="FILTER_PANEL_IDS.memories" class="min-w-0" aria-label="Memory filters">
     <IxFacetPanel :facets="facets" :local-count="loaded" @toggle="onFacetToggle" @clear="emit('clear')">
       <div class="flex flex-col gap-4 border-t border-line-subtle pt-3">
         <MemoryFlagsFacet :values="flags.values" @toggle="emit('toggle-flag', $event)" />

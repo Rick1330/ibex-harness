@@ -53,8 +53,10 @@ function stateTone(state: "live" | "previous" | "retired"): "ok" | "neutral" {
 }
 
 function lineTone(kind: "same" | "added" | "removed"): string {
-  if (kind === "added") return "bg-diff-add-bg text-diff-add"
-  if (kind === "removed") return "bg-diff-remove-bg text-diff-remove"
+  // `*-ink` is the text-on-its-own-tint token; `--ix-ok` / `--ix-crit` measured
+  // 4.38:1 and 4.48:1 on the 9% tint in the light theme.
+  if (kind === "added") return "bg-diff-add-bg text-ok-ink"
+  if (kind === "removed") return "bg-diff-remove-bg text-crit-ink"
   return "text-fg-2"
 }
 

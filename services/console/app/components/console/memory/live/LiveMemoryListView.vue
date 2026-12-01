@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
@@ -15,9 +15,11 @@ import MemoryTable from "./MemoryTable.vue"
 import MemoryEmptyState from "@/components/console/memory/list/MemoryEmptyState.vue"
 import MemoryFilterBar from "@/components/console/memory/list/MemoryFilterBar.vue"
 import MemoryPreviewPanel from "@/components/console/memory/list/MemoryPreviewPanel.vue"
+import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import { useOperatorAgents, useOperatorMemories } from "@/composables/useOperatorData"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { parseQuery, type QueryClause, type QueryState } from "@/lib/query"
+import { FILTER_PANEL_IDS } from "@/lib/filter-panels"
 import {
   DEFAULT_MEMORY_COLUMNS,
   MEMORY_CATEGORY_ORDER,
@@ -204,14 +206,14 @@ const selectedRowId = computed(() => {
   return rows.some((row) => row.id === selectedId.value) ? selectedId.value : rows[0]!.id
 })
 const selectedRow = computed(() => shownRows.value.find((row) => row.id === selectedRowId.value) ?? null)
+/** Board 94: below 1536 the preview is a drawer, opened from the selected row. */
+const previewOpen = ref(false)
 
-// Open where the design puts the panel (>= 1024px), closed where it would cover
-// the table (board 94). The server renders it open; the first client pass closes
-// it below the breakpoint so the toggle and `F` are real at every width.
+// Board 94: the facet panel decides its own container (inline at 1536, a
+// popover at 1280, a sheet below), so the page keeps the slot open at every
+// width. Closing it here would leave the sheet with no entry point on a phone,
+// where the toolbar toggle is the only other control.
 const filtersOpen = ref(true)
-onMounted(() => {
-  if (import.meta.client && window.innerWidth < 1024) filtersOpen.value = false
-})
 const columns = ref<MemoryColumnId[]>([...DEFAULT_MEMORY_COLUMNS])
 
 const resultText = computed(() => {
@@ -219,13 +221,22 @@ const resultText = computed(() => {
   return `${formatGovernNumber(shownRows.value.length)} of ${formatGovernNumber(allRows.value.length)} match`
 })
 
-const coverage = computed(() => (loading.value ? "Reading live data" : `${allRows.value.length} rows in one cursor page`))
+/**
+ * Board 05: a count is a claim about a read that resolved. A failed read renders
+ * no coverage sentence rather than "0 rows in one cursor page", which would claim
+ * the page was read and held nothing.
+ */
+const coverage = computed(() => {
+  if (loading.value) return "Reading live data"
+  if (unavailable.value || authStatus.value !== null) return ""
+  return `${allRows.value.length} rows in one cursor page`
+})
 
 const verdict = computed(() => {
   if (loading.value) return "Reading the memory index…"
   if (authStatus.value === 401) return "An operator session is required to read memories"
   if (authStatus.value === 403) return "This session cannot read the memory index"
-  if (unavailable.value) return "Memory index unavailable"
+  if (unavailable.value) return "Could not read memories"
   return `${shownRows.value.length} of ${allRows.value.length} memories on this page shown`
 })
 
@@ -451,6 +462,7 @@ function openSelected(): void {
 
 function onTableSelect(id: string): void {
   selectedId.value = id
+  previewOpen.value = true
 }
 
 function refresh(): void {
@@ -519,6 +531,7 @@ function copyRequestId(): void {
         ref="searchBar"
         :state="state.query"
         :filters-open="filtersOpen && !unavailable"
+        :panel-id="FILTER_PANEL_IDS.memories"
         :search-text="searchTextOf(state.query)"
         @search="onSearch"
         @submit="onSubmit"
@@ -533,7 +546,7 @@ function copyRequestId(): void {
         v-if="unavailable"
         tone="unavailable"
         eyebrow="Live operator read"
-        title="Memory index unavailable"
+        title="Could not read memories"
         :body="`${failureDetail} Showing nothing rather than old data. Your filters are kept.`"
         :meta="meta"
       >
@@ -560,8 +573,8 @@ function copyRequestId(): void {
           class="grid min-w-0 gap-4"
           :class="
             filtersOpen
-              ? 'lg:grid-cols-[270px_minmax(0,1fr)] 2xl:grid-cols-[270px_minmax(0,1fr)_470px]'
-              : 'lg:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-[minmax(0,1fr)_470px]'
+              ? 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[270px_minmax(0,1fr)_470px]'
+              : 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[minmax(0,1fr)_470px]'
           "
         >
           <div v-if="filtersOpen" class="min-w-0">
@@ -590,7 +603,7 @@ function copyRequestId(): void {
             />
           </div>
 
-          <IxPanel title="Memory index" :sub="resultText" flush class="min-w-0">
+          <IxPanel title="Memories" :sub="resultText" flush class="min-w-0">
             <template #actions>
               <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
                 <span class="sr-only">Time range</span>
@@ -679,15 +692,9 @@ function copyRequestId(): void {
             </div>
           </IxPanel>
 
-          <IxPanel
-            id="memory-preview"
-            title="Preview"
-            sub="j / k to move · Enter to open"
-            class="min-w-0"
-            :class="filtersOpen ? 'lg:col-span-2 2xl:col-span-1' : 'lg:col-span-1'"
-          >
+          <PreviewDock v-model:open="previewOpen" title="Preview" sub="j / k to move · Enter to open">
             <MemoryPreviewPanel :row="selectedRow" :return-to="returnTo" />
-          </IxPanel>
+          </PreviewDock>
         </div>
       </template>
 

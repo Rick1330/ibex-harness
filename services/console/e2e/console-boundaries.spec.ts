@@ -261,7 +261,7 @@ test("agent surfaces fail closed without horizontal overflow on narrow viewports
   await waitForHydration(page)
 
   await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible()
-  await expect(page.getByRole("heading", { name: "Agent inventory unavailable" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Could not read agents" })).toBeVisible()
 
   const listDimensions = await page.evaluate(() => ({
     client: document.documentElement.clientWidth,
@@ -540,7 +540,7 @@ test("agents fail closed without an operator API and never render fixtures", asy
   await page.goto("/agents?demo=0")
   await waitForHydration(page)
   await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible()
-  await expect(page.getByRole("heading", { name: "Agent inventory unavailable" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Could not read agents" })).toBeVisible()
   await expect(page.getByText("Support Agent")).toHaveCount(0)
   await expect(page.getByText(/Illustrative preview/)).toHaveCount(0)
 
@@ -555,7 +555,7 @@ test("memories fail closed without an operator API and never render fixtures", a
   await page.goto("/memories?demo=0")
   await waitForHydration(page)
   await expect(page.getByRole("heading", { name: "Memories", exact: true })).toBeVisible()
-  await expect(page.getByRole("heading", { name: "Memory index unavailable" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Could not read memories" })).toBeVisible()
   await expect(page.getByText(/mem_d2f79fa2/)).toHaveCount(0)
   await expect(page.getByText(/Illustrative preview/)).toHaveCount(0)
   await expectNoAxeViolations(page)
@@ -646,7 +646,7 @@ test("sessions fail closed without an operator API and never render fixtures", a
   await page.goto("/sessions?demo=0")
   await waitForHydration(page)
   await expect(page.getByRole("heading", { name: "Sessions", exact: true })).toBeVisible()
-  await expect(page.getByRole("heading", { name: "Session index unavailable" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Could not read sessions" })).toBeVisible()
   await expect(page.getByText(/ses_2481f0a2/)).toHaveCount(0)
   await expect(page.getByText(/Illustrative preview/)).toHaveCount(0)
   await expectNoAxeViolations(page)

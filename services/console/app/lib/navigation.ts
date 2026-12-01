@@ -348,15 +348,15 @@ export const allShellNavigationItems: ShellNavItem[] = [
 /**
  * Child routes that are pages of their own, keyed by the surface they belong to.
  *
- * A section is the deepest static page in a path, so it replaces the surface
- * label instead of adding a crumb the reader has to decode:
- * `/evidence/deliveries` reads `Evidence › Deliveries`, not `Evidence › deliveries`
- * in a mono font. A deeper segment under a section is that page's record:
- * `/evidence/erasure/:receiptId` reads `Evidence › Erasure receipt › <id>`.
+ * A section is the deepest static page in a path, and it is added *under* the
+ * surface rather than replacing it: `/evidence/deliveries` reads
+ * `Lifecycle › Evidence › Deliveries` (board 35). A deeper segment under a
+ * section is that page's record: `/evidence/erasure/:receiptId` reads
+ * `Lifecycle › Evidence › Erasure › <id>` (board 36).
  */
 const SECTION_LABELS: Record<string, Record<string, string>> = {
   "/explore": { t: "Trace runs", r: "Run detail" },
-  "/evidence": { deliveries: "Deliveries", audit: "Audit log", erasure: "Erasure receipt" },
+  "/evidence": { deliveries: "Deliveries", audit: "Audit log", erasure: "Erasure" },
   "/policies": { rules: "Rules", snapshots: "Snapshots", compare: "Compare snapshots", resolve: "Resolve a run" },
   "/audit": { events: "Events", integrity: "Integrity", objects: "Objects" },
   "/drift": { baselines: "Baselines", monitors: "Monitors", signals: "Signals" },
@@ -392,6 +392,20 @@ const DETAIL_TABS: Record<string, Record<string, string>> = {
 
 export type Breadcrumb = {
   group: string
+  /**
+   * The surface a page-level child route lives under, or null when the crumb is
+   * the surface itself.
+   *
+   * `/evidence/deliveries` is `Lifecycle › Evidence › Deliveries`: the surface
+   * (`Evidence`) is kept and the child page (`Deliveries`) is added after it.
+   * Replacing the surface with the child lost the level that says where the page
+   * belongs, which is the whole job of the middle crumb.
+   */
+  parent: string | null
+  /**
+   * The page crumb: the surface label, or the label of the page-level child route
+   * beneath it.
+   */
   label: string
   /**
    * Object for a detail route: the record's display label when a page published
@@ -426,13 +440,14 @@ function decodeSegment(segment: string): string {
 }
 
 /**
- * `Group › Page [› Object] [› Tab]` (design spec §4).
+ * `Group › [Surface ›] Page [› Object] [› Tab]` (design spec §4).
  *
- * The page crumb is the deepest static route (the surface, or a section beneath
- * it), the object is the record segment, and the tab is the segment under a
- * record. Only the path and the label maps are read: nothing here fetches, so a
- * crumb never costs a request. An unknown shape keeps the surface crumb rather
- * than inventing a group.
+ * The page crumb is the deepest static route: the surface itself, or the
+ * page-level child route beneath it — and when it is a child, the surface it sits
+ * under stays in `parent` instead of being replaced. The object is the record
+ * segment, and the tab is the segment under a record. Only the path and the label
+ * maps are read: nothing here fetches, so a crumb never costs a request. An
+ * unknown shape keeps the surface crumb rather than inventing a group.
  */
 export function breadcrumbFor(path: string): Breadcrumb {
   const clean = path.replace(/\/+$/, "") || "/"
@@ -442,14 +457,16 @@ export function breadcrumbFor(path: string): Breadcrumb {
     .sort((left, right) => right.to.length - left.to.length)[0]
 
   const item = ownItem ?? findNavigationItem(clean)
-  if (!item) return { group: "Workspace", label: "Console", object: null, objectIsId: true, tab: null }
+  if (!item) {
+    return { group: "Workspace", parent: null, label: "Console", object: null, objectIsId: true, tab: null }
+  }
 
   const group =
     shellNavigation.find((candidate) => candidate.items.some((entry) => entry.key === item.key))?.label ??
     platformTierNavigation.label
 
   const rest = item.to === "/" ? [] : clean.slice(item.to.length).split("/").filter(Boolean)
-  const surface = { group, label: item.label, object: null, objectIsId: true, tab: null } as const
+  const surface = { group, parent: null, label: item.label, object: null, objectIsId: true, tab: null } as const
 
   const tabs = DETAIL_TABS[item.to]
   if (tabs) {
@@ -457,6 +474,7 @@ export function breadcrumbFor(path: string): Breadcrumb {
     if (record === undefined) return { ...surface }
     return {
       group,
+      parent: null,
       label: item.label,
       object: decodeSegment(record),
       objectIsId: true,
@@ -470,11 +488,12 @@ export function breadcrumbFor(path: string): Breadcrumb {
   const sectionLabel = SECTION_LABELS[item.to]?.[section]
   if (sectionLabel === undefined) {
     // Not a page of this surface, so it can only be the record it owns.
-    return { group, label: item.label, object: decodeSegment(section), objectIsId: true, tab: null }
+    return { group, parent: null, label: item.label, object: decodeSegment(section), objectIsId: true, tab: null }
   }
 
   return {
     group,
+    parent: item.label,
     label: sectionLabel,
     object: rest.length > 1 ? decodeSegment(rest[rest.length - 1] as string) : null,
     objectIsId: true,

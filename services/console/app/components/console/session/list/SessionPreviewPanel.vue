@@ -93,7 +93,7 @@ const memoryRows = computed(() => {
       <div class="flex flex-wrap items-center gap-2 text-xs text-fg-2">
         <span class="inline-flex items-center gap-1.5">
           <span
-            class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-accent"
+            class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-info-ink"
             aria-hidden="true"
           >{{ initials }}</span>
           <span class="truncate">{{ row.agentName ?? row.agentSlug ?? row.shortId }}</span>
@@ -136,7 +136,7 @@ const memoryRows = computed(() => {
 
         <div v-if="content.lastAssistantMessage" class="flex items-start gap-3">
           <span
-            class="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-accent-tint text-accent"
+            class="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-accent-tint text-info-ink"
             aria-hidden="true"
           >
             <Bot :size="15" :stroke-width="1.9" />

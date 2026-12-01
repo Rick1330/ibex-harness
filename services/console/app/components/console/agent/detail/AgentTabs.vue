@@ -70,7 +70,7 @@ async function onKeydown(event: KeyboardEvent): Promise<void> {
       class="-mb-px flex h-[38px] items-center gap-1.5 rounded-t-sm border-b-2 border-transparent px-3 text-sm text-fg-3 transition-colors hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-selected:border-b-fg-1 aria-selected:text-fg-1"
     >
       <span>{{ tab.label }}</span>
-      <span v-if="tab.count !== undefined" class="font-mono text-xs tabular-nums text-fg-off" aria-hidden="true">
+      <span v-if="tab.count !== undefined" class="font-mono text-xs tabular-nums text-fg-3" aria-hidden="true">
         {{ tab.count }}
       </span>
     </NuxtLink>

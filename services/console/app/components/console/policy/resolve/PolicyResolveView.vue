@@ -92,7 +92,7 @@ function statusTone(entry: PolicyResolvedRule): string {
   if (!entry.decision) return "border-line bg-raised text-fg-2"
   if (entry.decision.decision === "blocked") return "border-transparent bg-transparent text-crit"
   if (entry.decision.decision === "approval") return "border-transparent bg-transparent text-warn"
-  return "border-accent/30 bg-accent-tint text-accent"
+  return "border-accent/30 bg-accent-tint text-info-ink"
 }
 
 function evidenceLabel(decision: PolicyRunDecision): string {

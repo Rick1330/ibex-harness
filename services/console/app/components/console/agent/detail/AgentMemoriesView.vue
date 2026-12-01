@@ -15,6 +15,7 @@ import MemoryTable from "@/components/console/memory/live/MemoryTable.vue"
 import { useOperatorMemories } from "@/composables/useOperatorData"
 import { useProposedAgentActivity, proposedAgentMismatch } from "@/lib/agent-content"
 import { useAgentDetail } from "@/lib/agent-detail"
+import { FILTER_PANEL_IDS } from "@/lib/filter-panels"
 import { memoryContentByMemory, useProposedMemoryIndex } from "@/lib/memory-content"
 import {
   MEMORY_CATEGORY_LABELS,
@@ -281,6 +282,7 @@ function onNextPage(): void {
     <MemoryFilterBar
       :state="state.query"
       :filters-open="filtersOpen"
+      :panel-id="FILTER_PANEL_IDS.agentMemories"
       :search-text="searchTextOf(state.query)"
       placeholder="Search memories of this agent…"
       :group-options="[

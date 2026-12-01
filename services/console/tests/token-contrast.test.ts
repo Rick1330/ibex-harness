@@ -83,6 +83,46 @@ function toLinearRgb({ l: lightness, c, h }: Oklch): [number, number, number] {
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value))
 
+type Rgb = [number, number, number]
+
+const toSrgb = (linear: Rgb): Rgb =>
+  linear.map((channel) => {
+    const value = clamp01(channel)
+    return value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055
+  }) as Rgb
+
+const toLinear = (srgb: Rgb): Rgb =>
+  srgb.map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)) as Rgb
+
+/**
+ * `color-mix(in srgb, <colour> N%, transparent)` over a base, which is how the
+ * diff tints are declared: the colour at weight N/100, composited in sRGB over
+ * whatever is behind it. Mixing in sRGB (not in linear light) is what CSS does,
+ * and it is what the browser and axe measured.
+ */
+function tintOver(tokens: Map<string, string>, colourToken: string, percent: number, baseToken: string): Rgb {
+  const colour = toSrgb(toLinearRgb(parseOklch(resolveToken(tokens, colourToken))))
+  const base = toSrgb(toLinearRgb(parseOklch(resolveToken(tokens, baseToken))))
+  const weight = percent / 100
+  return colour.map((channel, index) => channel * weight + base[index]! * (1 - weight)) as Rgb
+}
+
+/** WCAG relative luminance of an sRGB colour. */
+function luminanceOf(srgb: Rgb): number {
+  const [r, g, b] = toLinear(srgb)
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+function ratioBetween(a: Rgb, b: Rgb): number {
+  const la = luminanceOf(a)
+  const lb = luminanceOf(b)
+  const [lighter, darker] = la > lb ? [la, lb] : [lb, la]
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+const srgbOf = (tokens: Map<string, string>, token: string): Rgb =>
+  toSrgb(toLinearRgb(parseOklch(resolveToken(tokens, token))))
+
 function relativeLuminance(colour: Oklch): number {
   const [r, g, b] = toLinearRgb(colour).map(clamp01) as [number, number, number]
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -163,6 +203,7 @@ describe("v2 token contrast", () => {
       ["--ix-warn-ink", "--ix-warn-tint"],
       ["--ix-crit-ink", "--ix-crit-tint"],
       ["--ix-info-ink", "--ix-info-tint"],
+      ["--ix-info-ink", "--ix-accent-tint"],
       ["--ix-memory-ink", "--ix-memory-tint"],
     ]
     for (const [theme, tokens] of [
@@ -175,6 +216,40 @@ describe("v2 token contrast", () => {
           parseOklch(resolveToken(tokens, tint)),
         )
         expect(ratio, `${ink} on ${tint} in ${theme}: ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
+
+  it("keeps diff text readable on the diff tint", () => {
+    /**
+     * The directive diff draws a line's text on a 9% tint of the same status
+     * colour (`--diff-add-bg`, `--diff-remove-bg`), not on `surface`. Measuring
+     * `--ix-ok` / `--ix-crit` against `surface` therefore cannot see this pair:
+     * both pass there and both failed on the tint — 4.38:1 and 4.48:1 in the
+     * light theme, which is what axe reported before the diff switched to the
+     * `*-ink` tokens.
+     *
+     * The tint is composited over the two backgrounds a diff line can sit on.
+     * `canvas` is the measured one (the light theme's panel body), `surface` is
+     * the other, and the tighter of the two is the ratio that has to clear 4.5:1.
+     */
+    const rows: Array<{ label: string; ink: string; colour: string }> = [
+      { label: "added line", ink: "--ix-ok-ink", colour: "--ix-ok" },
+      { label: "removed line", ink: "--ix-crit-ink", colour: "--ix-crit" },
+    ]
+    for (const [theme, tokens] of [
+      ["dark", darkTokens],
+      ["light", lightTokens],
+    ] as const) {
+      for (const row of rows) {
+        for (const base of ["--ix-canvas", "--ix-surface"]) {
+          const background = tintOver(tokens, row.colour, 9, base)
+          const ratio = ratioBetween(srgbOf(tokens, row.ink), background)
+          expect(
+            ratio,
+            `${row.ink} on a 9% ${row.colour} tint over ${base} in ${theme}: ${ratio.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(4.5)
+        }
       }
     }
   })

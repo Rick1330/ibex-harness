@@ -10,7 +10,7 @@ const config = computed(() => {
     case "open":
       return { icon: Circle, tone: "border-line-strong bg-surface-1 text-fg-1" }
     case "acknowledged":
-      return { icon: Eye, tone: "border-accent/30 bg-accent-tint text-accent" }
+      return { icon: Eye, tone: "border-accent/30 bg-accent-tint text-info-ink" }
     case "snoozed":
       return { icon: BellOff, tone: "border-line-subtle bg-transparent text-fg-3" }
     case "expected":

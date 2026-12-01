@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { Eye, RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
@@ -15,6 +15,7 @@ import DirectiveEmptyState from "./DirectiveEmptyState.vue"
 import DirectiveFilterBar from "./DirectiveFilterBar.vue"
 import DirectiveFilterPanel from "./DirectiveFilterPanel.vue"
 import DirectivePreviewPanel from "./DirectivePreviewPanel.vue"
+import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import DirectiveTable from "./DirectiveTable.vue"
 import { useSurfaceData } from "@/lib/surface-data"
 import { applyOperatorResponse } from "@/composables/useOperatorData"
@@ -184,12 +185,9 @@ const selectedRowId = computed(() => {
 const selectedRow = computed(() => shownRows.value.find((row) => row.id === selectedRowId.value) ?? null)
 
 const previewOpen = ref(false)
-// Open where the design puts the panel (>= 1024px), closed where it would cover
-// the table (board 94).
+// Board 94: the facet panel owns its container, so the slot stays open at every
+// width; the toolbar toggle still hides it.
 const filtersOpen = ref(true)
-onMounted(() => {
-  if (import.meta.client && window.innerWidth < 1024) filtersOpen.value = false
-})
 const columns = ref<DirectiveColumnId[]>(["sessions", "latency"])
 
 const resultText = computed(() => {
@@ -518,8 +516,8 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
           class="grid min-w-0 gap-4"
           :class="
             filtersOpen
-              ? 'lg:grid-cols-[270px_minmax(0,1fr)] 2xl:grid-cols-[270px_minmax(0,1fr)_470px]'
-              : 'lg:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-[minmax(0,1fr)_470px]'
+              ? 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[270px_minmax(0,1fr)_470px]'
+              : 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[minmax(0,1fr)_470px]'
           "
         >
           <div v-if="filtersOpen" class="min-w-0">
@@ -570,9 +568,8 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
               <button
                 type="button"
                 class="ix-button-secondary inline-flex h-7 items-center gap-1.5 px-2 text-xs 2xl:hidden"
-                :aria-expanded="previewOpen"
-                aria-controls="directive-preview"
-                @click="previewOpen = !previewOpen"
+                aria-haspopup="dialog"
+                @click="previewOpen = true"
               >
                 <Eye :size="13" :stroke-width="2" aria-hidden="true" />
                 Preview
@@ -586,7 +583,7 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
                 :loading="loading"
                 :columns="columns"
                 :selected-id="selectedRowId"
-                @select="selectedId = $event || null"
+                @select="(id) => { selectedId = id || null; previewOpen = true }"
                 @open="openDirective($event)"
               />
               <div v-else class="p-4">
@@ -626,15 +623,9 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
             </div>
           </IxPanel>
 
-          <IxPanel
-            id="directive-preview"
-            title="Preview"
-            sub="j / k to move · Enter to open"
-            class="min-w-0"
-            :class="previewOpen ? 'col-span-full block 2xl:col-span-1' : 'hidden 2xl:block'"
-          >
+          <PreviewDock v-model:open="previewOpen" title="Preview" sub="j / k to move · Enter to open">
             <DirectivePreviewPanel :row="selectedRow" :return-to="returnTo" />
-          </IxPanel>
+          </PreviewDock>
         </div>
 
         <p class="sr-only" aria-live="polite">{{ resultText }}</p>

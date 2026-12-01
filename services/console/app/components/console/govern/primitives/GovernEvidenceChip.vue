@@ -10,7 +10,7 @@ const config = computed(() => {
     case "certified":
       return { icon: BadgeCheck, tone: "border-transparent bg-transparent text-ok" }
     case "sampled":
-      return { icon: ScanLine, tone: "border-accent/30 bg-accent-tint text-accent" }
+      return { icon: ScanLine, tone: "border-accent/30 bg-accent-tint text-info-ink" }
     case "partial":
       return { icon: CircleDashed, tone: "border-transparent bg-transparent text-warn" }
     default:

@@ -48,6 +48,9 @@ defineExpose({ openAbout })
     coverage="Preview fixtures · no policy read model connected"
     :notes="notes"
   >
+    <!-- Board 33: the one-line question this surface answers. Every other
+         surface in the console carries it above the body; this one was missing. -->
+    <div class="text-sm text-fg-3">Which rules were in force when this ran?</div>
     <template #actions>
       <NuxtLink :to="compareHref" class="ix-button-secondary">
         <GitCompareArrows :size="13" :stroke-width="1.8" aria-hidden="true" />

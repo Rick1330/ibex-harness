@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue"
+import { nextTick, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import EvidenceView from "@/components/console/evidence/EvidenceView.vue"
+import { focusPageTitle } from "@/lib/focus"
 import {
   evidenceUnacceptableReason,
   evidenceViewQueryString,
@@ -63,15 +64,21 @@ function queryFrom(value: EvidenceViewState): Record<string, string> {
 }
 
 /** D7: the delivery tab is a route. */
-function redirectDeliveryTab(value: EvidenceViewState): void {
+async function redirectDeliveryTab(value: EvidenceViewState, options: { focus?: boolean } = {}): Promise<void> {
   if (value.tab !== "delivery") return
   const query: Record<string, string> = { range: value.range }
   if (value.q) query.q = value.q
-  void router.replace({ path: "/evidence/deliveries", query }).catch(() => undefined)
+  await router.replace({ path: "/evidence/deliveries", query }).catch(() => undefined)
+  if (!options.focus) return
+  // The tab that was activated no longer exists once this route is replaced, so
+  // focus would fall to `<body>`. Hand it to the destination's page title, which
+  // also announces where the reader landed.
+  await nextTick()
+  focusPageTitle()
 }
 
 onMounted(() => {
-  redirectDeliveryTab(state.value)
+  void redirectDeliveryTab(state.value)
   if (evidenceUnacceptableReason(route.query)) {
     void router.replace({ query: queryFrom(state.value) }).catch(() => undefined)
   }
@@ -81,7 +88,9 @@ watch(
   state,
   (next) => {
     if (next.tab === "delivery") {
-      redirectDeliveryTab(next)
+      // A tab activation is the one path where the reader's focus is on the
+      // control that this navigation removes.
+      void redirectDeliveryTab(next, { focus: true })
       return
     }
     if (!import.meta.client) return
@@ -99,7 +108,7 @@ watch(
     const strict = strictStateFromQuery(route.query)
     const parsed = strict ?? parseEvidenceView(route.query, false)
     if (parsed.tab === "delivery") {
-      redirectDeliveryTab(parsed)
+      void redirectDeliveryTab(parsed)
       return
     }
     // Assigning a fresh object also fires the state watcher, which rewrites the

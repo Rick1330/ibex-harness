@@ -70,7 +70,15 @@ function edgeLabel(edge: OperatorMemoryLineageEdge): string {
         <IxProposedChip subject="lineage chain" />
       </template>
 
-      <div class="ix-scroll flex min-w-0 items-stretch gap-2 overflow-x-auto pb-1">
+      <!-- Scrollable on a phone: the chain is wider than 390. `tabindex="0"` makes
+           the overflow reachable from the keyboard (`scrollable-region-focusable`),
+           and the region name says what is being scrolled. -->
+      <div
+        class="ix-scroll flex min-w-0 items-stretch gap-2 overflow-x-auto pb-1"
+        tabindex="0"
+        role="region"
+        aria-label="Lineage chain, scrollable"
+      >
         <template v-for="(node, index) in nodes" :key="node.id">
           <div
             class="flex min-w-[9rem] flex-1 flex-col gap-1 rounded-lg border px-3 py-2"

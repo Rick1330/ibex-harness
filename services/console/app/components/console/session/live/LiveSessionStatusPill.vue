@@ -15,7 +15,7 @@ const props = defineProps<{ status: SessionStatus }>()
 const config = computed(() => {
   switch (props.status) {
     case "active":
-      return { icon: CircleDot, tone: "border-line bg-accent-tint text-accent", label: "Active" }
+      return { icon: CircleDot, tone: "border-line bg-accent-tint text-info-ink", label: "Active" }
     case "completed":
       return { icon: Check, tone: "border-line bg-ok-tint text-ok-ink", label: "Completed" }
     case "abandoned":
