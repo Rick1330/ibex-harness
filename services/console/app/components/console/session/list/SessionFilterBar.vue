@@ -178,7 +178,7 @@ defineExpose({ focus })
         @click="emit('toggle-filters')"
       >
         <Filter :size="12" :stroke-width="2" aria-hidden="true" />
-        Filters
+        Filter facets
         <kbd class="rounded border border-line px-1 font-mono text-[0.625rem] text-fg-3">F</kbd>
       </button>
 

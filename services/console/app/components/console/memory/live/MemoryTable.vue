@@ -12,8 +12,8 @@ import type { MemoryGroup, MemoryRow } from "@/lib/memory-view"
  * Real `<table>` semantics: a row is a `tr[data-memory-row]`, columns are `th`,
  * the status edge is a dot *and* a word (never colour alone), and the selected
  * row marks itself with `data-selected`. The eight required columns are always
- * present; `Content tokens` and `Tags` are opt-in, so the default table matches
- * the board exactly.
+ * present, `Content tokens` among them; `Tags` is opt-in, so the default table
+ * matches the board exactly.
  *
  * Every cell names its source: id, category, status, agent, source, confidence,
  * retrieval count and created time come from `operator.memories.read.v1`; the

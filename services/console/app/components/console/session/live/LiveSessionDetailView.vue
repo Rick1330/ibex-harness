@@ -49,7 +49,12 @@ const props = defineProps<{
   loading: boolean
 }>()
 
-const HEADER_NOTES: { lead: string; body: string }[] = []
+const HEADER_NOTES: { lead: string; body: string }[] = [
+  {
+    lead: "What this contract does not carry.",
+    body: "Message content, hashes, and provider request ids are not part of this contract and are not shown.",
+  },
+]
 
 const hrefs = computed(() => sessionTabHrefs(props.sessionId, props.returnTo))
 const chips = computed(() => (props.session ? sessionHeaderChips(props.session) : []))

@@ -9,12 +9,19 @@
 withDefaults(
   defineProps<{
     title?: string
+  /**
+   * Qualifier appended to the heading's accessible name only, never painted.
+   * A list panel repeats the page's own noun ("Sessions"), so without this the
+   * page would expose two headings with the same name and an exact-name lookup
+   * cannot tell the page title from the table's.
+   */
+  titleSrSuffix?: string
     sub?: string
     /** Heading level for the panel title. Panels nest under the page `h1`. */
     headingLevel?: 2 | 3 | 4
     flush?: boolean
   }>(),
-  { title: undefined, sub: undefined, headingLevel: 2, flush: false },
+  { title: undefined, titleSrSuffix: undefined, sub: undefined, headingLevel: 2, flush: false },
 )
 
 defineSlots<{
@@ -30,7 +37,7 @@ defineSlots<{
     <div v-if="title || $slots.actions" class="ix-panel-header">
       <div class="flex min-w-0 items-center gap-2.5">
         <slot name="icon" />
-        <component :is="`h${headingLevel}`" v-if="title" class="ix-panel-title truncate">{{ title }}</component>
+        <component :is="`h${headingLevel}`" v-if="title" class="ix-panel-title truncate">{{ title }}<span v-if="titleSrSuffix" class="sr-only"> {{ titleSrSuffix }}</span></component>
         <span v-if="sub" class="ix-panel-sub truncate">
           <slot name="sub">{{ sub }}</slot>
         </span>

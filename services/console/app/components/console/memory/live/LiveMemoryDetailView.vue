@@ -162,9 +162,9 @@ const tabs = computed(() =>
 
         <div v-if="memory" class="flex flex-wrap items-center gap-2">
           <LiveMemoryStatusPill :status="memory.status" />
-          <dl class="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-2">
-            <dt class="sr-only">Agent</dt>
-            <dd class="flex min-w-0 items-center gap-1.5">
+          <span class="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-2">
+            <span class="sr-only">Agent</span>
+            <span class="flex min-w-0 items-center gap-1.5">
               <span
                 class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-info-ink"
                 aria-hidden="true"
@@ -176,8 +176,8 @@ const tabs = computed(() =>
                 {{ agentName ?? memory.agent_id }}
               </NuxtLink>
               <span class="truncate font-mono text-[0.625rem] text-fg-3" :title="memory.agent_id">{{ memory.agent_id }}</span>
-            </dd>
-          </dl>
+            </span>
+          </span>
 
           <IxChip v-if="memory.pinned" dashed>pinned</IxChip>
           <IxChip v-for="chip in chips" :key="chip.key" :mono="chip.mono" :title="chip.title">

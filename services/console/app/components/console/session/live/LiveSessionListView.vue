@@ -17,6 +17,7 @@ import SessionOverTimeChart from "@/components/console/session/list/SessionOverT
 import SessionPreviewPanel from "@/components/console/session/list/SessionPreviewPanel.vue"
 import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import { useCapturePolicy } from "@/composables/useCapturePolicy"
+import { useBreakpoint } from "@/composables/useBreakpoint"
 import { useSurfaceData } from "@/lib/surface-data"
 import { applyOperatorResponse, useOperatorAgents } from "@/composables/useOperatorData"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
@@ -261,6 +262,13 @@ const previewOpen = ref(false)
 // popover at 1280, a sheet below), so the page keeps the slot open at every
 // width. Closing it here would leave the sheet with no entry point on a phone,
 // where the toolbar toggle is the only other control.
+//
+// The request-scoped controls (the agent selector and the agent UUID form) are
+// part of this panel, so it is pinned inline at `compact` and up: a popover
+// keeps its content unmounted while closed, and a page that hides its own
+// filters behind a click is a worse control than one that shows them. Below
+// `compact` the sheet is the board's container and keeps them in one dialog.
+const { belowCompact } = useBreakpoint()
 const filtersOpen = ref(true)
 const columns = ref<SessionColumnId[]>(["extraction", "tokens"])
 
@@ -609,6 +617,7 @@ function copyRequestId(): void {
             :options="{ agents: agentFilterOptions(agents, state.live.agentId) }"
             :facets="facets"
             :latency="latency"
+            :placement="belowCompact ? 'auto' : 'inline'"
             @toggle="onFacetToggle"
             @toggle-memory="onMemoryToggle"
             @toggle-latency="onLatencyToggle"
@@ -618,7 +627,7 @@ function copyRequestId(): void {
           />
         </div>
 
-        <IxPanel title="Sessions" :sub="resultText" flush class="min-w-0">
+        <IxPanel title="Sessions" :sub="resultText" flush class="min-w-0" title-sr-suffix="table">
           <template #actions>
             <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
               <span class="sr-only">Sort</span>

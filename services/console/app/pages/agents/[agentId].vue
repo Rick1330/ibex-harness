@@ -57,7 +57,7 @@ useHead(() => ({
       tone="unknown"
       eyebrow="Live operator read"
       title="Agent not found"
-      body="No record for this id in this organization."
+      body="This record does not exist in the current organization."
       :meta="agentFailureMeta(read.failure)"
     >
       <template #actions>

@@ -133,8 +133,11 @@ export const MEMORY_OPTIONAL_COLUMNS: { id: MemoryColumnId; label: string }[] = 
   { id: "tags", label: "Tags" },
 ]
 
-/** The eight columns the board requires; optional columns start hidden. */
-export const DEFAULT_MEMORY_COLUMNS: MemoryColumnId[] = []
+/**
+ * The eight columns the board requires. `Content tokens` is one of them, so it
+ * renders by default; `Tags` stays opt-in.
+ */
+export const DEFAULT_MEMORY_COLUMNS: MemoryColumnId[] = ["tokens"]
 
 export const MEMORY_CONFIDENCE_BUCKETS = ["0.00-0.50", "0.50-0.80", "0.80-1.00"] as const
 export type MemoryConfidenceBucket = (typeof MEMORY_CONFIDENCE_BUCKETS)[number]

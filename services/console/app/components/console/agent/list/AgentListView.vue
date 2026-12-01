@@ -411,7 +411,7 @@ function onRetry(): void {
           </template>
         </IxVerdict>
 
-        <IxPanel v-else title="Agents" :sub="SPARK_SUB" flush>
+        <IxPanel v-else title="Agents" :sub="SPARK_SUB" flush title-sr-suffix="table">
           <template #actions>
             <IxProposedChip subject="24 h series" />
           </template>
