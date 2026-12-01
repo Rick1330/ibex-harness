@@ -122,6 +122,9 @@ function onKey(event: KeyboardEvent, id: string): void {
                 >
                   {{ row.shortId }}
                 </NuxtLink>
+                <span v-if="row.traceId" class="block truncate text-[0.6875rem] text-fg-3" :title="row.traceId">
+                  {{ row.traceId }}
+                </span>
               </td>
               <td class="min-w-0">
                 <span class="block truncate">

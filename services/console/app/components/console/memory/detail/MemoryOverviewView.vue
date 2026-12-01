@@ -101,9 +101,9 @@ const retrievalColumns: IxTableColumn<never>[] = [
               :text="readable.text"
               :redaction-note="readable.note"
             />
-            <dl class="flex flex-col">
+            <div class="flex flex-col">
               <template v-for="item in provenanceItems" :key="item.label">
-                <div
+                <dl
                   v-if="item.kind === 'row'"
                   class="flex h-8 items-center justify-between gap-3 border-b border-line-subtle last:border-b-0"
                 >
@@ -111,7 +111,7 @@ const retrievalColumns: IxTableColumn<never>[] = [
                   <dd class="min-w-0 truncate text-[0.84375rem] text-fg-1" :class="{ 'font-mono tabular-nums': item.mono }">
                     {{ item.value }}
                   </dd>
-                </div>
+                </dl>
                 <IxNotExposed
                   v-else
                   :label="item.label"
@@ -119,7 +119,7 @@ const retrievalColumns: IxTableColumn<never>[] = [
                   source="v2-contracts/memory"
                 />
               </template>
-            </dl>
+            </div>
           </div>
         </IxPanel>
 

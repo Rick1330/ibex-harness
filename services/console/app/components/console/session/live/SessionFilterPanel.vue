@@ -39,6 +39,12 @@ const props = defineProps<{
     values: { value: SessionLatencyBucket; label: string; count: number; selected: boolean }[]
     rangeLabel: string
   }
+  /**
+   * The page's container choice for this panel. Left `auto`, `IxFacetPanel`
+   * applies board 94; a page that renders the request-scoped controls here
+   * pins `inline` so they are mounted rather than behind a popover.
+   */
+  placement?: "auto" | "inline"
 }>()
 
 const emit = defineEmits<{
@@ -93,6 +99,7 @@ function onFacetToggle(field: string, value: string, selected: boolean): void {
   <aside :id="FILTER_PANEL_IDS.sessions" class="min-w-0" aria-label="Session filters">
     <IxFacetPanel
       :facets="facets"
+      :placement="placement"
       @toggle="onFacetToggle"
       @clear="emit('clear')"
     >

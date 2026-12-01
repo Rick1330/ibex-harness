@@ -586,7 +586,7 @@ function copyRequestId(): void {
             />
           </div>
 
-          <IxPanel title="Memories" :sub="resultText" flush class="min-w-0">
+          <IxPanel title="Memories" :sub="resultText" flush class="min-w-0" title-sr-suffix="table">
             <template #actions>
               <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
                 <span class="sr-only">Time range</span>
