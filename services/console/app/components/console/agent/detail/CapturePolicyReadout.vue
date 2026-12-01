@@ -17,10 +17,9 @@ const props = defineProps<{ capture: EffectiveCapture }>()
 const group = useId()
 const descriptionId = `${group}-description`
 
-const overrideLabel = computed(() => {
-  if (!props.capture.overrideKey) return "Organization default; no agent override."
-  return `Agent override (${props.capture.overrideKey}).`
-})
+const overrideLabel = computed(() =>
+  props.capture.overrideKey ? "this agent overrides it" : "no agent override",
+)
 </script>
 
 <template>
@@ -53,8 +52,7 @@ const overrideLabel = computed(() => {
       </label>
     </div>
     <p :id="descriptionId" class="text-[0.6875rem] leading-4 text-fg-3">
-      {{ overrideLabel }} Organization default is {{ captureModeLabel(capture.orgDefault) }}. Read-only: edits happen in
-      the control plane.
+      Organization default is {{ captureModeLabel(capture.orgDefault) }}; {{ overrideLabel }}.
     </p>
     <dl class="mt-1 flex flex-col">
       <div class="flex h-8 items-center justify-between gap-3 border-b border-line-subtle">
@@ -62,7 +60,7 @@ const overrideLabel = computed(() => {
         <dd class="text-[0.84375rem] text-fg-1">{{ capture.audited ? "audited · reason required" : "not audited" }}</dd>
       </div>
       <div class="flex h-8 items-center justify-between gap-3">
-        <dt class="text-[0.84375rem] text-fg-3">PII</dt>
+        <dt class="text-[0.84375rem] text-fg-3">Redaction</dt>
         <dd class="text-[0.84375rem] text-fg-1">{{ capture.redacted ? "redacted" : "not redacted" }}</dd>
       </div>
     </dl>

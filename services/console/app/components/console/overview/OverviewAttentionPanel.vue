@@ -18,10 +18,6 @@ import type { OverviewAttentionRow } from "@/lib/overview-view"
  */
 const props = defineProps<{
   rows: OverviewAttentionRow[]
-  /** False while a read is still in flight; the list shows its skeleton. */
-  settled?: boolean
-  /** Why the list is empty, when no snapshot was read at all. */
-  emptyNote?: string
   loading?: boolean
 }>()
 
@@ -40,7 +36,7 @@ function section(label: string): string {
 
 <template>
   <IxPanel title="Needs attention" :sub="sub" flush>
-    <ol v-if="rows.length > 0" class="flex flex-col" aria-label="Findings reported by this snapshot">
+    <ol v-if="rows.length > 0" class="flex flex-col">
       <li v-for="row in rows" :key="row.id" class="finding" :data-severity="row.severity">
         <NuxtLink v-if="row.link" :to="row.link.href" class="finding-row">
           <IxDot :tone="TONE[row.severity]" />
@@ -64,15 +60,7 @@ function section(label: string): string {
       <span v-for="index in 3" :key="index" class="block h-3 rounded bg-raised" :style="{ width: `${88 - index * 12}%` }" />
     </div>
 
-    <div v-else class="flex flex-col gap-1 px-4 py-6">
-      <p class="text-sm font-medium text-fg-1">No finding was reported</p>
-      <p class="text-xs leading-5 text-fg-3">
-        {{
-          emptyNote ??
-          "Every dependency, queue and recovery field this snapshot carries is in order. That is an observation of one read, not a certification."
-        }}
-      </p>
-    </div>
+    <p v-else class="px-4 py-6 text-sm text-fg-2">No finding was reported</p>
   </IxPanel>
 </template>
 

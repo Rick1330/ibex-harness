@@ -98,10 +98,6 @@ const sourceItems = computed(() => [
         </template>
 
         <div class="flex flex-col gap-2">
-          <p class="text-[0.6875rem] leading-4 text-fg-3">
-            {{ segment === "turns" ? "The turns array, in full." : "The session record with the turns array elided." }}
-            Field names and values are the API's; no cost, revision or content field is added.
-          </p>
           <pre
             class="ix-scroll max-h-[34rem] overflow-auto rounded-lg border border-line bg-canvas p-3 font-mono text-[0.75rem] leading-5 text-fg-2"
             :aria-label="`Session ${segment === 'turns' ? 'turns' : 'envelope'} JSON`"
@@ -132,13 +128,8 @@ const sourceItems = computed(() => [
         </div>
       </IxPanel>
 
-      <IxPanel title="Source contracts" sub="where each segment comes from">
+      <IxPanel title="Source contracts">
         <IxKv :items="sourceItems" label="Source contracts" />
-        <p class="mt-2 border-t border-line-subtle pt-2 text-[0.6875rem] leading-4 text-fg-3">
-          A fetch timestamp is not in the envelope, so none is shown. The record's own <span class="font-mono">created_at</span>,
-          <span class="font-mono">updated_at</span> and <span class="font-mono">completed_at</span> are the only stamps it
-          carries.
-        </p>
       </IxPanel>
     </div>
   </div>

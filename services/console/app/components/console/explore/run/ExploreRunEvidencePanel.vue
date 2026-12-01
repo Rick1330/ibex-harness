@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import type { PublicOperatorTraceDetail } from "~~/shared/operator/public"
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
 import { formatDuration } from "@/lib/format"
-import { formatGovernNumber, formatGovernStampMillis } from "@/lib/govern-format"
+import { formatGovernStampMillis } from "@/lib/govern-format"
 import {
   COMPLETENESS_LABELS,
   COMPLETENESS_MEANING,
@@ -106,12 +105,10 @@ const sourceRows = computed(() => {
       >
         <p class="text-[0.6875rem] leading-4 text-fg-3">{{ row.label }}</p>
         <p class="mt-1 truncate font-mono text-sm leading-5" :class="row.klass">{{ row.value }}</p>
-        <p class="mt-1 text-[0.6875rem] leading-4 text-fg-3">{{ row.meaning }}</p>
       </div>
     </div>
 
     <div class="min-w-0 overflow-hidden rounded-lg border border-line-subtle bg-surface">
-      <p class="border-b border-line-subtle px-3.5 py-2 text-xs font-medium text-fg-1">Provenance, as recorded</p>
       <dl class="divide-y divide-line-subtle px-3.5">
         <div v-for="row in sourceRows" :key="row.key" class="flex items-baseline justify-between gap-3 py-1.5">
           <dt class="shrink-0 text-[0.6875rem] text-fg-3" :title="row.meaning">{{ row.label }}</dt>
@@ -119,11 +116,5 @@ const sourceRows = computed(() => {
         </div>
       </dl>
     </div>
-
-    <GovernCaveat tone="info" title="Freshness is about the read, not the run">
-      A stale evidence row means this surface read a record older than its own bound; it does not mean the run
-      misbehaved. {{ formatGovernNumber(detail.spans.length) }} span rows were returned with this evidence record — the
-      timeline lens is where they are read.
-    </GovernCaveat>
   </section>
 </template>

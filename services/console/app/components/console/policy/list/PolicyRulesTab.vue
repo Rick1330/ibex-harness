@@ -368,7 +368,7 @@ function deltaTone(direction: "up" | "down" | "flat" | "new"): string {
         </table>
       </div>
         <footer class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-subtle bg-canvas/30 px-4 py-1.5 text-[0.6875rem] leading-4 text-fg-3">
-          <span>Effect labels describe what a recorded rule does. Runtime precedence between rules is not reported yet.</span>
+          <span>Runtime precedence between rules is not reported yet.</span>
           <span class="ml-auto font-mono">{{ snapshotId }}</span>
         </footer>
       </div>

@@ -5,7 +5,6 @@ import {
   PLATFORM_GAPS,
   PLATFORM_TREND_SOURCE,
   platformDependencyRows,
-  platformFreshness,
   platformQueueItems,
   platformRecoveryItems,
   platformSignals,
@@ -83,37 +82,36 @@ describe("platform verdict", () => {
 
 describe("platform signals", () => {
   it("renders a zero only when the contract returned zero", () => {
-    const returned = platformSignals({ health: health({ dlq_depth: 0 }), staleness: staleness(health()) })
+    const returned = platformSignals({ health: health({ dlq_depth: 0 }) })
     expect(returned.find((signal) => signal.id === "dlq-depth")?.value).toBe("0")
-    expect(returned.find((signal) => signal.id === "dlq-depth")?.helper).toBe("Reported empty at observation time.")
+    expect(returned.find((signal) => signal.id === "dlq-depth")?.delta).toBe("no dead letters")
 
-    const missing = platformSignals({
-      health: health({ dlq_depth: null }),
-      staleness: staleness(health({ dlq_depth: null })),
-    })
+    const missing = platformSignals({ health: health({ dlq_depth: null }) })
     expect(missing.find((signal) => signal.id === "dlq-depth")?.value).toBe("Not reported")
+    expect(missing.find((signal) => signal.id === "dlq-depth")?.delta).toBeNull()
   })
 
-  it("names the contract field and the freshness on every tile", () => {
-    const signals = platformSignals({ health: health(), staleness: staleness(health()) })
-    expect(signals).toHaveLength(6)
+  it("keeps the board's six tiles in the board's order", () => {
+    const signals = platformSignals({ health: health() })
+    expect(signals.map((signal) => signal.label)).toEqual([
+      "Ingestion lag",
+      "DLQ depth",
+      "Outbox sequence",
+      "Dependencies ok",
+      "Last backup",
+      "Restore drill",
+    ])
     for (const signal of signals) {
-      expect(signal.field.length, signal.label).toBeGreaterThan(0)
-      expect(signal.freshness, signal.label).toMatch(/^read /)
+      expect(signal.value.length, signal.label).toBeGreaterThan(0)
+      expect(signal.delta === null || signal.delta.length > 0, signal.label).toBe(true)
     }
-    expect(signals.map((signal) => signal.field)).toContain("dependency_health")
   })
 
-  it("marks a stale snapshot as stale in the shared freshness line", () => {
-    const old = health({ observed_at: "2026-11-02T08:00:00Z" })
-    const fresh = platformFreshness(old, platformStaleness(old.observed_at, NOW))
-    expect(fresh).toContain("stale after 5 min")
-  })
-
-  it("says not recorded for a drill that does not exist and never invents one", () => {
-    const signals = platformSignals({ health: health({ last_restore_drill: null }), staleness: staleness(health()) })
+  it("says none for a drill that does not exist and never invents one", () => {
+    const signals = platformSignals({ health: health({ last_restore_drill: null }) })
     const drill = signals.find((signal) => signal.id === "restore-drill")
-    expect(drill?.value).toBe("Not recorded")
+    expect(drill?.value).toBe("none")
+    expect(drill?.delta).toBe("recovery unproven")
     expect(drill?.tone).toBe("warning")
   })
 })
@@ -124,6 +122,8 @@ describe("platform dependencies and trends", () => {
     expect(rows[0]?.code).toBe("redis")
     expect(rows[0]?.statusLabel).toBe("Unavailable")
     expect(rows.map((row) => row.code)).toEqual(["redis", "postgres"])
+    expect(rows[1]?.role).toBe("Primary store")
+    expect(rows[1]?.latency).toBe("—")
   })
 
   it("renders each board trend as a named gap, not a sampled line", () => {
@@ -133,7 +133,7 @@ describe("platform dependencies and trends", () => {
     expect(trends[0]?.sub).toBe("now 8.8 s")
     expect(trends[1]?.title).toBe("ClickHouse latency")
     expect(trends[2]?.sub).toBe("watermark 48,213")
-    for (const trend of trends) expect(trend.reason.length).toBeGreaterThan(20)
+    for (const trend of trends) expect(trend.reason.split(/[.;]/).filter(Boolean)).toHaveLength(1)
   })
 
   it("lists every board signal the contract does not serve, once each", () => {
@@ -161,10 +161,10 @@ describe("platform readouts", () => {
 
   it("prints the recovery facts it can and marks the rest not recorded", () => {
     const items = platformRecoveryItems(health())
-    expect(items.find((item) => item.label === "Retention horizon")?.value).toBe("30 days")
-    expect(items.find((item) => item.label === "Restore drill")?.value).toBe("Not recorded")
-    expect(items.find((item) => item.label === "Deploy digest")?.value).toContain("sha256")
-    expect(platformRecoveryItems(null).every((item) => /Not (reported|recorded)/.test(item.value))).toBe(true)
+    expect(items.find((item) => item.label === "Retention")?.value).toBe("30 d")
+    expect(items.find((item) => item.label === "Restore drill")?.value).toBe("none recorded")
+    expect(items.find((item) => item.label === "Deploy")?.value).toContain("sha256")
+    expect(platformRecoveryItems(null).every((item) => /^(Not (reported|recorded)|none recorded)$/.test(item.value))).toBe(true)
   })
 
   it("names the one contract the whole page reads", () => {

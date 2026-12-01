@@ -27,12 +27,12 @@ export const MEMORY_STATUS_ORDER: MemoryStatus[] = [
 ]
 
 export const MEMORY_STATUS_LABELS: Record<MemoryStatus, string> = {
-  active: "Active",
-  superseded: "Superseded",
-  merged_into: "Merged",
-  archived: "Archived",
-  quarantined: "Quarantined",
-  deleted: "Deleted",
+  active: "active",
+  superseded: "superseded",
+  merged_into: "merged",
+  archived: "archived",
+  quarantined: "quarantined",
+  deleted: "deleted",
 }
 
 export const MEMORY_CATEGORY_ORDER: MemoryCategory[] = [

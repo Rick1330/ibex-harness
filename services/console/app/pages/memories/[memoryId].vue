@@ -81,7 +81,7 @@ useHead(() => ({
       tone="unknown"
       eyebrow="Live operator read"
       title="Memory not found"
-      body="This memory does not exist in the current organization, was logically deleted, or the operator session cannot see it."
+      body="No record for this id in this organization."
       :meta="memoryFailureMeta(read.failure)"
     />
     <IxVerdict
@@ -89,7 +89,7 @@ useHead(() => ({
       tone="unavailable"
       eyebrow="Live operator read"
       title="An operator session is required to read this memory"
-      body="Sign in with a session that can read this organization. No fixture record is substituted."
+      body="Sign in to read this organization."
       :meta="memoryFailureMeta(read.failure)"
       sign-in
     >
@@ -102,7 +102,7 @@ useHead(() => ({
       tone="unavailable"
       eyebrow="Live operator read"
       title="This session cannot read this memory record"
-      body="The signed-in session lacks the operator.memories.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
+      body="The session lacks the operator.memories.read.v1 grant."
       :meta="memoryFailureMeta(read.failure)"
     >
       <template #actions>

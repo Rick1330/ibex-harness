@@ -7,7 +7,7 @@ import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import SessionNotExposedChip from "@/components/console/session/list/SessionNotExposedChip.vue"
 import AgentBarList from "./AgentBarList.vue"
-import { useProposedAgentActivity, useProposedAgentDirective, proposedDirectiveMismatch } from "@/lib/agent-content"
+import { useProposedAgentActivity, useProposedAgentDirective } from "@/lib/agent-content"
 import {
   DIRECTIVE_STATE_LABELS,
   outcomeCompare,
@@ -42,7 +42,6 @@ const usage = computed(() => (detail.value ? directiveUsageBars(detail.value) : 
 const usageWindow = computed(() => detail.value?.usage_range ?? "7d")
 const usageStart = computed(() => (detail.value ? formatGovernStamp(detail.value.usage_window_start) : ""))
 
-const mismatch = computed(() => proposedDirectiveMismatch(proposedDirective.data, props.agent.slug))
 const textTitle = computed(
   () => `Text of ${proposedDirective.data.version}, changes from ${proposedDirective.data.previous_version}`,
 )
@@ -75,7 +74,7 @@ function lineSign(kind: "same" | "added" | "removed"): string {
 
     <div v-else-if="read.failed" class="flex flex-col gap-2 rounded-[10px] border border-line bg-surface p-4">
       <p class="text-sm font-medium text-fg-1">Directive detail unavailable</p>
-      <p class="text-xs text-fg-2">The versions read did not return. Nothing is substituted for it.</p>
+      <p class="text-xs text-fg-2">Showing nothing rather than old data.</p>
       <button type="button" class="ix-button-secondary h-7 self-start px-2 text-xs" @click="read.retry">Retry</button>
     </div>
 
@@ -129,18 +128,12 @@ function lineSign(kind: "same" | "added" | "removed"): string {
           <p class="border-t border-line-subtle px-3 py-2">
             <IxSourceLabel :source="`operator.directives.read.v1 · usage window ${usageWindow} from ${usageStart}`" />
           </p>
-          <p v-if="detail.versions_truncated || detail.usage_truncated" class="border-t border-line-subtle px-3 py-2 text-[0.6875rem] leading-4 text-fg-3">
-            This detail read is truncated: the API returns the newest 200 versions plus the pointed version.
-          </p>
         </IxPanel>
 
-        <IxPanel :title="textTitle" sub="proposed contract">
+        <IxPanel :title="textTitle">
           <template #actions>
             <IxProposedChip subject="directive text" />
           </template>
-          <p v-if="mismatch" class="mb-2 rounded-md border border-dashed border-line-strong px-2 py-1.5 text-[0.6875rem] leading-4 text-fg-3" role="note">
-            {{ mismatch }}
-          </p>
           <div class="ix-scroll max-h-64 min-w-0 overflow-auto rounded-md border border-line-subtle bg-canvas" tabindex="0" role="region" aria-label="Proposed directive diff, scrollable">
             <ol class="flex flex-col font-mono text-[0.75rem] leading-5" aria-label="Proposed directive diff">
               <li
@@ -176,14 +169,14 @@ function lineSign(kind: "same" | "added" | "removed"): string {
       </div>
 
       <div class="grid min-w-0 items-start gap-4 xl:grid-cols-[1.2fr_1fr]">
-        <IxPanel title="Sessions by version" :sub="`live usage · ${usageWindow}`">
-          <AgentBarList :items="usage" label="Sessions by directive version" empty-label="No usage is recorded in this window" />
+        <IxPanel title="Sessions by version" :sub="usageWindow">
+          <AgentBarList :items="usage" label="Sessions by directive version" empty-label="No usage recorded" />
           <p class="mt-2 border-t border-line-subtle pt-2">
             <IxSourceLabel source="operator.directives.read.v1 · usage" />
           </p>
         </IxPanel>
 
-        <IxPanel :title="`Outcome compare, ${compare.versions.from} vs ${compare.versions.to}`" sub="proposed contract">
+        <IxPanel :title="`Outcome compare, ${compare.versions.from} vs ${compare.versions.to}`">
           <template #actions>
             <IxProposedChip subject="outcome compare" />
           </template>

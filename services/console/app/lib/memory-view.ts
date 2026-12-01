@@ -665,7 +665,7 @@ export function buildMemoryFacets(
   const selectedCategories = facetSelection(state, "category")
   const categoryValues = MEMORY_CATEGORY_ORDER.map((category) => ({
     value: category,
-    label: MEMORY_CATEGORY_LABELS[category],
+    label: category,
     count: categoryRows.filter((row) => row.category === category).length,
     selected: selectedCategories.includes(category),
   })).filter((entry) => entry.count > 0 || entry.selected)
@@ -674,7 +674,7 @@ export function buildMemoryFacets(
   const selectedStatuses = facetSelection(state, "status")
   const statusValues = MEMORY_STATUS_ORDER.map((status) => ({
     value: status,
-    label: MEMORY_STATUS_LABELS[status],
+    label: status === "merged_into" ? "merged" : status,
     count: statusRows.filter((row) => row.status === status).length,
     selected: selectedStatuses.includes(status),
   })).filter((entry) => entry.count > 0 || entry.selected)

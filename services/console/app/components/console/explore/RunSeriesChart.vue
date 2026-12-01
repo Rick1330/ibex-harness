@@ -29,8 +29,10 @@ const props = withDefaults(
     from?: string | null
     to?: string | null
     brushable?: boolean
+    /** Render the ok/error legend above the plot. The panel header owns it on Overview. */
+    legend?: boolean
   }>(),
-  { height: 180, from: null, to: null, brushable: false },
+  { height: 180, from: null, to: null, brushable: false, legend: true },
 )
 
 const emit = defineEmits<{ brush: [window: { from: string; to: string }] }>()
@@ -130,7 +132,7 @@ const summary = computed(() => {
 
 <template>
   <div class="flex min-w-0 flex-col gap-2">
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
+    <div v-if="legend" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
       <div class="flex items-center gap-4">
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
@@ -223,11 +225,5 @@ const summary = computed(() => {
         </div>
       </div>
     </div>
-
-    <p class="text-[0.6875rem] leading-4 text-fg-3">
-      {{ series.bucket }} buckets · {{ series.from }} → {{ series.to }} UTC, {{ series.buckets.length }} buckets.
-      <template v-if="series.endsAt">The bucket at {{ series.endsAt }} is still open.</template>
-      <template v-if="brushable"> Drag to set the time range.</template>
-    </p>
   </div>
 </template>

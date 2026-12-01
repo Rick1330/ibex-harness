@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed } from "vue"
+import { formatGovernShortDate } from "@/lib/govern-format"
 import { driftChartGeometry, formatComparisonValue } from "@/lib/drift-view"
 import type { DriftComparison } from "@/lib/drift-preview"
 
 /**
  * Board 42's baseline-vs-now line chart.
  *
- * Hand-rolled SVG in a fixed viewBox, scaled by the container. Colour is not the
- * only signal: the series are named in the legend and repeated in the accessible
- * description, the baseline is the neutral line and the observation is the
- * accent, and the budget-share rule is dashed and labelled.
+ * The plot is a stretched SVG and the axis labels are HTML, so the numbers are
+ * not distorted by the panel width. Colour is not the only signal: the legend
+ * names the series, the baseline is neutral and the observation is the accent,
+ * and the budget-share rule is dashed and labelled.
  */
 const props = defineProps<{ comparison: DriftComparison }>()
 
@@ -25,79 +26,90 @@ const description = computed(() => {
 function tickLabel(value: number): string {
   return value.toLocaleString("en-US")
 }
+
+function percentFromY(y: number, height = 240): string {
+  return `${(y / height) * 100}%`
+}
+
+const xTicks = computed(() => {
+  const points = props.comparison.points
+  if (!points.length) return []
+  const indexes = [0, 0.25, 0.5, 0.75, 1].map((fraction) => Math.round((points.length - 1) * fraction))
+  return indexes.map((index) => formatGovernShortDate(points[index]?.at ?? ""))
+})
+
+const markerLeft = computed(() => (geometry.value.markerX === null ? null : `${(geometry.value.markerX / 1100) * 100}%`))
+const budgetTop = computed(() => (geometry.value.budgetY === null ? null : percentFromY(geometry.value.budgetY)))
 </script>
 
 <template>
-  <figure class="min-w-0">
+  <figure class="flex min-w-0 flex-col gap-2">
     <figcaption class="sr-only">{{ description }}</figcaption>
-    <svg
-      class="block h-auto w-full"
-      viewBox="0 0 1100 240"
-      role="img"
-      :aria-label="description"
-      preserveAspectRatio="none"
-    >
-      <g aria-hidden="true">
-        <line
+    <div class="flex min-w-0 gap-2">
+      <div class="relative h-[218px] w-[4.25rem] shrink-0 font-mono text-[0.71875rem] text-fg-3" aria-hidden="true">
+        <span
           v-for="tick in geometry.yTicks"
           :key="tick.value"
-          x1="58"
-          x2="1092"
-          :y1="tick.y"
-          :y2="tick.y"
-          stroke="var(--ix-line-subtle)"
-        />
-        <text
-          v-for="tick in geometry.yTicks"
-          :key="`label-${tick.value}`"
-          x="52"
-          :y="tick.y + 4"
-          text-anchor="end"
-          fill="var(--ix-fg-3)"
-          font-size="11"
-          font-family="var(--font-mono)"
+          class="absolute right-1 -translate-y-1/2"
+          :style="{ top: percentFromY(tick.y, 218) }"
+        >{{ tickLabel(tick.value) }}</span>
+      </div>
+      <div class="relative h-[218px] min-w-0 flex-1">
+        <svg
+          class="block h-full w-full"
+          viewBox="0 0 1100 218"
+          role="img"
+          :aria-label="description"
+          preserveAspectRatio="none"
         >
-          {{ tickLabel(tick.value) }}
-        </text>
-
-        <line
-          v-if="geometry.budgetY !== null"
-          x1="58"
-          x2="1092"
-          :y1="geometry.budgetY"
-          :y2="geometry.budgetY"
-          stroke="var(--ix-warn)"
-          stroke-dasharray="4 4"
-          opacity="0.7"
-        />
-        <text
-          v-if="geometry.budgetY !== null"
-          x="1088"
-          :y="geometry.budgetY - 4"
-          text-anchor="end"
-          fill="var(--ix-warn)"
-          font-size="11"
-        >
-          budget share
-        </text>
-
-        <path :d="geometry.baselinePath" fill="none" stroke="var(--ix-fg-off)" stroke-width="1.6" />
-        <path :d="geometry.observedPath" fill="none" stroke="var(--ix-viz-1)" stroke-width="1.6" />
-
-        <template v-if="geometry.markerX !== null && comparison.marker">
-          <line
-            :x1="geometry.markerX"
-            :x2="geometry.markerX"
-            y1="10"
-            y2="218"
-            stroke="var(--ix-fg-3)"
-            stroke-dasharray="3 3"
-          />
-          <text :x="geometry.markerX + 5" y="21" fill="var(--ix-fg-3)" font-size="11">
-            {{ comparison.marker.label }}
-          </text>
-        </template>
-      </g>
-    </svg>
+          <g aria-hidden="true">
+            <line
+              v-for="tick in geometry.yTicks"
+              :key="`grid-${tick.value}`"
+              x1="0"
+              x2="1100"
+              :y1="tick.y"
+              :y2="tick.y"
+              stroke="var(--ix-line-subtle)"
+            />
+            <line
+              v-if="geometry.budgetY !== null"
+              x1="0"
+              x2="1100"
+              :y1="geometry.budgetY"
+              :y2="geometry.budgetY"
+              stroke="var(--ix-warn)"
+              stroke-dasharray="4 4"
+              opacity="0.7"
+            />
+            <path :d="geometry.baselinePath" fill="none" stroke="var(--ix-fg-off)" stroke-width="1.6" />
+            <path :d="geometry.observedPath" fill="none" stroke="var(--ix-viz-1)" stroke-width="1.6" />
+            <line
+              v-if="geometry.markerX !== null"
+              :x1="geometry.markerX"
+              :x2="geometry.markerX"
+              y1="0"
+              y2="218"
+              stroke="var(--ix-fg-3)"
+              stroke-dasharray="3 3"
+            />
+          </g>
+        </svg>
+        <span
+          v-if="budgetTop"
+          class="absolute right-0 -translate-y-[135%] bg-surface px-0.5 font-mono text-[0.6875rem] whitespace-nowrap text-warn"
+          aria-hidden="true"
+        >budget share</span>
+        <span
+          v-if="markerLeft"
+          class="absolute top-1 font-mono text-[0.6875rem] text-fg-3"
+          :style="{ left: `calc(${markerLeft} + 5px)` }"
+          aria-hidden="true"
+        >{{ comparison.marker?.label }}</span>
+      </div>
+    </div>
+    <div class="flex justify-between pr-0 pl-[4.75rem] font-mono text-[0.71875rem] text-fg-3" aria-hidden="true">
+      <span v-for="(tick, index) in xTicks" :key="`${tick}-${index}`">{{ tick }}</span>
+    </div>
   </figure>
 </template>

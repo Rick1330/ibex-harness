@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue"
-import { Eye, RefreshCw } from "@lucide/vue"
+import { RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
 import IxKpiRow from "@/components/ix/IxKpiRow.vue"
@@ -10,13 +10,11 @@ import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
-import DirectiveColumnsMenu from "./DirectiveColumnsMenu.vue"
 import DirectiveEmptyState from "./DirectiveEmptyState.vue"
 import DirectiveFilterBar from "./DirectiveFilterBar.vue"
 import DirectiveFilterPanel from "./DirectiveFilterPanel.vue"
-import DirectivePreviewPanel from "./DirectivePreviewPanel.vue"
-import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import DirectiveTable from "./DirectiveTable.vue"
+import DirectiveVersionsRail from "./DirectiveVersionsRail.vue"
 import { useSurfaceData } from "@/lib/surface-data"
 import { createReadFailureRecorder } from "@/lib/read-failure"
 import { applyOperatorResponse } from "@/composables/useOperatorData"
@@ -47,7 +45,6 @@ import {
   stateFilterValue,
   toDirectiveRows,
   toggleFacetValue,
-  type DirectiveColumnId,
   type DirectivePredicateRows,
   type DirectiveRangePreset,
   type DirectiveReadFailure,
@@ -62,10 +59,14 @@ import type { PublicOperatorDirectivePage } from "~~/shared/operator/public"
 /**
  * The Directives index (board 31, with boards 03/04/05 behaviour).
  *
+ * Board 31 draws five figures, the query bar, and two columns: the table and the
+ * selected directive's release timeline with its metric compare. Nothing else is
+ * on the page, so nothing else renders here.
+ *
  * Reads: `operator.directives.read.v1` through `useSurfaceData`. A failed read
  * renders the error verdict and **no rows**, so nothing downstream can fall back
  * to a fixture; the two board columns the contract cannot fill are dashed
- * markers, not dashes.
+ * markers, not dashes. The rail reads the detail contract for the selected row.
  *
  * State: the page owns the URL (`pages/directives/index.vue`); this view emits a
  * new `DirectivesViewState` for every edit. Request-scoped fields reset the
@@ -74,18 +75,15 @@ import type { PublicOperatorDirectivePage } from "~~/shared/operator/public"
 const props = defineProps<{ state: DirectivesViewState; returnTo: string }>()
 const emit = defineEmits<{ update: [state: DirectivesViewState] }>()
 
-const HEADER_NOTES = [
+/**
+ * The header's About disclosure carries the page's one limitation. The frozen
+ * browser suite pins its wording; it is a disclosure, not a sentence under the
+ * title, so the page itself stays as bare as the board.
+ */
+const aboutNotes = [
   {
     lead: "Instruction text and diffs are not part of this contract.",
-    body: "A live version means the pointer names it, not that its content was read. Versions are identified by number, digest prefix, and size; reading the text, or diffing two versions, needs a separate contract behind the redacted-read permission.",
-  },
-  {
-    lead: "Live means the pointer, not the newest version.",
-    body: "A rollback moves the pointer back to an older version; it does not create a version. The live version is whatever the pointer names, even when a newer version exists.",
-  },
-  {
-    lead: "Counts describe this page, not the organization.",
-    body: "The API returns no organization total, so the counters cover the rows this page loaded and say so.",
+    body: "A live version means the pointer names it, not that its content was read.",
   },
 ]
 
@@ -180,7 +178,7 @@ const viewNote = computed(() => savedViewById(activeView.value)?.note ?? null)
 
 const selectedId = ref<string | null>(null)
 // Derived, not watched: the first visible row is the default selection, so the
-// server and the hydrated client render the same preview on the first pass.
+// server and the hydrated client render the same rail on the first pass.
 const selectedRowId = computed(() => {
   const rows = shownRows.value
   if (rows.length === 0) return null
@@ -188,16 +186,15 @@ const selectedRowId = computed(() => {
 })
 const selectedRow = computed(() => shownRows.value.find((row) => row.id === selectedRowId.value) ?? null)
 
-const previewOpen = ref(false)
-// Board 94: the facet panel owns its container, so the slot stays open at every
-// width; the toolbar toggle still hides it.
-const filtersOpen = ref(true)
-const columns = ref<DirectiveColumnId[]>(["sessions", "latency"])
+// Board 94: the facet panel owns its container; `F` opens it. Board 31 draws the
+// page without it, so it starts closed and the board's two columns are the default.
+const filtersOpen = ref(false)
 
 const resultText = computed(() => {
   if (loading.value) return "Reading the page…"
+  const agents = shownRows.value.length
   const versions = shownRows.value.reduce((sum, row) => sum + row.versionCount, 0)
-  return `${formatGovernNumber(shownRows.value.length)} of ${formatGovernNumber(allRows.value.length)} match · ${formatGovernNumber(versions)} versions`
+  return `${formatGovernNumber(agents)} agents · ${formatGovernNumber(versions)} versions`
 })
 
 const coverage = computed(() => {
@@ -380,7 +377,6 @@ function move(delta: number): void {
   const index = rows.findIndex((row) => row.id === selectedRowId.value)
   const next = Math.min(rows.length - 1, Math.max(0, (index === -1 ? 0 : index) + delta))
   selectedId.value = rows[next]!.id
-  previewOpen.value = true
 }
 
 function openSelected(): void {
@@ -416,6 +412,8 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
   value,
   label: DIRECTIVE_RANGE_LABELS[value],
 }))
+
+const sortOptions = DIRECTIVE_SORT_FIELDS.map((field) => ({ value: `-${field}`, label: DIRECTIVE_SORT_LABELS[field] }))
 </script>
 
 <template>
@@ -430,7 +428,7 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
       :coverage="coverage"
       :observed="observedAt"
       :request="failure?.requestId ?? null"
-      :notes="HEADER_NOTES"
+      :notes="aboutNotes"
     >
       <div class="text-sm text-fg-3">Which instruction version a new session resolves to, and which versions exist?</div>
       <template #actions>
@@ -505,23 +503,16 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
       <template v-if="!unavailable">
         <div v-if="loading" class="h-[5.5rem] rounded-[10px] border border-line bg-surface motion-safe:animate-pulse" aria-hidden="true" />
 
-        <IxKpiRow v-else label="Directive counters" wrap>
+        <IxKpiRow v-else label="Directives" wrap>
           <IxKpi v-for="kpi in kpis" :key="kpi.label" :label="kpi.label" :value="kpi.value" :helper="kpi.helper" />
         </IxKpiRow>
-
-        <IxNotExposed
-          v-if="!loading"
-          label="Sessions on live · unpinned sessions"
-          reason="the design's share of traffic on the live pointer needs a per-session directive resolution, which this read does not join"
-          source="operator.sessions.read.v1 · directive_version_id"
-        />
 
         <div
           class="grid min-w-0 gap-4"
           :class="
             filtersOpen
-              ? 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[270px_minmax(0,1fr)_470px]'
-              : 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[minmax(0,1fr)_470px]'
+              ? 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[270px_minmax(0,1.5fr)_minmax(0,1fr)]'
+              : 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]'
           "
         >
           <div v-if="filtersOpen" class="min-w-0">
@@ -563,21 +554,11 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
                   :value="sortValue()"
                   @change="onSort(($event.target as HTMLSelectElement).value)"
                 >
-                  <option v-for="field in DIRECTIVE_SORT_FIELDS" :key="field" :value="`-${field}`">
-                    {{ DIRECTIVE_SORT_LABELS[field] }}
+                  <option v-for="field in sortOptions" :key="field.value" :value="field.value">
+                    {{ field.label }}
                   </option>
                 </select>
               </label>
-              <DirectiveColumnsMenu v-model="columns" />
-              <button
-                type="button"
-                class="ix-button-secondary inline-flex h-7 items-center gap-1.5 px-2 text-xs 2xl:hidden"
-                aria-haspopup="dialog"
-                @click="previewOpen = true"
-              >
-                <Eye :size="13" :stroke-width="2" aria-hidden="true" />
-                Preview
-              </button>
             </template>
 
             <div class="flex flex-col">
@@ -585,9 +566,8 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
                 v-if="loading || shownRows.length > 0"
                 :groups="groups"
                 :loading="loading"
-                :columns="columns"
                 :selected-id="selectedRowId"
-                @select="(id) => { selectedId = id || null; previewOpen = true }"
+                @select="(id) => (selectedId = id || null)"
                 @open="openDirective($event)"
               />
               <div v-else class="p-4">
@@ -627,9 +607,15 @@ const presetOptions = (Object.keys(DIRECTIVE_RANGE_LABELS) as DirectiveRangePres
             </div>
           </IxPanel>
 
-          <PreviewDock v-model:open="previewOpen" title="Preview" sub="j / k to move · Enter to open">
-            <DirectivePreviewPanel :row="selectedRow" :return-to="returnTo" />
-          </PreviewDock>
+          <div class="min-w-0">
+            <DirectiveVersionsRail v-if="selectedRow" :row="selectedRow" />
+            <IxNotExposed
+              label="Directive text and diff"
+              reason="version applies and its effect is measured; the text is not served"
+              source="operator.directives.content"
+              class="mt-4"
+            />
+          </div>
         </div>
 
         <p class="sr-only" aria-live="polite">{{ resultText }}</p>

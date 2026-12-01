@@ -4,7 +4,7 @@ import { RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
 import IxKpiRow from "@/components/ix/IxKpiRow.vue"
-import IxVerdict from "@/components/console/IxVerdict.vue"
+import IxSpark from "@/components/ix/IxSpark.vue"
 import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import OverviewAttentionPanel from "./OverviewAttentionPanel.vue"
 import OverviewCapturePanel from "./OverviewCapturePanel.vue"
@@ -13,6 +13,7 @@ import OverviewLatencyPanel from "./OverviewLatencyPanel.vue"
 import OverviewRunsErrorsPanel from "./OverviewRunsErrorsPanel.vue"
 import OverviewRunsPanel from "./OverviewRunsPanel.vue"
 import OverviewSourcesPanel from "./OverviewSourcesPanel.vue"
+import OverviewVerdict from "./OverviewVerdict.vue"
 import { useConsoleDemo } from "@/composables/useConsoleDemo"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { useOperatorAgents, useOperatorContext, useOperatorOverview, usePlatformHealth, useTraceList } from "@/composables/useOperatorData"
@@ -152,20 +153,18 @@ const verdictTone = computed(() => {
   return "unknown" as const
 })
 
-const verdictBody = computed(() => {
-  const parts: string[] = []
-  if (demoActive.value) {
-    parts.push(
-      "Illustrative development data: the operator API is not connected in this environment, so no live claim is made.",
-    )
-  }
-  if (verdict.value.caveat) parts.push(verdict.value.caveat)
-  const lead = issues.value[0]
-  if (lead) parts.push(`${lead.title}. ${lead.detail}`)
-  return parts.join(" ")
-})
+const kpis = computed(() =>
+  overviewKpis({ overview: overview.value, health: health.value, traces: traces.value, series: series.data }),
+)
 
-const kpis = computed(() => overviewKpis({ overview: overview.value, health: health.value, traces: traces.value }))
+const SPARK_TONE = {
+  runs: "neutral",
+  "error-rate": "crit",
+  "p95-latency": "warn",
+  capture: "accent",
+  "ingestion-lag": "warn",
+  "active-users": "neutral",
+} as const
 const latency = computed(() => overviewLatency(traces.value))
 const captureBands = computed(() => overviewCaptureBands(traces.value))
 const runRows = computed(() => overviewRunRows(traces.value, agents.value))
@@ -185,10 +184,6 @@ const sources = computed(() =>
     agentsFailed: agentsFailed.value,
     loading: overviewLoading.value || healthLoading.value || tracesLoading.value || agentsLoading.value,
   }),
-)
-
-const settled = computed(
-  () => !(overviewLoading.value || healthLoading.value || tracesLoading.value || agentsLoading.value),
 )
 
 const healthStamp = computed(() => (health.value ? formatGovernStamp(health.value.observed_at) : null))
@@ -301,46 +296,49 @@ const shortcutGroups = [
         <span :class="staleness.stale ? 'text-warn' : 'text-fg-2'">{{ staleness.label }}</span>
         <span v-if="healthStamp" class="sr-only"> (read {{ healthStamp }})</span>
       </span>
-      <span aria-hidden="true">·</span>
-      <span>{{ windowLabel }}</span>
     </p>
 
-    <IxVerdict :tone="verdictTone" eyebrow="Current read" :title="verdict.text" :body="verdictBody" :sign-in="authIssue">
-      <template #meta>
-        <span class="font-mono text-[0.6875rem] text-fg-3">operator.overview.read.v1 · operator.platform.health.v1</span>
-      </template>
-    </IxVerdict>
+    <OverviewVerdict
+      :tone="verdictTone"
+      :title="verdict.text"
+      :body="verdict.caveat ?? undefined"
+      meta="operator.overview.read.v1 · operator.platform.health.v1"
+      :sign-in="authIssue"
+    />
 
-    <IxKpiRow label="Organization figures">
-      <IxKpi
-        v-for="kpi in kpis"
-        :key="kpi.id"
-        :label="kpi.label"
-        :value="kpi.value"
-        :delta="kpi.delta ?? undefined"
-        :helper="kpi.detail"
-      />
-    </IxKpiRow>
+    <div class="overview-kpis">
+      <IxKpiRow>
+        <IxKpi
+          v-for="kpi in kpis"
+          :key="kpi.id"
+          :label="kpi.label"
+          :value="kpi.value"
+          :delta="kpi.delta ?? undefined"
+        >
+          <template v-if="kpi.spark.length > 1" #spark>
+            <IxSpark
+              :values="kpi.spark"
+              :label="`${kpi.label} per bucket, as the proposed timeseries reports it`"
+              :width="84"
+              :height="22"
+              :tone="SPARK_TONE[kpi.id]"
+            />
+          </template>
+        </IxKpi>
+      </IxKpiRow>
+    </div>
 
-    <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[1.45fr_1fr_0.85fr]" aria-label="Snapshot charts">
+    <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[1.85fr_1.3fr_1fr]">
       <OverviewRunsErrorsPanel :series="series.data" />
-      <OverviewLatencyPanel :latency="latency" />
+      <OverviewLatencyPanel :latency="latency" :traces="traces" />
       <OverviewChangePanel />
     </section>
 
-    <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]" aria-label="Snapshot detail">
+    <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
       <div class="flex min-w-0 flex-col gap-4">
         <OverviewAttentionPanel
           :rows="issues"
-          :settled="settled"
           :loading="overviewLoading || healthLoading || tracesLoading"
-          :empty-note="
-            !settled
-              ? undefined
-              : health
-                ? undefined
-                : 'No platform snapshot has been read on this visit, so no finding is claimed.'
-          "
         />
         <OverviewCapturePanel :bands="captureBands" :total="runCount" />
         <OverviewSourcesPanel
@@ -356,8 +354,6 @@ const shortcutGroups = [
         :loading="tracesLoading || agentsLoading"
         :failed="tracesFailed || agentsFailed"
         :auth-status="tracesAuth ?? agentAuth"
-        :truncated="traces?.truncated ?? false"
-        :matched="traces?.matched_count ?? null"
         :window-label="windowLabel"
         :page-refusal="authIssue"
         @refresh="refreshAll"
@@ -367,3 +363,27 @@ const shortcutGroups = [
     <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
   </div>
 </template>
+
+<style scoped>
+/* Board 94: at 390 the six figures do not fit on one line. Two per row keeps
+   the value readable instead of letting six columns squeeze into 44px each. */
+@media (max-width: 767px) {
+  .overview-kpis :deep(.ix-kpi) {
+    flex: 1 1 42%;
+    border-right: 0;
+    border-bottom: 1px solid var(--ix-line-subtle);
+  }
+
+  .overview-kpis :deep(.ix-kpi:nth-child(2n)) {
+    border-right: 0;
+  }
+
+  .overview-kpis :deep(.ix-kpi:nth-child(odd)) {
+    border-right: 1px solid var(--ix-line-subtle);
+  }
+
+  .overview-kpis :deep(.ix-kpi:nth-last-child(-n + 2)) {
+    border-bottom: 0;
+  }
+}
+</style>

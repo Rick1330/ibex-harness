@@ -34,7 +34,7 @@ function refresh(): void {
       tone="unavailable"
       eyebrow="Live operator read"
       title="Directive read unavailable"
-      body="The directives read did not return, so this agent's versions and usage are not shown. Nothing is substituted for them."
+      body="Showing nothing rather than old data."
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
@@ -42,11 +42,7 @@ function refresh(): void {
     </IxVerdict>
 
     <IxPanel v-else-if="!directive.summary || !agent" title="Directive" sub="no published directive">
-      <p class="text-sm text-fg-2">No directive is published for this agent.</p>
-      <p class="mt-1 text-xs leading-5 text-fg-3">
-        The directives read returned no record for this agent id. Directive text has no served route in any case, so the
-        proposed text panel is not shown without a version to attach it to.
-      </p>
+      <p class="text-sm text-fg-2">No directive published.</p>
       <div class="mt-3">
         <IxNotExposed label="Directive text" reason="no served route for instruction bodies" source="operator.directives.read.v1" />
       </div>

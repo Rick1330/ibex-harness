@@ -189,7 +189,7 @@ function clearFilters(): void {
           </li>
         </ul>
         <p class="mt-2 border-t border-line-subtle pt-2 text-[0.6875rem] leading-4 text-fg-3">
-          Only decisions joined to a run appear here. The full decision log is not connected, so these counts are a sample, never a total.
+          Only decisions joined to a run appear here.
         </p>
       </div>
     </section>

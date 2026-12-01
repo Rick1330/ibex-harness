@@ -2,15 +2,15 @@
 import { computed } from "vue"
 import { ArrowUpRight } from "@lucide/vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
-import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import { affectedAgents } from "@/lib/directive-detail"
 import type { PublicOperatorDirectiveDetail } from "~~/shared/operator/public"
 
 /**
  * "Agents using this directive" (board 32, right column).
  *
- * The served contract binds a directive to exactly one agent, so the honest
- * answer is one row — not a joined list. The note says why the panel cannot grow.
+ * The served contract binds a directive to exactly one agent, so the panel shows
+ * that one row. The panel does not explain the contract's shape; the row count is
+ * what it is.
  */
 const props = defineProps<{ detail: PublicOperatorDirectiveDetail; returnTo: string }>()
 
@@ -18,9 +18,9 @@ const rows = computed(() => affectedAgents(props.detail))
 </script>
 
 <template>
-  <IxPanel title="Agents using this directive" :sub="`${rows.length} agent`">
+  <IxPanel title="Agents using this directive">
     <ul class="flex flex-col">
-      <li v-for="row in rows" :key="row.key" class="flex items-center gap-2 py-1">
+      <li v-for="row in rows" :key="row.key" class="flex h-[34px] items-center gap-2">
         <span
           class="flex size-5 shrink-0 items-center justify-center rounded-md border border-line-subtle bg-raised font-mono text-[0.625rem] font-semibold text-fg-2"
           aria-hidden="true"
@@ -37,12 +37,5 @@ const rows = computed(() => affectedAgents(props.detail))
         <span class="ml-auto shrink-0 font-mono text-[0.75rem] tabular-nums text-fg-2">{{ row.sessionsLabel }}</span>
       </li>
     </ul>
-    <p class="mt-2 border-t border-line-subtle pt-2 text-[0.6875rem] leading-4 text-fg-3">
-      A directive belongs to one agent in this contract, so this panel cannot list more. A shared directive needs a
-      separate contract.
-    </p>
-    <p class="mt-1">
-      <IxSourceLabel source="operator.directives.get.v1 · agent_id" />
-    </p>
   </IxPanel>
 </template>

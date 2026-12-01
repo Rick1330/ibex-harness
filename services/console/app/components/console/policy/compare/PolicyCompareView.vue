@@ -98,7 +98,7 @@ const { helpOpen } = useGovernShortcuts({
           <GovernDataSourceChip @open="about?.open()" />
     <GovernAboutPopover
       ref="about"
-      verdict="Both sides of this comparison are illustrative snapshot fixtures. No live policy read model is connected."
+      verdict="Both sides are illustrative snapshot fixtures."
       contract="operator.policies.snapshots.v1"
       scope="org_demo_42 · workspace ws_42"
       range="Four illustrative snapshots, 11–27 Oct 2026"
@@ -106,7 +106,7 @@ const { helpOpen } = useGovernShortcuts({
       phase="D5 · Phase B2"
       claim="No enforcement, audit, or billing claim."
       :notes="[
-        { lead: 'Snapshots are immutable.', body: 'A rule difference means the revision number changed between the two snapshots. Nothing is inferred about runtime behaviour.' },
+        { lead: 'Snapshots are immutable.', body: 'A rule difference means the revision number changed.' },
         { lead: 'Unchanged means identical revision.', body: 'Rules are collapsed only when both snapshots publish the same revision number.' },
         { lead: 'Missing means unpublished, not deleted.', body: 'A rule missing on one side was not published there; it was not deleted at runtime.' },
         { lead: 'Metadata-only snapshots are labelled.', body: 'A snapshot published to correct a release note keeps the same rule bytes and says so before any diff is read.' },
@@ -169,7 +169,7 @@ const { helpOpen } = useGovernShortcuts({
     </section>
 
     <GovernCaveat v-if="sameSnapshot" tone="warning" title="The same snapshot is selected twice.">
-      Every rule is unchanged. Pick two different snapshots to see what moved between them.
+      Every rule is unchanged.
     </GovernCaveat>
 
     <GovernCaveat v-if="toSummary" tone="info" :title="toSummary.text">{{ toSummary.detail }}</GovernCaveat>

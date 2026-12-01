@@ -146,7 +146,7 @@ defineExpose({ focus })
       type="search"
       class="min-w-24 flex-1 border-0 bg-transparent text-[0.84375rem] text-fg-1 outline-none placeholder:text-fg-3"
       aria-label="Search memories"
-      :placeholder="state.clauses.length ? 'Add filter' : placeholder ?? 'Search id, tag, category, source session…  e.g. “refund” tag:payments'"
+      :placeholder="state.clauses.length ? 'Add filter' : placeholder ?? 'Search memory text, tag, source session…  e.g. refund tag:payments category:preference'"
       autocomplete="off"
       spellcheck="false"
       @input="onInput"
@@ -159,8 +159,7 @@ defineExpose({ focus })
           <button
             type="button"
             class="inline-flex size-7 items-center justify-center rounded border border-line bg-raised text-fg-2 transition-colors hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            aria-label="Build a filter"
-            title="Build a filter (F)"
+            aria-label="Add filter"
           >
             <Plus :size="13" :stroke-width="2" aria-hidden="true" />
           </button>

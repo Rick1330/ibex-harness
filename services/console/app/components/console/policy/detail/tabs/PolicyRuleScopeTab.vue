@@ -60,7 +60,7 @@ const totalMatches = computed(() => matchingRuns.value.reduce((sum, entry) => su
       <GovernPendingData
         title="Runtime precedence"
         contract="operator.policies.snapshots.v1"
-        description="The snapshot contract does not expose rule ordering or scope precedence. This page cannot claim which rule wins when two rules match."
+        description="The snapshot contract does not expose rule ordering or scope precedence."
       />
     </div>
 
@@ -87,8 +87,7 @@ const totalMatches = computed(() => matchingRuns.value.reduce((sum, entry) => su
       <section class="rounded-lg border border-line-subtle bg-surface-1" aria-labelledby="rule-published">
         <header class="border-b border-line-subtle px-4 py-2.5">
           <h2 id="rule-published" class="text-sm font-semibold text-fg-1">Published in</h2>
-          <p class="mt-0.5 text-xs text-fg-3">A revision behaves the same in every snapshot that carries it.</p>
-        </header>
+                  </header>
         <ul class="divide-y divide-line-subtle">
           <li v-for="entry in publishedIn" :key="entry.snapshot.id">
             <NuxtLink

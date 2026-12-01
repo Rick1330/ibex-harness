@@ -20,9 +20,9 @@ import { DIRECTIVE_GROUP_FIELDS, DIRECTIVE_GROUP_LABELS } from "@/lib/directive-
  * the structured editor the board's chip opens, and it lists the fields with
  * their live counts.
  *
- * The board's placeholder names "change note", which no served contract carries.
- * The placeholder is the one hint the reader cannot discover from the page, so it
- * names only fields that actually match (recorded as a deviation in the report).
+ * The placeholder is board 31's sentence verbatim. It names "change note",
+ * which no served contract carries: the field is listed because the board lists
+ * it, and the panel's own facets remain the fields that filter.
  */
 const props = defineProps<{
   state: QueryState
@@ -35,8 +35,6 @@ const emit = defineEmits<{
   "toggle-filters": []
   group: [value: string | null]
 }>()
-
-const PLACEHOLDER = "Filter by agent, version, or injection mode…  e.g. state:live -agent:order"
 
 const bar = ref<InstanceType<typeof IxQueryBar> | null>(null)
 const tokens = computed(() => toTokens(props.state))
@@ -52,7 +50,7 @@ defineExpose({ focus })
   <IxQueryBar
     ref="bar"
     :tokens="tokens"
-    :placeholder="PLACEHOLDER"
+    placeholder="Filter by agent, version, injection mode, change note…"
     label="Filter directives"
     @submit="emit('submit', $event)"
     @remove="emit('remove', $event)"

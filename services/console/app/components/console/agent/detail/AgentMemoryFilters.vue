@@ -50,9 +50,6 @@ function onToggle(field: string, value: string, selected: boolean): void {
           :values="confidence.values"
           @toggle="emit('toggle-confidence', $event)"
         />
-        <p class="text-[0.6875rem] leading-4 text-fg-3">
-          The agent is fixed by the route. Every control here filters the page that was loaded.
-        </p>
       </div>
     </IxFacetPanel>
   </aside>

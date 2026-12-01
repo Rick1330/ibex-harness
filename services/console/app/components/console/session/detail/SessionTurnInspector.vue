@@ -116,7 +116,7 @@ const runHref = computed(() => {
     <IxTabs
       :tabs="tabs"
       :model-value="tab"
-      label="Turn inspector views"
+      label="Turn inspector"
       @update:model-value="tab = $event as InspectorTab"
     />
 
@@ -150,12 +150,11 @@ const runHref = computed(() => {
 
     <div v-else-if="tab === 'recall'" class="flex flex-col gap-2.5">
       <p v-if="turn.recalls.length === 0" class="text-xs text-fg-3">
-        No memory reference is recorded for this turn in the proposed conversation contract.
+        No memory reference for this turn
       </p>
       <template v-else>
         <div class="flex items-center justify-between text-xs text-fg-3">
           <span class="font-medium text-fg-2">Recall candidates</span>
-          <span>rank · score · injected</span>
         </div>
         <div
           v-for="recall in turn.recalls"
@@ -176,10 +175,6 @@ const runHref = computed(() => {
           </span>
           <span class="w-10 shrink-0 text-right font-mono text-xs text-fg-3">{{ recall.score.toFixed(2) }}</span>
         </div>
-        <p class="text-[0.6875rem] leading-4 text-fg-3">
-          The contract lists what was retrieved. It carries no candidate total and no score threshold, so none is
-          shown.
-        </p>
       </template>
     </div>
 
@@ -189,14 +184,10 @@ const runHref = computed(() => {
         reason="the assembled provider payload is not in the proposed conversation contract"
         source="v2-contracts/conversation#request"
       />
-      <p class="text-[0.6875rem] leading-4 text-fg-3">
-        The console shows what the memory contract attributes to this turn — the recall references, the tool calls and
-        the memory writes — but not the byte-for-byte prompt.
-      </p>
     </div>
 
     <div v-else-if="tab === 'response'" class="flex flex-col gap-2.5">
-      <p v-if="responseMessages.length === 0" class="text-xs text-fg-3">No assistant message is recorded for this turn.</p>
+      <p v-if="responseMessages.length === 0" class="text-xs text-fg-3">No assistant message for this turn</p>
       <div v-for="message in responseMessages" :key="message.id" class="flex flex-col gap-1">
         <span class="font-mono text-[0.6875rem] text-fg-3">{{ agentName ?? "Assistant" }} · {{ message.tokens }} tok</span>
         <p

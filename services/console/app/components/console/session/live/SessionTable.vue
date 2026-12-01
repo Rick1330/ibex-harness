@@ -157,11 +157,10 @@ function agentHref(row: SessionRow): string {
         </div>
       </dl>
     </div>
-    <p v-if="rows.length === 0" class="session-card-empty">No sessions on this page.</p>
   </div>
 
   <div v-else class="session-table-scroll ix-scroll min-w-0 overflow-auto">
-    <table class="session-table w-full min-w-[84rem] table-fixed border-separate border-spacing-0">
+    <table class="session-table w-full min-w-[58rem] table-fixed border-separate border-spacing-0">
       <caption class="sr-only">
         Metadata-only session index for this organization. Activity is the later of the completion time and the update
         time, labelled from the session's outcome. Title, snippet, tools and recall come from a proposed conversation
@@ -170,19 +169,19 @@ function agentHref(row: SessionRow): string {
       <colgroup>
         <col class="w-[5.5rem]">
         <col>
-        <col class="w-[10.5rem]">
-        <col class="w-[6.5rem]">
-        <col class="w-[11rem]">
-        <col class="w-[5rem]">
-        <col class="w-[3rem]">
-        <col v-if="showTokens" class="w-[4.5rem]">
-        <col class="w-[4.5rem]">
+        <col class="w-[10.625rem]">
+        <col class="w-[7rem]">
+        <col class="w-[11.875rem]">
+        <col class="w-[5.375rem]">
+        <col class="w-[2.875rem]">
+        <col v-if="showTokens" class="w-[4rem]">
         <col class="w-[4rem]">
+        <col class="w-[3.5rem]">
         <col v-if="showExtraction" class="w-[6rem]">
       </colgroup>
       <thead>
         <tr>
-          <th scope="col">Status</th>
+          <th scope="col"><span class="sr-only">Status</span></th>
           <th scope="col">Conversation</th>
           <th scope="col">Agent</th>
           <th scope="col">User</th>
@@ -339,7 +338,6 @@ function agentHref(row: SessionRow): string {
   </div>
 
   <span v-if="loading" class="sr-only" role="status">Reading the session index…</span>
-  <span v-else-if="rows.length === 0" class="sr-only">No sessions on this page.</span>
 </template>
 
 <style scoped>
@@ -420,14 +418,6 @@ function agentHref(row: SessionRow): string {
   overflow-wrap: anywhere;
   margin: 0;
   color: var(--ix-fg-2);
-}
-
-.session-card-empty {
-  border: 1px dashed var(--ix-line-strong);
-  border-radius: 8px;
-  padding: 1.5rem 0.75rem;
-  color: var(--ix-fg-3);
-  text-align: center;
 }
 
 .session-table {

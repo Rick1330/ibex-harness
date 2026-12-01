@@ -24,8 +24,5 @@ import SessionNotExposedChip from "./SessionNotExposedChip.vue"
         source="operator.sessions.read.v1"
       />
     </div>
-    <p class="text-[0.6875rem] leading-4 text-fg-3">
-      Per turn on the session record, so not countable across a page.
-    </p>
   </section>
 </template>

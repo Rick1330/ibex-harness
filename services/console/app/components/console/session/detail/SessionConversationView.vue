@@ -4,7 +4,6 @@ import { Eye, MessagesSquare, ShieldCheck, Wrench } from "@lucide/vue"
 import IxChip from "@/components/ix/IxChip.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
-import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import SessionTranscript from "./SessionTranscript.vue"
 import SessionTurnInspector from "./SessionTurnInspector.vue"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
@@ -172,21 +171,20 @@ async function onJump(value: string): Promise<void> {
       </label>
 
       <IxChip :icon="Eye" :title="'Redaction is applied by the capture policy, not by a view control'">
-        PII redacted
+        Redact PII
       </IxChip>
     </div>
 
     <p
-      v-if="mismatch"
+      v-if="mismatch || memoryNote"
       class="rounded-lg border border-dashed border-line-strong px-3 py-2 text-xs leading-5 text-fg-3"
       role="note"
     >
-      {{ mismatch }}
+      Proposed fixture does not match this session.
     </p>
-    <p v-if="memoryNote" class="text-[0.6875rem] leading-4 text-fg-3" role="note">{{ memoryNote }}</p>
 
     <div class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-      <IxPanel title="Transcript" sub="proposed conversation contract" :heading-level="2">
+      <IxPanel title="Transcript" sub="reconstructed from turn capture" :heading-level="2">
         <template #actions>
           <IxProposedChip subject="message content" />
         </template>
@@ -204,17 +202,9 @@ async function onJump(value: string): Promise<void> {
             :selected-id="selectedTurn?.id ?? null"
             @select="selectedId = $event"
           />
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
-            <span class="text-[0.6875rem] text-fg-3">
-              {{ formatGovernNumber(visibleTurns.length) }} of {{ formatGovernNumber(turns.length) }} turns shown
-            </span>
-            <IxSourceLabel source="v2-contracts/conversation + v2-contracts/memory" />
-          </div>
-
           <div class="flex flex-col gap-1.5 border-t border-line-subtle pt-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h3 class="text-xs font-medium text-fg-2">Recorded turns</h3>
-              <IxSourceLabel source="operator.sessions.read.v1" />
             </div>
             <ul class="flex flex-col gap-1">
               <li

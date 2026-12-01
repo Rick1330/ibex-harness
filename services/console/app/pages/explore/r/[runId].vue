@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import { ArrowLeft, ArrowUpRight, Copy } from "@lucide/vue"
+import { ArrowLeft, Copy } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import IxChip from "@/components/ix/IxChip.vue"
@@ -28,6 +28,7 @@ import {
   PUBLICATION_LABELS,
   TRACE_STATUS_LABELS,
   runKpis,
+  type RunKpi,
 } from "@/lib/explore-view"
 
 /**
@@ -64,6 +65,15 @@ const reading = computed(() => detail.value === null && !detailState.error.value
 const failed = computed(() => !demoActive.value && Boolean(detailState.error.value))
 
 const kpis = computed(() => (detail.value ? runKpis(detail.value) : []))
+
+/** The board's small delta line under each run figure, where the payload carries one. */
+function kpiDelta(kpi: RunKpi): string | undefined {
+  if (kpi.id === "duration") return kpi.value === "Not recorded" ? undefined : detail.value?.error_code ?? undefined
+  if (kpi.id === "recalled") return kpi.detail.split(" · ")[0]
+  if (kpi.id === "tools") return kpi.detail
+  if (kpi.id === "evidence") return kpi.detail
+  return undefined
+}
 
 const headerState = computed<"live" | "partial" | "illustrative">(() =>
   demoActive.value ? "illustrative" : detail.value ? "live" : "partial",
@@ -164,7 +174,6 @@ useHead(() => ({
 
       <template #eyebrow>
         <div class="mt-1 flex flex-wrap items-center gap-2">
-          <span class="font-mono text-[0.6875rem] leading-4 text-fg-3">Investigate · Run detail</span>
           <button type="button" class="ix-button-secondary inline-flex h-6 items-center gap-1 px-1.5 text-[0.6875rem]" @click="copyRunId">
             <Copy :size="11" :stroke-width="1.9" aria-hidden="true" />
             Copy id
@@ -177,14 +186,6 @@ useHead(() => ({
           <Copy :size="13" :stroke-width="1.9" aria-hidden="true" />
           Copy link
         </button>
-        <NuxtLink
-          v-if="detail"
-          :to="`/explore/t/${encodeURIComponent(detail.trace_id)}`"
-          class="ix-button-secondary inline-flex h-8 items-center gap-1 px-2.5 text-xs"
-        >
-          Trace runs
-          <ArrowUpRight :size="13" :stroke-width="1.8" aria-hidden="true" />
-        </NuxtLink>
       </template>
 
       <div v-if="detail && eyebrowState" class="flex flex-wrap items-center gap-1.5">
@@ -204,7 +205,6 @@ useHead(() => ({
     <IxVerdict
       v-if="verdict"
       :tone="verdict.tone"
-      eyebrow="Current read"
       :title="verdict.title"
       :body="verdict.body"
       :sign-in="verdict.signIn"
@@ -216,15 +216,17 @@ useHead(() => ({
     </IxVerdict>
 
     <template v-if="detail">
-      <IxKpiRow label="Run figures">
-        <IxKpi
-          v-for="kpi in kpis"
-          :key="kpi.id"
-          :label="kpi.label"
-          :value="kpi.value"
-          :helper="kpi.detail"
-        />
-      </IxKpiRow>
+      <div class="run-kpis">
+        <IxKpiRow>
+          <IxKpi
+            v-for="kpi in kpis"
+            :key="kpi.id"
+            :label="kpi.label"
+            :value="kpi.value"
+            :delta="kpiDelta(kpi)"
+          />
+        </IxKpiRow>
+      </div>
 
       <RunWaterfallPanel :detail="detail" />
 
@@ -262,3 +264,35 @@ useHead(() => ({
     <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
   </div>
 </template>
+
+<style scoped>
+/* Board 94: at 390 six figures do not fit on one line; two per row stays readable. */
+@media (max-width: 767px) {
+  .run-kpis :deep(.ix-kpi) {
+    flex: 1 1 42%;
+    border-right: 0;
+    border-bottom: 1px solid var(--ix-line-subtle);
+  }
+
+  .run-kpis :deep(.ix-kpi:nth-child(odd)) {
+    border-right: 1px solid var(--ix-line-subtle);
+  }
+
+  .run-kpis :deep(.ix-kpi:nth-last-child(-n + 2)) {
+    border-bottom: 0;
+  }
+
+  .run-kpis :deep(.ix-kpi-value) {
+    font-size: 1.25rem;
+    white-space: nowrap;
+  }
+
+  .run-kpis :deep(.ix-kpi-value-row) {
+    flex-wrap: wrap;
+  }
+
+  .run-kpis :deep(.ix-kpi-meta) {
+    align-items: flex-start;
+  }
+}
+</style>

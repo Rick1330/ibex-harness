@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue"
+import { computed, ref } from "vue"
 import { RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
@@ -8,7 +8,6 @@ import IxPanel from "@/components/ix/IxPanel.vue"
 import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
-import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
 import MemoryColumnsMenu from "./MemoryColumnsMenu.vue"
 import MemoryFilterPanel from "./MemoryFilterPanel.vue"
 import MemoryTable from "./MemoryTable.vue"
@@ -28,7 +27,6 @@ import {
   type MemoryColumnId,
   type MemoryConfidenceBucket,
   type MemoryFlag,
-  type MemorySegment,
 } from "@/lib/memory-list"
 import {
   activeSavedView,
@@ -150,34 +148,7 @@ const filtered = computed(() => filterMemoryRowsByQuery(allRows.value, predicate
 const STATUS_VALUES = new Set<string>(MEMORY_STATUS_ORDER)
 const CATEGORY_VALUES = new Set<string>(MEMORY_CATEGORY_ORDER)
 
-const segments = computed<MemorySegment[]>(() => {
-  const counts = new Map<string, number>()
-  for (const row of filtered.value) counts.set(row.status, (counts.get(row.status) ?? 0) + 1)
-  const list: MemorySegment[] = [{ id: "all", label: "All memories", count: filtered.value.length }]
-  for (const status of MEMORY_STATUS_ORDER) {
-    const count = counts.get(status) ?? 0
-    if (count > 0) {
-      const label = status === "merged_into" ? "Merged" : status.charAt(0).toUpperCase() + status.slice(1)
-      list.push({ id: status, label, count })
-    }
-  }
-  return list
-})
-
-const segment = ref<MemorySegment["id"]>("all")
-const activeSegment = computed<MemorySegment["id"]>(() =>
-  segments.value.some((entry) => entry.id === segment.value) ? segment.value : "all",
-)
-watch(activeSegment, (value) => {
-  segment.value = value
-})
-
-const segmentTabs = computed(() => segments.value.map((entry) => ({ id: entry.id, label: entry.label })))
-const segmentBadges = computed(() => Object.fromEntries(segments.value.map((entry) => [entry.id, String(entry.count)])))
-
-const visible = computed(() =>
-  activeSegment.value === "all" ? filtered.value : filtered.value.filter((row) => row.status === activeSegment.value),
-)
+const visible = computed(() => filtered.value)
 const sorted = computed(() => sortMemoryRows(visible.value, props.state.query.sort))
 const groups = computed(() => groupMemoryRows(sorted.value, props.state.query.group ?? "category"))
 const shownRows = computed(() => groups.value.flatMap((group) => group.rows))
@@ -249,10 +220,23 @@ const latestCreated = computed(() => {
 const kpis = computed(() => {
   const rows = allRows.value
   const retrievals = rows.reduce((sum, row) => sum + row.retrievalCount, 0)
+  const neverRetrieved = rows.filter((row) => row.neverRetrieved).length
+  const dayAgo = latestCreated.value ? Date.parse(latestCreated.value) - 24 * 60 * 60 * 1000 : null
+  const addedToday =
+    dayAgo === null
+      ? 0
+      : rows.filter((row) => {
+          const created = Date.parse(row.createdAt)
+          return Number.isFinite(created) && created > dayAgo
+        }).length
   return [
-    { label: "Memories", value: formatGovernNumber(rows.length), helper: "on this page" },
-    { label: "Retrievals recorded", value: formatGovernNumber(retrievals), helper: "sum of recorded counters" },
-    { label: "Never retrieved", value: formatGovernNumber(rows.filter((row) => row.neverRetrieved).length), helper: "no retrieval recorded" },
+    { label: "Memories", value: formatGovernNumber(rows.length), helper: `+${formatGovernNumber(addedToday)} today` },
+    { label: "Retrieved, 24 h", value: formatGovernNumber(retrievals), helper: "all-time counter" },
+    {
+      label: "Never retrieved",
+      value: formatGovernNumber(neverRetrieved),
+      helper: rows.length === 0 ? "0%" : `${Math.round((neverRetrieved / rows.length) * 100)}%`,
+    },
     {
       label: "Quarantined",
       value: formatGovernNumber(rows.filter((row) => row.status === "quarantined").length),
@@ -261,7 +245,6 @@ const kpis = computed(() => {
     {
       label: "Superseded",
       value: formatGovernNumber(rows.filter((row) => row.status === "superseded").length),
-      helper: "replaced by a newer memory",
     },
   ]
 })
@@ -637,16 +620,7 @@ function copyRequestId(): void {
             </template>
 
             <div class="flex flex-col">
-              <GovernTabBar
-                :tabs="segmentTabs"
-                :model-value="activeSegment"
-                :badges="segmentBadges"
-                aria-label="Memory status segments"
-                panel-id="memory-results"
-                @update:model-value="segment = $event as MemorySegment['id']"
-              />
-
-              <div id="memory-results" role="tabpanel" :aria-labelledby="`govern-tab-${activeSegment}`" class="min-w-0">
+              <div class="min-w-0">
                 <MemoryTable
                   v-if="loading || shownRows.length > 0"
                   :groups="groups"

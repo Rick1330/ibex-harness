@@ -3,19 +3,18 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxTabs from "@/components/ix/IxTabs.vue"
 import IxVerdict, { type VerdictTone } from "@/components/console/IxVerdict.vue"
 import PlatformDependencyPanel from "./PlatformDependencyPanel.vue"
 import PlatformGapsPanel from "./PlatformGapsPanel.vue"
-import PlatformPipelinePanel from "./PlatformPipelinePanel.vue"
 import PlatformQueuePanel from "./PlatformQueuePanel.vue"
 import PlatformRawPanel from "./PlatformRawPanel.vue"
 import PlatformRecoveryPanel from "./PlatformRecoveryPanel.vue"
 import PlatformSignalStrip from "./PlatformSignalStrip.vue"
-import PlatformSourcesPanel from "./PlatformSourcesPanel.vue"
 import PlatformTrendPanels from "./PlatformTrendPanels.vue"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { usePlatformHealth, useOperatorContext } from "@/composables/useOperatorData"
+import { usePlatformHealth } from "@/composables/useOperatorData"
 import { formatGovernStamp } from "@/lib/govern-format"
 import { platformHref, type PlatformState, type PlatformTab } from "@/lib/govern-query"
 import { describeSessionReadFailure } from "@/lib/session-read"
@@ -23,11 +22,8 @@ import { platformReadinessState } from "@/lib/platform-readiness"
 import {
   PLATFORM_CONTRACT,
   PLATFORM_COVERAGE,
-  PLATFORM_NOTES,
   PLATFORM_TABS,
   platformDependencyRows,
-  platformFreshness,
-  platformPipelineFields,
   platformQueueItems,
   platformRecoveryItems,
   platformSignals,
@@ -40,9 +36,8 @@ import {
  * Platform (board 38).
  *
  * One live contract, `operator.platform.health.v1`, read once per visit. The page
- * is a snapshot, not a dashboard product: it has no history, no incident feed, no
- * objective and no capacity read, and each of those absences is a named gap
- * (`IxNotExposed`) rather than a chart or a zero.
+ * is the board's snapshot: the verdict, the six figures, the three trend panels,
+ * the dependency table and the recovery readout, in that order.
  *
  * A failed read fails closed: no fixture, no demo snapshot, no carried-over
  * value. The `?tab=` URL contract is unchanged (`dependencies`, `pipeline`,
@@ -52,10 +47,8 @@ const props = defineProps<{ state: PlatformState }>()
 const emit = defineEmits<{ update: [state: PlatformState] }>()
 
 const healthState = usePlatformHealth()
-const contextState = useOperatorContext()
 
 const health = computed(() => healthState.data.value ?? null)
-const context = computed(() => contextState.data.value ?? null)
 const failure = computed(() => (healthState.error.value ? describeSessionReadFailure(healthState.error.value) : null))
 const authStatus = computed<401 | 403 | null>(() => {
   const status = failure.value?.status ?? null
@@ -101,37 +94,18 @@ const verdictTone = computed<VerdictTone>(() => {
   return "unknown"
 })
 
-const signals = computed(() => platformSignals({ health: health.value, staleness: staleness.value }))
-const freshness = computed(() => platformFreshness(health.value, staleness.value))
+const signals = computed(() => platformSignals({ health: health.value }))
 const trends = computed(() => platformTrends(health.value))
 const rows = computed(() => platformDependencyRows(health.value))
 const queueItems = computed(() => platformQueueItems(health.value))
 const recoveryItems = computed(() => platformRecoveryItems(health.value))
-const pipelineFields = computed(() => platformPipelineFields(health.value))
 const resolved = computed(() => health.value !== null)
-const noChecks = computed(() => resolved.value && rows.value.length === 0)
-
-const scopeText = computed(() => {
-  const slug = context.value?.org_slug ?? null
-  return slug ? `Platform-wide · read with the ${slug} operator session` : "Platform-wide · read with the operator session"
-})
-
-const headerVerdict = computed(() => {
-  const boundary =
-    "One snapshot of one contract, read when this page was opened. It is not a history, an incident record, or a service objective."
-  if (health.value) return `${verdict.value.text} ${boundary}`
-  return `${verdict.value.text} ${failure.value?.message ?? "The health read did not resolve."} Nothing is inferred to fill the gap.`
-})
 
 const range = computed(() =>
-  health.value
-    ? `Single snapshot observed ${formatGovernStamp(health.value.observed_at)} · stale after 5 minutes`
-    : "Single snapshot · none observed on this visit",
+  health.value ? formatGovernStamp(health.value.observed_at) : "No snapshot read",
 )
 
 const tabs = PLATFORM_TABS.map((tab) => ({ value: tab.id, label: tab.label }))
-
-const retryLabel = computed(() => (health.value ? "Re-read" : "Retry"))
 
 function update(patch: Partial<PlatformState>): void {
   emit("update", { ...props.state, ...patch })
@@ -140,7 +114,7 @@ function update(patch: Partial<PlatformState>): void {
 async function refreshHealth(): Promise<void> {
   refreshing.value = true
   try {
-    await Promise.allSettled([healthState.refresh(), contextState.refresh()])
+    await healthState.refresh()
     nowMs.value = Date.now()
   } finally {
     refreshing.value = false
@@ -179,18 +153,17 @@ const shortcutGroups = [
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
+  <div class="flex w-full min-w-0 flex-1 flex-col gap-3 pb-2">
     <ConsolePageHeader
       title="Platform"
       state="live"
       :observed="health?.observed_at ? formatGovernStamp(health.observed_at) : undefined"
-      :verdict="headerVerdict"
+      :verdict="verdict.text"
       :contract="PLATFORM_CONTRACT"
-      :scope="scopeText"
+      scope="Platform-wide"
       :range="range"
       :coverage="PLATFORM_COVERAGE"
       :request="failure?.requestId ?? null"
-      :notes="PLATFORM_NOTES"
     >
       <div class="text-sm text-fg-3">Are dependencies, ingestion and recovery healthy?</div>
       <template #actions>
@@ -207,40 +180,23 @@ const shortcutGroups = [
     <template v-if="state.tab === 'dependencies'">
       <IxVerdict
         :tone="verdictTone"
-        eyebrow="Current snapshot"
         :title="verdict.text"
         :body="verdict.caveat ?? undefined"
-        :meta="health?.observed_at ? `${PLATFORM_CONTRACT} · ${formatGovernStamp(health.observed_at)}` : PLATFORM_CONTRACT"
+        :meta="PLATFORM_CONTRACT"
         :sign-in="authStatus === 401"
-      >
-        <template v-if="!loading" #actions>
-          <button type="button" class="ix-button-secondary" @click="refreshHealth">{{ retryLabel }}</button>
-        </template>
-      </IxVerdict>
+      />
 
       <div
         v-if="loading"
         class="grid grid-cols-2 gap-2 rounded-[10px] border border-line bg-surface p-4 md:grid-cols-3 xl:grid-cols-6"
         aria-busy="true"
-        aria-live="polite"
       >
-        <p class="sr-only">Reading the platform snapshot</p>
         <div v-for="index in 6" :key="index" class="flex flex-col gap-2">
           <span class="h-3 w-20 rounded bg-raised motion-safe:animate-pulse" />
           <span class="h-7 w-24 rounded bg-raised motion-safe:animate-pulse" />
-          <span class="h-3 w-full rounded bg-raised motion-safe:animate-pulse" />
         </div>
       </div>
       <PlatformSignalStrip v-else :signals="signals" />
-
-      <p class="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[0.6875rem] leading-4 text-fg-3">
-        <span>{{ freshness }}</span>
-        <span aria-hidden="true">·</span>
-        <span>src {{ PLATFORM_CONTRACT }}</span>
-        <span v-if="health && verdict.tone !== 'ok'" class="text-warn">
-          · data ends at {{ formatGovernStamp(health.observed_at) }}
-        </span>
-      </p>
 
       <PlatformTrendPanels :trends="trends" />
 
@@ -249,48 +205,29 @@ const shortcutGroups = [
           :rows="rows"
           :resolved="resolved"
           :loading="loading"
-          :auth-issue="authIssue"
           @retry="refreshHealth"
         />
 
         <div class="flex min-w-0 flex-col gap-3">
-          <PlatformRecoveryPanel
-            :items="recoveryItems"
-            :last-backup-at="health?.last_backup_at ?? null"
-            :now-ms="nowMs"
-            :resolved="resolved"
+          <PlatformRecoveryPanel :items="recoveryItems" />
+          <IxNotExposed
+            label="Capacity and cost"
+            reason="not exposed by the platform contract"
+            source="operator.platform.capacity"
           />
-          <PlatformQueuePanel :items="queueItems" :resolved="resolved" />
+          <IxNotExposed
+            label="Raw health payload"
+            reason="available behind About this data"
+            source="operator.platform.health.v1"
+          />
         </div>
       </div>
 
-      <div class="grid min-w-0 gap-3 xl:grid-cols-2">
-        <PlatformGapsPanel :resolved="resolved" />
-        <PlatformSourcesPanel
-          :health="health"
-          :context="context"
-          :staleness="staleness"
-          :failure="failure"
-          :loading="loading"
-          :auth-issue="authIssue"
-          :now-ms="nowMs"
-        />
-      </div>
-
-      <p v-if="noChecks" class="text-[0.6875rem] leading-4 text-fg-3">
-        An empty dependency report is not a healthy report. The ingestion and recovery values above are still the
-        snapshot's own fields.
-      </p>
+      <PlatformGapsPanel :resolved="resolved" />
     </template>
 
-    <PlatformPipelinePanel v-else-if="state.tab === 'pipeline'" :fields="pipelineFields" :resolved="resolved" />
-    <PlatformRecoveryPanel
-      v-else-if="state.tab === 'recovery'"
-      :items="recoveryItems"
-      :last-backup-at="health?.last_backup_at ?? null"
-      :now-ms="nowMs"
-      :resolved="resolved"
-    />
+    <PlatformQueuePanel v-else-if="state.tab === 'pipeline'" :items="queueItems" :resolved="resolved" />
+    <PlatformRecoveryPanel v-else-if="state.tab === 'recovery'" :items="recoveryItems" />
     <PlatformRawPanel v-else :health="health" @retry="refreshHealth" />
 
     <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />

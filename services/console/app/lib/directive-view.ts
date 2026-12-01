@@ -716,14 +716,22 @@ export function countWithoutClause(
 /* Figures                                                             */
 /* ------------------------------------------------------------------ */
 
-export type DirectiveKpi = { label: string; value: string; helper: string }
+export type DirectiveKpi = {
+  label: string
+  value: string
+  helper: string
+  /** The board draws a figure here, but the read that would fill it is not served. */
+  unserved?: boolean
+}
 
 /**
- * The KPI strip. Every figure is a sum or count over the rows this page loaded,
- * and says so: the list contract returns no organization total, so none is
- * claimed. The board's "Sessions on live" and "Unpinned sessions" need a
- * session-side join the contract does not carry, and are surfaced as a
- * not-exposed row beside this strip instead.
+ * Board 31's five figures, in the board's order and wording.
+ *
+ * The first three are sums over the rows this page loaded. The last two — the
+ * share of sessions that resolved to the live pointer, and the sessions that
+ * resolved at start — need a session-side join the list contract does not carry,
+ * so they keep the board's label and helper and say `Not exposed` instead of a
+ * number.
  */
 export function directiveKpis(rows: DirectiveRow[], observedAt: string | null): DirectiveKpi[] {
   const versions = rows.reduce((sum, row) => sum + row.versionCount, 0)
@@ -737,17 +745,12 @@ export function directiveKpis(rows: DirectiveRow[], observedAt: string | null): 
           const time = Date.parse(row.lastVersionAt)
           return Number.isFinite(time) && reference - time <= week && reference - time >= 0
         }).length
-  const published = rows.filter((row) => row.published === "yes").length
   return [
-    { label: "Directives", value: formatGovernNumber(rows.length), helper: "on this page" },
-    { label: "Versions", value: formatGovernNumber(versions), helper: "sum over these directives" },
+    { label: "Directives", value: formatGovernNumber(rows.length), helper: "one per agent" },
+    { label: "Versions", value: formatGovernNumber(versions), helper: "all agents" },
     { label: "Updated, 7 d", value: formatGovernNumber(updatedThisWeek), helper: "agents with a new version" },
-    { label: "Published pointers", value: formatGovernNumber(published), helper: "resolve a version" },
-    {
-      label: "No published version",
-      value: formatGovernNumber(rows.length - published),
-      helper: "active or inactive without a pointer",
-    },
+    { label: "Sessions on live", value: "Not exposed", helper: "7 d", unserved: true },
+    { label: "Unpinned sessions", value: "Not exposed", helper: "resolve to live at start", unserved: true },
   ]
 }
 

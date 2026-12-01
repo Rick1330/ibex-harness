@@ -25,7 +25,6 @@ import {
   useSessionDetail,
 } from "@/lib/session-detail"
 import {
-  SESSION_EXTRACTION_NOTE,
   formatSessionLatency,
   sessionEndLabel,
   sessionExtraction,
@@ -219,13 +218,15 @@ const laneBorder: Record<string, string> = {
         <IxProposedChip subject="per-turn activity" />
       </template>
 
-      <p v-if="mismatch" class="mb-3 text-[0.6875rem] leading-4 text-fg-3" role="note">{{ mismatch }}</p>
+      <p v-if="mismatch" class="mb-3 text-[0.6875rem] leading-4 text-fg-3" role="note">
+        Proposed fixture does not match this session.
+      </p>
 
       <p
         v-if="columns.length === 0"
         class="rounded-lg border border-dashed border-line-strong px-3 py-6 text-center text-sm text-fg-3"
       >
-        The proposed conversation contract holds no turn for this session, so there is no lane to draw.
+        No turn for this session
       </p>
 
       <div v-else class="flex flex-col">
@@ -271,9 +272,6 @@ const laneBorder: Record<string, string> = {
       </div>
 
       <div class="mt-3 flex flex-col gap-1.5 border-t border-line-subtle pt-3">
-        <p class="text-[0.6875rem] leading-4 text-fg-3">
-          The lanes that carry a cell read the proposed contract; these values have no field at all:
-        </p>
         <div class="grid gap-1.5 sm:grid-cols-2">
           <IxNotExposed
             v-for="field in LANE_MISSING_FIELDS"
@@ -292,7 +290,7 @@ const laneBorder: Record<string, string> = {
         <IxDataTable
           :columns="requestColumns"
           :rows="turns"
-          label="Turn requests, one row per recorded turn"
+          label="Turn requests"
           :row-key="rowKey"
           selectable
           @open="openTurn"
@@ -368,9 +366,6 @@ const laneBorder: Record<string, string> = {
 
         <IxPanel title="Identity and provenance">
           <IxKv :items="identityItems" label="Session identity" />
-          <p class="mt-2 border-t border-line-subtle pt-2 text-[0.6875rem] leading-4 text-fg-3">
-            {{ SESSION_EXTRACTION_NOTE }}
-          </p>
         </IxPanel>
       </div>
     </div>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue"
-import { Copy, Link2 } from "@lucide/vue"
+import { Copy } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxChip from "@/components/ix/IxChip.vue"
 import AgentAvatar from "@/components/console/agent/list/AgentAvatar.vue"
@@ -8,7 +8,6 @@ import AgentStatusPill from "@/components/console/agent/AgentStatusPill.vue"
 import AgentTabsRow from "./AgentTabsRow.vue"
 import type { AgentTabId } from "@/lib/agent-detail"
 import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
-import { shortId } from "@/lib/session-list"
 import type { OperatorAgent } from "~~/shared/operator/contracts"
 
 /**
@@ -154,18 +153,6 @@ onBeforeUnmount(() => {
               <dt class="uppercase tracking-[0.06em]">Agent ID</dt>
               <dd class="truncate text-fg-2" :title="agent.id">{{ agent.id }}</dd>
             </div>
-            <div class="flex items-center gap-2">
-              <dt class="uppercase tracking-[0.06em]">Short</dt>
-              <dd>{{ shortId(agent.id) }}</dd>
-            </div>
-            <div class="flex items-center gap-2">
-              <dt class="uppercase tracking-[0.06em]">Created</dt>
-              <dd>{{ formatGovernStamp(agent.created_at) }}</dd>
-            </div>
-            <div class="flex items-center gap-2">
-              <dt class="uppercase tracking-[0.06em]">Updated</dt>
-              <dd>{{ formatGovernStamp(agent.updated_at) }}</dd>
-            </div>
           </dl>
         </div>
 
@@ -194,14 +181,6 @@ onBeforeUnmount(() => {
           >
             <Copy :size="13" :stroke-width="1.9" aria-hidden="true" />
             {{ copyState === "copied" ? "Copied" : "Copy agent ID" }}
-          </button>
-          <button
-            type="button"
-            class="ix-button-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"
-            @click="copy('link')"
-          >
-            <Link2 :size="13" :stroke-width="1.9" aria-hidden="true" />
-            Copy link
           </button>
         </template>
       </ConsolePageHeader>

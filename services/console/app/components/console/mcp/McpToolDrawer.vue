@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import { Terminal } from "@lucide/vue"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import IxKv from "@/components/ix/IxKv.vue"
@@ -83,12 +82,6 @@ const kvItems = computed(() =>
             </li>
           </ul>
         </div>
-
-        <p class="flex items-start gap-2 border-t border-line-subtle pt-3 text-[0.6875rem] leading-4 text-fg-3">
-          <Terminal :size="13" :stroke-width="1.75" class="mt-0.5 shrink-0" aria-hidden="true" />
-          The console cannot invoke a tool. Calling one is a write action against a live system and needs a
-          contract this read-only console does not hold.
-        </p>
       </div>
     </SheetContent>
   </Sheet>

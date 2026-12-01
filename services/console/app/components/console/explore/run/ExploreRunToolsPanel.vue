@@ -34,8 +34,6 @@ function toolDuration(tool: PublicOperatorTraceDetail["tools"][number]): string 
     <GovernEmptyState
       v-else-if="tools.length === 0"
       title="No tool calls recorded"
-      reason="The detail contract returned an empty tool list for this run. That is a recorded answer: nothing was called through the tool surface."
-      next-step="If a tool did run, the gap is in capture, not in this page — the evidence tab shows how complete this capture was."
     />
 
     <div v-else class="min-w-0">
@@ -76,10 +74,6 @@ function toolDuration(tool: PublicOperatorTraceDetail["tools"][number]): string 
           </tbody>
         </table>
       </div>
-      <p class="mt-1.5 text-[0.6875rem] leading-4 text-fg-3">
-        Tool rows are listed in the order the contract returned them. Arguments and results are content, and content is
-        outside this contract.
-      </p>
     </div>
   </section>
 </template>

@@ -17,7 +17,7 @@ import EvidenceDeletionsPanel from "./list/EvidenceDeletionsPanel.vue"
 import EvidenceReceiptsPanel from "./list/EvidenceReceiptsPanel.vue"
 import { useOperatorEvidenceDeletions, useOperatorEvidenceSummary, usePlatformHealth } from "@/composables/useOperatorData"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
+import { formatGovernStamp } from "@/lib/govern-format"
 import {
   EVIDENCE_DELETIONS_CONTRACT,
   EVIDENCE_SUMMARY_CONTRACT,
@@ -64,18 +64,15 @@ import { evidenceDeletionsParams, evidenceSummaryParams, EVIDENCE_TABS, EVIDENCE
 const props = defineProps<{ state: EvidenceViewState }>()
 const emit = defineEmits<{ update: [state: EvidenceViewState] }>()
 
-const ABOUT_NOTES = [
+/**
+ * The header's About disclosure carries the page's longest limitation. The frozen
+ * browser suite pins its wording and checks it stays inside the panel on a phone;
+ * it is a disclosure, not a paragraph under the title.
+ */
+const aboutNotes = [
   {
     lead: "What complete capture does not claim.",
     body: "Complete capture is a statement about the record. It is not a delivery guarantee, and it is not a population estimate. A sampled or partial window is reported as sampled or partial, never extrapolated.",
-  },
-  {
-    lead: "Delivery is a separate axis.",
-    body: "The outbox carries no run reference, so relay health is reported for the organization, not per run. A complete capture that has not reached its sink is shown as exactly that.",
-  },
-  {
-    lead: "Tombstones and redaction need their own read models.",
-    body: "The tombstones view reads the deletion contract. Field-level redaction is not part of any contract behind this page, so it renders as an explicit not-exposed row.",
   },
 ]
 
@@ -124,12 +121,6 @@ const failureMeta = computed(() => evidenceFailureMeta(summaryFailure.value))
 const deletionsMeta = computed(() => evidenceFailureMeta(deletionsFailure.value, EVIDENCE_DELETIONS_CONTRACT))
 
 const kpis = computed(() => evidenceKpis({ summary: summary.value, deletions: deletions.value }))
-const missingFigures = computed(() =>
-  kpis.value.missing
-    .map((group) => (group === "summary" ? "the capture and delivery figures" : "the erasure and audit figures"))
-    .join(" and "),
-)
-
 const actionItems = computed<EvidenceActionItem[]>(() =>
   buildEvidenceActionItems({ summary: summary.value, deletions: deletions.value }),
 )
@@ -169,10 +160,6 @@ const views = EVIDENCE_SAVED_VIEWS.map((id) => ({
   label: EVIDENCE_SAVED_VIEW_LABELS[id],
   active: id === props.state.view,
 }))
-
-const resultText = computed(() =>
-  `${formatGovernNumber(visibleActions.value.length)} of ${formatGovernNumber(actionItems.value.length)} rows · filtered locally`,
-)
 
 const coverageText = computed(() =>
   summary.value || deletions.value
@@ -265,7 +252,7 @@ const shortcutGroups = [
       :coverage="coverageText"
       :observed="observedStamp"
       :request="summaryFailure?.requestId ?? null"
-      :notes="ABOUT_NOTES"
+      :notes="aboutNotes"
     >
       <div class="text-sm text-fg-3">
         Which runs hold a complete capture, which do not, and did the delivery chain settle?
@@ -316,7 +303,7 @@ const shortcutGroups = [
         </template>
       </IxVerdict>
 
-      <IxKpiRow v-if="kpis.kpis.length" label="Evidence figures" wrap>
+      <IxKpiRow v-if="kpis.kpis.length" label="Evidence" wrap>
         <IxKpi
           v-for="kpi in kpis.kpis"
           :key="kpi.id"
@@ -327,27 +314,17 @@ const shortcutGroups = [
           :delta-tone="kpi.deltaTone"
         />
       </IxKpiRow>
-      <p v-if="kpis.missing.length" class="text-xs leading-5 text-fg-3">
-        {{ missingFigures.charAt(0).toUpperCase() + missingFigures.slice(1) }} did not settle on this visit, so those
-        figures are not shown. No zero is substituted for a missing read.
-      </p>
-
       <IxQueryBar
         :tokens="tokens"
-        :placeholder="'Filter the action rows and the receipt rows…'"
-        label="Filter the evidence rows"
+        placeholder="Filter by run id, destination, receipt, subject…"
+        label="Evidence"
         @submit="onSubmit"
         @remove="onRemoveToken"
         @empty="clearQuery"
       />
       <IxSavedViews :views="views" @select="onView" />
 
-      <EvidenceAttentionPanel
-        :items="visibleActions"
-        :loading="loading"
-        :state="attentionState"
-        :result-text="resultText"
-      />
+      <EvidenceAttentionPanel :items="visibleActions" :loading="loading" :state="attentionState" />
 
       <div class="grid min-w-0 gap-4 xl:grid-cols-[1.3fr_1fr]">
         <EvidenceCompletenessPanel :bands="bands" :loading="summaryLoading" />

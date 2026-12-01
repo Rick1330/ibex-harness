@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-import IxChip from "@/components/ix/IxChip.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
 import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
@@ -12,7 +11,7 @@ import AgentActivityChart from "./AgentActivityChart.vue"
 import AgentBarList from "./AgentBarList.vue"
 import AgentLatencyChart from "./AgentLatencyChart.vue"
 import { useOperatorMemories, useOperatorSessions } from "@/composables/useOperatorData"
-import { useProposedAgentActivity, proposedAgentMismatch } from "@/lib/agent-content"
+import { useProposedAgentActivity } from "@/lib/agent-content"
 import { agentBehaviorKpis, useAgentDetail, useAgentDirectiveList } from "@/lib/agent-detail"
 import { AGENT_EMPTY_SCOPE } from "@/lib/agent-view"
 import { injectionModeLabel } from "@/lib/directive-summary"
@@ -68,7 +67,6 @@ const agentActivity = computed(() => (agent.value ? activity.data.agents[agent.v
 const kpis = computed(() =>
   agent.value ? agentBehaviorKpis({ agent: agent.value, activity: agentActivity.value, nowMs: nowMs.value }) : [],
 )
-const mismatch = computed(() => (agent.value ? proposedAgentMismatch(activity.data, agent.value.slug) : null))
 
 /** Recent sessions need no proposed conversation: the board's five columns are live fields. */
 const recentSessions = computed<SessionRow[]>(() => {
@@ -149,16 +147,6 @@ function refresh(): void {
           </template>
         </IxKpi>
       </IxKpiRow>
-      <div class="flex flex-wrap items-center gap-2">
-        <IxProposedChip subject="24 h series" />
-        <span class="text-[0.6875rem] leading-4 text-fg-3">
-          24-hour sessions, error rate and p95 latency are a labelled proposed fixture; memories, tokens and last activity
-          are the live agent counters.
-        </span>
-      </div>
-      <p v-if="mismatch" class="rounded-md border border-dashed border-line-strong px-2 py-1.5 text-[0.6875rem] leading-4 text-fg-3" role="note">
-        {{ mismatch }}
-      </p>
     </section>
 
     <div class="grid min-w-0 items-start gap-4 xl:grid-cols-[1.3fr_1fr]">
@@ -192,7 +180,7 @@ function refresh(): void {
         </div>
       </IxPanel>
 
-      <IxPanel title="Latency by directive version" sub="p95, proposed series">
+      <IxPanel title="Latency by directive version" sub="p95">
         <template #actions>
           <IxProposedChip subject="latency series" />
         </template>
@@ -207,7 +195,7 @@ function refresh(): void {
     </div>
 
     <div class="grid min-w-0 items-start gap-4 xl:grid-cols-[1.3fr_1fr]">
-      <IxPanel title="Recent sessions" :sub="`this agent · ${formatGovernNumber(agent?.total_sessions ?? 0)} all time`" flush>
+      <IxPanel title="Recent sessions" :sub="`filtered Sessions · ${formatGovernNumber(agent?.total_sessions ?? 0)}`" flush>
         <template #actions>
           <NuxtLink
             v-if="agent"
@@ -222,10 +210,10 @@ function refresh(): void {
           <div v-for="index in 5" :key="index" class="h-7 motion-safe:animate-pulse rounded bg-raised" />
         </div>
         <div v-else-if="sessionsState.error.value" class="flex flex-col gap-2 p-4">
-          <p class="text-xs text-fg-2">The sessions read did not return. Nothing is substituted for it.</p>
+          <p class="text-xs text-fg-2">Sessions unavailable.</p>
           <button type="button" class="ix-button-secondary h-7 self-start px-2 text-xs" @click="refresh">Retry</button>
         </div>
-        <p v-else-if="recentSessions.length === 0" class="p-4 text-xs text-fg-3">No session is recorded for this agent on this read.</p>
+        <p v-else-if="recentSessions.length === 0" class="p-4 text-xs text-fg-3">No session recorded.</p>
         <div v-else class="ix-scroll min-w-0 overflow-x-auto" tabindex="0" role="region" aria-label="Recent sessions, scrollable">
           <table class="w-full min-w-[36rem] text-left text-[0.8125rem]">
             <thead>
@@ -261,7 +249,7 @@ function refresh(): void {
       <div class="flex min-w-0 flex-col gap-4">
         <IxPanel
           title="Memories by category"
-          :sub="memoriesFailed ? 'read unavailable' : `${formatGovernNumber(memoryRows.length)} on this page`"
+          :sub="memoriesFailed ? 'read unavailable' : `${formatGovernNumber(memoryRows.length)} in the filtered index`"
         >
           <template #actions>
             <NuxtLink
@@ -275,11 +263,9 @@ function refresh(): void {
           <div v-if="memoriesLoading" class="flex flex-col gap-2" aria-hidden="true">
             <div v-for="index in 5" :key="index" class="h-5 motion-safe:animate-pulse rounded bg-raised" />
           </div>
-          <p v-else-if="memoriesFailed" class="text-xs text-fg-2">
-            The memory read did not return, so no category count is shown.
-          </p>
+          <p v-else-if="memoriesFailed" class="text-xs text-fg-2">Memories unavailable.</p>
           <template v-else>
-            <AgentBarList :items="categoryItems" label="Memories by category" empty-label="No memories on this page" />
+            <AgentBarList :items="categoryItems" label="Memories by category" empty-label="No memory recorded" />
             <p v-if="quarantined > 0" class="mt-2 flex items-center gap-1.5 text-xs text-warn">
               <span class="block size-2 rounded-full bg-warn" aria-hidden="true" />
               {{ quarantined }} quarantined
@@ -294,8 +280,8 @@ function refresh(): void {
           <div v-if="directive.loading" class="flex flex-col gap-2" aria-hidden="true">
             <div v-for="index in 4" :key="index" class="h-5 motion-safe:animate-pulse rounded bg-raised" />
           </div>
-          <p v-else-if="directiveFailed" class="text-xs text-fg-2">The directive read did not return, so no pointer is shown.</p>
-          <p v-else-if="!directive.summary" class="text-xs text-fg-3">No directive is published for this agent.</p>
+          <p v-else-if="directiveFailed" class="text-xs text-fg-2">Directive unavailable.</p>
+          <p v-else-if="!directive.summary" class="text-xs text-fg-3">No directive published.</p>
           <template v-else>
             <dl class="flex flex-col">
               <div v-for="item in directiveItems" :key="item.label" class="flex h-8 items-center justify-between gap-4 border-b border-line-subtle last:border-b-0">
@@ -305,7 +291,7 @@ function refresh(): void {
             </dl>
             <div class="pt-2">
               <IxNotExposed
-                label="Sessions on this version, 7 d"
+                :label="`Sessions on v${directive.summary.active_version_num ?? '—'}, 7 d`"
                 reason="per-version usage is only in the directive detail read"
                 source="operator.directives.read.v1"
               />
@@ -323,10 +309,9 @@ function refresh(): void {
               <dd class="text-[0.84375rem] text-fg-1" :class="{ 'font-mono tabular-nums': item.mono }">{{ item.value }}</dd>
             </div>
           </dl>
-          <div class="mt-2 flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2">
+          <p class="mt-2 border-t border-line-subtle pt-2">
             <IxSourceLabel source="operator.agents.read.v1" />
-            <IxChip dashed title="Temperature, limits and tool allowlist are proposed contracts">edits in the control plane</IxChip>
-          </div>
+          </p>
         </IxPanel>
       </div>
     </div>

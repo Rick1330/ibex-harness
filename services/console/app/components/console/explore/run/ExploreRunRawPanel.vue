@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, ref } from "vue"
 import type { PublicOperatorTraceDetail } from "~~/shared/operator/public"
 import { Check, Copy } from "@lucide/vue"
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
 import { EXPLORE_TRACE_DETAIL_CONTRACT } from "@/lib/explore-view"
 
 const props = defineProps<{ detail: PublicOperatorTraceDetail }>()
@@ -48,11 +47,5 @@ onBeforeUnmount(() => {
       >{{ payload }}</pre>
     </div>
 
-    <GovernCaveat class="mt-2" tone="info" title="This is the parsed payload, not the wire bytes">
-      The object above is what the console validated against the detail schema and rendered everywhere else on this page.
-      Where the schema carries a default, an omitted field appears here as that default rather than as a gap, so
-      <code class="font-mono text-fg-2">unavailable_sections</code> — not a missing key — is the contract's own statement
-      of what it could not supply.
-    </GovernCaveat>
   </section>
 </template>

@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed } from "vue"
 import { ArrowUpRight } from "@lucide/vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import IxDot from "@/components/ix/IxDot.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
-import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
+import { formatGovernStamp } from "@/lib/govern-format"
 import type { OverviewRunRow } from "@/lib/overview-view"
 
 /**
@@ -15,13 +14,11 @@ import type { OverviewRunRow } from "@/lib/overview-view"
  * row links to the run page, where the served payload is read. A failed read
  * shows the failure and a retry — never rows from an earlier page or a fixture.
  */
-const props = defineProps<{
+defineProps<{
   rows: OverviewRunRow[]
   loading: boolean
   failed: boolean
   authStatus: 401 | 403 | null
-  truncated: boolean
-  matched: number | null
   windowLabel: string
   /** True when the page-level verdict already carries the session refusal. */
   pageRefusal?: boolean
@@ -29,14 +26,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{ refresh: [] }>()
 
-const sub = computed(() => {
-  if (props.loading) return "reading run metadata"
-  if (props.failed) return "not read"
-  if (props.rows.length === 0) return "no rows"
-  return props.matched === null
-    ? `${formatGovernNumber(props.rows.length)} rows · no matched total`
-    : `${formatGovernNumber(props.rows.length)} of ${formatGovernNumber(props.matched)} matched`
-})
+/* The board's own subtitle for this panel: it states what the rows are, not a count of them. */
+const sub = "metadata only"
 
 const EVIDENCE_TONE = {
   ok: "ok",
@@ -49,8 +40,7 @@ const EVIDENCE_TONE = {
 
 function agentLabel(row: OverviewRunRow): string {
   if (row.agentName) return row.agentName
-  if (!row.agentId) return "No agent recorded"
-  return `${row.agentId.slice(0, 8)} · not in this agent page`
+  return row.agentId ? row.agentId.slice(0, 8) : "—"
 }
 </script>
 
@@ -156,11 +146,7 @@ function agentLabel(row: OverviewRunRow): string {
             </tr>
             <tr v-if="rows.length === 0">
               <td colspan="6" class="recent-empty">
-                <span class="block text-sm font-medium text-fg-1">No runs were returned</span>
-                <span class="mt-1 block text-xs leading-5 text-fg-3">
-                  {{ windowLabel }} An empty page is a valid answer: it means no run matched inside this organization,
-                  not that the read failed.
-                </span>
+                <span class="block text-sm text-fg-2">No runs were returned</span>
               </td>
             </tr>
           </template>
@@ -168,12 +154,6 @@ function agentLabel(row: OverviewRunRow): string {
       </table>
     </div>
 
-    <p
-      v-if="truncated && matched === null && rows.length > 0"
-      class="border-t border-line-subtle px-4 py-2 text-[0.6875rem] leading-4 text-fg-3"
-    >
-      The list was truncated and reported no matched total, so these rows describe a page and not the organization.
-    </p>
   </IxPanel>
 </template>
 

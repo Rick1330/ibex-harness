@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { X } from "@lucide/vue"
-import IxChip from "@/components/ix/IxChip.vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
 import IxHisto from "@/components/ix/IxHisto.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import MemoryNotExposedChip from "@/components/console/memory/list/MemoryNotExposedChip.vue"
-import MemoryProposedNote from "./MemoryProposedNote.vue"
 import { memoryRetrievalRows, retrievalSeries, useProposedMemory } from "@/lib/memory-content"
 import {
   DEFAULT_RETRIEVAL_FILTERS,
@@ -49,7 +47,7 @@ const facets = computed(() => {
 
 const filtered = computed(() => filterRetrievalRows(rows.value, filters.value))
 const resultText = computed(
-  () => `${formatGovernNumber(filtered.value.length)} of ${formatGovernNumber(rows.value.length)} retrievals`,
+  () => `${formatGovernNumber(filtered.value.length)} in ${formatGovernNumber(series.value.days)} d`,
 )
 
 function onFacetToggle(field: string, value: string, selected: boolean): void {
@@ -77,11 +75,8 @@ function clearFilters(): void {
 
 <template>
   <div v-if="read.memory" class="flex min-w-0 flex-col gap-4">
-    <MemoryProposedNote :memory-id="read.memoryId" :proposed-memory-id="proposedId" />
-
-    <IxPanel title="Retrievals per day" sub="memory · 30 d range" flush>
+    <IxPanel title="Retrievals per day" :sub="`${series.days} d`" flush>
       <template #actions>
-        <IxChip mono>{{ proposedId.slice(0, 8) }}</IxChip>
         <IxProposedChip subject="retrieval series" />
       </template>
 
@@ -93,17 +88,12 @@ function clearFilters(): void {
             tone="memory"
             :label="`Retrievals per day: ${series.total} in the last ${series.days} days across ${series.sessions} sessions`"
           />
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-xs text-fg-3">
-              {{ formatGovernNumber(series.total) }} in {{ series.days }} d ·
-              {{ formatGovernNumber(series.sessions) }} {{ series.sessions === 1 ? "session" : "sessions" }}
-            </p>
-            <p class="max-w-[52ch] text-[0.6875rem] leading-4 text-fg-3">
-              The window ends at the newest proposed retrieval; a day with nothing is a zero bar, not a gap.
-            </p>
-          </div>
+          <p class="text-xs text-fg-3">
+            {{ formatGovernNumber(series.total) }} in {{ series.days }} d ·
+            {{ formatGovernNumber(series.sessions) }} {{ series.sessions === 1 ? "session" : "sessions" }}
+          </p>
         </template>
-        <p v-else class="text-xs text-fg-3">The proposed contract lists no retrieval for this memory.</p>
+        <p v-else class="text-xs text-fg-3">No retrieval recorded.</p>
       </div>
     </IxPanel>
 
@@ -113,7 +103,7 @@ function clearFilters(): void {
         <input
           type="search"
           class="ix-input h-8 min-w-0 flex-1 text-xs"
-          placeholder="Filter retrievals by session, turn, score or rank…"
+          placeholder="Filter retrievals by session, turn, score…"
           :value="filters.search"
           @input="onSearch"
         >
@@ -134,14 +124,12 @@ function clearFilters(): void {
         <IxFacetPanel
           :facets="facets"
           :local-count="rows.length"
-          local-note="Filtered locally"
           @toggle="onFacetToggle"
           @clear="clearFilters"
         >
           <div class="flex flex-col gap-2 border-t border-line-subtle pt-3">
             <h3 class="text-xs font-medium text-fg-3">Agent</h3>
             <MemoryNotExposedChip label="agent" reason="not in the proposed retrieval contract" source="v2-contracts/memory" />
-            <p class="text-[0.6875rem] leading-4 text-fg-3">The retrieval contract carries the session id, not its agent.</p>
           </div>
         </IxFacetPanel>
       </aside>
@@ -202,14 +190,8 @@ function clearFilters(): void {
           </table>
           <div v-if="filtered.length === 0" class="px-4 py-8 text-center">
             <p class="text-sm font-medium text-fg-1">No retrievals match these filters</p>
-            <p class="mt-1 text-xs text-fg-3">Clear a filter to widen the list.</p>
           </div>
         </div>
-
-        <p class="border-t border-line-subtle px-4 py-2 text-[0.6875rem] leading-4 text-fg-3">
-          Score is the proposed retrieval score (0–1). Packed means the memory was injected into the prompt; “no
-          (budget)” means the pack budget dropped it. Neither the session title nor the agent is in this contract.
-        </p>
       </IxPanel>
     </div>
   </div>

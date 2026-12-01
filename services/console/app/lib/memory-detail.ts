@@ -86,14 +86,12 @@ export const MEMORY_NEIGHBOUR_REASON = "neighbouring memories are not in this co
 
 export type MemoryHeaderChip = { key: string; value: string; mono: boolean; title?: string }
 
-/** The identity chips under the title. Every value is a field the contract returns. */
+/** The identity chips under the title, in board 21's order. */
 export function memoryHeaderChips(memory: OperatorMemoryDetail): MemoryHeaderChip[] {
   const chips: MemoryHeaderChip[] = [
-    { key: "memory", value: shortId(memory.id), mono: true, title: memory.id },
-    { key: "category", value: MEMORY_CATEGORY_LABELS[memory.category], mono: false },
-    { key: "confidence", value: memory.confidence.toFixed(2), mono: true, title: "Confidence" },
-    { key: "visibility", value: MEMORY_VISIBILITY_LABELS[memory.visibility], mono: false },
-    { key: "revision", value: `revision ${formatGovernNumber(memory.lifecycle_revision)}`, mono: false },
+    { key: "memory", value: memory.id, mono: true, title: "Memory ID" },
+    { key: "category", value: memory.category, mono: false },
+    { key: "confidence", value: `confidence ${memory.confidence.toFixed(2)}`, mono: true },
   ]
   for (const tag of memory.tags) chips.push({ key: `tag-${tag}`, value: `#${tag}`, mono: true })
   return chips
@@ -115,7 +113,7 @@ export function memoryDetailTitle(options: {
   if (options.proposedMemoryId !== options.memoryId || !options.proposedText) {
     return `Memory ${shortId(options.memoryId)}`
   }
-  return options.proposedText
+  return `“${options.proposedText}”`
 }
 
 /** The same statement for the proposed memory contract. */
@@ -494,7 +492,7 @@ export function memoryEvidenceVerdict(memory: OperatorMemoryDetail): MemoryEvide
     return {
       tone: "unknown",
       title: "This memory is tombstoned",
-      body: `The record is retained with lifecycle state ${memory.status}, ${fence}. Delivery, retention and erasure are not part of this contract and are not claimed.`,
+      body: `Retained with lifecycle state ${memory.status}, ${fence}; delivery, retention and erasure are not claimed.`,
       meta: `operator.memories.read.v1 · ${fence}`,
     }
   }
@@ -502,14 +500,14 @@ export function memoryEvidenceVerdict(memory: OperatorMemoryDetail): MemoryEvide
     return {
       tone: "attention",
       title: "This record holds unredacted PII",
-      body: `The read reports detected PII that was not redacted, ${fence}. The PII itself is not in this contract and is not shown.`,
+      body: `Detected PII was not redacted, ${fence}; the PII itself is not in this contract.`,
       meta: `operator.memories.read.v1 · ${fence}`,
     }
   }
   return {
     tone: "healthy",
     title: "This memory record is accounted for",
-    body: `Classification, lifecycle and usage counters are present, ${fence}. The write outbox, vector store, retention and erasure are not part of this contract and are not claimed.`,
+    body: `Classification, lifecycle and usage counters are present, ${fence}; delivery, retention and erasure are not claimed.`,
     meta: `operator.memories.read.v1 · ${fence}`,
   }
 }

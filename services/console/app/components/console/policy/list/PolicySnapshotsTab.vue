@@ -126,7 +126,7 @@ function changeLabel(entry: (typeof rows.value)[number]): string {
         </table>
       </div>
       <footer class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-subtle bg-canvas/30 px-4 py-1.5 text-[0.6875rem] leading-4 text-fg-3">
-        <span>Snapshots are immutable. A metadata-only snapshot keeps the same rule bytes and records a new release note.</span>
+        <span>Snapshots are immutable.</span>
         <span class="ml-auto font-mono">{{ rows.length }} snapshots</span>
       </footer>
     </div>

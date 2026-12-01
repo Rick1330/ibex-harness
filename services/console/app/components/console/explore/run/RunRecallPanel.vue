@@ -4,7 +4,7 @@ import IxBadge from "@/components/ix/IxBadge.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import { formatGovernNumber } from "@/lib/govern-format"
-import { EXCLUSION_LABELS, exclusionMeaning, runRecall } from "@/lib/explore-view"
+import { exclusionMeaning, runRecall } from "@/lib/explore-view"
 import type { PublicOperatorTraceDetail } from "~~/shared/operator/public"
 
 /**
@@ -37,10 +37,7 @@ const sub = computed(() =>
 
     <div v-if="recall.rows.length > 0" class="ix-scroll min-w-0 overflow-auto">
       <table class="recall-table w-full min-w-[52rem] table-fixed border-separate border-spacing-0">
-        <caption class="sr-only">
-          Retrieval candidates with the rank the retriever gave, the rank they finished at, the composite score, the
-          token estimate and the assembler's exclusion code. Nothing here is a quality judgement.
-        </caption>
+        <caption class="sr-only">Retrieval candidates</caption>
         <colgroup>
           <col class="w-[4rem]">
           <col class="w-[4rem]">
@@ -100,24 +97,11 @@ const sub = computed(() =>
     </div>
 
     <div class="flex flex-col gap-2 border-t border-line-subtle px-4 py-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
-        <span>Outcomes on this run</span>
-        <span class="font-mono text-[0.6875rem] text-fg-3">
-          packed {{ formatGovernNumber(recall.packed) }} · excluded {{ formatGovernNumber(recall.excluded) }} ·
-          recalled {{ formatGovernNumber(recall.recalled) }}
-        </span>
-      </div>
-      <ul class="flex flex-wrap items-center gap-3 text-[0.6875rem] text-fg-3">
-        <li v-for="(label, code) in EXCLUSION_LABELS" :key="code" class="flex items-center gap-1.5">
-          <span class="font-mono">{{ code }}</span>
-          {{ label }}
-        </li>
-      </ul>
-      <IxNotExposed
-        label="Token budget"
-        reason="assembly carries stage timings and a candidate count, not the packed token total"
-        source="operator.trace-detail.v1.assembly"
-      />
+      <span class="font-mono text-[0.6875rem] text-fg-3">
+        packed {{ formatGovernNumber(recall.packed) }} · excluded {{ formatGovernNumber(recall.excluded) }} ·
+        recalled {{ formatGovernNumber(recall.recalled) }}
+      </span>
+      <IxNotExposed label="Token budget" source="operator.trace-detail.v1.assembly" />
     </div>
   </IxPanel>
 </template>

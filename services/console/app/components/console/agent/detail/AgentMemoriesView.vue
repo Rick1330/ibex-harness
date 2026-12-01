@@ -13,7 +13,7 @@ import MemoryEmptyState from "@/components/console/memory/list/MemoryEmptyState.
 import MemoryFilterBar from "@/components/console/memory/list/MemoryFilterBar.vue"
 import MemoryTable from "@/components/console/memory/live/MemoryTable.vue"
 import { useOperatorMemories } from "@/composables/useOperatorData"
-import { useProposedAgentActivity, proposedAgentMismatch } from "@/lib/agent-content"
+import { useProposedAgentActivity } from "@/lib/agent-content"
 import { useAgentDetail } from "@/lib/agent-detail"
 import { FILTER_PANEL_IDS } from "@/lib/filter-panels"
 import { memoryContentByMemory, useProposedMemoryIndex } from "@/lib/memory-content"
@@ -150,7 +150,6 @@ const writes = computed(() => {
   return bars
 })
 
-const mismatch = computed(() => (agent.value ? proposedAgentMismatch(activity.data, agent.value.slug) : null))
 
 const review = computed(() => {
   const rows = filtered.value
@@ -300,7 +299,6 @@ function onNextPage(): void {
     <div class="flex flex-wrap items-center gap-2">
       <IxChip mono>agent {{ agent?.slug ?? read.shortId }}</IxChip>
       <IxChip mono>all time</IxChip>
-      <span class="text-[0.6875rem] leading-4 text-fg-3">The agent is fixed by the route; every other control filters this page.</span>
     </div>
 
     <IxSavedViews :views="views" @select="onSavedView" />
@@ -310,7 +308,7 @@ function onNextPage(): void {
       tone="unavailable"
       eyebrow="Live operator read"
       title="An operator session is required to read this agent's memories"
-      body="Sign in with a session that can read this organization. No fixture rows are substituted."
+      body="Sign in to read this organization."
       sign-in
     >
       <template #actions>
@@ -323,7 +321,7 @@ function onNextPage(): void {
       tone="unavailable"
       eyebrow="Live operator read"
       title="This session cannot read the memory index"
-      body="The signed-in session lacks the operator.memories.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
+      body="The session lacks the operator.memories.read.v1 grant."
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
@@ -335,7 +333,7 @@ function onNextPage(): void {
       tone="unavailable"
       eyebrow="Live operator read"
       title="Memory read unavailable"
-      body="The operator API did not return this agent's memories. Showing nothing rather than old data. Your filters are kept."
+      body="Showing nothing rather than old data."
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
@@ -409,21 +407,18 @@ function onNextPage(): void {
       </IxPanel>
 
       <div class="flex min-w-0 flex-col gap-4">
-        <IxPanel title="By category" :sub="`${shown.length} on this page`">
-          <AgentBarList :items="categoryItems" label="Memories by category" empty-label="No memories match this view" />
+        <IxPanel title="By category" :sub="`${shown.length} in the filtered index`">
+          <AgentBarList :items="categoryItems" label="Memories by category" empty-label="No memory recorded" />
           <p class="mt-2 border-t border-line-subtle pt-2">
             <IxSourceLabel source="operator.memories.read.v1 · this page" />
           </p>
         </IxPanel>
 
-        <IxPanel title="Memory written over time" sub="per hour">
+        <IxPanel title="Memory written over time" sub="inserted per hour">
           <div class="mb-2 flex flex-wrap items-center gap-2">
             <IxProposedChip subject="write series" />
           </div>
-          <IxHisto :bars="writes" label="Memory writes over the proposed 24-hour window" tone="memory" :height="52" />
-          <p v-if="mismatch" class="mt-2 rounded-md border border-dashed border-line-strong px-2 py-1.5 text-[0.6875rem] leading-4 text-fg-3" role="note">
-            {{ mismatch }}
-          </p>
+          <IxHisto :bars="writes" label="Memory writes over 24 hours" tone="memory" :height="52" />
           <p class="mt-2 border-t border-line-subtle pt-2">
             <IxSourceLabel source="proposed agent.activity.v1" />
           </p>
@@ -436,9 +431,6 @@ function onNextPage(): void {
               <dd class="font-mono text-xs tabular-nums text-fg-1">{{ item.value }}</dd>
             </div>
           </dl>
-          <p class="mt-2 text-[0.625rem] leading-4 text-fg-3">
-            Counts cover the rows loaded on this page. A "written this week" count needs a served window and is not claimed.
-          </p>
         </IxPanel>
       </div>
     </div>

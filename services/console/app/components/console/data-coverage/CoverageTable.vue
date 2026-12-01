@@ -8,8 +8,8 @@ import type { CoverageRow, CoverageRowTone } from "@/lib/coverage-view"
  * The coverage matrix (board 39).
  *
  * The board's four columns in its order: Contract, State, Used by, Registry. A
- * row's state is the only claim it makes; the gap rows are tinted and also carry
- * the words "not served" or "preview", so colour is never the only signal.
+ * row's state is the only claim it makes, and it is a word — the board draws no
+ * tone edge on this table.
  */
 defineProps<{ rows: CoverageRow[]; loading: boolean }>()
 
@@ -26,20 +26,10 @@ const BADGE_TONE: Record<CoverageRowTone, IxBadgeTone> = {
   neutral: "neutral",
 }
 
-const ROW_TONE: Record<CoverageRowTone, "ok" | "warn" | "crit" | undefined> = {
-  ok: undefined,
-  warn: "warn",
-  neutral: undefined,
-}
-
 const skeletonRows = Array.from({ length: 10 }, (_, index) => ({ contract: `skeleton-${index}` })) as unknown as CoverageRow[]
 
 function rowKey(row: never): string {
   return (row as CoverageRow).contract
-}
-
-function toneOf(row: never): "ok" | "warn" | "crit" | undefined {
-  return ROW_TONE[(row as CoverageRow).tone]
 }
 </script>
 
@@ -47,11 +37,10 @@ function toneOf(row: never): "ok" | "warn" | "crit" | undefined {
   <IxDataTable
     :columns="tableColumns"
     :rows="loading ? skeletonRows : rows"
-    label="Contracts and their coverage"
+    label="Contracts"
     :row-key="rowKey"
-    :row-tone="toneOf"
     tabindex="0"
-    empty-label="The registry carries no contract rows"
+    empty-label="No contracts"
   >
     <template #cell-contract="{ row }">
       <span v-if="loading" class="block h-3 w-56 rounded bg-raised motion-safe:animate-pulse" aria-hidden="true" />
@@ -59,11 +48,7 @@ function toneOf(row: never): "ok" | "warn" | "crit" | undefined {
     </template>
     <template #cell-state="{ row }">
       <span v-if="loading" class="block h-4 w-16 rounded bg-raised motion-safe:animate-pulse" aria-hidden="true" />
-      <IxBadge
-        v-else
-        :tone="BADGE_TONE[(row as CoverageRow).tone]"
-        :dashed="(row as CoverageRow).state === 'not-served'"
-      >
+      <IxBadge v-else :tone="BADGE_TONE[(row as CoverageRow).tone]">
         {{ (row as CoverageRow).stateLabel }}
       </IxBadge>
     </template>

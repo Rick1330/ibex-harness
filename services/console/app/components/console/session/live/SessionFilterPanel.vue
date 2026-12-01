@@ -29,8 +29,7 @@ import type { SessionStatus } from "~~/shared/operator/contracts"
  *
  * Below them sit the *request-scoped* controls: the agent selector and the agent
  * UUID entry filter the read itself, and the linked-status notice says when a URL
- * is limiting the read. The last line is the honesty note the design asks for:
- * every other control filters the page that was loaded.
+ * is limiting the read.
  */
 const props = defineProps<{
   scope: { status: SessionStatus | null; agentId: string | null }
@@ -40,11 +39,6 @@ const props = defineProps<{
     values: { value: SessionLatencyBucket; label: string; count: number; selected: boolean }[]
     rangeLabel: string
   }
-  /** Rows loaded by the read, for the "Filtered locally" note. */
-  loaded: number
-  /** Why a saved view matches nothing, when it needs a field the contract lacks. */
-  viewNote: string | null
-  facetSelectionCount: number
 }>()
 
 const emit = defineEmits<{
@@ -99,7 +93,6 @@ function onFacetToggle(field: string, value: string, selected: boolean): void {
   <aside :id="FILTER_PANEL_IDS.sessions" class="min-w-0" aria-label="Session filters">
     <IxFacetPanel
       :facets="facets"
-      :local-count="loaded"
       @toggle="onFacetToggle"
       @clear="emit('clear')"
     >
@@ -112,17 +105,7 @@ function onFacetToggle(field: string, value: string, selected: boolean): void {
         />
 
         <section class="flex flex-col gap-2" aria-labelledby="session-request-facets">
-          <div class="flex items-center justify-between gap-2">
-            <h3 id="session-request-facets" class="text-xs font-medium text-fg-3">Narrows the read</h3>
-            <button
-              v-if="facetSelectionCount + (scope.status ? 1 : 0) + (scope.agentId ? 1 : 0) > 0"
-              type="button"
-              class="text-[0.6875rem] text-fg-3 underline underline-offset-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-              @click="emit('clear')"
-            >
-              Clear
-            </button>
-          </div>
+          <h3 id="session-request-facets" class="sr-only">Session filters</h3>
 
           <label class="flex min-w-0 flex-col gap-1">
             <span class="ix-label">Agent</span>
@@ -174,10 +157,6 @@ function onFacetToggle(field: string, value: string, selected: boolean): void {
               <X :size="11" :stroke-width="2" aria-hidden="true" />
             </button>
           </div>
-
-          <p v-if="viewNote" class="rounded-md border border-dashed border-line-strong px-2 py-1.5 text-[0.6875rem] leading-4 text-fg-3">
-            {{ viewNote }}
-          </p>
         </section>
       </div>
     </IxFacetPanel>

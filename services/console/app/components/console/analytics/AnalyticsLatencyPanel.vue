@@ -11,11 +11,8 @@ import {
 } from "@/lib/analytics-detail"
 
 /**
- * "Latency over time" (board 44).
- *
- * Two percentiles of the same proxy path over the last 24 hours. The panel's
- * `sub` says so, because the KPI row above covers the selected range and the two
- * windows must not be read as one.
+ * "Latency over time" (board 44): p50 and p95 as two lines over the same window,
+ * with the board's legend and no subtitle the board does not draw.
  */
 const props = defineProps<{ hours: AnalyticsHourPoint[] }>()
 
@@ -24,15 +21,15 @@ const label = computed(() => latencyChartLabel(props.hours))
 </script>
 
 <template>
-  <IxPanel title="Latency over time" sub="last 24 h">
+  <IxPanel title="Latency over time">
     <template #actions>
       <span class="flex items-center gap-4 text-xs text-fg-2">
         <span class="inline-flex items-center gap-1.5">
-          <span class="size-2 rounded-full" :style="{ background: 'var(--ix-viz-1)' }" aria-hidden="true" />
+          <span class="size-2 rounded-full bg-viz-1" aria-hidden="true" />
           p50
         </span>
         <span class="inline-flex items-center gap-1.5">
-          <span class="size-2 rounded-full" :style="{ background: 'var(--ix-viz-3)' }" aria-hidden="true" />
+          <span class="size-2 rounded-full bg-viz-3" aria-hidden="true" />
           p95
         </span>
       </span>

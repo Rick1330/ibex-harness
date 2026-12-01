@@ -49,9 +49,7 @@ const endpoints = computed(() =>
     <SheetContent class="w-full sm:max-w-md">
       <SheetHeader class="gap-1">
         <SheetTitle class="text-base">{{ title }}</SheetTitle>
-        <SheetDescription class="text-xs">
-          Configuration, credential presence, rate-limit state and routing. Read-only.
-        </SheetDescription>
+        <SheetDescription class="sr-only">Provider configuration</SheetDescription>
       </SheetHeader>
 
       <div v-if="readout" class="flex flex-col gap-4 px-4 pb-6">
@@ -102,11 +100,6 @@ const endpoints = computed(() =>
             </li>
           </ul>
         </div>
-
-        <p class="border-t border-line-subtle pt-3 text-[0.6875rem] leading-4 text-fg-3">
-          A credential is never requested or rendered, not even a prefix. Presence, scope and the rotation
-          window are the whole of what this console shows.
-        </p>
       </div>
     </SheetContent>
   </Sheet>

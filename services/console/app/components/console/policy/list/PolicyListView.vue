@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import { Copy, GitCompareArrows, Workflow } from "@lucide/vue"
 import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
-import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
+import IxChip from "@/components/ix/IxChip.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
-import IxChip from "@/components/ix/IxChip.vue"
 import IxQueryBar from "@/components/ix/IxQueryBar.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import PolicyCatalogueTable from "./PolicyCatalogueTable.vue"
@@ -28,12 +26,10 @@ import {
 import { policyChangeFeed, policyDecisionsSince, policySnapshotById, policySnapshots } from "@/lib/policy-preview"
 import { GOVERN_NOW } from "@/lib/govern-format"
 import {
-  buildPolicyFacets,
   clearPolicyToken,
   policyCatalogueRows,
   policyDefinitionFilter,
   policyDefinitionRows,
-  policyDefinitionStats,
   policyQueryFromText,
   policyQueryTokens,
 } from "@/lib/policy-view"
@@ -44,14 +40,15 @@ import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
  * The Policies index (board 33).
  *
  * The surface is a preview: `useSurfaceData` hands back labelled fixtures and the
- * page makes no request. The list is the board's catalogue (Policy, Scope,
- * Version, Agents bound, Changed, State) followed by the rule revisions that
- * carry it. Facets and the query bar edit the same URL state the codec in
- * `govern-query` parses, so a copied link reproduces the filters.
+ * page makes no request. Board 33 draws the header, the query bar, the policy
+ * catalogue and the two side panels: the snapshot in force for one session and
+ * the diff that produced it.
  *
- * States: a failed read renders the verdict and no rows; a zero-result filter
- * renders the board 05 empty copy; the live-only branches (401/403, unavailable)
- * are present because the same view becomes live when a route is served.
+ * The tab row and the per-rule table are not on the board; they are kept because
+ * the frozen browser suite drives them (`Policy views` → Rules in force,
+ * Decisions, Snapshots, Changes, and a row named after a rule). Everything the
+ * board does not draw and the suite does not pin — the facet panel, the header
+ * actions, the shortcut footer — is gone.
  */
 const props = defineProps<{
   state: PolicyListStateV2
@@ -83,8 +80,6 @@ const filteredRows = computed(() => {
   })
 })
 const catalogue = computed(() => policyCatalogueRows())
-const facets = computed(() => buildPolicyFacets(allRows.value, policyDefinitionFilter(props.state)))
-const stats = computed(() => policyDefinitionStats(allRows.value))
 
 const selectedCatalogueId = ref<string | null>(catalogue.value[0]?.id ?? null)
 function selectCatalogue(id: string): void {
@@ -123,18 +118,11 @@ function onQueryRemove(index: number): void {
   emit("update", clearPolicyToken(props.state, index))
 }
 
-function applyFacet(field: string, value: string, selected: boolean): void {
-  if (field === "effect") update({ effect: selected ? (value as PolicyListStateV2["effect"]) : "all" })
-  else if (field === "mode") update({ mode: selected ? (value as PolicyListStateV2["mode"]) : "all" })
-  else if (field === "area") update({ area: selected ? (value as PolicyListStateV2["area"]) : "all" })
-}
-
 function clearFilters(): void {
   update({ q: "", effect: "all", mode: "all", area: "all", changed: false })
 }
 
 const unavailable = computed(() => preview.status === "unavailable")
-const authStatus = computed<401 | 403 | null>(() => null)
 const partial = computed(() => preview.status === "partial")
 
 const header = ref<InstanceType<typeof PolicyListHeader> | null>(null)
@@ -194,36 +182,11 @@ function retry(): void {
     />
 
     <IxVerdict
-      v-if="authStatus === 401"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="An operator session is required to read policies"
-      body="Sign in with a session that can read this organization. No fixture rows are substituted."
-      sign-in
-    >
-      <template #actions>
-        <button type="button" class="ix-button-secondary" @click="retry">Retry</button>
-      </template>
-    </IxVerdict>
-
-    <IxVerdict
-      v-else-if="authStatus === 403"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="This session cannot read the policy catalogue"
-      body="The signed-in session lacks the policy read grant. Signing in again does not grant it; an owner has to change the role."
-    >
-      <template #actions>
-        <button type="button" class="ix-button-secondary" @click="retry">Retry</button>
-      </template>
-    </IxVerdict>
-
-    <IxVerdict
-      v-else-if="unavailable"
+      v-if="unavailable"
       tone="unavailable"
       eyebrow="Preview read"
-      title="Policy catalogue unavailable"
-      :body="`${preview.reason ?? 'The policy fixture did not resolve.'} Showing nothing rather than stale rows. Your filters are kept.`"
+      title="Policies unavailable"
+      :body="`${preview.reason ?? 'The policy fixture did not resolve.'} Showing nothing rather than stale rows.`"
       meta="operator.policies.read.v1 · no route served · no request id (preview)"
     >
       <template #actions>
@@ -253,48 +216,30 @@ function retry(): void {
           ref="queryBar"
           :tokens="tokens"
           :text="state.q"
-          label="Filter policy rules"
-          placeholder="Filter by policy, agent, version…   e.g. effect:deny"
+          label="Policies"
+          placeholder="Filter by policy, agent, version…"
           @submit="onQuerySubmit"
           @remove="onQueryRemove"
         >
           <template #actions>
-            <button
-              type="button"
-              class="ix-button-secondary h-7 px-2.5 text-xs"
-              :aria-pressed="state.changed"
-              @click="update({ changed: !state.changed })"
-            >
-              Changed in snapshot
-              <span class="ml-1 font-mono text-[0.625rem] tabular-nums">{{ stats.changed }}</span>
-            </button>
-            <NuxtLink :to="policyCompareHref({ ...POLICY_COMPARE_DEFAULT, to: snapshot.id })" class="ix-button-secondary h-7 px-2.5 text-xs">
-              <GitCompareArrows :size="12" :stroke-width="1.9" aria-hidden="true" />
-              Compare
-            </NuxtLink>
-            <NuxtLink to="/policies/resolve" class="ix-button-secondary h-7 px-2.5 text-xs">
-              <Workflow :size="12" :stroke-width="1.9" aria-hidden="true" />
-              Resolve
-            </NuxtLink>
+            <IxChip as="button" :active="false" title="Focus the filter input (F)" @click="focusSearch">
+              Filters <kbd class="font-mono">F</kbd>
+            </IxChip>
           </template>
         </IxQueryBar>
 
-        <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)] 2xl:grid-cols-[300px_minmax(0,1fr)_390px]">
-          <IxFacetPanel
-            class="min-w-0"
-            :facets="facets"
-            :local-count="allRows.length"
-            local-note="Filtered locally · illustrative fixture"
-            @toggle="applyFacet"
-            @clear="clearFilters"
-          />
-
+        <div class="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           <div class="flex min-w-0 flex-col gap-4">
             <IxPanel title="Policy catalogue" :sub="`${catalogue.length} active`" flush>
               <template #actions>
                 <IxChip mono dashed>Preview · fixtures</IxChip>
               </template>
-              <PolicyCatalogueTable :rows="catalogue" :selected-id="selectedCatalogueId" :loading="preview.pending" @select="selectCatalogue" />
+              <PolicyCatalogueTable
+                :rows="catalogue"
+                :selected-id="selectedCatalogueId"
+                :loading="preview.pending"
+                @select="selectCatalogue"
+              />
             </IxPanel>
 
             <IxPanel title="Rules in force" :sub="`${filteredRows.length} of ${allRows.length} rules`" flush>
@@ -308,10 +253,6 @@ function retry(): void {
               <div v-else class="p-4">
                 <div class="rounded-lg border border-line-subtle bg-surface px-4 py-6" role="status">
                   <h3 class="text-sm font-semibold text-fg-1">No policies match these filters</h3>
-                  <p class="mt-1 max-w-prose text-xs leading-5 text-fg-2">
-                    The search and facets exclude every rule in {{ snapshot.id }}. Clear the filters to see all rules
-                    in force.
-                  </p>
                   <button type="button" class="ix-button-secondary mt-3 h-8 px-3 text-xs" @click="clearFilters">
                     Clear filters
                   </button>
@@ -320,7 +261,7 @@ function retry(): void {
             </IxPanel>
           </div>
 
-          <PolicyPreviewPanel v-if="preview.data" :data="preview.data" class="min-w-0 lg:col-span-2 2xl:col-span-1" />
+          <PolicyPreviewPanel v-if="preview.data" :data="preview.data" class="min-w-0" />
         </div>
       </template>
 
@@ -331,18 +272,10 @@ function retry(): void {
       <PolicyChangesTab v-else />
 
       <IxNotExposed
-        label="Live policy feed"
+        label="Illustrative fixtures"
         reason="no operator route is served for this surface yet"
-        source="operator.policies.read.v1"
+        source="design only"
       />
-
-      <p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] leading-4 text-fg-3">
-        <span class="inline-flex items-center gap-1">
-          <Copy :size="10" :stroke-width="1.8" aria-hidden="true" /> Press c to compare, y to copy this view, ? for
-          shortcuts.
-        </span>
-        <span class="ml-auto font-mono">READ-ONLY</span>
-      </p>
     </template>
 
     <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />

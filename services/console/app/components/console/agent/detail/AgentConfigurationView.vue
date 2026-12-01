@@ -6,9 +6,8 @@ import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import AgentKvPanel from "./AgentKvPanel.vue"
 import CapturePolicyReadout from "./CapturePolicyReadout.vue"
 import { useCapturePolicy } from "@/composables/useCapturePolicy"
-import { useProposedAgentConfiguration, proposedConfigurationMismatch } from "@/lib/agent-content"
+import { useProposedAgentConfiguration } from "@/lib/agent-content"
 import { effectiveCaptureMode, useAgentDetail } from "@/lib/agent-detail"
-import { formatGovernStamp } from "@/lib/govern-format"
 
 /**
  * `/agents/:id/configuration` — the Configuration tab (board 30).
@@ -26,9 +25,6 @@ const capture = useCapturePolicy()
 const effective = computed(() =>
   agent.value ? effectiveCaptureMode(capture.state.value, agent.value) : null,
 )
-const mismatch = computed(() =>
-  agent.value ? proposedConfigurationMismatch(proposed.data, agent.value.slug) : null,
-)
 
 const modelItems = computed(() => {
   const value = agent.value
@@ -38,8 +34,6 @@ const modelItems = computed(() => {
     { label: "Temperature", value: proposed.data.temperature, mono: true },
     { label: "Max output tokens", value: proposed.data.max_output_tokens, mono: true },
     { label: "Fallback", value: proposed.data.fallback_model, mono: true },
-    { label: "Created", value: formatGovernStamp(value?.created_at), mono: true },
-    { label: "Updated", value: formatGovernStamp(value?.updated_at), mono: true },
   ]
 })
 
@@ -62,17 +56,11 @@ const toolItems = computed(() => [
 
 <template>
   <div class="flex min-w-0 flex-col gap-4">
-    <p v-if="mismatch" class="rounded-md border border-dashed border-line-strong px-2 py-1.5 text-[0.6875rem] leading-4 text-fg-3" role="note">
-      {{ mismatch }}
-    </p>
-
     <div class="grid min-w-0 items-start gap-4 xl:grid-cols-2">
       <AgentKvPanel
         title="Model and provider"
-        sub="live identity, proposed limits"
         :items="modelItems"
         source="operator.agents.read.v1 · proposed agent.configuration.v1"
-        note="Provider, model, created and updated are live agent fields. Temperature, max output and fallback are the proposed configuration contract."
       />
 
       <AgentKvPanel
@@ -82,12 +70,9 @@ const toolItems = computed(() => [
         proposed
       />
 
-      <IxPanel title="Capture policy" sub="effective mode, read-only">
-        <template #actions>
-          <span class="font-mono text-[0.6875rem] text-fg-3">effective</span>
-        </template>
+      <IxPanel title="Capture policy">
         <CapturePolicyReadout v-if="effective" :capture="effective" />
-        <p v-else class="text-xs text-fg-3">The capture-policy contract did not resolve.</p>
+        <p v-else class="text-xs text-fg-3">Capture policy unavailable.</p>
         <p class="mt-2 border-t border-line-subtle pt-2">
           <IxSourceLabel source="proposed content-mode contract · settings surface" />
         </p>

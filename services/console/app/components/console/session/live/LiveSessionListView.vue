@@ -90,10 +90,6 @@ const HEADER_NOTES = [
     lead: "What this contract does not carry.",
     body: "Message content, hashes, and provider request ids are not part of this contract and are not shown.",
   },
-  {
-    lead: "Where the conversation cells come from.",
-    body: "Titles, snippets, tool names and recall counts render a proposed conversation contract (v2-contracts/conversation). They are marked proposed on every row, and no served route carries them.",
-  },
 ]
 
 /** The API's page cap. The join cannot see agents outside this page. */
@@ -248,7 +244,6 @@ const activeView = computed(() => {
 const views = computed(() =>
   SESSION_SAVED_VIEWS.map((view) => ({ id: view.id, label: view.label, active: view.id === activeView.value })),
 )
-const viewNote = computed(() => savedViewById(activeView.value)?.note ?? null)
 
 const selectedId = ref<string | null>(null)
 // Derived, not watched: the first visible row is the default selection, so the
@@ -302,21 +297,6 @@ const latestActivity = computed(() => {
   return times.length === 0 ? null : new Date(Math.max(...times)).toISOString()
 })
 const series = computed(() => sessionSeries(timeseries.data))
-/**
- * Whether any loaded row falls inside the proposed chart window. The chart is
- * fixture-backed and the list is live, so the two can describe different days;
- * brushing still applies the chart window to the list, and this flag makes the
- * consequence visible before the reader drags.
- */
-const chartOverlapsRows = computed(() => {
-  const from = Date.parse(series.value.from)
-  const to = Date.parse(series.value.to)
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return true
-  return allRows.value.some((row) => {
-    const at = Date.parse(row.activityAt)
-    return Number.isFinite(at) && at >= from && at <= to
-  })
-})
 
 /* Actions ---------------------------------------------------------------- */
 
@@ -400,27 +380,6 @@ function onPreset(value: string): void {
 
 function onBrush(window: { from: string; to: string }): void {
   emitQuery({ ...props.state.query, range: { preset: "custom", from: window.from, to: window.to }, view: null })
-}
-
-function toUtcInput(value: string): string {
-  const time = Date.parse(value)
-  return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 16) : ""
-}
-
-function onRangeInput(key: "from" | "to", value: string): void {
-  const iso = value === "" ? null : `${value.length === 16 ? `${value}:00` : value}.000Z`
-  emitQuery(
-    {
-      ...props.state.query,
-      range: {
-        preset: "custom",
-        from: key === "from" ? iso : props.state.query.range.from,
-        to: key === "to" ? iso : props.state.query.range.to,
-      },
-      view: null,
-    },
-    true,
-  )
 }
 
 function onClear(): void {
@@ -630,41 +589,8 @@ function copyRequestId(): void {
             :series="series"
             :from="state.query.range.from"
             :to="state.query.range.to"
-            :overlaps-loaded="chartOverlapsRows"
             @brush="onBrush"
           />
-          <div class="flex flex-wrap items-end gap-3">
-            <label class="flex flex-col gap-1">
-              <span class="ix-label">From (UTC)</span>
-              <input
-                type="datetime-local"
-                class="ix-input h-8 text-xs"
-                :value="state.query.range.from ? toUtcInput(state.query.range.from) : ''"
-                @change="onRangeInput('from', ($event.target as HTMLInputElement).value)"
-              >
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="ix-label">To (UTC)</span>
-              <input
-                type="datetime-local"
-                class="ix-input h-8 text-xs"
-                :value="state.query.range.to ? toUtcInput(state.query.range.to) : ''"
-                @change="onRangeInput('to', ($event.target as HTMLInputElement).value)"
-              >
-            </label>
-            <button
-              v-if="state.query.range.from || state.query.range.to || state.query.range.preset"
-              type="button"
-              class="ix-button-secondary h-8 px-2.5 text-xs"
-              @click="onPreset('')"
-            >
-              Clear range
-            </button>
-            <p class="ml-auto max-w-[46ch] text-[0.6875rem] leading-4 text-fg-3">
-              The read takes no time window, so this range filters the page that was loaded. A preset ends at the newest
-              loaded row.
-            </p>
-          </div>
         </div>
       </IxPanel>
 
@@ -683,9 +609,6 @@ function copyRequestId(): void {
             :options="{ agents: agentFilterOptions(agents, state.live.agentId) }"
             :facets="facets"
             :latency="latency"
-            :loaded="allRows.length"
-            :view-note="viewNote"
-            :facet-selection-count="state.query.clauses.length"
             @toggle="onFacetToggle"
             @toggle-memory="onMemoryToggle"
             @toggle-latency="onLatencyToggle"

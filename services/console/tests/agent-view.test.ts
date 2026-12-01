@@ -168,14 +168,17 @@ describe("agent list key figures and saved views", () => {
     expect(kpis[0]?.value).toBe("24")
     expect(kpis[1]?.value).toBe("14")
     expect(kpis[4]?.value).toBe("5")
-    expect(kpis[2]?.helper).toContain("proposed")
+    expect(kpis[0]?.helper).toBe("19 active")
+    expect(kpis[2]?.helper).toBeUndefined()
+    expect(kpis[4]?.helper).toBe("paused, suspended, archived")
   })
 
   it("falls back to the page's own counts and says so", () => {
     const kpis = buildAgentListKpis({ agents: [agent()], overview: null, orgSpark })
     expect(kpis[0]?.value).toBe("1")
     expect(kpis[1]?.value).toBe("Not exposed")
-    expect(kpis[4]?.helper).toContain("this page")
+    expect(kpis[1]?.helper).toBe("not exposed")
+    expect(kpis[4]?.helper).toBe("paused, suspended, archived")
   })
 
   it("matches a saved view only while its status still holds", () => {

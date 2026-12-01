@@ -4,7 +4,6 @@ import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxWaterfall from "@/components/ix/IxWaterfall.vue"
 import { formatDuration } from "@/lib/format"
-import { formatGovernNumber } from "@/lib/govern-format"
 import {
   EXPLORE_TRACE_DETAIL_CONTRACT,
   RUN_SPAN_KINDS,
@@ -59,7 +58,7 @@ const axis = computed(() => {
 <template>
   <IxPanel title="Waterfall" :sub="sub" flush>
     <template #actions>
-      <ul class="flex flex-wrap items-center gap-3 text-xs text-fg-2" aria-label="Span kinds">
+      <ul class="flex flex-wrap items-center justify-end gap-3 text-xs text-fg-2" aria-label="Span kinds">
         <li v-for="kind in kindsPresent" :key="kind.kind" class="flex items-center gap-1.5">
           <span class="size-[7px] rounded-full" :style="{ background: kind.colour }" aria-hidden="true" />
           {{ kind.label }}
@@ -71,7 +70,9 @@ const axis = computed(() => {
       </ul>
     </template>
 
-    <div v-if="spansAvailable" class="flex flex-col gap-2 px-4 py-3">
+    <div v-if="spansAvailable" class="px-4 py-3">
+      <div class="ix-scroll flex min-w-0 flex-col gap-2 overflow-x-auto">
+        <div class="flex min-w-[48rem] flex-col gap-2">
       <div class="flex items-center gap-2 pl-[13.5rem] pr-[4.5rem]" aria-hidden="true">
         <span
           v-for="(label, index) in axis"
@@ -83,15 +84,8 @@ const axis = computed(() => {
         </span>
       </div>
       <IxWaterfall :spans="waterfall.spans" label="Span timings on the run's own axis" :total="waterfall.total" />
-      <p class="text-[0.6875rem] leading-4 text-fg-3">
-        {{ formatGovernNumber(waterfall.spans.length) }} span{{ waterfall.spans.length === 1 ? "" : "s" }} drawn.
-        <template v-if="waterfall.open > 0">
-          {{ waterfall.open }} span{{ waterfall.open === 1 ? " has" : "s have" }} no recorded end and {{ waterfall.open === 1 ? "is" : "are" }}
-          not drawn: an open span is not an instant one.
-        </template>
-        <template v-else>Every returned span recorded an end.</template>
-        Kind colours come from the operation name, which is a free-form field; the name on each row is verbatim.
-      </p>
+        </div>
+      </div>
     </div>
 
     <div v-else class="p-4">
@@ -104,10 +98,6 @@ const axis = computed(() => {
         "
         :source="EXPLORE_TRACE_DETAIL_CONTRACT"
       />
-      <p class="mt-2 text-xs leading-5 text-fg-3">
-        A flat timeline would read as a fast run, so none is drawn. The evidence section below names what the contract
-        could not supply.
-      </p>
     </div>
   </IxPanel>
 </template>

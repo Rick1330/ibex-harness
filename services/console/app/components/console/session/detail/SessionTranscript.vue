@@ -48,7 +48,7 @@ function metaLine(turn: TranscriptTurn): string {
       v-if="turnsWithMessages.length === 0"
       class="rounded-lg border border-dashed border-line-strong px-3 py-6 text-center text-sm text-fg-3"
     >
-      The proposed conversation contract holds no message for this session.
+      No message for this session
     </p>
 
     <article
@@ -74,21 +74,6 @@ function metaLine(turn: TranscriptTurn): string {
       </div>
 
       <template v-if="show.messages">
-        <div
-          v-for="message in turn.promptMessages.filter((entry) => entry.role === 'system')"
-          :key="message.id"
-          class="ml-[2.625rem] flex flex-col gap-1"
-        >
-          <span class="font-mono text-[0.6875rem] text-fg-3">system · {{ message.tokens }} tok</span>
-          <p
-            v-if="message.content"
-            class="max-w-[56rem] rounded-[10px] border border-line-subtle bg-surface px-3 py-2 text-[0.8125rem] leading-5 text-fg-2"
-          >
-            {{ message.content }}
-          </p>
-          <p v-else class="text-[0.6875rem] text-fg-3">Text withheld · {{ message.withheld }}</p>
-        </div>
-
         <div
           v-for="message in turn.promptMessages.filter((entry) => entry.role === 'user')"
           :key="message.id"
@@ -215,7 +200,7 @@ function metaLine(turn: TranscriptTurn): string {
           </IxBadge>
           <span class="font-mono text-[0.71875rem] text-fg-3">run {{ shortId(turn.runId) }}</span>
         </template>
-        <span v-else class="text-fg-3">No run is recorded for this turn in the proposed contract.</span>
+        <span v-else class="text-fg-3">No run for this turn</span>
       </div>
     </article>
   </div>
