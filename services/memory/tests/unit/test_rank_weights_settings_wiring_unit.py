@@ -92,7 +92,10 @@ async def test_find_similar_uses_settings_rank_weights(
     agent_id = uuid4()
     high_rel = uuid4()
     high_rec = uuid4()
-    now = datetime(2026, 8, 29, tzinfo=UTC)
+    # Anchored to the wall clock, not a fixed date: the ranker decays recency against
+    # `datetime.now`, so a hard-coded date turns this into a test that passes only
+    # while "now" is close to it. The property under test is the 100-day gap.
+    now = datetime.now(tz=UTC)
 
     store = MagicMock()
     store.search = AsyncMock(
