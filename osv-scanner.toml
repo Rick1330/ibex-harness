@@ -28,43 +28,6 @@ reason = "Fix exists only in zod 4.6.6+; @nuxt/content 3.16.2 for the static Doc
 # 4.3.1; if the advisory is ever re-published, the ignore must come back with a
 # new dated entry and a re-audited reason.
 
-# picomatch ReDoS advisory (GHSA-fc5q-39xc-vjpf, CVE-2026-112366, CVSS 8.7).
-# OSV reports `last_affected: 4.0.7` and no `fixed` event, so there is no
-# upstream fixed release to move to; this lock resolves both affected versions
-# (2.3.2 and 4.0.7). Every pull-in site in pnpm-lock.yaml is build tooling —
-# vite, rollup (via unplugin / @rollup/plugin-* / rollup-plugin-visualizer),
-# unplugin, vite-plugin-checker, tinyglobby, micromatch, and vue-router 5's
-# build-time unplugin dependency — and no runtime module imports it.
-#
-# Verified against a fresh `pnpm --filter @ibex/console build` (2026-11-17):
-# `find services/console/.output -name '*picomatch*' -o -name 'fdir*'` returns
-# nothing, `.output/server/node_modules` contains neither package, and the only
-# occurrence of the string in the artifact is the `picomatch` entry in
-# vue-router's copied package.json, which is manifest metadata Nitro writes next
-# to an externalized module, not installed code. The deployed static site
-# (`site/.output/public`) contains no occurrence at all. A package that reaches
-# the artifact must not be ignored, so this filter is removed the moment a
-# runtime dependency starts shipping picomatch.
-[[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-ignoreUntil = 2027-03-01
-reason = "No upstream fixed release (OSV: last_affected 4.0.7, no fixed event); carried by build tooling only (vite, rollup via unplugin, unplugin, vite-plugin-checker, tinyglobby, micromatch) and absent from the deployed Nitro output, verified by find/grep on a fresh console build. Re-audit when picomatch publishes a release past 4.0.7, when OSV records a fixed event, or if any runtime dependency starts shipping picomatch into the artifact."
-
-# nuxt / nitro-server case-variant route-rule advisory (GHSA-vjh5-4x84-xrqp,
-# CVE-2026-114132). The 4.x line was fixed upstream in 4.6.2, and this lock now
-# resolves nuxt and @nuxt/nitro-server 4.6.4, so the code actually installed is
-# past the 4.x fix. OSV still reports the advisory because it also carries an
-# open-ended range (introduced >= 3.0.0, no `fixed` event) for the 3.x line,
-# which this repository does not use; osv-scanner therefore shows
-# "FIXED VERSION: --". Removing this filter makes the gate fail on 4.6.4, so it
-# is kept until OSV closes the 3.x range. The Console uses the Nitro
-# node-server preset, but no Console hostname, workload, or production
-# promotion is claimed (ADR-0088). Re-audit before any hosted rollout.
-[[IgnoredVulns]]
-id = "GHSA-vjh5-4x84-xrqp"
-ignoreUntil = 2027-03-01
-reason = "4.x fixed upstream in 4.6.2; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (introduced >= 3.0.0, no fixed event), which this repository does not use. The Console is not hosted and claims no production deployment. Re-audit when OSV closes the 3.x range or before any hosted rollout."
-
 # nuxt / nitro-server encoded-slash route-rule advisory (GHSA-f3x9-2chm-73c8,
 # CVE-2026-128071). The 4.x line was fixed upstream in 4.6.4, and this lock
 # resolves nuxt and @nuxt/nitro-server 4.6.4, so the code actually installed is
