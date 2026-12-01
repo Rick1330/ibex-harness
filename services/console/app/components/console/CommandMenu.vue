@@ -1,104 +1,270 @@
 <script setup lang="ts">
-import { ArrowRight, Search } from "@lucide/vue"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { primaryNavigation } from "@/lib/navigation"
+import PaletteField from "./search/PaletteField.vue"
+import PaletteResults from "./search/PaletteResults.vue"
+import PaletteScopes from "./search/PaletteScopes.vue"
+import { unavailableScopes, type PaletteRow, type PaletteScopeFilter } from "@/lib/search-model"
+import { paletteAgentKey, paletteAgentRequest, usePaletteAgentSearch, type PaletteAgentRequest } from "@/lib/search-read"
+import {
+  activeOptionId,
+  clampIndex,
+  INITIAL_PALETTE_STATE,
+  reducePalette,
+  resultSummary,
+  type PaletteAction,
+  type PaletteState,
+} from "@/lib/search-reducer"
+import { agentRows, pageRows, rememberRecent, suggestionValues } from "@/lib/search-rows"
+import { buildPaletteSections } from "@/lib/search-sections"
+import {
+  applyCompletion,
+  readPaletteQuery,
+  removeLastClause,
+  suggestionsFor,
+  type PaletteSuggestion,
+} from "@/lib/search-query"
 
-type CommandItem = {
-  label: string
-  to: string
-  group: string
-  hint: string
-  preview: boolean
-}
+/**
+ * The ⌘K palette (board 06).
+ *
+ * The dialog is a native `<dialog>` opened with `showModal()`, so Escape, the
+ * focus trap and focus restoration are the platform's, not a hand-rolled key
+ * handler's. Everything with a rule lives in `app/lib/search-*`: the query
+ * editor, the ranker, the section builder, the keyboard reducer and the one live
+ * read. This component owns state and wiring only.
+ *
+ * Data: pages come from the navigation registry and agents from
+ * `operator.agents.read.v1`, the one entity contract that accepts a text query.
+ * Every other scope renders the contract it would need instead of rows.
+ */
+const RESULTS_ID = "ix-palette-results"
+const DEBOUNCE_MS = 180
 
 const dialog = ref<HTMLDialogElement | null>(null)
-const input = ref<HTMLInputElement | null>(null)
-const query = ref("")
-const activeIndex = ref(0)
+const field = ref<InstanceType<typeof PaletteField> | null>(null)
+const state = ref<PaletteState>(INITIAL_PALETTE_STATE)
+const recents = ref<PaletteRow[]>([])
+/** The settled request the Agents read uses; typing does not fire a request per key. */
+const agentRequest = ref<PaletteAgentRequest | null>(null)
+/** A new term is waiting out the debounce: the rows on screen no longer answer it. */
+const settling = ref(false)
 
-const allItems = computed<CommandItem[]>(() =>
-  primaryNavigation.flatMap((group) =>
-    group.items.map((item) => ({
-      label: item.label,
-      to: item.to,
-      group: group.label,
-      hint: item.question,
-      preview: item.availability === "preview",
-    })),
-  ),
+const pages = pageRows()
+const query = computed(() => readPaletteQuery(state.value.query))
+const agentSearch = usePaletteAgentSearch(() => agentRequest.value)
+/**
+ * Rows, pending and failure all belong to a request. With no request there is
+ * nothing to show: after a search is cleared or the palette closes, the entry's
+ * last response must not reappear as an Agents group at rest.
+ */
+const agentRowsForQuery = computed(() => (agentRequest.value ? agentRows(agentSearch.page.value) : []))
+const agentsPending = computed(
+  () => agentRequest.value !== null && (settling.value || agentSearch.status.value === "pending"),
+)
+const agentsFailureMeta = computed(() =>
+  agentRequest.value && agentSearch.failure.value ? agentSearch.meta.value : null,
 )
 
-const filtered = computed(() => {
-  const needle = query.value.trim().toLowerCase()
-  if (!needle) return allItems.value
-  return allItems.value.filter((item) =>
-    `${item.label} ${item.group} ${item.hint}`.toLowerCase().includes(needle),
-  )
+const sections = computed(() =>
+  buildPaletteSections({
+    query: query.value,
+    filter: state.value.filter,
+    recents: recents.value,
+    pages,
+    agents: {
+      rows: agentRowsForQuery.value,
+      pending: agentsPending.value,
+      failureMeta: agentsFailureMeta.value,
+    },
+  }),
+)
+
+/**
+ * A shrinking result list (the Agents read resolving, a failure replacing rows)
+ * must not leave the pointer past its end: the field would name one row as the
+ * active descendant while Enter opened nothing.
+ */
+const activeIndex = computed(() => clampIndex(state.value.activeIndex, sections.value.navigable.length))
+
+const suggestions = computed(() =>
+  suggestionsFor(query.value, { values: suggestionValues([...pages, ...agentRowsForQuery.value]) }),
+)
+
+const activeDescendant = computed(() => activeOptionId(sections.value.navigable, activeIndex.value))
+const summary = computed(() => resultSummary(sections.value.count))
+const scopeNote = computed(() => unavailableScopes().map((scope) => scope.chip).join(" · "))
+
+let debounce: ReturnType<typeof setTimeout> | null = null
+
+watch(
+  () => [state.value.open, state.value.query] as const,
+  ([open]) => {
+    if (debounce) clearTimeout(debounce)
+    if (!open) {
+      agentRequest.value = null
+      settling.value = false
+      return
+    }
+    const next = paletteAgentRequest(query.value)
+    if (paletteAgentKey(next) === paletteAgentKey(agentRequest.value)) {
+      settling.value = false
+      return
+    }
+    if (!next) {
+      agentRequest.value = null
+      settling.value = false
+      return
+    }
+    settling.value = true
+    debounce = setTimeout(() => {
+      agentRequest.value = next
+      settling.value = false
+      agentSearch.refresh()
+    }, DEBOUNCE_MS)
+  },
+  { immediate: true },
+)
+
+watch(activeDescendant, async (id) => {
+  if (!id || !import.meta.client) return
+  await nextTick()
+  document.getElementById(id)?.scrollIntoView({ block: "nearest" })
 })
 
-const grouped = computed(() => {
-  const groups = new Map<string, CommandItem[]>()
-  for (const item of filtered.value) {
-    groups.set(item.group, [...(groups.get(item.group) ?? []), item])
-  }
-  return [...groups.entries()]
-})
+function dispatch(action: PaletteAction): void {
+  state.value = reducePalette(state.value, action, sections.value.navigable.length)
+}
 
 function openMenu(): void {
-  query.value = ""
-  activeIndex.value = 0
+  if (dialog.value?.open) return
+  dispatch({ type: "open" })
   dialog.value?.showModal()
-  void nextTick(() => input.value?.focus())
+  void nextTick(() => field.value?.focus())
 }
 
 function closeMenu(): void {
   dialog.value?.close()
 }
 
-function select(item: CommandItem | undefined): void {
-  if (!item) return
-  closeMenu()
-  void navigateTo(item.to)
+/** Fired by the dialog for Escape, the close button and `close()` alike. */
+function onClose(): void {
+  dispatch({ type: "close" })
+  agentRequest.value = null
+  settling.value = false
 }
 
 function onBackdrop(event: MouseEvent): void {
   if (event.target === dialog.value) closeMenu()
 }
 
-function move(delta: number): void {
-  if (!filtered.value.length) return
-  activeIndex.value = (activeIndex.value + delta + filtered.value.length) % filtered.value.length
+function setQuery(value: string): void {
+  dispatch({ type: "query", value })
 }
 
-watch(activeIndex, async (index) => {
-  await nextTick()
-  dialog.value
-    ?.querySelector<HTMLElement>(`[data-command-index="${index}"]`)
-    ?.scrollIntoView({ block: "nearest" })
-})
+function selectScope(scope: PaletteScopeFilter): void {
+  dispatch({ type: "filter", scope })
+}
 
-function onInputKeydown(event: KeyboardEvent): void {
+function complete(suggestion: PaletteSuggestion): void {
+  setQuery(applyCompletion(query.value, suggestion))
+  void nextTick(() => field.value?.focus())
+}
+
+function openRow(row: PaletteRow | undefined, newTab = false): void {
+  if (!row) return
+  recents.value = rememberRecent(recents.value, row)
+  closeMenu()
+  if (newTab) {
+    window.open(row.to, "_blank", "noopener")
+    return
+  }
+  void navigateTo(row.to)
+}
+
+function onFieldKeydown(event: KeyboardEvent): void {
   if (event.key === "ArrowDown") {
     event.preventDefault()
-    move(1)
-  } else if (event.key === "ArrowUp") {
+    dispatch({ type: "move", delta: 1 })
+    return
+  }
+  if (event.key === "ArrowUp") {
     event.preventDefault()
-    move(-1)
-  } else if (event.key === "Enter") {
+    dispatch({ type: "move", delta: -1 })
+    return
+  }
+  if (event.key === "Enter") {
     event.preventDefault()
-    select(filtered.value[activeIndex.value])
+    openRow(sections.value.navigable[activeIndex.value], event.metaKey || event.ctrlKey)
+    return
+  }
+  if (event.key === "Tab") {
+    const first = suggestions.value[0]
+    if (!first) return
+    event.preventDefault()
+    complete(first)
+    return
+  }
+  if (event.key === "Backspace" && query.value.fragment === "" && query.value.committed) {
+    event.preventDefault()
+    setQuery(removeLastClause(query.value.committed))
   }
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+  if (event.key.toLowerCase() !== "k") return
+  event.preventDefault()
+  if (dialog.value?.open) closeMenu()
+  else openMenu()
+}
+
+const TABBABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/**
+ * Wrap Tab at the ends of the dialog.
+ *
+ * `showModal()` makes the page behind inert, so focus can never reach it, but
+ * Chromium lets the sequential order leave the dialog (and the document) after
+ * the last control and re-enter on the next Tab. Wrapping keeps
+ * `document.activeElement` inside the dialog for the whole cycle, which is what
+ * a keyboard trap has to mean. `defaultPrevented` keeps the field's own
+ * Tab-completes-a-token behaviour in charge.
+ */
+function onDialogKeydown(event: KeyboardEvent): void {
+  // Escape is handled here, not left to the dialog's native `cancel`: Chromium's
+  // `input[type=search]` consumes Escape to clear its own value once it has text,
+  // so the palette would stop closing as soon as the operator typed. The
+  // keydown reaches this handler first, and `preventDefault` stops the native
+  // clear so the two do not both fire.
+  if (event.key === "Escape" && !event.defaultPrevented) {
     event.preventDefault()
-    openMenu()
+    closeMenu()
+    return
+  }
+  if (event.key !== "Tab" || event.defaultPrevented) return
+  const root = dialog.value
+  if (!root) return
+  const items = [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter(
+    (element) => element.tabIndex >= 0 && element.getClientRects().length > 0,
+  )
+  const first = items[0]
+  const last = items[items.length - 1]
+  if (!first || !last) return
+  if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  } else if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
   }
 }
 
 onMounted(() => window.addEventListener("keydown", onGlobalKeydown))
-onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onGlobalKeydown)
+  if (debounce) clearTimeout(debounce)
+})
 
 defineExpose({ open: openMenu })
 </script>
@@ -106,81 +272,143 @@ defineExpose({ open: openMenu })
 <template>
   <dialog
     ref="dialog"
-    class="command-dialog"
+    class="ix-palette-dialog"
     aria-label="Search console"
+    aria-modal="true"
+    @close="onClose"
+    @cancel.prevent="closeMenu"
     @click="onBackdrop"
-    @close="query = ''"
+    @keydown="onDialogKeydown"
   >
-    <div class="overflow-hidden rounded-lg border border-line bg-overlay text-fg-1 shadow-[0_8px_24px_rgba(0,0,0,.4)]">
-      <div class="flex items-center gap-2.5 border-b border-line-subtle px-3.5">
-        <Search :size="18" :stroke-width="1.75" class="text-fg-3" aria-hidden="true" />
-        <input
-          ref="input"
-          v-model="query"
-          type="search"
-          placeholder="Search pages and surfaces…"
-          class="h-11 w-full bg-transparent text-sm outline-none placeholder:text-fg-3"
-          aria-label="Search pages"
-          autocomplete="off"
-          spellcheck="false"
-          @input="activeIndex = 0"
-          @keydown="onInputKeydown"
-        >
-        <kbd class="rounded border border-line-subtle px-1.5 py-0.5 font-mono text-[0.8125rem] text-fg-3">esc</kbd>
+    <div class="ix-palette-panel">
+      <PaletteField
+        ref="field"
+        :query="query"
+        :results-id="RESULTS_ID"
+        :active-descendant="activeDescendant"
+        :suggestions="suggestions"
+        @update:query="setQuery"
+        @keydown="onFieldKeydown"
+        @complete="complete"
+      />
+
+      <PaletteScopes :filter="state.filter" @select="selectScope" />
+
+      <PaletteResults
+        :sections="sections.sections"
+        :navigable="sections.navigable"
+        :active-index="activeIndex"
+        :terms="query.terms"
+        :results-id="RESULTS_ID"
+        :filter="state.filter"
+        @select="openRow"
+        @activate="dispatch({ type: 'activate', index: $event })"
+        @retry="agentSearch.refresh()"
+      />
+
+      <div class="ix-palette-footer">
+        <span class="ix-palette-key"><kbd>↑↓</kbd> move</span>
+        <span class="ix-palette-key"><kbd>↵</kbd> open</span>
+        <span class="ix-palette-key"><kbd>⌘↵</kbd> new tab</span>
+        <span class="ix-palette-key"><kbd>tab</kbd> complete</span>
+        <span class="ix-palette-count">{{ summary }}</span>
       </div>
 
-      <div class="max-h-[22rem] overflow-y-auto p-1.5">
-        <div v-if="!filtered.length" class="px-3 py-8 text-center text-sm text-fg-3">
-          No matching pages.
-        </div>
-        <div v-for="[group, items] in grouped" :key="group" class="py-0.5">
-          <p class="ix-label px-2 py-1.5">{{ group }}</p>
-          <button
-            v-for="item in items"
-            :key="item.to"
-            :data-command-index="filtered.indexOf(item)"
-            type="button"
-            class="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-raised focus-visible:bg-raised focus-visible:outline-none"
-            :class="filtered.indexOf(item) === activeIndex && 'bg-raised'"
-            @click="select(item)"
-            @mouseenter="activeIndex = filtered.indexOf(item)"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="block truncate font-medium">{{ item.label }}</span>
-              <span class="mt-0.5 block truncate text-xs text-fg-3">{{ item.hint }}</span>
-            </span>
-            <span
-              v-if="item.preview"
-              class="rounded-full border border-dashed border-line-strong px-1.5 py-0.5 font-mono text-[0.75rem] text-fg-3"
-            >
-              Preview
-            </span>
-            <ArrowRight :size="15" :stroke-width="1.75" class="shrink-0 text-fg-3" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div class="flex items-center justify-between border-t border-line-subtle px-3.5 py-2 text-[0.8125rem] text-fg-3">
-        <span>↑ ↓ move · Enter open</span>
-        <span>{{ filtered.length }} {{ filtered.length === 1 ? "page" : "pages" }}</span>
-      </div>
+      <p class="sr-only" role="status" aria-live="polite">{{ summary }}</p>
     </div>
+
+    <p class="ix-palette-caption">
+      Results match titles and message text, then ids. Content search needs a capture policy that stores content.
+      <span class="ix-palette-caption-scopes">No text query: {{ scopeNote }}.</span>
+    </p>
   </dialog>
 </template>
 
 <style scoped>
-.command-dialog {
+.ix-palette-dialog {
   inset: 0;
-  width: min(34rem, calc(100vw - 2rem));
+  width: min(61.25rem, calc(100vw - 2rem));
   max-width: none;
-  margin: auto;
+  max-height: calc(100vh - 4rem);
+  margin: 9vh auto auto;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
+  overflow: visible;
 }
 
-.command-dialog::backdrop {
-  background: rgb(0 0 0 / 0.56);
+.ix-palette-dialog::backdrop {
+  background: color-mix(in srgb, var(--ix-canvas) 93%, transparent);
+}
+
+.ix-palette-panel {
+  display: flex;
+  max-height: min(calc(100vh - 11rem), 48rem);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ix-line-strong);
+  border-radius: 14px;
+  background: var(--ix-overlay);
+  box-shadow: 0 24px 60px color-mix(in srgb, var(--ix-canvas) 55%, transparent);
+}
+
+.ix-palette-footer {
+  display: flex;
+  height: 2.375rem;
+  flex: none;
+  align-items: center;
+  gap: 1rem;
+  border-top: 1px solid var(--ix-line);
+  padding: 0 0.875rem;
+  font-size: 0.75rem;
+  color: var(--ix-fg-3);
+}
+
+.ix-palette-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ix-palette-key kbd,
+.ix-palette-count {
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  color: var(--ix-fg-3);
+}
+
+.ix-palette-key kbd {
+  border: 1px solid var(--ix-line);
+  border-radius: 5px;
+  padding: 0 0.3125rem;
+  background: var(--ix-raised);
+  line-height: 1.125rem;
+}
+
+.ix-palette-count {
+  margin-left: auto;
+  color: var(--ix-fg-3);
+}
+
+.ix-palette-caption {
+  margin: 0.875rem 0 0;
+  text-align: center;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  color: var(--ix-fg-3);
+}
+
+.ix-palette-caption-scopes {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  color: var(--ix-fg-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ix-palette-panel {
+    scroll-behavior: auto;
+  }
 }
 </style>
