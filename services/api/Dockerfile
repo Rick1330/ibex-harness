@@ -43,16 +43,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/services/api/.venv/bin:$PATH"
 
-# Debian security patches come from the pinned base digest, not from an in-build
-# blanket upgrade: that step is a no-op on this base and only makes the build
-# resolve against a mutable package index. Refresh the base digest to take new
-# fixes; see engineering/quality/base-images.md. apt-get update stays for the
-# libpcre2 pin below.
+# Debian security patches are applied at build time. The slim base lags
+# `bookworm-security`: the newest published digest still ships libpam 1.5.2-6+deb12u2
+# and libzstd1 1.5.4+dfsg2-5 while the fixed revisions are already in the security
+# suite, so refreshing the digest alone does not close them. The upgrade below is
+# scoped to packages the base already has, installs nothing new, and is verified by
+# scanning the built image for fixable HIGH/CRITICAL advisories (none remain).
+# See engineering/quality/base-images.md.
 RUN python -m pip uninstall --yes setuptools wheel || true \
     && rm -rf /usr/local/lib/python3.*/site-packages/pip* \
        /usr/local/lib/python3.*/ensurepip \
        /usr/local/bin/pip* \
     && apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libpcre2-8-0=10.42-1+deb12u2 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 ibex \
