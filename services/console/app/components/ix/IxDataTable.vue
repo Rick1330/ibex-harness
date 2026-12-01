@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
+import { useBreakpoint } from "@/composables/useBreakpoint"
 
 /**
  * `IxDataTable`: the house list (plan D4 — hand-rolled, not TanStack).
@@ -11,6 +12,14 @@ import { computed, ref } from "vue"
  * keys) move, `Enter` opens, `Esc` clears. A row tone paints the 2px left edge,
  * and the caller still renders a word or icon in the row — colour is never the
  * only signal.
+ *
+ * Board 94: below the compact threshold the same rows render as cards and the
+ * table is **not** in the DOM at the same time. A card leads with the title and
+ * its snippet — "recognition is the point of a list" — and turns every other
+ * column into a `label: value` pair, so a card is a record, not a narrow table.
+ * The grid semantics, the roving tabindex, `aria-selected`, `j`/`k`/`Enter`/`Esc`
+ * and the 2px tone edge are identical in both shapes, because they are the same
+ * list: only the shape changes.
  */
 export type IxTableColumn<T> = {
   key: string
@@ -47,6 +56,11 @@ const props = withDefaults(
     density?: "default" | "tall"
     maxHeight?: string
     emptyLabel?: string
+    /**
+     * Column whose value leads a card. Defaults to the first column: the design
+     * puts the title first at every width.
+     */
+    titleKey?: string
   }>(),
   {
     selectable: false,
@@ -55,6 +69,7 @@ const props = withDefaults(
     density: "default",
     maxHeight: undefined,
     emptyLabel: "No rows",
+    titleKey: undefined,
   },
 )
 
@@ -64,13 +79,23 @@ const emit = defineEmits<{
   escape: []
 }>()
 
-const table = ref<HTMLTableElement | null>(null)
+const { listShape } = useBreakpoint()
+const isCards = computed(() => listShape.value === "cards")
+
+const root = ref<HTMLElement | null>(null)
 
 const keys = computed(() => props.rows.map((row, index) => props.rowKey(row as never, index)))
 const activeIndex = computed(() => {
   const index = props.selectedKey ? keys.value.indexOf(props.selectedKey) : -1
   return index === -1 ? (props.rows.length > 0 ? 0 : -1) : index
 })
+
+const titleColumn = computed<IxTableColumn<never> | undefined>(
+  () => props.columns.find((column) => column.key === props.titleKey) ?? props.columns[0],
+)
+
+/** Every column except the title, in declaration order. */
+const fieldColumns = computed(() => props.columns.filter((column) => column.key !== titleColumn.value?.key))
 
 function tabindexFor(index: number): number {
   if (!props.selectable) return -1
@@ -90,6 +115,14 @@ function columnSecondary(column: IxTableColumn<never>, row: unknown): string | n
   return column.secondary?.(row as never)
 }
 
+function titleValue(row: unknown): string | number | null | undefined {
+  return titleColumn.value ? columnValue(titleColumn.value, row) : undefined
+}
+
+function titleSecondary(row: unknown): string | null | undefined {
+  return titleColumn.value ? columnSecondary(titleColumn.value, row) : undefined
+}
+
 function toneFor(row: unknown): IxRowTone | undefined {
   return props.rowTone?.(row as never)
 }
@@ -98,13 +131,15 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && Boolean(target.closest("input, textarea, select, [contenteditable]"))
 }
 
+/**
+ * Both shapes carry `data-key`, so the roving focus is one query and the
+ * keyboard behaviour cannot drift between the table and the cards.
+ */
 function focusRow(index: number): void {
   const key = keys.value[index]
   if (key === undefined) return
   select(index)
-  table.value
-    ?.querySelector<HTMLElement>(`tr[data-key="${CSS.escape(key)}"]`)
-    ?.focus()
+  root.value?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus()
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -130,71 +165,121 @@ function onKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="ix-table-scroll ix-scroll" :style="maxHeight ? { maxHeight } : undefined">
-    <table
-      ref="table"
-      class="ix-data-table"
-      :role="selectable ? 'grid' : undefined"
+  <div ref="root" class="ix-list-root" @keydown="onKeydown">
+    <div
+      v-if="isCards"
+      class="ix-card-list"
+      role="grid"
+      :aria-label="label"
       :aria-multiselectable="selectable ? 'false' : undefined"
-      :data-density="density"
-      @keydown="onKeydown"
+      :aria-rowcount="rows.length"
     >
-      <caption class="sr-only">
-        {{ label }}
-      </caption>
-      <colgroup>
-        <col v-for="column in columns" :key="column.key" :style="column.width ? { width: column.width } : undefined" >
-      </colgroup>
-      <thead>
-        <tr>
-          <th
-            v-for="column in columns"
-            :key="column.key"
-            scope="col"
-            :class="{ 'ix-align-right': column.align === 'right' }"
+      <div
+        v-for="(row, index) in rows"
+        :key="keys[index]"
+        role="row"
+        class="ix-card"
+        :data-key="keys[index]"
+        :data-tone="toneFor(row)"
+        :data-selected="selectedKey === keys[index] ? 'true' : undefined"
+        :aria-selected="selectable ? selectedKey === keys[index] : undefined"
+        :aria-rowindex="index + 1"
+        :tabindex="selectable ? tabindexFor(index) : undefined"
+        @click="selectable && select(index)"
+        @dblclick="selectable && emit('open', row)"
+      >
+        <div role="gridcell" class="ix-card-title">
+          <slot name="card-title" :row="row" :index="index">
+            <span class="ix-card-primary">{{ titleValue(row) ?? "—" }}</span>
+            <span v-if="titleSecondary(row)" class="ix-card-secondary">{{ titleSecondary(row) }}</span>
+          </slot>
+        </div>
+        <div v-if="fieldColumns.length > 0" class="ix-card-fields">
+          <div v-for="column in fieldColumns" :key="column.key" role="gridcell" class="ix-card-field">
+            <span class="ix-card-label">{{ column.header }}</span>
+            <span class="ix-card-value" :class="{ 'ix-mono-cell': column.mono }">
+              <slot :name="`cell-${column.key}`" :row="row" :value="columnValue(column, row)" :index="index">
+                {{ columnValue(column, row) ?? "—" }}
+              </slot>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div v-if="rows.length === 0" role="row" class="ix-card-empty">
+        <div role="gridcell">
+          <slot name="empty">{{ emptyLabel }}</slot>
+        </div>
+      </div>
+    </div>
+
+    <div v-else class="ix-table-scroll ix-scroll" :style="maxHeight ? { maxHeight } : undefined">
+      <table
+        class="ix-data-table"
+        :role="selectable ? 'grid' : undefined"
+        :aria-multiselectable="selectable ? 'false' : undefined"
+        :data-density="density"
+      >
+        <caption class="sr-only">
+          {{ label }}
+        </caption>
+        <colgroup>
+          <col v-for="column in columns" :key="column.key" :style="column.width ? { width: column.width } : undefined" >
+        </colgroup>
+        <thead>
+          <tr>
+            <th
+              v-for="column in columns"
+              :key="column.key"
+              scope="col"
+              :class="{ 'ix-align-right': column.align === 'right' }"
+            >
+              <span :class="column.srOnlyHeader ? 'sr-only' : undefined">{{ column.header }}</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="(row, index) in rows"
+            :key="keys[index]"
+            :data-key="keys[index]"
+            :data-tone="toneFor(row)"
+            :data-selected="selectedKey === keys[index] ? 'true' : undefined"
+            :aria-selected="selectable ? selectedKey === keys[index] : undefined"
+            :tabindex="selectable ? tabindexFor(index) : undefined"
+            @click="selectable && select(index)"
+            @dblclick="selectable && emit('open', row)"
           >
-            <span :class="column.srOnlyHeader ? 'sr-only' : undefined">{{ column.header }}</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="(row, index) in rows"
-          :key="keys[index]"
-          :data-key="keys[index]"
-          :data-tone="toneFor(row)"
-          :data-selected="selectedKey === keys[index] ? 'true' : undefined"
-          :aria-selected="selectable ? selectedKey === keys[index] : undefined"
-          :tabindex="selectable ? tabindexFor(index) : undefined"
-          @click="selectable && select(index)"
-          @dblclick="selectable && emit('open', row)"
-        >
-          <td
-            v-for="column in columns"
-            :key="column.key"
-            :class="[
-              { 'ix-align-right': column.align === 'right', 'ix-mono-cell': column.mono },
-            ]"
-          >
-            <slot :name="`cell-${column.key}`" :row="row" :value="columnValue(column, row)" :index="index">
-              <span class="ix-cell">
-                <span class="ix-cell-primary">{{ columnValue(column, row) ?? "—" }}</span>
-                <span v-if="columnSecondary(column, row)" class="ix-cell-secondary">{{ columnSecondary(column, row) }}</span>
-              </span>
-            </slot>
-          </td>
-        </tr>
-        <tr v-if="rows.length === 0">
-          <td :colspan="columns.length" class="ix-empty-cell">
-            <slot name="empty">{{ emptyLabel }}</slot>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+            <td
+              v-for="column in columns"
+              :key="column.key"
+              :class="[
+                { 'ix-align-right': column.align === 'right', 'ix-mono-cell': column.mono },
+              ]"
+            >
+              <slot :name="`cell-${column.key}`" :row="row" :value="columnValue(column, row)" :index="index">
+                <span class="ix-cell">
+                  <span class="ix-cell-primary">{{ columnValue(column, row) ?? "—" }}</span>
+                  <span v-if="columnSecondary(column, row)" class="ix-cell-secondary">{{ columnSecondary(column, row) }}</span>
+                </span>
+              </slot>
+            </td>
+          </tr>
+          <tr v-if="rows.length === 0">
+            <td :colspan="columns.length" class="ix-empty-cell">
+              <slot name="empty">{{ emptyLabel }}</slot>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.ix-list-root {
+  min-width: 0;
+}
+
 .ix-table-scroll {
   min-width: 0;
   overflow: auto;
@@ -325,5 +410,128 @@ function onKeydown(event: KeyboardEvent): void {
   color: var(--ix-fg-3);
   text-align: center;
   white-space: normal;
+}
+
+/*
+ * Card shape (board 94, below the compact threshold). Same selection language
+ * as a row: a 2px tone edge on the card, `raised` when selected.
+ */
+.ix-card-list {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem;
+}
+
+.ix-card {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 1px solid var(--ix-line-subtle);
+  border-radius: 8px;
+  padding: 0.625rem 0.75rem;
+  background: var(--ix-surface);
+}
+
+.ix-card[data-selected="true"] {
+  background: var(--ix-raised);
+}
+
+.ix-card[data-tone]::before,
+.ix-card[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  border-radius: 2px 0 0 2px;
+  background: var(--ix-fg-1);
+}
+
+.ix-card[data-tone="crit"]::before {
+  background: var(--ix-crit);
+}
+
+.ix-card[data-tone="warn"]::before {
+  background: var(--ix-warn);
+}
+
+.ix-card[data-tone="ok"]::before {
+  background: var(--ix-ok);
+}
+
+.ix-card[role="row"] {
+  cursor: pointer;
+}
+
+.ix-card:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: 2px;
+}
+
+.ix-card-title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.ix-card-primary {
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  color: var(--ix-fg-1);
+}
+
+.ix-card-secondary {
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  color: var(--ix-fg-3);
+}
+
+.ix-card-fields {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+  border-top: 1px solid var(--ix-line-subtle);
+  padding-top: 0.375rem;
+}
+
+.ix-card-field {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+.ix-card-label {
+  flex: none;
+  min-width: 4.5rem;
+  color: var(--ix-fg-3);
+}
+
+.ix-card-label::after {
+  content: ":";
+}
+
+.ix-card-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ix-fg-2);
+}
+
+.ix-card-empty {
+  border: 1px dashed var(--ix-line-strong);
+  border-radius: 8px;
+  padding: 1.5rem 0.75rem;
+  color: var(--ix-fg-3);
+  text-align: center;
 }
 </style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue"
+import { useBreakpoint } from "@/composables/useBreakpoint"
 import MemoryContentCell from "@/components/console/memory/list/MemoryContentCell.vue"
 import { MEMORY_STATUS_LABELS, memoryColumnVisible, type MemoryColumnId } from "@/lib/memory-list"
 import { shortId } from "@/lib/session-list"
@@ -18,6 +19,10 @@ import type { MemoryGroup, MemoryRow } from "@/lib/memory-view"
  * retrieval count and created time come from `operator.memories.read.v1`; the
  * remembered text comes from the proposed memory contract and is marked in the
  * cell.
+ *
+ * Board 94: below 1280 the same records render as cards and the table is not in
+ * the DOM at the same time. The remembered text leads — title and snippet first
+ * — and every other column becomes a labelled `label: value` field.
  */
 const props = defineProps<{
   groups: MemoryGroup[]
@@ -29,6 +34,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{ select: [id: string] }>()
 
+const { listShape } = useBreakpoint()
+const isCards = computed(() => listShape.value === "cards")
 const showTokens = computed(() => memoryColumnVisible(props.columns, "tokens"))
 const showTags = computed(() => memoryColumnVisible(props.columns, "tags"))
 const columnCount = computed(() => 8 + (showTokens.value ? 1 : 0) + (showTags.value ? 1 : 0))
@@ -47,7 +54,96 @@ function statusDot(status: MemoryRow["status"]): string {
 </script>
 
 <template>
-  <div class="memory-table-scroll ix-scroll min-w-0 overflow-auto">
+  <div v-if="isCards" class="memory-cards" role="list" aria-label="Memories">
+    <div
+      v-for="row in rows"
+      :key="row.id"
+      class="memory-card"
+      role="listitem"
+      tabindex="0"
+      :data-memory-row="row.id"
+      :data-selected="selectedId === row.id ? 'true' : undefined"
+      :aria-current="selectedId === row.id ? 'true' : undefined"
+      @click="emit('select', row.id)"
+      @keydown.enter.prevent="emit('select', row.id)"
+      @keydown.space.prevent="emit('select', row.id)"
+    >
+      <div class="memory-card-title">
+        <MemoryContentCell :row="row" :return-to="returnTo" />
+      </div>
+
+      <dl class="memory-card-fields">
+        <div class="memory-card-field">
+          <dt>Category</dt>
+          <dd>{{ row.category }}</dd>
+        </div>
+        <div class="memory-card-field">
+          <dt>Status</dt>
+          <dd>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="block size-[7px] shrink-0 rounded-full" :class="statusDot(row.status)" aria-hidden="true" />
+              <span>{{ MEMORY_STATUS_LABELS[row.status] }}</span>
+            </span>
+          </dd>
+        </div>
+        <div class="memory-card-field">
+          <dt>Agent</dt>
+          <dd>
+            <NuxtLink
+              v-if="row.agentName"
+              :to="agentHref(row)"
+              class="font-medium text-fg-1 underline-offset-3 hover:text-accent hover:underline"
+              @click.stop
+            >
+              {{ row.agentName }}
+            </NuxtLink>
+            <span v-else class="font-mono text-xs text-fg-2">{{ shortId(row.agentId) }}</span>
+          </dd>
+        </div>
+        <div class="memory-card-field">
+          <dt>Extracted from</dt>
+          <dd class="font-mono text-[0.6875rem]">{{ row.extractedFrom }}</dd>
+        </div>
+        <div class="memory-card-field">
+          <dt>Confidence</dt>
+          <dd class="font-mono tabular-nums">{{ row.confidenceLabel }}</dd>
+        </div>
+        <div class="memory-card-field">
+          <dt>Retrieved</dt>
+          <dd>
+            <span class="block font-mono tabular-nums">{{ row.retrievalLabel }}</span>
+            <span class="block text-[0.625rem] leading-4 text-fg-3">
+              {{ row.neverRetrieved ? "never" : `last ${row.lastRetrievedLabel}` }}
+            </span>
+          </dd>
+        </div>
+        <div class="memory-card-field">
+          <dt>Created</dt>
+          <dd class="font-mono">{{ row.createdAtLabel }}</dd>
+        </div>
+        <div v-if="showTokens" class="memory-card-field">
+          <dt>Content tokens</dt>
+          <dd class="font-mono tabular-nums">{{ row.contentTokens }}</dd>
+        </div>
+        <div v-if="showTags" class="memory-card-field">
+          <dt>Tags</dt>
+          <dd>
+            <span v-if="row.tags.length" class="flex flex-wrap items-center gap-1">
+              <span
+                v-for="tag in row.tags"
+                :key="tag"
+                class="inline-flex h-4 items-center rounded border border-line bg-raised px-1 font-mono text-[0.625rem] leading-none text-fg-3"
+              >#{{ tag }}</span>
+            </span>
+            <span v-else class="text-fg-3">none</span>
+          </dd>
+        </div>
+      </dl>
+    </div>
+    <p v-if="rows.length === 0" class="memory-card-empty">No memories on this page.</p>
+  </div>
+
+  <div v-else class="memory-table-scroll ix-scroll min-w-0 overflow-auto">
     <table class="memory-table w-full min-w-[78rem] table-fixed border-separate border-spacing-0">
       <caption class="sr-only">
         Metadata-only memory index for this organization. Category, status, agent, source, confidence, retrieval count
@@ -194,12 +290,94 @@ function statusDot(status: MemoryRow["status"]): string {
         </template>
       </tbody>
     </table>
-    <span v-if="loading" class="sr-only" role="status">Reading the memory index…</span>
-    <span v-else-if="rows.length === 0" class="sr-only">No memories on this page.</span>
   </div>
+
+  <span v-if="loading" class="sr-only" role="status">Reading the memory index…</span>
+  <span v-else-if="rows.length === 0" class="sr-only">No memories on this page.</span>
 </template>
 
 <style scoped>
+/* Board 94 card shape. Same record, same sources, one column. */
+.memory-cards {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem;
+}
+
+.memory-card {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 1px solid var(--ix-line-subtle);
+  border-radius: 8px;
+  padding: 0.625rem 0.75rem;
+  background: var(--ix-surface);
+}
+
+.memory-card[data-selected="true"] {
+  background: var(--ix-raised);
+}
+
+.memory-card:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: 2px;
+}
+
+.memory-card-title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.memory-card-fields {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  border-top: 1px solid var(--ix-line-subtle);
+  padding-top: 0.375rem;
+}
+
+.memory-card-field {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+.memory-card-field dt {
+  flex: none;
+  min-width: 5.5rem;
+  color: var(--ix-fg-3);
+}
+
+.memory-card-field dt::after {
+  content: ":";
+}
+
+.memory-card-field dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--ix-fg-2);
+}
+
+.memory-card-empty {
+  border: 1px dashed var(--ix-line-strong);
+  border-radius: 8px;
+  padding: 1.5rem 0.75rem;
+  color: var(--ix-fg-3);
+  text-align: center;
+}
+
 .memory-table {
   font-size: 0.84375rem;
 }

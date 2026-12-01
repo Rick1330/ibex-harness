@@ -58,13 +58,20 @@ defineSlots<{
 
 .ix-panel-header {
   display: flex;
-  height: var(--ix-panel-header-height);
+  /*
+   * Board 94: at 390 the panel title and its actions do not fit on one line.
+   * The header wraps and grows instead of pushing the panel — and the page —
+   * wider than the viewport. From the tablet threshold up it still fits, so
+   * `min-height` keeps the 44px canvas height without forcing it.
+   */
+  min-height: var(--ix-panel-header-height);
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.25rem 0.75rem;
   border-bottom: 1px solid var(--ix-line-subtle);
-  padding: 0 1rem;
+  padding: 0.375rem 1rem;
 }
 
 .ix-panel-sub {
