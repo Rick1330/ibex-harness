@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import IxChip from "@/components/ix/IxChip.vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import IxHisto from "@/components/ix/IxHisto.vue"
 import IxKv from "@/components/ix/IxKv.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import GovernStatTile from "@/components/console/govern/primitives/GovernStatTile.vue"
+import MemoryNotExposedChip from "@/components/console/memory/list/MemoryNotExposedChip.vue"
 import MemoryContentBlock from "./MemoryContentBlock.vue"
 import MemoryProposedNote from "./MemoryProposedNote.vue"
-import { useProposedMemory, memoryRetrievalRows, retrievalSeries, readableMemoryText } from "@/lib/memory-content"
+import { useProposedMemory, memoryRetrievalRows, retrievalSeries, readableMemoryText, type MemoryRetrievalRow } from "@/lib/memory-content"
 import {
   MEMORY_PROVENANCE_MISSING,
   memoryCounters,
@@ -68,6 +70,20 @@ const provenanceMissing = computed(() => MEMORY_PROVENANCE_MISSING.filter((item)
 const events = computed(() => memoryEventRows(proposed.events, proposedId.value))
 const recentRetrievals = computed(() => memoryRetrievalRows(proposed.retrievals, proposedId.value).slice(0, 3))
 const series = computed(() => retrievalSeries(proposed.retrievals, proposedId.value, 30))
+
+/**
+ * Board 21's five columns, in the board's order. `Session that used it` and
+ * `Agent` are the two the proposed retrieval contract does not carry: the row
+ * holds a session id and no agent, so both cells say so rather than guessing a
+ * title from the id. `Turn`, `Score` and `When` are served.
+ */
+const retrievalColumns: IxTableColumn<never>[] = [
+  { key: "session", header: "Session that used it", value: (row) => (row as MemoryRetrievalRow).sessionShort },
+  { key: "agent", header: "Agent", width: "6.5rem" },
+  { key: "turn", header: "Turn", width: "4rem", align: "right", value: (row) => (row as MemoryRetrievalRow).turnLabel },
+  { key: "score", header: "Score", width: "4.5rem", align: "right", value: (row) => (row as MemoryRetrievalRow).scoreLabel },
+  { key: "when", header: "When", width: "4.5rem", mono: true, value: (row) => (row as MemoryRetrievalRow).whenLabel },
+]
 </script>
 
 <template>
@@ -90,7 +106,11 @@ const series = computed(() => retrievalSeries(proposed.retrievals, proposedId.va
 
     <MemoryProposedNote :memory-id="read.memoryId" :proposed-memory-id="proposedId" />
 
-    <div class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+    <!-- Board 21 gives the retrieval panel the widest column of the row (1.3
+         against the two 1.2s), because its five-column table needs the width.
+         The proportional split keeps that shape: at 420px the board's own
+         headers alone overflowed the column into a scroll region. -->
+    <div class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
       <div class="flex min-w-0 flex-col gap-4">
         <IxPanel title="Where this came from" sub="provenance">
           <div class="flex flex-col gap-3">
@@ -142,26 +162,45 @@ const series = computed(() => retrievalSeries(proposed.retrievals, proposedId.va
       </div>
 
       <div class="flex min-w-0 flex-col gap-4">
-        <IxPanel title="Recent retrievals">
+        <IxPanel title="Recent retrievals" flush>
           <template #actions>
             <IxProposedChip subject="retrieval list" />
           </template>
-          <div v-if="recentRetrievals.length > 0" class="flex flex-col">
-            <div
-              v-for="retrieval in recentRetrievals"
-              :key="retrieval.id"
-              class="flex flex-wrap items-baseline justify-between gap-2 border-b border-line-subtle py-2 last:border-b-0"
-            >
-              <span class="min-w-0 flex-1 truncate font-mono text-xs text-fg-2">
-                {{ retrieval.sessionShort }} · {{ retrieval.turnLabel }}
+          <IxDataTable
+            v-if="recentRetrievals.length > 0"
+            :columns="retrievalColumns"
+            :rows="recentRetrievals"
+            label="Recent retrievals of this memory"
+            :row-key="(row) => (row as MemoryRetrievalRow).id"
+            title-key="session"
+            density="tall"
+          >
+            <template #cell-session="{ row }">
+              <span class="flex min-w-0 flex-col gap-1">
+                <span class="truncate font-mono text-xs text-fg-1">{{ (row as MemoryRetrievalRow).sessionShort }}</span>
+                <MemoryNotExposedChip
+                  label="title"
+                  reason="not in the proposed retrieval contract"
+                  source="v2-contracts/memory"
+                />
               </span>
-              <span class="font-mono text-[0.6875rem] text-fg-3">
-                score {{ retrieval.scoreLabel }} · {{ retrieval.packedLabel }}
+            </template>
+            <template #cell-agent>
+              <MemoryNotExposedChip label="agent" reason="not in the proposed retrieval contract" source="v2-contracts/memory" />
+            </template>
+            <template #cell-turn="{ row }">
+              <span class="font-mono text-xs tabular-nums">{{ (row as MemoryRetrievalRow).turnLabel }}</span>
+            </template>
+            <template #cell-score="{ row }">
+              <span class="font-mono text-xs tabular-nums">{{ (row as MemoryRetrievalRow).scoreLabel }}</span>
+            </template>
+            <template #cell-when="{ row }">
+              <span class="font-mono text-xs whitespace-nowrap text-fg-3">
+                {{ formatGovernClock((row as MemoryRetrievalRow).at) }}
               </span>
-              <span class="font-mono text-[0.6875rem] text-fg-3">{{ formatGovernClock(retrieval.at) }}</span>
-            </div>
-          </div>
-          <div v-else class="text-xs text-fg-3">The proposed contract lists no retrieval for this memory.</div>
+            </template>
+          </IxDataTable>
+          <p v-else class="px-4 py-3 text-xs text-fg-3">The proposed contract lists no retrieval for this memory.</p>
         </IxPanel>
 
         <IxPanel title="Retrievals per day">

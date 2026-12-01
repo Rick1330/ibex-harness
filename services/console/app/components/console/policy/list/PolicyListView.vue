@@ -4,8 +4,6 @@ import { Copy, GitCompareArrows, Workflow } from "@lucide/vue"
 import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
-import IxKpi from "@/components/ix/IxKpi.vue"
-import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxChip from "@/components/ix/IxChip.vue"
@@ -28,7 +26,7 @@ import {
   type PolicyTab,
 } from "@/lib/govern-query"
 import { policyChangeFeed, policyDecisionsSince, policySnapshotById, policySnapshots } from "@/lib/policy-preview"
-import { GOVERN_NOW, formatGovernNumber } from "@/lib/govern-format"
+import { GOVERN_NOW } from "@/lib/govern-format"
 import {
   buildPolicyFacets,
   clearPolicyToken,
@@ -87,13 +85,6 @@ const filteredRows = computed(() => {
 const catalogue = computed(() => policyCatalogueRows())
 const facets = computed(() => buildPolicyFacets(allRows.value, policyDefinitionFilter(props.state)))
 const stats = computed(() => policyDefinitionStats(allRows.value))
-const catalogueStats = computed(() => ({
-  policies: catalogue.value.length,
-  enforced: catalogue.value.filter((row) => row.state === "enforced").length,
-  auditOnly: catalogue.value.filter((row) => row.state === "audit only").length,
-  agentsBound: catalogue.value.reduce((max, row) => Math.max(max, row.agentsBound), 0),
-  changed: catalogue.value.filter((row) => row.changed).length,
-}))
 
 const selectedCatalogueId = ref<string | null>(catalogue.value[0]?.id ?? null)
 function selectCatalogue(id: string): void {
@@ -249,14 +240,6 @@ function retry(): void {
     />
 
     <template v-else>
-      <IxKpiRow label="Policy counters" wrap>
-        <IxKpi label="Policies" :value="formatGovernNumber(catalogueStats.policies)" helper="in this snapshot" />
-        <IxKpi label="Enforced" :value="formatGovernNumber(catalogueStats.enforced)" helper="applied at runtime" />
-        <IxKpi label="Audit only" :value="formatGovernNumber(catalogueStats.auditOnly)" helper="recorded, not applied" />
-        <IxKpi label="Agents bound" :value="formatGovernNumber(catalogueStats.agentsBound)" helper="per policy in the fixture" />
-        <IxKpi label="Changed" :value="formatGovernNumber(catalogueStats.changed)" helper="since the previous snapshot" />
-      </IxKpiRow>
-
       <GovernTabBar
         :tabs="tabs"
         :model-value="state.tab"

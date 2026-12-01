@@ -637,6 +637,7 @@ const shortcutGroups = [
       >
         <IxFacetPanel
           v-if="filtersOpen"
+          title="Facets"
           :facets="facetValues()"
           :local-count="rows.length"
           :local-note="`Filtered locally · ${formatGovernNumber(rows.length)} loaded`"

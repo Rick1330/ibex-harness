@@ -49,6 +49,7 @@ Default theme: dark-first. Keep the existing `.dark` class toggle; default to da
 
 ## 8. Page map (board → route → existing file)
 Paths relative to `services/console/app`. "NEW" = create.
+
 | Board | Route | File |
 |---|---|---|
 | Overview | `/` | `pages/index.vue` |
@@ -71,6 +72,7 @@ Paths relative to `services/console/app`. "NEW" = create.
 | Sign-in states, Session lifecycle, Auth in console | states of `/login`; 401/403 handling; session menu | `login.vue`, auth middleware/composables, header menu |
 | Filters and search, Content modes, States, Search (⌘K) | cross-cutting | `CommandMenu.vue`, filter modules, state components |
 | Design system, Concept, A11y, Responsive | reference only | dev-only `/design-system` page optional |
+
 Light twins (`*Light.html`) are the same pages in `:root` tokens.
 
 ## 9. Auth (Login boards)
