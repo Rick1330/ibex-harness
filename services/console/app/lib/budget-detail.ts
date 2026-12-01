@@ -1,4 +1,5 @@
 import type { BudgetAgentRow, BudgetBurn } from "@/lib/budget-content"
+import type { BudgetListState } from "@/lib/govern-query"
 
 /**
  * Presentation helpers for board 43.
@@ -93,6 +94,28 @@ export function budgetRowView(row: BudgetAgentRow): BudgetRowView {
 
 export function budgetRowViews(rows: BudgetAgentRow[]): BudgetRowView[] {
   return rows.map(budgetRowView)
+}
+
+/**
+ * The amount each right-aligned column renders.
+ *
+ * `Reserved` is the open holds, `Limit` the ceiling, and the settled spend is a
+ * third figure that belongs under `Used` only. Reading each column through its own
+ * field keeps a heading and the number beneath it from being two different things.
+ */
+export const BUDGET_AMOUNT_CELLS: Record<"reserved" | "limit", (row: BudgetRowView) => string> = {
+  reserved: (row) => row.reservedLabel,
+  limit: (row) => row.limitLabel,
+}
+
+/**
+ * The state after the reader empties the query bar.
+ *
+ * The bar emits `empty` rather than an empty `submit`, so a page that handled only
+ * `submit` kept the old filter after its text was deleted.
+ */
+export function clearedBudgetQuery(state: BudgetListState): BudgetListState {
+  return { ...state, q: "" }
 }
 
 export function budgetTotals(rows: BudgetAgentRow[]) {

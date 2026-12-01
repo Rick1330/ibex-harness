@@ -16,6 +16,7 @@ import {
 } from "@/lib/incident-preview"
 import {
   INCIDENT_BAND_LABELS,
+  clearedIncidentQuery,
   incidentAffected,
   incidentOpenedLabel,
   incidentRows,
@@ -121,6 +122,7 @@ function retry(): void {
       label="Filter incidents"
       placeholder="Filter incidents by title, owner, service…"
       @submit="update({ search: $event.slice(0, 120) })"
+      @empty="update(clearedIncidentQuery(state))"
     >
       <template #actions>
         <label

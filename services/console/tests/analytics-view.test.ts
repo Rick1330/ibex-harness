@@ -3,7 +3,6 @@ import { ANALYTICS_FIXTURE, readLiveAnalyticsSurface } from "../app/lib/analytic
 import {
   ANALYTICS_DIMENSION_HEADERS,
   ANALYTICS_LATENCY_Y_TICKS,
-  ANALYTICS_TOKEN_Y_TICKS,
   analyticsAgentViews,
   analyticsKpis,
   analyticsTotalSpend,
@@ -16,6 +15,8 @@ import {
   latencyChartLabel,
   latencySeries,
   rangeShortLabel,
+  tokenAxis,
+  tokenBarHeight,
   tokenSeries,
   tokensChartLabel,
 } from "../app/lib/analytics-detail"
@@ -80,14 +81,36 @@ describe("analytics series", () => {
   })
 
   it("keeps every plotted value inside the axis it is drawn against", () => {
-    const tokenMax = ANALYTICS_TOKEN_Y_TICKS[0]!.value
+    const tokenMax = tokenAxis(ANALYTICS_FIXTURE.hours).max
     const latencyMax = ANALYTICS_LATENCY_Y_TICKS[0]!.value
     for (const point of ANALYTICS_FIXTURE.hours) {
-      expect(point.inputTokensM).toBeLessThanOrEqual(tokenMax)
-      expect(point.outputTokensM).toBeLessThanOrEqual(tokenMax)
+      expect(point.inputTokensM + point.outputTokensM).toBeLessThanOrEqual(tokenMax)
       expect(point.p95Ms).toBeLessThanOrEqual(latencyMax)
       expect(point.p50Ms).toBeLessThanOrEqual(point.p95Ms)
     }
+  })
+
+  it("scales the token axis to the stacked peak, so the bar is not shrunk", () => {
+    const hours = ANALYTICS_FIXTURE.hours
+    const peak = hours.reduce(
+      (highest, point) => Math.max(highest, point.inputTokensM + point.outputTokensM),
+      0,
+    )
+    // The peak hour the board drew: 17.4M input + 5.6M output.
+    expect(peak).toBeCloseTo(23, 5)
+
+    const axis = tokenAxis(hours)
+    expect(axis.max).toBeGreaterThanOrEqual(peak)
+    expect(axis.ticks[0]!.value).toBe(axis.max)
+    expect(axis.ticks.at(-1)!.value).toBe(0)
+
+    const peakHour = hours.find(
+      (point) => point.inputTokensM + point.outputTokensM === peak,
+    )!
+    const input = tokenBarHeight(peakHour.inputTokensM, axis.max)
+    const output = tokenBarHeight(peakHour.outputTokensM, axis.max)
+    expect(input + output).toBeLessThanOrEqual(100)
+    expect(input + output).toBeCloseTo((peak / axis.max) * 100, 5)
   })
 
   it("describes the plot in words a screen reader can use", () => {

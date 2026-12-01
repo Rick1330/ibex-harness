@@ -72,6 +72,16 @@ export function incidentRows(state: IncidentListState): Incident[] {
     })
 }
 
+/**
+ * The state after the reader empties the query bar.
+ *
+ * The bar emits `empty` rather than an empty `submit`, so a page that handled only
+ * `submit` kept the saved search after its text was deleted.
+ */
+export function clearedIncidentQuery(state: IncidentListState): IncidentListState {
+  return { ...state, search: "" }
+}
+
 export type IncidentTimelineRow = {
   at: string
   /** Board 41's short clock, e.g. "11:12". */

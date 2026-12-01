@@ -64,6 +64,28 @@ export type DriftChartGeometry = {
   budgetY: number | null
 }
 
+/**
+ * The plot's height in the SVG's own units, which is also the height the chart
+ * element is laid out at. The geometry and the HTML overlay share it so a label
+ * can be positioned from the same coordinate as the line it explains.
+ */
+export const DRIFT_PLOT_HEIGHT = 218
+
+/** The dashed budget rule's y coordinate, in the plot's viewBox. */
+export function driftBudgetRuleY(comparison: DriftComparison): number | null {
+  return driftChartGeometry(comparison, { height: DRIFT_PLOT_HEIGHT }).budgetY
+}
+
+/**
+ * The budget label's `top`, as a percentage of the plot, derived from the rule's
+ * own y. One value, two renderings: the label cannot drift off its line.
+ */
+export function driftBudgetLabelTop(comparison: DriftComparison): string | null {
+  const y = driftBudgetRuleY(comparison)
+  if (y === null) return null
+  return `${(y / DRIFT_PLOT_HEIGHT) * 100}%`
+}
+
 export type DriftChartOptions = {
   width?: number
   height?: number

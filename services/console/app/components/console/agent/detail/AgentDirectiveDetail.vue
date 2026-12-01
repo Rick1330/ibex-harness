@@ -7,7 +7,7 @@ import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import SessionNotExposedChip from "@/components/console/session/list/SessionNotExposedChip.vue"
 import AgentBarList from "./AgentBarList.vue"
-import { useProposedAgentActivity, useProposedAgentDirective } from "@/lib/agent-content"
+import { useProposedAgentActivity, useProposedAgentDirective, proposedActivityForRecord, proposedDirectiveForRecord } from "@/lib/agent-content"
 import {
   DIRECTIVE_STATE_LABELS,
   outcomeCompare,
@@ -27,6 +27,10 @@ import type { OperatorAgent } from "~~/shared/operator/contracts"
  * (`operator.directives.read.v1`, a seven-day usage window); the instruction text,
  * the diff and the outcome deltas are the proposed contracts and carry their chip.
  *
+ * Both proposed contracts name one agent. When that is not the agent on screen the
+ * text, the diff and the deltas are withheld rather than shown as this agent's, and
+ * each panel carries the dashed not-exposed row.
+ *
  * Two board columns cannot be filled by any served field — a change note and a
  * per-version p95 — and render the dashed marker rather than a guess.
  */
@@ -42,10 +46,15 @@ const usage = computed(() => (detail.value ? directiveUsageBars(detail.value) : 
 const usageWindow = computed(() => detail.value?.usage_range ?? "7d")
 const usageStart = computed(() => (detail.value ? formatGovernStamp(detail.value.usage_window_start) : ""))
 
-const textTitle = computed(
-  () => `Text of ${proposedDirective.data.version}, changes from ${proposedDirective.data.previous_version}`,
+const directiveText = computed(() => proposedDirectiveForRecord(proposedDirective.data, props.agent.slug))
+const proposedActivity = computed(() => proposedActivityForRecord(activity.data, props.agent.slug))
+
+const textTitle = computed(() =>
+  directiveText.value
+    ? `Text of ${directiveText.value.version}, changes from ${directiveText.value.previous_version}`
+    : "Directive text",
 )
-const compare = computed(() => outcomeCompare(activity.data))
+const compare = computed(() => (proposedActivity.value ? outcomeCompare(proposedActivity.value) : null))
 
 function stateTone(state: "live" | "previous" | "retired"): "ok" | "neutral" {
   return state === "live" ? "ok" : "neutral"
@@ -134,34 +143,37 @@ function lineSign(kind: "same" | "added" | "removed"): string {
           <template #actions>
             <IxProposedChip subject="directive text" />
           </template>
-          <div class="ix-scroll max-h-64 min-w-0 overflow-auto rounded-md border border-line-subtle bg-canvas" tabindex="0" role="region" aria-label="Proposed directive diff, scrollable">
-            <ol class="flex flex-col font-mono text-[0.75rem] leading-5" aria-label="Proposed directive diff">
-              <li
-                v-for="(line, index) in proposedDirective.data.diff"
-                :key="index"
-                class="flex min-w-0 items-start gap-2 px-2"
-                :class="lineTone(line.kind)"
-              >
-                <span class="w-6 shrink-0 text-right opacity-70" aria-hidden="true">{{ line.left ?? "" }}</span>
-                <span class="w-6 shrink-0 text-right opacity-70" aria-hidden="true">{{ line.right ?? "" }}</span>
-                <span class="w-3 shrink-0 font-semibold" aria-hidden="true">{{ lineSign(line.kind) }}</span>
-                <span class="min-w-0 whitespace-pre-wrap">
-                  <span class="sr-only">{{ line.kind === "added" ? "added: " : line.kind === "removed" ? "removed: " : "" }}</span>
-                  {{ line.text }}
-                </span>
-              </li>
-            </ol>
-          </div>
-          <dl class="mt-2 flex items-center gap-4 text-[0.6875rem] text-fg-3">
-            <div class="flex items-center gap-1">
-              <dt>added</dt>
-              <dd class="font-mono text-fg-2">+{{ proposedDirective.data.added }}</dd>
+          <template v-if="directiveText">
+            <div class="ix-scroll max-h-64 min-w-0 overflow-auto rounded-md border border-line-subtle bg-canvas" tabindex="0" role="region" aria-label="Proposed directive diff, scrollable">
+              <ol class="flex flex-col font-mono text-[0.75rem] leading-5" aria-label="Proposed directive diff">
+                <li
+                  v-for="(line, index) in directiveText.diff"
+                  :key="index"
+                  class="flex min-w-0 items-start gap-2 px-2"
+                  :class="lineTone(line.kind)"
+                >
+                  <span class="w-6 shrink-0 text-right opacity-70" aria-hidden="true">{{ line.left ?? "" }}</span>
+                  <span class="w-6 shrink-0 text-right opacity-70" aria-hidden="true">{{ line.right ?? "" }}</span>
+                  <span class="w-3 shrink-0 font-semibold" aria-hidden="true">{{ lineSign(line.kind) }}</span>
+                  <span class="min-w-0 whitespace-pre-wrap">
+                    <span class="sr-only">{{ line.kind === "added" ? "added: " : line.kind === "removed" ? "removed: " : "" }}</span>
+                    {{ line.text }}
+                  </span>
+                </li>
+              </ol>
             </div>
-            <div class="flex items-center gap-1">
-              <dt>removed</dt>
-              <dd class="font-mono text-fg-2">−{{ proposedDirective.data.removed }}</dd>
-            </div>
-          </dl>
+            <dl class="mt-2 flex items-center gap-4 text-[0.6875rem] text-fg-3">
+              <div class="flex items-center gap-1">
+                <dt>added</dt>
+                <dd class="font-mono text-fg-2">+{{ directiveText.added }}</dd>
+              </div>
+              <div class="flex items-center gap-1">
+                <dt>removed</dt>
+                <dd class="font-mono text-fg-2">−{{ directiveText.removed }}</dd>
+              </div>
+            </dl>
+          </template>
+          <IxNotExposed v-else label="Directive text" reason="not in this contract" source="agent.directive.v1" />
           <p class="mt-2 border-t border-line-subtle pt-2">
             <IxSourceLabel source="proposed agent.directive.v1" />
           </p>
@@ -176,19 +188,22 @@ function lineSign(kind: "same" | "added" | "removed"): string {
           </p>
         </IxPanel>
 
-        <IxPanel :title="`Outcome compare, ${compare.versions.from} vs ${compare.versions.to}`">
+        <IxPanel :title="compare ? `Outcome compare, ${compare.versions.from} vs ${compare.versions.to}` : 'Outcome compare'">
           <template #actions>
             <IxProposedChip subject="outcome compare" />
           </template>
-          <dl class="flex flex-col">
-            <div v-for="row in compare.rows" :key="row.label" class="flex h-8 items-center justify-between gap-3 border-b border-line-subtle last:border-b-0">
-              <dt class="text-[0.84375rem] text-fg-3">{{ row.label }}</dt>
-              <dd class="font-mono text-xs tabular-nums text-fg-1">{{ row.from }} → {{ row.to }}</dd>
+          <template v-if="compare">
+            <dl class="flex flex-col">
+              <div v-for="row in compare.rows" :key="row.label" class="flex h-8 items-center justify-between gap-3 border-b border-line-subtle last:border-b-0">
+                <dt class="text-[0.84375rem] text-fg-3">{{ row.label }}</dt>
+                <dd class="font-mono text-xs tabular-nums text-fg-1">{{ row.from }} → {{ row.to }}</dd>
+              </div>
+            </dl>
+            <div class="mt-2">
+              <IxNotExposed :label="compare.causality.label" :reason="compare.causality.reason" :source="compare.causality.source" />
             </div>
-          </dl>
-          <div class="mt-2">
-            <IxNotExposed :label="compare.causality.label" :reason="compare.causality.reason" :source="compare.causality.source" />
-          </div>
+          </template>
+          <IxNotExposed v-else label="Outcome compare" reason="not in this contract" source="agent.activity.v1" />
           <p class="mt-2 border-t border-line-subtle pt-2">
             <IxSourceLabel source="proposed agent.activity.v1 · causality not claimed" />
           </p>

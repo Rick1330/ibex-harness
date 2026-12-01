@@ -5,7 +5,7 @@ import IxPreviewChip from "@/components/ix/IxPreviewChip.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import type { BudgetAgentRow } from "@/lib/budget-content"
-import { budgetRowViews, type BudgetRowView } from "@/lib/budget-detail"
+import { BUDGET_AMOUNT_CELLS, budgetRowViews, type BudgetRowView } from "@/lib/budget-detail"
 
 /**
  * The Reservations panel (board 43).
@@ -13,6 +13,10 @@ import { budgetRowViews, type BudgetRowView } from "@/lib/budget-detail"
  * Renders the five agent scopes with the board's six columns and no footer of its
  * own. The percentage in "Used" is computed from the dollars beside it; the bar is
  * the second signal beside the percentage, never the only one.
+ *
+ * `Reserved` is the open holds, so it renders the reserved amount through
+ * `BUDGET_AMOUNT_CELLS`; the settled spend is a different figure and never appears
+ * under that heading.
  */
 const props = defineProps<{ rows: BudgetAgentRow[]; loading?: boolean }>()
 
@@ -78,11 +82,11 @@ function barTone(row: BudgetRowView): string {
       </template>
 
       <template #cell-reserved="{ row }">
-        <span class="font-mono text-xs tabular-nums text-fg-2">{{ (row as BudgetRowView).committedLabel }}</span>
+        <span class="font-mono text-xs tabular-nums text-fg-2">{{ BUDGET_AMOUNT_CELLS.reserved(row as BudgetRowView) }}</span>
       </template>
 
       <template #cell-limit="{ row }">
-        <span class="font-mono text-xs tabular-nums text-fg-2">{{ (row as BudgetRowView).limitLabel }}</span>
+        <span class="font-mono text-xs tabular-nums text-fg-2">{{ BUDGET_AMOUNT_CELLS.limit(row as BudgetRowView) }}</span>
       </template>
 
       <template #cell-state="{ row }">

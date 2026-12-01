@@ -173,6 +173,15 @@ describe("agent list key figures and saved views", () => {
     expect(kpis[4]?.helper).toBe("paused, suspended, archived")
   })
 
+  it("marks only the two 24-hour figures as proposed, so a sample is not read as live", () => {
+    const kpis = buildAgentListKpis({ agents: [agent()], overview: overview(), orgSpark })
+    expect(kpis.filter((kpi) => kpi.proposed).map((kpi) => kpi.id)).toEqual(["sessions", "tokens"])
+    expect(kpis.find((kpi) => kpi.id === "sessions")?.spark).toEqual(orgSpark.sessionsSpark)
+    expect(kpis.find((kpi) => kpi.id === "tokens")?.spark).toEqual(orgSpark.tokensSpark)
+    expect(kpis.filter((kpi) => kpi.id === "agents" || kpi.id === "active_users" || kpi.id === "not_active")
+      .every((kpi) => !kpi.proposed)).toBe(true)
+  })
+
   it("falls back to the page's own counts and says so", () => {
     const kpis = buildAgentListKpis({ agents: [agent()], overview: null, orgSpark })
     expect(kpis[0]?.value).toBe("1")

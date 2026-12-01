@@ -124,14 +124,36 @@ export const ANALYTICS_DIMENSION_HEADERS: Record<Dimension, string> = {
   provider: "Provider",
 }
 
-/** The board's token axis: 0–19 million in the board's five marks. */
-export const ANALYTICS_TOKEN_Y_TICKS = [
-  { value: 19, label: "19" },
-  { value: 14, label: "14" },
-  { value: 9, label: "9" },
-  { value: 5, label: "5" },
-  { value: 0, label: "0" },
-]
+/**
+ * The token chart's y axis, scaled to the tallest **stacked** hour.
+ *
+ * The chart draws input and output in one column, so the axis has to hold their
+ * sum. A ceiling fitted to each series separately (the board's 19 million) leaves
+ * the stack taller than the column and the browser shrinks it, which renders the
+ * 23-million peak as 19 million. The axis is therefore the peak hour rounded up to
+ * a whole million and divided into the board's five marks.
+ */
+export function tokenAxis(hours: AnalyticsHourPoint[]): {
+  max: number
+  ticks: { value: number; label: string }[]
+} {
+  const peak = hours.reduce((most, point) => Math.max(most, point.inputTokensM + point.outputTokensM), 0)
+  const step = Math.max(1, Math.ceil(peak / 4))
+  const max = step * 4
+  return {
+    max,
+    ticks: [4, 3, 2, 1, 0].map((multiple) => {
+      const value = step * multiple
+      return { value, label: String(value) }
+    }),
+  }
+}
+
+/** One stacked segment's height, as a percentage of the axis. */
+export function tokenBarHeight(value: number, max: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return 0
+  return Math.min(100, Math.max(0, (value / max) * 100))
+}
 
 /** The board's latency axis, labelled in milliseconds. */
 export const ANALYTICS_LATENCY_Y_TICKS = [

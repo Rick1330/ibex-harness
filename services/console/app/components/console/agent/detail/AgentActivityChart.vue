@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import { axisTicks, positionPercent } from "@/lib/agent-content"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import { useProposedAgentActivity, proposedActivityForRecord, axisTicks, positionPercent } from "@/lib/agent-content"
+import { useAgentDetail } from "@/lib/agent-detail"
 import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
 
 /**
@@ -11,9 +13,13 @@ import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
  * their label, so a step in the shape can be read against a change.
  *
  * The chart is drawn from the proposed activity contract, so the caller renders
- * the "Proposed contract" chip and the mismatch note; this component only states
- * what it drew in its accessible name. Nothing animates, so reduced motion needs
- * no special case.
+ * the "Proposed contract" chip; this component only states what it drew in its
+ * accessible name. Nothing animates, so reduced motion needs no special case.
+ *
+ * That contract names one agent. The series prop comes from the seam, not from
+ * the agent, so the chart checks the slug it describes against the agent on
+ * screen and draws nothing when they differ: a sample series must never be read
+ * as this agent's traffic.
  */
 const props = withDefaults(
   defineProps<{
@@ -28,6 +34,10 @@ const props = withDefaults(
   }>(),
   { annotations: () => [], height: 150 },
 )
+
+const read = useAgentDetail()
+const proposed = useProposedAgentActivity()
+const series = computed(() => proposedActivityForRecord(proposed.data, read.agent?.slug ?? null))
 
 const count = computed(() => props.sessions.length)
 const to = computed(() => {
@@ -58,7 +68,7 @@ function errorHeight(sessions: number, errors: number): string {
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-2">
+  <div v-if="series" class="flex min-w-0 flex-col gap-2">
     <div class="relative min-w-0" :style="{ height: `${height}px` }" role="img" :aria-label="summary">
       <div class="flex h-full min-w-0 items-end gap-px">
         <span
@@ -89,4 +99,6 @@ function errorHeight(sessions: number, errors: number): string {
       <span v-for="tick in ticks" :key="tick">{{ formatGovernClock(tick).replace(" UTC", "") }}</span>
     </div>
   </div>
+
+  <IxNotExposed v-else :label="label" reason="not in this contract" source="agent.activity.v1" />
 </template>

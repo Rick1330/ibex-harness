@@ -8,7 +8,14 @@ import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import MemoryNotExposedChip from "@/components/console/memory/list/MemoryNotExposedChip.vue"
 import MemoryContentBlock from "./MemoryContentBlock.vue"
-import { useProposedMemory, memoryRetrievalRows, retrievalSeries, readableMemoryText, type MemoryRetrievalRow } from "@/lib/memory-content"
+import {
+  useProposedMemory,
+  memoryRetrievalRows,
+  proposedMemoryForRecord,
+  readableMemoryText,
+  retrievalSeries,
+  type MemoryRetrievalRow,
+} from "@/lib/memory-content"
 import { memoryEventRows, memoryProvenance, useMemoryDetail } from "@/lib/memory-detail"
 import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
 
@@ -20,13 +27,23 @@ import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
  * over `Retrievals per day`. The remembered text, the event log and the retrieval
  * list are the proposed memory contract, so every panel that shows them carries a
  * "Proposed contract" chip.
+ *
+ * The proposed contract names one memory. When it is not the record on screen its
+ * content and rows are withheld rather than joined to this record, and the panel
+ * shows only its chip and the dashed not-exposed row.
  */
 const read = useMemoryDetail()
 const proposed = useProposedMemory()
 
 const memory = computed(() => read.memory)
-const proposedId = computed(() => proposed.content.memory_id)
-const readable = computed(() => readableMemoryText(proposed.content))
+const proposedMemory = computed(() => proposedMemoryForRecord(proposed, memory.value?.id ?? null))
+const covered = computed(() => proposedMemory.value.matched)
+const proposedId = computed(() => proposedMemory.value.content?.memory_id ?? "")
+const readable = computed(() =>
+  proposedMemory.value.content
+    ? readableMemoryText(proposedMemory.value.content)
+    : { text: null, note: null, captured: false },
+)
 
 const provenance = computed(() => (memory.value ? memoryProvenance(memory.value) : null))
 
@@ -51,9 +68,11 @@ const provenanceItems = computed(() => {
   ]
 })
 
-const events = computed(() => memoryEventRows(proposed.events, proposedId.value))
-const recentRetrievals = computed(() => memoryRetrievalRows(proposed.retrievals, proposedId.value).slice(0, 3))
-const series = computed(() => retrievalSeries(proposed.retrievals, proposedId.value, 30))
+const events = computed(() => (proposedId.value ? memoryEventRows(proposedMemory.value.events, proposedId.value) : []))
+const recentRetrievals = computed(() =>
+  proposedId.value ? memoryRetrievalRows(proposedMemory.value.retrievals, proposedId.value).slice(0, 3) : [],
+)
+const series = computed(() => retrievalSeries(proposedMemory.value.retrievals, proposedId.value, 30))
 
 /**
  * Board 21's five columns, in the board's order. `Session that used it` and
@@ -77,7 +96,7 @@ const retrievalColumns: IxTableColumn<never>[] = [
         <IxPanel title="Where this came from" sub="provenance">
           <div class="flex flex-col gap-3">
             <MemoryContentBlock
-              :covered="Boolean(proposedId)"
+              :covered="covered"
               :captured="readable.captured"
               :text="readable.text"
               :redaction-note="readable.note"
@@ -119,7 +138,8 @@ const retrievalColumns: IxTableColumn<never>[] = [
               <span v-if="event.note" class="min-w-0 flex-1 text-xs text-fg-2">{{ event.note }}</span>
             </div>
           </div>
-          <div v-else class="text-xs text-fg-3">No event recorded.</div>
+          <div v-else-if="covered" class="text-xs text-fg-3">No event recorded.</div>
+          <IxNotExposed v-else label="Lifecycle events" reason="not in this contract" source="v2-contracts/memory" />
         </IxPanel>
       </div>
 
@@ -162,7 +182,10 @@ const retrievalColumns: IxTableColumn<never>[] = [
               </span>
             </template>
           </IxDataTable>
-          <p v-else class="px-4 py-3 text-xs text-fg-3">No retrieval recorded.</p>
+          <p v-else-if="covered" class="px-4 py-3 text-xs text-fg-3">No retrieval recorded.</p>
+          <div v-else class="px-4 py-3">
+            <IxNotExposed label="Recent retrievals" reason="not in this contract" source="v2-contracts/memory" />
+          </div>
         </IxPanel>
 
         <IxPanel title="Retrievals per day">
@@ -182,7 +205,8 @@ const retrievalColumns: IxTableColumn<never>[] = [
                 {{ formatGovernNumber(series.sessions) }} {{ series.sessions === 1 ? "session" : "sessions" }}
               </p>
             </template>
-            <p v-else class="text-xs text-fg-3">No retrieval recorded.</p>
+            <p v-else-if="covered" class="text-xs text-fg-3">No retrieval recorded.</p>
+            <IxNotExposed v-else label="Retrievals per day" reason="not in this contract" source="v2-contracts/memory" />
           </div>
         </IxPanel>
       </div>

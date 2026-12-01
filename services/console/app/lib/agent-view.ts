@@ -293,6 +293,12 @@ export type AgentListKpi = {
   delta?: string
   deltaTone?: AgentKpiTone
   helper?: string
+  /**
+   * The figure and its sparkline come from the proposed activity contract, not a
+   * served read. The row renders the "Proposed contract" chip so a sample number
+   * is never read as live activity.
+   */
+  proposed?: boolean
   /** A 24-hour sparkline from the proposed activity contract, when modelled. */
   spark?: number[]
   sparkLabel?: string
@@ -305,7 +311,8 @@ export type AgentListKpi = {
  * Three are live: the organization's agent counts from the overview read, or the
  * page's own counts when that read is unavailable. Two — sessions and tokens over
  * 24 hours — have no served field, so their figures and sparklines come from the
- * proposed activity contract and say so in mono under the value.
+ * proposed activity contract and carry `proposed`, which the row renders as its
+ * dashed "Proposed contract" chip.
  */
 export function buildAgentListKpis(options: {
   agents: OperatorAgent[]
@@ -342,6 +349,7 @@ export function buildAgentListKpis(options: {
       label: "Sessions, 24 h",
       value: orgSpark.sessionsLabel,
       delta: orgSpark.sessionsDelta,
+      proposed: true,
       spark: orgSpark.sessionsSpark,
       sparkLabel: "Sessions over the proposed 24-hour window",
     },
@@ -350,6 +358,7 @@ export function buildAgentListKpis(options: {
       label: "Tokens, 24 h",
       value: orgSpark.tokensLabel,
       delta: orgSpark.tokensDelta,
+      proposed: true,
       spark: orgSpark.tokensSpark,
       sparkLabel: "Tokens over the proposed 24-hour window",
     },

@@ -4,7 +4,8 @@
  *
  * Label 12.5/16 in `fg-3`, value 24/30 tabular, optional delta in mono and an
  * optional inline sparkline slot. The value is the only large type, so the row
- * scans as numbers first.
+ * scans as numbers first. The `marker` slot sits at the end of the label row, for
+ * the chip that says a figure came from a proposed contract rather than a read.
  */
 withDefaults(
   defineProps<{
@@ -24,7 +25,10 @@ withDefaults(
 
 <template>
   <div class="ix-kpi">
-    <dt class="ix-kpi-label">{{ label }}</dt>
+    <dt class="ix-kpi-label">
+      {{ label }}
+      <slot name="marker" />
+    </dt>
     <dd class="ix-kpi-value-row">
       <span class="ix-kpi-value">
         {{ value }}<span v-if="unit" class="ix-kpi-unit">{{ unit }}</span>
