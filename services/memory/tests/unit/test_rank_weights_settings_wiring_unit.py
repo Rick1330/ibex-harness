@@ -92,7 +92,9 @@ async def test_find_similar_uses_settings_rank_weights(
     agent_id = uuid4()
     high_rel = uuid4()
     high_rec = uuid4()
-    now = datetime(2026, 8, 29, tzinfo=UTC)
+    # Use current UTC time so age_days stays 0 vs 100 regardless of calendar date;
+    # find_similar evaluates recency against wall-clock datetime.now(tz=UTC).
+    now = datetime.now(tz=UTC)
 
     store = MagicMock()
     store.search = AsyncMock(

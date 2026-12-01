@@ -153,7 +153,7 @@ def rank_hydrated_hits(
     hydrated: dict[UUID, HydratedHit],
     options: RankOptions | None = None,
 ) -> list[MemorySearchResult]:
-    """Sort by composite score descending; stable tie-break on memory_id.
+    """Sort by composite score descending; deterministic tie-break on ascending str(memory_id).
 
     Candidates whose composite relevance is below ``relevance_floor`` are skipped
     (never scored). Empty input or all-below-floor yields an empty list.
