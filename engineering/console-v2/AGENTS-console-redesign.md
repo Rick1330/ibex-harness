@@ -3,7 +3,7 @@
 Scope: `services/console` only. The root `AGENTS.md` and `CLAUDE.md` still apply; where they conflict with this file, the root file wins.
 
 ## The job
-Rebuild the console UI to match the v2 design in `docs/design-v2/` (`DESIGN-SPEC.md` + `reference/*.html` + `tokens.css`). This is a **visual and interaction redesign**. The console stays **read-only, evidence-first, and contract-driven**.
+Rebuild the console UI to match the v2 design in `engineering/console-v2/` (`DESIGN-SPEC.md` + `reference/*.html` + `tokens.css`). This is a **visual and interaction redesign**. The console stays **read-only, evidence-first, and contract-driven**.
 
 ## Stack (do not change)
 Nuxt 4 + Nitro, Vue 3 `<script setup lang="ts">`, Tailwind 4 (`@theme inline` in `app/assets/css/main.css`), shadcn-vue / reka-ui primitives in `app/components/ui`, Tabler icons, TanStack Table, VueUse, Vitest, Playwright. Do not add dependencies without asking. Prefer existing `ui/*` primitives; extend them, don't fork them.

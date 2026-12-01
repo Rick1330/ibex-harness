@@ -40,8 +40,8 @@ record for branch `redesign/console-v2`.
 ```text
 services/console/
   AGENTS.md                        # v2 rules, local copy (gitignored by the layout guard;
-                                   # committed source: docs/design-v2/AGENTS-console-redesign.md)
-  docs/design-v2/                  # handoff kit (reference only, never imported)
+                                   # committed source: engineering/console-v2/AGENTS-console-redesign.md)
+  engineering/console-v2/                  # handoff kit (reference only, never imported)
   app/
     assets/css/main.css            # token VALUES from tokens.css + missing tokens
     components/

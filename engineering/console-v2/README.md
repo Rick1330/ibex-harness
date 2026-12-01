@@ -1,6 +1,8 @@
-# IBEX Console v2: handoff kit for OpenCode
+# IBEX Console v2: design record
 
-This folder is everything OpenCode needs to rebuild the console UI to match the design, in the repo's own stack.
+This folder is the committed design record for the console redesign: the spec, the tokens, the boards, and
+the decisions and deviations that were taken while implementing them. It lives under `engineering/` because
+the repository's layout guard keeps durable documentation there; the console imports nothing from it.
 
 ## What's in here
 
@@ -11,7 +13,9 @@ This folder is everything OpenCode needs to rebuild the console UI to match the 
 | `AGENTS-console-redesign.md` | Rules file OpenCode must follow for this job |
 | `prompts/00…10-*.md` | The prompts you paste, in order, one per session |
 | `reference/NN-Name.html` | The 96 boards as standalone HTML (open in a browser; OpenCode can read the markup) |
-| `reference/png/` | Half-size screenshots of every board, for models that read images |
+| `WAVE-BRIEF.md` | The conventions every wave follows: file layers, honesty rules, primitives, gates |
+| `IMPLEMENTATION-PLAN.md` | Decisions D1–D9 and the order of work |
+| `CONFORMANCE.md` | Where the shipped console deliberately differs from a board, and why |
 
 ## Why this is easier than it sounds
 The design is not in a different stack. The repo is already **Nuxt 4 + Tailwind 4 + shadcn-vue (reka-ui) + Tabler icons + TanStack Table + Geist**, and `main.css` already maps `--ix-*` tokens into Tailwind colors. The design's HTML is **a visual reference, not code to copy**. OpenCode must rebuild each page as Vue components using the existing tokens and primitives. Do not paste the HTML in.
@@ -20,7 +24,7 @@ The design is not in a different stack. The repo is already **Nuxt 4 + Tailwind 
 
 ### 0. Prepare (10 minutes, by you)
 1. In the repo: `git checkout -b redesign/console-v2`.
-2. Copy this folder to `services/console/docs/design-v2/` (or anywhere; just tell OpenCode the path).
+2. Copy this folder to `services/console/engineering/console-v2/` (or anywhere; just tell OpenCode the path).
 3. Copy `AGENTS-console-redesign.md` to `services/console/AGENTS.md` (OpenCode reads `AGENTS.md` automatically; the repo root one still applies and takes precedence on security).
 4. Make sure it runs: `cd services/console && pnpm i && pnpm test && pnpm typecheck`. Note any failures that exist **before** you start, so they aren't blamed on the redesign.
 5. In OpenCode, use a strong model for prompts 00–03 and 05 (they are structural). Weaker/cheaper models are fine for 06–10.
