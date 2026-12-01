@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  DRIFT_PLOT_HEIGHT,
+  driftBudgetLabelTop,
+  driftBudgetRuleY,
   driftChartGeometry,
   driftComparisonRows,
   driftFacets,
@@ -56,6 +59,26 @@ describe("drift view", () => {
     expect(geometry.markerX!).toBeGreaterThan(58)
     expect(geometry.markerX!).toBeLessThan(1092)
     expect(geometry.budgetY).not.toBeNull()
+  })
+
+  it("puts the budget label on the budget line's own coordinate", () => {
+    const y = driftBudgetRuleY(driftComparison)
+    const top = driftBudgetLabelTop(driftComparison)
+    expect(y).not.toBeNull()
+    expect(top).not.toBeNull()
+
+    // The label is positioned as a percentage of the plot; converting it back has
+    // to land on the y of the dashed rule, in the plot's own units.
+    const backToY = (Number.parseFloat(top!) / 100) * DRIFT_PLOT_HEIGHT
+    expect(backToY).toBeCloseTo(y!, 6)
+    expect(Number.parseFloat(top!)).toBeGreaterThanOrEqual(0)
+    expect(Number.parseFloat(top!)).toBeLessThanOrEqual(100)
+  })
+
+  it("has no label when the comparison records no budget share", () => {
+    const withoutBudget = { ...driftComparison, budgetShare: null }
+    expect(driftBudgetRuleY(withoutBudget)).toBeNull()
+    expect(driftBudgetLabelTop(withoutBudget)).toBeNull()
   })
 
   it("returns the URL's filter and order", () => {

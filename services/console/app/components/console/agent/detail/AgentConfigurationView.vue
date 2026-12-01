@@ -6,7 +6,7 @@ import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import AgentKvPanel from "./AgentKvPanel.vue"
 import CapturePolicyReadout from "./CapturePolicyReadout.vue"
 import { useCapturePolicy } from "@/composables/useCapturePolicy"
-import { useProposedAgentConfiguration } from "@/lib/agent-content"
+import { proposedConfigurationForRecord, useProposedAgentConfiguration } from "@/lib/agent-content"
 import { effectiveCaptureMode, useAgentDetail } from "@/lib/agent-detail"
 
 /**
@@ -17,10 +17,15 @@ import { effectiveCaptureMode, useAgentDetail } from "@/lib/agent-detail"
  * configuration contract; the capture policy is the same proposed content-mode
  * contract the top bar reads. Each panel names its source, and the page ends with
  * the board's `.una` row: edits happen in the control plane.
+ *
+ * The proposed contract names one agent. When it is not the agent on screen its
+ * values are withheld rather than shown as this agent's configuration, and each
+ * panel says the field is not in the contract.
  */
 const read = useAgentDetail()
 const agent = computed(() => read.agent)
 const proposed = useProposedAgentConfiguration()
+const configuration = computed(() => proposedConfigurationForRecord(proposed.data, agent.value?.slug ?? null))
 const capture = useCapturePolicy()
 const effective = computed(() =>
   agent.value ? effectiveCaptureMode(capture.state.value, agent.value) : null,
@@ -28,30 +33,43 @@ const effective = computed(() =>
 
 const modelItems = computed(() => {
   const value = agent.value
-  return [
+  const config = configuration.value
+  const items = [
     { label: "Provider", value: value?.default_provider ?? "Not set" },
     { label: "Model", value: value?.default_model ?? "Not set", mono: true },
-    { label: "Temperature", value: proposed.data.temperature, mono: true },
-    { label: "Max output tokens", value: proposed.data.max_output_tokens, mono: true },
-    { label: "Fallback", value: proposed.data.fallback_model, mono: true },
+  ]
+  if (!config) return items
+  return [
+    ...items,
+    { label: "Temperature", value: config.temperature, mono: true },
+    { label: "Max output tokens", value: config.max_output_tokens, mono: true },
+    { label: "Fallback", value: config.fallback_model, mono: true },
   ]
 })
 
-const memoryItems = computed(() => [
-  { label: "Extraction", value: proposed.data.extraction },
-  { label: "Categories", value: proposed.data.categories },
-  { label: "Recall budget", value: proposed.data.recall_budget, mono: true },
-  { label: "Rerank threshold", value: proposed.data.rerank_threshold, mono: true },
-  { label: "Dedup merge threshold", value: proposed.data.dedup_threshold, mono: true },
-  { label: "Max memories per turn", value: proposed.data.max_memories_per_turn, mono: true },
-])
+const memoryItems = computed(() => {
+  const config = configuration.value
+  if (!config) return []
+  return [
+    { label: "Extraction", value: config.extraction },
+    { label: "Categories", value: config.categories },
+    { label: "Recall budget", value: config.recall_budget, mono: true },
+    { label: "Rerank threshold", value: config.rerank_threshold, mono: true },
+    { label: "Dedup merge threshold", value: config.dedup_threshold, mono: true },
+    { label: "Max memories per turn", value: config.max_memories_per_turn, mono: true },
+  ]
+})
 
-const toolItems = computed(() => [
-  { label: "Tool allowlist", value: proposed.data.tool_allowlist },
-  { label: "Max turns per session", value: proposed.data.max_turns, mono: true },
-  { label: "Session idle timeout", value: proposed.data.idle_timeout, mono: true },
-  { label: "Retention", value: proposed.data.retention },
-])
+const toolItems = computed(() => {
+  const config = configuration.value
+  if (!config) return []
+  return [
+    { label: "Tool allowlist", value: config.tool_allowlist },
+    { label: "Max turns per session", value: config.max_turns, mono: true },
+    { label: "Session idle timeout", value: config.idle_timeout, mono: true },
+    { label: "Retention", value: config.retention },
+  ]
+})
 </script>
 
 <template>
@@ -64,10 +82,17 @@ const toolItems = computed(() => [
       />
 
       <AgentKvPanel
+        v-if="configuration"
         title="Memory behaviour"
         :items="memoryItems"
         source="proposed agent.configuration.v1"
         proposed
+      />
+      <IxNotExposed
+        v-else
+        label="Memory behaviour"
+        reason="not in this contract"
+        source="agent.configuration.v1"
       />
 
       <IxPanel title="Capture policy">
@@ -79,10 +104,17 @@ const toolItems = computed(() => [
       </IxPanel>
 
       <AgentKvPanel
+        v-if="configuration"
         title="Tools and limits"
         :items="toolItems"
         source="proposed agent.configuration.v1"
         proposed
+      />
+      <IxNotExposed
+        v-else
+        label="Tools and limits"
+        reason="not in this contract"
+        source="agent.configuration.v1"
       />
     </div>
 

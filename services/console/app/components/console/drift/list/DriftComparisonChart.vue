@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import { formatGovernShortDate } from "@/lib/govern-format"
-import { driftChartGeometry, formatComparisonValue } from "@/lib/drift-view"
+import {
+  DRIFT_PLOT_HEIGHT,
+  driftBudgetLabelTop,
+  driftChartGeometry,
+  formatComparisonValue,
+} from "@/lib/drift-view"
 import type { DriftComparison } from "@/lib/drift-preview"
 
 /**
@@ -11,10 +16,14 @@ import type { DriftComparison } from "@/lib/drift-preview"
  * not distorted by the panel width. Colour is not the only signal: the legend
  * names the series, the baseline is neutral and the observation is the accent,
  * and the budget-share rule is dashed and labelled.
+ *
+ * The geometry is computed at the plot's own height, and the label's `top` is the
+ * rule's y as a percentage of that height, so the text sits on the line it
+ * explains instead of two units away from it.
  */
 const props = defineProps<{ comparison: DriftComparison }>()
 
-const geometry = computed(() => driftChartGeometry(props.comparison))
+const geometry = computed(() => driftChartGeometry(props.comparison, { height: DRIFT_PLOT_HEIGHT }))
 const last = computed(() => props.comparison.points.at(-1) ?? null)
 const first = computed(() => props.comparison.points[0] ?? null)
 
@@ -27,8 +36,8 @@ function tickLabel(value: number): string {
   return value.toLocaleString("en-US")
 }
 
-function percentFromY(y: number, height = 240): string {
-  return `${(y / height) * 100}%`
+function percentFromY(y: number): string {
+  return `${(y / DRIFT_PLOT_HEIGHT) * 100}%`
 }
 
 const xTicks = computed(() => {
@@ -39,7 +48,7 @@ const xTicks = computed(() => {
 })
 
 const markerLeft = computed(() => (geometry.value.markerX === null ? null : `${(geometry.value.markerX / 1100) * 100}%`))
-const budgetTop = computed(() => (geometry.value.budgetY === null ? null : percentFromY(geometry.value.budgetY)))
+const budgetTop = computed(() => driftBudgetLabelTop(props.comparison))
 </script>
 
 <template>
@@ -51,13 +60,13 @@ const budgetTop = computed(() => (geometry.value.budgetY === null ? null : perce
           v-for="tick in geometry.yTicks"
           :key="tick.value"
           class="absolute right-1 -translate-y-1/2"
-          :style="{ top: percentFromY(tick.y, 218) }"
+          :style="{ top: percentFromY(tick.y) }"
         >{{ tickLabel(tick.value) }}</span>
       </div>
       <div class="relative h-[218px] min-w-0 flex-1">
         <svg
           class="block h-full w-full"
-          viewBox="0 0 1100 218"
+          :viewBox="`0 0 1100 ${DRIFT_PLOT_HEIGHT}`"
           role="img"
           :aria-label="description"
           preserveAspectRatio="none"
@@ -89,7 +98,7 @@ const budgetTop = computed(() => (geometry.value.budgetY === null ? null : perce
               :x1="geometry.markerX"
               :x2="geometry.markerX"
               y1="0"
-              y2="218"
+              :y2="DRIFT_PLOT_HEIGHT"
               stroke="var(--ix-fg-3)"
               stroke-dasharray="3 3"
             />
@@ -98,6 +107,7 @@ const budgetTop = computed(() => (geometry.value.budgetY === null ? null : perce
         <span
           v-if="budgetTop"
           class="absolute right-0 -translate-y-[135%] bg-surface px-0.5 font-mono text-[0.6875rem] whitespace-nowrap text-warn"
+          :style="{ top: budgetTop }"
           aria-hidden="true"
         >budget share</span>
         <span

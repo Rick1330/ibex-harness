@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  clearedIncidentQuery,
   incidentAffected,
   incidentFacets,
   incidentOpenedLabel,
@@ -37,6 +38,16 @@ describe("incident view", () => {
     const rows = incidentRows(parseIncidentQuery({}))
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.every((incident) => incident.state !== "resolved")).toBe(true)
+  })
+
+  it("clears the saved search when the reader empties the query bar", () => {
+    const state = parseIncidentQuery({ q: "refund" })
+    expect(state.search).toBe("refund")
+    expect(incidentRows(state).length).toBeLessThan(incidentRows(parseIncidentQuery({})).length)
+
+    const cleared = clearedIncidentQuery(state)
+    expect(cleared.search).toBe("")
+    expect(incidentRows(cleared)).toEqual(incidentRows(parseIncidentQuery({})))
   })
 
   it("orders the timeline by time, not by array position", () => {

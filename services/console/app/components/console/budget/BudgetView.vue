@@ -9,7 +9,7 @@ import PreviewStatePanel from "@/components/console/preview/PreviewStatePanel.vu
 import BudgetBurnPanel from "./BudgetBurnPanel.vue"
 import BudgetReservationsPanel from "./BudgetReservationsPanel.vue"
 import { budgetWindowData, useBudgetSurface, BUDGET_RESERVATIONS_CONTRACT } from "@/lib/budget-content"
-import { filterBudgetRows } from "@/lib/budget-detail"
+import { clearedBudgetQuery, filterBudgetRows } from "@/lib/budget-detail"
 import { BUDGET_WINDOW_LABELS, BUDGET_WINDOWS, type BudgetWindow } from "@/lib/budget-preview"
 import type { BudgetListState } from "@/lib/govern-query"
 import type { PreviewState } from "@/lib/preview-state"
@@ -90,6 +90,7 @@ function retry(): void {
       label="Filter budget reservations"
       placeholder="Filter by agent…"
       @submit="onQuerySubmit"
+      @empty="update(clearedBudgetQuery(state))"
     >
       <template #actions>
         <label

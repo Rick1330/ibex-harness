@@ -427,6 +427,46 @@ export function proposedActivityFor(activity: ProposedAgentActivity, slug: strin
 }
 
 /**
+ * Whether a proposed contract describes the agent being viewed.
+ *
+ * Each of the three agent contracts names one agent (`support-concierge`). A tab
+ * that rendered one for a different agent would present the board's sample as that
+ * agent's telemetry, configuration or directive text. The page asks here and
+ * withholds the sample when the slug differs; `null` (no agent read yet) withholds
+ * it too, because nothing is known to match.
+ */
+export function proposedAgentCovers(
+  fixture: { agent_slug: string },
+  agentSlug: string | null | undefined,
+): boolean {
+  return Boolean(agentSlug) && fixture.agent_slug === agentSlug
+}
+
+/** The proposed activity contract for this agent, or null when it describes another. */
+export function proposedActivityForRecord(
+  activity: ProposedAgentActivity,
+  agentSlug: string | null | undefined,
+): ProposedAgentActivity | null {
+  return proposedAgentCovers(activity, agentSlug) ? activity : null
+}
+
+/** The proposed directive contract for this agent, or null when it describes another. */
+export function proposedDirectiveForRecord(
+  directive: ProposedAgentDirective,
+  agentSlug: string | null | undefined,
+): ProposedAgentDirective | null {
+  return proposedAgentCovers(directive, agentSlug) ? directive : null
+}
+
+/** The proposed configuration contract for this agent, or null when it describes another. */
+export function proposedConfigurationForRecord(
+  configuration: ProposedAgentConfiguration,
+  agentSlug: string | null | undefined,
+): ProposedAgentConfiguration | null {
+  return proposedAgentCovers(configuration, agentSlug) ? configuration : null
+}
+
+/**
  * What to say when the proposed fixture is not this agent's series.
  *
  * The seam already reports the fixture as a fixture; that is a different claim

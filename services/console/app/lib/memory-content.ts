@@ -104,6 +104,41 @@ export function useProposedMemoryIndex(): ProposedMemoryBundle & {
   }
 }
 
+/**
+ * The proposed contract scoped to the record on screen.
+ *
+ * The bundle models one memory (`mem_d2f79fa2`). A live read returns a different
+ * one, and joining the sample's text, events or retrievals to it would present
+ * another record's capture as this record's. The seam cannot know which memory a
+ * page is showing, so the page asks here: a bundle that does not name the record
+ * yields no content and no rows, and the panel shows only its "Proposed contract"
+ * marker. When it does name the record, the bundle is passed through untouched.
+ */
+export type ProposedMemoryForRecord = {
+  /** True only when the proposed contract describes the memory being viewed. */
+  matched: boolean
+  content: ProposedMemoryContent | null
+  events: ProposedMemoryEvent[]
+  retrievals: ProposedRetrieval[]
+  lineage: ProposedMemoryLineage | null
+}
+
+export function proposedMemoryForRecord(
+  bundle: ProposedMemoryBundle,
+  memoryId: string | null | undefined,
+): ProposedMemoryForRecord {
+  if (!memoryId || bundle.content.memory_id !== memoryId) {
+    return { matched: false, content: null, events: [], retrievals: [], lineage: null }
+  }
+  return {
+    matched: true,
+    content: bundle.content,
+    events: bundle.events,
+    retrievals: bundle.retrievals,
+    lineage: bundle.lineage,
+  }
+}
+
 /** `2 redacted fields`, or null when nothing was redacted. */
 export function memoryRedactionNote(content: ProposedMemoryContent): string | null {
   if (content.redactions.length === 0) return null

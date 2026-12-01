@@ -3,10 +3,11 @@ import { computed, ref } from "vue"
 import { X } from "@lucide/vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
 import IxHisto from "@/components/ix/IxHisto.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import MemoryNotExposedChip from "@/components/console/memory/list/MemoryNotExposedChip.vue"
-import { memoryRetrievalRows, retrievalSeries, useProposedMemory } from "@/lib/memory-content"
+import { memoryRetrievalRows, proposedMemoryForRecord, retrievalSeries, useProposedMemory } from "@/lib/memory-content"
 import {
   DEFAULT_RETRIEVAL_FILTERS,
   buildRetrievalFacets,
@@ -26,13 +27,19 @@ import { formatGovernNumber } from "@/lib/govern-format"
  * not-exposed marker rather than a guessed label. Facets and the free-text field
  * filter the loaded list; the page states that, because the read has no
  * server-side filter for them.
+ *
+ * The proposed contract names one memory. When it is not the record on screen its
+ * retrievals are withheld rather than listed as this memory's, and the tab shows
+ * the dashed not-exposed row beneath the panel's chip.
  */
 const read = useMemoryDetail()
 const proposed = useProposedMemory()
 
-const proposedId = computed(() => proposed.content.memory_id)
-const rows = computed(() => memoryRetrievalRows(proposed.retrievals, proposedId.value))
-const series = computed(() => retrievalSeries(proposed.retrievals, proposedId.value, 30))
+const proposedMemory = computed(() => proposedMemoryForRecord(proposed, read.memory?.id ?? null))
+const covered = computed(() => proposedMemory.value.matched)
+const proposedId = computed(() => proposedMemory.value.content?.memory_id ?? "")
+const rows = computed(() => (proposedId.value ? memoryRetrievalRows(proposedMemory.value.retrievals, proposedId.value) : []))
+const series = computed(() => retrievalSeries(proposedMemory.value.retrievals, proposedId.value, 30))
 
 const filters = ref<RetrievalFilters>({ ...DEFAULT_RETRIEVAL_FILTERS })
 
@@ -93,11 +100,12 @@ function clearFilters(): void {
             {{ formatGovernNumber(series.sessions) }} {{ series.sessions === 1 ? "session" : "sessions" }}
           </p>
         </template>
-        <p v-else class="text-xs text-fg-3">No retrieval recorded.</p>
+        <p v-else-if="covered" class="text-xs text-fg-3">No retrieval recorded.</p>
+        <IxNotExposed v-else label="Retrievals per day" reason="not in this contract" source="v2-contracts/memory" />
       </div>
     </IxPanel>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <div v-if="covered" class="flex flex-wrap items-center gap-2">
       <label class="flex min-w-0 flex-1 items-center gap-2">
         <span class="sr-only">Filter retrievals</span>
         <input
@@ -119,7 +127,7 @@ function clearFilters(): void {
       </button>
     </div>
 
-    <div class="grid min-w-0 gap-4 lg:grid-cols-[230px_minmax(0,1fr)]">
+    <div v-if="covered" class="grid min-w-0 gap-4 lg:grid-cols-[230px_minmax(0,1fr)]">
       <aside class="min-w-0" aria-label="Retrieval filters">
         <IxFacetPanel
           :facets="facets"
@@ -194,6 +202,8 @@ function clearFilters(): void {
         </div>
       </IxPanel>
     </div>
+
+    <IxNotExposed v-if="!covered" label="Retrievals" reason="not in this contract" source="v2-contracts/memory" />
   </div>
 </template>
 

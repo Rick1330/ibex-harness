@@ -8,6 +8,7 @@ import {
 import {
   BUDGET_BURN_X_TICKS,
   BUDGET_BURN_Y_TICKS,
+  BUDGET_AMOUNT_CELLS,
   budgetBurnLabel,
   budgetHeadroomUsd,
   budgetRowViews,
@@ -16,8 +17,10 @@ import {
   budgetUsd,
   budgetUsedPercent,
   burnIsOverPace,
+  clearedBudgetQuery,
   filterBudgetRows,
 } from "../app/lib/budget-detail"
+import { parseBudgetQuery } from "../app/lib/govern-query"
 
 const row = (patch: Partial<BudgetAgentRow> = {}): BudgetAgentRow => ({
   id: "bud_test",
@@ -95,6 +98,15 @@ describe("budget totals and windows", () => {
     expect(budgetUsd(1204)).toBe("$1,204")
     expect(budgetUsd(2.22)).toBe("$2")
   })
+
+  it("renders the open holds under Reserved, not the settled spend", () => {
+    const [first] = budgetRowViews(BUDGET_FIXTURE.current.agents)
+    expect(first).toBeDefined()
+    expect(BUDGET_AMOUNT_CELLS.reserved(first!)).toBe(first!.reservedLabel)
+    expect(BUDGET_AMOUNT_CELLS.reserved(first!)).not.toBe(first!.committedLabel)
+    expect(BUDGET_AMOUNT_CELLS.reserved(first!)).toBe(budgetUsd(BUDGET_FIXTURE.current.agents[0]!.reservedUsd))
+    expect(BUDGET_AMOUNT_CELLS.limit(first!)).toBe(first!.limitLabel)
+  })
 })
 
 describe("budget filtering", () => {
@@ -104,6 +116,18 @@ describe("budget filtering", () => {
     ])
     expect(filterBudgetRows(BUDGET_FIXTURE.current.agents, "   ")).toHaveLength(5)
     expect(filterBudgetRows(BUDGET_FIXTURE.current.agents, "nothing")).toHaveLength(0)
+  })
+})
+
+describe("budget query bar", () => {
+  it("clears the filter when the reader empties the bar", () => {
+    const state = parseBudgetQuery({ q: "billing", window: "previous" })
+    expect(state.q).toBe("billing")
+
+    const cleared = clearedBudgetQuery(state)
+    expect(cleared.q).toBe("")
+    expect(cleared.window).toBe("previous")
+    expect(filterBudgetRows(BUDGET_FIXTURE.current.agents, cleared.q)).toHaveLength(5)
   })
 })
 

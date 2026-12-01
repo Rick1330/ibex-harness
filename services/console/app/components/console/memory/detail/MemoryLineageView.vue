@@ -4,7 +4,7 @@ import IxChip from "@/components/ix/IxChip.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import MemoryNotExposedChip from "@/components/console/memory/list/MemoryNotExposedChip.vue"
-import { useProposedMemory } from "@/lib/memory-content"
+import { useProposedMemory, proposedMemoryForRecord } from "@/lib/memory-content"
 import {
   LINEAGE_RELATIONSHIP_LABELS,
   lineageTargetLinkable,
@@ -24,19 +24,24 @@ import type { OperatorMemoryLineageEdge, OperatorMemoryLineageTarget } from "~~/
  * confidence, the merge target, the record itself and its retrieval count. The
  * merged-from and supersedes panels use the live typed lineage edges; the proposed
  * contract contributes only the supersedes/merged_into ids it declares, and those
- * are marked proposed.
+ * are marked proposed. When the proposed contract names another memory, its ids
+ * are withheld and the panels fall back to the served lineage.
  */
 const read = useMemoryDetail()
 const proposed = useProposedMemory()
 
 const memory = computed(() => read.memory)
-const proposedId = computed(() => proposed.content.memory_id)
-const proposedLineageForMemory = computed(() => proposedLineage(proposed.lineage, proposedId.value))
+const proposedMemory = computed(() => proposedMemoryForRecord(proposed, memory.value?.id ?? null))
+const proposedLineageForMemory = computed(() => {
+  const lineage = proposedMemory.value.lineage
+  const memoryId = proposedMemory.value.content?.memory_id
+  return lineage && memoryId ? proposedLineage(lineage, memoryId) : null
+})
 
 const nodes = computed(() => {
   const value = memory.value
   if (!value) return []
-  const proposedSession = proposed.events[0]?.origin_session_id ?? null
+  const proposedSession = proposedMemory.value.events[0]?.origin_session_id ?? null
   return memoryLineageNodes(value, proposedSession)
 })
 

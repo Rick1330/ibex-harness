@@ -377,6 +377,9 @@ function onRetry(): void {
             :delta-tone="kpi.deltaTone"
             :helper="kpi.helper"
           >
+            <template v-if="kpi.proposed" #marker>
+              <IxProposedChip subject="24 h figures" />
+            </template>
             <template v-if="kpi.spark" #spark>
               <IxSpark :values="kpi.spark" :label="kpi.sparkLabel ?? kpi.label" :tone="kpi.id === 'sessions' ? 'accent' : 'neutral'" :width="84" :height="22" />
             </template>

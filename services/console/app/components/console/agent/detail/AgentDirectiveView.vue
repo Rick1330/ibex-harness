@@ -11,7 +11,9 @@ import { useAgentDetail, useAgentDirectiveList } from "@/lib/agent-detail"
  *
  * The summary comes from the live directives list filtered to this agent; the
  * detail panel mounts only when a directive exists, so an agent without one costs
- * one read and no empty id request.
+ * one read and no empty id request. The proposed text, diff and outcome compare
+ * name an agent of their own, and the detail panel withholds them when it is not
+ * this one.
  */
 const read = useAgentDetail()
 const directive = useAgentDirectiveList(() => read.agentId)
