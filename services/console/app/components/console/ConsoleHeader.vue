@@ -117,9 +117,7 @@ const range = computed({
               <span class="block max-w-40 truncate text-[0.8125rem] font-medium leading-4">
                 {{ context?.org_name ?? "Organization" }}
               </span>
-              <span class="block max-w-40 truncate font-mono text-[0.6875rem] leading-[0.9375rem] text-fg-3">
-                {{ context?.role ?? "session" }} · read-only
-              </span>
+              <AuthRoleChip :role="context?.role" class="block max-w-40 truncate" />
             </span>
           </button>
         </DropdownMenuTrigger>
