@@ -438,9 +438,12 @@ quarter, the shortest interval that covers a release cycle for conditions only u
 reports it and the ignore had become a suppression that suppressed nothing. The new guard is what surfaced that: the
 scanner reported the entry as an unused ignore while the table still recorded it.
 
+`GHSA-fc5q-39xc-vjpf` (picomatch) was **closed** on 2026-12-01 for the same reason: `osv-scanner` reported the entry
+as an unused ignore against the current lock, so both the waiver and its row were removed. This is the exit the
+section already prescribes for a suppression that suppresses nothing.
+
 | Advisory | Package | Severity | Reachability | Disposition | Expires |
 | --- | --- | --- | --- | --- | --- |
-| GHSA-fc5q-39xc-vjpf (ReDoS in `picomatch`, CVE-2026-112366, CVSS 8.7) | `picomatch` 2.3.2, 4.0.7 | High | Build tooling only: `vite`, `rollup` via `unplugin`/`@rollup/plugin-*`/`rollup-plugin-visualizer`, `unplugin`, `vite-plugin-checker`, `tinyglobby`, `micromatch`, and `vue-router` 5's build-time unplugin | OSV reports `last_affected: 4.0.7` and no `fixed` event, so there is no fixed release to move to. Absent from the deployed artifact: a fresh `pnpm --filter @ibex/console build` (2026-11-17) shows no `picomatch`/`fdir` under `services/console/.output`, and `site/.output/public` has no occurrence. Remove this waiver the moment a runtime dependency ships it. | 2027-03-01 |
 | GHSA-mrhx-c7xc-m3w5 (memory exhaustion) | `zod` 3.25.76 | High | Build only, via `docus → @nuxt/content` | Patched `zod` is `>=4.6.6`; `@nuxt/content` 3.x pins zod 3. Adoption requires a `docus`/`@nuxt/content` major. Not reachable at runtime: the public site is static output and has no request-time validation path. | 2027-03-01 |
 | GHSA-f3x9-2chm-73c8 (encoded slash in the request path) | `nuxt`, `@nuxt/nitro-server` 4.6.4 | Medium | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.4; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.0.0`, no `fixed` event), which this repository does not use. Tracked in #1238. | 2027-03-01 |
 | GHSA-96x6-fvhx-49hg (unhandled server-render error exposes message and data) | `nuxt` 4.6.4 | Medium | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.4; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.0.0`, no `fixed` event), which this repository does not use. Tracked in #1238. | 2027-03-01 |

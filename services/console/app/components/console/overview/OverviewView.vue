@@ -315,6 +315,9 @@ const shortcutGroups = [
           :value="kpi.value"
           :delta="kpi.delta ?? undefined"
         >
+          <template v-if="kpi.spark.length > 1" #marker>
+            <IxProposedChip subject="series" />
+          </template>
           <template v-if="kpi.spark.length > 1" #spark>
             <IxSpark
               :values="kpi.spark"
