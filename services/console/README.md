@@ -8,6 +8,30 @@ Live surfaces render only evidence returned by the operator API. Preview surface
 
 `Live` describes the read path, not acceptance. Every live Console row remains provisional in the status ledger; preview rows remain deferred until an owning contract exists, and platform-tier rows also need a named design partner.
 
+## Structure and design record
+
+The console was rebuilt against the design record in [`engineering/console-v2`](../../engineering/console-v2/README.md):
+the spec, the token palette, the 96 boards, the wave conventions, and a conformance table that records every place
+the shipped UI deliberately differs from a board.
+
+Each area follows the same five layers, so a page reads as one product rather than fifteen:
+
+| Layer | Location | Job |
+|---|---|---|
+| URL state | `app/lib/<area>-view.ts` | Parse and serialise the query; pure and unit-tested |
+| Live read | `app/lib/<area>-read.ts` | One operator contract, no fixtures |
+| Proposed read | `app/lib/<area>-content.ts` | A typed contract and fixture behind the surface seam |
+| Presentation | `app/lib/<area>-detail.ts` | Rows, columns, labels, derived values; pure |
+| Components | `app/components/console/<area>/{list,detail}/` | Rendering only, tokens only |
+
+`app/components/ix/**` holds the house primitives (`IxPanel`, `IxDataTable`, `IxQueryBar`, `IxFacetPanel`,
+`IxNotExposed`, …). A value the contract does not serve renders `IxNotExposed` with the contract that would carry it —
+never a placeholder, and never a zero that was not read.
+
+Responsive behaviour follows `engineering/console-v2/reference/94-Responsive.html`: the design canvas at 1536 and up, an
+icon rail with drawer previews at 1280, an overlay nav with card lists at 834, and one column at 390. The thresholds
+live once in `app/assets/css/main.css` and are checked against `app/composables/useBreakpoint.ts` by a unit test.
+
 ## Local commands
 
 From the repository root:
