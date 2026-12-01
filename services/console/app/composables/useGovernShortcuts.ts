@@ -44,6 +44,23 @@ export function useGovernShortcuts(options: {
 
   function onKeydown(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey) return
+
+    /*
+     * A dialog owns Escape. `reka-ui` closes the layer and restores focus, but
+     * it listens on `window` too and ignores an event another handler has
+     * already `preventDefault`ed — so swallowing Escape here (or clearing the
+     * page selection with it) would leave the console's drawers, sheets and
+     * popovers impossible to dismiss with the keyboard on exactly the pages
+     * that use this shortcut layer.
+     */
+    if (
+      event.key === "Escape" &&
+      event.target instanceof HTMLElement &&
+      event.target.closest('[role="dialog"], [data-reka-popper-content-wrapper]')
+    ) {
+      return
+    }
+
     if (isTypingTarget(event.target)) {
       if (event.key === "Escape" && options.onEscape) options.onEscape()
       return

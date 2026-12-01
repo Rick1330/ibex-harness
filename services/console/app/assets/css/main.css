@@ -140,6 +140,35 @@
 }
 
 /*
+ * Named breakpoints — board 94 (Responsive layouts).
+ *
+ * This is the ONE place the four thresholds are written. Tailwind turns each
+ * `--breakpoint-*` key into a `min-width` variant, so a component asks for
+ * `tablet:` / `compact:` / `wide:` instead of inventing a pixel number, and
+ * `max-phone:` / `max-tablet:` give the exclusive side.
+ *
+ *   phone    640   the phone drawing tightens; below this the shell is one
+ *                  column and the footer stacks
+ *   tablet   834   board 94 "834": sidebar overlay, list cards, filter sheet
+ *   compact 1280   board 94 "1280": icon rail, preview drawer, facet popover
+ *   laptop  1440   the labelled sidebar returns; the preview and the facets stay
+ *                  in their compact containers
+ *   wide    1536   board 94 "1536 and up": the design canvas
+ *
+ * `app/composables/useBreakpoint.ts` mirrors these four numbers for the few
+ * decisions that must be made in script rather than CSS (which container a
+ * list or a facet panel renders). `tests/breakpoints.test.ts` fails if the two
+ * ever disagree, so the duplication cannot drift.
+ */
+@theme {
+  --breakpoint-phone: 640px;
+  --breakpoint-tablet: 834px;
+  --breakpoint-compact: 1280px;
+  --breakpoint-laptop: 1440px;
+  --breakpoint-wide: 1536px;
+}
+
+/*
  * IBEX Console v2 token VALUES.
  *
  * Source: `docs/design-v2/tokens.css`. Names and the `@theme inline` mapping are
@@ -259,6 +288,10 @@
    * These are layout constants, not theme values, so they live here once.
    */
   --ix-sidebar-width: 15.5rem;
+  /* Board 94 "1280": the rail is icons only, 56–64px. */
+  --ix-sidebar-rail-width: 4rem;
+  /* Board 94 "834": the overlay drawer; wide enough for the labels it carries. */
+  --ix-sidebar-sheet-width: 17rem;
   --ix-top-bar-height: 3.25rem;
   --ix-footer-height: 2.25rem;
   --ix-panel-header-height: 2.75rem;
@@ -268,6 +301,7 @@
   --ix-table-header-height: 2rem;
   --ix-tab-height: 2.375rem;
   --ix-page-gutter: 1.75rem;
+  --ix-top-bar-gutter: 1.5rem;
 
   --radius: 8px;
   color-scheme: light;
@@ -1206,3 +1240,56 @@
     animation: none;
   }
 }
+
+/*
+ * Responsive shell utilities — board 94.
+ *
+ * These are layout mechanics shared by more than one surface, so they live
+ * here rather than in a scoped block. The widths match the named breakpoints
+ * above; a component that needs a one-off breakpoint should use the Tailwind
+ * variant (`tablet:`, `compact:`, `wide:`) instead of a media query.
+ */
+
+/*
+ * Board 94 "390": the tab strip scrolls instead of pushing the page wider.
+ * The strip keeps its own scroll rather than the page's, so a detail page with
+ * six tabs is still one column wide and every tab is still reachable.
+ */
+@media (max-width: 833.98px) {
+  .ix-tabs {
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .ix-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ix-tabs > .ix-tab {
+    flex: none;
+  }
+}
+
+/* The page gutter narrows before the content does. */
+@media (max-width: 833.98px) {
+  :root {
+    --ix-page-gutter: 1rem;
+    --ix-top-bar-gutter: 1rem;
+  }
+}
+
+@media (max-width: 639.98px) {
+  :root {
+    --ix-page-gutter: 0.75rem;
+    --ix-top-bar-gutter: 0.75rem;
+  }
+}
+
+/*
+ * Board 94 "Nothing here adds a write action. A phone is for reading and
+ * triage." No control in this shell mutates, so the phone layout drops nothing
+ * but chrome: it never hides a read-only affordance.
+ */
+

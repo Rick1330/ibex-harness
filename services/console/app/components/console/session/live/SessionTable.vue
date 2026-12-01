@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue"
+import { useBreakpoint } from "@/composables/useBreakpoint"
 import SessionContentCell from "@/components/console/session/list/SessionContentCell.vue"
 import SessionMemoryCell from "@/components/console/session/list/SessionMemoryCell.vue"
 import SessionNotExposedChip from "@/components/console/session/list/SessionNotExposedChip.vue"
@@ -18,6 +19,12 @@ import type { SessionGroup, SessionRow } from "@/lib/session-view"
  * from `operator.sessions.read.v1`; title, snippet, tools and recall come from
  * the proposed conversation (marked in the cell); user is not in the contract and
  * renders the dashed marker.
+ *
+ * Board 94: below 1280 the same records render as cards and the table is not in
+ * the DOM at the same time. A card leads with the conversation cell — title and
+ * snippet, because recognition is the point of a list — and turns every other
+ * column into a labelled `label: value` field. The card is focusable and Enter
+ * selects it, so a phone can triage without a keyboard-less table.
  */
 const props = defineProps<{
   groups: SessionGroup[]
@@ -37,6 +44,8 @@ const STATUS_LABELS: Record<SessionRow["status"], string> = {
   error: "Error",
 }
 
+const { listShape } = useBreakpoint()
+const isCards = computed(() => listShape.value === "cards")
 const showExtraction = computed(() => sessionColumnVisible(props.columns, "extraction"))
 const showTokens = computed(() => sessionColumnVisible(props.columns, "tokens"))
 const columnCount = computed(() => 9 + (showTokens.value ? 1 : 0) + (showExtraction.value ? 1 : 0))
@@ -48,7 +57,110 @@ function agentHref(row: SessionRow): string {
 </script>
 
 <template>
-  <div class="session-table-scroll ix-scroll min-w-0 overflow-auto">
+  <div v-if="isCards" class="session-cards" role="list" aria-label="Sessions">
+    <div
+      v-for="row in rows"
+      :key="row.id"
+      class="session-card"
+      role="listitem"
+      tabindex="0"
+      :data-session-row="row.id"
+      :data-selected="selectedId === row.id ? 'true' : undefined"
+      :aria-current="selectedId === row.id ? 'true' : undefined"
+      @click="emit('select', row.id)"
+      @keydown.enter.prevent="emit('select', row.id)"
+      @keydown.space.prevent="emit('select', row.id)"
+    >
+      <div class="session-card-title">
+        <span class="session-card-status">
+          <span
+            class="block size-[7px] shrink-0 rounded-full"
+            :class="{
+              'bg-ok': row.status === 'completed' || row.status === 'active',
+              'bg-crit': row.status === 'error',
+              'bg-warn': row.status === 'abandoned',
+            }"
+            aria-hidden="true"
+          />
+          <span class="text-[0.6875rem] leading-none text-fg-2">{{ STATUS_LABELS[row.status] }}</span>
+        </span>
+        <SessionContentCell :row="row" :return-to="returnTo" />
+      </div>
+
+      <dl class="session-card-fields">
+        <div class="session-card-field">
+          <dt>Agent</dt>
+          <dd>
+            <NuxtLink
+              v-if="row.agentName"
+              :to="agentHref(row)"
+              class="font-medium text-fg-1 underline-offset-3 hover:text-accent hover:underline"
+              @click.stop
+            >
+              {{ row.agentName }}
+            </NuxtLink>
+            <span v-else class="font-mono text-xs text-fg-2">{{ shortId(row.agentId) }}</span>
+          </dd>
+        </div>
+        <div class="session-card-field">
+          <dt>Tools called</dt>
+          <dd>
+            <span v-if="row.content" class="flex flex-wrap items-center gap-1">
+              <span
+                v-for="tool in row.content.tools.slice(0, 2)"
+                :key="tool"
+                class="inline-flex h-5 items-center rounded border border-line bg-raised px-1.5 font-mono text-[0.6875rem] leading-none text-fg-2"
+              >{{ tool }}</span>
+              <span v-if="row.content.tools.length > 2" class="font-mono text-[0.6875rem] text-fg-3">
+                +{{ row.content.tools.length - 2 }}
+              </span>
+              <span v-if="row.content.tools.length === 0" class="text-xs text-fg-3">none</span>
+            </span>
+            <SessionNotExposedChip
+              v-else
+              label="tools"
+              reason="no captured transcript"
+              source="v2-contracts/conversation"
+            />
+          </dd>
+        </div>
+        <div class="session-card-field">
+          <dt>Memory</dt>
+          <dd><SessionMemoryCell :row="row" /></dd>
+        </div>
+        <div class="session-card-field">
+          <dt>User</dt>
+          <dd><SessionNotExposedChip label="user" reason="not in this contract" source="operator.sessions.read.v1" /></dd>
+        </div>
+        <div class="session-card-field">
+          <dt>Turns</dt>
+          <dd class="font-mono tabular-nums">{{ row.turnsLabel }}</dd>
+        </div>
+        <div v-if="showTokens" class="session-card-field">
+          <dt>Tokens</dt>
+          <dd class="font-mono tabular-nums">{{ row.tokensLabelShort }}</dd>
+        </div>
+        <div class="session-card-field">
+          <dt>Latency</dt>
+          <dd class="font-mono tabular-nums">{{ row.latencyLabel }}</dd>
+        </div>
+        <div class="session-card-field">
+          <dt>When</dt>
+          <dd class="font-mono">{{ row.whenLabel }}</dd>
+        </div>
+        <div v-if="showExtraction" class="session-card-field">
+          <dt>Extracted to</dt>
+          <dd>
+            <span class="block font-mono tabular-nums">{{ row.extractionLabel }}</span>
+            <span class="block text-[0.625rem] leading-4 text-fg-3">{{ row.extractionNote }}</span>
+          </dd>
+        </div>
+      </dl>
+    </div>
+    <p v-if="rows.length === 0" class="session-card-empty">No sessions on this page.</p>
+  </div>
+
+  <div v-else class="session-table-scroll ix-scroll min-w-0 overflow-auto">
     <table class="session-table w-full min-w-[84rem] table-fixed border-separate border-spacing-0">
       <caption class="sr-only">
         Metadata-only session index for this organization. Activity is the later of the completion time and the update
@@ -224,12 +336,100 @@ function agentHref(row: SessionRow): string {
         </template>
       </tbody>
     </table>
-    <span v-if="loading" class="sr-only" role="status">Reading the session index…</span>
-    <span v-else-if="rows.length === 0" class="sr-only">No sessions on this page.</span>
   </div>
+
+  <span v-if="loading" class="sr-only" role="status">Reading the session index…</span>
+  <span v-else-if="rows.length === 0" class="sr-only">No sessions on this page.</span>
 </template>
 
 <style scoped>
+/* Board 94 card shape. Same record, same sources, one column. */
+.session-cards {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem;
+}
+
+.session-card {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 1px solid var(--ix-line-subtle);
+  border-radius: 8px;
+  padding: 0.625rem 0.75rem;
+  background: var(--ix-surface);
+}
+
+.session-card[data-selected="true"] {
+  background: var(--ix-raised);
+}
+
+.session-card:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: 2px;
+}
+
+.session-card-title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.session-card-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.session-card-fields {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  border-top: 1px solid var(--ix-line-subtle);
+  padding-top: 0.375rem;
+}
+
+.session-card-field {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+.session-card-field dt {
+  flex: none;
+  min-width: 5.5rem;
+  color: var(--ix-fg-3);
+}
+
+.session-card-field dt::after {
+  content: ":";
+}
+
+.session-card-field dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--ix-fg-2);
+}
+
+.session-card-empty {
+  border: 1px dashed var(--ix-line-strong);
+  border-radius: 8px;
+  padding: 1.5rem 0.75rem;
+  color: var(--ix-fg-3);
+  text-align: center;
+}
+
 .session-table {
   font-size: 0.84375rem;
 }

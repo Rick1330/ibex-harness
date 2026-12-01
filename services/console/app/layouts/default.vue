@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
+import { SidebarProvider } from "@/components/ui/sidebar"
 
 /**
  * Console layout: sidebar 248, top bar 52, footer 36, page gutter 28 (spec §4).
@@ -8,6 +8,17 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
  * and it ends at the content rather than stretching an empty panel. `PreviewBanner`
  * stays directly under the top bar so a preview surface is announced before its
  * first value, not after it.
+ *
+ * Board 94 (Responsive layouts) changes the *shell*, not the page: the sidebar is
+ * a column at 1536, an icon rail at 1280 and an overlay below that; the footer
+ * wraps instead of clipping its links; and the page gutter narrows in two steps.
+ * All three come from the named breakpoints in `main.css`, so this file carries no
+ * pixel width of its own.
+ *
+ * `SidebarProvider` is kept as the hydration marker the frozen e2e suite waits
+ * for (`[data-console-hydrated="true"]`) and as the tooltip provider the rail's
+ * labels need. It no longer owns the sidebar geometry: `AppSidebar` renders the
+ * column, the rail, or the overlay itself.
  */
 const config = useRuntimeConfig()
 const hydrated = ref(false)
@@ -20,6 +31,7 @@ onMounted(() => {
 <template>
   <SidebarProvider
     :data-console-hydrated="hydrated ? 'true' : undefined"
+    class="h-svh overflow-hidden"
     :style="{ '--sidebar-width': 'var(--ix-sidebar-width)' }"
   >
     <a
@@ -29,7 +41,7 @@ onMounted(() => {
       Skip to content
     </a>
     <AppSidebar />
-    <SidebarInset class="h-svh min-w-0 overflow-hidden bg-canvas">
+    <div class="relative flex h-svh min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
       <ConsoleHeader />
       <PreviewBanner />
       <main id="console-main" class="ix-page ix-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
@@ -46,7 +58,7 @@ onMounted(() => {
           </a>
         </nav>
       </footer>
-    </SidebarInset>
+    </div>
   </SidebarProvider>
 </template>
 
@@ -56,15 +68,22 @@ onMounted(() => {
   gap: 1rem;
 }
 
+/*
+ * Board 94 "390": the footer wraps instead of clipping. The status line and the
+ * links are two rows on a phone and one row from the tablet threshold up; the
+ * links wrap between themselves at any width rather than being cut with an
+ * ellipsis, because a link the reader cannot see is a link the reader cannot use.
+ */
 .ix-footer {
   display: flex;
-  height: var(--ix-footer-height);
+  min-height: var(--ix-footer-height);
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.25rem 1rem;
   border-top: 1px solid var(--ix-line-subtle);
-  padding: 0 var(--ix-page-gutter);
+  padding: 0.375rem var(--ix-page-gutter);
   font-family: var(--font-mono);
   font-size: 0.71875rem;
   letter-spacing: 0.06em;
@@ -72,20 +91,23 @@ onMounted(() => {
   text-transform: uppercase;
 }
 
-.ix-footer-status,
-.ix-footer-links {
+.ix-footer-status {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .ix-footer-links {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1rem;
+  gap: 0.25rem 1rem;
   text-transform: none;
   letter-spacing: 0;
+}
+
+.ix-footer-links a {
+  white-space: nowrap;
 }
 
 .ix-footer-links a:hover {
