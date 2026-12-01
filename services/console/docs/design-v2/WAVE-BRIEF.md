@@ -6,7 +6,7 @@ the decisions (D1–D9); `DESIGN-SPEC.md` holds the visuals; `reference/*.html` 
 
 ## The five layers, and what belongs in each
 
-```
+```text
 app/lib/<area>-view.ts       URL state: parse(query) / serialize(state) / defaults. Pure, unit-tested.
 app/lib/<area>-read.ts       The live read: calls useOperatorData → one contract, no fixtures.
 app/lib/<area>-content.ts    The proposed read: zod contract + fixture through the seam.
@@ -63,7 +63,7 @@ configs. If a frozen file blocks you, stop and report — do not edit it.
 
 ## Gates, per wave
 
-```
+```bash
 pnpm --filter @ibex/console lint
 pnpm --filter @ibex/console typecheck
 pnpm --filter @ibex/console test

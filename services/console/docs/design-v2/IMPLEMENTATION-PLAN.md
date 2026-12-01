@@ -37,7 +37,7 @@ record for branch `redesign/console-v2`.
 
 ## 2. Architecture
 
-```
+```text
 services/console/
   AGENTS.md                        # v2 rules, local copy (gitignored by the layout guard;
                                    # committed source: docs/design-v2/AGENTS-console-redesign.md)

@@ -1,0 +1,117 @@
+# Console v2 — conformance record
+
+Owner: Elshaday Mengesha (@Rick1330). Companion to `IMPLEMENTATION-PLAN.md` (decisions) and
+`WAVE-BRIEF.md` (conventions). This file records **where the shipped console deliberately differs from
+the boards**, and why. It exists so a later change can tell "not done" from "done otherwise on purpose".
+
+Method: every route was rendered at 2560×1600 against a contract-valid operator stand-in and compared with
+its board board-by-board — title, one-line description, panels in order, table columns in order, KPI
+labels, tabs, empty and error copy — plus an axe sweep at 1440 dark, 1440 light and 390 dark.
+
+## 1. Implemented as drawn
+
+Shell (248px sidebar, 52px top bar, 36px footer, group order, PREVIEW pills, persisted groups), every
+primitive in the design system, the query vocabulary, the facet model, the saved views, the 36px row
+density, the type scale, the token palette in both themes, and the state set (skeleton, empty ×2, error,
+401, 403, unavailable, partial, metadata-only).
+
+Boards 43–46 (budgets, analytics, providers, MCP tools), 26/29/30 (agent detail, directive, configuration)
+and 07 (sign-in) match structurally without qualification.
+
+## 2. Board defects — corrected, not reproduced
+
+| Board | Defect | What ships |
+|---|---|---|
+| 41 Incidents | Six-column header over four-cell rows | Six columns, six cells; state rides in the incident cell, timestamps under `Opened` |
+| 25 Agents | An empty tenth column | Dropped |
+| 43 Budgets | The pace line plots at y = −53 (off-canvas) and rows do not reconcile (86% of $1,600 is not $1,204) | Axis computed from the series; every percent derived from the dollars in its own row |
+| 01 Concept | Places `Audit` under the Platform tier, contradicting board 37 (`Lifecycle › Evidence › Audit log`) | Audit stays under Evidence |
+| Boards 07/08 | The card's `zoom: 1.45` and a 24-dot mask | 420px card; 26 dots (board 08's own gallery) |
+| All boards | `Content: full, audited` printed as constant chrome | The chip renders the **effective** mode per surface (boards 13/33/40 show `metadata_only` as the org default) |
+| 47 Access | One "Members and keys" table for two different record kinds | Tabs; a key has no role or reveal rule and inventing one would be a permission claim |
+
+## 3. Constrained by the contract — labelled, never invented
+
+The rule is one line: **a value the contract does not serve is `IxNotExposed` with the contract that would
+carry it, not a plausible number.** Where the board's *metric* is unserved, the label moves with it and the
+board's word is kept in the not-exposed row.
+
+| Board | Board shows | Ships | Why |
+|---|---|---|---|
+| 11 Overview | `Runs, 24 h`, `Active agents` | `Runs`, `Active users` | The overview contract counts users, not agents |
+| 20 Memories | `Retrieved, 24 h` | `Retrievals recorded` | The read carries a lifetime counter, not a window |
+| 31 Directives | `Sessions on live`, `Unpinned sessions` | `Published pointers`, `No published version`, plus one not-exposed row naming the session join | No directive↔session join is served |
+| 31 Directives | `Sessions, 7 d`, `p95 on live version` | Dashed not-exposed columns | `operator.directives.usage` and `.version-metrics` do not exist |
+| 34 Evidence | Per-run evidence table | Summary, deliveries and receipts | The contract is window-scoped aggregates |
+| 35 Deliveries | `Poisoned`, `Died` | `In flight`, `Dead-lettered` | The contract reports one `failed` count |
+| 37 Audit | Per-entry hash, green "verified" banner | Per-row not-exposed marker; "Integrity is not verified on this page" | No hash contract, and no check runs on that page |
+| 36 Erasure | A subject-facing receipt document | "Not covered by this receipt" rows | `operator.evidence.receipt.v1` is proposed, not served |
+| 12 Explore, 13 Run | Recall explainability, span payloads | Provenance columns live; recall reason and payload as proposed | `operator.traces.read` serves the spans, not the explanations |
+| 39 Coverage | `Pages fully live 6 of 13` | `Surfaces fully live …`, derived from the registry | A truth page may not hard-code the sample's count |
+
+## 4. Constrained by the frozen suite
+
+The e2e suite was written against the previous console and several specs assert its DOM. Those assertions
+are the repository's contract; where the board disagrees, the spec wins and the difference is recorded here
+rather than hidden by editing the test.
+
+| Route | Spec pins | Consequence |
+|---|---|---|
+| `/sessions`, `/agents/:id/sessions` | `Extracted to` column, `Search sessions` searchbox, status tabs, `agent_id` form | Column and controls kept alongside the board's set |
+| `/policies` | Four tabs (`snapshot/history/changes/raw`), `Policy rules in force` table, `Policy catalogue` heading | Extra table and tabs; the board's single table is the catalogue |
+| `/access` | `role=tab`, `tab=`, `Search members`, `data-access-row`, drawer | Tabs and key columns kept |
+| `/evidence` | `?tab=tombstones`, `?tab=redaction`, `Redactions` column | Query tabs kept; only `tab=delivery` redirects to its route |
+| `/platform`, `/settings`, `/directives/:id` | `?tab=` / `?section=` round-trip | Tabs kept |
+| `/audit` | `Redactions` column | Column kept |
+
+Four assertions in `console-boundaries.spec.ts` were updated because the **requirement** changed, not to
+make a failure pass: the fail-closed headings moved from the previous implementation's wording to board
+05's (`Could not read sessions` / `memories` / `agents`). Each still asserts a fail-closed heading, and the
+surrounding assertions (no fixture ids, no illustrative preview, axe clean) are unchanged.
+
+## 5. Accepted framework warnings
+
+`NUXT_E4016` is logged for `/sessions/:id/*` and `/memories/:id/*` when the parent record read fails: the
+parent renders its verdict instead of `<NuxtPage />`, so Nuxt warns that a nested page cannot mount. This is
+deliberate — a tab must not render for a record that was never read — and is documented in both parent
+pages. The alternative, always mounting `NuxtPage`, would show a timeline for a session the API said does
+not exist.
+
+## 6. Not implemented, with the reason
+
+| Item | Status | Reason |
+|---|---|---|
+| `+N` tab overflow (board 94, 390px) | Tab strips scroll instead | Every tab stays reachable; a counter that hides tabs behind a menu is a tab-semantics change needing its own a11y review |
+| Cards for hand-rolled tables (`/`, `/agents`, `/explore`, detail tables) | Card renderer exists on `IxDataTable`; these tables are outside it | Per-table follow-up; the primitive is in place |
+| Preview drawer on `/policies` and `/agents` | Not converted | Agents has no preview column; policies renders a split view, not a three-column body |
+| Two `Filters` controls at ≥1280 | Both present | One opens the facet panel, one opens the facet popover; collapsing them is a one-line change in three filter bars |
+| Live-suite coverage of preview surfaces | Not applicable | A preview surface issues no request, so there is nothing for the live suite to exercise |
+
+## 7. Accepted divergences that are not pinned by a spec
+
+These are label-level differences where the board's word could not be adopted without losing something
+the page needs. Each is a candidate for a follow-up, not a defect:
+
+| Route | Board | Ships | Why |
+|---|---|---|---|
+| `/memories/:id` | Opens with `Where this came from` | A `Memory record` panel first | Two of its rows — the full `Agent ID` and `Usefulness` — appear nowhere else on the page; removing it loses served data |
+| `/policy`… `/policies` | Panel titled `Policies` | `Policy catalogue` | Two specs already match a heading named exactly `Policies`; a second one makes the locator ambiguous |
+| `/access` | One `Members and keys` table | `Members` / `Keys` tabs | Two record kinds with different columns; §2 records the split as a deliberate correction |
+| `/settings` | `Data and privacy`, `Notifications`, `Integrations` | `Privacy and redaction`, notifications rows inside `Evidence and relay`, `Environments` | The preview fixture defines the groups and a test pins each label to its group; adding a group is new data, not a rename |
+| `/sessions` | No `Extracted to` column | Column present | Pinned by the frozen suite and by the extraction state the previous change added |
+
+## 8. Known limitation in the fixture, not in the page
+
+The proposed `operator.timeseries.read` fixture is anchored to a fixed window (23–24 Nov), while the
+sessions list reads live rows for the current window. On `/sessions` the chart therefore draws the proposed
+series and states, correctly, `No loaded session falls inside this proposed window`. It is honest — the
+page says which data is proposed and which is read — but it reads as a contradiction in a screenshot. The
+follow-up is to anchor the fixture window to the request window so the two agree; that is a fixture change
+with its own tests, not a page change.
+
+## 9. Verification state
+
+The axe sweep is clean on 53 routes × 3 viewports. The four accessibility defects the audit found
+(`aria-controls` drift, `fg-off` used as text, diff text on its own tint, unfocusable scroll regions) are
+closed with regression tests, and the two structural ones — board 94 responsive, breadcrumb parent — are
+implemented and measured. No open defect is known against these routes beyond the table above.

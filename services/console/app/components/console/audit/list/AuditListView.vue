@@ -231,86 +231,93 @@ async function refresh(): Promise<void> {
       />
 
       <div class="flex min-w-0 flex-col gap-2">
-        <IxDataTable
-          v-if="filtered.length"
-          :columns="columns"
-          :rows="filtered"
-          label="Audit events"
-          :row-key="(row) => (row as ProposedAuditLogRow).event_id"
-          density="tall"
-        >
-          <template #cell-action="{ row }">
-            <span class="flex items-center gap-2">
-              <IxBadge :tone="outcomeTone((row as ProposedAuditLogRow).outcome)">
-                {{ AUDIT_OUTCOME_LABELS[(row as ProposedAuditLogRow).outcome] }}
-              </IxBadge>
+        <!-- Board 37 titles the table panel `Entries` and subtitles it
+             `append-only`; the sub-label is the table's property, not an
+             integrity claim (that stays with the verdict above). -->
+        <IxPanel title="Entries" sub="append-only" flush class="min-w-0">
+          <IxDataTable
+            v-if="filtered.length"
+            :columns="columns"
+            :rows="filtered"
+            label="Audit events"
+            :row-key="(row) => (row as ProposedAuditLogRow).event_id"
+            density="tall"
+          >
+            <template #cell-action="{ row }">
+              <span class="flex items-center gap-2">
+                <IxBadge :tone="outcomeTone((row as ProposedAuditLogRow).outcome)">
+                  {{ AUDIT_OUTCOME_LABELS[(row as ProposedAuditLogRow).outcome] }}
+                </IxBadge>
+                <NuxtLink
+                  :to="(row as ProposedAuditLogRow).event_href"
+                  class="truncate font-mono text-xs text-fg-1 underline-offset-2 hover:underline"
+                >
+                  {{ (row as ProposedAuditLogRow).action }}
+                </NuxtLink>
+              </span>
+            </template>
+            <template #cell-actor="{ row }">
+              <span class="truncate text-fg-2">{{ (row as ProposedAuditLogRow).actor.display }}</span>
+            </template>
+            <template #cell-target="{ row }">
               <NuxtLink
-                :to="(row as ProposedAuditLogRow).event_href"
-                class="truncate font-mono text-xs text-fg-1 underline-offset-2 hover:underline"
+                v-if="(row as ProposedAuditLogRow).object_href"
+                :to="(row as ProposedAuditLogRow).object_href ?? '/audit'"
+                class="block truncate text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg-1"
               >
-                {{ (row as ProposedAuditLogRow).action }}
+                {{ (row as ProposedAuditLogRow).target.type }} {{ (row as ProposedAuditLogRow).target.id }} · {{ (row as ProposedAuditLogRow).target.name }}
               </NuxtLink>
-            </span>
-          </template>
-          <template #cell-actor="{ row }">
-            <span class="truncate text-fg-2">{{ (row as ProposedAuditLogRow).actor.display }}</span>
-          </template>
-          <template #cell-target="{ row }">
-            <NuxtLink
-              v-if="(row as ProposedAuditLogRow).object_href"
-              :to="(row as ProposedAuditLogRow).object_href ?? '/audit'"
-              class="block truncate text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg-1"
-            >
-              {{ (row as ProposedAuditLogRow).target.type }} {{ (row as ProposedAuditLogRow).target.id }} · {{ (row as ProposedAuditLogRow).target.name }}
-            </NuxtLink>
-            <span v-else class="block truncate text-fg-2">
-              {{ (row as ProposedAuditLogRow).target.type }} {{ (row as ProposedAuditLogRow).target.id }}
-            </span>
-          </template>
-          <template #cell-detail="{ row }">
-            <span class="block truncate text-fg-2">{{ (row as ProposedAuditLogRow).detail }}</span>
-          </template>
-          <template #cell-hash>
-            <IxChip dashed mono title="No per-entry hash is recorded; the chain head belongs to the integrity view">
-              not exposed
-            </IxChip>
-          </template>
-          <template #cell-when="{ row }">
-            <span
-              class="whitespace-nowrap text-fg-3"
-              :title="formatGovernStampMillis((row as ProposedAuditLogRow).at)"
-            >
-              {{ formatGovernRelative((row as ProposedAuditLogRow).at, now) }}
-            </span>
-          </template>
-          <template #cell-redactions="{ row }">
-            <span
-              v-if="(row as ProposedAuditLogRow).redaction_count > 0"
-              class="inline-flex min-w-5 items-center justify-center rounded-full border border-warn/30 bg-warn-tint px-1.5 font-mono text-[0.625rem] font-medium text-warn tabular-nums"
-              :title="(row as ProposedAuditLogRow).redacted_fields.join(' · ')"
-            >
-              {{ (row as ProposedAuditLogRow).redaction_count }}
-            </span>
-            <span v-else class="text-xs text-fg-3">none</span>
-          </template>
-        </IxDataTable>
+              <span v-else class="block truncate text-fg-2">
+                {{ (row as ProposedAuditLogRow).target.type }} {{ (row as ProposedAuditLogRow).target.id }}
+              </span>
+            </template>
+            <template #cell-detail="{ row }">
+              <span class="block truncate text-fg-2">{{ (row as ProposedAuditLogRow).detail }}</span>
+            </template>
+            <template #cell-hash>
+              <IxChip dashed mono title="No per-entry hash is recorded; the chain head belongs to the integrity view">
+                not exposed
+              </IxChip>
+            </template>
+            <template #cell-when="{ row }">
+              <span
+                class="whitespace-nowrap text-fg-3"
+                :title="formatGovernStampMillis((row as ProposedAuditLogRow).at)"
+              >
+                {{ formatGovernRelative((row as ProposedAuditLogRow).at, now) }}
+              </span>
+            </template>
+            <template #cell-redactions="{ row }">
+              <span
+                v-if="(row as ProposedAuditLogRow).redaction_count > 0"
+                class="inline-flex min-w-5 items-center justify-center rounded-full border border-warn/30 bg-warn-tint px-1.5 font-mono text-[0.625rem] font-medium text-warn tabular-nums"
+                :title="(row as ProposedAuditLogRow).redacted_fields.join(' · ')"
+              >
+                {{ (row as ProposedAuditLogRow).redaction_count }}
+              </span>
+              <span v-else class="text-xs text-fg-3">none</span>
+            </template>
+          </IxDataTable>
 
-        <GovernEmptyState
-          v-else-if="inRange.length === 0"
-          title="No audit events in this window"
-          :reason="`No recorded preview event falls inside ${auditRangeLabel(state.range).toLowerCase()}.`"
-          next-step="Widen the time range. Nothing is fabricated to fill the window."
-          action-label="Widen to 7 days"
-          @action="update({ range: '7d' })"
-        />
-        <GovernEmptyState
-          v-else
-          title="0 audit events match"
-          :reason="`${formatGovernNumber(inRange.length)} recorded event(s) are in the window and none matches the current filters.`"
-          next-step="Clear the filters to see every recorded event in the window."
-          action-label="Clear filters"
-          @action="clearFilters"
-        />
+          <div v-else class="p-4">
+            <GovernEmptyState
+              v-if="inRange.length === 0"
+              title="No audit events in this window"
+              :reason="`No recorded preview event falls inside ${auditRangeLabel(state.range).toLowerCase()}.`"
+              next-step="Widen the time range. Nothing is fabricated to fill the window."
+              action-label="Widen to 7 days"
+              @action="update({ range: '7d' })"
+            />
+            <GovernEmptyState
+              v-else
+              title="0 audit events match"
+              :reason="`${formatGovernNumber(inRange.length)} recorded event(s) are in the window and none matches the current filters.`"
+              next-step="Clear the filters to see every recorded event in the window."
+              action-label="Clear filters"
+              @action="clearFilters"
+            />
+          </div>
+        </IxPanel>
 
         <IxNotExposed
           label="Entry hash"

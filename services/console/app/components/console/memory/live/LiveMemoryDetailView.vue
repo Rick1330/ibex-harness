@@ -119,7 +119,7 @@ const tabs = computed(() =>
         <div class="h-5 w-[28rem] max-w-full motion-safe:animate-pulse rounded-md bg-raised" />
       </div>
       <div class="h-[38px] border-b border-line" aria-hidden="true" />
-      <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_420px]" aria-hidden="true">
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]" aria-hidden="true">
         <div class="flex flex-col gap-3 rounded-[10px] border border-line bg-surface p-4">
           <div class="h-4 w-40 motion-safe:animate-pulse rounded bg-raised" />
           <div class="h-24 motion-safe:animate-pulse rounded-lg bg-raised" />

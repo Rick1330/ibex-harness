@@ -28,13 +28,15 @@ const props = withDefaults(
     /** Result count for the "Filtered locally · N loaded" honesty note. */
     localCount?: number
     localNote?: string
+    /** Panel heading. Board 12 says `Facets`; every other board says `Filters`. */
+    title?: string
     /**
      * Forces a container. Left unset, the breakpoint decides; a page that owns a
      * toolbar can pin `inline` when it has already placed the panel.
      */
     placement?: "auto" | "inline"
   }>(),
-  { localCount: undefined, localNote: undefined, placement: "auto" },
+  { localCount: undefined, localNote: undefined, title: "Filters", placement: "auto" },
 )
 
 const emit = defineEmits<{
@@ -55,7 +57,7 @@ const activeCount = computed(() =>
 )
 
 const triggerLabel = computed(() =>
-  activeCount.value > 0 ? `Filters, ${activeCount.value} active` : "Filters",
+  activeCount.value > 0 ? `${props.title}, ${activeCount.value} active` : props.title,
 )
 
 const hasSelection = computed(() => activeCount.value > 0)
@@ -66,9 +68,9 @@ function onClear(): void {
 </script>
 
 <template>
-  <section v-if="resolved === 'inline'" class="ix-facets" aria-label="Filters">
+  <section v-if="resolved === 'inline'" class="ix-facets" :aria-label="title">
     <header class="ix-facets-header">
-      <h2 class="ix-panel-title">Filters</h2>
+      <h2 class="ix-panel-title">{{ title }}</h2>
       <button v-if="hasSelection" type="button" class="ix-facets-clear" @click="onClear">Clear</button>
       <span v-else class="ix-facets-hint">F to build</span>
     </header>
@@ -89,11 +91,11 @@ function onClear(): void {
       <PopoverTrigger as-child>
         <button type="button" class="ix-facets-trigger" :aria-label="triggerLabel" :aria-expanded="open">
           <Filter :size="14" :stroke-width="1.75" aria-hidden="true" />
-          <span>Filters</span>
+          <span>{{ title }}</span>
           <span v-if="activeCount > 0" class="ix-facets-count">{{ activeCount }}</span>
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" :side-offset="6" class="ix-facets-popover" aria-label="Filters">
+      <PopoverContent align="start" :side-offset="6" class="ix-facets-popover" :aria-label="title">
         <IxFacetBody
           :facets="facets"
           :local-count="localCount"
@@ -116,11 +118,11 @@ function onClear(): void {
       <Sheet :open="open" @update:open="open = $event">
         <SheetContent side="bottom" class="ix-facets-sheet" :show-close-button="false">
           <SheetHeader class="ix-facets-sheet-header">
-            <SheetTitle class="ix-panel-title">Filters</SheetTitle>
+            <SheetTitle class="ix-panel-title">{{ title }}</SheetTitle>
             <button
               type="button"
               class="ix-facets-sheet-close"
-              aria-label="Close filters"
+              :aria-label="`Close ${title.toLowerCase()}`"
               @click="open = false"
             >
               <X :size="16" :stroke-width="1.75" aria-hidden="true" />

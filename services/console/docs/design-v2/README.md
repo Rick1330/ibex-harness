@@ -3,6 +3,7 @@
 This folder is everything OpenCode needs to rebuild the console UI to match the design, in the repo's own stack.
 
 ## What's in here
+
 | File | Purpose |
 |---|---|
 | `tokens.css` | The design's exact colour tokens (dark + light), ready to paste into `services/console/app/assets/css/main.css` |
