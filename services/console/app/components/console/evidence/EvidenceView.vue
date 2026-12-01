@@ -270,7 +270,13 @@ const shortcutGroups = [
       </template>
     </ConsolePageHeader>
 
-    <IxTabs :tabs="tabs" :model-value="state.tab" label="Evidence views" @update:model-value="update({ tab: $event as EvidenceViewState['tab'] })" />
+    <IxTabs
+      :tabs="tabs"
+      :model-value="state.tab"
+      label="Evidence views"
+      activation="manual"
+      @update:model-value="update({ tab: $event as EvidenceViewState['tab'] })"
+    />
 
     <template v-if="state.tab === 'coverage'">
       <IxVerdict

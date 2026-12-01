@@ -1,15 +1,22 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import { ChevronRight, Command, LogOut, Lock, Search } from "@lucide/vue"
+import {
+  ChevronRight,
+  Command,
+  Ellipsis,
+  Lock,
+  LogOut,
+  PanelLeft,
+  Search,
+} from "@lucide/vue"
+import { PopoverContent, PopoverRoot, PopoverTrigger } from "reka-ui"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { SidebarTrigger } from "@/components/ui/sidebar"
 import { breadcrumbFor } from "@/lib/navigation"
 import { formatUtc } from "@/lib/format"
 import { useConsoleChrome } from "@/composables/useConsoleChrome"
@@ -20,11 +27,20 @@ import ContentModeControl from "@/components/console/shell/ContentModeControl.vu
 import LiveTailControl from "@/components/console/shell/LiveTailControl.vue"
 
 /**
- * Top bar, 52px (board 02 `.top`, spec §4).
+ * Top bar, 52px (board 02 `.top`, spec §4; board 94 for the narrow drawings).
  *
- * Left: sidebar trigger and `Group › Page [› Object] [› Tab]` breadcrumbs.
+ * Left: the navigation control and `Group › Page [› Object] [› Tab]` breadcrumbs.
  * Right: the ⌘K search field (340px), the capture-policy chip, the time range, the
  * live tail, the theme control and the org/role chip.
+ *
+ * Board 94 changes two things:
+ *
+ * - below 1280 the sidebar is an overlay, so this bar owns the only control that
+ *   opens it. From 1280 up the sidebar is always on screen (a rail at 1280), so
+ *   the control is not rendered at all rather than rendered and disabled;
+ * - below 640 the action cluster collapses into one overflow menu. Nothing is
+ *   dropped: the menu carries the same controls, and the org menu (identity and
+ *   sign-out) stays separate because it is not an action on the page.
  */
 const route = useRoute()
 const config = useRuntimeConfig()
@@ -33,6 +49,8 @@ const contextState = useOperatorContext()
 const context = computed(() => contextState.data.value ?? null)
 const chrome = useConsoleChrome()
 const record = useBreadcrumbRecord()
+const navOpen = useState("console-nav-open", () => false)
+const controlsOpen = ref(false)
 
 /**
  * The crumb names a record when the page published a label for exactly this id.
@@ -45,7 +63,9 @@ const crumb = computed(() => {
   const label = base.objectIsId ? record.labelFor(base.object) : null
   return label ? { ...base, object: label, objectIsId: false } : base
 })
-const orgInitial = computed(() => (context.value?.org_name ?? "I").slice(0, 1).toUpperCase())
+const orgInitial = computed(() =>
+  (context.value?.org_name ?? "I").slice(0, 1).toUpperCase(),
+)
 
 function openCommand(): void {
   commandMenu.value?.open()
@@ -67,11 +87,26 @@ const range = computed({
 
 <template>
   <header class="ix-top-bar">
-    <SidebarTrigger class="ix-top-bar-button" />
+    <div class="compact:hidden">
+      <button
+        type="button"
+        class="ix-top-bar-button"
+        aria-label="Toggle Sidebar"
+        aria-haspopup="dialog"
+        @click="navOpen = true"
+      >
+        <PanelLeft :size="18" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+    </div>
+
     <nav class="ix-crumbs" aria-label="Breadcrumb">
       <ol class="ix-crumbs-list">
         <li class="ix-crumb-group">{{ crumb.group }}</li>
         <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+        <template v-if="crumb.parent">
+          <li class="ix-crumb-page">{{ crumb.parent }}</li>
+          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+        </template>
         <li class="ix-crumb-page">{{ crumb.label }}</li>
         <template v-if="crumb.object">
           <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
@@ -85,47 +120,41 @@ const range = computed({
     </nav>
 
     <div class="ix-top-bar-actions">
-      <button
-        type="button"
-        class="ix-command-field"
-        aria-label="Search pages and surfaces"
-        @click="openCommand"
-      >
-        <Search :size="15" :stroke-width="1.75" aria-hidden="true" />
-        <span class="truncate">Search, filter or jump</span>
-        <kbd class="ix-kbd">
-          <Command :size="11" :stroke-width="1.9" aria-hidden="true" />K
-        </kbd>
-      </button>
+      <div class="hidden phone:block">
+        <button type="button" class="ix-command-field" aria-label="Search pages and surfaces" @click="openCommand">
+          <Search :size="15" :stroke-width="1.75" aria-hidden="true" />
+          <span class="truncate">Search, filter or jump</span>
+          <kbd class="ix-kbd"><Command :size="11" :stroke-width="1.9" aria-hidden="true" />K</kbd>
+        </button>
+      </div>
 
-      <button
-        type="button"
-        class="ix-top-bar-button md:!hidden"
-        aria-label="Search pages and surfaces"
-        @click="openCommand"
-      >
-        <Search :size="17" :stroke-width="1.75" aria-hidden="true" />
-      </button>
+      <div class="phone:hidden">
+        <button type="button" class="ix-top-bar-button" aria-label="Search pages and surfaces" @click="openCommand">
+          <Search :size="17" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </div>
 
-      <div class="hidden 2xl:block">
+      <div class="hidden wide:block">
         <ContentModeControl />
       </div>
 
-      <div class="hidden lg:block">
+      <div class="hidden compact:block">
         <IxTimeRange v-model="range" />
       </div>
 
-      <div class="hidden lg:block">
+      <div class="hidden compact:block">
         <LiveTailControl />
       </div>
 
-      <ThemeToggle />
+      <div class="max-phone:hidden">
+        <ThemeToggle />
+      </div>
 
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <button type="button" class="ix-org-chip" aria-label="Session and organization menu">
             <span class="ix-org-avatar">{{ orgInitial }}</span>
-            <span class="hidden min-w-0 flex-col text-left xl:flex">
+            <span class="hidden min-w-0 flex-col text-left wide:flex">
               <span class="block max-w-40 truncate text-[0.8125rem] font-medium leading-4">
                 {{ context?.org_name ?? "Organization" }}
               </span>
@@ -133,36 +162,42 @@ const range = computed({
             </span>
           </button>
         </DropdownMenuTrigger>
+        <!--
+          A `menu` may only own `menuitem`s, separators and groups: the identity
+          and read-only facts are one disabled item rather than loose `div`s, so
+          the menu is valid ARIA and the facts are still announced in order.
+        -->
         <DropdownMenuContent align="end" class="w-72 p-1.5">
-          <DropdownMenuLabel class="px-2 py-1.5">
+          <DropdownMenuItem
+            disabled
+            class="pointer-events-none flex-col items-stretch gap-0 px-2 py-1.5 focus:bg-transparent"
+          >
             <span class="block text-xs font-semibold text-fg-1">{{ context?.org_name ?? "Organization context" }}</span>
             <span class="mt-0.5 block font-mono text-2xs font-normal text-fg-3">
               {{ context?.org_slug ?? "no verified context" }}
             </span>
-          </DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          <dl v-if="context" class="space-y-1.5 px-2 py-1.5 text-xs">
-            <div class="flex items-center justify-between gap-3">
-              <dt class="text-fg-3">Role</dt>
-              <dd class="capitalize text-fg-1">{{ context.role ?? "—" }}</dd>
-            </div>
-            <div class="flex items-center justify-between gap-3">
-              <dt class="text-fg-3">Status</dt>
-              <dd class="capitalize text-fg-1">{{ context.org_status }}</dd>
-            </div>
-            <div class="flex items-center justify-between gap-3">
-              <dt class="text-fg-3">Verified</dt>
-              <dd class="font-mono text-2xs text-fg-1">{{ formatUtc(context.observed_at) }}</dd>
-            </div>
-          </dl>
-          <div v-else class="px-2 py-2 text-xs leading-4 text-fg-2">
-            Organization context is unavailable. No identity is inferred from the URL.
-          </div>
-          <DropdownMenuSeparator />
-          <div class="flex items-center gap-2 px-2 py-1.5 text-xs text-fg-3">
-            <Lock :size="15" :stroke-width="1.75" aria-hidden="true" />
-            Read-only session · {{ config.public.ibexEnv }}
-          </div>
+            <dl v-if="context" class="mt-1.5 space-y-1.5 text-xs">
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-fg-3">Role</dt>
+                <dd class="capitalize text-fg-1">{{ context.role ?? "—" }}</dd>
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-fg-3">Status</dt>
+                <dd class="capitalize text-fg-1">{{ context.org_status }}</dd>
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-fg-3">Verified</dt>
+                <dd class="font-mono text-2xs text-fg-1">{{ formatUtc(context.observed_at) }}</dd>
+              </div>
+            </dl>
+            <span v-else class="mt-1.5 block text-xs leading-4 font-normal text-fg-2">
+              Organization context is unavailable. No identity is inferred from the URL.
+            </span>
+            <span class="mt-1.5 flex items-center gap-2 text-xs font-normal text-fg-3">
+              <Lock :size="15" :stroke-width="1.75" aria-hidden="true" />
+              Read-only session · {{ config.public.ibexEnv }}
+            </span>
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem as-child>
             <button type="button" class="flex w-full items-center gap-2" @click="signOut">
@@ -172,12 +207,39 @@ const range = computed({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <!--
+        Board 94 "390": the action cluster collapses into one control. It is a
+        popover, not a menu: these are display controls (a segmented control, a
+        switch, a select), and a `menu` may only own `menuitem`s.
+      -->
+      <div class="phone:hidden">
+        <PopoverRoot v-model:open="controlsOpen">
+          <PopoverTrigger as-child>
+            <button type="button" class="ix-top-bar-button" aria-label="More console controls">
+              <Ellipsis :size="18" :stroke-width="1.75" aria-hidden="true" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="end" :side-offset="6" class="ix-controls-popover" aria-label="Console display controls">
+            <p class="ix-controls-label">Display</p>
+            <div class="space-y-2">
+              <ContentModeControl />
+              <LiveTailControl />
+              <ThemeToggle />
+            </div>
+            <div class="ix-controls-rule">
+              <p class="ix-controls-label">Range</p>
+              <IxTimeRange v-model="range" />
+            </div>
+          </PopoverContent>
+        </PopoverRoot>
+      </div>
     </div>
     <CommandMenu ref="commandMenu" />
   </header>
 </template>
 
-<style scoped>
+<style scoped><template>
 .ix-top-bar {
   position: sticky;
   top: 0;
@@ -188,7 +250,7 @@ const range = computed({
   align-items: center;
   gap: 0.625rem;
   border-bottom: 1px solid var(--ix-line-subtle);
-  padding: 0 1.5rem;
+  padding: 0 var(--ix-top-bar-gutter);
   background: var(--ix-canvas);
 }
 
@@ -210,7 +272,9 @@ const range = computed({
   justify-content: center;
   border-radius: 8px;
   color: var(--ix-fg-3);
-  transition: color 120ms ease, background-color 120ms ease;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
 .ix-top-bar-button:hover {
@@ -283,7 +347,9 @@ const range = computed({
   background: var(--ix-surface);
   font-size: 0.84375rem;
   color: var(--ix-fg-3);
-  transition: border-color 120ms ease, color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .ix-command-field:hover {
@@ -314,7 +380,9 @@ const range = computed({
   border: 1px solid var(--ix-line);
   border-radius: 9px;
   padding: 0 0.5rem 0 0.3125rem;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 .ix-org-chip:hover {
@@ -335,15 +403,5 @@ const range = computed({
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--ix-fg-1);
-}
-
-@media (max-width: 767px) {
-  .ix-top-bar {
-    padding: 0 0.75rem;
-  }
-
-  .ix-command-field {
-    display: none;
-  }
 }
 </style>

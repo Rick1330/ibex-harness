@@ -163,7 +163,7 @@ const tabs = computed(() =>
           <LiveMemoryStatusPill :status="memory.status" />
           <span class="inline-flex items-center gap-1.5 text-xs text-fg-2">
             <span
-              class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-accent"
+              class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-info-ink"
               aria-hidden="true"
             >{{ initial }}</span>
             <NuxtLink

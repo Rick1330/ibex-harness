@@ -21,6 +21,14 @@ import { toTokens, type QueryState } from "@/lib/query"
 const props = defineProps<{
   state: QueryState
   filtersOpen: boolean
+  /**
+   * The id of the panel this toggle controls.
+   *
+   * Required, not defaulted: the id must be the one the panel on *this* page
+   * renders, and a default would silently point an agent tab at the organization
+   * index's panel. See `app/lib/filter-panels.ts`.
+   */
+  panelId: string
   /** The free-text clause, mirrored from the URL. */
   searchText: string
   /** Board-specific prompt; the Sessions index keeps its own default. */
@@ -166,7 +174,7 @@ defineExpose({ focus })
         class="inline-flex h-6 items-center gap-1.5 rounded border px-2 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         :class="filtersOpen ? 'border-accent bg-accent-tint text-fg-1' : 'border-line bg-raised text-fg-2 hover:text-fg-1'"
         :aria-expanded="filtersOpen"
-        :aria-controls="filtersOpen ? 'session-filters' : undefined"
+        :aria-controls="filtersOpen ? panelId : undefined"
         @click="emit('toggle-filters')"
       >
         <Filter :size="12" :stroke-width="2" aria-hidden="true" />

@@ -73,7 +73,7 @@ async function onKeydown(event: KeyboardEvent): Promise<void> {
       <span>{{ tab.label }}</span>
       <span
         v-if="tab.count !== undefined"
-        class="font-mono text-xs tabular-nums text-fg-off"
+        class="font-mono text-xs tabular-nums text-fg-3"
         aria-hidden="true"
       >{{ tab.count }}</span>
     </NuxtLink>

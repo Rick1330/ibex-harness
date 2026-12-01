@@ -15,6 +15,7 @@ describe("breadcrumb page and object", () => {
   it("keeps the frozen top-level labels", () => {
     expect(breadcrumbFor("/")).toEqual({
       group: "Lifecycle",
+      parent: null,
       label: "Overview",
       object: null,
       objectIsId: true,
@@ -27,6 +28,7 @@ describe("breadcrumb page and object", () => {
     expect(breadcrumbFor("/agents").label).toBe("Agents")
     expect(breadcrumbFor("/coverage")).toEqual({
       group: "Operate",
+      parent: null,
       label: "Data coverage",
       object: null,
       objectIsId: true,
@@ -58,24 +60,42 @@ describe("breadcrumb page and object", () => {
     expect(breadcrumbFor("/agents/support-concierge/configuration").tab).toBe("Configuration")
   })
 
-  it("promotes a page-level child route to the page label", () => {
+  it("keeps the surface above a page-level child route", () => {
+    // Board 35: `Lifecycle › Evidence › Deliveries`. The child page is added
+    // *under* the surface; replacing the surface with it dropped the level that
+    // says where the page belongs.
     expect(breadcrumbFor("/evidence/deliveries")).toEqual({
       group: "Lifecycle",
+      parent: "Evidence",
       label: "Deliveries",
       object: null,
       objectIsId: true,
       tab: null,
     })
+    expect(breadcrumbFor("/evidence/audit").parent).toBe("Evidence")
     expect(breadcrumbFor("/evidence/audit").label).toBe("Audit log")
+    expect(breadcrumbFor("/audit/integrity").parent).toBe("Audit log")
     expect(breadcrumbFor("/audit/integrity").label).toBe("Integrity")
+    expect(breadcrumbFor("/drift/baselines").parent).toBe("Drift")
     expect(breadcrumbFor("/drift/baselines").label).toBe("Baselines")
+    expect(breadcrumbFor("/policies/compare").parent).toBe("Policies")
     expect(breadcrumbFor("/policies/compare").label).toBe("Compare snapshots")
   })
 
+  it("keeps a surface crumb parentless", () => {
+    // A surface is the top of its own path: a `parent` there would print the
+    // surface twice.
+    expect(breadcrumbFor("/evidence").parent).toBeNull()
+    expect(breadcrumbFor("/sessions").parent).toBeNull()
+    expect(breadcrumbFor("/").parent).toBeNull()
+  })
+
   it("keeps the record under a page-level child route", () => {
+    // Board 36: `Lifecycle › Evidence › Erasure › 7a31…`.
     const erasure = breadcrumbFor("/evidence/erasure/7a31c0de")
     expect(erasure.group).toBe("Lifecycle")
-    expect(erasure.label).toBe("Erasure receipt")
+    expect(erasure.parent).toBe("Evidence")
+    expect(erasure.label).toBe("Erasure")
     expect(erasure.object).toBe("7a31c0de")
     expect(erasure.objectIsId).toBe(true)
     expect(erasure.tab).toBeNull()
@@ -119,6 +139,7 @@ describe("breadcrumb degradation", () => {
   it("keeps the workspace fallback for a path no surface claims", () => {
     expect(breadcrumbFor("/not-a-surface")).toEqual({
       group: "Workspace",
+      parent: null,
       label: "Console",
       object: null,
       objectIsId: true,

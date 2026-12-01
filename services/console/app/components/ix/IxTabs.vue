@@ -6,8 +6,19 @@ import { nextTick, ref, useId } from "vue"
  * `IxTabs`: underline tabs with the ARIA tabs pattern (board 02 `.tabs`, spec §10).
  *
  * Roving tabindex: only the selected tab is in the tab order, ArrowLeft/Right
- * move and select, Home/End jump. `Tab` leaves the tab list for the panel, which
- * the page renders and labels with `tabId(value)`.
+ * move the tab stop, Home/End jump. `Tab` leaves the tab list for the panel,
+ * which the page renders and labels with `tabId(value)`.
+ *
+ * Two activation models, because a tab list is not always a view switch:
+ *
+ * - `automatic` (the default) selects the tab the arrow keys land on. Correct for
+ *   tabs that swap a panel on the same page, and what every list in this console
+ *   used before the Evidence tab that owns a route.
+ * - `manual` moves focus only; the reader activates with `Enter`/`Space`, which
+ *   the button element already does natively. Required when selecting a tab
+ *   navigates: the Evidence list's Delivery tab is `/evidence/deliveries`, so
+ *   automatic activation navigated on ArrowRight and the focused tab unmounted,
+ *   dropping focus to `<body>`.
  */
 export type IxTab = {
   value: string
@@ -22,16 +33,26 @@ const props = withDefaults(
     modelValue: string
     /** Accessible name of the tab list, e.g. "Session views". */
     label: string
+    /**
+     * `automatic` selects on arrow-key focus; `manual` requires Enter/Space.
+     * Use `manual` when selecting a tab navigates away from this component.
+     */
+    activation?: "automatic" | "manual"
   }>(),
-  {},
+  { activation: "automatic" },
 )
 
 const emit = defineEmits<{ "update:modelValue": [value: string] }>()
 
 const baseId = useId()
 const tablist = ref<HTMLElement | null>(null)
+/** The tab that holds the roving tab stop while focus is inside the list. */
+const focused = ref<string | null>(null)
 
 const tabId = (value: string): string => `${baseId}-tab-${value}`
+
+/** The selected tab, unless the keyboard has moved the tab stop elsewhere. */
+const tabStop = (value: string): number => ((focused.value ?? props.modelValue) === value ? 0 : -1)
 
 function select(value: string): void {
   if (value !== props.modelValue) emit("update:modelValue", value)
@@ -40,13 +61,24 @@ function select(value: string): void {
 async function focusTab(index: number): Promise<void> {
   const next = props.tabs[(index + props.tabs.length) % props.tabs.length]
   if (!next) return
-  select(next.value)
+  if (props.activation === "automatic") select(next.value)
+  focused.value = next.value
   await nextTick()
   tablist.value?.querySelector<HTMLElement>(`#${CSS.escape(tabId(next.value))}`)?.focus()
 }
 
+/**
+ * Leaving the list resets the tab stop, so coming back with `Tab` lands on the
+ * selected tab rather than the one the arrows happened to stop on last time.
+ */
+function onFocusOut(event: FocusEvent): void {
+  const next = event.relatedTarget
+  if (next instanceof Node && tablist.value?.contains(next)) return
+  focused.value = null
+}
+
 function onKeydown(event: KeyboardEvent): void {
-  const index = props.tabs.findIndex((tab) => tab.value === props.modelValue)
+  const index = props.tabs.findIndex((tab) => tab.value === (focused.value ?? props.modelValue))
   if (event.key === "ArrowRight") {
     event.preventDefault()
     void focusTab(index + 1)
@@ -64,7 +96,7 @@ function onKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div ref="tablist" class="ix-tabs" role="tablist" :aria-label="label" @keydown="onKeydown">
+  <div ref="tablist" class="ix-tabs" role="tablist" :aria-label="label" @keydown="onKeydown" @focusout="onFocusOut">
     <button
       v-for="tab in tabs"
       :id="tabId(tab.value)"
@@ -73,7 +105,7 @@ function onKeydown(event: KeyboardEvent): void {
       role="tab"
       class="ix-tab"
       :aria-selected="tab.value === modelValue"
-      :tabindex="tab.value === modelValue ? 0 : -1"
+      :tabindex="tabStop(tab.value)"
       :data-active="tab.value === modelValue ? 'true' : undefined"
       @click="select(tab.value)"
     >

@@ -176,7 +176,7 @@ function metaLine(turn: TranscriptTurn): string {
           class="flex items-start gap-3"
         >
           <span
-            class="mt-0.5 inline-flex size-[1.875rem] shrink-0 items-center justify-center rounded-lg bg-accent-tint text-accent"
+            class="mt-0.5 inline-flex size-[1.875rem] shrink-0 items-center justify-center rounded-lg bg-accent-tint text-info-ink"
             aria-hidden="true"
           >
             <Bot :size="16" :stroke-width="1.9" />

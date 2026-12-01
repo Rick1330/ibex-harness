@@ -110,7 +110,7 @@ const verdict = computed(() => {
   if (loading.value) return "Reading the agent inventory…"
   if (authStatus.value === 401) return "An operator session is required to read agents"
   if (authStatus.value === 403) return "This session cannot read the agent inventory"
-  if (failure.value) return "Agent inventory unavailable"
+  if (failure.value) return "Could not read agents"
   if (rows.value.length === 0) {
     if (emptyBecauseCursor.value) return "No agents on this page"
     return hasFilters.value ? "No agents match these filters" : "No agents in this organization yet"
@@ -382,7 +382,7 @@ function onRetry(): void {
         v-if="failure && !authStatus"
         tone="unavailable"
         eyebrow="Live operator read"
-        title="Agent inventory unavailable"
+        title="Could not read agents"
         :body="`${failureDetail} Showing nothing rather than old data. Your filters are kept.`"
       >
         <template #actions>
@@ -438,7 +438,7 @@ function onRetry(): void {
           </template>
         </IxVerdict>
 
-        <IxPanel v-else title="Agent inventory" :sub="SPARK_SUB" flush>
+        <IxPanel v-else title="Agents" :sub="SPARK_SUB" flush>
           <template #actions>
             <IxProposedChip subject="24 h series" />
           </template>

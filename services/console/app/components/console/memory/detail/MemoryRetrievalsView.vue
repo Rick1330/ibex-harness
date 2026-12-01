@@ -151,7 +151,11 @@ function clearFilters(): void {
           <IxProposedChip subject="retrieval list" />
         </template>
 
-        <div class="ix-scroll min-w-0 overflow-auto">
+        <!-- A scroll container is a tab stop of its own: without one, a keyboard
+             reader at 390 cannot reach the columns that overflow, and axe reports
+             `scrollable-region-focusable`. The table keeps its own semantics, so
+             the wrapper is a named region rather than a second table role. -->
+        <div class="ix-scroll min-w-0 overflow-auto" tabindex="0" role="region" aria-label="Retrievals table, scrollable">
           <table class="retrieval-table w-full min-w-[52rem] table-fixed border-separate border-spacing-0">
             <caption class="sr-only">
               Retrievals of this memory from the proposed retrieval contract. Session title and agent are not in that

@@ -37,8 +37,12 @@ const title = computed(() => {
 })
 
 function toneClass(tone: "same" | "added" | "removed"): string {
-  if (tone === "added") return "bg-diff-add-bg text-diff-add"
-  if (tone === "removed") return "bg-diff-remove-bg text-diff-remove"
+  // The ink tokens, not the status hue: `--ix-ok` / `--ix-crit` are tuned for
+  // contrast on `surface`, and on a 9% tint of themselves they measured 4.38:1
+  // and 4.48:1 in the light theme. The `*-ink` pair exists for exactly this
+  // (text on its own tint) and is asserted in `tests/token-contrast.test.ts`.
+  if (tone === "added") return "bg-diff-add-bg text-ok-ink"
+  if (tone === "removed") return "bg-diff-remove-bg text-crit-ink"
   return "text-fg-2"
 }
 </script>

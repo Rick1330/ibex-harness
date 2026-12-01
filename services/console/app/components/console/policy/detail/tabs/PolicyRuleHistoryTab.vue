@@ -47,7 +47,7 @@ function select(revision: number): void {
             :aria-current="entry.revision === selected ? 'true' : undefined"
             @click="select(entry.revision)"
           >
-            <span class="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full border" :class="entry.revision === selected ? 'border-accent/40 bg-accent-tint text-accent' : 'border-line-subtle bg-surface-1 text-fg-3'">
+            <span class="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full border" :class="entry.revision === selected ? 'border-accent/40 bg-accent-tint text-info-ink' : 'border-line-subtle bg-surface-1 text-fg-3'">
               <Check v-if="entry.revision === selected" :size="11" :stroke-width="2.4" aria-hidden="true" />
               <span v-else class="font-mono text-[0.5625rem]">{{ entry.revision }}</span>
             </span>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { Eye, RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxChip from "@/components/ix/IxChip.vue"
@@ -15,11 +15,13 @@ import SessionEmptyState from "@/components/console/session/list/SessionEmptySta
 import SessionFilterBar from "@/components/console/session/list/SessionFilterBar.vue"
 import SessionOverTimeChart from "@/components/console/session/list/SessionOverTimeChart.vue"
 import SessionPreviewPanel from "@/components/console/session/list/SessionPreviewPanel.vue"
+import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import { useCapturePolicy } from "@/composables/useCapturePolicy"
 import { useSurfaceData } from "@/lib/surface-data"
 import { applyOperatorResponse, useOperatorAgents } from "@/composables/useOperatorData"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { parseQuery, type QueryClause, type QueryState } from "@/lib/query"
+import { FILTER_PANEL_IDS } from "@/lib/filter-panels"
 import { agentFilterOptions, type SessionColumnId, type SessionSegment } from "@/lib/session-list"
 import {
   activeSavedView,
@@ -257,13 +259,11 @@ const selectedRowId = computed(() => {
 const selectedRow = computed(() => shownRows.value.find((row) => row.id === selectedRowId.value) ?? null)
 
 const previewOpen = ref(false)
-// Open where the design puts the panel (>= 1024px), closed where it would cover
-// the table (board 94). The server renders it open; the first client pass closes
-// it below the breakpoint so the toggle and `F` are real at every width.
+// Board 94: the facet panel decides its own container (inline at 1536, a
+// popover at 1280, a sheet below), so the page keeps the slot open at every
+// width. Closing it here would leave the sheet with no entry point on a phone,
+// where the toolbar toggle is the only other control.
 const filtersOpen = ref(true)
-onMounted(() => {
-  if (import.meta.client && window.innerWidth < 1024) filtersOpen.value = false
-})
 const columns = ref<SessionColumnId[]>(["extraction", "tokens"])
 
 const resultText = computed(() => {
@@ -271,13 +271,25 @@ const resultText = computed(() => {
   return `${formatGovernNumber(shownRows.value.length)} of ${formatGovernNumber(allRows.value.length)} match`
 })
 
-const coverage = computed(() => (loading.value ? "Reading live data" : `${allRows.value.length} rows in one cursor page`))
+/**
+ * Board 05: a count is a claim about a read that resolved.
+ *
+ * On a failed read the disclosure said "0 rows in one cursor page", which reads as
+ * "the page was read and held nothing" — the opposite of what happened. With no
+ * coverage sentence the disclosure makes no claim at all; the verdict above it
+ * says the read did not return.
+ */
+const coverage = computed(() => {
+  if (loading.value) return "Reading live data"
+  if (unavailable.value || authStatus.value !== null) return ""
+  return `${allRows.value.length} rows in one cursor page`
+})
 
 const verdict = computed(() => {
   if (loading.value) return "Reading the session index…"
   if (authStatus.value === 401) return "An operator session is required to read sessions"
   if (authStatus.value === 403) return "This session cannot read the session index"
-  if (unavailable.value) return "Session index unavailable"
+  if (unavailable.value) return "Could not read sessions"
   return `${shownRows.value.length} of ${allRows.value.length} sessions on this page shown`
 })
 
@@ -504,6 +516,7 @@ function openSelected(): void {
 
 function onTableSelect(id: string): void {
   selectedId.value = id
+  previewOpen.value = true
 }
 
 function refresh(): void {
@@ -573,6 +586,7 @@ function copyRequestId(): void {
         ref="searchBar"
         :state="state.query"
         :filters-open="filtersOpen && !unavailable"
+        :panel-id="FILTER_PANEL_IDS.sessions"
         :search-text="searchTextOf(state.query)"
         @search="onSearch"
         @submit="onSubmit"
@@ -587,7 +601,7 @@ function copyRequestId(): void {
         v-if="unavailable"
         tone="unavailable"
         eyebrow="Live operator read"
-        title="Session index unavailable"
+        title="Could not read sessions"
         :body="`${failureDetail} Showing nothing rather than old data. Your filters are kept.`"
         :meta="meta"
       >
@@ -665,8 +679,8 @@ function copyRequestId(): void {
         class="grid min-w-0 gap-4"
         :class="
           filtersOpen
-            ? 'lg:grid-cols-[270px_minmax(0,1fr)] 2xl:grid-cols-[270px_minmax(0,1fr)_470px]'
-            : 'lg:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-[minmax(0,1fr)_470px]'
+            ? 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[270px_minmax(0,1fr)_470px]'
+            : 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[minmax(0,1fr)_470px]'
         "
       >
         <div v-if="filtersOpen" class="min-w-0">
@@ -687,7 +701,7 @@ function copyRequestId(): void {
           />
         </div>
 
-        <IxPanel title="Session index" :sub="resultText" flush class="min-w-0">
+        <IxPanel title="Sessions" :sub="resultText" flush class="min-w-0">
           <template #actions>
             <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
               <span class="sr-only">Sort</span>
@@ -707,9 +721,8 @@ function copyRequestId(): void {
             <button
               type="button"
               class="ix-button-secondary inline-flex h-7 items-center gap-1.5 px-2 text-xs 2xl:hidden"
-              :aria-expanded="previewOpen"
-              aria-controls="session-preview"
-              @click="previewOpen = !previewOpen"
+              aria-haspopup="dialog"
+              @click="previewOpen = true"
             >
               <Eye :size="13" :stroke-width="2" aria-hidden="true" />
               Preview
@@ -772,15 +785,9 @@ function copyRequestId(): void {
           </div>
         </IxPanel>
 
-        <IxPanel
-          id="session-preview"
-          title="Preview"
-          sub="j / k to move · Enter to open"
-          class="min-w-0"
-          :class="previewOpen ? 'col-span-full block 2xl:col-span-1' : 'hidden 2xl:block'"
-        >
+        <PreviewDock v-model:open="previewOpen" title="Preview" sub="j / k to move · Enter to open">
           <SessionPreviewPanel :row="selectedRow" :return-to="returnTo" />
-        </IxPanel>
+        </PreviewDock>
       </div>
 
       <p class="sr-only" aria-live="polite">

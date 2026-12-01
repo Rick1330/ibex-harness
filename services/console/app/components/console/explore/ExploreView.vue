@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { Eye, RefreshCw } from "@lucide/vue"
 import type { LiveExploreQuery } from "~~/shared/operator/explore-query"
 import type { PublicOperatorTraceList } from "~~/shared/operator/public"
@@ -15,6 +15,7 @@ import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
 import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import ExploreColumnsMenu from "./ExploreColumnsMenu.vue"
 import ExplorePreviewPanel from "./ExplorePreviewPanel.vue"
+import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import ExploreRunTable from "./ExploreRunTable.vue"
 import RunSeriesChart from "./RunSeriesChart.vue"
 import { useConsoleDemo } from "@/composables/useConsoleDemo"
@@ -347,11 +348,10 @@ const selectedRowId = computed(() => {
 })
 const selectedRow = computed(() => shown.value.find((row) => row.id === selectedRowId.value) ?? null)
 
+// Board 94: the facet panel owns its container, so the slot stays open at every
+// width; the toolbar toggle still hides it.
 const filtersOpen = ref(true)
 const previewOpen = ref(false)
-onMounted(() => {
-  if (import.meta.client && window.innerWidth < 1024) filtersOpen.value = false
-})
 
 const columns = ref<ExploreColumnId[]>(["model", "recall", "tools"])
 
@@ -631,8 +631,8 @@ const shortcutGroups = [
         class="grid min-w-0 gap-4"
         :class="
           filtersOpen
-            ? 'xl:grid-cols-[280px_minmax(0,1fr)] 2xl:grid-cols-[280px_minmax(0,1fr)_560px]'
-            : '2xl:grid-cols-[minmax(0,1fr)_560px]'
+            ? 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[280px_minmax(0,1fr)_560px]'
+            : 'grid-cols-[minmax(0,1fr)] wide:grid-cols-[minmax(0,1fr)_560px]'
         "
       >
         <IxFacetPanel
@@ -670,9 +670,8 @@ const shortcutGroups = [
             <button
               type="button"
               class="ix-button-secondary inline-flex h-7 items-center gap-1.5 px-2 text-xs 2xl:hidden"
-              :aria-expanded="previewOpen"
-              aria-controls="run-preview"
-              @click="previewOpen = !previewOpen"
+              aria-haspopup="dialog"
+              @click="previewOpen = true"
             >
               <Eye :size="13" :stroke-width="2" aria-hidden="true" />
               Preview
@@ -698,7 +697,7 @@ const shortcutGroups = [
               :loading="loading"
               :columns="columns"
               :selected-id="selectedRowId"
-              @select="selectedId = $event"
+              @select="(id) => { selectedId = id; previewOpen = true }"
               @open="openSelected"
             />
 
@@ -771,15 +770,9 @@ const shortcutGroups = [
           </div>
         </IxPanel>
 
-        <IxPanel
-          id="run-preview"
-          title="Preview"
-          sub="j / k to move · Enter to open"
-          class="min-w-0"
-          :class="previewOpen ? 'col-span-full block 2xl:col-span-1' : 'hidden 2xl:block'"
-        >
+        <PreviewDock v-model:open="previewOpen" title="Preview" sub="j / k to move · Enter to open">
           <ExplorePreviewPanel :row="selectedRow" :return-to="returnTo" />
-        </IxPanel>
+        </PreviewDock>
       </div>
 
       <p class="text-[0.6875rem] leading-4 text-fg-3">
