@@ -6,6 +6,22 @@ the build therefore inherits**, so that a base refresh is a reviewable change in
 This is a record, not a policy. `DEPENDENCIES.md` §10 states which images are preferred; where the two disagree, this
 file describes what actually ships and the disagreement is a defect to fix, not a choice to make.
 
+## Security patches are applied at build time
+
+Every runtime stage that installs Debian or Alpine packages now runs an upgrade of the
+packages the base already carries (`apt-get upgrade --no-install-recommends` /
+`apk upgrade --no-cache`). It installs nothing new and adds no repository.
+
+This supersedes the earlier note that a digest refresh alone carries the fixes. On
+2026-12-01 the newest published `python:3.12-slim-bookworm` and `node:22-bookworm-slim`
+digests still shipped `libpam-modules 1.5.2-6+deb12u2` and `libzstd1 1.5.4+dfsg2-5`, while
+`bookworm-security` already carried `+deb12u3` and `+deb12u1`. Refreshing the digest changed
+nothing; the build-time upgrade moved both, and a scan of the rebuilt image with
+`--ignore-unfixed --severity HIGH,CRITICAL` reports no remaining fixable finding.
+
+Consequence: the image scan no longer measures how fresh the digest is. It measures the
+package set, and a base refresh is still required for kernel-level or toolchain changes.
+
 ## Scope and provenance
 
 - **13 Dockerfiles, 33 `FROM` lines, 8 distinct images**, counted from the tree with the command in

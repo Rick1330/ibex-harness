@@ -1,81 +1,59 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue"
-import { ArrowLeft, ArrowUpRight, Download } from "@lucide/vue"
+import { computed } from "vue"
+import { ArrowLeft, Copy } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
-import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
-import GovernIdChip from "@/components/console/govern/primitives/GovernIdChip.vue"
-import { useConsoleDemo } from "@/composables/useConsoleDemo"
-import { demoTraceDetail } from "@/lib/console-demo"
-import GovernLockedAction from "@/components/console/govern/primitives/GovernLockedAction.vue"
-import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
+import IxBadge from "@/components/ix/IxBadge.vue"
+import IxChip from "@/components/ix/IxChip.vue"
+import IxKpi from "@/components/ix/IxKpi.vue"
+import IxKpiRow from "@/components/ix/IxKpiRow.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
-import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
-import IxTierMark from "@/components/console/IxTierMark.vue"
-import ExploreRunAssemblyPanel from "@/components/console/explore/run/ExploreRunAssemblyPanel.vue"
-import ExploreRunEvidencePanel from "@/components/console/explore/run/ExploreRunEvidencePanel.vue"
-import ExploreRunOverviewPanel from "@/components/console/explore/run/ExploreRunOverviewPanel.vue"
+import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
+import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import ExploreRunRawPanel from "@/components/console/explore/run/ExploreRunRawPanel.vue"
-import ExploreRunTimeline from "@/components/console/explore/run/ExploreRunTimeline.vue"
-import ExploreRunToolsPanel from "@/components/console/explore/run/ExploreRunToolsPanel.vue"
+import RunEvidencePanel from "@/components/console/explore/run/RunEvidencePanel.vue"
+import RunRecallPanel from "@/components/console/explore/run/RunRecallPanel.vue"
+import RunRelatedPanel from "@/components/console/explore/run/RunRelatedPanel.vue"
+import RunWaterfallPanel from "@/components/console/explore/run/RunWaterfallPanel.vue"
+import { useConsoleDemo } from "@/composables/useConsoleDemo"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { formatGovernStampMillis } from "@/lib/govern-format"
-import { tierForTrace } from "@/lib/certification"
+import { demoTraceDetail } from "@/lib/console-demo"
 import { safeExploreReturn } from "@/lib/return-to"
-import {
-  EXPLORE_RUN_TABS,
-  EXPLORE_RUN_TAB_LABELS,
-  exploreRunHref,
-  parseExploreRunQuery,
-  type ExploreRunState,
-  type ExploreRunTab,
-} from "@/lib/govern-query"
+import { formatGovernStampMillis } from "@/lib/govern-format"
+import { operatorFailureDetail } from "@/lib/operator-error"
 import {
   COMPLETENESS_LABELS,
   EXPLORE_RUN_NOTES,
   EXPLORE_TRACE_DETAIL_CONTRACT,
   PUBLICATION_LABELS,
   TRACE_STATUS_LABELS,
-  completenessClass,
-  publicationClass,
+  runKpis,
+  type RunKpi,
 } from "@/lib/explore-view"
 
+/**
+ * Run detail (board 13).
+ *
+ * One live read: `operator.trace-detail.v1`. Every figure, span, candidate and
+ * section state on the page comes from that payload. The sections it names as
+ * unavailable are the contract's own statement, and they render as "not exposed"
+ * with the contract path rather than being filled from a proposed shape.
+ *
+ * The tabs inside "Evidence by section" are the panel's own sections — the page
+ * itself has no tab bar, because the design puts the record on one screen.
+ */
 const route = useRoute()
 const runId = computed(() => String(route.params.runId ?? ""))
 const returnTo = computed(() => safeExploreReturn(route.query.return))
 
-// Keyed on the id alone: a new run must re-read rather than re-label the previous payload,
-// while a tab or lens change only rewrites the query.
+// Keyed on the id alone: a new run must re-read rather than re-label the previous payload.
 definePageMeta({ key: (pageRoute) => String(pageRoute.params.runId ?? "") })
 
 const detailState = useTraceDetail(runId.value)
 const demo = useConsoleDemo()
-const demoActive = computed(() => demo.value && !detailState.data.value && Boolean(demoTraceDetail(runId.value)))
-const detail = computed(() => detailState.data.value ?? (demoActive.value ? demoTraceDetail(runId.value) : null))
-
-const state = ref<ExploreRunState>(parseExploreRunQuery(route.query))
-
-watch(
-  () => route.query,
-  () => {
-    if (!route.path.startsWith("/explore/r/")) return
-    state.value = parseExploreRunQuery(route.query)
-  },
-)
-
-function update(next: ExploreRunState): void {
-  state.value = next
-  if (!import.meta.client) return
-  void navigateTo(exploreRunHref(runId.value, next, returnTo.value), { replace: true })
-}
-
-function goTab(tab: ExploreRunTab): void {
-  update({ ...state.value, tab })
-}
-
-useHead(() => ({
-  title: `${detail.value?.run_id ?? runId.value} · Run detail · IBEX Console`,
-}))
+const demoDetail = computed(() => (demo.value ? demoTraceDetail(runId.value) : null))
+const demoActive = computed(() => demo.value && !detailState.data.value && Boolean(demoDetail.value))
+const detail = computed(() => detailState.data.value ?? (demoActive.value ? demoDetail.value : null))
 
 const errorStatus = computed(() => {
   const status = (detailState.error.value as { statusCode?: number } | null)?.statusCode
@@ -84,119 +62,104 @@ const errorStatus = computed(() => {
 const authIssue = computed(() => !demoActive.value && (errorStatus.value === 401 || errorStatus.value === 403))
 const notFound = computed(() => errorStatus.value === 404)
 const reading = computed(() => detail.value === null && !detailState.error.value)
+const failed = computed(() => !demoActive.value && Boolean(detailState.error.value))
 
-const headerState = computed<"live" | "partial" | "illustrative">(() => (demoActive.value ? "illustrative" : detail.value ? "live" : "partial"))
-const tier = computed(() => (detail.value ? tierForTrace(detail.value) : null))
+const kpis = computed(() => (detail.value ? runKpis(detail.value) : []))
 
-const tabs = EXPLORE_RUN_TABS.map((id) => ({ id, label: EXPLORE_RUN_TAB_LABELS[id] }))
+/** The board's small delta line under each run figure, where the payload carries one. */
+function kpiDelta(kpi: RunKpi): string | undefined {
+  if (kpi.id === "duration") return kpi.value === "Not recorded" ? undefined : detail.value?.error_code ?? undefined
+  if (kpi.id === "recalled") return kpi.detail.split(" · ")[0]
+  if (kpi.id === "tools") return kpi.detail
+  if (kpi.id === "evidence") return kpi.detail
+  return undefined
+}
 
-const badges = computed<Record<string, string>>(() => {
-  const value = detail.value
-  if (!value) return {}
-  const counts: Record<string, string> = {}
-  if (value.spans.length) counts.timeline = String(value.spans.length)
-  if (value.candidates.length) counts.assembly = String(value.candidates.length)
-  if (value.tools.length) counts.tools = String(value.tools.length)
-  return counts
-})
+const headerState = computed<"live" | "partial" | "illustrative">(() =>
+  demoActive.value ? "illustrative" : detail.value ? "live" : "partial",
+)
 
-const statusLine = computed(() => {
+const verdict = computed(() => {
   if (authIssue.value) {
     return {
-      tone: "warning" as const,
-      text: "Operator session required. Run evidence is read with your session and nothing is substituted for it.",
+      tone: "unavailable" as const,
+      title: "Operator session required",
+      body: "Run evidence is read with your session. No preview record is substituted for a refused read.",
+      signIn: true,
     }
   }
-  if (detailState.error.value && !demoActive.value) {
+  if (failed.value) {
     return {
-      tone: "warning" as const,
-      text: "Run evidence unavailable. The run may not exist in this organization, may have expired under retention, or the upstream read failed.",
+      tone: "unavailable" as const,
+      title: "Run evidence unavailable",
+      body: `${notFound.value ? "The run is not in this organization, so it is reported the same way another tenant's run would be." : operatorFailureDetail(detailState.error.value)} Nothing here is reconstructed from the list row that linked to it.`,
+      signIn: false,
     }
   }
+  return null
+})
+
+const eyebrowState = computed(() => {
   const value = detail.value
-  if (!value) return { tone: "muted" as const, text: "Reading run evidence for your organization." }
-  const missing = value.unavailable_sections.length
-  const parts = [
-    TRACE_STATUS_LABELS[value.status],
-    `${COMPLETENESS_LABELS[value.evidence.completeness].toLowerCase()} record`,
-    PUBLICATION_LABELS[value.evidence.publication_state].toLowerCase(),
-  ]
+  if (!value) return null
   return {
-    tone: value.status === "error" ? ("warning" as const) : ("ok" as const),
-    text: `${parts.join(" · ")}${value.error_code ? ` · ${value.error_code}` : ""}. ${
-      missing
-        ? `${missing} section${missing === 1 ? " is" : "s are"} explicitly unrecorded.`
-        : "No section is marked unrecorded."
-    }`,
+    status: TRACE_STATUS_LABELS[value.status],
+    completeness: COMPLETENESS_LABELS[value.evidence.completeness],
+    publication: PUBLICATION_LABELS[value.evidence.publication_state],
+    missing: value.unavailable_sections.length,
   }
 })
 
-
-const verdictTone = computed(() => {
-  if (statusLine.value.tone === "ok") return "healthy" as const
-  if (statusLine.value.tone === "warning") return "attention" as const
-  return "unknown" as const
-})
-function copyCurrentLink(): void {
+function copyLink(): void {
   if (!import.meta.client) return
-  void navigator.clipboard.writeText(
-    `${window.location.origin}${exploreRunHref(runId.value, state.value, returnTo.value)}`,
-  )
+  void navigator.clipboard.writeText(`${window.location.origin}${route.fullPath}`)
+}
+
+function copyRunId(): void {
+  if (!import.meta.client) return
+  void navigator.clipboard.writeText(runId.value)
+}
+
+function backToList(): void {
+  void navigateTo(returnTo.value)
 }
 
 const { helpOpen } = useGovernShortcuts({
-  onEscape: () => goTab("overview"),
-  keys: {
-    y: copyCurrentLink,
-    "1": () => goTab("overview"),
-    "2": () => goTab("timeline"),
-    "3": () => goTab("evidence"),
-    "4": () => goTab("assembly"),
-    "5": () => goTab("tools"),
-    "6": () => goTab("raw"),
-  },
+  keys: { y: copyLink },
 })
 
 const shortcutGroups = [
   {
     title: "This page",
     rows: [
-      { keys: "1 – 6", label: "Switch section" },
-      { keys: "y", label: "Copy a link to this section and lens" },
-      { keys: "Esc", label: "Return to the overview section" },
+      { keys: "y", label: "Copy a link to this run" },
       { keys: "g x", label: "Go to Explore" },
       { keys: "?", label: "Show this sheet" },
     ],
   },
 ]
 
-const traceHref = computed<string | null>(() =>
-  detail.value
-    ? `/explore/t/${encodeURIComponent(detail.value.trace_id)}?return=${encodeURIComponent(returnTo.value)}`
-    : null,
-)
-
-function backToList(): void {
-  void navigateTo(returnTo.value)
-}
+useHead(() => ({
+  title: `${detail.value?.run_id ?? runId.value} · Run detail · IBEX Console`,
+}))
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
+  <div class="flex min-w-0 flex-col gap-4">
     <ConsolePageHeader
-      :title="`Run ${runId.length > 14 ? `${runId.slice(0, 12)}…` : runId}`"
+      :title="`Run ${runId}`"
       :state="headerState"
       :observed="detail?.evidence.observed_at ?? null"
       :scope="demoActive ? `ibex-demo · illustrative run ${runId}` : `Current organization · run ${runId}`"
       :contract="EXPLORE_TRACE_DETAIL_CONTRACT"
       :verdict="
         demoActive
-          ? 'Illustrative development data. The operator API is not connected in this environment, so this run detail is a recorded fixture. It is not a live evidence read and makes no production claim.'
+          ? 'Illustrative development data: this run detail is a recorded fixture and makes no production claim.'
           : detail
             ? 'This is the validated detail payload for one run, read with your operator session. Sections the contract did not supply are named as unrecorded rather than filled in.'
             : 'The detail read did not resolve. Nothing here is reconstructed from the list row that linked to it.'
       "
-      :range="detail ? `Evidence observed ${formatGovernStampMillis(detail.evidence.observed_at)}` : 'Run identifier supplied by the caller'"
+      :range="detail ? `evidence observed ${formatGovernStampMillis(detail.evidence.observed_at)}` : 'run identifier supplied by the caller'"
       :notes="EXPLORE_RUN_NOTES"
     >
       <template #back>
@@ -210,88 +173,87 @@ function backToList(): void {
       </template>
 
       <template #eyebrow>
-        <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span class="font-mono text-[0.6875rem] leading-4 text-fg-3">Investigate · Run detail</span>
-          <GovernIdChip :value="runId" label="Run ID" />
+        <div class="mt-1 flex flex-wrap items-center gap-2">
+          <button type="button" class="ix-button-secondary inline-flex h-6 items-center gap-1 px-1.5 text-[0.6875rem]" @click="copyRunId">
+            <Copy :size="11" :stroke-width="1.9" aria-hidden="true" />
+            Copy id
+          </button>
         </div>
       </template>
 
       <template #actions>
-        <NuxtLink v-if="traceHref" :to="traceHref" class="ix-button-secondary h-8 gap-1 text-xs">
-          Trace runs
-          <ArrowUpRight :size="13" :stroke-width="1.8" aria-hidden="true" />
-        </NuxtLink>
-        <GovernLockedAction label="Export run record" :icon="Download" />
+        <button type="button" class="ix-button-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-xs" @click="copyLink">
+          <Copy :size="13" :stroke-width="1.9" aria-hidden="true" />
+          Copy link
+        </button>
       </template>
 
-      <div v-if="detail" class="flex flex-wrap items-center gap-1.5">
-        <span
-          v-if="tier"
-          class="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[0.6875rem] text-fg-2"
-          :title="tier.meaning"
-        >
-          <IxTierMark :tier="tier.tier" :detail="tier.detail" :record-id="detail.run_id" />
-          {{ tier.label }}
-        </span>
-        <span
-          class="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 font-mono text-[0.6875rem] leading-4"
-          :class="completenessClass(detail.evidence.completeness)"
-        >
-          {{ COMPLETENESS_LABELS[detail.evidence.completeness] }}
-        </span>
-        <span
-          class="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 font-mono text-[0.6875rem] leading-4"
-          :class="publicationClass(detail.evidence.publication_state)"
-        >
-          {{ PUBLICATION_LABELS[detail.evidence.publication_state] }}
-        </span>
+      <div v-if="detail && eyebrowState" class="flex flex-wrap items-center gap-1.5">
+        <IxBadge :tone="detail.status === 'error' ? 'crit' : 'ok'">{{ eyebrowState.status }}</IxBadge>
+        <IxBadge :tone="detail.evidence.completeness === 'complete' ? 'ok' : 'warn'">{{ eyebrowState.completeness }}</IxBadge>
+        <IxBadge :tone="detail.evidence.publication_state === 'published' ? 'neutral' : 'warn'">{{ eyebrowState.publication }}</IxBadge>
+        <IxChip as="span" mono :title="detail.trace_id">trace {{ detail.trace_id }}</IxChip>
+        <IxChip v-if="detail.session_id" as="span" mono :title="detail.session_id">session {{ detail.session_id.slice(0, 8) }}</IxChip>
+        <IxChip v-if="detail.agent_id" as="span" mono :title="detail.agent_id">agent {{ detail.agent_id.slice(0, 8) }}</IxChip>
+        <IxChip v-if="detail.directive?.content_hash" as="span" mono :title="detail.directive.content_hash">
+          directive {{ detail.directive.content_hash.slice(0, 8) }}
+        </IxChip>
+        <IxChip as="span" dashed mono title="The model name is not part of operator.trace-detail.v1">model not exposed</IxChip>
       </div>
     </ConsolePageHeader>
 
     <IxVerdict
-      :tone="verdictTone"
-      eyebrow="Current read"
-      :title="statusLine.text"
-      :meta="detail?.evidence.observed_at ? formatGovernStampMillis(detail.evidence.observed_at) : undefined"
-    />
+      v-if="verdict"
+      :tone="verdict.tone"
+      :title="verdict.title"
+      :body="verdict.body"
+      :sign-in="verdict.signIn"
+    >
+      <template v-if="detailState.error.value && !authIssue" #actions>
+        <button type="button" class="ix-button-secondary" @click="detailState.refresh()">Retry</button>
+        <button type="button" class="ix-button-secondary" @click="backToList">Back to Explore</button>
+      </template>
+    </IxVerdict>
 
     <template v-if="detail">
-      <GovernTabBar
-        :tabs="tabs"
-        :model-value="state.tab"
-        :badges="badges"
-        aria-label="Run sections"
-        @update:model-value="goTab($event as ExploreRunTab)"
-      />
+      <div class="run-kpis">
+        <IxKpiRow>
+          <IxKpi
+            v-for="kpi in kpis"
+            :key="kpi.id"
+            :label="kpi.label"
+            :value="kpi.value"
+            :delta="kpiDelta(kpi)"
+          />
+        </IxKpiRow>
+      </div>
 
-      <ExploreRunOverviewPanel v-if="state.tab === 'overview'" :detail="detail" />
-      <ExploreRunTimeline
-        v-else-if="state.tab === 'timeline'"
-        :detail="detail"
-        :lens="state.lens"
-        @update:lens="update({ ...state, lens: $event })"
-      />
-      <ExploreRunEvidencePanel v-else-if="state.tab === 'evidence'" :detail="detail" />
-      <ExploreRunAssemblyPanel v-else-if="state.tab === 'assembly'" :detail="detail" />
-      <ExploreRunToolsPanel v-else-if="state.tab === 'tools'" :detail="detail" />
-      <ExploreRunRawPanel v-else :detail="detail" />
+      <RunWaterfallPanel :detail="detail" />
 
-      <GovernCaveat tone="lock" title="What this page does not prove">
-        It proves one run was observed with the metadata shown, and that its evidence row is in the state reported. It does
-        not prove the prompt content, that the run was billed, or that a deletion reached every store — each of those lives
-        behind its own contract.
-      </GovernCaveat>
+      <div class="grid min-w-0 gap-4 xl:grid-cols-[1.7fr_1fr]">
+        <RunRecallPanel :detail="detail" />
+        <RunEvidencePanel :detail="detail" />
+      </div>
+
+      <div class="grid min-w-0 gap-4 xl:grid-cols-[1.7fr_1fr]">
+        <IxPanel title="Raw" sub="metadata only · payloads not exposed" flush>
+          <div class="px-4 py-3">
+            <ExploreRunRawPanel :detail="detail" />
+          </div>
+        </IxPanel>
+        <RunRelatedPanel :detail="detail" />
+      </div>
     </template>
 
-    <div v-else-if="reading" class="min-w-0 rounded-lg border border-line-subtle bg-surface-1 px-4 py-10 text-center">
+    <div v-else-if="reading" class="flex flex-col gap-2 rounded-lg border border-line-subtle bg-surface px-4 py-10 text-center">
       <p class="text-sm font-medium text-fg-1">Reading run evidence</p>
-      <p class="mt-1 text-xs leading-4 text-fg-3">
+      <p class="mx-auto max-w-[60ch] text-xs leading-5 text-fg-3">
         The layout is held while the tenant-scoped detail resolves. Nothing is drawn from the list row that linked here.
       </p>
     </div>
 
     <GovernEmptyState
-      v-else-if="notFound"
+      v-else-if="!authIssue"
       :title="`No run record for ${runId.length > 20 ? `${runId.slice(0, 20)}…` : runId}`"
       reason="The identifier resolved to nothing inside your organization. Run evidence is never reconstructed from an identifier, and another organization's run is reported the same way."
       next-step="Check the run id against the query that produced it, or open the trace to see the runs that do exist."
@@ -299,21 +261,38 @@ function backToList(): void {
       @action="backToList"
     />
 
-    <GovernEmptyState
-      v-else-if="authIssue"
-      title="Operator session required"
-      reason="The access cookie is missing, expired, or lacks run-detail permission. No preview record is substituted for a refused read."
-      next-step="Sign in with an operator account that holds metadata-read permission."
-      sign-in
-    />
-
-    <GovernEmptyState
-      v-else
-      title="Run evidence unavailable"
-      reason="The upstream read failed. The console reports the failure rather than rendering a partial record without saying so."
-      next-step="Reload to retry; if it persists, the run may have expired under retention."
-    />
-
     <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
   </div>
 </template>
+
+<style scoped>
+/* Board 94: at 390 six figures do not fit on one line; two per row stays readable. */
+@media (max-width: 767px) {
+  .run-kpis :deep(.ix-kpi) {
+    flex: 1 1 42%;
+    border-right: 0;
+    border-bottom: 1px solid var(--ix-line-subtle);
+  }
+
+  .run-kpis :deep(.ix-kpi:nth-child(odd)) {
+    border-right: 1px solid var(--ix-line-subtle);
+  }
+
+  .run-kpis :deep(.ix-kpi:nth-last-child(-n + 2)) {
+    border-bottom: 0;
+  }
+
+  .run-kpis :deep(.ix-kpi-value) {
+    font-size: 1.25rem;
+    white-space: nowrap;
+  }
+
+  .run-kpis :deep(.ix-kpi-value-row) {
+    flex-wrap: wrap;
+  }
+
+  .run-kpis :deep(.ix-kpi-meta) {
+    align-items: flex-start;
+  }
+}
+</style>

@@ -31,12 +31,12 @@ const changed = computed(() => props.summary.sectionsChanged > 0)
     </span>
     <span
       v-if="summary.added > 0"
-      class="rounded-full border border-diff-add/30 bg-diff-add-bg px-2 font-mono tabular-nums text-diff-add"
+      class="rounded-full border border-diff-add/30 bg-diff-add-bg px-2 font-mono tabular-nums text-ok-ink"
       :aria-label="`${summary.added} lines added`"
     >+{{ summary.added }}</span>
     <span
       v-if="summary.removed > 0"
-      class="rounded-full border border-diff-remove/30 bg-diff-remove-bg px-2 font-mono tabular-nums text-diff-remove"
+      class="rounded-full border border-diff-remove/30 bg-diff-remove-bg px-2 font-mono tabular-nums text-crit-ink"
       :aria-label="`${summary.removed} lines removed`"
     >−{{ summary.removed }}</span>
   </div>

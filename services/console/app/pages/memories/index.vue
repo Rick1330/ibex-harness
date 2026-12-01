@@ -1,51 +1,65 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import MemoryListView from "@/components/console/memory/live/LiveMemoryListView.vue"
+import LiveMemoryListView from "@/components/console/memory/live/LiveMemoryListView.vue"
 import {
-  parseLiveMemoryQuery,
-  parseLiveMemoryQueryLenient,
-  serializeLiveMemoryQuery,
-  type LiveMemoryQuery,
-} from "~~/shared/operator/memory-query"
+  memoriesViewQueryString,
+  parseMemoriesView,
+  serializeMemoriesView,
+  type MemoriesViewState,
+} from "@/lib/memory-view"
 
+/**
+ * Memories: the URL is the state (spec §7, plan §2).
+ *
+ * Two layers round-trip through `app/lib/memory-view`:
+ *
+ * - the request fields the API accepts (`agent_id`, `session_id`, `status`,
+ *   `category`, `cursor`, `limit`), so an existing link keeps filtering the read
+ *   and the codec stays the same;
+ * - the query language (`q`, `range`, `from`, `to`, `sort`, `group`, `view`), so a
+ *   copied URL reproduces the filters, the window and the grouping.
+ *
+ * A URL this page can reproduce is left exactly as it arrived. A URL it cannot
+ * reproduce is rewritten to the state it was read as, so the address bar never
+ * claims a filter the list is not applying.
+ */
 const route = useRoute()
 const router = useRouter()
-const state = ref<LiveMemoryQuery>(stateFromQuery(route.query))
+
+const state = ref<MemoriesViewState>(stateFromQuery(route.query))
 const returnTo = ref(route.fullPath)
 
 useHead({ title: "Memories · IBEX Console" })
 
-function strictStateFromQuery(query: Record<string, unknown>): LiveMemoryQuery | null {
+function strictStateFromQuery(query: Record<string, unknown>): MemoriesViewState | null {
   try {
-    return parseLiveMemoryQuery(query)
+    return parseMemoriesView(query, true)
   } catch {
     return null
   }
 }
 
-// A stale or hand-edited link must not widen the read: keep the filters that
-// parse, and let `normalizeUrl` drop the rest from the address bar so it always
-// describes the list on screen.
-function stateFromQuery(query: Record<string, unknown>): LiveMemoryQuery {
-  return strictStateFromQuery(query) ?? parseLiveMemoryQueryLenient(query)
+function stateFromQuery(query: Record<string, unknown>): MemoriesViewState {
+  return strictStateFromQuery(query) ?? parseMemoriesView(query, false)
 }
 
-function serialized(value: LiveMemoryQuery): string {
-  return serializeLiveMemoryQuery(value).toString()
+function serialized(value: MemoriesViewState): string {
+  return memoriesViewQueryString(value)
 }
 
-function normalizeUrl(): void {
-  if (strictStateFromQuery(route.query)) return
+function rewrite(next: MemoriesViewState): void {
   void router
-    .replace({ query: Object.fromEntries(serializeLiveMemoryQuery(state.value)) })
+    .replace({ query: Object.fromEntries(serializeMemoriesView(next)) })
     .then(() => {
       returnTo.value = route.fullPath
     })
     .catch(() => undefined)
 }
 
-onMounted(normalizeUrl)
+onMounted(() => {
+  if (!strictStateFromQuery(route.query)) rewrite(state.value)
+})
 
 watch(
   state,
@@ -56,12 +70,7 @@ watch(
       returnTo.value = route.fullPath
       return
     }
-    void router
-      .replace({ query: Object.fromEntries(serializeLiveMemoryQuery(next)) })
-      .then(() => {
-        returnTo.value = route.fullPath
-      })
-      .catch(() => undefined)
+    rewrite(next)
   },
   { deep: true },
 )
@@ -71,9 +80,9 @@ watch(
   () => {
     if (route.path !== "/memories") return
     const strict = strictStateFromQuery(route.query)
-    const parsed = strict ?? parseLiveMemoryQueryLenient(route.query)
-    // Assigning a fresh object also fires the state watcher, which rewrites the
-    // address bar. Returning early on an equal parse would leave a URL that
+    const parsed = strict ?? parseMemoriesView(route.query, false)
+    // Assigning a fresh object also fires the state watcher, which finishes the
+    // normalisation. Returning early on an equal parse would leave a URL that
     // still claims a field the read ignores.
     if (strict && serialized(parsed) === serialized(state.value)) {
       returnTo.value = route.fullPath
@@ -86,5 +95,5 @@ watch(
 </script>
 
 <template>
-  <MemoryListView :state="state" :return-to="returnTo" @update="state = $event" />
+  <LiveMemoryListView :state="state" :return-to="returnTo" @update="state = $event" />
 </template>

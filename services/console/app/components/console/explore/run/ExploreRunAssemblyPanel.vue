@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import type { PublicOperatorTraceDetail } from "~~/shared/operator/public"
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
 import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
 import GovernPendingData from "@/components/console/govern/primitives/GovernPendingData.vue"
 import { formatDuration, formatNumber } from "@/lib/format"
@@ -13,12 +12,6 @@ const props = defineProps<{ detail: PublicOperatorTraceDetail }>()
 const assembly = computed(() => props.detail.assembly)
 const candidates = computed(() => props.detail.candidates)
 const directive = computed(() => props.detail.directive)
-
-const unavailable = computed(() => new Set<string>(props.detail.unavailable_sections))
-
-function isUnavailable(section: string): boolean {
-  return unavailable.value.has(section)
-}
 
 const stages = computed(() => {
   const value = assembly.value
@@ -60,7 +53,6 @@ const notPackedCount = computed(() => candidates.value.filter((candidate) => can
   <section class="flex min-w-0 flex-col gap-3" aria-label="Context assembly">
     <!-- Assembly timings -->
     <div class="min-w-0">
-      <p class="mb-1.5 text-xs font-medium text-fg-1">Assembly stage timings</p>
       <div v-if="assembly && stages.length" class="min-w-0 overflow-hidden rounded-lg border border-line-subtle bg-surface">
         <div class="ix-scroll overflow-x-auto" aria-label="Assembly stage timings table">
           <table class="ix-agent-table" style="min-width: 620px">
@@ -89,25 +81,21 @@ const notPackedCount = computed(() => candidates.value.filter((candidate) => can
             </tfoot>
           </table>
         </div>
-        <p class="border-t border-line-subtle px-3.5 py-2 text-[0.6875rem] leading-4 text-fg-3">
-          {{ formatGovernNumber(assembly.candidates_evaluated) }} candidates were evaluated by the assembler.
-        </p>
       </div>
       <GovernPendingData
         v-else
-        title="Context assembly timings"
+        title="Assembly"
         :contract="EXPLORE_TRACE_DETAIL_CONTRACT"
-        description="This run returned no assembly record. The stages are not estimated from the run's total duration."
       />
     </div>
 
     <!-- Directive -->
     <div class="min-w-0">
-      <p class="mb-1.5 text-xs font-medium text-fg-1">Directive applied</p>
+      <p class="mb-1.5 text-xs font-medium text-fg-1">Directive</p>
       <div v-if="directive" class="min-w-0 rounded-lg border border-line-subtle bg-surface px-3.5 py-2.5">
         <dl class="flex flex-col gap-1.5 text-xs">
           <div class="flex items-baseline justify-between gap-3">
-            <dt class="shrink-0 text-fg-3" title="The version id the assembler loaded for this run.">Version id</dt>
+            <dt class="shrink-0 text-fg-3">Version id</dt>
             <dd class="min-w-0">
               <GovernCopyId
                 v-if="directive.directive_version_id"
@@ -119,23 +107,22 @@ const notPackedCount = computed(() => candidates.value.filter((candidate) => can
             </dd>
           </div>
           <div class="flex items-baseline justify-between gap-3">
-            <dt class="shrink-0 text-fg-3" title="Content hash of the directive text this run was assembled with.">Content hash</dt>
+            <dt class="shrink-0 text-fg-3">Content hash</dt>
             <dd class="min-w-0">
               <GovernCopyId v-if="directive.content_hash" :id="directive.content_hash" label="Content hash" truncate />
               <span v-else class="text-right font-mono text-[0.6875rem] text-fg-3">Not recorded</span>
             </dd>
           </div>
           <div class="flex items-baseline justify-between gap-3">
-            <dt class="shrink-0 text-fg-3" title="Schema the directive payload was validated against.">Schema</dt>
+            <dt class="shrink-0 text-fg-3">Schema</dt>
             <dd class="min-w-0 truncate text-right font-mono text-xs text-fg-1">{{ directive.schema_version }}</dd>
           </div>
         </dl>
       </div>
       <GovernPendingData
         v-else
-        title="Directive version"
+        title="Directive"
         :contract="EXPLORE_TRACE_DETAIL_CONTRACT"
-        description="No directive metadata was attached to this run, so which instruction set applied is unknown rather than default."
       />
     </div>
 
@@ -191,22 +178,11 @@ const notPackedCount = computed(() => candidates.value.filter((candidate) => can
         v-else
         title="Retrieval candidates"
         :contract="EXPLORE_TRACE_DETAIL_CONTRACT"
-        description="No candidate rows were returned, so ranking cannot be shown or reconstructed for this run."
       />
 
-      <p v-if="detail.score_schema_note" class="mt-1.5 text-[0.6875rem] leading-4 text-fg-3">
-        Score schema note, verbatim: <code class="font-mono text-fg-2">{{ detail.score_schema_note }}</code>
+      <p v-if="detail.score_schema_note" class="mt-1.5 font-mono text-[0.6875rem] leading-4 text-fg-3">
+        {{ detail.score_schema_note }}
       </p>
-
-      <GovernCaveat v-if="isUnavailable('score_explanation')" tone="warning" title="Scores without a reason">
-        The candidate rows carry composite scores, but this run marked score explanation unavailable. The number is shown
-        because it was recorded; why it took that value is not knowable from this payload.
-      </GovernCaveat>
-
-      <GovernCaveat tone="lock" title="Candidate ids do not open the memory">
-        These are the memory identifiers the assembler saw. The memories surface in this build reads from a preview set,
-        so a live id has no record to open — the identifier is shown so it can be looked up through the API instead.
-      </GovernCaveat>
     </div>
   </section>
 </template>

@@ -38,6 +38,14 @@
   --color-s6: var(--ix-s6);
   --color-memory: var(--ix-memory);
   --color-memory-tint: var(--ix-memory-tint);
+  --color-info: var(--ix-info);
+  --color-info-tint: var(--ix-info-tint);
+  --color-ok-ink: var(--ix-ok-ink);
+  --color-warn-ink: var(--ix-warn-ink);
+  --color-crit-ink: var(--ix-crit-ink);
+  --color-info-ink: var(--ix-info-ink);
+  --color-memory-ink: var(--ix-memory-ink);
+  --color-signal: var(--ix-signal);
   --color-span-internal: var(--ix-span-internal);
   --color-span-retrieval: var(--ix-span-retrieval);
   --color-span-tool: var(--ix-span-tool);
@@ -94,9 +102,9 @@
   --color-ring: var(--ix-accent);
   --color-success: var(--ix-ok);
   --color-warning: var(--ix-warn);
-  --color-info: var(--ix-accent);
-  --color-signal: var(--ix-accent);
-  --color-signal-ink: var(--ix-canvas);
+  --color-info: var(--ix-info);
+  --color-signal: var(--ix-signal);
+  --color-signal-ink: var(--ix-accent-ink);
 
   --color-chart-1: var(--ix-s1);
   --color-chart-2: var(--ix-s2);
@@ -114,10 +122,12 @@
   --color-sidebar-border: var(--ix-line-subtle);
   --color-sidebar-ring: var(--ix-accent);
 
+  --text-2xs: 0.78125rem;
+  --text-2xs--line-height: 1rem;
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.25rem;
   --text-sm: 0.875rem;
-  --text-sm--line-height: 1.375rem;
+  --text-sm--line-height: 1.25rem;
   --text-base: 1rem;
   --text-base--line-height: 1.5rem;
 
@@ -129,43 +139,121 @@
   --font-heading: var(--font-sans);
 }
 
-:root {
-  --ix-canvas: #f1f1ec;
-  --ix-nav: #eaeae4;
-  --ix-surface: #f8f8f4;
-  --ix-raised: #efefe8;
-  --ix-overlay: #ffffff;
-  --ix-line-subtle: #e1e1d8;
-  --ix-line: #d0d0c5;
-  --ix-line-strong: #8b9088;
-  --ix-fg-1: #0a0b0c;
-  --ix-fg-2: #3b4248;
-  --ix-fg-3: #5c665f;
-  --ix-fg-off: #8a938c;
-  --ix-accent: #3f6b00;
-  --ix-accent-ink: #ffffff;
-  --ix-accent-tint: #efffc0;
-  --ix-gold: #4f9e1f;
-  --ix-ok: #0f6b31;
-  --ix-ok-tint: #e6f6eb;
-  --ix-warn: #8a5a00;
-  --ix-warn-tint: #fbf0d7;
-  --ix-crit: #b91c1c;
-  --ix-crit-tint: #fbe7e7;
-  --ix-s1: #4f9e1f;
-  --ix-s2: #c2410c;
-  --ix-s3: #7c3aed;
-  --ix-s4: #2563eb;
-  --ix-s5: #0e7490;
-  --ix-s6: #d63384;
+/*
+ * Named breakpoints — board 94 (Responsive layouts).
+ *
+ * This is the ONE place the four thresholds are written. Tailwind turns each
+ * `--breakpoint-*` key into a `min-width` variant, so a component asks for
+ * `tablet:` / `compact:` / `wide:` instead of inventing a pixel number, and
+ * `max-phone:` / `max-tablet:` give the exclusive side.
+ *
+ *   phone    640   the phone drawing tightens; below this the shell is one
+ *                  column and the footer stacks
+ *   tablet   834   board 94 "834": sidebar overlay, list cards, filter sheet
+ *   compact 1280   board 94 "1280": icon rail, preview drawer, facet popover
+ *   laptop  1440   the labelled sidebar returns; the preview and the facets stay
+ *                  in their compact containers
+ *   wide    1536   board 94 "1536 and up": the design canvas
+ *
+ * `app/composables/useBreakpoint.ts` mirrors these four numbers for the few
+ * decisions that must be made in script rather than CSS (which container a
+ * list or a facet panel renders). `tests/breakpoints.test.ts` fails if the two
+ * ever disagree, so the duplication cannot drift.
+ */
+@theme {
+  --breakpoint-phone: 640px;
+  --breakpoint-tablet: 834px;
+  --breakpoint-compact: 1280px;
+  --breakpoint-laptop: 1440px;
+  --breakpoint-wide: 1536px;
+}
 
-  --ix-memory: #0a5a70;
-  --ix-memory-tint: color-mix(in srgb, var(--ix-memory) 9%, transparent);
+/*
+ * IBEX Console v2 token VALUES.
+ *
+ * Source: `docs/design-v2/tokens.css`. Names and the `@theme inline` mapping are
+ * unchanged, so every `bg-surface` / `text-fg-2` / `border-line` utility keeps
+ * working; only the values move to the v2 OKLCH ramp. Base hue 255 (graphite),
+ * accent 240 (ice), memory 300 (violet), tool 195 (teal), ok 150, warn 85 dark /
+ * 70 light, crit 25.
+ *
+ * Every token is declared in BOTH blocks. `.dark` is a class, not the default
+ * selector, so a token declared only there would be undefined in light mode.
+ */
+:root {
+  --ix-canvas: oklch(0.985 0.003 255);
+  --ix-nav: oklch(0.97 0.004 255);
+  --ix-surface: oklch(1 0 0);
+  --ix-raised: oklch(0.965 0.004 255);
+  --ix-overlay: oklch(1 0 0);
+  --ix-line-subtle: oklch(0.94 0.005 255);
+  --ix-line: oklch(0.9 0.006 255);
+  --ix-line-strong: oklch(0.84 0.008 255);
+  /* Text-on-tint inks: a tinted chip needs a darker label than the status hue
+     itself, which is tuned for surface contrast. Board 93 only publishes the
+     on-surface ratios; the ink-on-tint floor is asserted separately. */
+  --ix-ok-ink: oklch(0.44 0.14 150);
+  --ix-warn-ink: oklch(0.44 0.14 70);
+  --ix-crit-ink: oklch(0.44 0.2 25);
+  --ix-info-ink: oklch(0.44 0.15 245);
+  --ix-memory-ink: oklch(0.44 0.17 300);
+  --ix-fg-1: oklch(0.2 0.01 255);
+  --ix-fg-2: oklch(0.36 0.01 255);
+  --ix-fg-3: oklch(0.52 0.01 255);
+  --ix-fg-off: oklch(0.66 0.008 255);
+  --ix-accent: oklch(0.55 0.17 245);
+  --ix-accent-ink: oklch(1 0 0);
+  --ix-accent-tint: oklch(0.93 0.04 245);
+  --ix-signal: var(--ix-accent);
+  --ix-info: oklch(0.55 0.15 245);
+  --ix-info-tint: oklch(0.93 0.04 245);
+  --ix-ok: oklch(0.52 0.14 150);
+  --ix-ok-tint: oklch(0.94 0.05 150);
+  --ix-warn: oklch(0.53 0.14 70);
+  --ix-warn-tint: oklch(0.95 0.06 85);
+  --ix-crit: oklch(0.55 0.2 25);
+  --ix-crit-tint: oklch(0.94 0.05 25);
+  --ix-memory: oklch(0.52 0.17 300);
+  --ix-memory-tint: oklch(0.94 0.04 300);
   --ix-span-internal: var(--ix-line-strong);
   --ix-span-retrieval: var(--ix-memory);
-  --ix-span-tool: var(--ix-s4);
-  --ix-span-llm: var(--ix-s3);
+  --ix-span-tool: oklch(0.52 0.1 195);
+  --ix-span-llm: var(--ix-accent);
   --ix-span-policy: var(--ix-warn);
+  --ix-cat-factual: oklch(0.55 0.17 245);
+  --ix-cat-preference: oklch(0.52 0.17 300);
+  --ix-cat-behavioral: oklch(0.55 0.17 350);
+  --ix-cat-episodic: oklch(0.55 0.13 70);
+  --ix-cat-procedural: oklch(0.52 0.1 195);
+  --ix-viz-1: oklch(0.62 0.15 245);
+  --ix-viz-2: oklch(0.52 0.17 300);
+  --ix-viz-3: oklch(0.52 0.1 195);
+  --ix-viz-4: oklch(0.55 0.17 350);
+  --ix-viz-5: oklch(0.45 0.01 255);
+
+  /* Legacy aliases kept for components not yet rebuilt in the v2 palette. */
+  --ix-gold: var(--ix-cat-episodic);
+  --ix-s1: var(--ix-viz-1);
+  --ix-s2: var(--ix-viz-2);
+  --ix-s3: var(--ix-viz-3);
+  --ix-s4: var(--ix-viz-4);
+  --ix-s5: var(--ix-viz-5);
+  --ix-s6: var(--ix-cat-episodic);
+  --ix-agent-1: var(--ix-cat-procedural);
+  --ix-agent-2: var(--ix-cat-factual);
+  --ix-agent-3: var(--ix-cat-preference);
+  --ix-agent-4: var(--ix-cat-behavioral);
+  --ix-agent-5: var(--ix-cat-episodic);
+  --ix-agent-6: color-mix(in oklab, var(--ix-cat-factual) 55%, var(--ix-fg-off));
+  --ix-agent-7: color-mix(in oklab, var(--ix-cat-preference) 55%, var(--ix-fg-off));
+  --ix-agent-8: color-mix(in oklab, var(--ix-cat-procedural) 55%, var(--ix-fg-off));
+  --ix-lifecycle-active: var(--ix-memory);
+  --ix-lifecycle-quarantined: var(--ix-warn);
+  --ix-lifecycle-superseded: var(--ix-fg-3);
+  --ix-lifecycle-merged_into: var(--ix-viz-3);
+  --ix-lifecycle-archived: var(--ix-fg-off);
+  --ix-lifecycle-deleted: var(--ix-crit);
+
   --surface-1: var(--ix-surface);
   --surface-2: var(--ix-raised);
   --accent-memory: var(--ix-memory);
@@ -180,30 +268,6 @@
   --env-production: oklch(0.45 0.03 240);
   --env-staging: oklch(0.48 0.03 300);
   --env-dev: oklch(0.5 0.03 190);
-  --ix-cat-factual: #2563eb;
-  --ix-cat-preference: #7c3aed;
-  --ix-cat-behavioral: #d63384;
-  --ix-cat-episodic: #9b6500;
-  --ix-cat-procedural: #0e7490;
-  --ix-agent-1: #0a5a70;
-  --ix-agent-2: #1d4fb8;
-  --ix-agent-3: #6230bd;
-  --ix-agent-4: #ad276a;
-  --ix-agent-5: #9a340a;
-  --ix-agent-6: #7a5000;
-  --ix-agent-7: #3f7f19;
-  --ix-agent-8: #116b33;
-  --ix-lifecycle-active: var(--ix-memory);
-  --ix-lifecycle-quarantined: var(--ix-warn);
-  --ix-lifecycle-superseded: var(--ix-viz-3);
-  --ix-lifecycle-merged_into: var(--ix-viz-2);
-  --ix-lifecycle-archived: var(--ix-fg-off);
-  --ix-lifecycle-deleted: var(--ix-crit);
-  --ix-viz-1: #0e7490;
-  --ix-viz-2: #2563eb;
-  --ix-viz-3: #7c3aed;
-  --ix-viz-4: #d63384;
-  --ix-viz-5: #5f6b66;
 
   --site-bg: var(--ix-canvas);
   --site-surface: var(--ix-surface);
@@ -214,83 +278,134 @@
   --site-line-strong: var(--ix-line-strong);
   --site-signal: var(--ix-accent);
   --site-signal-ink: var(--ix-canvas);
-  --site-landing-field: #d8ff4f;
+  --site-landing-field: var(--ix-accent);
   --site-grid: color-mix(in srgb, var(--ix-fg-1) 5%, transparent);
   --site-glow: transparent;
+
+  /*
+   * Density. Board 02: page gutter 28, top bar 52, sidebar 248, table row 36,
+   * table header 32, control 32, query bar 40, panel header 44, tab 38, footer 36.
+   * These are layout constants, not theme values, so they live here once.
+   */
+  --ix-sidebar-width: 15.5rem;
+  /* Board 94 "1280": the rail is icons only, 56–64px. */
+  --ix-sidebar-rail-width: 4rem;
+  /* Board 94 "834": the overlay drawer; wide enough for the labels it carries. */
+  --ix-sidebar-sheet-width: 17rem;
+  --ix-top-bar-height: 3.25rem;
+  --ix-footer-height: 2.25rem;
+  --ix-panel-header-height: 2.75rem;
+  --ix-query-bar-height: 2.5rem;
+  --ix-control-height: 2rem;
+  --ix-table-row-height: 2.25rem;
+  --ix-table-header-height: 2rem;
+  --ix-tab-height: 2.375rem;
+  --ix-page-gutter: 1.75rem;
+  --ix-top-bar-gutter: 1.5rem;
 
   --radius: 8px;
   color-scheme: light;
 }
 
 .dark {
-  --ix-canvas: #03080a;
-  --ix-nav: #05090b;
-  --ix-surface: #080d0f;
-  --ix-raised: #0a0f11;
-  --ix-overlay: #10161a;
-  --ix-line-subtle: #141b21;
-  --ix-line: #1c232d;
-  --ix-line-strong: #2a323d;
-  --ix-fg-1: #f2f2ed;
-  --ix-fg-2: #c4ccd4;
-  --ix-fg-3: #8b98a5;
-  --ix-fg-off: #5b6773;
-  --ix-accent: #c8ff00;
-  --ix-accent-ink: #03080a;
-  --ix-accent-tint: #1a2300;
-  --ix-gold: #d8ff4f;
-  --ix-ok: #22c55e;
-  --ix-ok-tint: #0d1f14;
-  --ix-warn: #fbbf24;
-  --ix-warn-tint: #2a2008;
-  --ix-crit: #ef4444;
-  --ix-crit-tint: #2b1010;
-  --ix-s1: #22c55e;
-  --ix-s2: #ff8042;
-  --ix-s3: #8b5cf6;
-  --ix-s4: #3b82f6;
-  --ix-s5: #35e5af;
-  --ix-s6: #ec4899;
-
-  --ix-memory: #35e5af;
-  --ix-memory-tint: color-mix(in srgb, var(--ix-memory) 11%, transparent);
-  --ix-span-internal: var(--ix-line-strong);
+  --ix-canvas: oklch(0.155 0.008 255);
+  --ix-nav: oklch(0.135 0.008 255);
+  --ix-surface: oklch(0.185 0.009 255);
+  --ix-raised: oklch(0.225 0.01 255);
+  --ix-overlay: oklch(0.265 0.011 255);
+  --ix-line-subtle: oklch(0.235 0.009 255);
+  --ix-line: oklch(0.285 0.01 255);
+  --ix-line-strong: oklch(0.38 0.012 255);
+  /* On a dark tint the status hue is already the readable ink. */
+  --ix-ok-ink: var(--ix-ok);
+  --ix-warn-ink: var(--ix-warn);
+  --ix-crit-ink: var(--ix-crit);
+  --ix-info-ink: var(--ix-info);
+  --ix-memory-ink: var(--ix-memory);
+  --ix-fg-1: oklch(0.96 0.004 255);
+  --ix-fg-2: oklch(0.8 0.008 255);
+  --ix-fg-3: oklch(0.66 0.01 255);
+  --ix-fg-off: oklch(0.54 0.01 255);
+  --ix-accent: oklch(0.8 0.11 240);
+  --ix-accent-ink: oklch(0.155 0.008 255);
+  --ix-accent-tint: oklch(0.27 0.045 240);
+  --ix-signal: var(--ix-accent);
+  --ix-info: var(--ix-accent);
+  --ix-info-tint: var(--ix-accent-tint);
+  --ix-ok: oklch(0.78 0.15 150);
+  --ix-ok-tint: oklch(0.26 0.05 150);
+  --ix-warn: oklch(0.83 0.14 85);
+  --ix-warn-tint: oklch(0.27 0.05 85);
+  --ix-crit: oklch(0.7 0.18 25);
+  --ix-crit-tint: oklch(0.26 0.06 25);
+  --ix-memory: oklch(0.76 0.13 300);
+  --ix-memory-tint: oklch(0.27 0.05 300);
+  --ix-span-internal: oklch(0.38 0.012 255);
   --ix-span-retrieval: var(--ix-memory);
-  --ix-span-tool: var(--ix-s4);
-  --ix-span-llm: var(--ix-s3);
+  --ix-span-tool: oklch(0.78 0.1 195);
+  --ix-span-llm: var(--ix-accent);
   --ix-span-policy: var(--ix-warn);
+  --ix-cat-factual: oklch(0.78 0.11 240);
+  --ix-cat-preference: oklch(0.76 0.13 300);
+  --ix-cat-behavioral: oklch(0.78 0.13 350);
+  --ix-cat-episodic: oklch(0.84 0.12 90);
+  --ix-cat-procedural: oklch(0.78 0.1 195);
+  --ix-viz-1: oklch(0.8 0.11 240);
+  --ix-viz-2: oklch(0.76 0.13 300);
+  --ix-viz-3: oklch(0.78 0.1 195);
+  --ix-viz-4: oklch(0.78 0.13 350);
+  --ix-viz-5: oklch(0.55 0.01 255);
+
+  /* Legacy aliases kept for components not yet rebuilt in the v2 palette. */
+  --ix-gold: var(--ix-cat-episodic);
+  --ix-s1: var(--ix-viz-1);
+  --ix-s2: var(--ix-viz-2);
+  --ix-s3: var(--ix-viz-3);
+  --ix-s4: var(--ix-viz-4);
+  --ix-s5: var(--ix-viz-5);
+  --ix-s6: var(--ix-cat-episodic);
+  --ix-agent-1: var(--ix-cat-procedural);
+  --ix-agent-2: var(--ix-cat-factual);
+  --ix-agent-3: var(--ix-cat-preference);
+  --ix-agent-4: var(--ix-cat-behavioral);
+  --ix-agent-5: var(--ix-cat-episodic);
+  --ix-agent-6: color-mix(in oklab, var(--ix-cat-factual) 55%, var(--ix-fg-off));
+  --ix-agent-7: color-mix(in oklab, var(--ix-cat-preference) 55%, var(--ix-fg-off));
+  --ix-agent-8: color-mix(in oklab, var(--ix-cat-procedural) 55%, var(--ix-fg-off));
+  --ix-lifecycle-active: var(--ix-memory);
+  --ix-lifecycle-quarantined: var(--ix-warn);
+  --ix-lifecycle-superseded: var(--ix-fg-3);
+  --ix-lifecycle-merged_into: var(--ix-viz-3);
+  --ix-lifecycle-archived: var(--ix-fg-off);
+  --ix-lifecycle-deleted: var(--ix-crit);
+
   --surface-1: var(--ix-surface);
   --surface-2: var(--ix-raised);
   --accent-memory: var(--ix-memory);
   --row-attention-edge: transparent;
   --row-critical-edge: transparent;
+  --diff-add-fg: var(--ix-ok);
+  --diff-add-bg: color-mix(in srgb, var(--ix-ok) 9%, transparent);
+  --diff-add-word: color-mix(in srgb, var(--ix-ok) 24%, transparent);
+  --diff-remove-fg: var(--ix-crit);
+  --diff-remove-bg: color-mix(in srgb, var(--ix-crit) 9%, transparent);
+  --diff-remove-word: color-mix(in srgb, var(--ix-crit) 24%, transparent);
   --env-production: oklch(0.78 0.03 240);
   --env-staging: oklch(0.79 0.03 300);
   --env-dev: oklch(0.8 0.03 190);
-  --ix-cat-factual: #6ea8ff;
-  --ix-cat-preference: #b58cff;
-  --ix-cat-behavioral: #ff7ab8;
-  --ix-cat-episodic: #ffd166;
-  --ix-cat-procedural: #59d4c8;
-  --ix-agent-1: #59d4c8;
-  --ix-agent-2: #6ea8ff;
-  --ix-agent-3: #b58cff;
-  --ix-agent-4: #ff7ab8;
-  --ix-agent-5: #ff8a5c;
-  --ix-agent-6: #ffd166;
-  --ix-agent-7: #7ad151;
-  --ix-agent-8: #35e5af;
-  --ix-lifecycle-active: var(--ix-memory);
-  --ix-lifecycle-quarantined: var(--ix-warn);
-  --ix-lifecycle-superseded: var(--ix-viz-3);
-  --ix-lifecycle-merged_into: var(--ix-viz-2);
-  --ix-lifecycle-archived: var(--ix-fg-off);
-  --ix-lifecycle-deleted: var(--ix-crit);
-  --ix-viz-1: #59d4c8;
-  --ix-viz-2: #6ea8ff;
-  --ix-viz-3: #b58cff;
-  --ix-viz-4: #ff7ab8;
-  --ix-viz-5: #6b7785;
+
+  --site-bg: var(--ix-canvas);
+  --site-surface: var(--ix-surface);
+  --site-surface-strong: var(--ix-raised);
+  --site-ink: var(--ix-fg-1);
+  --site-muted: var(--ix-fg-3);
+  --site-line: var(--ix-line-subtle);
+  --site-line-strong: var(--ix-line-strong);
+  --site-signal: var(--ix-accent);
+  --site-signal-ink: var(--ix-canvas);
+  --site-landing-field: var(--ix-accent);
+  --site-grid: color-mix(in srgb, var(--ix-fg-1) 5%, transparent);
+  --site-glow: transparent;
 
   color-scheme: dark;
 }
@@ -315,7 +430,7 @@
   body {
     @apply bg-background text-foreground;
     min-height: 100svh;
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     line-height: 1.25rem;
   }
 
@@ -351,24 +466,35 @@
 }
 
 @layer components {
+  /* Type scale, board 02: page title 22/28 600, panel title 14/20 600,
+     body 14/20, label 12.5/16, value 24/30 500 tabular, mono id 13,
+     micro 11.5 tracked .06em, table text 13.5. */
   .ix-page-title {
     font-size: 1.375rem;
     line-height: 1.75rem;
     font-weight: 600;
-    letter-spacing: -0.03em;
+    letter-spacing: -0.025em;
   }
 
   .ix-title {
     font-size: 1.375rem;
     line-height: 1.75rem;
     font-weight: 600;
-    letter-spacing: -0.022em;
+    letter-spacing: -0.025em;
+  }
+
+  .ix-panel-title {
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ix-fg-1);
   }
 
   .ix-kpi {
     font-family: var(--font-sans);
-    font-size: 1.625rem;
-    line-height: 2rem;
+    font-size: 1.5rem;
+    line-height: 1.875rem;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.025em;
@@ -382,21 +508,41 @@
   }
 
   .ix-label {
-    font-size: 0.75rem;
+    font-size: 0.78125rem;
     line-height: 1rem;
     font-weight: 500;
     color: var(--ix-fg-3);
   }
 
   .ix-body {
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+  }
+
+  .ix-table-text {
+    font-size: 0.84375rem;
     line-height: 1.25rem;
   }
 
   .ix-mono {
     font-family: var(--font-mono);
-    font-size: 0.75rem;
+    font-size: 0.78125rem;
     line-height: 1rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ix-mono-id {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ix-micro {
+    font-family: var(--font-mono);
+    font-size: 0.71875rem;
+    line-height: 1rem;
+    letter-spacing: 0.06em;
     font-variant-numeric: tabular-nums;
   }
 
@@ -430,19 +576,19 @@
 
   .console-panel {
     border: 1px solid var(--ix-line-subtle);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--ix-surface);
   }
 
   .console-panel-header {
     display: flex;
-    min-height: 2.25rem;
+    min-height: var(--ix-panel-header-height);
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
     border-bottom: 1px solid var(--ix-line-subtle);
-    padding: 0.5rem 0.75rem;
+    padding: 0.5rem 1rem;
   }
 
   .console-toolbar {
@@ -455,13 +601,13 @@
   }
 
   .console-meta {
-    font-size: 0.6875rem;
+    font-size: 0.71875rem;
     line-height: 1rem;
     color: var(--ix-fg-3);
   }
 
   .console-section-title {
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     line-height: 1.125rem;
     font-weight: 600;
     color: var(--ix-fg-1);
@@ -616,17 +762,17 @@
     width: 100%;
     border-collapse: separate;
     border-spacing: 0;
-    font-size: 0.75rem;
+    font-size: 0.84375rem;
   }
 
   .ix-table th {
-    height: 2.125rem;
+    height: var(--ix-table-header-height);
     border-bottom: 1px solid var(--ix-line);
     background: var(--ix-surface);
     padding: 0 0.625rem;
     text-align: left;
     font-family: var(--font-sans);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 500;
     letter-spacing: 0;
     text-transform: none;
@@ -635,9 +781,9 @@
   }
 
   .ix-table td {
-    height: 2.625rem;
+    height: var(--ix-table-row-height);
     border-bottom: 1px solid var(--ix-line-subtle);
-    padding: 0.375rem 0.625rem;
+    padding: 0.25rem 0.625rem;
     color: var(--ix-fg-2);
     vertical-align: middle;
   }
@@ -1094,3 +1240,56 @@
     animation: none;
   }
 }
+
+/*
+ * Responsive shell utilities — board 94.
+ *
+ * These are layout mechanics shared by more than one surface, so they live
+ * here rather than in a scoped block. The widths match the named breakpoints
+ * above; a component that needs a one-off breakpoint should use the Tailwind
+ * variant (`tablet:`, `compact:`, `wide:`) instead of a media query.
+ */
+
+/*
+ * Board 94 "390": the tab strip scrolls instead of pushing the page wider.
+ * The strip keeps its own scroll rather than the page's, so a detail page with
+ * six tabs is still one column wide and every tab is still reachable.
+ */
+@media (max-width: 833.98px) {
+  .ix-tabs {
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .ix-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ix-tabs > .ix-tab {
+    flex: none;
+  }
+}
+
+/* The page gutter narrows before the content does. */
+@media (max-width: 833.98px) {
+  :root {
+    --ix-page-gutter: 1rem;
+    --ix-top-bar-gutter: 1rem;
+  }
+}
+
+@media (max-width: 639.98px) {
+  :root {
+    --ix-page-gutter: 0.75rem;
+    --ix-top-bar-gutter: 0.75rem;
+  }
+}
+
+/*
+ * Board 94 "Nothing here adds a write action. A phone is for reading and
+ * triage." No control in this shell mutates, so the phone layout drops nothing
+ * but chrome: it never hides a read-only affordance.
+ */
+

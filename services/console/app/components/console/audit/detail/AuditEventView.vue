@@ -271,7 +271,6 @@ useGovernShortcuts({
           <h2 class="text-sm font-semibold text-fg-1">
             {{ changedKeys }} changed key{{ changedKeys === 1 ? "" : "s" }}
           </h2>
-          <span class="text-[0.6875rem] text-fg-3">Unchanged keys are hidden by default.</span>
         </div>
         <div class="rounded-lg border border-line-subtle bg-surface-1 p-3">
           <GovernDiffView
@@ -286,8 +285,7 @@ useGovernShortcuts({
       <GovernEmptyState
         v-else
         title="No field changes recorded"
-        reason="This event records a request and its outcome, not a before/after state change. Missing fields are never reconstructed here."
-        next-step="Open Request for the recorded call, or Related for events that share its target or idempotency key."
+        reason="This event records a request and its outcome, not a before/after state change."
       />
     </section>
 
@@ -389,8 +387,7 @@ useGovernShortcuts({
       <GovernEmptyState
         v-else
         title="No related events"
-        reason="No other recorded event shares this target, request ID, or idempotency key within the recorded window."
-        next-step="Browse the audit log to see events around this time."
+        reason="No other recorded event shares this target or idempotency key."
       />
     </section>
 
@@ -402,9 +399,6 @@ useGovernShortcuts({
         </button>
       </div>
       <pre class="ix-scroll max-h-[36rem] overflow-auto rounded-lg border border-line-subtle bg-surface-1 p-3 font-mono text-[0.6875rem] leading-5 text-fg-2">{{ raw }}</pre>
-      <p class="text-[0.6875rem] leading-4 text-fg-3">
-        This is the recorded fixture, not a live API response. Nulls mean the field was not recorded.
-      </p>
     </section>
 
     <div class="flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2">

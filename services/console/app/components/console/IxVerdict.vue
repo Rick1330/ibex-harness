@@ -61,8 +61,8 @@ const icon = computed(() => {
         </span>
         <div class="min-w-0">
           <p v-if="eyebrow" class="ix-label">{{ eyebrow }}</p>
-          <h2 class="ix-heading mt-0.5 text-fg-1">{{ title }}</h2>
-          <p v-if="body" class="mt-1 max-w-3xl text-sm leading-5 text-fg-2">{{ body }}</p>
+          <h2 class="ix-verdict-title mt-0.5 text-fg-1">{{ title }}</h2>
+          <p v-if="body" class="ix-verdict-body mt-1 max-w-3xl text-fg-2">{{ body }}</p>
         </div>
       </div>
       <div v-if="meta || $slots.meta || $slots.actions || signIn" class="flex shrink-0 flex-col gap-2 sm:items-end">
@@ -84,7 +84,7 @@ const icon = computed(() => {
   border-left: 3px solid var(--verdict-tone);
   border-radius: 10px;
   background: color-mix(in srgb, var(--verdict-tone) 3%, var(--ix-surface));
-  padding: 1.125rem 1.25rem;
+  padding: 0.75rem 1rem;
 }
 
 .ix-verdict[data-tone="healthy"] {
@@ -117,5 +117,17 @@ const icon = computed(() => {
   border-radius: 6px;
   background: color-mix(in srgb, var(--verdict-tone) 8%, var(--ix-surface));
   color: var(--verdict-tone);
+}
+
+.ix-verdict-title {
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ix-verdict-body {
+  font-size: 0.84375rem;
+  line-height: 1.3125rem;
 }
 </style>

@@ -2,56 +2,70 @@
 import { computed, ref } from "vue"
 import {
   ChevronRight,
-  CircleHelp,
   Command,
-  ExternalLink,
+  Ellipsis,
   Lock,
   LogOut,
+  PanelLeft,
   Search,
 } from "@lucide/vue"
+import { PopoverContent, PopoverRoot, PopoverTrigger } from "reka-ui"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { SidebarTrigger } from "@/components/ui/sidebar"
-import { findNavigationItem, navigationGroupFor } from "@/lib/navigation"
+import { breadcrumbFor } from "@/lib/navigation"
 import { formatUtc } from "@/lib/format"
+import { useConsoleChrome } from "@/composables/useConsoleChrome"
+import { useBreadcrumbRecord } from "@/composables/useBreadcrumbRecord"
 import CommandMenu from "@/components/console/CommandMenu.vue"
 import ThemeToggle from "@/components/console/ThemeToggle.vue"
+import ContentModeControl from "@/components/console/shell/ContentModeControl.vue"
+import LiveTailControl from "@/components/console/shell/LiveTailControl.vue"
 
+/**
+ * Top bar, 52px (board 02 `.top`, spec §4; board 94 for the narrow drawings).
+ *
+ * Left: the navigation control and `Group › Page [› Object] [› Tab]` breadcrumbs.
+ * Right: the ⌘K search field (340px), the capture-policy chip, the time range, the
+ * live tail, the theme control and the org/role chip.
+ *
+ * Board 94 changes two things:
+ *
+ * - below 1280 the sidebar is an overlay, so this bar owns the only control that
+ *   opens it. From 1280 up the sidebar is always on screen (a rail at 1280), so
+ *   the control is not rendered at all rather than rendered and disabled;
+ * - below 640 the action cluster collapses into one overflow menu. Nothing is
+ *   dropped: the menu carries the same controls, and the org menu (identity and
+ *   sign-out) stays separate because it is not an action on the page.
+ */
 const route = useRoute()
 const config = useRuntimeConfig()
 const commandMenu = ref<InstanceType<typeof CommandMenu> | null>(null)
 const contextState = useOperatorContext()
 const context = computed(() => contextState.data.value ?? null)
+const chrome = useConsoleChrome()
+const record = useBreadcrumbRecord()
+const navOpen = useState("console-nav-open", () => false)
+const controlsOpen = ref(false)
 
-const current = computed(() => {
-  if (route.path.startsWith("/explore/t/")) {
-    return { label: "Trace runs", group: "Investigate", availability: "live" as const }
-  }
-  if (route.path.startsWith("/explore/r/")) {
-    return { label: "Run detail", group: "Investigate", availability: "live" as const }
-  }
-  const item = findNavigationItem(route.path)
-  if (!item) return { label: "Console", group: "Workspace", availability: "live" as const }
-  return { label: item.label, group: navigationGroupFor(item), availability: item.availability }
+/**
+ * The crumb names a record when the page published a label for exactly this id.
+ * The label is the one the page already read; nothing is fetched for the crumb.
+ * Otherwise the address-bar id stays, in mono, so the reader can match it to the
+ * URL and to the refusal a missing record shows.
+ */
+const crumb = computed(() => {
+  const base = breadcrumbFor(route.path)
+  const label = base.objectIsId ? record.labelFor(base.object) : null
+  return label ? { ...base, object: label, objectIsId: false } : base
 })
-
-const orgInitial = computed(() => (context.value?.org_name ?? "I").slice(0, 1).toUpperCase())
-const sessionCrumb = computed(() => {
-  const match = route.path.match(/^\/sessions\/([^/]+)$/)
-  return match ? decodeURIComponent(match[1]!) : null
-})
-
-const agentCrumb = computed(() => {
-  const match = route.path.match(/^\/agents\/([^/]+)$/)
-  return match ? decodeURIComponent(match[1]!) : null
-})
+const orgInitial = computed(() =>
+  (context.value?.org_name ?? "I").slice(0, 1).toUpperCase(),
+)
 
 function openCommand(): void {
   commandMenu.value?.open()
@@ -64,228 +78,330 @@ function openCommand(): void {
 function signOut(): void {
   void navigateTo("/logout")
 }
+
+const range = computed({
+  get: () => chrome.range.value,
+  set: (value: string) => chrome.setRange(value),
+})
 </script>
 
 <template>
-  <header
-    class="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-3 border-b border-line-subtle bg-canvas/95 px-3 backdrop-blur-sm sm:px-4"
-  >
-    <SidebarTrigger class="ix-header-button shrink-0" />
-    <nav class="flex min-w-0 items-center gap-1.5" aria-label="Breadcrumb">
-      <span class="hidden truncate text-xs text-fg-3 lg:inline">{{ current.group }}</span>
-      <ChevronRight class="hidden shrink-0 text-fg-3/60 lg:block" :size="13" :stroke-width="1.75" aria-hidden="true" />
-      <span class="truncate text-xs font-medium text-fg-1">{{ current.label }}</span>
-      <template v-if="sessionCrumb">
-        <ChevronRight class="shrink-0 text-fg-3/60" :size="13" :stroke-width="1.75" aria-hidden="true" />
-        <span class="truncate font-mono text-[0.6875rem] text-fg-3">{{ sessionCrumb }}</span>
-      </template>
-      <template v-if="agentCrumb">
-        <ChevronRight class="shrink-0 text-fg-3/60" :size="13" :stroke-width="1.75" aria-hidden="true" />
-        <span class="truncate font-mono text-[0.6875rem] text-fg-3">{{ agentCrumb }}</span>
-      </template>
+  <header class="ix-top-bar">
+    <div class="compact:hidden">
+      <button
+        type="button"
+        class="ix-top-bar-button"
+        aria-label="Toggle Sidebar"
+        aria-haspopup="dialog"
+        @click="navOpen = true"
+      >
+        <PanelLeft :size="18" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+    </div>
+
+    <nav class="ix-crumbs" aria-label="Breadcrumb">
+      <ol class="ix-crumbs-list">
+        <li class="ix-crumb-group">{{ crumb.group }}</li>
+        <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+        <template v-if="crumb.parent">
+          <li class="ix-crumb-page">{{ crumb.parent }}</li>
+          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+        </template>
+        <li class="ix-crumb-page">{{ crumb.label }}</li>
+        <template v-if="crumb.object">
+          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+          <li class="ix-crumb-object" :class="{ 'ix-crumb-object-name': !crumb.objectIsId }">{{ crumb.object }}</li>
+        </template>
+        <template v-if="crumb.tab">
+          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+          <li class="ix-crumb-page">{{ crumb.tab }}</li>
+        </template>
+      </ol>
     </nav>
 
-    <div class="ml-auto flex items-center gap-1">
-      <button
-        type="button"
-        class="ix-command-field hidden md:flex"
-        aria-label="Search pages and surfaces"
-        @click="openCommand"
-      >
-        <Search :size="14" :stroke-width="1.75" aria-hidden="true" />
-        <span class="truncate">Search or jump</span>
-        <kbd class="ix-kbd ml-auto">
-          <Command :size="11" :stroke-width="1.9" aria-hidden="true" />K
-        </kbd>
-      </button>
+    <div class="ix-top-bar-actions">
+      <div class="hidden phone:block">
+        <button type="button" class="ix-command-field" aria-label="Search pages and surfaces" @click="openCommand">
+          <Search :size="15" :stroke-width="1.75" aria-hidden="true" />
+          <span class="truncate">Search, filter or jump</span>
+          <kbd class="ix-kbd"><Command :size="11" :stroke-width="1.9" aria-hidden="true" />K</kbd>
+        </button>
+      </div>
 
+      <div class="phone:hidden">
+        <button type="button" class="ix-top-bar-button" aria-label="Search pages and surfaces" @click="openCommand">
+          <Search :size="17" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </div>
 
-      <button
-        type="button"
-        class="ix-header-button md:!hidden"
-        aria-label="Search pages and surfaces"
-        @click="openCommand"
-      >
-        <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
-      </button>
+      <div class="hidden wide:block">
+        <ContentModeControl />
+      </div>
 
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <a
-            href="https://ibexharness.com/docs/architecture/status-and-evidence"
-            target="_blank"
-            rel="noreferrer"
-            class="ix-header-button hidden sm:inline-flex"
-            aria-label="Status and evidence documentation"
-          >
-            <CircleHelp :size="15" :stroke-width="1.75" aria-hidden="true" />
-          </a>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" :side-offset="6" class="!bg-overlay !text-fg-1 !border !border-line">
-          Status and evidence
-        </TooltipContent>
-      </Tooltip>
+      <div class="hidden compact:block">
+        <IxTimeRange v-model="range" />
+      </div>
 
-      <ThemeToggle />
+      <div class="hidden compact:block">
+        <LiveTailControl />
+      </div>
+
+      <div class="max-phone:hidden">
+        <ThemeToggle />
+      </div>
 
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
-          <button type="button" class="ix-session-trigger" aria-label="Session and organization menu">
-            <span class="ix-session-avatar">{{ orgInitial }}</span>
-            <span class="hidden min-w-0 text-left xl:block">
-              <span class="block max-w-40 truncate text-[0.75rem] font-medium leading-4">
+          <button type="button" class="ix-org-chip" aria-label="Session and organization menu">
+            <span class="ix-org-avatar">{{ orgInitial }}</span>
+            <span class="hidden min-w-0 flex-col text-left wide:flex">
+              <span class="block max-w-40 truncate text-[0.8125rem] font-medium leading-4">
                 {{ context?.org_name ?? "Organization" }}
               </span>
-              <span class="block max-w-40 truncate font-mono text-[0.625rem] leading-3 text-fg-3">
-                {{ context?.role ?? "session" }} · read-only
-              </span>
+              <AuthRoleChip :role="context?.role" class="block max-w-40 truncate" />
             </span>
           </button>
         </DropdownMenuTrigger>
+        <!--
+          A `menu` may only own `menuitem`s, separators and groups: the identity
+          and read-only facts are one disabled item rather than loose `div`s, so
+          the menu is valid ARIA and the facts are still announced in order.
+        -->
         <DropdownMenuContent align="end" class="w-72 p-1.5">
-          <DropdownMenuLabel class="px-2 py-1.5">
+          <DropdownMenuItem
+            disabled
+            class="pointer-events-none flex-col items-stretch gap-0 px-2 py-1.5 focus:bg-transparent"
+          >
             <span class="block text-xs font-semibold text-fg-1">{{ context?.org_name ?? "Organization context" }}</span>
-            <span class="mt-0.5 block font-mono text-[0.8125rem] font-normal text-fg-3">
+            <span class="mt-0.5 block font-mono text-2xs font-normal text-fg-3">
               {{ context?.org_slug ?? "no verified context" }}
             </span>
-          </DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          <dl v-if="context" class="space-y-1.5 px-2 py-1.5 text-xs">
-            <div class="flex items-center justify-between gap-3">
-              <dt class="text-fg-3">Role</dt>
-              <dd class="capitalize text-fg-1">{{ context.role ?? "—" }}</dd>
-            </div>
-            <div class="flex items-center justify-between gap-3">
-              <dt class="text-fg-3">Status</dt>
-              <dd class="capitalize text-fg-1">{{ context.org_status }}</dd>
-            </div>
-            <div class="flex items-center justify-between gap-3">
-              <dt class="text-fg-3">Verified</dt>
-              <dd class="font-mono text-[0.8125rem] text-fg-1">{{ formatUtc(context.observed_at) }}</dd>
-            </div>
-          </dl>
-          <div v-else class="px-2 py-2 text-xs leading-4 text-fg-2">
-            Organization context is unavailable. No identity is inferred from the URL.
-          </div>
-          <DropdownMenuSeparator />
-          <div class="flex items-center gap-2 px-2 py-1.5 text-[0.8125rem] text-fg-3">
-            <Lock :size="16" :stroke-width="1.75" aria-hidden="true" />
-            Read-only session · {{ config.public.ibexEnv }}
-          </div>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem as-child>
-            <a
-              href="https://ibexharness.com/docs"
-              target="_blank"
-              rel="noreferrer"
-              class="flex items-center gap-2"
-            >
-              <ExternalLink :size="16" :stroke-width="1.75" aria-hidden="true" />
-              Documentation
-            </a>
-          </DropdownMenuItem>
-          <DropdownMenuItem as-child>
-            <a
-              href="https://ibexharness.com/docs/architecture/status-and-evidence"
-              target="_blank"
-              rel="noreferrer"
-              class="flex items-center gap-2"
-            >
-              <ExternalLink :size="16" :stroke-width="1.75" aria-hidden="true" />
-              Status and evidence
-            </a>
+            <dl v-if="context" class="mt-1.5 space-y-1.5 text-xs">
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-fg-3">Role</dt>
+                <dd class="capitalize text-fg-1">{{ context.role ?? "—" }}</dd>
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-fg-3">Status</dt>
+                <dd class="capitalize text-fg-1">{{ context.org_status }}</dd>
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-fg-3">Verified</dt>
+                <dd class="font-mono text-2xs text-fg-1">{{ formatUtc(context.observed_at) }}</dd>
+              </div>
+            </dl>
+            <span v-else class="mt-1.5 block text-xs leading-4 font-normal text-fg-2">
+              Organization context is unavailable. No identity is inferred from the URL.
+            </span>
+            <span class="mt-1.5 flex items-center gap-2 text-xs font-normal text-fg-3">
+              <Lock :size="15" :stroke-width="1.75" aria-hidden="true" />
+              Read-only session · {{ config.public.ibexEnv }}
+            </span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem as-child>
             <button type="button" class="flex w-full items-center gap-2" @click="signOut">
-              <LogOut :size="16" :stroke-width="1.75" aria-hidden="true" />
+              <LogOut :size="15" :stroke-width="1.75" aria-hidden="true" />
               Sign out
             </button>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <!--
+        Board 94 "390": the action cluster collapses into one control. It is a
+        popover, not a menu: these are display controls (a segmented control, a
+        switch, a select), and a `menu` may only own `menuitem`s.
+      -->
+      <div class="phone:hidden">
+        <PopoverRoot v-model:open="controlsOpen">
+          <PopoverTrigger as-child>
+            <button type="button" class="ix-top-bar-button" aria-label="More console controls">
+              <Ellipsis :size="18" :stroke-width="1.75" aria-hidden="true" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="end" :side-offset="6" class="ix-controls-popover" aria-label="Console display controls">
+            <p class="ix-controls-label">Display</p>
+            <div class="space-y-2">
+              <ContentModeControl />
+              <LiveTailControl />
+              <ThemeToggle />
+            </div>
+            <div class="ix-controls-rule">
+              <p class="ix-controls-label">Range</p>
+              <IxTimeRange v-model="range" />
+            </div>
+          </PopoverContent>
+        </PopoverRoot>
+      </div>
     </div>
     <CommandMenu ref="commandMenu" />
   </header>
 </template>
 
 <style scoped>
-.ix-header-button {
-  display: inline-flex;
-  width: 2rem;
-  height: 2rem;
+.ix-top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  height: var(--ix-top-bar-height);
+  flex: none;
   align-items: center;
-  justify-content: center;
-  border-radius: 5px;
-  color: var(--ix-fg-3);
-  transition: color 100ms, background-color 100ms;
+  gap: 0.625rem;
+  border-bottom: 1px solid var(--ix-line-subtle);
+  padding: 0 var(--ix-top-bar-gutter);
+  background: var(--ix-canvas);
 }
 
-.ix-header-button:hover {
+.ix-top-bar-actions {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.ix-top-bar-button {
+  display: inline-flex;
+  width: var(--ix-control-height);
+  height: var(--ix-control-height);
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--ix-fg-3);
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.ix-top-bar-button:hover {
   background: var(--ix-raised);
   color: var(--ix-fg-1);
 }
 
-.ix-command-field {
-  width: 17rem;
-  height: 2rem;
+.ix-crumbs {
+  min-width: 6rem;
+  flex: 1 1 auto;
+}
+
+.ix-crumbs-list {
+  display: flex;
+  min-width: 0;
   align-items: center;
   gap: 0.5rem;
-  border: 1px solid var(--ix-line-subtle);
-  border-radius: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.84375rem;
+}
+
+.ix-crumb-group {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ix-fg-3);
+}
+
+.ix-crumb-sep {
+  display: flex;
+  flex: none;
+  color: var(--ix-fg-3);
+}
+
+.ix-crumb-page {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ix-fg-1);
+}
+
+.ix-crumb-object {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ix-fg-3);
+}
+
+/* A published display name is a name, not an identifier. */
+.ix-crumb-object-name {
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--ix-fg-2);
+}
+
+.ix-command-field {
+  display: flex;
+  width: 21.25rem;
+  height: var(--ix-control-height);
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--ix-line);
+  border-radius: 8px;
   padding: 0 0.625rem;
   background: var(--ix-surface);
-  font-size: 0.8125rem;
+  font-size: 0.84375rem;
   color: var(--ix-fg-3);
-  transition: border-color 100ms, color 100ms;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .ix-command-field:hover {
-  border-color: var(--ix-line);
+  border-color: var(--ix-line-strong);
   color: var(--ix-fg-2);
 }
 
 .ix-kbd {
   display: inline-flex;
   height: 1.125rem;
+  margin-left: auto;
   align-items: center;
   gap: 0.125rem;
-  border: 1px solid var(--ix-line-subtle);
-  border-radius: 4px;
+  border: 1px solid var(--ix-line);
+  border-radius: 5px;
   padding: 0 0.3125rem;
+  background: var(--ix-raised);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.71875rem;
   color: var(--ix-fg-3);
 }
 
-.ix-session-trigger {
+.ix-org-chip {
   display: flex;
-  height: 2rem;
+  height: var(--ix-control-height);
   align-items: center;
   gap: 0.5rem;
-  border: 1px solid var(--ix-line-subtle);
-  border-radius: 5px;
-  padding: 0 0.375rem;
-  transition: border-color 100ms, background-color 100ms;
+  border: 1px solid var(--ix-line);
+  border-radius: 9px;
+  padding: 0 0.5rem 0 0.3125rem;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
-.ix-session-trigger:hover {
-  border-color: var(--ix-line);
+.ix-org-chip:hover {
+  border-color: var(--ix-line-strong);
   background: var(--ix-raised);
 }
 
-.ix-session-avatar {
+.ix-org-avatar {
   display: inline-flex;
-  width: 1.375rem;
-  height: 1.375rem;
+  width: 1.5rem;
+  height: 1.5rem;
   flex: none;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
-  background: var(--ix-accent-tint);
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  border: 1px solid var(--ix-line-strong);
+  border-radius: 6px;
+  background: var(--ix-raised);
+  font-size: 0.75rem;
   font-weight: 600;
-  color: var(--ix-accent);
+  color: var(--ix-fg-1);
 }
 </style>

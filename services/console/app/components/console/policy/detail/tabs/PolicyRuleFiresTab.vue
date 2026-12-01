@@ -61,7 +61,7 @@ function runHref(runId: string): string {
     </div>
 
     <GovernCaveat v-if="all.length > 0" tone="info">
-      These runs are the decisions that joined to this rule. A run without a policy link is absent, not necessarily unaffected.
+      Decisions that joined to this rule.
     </GovernCaveat>
 
     <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter runs by decision">
@@ -90,8 +90,7 @@ function runHref(runId: string): string {
     <div v-if="rows.length === 0" class="rounded-lg border border-line-subtle bg-surface-1 p-2">
       <GovernEmptyState
         title="No linked runs"
-        reason="No recorded decision in the sample joined to this rule with the selected decision."
-        next-step="Choose another decision, or open the policy snapshot for rule-level context."
+        reason="No recorded decision joined to this rule with the selected decision."
         action-label="Show all runs"
         @action="filter = 'all'"
       />

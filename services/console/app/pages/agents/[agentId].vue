@@ -1,68 +1,105 @@
 <script setup lang="ts">
-import { computed } from "vue"
-import AgentDetailView from "@/components/console/agent/detail/AgentDetailView.vue"
+import { computed, watchEffect } from "vue"
+import AgentDetailShell from "@/components/console/agent/detail/AgentDetailShell.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
-import { useOperatorAgent } from "@/composables/useOperatorData"
-import { isOperatorAuthError, operatorFailureDetail } from "@/lib/operator-error"
-import { agentReturnLabel, safeAgentReturn } from "@/lib/return-to"
+import { useAgentDetail } from "@/lib/agent-detail"
+import { useBreadcrumbRecord } from "@/composables/useBreadcrumbRecord"
+import { agentFailureMeta } from "@/lib/agent-read"
+import { operatorFailureDetail } from "@/lib/operator-error"
 
-const route = useRoute()
-const agentId = computed(() => String(route.params.agentId ?? ""))
-const agentState = useOperatorAgent(() => agentId.value)
-const agent = computed(() => agentState.data.value ?? null)
-const error = computed(() => agentState.error.value)
-const loading = computed(
-  () => !agent.value && !error.value && agentState.status.value === "pending",
-)
-const notFound = computed(
-  () => (error.value as { statusCode?: number } | null)?.statusCode === 404,
-)
-const authIssue = computed(() => isOperatorAuthError(error.value))
-const failureDetail = computed(() =>
-  error.value && !notFound.value && !authIssue.value ? operatorFailureDetail(error.value) : null,
-)
-const returnTo = computed(() => safeAgentReturn(route.query.return))
-const returnLabel = computed(() => agentReturnLabel(returnTo.value))
+/**
+ * The agent detail shell (plan D6: `[agentId].vue` is the parent).
+ *
+ * It owns the live agent read, the entity header and the tab row; each tab is a
+ * child route rendered by `NuxtPage`. A failed read renders the verdict here and
+ * no `NuxtPage`: a tab cannot show a record the shell could not read, and no
+ * fixture is substituted.
+ */
+const read = useAgentDetail()
+const breadcrumb = useBreadcrumbRecord()
+
+/**
+ * The breadcrumb names this agent once the read has returned its name, and keeps
+ * the address-bar id until then. Nothing extra is read for it: the label is the
+ * one this shell already has, and a refused or not-found record republishes null
+ * so the crumb keeps the id the request was made by.
+ */
+watchEffect(() => breadcrumb.publish(read.agentId, read.agent?.name ?? null))
+
+const failureDetail = computed(() => operatorFailureDetail(read.error))
 
 useHead(() => ({
-  title: `${agent.value?.name ?? "Agent"} · Agents · IBEX Console`,
+  title: `${read.agent?.name ?? `Agent ${read.shortId}`} · Agents · IBEX Console`,
 }))
 </script>
 
 <template>
-  <AgentDetailView v-if="agent" :agent="agent" :return-to="returnTo" :return-label="returnLabel" />
+  <AgentDetailShell
+    v-if="read.agent || read.loading"
+    :agent="read.agent"
+    :return-to="read.returnTo"
+    :tab="read.tab"
+    :loading="read.loading"
+  >
+    <NuxtPage v-if="read.agent" />
+  </AgentDetailShell>
+
   <div v-else class="flex min-w-0 flex-col gap-4">
-    <NuxtLink :to="returnTo" class="inline-flex text-xs text-fg-3 hover:text-fg-1">
-      ← {{ returnLabel }}
+    <NuxtLink
+      :to="read.returnTo"
+      class="inline-flex w-fit rounded-sm text-xs text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
+      ← Back to agents
     </NuxtLink>
+
     <IxVerdict
-      v-if="loading"
-      tone="unknown"
-      eyebrow="Live operator read"
-      title="Reading the agent record…"
-      body="The console is waiting for the operator API."
-    />
-    <IxVerdict
-      v-else-if="notFound"
+      v-if="read.notFound"
       tone="unknown"
       eyebrow="Live operator read"
       title="Agent not found"
-      body="This agent does not exist in the current organization, or the operator session cannot see it."
-    />
+      body="This record does not exist in the current organization."
+      :meta="agentFailureMeta(read.failure)"
+    >
+      <template #actions>
+        <button type="button" class="ix-button-secondary" @click="read.retry">Retry</button>
+      </template>
+    </IxVerdict>
     <IxVerdict
-      v-else-if="authIssue"
+      v-else-if="read.authStatus === 401"
       tone="unavailable"
       eyebrow="Live operator read"
       title="An operator session is required to read this agent"
-      body="Sign in with a session that can read this organization. No fixture record is substituted."
+      body="Sign in to read this organization."
+      :meta="agentFailureMeta(read.failure)"
       sign-in
-    />
+    >
+      <template #actions>
+        <button type="button" class="ix-button-secondary" @click="read.retry">Retry</button>
+      </template>
+    </IxVerdict>
+    <IxVerdict
+      v-else-if="read.authStatus === 403"
+      tone="unavailable"
+      eyebrow="Live operator read"
+      title="This session cannot read this agent record"
+      body="The session lacks the operator.agents.read.v1 grant."
+      :meta="agentFailureMeta(read.failure)"
+    >
+      <template #actions>
+        <button type="button" class="ix-button-secondary" @click="read.retry">Retry</button>
+      </template>
+    </IxVerdict>
     <IxVerdict
       v-else
       tone="unavailable"
       eyebrow="Live operator read"
       title="Agent record unavailable"
-      :body="failureDetail ?? 'The operator API did not return a verified record.'"
-    />
+      :body="failureDetail"
+      :meta="agentFailureMeta(read.failure)"
+    >
+      <template #actions>
+        <button type="button" class="ix-button-secondary" @click="read.retry">Retry</button>
+      </template>
+    </IxVerdict>
   </div>
 </template>

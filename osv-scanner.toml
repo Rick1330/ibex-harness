@@ -28,28 +28,17 @@ reason = "Fix exists only in zod 4.6.6+; @nuxt/content 3.16.2 for the static Doc
 # 4.3.1; if the advisory is ever re-published, the ignore must come back with a
 # new dated entry and a re-audited reason.
 
-# picomatch ReDoS advisory (GHSA-fc5q-39xc-vjpf, CVE-2026-112366, CVSS 8.7).
-# OSV reports `last_affected: 4.0.7` and no `fixed` event, so there is no
-# upstream fixed release to move to; this lock resolves both affected versions
-# (2.3.2 and 4.0.7). Every pull-in site in pnpm-lock.yaml is build tooling —
-# vite, rollup (via unplugin / @rollup/plugin-* / rollup-plugin-visualizer),
-# unplugin, vite-plugin-checker, tinyglobby, micromatch, and vue-router 5's
-# build-time unplugin dependency — and no runtime module imports it.
-#
-# Verified against a fresh `pnpm --filter @ibex/console build` (2026-11-17):
-# `find services/console/.output -name '*picomatch*' -o -name 'fdir*'` returns
-# nothing, `.output/server/node_modules` contains neither package, and the only
-# occurrence of the string in the artifact is the `picomatch` entry in
-# vue-router's copied package.json, which is manifest metadata Nitro writes next
-# to an externalized module, not installed code. The deployed static site
-# (`site/.output/public`) contains no occurrence at all. A package that reaches
-# the artifact must not be ignored, so this filter is removed the moment a
-# runtime dependency starts shipping picomatch.
+# tar (GHSA-25mm-r35j-6hgm): fixed only in tar 8, a major bump from the 7.x that
+# @mapbox/node-pre-gyp drives at install time to fetch prebuilt native binaries.
+# It is build tooling, not a runtime dependency: grep over a fresh console build
+# (`services/console/.output`) finds no `node_modules/tar`, no `node-pre-gyp` and
+# no bundled tar, so nothing that ships is affected. Overriding to 8 would break
+# node-pre-gyp's 7.x API. Remove when node-pre-gyp moves to tar 8, when a runtime
+# dependency starts shipping tar, or before any hosted rollout.
 [[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
+id = "GHSA-25mm-r35j-6hgm"
 ignoreUntil = 2027-03-01
-reason = "No upstream fixed release (OSV: last_affected 4.0.7, no fixed event); carried by build tooling only (vite, rollup via unplugin, unplugin, vite-plugin-checker, tinyglobby, micromatch) and absent from the deployed Nitro output, verified by find/grep on a fresh console build. Re-audit when picomatch publishes a release past 4.0.7, when OSV records a fixed event, or if any runtime dependency starts shipping picomatch into the artifact."
-
+reason = "Fixed only in tar 8; @mapbox/node-pre-gyp drives tar 7 at install time to fetch prebuilt native binaries. Build tooling only: absent from the console build output (no tar, no node-pre-gyp). Overriding to 8 would break node-pre-gyp's API. Re-audit when node-pre-gyp adopts tar 8, if tar reaches a runtime dependency, or before any hosted rollout. Tracked in #1314."
 # nuxt / nitro-server case-variant route-rule advisory (GHSA-vjh5-4x84-xrqp,
 # CVE-2026-114132). The 4.x line was fixed upstream in 4.6.2, and this lock now
 # resolves nuxt and @nuxt/nitro-server 4.6.4, so the code actually installed is

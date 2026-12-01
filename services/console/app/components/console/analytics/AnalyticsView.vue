@@ -1,170 +1,214 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
+import { Filter, Flag } from "@lucide/vue"
+import IxFilterPopover from "@/components/ix/IxFilterPopover.vue"
+import IxKpi from "@/components/ix/IxKpi.vue"
+import IxKpiRow from "@/components/ix/IxKpiRow.vue"
+import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxVerdict from "@/components/console/IxVerdict.vue"
+import IxQueryBar from "@/components/ix/IxQueryBar.vue"
+import PreviewStatePanel from "@/components/console/preview/PreviewStatePanel.vue"
 import AnalyticsBreakdownPanel from "./AnalyticsBreakdownPanel.vue"
-import AnalyticsHeader from "./AnalyticsHeader.vue"
 import AnalyticsLatencyPanel from "./AnalyticsLatencyPanel.vue"
-import AnalyticsUsagePanel from "./AnalyticsUsagePanel.vue"
-import GovernFilterSelect from "@/components/console/govern/primitives/GovernFilterSelect.vue"
-import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
-import GovernTabBar from "@/components/console/govern/primitives/GovernTabBar.vue"
-import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { formatGovernDate, formatGovernPercent } from "@/lib/govern-format"
+import AnalyticsTokensPanel from "./AnalyticsTokensPanel.vue"
+import { useAnalyticsSurface, ANALYTICS_USAGE_CONTRACT } from "@/lib/analytics-content"
+import { analyticsKpis } from "@/lib/analytics-detail"
 import {
-  ANALYTICS_TAB_LABELS,
-  analyticsHref,
-  type AnalyticsListState,
-  type AnalyticsTab,
-} from "@/lib/govern-query"
-import {
-  ANALYTICS_DAYS,
-  ANALYTICS_USAGE_CONTRACT,
+  ANALYTICS_RANGES,
+  ANALYTICS_RANGE_LABELS,
   DIMENSIONS,
   DIMENSION_LABELS,
-  METRIC_KEYS,
-  METRIC_LABELS,
-  analyticsCoverageText,
-  analyticsDays,
-  analyticsIsPartial,
-  formatMetric,
-  metricTotal,
   type AnalyticsRange,
   type Dimension,
-  type MetricKey,
 } from "@/lib/analytics-preview"
+import type { AnalyticsListState } from "@/lib/govern-query"
+import type { PreviewState } from "@/lib/preview-state"
 
-const props = defineProps<{ state: AnalyticsListState }>()
+/**
+ * The Analytics page (board 44).
+ *
+ * One KPI row, two charts side by side and the breakdown table. The board's two
+ * query tokens (range, group) are the page's URL state, so each renders as the
+ * board's token shape and stays operable.
+ */
+const props = defineProps<{ state: AnalyticsListState; previewState: PreviewState }>()
 const emit = defineEmits<{ update: [state: AnalyticsListState] }>()
+
+const surfaceData = useAnalyticsSurface()
+const search = ref("")
+
+const totals = computed(() => surfaceData.data?.ranges[props.state.range] ?? null)
+const kpis = computed(() => (totals.value ? analyticsKpis(totals.value, props.state.range) : []))
+
+const agents = computed(() => {
+  const rows = surfaceData.data?.agents ?? []
+  const needle = search.value.trim().toLowerCase()
+  if (!needle) return rows
+  return rows.filter((row) => row.agent.toLowerCase().includes(needle))
+})
+
+const effectiveState = computed<PreviewState>(() =>
+  props.previewState === "fixture" && agents.value.length === 0 ? "empty" : props.previewState,
+)
+
+const rangeOptions = ANALYTICS_RANGES.map((value) => ({ value, label: ANALYTICS_RANGE_LABELS[value] }))
+const dimensionOptions = DIMENSIONS.map((value) => ({ value, label: DIMENSION_LABELS[value] }))
+const filterFields = computed(() =>
+  (surfaceData.data?.agents ?? []).map((row) => ({
+    group: "Agent",
+    field: `agent:${row.agent}`,
+    label: row.agent,
+  })),
+)
 
 function update(patch: Partial<AnalyticsListState>): void {
   emit("update", { ...props.state, ...patch })
 }
 
-const header = ref<InstanceType<typeof AnalyticsHeader> | null>(null)
-
-const points = computed(() => analyticsDays(props.state.range))
-const partial = computed(() => analyticsIsPartial(props.state.range))
-
-const tabs = [
-  { id: "usage", label: ANALYTICS_TAB_LABELS.usage },
-  { id: "latency", label: ANALYTICS_TAB_LABELS.latency },
-  { id: "breakdown", label: ANALYTICS_TAB_LABELS.breakdown },
-]
-
-const metricOptions = METRIC_KEYS.map((key) => ({ value: key, label: METRIC_LABELS[key] }))
-const dimensionOptions = DIMENSIONS.map((dimension) => ({ value: dimension, label: DIMENSION_LABELS[dimension] }))
-
-const windowSpend = computed(() => formatMetric("spendUsd", metricTotal(points.value, "spendUsd")))
-const windowRequests = computed(() => formatMetric("requests", metricTotal(points.value, "requests")))
-const recordedSpan = computed(() => {
-  const first = ANALYTICS_DAYS[0]
-  const last = ANALYTICS_DAYS.at(-1)
-  if (!first || !last) return "no recorded days"
-  return `${formatGovernDate(first.day)} to ${formatGovernDate(last.day)}`
-})
-
-const worstDay = computed(() => {
-  const ranked = [...points.value].sort(
-    (left, right) => right.errors / right.requests - left.errors / left.requests,
-  )
-  const worst = ranked[0]
-  if (!worst || worst.requests === 0) return null
-  return `${formatGovernDate(worst.day)} at ${formatGovernPercent((worst.errors / worst.requests) * 100, 2)}`
-})
-
-function toggleTable(): void {
-  update({ asTable: !props.state.asTable })
+function onRange(value: string): void {
+  const range = (ANALYTICS_RANGES as readonly string[]).includes(value) ? (value as AnalyticsRange) : "14d"
+  update({ range })
 }
 
-function copyCurrentLink(): void {
-  if (!import.meta.client) return
-  void navigator.clipboard.writeText(`${window.location.origin}${analyticsHref(props.state)}`)
+function onDimension(value: string): void {
+  const dimension = (DIMENSIONS as readonly string[]).includes(value) ? (value as Dimension) : "agent"
+  update({ dimension })
 }
 
-const { helpOpen } = useGovernShortcuts({
-  keys: {
-    y: copyCurrentLink,
-    t: toggleTable,
-    "1": () => update({ tab: "usage" }),
-    "2": () => update({ tab: "latency" }),
-    "3": () => update({ tab: "breakdown" }),
-  },
-})
+function onFilterField(field: string): void {
+  const [, value] = field.split(":")
+  if (value) search.value = value
+}
 
-const shortcutGroups = [
-  {
-    title: "This page",
-    rows: [
-      { keys: "1 / 2 / 3", label: "Usage · Latency · By dimension" },
-      { keys: "t", label: "Show or hide the day-by-day values" },
-      { keys: "y", label: "Copy link to this view" },
-      { keys: "g e", label: "Go to evidence" },
-      { keys: "g b", label: "Go to budgets" },
-      { keys: "?", label: "Show this sheet" },
-    ],
-  },
-]
+const unavailable = computed(() => surfaceData.status === "unavailable")
+function retry(): void {
+  void surfaceData.refresh()
+}
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
-    <AnalyticsHeader ref="header" :range="state.range" @update:range="update({ range: $event as AnalyticsRange })" />
+  <div class="flex min-w-0 flex-col gap-4">
+    <header class="flex flex-col gap-1">
+      <h1 class="ix-page-title text-fg-1" tabindex="-1" data-page-title>Analytics</h1>
+      <p class="text-sm text-fg-3">Where do spend, tokens and latency go over time?</p>
+    </header>
 
-    <section class="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[0.6875rem] text-fg-3" aria-label="Window summary">
-      <span :class="partial ? 'text-warn' : 'text-fg-3'">{{ analyticsCoverageText(state.range) }}</span>
-      <span>
-        Window: <span class="font-mono text-fg-2 tabular-nums">{{ windowRequests }}</span> requests ·
-        <span class="font-mono text-fg-2 tabular-nums">{{ windowSpend }}</span>
-      </span>
-      <span v-if="worstDay">Worst recorded error day: {{ worstDay }}</span>
-      <span>Recorded days available: {{ recordedSpan }}</span>
-      <GovernCopyId :id="ANALYTICS_USAGE_CONTRACT" label="Usage contract" truncate />
-    </section>
+    <IxQueryBar
+      :tokens="[]"
+      :text="search"
+      label="Filter analytics"
+      placeholder="Filter…"
+      @submit="search = $event"
+    >
+      <template #actions>
+        <label
+          class="inline-flex h-6 items-stretch overflow-hidden rounded-md border border-line bg-raised font-mono text-xs"
+        >
+          <span class="flex items-center border-r border-line px-1.5 text-fg-3">range</span>
+          <select
+            class="cursor-pointer bg-transparent pr-1.5 pl-2 text-fg-1 outline-none"
+            aria-label="Analytics range"
+            :value="state.range"
+            @change="onRange(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="option in rangeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
 
-    <GovernTabBar :tabs="tabs" :model-value="state.tab" aria-label="Analytics views" @update:model-value="update({ tab: $event as AnalyticsTab })" />
+        <label
+          class="inline-flex h-6 items-stretch overflow-hidden rounded-md border border-line bg-raised font-mono text-xs"
+        >
+          <span class="flex items-center border-r border-line px-1.5 text-fg-3">group</span>
+          <select
+            class="cursor-pointer bg-transparent pr-1.5 pl-2 text-fg-1 outline-none"
+            aria-label="Group analytics by"
+            :value="state.dimension"
+            @change="onDimension(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="option in dimensionOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <GovernFilterSelect
-        v-if="state.tab === 'usage'"
-        label="Metric"
-        :model-value="state.metric"
-        :options="metricOptions"
-        default-value="spendUsd"
-        @update:model-value="update({ metric: $event as MetricKey })"
-      />
-      <GovernFilterSelect
-        v-if="state.tab === 'breakdown'"
-        label="Split by"
-        :model-value="state.dimension"
-        :options="dimensionOptions"
-        default-value="provider"
-        @update:model-value="update({ dimension: $event as Dimension })"
-      />
-      <GovernFilterSelect
-        v-if="state.tab !== 'breakdown'"
-        label="Values"
-        :model-value="state.asTable ? 'table' : 'chart'"
-        :options="[
-          { value: 'chart', label: 'Chart only' },
-          { value: 'table', label: 'Chart and table' },
-        ]"
-        default-value="chart"
-        @update:model-value="update({ asTable: $event === 'table' })"
-      />
-      <button
-        v-if="state.tab !== 'breakdown'"
-        type="button"
-        class="text-[0.6875rem] text-fg-3 underline decoration-line-strong underline-offset-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        @click="toggleTable"
-      >
-        {{ state.asTable ? "Hide the day-by-day values" : "Show the day-by-day values" }} (t)
-      </button>
-    </div>
+        <IxFilterPopover :fields="filterFields" label="Filter analytics by agent" @select="onFilterField">
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex h-6 items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs text-fg-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <Filter :size="13" :stroke-width="1.75" aria-hidden="true" />
+              Filters
+            </button>
+          </template>
+        </IxFilterPopover>
 
-    <AnalyticsUsagePanel v-if="state.tab === 'usage'" :range="state.range" :metric="state.metric" :as-table="state.asTable" />
-    <AnalyticsLatencyPanel v-else-if="state.tab === 'latency'" :range="state.range" :as-table="state.asTable" />
-    <AnalyticsBreakdownPanel v-else :range="state.range" :dimension="state.dimension" />
+        <button
+          type="button"
+          disabled
+          aria-disabled="true"
+          title="Read-only"
+          class="inline-flex h-6 cursor-not-allowed items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs text-fg-3 opacity-60"
+        >
+          <Flag :size="13" :stroke-width="1.75" aria-hidden="true" />
+          Save view
+        </button>
+      </template>
+    </IxQueryBar>
 
-    <GovernShortcutsDialog v-model:open="helpOpen" :groups="shortcutGroups" />
+    <IxVerdict
+      v-if="unavailable"
+      tone="unavailable"
+      eyebrow="contract failed"
+      title="Could not read analytics"
+      body="Showing nothing rather than old data. Your filters are kept."
+      meta="operator.analytics.usage.v1"
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
+
+    <PreviewStatePanel
+      v-else
+      :state="effectiveState"
+      surface="Analytics"
+      :contract="ANALYTICS_USAGE_CONTRACT"
+      empty-title="0 agents match"
+      empty-body="Clear the text filter."
+    >
+      <template #skeleton>
+        <div class="flex min-w-0 flex-col gap-3">
+          <div class="ix-kpi-row" aria-hidden="true">
+            <span v-for="index in 5" :key="index" class="h-16 flex-1 animate-pulse border-r border-line-subtle bg-raised/40" />
+          </div>
+          <div class="grid gap-4 lg:grid-cols-2">
+            <span v-for="index in 2" :key="index" class="h-64 animate-pulse rounded-[10px] bg-raised" />
+          </div>
+        </div>
+      </template>
+
+      <template v-if="surfaceData.data">
+        <IxKpiRow label="Analytics key figures">
+          <IxKpi
+            v-for="kpi in kpis"
+            :key="kpi.id"
+            :label="kpi.label"
+            :value="kpi.value"
+            :delta="kpi.delta"
+            :delta-tone="kpi.deltaTone"
+          />
+        </IxKpiRow>
+
+        <div class="grid min-w-0 gap-4 lg:grid-cols-2">
+          <AnalyticsTokensPanel :hours="surfaceData.data.hours" />
+          <AnalyticsLatencyPanel :hours="surfaceData.data.hours" />
+        </div>
+
+        <AnalyticsBreakdownPanel :rows="agents" :dimension="state.dimension" />
+
+        <IxNotExposed
+          label="Illustrative fixtures"
+          reason="no operator route is served for this surface yet"
+          source="design only"
+        />
+      </template>
+    </PreviewStatePanel>
   </div>
 </template>

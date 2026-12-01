@@ -1,194 +1,206 @@
 <script setup lang="ts">
-import { computed, type Ref } from "vue"
-import type { PublicOperatorTrace, PublicOperatorTraceList } from "~~/shared/operator/public"
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
+import { ArrowUpRight } from "@lucide/vue"
+import IxBadge from "@/components/ix/IxBadge.vue"
+import IxDot from "@/components/ix/IxDot.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
 import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
-import GovernPendingData from "@/components/console/govern/primitives/GovernPendingData.vue"
-import GovernStatTile from "@/components/console/govern/primitives/GovernStatTile.vue"
-import IxTierMark from "@/components/console/IxTierMark.vue"
-import { useTriageTable } from "@/composables/useTriageTable"
-import { formatDuration, shortenId } from "@/lib/format"
-import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
-import { tierForTrace } from "@/lib/certification"
-import {
-  COMPLETENESS_LABELS,
-  COMPLETENESS_MEANING,
-  PUBLICATION_LABELS,
-  PUBLICATION_MEANING,
-  TRACE_STATUS_LABELS,
-  TRACE_STATUS_MEANING,
-  completenessClass,
-  publicationClass,
-} from "@/lib/explore-view"
-import { formatLiveRelative } from "@/lib/live-format"
-import type { OperatorAuthStatus } from "@/lib/operator-error"
-import { OVERVIEW_RUNS_LIMIT, OVERVIEW_TRACE_CONTRACT } from "@/lib/overview-view"
+import { formatGovernStamp } from "@/lib/govern-format"
+import type { OverviewRunRow } from "@/lib/overview-view"
 
-type RunRow = { id: string; trace: PublicOperatorTrace }
-
-const props = defineProps<{
-  traces: PublicOperatorTraceList | null
+/**
+ * "Recent runs" (board 11, bottom panel).
+ *
+ * Metadata only: trace, agent, status, duration, evidence state and when. Each
+ * row links to the run page, where the served payload is read. A failed read
+ * shows the failure and a retry — never rows from an earlier page or a fixture.
+ */
+defineProps<{
+  rows: OverviewRunRow[]
   loading: boolean
   failed: boolean
-  /** The trace read's refusal status: 401 is a missing session, 403 a missing grant. */
-  authStatus: OperatorAuthStatus | null
-  nowMs: number | null
+  authStatus: 401 | 403 | null
+  windowLabel: string
+  /** True when the page-level verdict already carries the session refusal. */
+  pageRefusal?: boolean
 }>()
 
-const emit = defineEmits<{
-  openRun: [runId: string]
-  goto: [href: string]
-  refresh: []
-}>()
+const emit = defineEmits<{ refresh: [] }>()
 
-const rows: Ref<RunRow[]> = computed(() => (props.traces?.items ?? []).map((trace) => ({ id: trace.run_id, trace })))
+/* The board's own subtitle for this panel: it states what the rows are, not a count of them. */
+const sub = "metadata only"
 
-const triage = useTriageTable<RunRow>({
-  rows,
-  onOpen: (row) => emit("openRun", row.id),
-  enabled: () => rows.value.length > 0,
-})
+const EVIDENCE_TONE = {
+  ok: "ok",
+  warn: "warn",
+  info: "info",
+  memory: "memory",
+  crit: "crit",
+  neutral: "neutral",
+} as const
 
-const windowText = computed(() =>
-  props.traces
-    ? `${formatGovernStamp(props.traces.query_start)} → ${formatGovernStamp(props.traces.query_end)}`
-    : "No query window was observed.",
-)
+function agentLabel(row: OverviewRunRow): string {
+  if (row.agentName) return row.agentName
+  return row.agentId ? row.agentId.slice(0, 8) : "—"
+}
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-2.5" aria-label="Recent runs">
-    <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-      <GovernStatTile
-        label="Rows returned"
-        :value="props.traces ? formatGovernNumber(props.traces.returned_count) : 'Not reported'"
-        :helper="
-          props.traces
-            ? `Read ${formatLiveRelative(props.traces.observed_at, props.nowMs)}`
-            : 'operator.trace-list.v1 did not resolve.'
-        "
-      />
-      <GovernStatTile
-        label="Matched by the query"
-        :value="
-          props.traces ? (props.traces.matched_count === null ? 'Not reported' : formatGovernNumber(props.traces.matched_count)) : 'Not reported'
-        "
-        helper="Shown only when the source itself reports a total"
-      />
-      <GovernStatTile
-        label="Page truncated"
-        :value="props.traces ? (props.traces.truncated ? 'Yes' : 'No') : 'Not reported'"
-        helper="Yes means rows exist behind the cursor Explore pages through"
-      />
-    </div>
-
-    <p class="text-[0.6875rem] leading-4 text-fg-3">
-      Window {{ windowText }} · the {{ OVERVIEW_RUNS_LIMIT }} newest rows. Explore owns the query language and the paging.
-    </p>
+  <IxPanel title="Recent runs" :sub="sub" flush aria-label="Recent runs">
+    <template #actions>
+      <NuxtLink to="/explore" class="ix-button-secondary inline-flex h-7 items-center gap-1 px-2 text-xs">
+        Open in Explore
+        <ArrowUpRight :size="12" :stroke-width="1.9" aria-hidden="true" />
+      </NuxtLink>
+    </template>
 
     <!--
-      A 401 is a missing session: sign-in is the remedy. A 403 is a missing
-      grant on a signed-in session: the same link would promise something a new
-      session cannot deliver, so it is not rendered.
+      A 401 is a missing session: sign-in is the remedy. A 403 is a missing grant
+      on a signed-in session: the same link would promise something a new session
+      cannot deliver, so it is not rendered.
     -->
-    <div v-if="props.authStatus === 401" class="rounded-lg border border-line-subtle bg-surface p-1">
+    <div v-if="failed && !loading" class="p-2">
       <GovernEmptyState
+        v-if="pageRefusal"
+        title="Run metadata was not read"
+        reason="The session refusal above covers this read. One remedy is offered per refusal, so this panel does not repeat it."
+      />
+      <GovernEmptyState
+        v-else-if="authStatus === 401"
         title="Run metadata needs a signed-in session"
         reason="This session is not signed in, so the operator API refused the trace read. The page shows no rows rather than a sample."
         next-step="The organization snapshot and platform health were read with this session and are unaffected."
         sign-in
       />
-    </div>
-    <div v-else-if="props.authStatus === 403" class="rounded-lg border border-line-subtle bg-surface p-1">
       <GovernEmptyState
+        v-else-if="authStatus === 403"
         title="Run metadata needs the metadata read permission"
         reason="This session was not granted the operator trace read, so the page shows nothing rather than a sample."
         next-step="The organization snapshot and platform health use their own permissions and are unaffected. Signing in again does not add this permission — it is granted with the role issued at sign-in."
       />
-    </div>
-    <div v-else-if="props.failed" class="rounded-lg border border-line-subtle bg-surface p-1">
       <GovernEmptyState
+        v-else
         title="Run metadata could not be read"
         reason="The trace list errored for this organization. No earlier page is reused and no rows are invented."
+        :next-step="windowLabel"
         action-label="Retry this read"
         @action="emit('refresh')"
       />
     </div>
-    <GovernPendingData
-      v-else-if="props.loading && !props.traces"
-      title="Run metadata"
-      :contract="OVERVIEW_TRACE_CONTRACT"
-    />
-    <div v-else-if="!rows.length" class="rounded-lg border border-line-subtle bg-surface p-1">
-      <GovernEmptyState
-        title="No runs inside the default window"
-        reason="The source resolved and returned an empty page. An empty page is a valid answer, not a failure."
-        action-label="Widen the window in Explore"
-        @action="emit('goto', '/explore')"
-      />
-    </div>
 
-    <div v-else class="ix-scroll min-w-0 overflow-x-auto rounded-lg border border-line-subtle">
-      <table class="ix-agent-table table-fixed" style="min-width: 880px" aria-label="Newest runs for this organization">
+    <div v-else class="ix-scroll min-w-0 overflow-auto">
+      <table class="recent-table w-full min-w-[46rem] table-fixed border-separate border-spacing-0">
+        <caption class="sr-only">
+          The newest runs this page read, metadata only. Agent names are joined from the agents read; a run whose agent
+          is outside that page shows the agent id.
+        </caption>
+        <colgroup>
+          <col class="w-[7rem]">
+          <col>
+          <col class="w-[5.5rem]">
+          <col class="w-[6rem]">
+          <col class="w-[6.5rem]">
+          <col class="w-[3.5rem]">
+        </colgroup>
         <thead>
           <tr>
-            <th scope="col" style="width: 30px"><span class="sr-only">Evidence tier</span></th>
-            <th scope="col" style="width: 190px">Run</th>
-            <th scope="col" style="width: 110px">Status</th>
-            <th scope="col" style="width: 170px">Evidence record</th>
-            <th scope="col" style="width: 90px" class="text-right">Duration</th>
-            <th scope="col" style="width: 120px">Started</th>
+            <th scope="col">Trace</th>
+            <th scope="col">Agent</th>
+            <th scope="col">Status</th>
+            <th scope="col">Duration</th>
+            <th scope="col">Evidence</th>
+            <th scope="col">At</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in rows" :key="row.id" v-bind="triage.rowAttrs(row)">
-            <td class="pr-0">
-              <IxTierMark
-                :tier="tierForTrace(row.trace).tier"
-                :detail="tierForTrace(row.trace).detail"
-                :record-id="row.trace.run_id"
-              />
-            </td>
-            <td>
-              <p class="truncate font-mono text-xs leading-5 text-fg-1" :title="row.trace.run_id">{{ shortenId(row.trace.run_id) }}</p>
-              <p class="truncate font-mono text-[0.625rem] leading-4 text-fg-3" :title="row.trace.trace_id">{{ row.trace.trace_id }}</p>
-            </td>
-            <td>
-              <span
-                class="text-xs"
-                :class="row.trace.status === 'error' ? 'text-crit' : 'text-fg-2'"
-                :title="TRACE_STATUS_MEANING[row.trace.status]"
-              >{{ TRACE_STATUS_LABELS[row.trace.status] }}</span>
-            </td>
-            <td>
-              <span
-                class="block truncate text-xs"
-                :class="completenessClass(row.trace.evidence.completeness)"
-                :title="`${row.trace.evidence.completeness} · ${COMPLETENESS_MEANING[row.trace.evidence.completeness]}`"
-              >{{ COMPLETENESS_LABELS[row.trace.evidence.completeness] }}</span>
-              <span
-                class="block truncate text-[0.6875rem] leading-4"
-                :class="publicationClass(row.trace.evidence.publication_state)"
-                :title="`${row.trace.evidence.publication_state} · ${PUBLICATION_MEANING[row.trace.evidence.publication_state]}`"
-              >{{ PUBLICATION_LABELS[row.trace.evidence.publication_state] }}</span>
-            </td>
-            <td
-              class="text-right font-mono text-xs whitespace-nowrap tabular-nums"
-              :class="row.trace.duration_ms === null ? 'text-fg-3' : 'text-fg-2'"
-            >{{ row.trace.duration_ms === null ? "Not recorded" : formatDuration(row.trace.duration_ms) }}</td>
-            <td
-              class="font-mono text-[0.6875rem] leading-4 whitespace-nowrap text-fg-2"
-              :title="formatGovernStamp(row.trace.started_at)"
-            >{{ formatLiveRelative(row.trace.started_at, props.nowMs) }}</td>
-          </tr>
+          <template v-if="loading && rows.length === 0">
+            <tr v-for="index in 6" :key="`skeleton-${index}`" aria-hidden="true">
+              <td><span class="block h-3 w-14 animate-pulse rounded bg-raised" /></td>
+              <td><span class="block h-3 w-2/3 animate-pulse rounded bg-raised" /></td>
+              <td><span class="block h-3 w-10 animate-pulse rounded bg-raised" /></td>
+              <td><span class="block h-3 w-12 animate-pulse rounded bg-raised" /></td>
+              <td><span class="block h-3 w-14 animate-pulse rounded bg-raised" /></td>
+              <td><span class="block h-3 w-8 animate-pulse rounded bg-raised" /></td>
+            </tr>
+          </template>
+          <template v-else>
+            <tr v-for="row in rows" :key="row.id" :data-run-row="row.id">
+              <td class="font-mono text-xs">
+                <NuxtLink :to="`/explore/r/${encodeURIComponent(row.id)}?return=%2F`" class="ix-link" :title="row.id">
+                  {{ row.shortId }}
+                </NuxtLink>
+              </td>
+              <td class="min-w-0">
+                <span class="block truncate" :title="row.agentId ?? row.agentName ?? undefined">{{ agentLabel(row) }}</span>
+              </td>
+              <td>
+                <span class="flex items-center gap-1.5 text-xs" :class="row.status === 'error' ? 'text-crit' : 'text-fg-2'">
+                  <IxDot :tone="row.status === 'error' ? 'crit' : 'ok'" />
+                  {{ row.statusLabel }}
+                </span>
+              </td>
+              <td class="font-mono text-xs tabular-nums">{{ row.durationLabel }}</td>
+              <td>
+                <IxBadge :tone="EVIDENCE_TONE[row.evidenceTone]">{{ row.completenessLabel }}</IxBadge>
+              </td>
+              <td class="font-mono text-xs text-fg-3" :title="formatGovernStamp(row.startedAt)">{{ row.atLabel }}</td>
+            </tr>
+            <tr v-if="rows.length === 0">
+              <td colspan="6" class="recent-empty">
+                <span class="block text-sm text-fg-2">No runs were returned</span>
+              </td>
+            </tr>
+          </template>
         </tbody>
       </table>
     </div>
 
-    <GovernCaveat tone="info" title="These rows are a page, not a population">
-      Status and evidence values are the platform's own record for each run. Nothing here counts runs that were
-      not returned, and a run with no duration written shows <em>Not recorded</em> rather than zero.
-      j and k move through the rows, Enter opens the selected run in Explore.
-    </GovernCaveat>
-  </section>
+  </IxPanel>
 </template>
+
+<style scoped>
+.recent-table {
+  font-size: 0.84375rem;
+}
+
+.recent-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: var(--ix-table-header-height);
+  border-bottom: 1px solid var(--ix-line);
+  padding: 0 0.75rem;
+  background: var(--ix-surface);
+  color: var(--ix-fg-3);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.recent-table tbody td {
+  height: var(--ix-table-row-height);
+  border-bottom: 1px solid var(--ix-line-subtle);
+  padding: 0.25rem 0.75rem;
+  vertical-align: middle;
+  color: var(--ix-fg-2);
+  white-space: nowrap;
+}
+
+.recent-table tbody td:nth-child(2) {
+  white-space: normal;
+}
+
+.recent-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.recent-table tbody tr[data-run-row]:hover {
+  background: var(--ix-raised);
+}
+
+.recent-empty {
+  height: auto;
+  padding: 1.5rem 1rem;
+  white-space: normal;
+}
+</style>

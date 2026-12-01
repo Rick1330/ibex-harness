@@ -1,77 +1,141 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
-import GovernSeverityChip from "@/components/console/govern/primitives/GovernSeverityChip.vue"
-import { GOVERN_SEVERITY_LABELS, type GovernSeverity } from "@/lib/govern-severity"
-import { formatGovernNumber } from "@/lib/govern-format"
+import { ChevronRight } from "@lucide/vue"
+import IxDot from "@/components/ix/IxDot.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
 import type { OverviewAttentionRow } from "@/lib/overview-view"
 
+/**
+ * "Needs attention" (board 11).
+ *
+ * The dot-edge finding list: a 2px severity edge, the dot, the finding, the
+ * detail the source wrote, and where to read it. There is no header row — a
+ * finding list is not a table, and the design reads it as a stack of sentences.
+ *
+ * Every row restates a value a source reported. The list never raises a finding
+ * from a comparison the page made itself: severity comes from the status the
+ * platform wrote, and the origin contract is printed so the row can be re-checked.
+ */
 const props = defineProps<{
   rows: OverviewAttentionRow[]
-  /** False only while every source is still being read, so the empty card does not lie. */
-  settled: boolean
-  snapshotLabel: string
+  loading?: boolean
 }>()
 
-const emit = defineEmits<{ open: [href: string] }>()
+const TONE = { critical: "crit", warning: "warn", info: "info" } as const
 
-const counts = computed(() => {
-  const bySeverity: Record<GovernSeverity, number> = { critical: 0, warning: 0, info: 0 }
-  for (const row of props.rows) bySeverity[row.severity] += 1
-  return bySeverity
+const sub = computed(() => {
+  if (props.loading && props.rows.length === 0) return "reading the snapshot"
+  if (props.rows.length === 0) return "nothing reported"
+  return `${props.rows.length} finding${props.rows.length === 1 ? "" : "s"} from this snapshot`
 })
+
+function section(label: string): string {
+  return label.replace(/^Open\s+/i, "")
+}
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-2.5" aria-label="Findings on this snapshot">
-    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-      <h2 class="text-sm leading-5 font-medium text-fg-1">
-        Findings derived from the values this snapshot reported
-      </h2>
-      <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-fg-3">
-        <span v-for="severity in (['critical', 'warning', 'info'] as const)" :key="severity">
-          <span class="font-mono tabular-nums text-fg-2">{{ formatGovernNumber(counts[severity]) }}</span>
-          {{ GOVERN_SEVERITY_LABELS[severity].toLowerCase() }}
-        </span>
-      </p>
-    </div>
-
-    <p v-if="props.snapshotLabel" class="text-[0.6875rem] leading-4 text-fg-3">{{ props.snapshotLabel }}</p>
-
-    <div
-      v-if="!props.rows.length"
-      class="rounded-lg border border-line-subtle bg-surface px-3.5 py-3"
-    >
-      <GovernEmptyState
-        v-if="props.settled"
-        title="Nothing is reporting a problem in this snapshot"
-        reason="Every dependency check returned ok, degraded mode is off, the dead-letter queue is empty, and the run rows on this page have intact evidence. That is one observation at one time, not a certified all-clear."
-        next-step="Incidents, SLO history and evidence coverage are separate contracts and are not read by this page."
-        action-label="Read the dependency ledger"
-        @action="emit('open', '/platform')"
-      />
-      <p v-else class="text-xs text-fg-3">Reading every source before any finding is stated.</p>
-    </div>
-
-    <ul v-else class="divide-y divide-line-subtle rounded-lg border border-line-subtle bg-surface">
-      <li v-for="row in props.rows" :key="row.id" class="flex items-start gap-3 px-3.5 py-3">
-        <GovernSeverityChip :severity="row.severity" />
-        <div class="min-w-0 flex-1">
-          <p class="text-xs leading-5 font-medium text-fg-1">{{ row.title }}</p>
-          <p class="mt-0.5 text-[0.8125rem] leading-4 text-fg-3 text-pretty">{{ row.detail }}</p>
-          <p class="mt-1 font-mono text-[0.625rem] leading-4 text-fg-3" :title="`Reported by ${row.origin}`">
-            {{ row.origin }}
-          </p>
+  <IxPanel title="Needs attention" :sub="sub" flush>
+    <ol v-if="rows.length > 0" class="flex flex-col">
+      <li v-for="row in rows" :key="row.id" class="finding" :data-severity="row.severity">
+        <NuxtLink v-if="row.link" :to="row.link.href" class="finding-row">
+          <IxDot :tone="TONE[row.severity]" />
+          <span class="finding-title">{{ row.title }}</span>
+          <span class="finding-detail">{{ row.detail }}</span>
+          <span class="finding-where">
+            {{ section(row.link.label) }}
+            <ChevronRight :size="12" :stroke-width="1.9" aria-hidden="true" />
+          </span>
+        </NuxtLink>
+        <div v-else class="finding-row">
+          <IxDot :tone="TONE[row.severity]" />
+          <span class="finding-title">{{ row.title }}</span>
+          <span class="finding-detail">{{ row.detail }}</span>
+          <span class="finding-where" />
         </div>
-        <button
-          v-if="row.link"
-          type="button"
-          class="ix-button-secondary h-7 shrink-0 gap-1 px-2 text-xs"
-          @click="emit('open', row.link.href)"
-        >
-          {{ row.link.label }}
-        </button>
       </li>
-    </ul>
-  </section>
+    </ol>
+
+    <div v-else-if="loading" class="flex flex-col gap-2 p-4" aria-hidden="true">
+      <span v-for="index in 3" :key="index" class="block h-3 rounded bg-raised" :style="{ width: `${88 - index * 12}%` }" />
+    </div>
+
+    <p v-else class="px-4 py-6 text-sm text-fg-2">No finding was reported</p>
+  </IxPanel>
 </template>
+
+<style scoped>
+.finding {
+  border-top: 1px solid var(--ix-line-subtle);
+  border-left: 2px solid transparent;
+}
+
+.finding:first-child {
+  border-top: 0;
+}
+
+.finding[data-severity="critical"] {
+  border-left-color: var(--ix-crit);
+}
+
+.finding[data-severity="warning"] {
+  border-left-color: var(--ix-warn);
+}
+
+.finding[data-severity="info"] {
+  border-left-color: var(--ix-info);
+}
+
+.finding-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1fr) 5.5rem;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  padding: 0.375rem 1rem;
+  font-size: 0.84375rem;
+  color: var(--ix-fg-2);
+}
+
+a.finding-row:hover {
+  background: var(--ix-raised);
+}
+
+a.finding-row:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: -2px;
+}
+
+.finding-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ix-fg-1);
+}
+
+.finding-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.78125rem;
+  color: var(--ix-fg-3);
+}
+
+.finding-where {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  font-size: 0.78125rem;
+  color: var(--ix-fg-2);
+  white-space: nowrap;
+}
+
+@media (max-width: 1279px) {
+  .finding-row {
+    grid-template-columns: 14px minmax(0, 1fr) 5rem;
+  }
+
+  .finding-detail {
+    display: none;
+  }
+}
+</style>

@@ -1,54 +1,72 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue"
-import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 import AgentListView from "@/components/console/agent/list/AgentListView.vue"
 import {
-  defaultLiveAgentQuery,
-  parseLiveAgentQuery,
-  serializeLiveAgentUrlQuery,
-  type LiveAgentQuery,
-} from "~~/shared/operator/agent-query"
+  agentListViewString,
+  parseAgentListState,
+  serializeAgentListState,
+  type AgentListState,
+} from "@/lib/agent-view"
 
-const SNAPSHOT_KEY = "ibex:agent-list:return"
-
-type Snapshot = {
-  path: string
-  scrollY: number
-}
-
+/**
+ * Agents: the URL is the state (spec §7, plan §2).
+ *
+ * Two layers round-trip through `app/lib/agent-view`:
+ *
+ * - the request fields the API accepts (`search`, `status`, `tags`, `cursor`,
+ *   `limit`), so an existing link keeps narrowing the read and the codec stays the
+ *   same;
+ * - the presentation fields (`group`, `view`), which reorder and label the rows
+ *   that were read.
+ *
+ * A URL this page can reproduce is left exactly as it arrived. A URL it cannot
+ * reproduce is rewritten to the state it was read as, so the address bar never
+ * claims a filter the list is not applying.
+ */
 const route = useRoute()
 const router = useRouter()
-const state = ref<LiveAgentQuery>(stateFromQuery(route.query))
+
+const state = ref<AgentListState>(stateFromQuery(route.query))
 const returnTo = ref(route.fullPath)
 
 useHead({ title: "Agents · IBEX Console" })
 
-function stateFromQuery(query: Record<string, unknown>): LiveAgentQuery {
+function strictStateFromQuery(query: Record<string, unknown>): AgentListState | null {
   try {
-    return parseLiveAgentQuery(query)
+    return parseAgentListState(query, true)
   } catch {
-    return defaultLiveAgentQuery()
+    return null
   }
 }
 
-function serialized(value: LiveAgentQuery): string {
-  return serializeLiveAgentUrlQuery(value).toString()
+function stateFromQuery(query: Record<string, unknown>): AgentListState {
+  return strictStateFromQuery(query) ?? parseAgentListState(query, false)
 }
+
+function rewrite(next: AgentListState): void {
+  void router
+    .replace({ query: Object.fromEntries(serializeAgentListState(next)) })
+    .then(() => {
+      returnTo.value = route.fullPath
+    })
+    .catch(() => undefined)
+}
+
+onMounted(() => {
+  if (!strictStateFromQuery(route.query)) rewrite(state.value)
+})
 
 watch(
   state,
   (next) => {
     if (!import.meta.client) return
-    if (serialized(next) === serialized(stateFromQuery(route.query))) {
+    const current = strictStateFromQuery(route.query)
+    if (current && agentListViewString(next) === agentListViewString(current)) {
       returnTo.value = route.fullPath
       return
     }
-    void router
-      .replace({ query: Object.fromEntries(serializeLiveAgentUrlQuery(next)) })
-      .then(() => {
-        returnTo.value = route.fullPath
-      })
-      .catch(() => undefined)
+    rewrite(next)
   },
   { deep: true },
 )
@@ -57,8 +75,12 @@ watch(
   () => route.query,
   () => {
     if (route.path !== "/agents") return
-    const parsed = stateFromQuery(route.query)
-    if (serialized(parsed) === serialized(state.value)) {
+    const strict = strictStateFromQuery(route.query)
+    const parsed = strict ?? parseAgentListState(route.query, false)
+    // Assigning a fresh object also fires the state watcher, which finishes the
+    // normalisation. Returning early on an equal parse would leave a URL that
+    // still claims a field the read ignores.
+    if (strict && agentListViewString(parsed) === agentListViewString(state.value)) {
       returnTo.value = route.fullPath
       return
     }
@@ -66,39 +88,6 @@ watch(
     returnTo.value = route.fullPath
   },
 )
-
-function saveSnapshot(): void {
-  if (!import.meta.client) return
-  try {
-    const snapshot: Snapshot = { path: route.fullPath, scrollY: window.scrollY }
-    sessionStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot))
-  } catch {
-    /* session storage is optional */
-  }
-}
-
-function restoreSnapshot(): void {
-  if (!import.meta.client) return
-  let stored: Snapshot | null = null
-  try {
-    const raw = sessionStorage.getItem(SNAPSHOT_KEY)
-    sessionStorage.removeItem(SNAPSHOT_KEY)
-    stored = raw ? (JSON.parse(raw) as Snapshot) : null
-  } catch {
-    stored = null
-  }
-  if (!stored || stored.path !== route.fullPath) return
-  requestAnimationFrame(() => window.scrollTo({ top: stored!.scrollY, behavior: "instant" }))
-}
-
-onBeforeRouteLeave(() => {
-  saveSnapshot()
-  return true
-})
-
-onMounted(() => {
-  restoreSnapshot()
-})
 </script>
 
 <template>

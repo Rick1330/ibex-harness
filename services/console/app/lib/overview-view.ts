@@ -1,6 +1,8 @@
 import type {
+  PublicOperatorAgent,
   PublicOperatorContext,
   PublicOperatorOverview,
+  PublicOperatorTrace,
   PublicOperatorTraceList,
   PublicPlatformHealth,
 } from "~~/shared/operator/public"
@@ -13,8 +15,16 @@ import {
 } from "@/lib/platform-readiness"
 import { GOVERN_SEVERITY_ORDER, severityForDependency, type GovernSeverity } from "@/lib/govern-severity"
 import { exploreAttention } from "@/lib/explore-view"
+import { RUN_SERIES_CONTRACT, type RunSeries } from "@/lib/run-series"
+import { formatDuration } from "@/lib/format"
 import { liveStaleness } from "@/lib/live-format"
-import { formatGovernNumber, formatGovernStamp, formatGovernStampSeconds } from "@/lib/govern-format"
+import {
+  formatGovernClock,
+  formatGovernNumber,
+  formatGovernPercent,
+  formatGovernStamp,
+  formatGovernStampSeconds,
+} from "@/lib/govern-format"
 
 /**
  * View model for the Overview surface.
@@ -32,7 +42,7 @@ export const OVERVIEW_CONTRACT = "operator.overview.v1 + operator.platform.healt
 
 export const OVERVIEW_TRACE_CONTRACT = "operator.trace-list.v1"
 
-export type OverviewSourceId = "context" | "overview" | "health" | "traces"
+export type OverviewSourceId = "context" | "overview" | "health" | "traces" | "agents"
 export type OverviewSourceState = "ok" | "degraded" | "missing" | "pending"
 
 export type OverviewSourceRow = {
@@ -99,8 +109,10 @@ export function buildOverviewSources(input: {
   overview: PublicOperatorOverview | null
   health: PublicPlatformHealth | null
   traces: PublicOperatorTraceList | null
+  agents: PublicOperatorAgent[]
   healthFailed: boolean
   tracesFailed: boolean
+  agentsFailed: boolean
   loading: boolean
 }): OverviewSourceRow[] {
   const state = (resolved: boolean, failed: boolean): OverviewSourceState =>
@@ -121,7 +133,7 @@ export function buildOverviewSources(input: {
     {
       id: "overview",
       label: "Organization snapshot",
-      contract: "operator.overview.v1",
+      contract: "operator.overview.read.v1",
       state: state(Boolean(input.overview), false),
       observedAt: input.overview?.observed_at ?? null,
       feeds: "The active-user, agent and active-agent tiles.",
@@ -148,10 +160,21 @@ export function buildOverviewSources(input: {
       contract: OVERVIEW_TRACE_CONTRACT,
       state: input.traces ? (input.tracesFailed ? "degraded" : "ok") : state(false, input.tracesFailed),
       observedAt: input.traces?.observed_at ?? null,
-      feeds: `The ${OVERVIEW_RUNS_LIMIT} rows on the Recent runs tab and the run-derived attention rows.`,
+      feeds: `The ${OVERVIEW_RUNS_LIMIT} rows on the Recent runs panel and the run-derived attention rows.`,
       detail: input.traces
         ? `${formatGovernNumber(input.traces.returned_count)} rows returned; a count of the organization is only claimed when the source reports a matched total.`
-        : "Run metadata was not read, so the Recent runs tab has no rows to show.",
+        : "Run metadata was not read, so the Recent runs panel has no rows to show.",
+    },
+    {
+      id: "agents",
+      label: "Agent names",
+      contract: "operator.agents.v1",
+      state: input.agents.length ? (input.agentsFailed ? "degraded" : "ok") : state(false, input.agentsFailed),
+      observedAt: null,
+      feeds: "The Agent column of Recent runs. A trace row carries an agent id and no name.",
+      detail: input.agents.length
+        ? `${formatGovernNumber(input.agents.length)} agents on one page; a run whose agent is outside it keeps the id it carries.`
+        : "No agent page was read, so the Agent column shows the id the run carries.",
     },
   ]
 }
@@ -182,7 +205,7 @@ export function buildOverviewAttention(input: {
         id: `dependency:${name}`,
         severity,
         title: `${platformDependencyName(name)} reported ${platformDependencyStatusLabel(status).toLowerCase()}`,
-        detail: `The platform's own dependency check returned "${status}" in the snapshot read ${reported(health.observed_at)}.`,
+        detail: `${status} · read ${reported(health.observed_at)}`,
         origin: "operator.platform.health.v1",
         link: { label: "Open Platform", href: DEPENDENCY_HREF },
       })
@@ -193,7 +216,7 @@ export function buildOverviewAttention(input: {
         id: "degraded-mode",
         severity: "warning",
         title: "Platform is serving in degraded mode",
-        detail: "The snapshot sets degraded_mode even where every dependency reports ok, so the mode is reported separately from the checks.",
+        detail: "degraded_mode set in this snapshot",
         origin: "operator.platform.health.v1",
         link: { label: "Open Platform", href: DEPENDENCY_HREF },
       })
@@ -204,7 +227,7 @@ export function buildOverviewAttention(input: {
         id: "dlq",
         severity: "warning",
         title: `${formatGovernNumber(health.dlq_depth)} item${health.dlq_depth === 1 ? "" : "s"} in the dead-letter queue`,
-        detail: "Depth is what the platform reports for the queue; the items themselves and their failure reasons are not part of this contract.",
+        detail: "queue depth in this snapshot",
         origin: "operator.platform.health.v1",
         link: { label: "Open ingestion", href: "/platform?tab=pipeline" },
       })
@@ -222,7 +245,7 @@ export function buildOverviewAttention(input: {
         id: "recovery-unrecorded",
         severity: "info",
         title: `Recovery and chain evidence not recorded: ${unrecorded.join(", ")}`,
-        detail: "The snapshot returned null for these fields. Absence is reported as absence; nothing is filled in from an earlier snapshot.",
+        detail: "returned null in this snapshot",
         origin: "operator.platform.health.v1",
         link: { label: "Open recovery", href: "/platform?tab=recovery" },
       })
@@ -234,7 +257,7 @@ export function buildOverviewAttention(input: {
       id: "stale-snapshot",
       severity: "warning",
       title: `Platform snapshot is ${input.staleness.asSpan}`,
-      detail: `The page marks a snapshot stale after ${PLATFORM_STALE_AFTER_SECONDS / 60} minutes. Values below still describe the last observation, not the present.`,
+      detail: `older than ${PLATFORM_STALE_AFTER_SECONDS / 60} minutes`,
       origin: "operator.platform.health.v1",
       link: { label: "Re-read", href: DEPENDENCY_HREF },
     })
@@ -249,7 +272,7 @@ export function buildOverviewAttention(input: {
         id: "runs-failed",
         severity: "warning",
         title: `${attention.errors} of ${scope} reported an error`,
-        detail: "Status comes from the proxy's own record of each run. It says nothing about runs that are not on this page.",
+        detail: "proxy status on the rows read",
         origin: OVERVIEW_TRACE_CONTRACT,
         link: { label: "Open Explore", href: `${RUNS_HREF}?status=error` },
       })
@@ -260,7 +283,7 @@ export function buildOverviewAttention(input: {
         id: "runs-publication",
         severity: "warning",
         title: `${attention.brokenPublication} of ${scope} have a broken evidence publication`,
-        detail: "Publication failed, was poisoned, or could not be read. The run happened; the trail behind it may not exist downstream.",
+        detail: "publication failed, poisoned or unread",
         origin: OVERVIEW_TRACE_CONTRACT,
         link: { label: "Open Explore", href: RUNS_HREF },
       })
@@ -271,7 +294,7 @@ export function buildOverviewAttention(input: {
         id: "runs-incomplete",
         severity: "info",
         title: `${attention.incomplete} of ${scope} recorded an incomplete record`,
-        detail: "Completeness is partial, late, redacted, expired or deleted. Each row keeps the code the source reported so the reason can be read on the run.",
+        detail: "partial, late, redacted, expired or deleted",
         origin: OVERVIEW_TRACE_CONTRACT,
         link: { label: "Open Explore", href: `${RUNS_HREF}?completeness=partial` },
       })
@@ -282,7 +305,7 @@ export function buildOverviewAttention(input: {
         id: "runs-sampled",
         severity: "info",
         title: `${attention.sampled} of ${scope} were sampled captures`,
-        detail: "For a sampled run, missing spans are expected and are not evidence of a gap in the platform.",
+        detail: "missing spans are expected",
         origin: OVERVIEW_TRACE_CONTRACT,
         link: { label: "Open Explore", href: `${RUNS_HREF}?completeness=sampled` },
       })
@@ -293,7 +316,7 @@ export function buildOverviewAttention(input: {
         id: "runs-scope",
         severity: "info",
         title: "Run totals on this page describe a page, not the organization",
-        detail: "The list was truncated and the source reported no matched total, so no count here can be read as a count of all runs.",
+        detail: "truncated, no matched total",
         origin: OVERVIEW_TRACE_CONTRACT,
         link: { label: "Open Explore", href: RUNS_HREF },
       })
@@ -305,7 +328,7 @@ export function buildOverviewAttention(input: {
       id: "health-unread",
       severity: "warning",
       title: "Platform health could not be read",
-      detail: "Without the health snapshot the organization verdict cannot be closed, and no dependency, queue or recovery claim is made.",
+      detail: "no dependency, queue or recovery claim",
       origin: "operator.platform.health.v1",
       link: { label: "Open Platform", href: DEPENDENCY_HREF },
     })
@@ -316,7 +339,7 @@ export function buildOverviewAttention(input: {
       id: "traces-unread",
       severity: "warning",
       title: "Run metadata could not be read",
-      detail: "The Recent runs tab stays empty. Absent metadata is reported as absent; no earlier page is reused.",
+      detail: "no rows carried over",
       origin: OVERVIEW_TRACE_CONTRACT,
       link: { label: "Open Explore", href: RUNS_HREF },
     })
@@ -403,56 +426,332 @@ export function overviewVerdict(input: {
   }
 }
 
-export type OverviewTile = {
+/* --------------------------------------------------------------- panels */
+
+export type OverviewKpiTone = "default" | "warning" | "critical" | "success"
+
+export type OverviewKpi = {
+  id: "runs" | "error-rate" | "p95-latency" | "capture" | "ingestion-lag" | "active-users"
   label: string
   value: string
-  helper: string | null
-  tone: "default" | "warning" | "critical" | "success"
+  /** Signed change against an earlier window. `null` when no earlier window was read. */
+  delta: string | null
+  detail: string
+  tone: OverviewKpiTone
+  /** The contract behind the value, so a reader can re-check it. */
+  source: string
+  /**
+   * Sparkline values, when a series exists for this figure. Empty when the page
+   * read no series for it: a line is not drawn from a single read.
+   */
+  spark: number[]
 }
 
-/** Only quantities belong in tiles — words like "active" or "degraded" are read in the status line. */
-export function overviewTiles(input: {
+/**
+ * Nearest-rank percentile over the values a read actually returned.
+ *
+ * Returns `null` for an empty set: a percentile of no rows is not zero, and the
+ * caller renders it unreported rather than drawing a zero.
+ */
+export function percentile(values: number[], rank: number): number | null {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((left, right) => left - right)
+  const position = Math.ceil((rank / 100) * sorted.length) - 1
+  return sorted[Math.min(sorted.length - 1, Math.max(0, position))] ?? null
+}
+
+/** Durations the list reported; a run with no endpoint carries none and is not counted as 0 ms. */
+export function overviewDurations(traces: PublicOperatorTraceList | null): number[] {
+  return (traces?.items ?? [])
+    .map((trace) => trace.duration_ms)
+    .filter((value): value is number => value !== null && Number.isFinite(value))
+}
+
+/**
+ * The six figures the page leads with.
+ *
+ * Every value is either a field a source returned or a statistic of the rows
+ * this page read. The page scopes what it can see: a figure that would describe
+ * the whole window says so and names the contract that would carry it. Nothing
+ * is projected from an earlier read, and no delta is shown because no earlier
+ * window was read.
+ */
+export function overviewKpis(input: {
   overview: PublicOperatorOverview | null
   health: PublicPlatformHealth | null
   traces: PublicOperatorTraceList | null
-}): OverviewTile[] {
+  /** The proposed runs series, when the caller resolved one. */
+  series?: RunSeries | null
+}): OverviewKpi[] {
   const counts = input.overview?.counts ?? null
-  const dependencyCounts = platformDependencyCounts(platformDependencyEntries(input.health))
+  const items = input.traces?.items ?? []
+  const returned = input.traces?.returned_count ?? items.length
+  const matched = input.traces?.matched_count ?? null
+  const durations = overviewDurations(input.traces)
+  const errors = items.filter((trace) => trace.status === "error").length
+  const complete = items.filter((trace) => trace.evidence.completeness === "complete").length
+  const p95 = percentile(durations, 95)
+  const lag = input.health?.ingestion_lag_seconds ?? null
+  const buckets = input.series?.buckets ?? []
+  const runsSpark = buckets.map((bucket) => bucket.total)
+  const errorSpark = buckets.map((bucket) => bucket.error)
 
   return [
     {
-      label: "Agents in this organization",
-      value: counts ? formatGovernNumber(counts.agents) : "Not reported",
-      helper: counts
-        ? `${formatGovernNumber(counts.active_agents)} active`
-        : "The organization snapshot did not resolve.",
+      id: "runs",
+      label: "Runs",
+      value: input.traces ? formatGovernNumber(matched ?? returned) : "Not reported",
+      delta: null,
+      detail: input.traces
+        ? matched === null
+          ? `${rowCount(returned)} read · no matched total reported`
+          : `${rowCount(returned)} read · ${formatGovernNumber(matched)} matched`
+        : "operator.trace-list.v1 did not resolve.",
       tone: "default",
+      source: OVERVIEW_TRACE_CONTRACT,
+      spark: runsSpark,
     },
     {
+      id: "error-rate",
+      label: "Error rate",
+      value: items.length ? formatGovernPercent((errors / items.length) * 100) : "Not reported",
+      delta: null,
+      detail: items.length
+        ? `${formatGovernNumber(errors)} of ${rowCount(items.length)} read reported an error`
+        : "No run rows were read, so no rate is computed.",
+      tone: errors > 0 ? "warning" : "default",
+      source: OVERVIEW_TRACE_CONTRACT,
+      spark: errorSpark,
+    },
+    {
+      id: "p95-latency",
+      label: "p95 latency",
+      value: p95 === null ? "Not reported" : formatDuration(p95),
+      delta: null,
+      detail:
+        durations.length > 0
+          ? `p95 of ${formatGovernNumber(durations.length)} durations read · the window series needs ${RUN_SERIES_CONTRACT}`
+          : "No run read a duration, so no percentile is computed.",
+      tone: "default",
+      source: OVERVIEW_TRACE_CONTRACT,
+      spark: [],
+    },
+    {
+      id: "capture",
+      label: "Complete capture",
+      value: items.length ? formatGovernPercent((complete / items.length) * 100) : "Not reported",
+      delta: null,
+      detail: items.length
+        ? `${formatGovernNumber(complete)} of ${rowCount(items.length)} read are complete`
+        : "No run rows were read, so no share is computed.",
+      tone: items.length > 0 && complete < items.length ? "warning" : "default",
+      source: OVERVIEW_TRACE_CONTRACT,
+      spark: [],
+    },
+    {
+      id: "ingestion-lag",
+      label: "Ingestion lag",
+      value: lag === null ? "Not recorded" : `${formatGovernNumber(Math.round(lag))} s`,
+      delta: null,
+      detail:
+        input.health === null
+          ? "operator.platform.health.v1 did not resolve."
+          : lag === null
+            ? "The snapshot returned null for ingestion_lag_seconds."
+            : "As reported by this snapshot; no bound is asserted.",
+      tone: "default",
+      source: "operator.platform.health.v1",
+      spark: [],
+    },
+    {
+      id: "active-users",
       label: "Active users",
       value: counts ? formatGovernNumber(counts.active_users) : "Not reported",
-      helper: null,
+      delta: null,
+      detail: counts
+        ? `${formatGovernNumber(counts.active_agents)} of ${formatGovernNumber(counts.agents)} agents active`
+        : "The organization snapshot did not resolve.",
       tone: "default",
-    },
-    {
-      label: "Dependencies reporting ok",
-      value: input.health ? `${formatGovernNumber(dependencyCounts.ok)} of ${formatGovernNumber(dependencyCounts.total)}` : "Not reported",
-      helper: input.health
-        ? `${formatGovernNumber(dependencyCounts.degraded)} degraded · ${formatGovernNumber(dependencyCounts.unavailable)} unavailable`
-        : "operator.platform.health.v1 did not resolve.",
-      tone: dependencyCounts.unavailable > 0 ? "critical" : dependencyCounts.degraded > 0 ? "warning" : "default",
-    },
-    {
-      label: "Runs read for this page",
-      value: input.traces ? formatGovernNumber(input.traces.returned_count) : "Not reported",
-      helper: input.traces
-        ? input.traces.matched_count === null
-          ? "No matched total reported by the source."
-          : `${formatGovernNumber(input.traces.matched_count)} matched the query.`
-        : "Run metadata did not resolve.",
-      tone: "default",
+      source: "operator.overview.v1",
+      spark: [],
     },
   ]
+}
+
+export type OverviewEvidenceTone = "ok" | "warn" | "info" | "memory" | "crit" | "neutral"
+
+/** Completeness, as a badge tone. Colour is never the only signal: the label rides with it. */
+export function rowCount(value: number): string {
+  return `${formatGovernNumber(value)} ${value === 1 ? "row" : "rows"}`
+}
+
+function evidenceTone(completeness: PublicOperatorTrace["evidence"]["completeness"]): OverviewEvidenceTone {
+  if (completeness === "complete") return "ok"
+  if (completeness === "sampled") return "info"
+  if (completeness === "redacted") return "memory"
+  if (completeness === "expired" || completeness === "deleted") return "crit"
+  if (completeness === "simulated") return "neutral"
+  return "warn"
+}
+
+export type OverviewCaptureBand = {
+  id: "complete" | "partial" | "sampled" | "late" | "redacted" | "other"
+  label: string
+  count: number
+  /** Share of the rows on the page, 0–100. */
+  share: number
+  /** Token for the dot and the segment, so the bar and the legend cannot disagree. */
+  colour: string
+  /** The contract codes folded into this band. */
+  codes: string[]
+}
+
+/**
+ * Capture completeness across the rows this page read.
+ *
+ * The six bands are the design's; the contract's eight codes fold into them, and
+ * the folded codes are named on the band so nothing is quietly dropped. Shares
+ * are of the rows read, not of the organization: the list reports no window
+ * total.
+ */
+export function overviewCaptureBands(traces: PublicOperatorTraceList | null): OverviewCaptureBand[] {
+  const items = traces?.items ?? []
+  const groups: Array<Omit<OverviewCaptureBand, "count" | "share">> = [
+    { id: "complete", label: "complete", colour: "var(--ix-ok)", codes: ["complete"] },
+    { id: "partial", label: "partial", colour: "var(--ix-warn)", codes: ["partial"] },
+    { id: "sampled", label: "sampled", colour: "var(--ix-info)", codes: ["sampled"] },
+    { id: "late", label: "late", colour: "var(--ix-gold)", codes: ["late"] },
+    { id: "redacted", label: "redacted", colour: "var(--ix-memory)", codes: ["redacted"] },
+    { id: "other", label: "other", colour: "var(--ix-fg-off)", codes: ["expired", "deleted", "simulated"] },
+  ]
+  return groups.map((group) => {
+    const count = items.filter((trace) => group.codes.includes(trace.evidence.completeness)).length
+    return { ...group, count, share: items.length === 0 ? 0 : (count / items.length) * 100 }
+  })
+}
+
+export type OverviewRunRow = {
+  id: string
+  shortId: string
+  traceId: string
+  agentId: string | null
+  agentName: string | null
+  status: PublicOperatorTrace["status"]
+  statusLabel: string
+  durationMs: number | null
+  durationLabel: string
+  completeness: PublicOperatorTrace["evidence"]["completeness"]
+  completenessLabel: string
+  evidenceTone: OverviewEvidenceTone
+  startedAt: string
+  atLabel: string
+}
+
+/**
+ * The Recent runs table: one row per run the list returned, newest first.
+ *
+ * The agent name is joined from the agents page because the trace row carries an
+ * id only. A run whose agent is outside that page keeps the id it has; a name is
+ * never guessed from a prefix.
+ */
+export function overviewRunRows(
+  traces: PublicOperatorTraceList | null,
+  agents: Array<{ id: string; name: string }>,
+): OverviewRunRow[] {
+  const names = new Map(agents.map((agent) => [agent.id, agent.name]))
+  return (traces?.items ?? []).map((trace) => ({
+    id: trace.run_id,
+    shortId: trace.run_id.slice(0, 8),
+    traceId: trace.trace_id,
+    agentId: trace.agent_id,
+    agentName: trace.agent_id ? (names.get(trace.agent_id) ?? null) : null,
+    status: trace.status,
+    statusLabel: trace.status === "error" ? "error" : "ok",
+    durationMs: trace.duration_ms,
+    durationLabel: trace.duration_ms === null ? "Not recorded" : formatDuration(trace.duration_ms),
+    completeness: trace.evidence.completeness,
+    completenessLabel: trace.evidence.completeness,
+    evidenceTone: evidenceTone(trace.evidence.completeness),
+    startedAt: trace.started_at,
+    atLabel: formatGovernClock(trace.started_at),
+  }))
+}
+
+export type OverviewLatency = {
+  p50: number | null
+  p95: number | null
+  count: number
+  /** Unique histogram upper bounds, in ms, and how many runs fell in each bin. */
+  bins: number[]
+  counts: number[]
+  maximum: number | null
+}
+
+/**
+ * Latency of the rows this page read.
+ *
+ * The histogram is of reported durations only: a run whose `duration_ms` is null
+ * carried no endpoint, so it is not a zero-length run and is not binned as one.
+ * The bin edges are printed by the caller, so a reader can check the shape
+ * against the numbers.
+ */
+export function overviewLatency(traces: PublicOperatorTraceList | null, binCount = 10): OverviewLatency {
+  const values = overviewDurations(traces)
+  if (values.length === 0) {
+    return { p50: null, p95: null, count: 0, bins: [], counts: [], maximum: null }
+  }
+  const maximum = Math.max(...values)
+  const span = maximum > 0 ? maximum : 1
+  const step = span / binCount
+  const counts = Array.from({ length: binCount }, () => 0)
+  for (const value of values) {
+    const index = Math.min(binCount - 1, Math.floor(value / step))
+    counts[index] = (counts[index] ?? 0) + 1
+  }
+  return {
+    p50: percentile(values, 50),
+    p95: percentile(values, 95),
+    count: values.length,
+    bins: Array.from({ length: binCount }, (_, index) => Math.round(step * (index + 1))),
+    counts,
+    maximum,
+  }
+}
+
+export type OverviewLatencyPoint = {
+  at: string
+  p50: number
+  p95: number
+}
+
+export type OverviewLatencySeries = {
+  points: OverviewLatencyPoint[]
+  maximum: number
+}
+
+/**
+ * The latency panel's two lines (board 11: p50 and p95 over the window).
+ *
+ * No served route carries a latency series, so the line is the running
+ * nearest-rank percentile of the durations this page read, in start order: each
+ * point uses only the runs up to it, so the line never shows a percentile of a
+ * run that had not happened yet. A run with no duration is skipped rather than
+ * plotted as zero.
+ */
+export function overviewLatencySeries(traces: PublicOperatorTraceList | null): OverviewLatencySeries {
+  const runs = (traces?.items ?? [])
+    .filter((trace) => trace.duration_ms !== null && Number.isFinite(trace.duration_ms))
+    .map((trace) => ({ at: trace.started_at, duration: trace.duration_ms as number }))
+    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
+  const seen: number[] = []
+  const points: OverviewLatencyPoint[] = []
+  for (const run of runs) {
+    seen.push(run.duration)
+    const p50 = percentile(seen, 50)
+    const p95 = percentile(seen, 95)
+    if (p50 !== null && p95 !== null) points.push({ at: run.at, p50, p95 })
+  }
+  return { points, maximum: points.reduce((peak, point) => Math.max(peak, point.p95), 0) }
 }
 
 /** Absolute stamps for the footer of the runs panel: relative in cells, absolute on hover. */

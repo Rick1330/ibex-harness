@@ -1,313 +1,226 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, onBeforeUnmount, ref } from "vue"
+import { Copy, Link2 } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
-import GovernStatTile from "@/components/console/govern/primitives/GovernStatTile.vue"
-import MemoryStatusPill from "./LiveMemoryStatusPill.vue"
-import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
+import IxChip from "@/components/ix/IxChip.vue"
+import MemoryTabs from "@/components/console/memory/detail/MemoryTabs.vue"
+import LiveMemoryStatusPill from "./LiveMemoryStatusPill.vue"
+import {
+  MEMORY_NEIGHBOUR_REASON,
+  MEMORY_POSITION_REASON,
+  MEMORY_POSITION_SOURCE,
+  MEMORY_TABS,
+  memoryHeaderChips,
+  memoryTabHrefs,
+  type MemoryTabId,
+} from "@/lib/memory-detail"
+import { MEMORY_CATEGORY_LABELS } from "@/lib/memory-list"
+import { formatGovernNumber } from "@/lib/govern-format"
 import type { PublicOperatorMemoryDetail } from "~~/shared/operator/public"
-import type { OperatorMemoryLineageEdge, OperatorMemoryLineageTarget } from "~~/shared/operator/contracts"
 
-const props = defineProps<{ memory: PublicOperatorMemoryDetail; returnTo: string }>()
+/**
+ * The memory detail shell (boards 21–24).
+ *
+ * One entity header, one tab row, one slot for the routed tab. The header is the
+ * same on every tab; only the `h1` can change (the remembered text when the
+ * proposed contract covers this memory, the record id otherwise).
+ *
+ * The header reuses `ConsolePageHeader` so the contract, the scope, the verdict
+ * and the limitations stay reachable in the About disclosure — the same honesty
+ * surface every other console page carries. The entity chips sit in its body
+ * slot, and no paragraph is rendered there, which is what keeps the disclosure
+ * the only prose in the header.
+ *
+ * Two board affordances cannot be honoured by this contract, and both say so
+ * instead of pretending: the list position (`1 of 318`) and `Prev`/`Next` need an
+ * ordering and a neighbour the memory read does not return. They render disabled
+ * with the reason attached, not as dead links.
+ */
+const props = defineProps<{
+  memoryId: string
+  memory: PublicOperatorMemoryDetail | null
+  returnTo: string
+  tab: MemoryTabId
+  title: string
+  agentName: string | null
+  /** Distinct proposed lifecycle events, or null when the fixture covers another memory. */
+  historyCount: number | null
+  loading: boolean
+}>()
 
-const notes = [
+const HEADER_NOTES = [
   {
     lead: "What this contract does not carry.",
     body: "Content, embeddings, and free-form metadata are not part of this contract and are not shown.",
   },
+  {
+    lead: "Where the text and the event log come from.",
+    body: "Remembered text, lifecycle events and the retrieval list render the proposed memory contract (v2-contracts/memory). They are labelled proposed and are never presented as this memory's capture.",
+  },
+  {
+    lead: "Delivery and retention are not claimed.",
+    body: "The read carries classification, lifecycle and counters. The write outbox, projection stores, vector presence, subject and erasure requests have no route here and are named as not exposed.",
+  },
 ]
 
-const RELATIONSHIP_LABELS: Record<OperatorMemoryLineageEdge["relationship_type"], string> = {
-  supersedes: "Supersedes",
-  contradicts: "Contradicts",
-  specializes: "Specializes",
-  generalizes: "Generalizes",
-  merged_from: "Merged from",
-  derived_from: "Derived from",
+const hrefs = computed(() => memoryTabHrefs(props.memoryId, props.returnTo))
+const chips = computed(() => (props.memory ? memoryHeaderChips(props.memory) : []))
+const initial = computed(() => (props.agentName ?? "Agent").slice(0, 1).toUpperCase())
+
+const verdict = computed(() => {
+  const memory = props.memory
+  if (!memory) return "Reading the memory record…"
+  const retrievals = `${formatGovernNumber(memory.retrieval_count)} ${memory.retrieval_count === 1 ? "retrieval" : "retrievals"}`
+  return `Status ${memory.status} · ${MEMORY_CATEGORY_LABELS[memory.category]} · ${retrievals} · revision ${formatGovernNumber(memory.lifecycle_revision)}`
+})
+
+const copyState = ref<"idle" | "copied">("idle")
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyLink(): Promise<void> {
+  if (!import.meta.client) return
+  try {
+    await navigator.clipboard?.writeText(window.location.href)
+    copyState.value = "copied"
+  } catch {
+    // A browser that refuses clipboard access leaves the button idle; the URL is
+    // in the address bar either way, so no error is invented.
+    copyState.value = "idle"
+  }
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copyState.value = "idle"
+  }, 2_000)
 }
 
-const lineage = computed(() => props.memory.lineage)
-const hasLineage = computed(
-  () =>
-    lineage.value.superseded_by !== null ||
-    lineage.value.merged_into !== null ||
-    lineage.value.replaces.length > 0 ||
-    lineage.value.replaced_by.length > 0,
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+})
+
+const tabs = computed(() =>
+  MEMORY_TABS.map((tab) => {
+    let count: string | undefined
+    if (tab.id === "history" && props.historyCount !== null) count = String(props.historyCount)
+    if (tab.id === "retrievals" && props.memory) count = formatGovernNumber(props.memory.retrieval_count)
+    const ariaLabel =
+      tab.id === "history" && props.historyCount !== null
+        ? `${tab.label}, ${props.historyCount} from the proposed memory contract`
+        : tab.label
+    return { id: tab.id, label: tab.label, count, ariaLabel }
+  }),
 )
-
-function memoryHref(memoryId: string): string {
-  return `/memories/${encodeURIComponent(memoryId)}?return=${encodeURIComponent(props.returnTo)}`
-}
-
-/**
- * A target is linkable only while it is a live-visible record.
- *
- * The detail route serves retained rows, so a tombstoned or deleted target would
- * resolve — but linking to it would read as a live successor, which it is not.
- */
-function isLinkable(target: { status: string, tombstoned: boolean } | null | undefined): boolean {
-  return Boolean(target) && !target!.tombstoned && target!.status !== "deleted"
-}
-
-function targetState(target: OperatorMemoryLineageTarget): string {
-  return target.tombstoned ? `${target.status} · tombstoned` : target.status
-}
-
-function edgeState(edge: OperatorMemoryLineageEdge): string {
-  if (edge.tombstoned) return `${edge.status} · tombstoned`
-  return edge.status
-}
-
-const shortId = computed(() => `${props.memory.id.slice(0, 8)}…${props.memory.id.slice(-4)}`)
-
-function piiLabel(): string {
-  if (!props.memory.pii_detected) return "None detected"
-  return props.memory.pii_redacted ? "Detected and redacted" : "Detected, not redacted"
-}
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-5">
-    <ConsolePageHeader
-      :title="`Memory ${shortId}`"
-      state="live"
-      :verdict="`Status: ${memory.status}`"
-      contract="operator.memories.v1"
-      scope="Organization"
-      range="Memory record"
-      :observed="memory.updated_at"
-      :notes="notes"
-    >
-      <template #back>
-        <NuxtLink :to="returnTo" class="mb-2 inline-flex text-xs text-fg-3 hover:text-fg-1">
-          ← Back to memories
-        </NuxtLink>
-      </template>
-      <template #actions>
-        <MemoryStatusPill :status="memory.status" />
-      </template>
-    </ConsolePageHeader>
-
-    <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Memory counters">
-      <GovernStatTile
-        label="Content tokens"
-        :value="formatGovernNumber(memory.content_tokens)"
-        helper="Token count only; content is not exposed"
-      />
-      <GovernStatTile
-        label="Retrievals"
-        :value="formatGovernNumber(memory.retrieval_count)"
-        :helper="`Last ${formatGovernStamp(memory.last_retrieved_at)}`"
-      />
-      <GovernStatTile
-        label="Lifecycle revision"
-        :value="String(memory.lifecycle_revision)"
-        :helper="memory.tombstoned ? 'Tombstoned' : 'Not tombstoned'"
-      />
-      <GovernStatTile
-        label="PII"
-        :value="memory.pii_detected ? 'Detected' : 'None'"
-        :helper="piiLabel()"
-        :tone="memory.pii_detected && !memory.pii_redacted ? 'warning' : 'default'"
-      />
-    </section>
-
-    <section class="grid grid-cols-1 gap-4 lg:grid-cols-3" aria-label="Memory metadata">
-      <div class="rounded-lg border border-line-subtle bg-surface p-4 lg:col-span-2">
-        <h2 class="ix-heading text-fg-1">Identity and classification</h2>
-        <dl class="mt-3 grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
-          <div>
-            <dt class="ix-label">Memory ID</dt>
-            <dd class="mt-0.5 break-all font-mono text-xs text-fg-1">{{ memory.id }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Agent ID</dt>
-            <dd class="mt-0.5 break-all font-mono text-xs text-fg-1">{{ memory.agent_id }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Session ID</dt>
-            <dd class="mt-0.5 break-all font-mono text-xs text-fg-1">{{ memory.session_id ?? "Not attached" }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Category</dt>
-            <dd class="mt-0.5 text-xs text-fg-1">{{ memory.category }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Source</dt>
-            <dd class="mt-0.5 text-xs text-fg-1">{{ memory.source }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Visibility</dt>
-            <dd class="mt-0.5 text-xs text-fg-1">{{ memory.visibility }}{{ memory.pinned ? " · pinned" : "" }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Confidence</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ memory.confidence.toFixed(2) }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Usefulness</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ memory.usefulness_score.toFixed(2) }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Created</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ formatGovernStamp(memory.created_at) }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Updated</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ formatGovernStamp(memory.updated_at) }}</dd>
-          </div>
-        </dl>
+  <div class="flex min-w-0 flex-col gap-4">
+    <template v-if="loading">
+      <div class="flex flex-col gap-2" aria-hidden="true">
+        <div class="h-4 w-40 motion-safe:animate-pulse rounded bg-raised" />
+        <div class="h-7 w-[36rem] max-w-full motion-safe:animate-pulse rounded-md bg-raised" />
+        <div class="h-5 w-[28rem] max-w-full motion-safe:animate-pulse rounded-md bg-raised" />
       </div>
-
-      <div class="rounded-lg border border-line-subtle bg-surface p-4">
-        <h2 class="ix-heading text-fg-1">Tags</h2>
-        <p v-if="memory.tags.length === 0" class="mt-2 text-xs text-fg-3">No tags on this memory.</p>
-        <ul v-else class="mt-2 flex flex-wrap gap-1.5" aria-label="Memory tags">
-          <li
-            v-for="tag in memory.tags"
-            :key="tag"
-            class="rounded-full border border-line bg-raised px-2 py-0.5 font-mono text-[0.6875rem] text-fg-2"
-          >
-            {{ tag }}
-          </li>
-        </ul>
-      </div>
-
-      <div class="rounded-lg border border-line-subtle bg-surface p-4 lg:col-span-3">
-        <h2 class="ix-heading text-fg-1">Validity and lifecycle</h2>
-        <dl class="mt-3 grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <dt class="ix-label">Valid from</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ formatGovernStamp(memory.valid_from) }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Valid until</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ formatGovernStamp(memory.valid_until) }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Observed at</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ formatGovernStamp(memory.observed_at) }}</dd>
-          </div>
-          <div>
-            <dt class="ix-label">Expires at</dt>
-            <dd class="mt-0.5 font-mono text-xs text-fg-1">{{ formatGovernStamp(memory.expires_at) }}</dd>
-          </div>
-        </dl>
-      </div>
-
-      <div class="rounded-lg border border-line-subtle bg-surface p-4 lg:col-span-3">
-        <div class="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 class="ix-heading text-fg-1">Lineage</h2>
-          <p v-if="lineage.edges_truncated" class="text-[0.6875rem] text-fg-3">
-            Edge lists are truncated to the 20 most recent links.
-          </p>
+      <div class="h-[38px] border-b border-line" aria-hidden="true" />
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]" aria-hidden="true">
+        <div class="flex flex-col gap-3 rounded-[10px] border border-line bg-surface p-4">
+          <div class="h-4 w-40 motion-safe:animate-pulse rounded bg-raised" />
+          <div class="h-24 motion-safe:animate-pulse rounded-lg bg-raised" />
+          <div class="h-24 motion-safe:animate-pulse rounded-lg bg-raised" />
         </div>
+        <div class="flex flex-col gap-3 rounded-[10px] border border-line bg-surface p-4">
+          <div class="h-4 w-32 motion-safe:animate-pulse rounded bg-raised" />
+          <div class="h-6 motion-safe:animate-pulse rounded bg-raised" />
+          <div class="h-6 motion-safe:animate-pulse rounded bg-raised" />
+        </div>
+      </div>
+    </template>
 
-        <p v-if="!hasLineage" class="mt-2 text-xs text-fg-3">
-          Nothing superseded or merged into this memory, and it replaced nothing.
-        </p>
-
-        <template v-else>
-          <dl class="mt-3 grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
-            <div>
-              <dt class="ix-label">Superseded by</dt>
-              <dd class="mt-0.5 text-xs">
-                <NuxtLink
-                  v-if="lineage.superseded_by && isLinkable(lineage.superseded_by)"
-                  :to="memoryHref(lineage.superseded_by.id)"
-                  class="font-mono text-fg-1 underline-offset-2 hover:underline"
-                >
-                  {{ lineage.superseded_by.id.slice(0, 8) }}…
-                </NuxtLink>
-                <span v-else-if="lineage.superseded_by" class="font-mono text-fg-3">
-                  {{ lineage.superseded_by.id.slice(0, 8) }}… · {{ targetState(lineage.superseded_by) }}
-                </span>
-                <span v-else class="text-fg-3">Not superseded</span>
-              </dd>
-            </div>
-            <div>
-              <dt class="ix-label">Merged into</dt>
-              <dd class="mt-0.5 text-xs">
-                <NuxtLink
-                  v-if="lineage.merged_into && isLinkable(lineage.merged_into)"
-                  :to="memoryHref(lineage.merged_into.id)"
-                  class="font-mono text-fg-1 underline-offset-2 hover:underline"
-                >
-                  {{ lineage.merged_into.id.slice(0, 8) }}…
-                </NuxtLink>
-                <span v-else-if="lineage.merged_into" class="font-mono text-fg-3">
-                  {{ lineage.merged_into.id.slice(0, 8) }}… · {{ targetState(lineage.merged_into) }}
-                </span>
-                <span v-else class="text-fg-3">Not merged</span>
-              </dd>
-            </div>
-            <div>
-              <dt class="ix-label">Resolved head (up to 5 links)</dt>
-              <dd class="mt-0.5 text-xs">
-                <NuxtLink
-                  v-if="lineage.tip && lineage.tip.id !== memory.id && isLinkable(lineage.tip)"
-                  :to="memoryHref(lineage.tip.id)"
-                  class="font-mono text-fg-1 underline-offset-2 hover:underline"
-                >
-                  {{ lineage.tip.id.slice(0, 8) }}…
-                </NuxtLink>
-                <span
-                  v-else-if="lineage.tip && lineage.tip.id !== memory.id"
-                  class="font-mono text-fg-3"
-                >
-                  {{ lineage.tip.id.slice(0, 8) }}… · {{ targetState(lineage.tip) }}
-                </span>
-                <span v-else class="text-fg-2">This memory</span>
-              </dd>
-            </div>
-          </dl>
-
-          <div v-if="lineage.replaced_by.length" class="mt-4">
-            <p class="ix-label">Incoming relationships</p>
-            <ul class="mt-1 flex flex-col gap-1 text-xs">
-              <li v-for="edge in lineage.replaced_by" :key="edge.memory_id + edge.relationship_type">
-                <NuxtLink
-                  v-if="isLinkable(edge)"
-                  :to="memoryHref(edge.memory_id)"
-                  class="font-mono text-fg-1 hover:underline"
-                >
-                  {{ edge.memory_id.slice(0, 8) }}…
-                </NuxtLink>
-                <span v-else class="font-mono text-fg-3">{{ edge.memory_id.slice(0, 8) }}…</span>
-                <span class="text-fg-3">
-                  · {{ RELATIONSHIP_LABELS[edge.relationship_type] }} · confidence
-                  {{ edge.confidence.toFixed(2) }} · {{ edgeState(edge) }}
-                </span>
-              </li>
-            </ul>
-          </div>
-
-          <div v-if="lineage.replaces.length" class="mt-4">
-            <p class="ix-label">Outgoing relationships</p>
-            <ul class="mt-1 flex flex-col gap-1 text-xs">
-              <li v-for="edge in lineage.replaces" :key="edge.memory_id + edge.relationship_type">
-                <NuxtLink
-                  v-if="isLinkable(edge)"
-                  :to="memoryHref(edge.memory_id)"
-                  class="font-mono text-fg-1 hover:underline"
-                >
-                  {{ edge.memory_id.slice(0, 8) }}…
-                </NuxtLink>
-                <span v-else class="font-mono text-fg-3">{{ edge.memory_id.slice(0, 8) }}…</span>
-                <span class="text-fg-3">
-                  · {{ RELATIONSHIP_LABELS[edge.relationship_type] }} · confidence
-                  {{ edge.confidence.toFixed(2) }} · {{ edgeState(edge) }}
-                </span>
-              </li>
-            </ul>
+    <template v-else>
+      <ConsolePageHeader
+        :title="title"
+        state="live"
+        :verdict="verdict"
+        contract="operator.memories.read.v1"
+        scope="Organization"
+        range="Memory record"
+        :coverage="memory ? `${formatGovernNumber(memory.retrieval_count)} recorded retrievals` : ''"
+        :observed="memory?.updated_at ?? null"
+        :notes="HEADER_NOTES"
+      >
+        <template #back>
+          <div class="mb-1 flex flex-wrap items-center gap-2 text-[0.8125rem] text-fg-3">
+            <NuxtLink
+              :to="returnTo"
+              class="inline-flex items-center gap-1.5 rounded-sm text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              ← Back to Memories
+            </NuxtLink>
+            <IxChip dashed :title="`${MEMORY_POSITION_REASON} (${MEMORY_POSITION_SOURCE})`">
+              position not exposed
+            </IxChip>
           </div>
         </template>
 
-        <p class="mt-3 text-[0.6875rem] leading-4 text-fg-3">
-          Lineage is metadata: relationship type, confidence, and the other record's state. The resolved head stops after
-          five links, so a longer chain reports its last reachable step rather than the true end. Resolution notes and
-          memory content are not part of this contract.
-        </p>
-      </div>
-    </section>
+        <div v-if="memory" class="flex flex-wrap items-center gap-2">
+          <LiveMemoryStatusPill :status="memory.status" />
+          <span class="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-2">
+            <span class="sr-only">Agent</span>
+            <span class="flex min-w-0 items-center gap-1.5">
+              <span
+                class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-info-ink"
+                aria-hidden="true"
+              >{{ initial }}</span>
+              <NuxtLink
+                :to="`/agents/${encodeURIComponent(memory.agent_id)}`"
+                class="truncate rounded-sm hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                {{ agentName ?? memory.agent_id }}
+              </NuxtLink>
+              <span class="truncate font-mono text-[0.625rem] text-fg-3" :title="memory.agent_id">{{ memory.agent_id }}</span>
+            </span>
+          </span>
+
+          <IxChip v-if="memory.pinned" dashed>pinned</IxChip>
+          <IxChip v-for="chip in chips" :key="chip.key" :mono="chip.mono" :title="chip.title">
+            {{ chip.value }}
+          </IxChip>
+        </div>
+
+        <template #actions>
+          <button
+            type="button"
+            class="ix-button-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"
+            disabled
+            :title="MEMORY_NEIGHBOUR_REASON"
+          >
+            Prev <kbd class="font-mono text-[0.6875rem] text-fg-3">[</kbd>
+          </button>
+          <button
+            type="button"
+            class="ix-button-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"
+            disabled
+            :title="MEMORY_NEIGHBOUR_REASON"
+          >
+            Next <kbd class="font-mono text-[0.6875rem] text-fg-3">]</kbd>
+          </button>
+          <button
+            type="button"
+            class="ix-button-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"
+            @click="copyLink"
+          >
+            <Link2 v-if="copyState === 'idle'" :size="13" :stroke-width="1.9" aria-hidden="true" />
+            <Copy v-else :size="13" :stroke-width="1.9" aria-hidden="true" />
+            {{ copyState === "copied" ? "Copied" : "Copy link" }}
+          </button>
+        </template>
+      </ConsolePageHeader>
+
+      <MemoryTabs :tabs="tabs" :hrefs="hrefs" :active="tab" />
+
+      <p class="sr-only" aria-live="polite">
+        {{ copyState === "copied" ? "Link copied to the clipboard" : "" }}
+      </p>
+
+      <slot />
+    </template>
   </div>
 </template>

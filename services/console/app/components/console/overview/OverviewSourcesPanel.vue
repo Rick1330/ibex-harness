@@ -1,13 +1,22 @@
 <script setup lang="ts">
+import { computed, ref } from "vue"
+import { RefreshCw } from "@lucide/vue"
 import type { PublicOperatorContext } from "~~/shared/operator/public"
-import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
-import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import GovernPendingData from "@/components/console/govern/primitives/GovernPendingData.vue"
-import OverviewStreamPanel from "./OverviewStreamPanel.vue"
+import IxBadge from "@/components/ix/IxBadge.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
+import IxTabs from "@/components/ix/IxTabs.vue"
 import { formatGovernStamp } from "@/lib/govern-format"
 import { formatLiveRelative } from "@/lib/live-format"
 import { OVERVIEW_SOURCE_STATE_LABELS, type OverviewSourceRow } from "@/lib/overview-view"
 
+/**
+ * "What this page read" (board 11).
+ *
+ * The board draws one row per source: mono contract path, a state badge and the
+ * read time, with `event stream · offline · n/a` as the last row. The session
+ * facts sit behind the second tab, because who the read ran as is real data the
+ * board states in the top bar rather than one row per field.
+ */
 const props = defineProps<{
   sources: OverviewSourceRow[]
   context: PublicOperatorContext | null
@@ -15,106 +24,95 @@ const props = defineProps<{
   streamEnabled: boolean
 }>()
 
-const STATE_CLASS: Record<OverviewSourceRow["state"], string> = {
-  ok: "text-ok",
-  degraded: "text-warn",
-  missing: "text-crit",
-  pending: "text-fg-3",
-}
+const TONE = {
+  ok: "ok",
+  degraded: "warn",
+  missing: "crit",
+  pending: "neutral",
+} as const
+
+const tab = ref("contracts")
+
+const { state, reconnect } = useOperatorEventStream(() => props.streamEnabled)
+
+const STREAM_LABELS = {
+  connecting: "Connecting",
+  connected: "Connected",
+  unavailable: "Offline",
+} as const
+
+const STREAM_TONE = {
+  connecting: "warn",
+  connected: "ok",
+  unavailable: "neutral",
+} as const
+
+const streamState = computed(() => STREAM_LABELS[state.value])
 
 function roleLabel(role: string | null): string {
-  if (!role) return "Not reported by the session"
+  if (!role) return "Not reported"
   return role.charAt(0).toUpperCase() + role.slice(1)
 }
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-3" aria-label="Sources and session">
-    <div class="ix-scroll min-w-0 overflow-x-auto rounded-lg border border-line-subtle">
-      <table class="ix-agent-table table-fixed" style="min-width: 860px" aria-label="What this page read">
-        <thead>
-          <tr>
-            <th scope="col" style="width: 170px">Source</th>
-            <th scope="col" style="width: 230px">Contract</th>
-            <th scope="col" style="width: 90px">State</th>
-            <th scope="col" style="width: 150px">Observed</th>
-            <th scope="col" style="width: 220px">What it powers here</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="source in props.sources" :key="source.id" class="align-top">
-            <td>
-              <p class="truncate text-xs font-medium text-fg-1">{{ source.label }}</p>
-              <p class="mt-0.5 text-[0.6875rem] leading-4 text-fg-3">{{ source.detail }}</p>
-            </td>
-            <td>
-              <span class="flex items-center gap-1">
-                <code class="truncate font-mono text-[0.6875rem] text-fg-2" :title="source.contract">{{ source.contract }}</code>
-                <GovernCopyId :id="source.contract" :label="`${source.label} contract`" icon-only truncate />
-              </span>
-            </td>
-            <td>
-              <span class="text-xs" :class="STATE_CLASS[source.state]">{{ OVERVIEW_SOURCE_STATE_LABELS[source.state] }}</span>
-            </td>
-            <td class="font-mono text-[0.6875rem] leading-4 whitespace-nowrap text-fg-2">
-              <span v-if="source.observedAt" :title="formatGovernStamp(source.observedAt)">
-                {{ formatLiveRelative(source.observedAt, props.nowMs) }}
-              </span>
-              <span v-else class="text-fg-3">Not read</span>
-            </td>
-            <td class="text-[0.6875rem] leading-4 text-fg-3">{{ source.feeds }}</td>
-          </tr>
-        </tbody>
-      </table>
+  <IxPanel title="What this page read" sub="each source reports its own state" flush>
+    <IxTabs
+      v-model="tab"
+      :tabs="[
+        { value: 'contracts', label: 'Contracts', count: sources.length + 1 },
+        { value: 'session', label: 'Sources and session' },
+      ]"
+      label="What this page read"
+    />
+
+    <div v-if="tab === 'contracts'" role="tabpanel" aria-label="Read contracts" class="flex flex-col">
+      <div v-for="source in sources" :key="source.id" class="flex items-center gap-3 border-b border-line-subtle px-4 py-2">
+        <span class="min-w-0 flex-1 truncate font-mono text-xs text-fg-1" :title="source.contract">{{ source.contract }}</span>
+        <IxBadge :tone="TONE[source.state]">{{ OVERVIEW_SOURCE_STATE_LABELS[source.state] }}</IxBadge>
+        <span class="w-20 shrink-0 text-right font-mono text-[0.6875rem] text-fg-3">
+          {{ source.observedAt ? formatLiveRelative(source.observedAt, props.nowMs) : "n/a" }}
+        </span>
+      </div>
+      <div class="flex items-center gap-3 border-b border-line-subtle px-4 py-2">
+        <span class="min-w-0 flex-1 truncate font-mono text-xs text-fg-1">event stream</span>
+        <IxBadge :tone="STREAM_TONE[state]">{{ streamState }}</IxBadge>
+        <span class="w-20 shrink-0 text-right font-mono text-[0.6875rem] text-fg-3">n/a</span>
+      </div>
     </div>
 
-    <div class="grid gap-3 lg:grid-cols-2">
-      <div class="rounded-lg border border-line-subtle bg-surface px-3.5 py-3">
-        <h3 class="text-xs font-medium text-fg-1">This session</h3>
-        <dl class="mt-2 space-y-2 text-xs">
-          <div class="flex items-baseline justify-between gap-3">
-            <dt class="text-fg-3">Role</dt>
-            <dd class="text-fg-1">{{ roleLabel(props.context?.role ?? null) }}</dd>
-          </div>
-          <div class="flex items-baseline justify-between gap-3">
-            <dt class="text-fg-3">Organization</dt>
-            <dd class="min-w-0 truncate text-right text-fg-1" :title="props.context?.org_name">{{ props.context?.org_name ?? "Not reported" }}</dd>
-          </div>
-          <div class="flex items-baseline justify-between gap-3">
-            <dt class="text-fg-3">Slug</dt>
-            <dd class="font-mono text-[0.6875rem] text-fg-2">{{ props.context?.org_slug ?? "Not reported" }}</dd>
-          </div>
-          <div class="flex items-baseline justify-between gap-3">
-            <dt class="text-fg-3">Organization status</dt>
-            <dd class="text-fg-1">{{ props.context?.org_status ?? "Not reported" }}</dd>
-          </div>
-          <div class="flex items-baseline justify-between gap-3">
-            <dt class="text-fg-3">Session verified</dt>
-            <dd class="font-mono text-[0.6875rem] whitespace-nowrap text-fg-2">{{ formatGovernStamp(props.context?.observed_at ?? null) }}</dd>
-          </div>
-          <div class="flex items-baseline justify-between gap-3">
-            <dt class="text-fg-3">Mode</dt>
-            <dd class="text-fg-1">Read-only</dd>
-          </div>
-        </dl>
-        <GovernCaveat class="mt-2.5" tone="info" title="Shown exactly as reported">
-          <code class="font-mono">org_status</code> is a free-form string on operator.context.v1. The console has no
-          recorded vocabulary for it, so it is printed as received and never coloured, mapped, or turned into a verdict.
-        </GovernCaveat>
-      </div>
-
-      <div class="flex min-w-0 flex-col gap-3">
-        <div class="rounded-lg border border-line-subtle bg-surface px-3.5 py-3">
-          <h3 class="text-xs font-medium text-fg-1">Evidence coverage</h3>
-          <GovernPendingData
-            class="mt-2"
-            title="Certification coverage"
-            contract="operator.evidence.summary.v1"
-            description="Health is not certification. A dependency reporting ok cannot be read as evidence coverage, so this page leaves the figure unreported."
-          />
+    <div v-else role="tabpanel" aria-label="Sources and session" class="flex flex-col gap-3 px-4 py-3">
+      <dl class="flex flex-col">
+        <div class="flex items-baseline justify-between gap-3 border-b border-line-subtle py-1.5">
+          <dt class="text-xs text-fg-3">Role</dt>
+          <dd class="text-xs text-fg-1">{{ roleLabel(context?.role ?? null) }}</dd>
         </div>
-        <OverviewStreamPanel :enabled="props.streamEnabled" :now-ms="props.nowMs" />
+        <div class="flex items-baseline justify-between gap-3 border-b border-line-subtle py-1.5">
+          <dt class="text-xs text-fg-3">Organization</dt>
+          <dd class="min-w-0 truncate text-right text-xs text-fg-1" :title="context?.org_name">{{ context?.org_name ?? "Not reported" }}</dd>
+        </div>
+        <div class="flex items-baseline justify-between gap-3 border-b border-line-subtle py-1.5">
+          <dt class="text-xs text-fg-3">Slug</dt>
+          <dd class="font-mono text-xs text-fg-2">{{ context?.org_slug ?? "Not reported" }}</dd>
+        </div>
+        <div class="flex items-baseline justify-between gap-3 py-1.5">
+          <dt class="text-xs text-fg-3">Verified</dt>
+          <dd class="font-mono text-xs whitespace-nowrap text-fg-2">
+            {{ formatGovernStamp(context?.observed_at ?? null) }}
+          </dd>
+        </div>
+      </dl>
+
+      <div class="flex items-center justify-between gap-2 border-t border-line-subtle pt-3" :data-stream-state="state">
+        <span class="flex items-center gap-2 text-xs text-fg-2">
+          <span class="size-[7px] rounded-full" :class="state === 'connected' ? 'bg-ok' : 'bg-fg-off'" aria-hidden="true" />
+          Event stream · {{ streamState }}
+        </span>
+        <button type="button" class="ix-button-secondary h-7 px-2 text-xs" @click="reconnect">
+          <RefreshCw :size="12" :stroke-width="1.8" aria-hidden="true" />
+          Reconnect
+        </button>
       </div>
     </div>
-  </section>
+  </IxPanel>
 </template>

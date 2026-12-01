@@ -174,7 +174,7 @@ function ruleHref(ruleId: string): string {
           <GovernDataSourceChip :live="false" @open="about?.open()" />
     <GovernAboutPopover
       ref="about"
-      :verdict="`Snapshot ${snapshot.id} is shown as published. Rule bytes, lifecycle, and simulation values are illustrative fixtures; no live policy read model is connected.`"
+      :verdict="`Snapshot ${snapshot.id} is shown as published.`"
       contract="operator.policies.snapshots.v1"
       scope="org_demo_42 · workspace ws_42"
       :range="`${formatGovernShortDate(snapshot.effectiveFrom)} · ${snapshot.id}`"
@@ -318,7 +318,7 @@ function ruleHref(ruleId: string): string {
 
       <div v-else-if="state.tab === 'impact'" class="flex flex-col gap-3">
         <GovernCaveat tone="info">
-          Replay of recorded decisions against this snapshot. The simulation endpoint replays history; it does not forecast production traffic.
+          Replay of recorded decisions against this snapshot.
         </GovernCaveat>
         <GovernImpactPlan :impact="impact" />
         <p class="text-xs leading-5 text-fg-2">
@@ -370,7 +370,7 @@ function ruleHref(ruleId: string): string {
 
       <div v-else class="flex flex-col gap-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-xs text-fg-3">The raw snapshot payload as published. This is the contract body, not a rendering.</p>
+          <p class="text-xs text-fg-3">The raw snapshot payload as published.</p>
           <button
             type="button"
             class="inline-flex h-8 items-center gap-1.5 rounded-md border border-line-subtle bg-surface-1 px-2.5 text-xs text-fg-2 transition-colors hover:border-line hover:text-fg-1"

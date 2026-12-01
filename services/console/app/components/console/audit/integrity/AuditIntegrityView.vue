@@ -93,7 +93,7 @@ function setFormat(value: string): void {
               Chain verification
             </h2>
             <p class="mt-0.5 max-w-[60ch] text-xs leading-4 text-fg-3">
-              A complete check would confirm sequence continuity, hash linkage, and that no late event was silently dropped.
+              A complete check would confirm sequence continuity and hash linkage.
             </p>
           </div>
           <span class="ix-preview-chip border-transparent text-warn">Not connected</span>
@@ -131,7 +131,7 @@ function setFormat(value: string): void {
         <p class="mt-1 font-mono text-2xl leading-8 font-semibold text-fg-1">{{ auditRetention.label }}</p>
         <p class="mt-0.5 text-xs leading-4 text-fg-2">{{ auditRetention.source }}</p>
         <p class="mt-2 text-[0.6875rem] leading-4 text-fg-3">
-          One value for the workspace. The console does not compute retention from the sample events on this page.
+          One value for the workspace.
         </p>
       </section>
     </div>
@@ -141,7 +141,7 @@ function setFormat(value: string): void {
         <div>
           <h2 id="audit-export" class="text-sm font-semibold text-fg-1">Export</h2>
           <p class="mt-0.5 text-xs leading-4 text-fg-3">
-            A signed export must state exactly which events it covers. The boundary below is computed from the preview set.
+            A signed export must state exactly which events it covers.
           </p>
         </div>
         <span class="ix-preview-chip border-transparent text-warn">Locked</span>
@@ -190,8 +190,7 @@ function setFormat(value: string): void {
       <div v-if="history.length === 0" class="rounded-lg border border-line-subtle bg-surface-1 p-2">
         <GovernEmptyState
           title="No exports yet"
-          reason="No export has been generated for this workspace, so there is no signed file or hash to show."
-          next-step="Exports unlock when operator.audit.export.v1 ships with a completeness boundary and access-control contract."
+          reason="No export has been generated for this workspace."
         />
       </div>
       <div v-else class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1">

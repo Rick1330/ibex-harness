@@ -73,7 +73,14 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000
 
-RUN groupadd -g 10001 ibex \
+# Debian security patches are applied at build time: the pinned node base lags
+# `bookworm-security`, so a digest refresh alone leaves fixable HIGH advisories in
+# libpam, libzstd and zlib. The upgrade installs nothing new and is verified by
+# scanning the built image. See engineering/quality/base-images.md.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10001 ibex \
     && useradd -u 10001 -g ibex -r -s /usr/sbin/nologin ibex
 
 # Drop the package managers. The runtime entrypoint is `node

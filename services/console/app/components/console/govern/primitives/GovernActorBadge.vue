@@ -49,7 +49,7 @@ const line = computed(() => {
 
 const avatarClass = computed(() =>
   props.type === "person"
-    ? "border-accent/25 bg-accent-tint text-accent"
+    ? "border-accent/25 bg-accent-tint text-info-ink"
     : "border-line-subtle bg-raised text-fg-2",
 )
 </script>

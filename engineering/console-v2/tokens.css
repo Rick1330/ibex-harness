@@ -1,0 +1,74 @@
+/* IBEX Console v2 tokens, extracted from the design.
+   The repo's main.css already maps --ix-* to Tailwind colors in @theme inline; only the VALUES change. */
+
+.dark {
+  --ix-canvas:oklch(0.155 0.008 255);
+  --ix-nav:oklch(0.135 0.008 255);
+  --ix-surface:oklch(0.185 0.009 255);
+  --ix-raised:oklch(0.225 0.010 255);
+  --ix-overlay:oklch(0.265 0.011 255);
+  --ix-line-subtle:oklch(0.235 0.009 255);
+  --ix-line:oklch(0.285 0.010 255);
+  --ix-line-strong:oklch(0.38 0.012 255);
+  --ix-fg-1:oklch(0.96 0.004 255);
+  --ix-fg-2:oklch(0.80 0.008 255);
+  --ix-fg-3:oklch(0.66 0.010 255);
+  --ix-fg-off:oklch(0.54 0.010 255);
+  --ix-accent:oklch(0.80 0.11 240);
+  --ix-accent-tint:oklch(0.27 0.045 240);
+  --ix-signal:var(--ix-accent);
+  --ix-ok:oklch(0.78 0.15 150);
+  --ix-ok-tint:oklch(0.26 0.05 150);
+  --ix-warn:oklch(0.83 0.14 85);
+  --ix-warn-tint:oklch(0.27 0.05 85);
+  --ix-crit:oklch(0.70 0.18 25);
+  --ix-crit-tint:oklch(0.26 0.06 25);
+  --ix-info:var(--ix-accent);
+  --ix-info-tint:var(--ix-accent-tint);
+  --ix-memory:oklch(0.76 0.13 300);
+  --ix-memory-tint:oklch(0.27 0.05 300);
+  --ix-span-internal:oklch(0.38 0.012 255);
+  --ix-span-retrieval:var(--ix-memory);
+  --ix-span-tool:oklch(0.78 0.10 195);
+  --ix-span-llm:var(--ix-accent);
+  --ix-span-policy:var(--ix-warn);
+  --ix-cat-factual:oklch(0.78 0.11 240);
+  --ix-cat-preference:oklch(0.76 0.13 300);
+  --ix-cat-behavioral:oklch(0.78 0.13 350);
+  --ix-cat-episodic:oklch(0.84 0.12 90);
+  --ix-cat-procedural:oklch(0.78 0.10 195);
+  --ix-viz-1:oklch(0.80 0.11 240);
+  --ix-viz-2:oklch(0.76 0.13 300);
+  --ix-viz-3:oklch(0.78 0.10 195);
+  --ix-viz-4:oklch(0.78 0.13 350);
+  --ix-viz-5:oklch(0.55 0.010 255);
+}
+
+:root {
+  /* light overrides from the design; span/cat/viz colors not listed here reuse the dark values until tuned */
+  --ix-canvas:oklch(.985 .003 255);
+  --ix-nav:oklch(.97 .004 255);
+  --ix-surface:oklch(1 0 0);
+  --ix-raised:oklch(.965 .004 255);
+  --ix-overlay:oklch(1 0 0);
+  --ix-line:oklch(.90 .006 255);
+  --ix-line-subtle:oklch(.94 .005 255);
+  --ix-line-strong:oklch(.84 .008 255);
+  --ix-fg-1:oklch(.20 .01 255);
+  --ix-fg-2:oklch(.36 .01 255);
+  --ix-fg-3:oklch(.52 .01 255);
+  --ix-fg-off:oklch(.66 .008 255);
+  --ix-accent:oklch(.55 .17 245);
+  --ix-memory:oklch(.52 .17 300);
+  --ix-ok:oklch(.52 .14 150);
+  --ix-warn:oklch(.53 .14 70);
+  --ix-crit:oklch(.55 .20 25);
+  --ix-info:oklch(.55 .15 245);
+  --ix-viz-1:oklch(.62 .15 245);
+  --ix-accent-tint:oklch(.93 .04 245);
+  --ix-ok-tint:oklch(.94 .05 150);
+  --ix-warn-tint:oklch(.95 .06 85);
+  --ix-crit-tint:oklch(.94 .05 25);
+  --ix-info-tint:oklch(.93 .04 245);
+  --ix-memory-tint:oklch(.94 .04 300);
+}
