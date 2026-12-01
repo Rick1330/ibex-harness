@@ -10,6 +10,9 @@ import {
   deliveryChain,
   evidenceActionCounts,
   evidenceKpis,
+  evidenceAttentionMessage,
+  evidenceAttentionState,
+  EVIDENCE_ATTENTION_NOTHING,
   evidenceUnacceptableReason,
   evidenceVerdict,
   evidenceViewQueryString,
@@ -296,5 +299,87 @@ describe("completeness fold and receipts", () => {
     ])
     expect(latestErasureJob(null)).toBeNull()
     expect(storeReceiptRows(null)).toEqual([])
+  })
+})
+
+/**
+ * The attention panel's empty list.
+ *
+ * "Nothing needs a person in this window" is a claim about the whole window. The
+ * panel used to make it as soon as *either* read returned, so a failed deletion
+ * read, a read still in flight, or a text query hiding every row all produced the
+ * same reassuring sentence.
+ */
+describe("the empty attention list", () => {
+  function state(input: Partial<Parameters<typeof evidenceAttentionState>[0]> = {}) {
+    return evidenceAttentionState({
+      total: 0,
+      visible: 0,
+      summaryRead: true,
+      deletionsRead: true,
+      loading: false,
+      ...input,
+    })
+  }
+
+  it("claims nothing needs a person only when both reads returned nothing", () => {
+    expect(state()).toEqual({ kind: "attention-free" })
+    expect(evidenceAttentionMessage(state())).toBe(EVIDENCE_ATTENTION_NOTHING)
+  })
+
+  it("says a read did not return instead of claiming an empty window", () => {
+    const missingDeletions = state({ deletionsRead: false })
+    expect(missingDeletions).toEqual({ kind: "unread", reads: ["deletion record"] })
+    expect(evidenceAttentionMessage(missingDeletions)).toBe(
+      "The deletion record did not return, so no row is claimed.",
+    )
+
+    const missingSummary = state({ summaryRead: false })
+    expect(missingSummary).toEqual({ kind: "unread", reads: ["delivery summary"] })
+    expect(evidenceAttentionMessage(missingSummary)).toBe(
+      "The delivery summary did not return, so no row is claimed.",
+    )
+
+    const missingBoth = state({ summaryRead: false, deletionsRead: false })
+    expect(missingBoth).toEqual({ kind: "unread", reads: ["delivery summary", "deletion record"] })
+    expect(evidenceAttentionMessage(missingBoth)).toBe(
+      "The delivery summary and the deletion record did not return, so no row is claimed.",
+    )
+  })
+
+  it("says a read is still in flight instead of claiming an empty window", () => {
+    const pending = state({ loading: true, summaryRead: false, deletionsRead: false })
+    expect(pending).toEqual({ kind: "pending" })
+    expect(evidenceAttentionMessage(pending)).toBe("A read is still in flight, so no row is claimed.")
+  })
+
+  it("counts the rows a filter hides, and does not claim the window is clear", () => {
+    // A reader's text query narrowed four derived rows to none. The old copy read
+    // "nothing needs a person in this window" — the opposite of what happened.
+    const hidden = state({ total: 4, visible: 0 })
+    expect(hidden).toEqual({ kind: "hidden", hidden: 4 })
+    expect(evidenceAttentionMessage(hidden)).toBe("4 hidden by your filter")
+    expect(evidenceAttentionMessage(hidden)).not.toBe(EVIDENCE_ATTENTION_NOTHING)
+  })
+
+  it("leaves the sentence to the rows when there are rows", () => {
+    expect(state({ total: 4, visible: 2 })).toEqual({ kind: "rows" })
+    expect(evidenceAttentionMessage({ kind: "rows" })).toBeNull()
+  })
+
+  it("is derived from the page's own reads", () => {
+    // The wiring the panel renders from: one read returned rows, the other has
+    // not settled, so the list stays honest rather than free of attention.
+    const items = buildEvidenceActionItems({ summary: summary(), deletions: deletions() })
+    expect(items.length).toBeGreaterThan(0)
+    expect(
+      evidenceAttentionState({
+        total: items.length,
+        visible: filterEvidenceActions(items, { q: "nothing-matches-this", view: "needs_action" }).length,
+        summaryRead: true,
+        deletionsRead: true,
+        loading: false,
+      }),
+    ).toEqual({ kind: "hidden", hidden: items.length })
   })
 })

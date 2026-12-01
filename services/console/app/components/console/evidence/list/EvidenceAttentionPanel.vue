@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { computed } from "vue"
 import { ChevronRight } from "@lucide/vue"
 import IxDot from "@/components/ix/IxDot.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import EvidenceSkeleton from "@/components/console/evidence/EvidenceSkeleton.vue"
-import type { EvidenceActionItem } from "@/lib/evidence-view"
+import { evidenceAttentionMessage, type EvidenceActionItem, type EvidenceAttentionState } from "@/lib/evidence-view"
 
 /**
  * "Needs action" (board 34): the rows a person can do something about, first.
@@ -12,17 +13,22 @@ import type { EvidenceActionItem } from "@/lib/evidence-view"
  * row for a state that did not happen. The action link exists only when a page
  * exists to open; a row with nothing to open says so by having no control, not
  * by linking to a placeholder.
+ *
+ * An empty list is not one fact. The page decides which one it is — nothing in
+ * the window, a filter hiding everything, a read still in flight, or a read that
+ * did not return — and this panel renders that sentence. It never says "nothing
+ * needs a person" on behalf of a read that has not answered.
  */
-defineProps<{
+const props = defineProps<{
   items: EvidenceActionItem[]
   loading: boolean
-  /** True when at least one read that produces rows has settled. */
-  settled: boolean
-  /** The saved view that is filtering this list, for the empty copy. */
-  filterLabel: string
+  /** Which of the four empty states this is, when there is no row to show. */
+  state: EvidenceAttentionState
   /** "N of M rows · filtered locally", beside the panel's subtitle. */
   resultText: string
 }>()
+
+const message = computed(() => evidenceAttentionMessage(props.state))
 </script>
 
 <template>
@@ -54,16 +60,6 @@ defineProps<{
         </NuxtLink>
       </li>
     </ul>
-    <p v-else-if="settled" class="px-4 py-6 text-sm text-fg-3">
-      <template v-if="filterLabel !== 'Needs action'">
-        No row matches <span class="font-mono text-fg-2">{{ filterLabel }}</span> in this window.
-      </template>
-      <template v-else>
-        Nothing needs a person in this window: every delivery settled and no erasure is waiting on a store.
-      </template>
-    </p>
-    <p v-else class="px-4 py-6 text-sm text-fg-3">
-      No read has settled, so no row is claimed.
-    </p>
+    <p v-else-if="message" class="px-4 py-6 text-sm text-fg-3">{{ message }}</p>
   </IxPanel>
 </template>

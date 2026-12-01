@@ -17,6 +17,7 @@ import {
   laneRows,
   memoryActivity,
   proposedMismatch,
+  relatedDirectiveHref,
   sessionCapture,
   turnColumns,
   turnTraceHref,
@@ -128,9 +129,9 @@ const related = computed(() => {
       label: "directive",
       value: current.directive_version_id ? shortId(current.directive_version_id) : "Not pinned",
       action: "Directives",
-      to: current.directive_version_id
-        ? `/directives/${encodeURIComponent(current.directive_version_id)}`
-        : "/directives",
+      // The pinned id is a version id; the owning directive id is not served, so
+      // this links to the agent's Directive tab. See `relatedDirectiveHref`.
+      to: relatedDirectiveHref(current),
     },
     {
       key: "evidence",

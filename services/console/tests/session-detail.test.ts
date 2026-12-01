@@ -13,6 +13,7 @@ import {
   proposedMismatch,
   rawEnvelopeText,
   rawTurnsText,
+  relatedDirectiveHref,
   sessionCapture,
   sessionHeaderChips,
   sessionTabFromPath,
@@ -395,5 +396,29 @@ describe("proposed contract labelling", () => {
     expect(proposedMismatch(fixtures.conversation, fixtures.conversation.session_id)).toBeNull()
     expect(proposedMismatch(fixtures.conversation, SESSION)).toContain("labelled fixture")
     expect(memoryMismatch(fixtures.conversation.session_id, SESSION)).toContain("labelled fixture")
+  })
+})
+
+describe("the directive link", () => {
+  const VERSION = "5b1f0c3a-9d2e-4a77-8b10-6c3d9e8f7a21"
+
+  it("links a pinned session to its agent's Directive tab, not to the version id", () => {
+    // `/directives/:directiveId` looks up `directives.id`; the session carries a
+    // directive **version** id, and no contract maps the two. The version id
+    // therefore resolved to a not-found page.
+    const href = relatedDirectiveHref({ agent_id: AGENT, directive_version_id: VERSION })
+    expect(href).toBe(`/agents/${AGENT}/directive`)
+    expect(href).not.toContain(VERSION)
+  })
+
+  it("keeps the index for a session with no directive pinned", () => {
+    expect(relatedDirectiveHref({ agent_id: AGENT, directive_version_id: null })).toBe("/directives")
+  })
+
+  it("scopes the link to the session's own agent", () => {
+    const other = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    expect(relatedDirectiveHref({ agent_id: other, directive_version_id: VERSION })).toBe(
+      `/agents/${other}/directive`,
+    )
   })
 })

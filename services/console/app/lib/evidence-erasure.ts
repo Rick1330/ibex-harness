@@ -97,6 +97,16 @@ export function findErasureJob(deletions: OperatorEvidenceDeletions | null, jobI
 
 export type StoreReceiptCounts = { verified: number; pending: number; failed: number; notApplicable: number }
 
+/** The seal decision, with the counts and job state it was derived from. */
+export type ErasureSeal = {
+  counts: StoreReceiptCounts
+  /** Stores that returned a receipt at all. */
+  deployed: number
+  /** The job is queued or running: it has not asked every store yet. */
+  running: boolean
+  sealed: boolean
+}
+
 export function receiptStoreStatus(job: ErasureJob | null): StoreReceiptCounts {
   const counts: StoreReceiptCounts = { verified: 0, pending: 0, failed: 0, notApplicable: 0 }
   for (const receipt of job?.receipts ?? []) {
@@ -149,29 +159,59 @@ function storesAgree(deployed: number): string {
   return `${formatGovernNumber(deployed)} deployed ${deployed === 1 ? "store" : "stores"}`
 }
 
-/** The seal's sentence while the receipt is open: a failure outranks a wait. */
-function openSealDetail(counts: StoreReceiptCounts): string {
+/**
+ * What the seal row says while the receipt is open. A failure outranks a wait,
+ * and a job that has not finished outranks nothing at all.
+ */
+function openSealDetail(seal: ErasureSeal): string {
+  const { counts, running } = seal
   if (counts.failed > 0) {
     return `${formatGovernNumber(counts.failed)} ${counts.failed === 1 ? "store has" : "stores have"} not confirmed; the receipt stays open`
   }
-  return `waiting for ${formatGovernNumber(counts.pending)} ${counts.pending === 1 ? "store" : "stores"}`
+  if (counts.pending > 0) {
+    return `waiting for ${formatGovernNumber(counts.pending)} ${counts.pending === 1 ? "store" : "stores"}`
+  }
+  if (running) return "the job has not finished"
+  return "no deployed store has reported the subject absent"
 }
 
-function sealTone(counts: StoreReceiptCounts, sealed: boolean): ReceiptRow["tone"] {
-  if (sealed) return "ok"
-  if (counts.failed > 0) return "crit"
+/**
+ * Whether the receipt is sealed, and the counts the seal is derived from.
+ *
+ * One function answers for both the seal row and the page verdict, so the row
+ * and the sentence above it cannot disagree. Sealing requires a receipt from at
+ * least one deployed store, none pending, none failed, and a job that has
+ * finished: a job that is still queued or running has not asked every store yet,
+ * and a job with no receipts has not asked anybody.
+ */
+export function erasureSeal(job: ErasureJob): ErasureSeal {
+  const counts = receiptStoreStatus(job)
+  const deployed = counts.verified + counts.pending + counts.failed
+  const running = job.status === "pending" || job.status === "running"
+  return {
+    counts,
+    deployed,
+    running,
+    sealed:
+      !running && deployed > 0 && counts.verified === deployed && counts.pending === 0 && counts.failed === 0,
+  }
+}
+
+function sealTone(seal: ErasureSeal): ReceiptRow["tone"] {
+  if (seal.sealed) return "ok"
+  if (seal.counts.failed > 0) return "crit"
   return "warn"
 }
 
-function sealRow(job: ErasureJob, counts: StoreReceiptCounts, sealed: boolean, deployed: number): ReceiptRow {
+function sealRow(job: ErasureJob, seal: ErasureSeal): ReceiptRow {
   return {
     id: "seal",
     label: "Receipt sealed",
-    detail: sealed
-      ? `every one of ${storesAgree(deployed)} reported the subject absent`
-      : openSealDetail(counts),
+    detail: seal.sealed
+      ? `every one of ${storesAgree(seal.deployed)} reported the subject absent`
+      : openSealDetail(seal),
     at: job.finished_at,
-    tone: sealTone(counts, sealed),
+    tone: sealTone(seal),
     proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
   }
 }
@@ -180,9 +220,10 @@ function sealRow(job: ErasureJob, counts: StoreReceiptCounts, sealed: boolean, d
  * The board's "one row per store" list, plus the two rows that frame it:
  * the request itself and the seal.
  *
- * The seal is derived, and says so: it is sealed only when every deployed store
- * returned `verified` and at least one receipt exists. A `not_applicable` store
- * does not block a seal; it is a store this deployment does not run.
+ * The seal is derived, and says so: it is sealed only when the job has finished,
+ * at least one receipt exists, and every deployed store returned `verified`. A
+ * `not_applicable` store does not block a seal; it is a store this deployment
+ * does not run.
  */
 export function receiptRows(input: {
   job: ErasureJob | null
@@ -192,15 +233,13 @@ export function receiptRows(input: {
   const { job, detail } = input
   if (!job) return []
 
-  const counts = receiptStoreStatus(job)
-  const deployed = counts.verified + counts.pending + counts.failed
-  const sealed = deployed > 0 && counts.verified === deployed
+  const seal = erasureSeal(job)
 
   const rows: ReceiptRow[] = [requestRow(job, detail)]
   for (const receipt of job.receipts) {
     rows.push(storeRow(receipt.store, receipt.status, receipt.verified_absent_at))
   }
-  rows.push(sealRow(job, counts, sealed, deployed))
+  rows.push(sealRow(job, seal))
   return rows
 }
 
@@ -332,7 +371,8 @@ export function receiptVerdict(input: {
       body: `The deletion contract returns at most the latest 20 jobs in the selected window, and ${input.jobId} is not one of them. The console does not reconstruct a receipt.`,
     }
   }
-  const counts = receiptStoreStatus(input.job)
+  const seal = erasureSeal(input.job)
+  const counts = seal.counts
   if (input.job.status === "failed" || counts.failed > 0) {
     return {
       tone: "attention",
@@ -352,6 +392,20 @@ export function receiptVerdict(input: {
       tone: "attention",
       title: "Erasure is still running",
       body: `${formatGovernNumber(counts.pending)} ${counts.pending === 1 ? "store has" : "stores have"} not answered yet.`,
+    }
+  }
+  if (seal.running) {
+    return {
+      tone: "attention",
+      title: "Erasure is still running",
+      body: "The job has not finished, so no receipt is sealed yet. Nothing below claims a store reported the subject absent.",
+    }
+  }
+  if (!seal.sealed) {
+    return {
+      tone: "attention",
+      title: "Erasure is not sealed",
+      body: "The job finished without a receipt from any deployed store, so nothing proves the subject absent.",
     }
   }
   return {

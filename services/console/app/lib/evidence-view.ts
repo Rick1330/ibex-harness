@@ -302,6 +302,67 @@ export function evidenceActionCounts(items: EvidenceActionItem[]): Record<Eviden
 }
 
 /* -------------------------------------------------------------------------- */
+/* The empty attention list                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** The two reads that produce the attention rows. */
+export type EvidenceAttentionRead = "delivery summary" | "deletion record"
+
+/**
+ * What the attention panel can say when it holds no row.
+ *
+ * Four different facts used to be one sentence. A panel that says "nothing needs
+ * a person in this window" is making a claim about the whole window, so it may
+ * only say it when both reads returned **and** nothing was hidden: a read that
+ * failed, a read still in flight, or a filter hiding every row are all "no row is
+ * shown", and none of them is "nothing happened".
+ */
+export type EvidenceAttentionState =
+  | { kind: "rows" }
+  | { kind: "hidden"; hidden: number }
+  | { kind: "attention-free" }
+  | { kind: "pending" }
+  | { kind: "unread"; reads: EvidenceAttentionRead[] }
+
+export const EVIDENCE_ATTENTION_NOTHING =
+  "Nothing needs a person in this window: every delivery settled and no erasure is waiting on a store."
+
+export function evidenceAttentionState(input: {
+  /** Every row the reads produced, before the saved view and the free-text filter. */
+  total: number
+  /** The rows left after the filter. */
+  visible: number
+  summaryRead: boolean
+  deletionsRead: boolean
+  loading: boolean
+}): EvidenceAttentionState {
+  const unread: EvidenceAttentionRead[] = []
+  if (!input.summaryRead) unread.push("delivery summary")
+  if (!input.deletionsRead) unread.push("deletion record")
+  if (input.loading) return { kind: "pending" }
+  if (unread.length > 0) return { kind: "unread", reads: unread }
+  if (input.total === 0) return { kind: "attention-free" }
+  if (input.visible === 0) return { kind: "hidden", hidden: input.total }
+  return { kind: "rows" }
+}
+
+/** The sentence for a state with no rows, or null when the rows speak for themselves. */
+export function evidenceAttentionMessage(state: EvidenceAttentionState): string | null {
+  switch (state.kind) {
+    case "rows":
+      return null
+    case "hidden":
+      return `${formatGovernNumber(state.hidden)} hidden by your filter`
+    case "attention-free":
+      return EVIDENCE_ATTENTION_NOTHING
+    case "pending":
+      return "A read is still in flight, so no row is claimed."
+    case "unread":
+      return `The ${state.reads.join(" and the ")} did not return, so no row is claimed.`
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Verdict and figures                                                        */
 /* -------------------------------------------------------------------------- */
 

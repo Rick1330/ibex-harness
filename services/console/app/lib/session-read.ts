@@ -57,6 +57,17 @@ export function describeSessionReadFailure(error: unknown): SessionReadFailure {
   }
 }
 
+/**
+ * The refusal a session read's failure amounts to, or null.
+ *
+ * The verdict is chosen from this, so it has to be derived from the failure the
+ * page holds *now*: once a read resolves and the failure is cleared, this is
+ * null and the rows render.
+ */
+export function sessionAuthStatus(failure: SessionReadFailure | null): 401 | 403 | null {
+  return failure?.status === 401 || failure?.status === 403 ? failure.status : null
+}
+
 /** The mono line board 05 shows: contract · status · request id. */
 export function failureMeta(failure: SessionReadFailure | null): string {
   if (!failure) return "operator.sessions.read.v1"

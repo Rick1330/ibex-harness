@@ -247,6 +247,28 @@ export function memoryMismatch(conversationSession: string, sessionId: string): 
   return `The proposed memory contract is a labelled fixture (session ${shortId(conversationSession)}). It is not a record of ${shortId(sessionId)}.`
 }
 
+/**
+ * Where the Timeline's "directive" row links.
+ *
+ * The session pins a directive **version** id (`directive_version_id`), while
+ * `/directives/:directiveId` looks up `directives.id` — the owning directive.
+ * No served contract maps one to the other: the versions contract identifies a
+ * version by number, digest prefix and size only, and the session's own contract
+ * carries no directive id. Linking the version id therefore lands on a route
+ * that cannot find it.
+ *
+ * A pinned session instead links to its agent's Directive tab. The session names
+ * its `agent_id`, the tab is keyed by the same id (`/agents/:id/directive`), and
+ * the tab reads that agent's directive through `operator.directives.read.v1`, so
+ * the link is scoped and resolves. An unpinned session keeps the index.
+ */
+export function relatedDirectiveHref(
+  session: Pick<OperatorSessionRecordDetail, "agent_id" | "directive_version_id">,
+): string {
+  if (!session.directive_version_id) return "/directives"
+  return `/agents/${encodeURIComponent(session.agent_id)}/directive`
+}
+
 /* ------------------------------------------------------------------ */
 /* Conversation: transcript                                            */
 /* ------------------------------------------------------------------ */

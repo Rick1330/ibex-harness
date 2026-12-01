@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { computed, ref, useSlots } from "vue"
 import { useBreakpoint } from "@/composables/useBreakpoint"
+import { cardShape, createRowSelection, isRowControlTarget } from "@/lib/ix-table"
 
 /**
  * `IxDataTable`: the house list (plan D4 — hand-rolled, not TanStack).
@@ -42,6 +43,17 @@ import { useBreakpoint } from "@/composables/useBreakpoint"
  * their keyboard equivalent on the container that owns the same state: the
  * `keydown` handler below maps `j`/`k`/`ArrowDown`/`ArrowUp` to
  * `focusRow` → `select` and `Enter` to `open`, so no action is pointer-only.
+ *
+ * Two rules keep that handler from stealing a control's keys:
+ *
+ * - A key event whose target is a link, button or other control inside the row
+ *   is left alone. The row is the container, so the event bubbles here, but the
+ *   control owns `Enter` and `Space` — otherwise tabbing to a later row's button
+ *   and pressing `Enter` opens whichever row was active instead.
+ * - The selected row is the caller's `selected-key` when it supplies one, and
+ *   this table's own selection when it does not. A table that enables selection
+ *   without binding a key still has to remember the row the keyboard moved to,
+ *   or `Enter` re-opens the first row forever.
  */
 export type IxTableColumn<T> = {
   key: string
@@ -73,6 +85,11 @@ const props = withDefaults(
     label: string
     rowKey: (row: never, index: number) => string
     selectable?: boolean
+    /**
+     * The selected row's key. When omitted the table owns the selection (it still
+     * moves its roving tabindex and opens the row `Enter` is on); passing `null`
+     * is a caller that controls the selection and has none.
+     */
     selectedKey?: string | null
     rowTone?: (row: never) => IxRowTone | undefined
     density?: "default" | "tall"
@@ -86,7 +103,6 @@ const props = withDefaults(
   }>(),
   {
     selectable: false,
-    selectedKey: null,
     rowTone: undefined,
     density: "default",
     maxHeight: undefined,
@@ -103,31 +119,38 @@ const emit = defineEmits<{
 
 const { listShape } = useBreakpoint()
 const isCards = computed(() => listShape.value === "cards")
+const slots = useSlots()
 
 const root = ref<HTMLElement | null>(null)
 
 const keys = computed(() => props.rows.map((row, index) => props.rowKey(row as never, index)))
-const activeIndex = computed(() => {
-  const index = props.selectedKey ? keys.value.indexOf(props.selectedKey) : -1
-  if (index !== -1) return index
-  return props.rows.length > 0 ? 0 : -1
+
+const selection = createRowSelection({
+  keys: () => keys.value,
+  selectedKey: () => props.selectedKey,
+  onSelect: (key) => emit("update:selectedKey", key),
 })
+const activeKey = selection.activeKey
+const activeIndex = selection.activeIndex
+
+function select(index: number): void {
+  selection.select(index)
+}
 
 const titleColumn = computed<IxTableColumn<never> | undefined>(
   () => props.columns.find((column) => column.key === props.titleKey) ?? props.columns[0],
 )
 
-/** Every column except the title, in declaration order. */
-const fieldColumns = computed(() => props.columns.filter((column) => column.key !== titleColumn.value?.key))
+/**
+ * The card shape, with each cell's slot resolved once: a caller that supplies
+ * only slots has no `column.value`, so the card must render the slot the table
+ * renders rather than falling through to a value that does not exist.
+ */
+const card = computed(() => cardShape(props.columns, props.titleKey, Object.keys(slots)))
 
 function tabindexFor(index: number): number {
   if (!props.selectable) return -1
   return index === activeIndex.value ? 0 : -1
-}
-
-function select(index: number): void {
-  const key = keys.value[index]
-  if (key !== undefined) emit("update:selectedKey", key)
 }
 
 function columnValue(column: IxTableColumn<never>, row: unknown): string | number | null | undefined {
@@ -167,6 +190,9 @@ function focusRow(index: number): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.selectable || isTypingTarget(event.target)) return
+  // A link or button inside the row owns its own keys: `Enter` there must
+  // activate that control, not the row that happens to be active.
+  if (isRowControlTarget(event.target)) return
   const current = activeIndex.value
   if (event.key === "j" || event.key === "ArrowDown") {
     event.preventDefault()
@@ -181,7 +207,7 @@ function onKeydown(event: KeyboardEvent): void {
     emit("open", row)
   } else if (event.key === "Escape") {
     event.preventDefault()
-    emit("update:selectedKey", null)
+    selection.clear()
     emit("escape")
   }
 }
@@ -204,8 +230,8 @@ function onKeydown(event: KeyboardEvent): void {
         class="ix-card"
         :data-key="keys[index]"
         :data-tone="toneFor(row)"
-        :data-selected="selectedKey === keys[index] ? 'true' : undefined"
-        :aria-selected="selectable ? selectedKey === keys[index] : undefined"
+        :data-selected="activeKey !== null && activeKey === keys[index] ? 'true' : undefined"
+        :aria-selected="selectable ? activeKey === keys[index] : undefined"
         :aria-rowindex="index + 1"
         :tabindex="selectable ? tabindexFor(index) : undefined"
         @click="selectable && select(index)"
@@ -213,17 +239,31 @@ function onKeydown(event: KeyboardEvent): void {
       >
         <div role="gridcell" class="ix-card-title">
           <slot name="card-title" :row="row" :index="index">
-            <span class="ix-card-primary">{{ titleValue(row) ?? "—" }}</span>
-            <span v-if="titleSecondary(row)" class="ix-card-secondary">{{ titleSecondary(row) }}</span>
+            <slot
+              v-if="card.title.slot"
+              :name="card.title.slot"
+              :row="row"
+              :value="titleValue(row)"
+              :index="index"
+            />
+            <template v-else>
+              <span class="ix-card-primary">{{ titleValue(row) ?? "—" }}</span>
+              <span v-if="titleSecondary(row)" class="ix-card-secondary">{{ titleSecondary(row) }}</span>
+            </template>
           </slot>
         </div>
-        <div v-if="fieldColumns.length > 0" class="ix-card-fields">
-          <div v-for="column in fieldColumns" :key="column.key" role="gridcell" class="ix-card-field">
-            <span class="ix-card-label">{{ column.header }}</span>
-            <span class="ix-card-value" :class="{ 'ix-mono-cell': column.mono }">
-              <slot :name="`cell-${column.key}`" :row="row" :value="columnValue(column, row)" :index="index">
-                {{ columnValue(column, row) ?? "—" }}
-              </slot>
+        <div v-if="card.fields.length > 0" class="ix-card-fields">
+          <div v-for="entry in card.fields" :key="entry.column.key" role="gridcell" class="ix-card-field">
+            <span class="ix-card-label">{{ entry.column.header }}</span>
+            <span class="ix-card-value" :class="{ 'ix-mono-cell': entry.column.mono }">
+              <slot
+                v-if="entry.slot"
+                :name="entry.slot"
+                :row="row"
+                :value="columnValue(entry.column, row)"
+                :index="index"
+              />
+              <template v-else>{{ columnValue(entry.column, row) ?? "—" }}</template>
             </span>
           </div>
         </div>
@@ -266,8 +306,8 @@ function onKeydown(event: KeyboardEvent): void {
             :key="keys[index]"
             :data-key="keys[index]"
             :data-tone="toneFor(row)"
-            :data-selected="selectedKey === keys[index] ? 'true' : undefined"
-            :aria-selected="selectable ? selectedKey === keys[index] : undefined"
+            :data-selected="activeKey !== null && activeKey === keys[index] ? 'true' : undefined"
+            :aria-selected="selectable ? activeKey === keys[index] : undefined"
             :tabindex="selectable ? tabindexFor(index) : undefined"
             @click="selectable && select(index)"
             @dblclick="selectable && emit('open', row)"

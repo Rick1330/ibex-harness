@@ -12,6 +12,10 @@ import type { CompareOperator, QueryClause, QueryState } from "./types"
  *   being coerced into a plausible comparison.
  * - Negation inverts the clause, so `-status:error` is the complement of
  *   `status:error` over the same rows.
+ *
+ * `*` is matched by a linear glob, never by a generated regular expression: the
+ * pattern comes from the address bar and the session list evaluates it during
+ * render. See `compileWildcard`.
  */
 
 export type QueryFieldKind = "text" | "number" | "count" | "duration"
@@ -29,6 +33,12 @@ const DEFAULT_TEXT_FIELDS = ["title", "snippet", "text"]
 
 const DURATION_MS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }
 const COUNT_MULTIPLIER: Record<string, number> = { k: 1_000, m: 1_000_000, b: 1_000_000_000 }
+
+/** A compiled pattern: interpreted once, applied to every row's text. */
+export type TextMatcher = (text: string) => boolean
+
+const STAR = "*"
+const LINE_BREAK = "\n"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
@@ -49,9 +59,66 @@ function presence(value: unknown): boolean {
   return true
 }
 
-function wildcardToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, String.raw`\$&`).replaceAll("*", ".*")
-  return new RegExp(`^${escaped}$`, "i")
+/**
+ * One anchored glob match, in linear time and constant space.
+ *
+ * Split the pattern on `*`: the first segment must be a prefix, the last a
+ * suffix, and every middle segment must appear in order between them. Each
+ * search starts where the previous match ended, so the scans never overlap and
+ * the whole match is bounded by the text length plus one pass over the pattern.
+ *
+ * `*` matches any run that does not contain a newline, which is what the `.*`
+ * the old implementation generated did — `.` does not cross a line break, and
+ * the pattern is anchored at both ends. A gap that holds one therefore fails the
+ * match, exactly as the generated expression failed it.
+ */
+function segmentsMatch(segments: string[], text: string): boolean {
+  const first = segments[0]!
+  const last = segments[segments.length - 1]!
+  if (!text.startsWith(first) || !text.endsWith(last)) return false
+  const limit = text.length - last.length
+  let cursor = first.length
+  if (cursor > limit) return false
+  const broken = text.includes(LINE_BREAK)
+  for (let index = 1; index < segments.length - 1; index += 1) {
+    const segment = segments[index]!
+    if (segment === "") continue
+    const at = text.indexOf(segment, cursor)
+    // The first occurrence is the earliest one, so a match past the suffix
+    // boundary means every later occurrence is past it too.
+    if (at === -1 || at + segment.length > limit) return false
+    if (broken && text.slice(cursor, at).includes(LINE_BREAK)) return false
+    cursor = at + segment.length
+  }
+  if (broken && text.slice(cursor, limit).includes(LINE_BREAK)) return false
+  return cursor <= limit
+}
+
+/**
+ * Compile `*`-wildcard matching without building a regular expression.
+ *
+ * A `.*` per `*` is the defect this replaces: `.test()` backtracks, so a short
+ * pattern with many stars followed by a suffix that does not match explores an
+ * exponential number of paths against an ordinary value, and a crafted `q` in
+ * the address bar freezes the page. Matching the segments directly is linear.
+ */
+export function compileWildcard(pattern: string): TextMatcher {
+  const segments = pattern.toLowerCase().split(STAR)
+  if (segments.length === 1) {
+    const literal = segments[0]!
+    return (text) => text.toLowerCase() === literal
+  }
+  return (text) => segmentsMatch(segments, text.toLowerCase())
+}
+
+/**
+ * A compiled matcher for one clause value: a case-insensitive substring, or an
+ * anchored wildcard match when the value carries a `*`.
+ */
+export function compileTextMatcher(value: string, wildcard: boolean): TextMatcher {
+  if (wildcard) return compileWildcard(value)
+  const needle = value.toLowerCase()
+  return (text) => text.toLowerCase().includes(needle)
 }
 
 /**
@@ -71,14 +138,12 @@ function searchableText(value: unknown): string {
   return ""
 }
 
-function textMatches(candidate: unknown, value: string, wildcard: boolean): boolean {
+function textMatches(candidate: unknown, matches: TextMatcher): boolean {
   if (Array.isArray(candidate)) {
-    return candidate.some((entry) => textMatches(entry, value, wildcard))
+    return candidate.some((entry) => textMatches(entry, matches))
   }
   if (candidate === null || candidate === undefined) return false
-  const text = searchableText(candidate)
-  if (wildcard) return wildcardToRegExp(value).test(text)
-  return text.toLowerCase().includes(value.toLowerCase())
+  return matches(searchableText(candidate))
 }
 
 /** Coerce a record value into a comparable number, or `null` when it is not one. */
@@ -119,7 +184,8 @@ function compare(left: number, op: CompareOperator, right: number): boolean {
 function clauseMatches(clause: QueryClause, row: unknown, options: PredicateOptions): boolean {
   if (clause.type === "text") {
     const fields = options.textFields ?? DEFAULT_TEXT_FIELDS
-    return fields.some((field) => textMatches(readPath(row, field), clause.value, false))
+    const matches = compileTextMatcher(clause.value, false)
+    return fields.some((field) => textMatches(readPath(row, field), matches))
   }
 
   const key = options.aliases?.[clause.field] ?? clause.field
@@ -134,13 +200,13 @@ function clauseMatches(clause: QueryClause, row: unknown, options: PredicateOpti
   const raw = readPath(row, key)
 
   if (clause.type === "filter") {
-    return asArray(raw).some((entry) => textMatches(entry, clause.value, clause.wildcard))
+    const matches = compileTextMatcher(clause.value, clause.wildcard)
+    return asArray(raw).some((entry) => textMatches(entry, matches))
   }
 
   if (clause.type === "any") {
-    return asArray(raw).some((entry) =>
-      clause.values.some((value) => textMatches(entry, value, value.includes("*"))),
-    )
+    const matchers = clause.values.map((value) => compileTextMatcher(value, value.includes(STAR)))
+    return asArray(raw).some((entry) => matchers.some((matches) => textMatches(entry, matches)))
   }
 
   const expected = scaleAmount(clause.amount, clause.unit, declared)
