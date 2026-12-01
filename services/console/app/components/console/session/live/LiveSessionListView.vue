@@ -27,11 +27,12 @@ import {
   activeSavedView,
   buildSessionFacets,
   buildSessionRows,
+  clearStatusFilter,
   countWithoutClause,
-  facetSelection,
   filterSessionRowsByQuery,
   groupSessionRows,
   latencyFacet,
+  liveAfterQuery,
   savedViewById,
   searchTextOf,
   SESSION_SAVED_VIEWS,
@@ -56,7 +57,8 @@ import {
   useProposedConversation,
   useProposedTimeseries,
 } from "@/lib/session-content"
-import { describeSessionReadFailure, failureMeta, type SessionReadFailure } from "@/lib/session-read"
+import { describeSessionReadFailure, failureMeta, sessionAuthStatus, type SessionReadFailure } from "@/lib/session-read"
+import { createReadFailureRecorder } from "@/lib/read-failure"
 import { formatGovernNumber } from "@/lib/govern-format"
 import { serializeLiveSessionQuery } from "~~/shared/operator/session-query"
 import type { PublicOperatorSessionRecordPage } from "~~/shared/operator/public"
@@ -102,21 +104,24 @@ const AGENT_PAGE_QUERY = new URLSearchParams({ limit: "100" })
 // them upstream would be a request the API answers with a validation error.
 const params = computed(() => serializeLiveSessionQuery(props.state.live).toString())
 const failure = useState<SessionReadFailure | null>("sessions-read-failure", () => null)
+// The saved failure describes the last read, so a read that resolves clears it:
+// after a 401 and a successful retry the page must render rows, not the refusal.
+const readFailure = createReadFailureRecorder(failure, describeSessionReadFailure)
 const requestEvent = useRequestEvent()
 const requestFetch = useRequestFetch()
 
 async function readSessions(): Promise<PublicOperatorSessionRecordPage> {
   const path = `/api/operator/sessions?${params.value}`
   try {
-    if (!requestEvent) {
-      return (await requestFetch(path)) as PublicOperatorSessionRecordPage
-    }
-    const response = await requestEvent.fetch(path)
-    return await applyOperatorResponse<PublicOperatorSessionRecordPage>(response, (cookie) =>
-      requestEvent.node.res.appendHeader("set-cookie", cookie),
-    )
+    const page = !requestEvent
+      ? ((await requestFetch(path)) as PublicOperatorSessionRecordPage)
+      : await applyOperatorResponse<PublicOperatorSessionRecordPage>(await requestEvent.fetch(path), (cookie) =>
+          requestEvent.node.res.appendHeader("set-cookie", cookie),
+        )
+    readFailure.clear()
+    return page
   } catch (error) {
-    failure.value = describeSessionReadFailure(error)
+    readFailure.record(error)
     throw error
   }
 }
@@ -174,9 +179,7 @@ const predicates = computed(() => built.value.predicates)
 const loading = computed(() => sessions.pending && sessions.data === null)
 const refreshing = computed(() => sessions.pending && sessions.data !== null)
 const unavailable = computed(() => sessions.status === "unavailable")
-const authStatus = computed(() =>
-  failure.value?.status === 401 || failure.value?.status === 403 ? failure.value.status : null,
-)
+const authStatus = computed(() => sessionAuthStatus(failure.value))
 const failureDetail = computed(
   () => failure.value?.message ?? "The operator API did not return a verified snapshot.",
 )
@@ -318,16 +321,7 @@ const chartOverlapsRows = computed(() => {
 /* Actions ---------------------------------------------------------------- */
 
 function emitQuery(next: QueryState, resetCursor = false): void {
-  const statuses = facetSelection(next, "status").filter(
-    (value): value is "active" | "completed" | "abandoned" | "error" =>
-      value === "active" || value === "completed" || value === "abandoned" || value === "error",
-  )
-  const live = {
-    ...props.state.live,
-    status: statuses.length === 1 ? statuses[0]! : null,
-    cursor: resetCursor ? null : props.state.live.cursor,
-  }
-  emit("update", { live, query: next })
+  emit("update", { live: liveAfterQuery(props.state.live, next, { resetCursor }), query: next })
 }
 
 function emitLive(patch: Partial<SessionsViewState["live"]>): void {
@@ -437,7 +431,7 @@ function onClear(): void {
 }
 
 function onClearStatus(): void {
-  emitLive({ status: null })
+  emit("update", clearStatusFilter(props.state.live, props.state.query))
 }
 
 function onAgent(value: string | null): void {

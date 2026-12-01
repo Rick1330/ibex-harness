@@ -489,6 +489,56 @@ export function toggleFacetValue(state: QueryState, field: string, value: string
   return setFieldValues(state, field, selected ? [...current, value] : current.filter((entry) => entry !== value))
 }
 
+/* ------------------------------------------------------------------ */
+/* Request layer transitions                                           */
+/* ------------------------------------------------------------------ */
+
+const SESSION_STATUS_VALUES = new Set<string>(SESSION_STATUSES)
+
+/** The one status the request layer can express, or null when it cannot. */
+export function requestStatusOf(state: QueryState): SessionStatus | null {
+  const statuses = facetSelection(state, "status").filter((value) => SESSION_STATUS_VALUES.has(value))
+  return statuses.length === 1 ? (statuses[0] as SessionStatus) : null
+}
+
+/**
+ * The live request a query edit implies.
+ *
+ * The status facet exists in both layers: `status=` is what the API reads, and
+ * the `status:` clause is what the token bar renders. A cursor names a position
+ * in the result of *one* request, so an edit that changes the request's status
+ * has to drop it — paginating to a page of errors and then selecting `active`
+ * would otherwise skip every active session newer than the error cursor. A
+ * page-local edit (`q`, sort, group) reads the same request and keeps it.
+ */
+export function liveAfterQuery(
+  previous: LiveSessionQuery,
+  next: QueryState,
+  options: { resetCursor?: boolean } = {},
+): LiveSessionQuery {
+  const status = requestStatusOf(next)
+  const cursor = options.resetCursor === true || status !== previous.status ? null : previous.cursor
+  return { ...previous, status, cursor }
+}
+
+/**
+ * The state after removing the status filter in both layers.
+ *
+ * Removing the request field alone leaves the mirrored `status:` clause behind,
+ * so `/sessions?status=error` → "Remove the linked outcome filter" cleared the
+ * read and the page still hid every row the clause excluded. Both are one
+ * filter, so both are removed in one update.
+ */
+export function clearStatusFilter(
+  live: LiveSessionQuery,
+  query: QueryState,
+): { live: LiveSessionQuery; query: QueryState } {
+  return {
+    live: { ...live, status: null, cursor: null },
+    query: setFieldValues(query, "status", []),
+  }
+}
+
 /** The memory-activity facets and the clause list each one selects. */
 const MEMORY_ACTIVITY_CLAUSES: Record<SessionMemoryActivity, QueryClause[]> = {
   extracted: [{ type: "has", field: "memory_extracted", negated: false }],

@@ -31,6 +31,7 @@ import {
   EVIDENCE_SAVED_VIEW_LABELS,
   buildEvidenceActionItems,
   completenessBands,
+  evidenceAttentionState,
   evidenceKpis,
   evidenceVerdict,
   filterEvidenceActions,
@@ -133,7 +134,20 @@ const actionItems = computed<EvidenceActionItem[]>(() =>
   buildEvidenceActionItems({ summary: summary.value, deletions: deletions.value }),
 )
 const visibleActions = computed(() => filterEvidenceActions(actionItems.value, props.state))
-const settled = computed(() => summary.value !== null || deletions.value !== null)
+/**
+ * What the attention panel may say when it holds no row. `settled` is not a
+ * gate any more: a list with no row means four different things, and only one of
+ * them is "nothing happened".
+ */
+const attentionState = computed(() =>
+  evidenceAttentionState({
+    total: actionItems.value.length,
+    visible: visibleActions.value.length,
+    summaryRead: summary.value !== null,
+    deletionsRead: deletions.value !== null,
+    loading: loading.value,
+  }),
+)
 
 const series = useProposedCompleteness()
 const bands = computed(() => completenessBands(series.data.points))
@@ -331,8 +345,7 @@ const shortcutGroups = [
       <EvidenceAttentionPanel
         :items="visibleActions"
         :loading="loading"
-        :settled="settled"
-        :filter-label="EVIDENCE_SAVED_VIEW_LABELS[state.view]"
+        :state="attentionState"
         :result-text="resultText"
       />
 

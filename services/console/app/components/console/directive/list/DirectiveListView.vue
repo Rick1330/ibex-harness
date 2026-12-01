@@ -18,6 +18,7 @@ import DirectivePreviewPanel from "./DirectivePreviewPanel.vue"
 import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import DirectiveTable from "./DirectiveTable.vue"
 import { useSurfaceData } from "@/lib/surface-data"
+import { createReadFailureRecorder } from "@/lib/read-failure"
 import { applyOperatorResponse } from "@/composables/useOperatorData"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { parseQuery, type QueryClause, type QueryState } from "@/lib/query"
@@ -90,21 +91,24 @@ const HEADER_NOTES = [
 
 const params = computed(() => serializeLiveDirectiveListQuery(props.state.live).toString())
 const failure = useState<DirectiveReadFailure | null>("directives-read-failure", () => null)
+// Same lifecycle as the Sessions index: the saved failure describes the last
+// read, so a read that resolves clears the refusal an earlier one recorded.
+const readFailure = createReadFailureRecorder(failure, describeDirectiveReadFailure)
 const requestEvent = useRequestEvent()
 const requestFetch = useRequestFetch()
 
 async function readDirectives(): Promise<PublicOperatorDirectivePage> {
   const path = `/api/operator/directives?${params.value}`
   try {
-    if (!requestEvent) {
-      return (await requestFetch(path)) as PublicOperatorDirectivePage
-    }
-    const response = await requestEvent.fetch(path)
-    return await applyOperatorResponse<PublicOperatorDirectivePage>(response, (cookie) =>
-      requestEvent.node.res.appendHeader("set-cookie", cookie),
-    )
+    const page = !requestEvent
+      ? ((await requestFetch(path)) as PublicOperatorDirectivePage)
+      : await applyOperatorResponse<PublicOperatorDirectivePage>(await requestEvent.fetch(path), (cookie) =>
+          requestEvent.node.res.appendHeader("set-cookie", cookie),
+        )
+    readFailure.clear()
+    return page
   } catch (error) {
-    failure.value = describeDirectiveReadFailure(error)
+    readFailure.record(error)
     throw error
   }
 }
