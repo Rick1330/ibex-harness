@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, watchEffect } from "vue"
 import AgentDetailShell from "@/components/console/agent/detail/AgentDetailShell.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import { useAgentDetail } from "@/lib/agent-detail"
+import { useBreadcrumbRecord } from "@/composables/useBreadcrumbRecord"
 import { agentFailureMeta } from "@/lib/agent-read"
 import { operatorFailureDetail } from "@/lib/operator-error"
 
@@ -15,6 +16,15 @@ import { operatorFailureDetail } from "@/lib/operator-error"
  * fixture is substituted.
  */
 const read = useAgentDetail()
+const breadcrumb = useBreadcrumbRecord()
+
+/**
+ * The breadcrumb names this agent once the read has returned its name, and keeps
+ * the address-bar id until then. Nothing extra is read for it: the label is the
+ * one this shell already has, and a refused or not-found record republishes null
+ * so the crumb keeps the id the request was made by.
+ */
+watchEffect(() => breadcrumb.publish(read.agentId, read.agent?.name ?? null))
 
 const failureDetail = computed(() => operatorFailureDetail(read.error))
 

@@ -11,6 +11,7 @@ import IxPanel from "@/components/ix/IxPanel.vue"
 import IxQueryBar from "@/components/ix/IxQueryBar.vue"
 import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
+import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
 import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import ExploreColumnsMenu from "./ExploreColumnsMenu.vue"
 import ExplorePreviewPanel from "./ExplorePreviewPanel.vue"
@@ -135,6 +136,23 @@ const loading = computed(() => !demoActive.value && traces.pending && traces.dat
 const refreshing = computed(() => traces.pending && traces.data !== null)
 const unavailable = computed(() => !demoActive.value && traces.status === "unavailable" && !props.urlError)
 const authStatus = computed(() => operatorAuthStatus(failure.value))
+
+/**
+ * The refusal sentence this page has always shown. `AuthVerdict` owns the block,
+ * the tone, the contract line and the 401/403 remedy; only the page's own
+ * wording is passed in, so no page re-implements the refusal to keep its copy.
+ */
+const authCopy = computed(() =>
+  authStatus.value === 403
+    ? {
+        title: "This session cannot read the trace list",
+        body: "The signed-in session lacks the trace-read grant. Signing in again does not grant it; an owner has to change the role.",
+      }
+    : {
+        title: "An operator session is required to read runs",
+        body: "Sign in with a session that can read this organization. No rows are substituted.",
+      },
+)
 
 const requestText = computed(() => {
   const meta = failure.value
@@ -479,20 +497,13 @@ const shortcutGroups = [
       <p class="mt-1 text-fg-2">Nothing was fetched. The query language is closed, so an unknown field is refused instead of widening the search.</p>
     </div>
 
-    <IxVerdict
-      v-else-if="authStatus === 401"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="An operator session is required to read runs"
-      body="Sign in with a session that can read this organization. No rows are substituted."
-      sign-in
-    />
-    <IxVerdict
-      v-else-if="authStatus === 403"
-      tone="unavailable"
-      eyebrow="Live operator read"
-      title="This session cannot read the trace list"
-      body="The signed-in session lacks the trace-read grant. Signing in again does not grant it; an owner has to change the role."
+    <AuthVerdict
+      v-else-if="authStatus"
+      :status="authStatus"
+      resource="runs"
+      :contract="EXPLORE_TRACE_LIST_CONTRACT"
+      :title="authCopy.title"
+      :body="authCopy.body"
     />
 
     <template v-else>

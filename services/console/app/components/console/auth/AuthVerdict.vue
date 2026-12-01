@@ -22,13 +22,27 @@ const props = withDefaults(
     resource: string
     /** The contract path the refusal came from. */
     contract: string
+    /**
+     * The page's own sentence, when that page's copy is already frozen and the
+     * board's default would change it. The verdict itself stays shared.
+     */
+    title?: string
+    body?: string
+    /** Replaces the `<contract> · <status>` line, e.g. to keep a request id. */
+    meta?: string
   }>(),
-  {},
+  { title: undefined, body: undefined, meta: undefined },
 )
 
 const route = useRoute()
 const view = computed(() =>
-  authVerdictView({ status: props.status, resource: props.resource, contract: props.contract }),
+  authVerdictView({
+    status: props.status,
+    resource: props.resource,
+    contract: props.contract,
+    title: props.title,
+    body: props.body,
+  }),
 )
 const icon = computed(() => (props.status === 401 ? LockKeyhole : ShieldAlert))
 const anotherTokenHref = computed(() => loginHref(route.fullPath))
@@ -42,13 +56,14 @@ const anotherTokenHref = computed(() => loginHref(route.fullPath))
     <div class="ix-auth-verdict-copy">
       <h2 class="ix-auth-verdict-title">{{ view.title }}</h2>
       <p class="ix-auth-verdict-body">{{ view.body }}</p>
-      <p class="ix-auth-verdict-source">{{ view.source }}</p>
+      <p class="ix-auth-verdict-source">{{ props.meta ?? view.source }}</p>
     </div>
     <div class="ix-auth-verdict-action">
       <SessionSignInLink v-if="view.action === 'sign-in'" />
       <NuxtLink v-else :to="anotherTokenHref" class="ix-button-secondary">
         Use another token
       </NuxtLink>
+      <slot name="actions" />
     </div>
   </section>
 </template>
@@ -111,8 +126,12 @@ const anotherTokenHref = computed(() => loginHref(route.fullPath))
 }
 
 .ix-auth-verdict-action {
+  display: flex;
   flex: none;
+  flex-wrap: wrap;
+  align-items: center;
   align-self: center;
+  gap: 0.5rem;
 }
 
 @media (max-width: 640px) {
