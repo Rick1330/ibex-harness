@@ -292,15 +292,12 @@ export type AgentListKpi = {
   value: string
   delta?: string
   deltaTone?: AgentKpiTone
-  helper: string
+  helper?: string
   /** A 24-hour sparkline from the proposed activity contract, when modelled. */
   spark?: number[]
   sparkLabel?: string
 }
 
-const KPI_SOURCE_LIVE = "operator.overview.read.v1"
-const KPI_SOURCE_PAGE = "operator.agents.read.v1 · this page"
-const KPI_SOURCE_PROPOSED = "proposed agent.activity.v1"
 
 /**
  * The five figures above the list.
@@ -332,20 +329,19 @@ export function buildAgentListKpis(options: {
       id: "agents",
       label: "Agents",
       value: formatGovernNumber(agentsValue),
-      helper: `${formatGovernNumber(activeValue)} active · ${overview ? KPI_SOURCE_LIVE : KPI_SOURCE_PAGE}`,
+      helper: `${formatGovernNumber(activeValue)} active`,
     },
     {
       id: "active_users",
       label: "Active users",
       value: overview ? formatGovernNumber(overview.counts.active_users) : "Not exposed",
-      helper: overview ? `with a session · ${KPI_SOURCE_LIVE}` : `not exposed · ${KPI_SOURCE_LIVE}`,
+      helper: overview ? "with a session" : "not exposed",
     },
     {
       id: "sessions",
       label: "Sessions, 24 h",
       value: orgSpark.sessionsLabel,
       delta: orgSpark.sessionsDelta,
-      helper: KPI_SOURCE_PROPOSED,
       spark: orgSpark.sessionsSpark,
       sparkLabel: "Sessions over the proposed 24-hour window",
     },
@@ -354,7 +350,6 @@ export function buildAgentListKpis(options: {
       label: "Tokens, 24 h",
       value: orgSpark.tokensLabel,
       delta: orgSpark.tokensDelta,
-      helper: KPI_SOURCE_PROPOSED,
       spark: orgSpark.tokensSpark,
       sparkLabel: "Tokens over the proposed 24-hour window",
     },
@@ -362,7 +357,7 @@ export function buildAgentListKpis(options: {
       id: "not_active",
       label: "Not active",
       value: formatGovernNumber(notActiveValue),
-      helper: `paused, suspended, archived · ${overview ? KPI_SOURCE_LIVE : KPI_SOURCE_PAGE}`,
+      helper: "paused, suspended, archived",
     },
   ]
 }

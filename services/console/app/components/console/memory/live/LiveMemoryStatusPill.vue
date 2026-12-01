@@ -8,17 +8,17 @@ const props = defineProps<{ status: MemoryStatus }>()
 const config = computed(() => {
   switch (props.status) {
     case "active":
-      return { icon: Check, tone: "border-line bg-raised text-ok", label: "Active" }
+      return { icon: Check, tone: "border-line bg-raised text-ok", label: "active" }
     case "quarantined":
-      return { icon: TriangleAlert, tone: "border-transparent bg-transparent text-warn", label: "Quarantined" }
+      return { icon: TriangleAlert, tone: "border-transparent bg-transparent text-warn", label: "quarantined" }
     case "deleted":
-      return { icon: Trash2, tone: "border-transparent bg-transparent text-crit", label: "Deleted" }
+      return { icon: Trash2, tone: "border-transparent bg-transparent text-crit", label: "deleted" }
     case "merged_into":
-      return { icon: GitMerge, tone: "border-line bg-raised text-fg-3", label: "Merged" }
+      return { icon: GitMerge, tone: "border-line bg-raised text-fg-3", label: "merged" }
     case "superseded":
-      return { icon: CircleSlash, tone: "border-line bg-raised text-fg-3", label: "Superseded" }
+      return { icon: CircleSlash, tone: "border-line bg-raised text-fg-3", label: "superseded" }
     default:
-      return { icon: Archive, tone: "border-dashed border-line bg-transparent text-fg-3", label: "Archived" }
+      return { icon: Archive, tone: "border-dashed border-line bg-transparent text-fg-3", label: "archived" }
   }
 })
 </script>

@@ -53,10 +53,7 @@ function onKey(event: KeyboardEvent, id: string): void {
 <template>
   <div class="explore-table-scroll ix-scroll min-w-0 overflow-auto">
     <table class="explore-table w-full min-w-[74rem] table-fixed border-separate border-spacing-0">
-      <caption class="sr-only">
-        Runs in this organization, metadata only. Model, recall and tool counts are not part of operator.trace-list.v1
-        and are marked not exposed.
-      </caption>
+      <caption class="sr-only">Runs in this organization</caption>
       <colgroup>
         <col class="w-6">
         <col class="w-[7.5rem]">
@@ -130,9 +127,9 @@ function onKey(event: KeyboardEvent, id: string): void {
                 <span class="block truncate">
                   <template v-if="row.agentName">{{ row.agentName }}</template>
                   <template v-else-if="row.agentId">
-                    <span class="font-mono text-[0.6875rem] text-fg-3">{{ row.agentId.slice(0, 8) }} · not in this agent page</span>
+                    <span class="font-mono text-[0.6875rem] text-fg-3">{{ row.agentId.slice(0, 8) }}</span>
                   </template>
-                  <span v-else class="text-fg-3">No agent recorded</span>
+                  <span v-else class="text-fg-3">—</span>
                 </span>
               </td>
               <td v-if="showModel" class="not-exposed" title="Model is not in operator.trace-list.v1">—</td>

@@ -16,16 +16,13 @@ import type { SessionSeries } from "@/lib/session-content"
  *
  * The brush is real: a pointer drag over the plot emits a bucket-aligned window,
  * the page writes it to `range`/`from`/`to` in the URL, and the same window is
- * highlighted here. The identical control for a keyboard reader is the From/To
- * pair in the panel header, which writes the same state.
+ * highlighted here.
  */
 const props = defineProps<{
   series: SessionSeries
   /** Current window, for the highlight. */
   from: string | null
   to: string | null
-  /** False when no loaded row falls inside the proposed window. */
-  overlapsLoaded?: boolean
 }>()
 
 const emit = defineEmits<{ brush: [window: { from: string; to: string }] }>()
@@ -136,8 +133,7 @@ function onPointerUp(event: PointerEvent): void {
 const summary = computed(() => {
   const total = buckets.value.reduce((sum, bucket) => sum + bucket.total, 0)
   const errors = buckets.value.reduce((sum, bucket) => sum + bucket.error, 0)
-  const open = props.series.endsAt ? " The last bucket is still open." : ""
-  return `Sessions per ${props.series.bucket} from ${props.series.from} to ${props.series.to}: ${total} sessions, ${errors} errored, peak ${props.series.maximum} per bucket.${open}`
+  return `Sessions per ${props.series.bucket} from ${props.series.from} to ${props.series.to}: ${total} sessions, ${errors} errored, peak ${props.series.maximum} per bucket.`
 })
 </script>
 
@@ -148,7 +144,6 @@ const summary = computed(() => {
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
       </div>
-      <span v-if="series.sampled" class="font-mono text-[0.6875rem] text-fg-3">sampled</span>
     </div>
 
     <div class="flex min-w-0 gap-2" role="img" :aria-label="summary">
@@ -228,18 +223,5 @@ const summary = computed(() => {
         </div>
       </div>
     </div>
-
-    <p
-      v-if="overlapsLoaded === false"
-      class="rounded border border-dashed border-line-strong px-2 py-1 text-[0.6875rem] leading-4 text-fg-3"
-    >
-      No loaded session falls inside this proposed window. A brush still sets the range, and the list will then show
-      nothing until the range is cleared.
-    </p>
-    <p class="text-[0.6875rem] leading-4 text-fg-3">
-      Window {{ series.from }} → {{ series.to }} UTC, {{ series.bucket }} buckets.
-      <template v-if="series.endsAt">The bucket at {{ series.endsAt }} is still open.</template>
-      Drag to set the time range, or edit From/To below.
-    </p>
   </div>
 </template>

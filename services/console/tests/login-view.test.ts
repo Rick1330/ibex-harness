@@ -241,10 +241,20 @@ describe("login preview presentation", () => {
     expect(mask?.[1]).toHaveLength(26)
   })
 
-  it("keeps the review gallery and the exit affordance development-only", () => {
-    expect(LOGIN_PAGE).toContain('dev && route.query.state === "console"')
-    expect(LOGIN_PAGE).toContain("Exit preview")
+  it("renders every state on the one card, so a state needs no second screen", () => {
+    // Board 08 draws eight states of the same card, not a gallery page. The
+    // dev-only switch stays; the gallery that mirrored it on the login route is
+    // gone, so there is no second screen to reach a state through.
+    expect(LOGIN_PAGE).not.toContain('route.query.state === "console"')
+    expect(LOGIN_PAGE).not.toContain("auth-gallery-title")
+    // The exit affordance is still development-only: it is inside the block the
+    // page renders only when the dev-only switch resolved a state.
+    const template = LOGIN_PAGE.slice(LOGIN_PAGE.indexOf("<template>"))
+    expect(template.indexOf('v-if="chrome"')).toBeLessThan(template.indexOf("Exit preview"))
     expect(LOGIN_PAGE).toContain('<NuxtLink to="/login"')
+    for (const state of LOGIN_PREVIEW_STATES) {
+      expect(previewChrome(state).meta.label.length, state).toBeGreaterThan(0)
+    }
   })
 
   it("uses the shell's letter mark rather than an image asset", () => {

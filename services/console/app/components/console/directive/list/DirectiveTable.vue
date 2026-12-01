@@ -2,7 +2,7 @@
 import { computed } from "vue"
 import IxDataTable from "@/components/ix/IxDataTable.vue"
 import DirectiveNotExposedChip from "../DirectiveNotExposedChip.vue"
-import type { DirectiveColumnId, DirectiveGroup, DirectiveRow } from "@/lib/directive-view"
+import type { DirectiveGroup, DirectiveRow } from "@/lib/directive-view"
 
 /**
  * The Directives table (board 31).
@@ -21,7 +21,6 @@ import type { DirectiveColumnId, DirectiveGroup, DirectiveRow } from "@/lib/dire
 const props = defineProps<{
   groups: DirectiveGroup[]
   loading: boolean
-  columns: DirectiveColumnId[]
   selectedId: string | null
 }>()
 
@@ -30,21 +29,15 @@ const emit = defineEmits<{
   open: [id: string]
 }>()
 
-const showSessions = computed(() => props.columns.includes("sessions"))
-const showLatency = computed(() => props.columns.includes("latency"))
-
-const tableColumns = computed(() => {
-  const list: { key: string; header: string; width: string }[] = [
-    { key: "agent", header: "Agent", width: "18rem" },
-    { key: "live", header: "Live", width: "6rem" },
-    { key: "injection", header: "Injection", width: "9rem" },
-    { key: "versions", header: "Versions", width: "6rem" },
-  ]
-  if (showSessions.value) list.push({ key: "sessions", header: "Sessions, 7 d", width: "8rem" })
-  if (showLatency.value) list.push({ key: "latency", header: "p95 on live version", width: "10rem" })
-  list.push({ key: "updated", header: "Updated", width: "8rem" })
-  return list
-})
+const tableColumns = [
+  { key: "agent", header: "Agent", width: "18rem" },
+  { key: "live", header: "Live", width: "6rem" },
+  { key: "injection", header: "Injection", width: "9rem" },
+  { key: "versions", header: "Versions", width: "6rem" },
+  { key: "sessions", header: "Sessions, 7 d", width: "8rem" },
+  { key: "latency", header: "p95 on live version", width: "10rem" },
+  { key: "updated", header: "Updated", width: "8rem" },
+]
 
 const skeletonRows = computed(() => Array.from({ length: 6 }, (_, index) => ({ id: `skeleton-${index}` })))
 
@@ -89,9 +82,8 @@ function rowKey(row: never): string {
             >
               {{ (row as DirectiveRow).agentName.slice(0, 1).toUpperCase() }}
             </span>
-            <span class="flex min-w-0 flex-col">
-              <span class="truncate text-[0.84375rem] text-fg-1">{{ (row as DirectiveRow).agentName }}</span>
-              <span class="truncate font-mono text-[0.6875rem] leading-4 text-fg-3">{{ (row as DirectiveRow).agentSlug }}</span>
+            <span class="truncate text-[0.84375rem] text-fg-1" :title="(row as DirectiveRow).agentSlug">
+              {{ (row as DirectiveRow).agentName }}
             </span>
           </span>
         </template>
@@ -99,10 +91,9 @@ function rowKey(row: never): string {
         <template #cell-live="{ row }">
           <span v-if="loading" class="block h-3 w-8 animate-pulse rounded bg-raised" aria-hidden="true" />
           <span v-else-if="!(row as DirectiveRow).isActive" class="text-xs text-fg-3">Inactive</span>
-          <span
-            v-else-if="(row as DirectiveRow).activeVersionNum === null"
-            class="text-xs text-fg-3"
-          >None published</span>
+          <span v-else-if="(row as DirectiveRow).activeVersionNum === null" class="text-xs text-fg-3">
+            None published
+          </span>
           <span
             v-else
             class="font-mono text-xs text-fg-1"

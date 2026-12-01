@@ -181,7 +181,7 @@ function idempotency(event: AuditEvent): string {
           ? `No recorded event targets this ${typeLabel.toLowerCase()}. The preview set does not reconstruct missing history.`
           : 'Every recorded event for this object is filtered out by the current actor, action, or failed-event setting.'
       "
-      next-step="Clear the filters, or include failed events to see rejected and retrying attempts."
+      next-step="Clear the filters, or include failed events."
       action-label="Clear filters"
       @action="clearFilters"
     />

@@ -4,17 +4,13 @@ import IxBadge from "@/components/ix/IxBadge.vue"
 import IxDataTable from "@/components/ix/IxDataTable.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxPreviewChip from "@/components/ix/IxPreviewChip.vue"
-import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import type { ProviderModelRow } from "@/lib/provider-content"
 import { providerRowViews, type ProviderRowView } from "@/lib/provider-detail"
 
 /**
- * "Providers and models" (board 45).
- *
- * The board's six columns over the four provider/model pairs in use. A row's
- * provider name is a button that opens the read-only configuration readout;
- * nothing else on the row is interactive, and the readout never renders a
- * credential value.
+ * "Providers and models" (board 45): the board's six columns over the four
+ * provider/model pairs in use. The provider name opens the read-only readout;
+ * nothing else on the row is interactive.
  */
 const props = defineProps<{
   rows: ProviderModelRow[]
@@ -27,15 +23,14 @@ const views = computed(() => providerRowViews(props.rows))
 
 const columns = [
   { key: "provider", header: "Provider and model" },
-  { key: "agents", header: "Agents", align: "right" as const, mono: true, width: "6rem" },
-  { key: "requests", header: "Requests, 24 h", align: "right" as const, mono: true, width: "9rem" },
-  { key: "p95", header: "p95", align: "right" as const, mono: true, width: "6rem" },
-  { key: "error", header: "Error rate", align: "right" as const, mono: true, width: "7rem" },
-  { key: "state", header: "State", width: "8rem" },
+  { key: "agents", header: "Agents", align: "right" as const, mono: true, width: "8.125rem" },
+  { key: "requests", header: "Requests, 24 h", align: "right" as const, mono: true, width: "8.125rem" },
+  { key: "p95", header: "p95", align: "right" as const, mono: true, width: "6.875rem" },
+  { key: "error", header: "Error rate", align: "right" as const, mono: true, width: "6.875rem" },
+  { key: "state", header: "State", width: "6.25rem" },
 ]
 
 const rowKey = (row: never): string => (row as ProviderRowView).id
-const rowTone = (row: never): "ok" | "warn" | "crit" | undefined => (row as ProviderRowView).healthTone
 </script>
 
 <template>
@@ -49,7 +44,6 @@ const rowTone = (row: never): "ok" | "warn" | "crit" | undefined => (row as Prov
       :rows="views"
       label="Providers and models in use, from the labelled preview fixture"
       :row-key="rowKey"
-      :row-tone="rowTone"
       density="tall"
       empty-label="No provider or model matches this filter."
     >
@@ -64,7 +58,7 @@ const rowTone = (row: never): "ok" | "warn" | "crit" | undefined => (row as Prov
           >
             {{ (row as ProviderRowView).label }}
           </button>
-          <span class="truncate text-[0.6875rem] leading-4 text-fg-3">{{ (row as ProviderRowView).roles }}</span>
+          <span class="truncate text-[0.78125rem] leading-4 text-fg-3">{{ (row as ProviderRowView).roles }}</span>
         </span>
       </template>
       <template #cell-agents="{ row }">
@@ -83,12 +77,5 @@ const rowTone = (row: never): "ok" | "warn" | "crit" | undefined => (row as Prov
         <IxBadge :tone="(row as ProviderRowView).healthTone">{{ (row as ProviderRowView).healthLabel }}</IxBadge>
       </template>
     </IxDataTable>
-
-    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-3 py-2">
-      <IxSourceLabel source="operator.providers.read.v1 · design only" />
-      <span class="text-[0.6875rem] leading-4 text-fg-3">
-        Health is a word, not a colour. Traffic is a 24-hour count.
-      </span>
-    </div>
   </IxPanel>
 </template>

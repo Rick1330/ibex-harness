@@ -6,7 +6,6 @@ import type { PublicOperatorTraceList } from "~~/shared/operator/public"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
-import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxQueryBar from "@/components/ix/IxQueryBar.vue"
 import IxSavedViews from "@/components/ix/IxSavedViews.vue"
@@ -36,7 +35,6 @@ import {
   EXPLORE_SORT_FIELDS,
   EXPLORE_SORT_LABELS,
   EXPLORE_TRACE_LIST_CONTRACT,
-  PUBLICATION_LABELS,
   activeExploreView,
   applyExploreView,
   clearExploreFilters,
@@ -494,7 +492,6 @@ const shortcutGroups = [
 
     <div v-if="urlError" role="alert" class="rounded-lg border border-crit/40 bg-crit-tint/50 px-3 py-2 text-xs leading-5 text-crit">
       <p class="font-medium">Invalid query: {{ urlError }}</p>
-      <p class="mt-1 text-fg-2">Nothing was fetched. The query language is closed, so an unknown field is refused instead of widening the search.</p>
     </div>
 
     <AuthVerdict
@@ -555,7 +552,6 @@ const shortcutGroups = [
       <IxVerdict
         v-if="unavailable"
         tone="unavailable"
-        eyebrow="Live operator read"
         title="Trace metadata unavailable"
         :body="`${failure?.message || failure?.detail || 'The read did not resolve.'} Showing nothing rather than old data. Your filters are kept.`"
         :meta="requestText"
@@ -568,21 +564,26 @@ const shortcutGroups = [
 
       <IxPanel title="Runs over time" sub="drag to set the time range" flush>
         <template #actions>
+          <div class="flex items-center gap-4 text-xs text-fg-2">
+            <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
+            <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
+          </div>
           <IxBadge tone="neutral" dashed>Proposed contract · runs</IxBadge>
         </template>
         <div class="flex flex-col gap-3 px-4 py-3">
           <RunSeriesChart
             :series="series.data"
             label="Runs over time"
-            :height="140"
+            :height="150"
             :from="props.state.query.range.from"
             :to="props.state.query.range.to"
+            :legend="false"
             brushable
             @brush="onBrush"
           />
-          <div class="flex flex-wrap items-end gap-3">
-            <label class="flex flex-col gap-1">
-              <span class="ix-label">From (UTC)</span>
+          <div class="flex flex-wrap items-end gap-2">
+            <label class="flex items-center gap-1.5 text-xs text-fg-3">
+              From
               <input
                 type="datetime-local"
                 class="ix-input h-8 text-xs"
@@ -590,8 +591,8 @@ const shortcutGroups = [
                 @change="onRangeInput('from', ($event.target as HTMLInputElement).value)"
               >
             </label>
-            <label class="flex flex-col gap-1">
-              <span class="ix-label">To (UTC)</span>
+            <label class="flex items-center gap-1.5 text-xs text-fg-3">
+              To
               <input
                 type="datetime-local"
                 class="ix-input h-8 text-xs"
@@ -605,25 +606,9 @@ const shortcutGroups = [
               class="ix-button-secondary h-8 px-2.5 text-xs"
               @click="clearRange"
             >
-              Clear range
+              Clear
             </button>
-            <p class="ml-auto max-w-[46ch] text-[0.6875rem] leading-4 text-fg-3">
-              The window is sent as started_after / started_before and is applied to the rows again here, so the list
-              cannot show a run outside the range the chart claims.
-            </p>
           </div>
-          <IxNotExposed
-            v-if="series.data.endsAt"
-            label="Runs over time"
-            :reason="`data ends ${series.data.endsAt}; the last bucket is still open`"
-            :source="EXPLORE_SERIES_CONTRACT"
-          />
-          <IxNotExposed
-            v-else
-            label="Window run counts"
-            reason="the chart renders the proposed series; no served aggregate exists"
-            :source="EXPLORE_SERIES_CONTRACT"
-          />
         </div>
       </IxPanel>
 
@@ -643,14 +628,7 @@ const shortcutGroups = [
           :local-note="`Filtered locally · ${formatGovernNumber(rows.length)} loaded`"
           @toggle="onFacetToggle"
           @clear="onClear"
-        >
-          <div class="px-4 pb-4">
-            <p class="border-t border-line-subtle pt-2 text-[0.6875rem] leading-4 text-fg-3">
-              Model and directive facets are not offered: neither field is in
-              <span class="font-mono">operator.trace-list.v1</span>, so a count would be invented.
-            </p>
-          </div>
-        </IxFacetPanel>
+        />
 
         <IxPanel v-if="!unavailable" title="Runs" :sub="resultText" flush class="min-w-0">
           <template #actions>
@@ -680,17 +658,9 @@ const shortcutGroups = [
           </template>
 
           <div class="flex flex-col">
-            <div v-if="columns.length > 0 || agentReadFailed" class="border-b border-line-subtle px-4 py-2">
-              <IxNotExposed
-                v-if="columns.length > 0"
-                label="Model, recall and tools"
-                reason="not in operator.trace-list.v1; the run page reads the served payload"
-                source="operator.trace-list.v1"
-              />
-              <p v-if="agentReadFailed" class="mt-1.5 text-[0.6875rem] leading-4 text-warn">
-                The agent page did not resolve, so the Agent column shows the id each run carries.
-              </p>
-            </div>
+            <p v-if="agentReadFailed" class="border-b border-line-subtle px-4 py-2 text-[0.6875rem] leading-4 text-warn">
+              Agent names unavailable
+            </p>
 
             <ExploreRunTable
               v-if="loading || shown.length > 0"
@@ -703,7 +673,7 @@ const shortcutGroups = [
             />
 
             <div v-else-if="!unavailable" class="flex flex-col gap-3 px-4 py-8">
-              <p class="text-sm font-medium text-fg-1">{{ shown.length === 0 && rows.length > 0 ? "0 runs match these filters" : "No runs in this range" }}</p>
+              <p class="text-sm font-medium text-fg-1">{{ shown.length === 0 && rows.length > 0 ? "0 runs match" : "No runs in this range" }}</p>
               <div class="flex flex-wrap items-center gap-1.5">
                 <span
                   v-for="token in tokens"
@@ -713,30 +683,25 @@ const shortcutGroups = [
                   <span class="text-fg-3">{{ token.field }}</span>{{ token.value }}
                 </span>
               </div>
-              <p class="text-xs leading-5 text-fg-2">
-                <template v-if="withoutLast !== null && props.state.query.clauses.length > 0">
-                  Removing <span class="font-mono">{{ tokens[tokens.length - 1]?.field }}:{{ tokens[tokens.length - 1]?.value }}</span>
-                  leaves {{ formatGovernNumber(withoutLast) }} row{{ withoutLast === 1 ? "" : "s" }} on this page.
-                </template>
-                <template v-else-if="emptyWindow">
-                  The range {{ emptyWindow.from }} → {{ emptyWindow.to }} UTC returned nothing. Widen it, or clear it.
-                </template>
-                <template v-else>
-                  An empty page is a valid answer: nothing matched inside this organization, and the read did not fail.
-                </template>
+              <p v-if="withoutLast !== null && props.state.query.clauses.length > 0" class="text-xs leading-5 text-fg-2">
+                Removing <span class="font-mono">{{ tokens[tokens.length - 1]?.field }}:{{ tokens[tokens.length - 1]?.value }}</span>
+                gives {{ formatGovernNumber(withoutLast) }} run{{ withoutLast === 1 ? "" : "s" }}.
+              </p>
+              <p v-else-if="emptyWindow" class="text-xs leading-5 text-fg-2">
+                Nothing started between {{ emptyWindow.from }} and {{ emptyWindow.to }} UTC.
               </p>
               <div class="flex flex-wrap items-center gap-2">
-                <button type="button" class="ix-button-secondary h-8 px-2.5 text-xs" @click="onClear">Clear all filters</button>
+                <button v-if="props.state.query.clauses.length > 0" type="button" class="ix-button-secondary h-8 px-2.5 text-xs" @click="onClear">Clear all</button>
                 <button
                   v-if="props.state.query.range.from || props.state.query.range.to"
                   type="button"
                   class="ix-button-secondary h-8 px-2.5 text-xs"
                   @click="clearRange"
                 >
-                  Clear range
+                  Widen the range
                 </button>
-                <NuxtLink to="/platform?tab=pipeline" class="ix-button-secondary inline-flex h-8 items-center px-2.5 text-xs">
-                  Open Platform
+                <NuxtLink to="/coverage" class="ix-button-secondary inline-flex h-8 items-center px-2.5 text-xs">
+                  Open Data coverage
                 </NuxtLink>
               </div>
             </div>
@@ -744,10 +709,8 @@ const shortcutGroups = [
             <nav v-if="shown.length > 0 || props.state.live.cursor" class="flex items-center justify-between gap-2 border-t border-line-subtle px-3 py-2" aria-label="Run pages">
               <p class="text-[0.6875rem] leading-4 text-fg-3">
                 <template v-if="page?.truncated">
-                  This contract pages by cursor and reports {{ matched === null ? "no total" : `${formatGovernNumber(matched)} matched` }};
-                  the count beyond this page is {{ matched === null ? "unknown" : "not shown" }}.
+                  {{ matched === null ? "No matched total" : `${formatGovernNumber(matched)} matched` }}
                 </template>
-                <template v-else>Every matched run is on this page.</template>
               </p>
               <span class="flex items-center gap-2">
                 <button
@@ -771,16 +734,11 @@ const shortcutGroups = [
           </div>
         </IxPanel>
 
-        <PreviewDock v-model:open="previewOpen" title="Preview" sub="j / k to move · Enter to open">
+        <PreviewDock v-model:open="previewOpen" title="Preview">
           <ExplorePreviewPanel :row="selectedRow" :return-to="returnTo" />
         </PreviewDock>
       </div>
 
-      <p class="text-[0.6875rem] leading-4 text-fg-3">
-        Capture completeness and publication are separate axes: a
-        {{ PUBLICATION_LABELS.published.toLowerCase() }} evidence row does not make a capture complete, and a complete
-        capture does not prove the row published.
-      </p>
     </template>
 
     <p class="sr-only" aria-live="polite">{{ shown.length }} runs match the current filters.</p>

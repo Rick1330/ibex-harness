@@ -1,50 +1,45 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
-import { ChevronRight, KeyRound, Laptop, Lock, RotateCw, ShieldCheck, UserPlus } from "@lucide/vue"
+import { Filter, Flag, KeyRound, UserPlus } from "@lucide/vue"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import GovernFilterBar from "@/components/console/govern/primitives/GovernFilterBar.vue"
-import GovernFilterSelect from "@/components/console/govern/primitives/GovernFilterSelect.vue"
 import GovernLockedAction from "@/components/console/govern/primitives/GovernLockedAction.vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
+import IxFilterPopover from "@/components/ix/IxFilterPopover.vue"
+import IxKv from "@/components/ix/IxKv.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxPreviewChip from "@/components/ix/IxPreviewChip.vue"
-import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxTabs from "@/components/ix/IxTabs.vue"
 import PreviewStatePanel from "@/components/console/preview/PreviewStatePanel.vue"
+import RelativeTime from "@/components/console/RelativeTime.vue"
 import { useAccessSurface, ACCESS_CONTRACT } from "@/lib/access-content"
 import {
   accessRevealFor,
   accessResultLabel,
-  accessSummary,
   filterKeys,
   filterMembers,
   filterSessions,
-  keyRotationLabel,
   keyStateTone,
   memberStateTone,
   sessionStateTone,
   tabCounts,
 } from "@/lib/access-detail"
 import { accessNotes } from "@/lib/access-preview"
-import type { AccessKeyStateFilter, AccessMemberStateFilter, AccessState, AccessTab } from "@/lib/access-query"
+import type { AccessState, AccessTab } from "@/lib/access-query"
 import { formatGovernStamp, GOVERN_NOW } from "@/lib/govern-format"
 import type { PreviewState } from "@/lib/preview-state"
-import RelativeTime from "@/components/console/RelativeTime.vue"
 
 /**
  * The Access page (board 47 + frozen e2e).
  *
- * Board 47 draws one combined "Members and keys" table. The frozen access e2e pins
- * a tab per entity (`role="tab"`, `tab=`, `Search members`, `1 member`), so the page
- * keeps four tabs and gives each the board's columns: Member or key, Role, Content
- * reveal, Last active, State. Keys keep their own columns because the fixture gives
- * a key scopes and a rotation window, not a role, and inventing a role for a key
- * would be a permission claim.
- *
- * Read-only throughout: no rotate, revoke, invite, sign-out or role change is
- * possible. Every such control is a disabled locked action with the reason.
+ * Board 47 draws one "Members and keys" table with five columns, then the Roles
+ * panel with its "Change roles" row. The frozen suite pins a tab per record kind
+ * (`role="tab"`, `tab=`), the `Search members` box and `[data-access-row]`, so the
+ * tabs stay; each record tab renders the board's five columns, and keys — which
+ * carry scopes, not a role — leave Role and Content reveal unrecorded rather than
+ * inventing a permission.
  */
 const props = defineProps<{ state: AccessState; previewState: PreviewState }>()
 const emit = defineEmits<{ update: [state: AccessState] }>()
@@ -54,18 +49,11 @@ const searchRef = ref<InstanceType<typeof GovernFilterBar> | null>(null)
 const activeIndex = ref(-1)
 
 const surface = computed(() => surfaceData.data)
-const counts = computed(() => (surface.value ? accessSummary(surface.value) : null))
-const badges = computed(() => (surface.value ? tabCounts(surface.value) : { keys: 0, members: 0, sessions: 0, roles: 0 }))
+const counts = computed(() => (surface.value ? tabCounts(surface.value) : { keys: 0, members: 0, sessions: 0, roles: 0 }))
 
-const filteredKeys = computed(() =>
-  surface.value ? filterKeys(surface.value.keys, props.state) : [],
-)
-const filteredMembers = computed(() =>
-  surface.value ? filterMembers(surface.value.members, props.state) : [],
-)
-const filteredSessions = computed(() =>
-  surface.value ? filterSessions(surface.value.sessions, props.state) : [],
-)
+const filteredKeys = computed(() => (surface.value ? filterKeys(surface.value.keys, props.state) : []))
+const filteredMembers = computed(() => (surface.value ? filterMembers(surface.value.members, props.state) : []))
+const filteredSessions = computed(() => (surface.value ? filterSessions(surface.value.sessions, props.state) : []))
 
 const resultCount = computed(() => {
   switch (props.state.tab) {
@@ -82,10 +70,10 @@ const resultCount = computed(() => {
 const resultLabel = computed(() => accessResultLabel(props.state.tab, resultCount.value))
 
 const tabs = [
-  { value: "keys", label: "Keys", count: badges.value.keys },
-  { value: "members", label: "Members", count: badges.value.members },
-  { value: "sessions", label: "Sessions", count: badges.value.sessions },
-  { value: "roles", label: "Roles", count: badges.value.roles },
+  { value: "keys", label: "Keys" },
+  { value: "members", label: "Members" },
+  { value: "sessions", label: "Sessions" },
+  { value: "roles", label: "Roles" },
 ]
 
 const emptyBecauseFilter = computed(
@@ -96,18 +84,6 @@ const effectiveState = computed<PreviewState>(() => {
   if (props.state.tab !== "roles" && resultCount.value === 0 && emptyBecauseFilter.value) return "empty"
   return "fixture"
 })
-
-const keyStateOptions = [
-  { value: "all", label: "All keys" },
-  { value: "active", label: "Active" },
-  { value: "overdue", label: "Due rotation" },
-  { value: "revoked", label: "Revoked" },
-]
-const memberStateOptions = [
-  { value: "all", label: "All members" },
-  { value: "active", label: "Active" },
-  { value: "invited", label: "Invited" },
-]
 
 const selectedKey = computed(() => surface.value?.keys.find((key) => key.id === props.state.item) ?? null)
 const selectedMember = computed(() => surface.value?.members.find((member) => member.id === props.state.item) ?? null)
@@ -121,7 +97,7 @@ const primaryAction = computed(() => {
 })
 
 const notes = computed(() =>
-  counts.value ? accessNotes(counts.value.overdueKeys) : accessNotes(0),
+  accessNotes((surface.value?.keys ?? []).filter((key) => key.state === "overdue").length),
 )
 
 const headerVerdict = computed(() =>
@@ -129,6 +105,33 @@ const headerVerdict = computed(() =>
     ? `Preview renders ${counts.value.keys} keys by prefix, ${counts.value.members} members, ${counts.value.sessions} sessions and a static role matrix. The access contracts are not served, so no credential or authorization result is claimed.`
     : "Preview renders keys, members, sessions and a static role matrix. The access contracts are not served.",
 )
+
+const filterFields = computed(() => [
+  ...(surface.value?.members ?? []).map((member) => ({
+    group: "Member",
+    field: `member:${member.name}`,
+    label: member.name,
+  })),
+  ...(surface.value?.keys ?? []).map((key) => ({
+    group: "Key",
+    field: `key:${key.prefix}`,
+    label: key.prefix,
+  })),
+])
+
+const roleRows = computed(() =>
+  (surface.value?.roles ?? []).map((role, index) => ({
+    label: role,
+    value: (surface.value?.capabilities ?? []).filter((_, position) => surface.value?.matrix[index]?.[position]).join(" · ") || "no capability",
+    mono: true,
+  })),
+)
+
+const emptyTitle = computed(() => {
+  if (props.state.tab === "keys") return "0 keys match"
+  if (props.state.tab === "sessions") return "0 sessions match"
+  return "0 members match"
+})
 
 function update(patch: Partial<AccessState>): void {
   emit("update", { ...props.state, ...patch })
@@ -147,9 +150,10 @@ function closeDrawer(): void {
   update({ item: "" })
 }
 
-function roleCapabilities(roleIndex: number): string {
-  if (!surface.value) return ""
-  return surface.value.capabilities.filter((_, index) => surface.value?.matrix[roleIndex]?.[index]).join(" · ")
+function onFilterField(field: string): void {
+  const [, ...rest] = field.split(":")
+  const value = rest.join(":")
+  if (value) update({ q: value })
 }
 
 function rowIds(): string[] {
@@ -224,23 +228,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
       </template>
     </ConsolePageHeader>
 
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <IxTabs :tabs="tabs" :model-value="state.tab" label="Access views" @update:model-value="setTab" />
-      <IxPreviewChip />
-    </div>
+    <IxTabs :tabs="tabs" :model-value="state.tab" label="Access views" @update:model-value="setTab" />
 
     <GovernFilterBar
       v-if="state.tab !== 'roles'"
       ref="searchRef"
       :model-value="state.q"
       :label="`Search ${state.tab}`"
-      :placeholder="
-        state.tab === 'keys'
-          ? 'Search prefix, scope, or creator'
-          : state.tab === 'members'
-            ? 'Search name, email, role, or scope'
-            : 'Search actor, device, origin, or MFA state'
-      "
+      placeholder="Filter by name, role, key…"
       :result-text="resultLabel"
       :active="emptyBecauseFilter"
       @update:model-value="update({ q: $event })"
@@ -248,22 +243,29 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
       @submit="update({ q: state.q })"
     >
       <template #filters>
-        <GovernFilterSelect
-          v-if="state.tab === 'keys'"
-          label="State"
-          :model-value="state.keyState"
-          :options="keyStateOptions"
-          default-value="all"
-          @update:model-value="update({ keyState: $event as AccessKeyStateFilter })"
-        />
-        <GovernFilterSelect
-          v-if="state.tab === 'members'"
-          label="Status"
-          :model-value="state.memberState"
-          :options="memberStateOptions"
-          default-value="all"
-          @update:model-value="update({ memberState: $event as AccessMemberStateFilter })"
-        />
+        <IxFilterPopover :fields="filterFields" label="Filter access records" @select="onFilterField">
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs text-fg-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <Filter :size="13" :stroke-width="1.75" aria-hidden="true" />
+              Filters
+            </button>
+          </template>
+        </IxFilterPopover>
+      </template>
+      <template #right>
+        <button
+          type="button"
+          disabled
+          aria-disabled="true"
+          title="Read-only"
+          class="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs text-fg-3 opacity-60"
+        >
+          <Flag :size="13" :stroke-width="1.75" aria-hidden="true" />
+          Save view
+        </button>
       </template>
     </GovernFilterBar>
 
@@ -271,8 +273,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
       :state="effectiveState"
       surface="Access"
       :contract="ACCESS_CONTRACT"
-      empty-title="Nothing matches this view"
-      empty-body="Clear the search or reset the state filter to widen the result."
+      :empty-title="emptyTitle"
+      empty-body="Clear the search."
     >
       <template #skeleton>
         <div class="ix-panel" aria-busy="true" aria-live="polite">
@@ -283,43 +285,50 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
         </div>
       </template>
 
-      <div v-if="surface" class="flex min-w-0 flex-col gap-4">
-        <IxPanel v-if="state.tab === 'members'" title="Members" flush>
-          <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Access members, scrollable">
-            <table class="ix-table min-w-[52rem]">
+      <template v-if="surface">
+        <IxPanel
+          v-if="state.tab === 'members' || state.tab === 'keys'"
+          title="Members and keys"
+          :sub="String(state.tab === 'members' ? filteredMembers.length : filteredKeys.length)"
+          flush
+        >
+          <template #actions>
+            <IxPreviewChip />
+          </template>
+          <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Members and keys, scrollable">
+            <table class="ix-table min-w-[56rem]">
               <caption class="sr-only">
-                Members of this organization with their role, whether they may reveal content, when they were
-                last active, and their status. Fixture only.
+                Members and keys with role, content-reveal rule, last activity and state. A key carries scopes, not a
+                role; its Role and Content reveal cells stay unrecorded. Fixture only.
               </caption>
               <thead>
                 <tr>
-                  <th scope="col">Member</th>
-                  <th scope="col">Role</th>
-                  <th scope="col">Content reveal</th>
-                  <th scope="col">Last active</th>
-                  <th scope="col">State</th>
-                  <th scope="col"><span class="sr-only">Open</span></th>
+                  <th scope="col">Member or key</th>
+                  <th scope="col" style="width: 12.5rem">Role</th>
+                  <th scope="col" style="width: 10rem">Content reveal</th>
+                  <th scope="col" style="width: 9.375rem">Last active</th>
+                  <th scope="col" style="width: 6.875rem">State</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody v-if="state.tab === 'members'">
                 <tr
                   v-for="member in filteredMembers"
                   :key="member.id"
                   :data-access-row="member.id"
                   :data-selected="state.item === member.id"
                   tabindex="0"
-                  class="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  class="h-14 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                   @click="openItem(member.id)"
                   @keydown.enter.prevent="openItem(member.id)"
                 >
                   <td>
                     <div class="min-w-0">
-                      <p class="truncate text-xs font-medium text-fg-1">{{ member.name }}</p>
-                      <p class="mt-0.5 truncate font-mono text-[0.6875rem] text-fg-3">{{ member.email }}</p>
+                      <p class="truncate text-[0.8125rem] font-medium text-fg-1">{{ member.name }}</p>
+                      <p class="mt-0.5 truncate font-mono text-[0.78125rem] leading-4 text-fg-3">{{ member.email }}</p>
                     </div>
                   </td>
-                  <td class="text-xs">{{ member.role }}</td>
-                  <td class="font-mono text-[0.75rem]">{{ accessRevealFor(surface, member.role) }}</td>
+                  <td class="font-mono text-xs">{{ member.role.toLowerCase() }}</td>
+                  <td class="font-mono text-xs">{{ accessRevealFor(surface, member.role) }}</td>
                   <td>
                     <RelativeTime v-if="member.lastActiveAt" :value="member.lastActiveAt" :now="GOVERN_NOW" />
                     <span v-else class="text-fg-3">never</span>
@@ -327,87 +336,48 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
                   <td>
                     <IxBadge :tone="memberStateTone(member.status)">{{ member.status }}</IxBadge>
                   </td>
-                  <td class="text-right">
-                    <ChevronRight :size="14" :stroke-width="1.8" class="text-fg-3" aria-hidden="true" />
-                  </td>
                 </tr>
               </tbody>
-            </table>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-3 py-2">
-            <IxSourceLabel source="operator.access.members.v1 · design only" />
-            <span class="text-[0.6875rem] leading-4 text-fg-3">
-              Role checks are server-side. This matrix is not an authorization result.
-            </span>
-          </div>
-        </IxPanel>
-
-        <IxPanel v-if="state.tab === 'keys'" title="Keys" flush>
-          <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Access keys, scrollable">
-            <table class="ix-table min-w-[52rem]">
-              <caption class="sr-only">
-                API keys by prefix, with scopes, creator, last use and rotation window. The console never renders
-                a secret. Fixture only.
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Prefix</th>
-                  <th scope="col">Scopes</th>
-                  <th scope="col">Created by</th>
-                  <th scope="col">Last used</th>
-                  <th scope="col">Rotation</th>
-                  <th scope="col"><span class="sr-only">Open</span></th>
-                </tr>
-              </thead>
-              <tbody>
+              <tbody v-else>
                 <tr
                   v-for="key in filteredKeys"
                   :key="key.id"
                   :data-access-row="key.id"
                   :data-selected="state.item === key.id"
                   tabindex="0"
-                  class="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  class="h-14 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                   @click="openItem(key.id)"
                   @keydown.enter.prevent="openItem(key.id)"
                 >
                   <td>
                     <div class="min-w-0">
-                      <p class="flex items-center gap-2 font-mono text-xs text-fg-1">
-                        {{ key.prefix }}
-                        <IxBadge :tone="key.environment === 'live' ? 'info' : 'neutral'">{{ key.environment }}</IxBadge>
-                      </p>
-                      <p class="mt-0.5 font-mono text-[0.6875rem] text-fg-3">created {{ formatGovernStamp(key.createdAt) }}</p>
+                      <p class="truncate font-mono text-[0.8125rem] text-fg-1">{{ key.prefix }}</p>
+                      <p class="mt-0.5 truncate font-mono text-[0.78125rem] leading-4 text-fg-3">{{ key.id }}</p>
                     </div>
                   </td>
-                  <td class="truncate font-mono text-[0.75rem]">{{ key.scopes.join(" · ") }}</td>
-                  <td class="truncate text-xs">{{ key.createdBy }}</td>
+                  <td class="text-xs text-fg-3" title="A key carries scopes, not a role">—</td>
+                  <td class="text-xs text-fg-3" title="No reveal rule is recorded for a key">—</td>
                   <td>
                     <RelativeTime v-if="key.lastUsedAt" :value="key.lastUsedAt" :now="GOVERN_NOW" />
                     <span v-else class="text-fg-3">never</span>
                   </td>
                   <td>
-                    <IxBadge :tone="keyStateTone(key.state)">{{ keyRotationLabel(key) }}</IxBadge>
-                  </td>
-                  <td class="text-right">
-                    <ChevronRight :size="14" :stroke-width="1.8" class="text-fg-3" aria-hidden="true" />
+                    <IxBadge :tone="keyStateTone(key.state)">{{ key.state }}</IxBadge>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-3 py-2">
-            <IxSourceLabel source="operator.access.keys.v1 · design only" />
-            <span class="font-mono text-[0.6875rem] text-fg-3">
-              {{ counts?.activeKeys }} active · {{ counts?.overdueKeys }} overdue · {{ counts?.revokedKeys }} revoked
-            </span>
-          </div>
         </IxPanel>
 
-        <IxPanel v-if="state.tab === 'sessions'" title="Sessions and devices" flush>
+        <IxPanel v-if="state.tab === 'sessions'" title="Sessions and devices" :sub="String(filteredSessions.length)" flush>
+          <template #actions>
+            <IxPreviewChip />
+          </template>
           <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Access sessions, scrollable">
-            <table class="ix-table min-w-[52rem]">
+            <table class="ix-table min-w-[56rem]">
               <caption class="sr-only">
-                Active sessions with device, origin, MFA state and last activity. Fixture only.
+                Active sessions with device, origin, MFA state, last activity and state. Fixture only.
               </caption>
               <thead>
                 <tr>
@@ -417,7 +387,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
                   <th scope="col">MFA</th>
                   <th scope="col">Last seen</th>
                   <th scope="col">State</th>
-                  <th scope="col"><span class="sr-only">Open</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -427,13 +396,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
                   :data-access-row="session.id"
                   :data-selected="state.item === session.id"
                   tabindex="0"
-                  class="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  class="h-14 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                   @click="openItem(session.id)"
                   @keydown.enter.prevent="openItem(session.id)"
                 >
-                  <td class="text-xs font-medium text-fg-1">{{ session.actor }}</td>
+                  <td class="text-[0.8125rem] font-medium text-fg-1">{{ session.actor }}</td>
                   <td class="text-xs">{{ session.device }}</td>
-                  <td class="font-mono text-[0.75rem]">{{ session.origin ?? "not recorded" }}</td>
+                  <td class="font-mono text-xs">{{ session.origin ?? "not recorded" }}</td>
                   <td>
                     <IxBadge :tone="sessionStateTone(session)">{{ session.mfa }}</IxBadge>
                   </td>
@@ -442,83 +411,29 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
                     <span v-else class="text-fg-3">never</span>
                   </td>
                   <td><IxBadge tone="neutral">{{ session.state }}</IxBadge></td>
-                  <td class="text-right">
-                    <ChevronRight :size="14" :stroke-width="1.8" class="text-fg-3" aria-hidden="true" />
-                  </td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-3 py-2">
-            <IxSourceLabel source="operator.access.sessions.v1 · design only" />
-            <span class="text-[0.6875rem] leading-4 text-fg-3">
-              Sign-out and MFA reset need a privileged write contract.
-            </span>
+        </IxPanel>
+
+        <IxPanel v-if="state.tab === 'roles'" title="Roles">
+          <IxKv :items="roleRows" label="Role capabilities" />
+          <div class="mt-3">
+            <IxNotExposed
+              label="Change roles"
+              reason="console is read-only; manage in the control plane"
+              source="operator.access"
+            />
           </div>
         </IxPanel>
 
-        <template v-if="state.tab === 'roles'">
-          <IxPanel title="Roles" :sub="`${surface.roles.length} roles · ${surface.capabilities.length} capabilities`" flush>
-            <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Role capability matrix, scrollable">
-              <table class="ix-table min-w-[56rem]">
-                <caption class="sr-only">
-                  Static role capability matrix. Reading metadata is separate from reading content. Fixture only.
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Role</th>
-                    <th v-for="capability in surface.capabilities" :key="capability" scope="col">{{ capability }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(role, roleIndex) in surface.roles" :key="role">
-                    <th scope="row" class="text-left font-medium text-fg-1">{{ role }}</th>
-                    <td v-for="(capability, capabilityIndex) in surface.capabilities" :key="capability">
-                      <span v-if="surface.matrix[roleIndex]?.[capabilityIndex]" class="ix-status-pill ix-status-pill-ok">allow</span>
-                      <span v-else class="font-mono text-[0.75rem] text-fg-3">—</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <ul class="border-t border-line-subtle px-4 py-2 text-[0.6875rem] leading-5 text-fg-3">
-              <li v-for="(role, roleIndex) in surface.roles" :key="`grant-${role}`">
-                <span class="text-fg-2">{{ role }}</span> · {{ roleCapabilities(roleIndex) || "no capability" }}
-              </li>
-            </ul>
-            <div class="border-t border-line-subtle px-4 py-2">
-              <IxSourceLabel source="operator.access.roles.v1 · design only" />
-            </div>
-          </IxPanel>
-
-          <IxPanel title="Change roles">
-            <div class="flex flex-col gap-2">
-              <p class="text-xs leading-5 text-fg-2">console is read-only; manage in the control plane</p>
-              <p class="flex flex-wrap items-center gap-2 text-[0.6875rem] leading-4 text-fg-3">
-                <Lock :size="12" :stroke-width="1.75" aria-hidden="true" />
-                Inviting, removing or re-roling a member needs a privileged write contract this console does not hold.
-              </p>
-              <IxSourceLabel source="operator.access" />
-              <IxNotExposed
-                label="Access-change audit"
-                reason="not modelled in this fixture"
-                source="operator.audit.read.v1"
-              />
-            </div>
-          </IxPanel>
-        </template>
-
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <IxNotExposed
-            label="Illustrative fixtures"
-            reason="no operator route is served for this surface yet"
-            source="design only"
-          />
-          <span v-if="counts?.pendingMfa" class="text-[0.6875rem] text-fg-3">
-            {{ counts.pendingMfa }} session awaiting MFA · {{ counts.pendingInvites }} invitation pending
-          </span>
-        </div>
-      </div>
+        <IxNotExposed
+          label="Illustrative fixtures"
+          reason="no operator route is served for this surface yet"
+          source="design only"
+        />
+      </template>
     </PreviewStatePanel>
 
     <Sheet :open="drawerOpen" @update:open="(open) => { if (!open) closeDrawer() }">
@@ -529,11 +444,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
             <template v-else-if="selectedMember">{{ selectedMember.name }}</template>
             <template v-else-if="selectedSession">{{ selectedSession.actor }} session</template>
           </SheetTitle>
-          <SheetDescription class="text-xs">
-            <template v-if="selectedKey">Prefix, scopes, rotation, and provenance.</template>
-            <template v-else-if="selectedMember">Role, reveal rule, MFA, and last activity.</template>
-            <template v-else>Device, origin, MFA, and last activity.</template>
-          </SheetDescription>
+          <SheetDescription class="sr-only">Access record</SheetDescription>
         </SheetHeader>
 
         <div v-if="selectedKey" class="space-y-4 px-4">
@@ -548,25 +459,17 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
             </div>
             <div class="flex items-start justify-between gap-3 border-b border-line-subtle pb-2">
               <dt class="text-fg-3">Scopes</dt>
-              <dd class="max-w-[60%] text-right font-mono text-[0.6875rem] leading-4">{{ selectedKey.scopes.join(" · ") }}</dd>
+              <dd class="max-w-[60%] text-right font-mono text-[0.78125rem] leading-4">{{ selectedKey.scopes.join(" · ") }}</dd>
             </div>
             <div class="flex items-start justify-between gap-3 border-b border-line-subtle pb-2">
               <dt class="text-fg-3">Created</dt>
               <dd class="text-right"><span>{{ formatGovernStamp(selectedKey.createdAt) }}</span><span class="block text-fg-3">by {{ selectedKey.createdBy }}</span></dd>
             </div>
-            <div class="flex items-start justify-between gap-3 border-b border-line-subtle pb-2">
+            <div class="flex items-start justify-between gap-3">
               <dt class="text-fg-3">Last used</dt>
               <dd><span>{{ formatGovernStamp(selectedKey.lastUsedAt) }}</span></dd>
             </div>
-            <div class="flex items-start justify-between gap-3">
-              <dt class="text-fg-3">Rotation</dt>
-              <dd>{{ keyRotationLabel(selectedKey) }}</dd>
-            </div>
           </dl>
-          <div class="flex flex-wrap gap-2 border-t border-line-subtle pt-3">
-            <GovernLockedAction label="Rotate key" :icon="RotateCw" />
-            <GovernLockedAction label="Revoke key" :icon="Lock" variant="destructive" />
-          </div>
         </div>
 
         <div v-else-if="selectedMember" class="space-y-4 px-4">
@@ -606,10 +509,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
               </dd>
             </div>
           </dl>
-          <div class="flex flex-wrap gap-2 border-t border-line-subtle pt-3">
-            <GovernLockedAction label="Change role" :icon="ShieldCheck" />
-            <GovernLockedAction label="Remove member" :icon="Lock" variant="destructive" />
-          </div>
         </div>
 
         <div v-else-if="selectedSession" class="space-y-4 px-4">
@@ -638,9 +537,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
               <dd>{{ selectedSession.state }}</dd>
             </div>
           </dl>
-          <div class="flex flex-wrap gap-2 border-t border-line-subtle pt-3">
-            <GovernLockedAction label="Sign out session" :icon="Laptop" variant="destructive" />
-          </div>
         </div>
       </SheetContent>
     </Sheet>

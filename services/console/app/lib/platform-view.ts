@@ -12,13 +12,12 @@ import {
 import { formatSeconds } from "@/lib/format"
 import {
   formatGovernClock,
-  formatGovernDate,
   formatGovernNumber,
   formatGovernShortDate,
   formatGovernStamp,
   shortDigest,
 } from "@/lib/govern-format"
-import { formatLiveRelative, liveStaleness, type LiveStaleness } from "@/lib/live-format"
+import { liveStaleness, type LiveStaleness } from "@/lib/live-format"
 
 /**
  * Presentation model for the Platform surface (board 38).
@@ -26,22 +25,13 @@ import { formatLiveRelative, liveStaleness, type LiveStaleness } from "@/lib/liv
  * Platform reads one live contract, `operator.platform.health.v1`, and nothing
  * else. Every value below is either a field that snapshot carried or an explicit
  * "Not reported"; the page has no history, no incident feed, no SLO series and no
- * capacity read, and it draws none of them. Those absences are enumerated in
- * `PLATFORM_GAPS` so each one renders as a labelled `IxNotExposed` row rather
- * than a plausible zero.
+ * capacity read, and it draws none of them.
  *
  * A zero is a claim: `dlq_depth: 0` is printed as `0` only because the snapshot
  * returned it, and `null` is always printed as "Not reported".
  */
 
 export const PLATFORM_CONTRACT = "operator.platform.health.v1"
-
-/** What each dependency status means in the platform's own words, so a row can be read without a legend. */
-export const DEPENDENCY_STATUS_MEANING: Record<PlatformDependencyStatus, string> = {
-  ok: "The platform's own check passed when this snapshot was taken.",
-  degraded: "The check completed with a problem: reachable, but not serving normally.",
-  unavailable: "The check did not pass. The platform reports the dependency as not reachable.",
-}
 
 export type PlatformDependencyTone = "ok" | "warn" | "crit" | "neutral"
 
@@ -50,10 +40,36 @@ export type PlatformDependencyRow = {
   label: string
   status: PlatformDependencyStatus
   statusLabel: string
-  /** Severity only exists when the status is a finding; `ok` produces none. */
-  meaning: string
+  /** Board 38's Latency column. The contract carries no latency, so the board's `—` is used. */
+  latency: string
+  /** Board 38's Role column: a fixed label for a known dependency, `—` for one the board does not name. */
+  role: string
   tone: PlatformDependencyTone
 }
+
+/**
+ * The Role column, keyed by the dependency code the snapshot reports.
+ *
+ * A role is a description of a known dependency, not a measurement, so it is a
+ * UI label like the display name. A code this map does not know gets `—`: the
+ * page does not guess what an unlisted dependency does.
+ */
+export const PLATFORM_DEPENDENCY_ROLES: Record<string, string> = {
+  postgres: "Primary store",
+  database: "Primary store",
+  vector_index: "Recall",
+  clickhouse: "Projections and analytics",
+  object_store: "Capture payloads",
+  redis: "Cache and streams",
+  event_stream: "Live tail",
+  provider_gateway: "Model calls",
+  relay: "Evidence delivery",
+  auth: "Token validation",
+  auth_grpc: "Token validation",
+}
+
+/** The board's dash for a value the snapshot did not report. */
+const NOT_REPORTED_DASH = "—"
 
 export const DEPENDENCY_TONE: Record<PlatformDependencyStatus, PlatformDependencyTone> = {
   ok: "ok",
@@ -67,20 +83,14 @@ export function platformDependencyRows(health: PublicPlatformHealth | null): Pla
     label: platformDependencyName(code),
     status,
     statusLabel: platformDependencyStatusLabel(status),
-    meaning: DEPENDENCY_STATUS_MEANING[status],
+    latency: NOT_REPORTED_DASH,
+    role: PLATFORM_DEPENDENCY_ROLES[code] ?? NOT_REPORTED_DASH,
     tone: DEPENDENCY_TONE[status],
   }))
 }
 
 export function platformStaleness(observedAt: string | null, nowMs: number | null): LiveStaleness {
   return liveStaleness(observedAt, nowMs, PLATFORM_STALE_AFTER_SECONDS)
-}
-
-/** The freshness sentence a tile carries: read when, and whether that is still inside the bound. */
-export function platformFreshness(health: PublicPlatformHealth | null, staleness: LiveStaleness): string {
-  if (!health) return "no snapshot read"
-  const bound = `${PLATFORM_STALE_AFTER_SECONDS / 60} min`
-  return staleness.stale ? `read ${staleness.label} · stale after ${bound}` : `read ${staleness.label}`
 }
 
 /* ------------------------------------------------------------------ */
@@ -171,63 +181,41 @@ export type PlatformSignal = {
   id: string
   label: string
   value: string
-  unit: string | null
-  /** Supporting line under the value: what the figure means, never a delta the contract does not carry. */
-  helper: string
+  /** Board 38's delta line under the value. A field the snapshot did not report carries none. */
+  delta: string | null
+  deltaTone: "default" | "ok" | "warn" | "crit" | "muted"
   tone: PlatformSignalTone
-  /** The field inside `PLATFORM_CONTRACT` the figure came from. */
-  field: string
-  /** Read time and staleness, shared by every tile in one snapshot. */
-  freshness: string
 }
 
-const BACKUP_DATE = (value: string | null): string => (value ? formatGovernShortDate(value) : "no snapshot")
+const BACKUP_DATE = (value: string | null): string | null => (value ? formatGovernShortDate(value) : null)
 
 /**
- * The six tile figures, in the board's order. Each tile names the contract field
- * it reads and the freshness of the snapshot, so a stale strip cannot look
- * current. A null field is "Not reported", never a zero.
+ * The six tile figures, in board 38's order. Each tile is the board's label, the
+ * value the snapshot carried, and the board's own delta line where one is
+ * derivable; a null field is "Not reported", never a zero.
  */
-export function platformSignals(input: {
-  health: PublicPlatformHealth | null
-  staleness: LiveStaleness
-}): PlatformSignal[] {
+export function platformSignals(input: { health: PublicPlatformHealth | null }): PlatformSignal[] {
   const health = input.health
   const counts = platformDependencyCounts(platformDependencyEntries(health))
-  const freshness = platformFreshness(health, input.staleness)
   const drill = readRestoreDrill(health?.last_restore_drill)
-  const none = "No snapshot was read on this visit."
 
   return [
     {
       id: "ingestion-lag",
       label: "Ingestion lag",
       value: health?.ingestion_lag_seconds == null ? "Not reported" : formatSeconds(health.ingestion_lag_seconds),
-      unit: null,
-      helper: !health
-        ? none
-        : health.ingestion_lag_seconds == null
-          ? "ingestion_lag_seconds was null in this snapshot."
-          : "One reading at observation time, not a trend.",
+      delta: null,
+      deltaTone: "default",
       tone: "default",
-      field: "ingestion_lag_seconds",
-      freshness,
     },
     {
       id: "dlq-depth",
       label: "DLQ depth",
       value: health?.dlq_depth == null ? "Not reported" : formatGovernNumber(health.dlq_depth),
-      unit: null,
-      helper: !health
-        ? none
-        : health.dlq_depth == null
-          ? "dlq_depth was null in this snapshot."
-          : health.dlq_depth > 0
-            ? "Items the platform parked for handling."
-            : "Reported empty at observation time.",
+      delta:
+        health?.dlq_depth == null ? null : health.dlq_depth > 0 ? `${formatGovernNumber(health.dlq_depth)} parked` : "no dead letters",
+      deltaTone: health?.dlq_depth != null && health.dlq_depth > 0 ? "warn" : "ok",
       tone: health?.dlq_depth != null && health.dlq_depth > 0 ? "warning" : "default",
-      field: "dlq_depth",
-      freshness,
     },
     {
       id: "outbox-sequence",
@@ -236,51 +224,43 @@ export function platformSignals(input: {
         health?.outbox_max_aggregate_seq == null
           ? "Not reported"
           : formatGovernNumber(health.outbox_max_aggregate_seq),
-      unit: null,
-      helper: !health
-        ? none
-        : health.outbox_max_aggregate_seq == null
-          ? "outbox_max_aggregate_seq was null in this snapshot."
-          : "A position, not a throughput.",
+      delta: health?.outbox_max_aggregate_seq == null ? null : "latest committed",
+      deltaTone: "muted",
       tone: "default",
-      field: "outbox_max_aggregate_seq",
-      freshness,
     },
     {
       id: "dependencies",
       label: "Dependencies ok",
       value: health ? `${formatGovernNumber(counts.ok)} of ${formatGovernNumber(counts.total)}` : "Not reported",
-      unit: null,
-      helper: health
-        ? `${formatGovernNumber(counts.degraded)} degraded · ${formatGovernNumber(counts.unavailable)} unavailable`
-        : "dependency_health was not read.",
+      delta: health
+        ? counts.degraded > 0
+          ? `${formatGovernNumber(counts.degraded)} degraded`
+          : counts.unavailable > 0
+            ? `${formatGovernNumber(counts.unavailable)} unavailable`
+            : null
+        : null,
+      deltaTone: counts.unavailable > 0 ? "crit" : counts.degraded > 0 ? "warn" : "ok",
       tone: counts.unavailable > 0 ? "critical" : counts.degraded > 0 ? "warning" : health ? "success" : "muted",
-      field: "dependency_health",
-      freshness,
     },
     {
       id: "last-backup",
       label: "Last backup",
       value: health?.last_backup_at ? formatGovernClock(health.last_backup_at) : "Not recorded",
-      unit: null,
-      helper: BACKUP_DATE(health?.last_backup_at ?? null),
+      delta: BACKUP_DATE(health?.last_backup_at ?? null),
+      deltaTone: "muted",
       tone: health?.last_backup_at ? "default" : "muted",
-      field: "last_backup_at",
-      freshness,
     },
     {
       id: "restore-drill",
       label: "Restore drill",
-      value: drill.status ?? (drill.recorded ? "Status unreadable" : "Not recorded"),
-      unit: null,
-      helper: drill.status
+      value: drill.status ?? (drill.recorded ? "Not reported" : "none"),
+      delta: drill.status
         ? drill.completedAt
-          ? formatGovernDate(drill.completedAt)
-          : "A drill record exists."
-        : "No drill on record · restorability unproven.",
+          ? formatGovernShortDate(drill.completedAt)
+          : null
+        : "recovery unproven",
+      deltaTone: drill.status?.toLowerCase() === "passed" ? "muted" : "crit",
       tone: drill.status?.toLowerCase() === "passed" ? "default" : "warning",
-      field: "last_restore_drill",
-      freshness,
     },
   ]
 }
@@ -314,16 +294,14 @@ export function platformTrends(health: PublicPlatformHealth | null): PlatformTre
         health?.ingestion_lag_seconds == null
           ? "current value not reported"
           : `now ${formatSeconds(health.ingestion_lag_seconds)}`,
-      reason:
-        "the snapshot carries one reading, not a bucket series; a line needs points with a window and a bucket width",
+      reason: "one reading, no series",
       source: PLATFORM_TREND_SOURCE,
     },
     {
       id: "clickhouse-latency",
       title: "ClickHouse latency",
       sub: "dependency state only",
-      reason:
-        "dependency_health reports a status word for ClickHouse, not a request latency, and no series is served",
+      reason: "a status word, not a latency",
       source: PLATFORM_TREND_SOURCE,
     },
     {
@@ -333,8 +311,7 @@ export function platformTrends(health: PublicPlatformHealth | null): PlatformTre
         health?.outbox_max_aggregate_seq == null
           ? "watermark not reported"
           : `watermark ${formatGovernNumber(health.outbox_max_aggregate_seq)}`,
-      reason:
-        "the contract reports the highest committed aggregate sequence, which is a position; a rate needs two observations over time",
+      reason: "a position, not a rate",
       source: PLATFORM_TREND_SOURCE,
     },
   ]
@@ -425,57 +402,6 @@ export function platformQueueItems(health: PublicPlatformHealth | null): Platfor
   ]
 }
 
-export type PlatformField = {
-  label: string
-  value: string
-  /** Where the value came from, or why it is missing. */
-  detail: string
-  tone: "default" | "warning" | "muted"
-}
-
-export function platformPipelineFields(health: PublicPlatformHealth | null): PlatformField[] {
-  return [
-    {
-      label: "Ingestion lag",
-      value: health?.ingestion_lag_seconds == null ? "Not reported" : formatSeconds(health.ingestion_lag_seconds),
-      detail:
-        health?.ingestion_lag_seconds == null
-          ? "ingestion_lag_seconds was null in this snapshot. Nothing is carried over from an earlier read."
-          : "ingestion_lag_seconds as the platform reported it, for this one observation.",
-      tone: health?.ingestion_lag_seconds == null ? "muted" : "default",
-    },
-    {
-      label: "Dead-letter queue depth",
-      value: health?.dlq_depth == null ? "Not reported" : formatGovernNumber(health.dlq_depth),
-      detail:
-        health?.dlq_depth == null
-          ? "dlq_depth was null in this snapshot."
-          : "dlq_depth counts items the platform parked. Their contents and failure reasons are not part of this contract.",
-      tone: health?.dlq_depth != null && health.dlq_depth > 0 ? "warning" : health?.dlq_depth == null ? "muted" : "default",
-    },
-    {
-      label: "Outbox watermark",
-      value:
-        health?.outbox_max_aggregate_seq == null
-          ? "Not reported"
-          : formatGovernNumber(health.outbox_max_aggregate_seq),
-      detail:
-        health?.outbox_max_aggregate_seq == null
-          ? "outbox_max_aggregate_seq was null in this snapshot."
-          : "The highest aggregate sequence the outbox had reached at observation time. It is a position, not a throughput.",
-      tone: health?.outbox_max_aggregate_seq == null ? "muted" : "default",
-    },
-    {
-      label: "Serving mode",
-      value: health ? (health.degraded_mode ? "Degraded" : "Normal") : "Not reported",
-      detail: health
-        ? "degraded_mode is set by the platform and is independent of the dependency checks, so it can be true while every check reads ok."
-        : "No snapshot, so no mode.",
-      tone: health?.degraded_mode ? "warning" : "default",
-    },
-  ]
-}
-
 /**
  * `last_restore_drill` is a free-form object on the contract; it has no recorded shape.
  * Only fields that read as the expected type are used, and the keys that came back are listed
@@ -504,63 +430,10 @@ export function readRestoreDrill(drill: Record<string, unknown> | null | undefin
   }
 }
 
-export function platformRecoveryFields(
-  health: PublicPlatformHealth | null,
-  nowMs: number | null,
-): PlatformField[] {
-  const drill = readRestoreDrill(health?.last_restore_drill)
-  const status = drill.status
-  const statusTone: PlatformField["tone"] =
-    status?.toLowerCase() === "passed" ? "default" : status?.toLowerCase() === "failed" ? "warning" : "muted"
-
-  return [
-    {
-      label: "Last backup",
-      value: health?.last_backup_at ? formatGovernStamp(health.last_backup_at) : "Not recorded",
-      detail: health?.last_backup_at
-        ? `Reported by the snapshot · ${formatLiveRelative(health.last_backup_at, nowMs)}`
-        : "last_backup_at was null. No earlier snapshot is reused to fill it in.",
-      tone: health?.last_backup_at ? "default" : "muted",
-    },
-    {
-      label: "Restore drill status",
-      value: status ?? (drill.recorded ? "Recorded, status unreadable" : "Not recorded"),
-      detail: status
-        ? `The drill record came back with status "${status}". The console has no recorded vocabulary for this field, so it is printed as received.`
-        : drill.recorded
-          ? `A drill record exists with keys ${drill.keys.join(", ") || "none"}; none of them is a readable status.`
-          : "last_restore_drill was null. A backup that has never been restored is not proven restorable.",
-      tone: status ? statusTone : "muted",
-    },
-    {
-      label: "Restore drill completed",
-      value: drill.completedAt ? formatGovernStamp(drill.completedAt) : "Not recorded",
-      detail: drill.completedAt
-        ? `Reported by the snapshot · ${formatLiveRelative(drill.completedAt, nowMs)}`
-        : "The drill record carried no parseable completed_at.",
-      tone: drill.completedAt ? "default" : "muted",
-    },
-    {
-      label: "Restore drill duration",
-      value: drill.durationSeconds == null ? "Not recorded" : formatSeconds(drill.durationSeconds),
-      detail:
-        drill.durationSeconds == null
-          ? "The drill record carried no numeric duration_seconds."
-          : "duration_seconds as reported for that drill.",
-      tone: drill.durationSeconds == null ? "muted" : "default",
-    },
-    {
-      label: "Retention horizon",
-      value: health ? `${formatGovernNumber(health.retention_horizon_days)} days` : "Not reported",
-      detail: health
-        ? "retention_horizon_days is a configured value the platform echoes. Nothing here verifies that retention was enforced."
-        : "No snapshot, so no horizon.",
-      tone: "default",
-    },
-  ]
-}
-
-/** The reconciliation panel's readout: four facts, each derived from one contract field. */
+/**
+ * The reconciliation panel's readout: board 38's four Recovery rows, each one a
+ * field the snapshot returned.
+ */
 export function platformRecoveryItems(health: PublicPlatformHealth | null): PlatformKvItem[] {
   const drill = readRestoreDrill(health?.last_restore_drill)
   return [
@@ -571,40 +444,23 @@ export function platformRecoveryItems(health: PublicPlatformHealth | null): Plat
       tone: health?.last_backup_at ? "default" : "muted",
     },
     {
-      label: "Retention horizon",
-      value: health ? `${formatGovernNumber(health.retention_horizon_days)} days` : "Not reported",
+      label: "Retention",
+      value: health ? `${formatGovernNumber(health.retention_horizon_days)} d` : "Not reported",
       mono: true,
     },
     {
       label: "Restore drill",
-      value: drill.status ?? (drill.recorded ? "Recorded, status unreadable" : "Not recorded"),
+      value: drill.status ?? (drill.recorded ? "Not reported" : "none recorded"),
       mono: true,
       tone: drill.status?.toLowerCase() === "passed" ? "default" : "warn",
     },
     {
-      label: "Deploy digest",
+      label: "Deploy",
       value: health?.deploy_image_digest ? shortDigest(health.deploy_image_digest) : "Not recorded",
       mono: true,
       tone: health?.deploy_image_digest ? "default" : "muted",
     },
   ]
-}
-
-export type PlatformDigest = {
-  reported: boolean
-  value: string | null
-  detail: string
-}
-
-export function platformDigest(health: PublicPlatformHealth | null): PlatformDigest {
-  const value = health?.deploy_image_digest ?? null
-  return {
-    reported: Boolean(value),
-    value,
-    detail: value
-      ? "deploy_image_digest as the platform reported it. The console cannot resolve a digest to a build, a release, or a set of changes."
-      : "deploy_image_digest was null, so this snapshot does not say which build is deployed.",
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -618,28 +474,5 @@ export const PLATFORM_TABS: { id: string; label: string }[] = [
   { id: "raw", label: "Snapshot payload" },
 ]
 
-export const PLATFORM_NOTES: { lead: string; body: string }[] = [
-  {
-    lead: "One contract, one read.",
-    body: "Every value on this page comes from a single operator.platform.health.v1 snapshot taken when the page was read. There is no second source to compare it with and no history to blend into it.",
-  },
-  {
-    lead: "A dependency status is the platform's own check result.",
-    body: "It is not a certification, a probe run by the console, or a measurement of user impact. The console re-reads it; it does not verify it.",
-  },
-  {
-    lead: "Null means not recorded, never zero.",
-    body: "A null backup time, drill, digest or watermark is shown as not recorded. Absence is reported as absence and is never filled from the previous snapshot.",
-  },
-  {
-    lead: "Staleness is measured from the reported observation time.",
-    body: `A snapshot older than ${PLATFORM_STALE_AFTER_SECONDS / 60} minutes is marked stale, and both live surfaces use that same bound so "stale" cannot mean two different ages.`,
-  },
-  {
-    lead: "The restore drill has no fixed shape.",
-    body: "last_restore_drill is an object the contract does not constrain. Only fields that arrive as the expected type are read; the rest are listed by key so nothing is silently dropped.",
-  },
-]
-
 /** The header's one-line scope: every field is platform-wide, none is tenant data. */
-export const PLATFORM_COVERAGE = "1 live contract read · no history, incident, SLO, or capacity contract connected"
+export const PLATFORM_COVERAGE = "1 live contract"

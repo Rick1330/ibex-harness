@@ -59,7 +59,7 @@ const timeLabels = computed(() => {
 })
 
 const summary = computed(() => {
-  if (props.bands.length === 0) return "No bucket was returned, so no share is plotted."
+  if (props.bands.length === 0) return "No bucket returned."
   const complete = props.bands.map((band) => band.completeShare)
   const partial = props.bands.map((band) => band.partialShare)
   const low = Math.round(Math.min(...complete) * 100)
@@ -70,12 +70,12 @@ const summary = computed(() => {
 </script>
 
 <template>
-  <IxPanel title="Capture completeness over time" sub="share of the runs each bucket counts, per 15 min">
+  <IxPanel title="Capture completeness over time" sub="share of runs per 15 min">
     <template #actions>
       <IxProposedChip :subject="PROPOSED_COMPLETENESS_CONTRACT" />
     </template>
 
-    <EvidenceSkeleton v-if="loading" :rows="5" height="1.75rem" label="Reading the completeness series" />
+    <EvidenceSkeleton v-if="loading" :rows="5" height="1.75rem" label="Capture completeness" />
     <div v-else-if="bands.length" class="flex flex-col gap-2">
       <svg
         :viewBox="`0 0 ${GEOMETRY.width} ${GEOMETRY.height}`"
@@ -119,12 +119,9 @@ const summary = computed(() => {
       <div class="flex flex-wrap items-center gap-4 text-xs text-fg-2">
         <span class="flex items-center gap-1.5"><span class="ix-legend-dot ix-legend-dot-complete" aria-hidden="true" />complete</span>
         <span class="flex items-center gap-1.5"><span class="ix-legend-dot ix-legend-dot-partial" aria-hidden="true" />partial</span>
-        <span class="text-fg-3">y-axis: share of the bucket · x-axis: bucket start (UTC)</span>
       </div>
     </div>
-    <p v-else class="py-6 text-sm text-fg-3">
-      The proposed series returned no bucket. Nothing is interpolated across the gap.
-    </p>
+    <p v-else class="py-6 text-sm text-fg-3">No bucket returned.</p>
   </IxPanel>
 </template>
 

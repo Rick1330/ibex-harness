@@ -98,15 +98,16 @@ onBeforeUnmount(() => {
 })
 
 const tabs = computed(() =>
-  MEMORY_TABS.map((tab) => ({
-    id: tab.id,
-    label: tab.label,
-    count: tab.id === "history" && props.historyCount !== null ? String(props.historyCount) : undefined,
-    ariaLabel:
+  MEMORY_TABS.map((tab) => {
+    let count: string | undefined
+    if (tab.id === "history" && props.historyCount !== null) count = String(props.historyCount)
+    if (tab.id === "retrievals" && props.memory) count = formatGovernNumber(props.memory.retrieval_count)
+    const ariaLabel =
       tab.id === "history" && props.historyCount !== null
         ? `${tab.label}, ${props.historyCount} from the proposed memory contract`
-        : tab.label,
-  })),
+        : tab.label
+    return { id: tab.id, label: tab.label, count, ariaLabel }
+  }),
 )
 </script>
 
@@ -161,18 +162,22 @@ const tabs = computed(() =>
 
         <div v-if="memory" class="flex flex-wrap items-center gap-2">
           <LiveMemoryStatusPill :status="memory.status" />
-          <span class="inline-flex items-center gap-1.5 text-xs text-fg-2">
-            <span
-              class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-info-ink"
-              aria-hidden="true"
-            >{{ initial }}</span>
-            <NuxtLink
-              :to="`/agents/${encodeURIComponent(memory.agent_id)}`"
-              class="truncate rounded-sm hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              {{ agentName ?? memory.agent_id }}
-            </NuxtLink>
-          </span>
+          <dl class="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-2">
+            <dt class="sr-only">Agent</dt>
+            <dd class="flex min-w-0 items-center gap-1.5">
+              <span
+                class="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-accent-tint font-mono text-[0.625rem] font-semibold text-info-ink"
+                aria-hidden="true"
+              >{{ initial }}</span>
+              <NuxtLink
+                :to="`/agents/${encodeURIComponent(memory.agent_id)}`"
+                class="truncate rounded-sm hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                {{ agentName ?? memory.agent_id }}
+              </NuxtLink>
+              <span class="truncate font-mono text-[0.625rem] text-fg-3" :title="memory.agent_id">{{ memory.agent_id }}</span>
+            </dd>
+          </dl>
 
           <IxChip v-if="memory.pinned" dashed>pinned</IxChip>
           <IxChip v-for="chip in chips" :key="chip.key" :mono="chip.mono" :title="chip.title">

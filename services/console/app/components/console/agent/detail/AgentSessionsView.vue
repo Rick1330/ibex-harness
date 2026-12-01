@@ -14,7 +14,7 @@ import SessionFilterBar from "@/components/console/session/list/SessionFilterBar
 import SessionTable from "@/components/console/session/live/SessionTable.vue"
 import { useCapturePolicy } from "@/composables/useCapturePolicy"
 import { useOperatorSessions } from "@/composables/useOperatorData"
-import { proposedAgentMismatch, useProposedAgentActivity } from "@/lib/agent-content"
+import { useProposedAgentActivity } from "@/lib/agent-content"
 import { FILTER_PANEL_IDS } from "@/lib/filter-panels"
 import { useAgentDetail } from "@/lib/agent-detail"
 import { contentBySession, presetWindow, rangeLabel, useProposedConversation } from "@/lib/session-content"
@@ -64,7 +64,6 @@ const emit = defineEmits<{ update: [state: AgentTabState] }>()
 const read = useAgentDetail()
 const agent = computed(() => read.agent)
 const activity = useProposedAgentActivity()
-const mismatch = computed(() => (agent.value ? proposedAgentMismatch(activity.data, agent.value.slug) : null))
 const conversation = useProposedConversation()
 const capture = useCapturePolicy()
 
@@ -330,7 +329,6 @@ function onNextPage(): void {
     <div class="flex flex-wrap items-center gap-2">
       <IxChip mono>agent {{ agent?.slug ?? read.shortId }}</IxChip>
       <IxChip mono>{{ rangeLabel(state.query.range) }}</IxChip>
-      <span class="text-[0.6875rem] leading-4 text-fg-3">The agent is fixed by the route; every other control narrows this page.</span>
     </div>
 
     <IxSavedViews :views="views" @select="onSavedView" />
@@ -357,7 +355,7 @@ function onNextPage(): void {
       tone="unavailable"
       eyebrow="Live operator read"
       title="Session read unavailable"
-      body="The operator API did not return this agent's sessions. Showing nothing rather than old data. Your filters are kept."
+      body="Showing nothing rather than old data."
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="refresh">Retry</button>
@@ -365,7 +363,7 @@ function onNextPage(): void {
     </IxVerdict>
 
     <template v-else>
-      <IxPanel title="Sessions of this agent" sub="7 days · proposed series" flush>
+      <IxPanel title="Sessions of this agent" sub="7 days" flush>
         <template #actions>
           <IxProposedChip subject="activity series" />
           <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
@@ -392,12 +390,6 @@ function onNextPage(): void {
             label="Sessions of this agent"
             :height="120"
           />
-          <p class="text-[0.6875rem] leading-4 text-fg-3">
-            The chart is the proposed agent activity series, not a bucket aggregate of the rows below.
-          </p>
-          <p v-if="mismatch" class="rounded-md border border-dashed border-line-strong px-2 py-1.5 text-[0.6875rem] leading-4 text-fg-3" role="note">
-            {{ mismatch }}
-          </p>
         </div>
       </IxPanel>
 

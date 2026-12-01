@@ -135,7 +135,7 @@ const { helpOpen } = useGovernShortcuts({
       phase="D5 · Phase B2"
       claim="No enforcement, audit, or billing claim."
       :notes="[
-        { lead: 'Resolution is a join, not an evaluation.', body: 'This page shows the decision and rule revision that were recorded. It never re-evaluates conditions in the browser.' },
+        { lead: 'Resolution is a join, not an evaluation.', body: 'This page shows the recorded decision and rule revision.' },
         { lead: 'Missing decisions stay missing.', body: 'A rule with no recorded decision is labelled Not evaluated instead of being inferred as passed.' },
         { lead: 'Retention is not reported yet.', body: 'Run retention needs the decision list contract; until then, an absent run is shown as not found without a retention claim.' },
       ]"
@@ -191,13 +191,13 @@ const { helpOpen } = useGovernShortcuts({
           />
         </div>
         <p class="text-[0.6875rem] leading-4 text-fg-3">
-          Pick a recorded snapshot. The rule set in force at its effective time is shown.
+          Pick a recorded snapshot.
         </p>
       </div>
     </form>
 
     <GovernCaveat v-if="state.run || state.at" tone="lock">
-      Resolving reads recorded data only. It does not re-run the request or change any decision.
+      Resolving reads recorded data only.
       <button type="button" class="ml-1 underline underline-offset-2 hover:text-fg-2" @click="clear">Clear</button>
     </GovernCaveat>
 
@@ -353,7 +353,7 @@ const { helpOpen } = useGovernShortcuts({
             This console never reconstructs a decision from partial data, so nothing is shown for it.
           </p>
           <p class="mt-2 text-xs leading-5 text-fg-3">
-            Run retention is not reported yet. Try a run recorded in the last few days.
+            Run retention is not reported yet.
           </p>
           <div class="mt-3 flex flex-wrap gap-1.5">
             <button
@@ -386,7 +386,7 @@ const { helpOpen } = useGovernShortcuts({
       </header>
 
       <GovernCaveat tone="info" class="m-4">
-        No run is selected, so no decision is reported. This is the rule set that was in force at the chosen time.
+        No run is selected, so no decision is reported.
       </GovernCaveat>
 
       <div class="border-t border-line-subtle">
@@ -436,7 +436,7 @@ const { helpOpen } = useGovernShortcuts({
     >
       <h2 id="resolve-at-missing" class="text-sm font-semibold text-fg-1">No snapshot in force at that time</h2>
       <p class="mt-1 max-w-[70ch] text-sm leading-6 text-fg-3">
-        The chosen time is before the oldest recorded snapshot. Snapshots are never extrapolated backwards.
+        The chosen time is before the oldest recorded snapshot.
       </p>
       <div class="mt-3 flex flex-wrap gap-1.5">
         <button

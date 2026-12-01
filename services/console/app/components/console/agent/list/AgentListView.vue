@@ -8,7 +8,6 @@ import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import IxQueryToken from "@/components/ix/IxQueryToken.vue"
-import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxSpark from "@/components/ix/IxSpark.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
@@ -18,12 +17,9 @@ import { useOperatorAgents, useOperatorDirectives, useOperatorOverview } from "@
 import { useProposedAgentActivity } from "@/lib/agent-content"
 import { operatorRequestId } from "@/lib/agent-read"
 import {
-  activeAgentSavedView,
-  agentSavedViewById,
   agentTagOptions,
   AGENT_LIST_GROUP_LABELS,
   AGENT_LIST_GROUPS,
-  AGENT_SAVED_VIEWS,
   AGENT_STATUS_LABELS,
   buildAgentListKpis,
   buildAgentRows,
@@ -215,23 +211,6 @@ function onGroup(value: string): void {
   emit("update", { ...props.state, group, view: null })
 }
 
-const activeView = computed(() => {
-  const declared = activeAgentSavedView(props.state)
-  if (declared) return declared
-  return !hasFilters.value ? "all" : null
-})
-const views = computed(() =>
-  AGENT_SAVED_VIEWS.map((view) => ({ id: view.id, label: view.label, active: view.id === activeView.value })),
-)
-
-function onSavedView(id: string): void {
-  const view = agentSavedViewById(id)
-  if (!view) return
-  const applied = view.apply(props.state)
-  searchDraft.value = ""
-  emit("update", applied)
-}
-
 function onClear(): void {
   searchDraft.value = ""
   emit("update", { live: { ...props.state.live, search: null, status: null, tags: [], cursor: null }, group: props.state.group, view: "all" })
@@ -290,7 +269,7 @@ function onRetry(): void {
       tone="unavailable"
       eyebrow="Live operator read"
       title="An operator session is required to read agents"
-      body="Sign in with a session that can read this organization. No fixture rows are substituted."
+      body="Sign in to read this organization."
       sign-in
     >
       <template #actions>
@@ -303,7 +282,7 @@ function onRetry(): void {
       tone="unavailable"
       eyebrow="Live operator read"
       title="This session cannot read the agent inventory"
-      body="The signed-in session lacks the operator.agents.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
+      body="The session lacks the operator.agents.read.v1 grant."
     >
       <template #actions>
         <button type="button" class="ix-button-secondary" @click="onRetry">Retry</button>
@@ -335,13 +314,12 @@ function onRetry(): void {
         >
 
         <div class="flex shrink-0 items-center gap-1.5">
-          <IxFilterPopover :fields="filterFields" label="Filter agents" @select="onFilterField">
+          <IxFilterPopover :fields="filterFields" label="Add filter" @select="onFilterField">
             <template #trigger>
               <button
                 type="button"
                 class="inline-flex size-7 items-center justify-center rounded border border-line bg-raised text-fg-2 transition-colors hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                aria-label="Build a filter"
-                title="Build a filter (F)"
+                aria-label="Add filter"
               >
                 <Plus :size="13" :stroke-width="2" aria-hidden="true" />
               </button>
@@ -376,8 +354,6 @@ function onRetry(): void {
         </div>
       </div>
 
-      <IxSavedViews :views="views" @select="onSavedView" />
-
       <IxVerdict
         v-if="failure && !authStatus"
         tone="unavailable"
@@ -391,27 +367,21 @@ function onRetry(): void {
       </IxVerdict>
 
       <template v-else>
-        <div class="flex min-w-0 flex-col gap-2">
-          <IxKpiRow label="Agent counters">
-            <IxKpi
-              v-for="kpi in kpis"
-              :key="kpi.id"
-              :label="kpi.label"
-              :value="kpi.value"
-              :delta="kpi.delta"
-              :delta-tone="kpi.deltaTone"
-              :helper="kpi.helper"
-            >
-              <template v-if="kpi.spark" #spark>
-                <IxSpark :values="kpi.spark" :label="kpi.sparkLabel ?? kpi.label" :tone="kpi.id === 'sessions' ? 'accent' : 'neutral'" :width="84" :height="22" />
-              </template>
-            </IxKpi>
-          </IxKpiRow>
-          <div class="flex flex-wrap items-center gap-2">
-            <IxProposedChip subject="24 h series" />
-            <span class="text-[0.6875rem] leading-4 text-fg-3">{{ SPARK_SUB }}. The 24-hour figures are a labelled proposed fixture.</span>
-          </div>
-        </div>
+        <IxKpiRow label="Agent counters">
+          <IxKpi
+            v-for="kpi in kpis"
+            :key="kpi.id"
+            :label="kpi.label"
+            :value="kpi.value"
+            :delta="kpi.delta"
+            :delta-tone="kpi.deltaTone"
+            :helper="kpi.helper"
+          >
+            <template v-if="kpi.spark" #spark>
+              <IxSpark :values="kpi.spark" :label="kpi.sparkLabel ?? kpi.label" :tone="kpi.id === 'sessions' ? 'accent' : 'neutral'" :width="84" :height="22" />
+            </template>
+          </IxKpi>
+        </IxKpiRow>
 
         <IxVerdict
           v-if="rows.length === 0 && !loading"
@@ -426,10 +396,10 @@ function onRetry(): void {
           "
           :body="
             emptyBecauseCursor
-              ? 'This cursor page is empty, but earlier pages may still contain agents.'
+              ? 'This cursor page is empty.'
               : hasFilters
-                ? 'Clear or change the filters to widen the search. The API returned no rows for this query.'
-                : 'Agents created through the API appear here once the tenant has at least one.'
+                ? 'No agent matches the current filters.'
+                : 'No agent is recorded for this organization.'
           "
         >
           <template #actions>
@@ -450,17 +420,18 @@ function onRetry(): void {
                 from operator.agents.read.v1. The 24-hour sparklines and rates are a proposed agent.activity.v1 contract.
               </caption>
               <colgroup>
-                <col class="w-3.5">
+                <col class="w-[14px]">
                 <col>
-                <col class="w-[9.5rem]">
-                <col class="w-[9.5rem]">
-                <col class="w-[9.5rem]">
-                <col class="w-[5.5rem]">
-                <col class="w-[6.5rem]">
-                <col class="w-[4.5rem]">
-                <col class="w-[9.5rem]">
-                <col class="w-[7rem]">
-                <col class="w-[7rem]">
+                <col class="w-[150px]">
+                <col class="w-[150px]">
+                <col class="w-[150px]">
+                <col class="w-[90px]">
+                <col class="w-[100px]">
+                <col class="w-[70px]">
+                <col class="w-[90px]">
+                <col class="w-[70px]">
+                <col class="w-[100px]">
+                <col class="w-[70px]">
               </colgroup>
               <thead>
                 <tr>
@@ -473,6 +444,7 @@ function onRetry(): void {
                   <th scope="col" data-align="right">Tokens</th>
                   <th scope="col">Dir.</th>
                   <th scope="col">Provider</th>
+                  <th scope="col" aria-hidden="true" />
                   <th scope="col">Model</th>
                   <th scope="col">Last</th>
                 </tr>
@@ -494,13 +466,14 @@ function onRetry(): void {
                     <td><span class="block h-3 w-16 animate-pulse rounded bg-raised" /></td>
                     <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
                     <td><span class="block h-3 w-10 animate-pulse rounded bg-raised" /></td>
+                    <td aria-hidden="true" />
                   </tr>
                 </template>
 
                 <template v-else>
                   <template v-for="group in groups" :key="group.key">
                     <tr v-if="groups.length > 1" class="agent-group">
-                      <th scope="colgroup" colspan="11">
+                      <th scope="colgroup" colspan="12">
                         <span class="text-xs font-medium text-fg-1">{{ group.label }}</span>
                         <span class="ml-2 font-mono text-[0.6875rem] text-fg-3">{{ group.rows.length }}</span>
                       </th>
@@ -575,13 +548,13 @@ function onRetry(): void {
                         <span
                           v-else-if="directiveReadFailed"
                           class="font-mono text-[0.6875rem] text-fg-3"
-                          title="The directive read did not return, so the pointer is not shown."
                           aria-label="Directive pointer unavailable"
                         >—</span>
-                        <span v-else class="text-xs text-fg-3" title="No directive is published for this agent.">none</span>
+                        <span v-else class="text-xs text-fg-3">none</span>
                       </td>
 
                       <td class="truncate text-xs text-fg-2" :title="row.providerLabel">{{ row.providerLabel }}</td>
+                      <td />
                       <td class="truncate font-mono text-[0.6875rem] text-fg-3" :title="row.model">{{ row.model }}</td>
                       <td class="truncate text-xs whitespace-nowrap text-fg-2">
                         <span :title="formatGovernStamp(row.lastActiveAt)">

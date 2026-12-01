@@ -86,9 +86,12 @@ describe("settings readout helpers", () => {
     const dark = settingsDisplayRows("dark")
     expect(dark.find((row) => row.label === "Theme")?.value).toBe("Dark")
     expect(settingsDisplayRows("light").find((row) => row.label === "Theme")?.value).toBe("Light")
+    expect(settingsDisplayRows("system").find((row) => row.label === "Theme")?.value).toBe("System")
     // The org default is metadata_only, so content is off. The board's "On" is a
     // fixture value this console does not claim.
-    expect(dark.find((row) => row.label === "Show message content when allowed")?.value).toBe("Off · metadata_only")
+    expect(dark.find((row) => row.label === "Show message content when allowed")?.value).toBe("Off")
     expect(dark.find((row) => row.label === "Density")?.value).toBe("Compact")
+    // The board draws the options as chips; the row model keeps them in order.
+    expect(dark.find((row) => row.label === "Theme")?.options).toEqual(["Dark", "Light", "System"])
   })
 })

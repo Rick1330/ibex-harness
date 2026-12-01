@@ -1,25 +1,42 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
-import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import DirectiveNotExposedChip from "../DirectiveNotExposedChip.vue"
 
 /**
- * "Metric compare" (board 32, right column).
+ * "Metric compare" (board 32, right column; board 31 draws the same panel with
+ * two more rows).
  *
- * Every row the board draws — error rate, p95 latency, escalations — is a
- * per-version outcome metric, and no contract serves one. The panel keeps the
- * board's rows and puts the dashed marker where the value would be, with the
- * source each would need, rather than a dash or a plausible number. The outcome
- * deltas are the proposed `agent.activity.v1` shape, not this contract's.
+ * Every row the board draws — error rate, p95 latency, escalations, tokens per
+ * run, packed memories, complete capture — is a per-version outcome metric, and
+ * no contract serves one. The panel keeps the board's rows and puts the dashed
+ * marker where the value would be, rather than a dash or a plausible number.
  */
-defineProps<{ fromLabel: string; toLabel: string }>()
+const props = withDefaults(
+  defineProps<{
+    fromLabel: string
+    toLabel: string
+    /** `rail` is board 31's five-row panel; the default is board 32's three. */
+    variant?: "rail" | "detail"
+  }>(),
+  { variant: "detail" },
+)
 
-const rows = computed(() => [
-  { label: "Error rate", source: "operator.directives.version-metrics" },
-  { label: "p95 latency", source: "operator.directives.version-metrics" },
-  { label: "Escalations", source: "operator.directives.outcomes" },
-])
+const rows = computed(() =>
+  props.variant === "rail"
+    ? [
+        { label: "Error rate", source: "operator.directives.version-metrics" },
+        { label: "p95 latency", source: "operator.directives.version-metrics" },
+        { label: "Tokens / run", source: "operator.directives.version-metrics" },
+        { label: "Packed memories", source: "operator.directives.context" },
+        { label: "Complete capture", source: "operator.directives.outcomes" },
+      ]
+    : [
+        { label: "Error rate", source: "operator.directives.version-metrics" },
+        { label: "p95 latency", source: "operator.directives.version-metrics" },
+        { label: "Escalations", source: "operator.directives.outcomes" },
+      ],
+)
 </script>
 
 <template>
@@ -36,12 +53,5 @@ const rows = computed(() => [
         </dd>
       </div>
     </dl>
-    <p class="mt-2 border-t border-line-subtle pt-2 text-[0.6875rem] leading-4 text-fg-3">
-      A measured change needs both versions' outcomes on live traffic. The proposed
-      <code class="font-mono">agent.activity.v1</code> contract models the comparison; no route serves it.
-    </p>
-    <p class="mt-1">
-      <IxSourceLabel source="v2-contracts · outcome compare" />
-    </p>
   </IxPanel>
 </template>

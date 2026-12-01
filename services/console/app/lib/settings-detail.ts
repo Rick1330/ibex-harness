@@ -49,39 +49,28 @@ export function settingsSectionLinks(category: SettingsCategory): SettingsSectio
 }
 
 /**
- * The Display panel is a local-browser readout, so its values come from this
- * browser rather than from the fixture. The theme is the *effective* theme
- * (`system` resolves to the rendered one), and the content switch reports the
- * org default the console actually renders under: `metadata_only`, which is off.
+ * The Display panel (board 40): the options the board draws as chips, with the
+ * effective one marked. The theme is the *effective* theme the console is
+ * rendering; density, zone and range are fixed by the console; the content row
+ * reports the org default the console actually renders under — `metadata_only`,
+ * which is off.
  */
-export function settingsDisplayRows(effectiveTheme: "light" | "dark"): SettingsValue[] {
+export type SettingsDisplayRow = {
+  label: string
+  /** Every option the board draws for this preference. */
+  options: string[]
+  /** The option in force in this browser. */
+  value: string
+}
+
+export function settingsDisplayRows(effectiveTheme: "light" | "dark" | "system"): SettingsDisplayRow[] {
+  const theme = effectiveTheme === "light" ? "Light" : effectiveTheme === "system" ? "System" : "Dark"
   return [
-    {
-      label: "Theme",
-      hint: "Saved in this browser. Presentation only; it never changes tenant scope.",
-      value: effectiveTheme === "dark" ? "Dark" : "Light",
-    },
-    {
-      label: "Density",
-      hint: "The console renders compact rows: 36px in tables, 32px controls.",
-      value: "Compact",
-    },
-    {
-      label: "Time zone",
-      hint: "Every timestamp on every page is rendered in UTC.",
-      value: "UTC",
-    },
-    {
-      label: "Default time range",
-      hint: "The top bar's range; a page can narrow it, never widen what the read returned.",
-      value: "Last 24 h",
-    },
-    {
-      label: "Show message content when allowed",
-      hint: "The org default is metadata_only, so message content is not shown on this surface. A per-agent full_content override is a capture-policy decision, not a display one.",
-      value: "Off · metadata_only",
-      tone: "muted",
-    },
+    { label: "Theme", options: ["Dark", "Light", "System"], value: theme },
+    { label: "Density", options: ["Comfortable", "Compact"], value: "Compact" },
+    { label: "Time zone", options: ["UTC", "Local"], value: "UTC" },
+    { label: "Default time range", options: ["Last 24 h"], value: "Last 24 h" },
+    { label: "Show message content when allowed", options: ["On", "Off"], value: "Off" },
   ]
 }
 

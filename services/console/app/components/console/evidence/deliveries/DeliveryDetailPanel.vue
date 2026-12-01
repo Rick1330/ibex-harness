@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
-import IxChip from "@/components/ix/IxChip.vue"
 import IxKv from "@/components/ix/IxKv.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import { formatGovernClock } from "@/lib/govern-format"
-import { PROPOSED_BACKOFF_POLICY, PROPOSED_DELIVERIES_CONTRACT } from "@/lib/evidence-content"
-import { DELIVERY_STATE_MEANING, formatBackoff, type DeliveryRow } from "@/lib/evidence-deliveries"
+import { PROPOSED_DELIVERIES_CONTRACT } from "@/lib/evidence-content"
+import { formatBackoff, type DeliveryRow } from "@/lib/evidence-deliveries"
 
 /**
  * Board 35's delivery detail.
@@ -23,8 +22,6 @@ const props = defineProps<{ row: DeliveryRow | null }>()
 const badgeTone = computed(() =>
   props.row ? (props.row.tone === "ok" ? "ok" : props.row.tone === "crit" ? "crit" : props.row.tone === "warn" ? "warn" : "neutral") : "neutral",
 )
-
-const stateText = computed(() => (props.row ? DELIVERY_STATE_MEANING[props.row.state] : ""))
 
 const rows = computed(() => {
   const row = props.row
@@ -50,11 +47,6 @@ const rows = computed(() => {
       </div>
 
       <p class="mb-3 text-base font-semibold text-fg-1">{{ row.lastError ?? "No error recorded" }}</p>
-      <p class="mb-3 text-xs leading-5 text-fg-3">{{ stateText }}</p>
-      <p class="mb-3 text-[0.6875rem] leading-4 text-fg-3">
-        <span class="font-medium text-fg-2">Why ·</span> the outbox row records the delivery, not the run's message text;
-        the message itself is not part of this contract.
-      </p>
 
       <IxKv :items="rows" label="Delivery record" />
       <IxSourceLabel :source="PROPOSED_DELIVERIES_CONTRACT" class="mt-2" />
@@ -72,25 +64,13 @@ const rows = computed(() => {
             <span class="shrink-0 font-mono text-xs text-fg-3">{{ formatGovernClock(attempt.at) }}</span>
           </li>
         </ol>
-        <p v-else class="text-xs text-fg-3">No attempt has been recorded for this row.</p>
-      </div>
-
-      <div class="mt-4 flex flex-wrap items-center gap-2">
-        <span class="text-xs text-fg-3">Retry schedule</span>
-        <IxChip v-for="step in PROPOSED_BACKOFF_POLICY.schedule" :key="step" mono>{{ step }}</IxChip>
-        <span class="text-[0.6875rem] text-fg-3">after {{ PROPOSED_BACKOFF_POLICY.maxAttempts }} attempts the row is dead-lettered</span>
+        <p v-else class="text-xs text-fg-3">No attempt recorded.</p>
       </div>
 
       <div class="mt-4">
-        <IxNotExposed
-          label="Run and session links"
-          reason="a delivery row carries the run id, not a join to the session record"
-          :source="PROPOSED_DELIVERIES_CONTRACT"
-        />
+        <IxNotExposed label="Run and session links" reason="not exposed" :source="PROPOSED_DELIVERIES_CONTRACT" />
       </div>
     </template>
-    <p v-else class="py-6 text-sm text-fg-3">
-      Select a row to read its attempt history. The table is the only source: no detail is reconstructed from a count.
-    </p>
+    <p v-else class="py-6 text-sm text-fg-3">Select a row to read its attempt history.</p>
   </aside>
 </template>

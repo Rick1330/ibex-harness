@@ -182,7 +182,7 @@ const usedLater = computed(() => {
       class="rounded-lg border border-dashed border-line-strong px-3 py-2 text-xs leading-5 text-fg-3"
       role="note"
     >
-      {{ mismatch }}
+      Proposed fixture does not match this session.
     </p>
 
     <IxPanel title="Memory activity across turns" sub="when memory was read and written in this session">
@@ -194,13 +194,13 @@ const usedLater = computed(() => {
         v-if="activity.rows.length === 0"
         class="rounded-lg border border-dashed border-line-strong px-3 py-6 text-center text-sm text-fg-3"
       >
-        The proposed memory contract names no memory for this session.
+        No memory for this session
       </p>
 
       <div v-else class="overflow-x-auto">
         <table class="w-full border-collapse text-[0.8125rem]">
           <caption class="sr-only">
-            Memory recalled, inserted, updated and merged per turn, counted from the proposed memory contract.
+            Memory activity per turn, from the proposed memory contract.
           </caption>
           <thead>
             <tr>
@@ -263,7 +263,7 @@ const usedLater = computed(() => {
         <IxDataTable
           :columns="columns"
           :rows="filtered"
-          label="Memories this session recalled or wrote, from the proposed memory contract"
+          label="Memories touched in this session"
           :row-key="rowKey"
           selectable
           :selected-key="selected?.memoryId ?? null"
@@ -311,13 +311,13 @@ const usedLater = computed(() => {
         </IxDataTable>
       </IxPanel>
 
-      <IxPanel title="Selected" sub="row preview">
+      <IxPanel title="Selected row preview">
         <template #actions>
           <IxProposedChip subject="memory content" />
         </template>
         <div v-if="selected" class="flex flex-col gap-2.5">
           <p class="text-sm leading-5 text-fg-1">
-            {{ selected.text ?? "The proposed contract holds no text for this memory." }}
+            {{ selected.text ?? "Text not in the proposed contract" }}
           </p>
           <div class="flex flex-wrap items-center gap-1.5">
             <IxBadge v-for="name in selected.roles" :key="name" :tone="roleTone(name)">
@@ -363,7 +363,7 @@ const usedLater = computed(() => {
             <ArrowUpRight :size="12" :stroke-width="2" aria-hidden="true" />
           </NuxtLink>
         </div>
-        <p v-else class="py-6 text-sm text-fg-3">No memory row is selected.</p>
+        <p v-else class="py-6 text-sm text-fg-3">No memory selected</p>
       </IxPanel>
     </div>
   </div>

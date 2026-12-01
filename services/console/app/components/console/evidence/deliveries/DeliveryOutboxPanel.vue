@@ -53,7 +53,7 @@ function onSelectKey(key: string | null): void {
 
 <template>
   <div class="min-w-0">
-    <EvidenceSkeleton v-if="loading" :rows="8" height="2.75rem" label="Reading the per-delivery rows" class="px-4 py-3" />
+    <EvidenceSkeleton v-if="loading" :rows="8" height="2.75rem" label="Outbox" class="px-4 py-3" />
     <IxDataTable
       v-else-if="rows.length"
       :columns="columns"
@@ -95,17 +95,15 @@ function onSelectKey(key: string | null): void {
     <div v-else class="p-4">
       <GovernEmptyState
         v-if="filtered"
-        title="0 deliveries match"
-        :reason="`No proposed row is in the ${filterLabel.toLowerCase()} state within the filtered set.`"
-        next-step="Clear the filter to see every proposed row, or widen the window in the evidence summary."
+        title="No delivery row"
+        :reason="`No row is in the ${filterLabel.toLowerCase()} state within the filtered set.`"
         action-label="Clear the state filter"
         @action="emit('clear-filters')"
       />
       <GovernEmptyState
         v-else
         title="No delivery row in this range"
-        reason="The proposed contract returned no row for the selected window. A summary count without a row is not expanded into one."
-        next-step="Widen the range on the Evidence page, or check Data coverage if you expected traffic."
+        reason="No row is recorded for the selected window."
       />
     </div>
   </div>

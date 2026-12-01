@@ -151,8 +151,12 @@ describe("directive rows and figures", () => {
       "Directives=2",
       "Versions=6",
       "Updated, 7 d=1",
-      "Published pointers=1",
-      "No published version=1",
+      "Sessions on live=Not exposed",
+      "Unpinned sessions=Not exposed",
+    ])
+    expect(kpis.filter((kpi) => kpi.unserved).map((kpi) => kpi.label)).toEqual([
+      "Sessions on live",
+      "Unpinned sessions",
     ])
     // Without an observation time the figure cannot be measured, so it is 0,
     // not a guess against the wall clock.

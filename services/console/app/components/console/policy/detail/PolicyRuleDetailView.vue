@@ -212,7 +212,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
           <GovernDataSourceChip :live="false" @open="about?.open()" />
           <GovernAboutPopover
             ref="about"
-            :verdict="`Rule ${rule.id} is shown as published in ${snapshot.id}. Runtime composition and rule ordering are owned by the policy engine, not this page.`"
+            :verdict="`Rule ${rule.id} is shown as published in ${snapshot.id}.`"
             contract="operator.policies.snapshots.v1"
             :scope="rule.scope"
             :range="`@${rule.revisions.at(-1)!.revision} → @${latestRevision.revision}`"
@@ -220,9 +220,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
             phase="D5 · Phase B2"
             claim="No enforcement, audit, or billing claim."
             :notes="[
-              { lead: 'Rules belong to snapshots.', body: 'A rule revision is immutable inside the snapshot that published it. Editing a rule means publishing a new snapshot, never rewriting history.' },
-              { lead: 'Advisory rules still record.', body: 'An advisory rule logs its decision as a warning and the run continues. The effect label describes intent; the mode says whether it is applied.' },
-              { lead: 'Provenance is joined, not assumed.', body: 'Linked runs join the decision log. Partial provenance means the join is incomplete, not that the rule was skipped.' },
+              { lead: 'Rules belong to snapshots.', body: 'A rule revision is immutable inside the snapshot that published it.' },
+              { lead: 'Advisory rules still record.', body: 'An advisory rule logs its decision as a warning and the run continues.' },
+              { lead: 'Provenance is joined, not assumed.', body: 'Linked runs join the decision log.' },
             ]"
           />
           <GovernLockedAction label="Edit rule" :icon="Pencil" variant="primary" />
@@ -251,12 +251,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
                 <FileJson :size="13" :stroke-width="1.9" aria-hidden="true" /> Export JSON
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem class="!text-xs" disabled title="Read-only console. Requires a privileged write contract.">
+              <DropdownMenuItem class="!text-xs" disabled title="Read-only console.">
                 <Pencil :size="13" :stroke-width="1.9" aria-hidden="true" /> Publish revision
                 <span class="ml-auto text-[0.625rem] text-fg-3">new snapshot</span>
               </DropdownMenuItem>
               <p class="border-t border-line-subtle px-2 py-2 text-[0.625rem] leading-3.5 text-fg-3">
-                Read-only console. Requires a privileged write contract.
+                Read-only console.
               </p>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -322,7 +322,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
     </div>
 
     <p class="mt-8 text-[0.6875rem] leading-4 text-fg-3">
-      Read-only. Press 1–4 for tabs, [ and ] for the previous/next rule.
+      Read-only.
     </p>
   </div>
 </template>

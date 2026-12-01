@@ -112,7 +112,7 @@ describe("memory header", () => {
   it("uses the proposed text only when the proposed contract covers the record", () => {
     expect(
       memoryDetailTitle({ memoryId: MEMORY, proposedMemoryId: MEMORY, proposedText: "Prefers office reroutes" }),
-    ).toBe("Prefers office reroutes")
+    ).toBe("“Prefers office reroutes”")
     expect(
       memoryDetailTitle({ memoryId: MEMORY, proposedMemoryId: fixtures.memoryContent.memory_id, proposedText: "Fixture" }),
     ).toBe("Memory 44444444…4444")
@@ -124,10 +124,11 @@ describe("memory header", () => {
   it("reads every chip from a served field", () => {
     const chips = memoryHeaderChips(memory())
     const keys = chips.map((chip) => chip.key)
-    expect(keys.slice(0, 5)).toEqual(["memory", "category", "confidence", "visibility", "revision"])
+    expect(keys.slice(0, 3)).toEqual(["memory", "category", "confidence"])
     expect(keys).toContain("tag-refund")
-    expect(chips.find((chip) => chip.key === "confidence")?.value).toBe("0.80")
-    expect(chips.find((chip) => chip.key === "visibility")?.value).toBe("Agent-private")
+    expect(chips.find((chip) => chip.key === "memory")?.value).toBe(MEMORY)
+    expect(chips.find((chip) => chip.key === "category")?.value).toBe("factual")
+    expect(chips.find((chip) => chip.key === "confidence")?.value).toBe("confidence 0.80")
   })
 
   it("has one full agent UUID in the identity list", () => {
@@ -243,7 +244,7 @@ describe("memory evidence", () => {
   it("calls a normal record accounted for without claiming delivery", () => {
     const verdict = memoryEvidenceVerdict(memory())
     expect(verdict.tone).toBe("healthy")
-    expect(verdict.body).toContain("not part of this contract and are not claimed")
+    expect(verdict.body).toContain("delivery, retention and erasure are not claimed")
   })
 
   it("raises attention for unredacted PII", () => {

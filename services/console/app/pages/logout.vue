@@ -96,9 +96,9 @@ onMounted(async () => {
         <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <span class="text-[13px] font-medium text-fg-1">{{ previewMeta.label }}</span>
           <span class="text-[12px] text-fg-3">{{ previewMeta.note }}</span>
-        </div>
-        <div class="mt-1 font-mono text-[10.5px] uppercase tracking-[0.06em] text-fg-3">
-          State preview · revocation still runs · ?state={{ preview }}
+          <NuxtLink to="/login" class="text-[12px] underline underline-offset-2 hover:text-fg-1">
+            Exit preview
+          </NuxtLink>
         </div>
       </div>
 

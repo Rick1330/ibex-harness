@@ -11,7 +11,6 @@ import {
   Layers,
   LayoutGrid,
   MessagesSquare,
-  Palette,
   Plug,
   ScrollText,
   Server,
@@ -254,24 +253,15 @@ export type ShellNavGroup = {
 
 const navOnlyIcons = {
   coverage: Layers,
-  "design-system": Palette,
 } as const
 
-const navOnly: Record<"coverage" | "design-system", ShellNavItem> = {
+const navOnly: Record<"coverage", ShellNavItem> = {
   coverage: {
     key: "coverage",
     label: "Data coverage",
     to: "/coverage",
     icon: navOnlyIcons.coverage,
     // Same live `platform` surface as `/platform`; not a new claim.
-    availability: "live",
-    tier: "core",
-  },
-  "design-system": {
-    key: "design-system",
-    label: "Design system",
-    to: "/design-system",
-    icon: navOnlyIcons["design-system"],
     availability: "live",
     tier: "core",
   },
@@ -317,12 +307,7 @@ const SHELL_GROUP_KEYS: Array<{ key: string; label: string; items: ShellNavItem[
   },
 ]
 
-/** Development-only: the component gallery is not a product surface. */
-export const designNavigation: ShellNavGroup[] = import.meta.dev
-  ? [{ key: "design", label: "Design", items: [navOnly["design-system"]], defaultOpen: true }]
-  : []
-
-export const shellNavigation: ShellNavGroup[] = [...SHELL_GROUP_KEYS, ...designNavigation]
+export const shellNavigation: ShellNavGroup[] = SHELL_GROUP_KEYS
 
 /** Collapsed by default: the Platform tier is not part of the memory console. */
 export const platformTierNavigation: ShellNavGroup = {

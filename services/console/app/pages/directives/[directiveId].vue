@@ -99,6 +99,5 @@ useHead(() => ({ title: "Directive · IBEX Console" }))
     :directive-id="directiveId"
     :state="state"
     :return-to="returnTo"
-    @update="state = $event"
   />
 </template>

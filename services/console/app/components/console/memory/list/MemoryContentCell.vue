@@ -1,33 +1,24 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import MemoryProposedMark from "./MemoryProposedMark.vue"
-import { shortId } from "@/lib/session-list"
 import type { MemoryRow } from "@/lib/memory-view"
 
 /**
- * The Memory cell (board 20; degradation per board 04).
+ * The Memory cell (board 20).
  *
- * Two shapes, chosen by what exists to show — never by what the design drew:
+ * The board's shape is a title line with the `proposed` chip, then the record id
+ * and tags. The remembered text is the title only when the proposed memory
+ * contract covers the row; otherwise the id stands in for it and the chip still
+ * marks that the text is not in this contract. No further sentence is printed.
  *
- * - the proposed memory contract covers the row: the remembered text (bold) with
- *   a `proposed` mark so the claim travels with the text, and the classification
- *   beneath it;
- * - otherwise: the record id, the metadata the read actually carries
- *   (`category · source · agent`) and a `Why` line naming the reason. There is no
- *   served route for remembered text, so a live row shows the record and says so.
- *
- * PII is a live field and renders as a worded chip beside the id; tags render as
- * chips because they are the list's recognition aid when there is no text.
+ * PII is a live field and renders as a worded chip; tags render as chips because
+ * they are the list's recognition aid.
  */
 const props = defineProps<{ row: MemoryRow; returnTo: string }>()
 
 const href = computed(() => `/memories/${encodeURIComponent(props.row.id)}?return=${encodeURIComponent(props.returnTo)}`)
 
 const showContent = computed(() => props.row.content?.text != null)
-
-const meta = computed(() =>
-  [props.row.category, props.row.sourceLabel, props.row.agentSlug ?? shortId(props.row.agentId)].join(" · "),
-)
 </script>
 
 <template>
@@ -44,14 +35,7 @@ const meta = computed(() =>
         <MemoryProposedMark />
       </span>
       <span class="flex min-w-0 flex-wrap items-center gap-1">
-        <span class="truncate text-xs leading-4 text-fg-3">{{ meta }}</span>
-        <span
-          v-if="row.piiDetected"
-          class="inline-flex h-4 items-center rounded border border-warn/50 px-1 font-mono text-[0.625rem] leading-none text-warn"
-          :title="row.piiRedacted ? 'PII detected and redacted' : 'PII detected, not redacted'"
-        >
-          PII<span class="sr-only">{{ row.piiRedacted ? " redacted" : " not redacted" }}</span>
-        </span>
+        <span class="truncate font-mono text-[0.6875rem] leading-4 text-fg-3" :title="row.id">{{ row.shortId }}</span>
         <span
           v-for="tag in row.tags.slice(0, 2)"
           :key="tag"
@@ -69,6 +53,7 @@ const meta = computed(() =>
         >
           {{ row.shortId }}
         </NuxtLink>
+        <MemoryProposedMark />
         <span
           v-if="row.piiDetected"
           class="inline-flex h-4 items-center rounded border border-warn/50 px-1 font-mono text-[0.625rem] leading-none text-warn"
@@ -81,14 +66,6 @@ const meta = computed(() =>
           :key="tag"
           class="inline-flex h-4 items-center rounded border border-line bg-raised px-1 font-mono text-[0.625rem] leading-none text-fg-3"
         >#{{ tag }}</span>
-      </span>
-      <span class="truncate text-xs leading-4 text-fg-3" :title="meta">{{ meta }}</span>
-      <span
-        class="flex min-w-0 items-baseline gap-1 truncate border-t border-dashed border-line-strong pt-0.5 text-[0.6875rem] leading-4 text-fg-3"
-        title="Why: memory content is not in this contract (operator.memories.read.v1)"
-      >
-        <span class="font-medium text-fg-2">Why</span>
-        <span class="truncate">· memory content is not in this contract</span>
       </span>
     </template>
   </span>

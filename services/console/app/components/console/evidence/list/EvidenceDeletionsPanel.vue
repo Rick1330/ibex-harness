@@ -23,8 +23,8 @@ const windowLabel = computed(() =>
 
 <template>
   <IxPanel title="Deletions" :sub="windowLabel">
-    <EvidenceSkeleton v-if="loading" :rows="5" height="1.5rem" label="Reading the deletion record" />
-    <IxKv v-else-if="rows.length" :items="rows" label="Deletion events in the window" />
-    <p v-else class="py-4 text-sm text-fg-3">The deletion record was not read, so no count is shown.</p>
+    <EvidenceSkeleton v-if="loading" :rows="5" height="1.5rem" label="Deletions" />
+    <IxKv v-else-if="rows.length" :items="rows" label="Deletions" />
+    <p v-else class="py-4 text-sm text-fg-3">Deletion record not read.</p>
   </IxPanel>
 </template>

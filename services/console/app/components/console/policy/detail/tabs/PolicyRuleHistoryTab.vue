@@ -84,7 +84,7 @@ function select(revision: number): void {
       </header>
       <div class="p-3">
         <GovernCaveat v-if="!previous" tone="info">
-          This is the first published revision, so every line is new. There is no earlier revision to compare.
+          This is the first published revision, so every line is new.
         </GovernCaveat>
         <div :class="!previous && 'mt-3'">
           <GovernSectionDiff :sections="sections" mode="unified" :from-label="`@${previous?.revision ?? '—'}`" :to-label="`@${selected}`" />

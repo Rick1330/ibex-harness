@@ -42,21 +42,6 @@ import { evidenceSummaryParams } from "~~/shared/operator/evidence-query"
 const props = defineProps<{ state: DeliveriesViewState }>()
 const emit = defineEmits<{ update: [state: DeliveriesViewState] }>()
 
-const ABOUT_NOTES = [
-  {
-    lead: "Counts are the contract; rows are not.",
-    body: "The five figures are delivery states from operator.evidence.summary.v1. The table below them is a proposed contract: no route serves one row per outbox event yet, so those rows are labelled fixtures and make no live claim.",
-  },
-  {
-    lead: "A dead-lettered event is not retried forever.",
-    body: "The relay retries a failed delivery on a backoff schedule and moves it to the poison state when the attempts are exhausted. A poisoned row needs a person; the console is read-only and offers no requeue.",
-  },
-  {
-    lead: "Retrying is not delivered.",
-    body: "A failed attempt is shown as retrying until the sink acknowledges it. The board counts a row in exactly one state, so the five figures never double-count a delivery.",
-  },
-]
-
 const summaryState = useOperatorEvidenceSummary(() => evidenceSummaryParams(props.state.range))
 const summary = computed(() => summaryState.data.value ?? null)
 const failure = computed(() =>
@@ -94,10 +79,6 @@ const tokens = computed(() => [
 
 const views = DELIVERY_FILTERS.filter((value) => value !== "all" && value !== "pending" && value !== "in_flight").map(
   (value) => ({ id: value, label: DELIVERY_FILTER_LABELS[value], active: value === props.state.state }),
-)
-
-const resultText = computed(
-  () => `${formatGovernNumber(rows.value.length)} of ${formatGovernNumber(allRows.value.length)} proposed rows · filtered locally`,
 )
 
 const selectedId = ref<string | null>(null)
@@ -184,7 +165,6 @@ const shortcutGroups = [
       :coverage="coverage"
       :observed="summary?.observed_at ?? null"
       :request="failure?.requestId ?? null"
-      :notes="ABOUT_NOTES"
     >
       <div class="text-sm text-fg-3">
         Evidence outbox: every run that must reach the analytics store, and what happened to it.
@@ -221,7 +201,7 @@ const shortcutGroups = [
       </template>
     </IxVerdict>
 
-    <IxKpiRow v-if="kpis.length" label="Delivery figures" wrap>
+    <IxKpiRow v-if="kpis.length" label="Deliveries" wrap>
       <IxKpi
         v-for="kpi in kpis"
         :key="kpi.id"
@@ -231,27 +211,18 @@ const shortcutGroups = [
         :delta-tone="kpi.tone"
       />
     </IxKpiRow>
-    <p v-else class="text-xs leading-5 text-fg-3">
-      The delivery counts did not settle on this visit, so no figure is shown. No zero is substituted for a missing read.
-    </p>
-
     <IxQueryBar
       :tokens="tokens"
-      placeholder="Filter the proposed rows by run id, destination, error…"
-      label="Filter the delivery rows"
+      placeholder="Filter by run id, destination, error…"
+      label="Outbox"
       @submit="update({ q: state.q ? `${state.q} ${$event}`.slice(0, 240) : $event.slice(0, 240) })"
       @remove="onRemoveToken"
       @empty="update({ q: '' })"
     />
     <IxSavedViews :views="views" @select="onView" />
-    <p class="text-[0.6875rem] leading-4 text-fg-3">{{ resultText }}</p>
 
     <div class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_620px]">
-      <IxPanel
-        title="Outbox"
-        flush
-        :sub="`${formatGovernNumber(rows.length)} of ${formatGovernNumber(allRows.length)} proposed rows`"
-      >
+      <IxPanel title="Outbox" flush :sub="`${formatGovernNumber(rows.length)} of ${formatGovernNumber(allRows.length)}`">
         <template #actions>
           <IxProposedChip :subject="PROPOSED_DELIVERIES_CONTRACT" />
         </template>

@@ -58,8 +58,7 @@ const windowText = computed(() => {
     <template v-if="variant === 'first-run'">
       <p class="text-sm font-medium text-fg-1">No sessions in this range</p>
       <p class="max-w-[52ch] text-xs leading-5 text-fg-3 text-pretty">
-        <template v-if="windowText">Agents have not started a session between {{ windowText }}.</template>
-        <template v-else>No session has been recorded for this organization yet.</template>
+        <template v-if="windowText">Agents have not started a session between {{ windowText }}. </template>
         Widen the range, or check Data coverage if you expected traffic.
       </p>
       <div class="mt-2 flex flex-wrap items-center justify-center gap-2">
@@ -99,9 +98,6 @@ const windowText = computed(() => {
 
     <template v-else>
       <p class="text-sm font-medium text-fg-1">No sessions on this page</p>
-      <p class="max-w-[52ch] text-xs leading-5 text-fg-3 text-pretty">
-        This cursor page is empty, but earlier pages may still hold sessions.
-      </p>
       <button type="button" class="ix-button-secondary mt-2 h-8 px-3 text-xs" @click="emit('action', 'first-page')">
         First page
       </button>

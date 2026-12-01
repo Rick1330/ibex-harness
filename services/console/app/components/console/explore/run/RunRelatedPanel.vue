@@ -59,13 +59,6 @@ const rows = computed(() => {
     href: "/evidence?tab=chain",
     where: "Evidence",
   })
-  list.push({
-    key: "trace",
-    label: "trace",
-    value: detail.trace_id.slice(0, 16),
-    href: `/explore/t/${encodeURIComponent(detail.trace_id)}`,
-    where: "Runs in trace",
-  })
   return list
 })
 </script>

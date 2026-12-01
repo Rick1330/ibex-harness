@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
+import { Filter, Flag } from "@lucide/vue"
+import IxFilterPopover from "@/components/ix/IxFilterPopover.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
 import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
+import IxVerdict from "@/components/console/IxVerdict.vue"
 import IxQueryBar from "@/components/ix/IxQueryBar.vue"
 import PreviewStatePanel from "@/components/console/preview/PreviewStatePanel.vue"
 import AnalyticsBreakdownPanel from "./AnalyticsBreakdownPanel.vue"
 import AnalyticsLatencyPanel from "./AnalyticsLatencyPanel.vue"
 import AnalyticsTokensPanel from "./AnalyticsTokensPanel.vue"
 import { useAnalyticsSurface, ANALYTICS_USAGE_CONTRACT } from "@/lib/analytics-content"
-import { analyticsKpis, rangeShortLabel } from "@/lib/analytics-detail"
+import { analyticsKpis } from "@/lib/analytics-detail"
 import {
   ANALYTICS_RANGES,
   ANALYTICS_RANGE_LABELS,
@@ -25,19 +27,9 @@ import type { PreviewState } from "@/lib/preview-state"
 /**
  * The Analytics page (board 44).
  *
- * The fixture is read through `useAnalyticsSurface`; the surface is a design-only
- * preview, so `readLive` throws and the seam renders the labelled fixture.
- *
- * The query bar edits the two choices the URL already carries — `range` and
- * `dimension` — and the local text field narrows the breakdown rows on screen
- * only. It is not written to the URL because `AnalyticsListState` has no query
- * field and the console's query language belongs to the contracts that support
- * server filtering; the panel says "Filtered locally" so the reader is not told
- * otherwise.
- *
- * The KPI row covers the selected range. Both charts cover the last 24 hours,
- * which is what their axes and sub-labels say. The About disclosure names the
- * difference, so the two windows are never read as one number.
+ * One KPI row, two charts side by side and the breakdown table. The board's two
+ * query tokens (range, group) are the page's URL state, so each renders as the
+ * board's token shape and stays operable.
  */
 const props = defineProps<{ state: AnalyticsListState; previewState: PreviewState }>()
 const emit = defineEmits<{ update: [state: AnalyticsListState] }>()
@@ -61,29 +53,13 @@ const effectiveState = computed<PreviewState>(() =>
 
 const rangeOptions = ANALYTICS_RANGES.map((value) => ({ value, label: ANALYTICS_RANGE_LABELS[value] }))
 const dimensionOptions = DIMENSIONS.map((value) => ({ value, label: DIMENSION_LABELS[value] }))
-
-const notes = [
-  {
-    lead: "Nothing here is served.",
-    body: "operator.analytics.usage.v1 is the intended contract. No operator route serves it, so every figure and series is a labelled fixture.",
-  },
-  {
-    lead: "Two windows, each labelled.",
-    body: "The KPI row covers the selected range (7, 14 or 30 days). Both charts plot the last 24 hours, which is what their axes and sub-labels say. Reading a chart as a range total would be wrong.",
-  },
-  {
-    lead: "A projection is not a certified record.",
-    body: "Usage analytics would be derived from ClickHouse-style projections. A projection can show a trend; it cannot certify billing, deletion, or audit completeness.",
-  },
-  {
-    lead: "What the table does not cover.",
-    body: "Only the agent grouping is modelled, and the four rows are the largest agent scopes. The KPI row covers every scope, so the rows do not sum to it. Model and provider groupings are not modelled and say so.",
-  },
-  {
-    lead: "The text filter is local.",
-    body: "The search field narrows the four rows on screen only. It is not written to the URL, because this state has no query field and a copied link would not reproduce it.",
-  },
-]
+const filterFields = computed(() =>
+  (surfaceData.data?.agents ?? []).map((row) => ({
+    group: "Agent",
+    field: `agent:${row.agent}`,
+    label: row.agent,
+  })),
+)
 
 function update(patch: Partial<AnalyticsListState>): void {
   emit("update", { ...props.state, ...patch })
@@ -98,40 +74,39 @@ function onDimension(value: string): void {
   const dimension = (DIMENSIONS as readonly string[]).includes(value) ? (value as Dimension) : "agent"
   update({ dimension })
 }
+
+function onFilterField(field: string): void {
+  const [, value] = field.split(":")
+  if (value) search.value = value
+}
+
+const unavailable = computed(() => surfaceData.status === "unavailable")
+function retry(): void {
+  void surfaceData.refresh()
+}
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-4">
-    <ConsolePageHeader
-      title="Analytics"
-      state="illustrative"
-      :verdict="
-        totals
-          ? `Preview renders ${rangeShortLabel(state.range)} of usage analytics over the modelled agent scopes. The usage contract is not served, so no figure is billing or service-objective evidence.`
-          : 'Preview renders usage analytics. The usage contract is not served, so no figure is billing evidence.'
-      "
-      :contract="`${ANALYTICS_USAGE_CONTRACT} · design only`"
-      scope="Organization · projected usage"
-      :range="`${rangeShortLabel(state.range)} totals · last 24 h charts`"
-      :observed="surfaceData.data?.observedAt"
-      coverage="0% live · illustrative only"
-      :notes="notes"
-    >
-      <div class="text-sm text-fg-3">Where do spend, tokens and latency go over time?</div>
-    </ConsolePageHeader>
+    <header class="flex flex-col gap-1">
+      <h1 class="ix-page-title text-fg-1" tabindex="-1" data-page-title>Analytics</h1>
+      <p class="text-sm text-fg-3">Where do spend, tokens and latency go over time?</p>
+    </header>
 
     <IxQueryBar
       :tokens="[]"
       :text="search"
       label="Filter analytics"
-      placeholder="Filter the breakdown by agent name…"
+      placeholder="Filter…"
       @submit="search = $event"
     >
       <template #actions>
-        <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
-          <span class="text-fg-3">Range</span>
+        <label
+          class="inline-flex h-6 items-stretch overflow-hidden rounded-md border border-line bg-raised font-mono text-xs"
+        >
+          <span class="flex items-center border-r border-line px-1.5 text-fg-3">range</span>
           <select
-            class="cursor-pointer border-0 bg-transparent pr-1 text-xs text-fg-1 outline-none"
+            class="cursor-pointer bg-transparent pr-1.5 pl-2 text-fg-1 outline-none"
             aria-label="Analytics range"
             :value="state.range"
             @change="onRange(($event.target as HTMLSelectElement).value)"
@@ -140,10 +115,12 @@ function onDimension(value: string): void {
           </select>
         </label>
 
-        <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
-          <span class="text-fg-3">Group</span>
+        <label
+          class="inline-flex h-6 items-stretch overflow-hidden rounded-md border border-line bg-raised font-mono text-xs"
+        >
+          <span class="flex items-center border-r border-line px-1.5 text-fg-3">group</span>
           <select
-            class="cursor-pointer border-0 bg-transparent pr-1 text-xs text-fg-1 outline-none"
+            class="cursor-pointer bg-transparent pr-1.5 pl-2 text-fg-1 outline-none"
             aria-label="Group analytics by"
             :value="state.dimension"
             @change="onDimension(($event.target as HTMLSelectElement).value)"
@@ -151,15 +128,50 @@ function onDimension(value: string): void {
             <option v-for="option in dimensionOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
         </label>
+
+        <IxFilterPopover :fields="filterFields" label="Filter analytics by agent" @select="onFilterField">
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex h-6 items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs text-fg-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <Filter :size="13" :stroke-width="1.75" aria-hidden="true" />
+              Filters
+            </button>
+          </template>
+        </IxFilterPopover>
+
+        <button
+          type="button"
+          disabled
+          aria-disabled="true"
+          title="Read-only"
+          class="inline-flex h-6 cursor-not-allowed items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs text-fg-3 opacity-60"
+        >
+          <Flag :size="13" :stroke-width="1.75" aria-hidden="true" />
+          Save view
+        </button>
       </template>
     </IxQueryBar>
 
+    <IxVerdict
+      v-if="unavailable"
+      tone="unavailable"
+      eyebrow="contract failed"
+      title="Could not read analytics"
+      body="Showing nothing rather than old data. Your filters are kept."
+      meta="operator.analytics.usage.v1"
+    >
+      <template #actions><button type="button" class="ix-button-secondary" @click="retry">Retry</button></template>
+    </IxVerdict>
+
     <PreviewStatePanel
+      v-else
       :state="effectiveState"
       surface="Analytics"
       :contract="ANALYTICS_USAGE_CONTRACT"
-      empty-title="No agent matches this view"
-      empty-body="Clear the text filter to show the four modelled agent scopes."
+      empty-title="0 agents match"
+      empty-body="Clear the text filter."
     >
       <template #skeleton>
         <div class="flex min-w-0 flex-col gap-3">
@@ -172,7 +184,7 @@ function onDimension(value: string): void {
         </div>
       </template>
 
-      <div v-if="surfaceData.data" class="flex min-w-0 flex-col gap-4">
+      <template v-if="surfaceData.data">
         <IxKpiRow label="Analytics key figures">
           <IxKpi
             v-for="kpi in kpis"
@@ -181,7 +193,6 @@ function onDimension(value: string): void {
             :value="kpi.value"
             :delta="kpi.delta"
             :delta-tone="kpi.deltaTone"
-            :helper="kpi.helper"
           />
         </IxKpiRow>
 
@@ -192,17 +203,12 @@ function onDimension(value: string): void {
 
         <AnalyticsBreakdownPanel :rows="agents" :dimension="state.dimension" />
 
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <IxNotExposed
-            label="Illustrative fixtures"
-            reason="no operator route is served for this surface yet"
-            source="design only"
-          />
-          <span v-if="search.trim()" class="font-mono text-[0.6875rem] text-fg-3">
-            Filtered locally · {{ agents.length }} of {{ surfaceData.data.agents.length }} agent scopes
-          </span>
-        </div>
-      </div>
+        <IxNotExposed
+          label="Illustrative fixtures"
+          reason="no operator route is served for this surface yet"
+          source="design only"
+        />
+      </template>
     </PreviewStatePanel>
   </div>
 </template>

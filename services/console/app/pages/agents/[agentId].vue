@@ -57,7 +57,7 @@ useHead(() => ({
       tone="unknown"
       eyebrow="Live operator read"
       title="Agent not found"
-      body="This agent does not exist in the current organization, or the operator session cannot see it."
+      body="No record for this id in this organization."
       :meta="agentFailureMeta(read.failure)"
     >
       <template #actions>
@@ -69,7 +69,7 @@ useHead(() => ({
       tone="unavailable"
       eyebrow="Live operator read"
       title="An operator session is required to read this agent"
-      body="Sign in with a session that can read this organization. No fixture record is substituted."
+      body="Sign in to read this organization."
       :meta="agentFailureMeta(read.failure)"
       sign-in
     >
@@ -82,7 +82,7 @@ useHead(() => ({
       tone="unavailable"
       eyebrow="Live operator read"
       title="This session cannot read this agent record"
-      body="The signed-in session lacks the operator.agents.read.v1 grant. Signing in again does not grant it; an owner has to change the role."
+      body="The session lacks the operator.agents.read.v1 grant."
       :meta="agentFailureMeta(read.failure)"
     >
       <template #actions>

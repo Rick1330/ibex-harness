@@ -19,10 +19,10 @@ import type { MemoryCategory, MemoryStatus } from "~~/shared/operator/contracts"
  * in the board's order: **Flags** (all live booleans) and **Confidence** (the
  * board's range bar plus three operable buckets).
  *
- * Below them sit the *request-scoped* controls: the agent selector and the agent
- * and session UUID entry paths the read itself accepts. The linked-status notices
- * say when a URL is limiting the read, and the last line is the honesty note the
- * design asks for: every other control filters the page that was loaded.
+ * Below them sit the *request-scoped* controls the read accepts: the agent
+ * selector and the agent and session UUID entry paths. A linked `status` or
+ * `category` URL is shown as a removable token, so the panel looks like the
+ * board's filter tokens rather than a paragraph.
  */
 const props = defineProps<{
   scope: {
@@ -66,10 +66,6 @@ const linkedCategory = computed(() =>
   props.scope.category === null ? "" : MEMORY_CATEGORY_LABELS[props.scope.category],
 )
 
-const agentHelpId = computed(() =>
-  agentError.value === null ? "memory-agent-id-help" : "memory-agent-id-help memory-agent-id-error",
-)
-
 function readSelect(event: Event): string | null {
   const value = (event.target as HTMLSelectElement).value
   return value === "" ? null : value
@@ -105,14 +101,6 @@ function applySessionId(): void {
 function onFacetToggle(field: string, value: string, selected: boolean): void {
   emit("toggle", field, value, selected)
 }
-
-const activeScopes = computed(
-  () =>
-    (props.scope.status ? 1 : 0) +
-    (props.scope.category ? 1 : 0) +
-    (props.scope.agentId ? 1 : 0) +
-    (props.scope.sessionId ? 1 : 0),
-)
 </script>
 
 <template>
@@ -126,17 +114,36 @@ const activeScopes = computed(
           @toggle="emit('toggle-confidence', $event)"
         />
 
-        <section class="flex flex-col gap-2" aria-labelledby="memory-request-facets">
-          <div class="flex items-center justify-between gap-2">
-            <h3 id="memory-request-facets" class="text-xs font-medium text-fg-3">Narrows the read</h3>
-            <button
-              v-if="facetSelectionCount + activeScopes > 0"
-              type="button"
-              class="text-[0.6875rem] text-fg-3 underline underline-offset-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-              @click="emit('clear')"
+        <section class="flex flex-col gap-2 border-t border-line-subtle pt-3">
+          <div v-if="scope.status || scope.category" class="flex flex-wrap items-center gap-1.5">
+            <span
+              v-if="scope.status"
+              class="inline-flex h-5 items-center gap-1 rounded border border-line bg-raised px-1.5 font-mono text-[0.6875rem] leading-none text-fg-2"
             >
-              Clear
-            </button>
+              status:{{ linkedStatus }}
+              <button
+                type="button"
+                class="inline-flex size-3.5 shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                aria-label="Remove the linked status filter"
+                @click="emit('clear-status')"
+              >
+                <X :size="10" :stroke-width="2" aria-hidden="true" />
+              </button>
+            </span>
+            <span
+              v-if="scope.category"
+              class="inline-flex h-5 items-center gap-1 rounded border border-line bg-raised px-1.5 font-mono text-[0.6875rem] leading-none text-fg-2"
+            >
+              category:{{ linkedCategory }}
+              <button
+                type="button"
+                class="inline-flex size-3.5 shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                aria-label="Remove the linked category filter"
+                @click="emit('clear-category')"
+              >
+                <X :size="10" :stroke-width="2" aria-hidden="true" />
+              </button>
+            </span>
           </div>
 
           <label class="flex min-w-0 flex-col gap-1">
@@ -160,13 +167,10 @@ const activeScopes = computed(
                 autocomplete="off"
                 spellcheck="false"
                 :aria-invalid="agentError !== null"
-                :aria-describedby="agentHelpId"
+                :aria-describedby="agentError !== null ? 'memory-agent-id-error' : undefined"
                 @input="agentError = null"
               >
             </label>
-            <p id="memory-agent-id-help" class="text-[0.625rem] leading-4 text-fg-3">
-              One agents page is listed; paste a full UUID for any other agent.
-            </p>
             <p v-if="agentError" id="memory-agent-id-error" class="text-[0.625rem] leading-4 text-warn" role="alert">
               {{ agentError }}
             </p>
@@ -175,7 +179,7 @@ const activeScopes = computed(
 
           <form class="flex min-w-0 flex-col gap-1" novalidate @submit.prevent="applySessionId">
             <label class="flex min-w-0 flex-col gap-1">
-              <span class="ix-label">Source session ID</span>
+              <span class="ix-label">Source session</span>
               <input
                 v-model="sessionIdInput"
                 type="text"
@@ -188,55 +192,14 @@ const activeScopes = computed(
                 @input="sessionError = null"
               >
             </label>
-            <p class="text-[0.625rem] leading-4 text-fg-3">
-              Narrows the read to memories whose source session is this UUID.
-            </p>
             <p v-if="sessionError" id="memory-session-id-error" class="text-[0.625rem] leading-4 text-warn" role="alert">
               {{ sessionError }}
             </p>
             <button type="submit" class="ix-button-secondary h-8 self-start px-2.5 text-xs">Filter by session</button>
           </form>
 
-          <div
-            v-if="scope.status"
-            class="flex items-start justify-between gap-2 rounded-md border border-line-subtle bg-raised px-2 py-1.5"
-          >
-            <span class="text-[0.6875rem] leading-4 text-fg-2">
-              This link limits the read to <span class="font-medium text-fg-1">{{ linkedStatus }}</span> memories only.
-            </span>
-            <button
-              type="button"
-              class="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-              aria-label="Remove the linked status filter"
-              @click="emit('clear-status')"
-            >
-              <X :size="11" :stroke-width="2" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div
-            v-if="scope.category"
-            class="flex items-start justify-between gap-2 rounded-md border border-line-subtle bg-raised px-2 py-1.5"
-          >
-            <span class="text-[0.6875rem] leading-4 text-fg-2">
-              This link limits the read to <span class="font-medium text-fg-1">{{ linkedCategory }}</span> memories only.
-            </span>
-            <button
-              type="button"
-              class="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-              aria-label="Remove the linked category filter"
-              @click="emit('clear-category')"
-            >
-              <X :size="11" :stroke-width="2" aria-hidden="true" />
-            </button>
-          </div>
-
           <p v-if="viewNote" class="rounded-md border border-dashed border-line-strong px-2 py-1.5 text-[0.6875rem] leading-4 text-fg-3">
             {{ viewNote }}
-          </p>
-
-          <p class="text-[0.6875rem] leading-4 text-fg-3">
-            Category and status narrow the read; the other facets filter the page that was loaded.
           </p>
         </section>
       </div>

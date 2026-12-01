@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import { AlertTriangle, CheckCircle2, LockKeyhole } from "@lucide/vue"
+import { CheckCircle2, LockKeyhole } from "@lucide/vue"
 import {
   LOGIN_FOOTER_LEFT,
   LOGIN_FOOTER_RIGHT,
@@ -26,10 +26,11 @@ import { footerNavigation, safeLoginNext } from "@/lib/navigation"
  *   that trusts the query value.
  * - `?state=` is the dev-only board-08 switch. Accepted values:
  *   `empty`, `invalid`, `forbidden`, `expired`, `rate-limited`, `unavailable`,
- *   `not-connected`, `submitting`; `?state=console` opens the board-10 gallery.
- *   It changes presentation only and is rejected by `parseLoginPreviewState`
- *   when `import.meta.dev` is false. It cannot skip the empty check, the
- *   request, or the BFF's validation. "Exit preview" returns to `/login`.
+ *   `not-connected`, `submitting`. Each renders on this one card, so a state
+ *   needs no second screen. It changes presentation only and is rejected by
+ *   `parseLoginPreviewState` when `import.meta.dev` is false. It cannot skip the
+ *   empty check, the request, or the BFF's validation. "Exit preview" returns
+ *   to `/login`.
  * - A preview that shows a filled field draws a decorative dot overlay; the
  *   input holds no value, so no token is invented or pre-filled.
  */
@@ -91,22 +92,10 @@ const buttonDisabled = computed(
 const describedBy = computed(() =>
   feedback.value ? "operator-pat-help operator-pat-error" : "operator-pat-help",
 )
-const feedbackIcon = computed(() => {
-  const icon = feedback.value?.icon
-  if (icon === "alert") return AlertTriangle
-  if (icon === "check") return CheckCircle2
-  return null
-})
+const feedbackIcon = computed(() => (feedback.value?.icon === "check" ? CheckCircle2 : null))
 // The only notice with an icon is the signed-out check; the return-target
 // notice holds its own lock mark because it renders a mono target beside it.
 const noticeIcon = computed(() => (notice.value ? CheckCircle2 : null))
-
-/**
- * The board gallery (`?state=console`) is a developer-only review surface: it
- * renders the shared in-console components, which no route below them owns yet.
- * It is not one of the state previews, and it is unreachable in a built app.
- */
-const gallery = computed(() => dev && route.query.state === "console")
 
 async function submit(): Promise<void> {
   if (submitting.value) return
@@ -168,10 +157,7 @@ async function submit(): Promise<void> {
         <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <span class="text-[13px] font-medium text-fg-1">{{ chrome.meta.label }}</span>
           <span class="text-[12px] text-fg-3">{{ chrome.meta.note }}</span>
-        </div>
-        <div class="mt-1 flex flex-wrap items-baseline gap-x-3 font-mono text-[10.5px] uppercase tracking-[0.06em] text-fg-3">
-          <span>State preview · ?state={{ previewState }}</span>
-          <NuxtLink to="/login" class="normal-case tracking-normal underline underline-offset-2 hover:text-fg-1">
+          <NuxtLink to="/login" class="text-[12px] underline underline-offset-2 hover:text-fg-1">
             Exit preview
           </NuxtLink>
         </div>
@@ -266,43 +252,6 @@ async function submit(): Promise<void> {
         </form>
       </section>
 
-      <section v-if="gallery" class="mt-10 w-full max-w-5xl" aria-labelledby="auth-gallery-title">
-        <div class="mb-3 flex flex-wrap items-center gap-2">
-          <h2 id="auth-gallery-title" class="text-sm font-semibold text-fg-1">
-            In-console auth states
-          </h2>
-          <IxChip mono dashed>Preview · board 10</IxChip>
-          <span class="text-[12px] text-fg-3">
-            Rendered on the sign-in route for review only; production never reaches this section.
-          </span>
-        </div>
-        <div class="grid gap-3 lg:grid-cols-2">
-          <AuthVerdict :status="401" resource="sessions" contract="operator.sessions.read.v1" />
-          <AuthVerdict :status="403" resource="evidence" contract="operator.evidence.summary.v1" />
-          <div class="flex flex-col gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-[12.5px] text-fg-2">Session expiring</span>
-              <IxProposedChip subject="session expiry" />
-            </div>
-            <AuthSessionBanner state="expiring" :minutes-remaining="14" provisional />
-          </div>
-          <div class="flex flex-col gap-2">
-            <span class="text-[12.5px] text-fg-2">Session ended</span>
-            <AuthSessionBanner state="ended" />
-          </div>
-          <div class="flex flex-col gap-2 lg:col-span-2">
-            <span class="text-[12.5px] text-fg-2">Session expiry, no served contract</span>
-            <AuthSessionBanner state="expiring" />
-          </div>
-          <div class="flex flex-col gap-2">
-            <span class="text-[12.5px] text-fg-2">Read-only role chip</span>
-            <div class="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2">
-              <AuthRoleChip role="owner" />
-              <AuthRoleChip :role="null" />
-            </div>
-          </div>
-        </div>
-      </section>
     </main>
 
     <footer

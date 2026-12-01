@@ -207,7 +207,7 @@ const deltaIcon = computed(() => (delta.value.direction === "up" ? ArrowUp : del
       </section>
 
       <span v-if="provenance.partial > 0" class="sr-only">
-        <TriangleAlert aria-hidden="true" /> Partial provenance affects the fire counts.
+        <TriangleAlert aria-hidden="true" /> Partial provenance.
       </span>
     </div>
   </div>

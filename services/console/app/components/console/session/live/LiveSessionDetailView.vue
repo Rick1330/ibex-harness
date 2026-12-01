@@ -49,20 +49,7 @@ const props = defineProps<{
   loading: boolean
 }>()
 
-const HEADER_NOTES = [
-  {
-    lead: "What this contract does not carry.",
-    body: "Message content, hashes, and provider request ids are not part of this contract and are not shown.",
-  },
-  {
-    lead: "Where the transcript comes from.",
-    body: "The transcript renders the proposed conversation contract (v2-contracts/conversation). No route serves message content, so it is labelled proposed and is never presented as this session's capture.",
-  },
-  {
-    lead: "Delivery is not claimed.",
-    body: "The per-turn capture ratio covers the checkpoint and the run record. Delivery to the projection sinks is organization-wide and has no session dimension here.",
-  },
-]
+const HEADER_NOTES: { lead: string; body: string }[] = []
 
 const hrefs = computed(() => sessionTabHrefs(props.sessionId, props.returnTo))
 const chips = computed(() => (props.session ? sessionHeaderChips(props.session) : []))

@@ -115,12 +115,11 @@ const rowKey = (row: never): string => (row as CaptureRow).key
       class="rounded-lg border border-dashed border-line-strong px-3 py-2 text-xs leading-5 text-fg-3"
       role="note"
     >
-      This read returned the first {{ formatGovernNumber(session.turns.length) }} turns only. The capture ratio above is
-      over the turns that were read, not over the session's whole ledger.
+      First {{ formatGovernNumber(session.turns.length) }} turns read.
     </p>
 
     <div class="grid min-w-0 gap-4 xl:grid-cols-2">
-      <IxPanel title="Delivery chain" sub="organization window · last 7 days">
+      <IxPanel title="Delivery chain">
         <div class="flex flex-wrap items-center gap-1.5">
           <template v-for="(node, index) in DELIVERY_NODES" :key="node.id">
             <IxChip>{{ node.label }}</IxChip>
@@ -128,12 +127,8 @@ const rowKey = (row: never): string => (row as CaptureRow).key
           </template>
         </div>
 
-        <p class="mt-3 text-[0.6875rem] leading-4 text-fg-3">
-          The chain is the documented delivery path. This console can read the organization's delivery counts and the
-          session's fence, but not the hop a single session took.
-        </p>
         <IxNotExposed
-          class="mt-2"
+          class="mt-3"
           label="Per-session delivery state"
           reason="the delivery counters are organization-wide and carry no session dimension"
           source="operator.evidence.summary.v1"
@@ -144,11 +139,9 @@ const rowKey = (row: never): string => (row as CaptureRow).key
           <div class="h-6 motion-safe:animate-pulse rounded bg-raised" />
           <div class="h-6 motion-safe:animate-pulse rounded bg-raised" />
         </div>
-        <IxKv v-else-if="summary" class="mt-3" :items="deliveryItems" label="Organization delivery counts" />
+        <IxKv v-else-if="summary" class="mt-3" :items="deliveryItems" label="Delivery counts" />
         <div v-else class="mt-3 flex flex-col gap-2 rounded-lg border border-dashed border-line-strong px-3 py-2">
-          <p class="text-xs leading-5 text-fg-2">
-            The organization delivery read did not return. The session verdict above does not depend on it.
-          </p>
+          <p class="text-xs leading-5 text-fg-2">Delivery counts unavailable</p>
           <p class="font-mono text-[0.6875rem] text-fg-3">{{ summaryMeta }}</p>
           <button type="button" class="ix-button-secondary h-7 w-fit px-2.5 text-xs" @click="summaryState.refresh()">
             Retry
@@ -156,8 +149,8 @@ const rowKey = (row: never): string => (row as CaptureRow).key
         </div>
       </IxPanel>
 
-      <IxPanel title="Retention" sub="organization window · last 7 days">
-        <IxKv v-if="summary" :items="retentionItems" label="Retention and policy" />
+      <IxPanel title="Retention">
+        <IxKv v-if="summary" :items="retentionItems" label="Retention" />
         <div v-else-if="summaryLoading" class="flex flex-col gap-1.5" aria-hidden="true">
           <div class="h-6 motion-safe:animate-pulse rounded bg-raised" />
           <div class="h-6 motion-safe:animate-pulse rounded bg-raised" />
@@ -184,7 +177,7 @@ const rowKey = (row: never): string => (row as CaptureRow).key
       <IxDataTable
         :columns="columns"
         :rows="rows"
-        label="Per-turn capture, one row per recorded turn"
+        label="Per-turn capture"
         :row-key="rowKey"
       >
         <template #cell-turn="{ row }">

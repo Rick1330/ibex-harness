@@ -42,9 +42,6 @@ const count = computed(() => props.modelValue.length)
       </button>
     </PopoverTrigger>
     <PopoverContent align="end" :side-offset="6" class="z-50 w-64 rounded-lg border border-line bg-overlay p-1.5 shadow-lg">
-      <p class="px-2 py-1 text-[0.6875rem] leading-4 text-fg-3">
-        These columns are not in operator.trace-list.v1. Shown as a column, they render the not-exposed marker.
-      </p>
       <button
         v-for="column in EXPLORE_NOT_EXPOSED_COLUMNS"
         :key="column.key"

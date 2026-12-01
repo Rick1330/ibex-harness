@@ -35,10 +35,10 @@ const audit = computed(() => (memory.value ? memoryAudit(memory.value) : []))
 
 <template>
   <div v-if="memory && verdict" class="flex min-w-0 flex-col gap-4">
-    <IxVerdict :tone="verdict.tone" :title="verdict.title" :body="verdict.body" :meta="verdict.meta" eyebrow="Memory record" />
+    <IxVerdict :tone="verdict.tone" :title="verdict.title" :body="verdict.body" :meta="verdict.meta" />
 
     <div class="grid min-w-0 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-      <IxPanel title="Write evidence" sub="operator.memories.read.v1">
+      <IxPanel title="Write evidence">
         <IxKv :items="write" label="Write evidence" />
         <div class="mt-3 flex flex-col gap-1.5">
           <IxNotExposed
@@ -49,12 +49,9 @@ const audit = computed(() => (memory.value ? memoryAudit(memory.value) : []))
             :source="item.source"
           />
         </div>
-        <p class="mt-3 text-[0.6875rem] leading-4 text-fg-3">
-          Delivery to the projection stores is organization-wide and has no memory dimension here, so it is not claimed.
-        </p>
       </IxPanel>
 
-      <IxPanel title="Retention and erasure" sub="operator.memories.read.v1">
+      <IxPanel title="Retention and erasure">
         <IxKv :items="retention" label="Retention and erasure" />
         <div class="mt-3 flex flex-col gap-1.5">
           <IxNotExposed
@@ -65,13 +62,9 @@ const audit = computed(() => (memory.value ? memoryAudit(memory.value) : []))
             :source="item.source"
           />
         </div>
-        <p class="mt-3 text-[0.6875rem] leading-4 text-fg-3">
-          The expiry timestamp is served; the subject and any erasure request are not. A record with no expiry has no
-          declared retention end on this read.
-        </p>
       </IxPanel>
 
-      <IxPanel title="Audit" sub="operator.memories.read.v1">
+      <IxPanel title="Audit">
         <IxKv :items="audit" label="Audit" />
         <div class="mt-3 flex flex-col gap-1.5">
           <IxNotExposed
@@ -93,9 +86,5 @@ const audit = computed(() => (memory.value ? memoryAudit(memory.value) : []))
       </IxPanel>
     </div>
 
-    <p class="text-[0.6875rem] leading-4 text-fg-3">
-      This verdict covers the memory record only. Content reveals, exports and the policy at write have no served route,
-      so the tab names them instead of inferring an audit state.
-    </p>
   </div>
 </template>

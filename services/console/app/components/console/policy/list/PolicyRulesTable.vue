@@ -174,7 +174,7 @@ const total = computed(() => props.rows.length)
     </div>
 
     <footer class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-subtle px-3 py-1.5 text-[0.6875rem] leading-4 text-fg-3">
-      <span>{{ total }} rules in this snapshot. Runtime precedence between rules is not reported yet.</span>
+      <span>{{ total }} rules in this snapshot.</span>
       <span class="ml-auto font-mono">{{ snapshotId }}</span>
     </footer>
   </div>

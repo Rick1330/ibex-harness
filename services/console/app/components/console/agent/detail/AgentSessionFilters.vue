@@ -63,7 +63,7 @@ function onFacetToggle(field: string, value: string, selected: boolean): void {
 
         <AgentNotExposedNote
           label="Directive version"
-          reason="the session read carries a directive id, not a version"
+          reason="not in this read"
           source="operator.directives.read.v1"
         />
         <AgentNotExposedNote
@@ -72,27 +72,20 @@ function onFacetToggle(field: string, value: string, selected: boolean): void {
           source="operator.sessions.read.v1"
         />
 
-        <div
+        <span
           v-if="status"
-          class="flex items-start justify-between gap-2 rounded-md border border-line-subtle bg-raised px-2 py-1.5"
+          class="inline-flex h-5 w-fit items-center gap-1 rounded border border-line bg-raised px-1.5 font-mono text-[0.6875rem] leading-none text-fg-2"
         >
-          <span class="text-[0.6875rem] leading-4 text-fg-2">
-            This link limits the read to <span class="font-medium text-fg-1">{{ linkedStatus }}</span> sessions only.
-          </span>
+          status:{{ linkedStatus }}
           <button
             type="button"
-            class="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            class="inline-flex size-3.5 shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
             aria-label="Remove the linked outcome filter"
             @click="emit('clear-status')"
           >
-            <X :size="11" :stroke-width="2" aria-hidden="true" />
+            <X :size="10" :stroke-width="2" aria-hidden="true" />
           </button>
-        </div>
-
-        <p class="text-[0.6875rem] leading-4 text-fg-3">
-          Status narrows the read; the other facets filter the page that was loaded. {{ facetSelectionCount }} clause(s) in
-          this view.
-        </p>
+        </span>
       </div>
     </IxFacetPanel>
   </aside>
