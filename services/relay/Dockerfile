@@ -33,7 +33,7 @@ FROM alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec7
 # Same base digest as services/proxy, so the same base-image fixes apply
 # (CVE-2026-14456 openssl, CVE-2026-85091 zlib, CVE-2026-107891 musl). The image
 # scan gate blocks CRITICAL/HIGH, so these are applied here rather than inherited.
-RUN apk upgrade --no-cache libcrypto3 libssl3 zlib musl musl-utils \
+RUN apk upgrade --no-cache \
   && adduser -D -H -u 10001 ibex
 USER 10001:10001
 COPY --from=build /out/relay /usr/local/bin/relay
