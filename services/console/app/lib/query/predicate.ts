@@ -50,8 +50,25 @@ function presence(value: unknown): boolean {
 }
 
 function wildcardToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, String.raw`\$&`).replaceAll("*", ".*")
   return new RegExp(`^${escaped}$`, "i")
+}
+
+/**
+ * The text a row value contributes to matching: the value itself for a string,
+ * its JSON form for a record, and its own string form for a primitive. Written
+ * as explicit branches so no non-string is coerced by `String()`, which is how
+ * a record would silently become `[object Object]`.
+ */
+function searchableText(value: unknown): string {
+  if (typeof value === "string") return value
+  if (typeof value === "object") return JSON.stringify(value)
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return value.toString()
+  }
+  if (typeof value === "symbol") return value.toString()
+  if (typeof value === "function") return Function.prototype.toString.call(value)
+  return ""
 }
 
 function textMatches(candidate: unknown, value: string, wildcard: boolean): boolean {
@@ -59,7 +76,7 @@ function textMatches(candidate: unknown, value: string, wildcard: boolean): bool
     return candidate.some((entry) => textMatches(entry, value, wildcard))
   }
   if (candidate === null || candidate === undefined) return false
-  const text = typeof candidate === "object" ? JSON.stringify(candidate) : String(candidate)
+  const text = searchableText(candidate)
   if (wildcard) return wildcardToRegExp(value).test(text)
   return text.toLowerCase().includes(value.toLowerCase())
 }

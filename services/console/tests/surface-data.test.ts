@@ -82,6 +82,26 @@ describe("surface seam", () => {
     expect(result.error).toBe("The read failed without a message.")
   })
 
+  it("uses a thrown string as the reason", async () => {
+    const result = await resolve("overview", {
+      readLive: async () => {
+        throw "upstream timed out"
+      },
+    })
+    expect(result.error).toBe("upstream timed out")
+  })
+
+  it("falls back for a thrown value that carries no message at all", async () => {
+    // A rejected promise can carry anything. A plain object has no message
+    // protocol, so it must not be coerced into `[object Object]`.
+    const result = await resolve("overview", {
+      readLive: async () => {
+        throw { reason: "upstream timed out" }
+      },
+    })
+    expect(result.error).toBe("The read failed without a message.")
+  })
+
   it("accepts a fixture factory so the fixture is only built when used", async () => {
     const factory = vi.fn(() => fixture)
     const result = await resolve("policies", { fixture: factory })

@@ -1,7 +1,13 @@
 import {
+  clausesForValues,
   createPredicate,
+  emptyRangeReason,
+  groupingReason,
   queryStateFromSearchParams,
   queryStateToSearchParams,
+  rangePresetReason,
+  sortReason,
+  timestampReason,
   type PredicateOptions,
   type QueryClause,
   type QuerySort,
@@ -266,40 +272,61 @@ function toSearchParams(query: Record<string, unknown>): URLSearchParams {
 const KNOWN_KEYS = new Set<string>([...LIVE_KEYS, ...QUERY_KEYS])
 const KNOWN_SORT = new Set<string>(DIRECTIVE_SORT_FIELDS)
 const KNOWN_GROUP = new Set<string>(DIRECTIVE_GROUP_FIELDS)
+const KNOWN_STATE = new Set<string>(["all", ...STATE_VALUES])
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function unknownFieldReason(params: URLSearchParams): string | null {
+  for (const key of params.keys()) {
+    if (!KNOWN_KEYS.has(key)) return `unknown field “${key}”`
+  }
+  return null
+}
+
+function stateReason(params: URLSearchParams): string | null {
+  const state = params.get("state")
+  if (state !== null && !KNOWN_STATE.has(state)) return `unknown state “${state}”`
+  return null
+}
+
+function agentReason(params: URLSearchParams): string | null {
+  const agentId = params.get("agent_id")
+  if (agentId !== null && !UUID_RE.test(agentId)) return "agent_id is not a UUID"
+  return null
+}
+
+function limitReason(params: URLSearchParams): string | null {
+  const limit = params.get("limit")
+  if (limit !== null && !/^\d+$/.test(limit)) return "limit is not a number"
+  return null
+}
+
+function viewReason(params: URLSearchParams): string | null {
+  const view = params.get("view")
+  if (view !== null && !savedViewById(view)) return `unknown view “${view}”`
+  return null
+}
+
+/** Every check, in the order the page evaluates them. */
+const URL_CHECKS: ((params: URLSearchParams) => string | null)[] = [
+  unknownFieldReason,
+  stateReason,
+  agentReason,
+  limitReason,
+  (params) => rangePresetReason(params, DIRECTIVE_RANGE_PRESETS),
+  timestampReason,
+  emptyRangeReason,
+  (params) => groupingReason(params, KNOWN_GROUP),
+  (params) => sortReason(params, KNOWN_SORT),
+  viewReason,
+]
 
 /** Why a hand-edited link is not a state this page can reproduce, or null. */
 export function unacceptableDirectiveReason(query: Record<string, unknown>): string | null {
   const params = toSearchParams(query)
-  for (const key of params.keys()) {
-    if (!KNOWN_KEYS.has(key)) return `unknown field “${key}”`
+  for (const check of URL_CHECKS) {
+    const reason = check(params)
+    if (reason !== null) return reason
   }
-  const state = params.get("state")
-  if (state !== null && !(["all", ...STATE_VALUES] as string[]).includes(state)) {
-    return `unknown state “${state}”`
-  }
-  const agentId = params.get("agent_id")
-  if (agentId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
-    return "agent_id is not a UUID"
-  }
-  const limit = params.get("limit")
-  if (limit !== null && !/^\d+$/.test(limit)) return "limit is not a number"
-  const range = params.get("range")
-  if (range !== null && range !== "custom" && !(DIRECTIVE_RANGE_PRESETS as readonly string[]).includes(range)) {
-    return `unknown range “${range}”`
-  }
-  for (const key of ["from", "to"]) {
-    const value = params.get(key)
-    if (value !== null && !Number.isFinite(Date.parse(value))) return `“${key}” is not a timestamp`
-  }
-  const from = params.get("from")
-  const to = params.get("to")
-  if (from !== null && to !== null && Date.parse(from) >= Date.parse(to)) return "the range is empty"
-  const group = params.get("group")
-  if (group !== null && !KNOWN_GROUP.has(group)) return `unknown grouping “${group}”`
-  const sort = params.get("sort")
-  if (sort !== null && !KNOWN_SORT.has(sort.replace(/^-/, ""))) return `unknown sort “${sort}”`
-  const view = params.get("view")
-  if (view !== null && !savedViewById(view)) return `unknown view “${view}”`
   return null
 }
 
@@ -416,14 +443,7 @@ function clauseField(clause: QueryClause): string {
 /** Replace every positive clause for `field` with the value list (empty clears). */
 export function setFieldValues(state: QueryState, field: string, values: string[]): QueryState {
   const kept = state.clauses.filter((clause) => clauseField(clause) !== field || clause.negated)
-  const unique = [...new Set(values)]
-  const added: QueryClause[] =
-    unique.length === 0
-      ? []
-      : unique.length === 1
-        ? [{ type: "filter", field, value: unique[0]!, wildcard: unique[0]!.includes("*"), negated: false }]
-        : [{ type: "any", field, values: unique, negated: false }]
-  return { ...state, clauses: [...kept, ...added], view: null }
+  return { ...state, clauses: [...kept, ...clausesForValues(field, values)], view: null }
 }
 
 export function facetSelection(state: QueryState, field: string): string[] {

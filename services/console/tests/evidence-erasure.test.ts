@@ -88,6 +88,29 @@ describe("erasure receipt steps", () => {
     expect(rows[0]?.proof).toEqual({ kind: "contract", contract: "operator.evidence.deletions.v1" })
   })
 
+  it("states the seal in the store's own plural", () => {
+    // The sentence moved into named helpers when the ternary chain was split;
+    // its singular and plural forms are reader-facing, so both are pinned.
+    const single = findErasureJob(
+      deletions([{ store: "postgres", status: "verified", verified_absent_at: "2026-11-20T09:02:20Z" }]),
+      JOB_ID,
+    )
+    expect(receiptRows({ job: single, detail: null, jobId: JOB_ID }).at(-1)?.detail).toBe(
+      "every one of 1 deployed store reported the subject absent",
+    )
+
+    const pair = findErasureJob(
+      deletions([
+        { store: "postgres", status: "verified", verified_absent_at: "2026-11-20T09:02:20Z" },
+        { store: "redis", status: "verified", verified_absent_at: "2026-11-20T09:02:21Z" },
+      ]),
+      JOB_ID,
+    )
+    expect(receiptRows({ job: pair, detail: null, jobId: JOB_ID }).at(-1)?.detail).toBe(
+      "every one of 2 deployed stores reported the subject absent",
+    )
+  })
+
   it("waits on a store that has not answered", () => {
     const job = findErasureJob(
       deletions([

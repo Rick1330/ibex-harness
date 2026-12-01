@@ -17,6 +17,14 @@ export type {
 } from "./types"
 export { EMPTY_QUERY_STATE } from "./types"
 export { parseQuery, serialiseClause, serialiseQuery, toTokens } from "./parse"
+export { clausesForValues } from "./clauses"
+export {
+  emptyRangeReason,
+  groupingReason,
+  rangePresetReason,
+  sortReason,
+  timestampReason,
+} from "./url-checks"
 export type { PredicateOptions, QueryFieldKind } from "./predicate"
 export { createPredicate } from "./predicate"
 export {

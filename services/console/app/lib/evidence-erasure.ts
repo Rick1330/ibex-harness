@@ -95,8 +95,10 @@ export function findErasureJob(deletions: OperatorEvidenceDeletions | null, jobI
   return deletions.jobs.find((job) => job.id === jobId) ?? null
 }
 
-export function receiptStoreStatus(job: ErasureJob | null): { verified: number; pending: number; failed: number; notApplicable: number } {
-  const counts = { verified: 0, pending: 0, failed: 0, notApplicable: 0 }
+export type StoreReceiptCounts = { verified: number; pending: number; failed: number; notApplicable: number }
+
+export function receiptStoreStatus(job: ErasureJob | null): StoreReceiptCounts {
+  const counts: StoreReceiptCounts = { verified: 0, pending: 0, failed: 0, notApplicable: 0 }
   for (const receipt of job?.receipts ?? []) {
     if (receipt.status === "verified") counts.verified += 1
     else if (receipt.status === "pending") counts.pending += 1
@@ -106,23 +108,70 @@ export function receiptStoreStatus(job: ErasureJob | null): { verified: number; 
   return counts
 }
 
-function storeRow(job: ErasureJob, store: DeletionStore, status: ReceiptStatus, at: string | null): ReceiptRow {
+/** What a receipt state means, after the store's own action. */
+const RECEIPT_STATE_DETAIL: Record<ReceiptStatus, string> = {
+  verified: "the store reported the subject absent",
+  failed: "the store did not confirm; the receipt is not sealed",
+  pending: "the store has not answered yet",
+  not_applicable: "this deployment does not run this store",
+}
+
+function storeRow(store: DeletionStore, status: ReceiptStatus, at: string | null): ReceiptRow {
   const action = ERASURE_STORE_ACTIONS[store]
   const state = RECEIPT_STATE_LABELS[status]
-  const detail =
-    status === "verified"
-      ? `${action} · the store reported the subject absent`
-      : status === "failed"
-        ? `${action} · the store did not confirm; the receipt is not sealed`
-        : status === "pending"
-          ? `${action} · the store has not answered yet`
-          : `${action} · this deployment does not run this store`
   return {
     id: `store-${store}`,
     label: `${ERASURE_STORE_LABELS[store]} · ${state}`,
-    detail,
+    detail: `${action} · ${RECEIPT_STATE_DETAIL[status]}`,
     at,
-    tone: status === "verified" ? "ok" : status === "failed" ? "crit" : status === "pending" ? "warn" : "neutral",
+    tone: RECEIPT_STATE_TONE[status],
+    proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
+  }
+}
+
+/** The request itself: the job row, or the proposed detail when it is served. */
+function requestRow(job: ErasureJob, detail: ProposedErasureDetail | null): ReceiptRow {
+  return {
+    id: "request",
+    label: "Request received",
+    detail: detail
+      ? `${detail.subject} · ${detail.requested_by}`
+      : "the job row records the request; no subject identifier is served",
+    at: job.created_at,
+    tone: "ok",
+    proof: detail
+      ? { kind: "proposed", contract: PROPOSED_ERASURE_DETAIL_CONTRACT }
+      : { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
+  }
+}
+
+function storesAgree(deployed: number): string {
+  return `${formatGovernNumber(deployed)} deployed ${deployed === 1 ? "store" : "stores"}`
+}
+
+/** The seal's sentence while the receipt is open: a failure outranks a wait. */
+function openSealDetail(counts: StoreReceiptCounts): string {
+  if (counts.failed > 0) {
+    return `${formatGovernNumber(counts.failed)} ${counts.failed === 1 ? "store has" : "stores have"} not confirmed; the receipt stays open`
+  }
+  return `waiting for ${formatGovernNumber(counts.pending)} ${counts.pending === 1 ? "store" : "stores"}`
+}
+
+function sealTone(counts: StoreReceiptCounts, sealed: boolean): ReceiptRow["tone"] {
+  if (sealed) return "ok"
+  if (counts.failed > 0) return "crit"
+  return "warn"
+}
+
+function sealRow(job: ErasureJob, counts: StoreReceiptCounts, sealed: boolean, deployed: number): ReceiptRow {
+  return {
+    id: "seal",
+    label: "Receipt sealed",
+    detail: sealed
+      ? `every one of ${storesAgree(deployed)} reported the subject absent`
+      : openSealDetail(counts),
+    at: job.finished_at,
+    tone: sealTone(counts, sealed),
     proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
   }
 }
@@ -142,42 +191,16 @@ export function receiptRows(input: {
 }): ReceiptRow[] {
   const { job, detail } = input
   if (!job) return []
+
   const counts = receiptStoreStatus(job)
   const deployed = counts.verified + counts.pending + counts.failed
   const sealed = deployed > 0 && counts.verified === deployed
 
-  const rows: ReceiptRow[] = [
-    {
-      id: "request",
-      label: "Request received",
-      detail: detail
-        ? `${detail.subject} · ${detail.requested_by}`
-        : "the job row records the request; no subject identifier is served",
-      at: job.created_at,
-      tone: "ok",
-      proof: detail
-        ? { kind: "proposed", contract: PROPOSED_ERASURE_DETAIL_CONTRACT }
-        : { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
-    },
-  ]
-
+  const rows: ReceiptRow[] = [requestRow(job, detail)]
   for (const receipt of job.receipts) {
-    rows.push(storeRow(job, receipt.store, receipt.status, receipt.verified_absent_at))
+    rows.push(storeRow(receipt.store, receipt.status, receipt.verified_absent_at))
   }
-
-  rows.push({
-    id: "seal",
-    label: "Receipt sealed",
-    detail: sealed
-      ? `every one of ${formatGovernNumber(deployed)} deployed ${deployed === 1 ? "store" : "stores"} reported the subject absent`
-      : counts.failed > 0
-        ? `${formatGovernNumber(counts.failed)} ${counts.failed === 1 ? "store has" : "stores have"} not confirmed; the receipt stays open`
-        : `waiting for ${formatGovernNumber(counts.pending)} ${counts.pending === 1 ? "store" : "stores"}`,
-    at: job.finished_at,
-    tone: sealed ? "ok" : counts.failed > 0 ? "crit" : "warn",
-    proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
-  })
-
+  rows.push(sealRow(job, counts, sealed, deployed))
   return rows
 }
 
@@ -196,12 +219,18 @@ export function receiptScopeRows(detail: ProposedErasureDetail | null): ReceiptS
     { label: "Sessions", value: value((entry) => entry.session_count), contract },
     { label: "Memories", value: value((entry) => entry.memory_count), contract },
     { label: "Vectors", value: value((entry) => entry.vector_count), contract },
-    {
-      label: "Analytics rows",
-      value: detail ? (detail.analytics_rows_pending === null ? "not recorded" : `${formatGovernNumber(detail.analytics_rows_pending)} pending`) : null,
-      contract,
-    },
+    { label: "Analytics rows", value: analyticsRowsValue(detail), contract },
   ]
+}
+
+/**
+ * The analytics loss is recorded separately from the counts: a null is the
+ * contract saying "not recorded", which is not the same as zero.
+ */
+function analyticsRowsValue(detail: ProposedErasureDetail | null): string | null {
+  if (!detail) return null
+  if (detail.analytics_rows_pending === null) return "not recorded"
+  return `${formatGovernNumber(detail.analytics_rows_pending)} pending`
 }
 
 export type ReceiptFenceRow = {
@@ -224,20 +253,22 @@ export function receiptFenceRows(input: {
   const { deletions, detail } = input
   const rows: ReceiptFenceRow[] = []
   if (deletions) {
-    rows.push({
-      label: "Audit continuity",
-      value: deletions.audit.continuity_ok
-        ? `intact · seq ${deletions.audit.first_seq ?? "?"}–${deletions.audit.last_seq ?? "?"}`
-        : `broken at seq ${deletions.audit.broken_at_seq ?? "unknown"}`,
-      tone: deletions.audit.continuity_ok ? "ok" : "crit",
-      proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
-    })
-    rows.push({
-      label: "Ledger head",
-      value: deletions.audit.last_row_hash ?? "no head hash recorded",
-      tone: deletions.audit.last_row_hash ? "default" : "muted",
-      proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
-    })
+    rows.push(
+      {
+        label: "Audit continuity",
+        value: deletions.audit.continuity_ok
+          ? `intact · seq ${deletions.audit.first_seq ?? "?"}–${deletions.audit.last_seq ?? "?"}`
+          : `broken at seq ${deletions.audit.broken_at_seq ?? "unknown"}`,
+        tone: deletions.audit.continuity_ok ? "ok" : "crit",
+        proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
+      },
+      {
+        label: "Ledger head",
+        value: deletions.audit.last_row_hash ?? "no head hash recorded",
+        tone: deletions.audit.last_row_hash ? "default" : "muted",
+        proof: { kind: "contract", contract: EVIDENCE_DELETIONS_CONTRACT },
+      },
+    )
   }
   rows.push(
     detail?.fence_version

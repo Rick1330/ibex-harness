@@ -20,6 +20,28 @@ import { useBreakpoint } from "@/composables/useBreakpoint"
  * The grid semantics, the roving tabindex, `aria-selected`, `j`/`k`/`Enter`/`Esc`
  * and the 2px tone edge are identical in both shapes, because they are the same
  * list: only the shape changes.
+ *
+ * Why both shapes are an ARIA grid rather than a native element, including the
+ * card shape that has no `<table>`:
+ *
+ * - A row is a selectable member of a composite widget: `aria-selected` gives
+ *   the selection a name and the roving tabindex gives the list one tab stop.
+ *   Those attributes exist on `row`/`gridcell`/`option`, not on `li`, and a
+ *   `<ul>`/`<li>` list cannot carry `aria-rowcount`/`aria-rowindex` either, so
+ *   "use a list instead" would drop announced state rather than add any.
+ * - The card shape cannot be a `<table>`: making `tr`/`td` into a stacked card
+ *   needs `display: flex`/`block` on table elements, which removes the table
+ *   semantics from the accessibility tree, so the "native" element would be an
+ *   empty gesture with worse semantics than the grid it replaced.
+ * - The grid is a read-only list of records, not a spreadsheet: it has a single
+ *   tab stop (`tabindex` 0 on the active row), `j`/`k` and the arrow keys move
+ *   that tab stop, `Enter` opens and `Esc` clears. That is the WAI-ARIA grid
+ *   pattern applied to records, and axe reports no violation for it.
+ *
+ * Pointer handlers on a row or card (`click` selects, `dblclick` opens) have
+ * their keyboard equivalent on the container that owns the same state: the
+ * `keydown` handler below maps `j`/`k`/`ArrowDown`/`ArrowUp` to
+ * `focusRow` → `select` and `Enter` to `open`, so no action is pointer-only.
  */
 export type IxTableColumn<T> = {
   key: string
@@ -87,7 +109,8 @@ const root = ref<HTMLElement | null>(null)
 const keys = computed(() => props.rows.map((row, index) => props.rowKey(row as never, index)))
 const activeIndex = computed(() => {
   const index = props.selectedKey ? keys.value.indexOf(props.selectedKey) : -1
-  return index === -1 ? (props.rows.length > 0 ? 0 : -1) : index
+  if (index !== -1) return index
+  return props.rows.length > 0 ? 0 : -1
 })
 
 const titleColumn = computed<IxTableColumn<never> | undefined>(

@@ -440,6 +440,20 @@ function decodeSegment(segment: string): string {
 }
 
 /**
+ * Drop trailing slashes in one pass.
+ *
+ * The breadcrumb is built from the address bar, so this runs on arbitrary
+ * input. The regular expression it replaces (`\/+$`) backtracked once per slash
+ * for a path with no trailing slash, which is quadratic in a path made of
+ * slashes — a bounded scan of the tail is linear and cannot be steered.
+ */
+function withoutTrailingSlashes(path: string): string {
+  let end = path.length
+  while (end > 0 && path[end - 1] === "/") end -= 1
+  return path.slice(0, end)
+}
+
+/**
  * `Group › [Surface ›] Page [› Object] [› Tab]` (design spec §4).
  *
  * The page crumb is the deepest static route: the surface itself, or the
@@ -450,7 +464,7 @@ function decodeSegment(segment: string): string {
  * unknown shape keeps the surface crumb rather than inventing a group.
  */
 export function breadcrumbFor(path: string): Breadcrumb {
-  const clean = path.replace(/\/+$/, "") || "/"
+  const clean = withoutTrailingSlashes(path) || "/"
 
   const ownItem = allShellNavigationItems
     .filter((item) => (item.to === "/" ? clean === "/" : clean === item.to || clean.startsWith(`${item.to}/`)))
@@ -491,11 +505,12 @@ export function breadcrumbFor(path: string): Breadcrumb {
     return { group, parent: null, label: item.label, object: decodeSegment(section), objectIsId: true, tab: null }
   }
 
+  const record = rest.at(-1)
   return {
     group,
     parent: item.label,
     label: sectionLabel,
-    object: rest.length > 1 ? decodeSegment(rest[rest.length - 1] as string) : null,
+    object: rest.length > 1 && record !== undefined ? decodeSegment(record) : null,
     objectIsId: true,
     tab: null,
   }

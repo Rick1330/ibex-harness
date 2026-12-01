@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest"
 /**
  * Token contrast gate.
  *
- * Board 93 (`docs/design-v2/reference/93-A11y.html`) publishes contrast ratios
+ * Board 93 (`engineering/console-v2/reference/93-A11y.html`) publishes contrast ratios
  * "computed from the real tokens". This test recomputes them from
  * `app/assets/css/main.css` instead of trusting the board, so the palette cannot
  * drift away from the published accessibility claim without failing here.

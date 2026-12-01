@@ -76,10 +76,22 @@ function readFixture<T>(fixture: T | (() => T)): T {
   return typeof fixture === "function" ? (fixture as () => T)() : fixture
 }
 
+/**
+ * The reader-facing reason a read failed.
+ *
+ * Only values that carry a message are used: an `Error`, a thrown string, or a
+ * thrown primitive. Anything else — an object with no message protocol — falls
+ * back to the standard sentence rather than being coerced into `[object
+ * Object]`, which names nothing a reader can act on.
+ */
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message.trim() || "The read failed without a message."
-  const text = String(error ?? "").trim()
-  return text || "The read failed without a message."
+  const fallback = "The read failed without a message."
+  if (error instanceof Error) return error.message.trim() || fallback
+  if (typeof error === "string") return error.trim() || fallback
+  if (typeof error === "number" || typeof error === "boolean" || typeof error === "bigint") {
+    return error.toString().trim() || fallback
+  }
+  return fallback
 }
 
 /**

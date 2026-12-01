@@ -46,43 +46,117 @@ function needsQuoting(value: string): boolean {
   return value === "" || /[\s"()]/.test(value)
 }
 
+/** A backslash and a quote, for the one place a value is re-escaped. */
+const ESCAPED_QUOTE = String.raw`\"`
+
 function quoteIfNeeded(value: string): string {
-  return needsQuoting(value) ? `"${value.replaceAll('"', '\\"')}"` : value
+  return needsQuoting(value) ? `"${value.replaceAll('"', ESCAPED_QUOTE)}"` : value
+}
+
+function isSpace(character: string | undefined): boolean {
+  return character !== undefined && /\s/.test(character)
+}
+
+/** The clause scanner's state: one transition per character. */
+type ClauseScan = {
+  clauses: string[]
+  current: string
+  quote: boolean
+  depth: number
 }
 
 /** Split a query into clauses on whitespace, respecting quotes and parentheses. */
 function splitClauses(input: string): { clauses: string[]; errors: QueryError[] } {
-  const clauses: string[] = []
-  const errors: QueryError[] = []
-  let current = ""
-  let quote = false
-  let depth = 0
+  const scan: ClauseScan = { clauses: [], current: "", quote: false, depth: 0 }
+  for (const character of input) stepClause(scan, character)
+  if (scan.current) scan.clauses.push(scan.current)
 
-  for (const character of input) {
-    if (character === '"') {
-      quote = !quote
-      current += character
+  const errors: QueryError[] = []
+  if (scan.depth < 0) errors.push({ raw: input.trim(), reason: "Unbalanced parentheses" })
+
+  return { clauses: scan.clauses, errors }
+}
+
+/**
+ * One character of the scanner, in the grammar's order: a quote toggles quoting,
+ * parentheses move the group depth only outside a quote, and whitespace
+ * separates clauses only between groups.
+ */
+function stepClause(scan: ClauseScan, character: string): void {
+  if (character === '"') {
+    scan.quote = !scan.quote
+    scan.current += character
+    return
+  }
+  if (scan.quote) {
+    scan.current += character
+    return
+  }
+  if (character === "(") scan.depth += 1
+  else if (character === ")") scan.depth -= 1
+  else if (scan.depth === 0 && isSpace(character)) {
+    if (scan.current) scan.clauses.push(scan.current)
+    scan.current = ""
+    return
+  }
+  scan.current += character
+}
+
+/**
+ * Split a group's inner text on the `OR` keyword.
+ *
+ * This runs on the raw query string, so it scans once and never backtracks. The
+ * regular expression it replaces (`\s+OR\s+`, case-insensitive) was quadratic on
+ * a long run of whitespace: every start position inside the run re-scanned the
+ * remainder of the run before failing, which made the parser a denial-of-service
+ * surface. Here a whitespace run is measured once (`skipSpaces`), the `OR` test
+ * runs once against its end, and the cursor either jumps past the separator or
+ * past the whole run, so the split is linear in the input.
+ */
+function splitOnOr(inner: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  let cursor = 0
+
+  while (cursor < inner.length) {
+    if (!isSpace(inner[cursor])) {
+      cursor += 1
       continue
     }
-    if (!quote && character === "(") depth += 1
-    if (!quote && character === ")") depth -= 1
-    if (!quote && depth === 0 && /\s/.test(character)) {
-      if (current) clauses.push(current)
-      current = ""
+    // A separator can only start at the beginning of a whitespace run: every
+    // position inside the run reaches the same keyword, so one test per run is
+    // enough and the shared run is never re-scanned.
+    const runEnd = skipSpaces(inner, cursor)
+    const afterSeparator = orSeparatorEnd(inner, runEnd)
+    if (afterSeparator === null) {
+      cursor = runEnd
       continue
     }
-    current += character
+    parts.push(inner.slice(start, cursor))
+    start = afterSeparator
+    cursor = afterSeparator
   }
 
-  if (current) clauses.push(current)
-  if (depth < 0) errors.push({ raw: input.trim(), reason: "Unbalanced parentheses" })
+  parts.push(inner.slice(start))
+  return parts
+}
 
-  return { clauses, errors }
+/** The index just past `OR` and the whitespace after it, when they start at `at`. */
+function orSeparatorEnd(text: string, at: number): number | null {
+  if (text.slice(at, at + 2).toLowerCase() !== "or") return null
+  const trailing = at + 2
+  if (!isSpace(text[trailing])) return null
+  return skipSpaces(text, trailing)
+}
+
+function skipSpaces(text: string, from: number): number {
+  let index = from
+  while (isSpace(text[index])) index += 1
+  return index
 }
 
 function parseGroupValues(inner: string): string[] {
-  return inner
-    .split(/\s+OR\s+/i)
+  return splitOnOr(inner)
     .map((part) => unquote(part))
     .filter((part) => part.length > 0)
 }
@@ -117,70 +191,84 @@ function applySpecial(key: string, value: string, state: QueryState): boolean {
 
 type ClauseResult = { clause: QueryClause } | { error: QueryError } | { special: true }
 
+function textClause(value: string, phrase: boolean, negated: boolean): ClauseResult {
+  return { clause: { type: "text", value, phrase, negated } }
+}
+
+/** A clause that opens with `"`: a phrase, and a phrase only when it closes. */
+function parsePhrase(raw: string, body: string, negated: boolean): ClauseResult {
+  if (!body.endsWith('"') || body.length < 2) {
+    return { error: { raw, reason: "Unterminated quote" } }
+  }
+  return { clause: { type: "text", value: body.slice(1, -1), phrase: true, negated } }
+}
+
+function parseHas(raw: string, rest: string, negated: boolean): ClauseResult {
+  const target = unquote(rest)
+  if (!FIELD_PATTERN.test(target)) {
+    return { error: { raw, reason: `has: needs a field name, got “${target}”` } }
+  }
+  return { clause: { type: "has", field: target, negated } }
+}
+
+/** `field:(a OR b)`. */
+function parseGroup(raw: string, field: string, rest: string, negated: boolean): ClauseResult {
+  if (!rest.endsWith(")")) {
+    return { error: { raw, reason: "Unclosed group" } }
+  }
+  const values = parseGroupValues(rest.slice(1, -1))
+  if (values.length === 0) {
+    return { error: { raw, reason: `Empty group for field “${field}”` } }
+  }
+  return { clause: { type: "any", field, values, negated } }
+}
+
+/** `field:>=5s`, or null when the value is not a comparison. */
+function parseComparisonClause(field: string, rest: string, negated: boolean): ClauseResult | null {
+  const comparison = COMPARE_PATTERN.exec(rest)
+  if (!comparison) return null
+  const [, op, amount, unit] = comparison
+  return {
+    clause: {
+      type: "compare",
+      field,
+      op: op as CompareOperator,
+      amount: Number(amount),
+      unit: unit || null,
+      negated,
+    },
+  }
+}
+
+/** A reserved key is special only as a positive clause and never as a group. */
+function isSpecialKey(field: string, negated: boolean, rest: string): boolean {
+  return !negated && SPECIAL_KEYS.has(field) && !rest.startsWith("(")
+}
+
 function parseClause(raw: string, state: QueryState): ClauseResult {
   const negated = raw.startsWith("-") && raw.length > 1
   const body = negated ? raw.slice(1) : raw
 
-  if (body.startsWith('"')) {
-    if (!body.endsWith('"') || body.length < 2) {
-      return { error: { raw, reason: "Unterminated quote" } }
-    }
-    return { clause: { type: "text", value: body.slice(1, -1), phrase: true, negated } }
-  }
+  if (body.startsWith('"')) return parsePhrase(raw, body, negated)
 
   const colon = body.indexOf(":")
-  if (colon <= 0) {
-    return { clause: { type: "text", value: body, phrase: false, negated } }
-  }
+  if (colon <= 0) return textClause(body, false, negated)
 
   const field = body.slice(0, colon)
   const rest = body.slice(colon + 1)
+  if (!FIELD_PATTERN.test(field)) return textClause(body, false, negated)
 
-  if (!FIELD_PATTERN.test(field)) {
-    return { clause: { type: "text", value: body, phrase: false, negated } }
-  }
-
-  if (!negated && SPECIAL_KEYS.has(field) && !rest.startsWith("(") && applySpecial(field, rest, state)) {
+  if (isSpecialKey(field, negated, rest) && applySpecial(field, rest, state)) {
     return { special: true }
   }
 
-  if (field === "has") {
-    const target = unquote(rest)
-    if (!FIELD_PATTERN.test(target)) {
-      return { error: { raw, reason: `has: needs a field name, got “${target}”` } }
-    }
-    return { clause: { type: "has", field: target, negated } }
-  }
+  if (field === "has") return parseHas(raw, rest, negated)
+  if (rest.startsWith("(")) return parseGroup(raw, field, rest, negated)
 
-  if (rest.startsWith("(")) {
-    if (!rest.endsWith(")")) {
-      return { error: { raw, reason: "Unclosed group" } }
-    }
-    const values = parseGroupValues(rest.slice(1, -1))
-    if (values.length === 0) {
-      return { error: { raw, reason: `Empty group for field “${field}”` } }
-    }
-    return { clause: { type: "any", field, values, negated } }
-  }
+  const comparison = parseComparisonClause(field, rest, negated)
+  if (comparison) return comparison
 
-  const comparison = COMPARE_PATTERN.exec(rest)
-  if (comparison) {
-    const [, op, amount, unit] = comparison
-    return {
-      clause: {
-        type: "compare",
-        field,
-        op: op as CompareOperator,
-        amount: Number(amount),
-        unit: unit ? unit : null,
-        negated,
-      },
-    }
-  }
-
-  if (rest === "") {
-    return { error: { raw, reason: `Missing value after “${field}:”` } }
-  }
+  if (rest === "") return { error: { raw, reason: `Missing value after “${field}:”` } }
 
   const value = unquote(rest)
   return { clause: { type: "filter", field, value, wildcard: value.includes("*"), negated } }
