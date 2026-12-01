@@ -31,6 +31,12 @@ const props = defineProps<{
   loading: boolean
 }>()
 
+/**
+ * The only action this panel offers: widen the window so an older erasure is
+ * readable. The page owns the range, so the panel asks rather than deciding.
+ */
+defineEmits<{ widen: [] }>()
+
 const job = computed(() => latestErasureJob(props.deletions))
 const rows = computed(() => storeReceiptRows(job.value))
 
