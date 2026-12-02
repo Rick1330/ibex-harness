@@ -2,6 +2,7 @@
 import { computed, ref } from "vue"
 import { formatGovernClock } from "@/lib/govern-format"
 import type { RunSeries } from "@/lib/run-series"
+import { sampledLabel } from "@/lib/sampled-label"
 
 /**
  * Runs and errors over time (boards 11 and 12).
@@ -137,6 +138,8 @@ function onPointerUp(event: PointerEvent): void {
   emit("brush", { from: first.at, to: after })
 }
 
+const sampled = computed(() => sampledLabel(props.series))
+
 const summary = computed(() => {
   const { ok, error, total } = props.series.totals
   const open = props.series.endsAt ? ` The bucket at ${props.series.endsAt} is still open.` : ""
@@ -147,7 +150,7 @@ const summary = computed(() => {
 
 <template>
   <div class="flex min-w-0 flex-col gap-2">
-    <div v-if="legend || series.sampled || hasGap" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
+    <div v-if="legend || sampled || hasGap" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
       <div class="flex items-center gap-4">
         <template v-if="legend">
           <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
@@ -155,7 +158,7 @@ const summary = computed(() => {
         </template>
         <span v-if="hasGap && series.coversFrom" class="font-mono text-[0.6875rem] text-fg-3">retention begins {{ formatGovernClock(series.coversFrom).replace(" UTC", "") }}</span>
       </div>
-      <span v-if="series.sampled" class="font-mono text-[0.6875rem] text-fg-3">downsampled</span>
+      <span v-if="sampled" class="font-mono text-[0.6875rem] text-fg-3">{{ sampled }}</span>
     </div>
 
     <div class="flex min-w-0 gap-2" role="img" :aria-label="summary">

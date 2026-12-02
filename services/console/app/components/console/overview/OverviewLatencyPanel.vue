@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { computed } from "vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import OverviewLatencyChart from "./OverviewLatencyChart.vue"
 import type { LatencySeries } from "@/lib/latency-series"
+import { sampledLabel } from "@/lib/sampled-label"
 
 /**
  * "Latency" (board 11, middle panel).
@@ -12,7 +14,9 @@ import type { LatencySeries } from "@/lib/latency-series"
  * window (`metric=latency`), not a running percentile of the five rows this page
  * loaded. A failed read renders the panel's refusal; no fixture is substituted.
  */
-defineProps<{ series: LatencySeries | null; pending: boolean; reason: string | null }>()
+const props = defineProps<{ series: LatencySeries | null; pending: boolean; reason: string | null }>()
+
+const sampled = computed(() => sampledLabel(props.series))
 </script>
 
 <template>
@@ -21,7 +25,7 @@ defineProps<{ series: LatencySeries | null; pending: boolean; reason: string | n
       <div class="flex items-center gap-4 text-xs text-fg-2">
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />p50</span>
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-warn" aria-hidden="true" />p95</span>
-        <span v-if="series?.sampled" class="font-mono text-[0.6875rem] text-fg-3">downsampled</span>
+        <span v-if="sampled" class="font-mono text-[0.6875rem] text-fg-3">{{ sampled }}</span>
       </div>
     </template>
     <div class="px-4 py-3.5">
