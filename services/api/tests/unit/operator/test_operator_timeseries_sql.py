@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ import pytest
 from apierror_py import SERVICE_DEGRADED, VALIDATION_ERROR
 
 from app.errors import ApiError
+from app.schemas.operator_timeseries import OperatorTimeseriesQuery
 from app.services import operator_timeseries as ts
 from tests.unit.operator._timeseries_support import (
     _NOW,
@@ -16,6 +18,8 @@ from tests.unit.operator._timeseries_support import (
     _query,
     _window,
 )
+
+_ALIGNED_NOW = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
 
 
 def test_sql_binds_org_and_every_metric_expression() -> None:
@@ -65,15 +69,47 @@ def test_sub_millisecond_from_rounds_up_onto_the_stored_grid() -> None:
     assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:00:00.001"
 
 
-def test_aligned_from_is_byte_identical() -> None:
-    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
-    range_from = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
-    window = ts.resolve_window(
-        _query(date_from=range_from, date_to=observed, bucket="15m"), now=observed
-    )
-    assert ts._ceil_ms(range_from) == range_from
-    assert ts.sql_params(uuid4(), window)["from"] == ts._fmt_ts(range_from)
-    assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:00:00.000"
+@pytest.mark.parametrize(
+    ("query", "bound", "snap", "key", "expected"),
+    [
+        pytest.param(
+            _query(
+                date_from=datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+                date_to=_ALIGNED_NOW,
+                bucket="15m",
+            ),
+            datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+            ts._ceil_ms,
+            "from",
+            "2026-12-02 12:00:00.000",
+            id="from",
+        ),
+        pytest.param(
+            _query(
+                date_from=datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
+                date_to=datetime(2026, 12, 2, 12, 4, tzinfo=UTC),
+                bucket="15m",
+            ),
+            datetime(2026, 12, 2, 12, 4, tzinfo=UTC),
+            ts._floor_ms,
+            "to",
+            "2026-12-02 12:04:00.000",
+            id="to",
+        ),
+    ],
+)
+def test_aligned_bound_is_byte_identical(
+    query: OperatorTimeseriesQuery,
+    bound: datetime,
+    snap: Callable[[datetime], datetime],
+    key: str,
+    expected: str,
+) -> None:
+    """Snapping an aligned bound is a no-op, so the bound parameter stays byte-identical."""
+    window = ts.resolve_window(query, now=_ALIGNED_NOW)
+    assert snap(bound) == bound
+    assert ts.sql_params(uuid4(), window)[key] == ts._fmt_ts(bound)
+    assert ts.sql_params(uuid4(), window)[key] == expected
 
 
 def test_sub_millisecond_to_floors_onto_the_stored_grid() -> None:
@@ -89,22 +125,6 @@ def test_sub_millisecond_to_floors_onto_the_stored_grid() -> None:
         now=observed,
     )
     assert window.grid_end == range_to
-    assert ts.sql_params(uuid4(), window)["to"] == "2026-12-02 12:04:00.000"
-
-
-def test_aligned_to_is_byte_identical() -> None:
-    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
-    range_to = datetime(2026, 12, 2, 12, 4, tzinfo=UTC)
-    window = ts.resolve_window(
-        _query(
-            date_from=datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
-            date_to=range_to,
-            bucket="15m",
-        ),
-        now=observed,
-    )
-    assert ts._floor_ms(range_to) == range_to
-    assert ts.sql_params(uuid4(), window)["to"] == ts._fmt_ts(range_to)
     assert ts.sql_params(uuid4(), window)["to"] == "2026-12-02 12:04:00.000"
 
 
