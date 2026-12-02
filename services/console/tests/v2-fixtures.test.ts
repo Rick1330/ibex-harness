@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest"
 
 import { V2_FIXTURE_CONTRACTS, V2_FIXTURE_FILES } from "../app/lib/preview-fixtures"
 import { fixtures } from "../app/lib/v2-fixtures"
+import { parseAuditLogFixture } from "../app/lib/audit-content"
 import {
-  ProposedAuditEntry,
+  ProposedAuditLogRow,
   ProposedContentModeState,
   ProposedConversation,
   ProposedCost,
@@ -86,8 +87,16 @@ describe("v2 fixtures conform to their proposed contracts", () => {
     for (const retrieval of fixtures.retrievals) {
       expect(ProposedRetrieval.parse(retrieval)).toEqual(retrieval)
     }
+  })
+
+  it("parses both audit fixtures against the one canonical audit contract", () => {
     for (const entry of fixtures.auditEntries) {
-      expect(ProposedAuditEntry.parse(entry)).toEqual(entry)
+      expect(ProposedAuditLogRow.parse(entry)).toEqual(entry)
+    }
+    const preview = parseAuditLogFixture()
+    expect(preview.entries.length).toBeGreaterThan(0)
+    for (const entry of preview.entries) {
+      expect(ProposedAuditLogRow.parse(entry)).toEqual(entry)
     }
   })
 
