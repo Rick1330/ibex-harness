@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -20,6 +21,17 @@ from tests.unit.operator._timeseries_support import (
 )
 
 _ALIGNED_NOW = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class _AlignedBoundCase:
+    """One aligned bound: the query, the bound, the snapper that keeps it, and its parameter."""
+
+    query: OperatorTimeseriesQuery
+    bound: datetime
+    snap: Callable[[datetime], datetime]
+    key: str
+    expected: str
 
 
 def test_sql_binds_org_and_every_metric_expression() -> None:
@@ -70,46 +82,40 @@ def test_sub_millisecond_from_rounds_up_onto_the_stored_grid() -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "bound", "snap", "key", "expected"),
+    "case",
     [
-        pytest.param(
-            _query(
+        _AlignedBoundCase(
+            query=_query(
                 date_from=datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
                 date_to=_ALIGNED_NOW,
                 bucket="15m",
             ),
-            datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
-            ts._ceil_ms,
-            "from",
-            "2026-12-02 12:00:00.000",
-            id="from",
+            bound=datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+            snap=ts._ceil_ms,
+            key="from",
+            expected="2026-12-02 12:00:00.000",
         ),
-        pytest.param(
-            _query(
+        _AlignedBoundCase(
+            query=_query(
                 date_from=datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
                 date_to=datetime(2026, 12, 2, 12, 4, tzinfo=UTC),
                 bucket="15m",
             ),
-            datetime(2026, 12, 2, 12, 4, tzinfo=UTC),
-            ts._floor_ms,
-            "to",
-            "2026-12-02 12:04:00.000",
-            id="to",
+            bound=datetime(2026, 12, 2, 12, 4, tzinfo=UTC),
+            snap=ts._floor_ms,
+            key="to",
+            expected="2026-12-02 12:04:00.000",
         ),
     ],
+    ids=["from", "to"],
 )
-def test_aligned_bound_is_byte_identical(
-    query: OperatorTimeseriesQuery,
-    bound: datetime,
-    snap: Callable[[datetime], datetime],
-    key: str,
-    expected: str,
-) -> None:
+def test_aligned_bound_is_byte_identical(case: _AlignedBoundCase) -> None:
     """Snapping an aligned bound is a no-op, so the bound parameter stays byte-identical."""
-    window = ts.resolve_window(query, now=_ALIGNED_NOW)
-    assert snap(bound) == bound
-    assert ts.sql_params(uuid4(), window)[key] == ts._fmt_ts(bound)
-    assert ts.sql_params(uuid4(), window)[key] == expected
+    window = ts.resolve_window(case.query, now=_ALIGNED_NOW)
+    assert case.snap(case.bound) == case.bound
+    param = ts.sql_params(uuid4(), window)[case.key]
+    assert param == ts._fmt_ts(case.bound)
+    assert param == case.expected
 
 
 def test_sub_millisecond_to_floors_onto_the_stored_grid() -> None:
