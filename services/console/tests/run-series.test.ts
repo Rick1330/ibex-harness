@@ -170,6 +170,26 @@ describe("run series fold", () => {
     expect(folded.totals).toEqual({ ok: 8, error: 2, total: 10 })
   })
 
+  it("calls the window cut when retention begins after its start and no leading bucket came back", () => {
+    /* The API omits empty buckets: every returned bucket is covered, yet the
+       12:00 hour was never read because retention begins at 13:00. */
+    const folded = foldRunSeries(
+      series({
+        series: series().series.map((entry) => ({
+          ...entry,
+          covers_from: "2026-11-23T13:00:00Z",
+          points: entry.points.slice(1),
+        })),
+      }),
+    )
+
+    expect(folded.buckets.every((bucket) => bucket.covered)).toBe(true)
+    expect(runSeriesSummary(folded, "Runs over time")).toContain(
+      "Retention begins at 2026-11-23T13:00:00Z; earlier buckets are a gap, not zero runs.",
+    )
+    expect(runSeriesSummary(foldRunSeries(series()), "Runs over time")).not.toContain("Retention begins")
+  })
+
   it("reports a sampled window with the API's reason", () => {
     const folded = foldRunSeries(series({ sampled: true, sample_reason: "window exceeded 1000 buckets" }))
     expect(folded.sampled).toBe(true)

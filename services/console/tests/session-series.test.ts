@@ -53,6 +53,20 @@ describe("sessions-over-time summary", () => {
     )
   })
 
+  it("calls the window cut when retention begins after its start and no leading bucket came back", () => {
+    const window = sessionsWindow("2026-11-02T13:00:00Z")
+    const cut: OperatorTimeseries = {
+      ...window,
+      series: window.series.map((entry) => ({ ...entry, points: entry.points.slice(1) })),
+    }
+
+    const folded = sessionSeries(cut)
+    expect(folded.buckets.every((bucket) => bucket.covered)).toBe(true)
+    expect(sessionSeriesSummary(folded)).toContain(
+      "Retention begins at 2026-11-02T13:00:00Z; earlier buckets are a gap, not zero sessions.",
+    )
+  })
+
   it("calls a finished clipped bucket partial instead of still open", () => {
     const window = sessionsWindow()
     const clipped: OperatorTimeseries = {

@@ -3,6 +3,7 @@ import { computed } from "vue"
 import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
 import { formatDuration } from "@/lib/format"
 import type { LatencySeries } from "@/lib/latency-series"
+import { hasRetentionGap } from "@/lib/retention"
 import { latencyGeometry, type LatencyAxisPoint } from "@/lib/latency-geometry"
 
 /**
@@ -74,7 +75,7 @@ const summary = computed(() => {
   const list = points.value
   if (list.length === 0) return "Latency: no bucket in this window reported a latency percentile, so no line is drawn."
   const last = list[list.length - 1]!
-  const gap = props.series.coversFrom && list.length < props.series.points.length
+  const gap = props.series.coversFrom && hasRetentionGap(props.series, props.series.points)
     ? ` Retention begins at ${props.series.coversFrom}; earlier buckets are a gap.`
     : ""
   return `Latency: p50 ${formatDuration(last.p50)} and p95 ${formatDuration(last.p95)} across ${list.length} ${props.series.bucket} buckets.${gap}`

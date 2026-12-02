@@ -3,7 +3,7 @@ import { computed } from "vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import OverviewLatencyChart from "./OverviewLatencyChart.vue"
-import type { LatencySeries } from "@/lib/latency-series"
+import { hasCoveredPoint, type LatencySeries } from "@/lib/latency-series"
 import { sampledLabel } from "@/lib/sampled-label"
 
 /**
@@ -17,6 +17,7 @@ import { sampledLabel } from "@/lib/sampled-label"
 const props = defineProps<{ series: LatencySeries | null; pending: boolean; reason: string | null }>()
 
 const sampled = computed(() => sampledLabel(props.series))
+const hasCoveredPoints = computed(() => hasCoveredPoint(props.series))
 </script>
 
 <template>
@@ -29,7 +30,8 @@ const sampled = computed(() => sampledLabel(props.series))
       </div>
     </template>
     <div class="px-4 py-3.5">
-      <OverviewLatencyChart v-if="series" :series="series" />
+      <OverviewLatencyChart v-if="series && hasCoveredPoints" :series="series" />
+      <p v-else-if="series" class="text-xs text-fg-3">No bucket in this window is inside retention.</p>
       <p v-else-if="pending" class="text-xs text-fg-3">Reading the latency series…</p>
       <IxVerdict v-else tone="unavailable" title="Could not read the latency series" :body="reason ?? undefined" />
     </div>

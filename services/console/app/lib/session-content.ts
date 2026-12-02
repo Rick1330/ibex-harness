@@ -1,5 +1,6 @@
 import { resolveSurfaceResult, type SurfaceDataStatus, type SurfaceResolution, type SurfaceSource } from "@/lib/surface-data"
 import { pointStatus, type PointStatus } from "@/lib/point-status"
+import { hasRetentionGap } from "@/lib/retention"
 import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
 import type { ProposedConversation } from "@/lib/v2-contracts"
 import { fixtures } from "@/lib/v2-fixtures"
@@ -274,7 +275,7 @@ export function sessionSeriesSummary(series: SessionSeries): string {
   const openClause = open ? ` The bucket at ${open.at} is still open.` : ""
   const partialClause = partial ? ` The bucket at ${partial.at} is partial.` : ""
   const gap =
-    series.coversFrom && series.buckets.some((bucket) => !bucket.covered)
+    series.coversFrom && hasRetentionGap(series, series.buckets)
       ? ` Retention begins at ${series.coversFrom}; earlier buckets are a gap, not zero sessions.`
       : ""
   return `Sessions per ${series.bucket} from ${series.from} to ${series.to}: peak ${series.maximum} per bucket; ${counted} counted across buckets, not distinct sessions.${openClause}${partialClause}${gap}`

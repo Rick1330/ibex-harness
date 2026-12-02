@@ -90,6 +90,17 @@ export function foldLatencySeries(timeseries: OperatorTimeseries): LatencySeries
   }
 }
 
+/**
+ * Whether any point falls inside retention.
+ *
+ * A series that resolved but whose every point predates `covers_from` has
+ * nothing to plot, so the panel shows its empty state instead of an axis with
+ * no line on it.
+ */
+export function hasCoveredPoint(series: LatencySeries | null | undefined): boolean {
+  return Boolean(series?.points.some((point) => point.covered))
+}
+
 export type LiveLatencySeries = {
   series: LatencySeries | null
   status: SurfaceDataStatus
