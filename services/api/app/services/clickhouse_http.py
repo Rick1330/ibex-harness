@@ -13,7 +13,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from apierror_py import SERVICE_DEGRADED
@@ -55,6 +55,28 @@ def require_clickhouse_dsn(explicit: str | None, *, failure_message: str) -> str
     return dsn
 
 
+def _endpoint_url(dsn: str, params: Mapping[str, str] | None) -> str:
+    """Build the request URL from the DSN without losing its own query options.
+
+    A DSN may already carry options (``?database=ibex&compress=1``) and may or may
+    not end in ``/``. Those are parsed and merged rather than appended blindly: the
+    old string concatenation produced a second ``?``, which folded every option into
+    the first parameter's value.
+
+    Merge policy: options already in the DSN are preserved, including duplicate-free
+    ordering, unless a binding names the same ``param_<key>``. A binding wins there
+    because that key is what the statement's ``{key:Type}`` placeholder reads; a DSN
+    that could override it would silently query different data than the caller bound.
+    """
+    parts = urlsplit(dsn)
+    path = parts.path if parts.path.endswith("/") else f"{parts.path}/"
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if params:
+        # The binding is the authority for its own parameter key.
+        query.update({f"param_{key}": value for key, value in params.items()})
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), parts.fragment))
+
+
 async def post_clickhouse_sql(
     dsn: str,
     sql: str,
@@ -72,9 +94,7 @@ async def post_clickhouse_sql(
     """
     try:
         async with httpx.AsyncClient(timeout=call.timeout_seconds) as client:
-            url = dsn.rstrip("/") + "/"
-            if params:
-                url = f"{url}?{urlencode({f'param_{k}': v for k, v in params.items()})}"
+            url = _endpoint_url(dsn, params)
             resp = await client.post(
                 url,
                 content=sql + _JSON_EACH_ROW_SUFFIX,

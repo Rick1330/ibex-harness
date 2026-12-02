@@ -155,6 +155,31 @@ def test_covers_from_is_max_of_from_and_the_observed_at_floor() -> None:
     assert ts._covers_from(_NOW - timedelta(days=120), _NOW) == _NOW - timedelta(days=90)
 
 
+def test_retention_floor_is_the_table_day_boundary() -> None:
+    """The TTL is ``event_date + 90 days`` on a Date, so the floor is midnight."""
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    assert ts._retention_floor(observed) == datetime(2026, 9, 3, tzinfo=UTC)
+    # The timestamp floor is nearly half a day later, into rows already expiring.
+    assert observed - timedelta(days=90) == datetime(2026, 9, 3, 12, 5, tzinfo=UTC)
+
+
+def test_date_floor_covers_a_window_start_between_the_two_floors() -> None:
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    range_from = datetime(2026, 9, 3, 6, 0, tzinfo=UTC)
+    assert ts._covers_from(range_from, observed) == range_from
+
+
+def test_recent_window_coverage_is_unchanged_by_the_day_floor() -> None:
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    range_from = observed - timedelta(hours=6)  # 06:05, wholly inside retention
+    window = ts.resolve_window(
+        _query(date_from=range_from, date_to=observed, bucket="1h"), now=observed
+    )
+    # Grid alignment is unchanged; only the statement bound is now exact.
+    assert window.covers_from == datetime(2026, 12, 2, 6, 0, tzinfo=UTC)
+    assert window.statement_from == range_from
+
+
 def test_current_window_is_covered_from_the_requested_start() -> None:
     """Inside retention, coverage starts at ``from`` — floored onto the grid."""
     window = _window(span=timedelta(hours=6), bucket="1h")
@@ -209,6 +234,7 @@ def test_grid_does_not_zero_fill_before_covers_from() -> None:
         sampled=False,
         sample_reason=None,
         covers_from=_NOW - timedelta(days=90),
+        statement_from=_NOW - timedelta(days=90),
     )
     starts = ts.grid_starts(window)
     assert starts[0] == window.covers_from
@@ -220,7 +246,11 @@ def test_grid_does_not_zero_fill_before_covers_from() -> None:
 
 
 def test_first_bucket_is_floored_to_the_bucket_containing_from() -> None:
-    """A 12:05–13:05 window groups 12:05 under 12:00; that bar must survive."""
+    """A 12:05–13:05 window groups 12:05 under 12:00; that bar must survive.
+
+    The bar is partial, so it is marked ``complete: false``, and the statement
+    lower bound stays 12:05 so the 12:00–12:05 rows are not counted.
+    """
     now = datetime(2026, 12, 2, 13, 5, tzinfo=UTC)
     query = _query(
         date_from=datetime(2026, 12, 2, 12, 5, tzinfo=UTC),
@@ -229,6 +259,7 @@ def test_first_bucket_is_floored_to_the_bucket_containing_from() -> None:
     )
     window = ts.resolve_window(query, now=now)
     assert window.covers_from == datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    assert window.statement_from == datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
     assert ts.grid_starts(window) == [
         datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
         datetime(2026, 12, 2, 12, 15, tzinfo=UTC),
@@ -236,23 +267,37 @@ def test_first_bucket_is_floored_to_the_bucket_containing_from() -> None:
         datetime(2026, 12, 2, 12, 45, tzinfo=UTC),
         datetime(2026, 12, 2, 13, 0, tzinfo=UTC),
     ]
-    # The query lower bound moves with the grid, so the 12:05 row is not discarded.
+    # The statement bound is the requested start, not the bucket start.
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:05:00.000"
+    runs, _errors = ts.build_series("runs", window, [])
+    assert [point.complete for point in runs.points] == [False, True, True, True, False]
+
+
+def test_window_starting_on_a_bucket_boundary_has_a_complete_first_point() -> None:
+    observed = datetime(2026, 12, 2, 13, 5, tzinfo=UTC)
+    range_from = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(date_from=range_from, date_to=observed, bucket="15m"), now=observed
+    )
+    assert window.covers_from == range_from
+    assert window.statement_from == range_from
     assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:00:00.000"
     runs, _errors = ts.build_series("runs", window, [])
-    assert [point.complete for point in runs.points] == [True, True, True, True, False]
+    assert runs.points[0].complete is True
 
 
 def test_first_bucket_never_begins_before_the_retention_floor() -> None:
     """Flooring onto the grid must not reach back into deleted retention."""
     now = datetime(2026, 12, 2, 0, 30, tzinfo=UTC)
-    floor = now - timedelta(days=90)  # 2026-09-03T00:30, not on an hour boundary
+    floor = now - timedelta(days=90)  # 2026-09-03T00:30; the date floor is 00:00
     query = _query(
         date_from=floor + timedelta(minutes=5),
         date_to=datetime(2026, 9, 6, tzinfo=UTC),
         bucket="1h",
     )
     window = ts.resolve_window(query, now=now)
-    assert window.covers_from == datetime(2026, 9, 3, 1, 0, tzinfo=UTC)
+    assert window.covers_from == datetime(2026, 9, 3, 0, 0, tzinfo=UTC)
+    assert window.covers_from >= ts._retention_floor(now)
     assert ts.grid_starts(window)[0] == window.covers_from
 
 
@@ -313,13 +358,14 @@ def test_sessions_series_uses_uniq_exact_and_does_not_sum() -> None:
     assert [point.n for point in sessions.points] == [20, 8]
 
 
-def test_complete_is_false_only_for_the_open_bucket() -> None:
+def test_complete_is_false_for_the_partial_lead_and_the_open_bucket() -> None:
     now = datetime(2026, 12, 2, 0, 30, tzinfo=UTC)
     query = _query(date_to=now, date_from=now - timedelta(hours=3), bucket="1h")
     window = ts.resolve_window(query, now=now)
     runs, _errors = ts.build_series("runs", window, [])
-    # The 21:30 start is floored onto 21:00, so that bucket is kept and complete.
-    assert [point.complete for point in runs.points] == [True, True, True, False]
+    # 21:30 floors to 21:00: that lead bucket is partial (starts before the true
+    # bound 21:30); the 00:00 bucket is still open at 00:30.
+    assert [point.complete for point in runs.points] == [False, True, True, False]
     assert runs.points[0].at == datetime(2026, 12, 1, 21, 0, tzinfo=UTC)
     assert runs.points[-1].at == datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
 
@@ -400,11 +446,17 @@ def test_malformed_percentile_value_is_a_503() -> None:
 
 
 def test_window_shorter_than_one_bucket_keeps_the_bucket_it_lands_in() -> None:
+    range_from = _NOW - timedelta(minutes=5)
     window = ts.resolve_window(
-        _query(date_to=_NOW, date_from=_NOW - timedelta(minutes=5)), now=_NOW
+        _query(date_to=_NOW, date_from=range_from), now=_NOW
     )
-    # One bar, aligned to the 15-minute boundary that contains the range.
+    # One bar, aligned to the 15-minute boundary that contains the range; the
+    # statement still starts at the requested instant and the bar is partial.
     assert ts.grid_starts(window) == [datetime(2026, 12, 1, 23, 45, tzinfo=UTC)]
+    assert window.statement_from == range_from
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-12-01 23:55:00.000"
+    runs, _errors = ts.build_series("runs", window, [])
+    assert runs.points[0].complete is False
 
 
 @pytest.mark.asyncio
