@@ -23,8 +23,18 @@ import type { SurfaceKey } from "~~/shared/operator/surfaces"
 
 /** The contract a served per-delivery route would be published under. */
 export const PROPOSED_DELIVERIES_CONTRACT = "operator.evidence.deliveries.v1"
-/** The contract a served completeness series would be published under. */
-export const PROPOSED_COMPLETENESS_CONTRACT = "operator.timeseries.read"
+/**
+ * The contract a served completeness series would be published under.
+ *
+ * The series has no route. `operator.timeseries.read.v1` exists but enumerates
+ * `runs`, `latency` and `sessions` only, so naming it here would claim a metric
+ * that route cannot serve; `operator.evidence.summary.v1` is served but reports
+ * one window's counts, not buckets. The chip therefore names
+ * `operator.platform.history.v1`, the repository's existing name for the
+ * timestamped-history route the Console waits on, rather than inventing a third
+ * identifier.
+ */
+export const PROPOSED_COMPLETENESS_CONTRACT = "operator.platform.history.v1"
 /** The contract a served erasure detail would be published under. */
 export const PROPOSED_ERASURE_DETAIL_CONTRACT = "operator.evidence.erasure.detail.v1"
 
