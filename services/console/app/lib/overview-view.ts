@@ -15,6 +15,7 @@ import {
 } from "@/lib/platform-readiness"
 import { GOVERN_SEVERITY_ORDER, severityForDependency, type GovernSeverity } from "@/lib/govern-severity"
 import { exploreAttention } from "@/lib/explore-view"
+import type { LatencyPoint, LatencySeries } from "@/lib/latency-series"
 import type { RunSeries } from "@/lib/run-series"
 import { formatDuration } from "@/lib/format"
 import { liveStaleness } from "@/lib/live-format"
@@ -38,9 +39,13 @@ import {
 /** The five newest rows the landing page reads. Anything wider is Explore's job. */
 export const OVERVIEW_RUNS_LIMIT = 5
 
-export const OVERVIEW_CONTRACT = "operator.overview.v1 + operator.platform.health.v1"
+export const OVERVIEW_CONTRACT =
+  "operator.overview.v1 + operator.platform.health.v1 + operator.timeseries.read.v1"
 
 export const OVERVIEW_TRACE_CONTRACT = "operator.trace-list.v1"
+
+/** The contract behind the two charts and the three figures derived from them. */
+export const OVERVIEW_SERIES_CONTRACT = "operator.timeseries.read.v1"
 
 export type OverviewSourceId = "context" | "overview" | "health" | "traces" | "agents"
 export type OverviewSourceState = "ok" | "degraded" | "missing" | "pending"
@@ -468,72 +473,161 @@ export function overviewDurations(traces: PublicOperatorTraceList | null): numbe
 }
 
 /**
+ * A short span for a series window, e.g. `24 h`.
+ *
+ * The label is a claim, so it is read from the window the response reported
+ * rather than hard-coded: a page that asks for a different window must not
+ * inherit "24 h" from the default.
+ */
+export function seriesSpanLabel(series: { from: string; to: string }): string {
+  const span = Date.parse(series.to) - Date.parse(series.from)
+  if (!Number.isFinite(span) || span <= 0) return "the window"
+  if (span % 3_600_000 === 0) return `${span / 3_600_000} h`
+  if (span % 60_000 === 0) return `${span / 60_000} m`
+  return "the window"
+}
+
+/**
+ * The rightmost covered latency point: the point the latency chart's line ends
+ * at, and the one its text alternative reports.
+ *
+ * A covered point is one at or after `covers_from`; a point before retention is
+ * a gap, not a reading. `null` when the window holds no covered point, so the
+ * caller falls back instead of quoting a figure from nothing.
+ */
+export function lastCoveredLatencyPoint(series: LatencySeries | null | undefined): LatencyPoint | null {
+  const points = series?.points ?? []
+  for (let index = points.length - 1; index >= 0; index -= 1) {
+    const point = points[index]
+    if (point?.covered) return point
+  }
+  return null
+}
+
+/**
  * The six figures the page leads with.
  *
- * Every value is either a field a source returned or a statistic of the rows
- * this page read. The page scopes what it can see: a figure that would describe
- * the whole window says so and names the contract that would carry it. Nothing
- * is projected from an earlier read, and no delta is shown because no earlier
- * window was read.
+ * Three of them are derived from the same live series the charts plot, so the
+ * number above a chart cannot disagree with the chart under it:
+ *
+ * - `Runs` is the sum of the `runs` buckets over the window;
+ * - `Error rate` is `sum(errors) / sum(runs)` over the same window, and `0.0%`
+ *   when the window holds no run;
+ * - `p95 latency` is the p95 of the rightmost covered latency bucket. That is a
+ *   bucket p95, not a window p95, and the label says `last <bucket>` for it: a
+ *   maximum of per-bucket p95s is not a percentile of the window either.
+ *
+ * When a series did not resolve, the figure comes from what this page read and
+ * its label says which — `rows on page`, or `matched` when the list reported a
+ * matched total — because those readings are not the organization. When there is
+ * neither a series nor a row, nothing is claimed.
+ *
+ * Nothing is projected from an earlier read, and no delta is shown because no
+ * earlier window was read.
  */
 export function overviewKpis(input: {
   overview: PublicOperatorOverview | null
   health: PublicPlatformHealth | null
   traces: PublicOperatorTraceList | null
-  /** The live runs series, when the caller resolved one. */
+  /** The live runs/errors series, when the caller resolved one. */
   series?: RunSeries | null
+  /** The live latency series, when the caller resolved one. */
+  latencySeries?: LatencySeries | null
 }): OverviewKpi[] {
   const counts = input.overview?.counts ?? null
   const items = input.traces?.items ?? []
   const returned = input.traces?.returned_count ?? items.length
   const matched = input.traces?.matched_count ?? null
   const durations = overviewDurations(input.traces)
-  const errors = items.filter((trace) => trace.status === "error").length
+  const rowErrors = items.filter((trace) => trace.status === "error").length
   const complete = items.filter((trace) => trace.evidence.completeness === "complete").length
-  const p95 = percentile(durations, 95)
+  const rowP95 = percentile(durations, 95)
   const lag = input.health?.ingestion_lag_seconds ?? null
-  const buckets = input.series?.buckets.filter((bucket) => bucket.covered) ?? []
+
+  const series = input.series ?? null
+  const buckets = series?.buckets.filter((bucket) => bucket.covered) ?? []
+  const windowRuns = series ? series.totals.total : null
+  const windowErrors = series ? series.totals.error : null
+  const windowSpan = series ? seriesSpanLabel(series) : null
+  const windowRate =
+    windowRuns === null || windowErrors === null ? null : windowRuns === 0 ? 0 : (windowErrors / windowRuns) * 100
+
+  const latencyPoint = lastCoveredLatencyPoint(input.latencySeries)
+  const latencyBucket = input.latencySeries?.bucket ?? null
+
   const runsSpark = buckets.map((bucket) => bucket.total)
-  const errorSpark = buckets.map((bucket) => bucket.error)
+  /* A per-bucket share, so the sparkline's label ("error rate per bucket") is true. */
+  const errorSpark = buckets.map((bucket) => (bucket.total === 0 ? 0 : (bucket.error / bucket.total) * 100))
 
   return [
     {
       id: "runs",
-      label: "Runs",
-      value: input.traces ? formatGovernNumber(matched ?? returned) : "Not reported",
+      label:
+        windowRuns !== null && windowSpan !== null
+          ? `Runs, ${windowSpan}`
+          : input.traces
+            ? matched === null
+              ? "Runs, rows on page"
+              : "Runs, matched"
+            : "Runs",
+      value:
+        windowRuns !== null
+          ? formatGovernNumber(windowRuns)
+          : input.traces
+            ? formatGovernNumber(matched ?? returned)
+            : "Not reported",
       delta: null,
-      detail: input.traces
-        ? matched === null
-          ? `${rowCount(returned)} read · no matched total reported`
-          : `${rowCount(returned)} read · ${formatGovernNumber(matched)} matched`
-        : "operator.trace-list.v1 did not resolve.",
+      detail:
+        windowRuns !== null
+          ? `${formatGovernNumber(windowRuns)} run${windowRuns === 1 ? "" : "s"} summed across ${formatGovernNumber(
+              buckets.length,
+            )} ${series?.bucket ?? ""} buckets`
+          : input.traces
+            ? matched === null
+              ? `${rowCount(returned)} read · no matched total reported`
+              : `${rowCount(returned)} read · ${formatGovernNumber(matched)} matched`
+            : "operator.trace-list.v1 did not resolve.",
       tone: "default",
-      source: OVERVIEW_TRACE_CONTRACT,
+      source: windowRuns !== null ? OVERVIEW_SERIES_CONTRACT : OVERVIEW_TRACE_CONTRACT,
       spark: runsSpark,
     },
     {
       id: "error-rate",
-      label: "Error rate",
-      value: items.length ? formatGovernPercent((errors / items.length) * 100) : "Not reported",
+      label: windowRate !== null ? "Error rate" : items.length ? "Error rate, rows on page" : "Error rate",
+      value:
+        windowRate !== null
+          ? formatGovernPercent(windowRate)
+          : items.length
+            ? formatGovernPercent((rowErrors / items.length) * 100)
+            : "Not reported",
       delta: null,
-      detail: items.length
-        ? `${formatGovernNumber(errors)} of ${rowCount(items.length)} read reported an error`
-        : "No run rows were read, so no rate is computed.",
-      tone: errors > 0 ? "warning" : "default",
-      source: OVERVIEW_TRACE_CONTRACT,
+      detail:
+        windowRate !== null
+          ? `${formatGovernNumber(windowErrors ?? 0)} errors across ${formatGovernNumber(windowRuns ?? 0)} runs in the window`
+          : items.length
+            ? `${formatGovernNumber(rowErrors)} of ${rowCount(items.length)} read reported an error`
+            : "No run rows were read, so no rate is computed.",
+      tone: (windowRate !== null ? (windowErrors ?? 0) : rowErrors) > 0 ? "warning" : "default",
+      source: windowRate !== null ? OVERVIEW_SERIES_CONTRACT : OVERVIEW_TRACE_CONTRACT,
       spark: errorSpark,
     },
     {
       id: "p95-latency",
-      label: "p95 latency",
-      value: p95 === null ? "Not reported" : formatDuration(p95),
+      label:
+        latencyPoint && latencyBucket
+          ? `p95 latency, last ${latencyBucket}`
+          : durations.length
+            ? "p95 latency, rows on page"
+            : "p95 latency",
+      value: latencyPoint ? formatDuration(latencyPoint.p95) : rowP95 === null ? "Not reported" : formatDuration(rowP95),
       delta: null,
-      detail:
-        durations.length > 0
+      detail: latencyPoint
+        ? `p95 of the ${latencyBucket} bucket starting ${latencyPoint.at}; a bucket p95, not a window p95`
+        : durations.length > 0
           ? `p95 of ${formatGovernNumber(durations.length)} durations read`
           : "No run read a duration, so no percentile is computed.",
       tone: "default",
-      source: OVERVIEW_TRACE_CONTRACT,
+      source: latencyPoint ? OVERVIEW_SERIES_CONTRACT : OVERVIEW_TRACE_CONTRACT,
       spark: [],
     },
     {
@@ -724,12 +818,16 @@ export function overviewRunsWindow(traces: PublicOperatorTraceList | null): stri
 
 export const OVERVIEW_NOTES: { lead: string; body: string }[] = [
   {
-    lead: "This page is a summary of three reads, not a fourth data source.",
-    body: "Every figure comes from operator.overview.v1, operator.platform.health.v1 or the five run rows taken from operator.trace-list.v1. Nothing here is computed across sources except the finding list, which only restates what each source already reported.",
+    lead: "This page is a summary of seven reads, not a fourth data source.",
+    body: "Every figure is a field one of them returned or a statistic of the values it returned: operator.context.v1, operator.overview.v1, operator.platform.health.v1, operator.trace-list.v1, operator.agents.v1, and the two operator.timeseries.read.v1 reads behind the charts. The finding list only restates what those reads already reported.",
+  },
+  {
+    lead: "The run tile and the charts read the same window.",
+    body: "Runs, error rate and p95 latency are derived from operator.timeseries.read.v1, so they describe the window the charts plot rather than the handful of rows below them. Runs is the sum of that window's run buckets and error rate is its errors over its runs. p95 latency is the p95 of the last bucket, not a percentile of the whole window, and its label names that bucket.",
   },
   {
     lead: "Counts describe what was returned, not what exists.",
-    body: "The run tile counts rows on this page. A matched total is shown only when the list contract reports one; a truncated page without a matched total is labelled as such.",
+    body: "When the timeseries read is refused, Runs, error rate and p95 latency fall back to the run rows this page read — the matched total when the list reports one — and their labels say which. A matched total is shown only when the list contract reports one; a truncated page without a matched total is labelled as such.",
   },
   {
     lead: "Health is an observation, and it goes stale.",

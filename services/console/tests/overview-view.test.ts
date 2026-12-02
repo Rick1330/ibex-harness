@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest"
 
+import { foldLatencySeries } from "../app/lib/latency-series"
 import {
   OVERVIEW_RUNS_LIMIT,
   buildOverviewAttention,
   buildOverviewSources,
+  lastCoveredLatencyPoint,
   overviewCaptureBands,
   overviewKpis,
   overviewLatency,
@@ -11,7 +13,10 @@ import {
   overviewStaleness,
   overviewVerdict,
   percentile,
+  seriesSpanLabel,
 } from "../app/lib/overview-view"
+import { foldRunSeries } from "../app/lib/run-series"
+import type { OperatorTimeseries } from "../shared/operator/contracts"
 import type {
   PublicOperatorContext,
   PublicOperatorOverview,
@@ -101,6 +106,90 @@ function attention(
     healthFailed: options.healthFailed ?? false,
     tracesFailed: options.tracesFailed ?? false,
   })
+}
+
+/** Three 1 h buckets ending at 15:00, so the window the label names is 3 h. */
+function runsWindow(overrides: Partial<OperatorTimeseries> = {}): OperatorTimeseries {
+  return {
+    schema_version: "operator.timeseries.read.v1",
+    metric: "runs",
+    bucket: "1h",
+    sampled: false,
+    sample_reason: null,
+    from: "2026-10-30T12:00:00Z",
+    to: "2026-10-30T15:00:00Z",
+    observed_at: FRESH,
+    series: [
+      {
+        key: "runs",
+        label: "Runs",
+        unit: "runs",
+        bucket: "1h",
+        covers_from: null,
+        points: [
+          { at: "2026-10-30T12:00:00Z", value: 10, n: 10, complete: true },
+          { at: "2026-10-30T13:00:00Z", value: 6, n: 6, complete: true },
+          { at: "2026-10-30T14:00:00Z", value: 4, n: 4, complete: false },
+        ],
+      },
+      {
+        key: "errors",
+        label: "Errored",
+        unit: "runs",
+        bucket: "1h",
+        covers_from: null,
+        points: [
+          { at: "2026-10-30T12:00:00Z", value: 1, n: 1, complete: true },
+          { at: "2026-10-30T13:00:00Z", value: 0, n: 0, complete: true },
+          { at: "2026-10-30T14:00:00Z", value: 2, n: 2, complete: false },
+        ],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function latencyWindow(coversFrom: string | null = null): OperatorTimeseries {
+  return {
+    schema_version: "operator.timeseries.read.v1",
+    metric: "latency",
+    bucket: "1h",
+    sampled: false,
+    sample_reason: null,
+    from: "2026-10-30T12:00:00Z",
+    to: "2026-10-30T15:00:00Z",
+    observed_at: FRESH,
+    series: [
+      {
+        key: "latency_p50",
+        label: "p50",
+        unit: "ms",
+        bucket: "1h",
+        covers_from: coversFrom,
+        points: [
+          { at: "2026-10-30T12:00:00Z", value: 400, n: 4, complete: true },
+          { at: "2026-10-30T13:00:00Z", value: 500, n: 4, complete: true },
+          { at: "2026-10-30T14:00:00Z", value: 600, n: 4, complete: true },
+        ],
+      },
+      {
+        key: "latency_p95",
+        label: "p95",
+        unit: "ms",
+        bucket: "1h",
+        covers_from: coversFrom,
+        points: [
+          { at: "2026-10-30T12:00:00Z", value: 1_000, n: 4, complete: true },
+          { at: "2026-10-30T13:00:00Z", value: 3_000, n: 4, complete: true },
+          { at: "2026-10-30T14:00:00Z", value: 2_500, n: 4, complete: true },
+        ],
+      },
+    ],
+  }
+}
+
+function kpi(rows: ReturnType<typeof overviewKpis>, id: string) {
+  return rows.find((row) => row.id === id)
 }
 
 describe("overview attention", () => {
@@ -264,6 +353,7 @@ describe("overview verdict and figures", () => {
     const byId = Object.fromEntries(kpis.map((kpi) => [kpi.id, kpi]))
 
     expect(byId.runs?.value).toBe("40")
+    expect(byId.runs?.label).toBe("Runs, matched")
     expect(byId.runs?.detail).toBe("2 rows read · 40 matched")
     expect(byId["error-rate"]?.value).toBe("50.0%")
     expect(byId["error-rate"]?.detail).toBe("1 of 2 rows read reported an error")
@@ -278,7 +368,89 @@ describe("overview verdict and figures", () => {
   it("says a page is a page when the list reports no matched total", () => {
     const kpis = overviewKpis({ overview: null, health: null, traces: list([trace()]) })
     expect(kpis[0]?.value).toBe("1")
+    expect(kpis[0]?.label).toBe("Runs, rows on page")
     expect(kpis[0]?.detail).toBe("1 row read · no matched total reported")
+  })
+
+  it("derives the three window figures from the series the chart plots", () => {
+    const kpis = overviewKpis({
+      overview: null,
+      health: null,
+      traces: list([trace()]),
+      series: foldRunSeries(runsWindow()),
+      latencySeries: foldLatencySeries(latencyWindow()),
+    })
+
+    expect(kpi(kpis, "runs")).toMatchObject({
+      label: "Runs, 3 h",
+      value: "20",
+      detail: "20 runs summed across 3 1h buckets",
+      source: "operator.timeseries.read.v1",
+    })
+    expect(kpi(kpis, "error-rate")).toMatchObject({
+      label: "Error rate",
+      value: "15.0%",
+      detail: "3 errors across 20 runs in the window",
+      source: "operator.timeseries.read.v1",
+      tone: "warning",
+    })
+    expect(kpi(kpis, "p95-latency")).toMatchObject({
+      label: "p95 latency, last 1h",
+      value: "2.50 s",
+      source: "operator.timeseries.read.v1",
+    })
+    expect(kpi(kpis, "p95-latency")?.detail).toContain("a bucket p95, not a window p95")
+  })
+
+  it("reports 0.0% rather than refusing when the window holds no run", () => {
+    const empty = runsWindow({
+      series: [
+        {
+          key: "runs",
+          label: "Runs",
+          unit: "runs",
+          bucket: "1h",
+          covers_from: null,
+          points: [{ at: "2026-10-30T12:00:00Z", value: 0, n: 0, complete: true }],
+        },
+        {
+          key: "errors",
+          label: "Errored",
+          unit: "runs",
+          bucket: "1h",
+          covers_from: null,
+          points: [{ at: "2026-10-30T12:00:00Z", value: 0, n: 0, complete: true }],
+        },
+      ],
+    })
+    const kpis = overviewKpis({ overview: null, health: null, traces: list([trace()]), series: foldRunSeries(empty) })
+
+    expect(kpi(kpis, "runs")?.value).toBe("0")
+    expect(kpi(kpis, "error-rate")?.value).toBe("0.0%")
+    expect(kpi(kpis, "error-rate")?.tone).toBe("default")
+  })
+
+  it("labels the page-row fallback when the series did not resolve", () => {
+    const kpis = overviewKpis({ overview: null, health: null, traces: list([trace()]) })
+
+    expect(kpis.slice(0, 3).map((row) => row.label)).toEqual([
+      "Runs, rows on page",
+      "Error rate, rows on page",
+      "p95 latency, rows on page",
+    ])
+    expect(kpis.slice(0, 3).every((row) => row.source === "operator.trace-list.v1")).toBe(true)
+  })
+
+  it("names the window the response reported and skips a bucket before retention", () => {
+    expect(seriesSpanLabel({ from: "2026-10-29T15:00:00Z", to: "2026-10-30T15:00:00Z" })).toBe("24 h")
+    expect(seriesSpanLabel({ from: "2026-10-30T14:30:00Z", to: "2026-10-30T15:00:00Z" })).toBe("30 m")
+
+    const folded = foldLatencySeries(latencyWindow("2026-10-30T13:00:00Z"))
+    expect(folded.points.map((point) => point.covered)).toEqual([false, true, true])
+    expect(lastCoveredLatencyPoint(folded)?.at).toBe("2026-10-30T14:00:00Z")
+
+    const kpis = overviewKpis({ overview: null, health: null, traces: null, latencySeries: folded })
+    expect(kpi(kpis, "p95-latency")?.value).toBe("2.50 s")
   })
 
   it("computes nearest-rank percentiles and refuses an empty set", () => {
