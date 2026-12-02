@@ -33,6 +33,7 @@ import {
   overviewRunRows,
   overviewStaleness,
   overviewVerdict,
+  seriesCoverage,
   seriesSpanLabel,
 } from "@/lib/overview-view"
 
@@ -244,9 +245,11 @@ const windowLabel = computed(() =>
  */
 const rangeText = computed(() => {
   const runs = series.series
-  return runs
-    ? `one read per load · charts over the last ${seriesSpanLabel(runs)}`
-    : "one read per load · no chart window was read"
+  if (!runs) return "one read per load · no chart window was read"
+  const coverage = seriesCoverage(runs)
+  return coverage
+    ? `one read per load · charts over the covered ${coverage.covered} of the ${coverage.window} window; earlier buckets are before retention`
+    : `one read per load · charts over the last ${seriesSpanLabel(runs)}`
 })
 
 /** What the About popover says the page is resting on. */

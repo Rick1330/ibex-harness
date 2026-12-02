@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { formatGovernClock } from "@/lib/govern-format"
+import { hasRetentionGap } from "@/lib/retention"
 import { sampledLabel } from "@/lib/sampled-label"
 import { sessionSeriesSummary, type SessionSeries } from "@/lib/session-content"
 
@@ -77,7 +78,7 @@ const selection = computed(() => {
 
 /** Index of the first covered bucket, or -1 when retention begins after the window. */
 const firstCovered = computed(() => buckets.value.findIndex((bucket) => bucket.covered))
-const hasGap = computed(() => buckets.value.some((bucket) => !bucket.covered))
+const hasGap = computed(() => hasRetentionGap(props.series, props.series.buckets))
 const retentionX = computed(() => {
   const index = firstCovered.value
   if (index < 0) return PLOT_WIDTH

@@ -14,6 +14,7 @@ import {
   overviewStaleness,
   overviewVerdict,
   percentile,
+  seriesCoverage,
   seriesSpanLabel,
 } from "../app/lib/overview-view"
 import { foldRunSeries } from "../app/lib/run-series"
@@ -477,6 +478,36 @@ describe("overview verdict and figures", () => {
     expect(kpi(kpis, "runs")?.value).toBe("0")
     expect(kpi(kpis, "error-rate")?.value).toBe("0.0%")
     expect(kpi(kpis, "error-rate")?.tone).toBe("default")
+  })
+
+  it("names the covered span when retention cuts the window start", () => {
+    /* The API omitted the 12:00 bucket, so every returned bucket is covered
+       and "a bucket is uncovered" alone would miss the cut. */
+    const cut = runsWindow({
+      series: runsWindow().series.map((entry) => ({
+        ...entry,
+        covers_from: "2026-10-30T13:00:00Z",
+        points: entry.points.slice(1),
+      })),
+    })
+    const folded = foldRunSeries(cut)
+
+    expect(seriesCoverage(folded)).toEqual({ covered: "2 h", window: "3 h" })
+    expect(seriesCoverage(foldRunSeries(runsWindow()))).toBeNull()
+
+    const kpis = overviewKpis({ overview: null, health: null, traces: null, series: folded })
+    expect(kpi(kpis, "runs")).toMatchObject({
+      label: "Runs, 2 h of 3 h",
+      value: "10",
+      detail: "10 runs summed across 2 1h buckets",
+      source: "operator.timeseries.read.v1",
+    })
+    expect(kpi(kpis, "error-rate")).toMatchObject({
+      label: "Error rate, 2 h of 3 h",
+      value: "20.0%",
+      detail: "2 errors across 10 runs in the covered 2 h",
+      source: "operator.timeseries.read.v1",
+    })
   })
 
   it("prints a window total only when the window held a covered bucket", () => {

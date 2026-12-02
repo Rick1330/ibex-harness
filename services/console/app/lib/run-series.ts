@@ -1,6 +1,7 @@
 import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
 import type { SurfaceKey } from "~~/shared/operator/surfaces"
 import { pointStatus, type PointStatus } from "@/lib/point-status"
+import { hasRetentionGap } from "@/lib/retention"
 import type { SurfaceDataStatus, SurfaceSource } from "@/lib/surface-data"
 import { useLiveTimeseries, type TimeseriesWindow } from "@/lib/timeseries-read"
 
@@ -127,9 +128,8 @@ export function runSeriesSummary(series: RunSeries, label: string): string {
   const partial = series.buckets.find((bucket) => bucket.covered && bucket.status === "partial")
   const openClause = open ? ` The bucket at ${open.at} is still open.` : ""
   const partialClause = partial ? ` The bucket at ${partial.at} is partial.` : ""
-  const hasGap = series.buckets.some((bucket) => !bucket.covered)
   const gap =
-    series.coversFrom && hasGap
+    series.coversFrom && hasRetentionGap(series, series.buckets)
       ? ` Retention begins at ${series.coversFrom}; earlier buckets are a gap, not zero runs.`
       : ""
   return `${label}: ${total} runs and ${error} errors in ${series.buckets.length} ${series.bucket} buckets from ${series.from} to ${series.to}. ${ok} runs reported no error; peak ${series.maximum} runs per bucket.${openClause}${partialClause}${gap}`

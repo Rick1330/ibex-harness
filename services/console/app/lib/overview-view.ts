@@ -18,6 +18,7 @@ import { exploreAttention } from "@/lib/explore-view"
 import type { LatencyPoint, LatencySeries } from "@/lib/latency-series"
 import { bucketWidthMs, closingBucketStart } from "@/lib/latency-geometry"
 import type { RunSeries } from "@/lib/run-series"
+import { startsBeforeRetention } from "@/lib/retention"
 import { formatDuration } from "@/lib/format"
 import { liveStaleness } from "@/lib/live-format"
 import {
@@ -489,6 +490,33 @@ export function seriesSpanLabel(series: { from: string; to: string }): string {
   return "the window"
 }
 
+/** A positive span as the same short shape, rounding to a minute when it is not round. */
+function coveredSpanLabel(span: number): string {
+  if (span % 3_600_000 === 0) return `${span / 3_600_000} h`
+  if (span % 60_000 === 0) return `${span / 60_000} m`
+  return `${Math.max(1, Math.round(span / 60_000))} m`
+}
+
+/**
+ * The covered part of a read window, when retention cuts its start.
+ *
+ * The figures are summed over covered buckets only, so a label that says `24 h`
+ * over a window retention cut to `6 h` would claim a span that was never read.
+ * `null` when nothing was cut, so the caller keeps its plain label.
+ */
+export function seriesCoverage(series: {
+  from: string
+  to: string
+  coversFrom: string | null
+}): { covered: string; window: string } | null {
+  if (!series.coversFrom || !startsBeforeRetention(series)) return null
+  const start = Date.parse(series.coversFrom)
+  const end = Date.parse(series.to)
+  const from = Date.parse(series.from)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(from) || end <= start) return null
+  return { covered: coveredSpanLabel(end - start), window: coveredSpanLabel(end - from) }
+}
+
 /**
  * The latest latency bucket that reported a reading.
  *
@@ -537,6 +565,15 @@ export function latencyBucketStamp(series: LatencySeries, point: LatencyPoint): 
 }
 
 /**
+ * The error-rate label: the covered span when retention cut the window, the
+ * plain label otherwise, or the page fallback when the series did not resolve.
+ */
+function errorRateLabel(windowRate: number | null, coverageLabel: string | null, hasRows: boolean): string {
+  if (windowRate !== null) return coverageLabel ? `Error rate, ${coverageLabel}` : "Error rate"
+  return hasRows ? "Error rate, rows on page" : "Error rate"
+}
+
+/**
  * The six figures the page leads with.
  *
  * Three of them are derived from the same live series the charts plot, so the
@@ -552,6 +589,10 @@ export function latencyBucketStamp(series: LatencySeries, point: LatencyPoint): 
  *   bucket's clock time, and says `last <bucket>` only when the reading belongs
  *   to the bucket the window closes in: the API omits empty buckets, so a
  *   03:00 reading at noon must not be labelled current.
+ *
+ * When retention begins after the requested window starts, `Runs` and
+ * `Error rate` name the covered span (`6 h of 24 h`) instead of the whole
+ * window: the totals were summed over covered buckets only.
  *
  * When a series did not resolve, the figure comes from what this page read and
  * its label says which — `rows on page`, or `matched` when the list reported a
@@ -592,6 +633,13 @@ export function overviewKpis(input: {
   const windowRuns = series && windowCovered ? series.totals.total : null
   const windowErrors = series && windowCovered ? series.totals.error : null
   const windowSpan = series ? seriesSpanLabel(series) : null
+  /*
+   * A label that says `24 h` over a window retention cut to `6 h` claims a span
+   * that was never read. The covered span is named instead, and only the long
+   * explanation in the About disclosure says why the span is short.
+   */
+  const coverage = series && windowCovered ? seriesCoverage(series) : null
+  const coverageLabel = coverage ? `${coverage.covered} of ${coverage.window}` : null
   const windowRate =
     windowRuns === null || windowErrors === null ? null : windowRuns === 0 ? 0 : (windowErrors / windowRuns) * 100
 
@@ -610,7 +658,7 @@ export function overviewKpis(input: {
       id: "runs",
       label:
         windowRuns !== null && windowSpan !== null
-          ? `Runs, ${windowSpan}`
+          ? `Runs, ${coverageLabel ?? windowSpan}`
           : input.traces
             ? matched === null
               ? "Runs, rows on page"
@@ -639,7 +687,7 @@ export function overviewKpis(input: {
     },
     {
       id: "error-rate",
-      label: windowRate !== null ? "Error rate" : items.length ? "Error rate, rows on page" : "Error rate",
+      label: errorRateLabel(windowRate, coverageLabel, items.length > 0),
       value:
         windowRate !== null
           ? formatGovernPercent(windowRate)
@@ -649,7 +697,9 @@ export function overviewKpis(input: {
       delta: null,
       detail:
         windowRate !== null
-          ? `${formatGovernNumber(windowErrors ?? 0)} errors across ${formatGovernNumber(windowRuns ?? 0)} runs in the window`
+          ? `${formatGovernNumber(windowErrors ?? 0)} errors across ${formatGovernNumber(windowRuns ?? 0)} runs in ${
+              coverage ? `the covered ${coverage.covered}` : "the window"
+            }`
           : items.length
             ? `${formatGovernNumber(rowErrors)} of ${rowCount(items.length)} read reported an error`
             : "No run rows were read, so no rate is computed.",
@@ -871,7 +921,7 @@ export const OVERVIEW_NOTES: { lead: string; body: string }[] = [
   },
   {
     lead: "The run tile and the charts read the same window.",
-    body: "Runs, error rate and p95 latency are derived from operator.timeseries.read.v1, so they describe the window the charts plot rather than the handful of rows below them. Runs is the sum of that window's run buckets and error rate is its errors over its runs. p95 latency is the p95 of the last bucket, not a percentile of the whole window, and its label names that bucket.",
+    body: "Runs, error rate and p95 latency are derived from operator.timeseries.read.v1, so they describe the window the charts plot rather than the handful of rows below them. Runs is the sum of that window's run buckets and error rate is its errors over its runs. p95 latency is the p95 of the last bucket, not a percentile of the whole window, and its label names that bucket. When retention begins after the window starts, Runs and error rate cover only the covered span, and their labels name it.",
   },
   {
     lead: "Counts describe what was returned, not what exists.",
