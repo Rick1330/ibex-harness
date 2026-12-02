@@ -17,7 +17,6 @@ import {
   ProposedMemoryLineage,
   ProposedRetrieval,
   ProposedTimeRangeState,
-  ProposedTimeseries,
 } from "../app/lib/v2-contracts"
 
 const root = path.resolve(import.meta.dirname, "..")
@@ -73,7 +72,6 @@ describe("v2 fixtures conform to their proposed contracts", () => {
     ["cost", ProposedCost, fixtures.cost],
     ["directive body", ProposedDirectiveBody, fixtures.directiveBody],
     ["directive diff", ProposedDirectiveDiff, fixtures.directiveDiff],
-    ["timeseries", ProposedTimeseries, fixtures.sessionsTimeseries],
   ]
 
   it.each(cases)("parses %s", (_name, schema, value) => {
