@@ -77,6 +77,34 @@ async def test_post_sends_parameters_outside_the_statement() -> None:
     assert "abc" not in client.post.call_args.kwargs["content"]
 
 
+def test_endpoint_url_keeps_a_dsn_without_options() -> None:
+    assert ch._endpoint_url("http://host:8123", {"org": "abc"}) == (
+        "http://host:8123/?param_org=abc"
+    )
+
+
+def test_endpoint_url_preserves_existing_dsn_options() -> None:
+    url = ch._endpoint_url("http://host:8123/?database=ibex&compress=1", {"org": "abc"})
+    assert url == "http://host:8123/?database=ibex&compress=1&param_org=abc"
+    assert url.count("?") == 1
+
+
+def test_endpoint_url_does_not_double_the_path_slash() -> None:
+    assert ch._endpoint_url("http://host:8123/", {"org": "abc"}) == (
+        "http://host:8123/?param_org=abc"
+    )
+    assert ch._endpoint_url("http://host:8123/?database=ibex", None) == (
+        "http://host:8123/?database=ibex"
+    )
+
+
+def test_endpoint_url_binding_shadows_only_its_own_parameter_key() -> None:
+    url = ch._endpoint_url(
+        "http://host:8123/?database=ibex&param_org=dsn", {"org": "session"}
+    )
+    assert url == "http://host:8123/?database=ibex&param_org=session"
+
+
 @pytest.mark.asyncio
 async def test_transport_failure_is_a_503() -> None:
     client = _client(side_effect=httpx.ConnectError("down"))

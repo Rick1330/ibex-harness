@@ -4,9 +4,11 @@ ClickHouse has no row-level security, so every statement binds ``org_id`` as a
 typed parameter and the service refuses to run without one. A query failure is a
 503, never an empty series: a zero means "read, found none".
 
-Retention is measured from the observation instant, not from the requested end,
-so a window that ended before ClickHouse's TTL is reported as an uncovered gap
-(no points, ``covers_from`` after the window) instead of as confirmed zeros.
+Retention is measured on the table's day-granular TTL boundary, not from the
+requested end or the observation instant, so a window that ended before ClickHouse
+expires its rows is reported as an uncovered gap (no points, ``covers_from`` after
+the window) instead of as confirmed zeros. The bucket grid may start before the
+statement's lower bound; that leading bucket is flagged ``complete: false``.
 """
 
 from __future__ import annotations
@@ -107,12 +109,13 @@ _SQL_SELECTS: dict[TimeseriesMetric, str] = {
 
 @dataclass(frozen=True, slots=True)
 class ResolvedWindow:
-    """Validated read window and the effective bucket after widening.
+    """Validated read window, its bucket grid, and the exact statement bound.
 
-    ``covers_from`` is the first covered bucket start: already floored onto the
-    bucket grid and never earlier than the retention floor. It is also the
-    statement's lower bound, so the rows counted for the first bucket are exactly
-    the rows the bucket contains.
+    ``statement_from`` is the true lower bound of the query:
+    ``max(range_from, retention_floor)``. ``covers_from`` is the first bucket
+    start on the grid and is what the console reads as "coverage begins here";
+    it is earlier than ``statement_from`` whenever the window starts inside a
+    bucket, because that leading partial bucket still belongs on the chart.
     """
 
     range_from: datetime
@@ -123,6 +126,7 @@ class ResolvedWindow:
     sampled: bool
     sample_reason: str | None
     covers_from: datetime
+    statement_from: datetime
 
 
 def _require_org_id(org_id: UUID) -> None:
@@ -170,11 +174,6 @@ def _floor(moment: datetime, width: timedelta) -> datetime:
     return datetime.fromtimestamp(stamp - stamp % seconds, UTC)
 
 
-def _ceil(moment: datetime, width: timedelta) -> datetime:
-    floored = _floor(moment, width)
-    return floored if floored == moment else floored + width
-
-
 def _grid_points(
     covers_floor: datetime, grid_end: datetime, bucket: TimeseriesBucket
 ) -> int:
@@ -202,29 +201,41 @@ def _widen_bucket(
     return widest, True, f"bucket widened {requested} to {widest}"
 
 
+def _retention_floor(observed_at: datetime) -> datetime:
+    """Earliest instant the table's date-based TTL still guarantees.
+
+    ``ibex.llm_traces`` expires on ``TTL event_date + INTERVAL 90 DAY`` with
+    ``event_date = toDate(requested_at)``, so retention is counted in whole days
+    rather than from the observation instant. Truncating ``observed_at`` to UTC
+    midnight before subtracting the retention stops the floor from claiming part
+    of a day whose rows are already expiring.
+    """
+    day_start = observed_at.astimezone(UTC).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return day_start - _RETENTION
+
+
 def _covers_from(range_from: datetime, observed_at: datetime) -> datetime:
     """First instant still inside the retention window.
 
-    Measured from ``observed_at``, not from the requested end: a window that ended
-    months ago is entirely inside ClickHouse's TTL, and treating it as covered
-    would report confirmed zeros for rows that were already deleted.
+    Measured from the table's day-granular TTL boundary, not from the requested
+    end: a window that ended months ago is entirely inside ClickHouse's TTL, and
+    treating it as covered would report confirmed zeros for rows that were
+    already deleted.
     """
-    return max(range_from, observed_at - _RETENTION)
+    return max(range_from, _retention_floor(observed_at))
 
 
-def _cover_start(
-    covers_floor: datetime, retention_floor: datetime, width: timedelta
-) -> datetime:
-    """Bucket start that makes the first covered bucket complete.
+def _cover_start(covers_floor: datetime, width: timedelta) -> datetime:
+    """Bucket start holding the first covered instant.
 
-    Flooring pulls in the rows that fall inside ``covers_from``'s bucket but
-    before ``covers_from``, and the statement's lower bound moves with it, so no
-    counted row is dropped. The bucket that merely straddles the retention floor
-    is skipped instead (the next boundary is used): its earlier rows are already
-    deleted, so counting it would under-report while claiming the bucket is
-    complete.
+    The grid starts at the bucket containing ``covers_floor`` so a window that
+    starts mid-bucket still shows its leading partial bar. Flooring cannot reach
+    back before retention: the retention floor is a UTC day boundary, and every
+    bucket width divides a day cleanly.
     """
-    return max(_floor(covers_floor, width), _ceil(retention_floor, width))
+    return _floor(covers_floor, width)
 
 
 def resolve_window(
@@ -242,7 +253,6 @@ def resolve_window(
     requested = query.bucket or _default_bucket(span)
     # Never zero-fill buckets that have not elapsed yet.
     grid_end = min(range_to, observed_at)
-    retention_floor = observed_at - _RETENTION
     covers_floor = _covers_from(range_from, observed_at)
     bucket, sampled, sample_reason = _widen_bucket(requested, covers_floor, grid_end)
     return ResolvedWindow(
@@ -253,9 +263,8 @@ def resolve_window(
         bucket=bucket,
         sampled=sampled,
         sample_reason=sample_reason,
-        covers_from=_cover_start(
-            covers_floor, retention_floor, _BUCKET_WIDTHS[bucket]
-        ),
+        covers_from=_cover_start(covers_floor, _BUCKET_WIDTHS[bucket]),
+        statement_from=covers_floor,
     )
 
 
@@ -287,10 +296,15 @@ def sql_for(metric: TimeseriesMetric) -> str:
 
 
 def sql_params(org_id: UUID, window: ResolvedWindow) -> dict[str, str]:
-    """Bind the org, the window and the bucket width as ClickHouse parameters."""
+    """Bind the org, the exact window bound and the bucket width as parameters.
+
+    ``from`` is ``statement_from``, not the grid start: a window that begins at
+    12:05 must not count the 12:00–12:05 rows even though its first bar is the
+    bucket starting at 12:00.
+    """
     return {
         "org": str(org_id),
-        "from": _fmt_ts(window.covers_from),
+        "from": _fmt_ts(window.statement_from),
         "to": _fmt_ts(window.grid_end),
         "sec": str(_BUCKET_SECONDS[window.bucket]),
         "max_execution_seconds": str(_MAX_EXECUTION_SECONDS),
@@ -300,10 +314,10 @@ def sql_params(org_id: UUID, window: ResolvedWindow) -> dict[str, str]:
 def grid_starts(window: ResolvedWindow) -> list[datetime]:
     """Bucket starts from ``covers_from`` to the elapsed end of the window.
 
-    ``covers_from`` is already floored onto the bucket grid by ``resolve_window``,
-    so the first bucket is complete and every counted row has a bar. A window
-    that ended before the retention floor yields no starts: an uncovered stretch
-    is a gap, not a row of zeros.
+    ``covers_from`` is already floored onto the bucket grid by ``resolve_window``.
+    The first bucket may start before ``statement_from`` and so be partial; its
+    ``complete`` flag says so. A window that ended before the retention floor
+    yields no starts: an uncovered stretch is a gap, not a row of zeros.
     """
     width = _BUCKET_WIDTHS[window.bucket]
     starts: list[datetime] = []
@@ -335,6 +349,22 @@ def _rows_by_epoch(rows: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
     return by_epoch
 
 
+def _point_is_complete(
+    start: datetime, window: ResolvedWindow, width: timedelta
+) -> bool:
+    """Whether every row this bucket spans was counted and already written.
+
+    ``complete`` is false for two distinct reasons, and the response does not
+    distinguish them:
+    - ``start < statement_from``: the leading bucket begins before the query's
+      lower bound (a mid-bucket window start, or the retention edge), so rows
+      before ``statement_from`` were never counted.
+    - ``start + width > observed_at``: the bucket has not elapsed yet, so its
+      count is still growing.
+    """
+    return start >= window.statement_from and start + width <= window.observed_at
+
+
 def _series(
     spec: _SeriesSpec,
     window: ResolvedWindow,
@@ -358,7 +388,7 @@ def _series(
                 at=start,
                 value=value,
                 n=n,
-                complete=start + width <= window.observed_at,
+                complete=_point_is_complete(start, window, width),
             )
         )
     return OperatorTimeseriesSeries(
