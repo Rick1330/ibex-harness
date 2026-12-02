@@ -44,23 +44,37 @@ def test_require_dsn_refuses_when_unconfigured(monkeypatch: pytest.MonkeyPatch) 
     assert exc.value.code == SERVICE_DEGRADED
 
 
+_CALL = ch.ClickHouseCall(
+    timeout_seconds=5.0,
+    failure_message="unavailable",
+    log_context="clickhouse test",
+)
+
+
 @pytest.mark.asyncio
 async def test_post_appends_the_json_each_row_format_and_timeout() -> None:
     resp = MagicMock(status_code=200, text='{"x":1}\n')
     client = _client(resp)
     with patch("httpx.AsyncClient", return_value=client) as factory:
-        status, body = await ch.post_clickhouse_sql(
-            "http://clickhouse:8123/",
-            "SELECT 1",
-            timeout_seconds=5.0,
-            failure_message="unavailable",
-            log_context="clickhouse test",
-        )
+        status, body = await ch.post_clickhouse_sql("http://clickhouse:8123/", "SELECT 1", _CALL)
     assert (status, body) == (200, '{"x":1}\n')
     assert factory.call_args.kwargs["timeout"] == 5.0
     kwargs = client.post.call_args.kwargs
     assert kwargs["content"] == "SELECT 1\nFORMAT JSONEachRow\n"
     assert kwargs["headers"] == {"Content-Type": "text/plain"}
+
+
+@pytest.mark.asyncio
+async def test_post_sends_parameters_outside_the_statement() -> None:
+    resp = MagicMock(status_code=200, text="")
+    client = _client(resp)
+    with patch("httpx.AsyncClient", return_value=client):
+        await ch.post_clickhouse_sql(
+            "http://clickhouse:8123", "SELECT {org:String}", _CALL, {"org": "abc"}
+        )
+    url = client.post.call_args.args[0]
+    assert url == "http://clickhouse:8123/?param_org=abc"
+    assert "abc" not in client.post.call_args.kwargs["content"]
 
 
 @pytest.mark.asyncio
@@ -70,13 +84,7 @@ async def test_transport_failure_is_a_503() -> None:
         patch("httpx.AsyncClient", return_value=client),
         pytest.raises(ApiError) as exc,
     ):
-        await ch.post_clickhouse_sql(
-            "http://clickhouse:8123",
-            "SELECT 1",
-            timeout_seconds=5.0,
-            failure_message="unavailable",
-            log_context="clickhouse test",
-        )
+        await ch.post_clickhouse_sql("http://clickhouse:8123", "SELECT 1", _CALL)
     assert exc.value.code == SERVICE_DEGRADED
 
 

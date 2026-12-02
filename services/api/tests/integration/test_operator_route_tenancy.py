@@ -21,7 +21,6 @@ Excluded surface and why:
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -703,31 +702,36 @@ async def test_platform_health_outbox_watermark_is_tenant_scoped(
     assert foreign_body["outbox_max_aggregate_seq"] == 7
 
 
-_ORG_BIND = re.compile(r"org_id = toUUID\('([0-9a-f-]+)'\)")
-
-
 def test_timeseries_binds_the_cookie_org_into_every_clickhouse_query(
     two_tenant_operator: TwoTenantOperator,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Org A's series carries A's counts only, and every statement binds one org.
 
-    The stub ClickHouse answers with the counts of the org named in the
-    statement, so a route that dropped or mis-bound ``org_id`` would surface the
-    other tenant's numbers in the response instead of being silently filtered.
+    The org travels as a ClickHouse parameter, never inside the statement text; the
+    stub answers with the counts of the org named in ``params``, so a route that
+    dropped or mis-bound ``org_id`` would surface the other tenant's numbers in the
+    response instead of being silently filtered.
     """
     tenancy = two_tenant_operator
     statements: list[str] = []
+    bindings: list[dict[str, str]] = []
     counts = {
         str(tenancy.org_a): {"runs": "3", "errors": "1", "n": "3"},
         str(tenancy.org_b): {"runs": "99", "errors": "7", "n": "99"},
     }
 
-    async def _fake_clickhouse(_dsn: str, sql: str, **_kwargs: object) -> tuple[int, str]:
+    async def _fake_clickhouse(
+        _dsn: str,
+        sql: str,
+        _call: object,
+        *,
+        params: dict[str, str] | None = None,
+        **_kwargs: object,
+    ) -> tuple[int, str]:
         statements.append(sql)
-        match = _ORG_BIND.search(sql)
-        assert match is not None, sql
-        row = counts[match.group(1)]
+        bindings.append(dict(params or {}))
+        row = counts[bindings[-1]["org"]]
         epoch = int(datetime.fromisoformat(to_value["from"]).timestamp())
         return 200, json.dumps({"bucket_epoch": str(epoch), **row})
 
@@ -748,10 +752,14 @@ def test_timeseries_binds_the_cookie_org_into_every_clickhouse_query(
     body_b = _get_json(tenancy.client_b, "/v1/operator/timeseries", params=params)
 
     assert len(statements) == 2
-    assert str(tenancy.org_a) in statements[0]
+    assert [binding["org"] for binding in bindings] == [
+        str(tenancy.org_a),
+        str(tenancy.org_b),
+    ]
+    # The org is a parameter, never text inside the statement.
+    assert str(tenancy.org_a) not in statements[0]
     assert str(tenancy.org_b) not in statements[0]
-    assert str(tenancy.org_b) in statements[1]
-    assert str(tenancy.org_a) not in statements[1]
+    assert str(tenancy.org_b) not in statements[1]
 
     runs_a, errors_a = body_a["series"]
     runs_b, errors_b = body_b["series"]

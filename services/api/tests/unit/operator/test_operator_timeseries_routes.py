@@ -24,6 +24,19 @@ _WINDOW = {
 }
 
 
+def _recent_window() -> tuple[dict[str, str], datetime]:
+    """A window aligned to 6h buckets that ends at the current 6h boundary."""
+    now = datetime.now(UTC)
+    to_moment = now.replace(hour=now.hour - now.hour % 6, minute=0, second=0, microsecond=0)
+    from_moment = to_moment - timedelta(hours=24)
+    params = {
+        "from": from_moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "to": to_moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bucket": "6h",
+    }
+    return params, from_moment
+
+
 def _validator(org_id: Any, permissions: int = OPERATOR_METADATA_READ) -> StaticTokenValidator:
     return StaticTokenValidator(
         {
@@ -43,9 +56,22 @@ def _override_session(app: Any) -> None:
     app.dependency_overrides[operator_org_session] = lambda: None
 
 
-def _patch_clickhouse(monkeypatch: pytest.MonkeyPatch, captured: list[str], rows: list[dict[str, Any]]) -> None:
-    async def _post(_dsn: str, sql: str, **_kwargs: Any) -> tuple[int, str]:
+def _patch_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+    captured: list[str],
+    rows: list[dict[str, Any]],
+    captured_params: list[dict[str, str]] | None = None,
+) -> None:
+    async def _post(
+        _dsn: str,
+        sql: str,
+        _call: Any,
+        params: dict[str, str] | None = None,
+        **_kwargs: Any,
+    ) -> tuple[int, str]:
         captured.append(sql)
+        if captured_params is not None:
+            captured_params.append(dict(params or {}))
         return 200, "\n".join(json.dumps(row) for row in rows)
 
     monkeypatch.setenv("CLICKHOUSE_HTTP_URL", "http://clickhouse.invalid:8123")
@@ -74,12 +100,13 @@ def test_timeseries_returns_the_frozen_body(
 ) -> None:
     org_id = uuid4()
     captured: list[str] = []
-    start = int(datetime(2026, 11, 30, tzinfo=UTC).timestamp())
-    _patch_clickhouse(monkeypatch, captured, [_row(start)])
+    captured_params: list[dict[str, str]] = []
+    window, first_bucket = _recent_window()
+    _patch_clickhouse(monkeypatch, captured, [_row(int(first_bucket.timestamp()))], captured_params)
     with create_operator_app(validator=_validator(org_id)) as (app, client):
         _override_session(app)
         _login(client)
-        response = client.get(_PATH, params={"metric": "runs", **_WINDOW})
+        response = client.get(_PATH, params={"metric": "runs", **window})
     assert response.status_code == 200, response.text
     body = response.json()
     assert set(body) == {
@@ -98,8 +125,8 @@ def test_timeseries_returns_the_frozen_body(
     assert body["bucket"] == "6h"
     assert body["sampled"] is False
     assert body["sample_reason"] is None
-    assert body["from"] == "2026-11-30T00:00:00Z"
-    assert body["to"] == "2026-12-01T00:00:00Z"
+    assert body["from"] == window["from"]
+    assert body["to"] == window["to"]
     assert [series["key"] for series in body["series"]] == ["runs", "errors"]
     assert body["series"][0]["unit"] == "runs"
     assert body["series"][1]["unit"] == "count"
@@ -107,7 +134,31 @@ def test_timeseries_returns_the_frozen_body(
     assert [point["n"] for point in body["series"][0]["points"]] == [12, 0, 0, 0]
     assert [point["value"] for point in body["series"][1]["points"]] == [2, 0, 0, 0]
     assert response.headers["cache-control"] == "no-store"
-    assert captured and f"org_id = toUUID('{org_id}')" in captured[0]
+    assert captured
+    assert "org_id = toUUID({org:String})" in captured[0]
+    assert captured_params
+    assert captured_params[0]["org"] == str(org_id)
+
+
+def _assert_rejected_before_clickhouse(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, str]
+) -> dict[str, Any]:
+    """Issue one request the grammar must refuse, with ClickHouse stubbed out.
+
+    Asserts the shared outcome — a 400 validation error and no statement reaching
+    ClickHouse — and returns the error envelope so each test can pin its own reason.
+    """
+    captured: list[str] = []
+    _patch_clickhouse(monkeypatch, captured, [])
+    with create_operator_app(validator=_validator(uuid4())) as (app, client):
+        _override_session(app)
+        _login(client)
+        response = client.get(_PATH, params=params)
+    assert response.status_code == 400, response.text
+    error: dict[str, Any] = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert captured == []
+    return error
 
 
 @pytest.mark.parametrize(
@@ -120,46 +171,52 @@ def test_timeseries_returns_the_frozen_body(
 def test_unknown_query_parameters_are_rejected(
     monkeypatch: pytest.MonkeyPatch, params: dict[str, str]
 ) -> None:
-    captured: list[str] = []
-    _patch_clickhouse(monkeypatch, captured, [])
-    with create_operator_app(validator=_validator(uuid4())) as (app, client):
-        _override_session(app)
-        _login(client)
-        response = client.get(_PATH, params=params)
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
-    assert captured == []
+    error = _assert_rejected_before_clickhouse(monkeypatch, params)
+    (unknown,) = set(params) - {"metric", "from", "to", "bucket"}
+    assert error["field_errors"][0]["field"] == f"query.{unknown}"
+    assert error["field_errors"][0]["message"] == "Extra inputs are not permitted"
 
 
 @pytest.mark.parametrize(
-    "params",
+    ("params", "expected_field"),
     [
-        {},
-        {"metric": "requests"},
-        {"metric": "runs", "bucket": "5m"},
-        {"metric": "runs", "from": "2026-11-30T00:00:00"},
-        {"metric": "runs", "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"},
-        {"metric": "runs", "from": "2026-08-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"},
+        ({}, "query.metric"),
+        ({"metric": "requests"}, "query.metric"),
+        ({"metric": "runs", "bucket": "5m"}, "query.bucket"),
+        ({"metric": "runs", "from": "2026-11-30T00:00:00"}, "query.from"),
     ],
 )
-def test_invalid_grammar_is_rejected_before_clickhouse(
-    monkeypatch: pytest.MonkeyPatch, params: dict[str, str]
+def test_invalid_query_values_are_rejected_before_clickhouse(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, str], expected_field: str
 ) -> None:
-    captured: list[str] = []
-    _patch_clickhouse(monkeypatch, captured, [])
-    with create_operator_app(validator=_validator(uuid4())) as (app, client):
-        _override_session(app)
-        _login(client)
-        response = client.get(_PATH, params=params)
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
-    assert captured == []
+    error = _assert_rejected_before_clickhouse(monkeypatch, params)
+    assert [field["field"] for field in error["field_errors"]] == [expected_field]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_message"),
+    [
+        (
+            {"metric": "runs", "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"},
+            "Invalid timeseries time range",
+        ),
+        (
+            {"metric": "runs", "from": "2026-08-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"},
+            "exceeds maximum of 90 days",
+        ),
+    ],
+)
+def test_invalid_window_is_rejected_before_clickhouse(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, str], expected_message: str
+) -> None:
+    error = _assert_rejected_before_clickhouse(monkeypatch, params)
+    assert expected_message in error["message"]
 
 
 def test_clickhouse_failure_returns_503_not_an_empty_series(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _failed(_dsn: str, _sql: str, **_kwargs: Any) -> tuple[int, str]:
+    async def _failed(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
         return 500, "boom"
 
     monkeypatch.setenv("CLICKHOUSE_HTTP_URL", "http://clickhouse.invalid:8123")
@@ -183,6 +240,32 @@ def test_unconfigured_clickhouse_returns_503(monkeypatch: pytest.MonkeyPatch) ->
         response = client.get(_PATH, params={"metric": "runs", **_WINDOW})
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "SERVICE_DEGRADED"
+
+
+def test_expired_window_returns_a_gap_not_confirmed_zeros(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window past retention is uncovered; the console reads that from covers_from."""
+    captured: list[str] = []
+    _patch_clickhouse(monkeypatch, captured, [_row(0)])
+    with create_operator_app(validator=_validator(uuid4())) as (app, client):
+        _override_session(app)
+        _login(client)
+        response = client.get(
+            _PATH,
+            params={
+                "metric": "runs",
+                "from": "2025-01-01T00:00:00Z",
+                "to": "2025-01-02T00:00:00Z",
+                "bucket": "6h",
+            },
+        )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["series"][0]["points"] == []
+    assert datetime.fromisoformat(body["series"][0]["covers_from"]) > datetime.fromisoformat(
+        body["to"]
+    )
 
 
 def test_timeseries_is_registered_with_its_operator_guard() -> None:
