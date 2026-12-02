@@ -64,6 +64,7 @@ Every route mounted by `services/api` has exactly one row in [`contracts/rest-ro
 | `operator.session.me.v1` | `GET /v1/operator/session/me` | beta |
 | `operator.sessions.read.v1` | `GET /v1/operator/sessions` | beta |
 | `operator.sessions.get.v1` | `GET /v1/operator/sessions/{session_id}` | beta |
+| `operator.timeseries.read.v1` | `GET /v1/operator/timeseries` | beta |
 | `operator.traces.read.v1` | `GET /v1/operator/traces` | beta |
 | `operator.traces-runs.get.v1` | `GET /v1/operator/traces/runs/{run_id}` | beta |
 | `operator.traces.get.v1` | `GET /v1/operator/traces/{trace_id}` | beta |
