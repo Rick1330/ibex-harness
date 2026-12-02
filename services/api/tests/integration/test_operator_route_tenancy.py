@@ -20,6 +20,8 @@ Excluded surface and why:
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -699,3 +701,61 @@ async def test_platform_health_outbox_watermark_is_tenant_scoped(
     assert watermark != 7, body
     foreign_body = _get_json(tenancy.client_b, "/v1/operator/platform/health")
     assert foreign_body["outbox_max_aggregate_seq"] == 7
+
+
+_ORG_BIND = re.compile(r"org_id = toUUID\('([0-9a-f-]+)'\)")
+
+
+def test_timeseries_binds_the_cookie_org_into_every_clickhouse_query(
+    two_tenant_operator: TwoTenantOperator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Org A's series carries A's counts only, and every statement binds one org.
+
+    The stub ClickHouse answers with the counts of the org named in the
+    statement, so a route that dropped or mis-bound ``org_id`` would surface the
+    other tenant's numbers in the response instead of being silently filtered.
+    """
+    tenancy = two_tenant_operator
+    statements: list[str] = []
+    counts = {
+        str(tenancy.org_a): {"runs": "3", "errors": "1", "n": "3"},
+        str(tenancy.org_b): {"runs": "99", "errors": "7", "n": "99"},
+    }
+
+    async def _fake_clickhouse(_dsn: str, sql: str, **_kwargs: object) -> tuple[int, str]:
+        statements.append(sql)
+        match = _ORG_BIND.search(sql)
+        assert match is not None, sql
+        row = counts[match.group(1)]
+        epoch = int(datetime.fromisoformat(to_value["from"]).timestamp())
+        return 200, json.dumps({"bucket_epoch": str(epoch), **row})
+
+    to_moment = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    from_moment = to_moment - timedelta(hours=2)
+    to_value = {
+        "from": from_moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "to": to_moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bucket": "1h",
+    }
+    params = {"metric": "runs", **to_value}
+    monkeypatch.setenv("CLICKHOUSE_HTTP_URL", "http://clickhouse.invalid:8123")
+    monkeypatch.setattr(
+        "app.services.operator_timeseries.post_clickhouse_sql", _fake_clickhouse
+    )
+
+    body_a = _get_json(tenancy.client_a, "/v1/operator/timeseries", params=params)
+    body_b = _get_json(tenancy.client_b, "/v1/operator/timeseries", params=params)
+
+    assert len(statements) == 2
+    assert str(tenancy.org_a) in statements[0]
+    assert str(tenancy.org_b) not in statements[0]
+    assert str(tenancy.org_b) in statements[1]
+    assert str(tenancy.org_a) not in statements[1]
+
+    runs_a, errors_a = body_a["series"]
+    runs_b, errors_b = body_b["series"]
+    assert [point["value"] for point in runs_a["points"]] == [3, 0]
+    assert [point["value"] for point in errors_a["points"]] == [1, 0]
+    assert [point["value"] for point in runs_b["points"]] == [99, 0]
+    assert [point["value"] for point in errors_b["points"]] == [7, 0]
