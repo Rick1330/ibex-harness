@@ -488,6 +488,77 @@ def test_sql_binds_org_and_every_metric_expression() -> None:
     assert ts.sql_params(org_id, _window(bucket="1d"))["sec"] == "86400"
 
 
+def test_sub_millisecond_from_rounds_up_onto_the_stored_grid() -> None:
+    """A 500µs start snaps up to ``.001``; truncating would count ``.000`` rows."""
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    range_from = datetime(2026, 12, 2, 12, 0, 0, 500, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(date_from=range_from, date_to=observed, bucket="15m"), now=observed
+    )
+    assert window.statement_from == range_from
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:00:00.001"
+
+
+def test_aligned_from_is_byte_identical() -> None:
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    range_from = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(date_from=range_from, date_to=observed, bucket="15m"), now=observed
+    )
+    assert ts._ceil_ms(range_from) == range_from
+    assert ts.sql_params(uuid4(), window)["from"] == ts._fmt_ts(range_from)
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:00:00.000"
+
+
+def test_sub_millisecond_to_floors_onto_the_stored_grid() -> None:
+    """The upper bound is exclusive, so ``.0005`` floors: ``.001`` would pass ``to``."""
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    range_to = datetime(2026, 12, 2, 12, 4, 0, 500, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
+            date_to=range_to,
+            bucket="15m",
+        ),
+        now=observed,
+    )
+    assert window.grid_end == range_to
+    assert ts.sql_params(uuid4(), window)["to"] == "2026-12-02 12:04:00.000"
+
+
+def test_aligned_to_is_byte_identical() -> None:
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    range_to = datetime(2026, 12, 2, 12, 4, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
+            date_to=range_to,
+            bucket="15m",
+        ),
+        now=observed,
+    )
+    assert ts._floor_ms(range_to) == range_to
+    assert ts.sql_params(uuid4(), window)["to"] == ts._fmt_ts(range_to)
+    assert ts.sql_params(uuid4(), window)["to"] == "2026-12-02 12:04:00.000"
+
+
+def test_microsecond_from_and_aligned_to_keep_both_bounds_ordered() -> None:
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 12, 2, 12, 0, 0, 500, tzinfo=UTC),
+            date_to=datetime(2026, 12, 2, 12, 4, tzinfo=UTC),
+            bucket="15m",
+        ),
+        now=observed,
+    )
+    params = ts.sql_params(uuid4(), window)
+    assert params["from"] == "2026-12-02 12:00:00.001"
+    assert params["to"] == "2026-12-02 12:04:00.000"
+    # ISO-like strings sort chronologically, so the statement window is non-empty.
+    assert params["from"] < params["to"]
+
+
 def test_errors_predicate_truth_table() -> None:
     # 400, a set error_code, is_complete=0 alone, and status_code=0 alone.
     cases = [

@@ -44,6 +44,7 @@ _DEFAULT_RANGE = timedelta(hours=24)
 _MAX_RANGE = timedelta(days=90)
 _RETENTION = timedelta(days=90)
 _MAX_POINTS = 750
+_MILLISECOND = 1000  # requested_at is DateTime64(3): the column stores milliseconds
 _CLICKHOUSE_TIMEOUT_SECONDS = 5.0  # must exceed the statement's max_execution_time
 _MAX_EXECUTION_SECONDS = 3
 _TIMESERIES_UNAVAILABLE = "Timeseries data is temporarily unavailable"
@@ -114,10 +115,12 @@ class ResolvedWindow:
     """Validated read window, its bucket grid, and the exact statement bound.
 
     ``statement_from`` is the true lower bound of the query:
-    ``max(range_from, retention_floor)``. ``covers_from`` is the first bucket
-    start on the grid and is what the console reads as "coverage begins here";
-    it is earlier than ``statement_from`` whenever the window starts inside a
-    bucket, because that leading partial bucket still belongs on the chart.
+    ``max(range_from, retention_floor)``. The statement snaps it up onto the
+    millisecond grid ``requested_at`` stores, so the SQL bound never predates it.
+    ``covers_from`` is the first bucket start on the grid and is what the console
+    reads as "coverage begins here"; it is earlier than ``statement_from``
+    whenever the window starts inside a bucket, because that leading partial
+    bucket still belongs on the chart.
     """
 
     range_from: datetime
@@ -274,6 +277,39 @@ def resolve_window(
     )
 
 
+def _ceil_ms(moment: datetime) -> datetime:
+    """Round ``moment`` up onto the millisecond grid ``requested_at`` stores.
+
+    ``requested_at`` is ``DateTime64(3)``: the column holds whole milliseconds.
+    A requested lower bound with sub-millisecond precision cannot be expressed in
+    it, and truncating the bound would widen the window — ``12:05:00.0005`` would
+    become ``12:05:00.000`` and the statement would count rows stored at
+    ``.000``, which may predate what the reader asked for. Rounding up never
+    includes data outside the requested window; it can only omit a
+    sub-millisecond sliver the column cannot represent. An already-aligned bound
+    is returned unchanged, so it stays byte-identical in the parameter.
+    """
+    remainder = moment.microsecond % _MILLISECOND
+    if remainder == 0:
+        return moment
+    return moment + timedelta(microseconds=_MILLISECOND - remainder)
+
+
+def _floor_ms(moment: datetime) -> datetime:
+    """Round ``moment`` down onto the millisecond grid ``requested_at`` stores.
+
+    The upper bound is exclusive (``requested_at < to``), so rounding it *up*
+    would count rows stored inside the millisecond that follows ``to`` — data the
+    reader did not ask for. Flooring instead keeps the statement inside the
+    requested window: it can omit a sub-millisecond sliver at the tail, never add
+    one past ``to``. An already-aligned bound is returned unchanged, so it stays
+    byte-identical in the parameter.
+    """
+    return moment.replace(
+        microsecond=moment.microsecond - moment.microsecond % _MILLISECOND
+    )
+
+
 def _fmt_ts(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
@@ -307,11 +343,18 @@ def sql_params(org_id: UUID, window: ResolvedWindow) -> dict[str, str]:
     ``from`` is ``statement_from``, not the grid start: a window that begins at
     12:05 must not count the 12:00–12:05 rows even though its first bar is the
     bucket starting at 12:00.
+
+    Both bounds are snapped onto the millisecond grid the column stores
+    (``DateTime64(3)``): ``from`` rounds up and ``to`` rounds down. Truncating
+    either bound would widen the window by up to a millisecond of rows outside
+    the request; rounding ``to`` up would include a sliver past it. Snapping
+    inward means the statement never counts data the reader did not ask for. A
+    bound already on the grid is unchanged.
     """
     return {
         "org": str(org_id),
-        "from": _fmt_ts(window.statement_from),
-        "to": _fmt_ts(window.grid_end),
+        "from": _fmt_ts(_ceil_ms(window.statement_from)),
+        "to": _fmt_ts(_floor_ms(window.grid_end)),
         "sec": str(_BUCKET_SECONDS[window.bucket]),
         "max_execution_seconds": str(_MAX_EXECUTION_SECONDS),
     }
