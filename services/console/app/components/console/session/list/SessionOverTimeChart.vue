@@ -6,8 +6,10 @@ import type { SessionSeries } from "@/lib/session-content"
 /**
  * Sessions over time (board 14).
  *
- * Bars are the proposed timeseries: sessions with the errored share stacked on
- * top, so the height is the total and the red cap is the outcome.
+ * One bar per `operator.timeseries.read.v1` bucket from `metric=sessions`. The
+ * route serves a single series, so the chart does not draw an ok/error split it
+ * has no data for. A downsampled series says so, and buckets before
+ * `covers_from` are a gap rather than zero sessions.
  *
  * The plot is drawn in a viewBox stretched to the container (bars and grid
  * only), while the axis labels are HTML. Stretching text with the plot is what
@@ -72,6 +74,15 @@ const selection = computed(() => {
   }
 })
 
+/** Index of the first covered bucket, or -1 when retention begins after the window. */
+const firstCovered = computed(() => buckets.value.findIndex((bucket) => bucket.covered))
+const hasGap = computed(() => buckets.value.some((bucket) => !bucket.covered))
+const retentionX = computed(() => {
+  const index = firstCovered.value
+  if (index < 0) return PLOT_WIDTH
+  return (index / buckets.value.length) * PLOT_WIDTH
+})
+
 const rangeHighlight = computed(() => {
   if ((!props.from && !props.to) || buckets.value.length === 0) return null
   const from = props.from ? Date.parse(props.from) : Number.NEGATIVE_INFINITY
@@ -131,19 +142,17 @@ function onPointerUp(event: PointerEvent): void {
 }
 
 const summary = computed(() => {
-  const total = buckets.value.reduce((sum, bucket) => sum + bucket.total, 0)
-  const errors = buckets.value.reduce((sum, bucket) => sum + bucket.error, 0)
-  return `Sessions per ${props.series.bucket} from ${props.series.from} to ${props.series.to}: ${total} sessions, ${errors} errored, peak ${props.series.maximum} per bucket.`
+  const total = buckets.value.reduce((sum, bucket) => sum + bucket.value, 0)
+  const gap = props.series.coversFrom && hasGap.value ? ` Retention begins at ${props.series.coversFrom}; earlier buckets are a gap, not zero sessions.` : ""
+  return `Sessions per ${props.series.bucket} from ${props.series.from} to ${props.series.to}: ${total} sessions, peak ${props.series.maximum} per bucket.${gap}`
 })
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-2">
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
-      <div class="flex items-center gap-4">
-        <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
-        <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
-      </div>
+    <div v-if="series.sampled || hasGap" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
+      <span v-if="hasGap && series.coversFrom" class="font-mono text-[0.6875rem] text-fg-3">retention begins {{ formatGovernClock(series.coversFrom).replace(" UTC", "") }}</span>
+      <span v-if="series.sampled" class="font-mono text-[0.6875rem] text-fg-3">downsampled</span>
     </div>
 
     <div class="flex min-w-0 gap-2" role="img" :aria-label="summary">
@@ -169,23 +178,26 @@ const summary = computed(() => {
               stroke="var(--ix-line-subtle)"
               vector-effect="non-scaling-stroke"
             />
+            <line
+              v-if="hasGap"
+              :x1="retentionX"
+              :x2="retentionX"
+              y1="0"
+              :y2="PLOT_HEIGHT"
+              stroke="var(--ix-fg-3)"
+              stroke-dasharray="2 2"
+              vector-effect="non-scaling-stroke"
+              opacity=".6"
+            />
             <g v-for="(bucket, index) in buckets" :key="bucket.at">
               <rect
+                v-if="bucket.covered"
                 :x="index * step + (step - barWidth) / 2"
-                :y="PLOT_HEIGHT - (bucket.total / peak) * PLOT_HEIGHT"
+                :y="PLOT_HEIGHT - (bucket.value / peak) * PLOT_HEIGHT"
                 :width="barWidth"
-                :height="(bucket.total / peak) * PLOT_HEIGHT"
+                :height="(bucket.value / peak) * PLOT_HEIGHT"
                 fill="var(--ix-viz-1)"
                 opacity=".78"
-                rx="1"
-              />
-              <rect
-                v-if="bucket.error > 0"
-                :x="index * step + (step - barWidth) / 2"
-                :y="PLOT_HEIGHT - (bucket.total / peak) * PLOT_HEIGHT"
-                :width="barWidth"
-                :height="Math.max(1.5, (bucket.error / peak) * PLOT_HEIGHT)"
-                fill="var(--ix-crit)"
                 rx="1"
               />
             </g>

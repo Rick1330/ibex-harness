@@ -15,7 +15,7 @@ import {
 } from "@/lib/platform-readiness"
 import { GOVERN_SEVERITY_ORDER, severityForDependency, type GovernSeverity } from "@/lib/govern-severity"
 import { exploreAttention } from "@/lib/explore-view"
-import { RUN_SERIES_CONTRACT, type RunSeries } from "@/lib/run-series"
+import type { RunSeries } from "@/lib/run-series"
 import { formatDuration } from "@/lib/format"
 import { liveStaleness } from "@/lib/live-format"
 import {
@@ -480,7 +480,7 @@ export function overviewKpis(input: {
   overview: PublicOperatorOverview | null
   health: PublicPlatformHealth | null
   traces: PublicOperatorTraceList | null
-  /** The proposed runs series, when the caller resolved one. */
+  /** The live runs series, when the caller resolved one. */
   series?: RunSeries | null
 }): OverviewKpi[] {
   const counts = input.overview?.counts ?? null
@@ -492,7 +492,7 @@ export function overviewKpis(input: {
   const complete = items.filter((trace) => trace.evidence.completeness === "complete").length
   const p95 = percentile(durations, 95)
   const lag = input.health?.ingestion_lag_seconds ?? null
-  const buckets = input.series?.buckets ?? []
+  const buckets = input.series?.buckets.filter((bucket) => bucket.covered) ?? []
   const runsSpark = buckets.map((bucket) => bucket.total)
   const errorSpark = buckets.map((bucket) => bucket.error)
 
@@ -530,7 +530,7 @@ export function overviewKpis(input: {
       delta: null,
       detail:
         durations.length > 0
-          ? `p95 of ${formatGovernNumber(durations.length)} durations read · the window series needs ${RUN_SERIES_CONTRACT}`
+          ? `p95 of ${formatGovernNumber(durations.length)} durations read`
           : "No run read a duration, so no percentile is computed.",
       tone: "default",
       source: OVERVIEW_TRACE_CONTRACT,
@@ -685,9 +685,7 @@ export type OverviewLatency = {
   bins: number[]
   counts: number[]
   maximum: number | null
-}
-
-/**
+}/**
  * Latency of the rows this page read.
  *
  * The histogram is of reported durations only: a run whose `duration_ms` is null
@@ -716,42 +714,6 @@ export function overviewLatency(traces: PublicOperatorTraceList | null, binCount
     counts,
     maximum,
   }
-}
-
-export type OverviewLatencyPoint = {
-  at: string
-  p50: number
-  p95: number
-}
-
-export type OverviewLatencySeries = {
-  points: OverviewLatencyPoint[]
-  maximum: number
-}
-
-/**
- * The latency panel's two lines (board 11: p50 and p95 over the window).
- *
- * No served route carries a latency series, so the line is the running
- * nearest-rank percentile of the durations this page read, in start order: each
- * point uses only the runs up to it, so the line never shows a percentile of a
- * run that had not happened yet. A run with no duration is skipped rather than
- * plotted as zero.
- */
-export function overviewLatencySeries(traces: PublicOperatorTraceList | null): OverviewLatencySeries {
-  const runs = (traces?.items ?? [])
-    .filter((trace) => trace.duration_ms !== null && Number.isFinite(trace.duration_ms))
-    .map((trace) => ({ at: trace.started_at, duration: trace.duration_ms as number }))
-    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
-  const seen: number[] = []
-  const points: OverviewLatencyPoint[] = []
-  for (const run of runs) {
-    seen.push(run.duration)
-    const p50 = percentile(seen, 50)
-    const p95 = percentile(seen, 95)
-    if (p50 !== null && p95 !== null) points.push({ at: run.at, p50, p95 })
-  }
-  return { points, maximum: points.reduce((peak, point) => Math.max(peak, point.p95), 0) }
 }
 
 /** Absolute stamps for the footer of the runs panel: relative in cells, absolute on hover. */

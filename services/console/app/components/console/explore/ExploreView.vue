@@ -4,7 +4,6 @@ import { Eye, RefreshCw } from "@lucide/vue"
 import type { LiveExploreQuery } from "~~/shared/operator/explore-query"
 import type { PublicOperatorTraceList } from "~~/shared/operator/public"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
-import IxBadge from "@/components/ix/IxBadge.vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxQueryBar from "@/components/ix/IxQueryBar.vue"
@@ -21,7 +20,7 @@ import { useConsoleDemo } from "@/composables/useConsoleDemo"
 import { applyOperatorResponse, useOperatorAgents } from "@/composables/useOperatorData"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { useSurfaceData } from "@/lib/surface-data"
-import { useProposedRunSeries } from "@/lib/run-series"
+import { useLiveRunSeries } from "@/lib/run-series"
 import { createPredicate, parseQuery, toTokens, type QueryState } from "@/lib/query"
 import { DEMO_TRACE_LIST } from "@/lib/console-demo"
 import { formatGovernNumber } from "@/lib/govern-format"
@@ -31,7 +30,6 @@ import {
   EXPLORE_PREDICATE,
   EXPLORE_QUERY_GRAMMAR,
   EXPLORE_SAVED_VIEWS,
-  EXPLORE_SERIES_CONTRACT,
   EXPLORE_SORT_FIELDS,
   EXPLORE_SORT_LABELS,
   EXPLORE_TRACE_LIST_CONTRACT,
@@ -57,8 +55,9 @@ import {
  *
  * One live read (`operator.trace-list.v1` through the seam, so a failed read
  * renders its refusal and **no rows**), one join (`operator.agents.v1`, because a
- * trace row carries an agent id), and one proposed contract for the chart
- * (`operator.timeseries.read`), which is labelled and never presented as live.
+ * trace row carries an agent id), and a live `operator.timeseries.read.v1` read
+ * for the chart (`metric=runs`), which follows the page's window. A failed read
+ * renders the chart's refusal; no fixture is substituted.
  *
  * Filters, the window, the sort and the grouping live in the URL; this view emits
  * a new state and the page writes it. `j`/`k` move the selection, `Enter` opens the
@@ -161,7 +160,21 @@ const requestText = computed(() => {
 
 /* ---------------------------------------------------------------- series */
 
-const series = useProposedRunSeries({ cacheKey: "explore-runs-series", surfaceKey: "explore" })
+const series = useLiveRunSeries({
+  cacheKey: "explore-runs-series",
+  surfaceKey: "explore",
+  // The chart follows a reader's explicit window. A preset only filters the
+  // page's rows, so it does not narrow the series; the default is the last 24h.
+  window: () => {
+    const { from, to } = props.state.query.range
+    return from && to ? { from, to } : null
+  },
+})
+
+watch(
+  () => [props.state.query.range.from, props.state.query.range.to],
+  () => void series.refresh(),
+)
 
 /* ----------------------------------------------------------------- rows */
 
@@ -434,10 +447,6 @@ const notes = [
     body: "Spans, prompts, completions and retrieved memories are not part of operator.trace-list.v1. Model, recall and tool columns are marked not exposed, and the run page is where the served span payload is read.",
   },
   {
-    lead: "The chart is a proposed contract.",
-    body: `No route serves runs per bucket, so the chart renders the proposed timeseries contract and every panel that would need the window aggregate names ${EXPLORE_SERIES_CONTRACT}.`,
-  },
-  {
     lead: "Facets count the page that was read.",
     body: "A facet is built from the rows on this page and the panel says so. The list reports a matched total only when the source supplies one; a truncated page without it is labelled as a page.",
   },
@@ -568,11 +577,11 @@ const shortcutGroups = [
             <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
             <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
           </div>
-          <IxBadge tone="neutral" dashed>Proposed contract · runs</IxBadge>
         </template>
         <div class="flex flex-col gap-3 px-4 py-3">
           <RunSeriesChart
-            :series="series.data"
+            v-if="series.series"
+            :series="series.series"
             label="Runs over time"
             :height="150"
             :from="props.state.query.range.from"
@@ -581,6 +590,8 @@ const shortcutGroups = [
             brushable
             @brush="onBrush"
           />
+          <p v-else-if="series.pending" class="text-xs text-fg-3">Reading the runs series…</p>
+          <IxVerdict v-else tone="unavailable" title="Could not read runs over time" :body="series.reason ?? undefined" />
           <div class="flex flex-wrap items-end gap-2">
             <label class="flex items-center gap-1.5 text-xs text-fg-3">
               From

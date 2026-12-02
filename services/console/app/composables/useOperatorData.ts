@@ -89,6 +89,17 @@ function requestOperator<T>(path: string): Promise<T> {
     )
 }
 
+/**
+ * Read one operator BFF route through the cookie-relaying path above.
+ *
+ * Exported so a caller that wraps a single read in the surface seam keeps the
+ * same SSR cookie handling as the enumerable composables, instead of reaching
+ * for `$fetch` and silently dropping a rotated session cookie.
+ */
+export function readOperatorRoute<T>(path: string): Promise<T> {
+  return requestOperator<T>(path)
+}
+
 export function useOperatorContext() {
   return useAsyncData<PublicOperatorContext>("operator-context", () => {
     return requestOperator<PublicOperatorContext>("/api/operator/context")

@@ -1,28 +1,31 @@
 import { resolveSurfaceResult, type SurfaceDataStatus, type SurfaceResolution, type SurfaceSource } from "@/lib/surface-data"
-import type { ProposedConversation, ProposedSeriesPoint, ProposedTimeseries } from "@/lib/v2-contracts"
+import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
+import type { ProposedConversation } from "@/lib/v2-contracts"
 import { fixtures } from "@/lib/v2-fixtures"
+import { useLiveTimeseries, type TimeseriesWindow } from "@/lib/timeseries-read"
 import type { SessionRangePreset, SessionRowContent } from "@/lib/session-view"
 import type { SurfaceKey } from "~~/shared/operator/surfaces"
 
 /**
- * The proposed-contract half of the Sessions page (plan D1/D2).
+ * The Sessions page's content and time series.
  *
  * `operator.sessions.read.v1` is a live surface, but it is metadata-only: it
- * carries no message text, no tool names, no memory activity and no timeseries.
- * Those are modelled by `app/lib/v2-contracts` and have no served route, so they
- * are **design-only sub-contracts of a live surface**. This module hands them to
+ * carries no message text, no tool names and no memory activity. Those are
+ * modelled by `app/lib/v2-contracts` and have no served route, so they are
+ * **design-only sub-contracts of a live surface**. This module hands them to
  * the page through the seam's pure resolver with `availability: "preview"`, which
  * is the one thing that makes `resolveSurfaceResult` return a labelled fixture
  * instead of reading live. The result is always reported as `fixture`, and the
  * page renders "Proposed contract" next to it — never "Live".
  *
+ * The sessions-over-time chart is different: `operator.timeseries.read.v1` does
+ * serve it, so it reads live through the seam. A failed read is `unavailable`
+ * with no data, and the chart renders the refusal rather than a fixture.
+ *
  * The seam's registry rule is preserved in the other direction: a preview
  * *surface* still cannot be promoted to live, and a live surface read never falls
  * back to these fixtures. A failed session read renders no rows, so no content is
  * joined and nothing here can appear.
- *
- * This is the only module that imports `app/lib/v2-fixtures` for the Sessions
- * page; components receive plain view data.
  */
 
 function proposed<T>(options: {
@@ -70,25 +73,6 @@ export function useProposedConversation(): {
   })
   return {
     data: (resolution.data ?? fixtures.conversation) as ProposedConversation,
-    status: resolution.status,
-    source: resolution.source,
-  }
-}
-
-/** The proposed sessions-over-time series, resolved once per request. */
-export function useProposedTimeseries(): {
-  data: ProposedTimeseries
-  status: SurfaceDataStatus
-  source: SurfaceSource
-} {
-  const resolution = proposed<ProposedTimeseries>({
-    cacheKey: "sessions-timeseries",
-    surfaceKey: "sessions",
-    fixture: fixtures.sessionsTimeseries,
-    what: "The sessions timeseries",
-  })
-  return {
-    data: (resolution.data ?? fixtures.sessionsTimeseries) as ProposedTimeseries,
     status: resolution.status,
     source: resolution.source,
   }
@@ -196,10 +180,10 @@ export function contentBySession(conversation: ProposedConversation): Map<string
 
 export type SessionBucket = {
   at: string
-  ok: number
-  error: number
-  total: number
+  value: number
   complete: boolean
+  /** False when the bucket predates `covers_from`; it is a gap, not a zero. */
+  covered: boolean
 }
 
 export type SessionSeries = {
@@ -209,45 +193,90 @@ export type SessionSeries = {
   maximum: number
   bucket: string
   sampled: boolean
+  sampleReason: string | null
+  coversFrom: string | null
   /** The point where a degraded store ended the series, when one is declared. */
   endsAt: string | null
 }
 
-function byAt(series: ProposedTimeseries, key: string): Map<string, ProposedSeriesPoint> {
+function byAt(series: OperatorTimeseries, key: string): Map<string, OperatorTimeseriesPoint> {
   const found = series.series.find((entry) => entry.key === key)
   return new Map((found?.points ?? []).map((point) => [point.at, point]))
 }
 
 /**
- * Fold the proposed series into one bar per bucket: sessions (ok) plus errored.
- * The last bucket is incomplete when the contract says so, and the chart labels
- * that rather than drawing a drop as a real decline.
+ * Fold the live `sessions` series into one bar per bucket.
+ *
+ * This plots sessions, which is what the panel has always been titled. The
+ * previous fixture summed `runs` (one provider request each) under a "Sessions"
+ * label, so the chart overstated sessions and no reader could tell.
  */
-export function sessionSeries(timeseries: ProposedTimeseries): SessionSeries {
-  const runs = byAt(timeseries, "runs")
-  const errors = byAt(timeseries, "errors")
-  const at = [...runs.keys()].sort((left, right) => Date.parse(left) - Date.parse(right))
+export function sessionSeries(timeseries: OperatorTimeseries): SessionSeries {
+  const sessions = byAt(timeseries, "sessions")
+  const found = timeseries.series.find((entry) => entry.key === "sessions")
+  const coversFrom = found?.covers_from ?? null
+  const coversFromMs = coversFrom ? Date.parse(coversFrom) : Number.NEGATIVE_INFINITY
+  const at = [...sessions.keys()].sort((left, right) => Date.parse(left) - Date.parse(right))
   const buckets = at.map((stamp) => {
-    const total = runs.get(stamp)?.value ?? 0
-    const error = Math.min(errors.get(stamp)?.value ?? 0, total)
+    const covered = Date.parse(stamp) >= coversFromMs
     return {
       at: stamp,
-      total,
-      error,
-      ok: Math.max(0, total - error),
-      complete: runs.get(stamp)?.complete ?? true,
+      value: covered ? (sessions.get(stamp)?.value ?? 0) : 0,
+      complete: sessions.get(stamp)?.complete ?? true,
+      covered,
     }
   })
-  const maximum = buckets.reduce((peak, bucket) => Math.max(peak, bucket.total), 0)
-  const series = timeseries.series.find((entry) => entry.key === "runs")
   return {
     buckets,
     from: timeseries.from,
     to: timeseries.to,
-    maximum,
-    bucket: series?.bucket ?? "1h",
+    maximum: buckets.reduce((peak, bucket) => Math.max(peak, bucket.value), 0),
+    bucket: timeseries.bucket,
     sampled: timeseries.sampled,
+    sampleReason: timeseries.sample_reason,
+    coversFrom,
     endsAt: buckets.length > 0 && !buckets[buckets.length - 1]!.complete ? buckets[buckets.length - 1]!.at : null,
+  }
+}
+
+export type LiveSessionSeries = {
+  series: SessionSeries | null
+  status: SurfaceDataStatus
+  pending: boolean
+  reason: string | null
+  source: SurfaceSource
+  refresh: () => Promise<void>
+}
+
+/** One live sessions read, resolved through the seam; null data is a refusal, not a fixture. */
+export function useLiveSessionSeries(options: {
+  cacheKey: string
+  window?: () => TimeseriesWindow | null
+}): LiveSessionSeries {
+  const read = useLiveTimeseries({
+    cacheKey: options.cacheKey,
+    surfaceKey: "sessions",
+    metric: "sessions",
+    window: options.window,
+  })
+
+  return {
+    get series(): SessionSeries | null {
+      return read.data ? sessionSeries(read.data) : null
+    },
+    get status(): SurfaceDataStatus {
+      return read.status
+    },
+    get pending(): boolean {
+      return read.pending
+    },
+    get reason(): string | null {
+      return read.reason
+    },
+    get source(): SurfaceSource {
+      return read.source
+    },
+    refresh: read.refresh,
   }
 }
 

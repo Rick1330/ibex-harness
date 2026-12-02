@@ -8,8 +8,13 @@ import type { RunSeries } from "@/lib/run-series"
  *
  * One bar per bucket: the full height is the runs in that bucket and the red cap
  * is the share that errored, so neither series is read from a separate axis. The
- * series is the proposed timeseries contract, never a live read, and the caller
- * owns the honesty chip beside the title.
+ * series is a live `operator.timeseries.read.v1` read, and the caller owns the
+ * honesty chip beside the title.
+ *
+ * Buckets before `covers_from` are drawn as a gap, not as zero bars, and the
+ * header says where retention begins. A downsampled series says so in the header
+ * whether or not the ok/error legend is rendered, so `sampled: true` is never
+ * silent.
  *
  * The plot is drawn in a viewBox stretched to the container (bars and grid only)
  * while the axis labels are HTML: stretching text with the plot makes it
@@ -69,6 +74,15 @@ const selection = computed(() => {
   return { x: (low / buckets.value.length) * PLOT_WIDTH, width: ((high - low + 1) / buckets.value.length) * PLOT_WIDTH }
 })
 
+/** Index of the first covered bucket, or -1 when retention begins after the window. */
+const firstCovered = computed(() => buckets.value.findIndex((bucket) => bucket.covered))
+const hasGap = computed(() => buckets.value.some((bucket) => !bucket.covered))
+const retentionX = computed(() => {
+  const index = firstCovered.value
+  if (index < 0) return PLOT_WIDTH
+  return (index / buckets.value.length) * PLOT_WIDTH
+})
+
 const rangeHighlight = computed(() => {
   if ((!props.from && !props.to) || buckets.value.length === 0) return null
   const from = props.from ? Date.parse(props.from) : Number.NEGATIVE_INFINITY
@@ -126,16 +140,20 @@ function onPointerUp(event: PointerEvent): void {
 const summary = computed(() => {
   const { ok, error, total } = props.series.totals
   const open = props.series.endsAt ? ` The bucket at ${props.series.endsAt} is still open.` : ""
-  return `${props.label}: ${total} runs and ${error} errors in ${buckets.value.length} ${props.series.bucket} buckets from ${props.series.from} to ${props.series.to}. ${ok} runs reported no error; peak ${props.series.maximum} runs per bucket.${open}`
+  const gap = props.series.coversFrom && hasGap.value ? ` Retention begins at ${props.series.coversFrom}; earlier buckets are a gap, not zero runs.` : ""
+  return `${props.label}: ${total} runs and ${error} errors in ${buckets.value.length} ${props.series.bucket} buckets from ${props.series.from} to ${props.series.to}. ${ok} runs reported no error; peak ${props.series.maximum} runs per bucket.${open}${gap}`
 })
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-2">
-    <div v-if="legend" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
+    <div v-if="legend || series.sampled || hasGap" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
       <div class="flex items-center gap-4">
-        <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
-        <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
+        <template v-if="legend">
+          <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
+          <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
+        </template>
+        <span v-if="hasGap && series.coversFrom" class="font-mono text-[0.6875rem] text-fg-3">retention begins {{ formatGovernClock(series.coversFrom).replace(" UTC", "") }}</span>
       </div>
       <span v-if="series.sampled" class="font-mono text-[0.6875rem] text-fg-3">downsampled</span>
     </div>
@@ -170,8 +188,20 @@ const summary = computed(() => {
               stroke="var(--ix-line-subtle)"
               vector-effect="non-scaling-stroke"
             />
+            <line
+              v-if="hasGap"
+              :x1="retentionX"
+              :x2="retentionX"
+              y1="0"
+              :y2="PLOT_HEIGHT"
+              stroke="var(--ix-fg-3)"
+              stroke-dasharray="2 2"
+              vector-effect="non-scaling-stroke"
+              opacity=".6"
+            />
             <g v-for="(bucket, index) in buckets" :key="bucket.at">
               <rect
+                v-if="bucket.covered"
                 :x="index * step + (step - barWidth) / 2"
                 :y="PLOT_HEIGHT - (bucket.total / peak) * PLOT_HEIGHT"
                 :width="barWidth"
@@ -181,7 +211,7 @@ const summary = computed(() => {
                 rx="1"
               />
               <rect
-                v-if="bucket.error > 0"
+                v-if="bucket.covered && bucket.error > 0"
                 :x="index * step + (step - barWidth) / 2"
                 :y="PLOT_HEIGHT - (bucket.total / peak) * PLOT_HEIGHT"
                 :width="barWidth"

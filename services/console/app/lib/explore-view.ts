@@ -28,7 +28,6 @@ export type { UnavailableSection }
 export const EXPLORE_TRACE_LIST_CONTRACT = "operator.trace-list.v1"
 export const EXPLORE_TRACE_DETAIL_CONTRACT = "operator.trace-detail.v1"
 export const EXPLORE_QUERY_GRAMMAR = "operator.trace-query.v1"
-export const EXPLORE_SERIES_CONTRACT = "operator.timeseries.read"
 
 export const TRACE_STATUS_LABELS: Record<TraceStatus, string> = {
   ok: "Completed",
