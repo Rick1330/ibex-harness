@@ -34,6 +34,7 @@ import {
   groupSessionRows,
   latencyFacet,
   liveAfterQuery,
+  refreshSessionListReads,
   savedViewById,
   searchTextOf,
   SESSION_SAVED_VIEWS,
@@ -497,7 +498,7 @@ function onTableSelect(id: string): void {
 }
 
 function refresh(): void {
-  void Promise.all([sessions.refresh(), agentsState.refresh()]).catch(() => undefined)
+  void refreshSessionListReads({ sessions, agents: agentsState, series: sessionSeriesRead })
 }
 
 const presetOptions = [

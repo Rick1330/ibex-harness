@@ -16,6 +16,7 @@ import {
 import { GOVERN_SEVERITY_ORDER, severityForDependency, type GovernSeverity } from "@/lib/govern-severity"
 import { exploreAttention } from "@/lib/explore-view"
 import type { LatencyPoint, LatencySeries } from "@/lib/latency-series"
+import { bucketWidthMs, closingBucketStart } from "@/lib/latency-geometry"
 import type { RunSeries } from "@/lib/run-series"
 import { formatDuration } from "@/lib/format"
 import { liveStaleness } from "@/lib/live-format"
@@ -23,6 +24,7 @@ import {
   formatGovernClock,
   formatGovernNumber,
   formatGovernPercent,
+  formatGovernShortDate,
   formatGovernStamp,
   formatGovernStampSeconds,
 } from "@/lib/govern-format"
@@ -488,20 +490,50 @@ export function seriesSpanLabel(series: { from: string; to: string }): string {
 }
 
 /**
- * The rightmost covered latency point: the point the latency chart's line ends
- * at, and the one its text alternative reports.
+ * The latest latency bucket that reported a reading.
+ *
+ * The API omits a percentile bucket with no observations, so this is the latest
+ * bucket that reported — not necessarily the bucket the window closes in. The
+ * KPI names that bucket's time unless the point belongs to the current bucket,
+ * because labelling a 03:00 reading as "last 1h" would present old data as
+ * current.
  *
  * A covered point is one at or after `covers_from`; a point before retention is
  * a gap, not a reading. `null` when the window holds no covered point, so the
  * caller falls back instead of quoting a figure from nothing.
  */
-export function lastCoveredLatencyPoint(series: LatencySeries | null | undefined): LatencyPoint | null {
+export function latestReportedLatencyPoint(series: LatencySeries | null | undefined): LatencyPoint | null {
   const points = series?.points ?? []
   for (let index = points.length - 1; index >= 0; index -= 1) {
     const point = points[index]
     if (point?.covered) return point
   }
   return null
+}
+
+/** Whether a latency point is the bucket the read window closes in. */
+export function latencyBucketIsCurrent(
+  series: LatencySeries | null | undefined,
+  point: LatencyPoint | null,
+): boolean {
+  if (!series || !point) return false
+  const width = bucketWidthMs(series.bucket)
+  const current = width === null ? null : closingBucketStart(series.to, width)
+  return current !== null && Date.parse(point.at) === current
+}
+
+/**
+ * A reported bucket's stamp for the KPI label.
+ *
+ * Clock time is enough inside a day. Across a longer window `00:00 UTC` alone
+ * could be any of thirty days, so the date rides with it.
+ */
+export function latencyBucketStamp(series: LatencySeries, point: LatencyPoint): string {
+  const span = Date.parse(series.to) - Date.parse(series.from)
+  if (Number.isFinite(span) && span > 24 * 60 * 60 * 1000) {
+    return `${formatGovernShortDate(point.at)} ${formatGovernClock(point.at)}`
+  }
+  return formatGovernClock(point.at)
 }
 
 /**
@@ -513,9 +545,11 @@ export function lastCoveredLatencyPoint(series: LatencySeries | null | undefined
  * - `Runs` is the sum of the `runs` buckets over the window;
  * - `Error rate` is `sum(errors) / sum(runs)` over the same window, and `0.0%`
  *   when the window holds no run;
- * - `p95 latency` is the p95 of the rightmost covered latency bucket. That is a
- *   bucket p95, not a window p95, and the label says `last <bucket>` for it: a
- *   maximum of per-bucket p95s is not a percentile of the window either.
+ * - `p95 latency` is the p95 of the latest bucket that reported a latency
+ *   reading. That is a bucket p95, not a window p95. Its label names that
+ *   bucket's clock time, and says `last <bucket>` only when the reading belongs
+ *   to the bucket the window closes in: the API omits empty buckets, so a
+ *   03:00 reading at noon must not be labelled current.
  *
  * When a series did not resolve, the figure comes from what this page read and
  * its label says which — `rows on page`, or `matched` when the list reported a
@@ -552,8 +586,11 @@ export function overviewKpis(input: {
   const windowRate =
     windowRuns === null || windowErrors === null ? null : windowRuns === 0 ? 0 : (windowErrors / windowRuns) * 100
 
-  const latencyPoint = lastCoveredLatencyPoint(input.latencySeries)
+  const latencyPoint = latestReportedLatencyPoint(input.latencySeries)
   const latencyBucket = input.latencySeries?.bucket ?? null
+  const latencyIsCurrent = latencyBucketIsCurrent(input.latencySeries, latencyPoint)
+  const latencyStamp =
+    input.latencySeries && latencyPoint ? latencyBucketStamp(input.latencySeries, latencyPoint) : null
 
   const runsSpark = buckets.map((bucket) => bucket.total)
   /* A per-bucket share, so the sparkline's label ("error rate per bucket") is true. */
@@ -615,14 +652,16 @@ export function overviewKpis(input: {
       id: "p95-latency",
       label:
         latencyPoint && latencyBucket
-          ? `p95 latency, last ${latencyBucket}`
+          ? latencyIsCurrent
+            ? `p95 latency, last ${latencyBucket}`
+            : `p95 latency, ${latencyStamp ?? latencyBucket}`
           : durations.length
             ? "p95 latency, rows on page"
             : "p95 latency",
       value: latencyPoint ? formatDuration(latencyPoint.p95) : rowP95 === null ? "Not reported" : formatDuration(rowP95),
       delta: null,
       detail: latencyPoint
-        ? `p95 of the ${latencyBucket} bucket starting ${latencyPoint.at}; a bucket p95, not a window p95`
+        ? `p95 of the ${latencyBucket} bucket starting ${latencyPoint.at}; the latest bucket that reported, and a bucket p95, not a window p95`
         : durations.length > 0
           ? `p95 of ${formatGovernNumber(durations.length)} durations read`
           : "No run read a duration, so no percentile is computed.",

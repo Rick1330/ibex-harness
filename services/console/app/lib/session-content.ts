@@ -248,6 +248,23 @@ export type LiveSessionSeries = {
   refresh: () => Promise<void>
 }
 
+/**
+ * The chart's text alternative.
+ *
+ * Each bucket counts distinct sessions *within that bucket*, so summing the bars
+ * counts one session once per bucket it was active in. The summary therefore
+ * says "counted across buckets, not distinct sessions" instead of announcing a
+ * window total the data cannot produce.
+ */
+export function sessionSeriesSummary(series: SessionSeries): string {
+  const counted = series.buckets.reduce((sum, bucket) => sum + bucket.value, 0)
+  const gap =
+    series.coversFrom && series.buckets.some((bucket) => !bucket.covered)
+      ? ` Retention begins at ${series.coversFrom}; earlier buckets are a gap, not zero sessions.`
+      : ""
+  return `Sessions per ${series.bucket} from ${series.from} to ${series.to}: peak ${series.maximum} per bucket; ${counted} counted across buckets, not distinct sessions.${gap}`
+}
+
 /** One live sessions read, resolved through the seam; null data is a refusal, not a fixture. */
 export function useLiveSessionSeries(options: {
   cacheKey: string

@@ -16,6 +16,7 @@ import {
 import { QUERY_PARAMS, queryStateFromSearchParams, queryStateToSearchParams, serialiseClause, type QueryClause, type QueryState } from "@/lib/query"
 import { formatDuration } from "@/lib/format"
 import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
+import { refreshReads, type ReadRefresher } from "@/lib/refresh-reads"
 
 export type TraceStatus = OperatorTrace["status"]
 export type TraceCompleteness = OperatorTrace["evidence"]["completeness"]
@@ -1092,4 +1093,19 @@ export function runKpis(detail: OperatorTraceDetail): RunKpi[] {
       tone: BROKEN_PUBLICATION.includes(detail.evidence.publication_state) ? "critical" : "default",
     },
   ]
+}
+
+export type ExploreReads = {
+  traces: ReadRefresher
+  agents: ReadRefresher
+  series: ReadRefresher
+}
+
+/**
+ * The Explore Re-read control: the trace list, the agent-name join and the runs
+ * series. The series is required, so a page cannot re-read the table and leave
+ * its own chart on the old window.
+ */
+export function refreshExploreReads(reads: ExploreReads): Promise<void> {
+  return refreshReads([reads.traces, reads.agents, reads.series])
 }
