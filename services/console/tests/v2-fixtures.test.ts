@@ -17,7 +17,6 @@ import {
   ProposedRetrieval,
   ProposedTimeRangeState,
   ProposedTimeseries,
-  ProposedTracePayload,
 } from "../app/lib/v2-contracts"
 
 const root = path.resolve(import.meta.dirname, "..")
@@ -73,7 +72,6 @@ describe("v2 fixtures conform to their proposed contracts", () => {
     ["cost", ProposedCost, fixtures.cost],
     ["directive body", ProposedDirectiveBody, fixtures.directiveBody],
     ["directive diff", ProposedDirectiveDiff, fixtures.directiveDiff],
-    ["trace payload", ProposedTracePayload, fixtures.tracePayload],
     ["timeseries", ProposedTimeseries, fixtures.sessionsTimeseries],
   ]
 
@@ -112,7 +110,6 @@ describe("v2 fixture hygiene", () => {
     expect(fixtures.conversation.agent_id).toBe("agt_support_concierge")
     expect(fixtures.conversation.session_id.startsWith("7c3f9e21")).toBe(true)
     expect(fixtures.memoryContent.memory_id).toBe("mem_d2f79fa2")
-    expect(fixtures.tracePayload.run_id).toBe("run_77b031")
   })
 
   it("keeps the org default honest while showing the design's capture override", () => {

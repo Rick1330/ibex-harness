@@ -58,7 +58,7 @@ const facts = computed(() => {
 
     <div>
       <p class="mb-1.5 text-xs text-fg-3">Timeline</p>
-      <IxNotExposed label="Timeline" source="operator.trace.spans.v1" />
+      <IxNotExposed label="Timeline" source="operator.trace-detail.v1" />
     </div>
 
     <dl class="flex flex-col">
