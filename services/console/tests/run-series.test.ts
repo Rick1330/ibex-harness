@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { foldRunSeries, seriesOverlapsWindow } from "../app/lib/run-series"
+import { foldRunSeries, runSeriesSummary, seriesOverlapsWindow } from "../app/lib/run-series"
 import type { OperatorTimeseries } from "../shared/operator/contracts"
 
 const FROM = "2026-11-23T12:00:00Z"
@@ -59,11 +59,61 @@ describe("run series fold", () => {
   })
 
   it("names the bucket that is still filling instead of drawing the drop as a decline", () => {
-    const folded = foldRunSeries(series())
+    /* Observed inside the 14:00 bucket, so the last bar has not elapsed. */
+    const folded = foldRunSeries(series({ observed_at: "2026-11-23T14:30:00Z" }))
     expect(folded.endsAt).toBe("2026-11-23T14:00:00Z")
+    expect(folded.buckets.at(-1)?.status).toBe("still-open")
     expect(folded.bucket).toBe("1h")
     expect(folded.sampled).toBe(false)
     expect(folded.sampleReason).toBeNull()
+  })
+
+  it("calls a finished clipped bucket partial instead of still open", () => {
+    const folded = foldRunSeries(
+      series({
+        from: "2026-11-23T12:05:00Z",
+        to: "2026-11-23T12:10:00Z",
+        observed_at: "2026-11-23T18:00:00Z",
+        series: [
+          {
+            key: "runs",
+            label: "Runs",
+            unit: "runs",
+            bucket: "1h",
+            covers_from: null,
+            points: [{ at: "2026-11-23T12:00:00Z", value: 3, n: 3, complete: false }],
+          },
+          {
+            key: "errors",
+            label: "Errored",
+            unit: "runs",
+            bucket: "1h",
+            covers_from: null,
+            points: [{ at: "2026-11-23T12:00:00Z", value: 1, n: 1, complete: false }],
+          },
+        ],
+      }),
+    )
+    expect(folded.buckets.map((bucket) => bucket.status)).toEqual(["partial"])
+    expect(folded.endsAt).toBeNull()
+    const summary = runSeriesSummary(folded, "Runs over time")
+    expect(summary).toContain("The bucket at 2026-11-23T12:00:00Z is partial.")
+    expect(summary).not.toContain("still open")
+  })
+
+  it("reports a fully covered bucket complete and adds no status clause", () => {
+    const folded = foldRunSeries(
+      series({
+        series: series().series.map((entry) => ({
+          ...entry,
+          points: entry.points.map((point) => ({ ...point, complete: true })),
+        })),
+      }),
+    )
+    expect(folded.buckets.map((bucket) => bucket.status)).toEqual(["complete", "complete", "complete"])
+    const summary = runSeriesSummary(folded, "Runs over time")
+    expect(summary).not.toContain("still open")
+    expect(summary).not.toContain("is partial")
   })
 
   it("clamps an impossible error count rather than drawing a negative ok segment", () => {
@@ -89,7 +139,15 @@ describe("run series fold", () => {
         ],
       }),
     )
-    expect(folded.buckets[0]).toEqual({ at: FROM, total: 2, ok: 0, error: 2, complete: true, covered: true })
+    expect(folded.buckets[0]).toEqual({
+      at: FROM,
+      total: 2,
+      ok: 0,
+      error: 2,
+      complete: true,
+      covered: true,
+      status: "complete",
+    })
   })
 
   it("marks buckets before covers_from as a gap instead of zero runs", () => {

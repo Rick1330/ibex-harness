@@ -1,4 +1,5 @@
 import { resolveSurfaceResult, type SurfaceDataStatus, type SurfaceResolution, type SurfaceSource } from "@/lib/surface-data"
+import { pointStatus, type PointStatus } from "@/lib/point-status"
 import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
 import type { ProposedConversation } from "@/lib/v2-contracts"
 import { fixtures } from "@/lib/v2-fixtures"
@@ -181,15 +182,20 @@ export function contentBySession(conversation: ProposedConversation): Map<string
 export type SessionBucket = {
   at: string
   value: number
+  /** The API's raw flag: false when the bucket was clipped or had not elapsed. */
   complete: boolean
   /** False when the bucket predates `covers_from`; it is a gap, not a zero. */
   covered: boolean
+  /** The two meanings `complete: false` collapses, derived from `observedAt`. */
+  status: PointStatus
 }
 
 export type SessionSeries = {
   buckets: SessionBucket[]
   from: string
   to: string
+  /** When the API observed the series; the reference for `still-open`. */
+  observedAt: string
   maximum: number
   bucket: string
   sampled: boolean
@@ -216,26 +222,31 @@ export function sessionSeries(timeseries: OperatorTimeseries): SessionSeries {
   const found = timeseries.series.find((entry) => entry.key === "sessions")
   const coversFrom = found?.covers_from ?? null
   const coversFromMs = coversFrom ? Date.parse(coversFrom) : Number.NEGATIVE_INFINITY
+  const statusContext = { bucket: timeseries.bucket, observedAt: timeseries.observed_at, coversFrom }
   const at = [...sessions.keys()].sort((left, right) => Date.parse(left) - Date.parse(right))
   const buckets = at.map((stamp) => {
     const covered = Date.parse(stamp) >= coversFromMs
+    const complete = sessions.get(stamp)?.complete ?? true
     return {
       at: stamp,
       value: covered ? (sessions.get(stamp)?.value ?? 0) : 0,
-      complete: sessions.get(stamp)?.complete ?? true,
+      complete,
       covered,
+      status: pointStatus({ at: stamp, complete }, statusContext),
     }
   })
+  const last = buckets[buckets.length - 1]
   return {
     buckets,
     from: timeseries.from,
     to: timeseries.to,
+    observedAt: timeseries.observed_at,
     maximum: buckets.reduce((peak, bucket) => Math.max(peak, bucket.value), 0),
     bucket: timeseries.bucket,
     sampled: timeseries.sampled,
     sampleReason: timeseries.sample_reason,
     coversFrom,
-    endsAt: buckets.length > 0 && !buckets[buckets.length - 1]!.complete ? buckets[buckets.length - 1]!.at : null,
+    endsAt: last?.status === "still-open" ? last.at : null,
   }
 }
 
@@ -258,11 +269,15 @@ export type LiveSessionSeries = {
  */
 export function sessionSeriesSummary(series: SessionSeries): string {
   const counted = series.buckets.reduce((sum, bucket) => sum + bucket.value, 0)
+  const open = series.buckets.find((bucket) => bucket.status === "still-open")
+  const partial = series.buckets.find((bucket) => bucket.covered && bucket.status === "partial")
+  const openClause = open ? ` The bucket at ${open.at} is still open.` : ""
+  const partialClause = partial ? ` The bucket at ${partial.at} is partial.` : ""
   const gap =
     series.coversFrom && series.buckets.some((bucket) => !bucket.covered)
       ? ` Retention begins at ${series.coversFrom}; earlier buckets are a gap, not zero sessions.`
       : ""
-  return `Sessions per ${series.bucket} from ${series.from} to ${series.to}: peak ${series.maximum} per bucket; ${counted} counted across buckets, not distinct sessions.${gap}`
+  return `Sessions per ${series.bucket} from ${series.from} to ${series.to}: peak ${series.maximum} per bucket; ${counted} counted across buckets, not distinct sessions.${openClause}${partialClause}${gap}`
 }
 
 /** One live sessions read, resolved through the seam; null data is a refusal, not a fixture. */

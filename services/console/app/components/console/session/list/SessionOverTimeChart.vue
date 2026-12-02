@@ -84,6 +84,14 @@ const retentionX = computed(() => {
   return (index / buckets.value.length) * PLOT_WIDTH
 })
 
+/** Right edge of the bucket that is genuinely still filling, or null. */
+const openX = computed(() => {
+  for (let index = buckets.value.length - 1; index >= 0; index -= 1) {
+    if (buckets.value[index]?.status === "still-open") return ((index + 1) / buckets.value.length) * PLOT_WIDTH
+  }
+  return null
+})
+
 const rangeHighlight = computed(() => {
   if ((!props.from && !props.to) || buckets.value.length === 0) return null
   const from = props.from ? Date.parse(props.from) : Number.NEGATIVE_INFINITY
@@ -187,6 +195,17 @@ const sampled = computed(() => sampledLabel(props.series))
               vector-effect="non-scaling-stroke"
               opacity=".6"
             />
+            <!-- Dashed edge: the bucket is still filling, not a finished bar. -->
+            <line
+              v-if="openX !== null"
+              :x1="openX"
+              :x2="openX"
+              y1="0"
+              :y2="PLOT_HEIGHT"
+              stroke="var(--ix-fg-2)"
+              stroke-dasharray="3 2"
+              vector-effect="non-scaling-stroke"
+            />
             <g v-for="(bucket, index) in buckets" :key="bucket.at">
               <rect
                 v-if="bucket.covered"
@@ -196,6 +215,10 @@ const sampled = computed(() => sampledLabel(props.series))
                 :height="(bucket.value / peak) * PLOT_HEIGHT"
                 fill="var(--ix-viz-1)"
                 opacity=".78"
+                :stroke="bucket.status === 'partial' ? 'var(--ix-fg-2)' : 'none'"
+                :stroke-width="bucket.status === 'partial' ? 1 : 0"
+                :stroke-dasharray="bucket.status === 'partial' ? '2 2' : undefined"
+                vector-effect="non-scaling-stroke"
                 rx="1"
               />
             </g>

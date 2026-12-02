@@ -1,5 +1,6 @@
 import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
 import type { SurfaceKey } from "~~/shared/operator/surfaces"
+import { pointStatus, type PointStatus } from "@/lib/point-status"
 import type { SurfaceDataStatus, SurfaceSource } from "@/lib/surface-data"
 import { useLiveTimeseries, type TimeseriesWindow } from "@/lib/timeseries-read"
 
@@ -20,20 +21,26 @@ export type LatencyPoint = {
   at: string
   p50: number
   p95: number
+  /** The API's raw flag: false when the bucket was clipped or had not elapsed. */
   complete: boolean
   /** False when the bucket predates `covers_from`; it is a gap, not a zero. */
   covered: boolean
+  /** The two meanings `complete: false` collapses, derived from `observedAt`. */
+  status: PointStatus
 }
 
 export type LatencySeries = {
   points: LatencyPoint[]
   from: string
   to: string
+  /** When the API observed the series; the reference for `still-open`. */
+  observedAt: string
   maximum: number
   bucket: string
   sampled: boolean
   sampleReason: string | null
   coversFrom: string | null
+  /** The bucket that is genuinely still filling, never a finished clipped one. */
   endsAt: string | null
 }
 
@@ -52,6 +59,7 @@ export function foldLatencySeries(timeseries: OperatorTimeseries): LatencySeries
   const p95 = pointsByAt(timeseries, "latency_p95")
   const coversFrom = coversFromOf(timeseries)
   const coversFromMs = coversFrom ? Date.parse(coversFrom) : Number.NEGATIVE_INFINITY
+  const statusContext = { bucket: timeseries.bucket, observedAt: timeseries.observed_at, coversFrom }
   const at = [...p50.keys()].sort((left, right) => Date.parse(left) - Date.parse(right))
   const points: LatencyPoint[] = []
   for (const stamp of at) {
@@ -64,6 +72,7 @@ export function foldLatencySeries(timeseries: OperatorTimeseries): LatencySeries
       p95: tail.value,
       complete: median.complete,
       covered: Date.parse(stamp) >= coversFromMs,
+      status: pointStatus({ at: stamp, complete: median.complete }, statusContext),
     })
   }
   const last = points[points.length - 1]
@@ -71,12 +80,13 @@ export function foldLatencySeries(timeseries: OperatorTimeseries): LatencySeries
     points,
     from: timeseries.from,
     to: timeseries.to,
+    observedAt: timeseries.observed_at,
     maximum: points.reduce((peak, point) => (point.covered ? Math.max(peak, point.p95) : peak), 0),
     bucket: timeseries.bucket,
     sampled: timeseries.sampled,
     sampleReason: timeseries.sample_reason,
     coversFrom,
-    endsAt: last && !last.complete ? last.at : null,
+    endsAt: last?.status === "still-open" ? last.at : null,
   }
 }
 
