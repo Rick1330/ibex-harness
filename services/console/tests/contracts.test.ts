@@ -18,6 +18,7 @@ import {
   OperatorSessionSchema,
   OperatorTraceDetailSchema,
   OperatorTraceListSchema,
+  OperatorTimeseriesSchema,
   PlatformHealthSchema,
   parseOperatorSession,
 } from "../shared/operator/contracts"
@@ -604,5 +605,61 @@ const evidenceSummary = {
     expect(() =>
       OperatorSessionRecordSchema.parse({ ...operatorSession, model: "🧠".repeat(257) }),
     ).toThrow()
+  })
+})
+
+describe("timeseries contract", () => {
+  const timeseries = {
+    schema_version: "operator.timeseries.read.v1",
+    metric: "runs",
+    bucket: "1h",
+    sampled: false,
+    sample_reason: null,
+    from: "2026-11-23T12:00:00Z",
+    to: "2026-11-23T15:00:00Z",
+    observed_at: "2026-11-23T15:05:00Z",
+    series: [
+      {
+        key: "runs",
+        label: "Runs",
+        unit: "runs",
+        bucket: "1h",
+        covers_from: null,
+        points: [{ at: "2026-11-23T12:00:00Z", value: 12, n: 12, complete: true }],
+      },
+      {
+        key: "errors",
+        label: "Errored",
+        unit: "runs",
+        bucket: "1h",
+        points: [{ at: "2026-11-23T12:00:00Z", value: 1, n: 1, complete: true }],
+      },
+    ],
+  }
+
+  it("accepts the frozen shape, including an absent covers_from", () => {
+    const parsed = OperatorTimeseriesSchema.parse(timeseries)
+    expect(parsed.metric).toBe("runs")
+    expect(parsed.series[0]?.covers_from).toBeNull()
+    expect(parsed.series[1]?.covers_from).toBeUndefined()
+  })
+
+  it("rejects an unknown metric, bucket, or schema version", () => {
+    expect(() => OperatorTimeseriesSchema.parse({ ...timeseries, metric: "tokens" })).toThrow()
+    expect(() => OperatorTimeseriesSchema.parse({ ...timeseries, bucket: "7m" })).toThrow()
+    expect(() =>
+      OperatorTimeseriesSchema.parse({ ...timeseries, schema_version: "operator.timeseries.read" }),
+    ).toThrow()
+    expect(() => OperatorTimeseriesSchema.parse({ ...timeseries, sample_reason: "" })).toThrow()
+  })
+
+  it("rejects a negative value and an extra field", () => {
+    expect(() =>
+      OperatorTimeseriesSchema.parse({
+        ...timeseries,
+        series: [{ ...timeseries.series[0], points: [{ at: timeseries.from, value: -1, n: 0, complete: true }] }],
+      }),
+    ).toThrow()
+    expect(() => OperatorTimeseriesSchema.parse({ ...timeseries, certified: true })).toThrow()
   })
 })

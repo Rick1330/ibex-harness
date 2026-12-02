@@ -766,3 +766,59 @@ export type OperatorEvidenceDeletions = z.infer<typeof OperatorEvidenceDeletions
 export type DeletionStore = z.infer<typeof DeletionStoreSchema>
 export type ReceiptStatus = z.infer<typeof ReceiptStatusSchema>
 export type ErasureStatus = z.infer<typeof ErasureStatusSchema>
+
+export const TimeseriesMetricSchema = z.enum(["runs", "latency", "sessions"])
+export const TimeseriesBucketSchema = z.enum(["15m", "1h", "6h", "1d"])
+
+/**
+ * `operator.timeseries.read.v1`.
+ *
+ * Bucketed counts for one metric. `n` is the number of observations behind a
+ * point, so a percentile can be weighted without re-reading the window, and
+ * `complete` marks the bucket that is still filling. `covers_from` says where
+ * retention begins: a series that starts later than the requested window must
+ * be drawn as a gap, never as zeroes.
+ */
+export const OperatorTimeseriesPointSchema = z
+  .object({
+    at: z.string().datetime({ offset: true }),
+    value: z.number().nonnegative(),
+    n: z.number().int().nonnegative(),
+    complete: z.boolean(),
+  })
+  .strict()
+
+export const OperatorTimeseriesSeriesSchema = z
+  .object({
+    key: z.string().min(1).max(64),
+    label: z.string().min(1).max(200),
+    unit: z.string().min(1).max(32),
+    bucket: TimeseriesBucketSchema,
+    covers_from: z.string().datetime({ offset: true }).nullable().optional(),
+    points: z.array(OperatorTimeseriesPointSchema).max(4096),
+  })
+  .strict()
+
+export const OperatorTimeseriesSchema = z
+  .object({
+    schema_version: z.literal("operator.timeseries.read.v1"),
+    metric: TimeseriesMetricSchema,
+    bucket: TimeseriesBucketSchema,
+    sampled: z.boolean(),
+    sample_reason: z.string().min(1).max(256).nullable(),
+    from: z.string().datetime({ offset: true }),
+    to: z.string().datetime({ offset: true }),
+    observed_at: z.string().datetime({ offset: true }),
+    series: z.array(OperatorTimeseriesSeriesSchema).max(3),
+  })
+  .strict()
+
+export type TimeseriesMetric = z.infer<typeof TimeseriesMetricSchema>
+export type TimeseriesBucket = z.infer<typeof TimeseriesBucketSchema>
+export type OperatorTimeseriesPoint = z.infer<typeof OperatorTimeseriesPointSchema>
+export type OperatorTimeseriesSeries = z.infer<typeof OperatorTimeseriesSeriesSchema>
+export type OperatorTimeseries = z.infer<typeof OperatorTimeseriesSchema>
+
+export function parseOperatorTimeseries(value: unknown): OperatorTimeseries {
+  return OperatorTimeseriesSchema.parse(value)
+}
