@@ -205,15 +205,19 @@ def _retention_floor(observed_at: datetime) -> datetime:
     """Earliest instant the table's date-based TTL still guarantees.
 
     ``ibex.llm_traces`` expires on ``TTL event_date + INTERVAL 90 DAY`` with
-    ``event_date = toDate(requested_at)``, so retention is counted in whole days
-    rather than from the observation instant. Truncating ``observed_at`` to UTC
-    midnight before subtracting the retention stops the floor from claiming part
-    of a day whose rows are already expiring.
+    ``event_date = toDate(requested_at)``. A row whose ``event_date`` is ``D``
+    becomes deletable once ``now > D + 90 days``, so the day ``D`` for which
+    ``D + 90 days == now`` is already eligible for deletion. The guaranteed floor
+    is therefore the first day *strictly after* ``observed_at - 90 days`` —
+    ``toDate(observed_at - 90d) + 1 day`` — which is truncating ``observed_at`` to
+    UTC midnight and then subtracting 89 days. The extra day stops the floor from
+    claiming a window whose rows ClickHouse may have already dropped, which would
+    render confirmed zeros where the honest answer is a gap.
     """
     day_start = observed_at.astimezone(UTC).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
-    return day_start - _RETENTION
+    return day_start - _RETENTION + timedelta(days=1)
 
 
 def _covers_from(range_from: datetime, observed_at: datetime) -> datetime:
