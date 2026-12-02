@@ -278,7 +278,7 @@ export type PlatformTrend = {
   source: string
 }
 
-export const PLATFORM_TREND_SOURCE = "operator.timeseries.read"
+export const PLATFORM_TREND_SOURCE = "operator.platform.history.v1"
 
 /**
  * Board 38 draws three series. `operator.platform.health.v1` carries one value

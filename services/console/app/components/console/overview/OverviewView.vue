@@ -19,7 +19,8 @@ import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { useOperatorAgents, useOperatorContext, useOperatorOverview, usePlatformHealth, useTraceList } from "@/composables/useOperatorData"
 import { DEMO_CONTEXT, DEMO_OVERVIEW, DEMO_PLATFORM_HEALTH, DEMO_TRACE_LIST } from "@/lib/console-demo"
 import { formatGovernStamp } from "@/lib/govern-format"
-import { useProposedRunSeries } from "@/lib/run-series"
+import { useLiveLatencySeries } from "@/lib/latency-series"
+import { useLiveRunSeries } from "@/lib/run-series"
 import { isOperatorAuthError, operatorAuthStatus, operatorFailureDetail } from "@/lib/operator-error"
 import {
   OVERVIEW_CONTRACT,
@@ -29,7 +30,6 @@ import {
   buildOverviewSources,
   overviewCaptureBands,
   overviewKpis,
-  overviewLatency,
   overviewRunRows,
   overviewStaleness,
   overviewVerdict,
@@ -38,15 +38,15 @@ import {
 /**
  * Overview (board 11).
  *
- * Five live reads and one proposed contract:
+ * Seven live reads:
  *
  * - `operator.context.v1`, `operator.overview.v1`, `operator.platform.health.v1`
  *   and `operator.trace-list.v1` are read live through the shell's composables;
  * - `operator.agents.v1` is read for the Agent column join, because a trace row
  *   carries an agent id and no name;
- * - the two charts need bucketed run and latency series, which no contract
- *   serves. They go through the seam as the proposed timeseries contract and are
- *   labelled wherever they appear; the panels name `operator.timeseries.read`.
+ * - both charts read `operator.timeseries.read.v1` live through the seam
+ *   (`metric=runs` and `metric=latency`). A failed read renders the panel's own
+ *   refusal; neither falls back to a fixture.
  *
  * Every other figure is a field a read returned or a statistic of the rows this
  * page read, scoped in words. A failed read renders its own state: no figure is
@@ -154,7 +154,7 @@ const verdictTone = computed(() => {
 })
 
 const kpis = computed(() =>
-  overviewKpis({ overview: overview.value, health: health.value, traces: traces.value, series: series.data }),
+  overviewKpis({ overview: overview.value, health: health.value, traces: traces.value, series: series.series }),
 )
 
 const SPARK_TONE = {
@@ -165,12 +165,12 @@ const SPARK_TONE = {
   "ingestion-lag": "warn",
   "active-users": "neutral",
 } as const
-const latency = computed(() => overviewLatency(traces.value))
 const captureBands = computed(() => overviewCaptureBands(traces.value))
 const runRows = computed(() => overviewRunRows(traces.value, agents.value))
 const runCount = computed(() => traces.value?.returned_count ?? 0)
 
-const series = useProposedRunSeries({ cacheKey: "overview-runs-series", surfaceKey: "overview" })
+const series = useLiveRunSeries({ cacheKey: "overview-runs-series", surfaceKey: "overview" })
+const latencySeries = useLiveLatencySeries({ cacheKey: "overview-latency-series", surfaceKey: "overview" })
 
 const sources = computed(() =>
   buildOverviewSources({
@@ -228,7 +228,7 @@ const headerVerdict = computed(() => {
 })
 
 const coverageText = computed(
-  () => (demoActive.value ? "illustrative fixture read" : "5 live reads · 2 panels on the proposed timeseries contract"),
+  () => (demoActive.value ? "illustrative fixture read" : "7 live reads"),
 )
 
 function refreshAll(): void {
@@ -315,13 +315,10 @@ const shortcutGroups = [
           :value="kpi.value"
           :delta="kpi.delta ?? undefined"
         >
-          <template v-if="kpi.spark.length > 1" #marker>
-            <IxProposedChip subject="series" />
-          </template>
           <template v-if="kpi.spark.length > 1" #spark>
             <IxSpark
               :values="kpi.spark"
-              :label="`${kpi.label} per bucket, as the proposed timeseries reports it`"
+              :label="`${kpi.label} per bucket, as the timeseries reports it`"
               :width="84"
               :height="22"
               :tone="SPARK_TONE[kpi.id]"
@@ -332,8 +329,8 @@ const shortcutGroups = [
     </div>
 
     <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[1.85fr_1.3fr_1fr]">
-      <OverviewRunsErrorsPanel :series="series.data" />
-      <OverviewLatencyPanel :latency="latency" :traces="traces" />
+      <OverviewRunsErrorsPanel :series="series.series" :pending="series.pending" :reason="series.reason" />
+      <OverviewLatencyPanel :series="latencySeries.series" :pending="latencySeries.pending" :reason="latencySeries.reason" />
       <OverviewChangePanel />
     </section>
 

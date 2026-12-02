@@ -1,21 +1,18 @@
 <script setup lang="ts">
-import { computed } from "vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
+import IxVerdict from "@/components/console/IxVerdict.vue"
 import OverviewLatencyChart from "./OverviewLatencyChart.vue"
-import { overviewLatencySeries, type OverviewLatency } from "@/lib/overview-view"
-import type { PublicOperatorTraceList } from "~~/shared/operator/public"
+import type { LatencySeries } from "@/lib/latency-series"
 
 /**
  * "Latency" (board 11, middle panel).
  *
- * The board draws p50 and p95 as two lines on one time axis and nothing else:
- * the legend sits in the panel header, there is no histogram, no figure strip
- * and no note under the plot. The lines are the running percentiles of the
- * durations this page read (no route serves a window latency series).
+ * The board draws p50 and p95 as two lines on one time axis and nothing else.
+ * The lines are the percentiles `operator.timeseries.read.v1` reports for the
+ * window (`metric=latency`), not a running percentile of the five rows this page
+ * loaded. A failed read renders the panel's refusal; no fixture is substituted.
  */
-const props = defineProps<{ latency: OverviewLatency; traces: PublicOperatorTraceList | null }>()
-
-const series = computed(() => overviewLatencySeries(props.traces))
+defineProps<{ series: LatencySeries | null; pending: boolean; reason: string | null }>()
 </script>
 
 <template>
@@ -24,10 +21,13 @@ const series = computed(() => overviewLatencySeries(props.traces))
       <div class="flex items-center gap-4 text-xs text-fg-2">
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />p50</span>
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-warn" aria-hidden="true" />p95</span>
+        <span v-if="series?.sampled" class="font-mono text-[0.6875rem] text-fg-3">downsampled</span>
       </div>
     </template>
     <div class="px-4 py-3.5">
-      <OverviewLatencyChart :series="series" />
+      <OverviewLatencyChart v-if="series" :series="series" />
+      <p v-else-if="pending" class="text-xs text-fg-3">Reading the latency series…</p>
+      <IxVerdict v-else tone="unavailable" title="Could not read the latency series" :body="reason ?? undefined" />
     </div>
   </IxPanel>
 </template>
