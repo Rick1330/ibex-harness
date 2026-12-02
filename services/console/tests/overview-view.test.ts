@@ -479,6 +479,36 @@ describe("overview verdict and figures", () => {
     expect(kpi(kpis, "error-rate")?.tone).toBe("default")
   })
 
+  it("prints a window total only when the window held a covered bucket", () => {
+    const covered = overviewKpis({ overview: null, health: null, traces: null, series: foldRunSeries(runsWindow()) })
+    expect(kpi(covered, "runs")).toMatchObject({
+      label: "Runs, 3 h",
+      value: "20",
+      source: "operator.timeseries.read.v1",
+    })
+
+    /* Retention begins after every bucket: the fold is all zeroes and all gaps. */
+    const beforeRetention = runsWindow({
+      series: runsWindow().series.map((entry) => ({ ...entry, covers_from: "2026-10-30T15:00:00Z" })),
+    })
+    const folded = foldRunSeries(beforeRetention)
+    expect(folded.buckets.every((bucket) => !bucket.covered)).toBe(true)
+    expect(folded.totals).toEqual({ ok: 0, error: 0, total: 0 })
+
+    const withRows = overviewKpis({ overview: null, health: null, traces: list([trace()]), series: folded })
+    expect(kpi(withRows, "runs")).toMatchObject({
+      label: "Runs, rows on page",
+      value: "1",
+      source: "operator.trace-list.v1",
+    })
+    expect(kpi(withRows, "runs")?.detail).toBe("1 row read · no matched total reported")
+    expect(kpi(withRows, "error-rate")).toMatchObject({ label: "Error rate, rows on page", value: "0.0%" })
+
+    const withoutRows = overviewKpis({ overview: null, health: null, traces: null, series: folded })
+    expect(kpi(withoutRows, "runs")).toMatchObject({ label: "Runs", value: "Not reported" })
+    expect(kpi(withoutRows, "error-rate")).toMatchObject({ label: "Error rate", value: "Not reported" })
+  })
+
   it("labels the page-row fallback when the series did not resolve", () => {
     const kpis = overviewKpis({ overview: null, health: null, traces: list([trace()]) })
 

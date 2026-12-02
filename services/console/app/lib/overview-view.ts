@@ -542,7 +542,9 @@ export function latencyBucketStamp(series: LatencySeries, point: LatencyPoint): 
  * Three of them are derived from the same live series the charts plot, so the
  * number above a chart cannot disagree with the chart under it:
  *
- * - `Runs` is the sum of the `runs` buckets over the window;
+ * - `Runs` is the sum of the `runs` buckets over the window, but only when at
+ *   least one bucket in the window was covered: an all-gap window read nothing,
+ *   and a zero there would be a claim the read did not make;
  * - `Error rate` is `sum(errors) / sum(runs)` over the same window, and `0.0%`
  *   when the window holds no run;
  * - `p95 latency` is the p95 of the latest bucket that reported a latency
@@ -580,8 +582,15 @@ export function overviewKpis(input: {
 
   const series = input.series ?? null
   const buckets = series?.buckets.filter((bucket) => bucket.covered) ?? []
-  const windowRuns = series ? series.totals.total : null
-  const windowErrors = series ? series.totals.error : null
+  /*
+   * A total is a window total only when the window held a covered bucket. An
+   * all-gap series (a window entirely before retention) folds to zeroes, and
+   * printing those would claim `Runs, 24 h 0` for a window where nothing at all
+   * was read. With no covered bucket the figure falls back to the rows read.
+   */
+  const windowCovered = buckets.length > 0
+  const windowRuns = series && windowCovered ? series.totals.total : null
+  const windowErrors = series && windowCovered ? series.totals.error : null
   const windowSpan = series ? seriesSpanLabel(series) : null
   const windowRate =
     windowRuns === null || windowErrors === null ? null : windowRuns === 0 ? 0 : (windowErrors / windowRuns) * 100

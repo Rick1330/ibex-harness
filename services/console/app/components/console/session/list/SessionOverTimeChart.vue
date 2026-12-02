@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { formatGovernClock } from "@/lib/govern-format"
+import { sampledLabel } from "@/lib/sampled-label"
 import { sessionSeriesSummary, type SessionSeries } from "@/lib/session-content"
 
 /**
@@ -142,13 +143,14 @@ function onPointerUp(event: PointerEvent): void {
 }
 
 const summary = computed(() => sessionSeriesSummary(props.series))
+const sampled = computed(() => sampledLabel(props.series))
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-2">
-    <div v-if="series.sampled || hasGap" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
+    <div v-if="sampled || hasGap" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
       <span v-if="hasGap && series.coversFrom" class="font-mono text-[0.6875rem] text-fg-3">retention begins {{ formatGovernClock(series.coversFrom).replace(" UTC", "") }}</span>
-      <span v-if="series.sampled" class="font-mono text-[0.6875rem] text-fg-3">downsampled</span>
+      <span v-if="sampled" class="font-mono text-[0.6875rem] text-fg-3">{{ sampled }}</span>
     </div>
 
     <div class="flex min-w-0 gap-2" role="img" :aria-label="summary">
