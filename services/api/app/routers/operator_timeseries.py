@@ -6,13 +6,11 @@ from dataclasses import dataclass
 from typing import Annotated
 from uuid import UUID
 
-from apierror_py import VALIDATION_ERROR
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import require_operator_metadata_session
 from app.deps import operator_org_session
-from app.errors import ApiError
 from app.operator_session_auth import OperatorSessionAuthorization
 from app.schemas.operator_timeseries import (
     OperatorTimeseriesQuery,
@@ -25,7 +23,6 @@ OperatorSession = Annotated[
     OperatorSessionAuthorization, Depends(require_operator_metadata_session)
 ]
 OperatorSessionDatabase = Annotated[AsyncSession, Depends(operator_org_session)]
-_ALLOWED_QUERY_PARAMS = frozenset({"metric", "from", "to", "bucket"})
 
 
 @dataclass(frozen=True)
@@ -46,24 +43,12 @@ def timeseries_context(
     )
 
 
-def reject_unknown_query_params(request: Request) -> None:
-    """Only the frozen grammar is accepted; an unknown selector is a 400."""
-    unknown = sorted(set(request.query_params.keys()) - _ALLOWED_QUERY_PARAMS)
-    if unknown:
-        raise ApiError(
-            code=VALIDATION_ERROR,
-            message=f"Unknown query parameter: {unknown[0]}",
-        )
-
-
 @router.get("")
 async def operator_timeseries(
     response: Response,
-    request: Request,
     context: Annotated[TimeseriesContext, Depends(timeseries_context)],
     query: Annotated[OperatorTimeseriesQuery, Query()],
 ) -> OperatorTimeseriesResponse:
-    reject_unknown_query_params(request)
     result = await read_operator_timeseries(
         context.org_id,
         query,
