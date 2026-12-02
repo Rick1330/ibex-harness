@@ -56,7 +56,6 @@ export const V2_FIXTURE_FILES: string[] = [
   "index.ts",
   "memory.ts",
   "timeseries.ts",
-  "trace.ts",
 ]
 
 /** Fixture module -> the proposed contract module it conforms to. */
@@ -67,6 +66,5 @@ export const V2_FIXTURE_CONTRACTS: Record<string, string> = {
   "directive.ts": "v2-contracts/directive",
   "memory.ts": "v2-contracts/memory",
   "timeseries.ts": "v2-contracts/timeseries",
-  "trace.ts": "v2-contracts/trace",
 }
 
