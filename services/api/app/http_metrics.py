@@ -19,6 +19,19 @@ LATENCY = Histogram(
     "Management API HTTP request latency",
     ["method", "path"],
 )
+# ClickHouse read paths are not covered by the HTTP middleware above: the request
+# can succeed at the API boundary while the upstream read is slow. One label only —
+# the outcome — so nothing request-derived (org, SQL, parameters, DSN) is exposed.
+CLICKHOUSE_REQUESTS = Counter(
+    "ibex_api_clickhouse_requests_total",
+    "Management API ClickHouse HTTP requests",
+    ["outcome"],
+)
+CLICKHOUSE_LATENCY = Histogram(
+    "ibex_api_clickhouse_request_duration_seconds",
+    "Management API ClickHouse HTTP request latency",
+    ["outcome"],
+)
 
 
 class HTTPMetricsMiddleware(BaseHTTPMiddleware):
