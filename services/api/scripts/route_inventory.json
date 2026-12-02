@@ -448,6 +448,19 @@
     "source": "services/api/app/routers/operator_sessions.py"
   },
   {
+    "endpoint": "app.routers.operator_timeseries.operator_timeseries",
+    "methods": [
+      "GET"
+    ],
+    "name": "operator_timeseries",
+    "path": "/v1/operator/timeseries",
+    "response_model": "<class 'app.schemas.operator_timeseries.OperatorTimeseriesResponse'>",
+    "security": [
+      "app.routers.operator_timeseries.timeseries_context"
+    ],
+    "source": "services/api/app/routers/operator_timeseries.py"
+  },
+  {
     "endpoint": "app.routers.operator_traces.operator_trace_list",
     "methods": [
       "GET"
