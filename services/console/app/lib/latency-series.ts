@@ -1,6 +1,7 @@
 import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
 import type { SurfaceKey } from "~~/shared/operator/surfaces"
 import { pointStatus, type PointStatus } from "@/lib/point-status"
+import { startsBeforeRetention } from "@/lib/retention"
 import type { SurfaceDataStatus, SurfaceSource } from "@/lib/surface-data"
 import { useLiveTimeseries, type TimeseriesWindow } from "@/lib/timeseries-read"
 
@@ -99,6 +100,24 @@ export function foldLatencySeries(timeseries: OperatorTimeseries): LatencySeries
  */
 export function hasCoveredPoint(series: LatencySeries | null | undefined): boolean {
   return Boolean(series?.points.some((point) => point.covered))
+}
+
+/**
+ * Which empty state an empty latency window is.
+ *
+ * `hasCoveredPoint` is false for two different reads: a window that starts
+ * before retention (a real gap) and a fully covered window that simply reported
+ * no readings. Only a window whose requested start predates `covers_from` is a
+ * retention gap; anything else was read and found nothing. `null` means the
+ * series has a covered point or did not resolve.
+ */
+export type LatencyEmptyState = "retention" | "no-readings"
+
+export function latencyEmptyState(
+  series: LatencySeries | null | undefined,
+): LatencyEmptyState | null {
+  if (!series || hasCoveredPoint(series)) return null
+  return startsBeforeRetention(series) ? "retention" : "no-readings"
 }
 
 export type LiveLatencySeries = {
