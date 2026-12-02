@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -19,11 +20,14 @@ import httpx
 from apierror_py import SERVICE_DEGRADED
 
 from app.errors import ApiError
+from app.http_metrics import CLICKHOUSE_LATENCY, CLICKHOUSE_REQUESTS
 
 logger = logging.getLogger(__name__)
 
 _JSON_EACH_ROW_SUFFIX = "\nFORMAT JSONEachRow\n"
 _CONTENT_TYPE = "text/plain"
+_OUTCOME_OK = "ok"
+_OUTCOME_FAILED = "failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +81,13 @@ def _endpoint_url(dsn: str, params: Mapping[str, str] | None) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), parts.fragment))
 
 
+def _observe_call(outcome: str, started: float) -> None:
+    """Record one ClickHouse HTTP attempt under its outcome label."""
+    elapsed = time.perf_counter() - started
+    CLICKHOUSE_REQUESTS.labels(outcome=outcome).inc()
+    CLICKHOUSE_LATENCY.labels(outcome=outcome).observe(elapsed)
+
+
 async def post_clickhouse_sql(
     dsn: str,
     sql: str,
@@ -91,7 +102,12 @@ async def post_clickhouse_sql(
     ``params`` become ``?param_<name>=<value>`` query parameters, which ClickHouse
     substitutes into ``{name:Type}`` placeholders in the statement. This is the
     parameterised path: values never reach the SQL text.
+
+    Each attempt is recorded on the ClickHouse metrics by outcome (``ok`` for a 2xx,
+    ``failed`` for a transport error or any other status), so a slow or failing read
+    stays visible even when the caller degrades instead of raising.
     """
+    started = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=call.timeout_seconds) as client:
             url = _endpoint_url(dsn, params)
@@ -101,8 +117,11 @@ async def post_clickhouse_sql(
                 headers={"Content-Type": _CONTENT_TYPE},
             )
     except httpx.HTTPError as exc:
+        _observe_call(_OUTCOME_FAILED, started)
         logger.warning("%s transport failed: %s", call.log_context, exc)
         raise ApiError(code=SERVICE_DEGRADED, message=call.failure_message) from exc
+    outcome = _OUTCOME_OK if 200 <= resp.status_code < 300 else _OUTCOME_FAILED
+    _observe_call(outcome, started)
     return resp.status_code, resp.text
 
 
