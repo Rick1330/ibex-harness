@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest"
 
-import { foldRunSeries, runSeriesSummary, seriesOverlapsWindow } from "../app/lib/run-series"
+import {
+  exploreSeriesWindow,
+  foldRunSeries,
+  runSeriesSummary,
+  seriesOverlapsWindow,
+} from "../app/lib/run-series"
 import type { OperatorTimeseries } from "../shared/operator/contracts"
+import { serializeLiveTimeseriesQuery } from "../shared/operator/timeseries-query"
 
 const FROM = "2026-11-23T12:00:00Z"
 const TO = "2026-11-23T15:00:00Z"
@@ -45,6 +51,26 @@ function series(overrides: Partial<OperatorTimeseries> = {}): OperatorTimeseries
     ...overrides,
   }
 }
+
+describe("explore chart window", () => {
+  function request(range: { from: string | null; to: string | null }) {
+    return serializeLiveTimeseriesQuery({ metric: "runs", ...exploreSeriesWindow(range), bucket: null })
+  }
+
+  it("sends whichever bound exists and lets the API fill the other", () => {
+    const onlyFrom = request({ from: FROM, to: null })
+    expect(onlyFrom.get("from")).toBe(FROM)
+    expect(onlyFrom.get("to")).toBeNull()
+
+    const onlyTo = request({ from: null, to: TO })
+    expect(onlyTo.get("to")).toBe(TO)
+    expect(onlyTo.get("from")).toBeNull()
+
+    const neither = request({ from: null, to: null })
+    expect(neither.get("from")).toBeNull()
+    expect(neither.get("to")).toBeNull()
+  })
+})
 
 describe("run series fold", () => {
   it("draws the error share inside the bar, not on a second axis", () => {

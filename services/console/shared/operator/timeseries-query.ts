@@ -7,16 +7,18 @@
  * window it served.
  *
  * Keep this aligned with the frozen route contract: `metric` is required,
- * `from`/`to` are required RFC 3339 instants with an offset, and `bucket` is
- * optional so the API picks the width its retention can serve.
+ * `from`/`to` are optional RFC 3339 instants with an offset, and `bucket` is
+ * optional so the API picks the width its retention can serve. The route fills
+ * a missing `to` with now and a missing `from` with `to - 24h`, so a caller may
+ * send only the bound the reader set instead of substituting the other one.
  */
 
 import type { TimeseriesBucket, TimeseriesMetric } from "./contracts"
 
 export type LiveTimeseriesQuery = {
   metric: TimeseriesMetric
-  from: string
-  to: string
+  from: string | null
+  to: string | null
   bucket: TimeseriesBucket | null
 }
 
@@ -75,6 +77,12 @@ function parseInstant(raw: string, key: string): string {
   return raw
 }
 
+function optionalInstant(params: QueryParams, key: string): string | null {
+  const raw = paramGet(params, key)
+  if (raw == null || raw === "") return null
+  return parseInstant(raw, key)
+}
+
 function parseBucket(raw: string | null): TimeseriesBucket | null {
   if (raw == null || raw === "") return null
   if (!(BUCKETS as Set<string>).has(raw)) {
@@ -87,9 +95,9 @@ export function parseLiveTimeseriesQuery(params: QueryParams): LiveTimeseriesQue
   assertAllowedKeys(params)
 
   const metric = parseMetric(requiredString(params, "metric"))
-  const from = parseInstant(requiredString(params, "from"), "from")
-  const to = parseInstant(requiredString(params, "to"), "to")
-  if (Date.parse(from) >= Date.parse(to)) {
+  const from = optionalInstant(params, "from")
+  const to = optionalInstant(params, "to")
+  if (from !== null && to !== null && Date.parse(from) >= Date.parse(to)) {
     throw new TimeseriesQueryError("from must be before to")
   }
 
@@ -99,8 +107,8 @@ export function parseLiveTimeseriesQuery(params: QueryParams): LiveTimeseriesQue
 export function serializeLiveTimeseriesQuery(query: LiveTimeseriesQuery): URLSearchParams {
   const params = new URLSearchParams()
   params.set("metric", query.metric)
-  params.set("from", query.from)
-  params.set("to", query.to)
+  if (query.from !== null) params.set("from", query.from)
+  if (query.to !== null) params.set("to", query.to)
   if (query.bucket) params.set("bucket", query.bucket)
   return params
 }

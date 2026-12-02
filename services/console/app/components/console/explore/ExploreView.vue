@@ -20,7 +20,7 @@ import { useConsoleDemo } from "@/composables/useConsoleDemo"
 import { applyOperatorResponse, useOperatorAgents } from "@/composables/useOperatorData"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { useSurfaceData } from "@/lib/surface-data"
-import { useLiveRunSeries } from "@/lib/run-series"
+import { exploreSeriesWindow, useLiveRunSeries } from "@/lib/run-series"
 import { createPredicate, parseQuery, toTokens, type QueryState } from "@/lib/query"
 import { DEMO_TRACE_LIST } from "@/lib/console-demo"
 import { formatGovernNumber } from "@/lib/govern-format"
@@ -164,18 +164,22 @@ const requestText = computed(() => {
 const series = useLiveRunSeries({
   cacheKey: "explore-runs-series",
   surfaceKey: "explore",
-  // The chart follows a reader's explicit window. A preset only filters the
-  // page's rows, so it does not narrow the series; the default is the last 24h.
-  window: () => {
-    const { from, to } = props.state.query.range
-    return from && to ? { from, to } : null
-  },
+  // The chart follows the reader's window. Only the bounds the reader set are
+  // sent and the API fills the other, so a half-filled range never switches the
+  // chart to a different period. A preset only filters the page's rows.
+  window: () => exploreSeriesWindow(props.state.query.range),
 })
 
 watch(
   () => [props.state.query.range.from, props.state.query.range.to],
   () => void series.refresh(),
 )
+
+/** True when the reader set exactly one bound; the API fills the other. */
+const partialRange = computed(() => {
+  const { from, to } = props.state.query.range
+  return Boolean(from) !== Boolean(to)
+})
 
 /* ----------------------------------------------------------------- rows */
 
@@ -621,6 +625,9 @@ const shortcutGroups = [
               Clear
             </button>
           </div>
+          <p v-if="partialRange" class="text-[0.6875rem] leading-4 text-fg-3">
+            Only one bound is set; the API fills the other.
+          </p>
         </div>
       </IxPanel>
 
