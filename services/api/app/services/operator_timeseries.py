@@ -1,8 +1,12 @@
 """Tenant-scoped ClickHouse timeseries for the operator read plane.
 
 ClickHouse has no row-level security, so every statement binds ``org_id`` as a
-typed literal and the service refuses to run without one. A query failure is a
-503, never an empty series: an empty chart must mean "read, found none".
+typed parameter and the service refuses to run without one. A query failure is a
+503, never an empty series: a zero means "read, found none".
+
+Retention is measured from the observation instant, not from the requested end,
+so a window that ended before ClickHouse's TTL is reported as an uncovered gap
+(no points, ``covers_from`` after the window) instead of as confirmed zeros.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from app.schemas.operator_timeseries import (
     TimeseriesUnit,
 )
 from app.services.clickhouse_http import (
+    ClickHouseCall,
     parse_clickhouse_rows,
     post_clickhouse_sql,
     require_clickhouse_dsn,
@@ -39,6 +44,11 @@ _CLICKHOUSE_TIMEOUT_SECONDS = 5.0  # must exceed the statement's max_execution_t
 _MAX_EXECUTION_SECONDS = 3
 _TIMESERIES_UNAVAILABLE = "Timeseries data is temporarily unavailable"
 _TIMESERIES_UNCONFIGURED = "Timeseries unavailable: ClickHouse is not configured"
+_TIMESERIES_CALL = ClickHouseCall(
+    timeout_seconds=_CLICKHOUSE_TIMEOUT_SECONDS,
+    failure_message=_TIMESERIES_UNAVAILABLE,
+    log_context="clickhouse timeseries query",
+)
 # Frozen predicate: is_complete is not an error signal, and status_code = 0 with
 # an empty error_code is not an error either.
 _ERRORS_PREDICATE = "status_code >= 400 OR error_code != ''"
@@ -50,11 +60,11 @@ _BUCKET_WIDTHS: dict[TimeseriesBucket, timedelta] = {
     "1d": timedelta(days=1),
 }
 _BUCKET_ORDER: tuple[TimeseriesBucket, ...] = ("15m", "1h", "6h", "1d")
-_SQL_INTERVALS: dict[TimeseriesBucket, str] = {
-    "15m": "INTERVAL 15 MINUTE",
-    "1h": "INTERVAL 1 HOUR",
-    "6h": "INTERVAL 6 HOUR",
-    "1d": "INTERVAL 1 DAY",
+_BUCKET_SECONDS: dict[TimeseriesBucket, int] = {
+    "15m": 900,
+    "1h": 3600,
+    "6h": 21600,
+    "1d": 86400,
 }
 
 
@@ -97,7 +107,13 @@ _SQL_SELECTS: dict[TimeseriesMetric, str] = {
 
 @dataclass(frozen=True, slots=True)
 class ResolvedWindow:
-    """Validated read window and the effective bucket after widening."""
+    """Validated read window and the effective bucket after widening.
+
+    ``covers_from`` is the first covered bucket start: already floored onto the
+    bucket grid and never earlier than the retention floor. It is also the
+    statement's lower bound, so the rows counted for the first bucket are exactly
+    the rows the bucket contains.
+    """
 
     range_from: datetime
     range_to: datetime
@@ -148,12 +164,35 @@ def _point_count(span: timedelta, bucket: TimeseriesBucket) -> int:
     return math.ceil(span.total_seconds() / width)
 
 
+def _floor(moment: datetime, width: timedelta) -> datetime:
+    seconds = int(width.total_seconds())
+    stamp = int(moment.timestamp())
+    return datetime.fromtimestamp(stamp - stamp % seconds, UTC)
+
+
+def _ceil(moment: datetime, width: timedelta) -> datetime:
+    floored = _floor(moment, width)
+    return floored if floored == moment else floored + width
+
+
+def _grid_points(
+    covers_floor: datetime, grid_end: datetime, bucket: TimeseriesBucket
+) -> int:
+    """Points the grid will hold from ``covers_floor``'s bucket to ``grid_end``."""
+    return _point_count(grid_end - _floor(covers_floor, _BUCKET_WIDTHS[bucket]), bucket)
+
+
 def _widen_bucket(
-    requested: TimeseriesBucket, span: timedelta
+    requested: TimeseriesBucket, covers_floor: datetime, grid_end: datetime
 ) -> tuple[TimeseriesBucket, bool, str | None]:
-    """Widen until the grid fits 750 points; never truncate or narrow."""
+    """Widen until the grid fits 750 points; never truncate or narrow.
+
+    The grid, not the requested range, is what has to fit: flooring the first
+    bucket moves the left edge earlier, so measuring the requested span would let
+    the grid slip one bucket past the ceiling.
+    """
     effective = requested
-    while _point_count(span, effective) > _MAX_POINTS:
+    while _grid_points(covers_floor, grid_end, effective) > _MAX_POINTS:
         index = _BUCKET_ORDER.index(effective)
         if index == len(_BUCKET_ORDER) - 1:
             break
@@ -163,8 +202,29 @@ def _widen_bucket(
     return effective, True, f"bucket widened {requested} to {effective}"
 
 
-def _covers_from(range_from: datetime, range_to: datetime) -> datetime:
-    return max(range_from, range_to - _RETENTION)
+def _covers_from(range_from: datetime, observed_at: datetime) -> datetime:
+    """First instant still inside the retention window.
+
+    Measured from ``observed_at``, not from the requested end: a window that ended
+    months ago is entirely inside ClickHouse's TTL, and treating it as covered
+    would report confirmed zeros for rows that were already deleted.
+    """
+    return max(range_from, observed_at - _RETENTION)
+
+
+def _cover_start(
+    covers_floor: datetime, retention_floor: datetime, width: timedelta
+) -> datetime:
+    """Bucket start that makes the first covered bucket complete.
+
+    Flooring pulls in the rows that fall inside ``covers_from``'s bucket but
+    before ``covers_from``, and the statement's lower bound moves with it, so no
+    counted row is dropped. The bucket that merely straddles the retention floor
+    is skipped instead (the next boundary is used): its earlier rows are already
+    deleted, so counting it would under-report while claiming the bucket is
+    complete.
+    """
+    return max(_floor(covers_floor, width), _ceil(retention_floor, width))
 
 
 def resolve_window(
@@ -180,17 +240,22 @@ def resolve_window(
     _validate_range(range_from, range_to)
     span = range_to - range_from
     requested = query.bucket or _default_bucket(span)
-    bucket, sampled, sample_reason = _widen_bucket(requested, span)
+    # Never zero-fill buckets that have not elapsed yet.
+    grid_end = min(range_to, observed_at)
+    retention_floor = observed_at - _RETENTION
+    covers_floor = _covers_from(range_from, observed_at)
+    bucket, sampled, sample_reason = _widen_bucket(requested, covers_floor, grid_end)
     return ResolvedWindow(
         range_from=range_from,
         range_to=range_to,
-        # Never zero-fill buckets that have not elapsed yet.
-        grid_end=min(range_to, observed_at),
+        grid_end=grid_end,
         observed_at=observed_at,
         bucket=bucket,
         sampled=sampled,
         sample_reason=sample_reason,
-        covers_from=_covers_from(range_from, range_to),
+        covers_from=_cover_start(
+            covers_floor, retention_floor, _BUCKET_WIDTHS[bucket]
+        ),
     )
 
 
@@ -198,48 +263,51 @@ def _fmt_ts(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-def sql_for(
-    metric: TimeseriesMetric,
-    org_id: UUID,
-    window: ResolvedWindow,
-) -> str:
-    """Render one org-bound statement; every interpolated value is typed scalar."""
-    return f"""
+#: One statement, and no value is ever formatted into it. The org, the window bounds
+#: and the bucket width travel as ClickHouse HTTP parameters (`?param_org=…`) bound to
+#: `{name:Type}` placeholders, so a hostile value cannot change the statement. Only the
+#: SELECT list varies, and it comes from the closed metric enum.
+_SQL_TEMPLATE = """
 SELECT
-  toUnixTimestamp(toStartOfInterval(requested_at, {_SQL_INTERVALS[window.bucket]})) AS bucket_epoch,
-  {_SQL_SELECTS[metric]}
+  toUnixTimestamp(toStartOfInterval(requested_at, toIntervalSecond({sec:UInt32}))) AS bucket_epoch,
+  __SELECT__
 FROM ibex.llm_traces
-WHERE org_id = toUUID('{org_id}')
-  AND requested_at >= toDateTime64('{_fmt_ts(window.covers_from)}', 3, 'UTC')
-  AND requested_at < toDateTime64('{_fmt_ts(window.grid_end)}', 3, 'UTC')
+WHERE org_id = toUUID({org:String})
+  AND requested_at >= toDateTime64({from:String}, 3, 'UTC')
+  AND requested_at < toDateTime64({to:String}, 3, 'UTC')
 GROUP BY bucket_epoch
 ORDER BY bucket_epoch
-SETTINGS max_execution_time = {_MAX_EXECUTION_SECONDS}
-""".strip()
+SETTINGS max_execution_time = {max_execution_seconds:UInt32}
+"""
 
 
-def _floor(moment: datetime, width: timedelta) -> datetime:
-    seconds = int(width.total_seconds())
-    stamp = int(moment.timestamp())
-    return datetime.fromtimestamp(stamp - stamp % seconds, UTC)
+def sql_for(metric: TimeseriesMetric) -> str:
+    """Return the constant statement for one metric family (no values inside)."""
+    return _SQL_TEMPLATE.replace("__SELECT__", _SQL_SELECTS[metric]).strip()
 
 
-def _ceil(moment: datetime, width: timedelta) -> datetime:
-    floored = _floor(moment, width)
-    return floored if floored == moment else floored + width
+def sql_params(org_id: UUID, window: ResolvedWindow) -> dict[str, str]:
+    """Bind the org, the window and the bucket width as ClickHouse parameters."""
+    return {
+        "org": str(org_id),
+        "from": _fmt_ts(window.covers_from),
+        "to": _fmt_ts(window.grid_end),
+        "sec": str(_BUCKET_SECONDS[window.bucket]),
+        "max_execution_seconds": str(_MAX_EXECUTION_SECONDS),
+    }
 
 
 def grid_starts(window: ResolvedWindow) -> list[datetime]:
     """Bucket starts from ``covers_from`` to the elapsed end of the window.
 
-    The first start is on or after ``covers_from``: a bucket that begins before
-    retention cannot be zero-filled, because a zero means "read, found none".
+    ``covers_from`` is already floored onto the bucket grid by ``resolve_window``,
+    so the first bucket is complete and every counted row has a bar. A window
+    that ended before the retention floor yields no starts: an uncovered stretch
+    is a gap, not a row of zeros.
     """
     width = _BUCKET_WIDTHS[window.bucket]
-    start = _ceil(window.covers_from, width)
-    if start >= window.grid_end:
-        start = _floor(window.covers_from, width)
     starts: list[datetime] = []
+    start = window.covers_from
     while start < window.grid_end:
         starts.append(start)
         start += width
@@ -323,13 +391,13 @@ async def read_operator_timeseries(
     _require_org_id(org_id)
     window = resolve_window(query, now=now)
     dsn = require_clickhouse_dsn(clickhouse_url, failure_message=_TIMESERIES_UNCONFIGURED)
-    statement = sql_for(query.metric, org_id, window)
+    statement = sql_for(query.metric)
+    statement_params = sql_params(org_id, window)
     status, text = await post_clickhouse_sql(
         dsn,
         statement,
-        timeout_seconds=_CLICKHOUSE_TIMEOUT_SECONDS,
-        failure_message=_TIMESERIES_UNAVAILABLE,
-        log_context="clickhouse timeseries query",
+        _TIMESERIES_CALL,
+        params=statement_params,
     )
     rows = parse_clickhouse_rows(
         status,

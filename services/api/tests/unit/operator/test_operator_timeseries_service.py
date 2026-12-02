@@ -139,10 +139,54 @@ def test_bucket_allowlist_is_enforced(bucket: str) -> None:
         OperatorTimeseriesQuery.model_validate({"metric": "runs", "bucket": bucket})
 
 
-def test_covers_from_is_max_of_from_and_retention_floor() -> None:
+def test_covers_from_is_max_of_from_and_the_observed_at_floor() -> None:
     recent = _NOW - timedelta(days=10)
     assert ts._covers_from(recent, _NOW) == recent
     assert ts._covers_from(_NOW - timedelta(days=120), _NOW) == _NOW - timedelta(days=90)
+
+
+def test_current_window_is_covered_from_the_requested_start() -> None:
+    """Inside retention, coverage starts at ``from`` — floored onto the grid."""
+    window = _window(span=timedelta(hours=6), bucket="1h")
+    assert window.covers_from == _NOW - timedelta(hours=6)
+    assert window.covers_from == window.range_from
+    assert ts.grid_starts(window)[0] == window.range_from
+
+
+def test_historical_window_inside_the_ttl_is_a_gap_not_zeros() -> None:
+    """A window that ended before the retention floor has no covered bucket.
+
+    Retention is measured from the observation instant, so a six-month-old window
+    is reported as uncovered instead of as confirmed zeros for deleted rows.
+    """
+    query = _query(
+        date_from=_NOW - timedelta(days=180),
+        date_to=_NOW - timedelta(days=150),
+        bucket="1d",
+    )
+    window = ts.resolve_window(query, now=_NOW)
+    assert window.covers_from == _NOW - timedelta(days=90)
+    assert window.covers_from > window.grid_end
+    assert ts.grid_starts(window) == []
+    runs, errors = ts.build_series("runs", window, [])
+    assert runs.points == []
+    assert errors.points == []
+    assert runs.covers_from == _NOW - timedelta(days=90)
+
+
+def test_window_straddling_the_retention_floor_starts_at_the_floor() -> None:
+    query = _query(
+        date_from=_NOW - timedelta(days=100),
+        date_to=_NOW - timedelta(days=80),
+        bucket="1d",
+    )
+    window = ts.resolve_window(query, now=_NOW)
+    floor = _NOW - timedelta(days=90)
+    assert window.covers_from == floor
+    starts = ts.grid_starts(window)
+    assert starts[0] == floor
+    assert len(starts) == 10
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-09-03 00:00:00.000"
 
 
 def test_grid_does_not_zero_fill_before_covers_from() -> None:
@@ -165,20 +209,41 @@ def test_grid_does_not_zero_fill_before_covers_from() -> None:
     assert all(point.at >= window.covers_from for point in series[0].points)
 
 
-def test_unaligned_retention_edge_starts_on_the_next_bucket() -> None:
-    shared = datetime(2026, 9, 3, 0, 30, tzinfo=UTC)
-    window = ts.ResolvedWindow(
-        range_from=shared - timedelta(days=30),
-        range_to=shared + timedelta(days=90),
-        grid_end=shared + timedelta(days=90),
-        observed_at=shared + timedelta(days=90),
-        bucket="1d",
-        sampled=False,
-        sample_reason=None,
-        covers_from=shared,
+def test_first_bucket_is_floored_to_the_bucket_containing_from() -> None:
+    """A 12:05–13:05 window groups 12:05 under 12:00; that bar must survive."""
+    now = datetime(2026, 12, 2, 13, 5, tzinfo=UTC)
+    query = _query(
+        date_from=datetime(2026, 12, 2, 12, 5, tzinfo=UTC),
+        date_to=now,
+        bucket="15m",
     )
-    starts = ts.grid_starts(window)
-    assert starts[0] == datetime(2026, 9, 3, tzinfo=UTC) + timedelta(days=1)
+    window = ts.resolve_window(query, now=now)
+    assert window.covers_from == datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    assert ts.grid_starts(window) == [
+        datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+        datetime(2026, 12, 2, 12, 15, tzinfo=UTC),
+        datetime(2026, 12, 2, 12, 30, tzinfo=UTC),
+        datetime(2026, 12, 2, 12, 45, tzinfo=UTC),
+        datetime(2026, 12, 2, 13, 0, tzinfo=UTC),
+    ]
+    # The query lower bound moves with the grid, so the 12:05 row is not discarded.
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:00:00.000"
+    runs, _errors = ts.build_series("runs", window, [])
+    assert [point.complete for point in runs.points] == [True, True, True, True, False]
+
+
+def test_first_bucket_never_begins_before_the_retention_floor() -> None:
+    """Flooring onto the grid must not reach back into deleted retention."""
+    now = datetime(2026, 12, 2, 0, 30, tzinfo=UTC)
+    floor = now - timedelta(days=90)  # 2026-09-03T00:30, not on an hour boundary
+    query = _query(
+        date_from=floor + timedelta(minutes=5),
+        date_to=datetime(2026, 9, 6, tzinfo=UTC),
+        bucket="1h",
+    )
+    window = ts.resolve_window(query, now=now)
+    assert window.covers_from == datetime(2026, 9, 3, 1, 0, tzinfo=UTC)
+    assert ts.grid_starts(window)[0] == window.covers_from
 
 
 def test_count_series_zero_fills_every_grid_bucket() -> None:
@@ -243,29 +308,46 @@ def test_complete_is_false_only_for_the_open_bucket() -> None:
     query = _query(date_to=now, date_from=now - timedelta(hours=3), bucket="1h")
     window = ts.resolve_window(query, now=now)
     runs, _errors = ts.build_series("runs", window, [])
-    assert [point.complete for point in runs.points] == [True, True, False]
-    assert runs.points[-1].at == datetime(2026, 12, 2, tzinfo=UTC)
+    # The 21:30 start is floored onto 21:00, so that bucket is kept and complete.
+    assert [point.complete for point in runs.points] == [True, True, True, False]
+    assert runs.points[0].at == datetime(2026, 12, 1, 21, 0, tzinfo=UTC)
+    assert runs.points[-1].at == datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
 
 
 def test_sql_binds_org_and_every_metric_expression() -> None:
+    """The statement carries placeholders only; the values travel as parameters."""
     org_id = uuid4()
     window = _window(bucket="1h")
-    runs_sql = ts.sql_for("runs", org_id, window)
-    assert f"org_id = toUUID('{org_id}')" in runs_sql
+    runs_sql = ts.sql_for("runs")
+    assert "org_id = toUUID({org:String})" in runs_sql
     assert "count() AS runs" in runs_sql
     assert "countIf(status_code >= 400 OR error_code != '') AS errors" in runs_sql
     assert "is_complete" not in runs_sql
-    assert "SETTINGS max_execution_time = 3" in runs_sql
+    assert "SETTINGS max_execution_time = {max_execution_seconds:UInt32}" in runs_sql
     assert "FROM ibex.llm_traces" in runs_sql
-    assert "toDateTime64('2026-12-01 00:00:00.000', 3, 'UTC')" in runs_sql
+    assert "toDateTime64({from:String}, 3, 'UTC')" in runs_sql
+    assert "toDateTime64({to:String}, 3, 'UTC')" in runs_sql
+    assert "toIntervalSecond({sec:UInt32})" in runs_sql
 
-    latency_sql = ts.sql_for("latency", org_id, window)
+    params = ts.sql_params(org_id, window)
+    assert params["org"] == str(org_id)
+    assert params["sec"] == "3600"
+    assert params["from"] == "2026-12-01 00:00:00.000"
+    # No value is ever formatted into the statement itself.
+    assert str(org_id) not in runs_sql
+    assert "2026-12-01" not in runs_sql
+
+    latency_sql = ts.sql_for("latency")
     assert "quantileTDigest(0.5)(total_latency_ms) AS latency_p50" in latency_sql
     assert "quantileTDigest(0.95)(total_latency_ms) AS latency_p95" in latency_sql
     assert "count() AS n" in latency_sql
 
-    sessions_sql = ts.sql_for("sessions", org_id, window)
+    sessions_sql = ts.sql_for("sessions")
     assert "uniqExact(session_id) AS sessions" in sessions_sql
+
+    assert ts.sql_params(org_id, _window(bucket="15m"))["sec"] == "900"
+    assert ts.sql_params(org_id, _window(bucket="6h"))["sec"] == "21600"
+    assert ts.sql_params(org_id, _window(bucket="1d"))["sec"] == "86400"
 
 
 def test_errors_predicate_truth_table() -> None:
@@ -317,8 +399,9 @@ def test_window_shorter_than_one_bucket_keeps_the_bucket_it_lands_in() -> None:
 
 @pytest.mark.asyncio
 async def test_missing_org_is_refused() -> None:
+    query = _query()
     with pytest.raises(ApiError) as exc:
-        await ts.read_operator_timeseries(None, _query())  # type: ignore[arg-type]
+        await ts.read_operator_timeseries(None, query)  # type: ignore[arg-type]
     assert exc.value.code == VALIDATION_ERROR
 
 
@@ -326,8 +409,9 @@ async def test_missing_org_is_refused() -> None:
 async def test_unconfigured_clickhouse_is_a_503(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CLICKHOUSE_HTTP_URL", raising=False)
     monkeypatch.delenv("IBEX_CLICKHOUSE_HTTP_URL", raising=False)
+    query = _query()
     with pytest.raises(ApiError) as exc:
-        await ts.read_operator_timeseries(uuid4(), _query(), now=_NOW)
+        await ts.read_operator_timeseries(uuid4(), query, now=_NOW)
     assert exc.value.code == SERVICE_DEGRADED
     assert "ClickHouse" in exc.value.message
 
@@ -341,8 +425,9 @@ async def test_clickhouse_error_is_a_503_not_an_empty_series(
 
     monkeypatch.setenv("CLICKHOUSE_HTTP_URL", "http://clickhouse.invalid:8123")
     monkeypatch.setattr(ts, "post_clickhouse_sql", _failed)
+    query = _query()
     with pytest.raises(ApiError) as exc:
-        await ts.read_operator_timeseries(uuid4(), _query(), now=_NOW)
+        await ts.read_operator_timeseries(uuid4(), query, now=_NOW)
     assert exc.value.code == SERVICE_DEGRADED
 
 
@@ -353,8 +438,9 @@ async def test_non_json_clickhouse_body_is_a_503(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setenv("CLICKHOUSE_HTTP_URL", "http://clickhouse.invalid:8123")
     monkeypatch.setattr(ts, "post_clickhouse_sql", _garbage)
+    query = _query()
     with pytest.raises(ApiError) as exc:
-        await ts.read_operator_timeseries(uuid4(), _query(), now=_NOW)
+        await ts.read_operator_timeseries(uuid4(), query, now=_NOW)
     assert exc.value.code == SERVICE_DEGRADED
 
 

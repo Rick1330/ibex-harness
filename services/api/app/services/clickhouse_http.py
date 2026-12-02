@@ -10,7 +10,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from apierror_py import SERVICE_DEGRADED
@@ -21,6 +24,19 @@ logger = logging.getLogger(__name__)
 
 _JSON_EACH_ROW_SUFFIX = "\nFORMAT JSONEachRow\n"
 _CONTENT_TYPE = "text/plain"
+
+
+@dataclass(frozen=True, slots=True)
+class ClickHouseCall:
+    """The per-call knobs every ClickHouse read path needs.
+
+    Grouped into one value so the transport keeps a single, readable signature:
+    the HTTP budget, the 503 wording, and the log context for a failed call.
+    """
+
+    timeout_seconds: float
+    failure_message: str
+    log_context: str
 
 
 def clickhouse_dsn(explicit: str | None = None) -> str | None:
@@ -41,27 +57,32 @@ def require_clickhouse_dsn(explicit: str | None, *, failure_message: str) -> str
 
 async def post_clickhouse_sql(
     dsn: str,
-    safe_sql: str,
-    *,
-    timeout_seconds: float,
-    failure_message: str,
-    log_context: str,
+    sql: str,
+    call: ClickHouseCall,
+    params: Mapping[str, str] | None = None,
 ) -> tuple[int, str]:
     """POST already-rendered SQL to the ClickHouse HTTP interface.
 
-    ``timeout_seconds`` is the transport budget and must exceed any
+    ``call.timeout_seconds`` is the transport budget and must exceed any
     ``max_execution_time`` the caller sets on the statement.
+
+    ``params`` become ``?param_<name>=<value>`` query parameters, which ClickHouse
+    substitutes into ``{name:Type}`` placeholders in the statement. This is the
+    parameterised path: values never reach the SQL text.
     """
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=call.timeout_seconds) as client:
+            url = dsn.rstrip("/") + "/"
+            if params:
+                url = f"{url}?{urlencode({f'param_{k}': v for k, v in params.items()})}"
             resp = await client.post(
-                dsn.rstrip("/") + "/",
-                content=safe_sql + _JSON_EACH_ROW_SUFFIX,
+                url,
+                content=sql + _JSON_EACH_ROW_SUFFIX,
                 headers={"Content-Type": _CONTENT_TYPE},
             )
     except httpx.HTTPError as exc:
-        logger.warning("%s transport failed: %s", log_context, exc)
-        raise ApiError(code=SERVICE_DEGRADED, message=failure_message) from exc
+        logger.warning("%s transport failed: %s", call.log_context, exc)
+        raise ApiError(code=SERVICE_DEGRADED, message=call.failure_message) from exc
     return resp.status_code, resp.text
 
 

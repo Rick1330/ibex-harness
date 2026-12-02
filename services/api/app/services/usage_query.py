@@ -17,12 +17,21 @@ from redis.exceptions import RedisError
 
 from app.errors import ApiError
 from app.schemas.billing import UsageQueryRequest, UsageQueryResponse
-from app.services.clickhouse_http import parse_clickhouse_rows, post_clickhouse_sql
+from app.services.clickhouse_http import (
+    ClickHouseCall,
+    parse_clickhouse_rows,
+    post_clickhouse_sql,
+)
 from app.services.clickhouse_http import require_clickhouse_dsn as _require_clickhouse_dsn
 
 logger = logging.getLogger(__name__)
 
 _USAGE_QUERY_FAILED = "Usage query failed"
+_USAGE_QUERY_CALL = ClickHouseCall(
+    timeout_seconds=30.0,
+    failure_message=_USAGE_QUERY_FAILED,
+    log_context="clickhouse usage query",
+)
 _MAX_RANGE = timedelta(days=31)
 _MAX_ROWS = 10_000
 _MAX_CONCURRENT = 4
@@ -278,13 +287,7 @@ async def _run_clickhouse(
     safe_sql = _bind_literals(TEMPLATES[body.shape], org_id, body, limit)
     if f"toUUID('{org_id}')" not in safe_sql:
         raise ApiError(code=SERVICE_DEGRADED, message=_USAGE_QUERY_FAILED)
-    status, text = await post_clickhouse_sql(
-        dsn,
-        safe_sql,
-        timeout_seconds=30.0,
-        failure_message=_USAGE_QUERY_FAILED,
-        log_context="clickhouse usage query",
-    )
+    status, text = await post_clickhouse_sql(dsn, safe_sql, _USAGE_QUERY_CALL)
     return _parse_clickhouse_rows(status, text)
 
 
