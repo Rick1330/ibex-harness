@@ -6,9 +6,7 @@ packages/usagequery/testdata/. Temporary until a dedicated query service exists.
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -19,6 +17,8 @@ from redis.exceptions import RedisError
 
 from app.errors import ApiError
 from app.schemas.billing import UsageQueryRequest, UsageQueryResponse
+from app.services.clickhouse_http import parse_clickhouse_rows, post_clickhouse_sql
+from app.services.clickhouse_http import require_clickhouse_dsn as _require_clickhouse_dsn
 
 logger = logging.getLogger(__name__)
 
@@ -265,75 +265,37 @@ async def _release_inflight(redis_url: str | None, org_id: UUID) -> None:
         await client.aclose()
 
 
-def _clickhouse_dsn(clickhouse_url: str | None) -> str | None:
-    return (
-        clickhouse_url
-        or os.environ.get("CLICKHOUSE_HTTP_URL")
-        or os.environ.get("IBEX_CLICKHOUSE_HTTP_URL")
-    )
-
-
-def _require_clickhouse_dsn(clickhouse_url: str | None) -> str:
-    dsn = _clickhouse_dsn(clickhouse_url)
-    if not dsn:
-        raise ApiError(
-            code=SERVICE_DEGRADED,
-            message="Usage query unavailable: ClickHouse is not configured",
-        )
-    return dsn
-
-
-def _import_httpx() -> Any:
-    try:
-        import httpx
-    except ImportError as exc:  # pragma: no cover
-        raise ApiError(code=SERVICE_DEGRADED, message="ClickHouse client unavailable") from exc
-    return httpx
-
-
-async def _post_clickhouse_sql(dsn: str, safe_sql: str) -> tuple[int, str]:
-    httpx = _import_httpx()
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                dsn.rstrip("/") + "/",
-                content=safe_sql + "\nFORMAT JSONEachRow\n",
-                headers={"Content-Type": "text/plain"},
-            )
-    except httpx.HTTPError as exc:
-        logger.warning("clickhouse usage query transport failed: %s", exc)
-        raise ApiError(code=SERVICE_DEGRADED, message=_USAGE_QUERY_FAILED) from exc
-    return resp.status_code, resp.text
-
-
 async def _run_clickhouse(
     org_id: UUID,
     body: UsageQueryRequest,
     limit: int,
     clickhouse_url: str | None,
 ) -> list[dict[str, Any]]:
-    dsn = _require_clickhouse_dsn(clickhouse_url)
+    dsn = _require_clickhouse_dsn(
+        clickhouse_url,
+        failure_message="Usage query unavailable: ClickHouse is not configured",
+    )
     safe_sql = _bind_literals(TEMPLATES[body.shape], org_id, body, limit)
     if f"toUUID('{org_id}')" not in safe_sql:
         raise ApiError(code=SERVICE_DEGRADED, message=_USAGE_QUERY_FAILED)
-    status, text = await _post_clickhouse_sql(dsn, safe_sql)
+    status, text = await post_clickhouse_sql(
+        dsn,
+        safe_sql,
+        timeout_seconds=30.0,
+        failure_message=_USAGE_QUERY_FAILED,
+        log_context="clickhouse usage query",
+    )
     return _parse_clickhouse_rows(status, text)
 
 
 def _parse_clickhouse_rows(status_code: int, body: str) -> list[dict[str, Any]]:
-    if status_code >= 400:
-        logger.warning("clickhouse usage query failed status=%s", status_code)
-        raise ApiError(code=SERVICE_DEGRADED, message=_USAGE_QUERY_FAILED)
-    rows: list[dict[str, Any]] = []
-    for line in body.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            raise ApiError(code=SERVICE_DEGRADED, message=_USAGE_QUERY_FAILED) from exc
-    return rows
+    """Usage-query wording over the shared JSONEachRow parser."""
+    return parse_clickhouse_rows(
+        status_code,
+        body,
+        failure_message=_USAGE_QUERY_FAILED,
+        log_context="clickhouse usage query",
+    )
 
 
 def _fmt_ts(ts: datetime) -> str:
