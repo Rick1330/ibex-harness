@@ -7,10 +7,11 @@ typed parameter and the service refuses to run without one. A query failure is a
 Retention is measured on the table's day-granular TTL boundary, not from the
 requested end or the observation instant, so a window that ended before ClickHouse
 expires its rows is reported as an uncovered gap (no points, ``covers_from`` after
-the window) instead of as confirmed zeros. The bucket grid may start before the
-statement's lower bound; that leading bucket is flagged ``complete: false``. So is
-a trailing bucket that runs past the requested end, which is clipped rather than
-open.
+the window) instead of as confirmed zeros. A window whose lower bound has not
+arrived yet is reported the same way: no bucket has elapsed, so there is nothing
+to draw. Otherwise the bucket grid may start before the statement's lower bound;
+that leading bucket is flagged ``complete: false``. So is a trailing bucket that
+runs past the requested end, which is clipped rather than open.
 """
 
 from __future__ import annotations
@@ -120,7 +121,9 @@ class ResolvedWindow:
     ``covers_from`` is the first bucket start on the grid and is what the console
     reads as "coverage begins here"; it is earlier than ``statement_from``
     whenever the window starts inside a bucket, because that leading partial
-    bucket still belongs on the chart.
+    bucket still belongs on the chart. When no bucket has elapsed at all (the
+    lower bound is at or after ``observed_at``) it equals ``statement_from`` and
+    the grid is empty.
     """
 
     range_from: datetime
@@ -264,6 +267,17 @@ def resolve_window(
     grid_end = min(range_to, observed_at)
     covers_floor = _covers_from(range_from, observed_at)
     bucket, sampled, sample_reason = _widen_bucket(requested, covers_floor, grid_end)
+    # A lower bound at or after ``observed_at`` has no elapsed instant to report,
+    # so the grid is empty: flooring the bound would fabricate a bucket that
+    # starts before the window and before the observation, and the console would
+    # draw a confirmed-zero bar for a stretch that has not happened yet.
+    # ``covers_from`` then equals ``statement_from``, at or after ``grid_end``,
+    # which is the same uncovered shape as a pre-retention window.
+    covers_from = (
+        covers_floor
+        if covers_floor >= observed_at
+        else _cover_start(covers_floor, _BUCKET_WIDTHS[bucket])
+    )
     return ResolvedWindow(
         range_from=range_from,
         range_to=range_to,
@@ -272,7 +286,7 @@ def resolve_window(
         bucket=bucket,
         sampled=sampled,
         sample_reason=sample_reason,
-        covers_from=_cover_start(covers_floor, _BUCKET_WIDTHS[bucket]),
+        covers_from=covers_from,
         statement_from=covers_floor,
     )
 
@@ -366,7 +380,9 @@ def grid_starts(window: ResolvedWindow) -> list[datetime]:
     ``covers_from`` is already floored onto the bucket grid by ``resolve_window``.
     The first bucket may start before ``statement_from`` and so be partial; its
     ``complete`` flag says so. A window that ended before the retention floor
-    yields no starts: an uncovered stretch is a gap, not a row of zeros.
+    yields no starts: an uncovered stretch is a gap, not a row of zeros. So does a
+    window whose lower bound is at or after ``observed_at``, where no bucket has
+    elapsed: ``covers_from`` is then at or after ``grid_end``.
     """
     width = _BUCKET_WIDTHS[window.bucket]
     starts: list[datetime] = []

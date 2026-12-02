@@ -194,3 +194,88 @@ def test_window_shorter_than_one_bucket_keeps_the_bucket_it_lands_in() -> None:
     assert ts.sql_params(uuid4(), window)["from"] == "2026-12-01 23:55:00.000"
     runs, _errors = ts.build_series("runs", window, [])
     assert runs.points[0].complete is False
+
+
+def test_window_wholly_in_the_future_has_no_points() -> None:
+    """Observed at 12:03, a 12:05–12:10 window has no bucket to draw.
+
+    Flooring its lower bound would put a 12:00 bar on the chart carrying
+    confirmed zeros for a stretch that has not happened. Nothing in the window
+    has elapsed, so the response is the same uncovered shape as a pre-retention
+    window: no grid starts and an empty ``points`` list for every metric.
+    """
+    observed = datetime(2026, 12, 2, 12, 3, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 12, 2, 12, 5, tzinfo=UTC),
+            date_to=datetime(2026, 12, 2, 12, 10, tzinfo=UTC),
+        ),
+        now=observed,
+    )
+    assert window.grid_end == observed
+    assert window.covers_from == window.statement_from
+    assert window.covers_from >= window.grid_end
+    assert ts.grid_starts(window) == []
+    # The statement is still org-scoped and still safe: its upper bound is the
+    # observation instant, before the requested lower bound, so it matches no row.
+    params = ts.sql_params(uuid4(), window)
+    assert params["from"] > params["to"]
+    for metric in ("runs", "latency", "sessions"):
+        series = ts.build_series(metric, window, [])
+        assert series, metric
+        assert all(item.points == [] for item in series), metric
+
+
+def test_window_starting_exactly_at_observed_at_has_no_points() -> None:
+    """The boundary is inclusive: a bound at ``observed_at`` has zero elapsed span."""
+    observed = datetime(2026, 12, 2, 12, 3, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(date_from=observed, date_to=observed + timedelta(minutes=5)),
+        now=observed,
+    )
+    assert ts.grid_starts(window) == []
+    runs, errors = ts.build_series("runs", window, [])
+    assert runs.points == []
+    assert errors.points == []
+
+
+def test_window_containing_the_present_keeps_its_open_bucket() -> None:
+    """A range that reaches past ``observed_at`` still draws the bucket now filling.
+
+    Observed at 12:03 inside a 12:00–12:10 request, the 12:00–12:15 bucket holds
+    three minutes of real data, so it stays on the chart flagged
+    ``complete: false``. Only a lower bound at or after ``observed_at`` — where
+    nothing in the window has elapsed — is point-free.
+    """
+    observed = datetime(2026, 12, 2, 12, 3, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+            date_to=datetime(2026, 12, 2, 12, 10, tzinfo=UTC),
+        ),
+        now=observed,
+    )
+    assert ts.grid_starts(window) == [datetime(2026, 12, 2, 12, 0, tzinfo=UTC)]
+    runs, _errors = ts.build_series("runs", window, [])
+    assert [point.complete for point in runs.points] == [False]
+
+
+def test_fully_elapsed_window_is_unchanged() -> None:
+    """A window that ended before ``observed_at`` keeps its whole complete grid."""
+    observed = datetime(2026, 12, 2, 12, 3, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
+            date_to=datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+        ),
+        now=observed,
+    )
+    assert window.covers_from == datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
+    runs, _errors = ts.build_series("runs", window, [])
+    assert [point.at for point in runs.points] == [
+        datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
+        datetime(2026, 12, 2, 11, 15, tzinfo=UTC),
+        datetime(2026, 12, 2, 11, 30, tzinfo=UTC),
+        datetime(2026, 12, 2, 11, 45, tzinfo=UTC),
+    ]
+    assert all(point.complete for point in runs.points)
