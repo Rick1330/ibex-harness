@@ -73,6 +73,7 @@ from app.routers.operator_evidence_deletions import router as operator_evidence_
 from app.routers.operator_memories import router as operator_memories_router
 from app.routers.operator_overview import router as operator_overview_router
 from app.routers.operator_sessions import router as operator_sessions_router
+from app.routers.operator_timeseries import router as operator_timeseries_router
 from app.routers.operator_traces import router as operator_traces_router
 from app.routers.organizations import router as organizations_router
 from app.routers.platform import router as platform_router
@@ -210,6 +211,7 @@ def _mount_routers(application: FastAPI) -> None:
         operator_memories_router,
         operator_sessions_router,
         operator_overview_router,
+        operator_timeseries_router,
         operator_traces_router,
         platform_router,
     ):
