@@ -8,7 +8,9 @@ Retention is measured on the table's day-granular TTL boundary, not from the
 requested end or the observation instant, so a window that ended before ClickHouse
 expires its rows is reported as an uncovered gap (no points, ``covers_from`` after
 the window) instead of as confirmed zeros. The bucket grid may start before the
-statement's lower bound; that leading bucket is flagged ``complete: false``.
+statement's lower bound; that leading bucket is flagged ``complete: false``. So is
+a trailing bucket that runs past the requested end, which is clipped rather than
+open.
 """
 
 from __future__ import annotations
@@ -358,15 +360,22 @@ def _point_is_complete(
 ) -> bool:
     """Whether every row this bucket spans was counted and already written.
 
-    ``complete`` is false for two distinct reasons, and the response does not
+    ``complete`` is false for three distinct reasons, and the response does not
     distinguish them:
     - ``start < statement_from``: the leading bucket begins before the query's
       lower bound (a mid-bucket window start, or the retention edge), so rows
       before ``statement_from`` were never counted.
     - ``start + width > observed_at``: the bucket has not elapsed yet, so its
       count is still growing.
+    - ``start + width > grid_end``: the trailing bucket runs past the requested
+      end, so it is clipped by the request, not merely still open; the rows
+      after ``grid_end`` were never counted either.
     """
-    return start >= window.statement_from and start + width <= window.observed_at
+    return (
+        start >= window.statement_from
+        and start + width <= window.observed_at
+        and start + width <= window.grid_end
+    )
 
 
 def _series(

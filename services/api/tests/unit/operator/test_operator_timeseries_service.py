@@ -406,6 +406,52 @@ def test_complete_is_false_for_the_partial_lead_and_the_open_bucket() -> None:
     assert runs.points[-1].at == datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
 
 
+def test_historical_window_clips_its_trailing_bucket() -> None:
+    """A bucket crossing ``to`` is clipped by the request, so it is not complete.
+
+    The window ended on 2026-11-15 at 13:00, long before ``observed_at``, so the
+    12:00–18:00 bar has elapsed but only 12:00–13:00 of it was queried. Filing it
+    as complete would claim coverage the statement never counted.
+    """
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 11, 15, 0, 0, tzinfo=UTC),
+            date_to=datetime(2026, 11, 15, 13, 0, tzinfo=UTC),
+            bucket="6h",
+        ),
+        now=_NOW,
+    )
+    assert window.grid_end == datetime(2026, 11, 15, 13, 0, tzinfo=UTC)
+    assert window.grid_end < window.observed_at
+    assert ts.grid_starts(window)[-1] == datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
+    runs, _errors = ts.build_series("runs", window, [])
+    assert [point.at for point in runs.points] == [
+        datetime(2026, 11, 15, 0, 0, tzinfo=UTC),
+        datetime(2026, 11, 15, 6, 0, tzinfo=UTC),
+        datetime(2026, 11, 15, 12, 0, tzinfo=UTC),
+    ]
+    assert [point.complete for point in runs.points] == [True, True, False]
+
+
+def test_historical_window_ending_on_a_boundary_keeps_the_last_bucket_complete() -> None:
+    """A trailing bucket that ends exactly at ``to`` was counted in full."""
+    window = ts.resolve_window(
+        _query(
+            date_from=datetime(2026, 11, 15, 0, 0, tzinfo=UTC),
+            date_to=datetime(2026, 11, 15, 12, 0, tzinfo=UTC),
+            bucket="6h",
+        ),
+        now=_NOW,
+    )
+    assert window.grid_end == datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
+    runs, _errors = ts.build_series("runs", window, [])
+    assert [point.at for point in runs.points] == [
+        datetime(2026, 11, 15, 0, 0, tzinfo=UTC),
+        datetime(2026, 11, 15, 6, 0, tzinfo=UTC),
+    ]
+    assert [point.complete for point in runs.points] == [True, True]
+
+
 def test_sql_binds_org_and_every_metric_expression() -> None:
     """The statement carries placeholders only; the values travel as parameters."""
     org_id = uuid4()
