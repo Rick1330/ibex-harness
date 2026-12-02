@@ -191,15 +191,15 @@ def _widen_bucket(
     bucket moves the left edge earlier, so measuring the requested span would let
     the grid slip one bucket past the ceiling.
     """
-    effective = requested
-    while _grid_points(covers_floor, grid_end, effective) > _MAX_POINTS:
-        index = _BUCKET_ORDER.index(effective)
-        if index == len(_BUCKET_ORDER) - 1:
-            break
-        effective = _BUCKET_ORDER[index + 1]
-    if effective == requested:
-        return requested, False, None
-    return effective, True, f"bucket widened {requested} to {effective}"
+    for effective in _BUCKET_ORDER[_BUCKET_ORDER.index(requested) :]:
+        if _grid_points(covers_floor, grid_end, effective) <= _MAX_POINTS:
+            if effective == requested:
+                return requested, False, None
+            return effective, True, f"bucket widened {requested} to {effective}"
+    # A span wider than the widest bucket allows still returns the widest bucket: the
+    # response is then honestly marked sampled rather than truncated.
+    widest = _BUCKET_ORDER[-1]
+    return widest, True, f"bucket widened {requested} to {widest}"
 
 
 def _covers_from(range_from: datetime, observed_at: datetime) -> datetime:

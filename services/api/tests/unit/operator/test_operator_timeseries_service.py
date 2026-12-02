@@ -89,6 +89,16 @@ def test_widening_cascades_until_the_grid_fits() -> None:
     assert len(ts.grid_starts(window)) <= 750
 
 
+def test_span_wider_than_the_widest_bucket_returns_it_sampled() -> None:
+    """Beyond the widest bucket the response is marked sampled, never truncated."""
+    covers_floor = datetime(2026, 1, 1, tzinfo=UTC)
+    grid_end = covers_floor + timedelta(days=800)  # 1d buckets would need 800 > 750 points
+    bucket, sampled, reason = ts._widen_bucket("1d", covers_floor, grid_end)
+    assert bucket == "1d"
+    assert sampled is True
+    assert reason == "bucket widened 1d to 1d"
+
+
 def test_wider_requested_bucket_is_kept_unsampled() -> None:
     window = _window(span=timedelta(hours=24), bucket="1h")
     assert window.bucket == "1h"
