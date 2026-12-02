@@ -26,7 +26,7 @@ export const directiveDiffFixture: ProposedDirectiveDiff = {
   directive_id: "dir_support_concierge",
   from_version: "v13",
   to_version: "v14",
-  added: 1,
+  added: 2,
   removed: 1,
   lines: [
     { kind: "same", text: "You are Support Concierge for Helio Commerce.", left: 1, right: 1 },
