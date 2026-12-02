@@ -1,5 +1,6 @@
 import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
 import type { SurfaceKey } from "~~/shared/operator/surfaces"
+import { pointStatus, type PointStatus } from "@/lib/point-status"
 import type { SurfaceDataStatus, SurfaceSource } from "@/lib/surface-data"
 import { useLiveTimeseries, type TimeseriesWindow } from "@/lib/timeseries-read"
 
@@ -23,16 +24,20 @@ export type RunSeriesBucket = {
   ok: number
   error: number
   total: number
-  /** False for the still-open bucket at the end of the window. */
+  /** The API's raw flag: false when the bucket was clipped or had not elapsed. */
   complete: boolean
   /** False when the bucket predates `covers_from`; it is a gap, not a zero. */
   covered: boolean
+  /** The two meanings `complete: false` collapses, derived from `observedAt`. */
+  status: PointStatus
 }
 
 export type RunSeries = {
   buckets: RunSeriesBucket[]
   from: string
   to: string
+  /** When the API observed the series; the reference for `still-open`. */
+  observedAt: string
   /** The tallest covered bucket, so a caller can scale a bar without recomputing. */
   maximum: number
   /** Bucket width as the contract states it, e.g. `1h`. */
@@ -42,7 +47,7 @@ export type RunSeries = {
   sampleReason: string | null
   /** Where retention begins; buckets before it are gaps. */
   coversFrom: string | null
-  /** The open bucket, when the contract says the last one is still filling. */
+  /** The bucket that is genuinely still filling, never a finished clipped one. */
   endsAt: string | null
   totals: { ok: number; error: number; total: number }
 }
@@ -69,18 +74,21 @@ export function foldRunSeries(timeseries: OperatorTimeseries): RunSeries {
   const errors = pointsByAt(timeseries, "errors")
   const coversFrom = coversFromOf(timeseries)
   const coversFromMs = coversFrom ? Date.parse(coversFrom) : Number.NEGATIVE_INFINITY
+  const statusContext = { bucket: timeseries.bucket, observedAt: timeseries.observed_at, coversFrom }
   const at = [...runs.keys()].sort((left, right) => Date.parse(left) - Date.parse(right))
   const buckets = at.map((stamp) => {
     const covered = Date.parse(stamp) >= coversFromMs
     const total = covered ? (runs.get(stamp)?.value ?? 0) : 0
     const error = covered ? Math.min(errors.get(stamp)?.value ?? 0, total) : 0
+    const complete = runs.get(stamp)?.complete ?? true
     return {
       at: stamp,
       total,
       error,
       ok: Math.max(0, total - error),
-      complete: runs.get(stamp)?.complete ?? true,
+      complete,
       covered,
+      status: pointStatus({ at: stamp, complete }, statusContext),
     }
   })
   const last = buckets[buckets.length - 1]
@@ -88,12 +96,13 @@ export function foldRunSeries(timeseries: OperatorTimeseries): RunSeries {
     buckets,
     from: timeseries.from,
     to: timeseries.to,
+    observedAt: timeseries.observed_at,
     maximum: buckets.reduce((peak, bucket) => Math.max(peak, bucket.total), 0),
     bucket: timeseries.bucket,
     sampled: timeseries.sampled,
     sampleReason: timeseries.sample_reason,
     coversFrom,
-    endsAt: last && !last.complete ? last.at : null,
+    endsAt: last?.status === "still-open" ? last.at : null,
     totals: buckets.reduce(
       (totals, bucket) => ({
         ok: totals.ok + bucket.ok,
@@ -103,6 +112,27 @@ export function foldRunSeries(timeseries: OperatorTimeseries): RunSeries {
       { ok: 0, error: 0, total: 0 },
     ),
   }
+}
+
+/**
+ * The chart's text alternative.
+ *
+ * `complete: false` has two meanings, and the summary names the derived state so
+ * a historical window clipped at its start is never announced as still filling.
+ * A retention gap keeps its own clause and is not reported as a partial bucket.
+ */
+export function runSeriesSummary(series: RunSeries, label: string): string {
+  const { ok, error, total } = series.totals
+  const open = series.buckets.find((bucket) => bucket.status === "still-open")
+  const partial = series.buckets.find((bucket) => bucket.covered && bucket.status === "partial")
+  const openClause = open ? ` The bucket at ${open.at} is still open.` : ""
+  const partialClause = partial ? ` The bucket at ${partial.at} is partial.` : ""
+  const hasGap = series.buckets.some((bucket) => !bucket.covered)
+  const gap =
+    series.coversFrom && hasGap
+      ? ` Retention begins at ${series.coversFrom}; earlier buckets are a gap, not zero runs.`
+      : ""
+  return `${label}: ${total} runs and ${error} errors in ${series.buckets.length} ${series.bucket} buckets from ${series.from} to ${series.to}. ${ok} runs reported no error; peak ${series.maximum} runs per bucket.${openClause}${partialClause}${gap}`
 }
 
 /** Whether any covered bucket falls inside the window a reader selected. */

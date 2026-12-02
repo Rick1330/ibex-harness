@@ -52,4 +52,24 @@ describe("sessions-over-time summary", () => {
       "Retention begins at 2026-11-02T13:00:00Z; earlier buckets are a gap, not zero sessions.",
     )
   })
+
+  it("calls a finished clipped bucket partial instead of still open", () => {
+    const window = sessionsWindow()
+    const clipped: OperatorTimeseries = {
+      ...window,
+      from: "2026-11-02T12:05:00Z",
+      to: "2026-11-02T12:10:00Z",
+      observed_at: "2026-11-02T18:00:00Z",
+      series: window.series.map((entry) => ({
+        ...entry,
+        points: [{ at: "2026-11-02T12:00:00Z", value: 1, n: 2, complete: false }],
+      })),
+    }
+
+    const folded = sessionSeries(clipped)
+    expect(folded.buckets[0]?.status).toBe("partial")
+    const summary = sessionSeriesSummary(folded)
+    expect(summary).toContain("The bucket at 2026-11-02T12:00:00Z is partial.")
+    expect(summary).not.toContain("still open")
+  })
 })

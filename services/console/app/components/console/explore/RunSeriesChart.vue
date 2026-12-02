@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { formatGovernClock } from "@/lib/govern-format"
-import type { RunSeries } from "@/lib/run-series"
+import { runSeriesSummary, type RunSeries } from "@/lib/run-series"
 import { sampledLabel } from "@/lib/sampled-label"
 
 /**
@@ -84,6 +84,14 @@ const retentionX = computed(() => {
   return (index / buckets.value.length) * PLOT_WIDTH
 })
 
+/** Right edge of the bucket that is genuinely still filling, or null. */
+const openX = computed(() => {
+  for (let index = buckets.value.length - 1; index >= 0; index -= 1) {
+    if (buckets.value[index]?.status === "still-open") return ((index + 1) / buckets.value.length) * PLOT_WIDTH
+  }
+  return null
+})
+
 const rangeHighlight = computed(() => {
   if ((!props.from && !props.to) || buckets.value.length === 0) return null
   const from = props.from ? Date.parse(props.from) : Number.NEGATIVE_INFINITY
@@ -140,12 +148,7 @@ function onPointerUp(event: PointerEvent): void {
 
 const sampled = computed(() => sampledLabel(props.series))
 
-const summary = computed(() => {
-  const { ok, error, total } = props.series.totals
-  const open = props.series.endsAt ? ` The bucket at ${props.series.endsAt} is still open.` : ""
-  const gap = props.series.coversFrom && hasGap.value ? ` Retention begins at ${props.series.coversFrom}; earlier buckets are a gap, not zero runs.` : ""
-  return `${props.label}: ${total} runs and ${error} errors in ${buckets.value.length} ${props.series.bucket} buckets from ${props.series.from} to ${props.series.to}. ${ok} runs reported no error; peak ${props.series.maximum} runs per bucket.${open}${gap}`
-})
+const summary = computed(() => runSeriesSummary(props.series, props.label))
 </script>
 
 <template>
@@ -202,6 +205,17 @@ const summary = computed(() => {
               vector-effect="non-scaling-stroke"
               opacity=".6"
             />
+            <!-- Dashed edge: the bucket is still filling, not a finished bar. -->
+            <line
+              v-if="openX !== null"
+              :x1="openX"
+              :x2="openX"
+              y1="0"
+              :y2="PLOT_HEIGHT"
+              stroke="var(--ix-fg-2)"
+              stroke-dasharray="3 2"
+              vector-effect="non-scaling-stroke"
+            />
             <g v-for="(bucket, index) in buckets" :key="bucket.at">
               <rect
                 v-if="bucket.covered"
@@ -211,6 +225,10 @@ const summary = computed(() => {
                 :height="(bucket.total / peak) * PLOT_HEIGHT"
                 fill="var(--ix-viz-1)"
                 opacity=".78"
+                :stroke="bucket.status === 'partial' ? 'var(--ix-fg-2)' : 'none'"
+                :stroke-width="bucket.status === 'partial' ? 1 : 0"
+                :stroke-dasharray="bucket.status === 'partial' ? '2 2' : undefined"
+                vector-effect="non-scaling-stroke"
                 rx="1"
               />
               <rect

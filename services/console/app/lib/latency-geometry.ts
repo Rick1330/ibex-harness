@@ -1,4 +1,5 @@
 import type { LatencyPoint, LatencySeries } from "@/lib/latency-series"
+import { bucketWidthMs } from "@/lib/timeseries-buckets"
 
 /**
  * Geometry for the Latency chart, kept out of the component so it can be tested.
@@ -12,18 +13,8 @@ import type { LatencyPoint, LatencySeries } from "@/lib/latency-series"
  * gap.
  */
 
-/** The bucket widths the timeseries contract serves, in milliseconds. */
-export const BUCKET_WIDTH_MS: Readonly<Record<string, number>> = {
-  "15m": 15 * 60_000,
-  "1h": 60 * 60_000,
-  "6h": 6 * 60 * 60_000,
-  "1d": 24 * 60 * 60_000,
-}
-
-/** `null` when the contract reports a bucket the chart does not know how to step. */
-export function bucketWidthMs(bucket: string): number | null {
-  return BUCKET_WIDTH_MS[bucket] ?? null
-}
+/** Kept exported here because the latency callers already import it from this module. */
+export { bucketWidthMs }
 
 export type LatencyAxisAnchor = "start" | "middle" | "end"
 
