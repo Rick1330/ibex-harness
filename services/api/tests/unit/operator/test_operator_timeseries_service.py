@@ -152,21 +152,57 @@ def test_bucket_allowlist_is_enforced(bucket: str) -> None:
 def test_covers_from_is_max_of_from_and_the_observed_at_floor() -> None:
     recent = _NOW - timedelta(days=10)
     assert ts._covers_from(recent, _NOW) == recent
-    assert ts._covers_from(_NOW - timedelta(days=120), _NOW) == _NOW - timedelta(days=90)
+    assert ts._covers_from(_NOW - timedelta(days=120), _NOW) == _NOW - timedelta(days=89)
 
 
-def test_retention_floor_is_the_table_day_boundary() -> None:
-    """The TTL is ``event_date + 90 days`` on a Date, so the floor is midnight."""
+def test_retention_floor_is_the_day_strictly_after_the_ttl_boundary() -> None:
+    """The TTL is ``event_date + 90 days``, so the boundary day is already expiring.
+
+    At ``2026-12-02T12:05Z`` the day ``D = 2026-09-03`` satisfies
+    ``D + 90 days == 2026-12-02``, so it is already eligible for deletion. The
+    guaranteed floor is the next day, not September 3.
+    """
     observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
-    assert ts._retention_floor(observed) == datetime(2026, 9, 3, tzinfo=UTC)
-    # The timestamp floor is nearly half a day later, into rows already expiring.
+    assert ts._retention_floor(observed) == datetime(2026, 9, 4, tzinfo=UTC)
+    assert ts._retention_floor(observed) != datetime(2026, 9, 3, tzinfo=UTC)
+    # The naive timestamp floor is still nearly half a day later, into expiring rows.
     assert observed - timedelta(days=90) == datetime(2026, 9, 3, 12, 5, tzinfo=UTC)
 
 
-def test_date_floor_covers_a_window_start_between_the_two_floors() -> None:
+def test_observed_at_exactly_at_midnight_still_yields_the_next_day() -> None:
+    """At ``now == D + 90 days`` exactly, ``D`` is deletable, so the floor is ``D + 1``."""
+    observed = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    assert ts._retention_floor(observed) == datetime(2026, 9, 4, tzinfo=UTC)
+    assert ts._retention_floor(observed) != datetime(2026, 9, 3, tzinfo=UTC)
+
+
+def test_window_starting_on_the_old_floor_day_is_uncovered() -> None:
+    """September 3's rows expire at ``2026-12-02T00:00Z``, already passed."""
     observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
-    range_from = datetime(2026, 9, 3, 6, 0, tzinfo=UTC)
-    assert ts._covers_from(range_from, observed) == range_from
+    query = _query(
+        date_from=datetime(2026, 9, 3, 0, 0, tzinfo=UTC),
+        date_to=datetime(2026, 9, 3, 12, 0, tzinfo=UTC),
+        bucket="1h",
+    )
+    window = ts.resolve_window(query, now=observed)
+    assert window.covers_from == datetime(2026, 9, 4, tzinfo=UTC)
+    assert window.covers_from > window.grid_end
+    assert ts.grid_starts(window) == []
+    runs, errors = ts.build_series("runs", window, [])
+    assert runs.points == []
+    assert errors.points == []
+
+
+def test_window_inside_retention_is_unchanged() -> None:
+    observed = datetime(2026, 12, 2, 12, 5, tzinfo=UTC)
+    range_from = datetime(2026, 11, 15, 0, 0, tzinfo=UTC)
+    range_to = datetime(2026, 11, 16, 0, 0, tzinfo=UTC)
+    window = ts.resolve_window(
+        _query(date_from=range_from, date_to=range_to, bucket="1h"), now=observed
+    )
+    assert window.covers_from == range_from
+    assert window.statement_from == range_from
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-11-15 00:00:00.000"
 
 
 def test_recent_window_coverage_is_unchanged_by_the_day_floor() -> None:
@@ -200,13 +236,13 @@ def test_historical_window_inside_the_ttl_is_a_gap_not_zeros() -> None:
         bucket="1d",
     )
     window = ts.resolve_window(query, now=_NOW)
-    assert window.covers_from == _NOW - timedelta(days=90)
+    assert window.covers_from == _NOW - timedelta(days=89)
     assert window.covers_from > window.grid_end
     assert ts.grid_starts(window) == []
     runs, errors = ts.build_series("runs", window, [])
     assert runs.points == []
     assert errors.points == []
-    assert runs.covers_from == _NOW - timedelta(days=90)
+    assert runs.covers_from == _NOW - timedelta(days=89)
 
 
 def test_window_straddling_the_retention_floor_starts_at_the_floor() -> None:
@@ -216,12 +252,12 @@ def test_window_straddling_the_retention_floor_starts_at_the_floor() -> None:
         bucket="1d",
     )
     window = ts.resolve_window(query, now=_NOW)
-    floor = _NOW - timedelta(days=90)
+    floor = _NOW - timedelta(days=89)
     assert window.covers_from == floor
     starts = ts.grid_starts(window)
     assert starts[0] == floor
-    assert len(starts) == 10
-    assert ts.sql_params(uuid4(), window)["from"] == "2026-09-03 00:00:00.000"
+    assert len(starts) == 9
+    assert ts.sql_params(uuid4(), window)["from"] == "2026-09-04 00:00:00.000"
 
 
 def test_grid_does_not_zero_fill_before_covers_from() -> None:
@@ -233,15 +269,15 @@ def test_grid_does_not_zero_fill_before_covers_from() -> None:
         bucket="1d",
         sampled=False,
         sample_reason=None,
-        covers_from=_NOW - timedelta(days=90),
-        statement_from=_NOW - timedelta(days=90),
+        covers_from=_NOW - timedelta(days=89),
+        statement_from=_NOW - timedelta(days=89),
     )
     starts = ts.grid_starts(window)
     assert starts[0] == window.covers_from
     assert all(start >= window.covers_from for start in starts)
-    assert len(starts) == 90
+    assert len(starts) == 89
     series = ts.build_series("runs", window, [])
-    assert len(series[0].points) == 90
+    assert len(series[0].points) == 89
     assert all(point.at >= window.covers_from for point in series[0].points)
 
 
@@ -289,14 +325,14 @@ def test_window_starting_on_a_bucket_boundary_has_a_complete_first_point() -> No
 def test_first_bucket_never_begins_before_the_retention_floor() -> None:
     """Flooring onto the grid must not reach back into deleted retention."""
     now = datetime(2026, 12, 2, 0, 30, tzinfo=UTC)
-    floor = now - timedelta(days=90)  # 2026-09-03T00:30; the date floor is 00:00
+    # The TTL boundary day is 2026-09-03; the guaranteed floor is the next day.
     query = _query(
-        date_from=floor + timedelta(minutes=5),
+        date_from=datetime(2026, 9, 3, 0, 35, tzinfo=UTC),
         date_to=datetime(2026, 9, 6, tzinfo=UTC),
         bucket="1h",
     )
     window = ts.resolve_window(query, now=now)
-    assert window.covers_from == datetime(2026, 9, 3, 0, 0, tzinfo=UTC)
+    assert window.covers_from == datetime(2026, 9, 4, 0, 0, tzinfo=UTC)
     assert window.covers_from >= ts._retention_floor(now)
     assert ts.grid_starts(window)[0] == window.covers_from
 
