@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { foldLatencySeries, hasCoveredPoint } from "../app/lib/latency-series"
+import { foldLatencySeries, hasCoveredPoint, latencyEmptyState } from "../app/lib/latency-series"
 import type { OperatorTimeseries } from "../shared/operator/contracts"
 
 const FROM = "2026-10-30T12:00:00Z"
@@ -45,6 +45,14 @@ function latencyWindow(coversFrom: string | null): OperatorTimeseries {
   }
 }
 
+function emptyWindow(coversFrom: string | null): OperatorTimeseries {
+  const window = latencyWindow(coversFrom)
+  return {
+    ...window,
+    series: window.series.map((entry) => ({ ...entry, points: [] })),
+  }
+}
+
 describe("latency series coverage", () => {
   it("reports a covered point when one reading is inside retention", () => {
     const folded = foldLatencySeries(latencyWindow("2026-10-30T13:00:00Z"))
@@ -59,5 +67,26 @@ describe("latency series coverage", () => {
     expect(folded.points.every((point) => !point.covered)).toBe(true)
     expect(hasCoveredPoint(folded)).toBe(false)
     expect(hasCoveredPoint(null)).toBe(false)
+  })
+})
+
+describe("latency empty state", () => {
+  it("calls a fully covered window with no readings a read that found nothing", () => {
+    const folded = foldLatencySeries(emptyWindow("2026-10-30T09:00:00Z"))
+
+    expect(folded.points).toEqual([])
+    expect(latencyEmptyState(folded)).toBe("no-readings")
+  })
+
+  it("calls a window that starts before retention a retention gap", () => {
+    const folded = foldLatencySeries(emptyWindow("2026-10-30T13:00:00Z"))
+
+    expect(folded.points).toEqual([])
+    expect(latencyEmptyState(folded)).toBe("retention")
+  })
+
+  it("has no empty state when a covered point was reported or the series did not resolve", () => {
+    expect(latencyEmptyState(foldLatencySeries(latencyWindow(null)))).toBeNull()
+    expect(latencyEmptyState(null)).toBeNull()
   })
 })
