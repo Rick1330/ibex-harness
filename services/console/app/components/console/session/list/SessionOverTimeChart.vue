@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { formatGovernClock } from "@/lib/govern-format"
-import type { SessionSeries } from "@/lib/session-content"
+import { sessionSeriesSummary, type SessionSeries } from "@/lib/session-content"
 
 /**
  * Sessions over time (board 14).
@@ -141,11 +141,7 @@ function onPointerUp(event: PointerEvent): void {
   emit("brush", { from: first.at, to: after })
 }
 
-const summary = computed(() => {
-  const total = buckets.value.reduce((sum, bucket) => sum + bucket.value, 0)
-  const gap = props.series.coversFrom && hasGap.value ? ` Retention begins at ${props.series.coversFrom}; earlier buckets are a gap, not zero sessions.` : ""
-  return `Sessions per ${props.series.bucket} from ${props.series.from} to ${props.series.to}: ${total} sessions, peak ${props.series.maximum} per bucket.${gap}`
-})
+const summary = computed(() => sessionSeriesSummary(props.series))
 </script>
 
 <template>

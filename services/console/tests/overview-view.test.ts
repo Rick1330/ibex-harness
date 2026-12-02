@@ -5,7 +5,8 @@ import {
   OVERVIEW_RUNS_LIMIT,
   buildOverviewAttention,
   buildOverviewSources,
-  lastCoveredLatencyPoint,
+  latestReportedLatencyPoint,
+  latencyBucketIsCurrent,
   overviewCaptureBands,
   overviewKpis,
   overviewLatency,
@@ -185,6 +186,54 @@ function latencyWindow(coversFrom: string | null = null): OperatorTimeseries {
         ],
       },
     ],
+  }
+}
+
+/**
+ * A window that closes at noon but whose newest latency reading is 03:00: the
+ * API omits percentile buckets with no observations, so the newest reading is
+ * not necessarily the current bucket.
+ */
+function staleLatencyWindow(): OperatorTimeseries {
+  const window = latencyWindow()
+  return {
+    ...window,
+    from: "2026-10-30T00:00:00Z",
+    to: "2026-10-30T12:00:00Z",
+    series: window.series.map((entry) => ({
+      ...entry,
+      points: [
+        {
+          at: "2026-10-30T03:00:00Z",
+          value: entry.key === "latency_p50" ? 400 : 2_000,
+          n: 4,
+          complete: true,
+        },
+      ],
+    })),
+  }
+}
+
+/** A 30-day window: a 1d bucket needs its date, since every reading starts at 00:00. */
+function longLatencyWindow(): OperatorTimeseries {
+  const window = latencyWindow()
+  return {
+    ...window,
+    bucket: "1d",
+    from: "2026-10-01T00:00:00Z",
+    to: "2026-10-31T00:00:00Z",
+    series: window.series.map((entry) => ({
+      ...entry,
+      bucket: "1d",
+      points: [
+        {
+          at: "2026-10-20T00:00:00Z",
+          value: entry.key === "latency_p50" ? 400 : 2_000,
+          n: 4,
+          complete: true,
+        },
+      ],
+    })),
   }
 }
 
@@ -447,10 +496,34 @@ describe("overview verdict and figures", () => {
 
     const folded = foldLatencySeries(latencyWindow("2026-10-30T13:00:00Z"))
     expect(folded.points.map((point) => point.covered)).toEqual([false, true, true])
-    expect(lastCoveredLatencyPoint(folded)?.at).toBe("2026-10-30T14:00:00Z")
+    expect(latestReportedLatencyPoint(folded)?.at).toBe("2026-10-30T14:00:00Z")
 
     const kpis = overviewKpis({ overview: null, health: null, traces: null, latencySeries: folded })
     expect(kpi(kpis, "p95-latency")?.value).toBe("2.50 s")
+  })
+
+  it("names the latest reported bucket instead of calling an old reading current", () => {
+    const current = foldLatencySeries(latencyWindow())
+    expect(latencyBucketIsCurrent(current, latestReportedLatencyPoint(current))).toBe(true)
+    expect(kpi(overviewKpis({ overview: null, health: null, traces: null, latencySeries: current }), "p95-latency")?.label).toBe(
+      "p95 latency, last 1h",
+    )
+
+    const stale = foldLatencySeries(staleLatencyWindow())
+    const point = latestReportedLatencyPoint(stale)
+    expect(point?.at).toBe("2026-10-30T03:00:00Z")
+    expect(latencyBucketIsCurrent(stale, point)).toBe(false)
+
+    const row = kpi(overviewKpis({ overview: null, health: null, traces: null, latencySeries: stale }), "p95-latency")
+    expect(row?.label).toBe("p95 latency, 03:00 UTC")
+    expect(row?.detail).toContain("the latest bucket that reported")
+    expect(row?.detail).toContain("starting 2026-10-30T03:00:00Z")
+
+    // A 1d bucket needs its date: every reading starts at 00:00.
+    const month = foldLatencySeries(longLatencyWindow())
+    expect(kpi(overviewKpis({ overview: null, health: null, traces: null, latencySeries: month }), "p95-latency")?.label).toBe(
+      "p95 latency, 20 Oct 00:00 UTC",
+    )
   })
 
   it("computes nearest-rank percentiles and refuses an empty set", () => {

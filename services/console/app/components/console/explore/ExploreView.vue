@@ -41,6 +41,7 @@ import {
   exploreRequest,
   exploreRunRows,
   groupExploreRows,
+  refreshExploreReads,
   savedExploreView,
   sortExploreRows,
   toggleExploreFacet,
@@ -339,7 +340,7 @@ function clearRequestFilters(): void {
 }
 
 function refresh(): void {
-  void Promise.all([traces.refresh(), agentsState.refresh()]).catch(() => undefined)
+  void refreshExploreReads({ traces, agents: agentsState, series })
 }
 
 function copyCurrentLink(): void {
