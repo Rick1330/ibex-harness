@@ -22,6 +22,23 @@ describe("live timeseries query codec", () => {
     expect(serialized.get("to")).toBe(TO)
   })
 
+  it("keeps from and to optional so the route fills the missing bound", () => {
+    const onlyFrom = parseLiveTimeseriesQuery(new URLSearchParams(`metric=runs&from=${FROM}`))
+    expect(onlyFrom).toEqual({ metric: "runs", from: FROM, to: null, bucket: null })
+
+    const onlyTo = parseLiveTimeseriesQuery(new URLSearchParams(`metric=runs&to=${TO}`))
+    expect(onlyTo).toEqual({ metric: "runs", from: null, to: TO, bucket: null })
+
+    const neither = parseLiveTimeseriesQuery(new URLSearchParams("metric=runs"))
+    expect(neither).toEqual({ metric: "runs", from: null, to: null, bucket: null })
+  })
+
+  it("still rejects a present bound that is not an RFC 3339 instant", () => {
+    expect(() => parseLiveTimeseriesQuery(new URLSearchParams("metric=runs&from=2026-11-23"))).toThrow(
+      TimeseriesQueryError,
+    )
+  })
+
   it("keeps bucket optional so the API can choose the width", () => {
     const parsed = parseLiveTimeseriesQuery(new URLSearchParams(`metric=sessions&from=${FROM}&to=${TO}`))
     expect(parsed.bucket).toBeNull()
@@ -60,6 +77,20 @@ describe("live timeseries query codec", () => {
     expect(() =>
       parseLiveTimeseriesQuery(new URLSearchParams(`metric=runs&from=${FROM}&to=${TO}&bucket=7m`)),
     ).toThrow(TimeseriesQueryError)
+  })
+
+  it("sends only the bound that exists, so the API fills the other", () => {
+    const onlyFrom = serializeLiveTimeseriesQuery({ metric: "runs", from: FROM, to: null, bucket: null })
+    expect(onlyFrom.get("from")).toBe(FROM)
+    expect(onlyFrom.get("to")).toBeNull()
+
+    const onlyTo = serializeLiveTimeseriesQuery({ metric: "runs", from: null, to: TO, bucket: null })
+    expect(onlyTo.get("to")).toBe(TO)
+    expect(onlyTo.get("from")).toBeNull()
+
+    const neither = serializeLiveTimeseriesQuery({ metric: "runs", from: null, to: null, bucket: null })
+    expect(neither.get("from")).toBeNull()
+    expect(neither.get("to")).toBeNull()
   })
 
   it("takes the first member of a repeated framework query value", () => {

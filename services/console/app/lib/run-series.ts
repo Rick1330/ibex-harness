@@ -135,6 +135,20 @@ export function runSeriesSummary(series: RunSeries, label: string): string {
   return `${label}: ${total} runs and ${error} errors in ${series.buckets.length} ${series.bucket} buckets from ${series.from} to ${series.to}. ${ok} runs reported no error; peak ${series.maximum} runs per bucket.${openClause}${partialClause}${gap}`
 }
 
+/**
+ * The chart window for a reader's range.
+ *
+ * Only the bounds the reader set are carried. The route fills the missing one
+ * (`to` with now, `from` with `to - 24h`), so a half-filled range stays on the
+ * reader's window instead of falling back to the default period.
+ */
+export function exploreSeriesWindow(range: { from: string | null; to: string | null }): {
+  from: string | null
+  to: string | null
+} {
+  return { from: range.from, to: range.to }
+}
+
 /** Whether any covered bucket falls inside the window a reader selected. */
 export function seriesOverlapsWindow(series: RunSeries, from: string | null, to: string | null): boolean {
   const start = from ? Date.parse(from) : Number.NEGATIVE_INFINITY

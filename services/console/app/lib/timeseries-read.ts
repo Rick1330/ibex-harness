@@ -9,20 +9,43 @@ import { useSurfaceData, type SurfaceDataStatus, type SurfaceSource } from "@/li
  *
  * The seam is asked for the surface's real availability, so a failed read
  * resolves as `unavailable` with `data: null`; there is no fixture fallback and
- * a panel renders the refusal instead. The route needs an explicit window, so a
- * caller that has no reader-selected range gets the last 24 hours. Neither the
- * bucket nor a downsampling policy is invented here: the request omits `bucket`,
- * the API picks the width its retention can serve, and the response states
- * whether it sampled.
+ * a panel renders the refusal instead. A caller that has no reader-selected
+ * range gets the last 24 hours. A caller that has one sends only the bounds the
+ * reader set: the route fills a missing `to` with now and a missing `from` with
+ * `to - 24h`, so a half-filled range never silently becomes a different window.
+ * Neither the bucket nor a downsampling policy is invented here: the request
+ * omits `bucket`, the API picks the width its retention can serve, and the
+ * response states whether it sampled.
  */
 
-export type TimeseriesWindow = { from: string; to: string }
+export type TimeseriesWindow = { from?: string | null; to?: string | null }
 
 export const DEFAULT_TIMESERIES_WINDOW_MS = 24 * 60 * 60 * 1000
 
 /** The last 24 hours, ending at `now`. `now` is injected so tests stay deterministic. */
-export function defaultTimeseriesWindow(now: number = Date.now()): TimeseriesWindow {
+export function defaultTimeseriesWindow(now: number = Date.now()): { from: string; to: string } {
   return { from: new Date(now - DEFAULT_TIMESERIES_WINDOW_MS).toISOString(), to: new Date(now).toISOString() }
+}
+
+/**
+ * The request params for one live read.
+ *
+ * The default window is used only when the caller has no window at all. A caller
+ * that supplies one keeps it exactly: an absent bound is omitted so the route
+ * applies its own default, which is what lets a chart follow the one bound a
+ * reader set instead of switching to a different period.
+ */
+export function timeseriesQueryParams(
+  metric: TimeseriesMetric,
+  window: TimeseriesWindow | null,
+): URLSearchParams {
+  const resolved = window ?? defaultTimeseriesWindow()
+  return serializeLiveTimeseriesQuery({
+    metric,
+    from: resolved.from ?? null,
+    to: resolved.to ?? null,
+    bucket: null,
+  })
 }
 
 export type LiveTimeseries = {
@@ -45,13 +68,7 @@ export function useLiveTimeseries(options: {
     surfaceKey: options.surfaceKey,
     cacheKey: options.cacheKey,
     readLive: () => {
-      const window = options.window?.() ?? defaultTimeseriesWindow()
-      const params = serializeLiveTimeseriesQuery({
-        metric: options.metric,
-        from: window.from,
-        to: window.to,
-        bucket: null,
-      })
+      const params = timeseriesQueryParams(options.metric, options.window?.() ?? null)
       return readOperatorRoute<OperatorTimeseries>(`/api/operator/timeseries?${params.toString()}`)
     },
     fixture: () => {
