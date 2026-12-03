@@ -35,10 +35,20 @@ if ! command -v go >/dev/null 2>&1; then
   exit 1
 fi
 
+# Use the toolchain the module declares, not whatever is installed. The inventory is derived
+# from the resolved module graph, and `go 1.26` and `go 1.27` do not resolve the same set: a
+# local run on a newer toolchain generated a block that the pinned CI toolchain called drift.
+go_version="$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' "$ROOT/go.mod" | head -1)"
+if [[ -n "$go_version" ]]; then
+  export GOTOOLCHAIN="go${go_version}"
+fi
+
 # Load the module graph once and fail loudly. A previous version used `|| true`, so a broken
 # module graph produced an empty list and --write replaced the committed notices with "no
 # module carries a NOTICE file" while exiting successfully.
-modules="$(cd "$ROOT" && go list -m -f '{{.Path}}	{{.Version}}	{{.Dir}}' all)" || {
+# `.Main` is excluded explicitly: the project is not a third-party dependency, and the main
+# module resolves to the checkout root, whose NOTICE is this very file.
+modules="$(cd "$ROOT" && go list -m -f '{{if not .Main}}{{.Path}}	{{.Version}}	{{.Dir}}{{end}}' all)" || {
   printf 'go list failed; refusing to generate or verify the notice inventory\n' >&2
   exit 1
 }
@@ -125,5 +135,11 @@ if current == generated.strip("\n"):
 
 print("third-party notices: generated block is stale", file=sys.stderr)
 print("run: infra/scripts/generate-third-party-notices.sh --write", file=sys.stderr)
+import difflib
+for line in difflib.unified_diff(
+    current.splitlines(), generated.strip("\n").splitlines(),
+    fromfile="committed", tofile="regenerated", lineterm="",
+):
+    print(line, file=sys.stderr)
 raise SystemExit(1)
 PYEOF
