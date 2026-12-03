@@ -52,6 +52,18 @@ fi
 # Unconditional: `go list -m` reports Dir only for modules present in the cache, and a cold
 # runner otherwise yields an inventory of four modules where the tree has twelve. The command
 # is idempotent and near-instant when the cache is warm.
+#
+# `go mod download` writes go.sum entries for the whole graph, which `go mod tidy` then
+# removes -- the check would leave the tree untidy and fail the job that verifies tidiness.
+# Snapshot the module files and restore them on exit, whatever the outcome.
+sum_backup="$(mktemp)"
+cp "$ROOT/go.sum" "$sum_backup"
+restore_module_files() {
+  cp "$sum_backup" "$ROOT/go.sum"
+  rm -f "$sum_backup"
+}
+trap restore_module_files EXIT
+
 (cd "$ROOT" && go mod download all) || {
   printf 'go mod download failed; cannot read module notice files\n' >&2
   exit 1

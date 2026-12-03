@@ -11,7 +11,7 @@
 // Missing input is a build failure, not a warning: a deployment that silently drops a required
 // notice is worse than one that refuses to build.
 
-import { access, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
