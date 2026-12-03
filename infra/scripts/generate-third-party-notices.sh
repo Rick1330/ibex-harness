@@ -60,7 +60,7 @@ notice_file() {
 
 render() {
   local rows=0 path version dir notice
-  printf 'Generated from `go list -m -deps all`. Do not edit by hand.\n\n'
+  printf 'Generated from `go list -m all`. Do not edit by hand.\n\n'
   printf 'This block covers the material that ships **without its own licence text**: Go modules\n'
   printf 'carrying a `NOTICE` or `NOTICE.txt`, which Apache-2.0 section 4(d) requires to travel\n'
   printf 'with the binary. Node and Python texts ship inside their packages and are bundled by the\n'

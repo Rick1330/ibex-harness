@@ -229,7 +229,7 @@ without `--write` and fails if the committed block differs.
 
 <!-- BEGIN GENERATED -->
 
-Generated from `go list -m -deps all`. Do not edit by hand.
+Generated from `go list -m all`. Do not edit by hand.
 
 This block covers the material that ships **without its own licence text**: Go modules
 carrying a `NOTICE` or `NOTICE.txt`, which Apache-2.0 section 4(d) requires to travel
