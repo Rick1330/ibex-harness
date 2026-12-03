@@ -1,6 +1,7 @@
 {
   "name": "@ibex-harness/proto",
   "private": true,
+  "license": "Apache-2.0",
   "version": "0.0.0",
   "description": "Workspace deps for local TypeScript stubs from buf generate (gen/ is gitignored).",
   "dependencies": {

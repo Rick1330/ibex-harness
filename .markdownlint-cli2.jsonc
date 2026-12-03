@@ -38,6 +38,7 @@
     ".venv/**",
     "**/.venv/**",
     "**/site-packages/**",
+    "site/public/licenses/**",
     // Nuxt build output and tool caches are generated.
     "site/.output/**",
     "site/.nuxt/**",

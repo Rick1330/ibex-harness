@@ -1,6 +1,7 @@
 [project]
 name = "ibex-idempotency-conformance"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "Cross-runtime conformance suite for the request-idempotency-core.v1 PostgreSQL ledger"
 requires-python = ">=3.12"
 dependencies = [

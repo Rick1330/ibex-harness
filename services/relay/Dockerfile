@@ -30,6 +30,9 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath -o /out/relay ./services/relay/cmd/relay
 
 FROM alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+LABEL org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
+COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
 # Same base digest as services/proxy, so the same base-image fixes apply
 # (CVE-2026-14456 openssl, CVE-2026-85091 zlib, CVE-2026-107891 musl). The image
 # scan gate blocks CRITICAL/HIGH, so these are applied here rather than inherited.

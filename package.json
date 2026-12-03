@@ -1,6 +1,7 @@
 {
   "name": "ibex-harness",
   "private": true,
+  "license": "Apache-2.0",
   "packageManager": "pnpm@9.15.9",
   "scripts": {
     "site:dev": "turbo dev --filter=site",

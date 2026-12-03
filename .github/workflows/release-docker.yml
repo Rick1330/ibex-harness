@@ -441,7 +441,26 @@ jobs:
               rc=1
               continue
             fi
-            echo "ok      ${sbom} ${digest}"
+            # The image SBOMs name the project package and the first-party wheels, but Syft
+            # cannot infer a licence for either, so every one of them ships as NOASSERTION --
+            # the field a consumer reads to learn the terms. Stamp the verified licence in
+            # before the asset is bound to the release, then assert it took effect.
+            jq '
+              def firstparty: (.name | test("^(ibex[-_].*|authclient$|apierror[-_]py)$"));
+              (.packages[] | select(firstparty) | .licenseDeclared)  = "Apache-2.0"
+              | (.packages[] | select(firstparty) | .licenseConcluded) = "Apache-2.0"
+            ' "$sbom" >"${sbom}.tmp"
+            mv "${sbom}.tmp" "$sbom"
+            if ! jq -e '
+              [.packages[] | select((.name | test("^(ibex[-_].*|authclient$|apierror[-_]py)$")))] as $fp
+              | ($fp | length) > 0
+              and ([$fp[] | .licenseConcluded == "Apache-2.0"] | all)
+            ' "$sbom" >/dev/null; then
+              echo "::error::${sbom} still asserts NOASSERTION for a first-party package"
+              rc=1
+              continue
+            fi
+            echo "ok      ${sbom} ${digest} (first-party licence stamped)"
           done < <(jq -r '.images | keys[]' release-manifest.json)
           if [[ "$rc" -ne 0 ]]; then
             exit 1

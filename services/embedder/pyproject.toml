@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ibex-embedder"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "IBEX Harness embedding service (G4.M2 TEI + G4.M3 hosted API + G4.M4 cache)"
 readme = "README.md"
 requires-python = ">=3.12"
