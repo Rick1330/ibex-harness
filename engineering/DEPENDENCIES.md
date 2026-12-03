@@ -412,6 +412,11 @@ Also extend golangci-lint paths for new Go services (see [AGENTS.md](../AGENTS.m
 
 **Pre-release:** No tagged release ships with open CRITICAL dependency findings in required scans. Waivers require a linked issue and expiry date in `DEPENDENCIES.md` or an ADR.
 
+`GHSA-25mm-r35j-6hgm` (tar) was **fixed, not waived**, on 2026-12-02: the root `pnpm.overrides`
+moves `tar` to 8.0.5, the advisory is satisfied, and both the waiver and its row were removed. The override is
+safe here because `tar` reaches the tree only through `@vercel/nft` (build tracing), which the console and site
+builds exercise and both still build. `GHSA-qxr8-q827-836c` (glob) was fixed the same way on 2026-12-01.
+
 ### 9.0.1a Active SCA waivers
 
 Every entry needs a linked issue (`#1077`) and an expiry date. The expiry is the same date the CI gate enforces in
@@ -444,7 +449,6 @@ section already prescribes for a suppression that suppresses nothing.
 
 | Advisory | Package | Severity | Reachability | Disposition | Expires |
 | --- | --- | --- | --- | --- | --- |
-| GHSA-25mm-r35j-6hgm (arbitrary file write via crafted archive) | `tar` 7.5.22 | High | Build only, via `@mapbox/node-pre-gyp` | Fixed only in tar 8, a major bump from the 7.x API node-pre-gyp uses. Absent from the console build output (no `tar`, no `node-pre-gyp`). Tracked in #1314. | 2027-03-01 |
 | GHSA-mrhx-c7xc-m3w5 (memory exhaustion) | `zod` 3.25.76 | High | Build only, via `docus → @nuxt/content` | Patched `zod` is `>=4.6.6`; `@nuxt/content` 3.x pins zod 3. Adoption requires a `docus`/`@nuxt/content` major. Not reachable at runtime: the public site is static output and has no request-time validation path. | 2027-03-01 |
 | GHSA-f3x9-2chm-73c8 (encoded slash in the request path) | `nuxt`, `@nuxt/nitro-server` 4.6.4 | Medium | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.4; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.0.0`, no `fixed` event), which this repository does not use. Tracked in #1238. | 2027-03-01 |
 | GHSA-96x6-fvhx-49hg (unhandled server-render error exposes message and data) | `nuxt` 4.6.4 | Medium | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.4; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.0.0`, no `fixed` event), which this repository does not use. Tracked in #1238. | 2027-03-01 |

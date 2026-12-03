@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { formatGovernClock } from "@/lib/govern-format"
-import type { SessionSeries } from "@/lib/session-content"
+import { hasRetentionGap } from "@/lib/retention"
+import { sampledLabel } from "@/lib/sampled-label"
+import { sessionSeriesSummary, type SessionSeries } from "@/lib/session-content"
 
 /**
  * Sessions over time (board 14).
  *
- * Bars are the proposed timeseries: sessions with the errored share stacked on
- * top, so the height is the total and the red cap is the outcome.
+ * One bar per `operator.timeseries.read.v1` bucket from `metric=sessions`. The
+ * route serves a single series, so the chart does not draw an ok/error split it
+ * has no data for. A downsampled series says so, and buckets before
+ * `covers_from` are a gap rather than zero sessions.
  *
  * The plot is drawn in a viewBox stretched to the container (bars and grid
  * only), while the axis labels are HTML. Stretching text with the plot is what
@@ -72,6 +76,23 @@ const selection = computed(() => {
   }
 })
 
+/** Index of the first covered bucket, or -1 when retention begins after the window. */
+const firstCovered = computed(() => buckets.value.findIndex((bucket) => bucket.covered))
+const hasGap = computed(() => hasRetentionGap(props.series, props.series.buckets))
+const retentionX = computed(() => {
+  const index = firstCovered.value
+  if (index < 0) return PLOT_WIDTH
+  return (index / buckets.value.length) * PLOT_WIDTH
+})
+
+/** Right edge of the bucket that is genuinely still filling, or null. */
+const openX = computed(() => {
+  for (let index = buckets.value.length - 1; index >= 0; index -= 1) {
+    if (buckets.value[index]?.status === "still-open") return ((index + 1) / buckets.value.length) * PLOT_WIDTH
+  }
+  return null
+})
+
 const rangeHighlight = computed(() => {
   if ((!props.from && !props.to) || buckets.value.length === 0) return null
   const from = props.from ? Date.parse(props.from) : Number.NEGATIVE_INFINITY
@@ -130,20 +151,15 @@ function onPointerUp(event: PointerEvent): void {
   emit("brush", { from: first.at, to: after })
 }
 
-const summary = computed(() => {
-  const total = buckets.value.reduce((sum, bucket) => sum + bucket.total, 0)
-  const errors = buckets.value.reduce((sum, bucket) => sum + bucket.error, 0)
-  return `Sessions per ${props.series.bucket} from ${props.series.from} to ${props.series.to}: ${total} sessions, ${errors} errored, peak ${props.series.maximum} per bucket.`
-})
+const summary = computed(() => sessionSeriesSummary(props.series))
+const sampled = computed(() => sampledLabel(props.series))
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-2">
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
-      <div class="flex items-center gap-4">
-        <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
-        <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-crit" aria-hidden="true" />error</span>
-      </div>
+    <div v-if="sampled || hasGap" class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-2">
+      <span v-if="hasGap && series.coversFrom" class="font-mono text-[0.6875rem] text-fg-3">retention begins {{ formatGovernClock(series.coversFrom).replace(" UTC", "") }}</span>
+      <span v-if="sampled" class="font-mono text-[0.6875rem] text-fg-3">{{ sampled }}</span>
     </div>
 
     <div class="flex min-w-0 gap-2" role="img" :aria-label="summary">
@@ -169,23 +185,41 @@ const summary = computed(() => {
               stroke="var(--ix-line-subtle)"
               vector-effect="non-scaling-stroke"
             />
+            <line
+              v-if="hasGap"
+              :x1="retentionX"
+              :x2="retentionX"
+              y1="0"
+              :y2="PLOT_HEIGHT"
+              stroke="var(--ix-fg-3)"
+              stroke-dasharray="2 2"
+              vector-effect="non-scaling-stroke"
+              opacity=".6"
+            />
+            <!-- Dashed edge: the bucket is still filling, not a finished bar. -->
+            <line
+              v-if="openX !== null"
+              :x1="openX"
+              :x2="openX"
+              y1="0"
+              :y2="PLOT_HEIGHT"
+              stroke="var(--ix-fg-2)"
+              stroke-dasharray="3 2"
+              vector-effect="non-scaling-stroke"
+            />
             <g v-for="(bucket, index) in buckets" :key="bucket.at">
               <rect
+                v-if="bucket.covered"
                 :x="index * step + (step - barWidth) / 2"
-                :y="PLOT_HEIGHT - (bucket.total / peak) * PLOT_HEIGHT"
+                :y="PLOT_HEIGHT - (bucket.value / peak) * PLOT_HEIGHT"
                 :width="barWidth"
-                :height="(bucket.total / peak) * PLOT_HEIGHT"
+                :height="(bucket.value / peak) * PLOT_HEIGHT"
                 fill="var(--ix-viz-1)"
                 opacity=".78"
-                rx="1"
-              />
-              <rect
-                v-if="bucket.error > 0"
-                :x="index * step + (step - barWidth) / 2"
-                :y="PLOT_HEIGHT - (bucket.total / peak) * PLOT_HEIGHT"
-                :width="barWidth"
-                :height="Math.max(1.5, (bucket.error / peak) * PLOT_HEIGHT)"
-                fill="var(--ix-crit)"
+                :stroke="bucket.status === 'partial' ? 'var(--ix-fg-2)' : 'none'"
+                :stroke-width="bucket.status === 'partial' ? 1 : 0"
+                :stroke-dasharray="bucket.status === 'partial' ? '2 2' : undefined"
+                vector-effect="non-scaling-stroke"
                 rx="1"
               />
             </g>

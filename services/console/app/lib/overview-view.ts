@@ -15,13 +15,17 @@ import {
 } from "@/lib/platform-readiness"
 import { GOVERN_SEVERITY_ORDER, severityForDependency, type GovernSeverity } from "@/lib/govern-severity"
 import { exploreAttention } from "@/lib/explore-view"
-import { RUN_SERIES_CONTRACT, type RunSeries } from "@/lib/run-series"
+import type { LatencyPoint, LatencySeries } from "@/lib/latency-series"
+import { bucketWidthMs, closingBucketStart } from "@/lib/latency-geometry"
+import type { RunSeries } from "@/lib/run-series"
+import { startsBeforeRetention } from "@/lib/retention"
 import { formatDuration } from "@/lib/format"
 import { liveStaleness } from "@/lib/live-format"
 import {
   formatGovernClock,
   formatGovernNumber,
   formatGovernPercent,
+  formatGovernShortDate,
   formatGovernStamp,
   formatGovernStampSeconds,
 } from "@/lib/govern-format"
@@ -38,9 +42,13 @@ import {
 /** The five newest rows the landing page reads. Anything wider is Explore's job. */
 export const OVERVIEW_RUNS_LIMIT = 5
 
-export const OVERVIEW_CONTRACT = "operator.overview.v1 + operator.platform.health.v1"
+export const OVERVIEW_CONTRACT =
+  "operator.overview.v1 + operator.platform.health.v1 + operator.timeseries.read.v1"
 
 export const OVERVIEW_TRACE_CONTRACT = "operator.trace-list.v1"
+
+/** The contract behind the two charts and the three figures derived from them. */
+export const OVERVIEW_SERIES_CONTRACT = "operator.timeseries.read.v1"
 
 export type OverviewSourceId = "context" | "overview" | "health" | "traces" | "agents"
 export type OverviewSourceState = "ok" | "degraded" | "missing" | "pending"
@@ -468,72 +476,256 @@ export function overviewDurations(traces: PublicOperatorTraceList | null): numbe
 }
 
 /**
+ * A short span for a series window, e.g. `24 h`.
+ *
+ * The label is a claim, so it is read from the window the response reported
+ * rather than hard-coded: a page that asks for a different window must not
+ * inherit "24 h" from the default.
+ */
+export function seriesSpanLabel(series: { from: string; to: string }): string {
+  const span = Date.parse(series.to) - Date.parse(series.from)
+  if (!Number.isFinite(span) || span <= 0) return "the window"
+  if (span % 3_600_000 === 0) return `${span / 3_600_000} h`
+  if (span % 60_000 === 0) return `${span / 60_000} m`
+  return "the window"
+}
+
+/** A positive span as the same short shape, rounding to a minute when it is not round. */
+function coveredSpanLabel(span: number): string {
+  if (span % 3_600_000 === 0) return `${span / 3_600_000} h`
+  if (span % 60_000 === 0) return `${span / 60_000} m`
+  return `${Math.max(1, Math.round(span / 60_000))} m`
+}
+
+/**
+ * The covered part of a read window, when retention cuts its start.
+ *
+ * The figures are summed over covered buckets only, so a label that says `24 h`
+ * over a window retention cut to `6 h` would claim a span that was never read.
+ * `null` when nothing was cut, so the caller keeps its plain label.
+ */
+export function seriesCoverage(series: {
+  from: string
+  to: string
+  coversFrom: string | null
+}): { covered: string; window: string } | null {
+  if (!series.coversFrom || !startsBeforeRetention(series)) return null
+  const start = Date.parse(series.coversFrom)
+  const end = Date.parse(series.to)
+  const from = Date.parse(series.from)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(from) || end <= start) return null
+  return { covered: coveredSpanLabel(end - start), window: coveredSpanLabel(end - from) }
+}
+
+/**
+ * The latest latency bucket that reported a reading.
+ *
+ * The API omits a percentile bucket with no observations, so this is the latest
+ * bucket that reported — not necessarily the bucket the window closes in. The
+ * KPI names that bucket's time unless the point belongs to the current bucket,
+ * because labelling a 03:00 reading as "last 1h" would present old data as
+ * current.
+ *
+ * A covered point is one at or after `covers_from`; a point before retention is
+ * a gap, not a reading. `null` when the window holds no covered point, so the
+ * caller falls back instead of quoting a figure from nothing.
+ */
+export function latestReportedLatencyPoint(series: LatencySeries | null | undefined): LatencyPoint | null {
+  const points = series?.points ?? []
+  for (let index = points.length - 1; index >= 0; index -= 1) {
+    const point = points[index]
+    if (point?.covered) return point
+  }
+  return null
+}
+
+/** Whether a latency point is the bucket the read window closes in. */
+export function latencyBucketIsCurrent(
+  series: LatencySeries | null | undefined,
+  point: LatencyPoint | null,
+): boolean {
+  if (!series || !point) return false
+  const width = bucketWidthMs(series.bucket)
+  const current = width === null ? null : closingBucketStart(series.to, width)
+  return current !== null && Date.parse(point.at) === current
+}
+
+/**
+ * A reported bucket's stamp for the KPI label.
+ *
+ * Clock time is enough inside a day. Across a longer window `00:00 UTC` alone
+ * could be any of thirty days, so the date rides with it.
+ */
+export function latencyBucketStamp(series: LatencySeries, point: LatencyPoint): string {
+  const span = Date.parse(series.to) - Date.parse(series.from)
+  if (Number.isFinite(span) && span > 24 * 60 * 60 * 1000) {
+    return `${formatGovernShortDate(point.at)} ${formatGovernClock(point.at)}`
+  }
+  return formatGovernClock(point.at)
+}
+
+/**
+ * The error-rate label: the covered span when retention cut the window, the
+ * plain label otherwise, or the page fallback when the series did not resolve.
+ */
+function errorRateLabel(windowRate: number | null, coverageLabel: string | null, hasRows: boolean): string {
+  if (windowRate !== null) return coverageLabel ? `Error rate, ${coverageLabel}` : "Error rate"
+  return hasRows ? "Error rate, rows on page" : "Error rate"
+}
+
+/**
  * The six figures the page leads with.
  *
- * Every value is either a field a source returned or a statistic of the rows
- * this page read. The page scopes what it can see: a figure that would describe
- * the whole window says so and names the contract that would carry it. Nothing
- * is projected from an earlier read, and no delta is shown because no earlier
- * window was read.
+ * Three of them are derived from the same live series the charts plot, so the
+ * number above a chart cannot disagree with the chart under it:
+ *
+ * - `Runs` is the sum of the `runs` buckets over the window, but only when at
+ *   least one bucket in the window was covered: an all-gap window read nothing,
+ *   and a zero there would be a claim the read did not make;
+ * - `Error rate` is `sum(errors) / sum(runs)` over the same window, and `0.0%`
+ *   when the window holds no run;
+ * - `p95 latency` is the p95 of the latest bucket that reported a latency
+ *   reading. That is a bucket p95, not a window p95. Its label names that
+ *   bucket's clock time, and says `last <bucket>` only when the reading belongs
+ *   to the bucket the window closes in: the API omits empty buckets, so a
+ *   03:00 reading at noon must not be labelled current.
+ *
+ * When retention begins after the requested window starts, `Runs` and
+ * `Error rate` name the covered span (`6 h of 24 h`) instead of the whole
+ * window: the totals were summed over covered buckets only.
+ *
+ * When a series did not resolve, the figure comes from what this page read and
+ * its label says which — `rows on page`, or `matched` when the list reported a
+ * matched total — because those readings are not the organization. When there is
+ * neither a series nor a row, nothing is claimed.
+ *
+ * Nothing is projected from an earlier read, and no delta is shown because no
+ * earlier window was read.
  */
 export function overviewKpis(input: {
   overview: PublicOperatorOverview | null
   health: PublicPlatformHealth | null
   traces: PublicOperatorTraceList | null
-  /** The proposed runs series, when the caller resolved one. */
+  /** The live runs/errors series, when the caller resolved one. */
   series?: RunSeries | null
+  /** The live latency series, when the caller resolved one. */
+  latencySeries?: LatencySeries | null
 }): OverviewKpi[] {
   const counts = input.overview?.counts ?? null
   const items = input.traces?.items ?? []
   const returned = input.traces?.returned_count ?? items.length
   const matched = input.traces?.matched_count ?? null
   const durations = overviewDurations(input.traces)
-  const errors = items.filter((trace) => trace.status === "error").length
+  const rowErrors = items.filter((trace) => trace.status === "error").length
   const complete = items.filter((trace) => trace.evidence.completeness === "complete").length
-  const p95 = percentile(durations, 95)
+  const rowP95 = percentile(durations, 95)
   const lag = input.health?.ingestion_lag_seconds ?? null
-  const buckets = input.series?.buckets ?? []
+
+  const series = input.series ?? null
+  const buckets = series?.buckets.filter((bucket) => bucket.covered) ?? []
+  /*
+   * A total is a window total only when the window held a covered bucket. An
+   * all-gap series (a window entirely before retention) folds to zeroes, and
+   * printing those would claim `Runs, 24 h 0` for a window where nothing at all
+   * was read. With no covered bucket the figure falls back to the rows read.
+   */
+  const windowCovered = buckets.length > 0
+  const windowRuns = series && windowCovered ? series.totals.total : null
+  const windowErrors = series && windowCovered ? series.totals.error : null
+  const windowSpan = series ? seriesSpanLabel(series) : null
+  /*
+   * A label that says `24 h` over a window retention cut to `6 h` claims a span
+   * that was never read. The covered span is named instead, and only the long
+   * explanation in the About disclosure says why the span is short.
+   */
+  const coverage = series && windowCovered ? seriesCoverage(series) : null
+  const coverageLabel = coverage ? `${coverage.covered} of ${coverage.window}` : null
+  const windowRate =
+    windowRuns === null || windowErrors === null ? null : windowRuns === 0 ? 0 : (windowErrors / windowRuns) * 100
+
+  const latencyPoint = latestReportedLatencyPoint(input.latencySeries)
+  const latencyBucket = input.latencySeries?.bucket ?? null
+  const latencyIsCurrent = latencyBucketIsCurrent(input.latencySeries, latencyPoint)
+  const latencyStamp =
+    input.latencySeries && latencyPoint ? latencyBucketStamp(input.latencySeries, latencyPoint) : null
+
   const runsSpark = buckets.map((bucket) => bucket.total)
-  const errorSpark = buckets.map((bucket) => bucket.error)
+  /* A per-bucket share, so the sparkline's label ("error rate per bucket") is true. */
+  const errorSpark = buckets.map((bucket) => (bucket.total === 0 ? 0 : (bucket.error / bucket.total) * 100))
 
   return [
     {
       id: "runs",
-      label: "Runs",
-      value: input.traces ? formatGovernNumber(matched ?? returned) : "Not reported",
+      label:
+        windowRuns !== null && windowSpan !== null
+          ? `Runs, ${coverageLabel ?? windowSpan}`
+          : input.traces
+            ? matched === null
+              ? "Runs, rows on page"
+              : "Runs, matched"
+            : "Runs",
+      value:
+        windowRuns !== null
+          ? formatGovernNumber(windowRuns)
+          : input.traces
+            ? formatGovernNumber(matched ?? returned)
+            : "Not reported",
       delta: null,
-      detail: input.traces
-        ? matched === null
-          ? `${rowCount(returned)} read · no matched total reported`
-          : `${rowCount(returned)} read · ${formatGovernNumber(matched)} matched`
-        : "operator.trace-list.v1 did not resolve.",
+      detail:
+        windowRuns !== null
+          ? `${formatGovernNumber(windowRuns)} run${windowRuns === 1 ? "" : "s"} summed across ${formatGovernNumber(
+              buckets.length,
+            )} ${series?.bucket ?? ""} buckets`
+          : input.traces
+            ? matched === null
+              ? `${rowCount(returned)} read · no matched total reported`
+              : `${rowCount(returned)} read · ${formatGovernNumber(matched)} matched`
+            : "operator.trace-list.v1 did not resolve.",
       tone: "default",
-      source: OVERVIEW_TRACE_CONTRACT,
+      source: windowRuns !== null ? OVERVIEW_SERIES_CONTRACT : OVERVIEW_TRACE_CONTRACT,
       spark: runsSpark,
     },
     {
       id: "error-rate",
-      label: "Error rate",
-      value: items.length ? formatGovernPercent((errors / items.length) * 100) : "Not reported",
+      label: errorRateLabel(windowRate, coverageLabel, items.length > 0),
+      value:
+        windowRate !== null
+          ? formatGovernPercent(windowRate)
+          : items.length
+            ? formatGovernPercent((rowErrors / items.length) * 100)
+            : "Not reported",
       delta: null,
-      detail: items.length
-        ? `${formatGovernNumber(errors)} of ${rowCount(items.length)} read reported an error`
-        : "No run rows were read, so no rate is computed.",
-      tone: errors > 0 ? "warning" : "default",
-      source: OVERVIEW_TRACE_CONTRACT,
+      detail:
+        windowRate !== null
+          ? `${formatGovernNumber(windowErrors ?? 0)} errors across ${formatGovernNumber(windowRuns ?? 0)} runs in ${
+              coverage ? `the covered ${coverage.covered}` : "the window"
+            }`
+          : items.length
+            ? `${formatGovernNumber(rowErrors)} of ${rowCount(items.length)} read reported an error`
+            : "No run rows were read, so no rate is computed.",
+      tone: (windowRate !== null ? (windowErrors ?? 0) : rowErrors) > 0 ? "warning" : "default",
+      source: windowRate !== null ? OVERVIEW_SERIES_CONTRACT : OVERVIEW_TRACE_CONTRACT,
       spark: errorSpark,
     },
     {
       id: "p95-latency",
-      label: "p95 latency",
-      value: p95 === null ? "Not reported" : formatDuration(p95),
+      label:
+        latencyPoint && latencyBucket
+          ? latencyIsCurrent
+            ? `p95 latency, last ${latencyBucket}`
+            : `p95 latency, ${latencyStamp ?? latencyBucket}`
+          : durations.length
+            ? "p95 latency, rows on page"
+            : "p95 latency",
+      value: latencyPoint ? formatDuration(latencyPoint.p95) : rowP95 === null ? "Not reported" : formatDuration(rowP95),
       delta: null,
-      detail:
-        durations.length > 0
-          ? `p95 of ${formatGovernNumber(durations.length)} durations read · the window series needs ${RUN_SERIES_CONTRACT}`
+      detail: latencyPoint
+        ? `p95 of the ${latencyBucket} bucket starting ${latencyPoint.at}; the latest bucket that reported, and a bucket p95, not a window p95`
+        : durations.length > 0
+          ? `p95 of ${formatGovernNumber(durations.length)} durations read`
           : "No run read a duration, so no percentile is computed.",
       tone: "default",
-      source: OVERVIEW_TRACE_CONTRACT,
+      source: latencyPoint ? OVERVIEW_SERIES_CONTRACT : OVERVIEW_TRACE_CONTRACT,
       spark: [],
     },
     {
@@ -685,9 +877,7 @@ export type OverviewLatency = {
   bins: number[]
   counts: number[]
   maximum: number | null
-}
-
-/**
+}/**
  * Latency of the rows this page read.
  *
  * The histogram is of reported durations only: a run whose `duration_ms` is null
@@ -718,42 +908,6 @@ export function overviewLatency(traces: PublicOperatorTraceList | null, binCount
   }
 }
 
-export type OverviewLatencyPoint = {
-  at: string
-  p50: number
-  p95: number
-}
-
-export type OverviewLatencySeries = {
-  points: OverviewLatencyPoint[]
-  maximum: number
-}
-
-/**
- * The latency panel's two lines (board 11: p50 and p95 over the window).
- *
- * No served route carries a latency series, so the line is the running
- * nearest-rank percentile of the durations this page read, in start order: each
- * point uses only the runs up to it, so the line never shows a percentile of a
- * run that had not happened yet. A run with no duration is skipped rather than
- * plotted as zero.
- */
-export function overviewLatencySeries(traces: PublicOperatorTraceList | null): OverviewLatencySeries {
-  const runs = (traces?.items ?? [])
-    .filter((trace) => trace.duration_ms !== null && Number.isFinite(trace.duration_ms))
-    .map((trace) => ({ at: trace.started_at, duration: trace.duration_ms as number }))
-    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
-  const seen: number[] = []
-  const points: OverviewLatencyPoint[] = []
-  for (const run of runs) {
-    seen.push(run.duration)
-    const p50 = percentile(seen, 50)
-    const p95 = percentile(seen, 95)
-    if (p50 !== null && p95 !== null) points.push({ at: run.at, p50, p95 })
-  }
-  return { points, maximum: points.reduce((peak, point) => Math.max(peak, point.p95), 0) }
-}
-
 /** Absolute stamps for the footer of the runs panel: relative in cells, absolute on hover. */
 export function overviewRunsWindow(traces: PublicOperatorTraceList | null): string {
   if (!traces) return "No window observed."
@@ -762,12 +916,16 @@ export function overviewRunsWindow(traces: PublicOperatorTraceList | null): stri
 
 export const OVERVIEW_NOTES: { lead: string; body: string }[] = [
   {
-    lead: "This page is a summary of three reads, not a fourth data source.",
-    body: "Every figure comes from operator.overview.v1, operator.platform.health.v1 or the five run rows taken from operator.trace-list.v1. Nothing here is computed across sources except the finding list, which only restates what each source already reported.",
+    lead: "This page is a summary of seven reads, not a fourth data source.",
+    body: "Every figure is a field one of them returned or a statistic of the values it returned: operator.context.v1, operator.overview.v1, operator.platform.health.v1, operator.trace-list.v1, operator.agents.v1, and the two operator.timeseries.read.v1 reads behind the charts. The finding list only restates what those reads already reported.",
+  },
+  {
+    lead: "The run tile and the charts read the same window.",
+    body: "Runs, error rate and p95 latency are derived from operator.timeseries.read.v1, so they describe the window the charts plot rather than the handful of rows below them. Runs is the sum of that window's run buckets and error rate is its errors over its runs. p95 latency is the p95 of the last bucket, not a percentile of the whole window, and its label names that bucket. When retention begins after the window starts, Runs and error rate cover only the covered span, and their labels name it.",
   },
   {
     lead: "Counts describe what was returned, not what exists.",
-    body: "The run tile counts rows on this page. A matched total is shown only when the list contract reports one; a truncated page without a matched total is labelled as such.",
+    body: "When the timeseries read is refused, Runs, error rate and p95 latency fall back to the run rows this page read — the matched total when the list reports one — and their labels say which. A matched total is shown only when the list contract reports one; a truncated page without a matched total is labelled as such.",
   },
   {
     lead: "Health is an observation, and it goes stale.",

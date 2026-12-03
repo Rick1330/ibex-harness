@@ -250,6 +250,14 @@
       "evidence": "services/api/app/routers/operator_sessions.py"
     },
     {
+      "key": "GET /v1/operator/timeseries",
+      "contract_id": "operator.timeseries.read.v1",
+      "owner": "api",
+      "stability": "beta",
+      "status": "shipped",
+      "evidence": "services/api/app/routers/operator_timeseries.py"
+    },
+    {
       "key": "GET /v1/operator/traces",
       "contract_id": "operator.traces.read.v1",
       "owner": "api",

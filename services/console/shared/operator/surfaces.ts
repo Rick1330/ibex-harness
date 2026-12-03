@@ -55,7 +55,7 @@ export const SURFACES = {
     group: "Lifecycle",
     question: "What is the organization's memory and context doing right now?",
     description: "Tenant-scoped organization snapshot and platform health.",
-    contract: "operator.overview.read.v1 + operator.platform.health.v1",
+    contract: "operator.overview.read.v1 + operator.platform.health.v1 + operator.timeseries.read.v1",
     contractStatus: "registry",
   },
   agents: {
@@ -83,7 +83,7 @@ export const SURFACES = {
     question: "What happened across this agent session, turn by turn?",
     description:
       "Tenant-scoped session index with turn counts, status, token totals, latency, and the turn-to-trace ledger.",
-    contract: "operator.sessions.read.v1",
+    contract: "operator.sessions.read.v1 + operator.timeseries.read.v1",
     contractStatus: "registry",
   },
   memories: {
@@ -154,7 +154,7 @@ export const SURFACES = {
     group: "Investigate",
     question: "Why did this run behave the way it did?",
     description: "Read-only trace metadata across the current organization.",
-    contract: "operator.traces.read.v1 + operator.traces.get.v1",
+    contract: "operator.traces.read.v1 + operator.traces.get.v1 + operator.timeseries.read.v1",
     contractStatus: "registry",
   },
   platform: {

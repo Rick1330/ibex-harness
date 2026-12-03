@@ -32,11 +32,11 @@ describe("coverage registry", () => {
   it("carries the board's seventeen rows and its counts", () => {
     expect(COVERAGE_CONTRACT_ROWS).toHaveLength(17)
     const summary = coverageSummary()
-    expect(summary.live).toBe(8)
-    expect(summary.notServed).toBe(7)
+    expect(summary.live).toBe(9)
+    expect(summary.notServed).toBe(6)
     expect(summary.preview).toBe(2)
-    expect(summary.livePercent).toBe(47)
-    expect(coverageCountLabel(summary)).toBe("8 live · 7 not served · 2 preview")
+    expect(summary.livePercent).toBe(53)
+    expect(coverageCountLabel(summary)).toBe("9 live · 6 not served · 2 preview")
   })
 
   it("keeps the board's column labels and a reason for every row", () => {
@@ -107,7 +107,7 @@ describe("coverage report", () => {
 
   it("filters by state and text without changing a row's claim", () => {
     const live = filterCoverageRows(COVERAGE_CONTRACT_ROWS, "live", "")
-    expect(live).toHaveLength(8)
+    expect(live).toHaveLength(9)
     const messages = filterCoverageRows(COVERAGE_CONTRACT_ROWS, "all", "message content")
     expect(messages.map((row) => row.contract)).toEqual(["operator.sessions.messages"])
     expect(filterCoverageRows(COVERAGE_CONTRACT_ROWS, "preview", "settings").map((row) => row.contract)).toEqual([

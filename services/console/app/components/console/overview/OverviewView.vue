@@ -19,7 +19,8 @@ import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { useOperatorAgents, useOperatorContext, useOperatorOverview, usePlatformHealth, useTraceList } from "@/composables/useOperatorData"
 import { DEMO_CONTEXT, DEMO_OVERVIEW, DEMO_PLATFORM_HEALTH, DEMO_TRACE_LIST } from "@/lib/console-demo"
 import { formatGovernStamp } from "@/lib/govern-format"
-import { useProposedRunSeries } from "@/lib/run-series"
+import { useLiveLatencySeries } from "@/lib/latency-series"
+import { useLiveRunSeries } from "@/lib/run-series"
 import { isOperatorAuthError, operatorAuthStatus, operatorFailureDetail } from "@/lib/operator-error"
 import {
   OVERVIEW_CONTRACT,
@@ -29,24 +30,31 @@ import {
   buildOverviewSources,
   overviewCaptureBands,
   overviewKpis,
-  overviewLatency,
   overviewRunRows,
   overviewStaleness,
   overviewVerdict,
+  seriesCoverage,
+  seriesSpanLabel,
 } from "@/lib/overview-view"
 
 /**
  * Overview (board 11).
  *
- * Five live reads and one proposed contract:
+ * Seven live reads:
  *
  * - `operator.context.v1`, `operator.overview.v1`, `operator.platform.health.v1`
  *   and `operator.trace-list.v1` are read live through the shell's composables;
  * - `operator.agents.v1` is read for the Agent column join, because a trace row
  *   carries an agent id and no name;
- * - the two charts need bucketed run and latency series, which no contract
- *   serves. They go through the seam as the proposed timeseries contract and are
- *   labelled wherever they appear; the panels name `operator.timeseries.read`.
+ * - both charts read `operator.timeseries.read.v1` live through the seam
+ *   (`metric=runs` and `metric=latency`). A failed read renders the panel's own
+ *   refusal; neither falls back to a fixture.
+ *
+ * `Runs`, `Error rate` and `p95 latency` are derived from those same two series,
+ * so the figures above a chart describe the window the chart plots. When a
+ * series did not resolve the three fall back to what this page read, and their
+ * labels say which: `rows on page`, or `matched` when the list reported a
+ * matched total.
  *
  * Every other figure is a field a read returned or a statistic of the rows this
  * page read, scoped in words. A failed read renders its own state: no figure is
@@ -68,6 +76,14 @@ const health = computed(() => healthState.data.value ?? (demoActive.value ? DEMO
 const traces = computed(() => tracesState.data.value ?? (demoActive.value ? DEMO_TRACE_LIST : null))
 const context = computed(() => contextState.data.value ?? (demoActive.value ? DEMO_CONTEXT : null))
 const agents = computed(() => agentsState.data.value?.data ?? [])
+
+/**
+ * Both charts, and the three figures above them, read one window each through
+ * the seam. They are declared before `kpis` so the figures can be derived from
+ * the very series the charts plot.
+ */
+const series = useLiveRunSeries({ cacheKey: "overview-runs-series", surfaceKey: "overview" })
+const latencySeries = useLiveLatencySeries({ cacheKey: "overview-latency-series", surfaceKey: "overview" })
 
 /** Demo fixtures only fill a gap the live read left; a production build never enables them. */
 const demoActive = computed(
@@ -154,7 +170,13 @@ const verdictTone = computed(() => {
 })
 
 const kpis = computed(() =>
-  overviewKpis({ overview: overview.value, health: health.value, traces: traces.value, series: series.data }),
+  overviewKpis({
+    overview: overview.value,
+    health: health.value,
+    traces: traces.value,
+    series: series.series,
+    latencySeries: latencySeries.series,
+  }),
 )
 
 const SPARK_TONE = {
@@ -165,12 +187,9 @@ const SPARK_TONE = {
   "ingestion-lag": "warn",
   "active-users": "neutral",
 } as const
-const latency = computed(() => overviewLatency(traces.value))
 const captureBands = computed(() => overviewCaptureBands(traces.value))
 const runRows = computed(() => overviewRunRows(traces.value, agents.value))
 const runCount = computed(() => traces.value?.returned_count ?? 0)
-
-const series = useProposedRunSeries({ cacheKey: "overview-runs-series", surfaceKey: "overview" })
 
 const sources = computed(() =>
   buildOverviewSources({
@@ -217,6 +236,22 @@ const windowLabel = computed(() =>
     : "No run window was read.",
 )
 
+/**
+ * What the About disclosure says the charts cover.
+ *
+ * The page asks for the last 24 hours, but the claim follows the window the
+ * response reported, so a shorter retention or a different request cannot leave
+ * "24 h" standing in the disclosure.
+ */
+const rangeText = computed(() => {
+  const runs = series.series
+  if (!runs) return "one read per load · no chart window was read"
+  const coverage = seriesCoverage(runs)
+  return coverage
+    ? `one read per load · charts over the covered ${coverage.covered} of the ${coverage.window} window; earlier buckets are before retention`
+    : `one read per load · charts over the last ${seriesSpanLabel(runs)}`
+})
+
 /** What the About popover says the page is resting on. */
 const headerVerdict = computed(() => {
   if (demoActive.value) {
@@ -228,12 +263,21 @@ const headerVerdict = computed(() => {
 })
 
 const coverageText = computed(
-  () => (demoActive.value ? "illustrative fixture read" : "5 live reads · 2 panels on the proposed timeseries contract"),
+  () => (demoActive.value ? "illustrative fixture read" : "7 live reads"),
 )
 
 function refreshAll(): void {
   refreshing.value = true
-  void Promise.allSettled([contextState.refresh(), overviewState.refresh(), healthState.refresh(), tracesState.refresh(), agentsState.refresh()])
+  /* The series are re-read with the rest: a refreshed KPI row over a stale chart is the same disagreement. */
+  void Promise.allSettled([
+    contextState.refresh(),
+    overviewState.refresh(),
+    healthState.refresh(),
+    tracesState.refresh(),
+    agentsState.refresh(),
+    series.refresh(),
+    latencySeries.refresh(),
+  ])
     .then(() => {
       nowMs.value = Date.now()
     })
@@ -273,7 +317,7 @@ const shortcutGroups = [
       :scope="scopeText"
       :contract="OVERVIEW_CONTRACT"
       :verdict="headerVerdict"
-      range="one read per load · no window aggregate"
+      :range="rangeText"
       :coverage="coverageText"
       :notes="OVERVIEW_NOTES"
     >
@@ -315,13 +359,10 @@ const shortcutGroups = [
           :value="kpi.value"
           :delta="kpi.delta ?? undefined"
         >
-          <template v-if="kpi.spark.length > 1" #marker>
-            <IxProposedChip subject="series" />
-          </template>
           <template v-if="kpi.spark.length > 1" #spark>
             <IxSpark
               :values="kpi.spark"
-              :label="`${kpi.label} per bucket, as the proposed timeseries reports it`"
+              :label="`${kpi.label} per bucket, from the timeseries`"
               :width="84"
               :height="22"
               :tone="SPARK_TONE[kpi.id]"
@@ -332,8 +373,8 @@ const shortcutGroups = [
     </div>
 
     <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[1.85fr_1.3fr_1fr]">
-      <OverviewRunsErrorsPanel :series="series.data" />
-      <OverviewLatencyPanel :latency="latency" :traces="traces" />
+      <OverviewRunsErrorsPanel :series="series.series" :pending="series.pending" :reason="series.reason" />
+      <OverviewLatencyPanel :series="latencySeries.series" :pending="latencySeries.pending" :reason="latencySeries.reason" />
       <OverviewChangePanel />
     </section>
 

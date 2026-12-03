@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest"
 
 import { V2_FIXTURE_CONTRACTS, V2_FIXTURE_FILES } from "../app/lib/preview-fixtures"
 import { fixtures } from "../app/lib/v2-fixtures"
+import { parseAuditLogFixture } from "../app/lib/audit-content"
 import {
-  ProposedAuditEntry,
+  ProposedAuditLogRow,
   ProposedContentModeState,
   ProposedConversation,
   ProposedCost,
@@ -16,8 +17,6 @@ import {
   ProposedMemoryLineage,
   ProposedRetrieval,
   ProposedTimeRangeState,
-  ProposedTimeseries,
-  ProposedTracePayload,
 } from "../app/lib/v2-contracts"
 
 const root = path.resolve(import.meta.dirname, "..")
@@ -73,8 +72,6 @@ describe("v2 fixtures conform to their proposed contracts", () => {
     ["cost", ProposedCost, fixtures.cost],
     ["directive body", ProposedDirectiveBody, fixtures.directiveBody],
     ["directive diff", ProposedDirectiveDiff, fixtures.directiveDiff],
-    ["trace payload", ProposedTracePayload, fixtures.tracePayload],
-    ["timeseries", ProposedTimeseries, fixtures.sessionsTimeseries],
   ]
 
   it.each(cases)("parses %s", (_name, schema, value) => {
@@ -88,8 +85,16 @@ describe("v2 fixtures conform to their proposed contracts", () => {
     for (const retrieval of fixtures.retrievals) {
       expect(ProposedRetrieval.parse(retrieval)).toEqual(retrieval)
     }
+  })
+
+  it("parses both audit fixtures against the one canonical audit contract", () => {
     for (const entry of fixtures.auditEntries) {
-      expect(ProposedAuditEntry.parse(entry)).toEqual(entry)
+      expect(ProposedAuditLogRow.parse(entry)).toEqual(entry)
+    }
+    const preview = parseAuditLogFixture()
+    expect(preview.entries.length).toBeGreaterThan(0)
+    for (const entry of preview.entries) {
+      expect(ProposedAuditLogRow.parse(entry)).toEqual(entry)
     }
   })
 
@@ -112,7 +117,6 @@ describe("v2 fixture hygiene", () => {
     expect(fixtures.conversation.agent_id).toBe("agt_support_concierge")
     expect(fixtures.conversation.session_id.startsWith("7c3f9e21")).toBe(true)
     expect(fixtures.memoryContent.memory_id).toBe("mem_d2f79fa2")
-    expect(fixtures.tracePayload.run_id).toBe("run_77b031")
   })
 
   it("keeps the org default honest while showing the design's capture override", () => {

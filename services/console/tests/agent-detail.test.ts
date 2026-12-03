@@ -23,6 +23,9 @@ import {
   proposedConfigurationMismatch,
   proposedDirectiveMismatch,
   AGENT_DIRECTIVE_FIXTURE,
+  ProposedAgentActivitySchema,
+  ProposedAgentConfigurationSchema,
+  ProposedAgentDirectiveSchema,
 } from "../app/lib/agent-content"
 import { OperatorAgentSchema, OperatorDirectiveDetailSchema } from "../shared/operator/contracts"
 
@@ -207,5 +210,13 @@ describe("capture policy", () => {
   it("labels the two modes with the contract's own words", () => {
     expect(captureModeLabel("metadata_only")).toBe("metadata_only")
     expect(captureModeLabel("full_content")).toBe("full_content")
+  })
+})
+
+describe("proposed agent fixtures", () => {
+  it("parse against their zod schemas so drift fails here, not in a view", () => {
+    expect(ProposedAgentActivitySchema.parse(AGENT_ACTIVITY_FIXTURE)).toEqual(AGENT_ACTIVITY_FIXTURE)
+    expect(ProposedAgentDirectiveSchema.parse(AGENT_DIRECTIVE_FIXTURE)).toEqual(AGENT_DIRECTIVE_FIXTURE)
+    expect(ProposedAgentConfigurationSchema.parse(AGENT_CONFIGURATION_FIXTURE)).toEqual(AGENT_CONFIGURATION_FIXTURE)
   })
 })

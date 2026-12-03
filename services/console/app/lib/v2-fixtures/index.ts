@@ -3,8 +3,6 @@ import { contentModeStateFixture, costFixture, timeRangeStateFixture } from "./c
 import { conversationFixture } from "./conversation"
 import { directiveBodyFixture, directiveDiffFixture } from "./directive"
 import { memoryContentFixture, memoryEventsFixture, memoryLineageFixture, retrievalListFixture } from "./memory"
-import { sessionsTimeseriesFixture } from "./timeseries"
-import { tracePayloadFixture } from "./trace"
 
 /**
  * Labelled fixtures for the proposed v2 contracts.
@@ -26,8 +24,6 @@ export const fixtures = {
   retrievals: retrievalListFixture,
   directiveBody: directiveBodyFixture,
   directiveDiff: directiveDiffFixture,
-  tracePayload: tracePayloadFixture,
-  sessionsTimeseries: sessionsTimeseriesFixture,
   contentModeState: contentModeStateFixture,
   timeRangeState: timeRangeStateFixture,
   cost: costFixture,
@@ -47,7 +43,5 @@ export {
   memoryEventsFixture,
   memoryLineageFixture,
   retrievalListFixture,
-  sessionsTimeseriesFixture,
   timeRangeStateFixture,
-  tracePayloadFixture,
 }

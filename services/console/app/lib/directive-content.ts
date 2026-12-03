@@ -182,21 +182,3 @@ export function directiveDiffLines(diff: ProposedDirectiveDiff): DirectiveDiffVi
 export function proposedDiffTitle(diff: ProposedDirectiveDiff): string {
   return `${diff.from_version} → ${diff.to_version}`
 }
-
-/**
- * Added and removed counts, counted from the lines that are rendered.
- *
- * The proposed contract also carries `added`/`removed` counters; the fixture's
- * counters disagree with its own line list (two added lines, one counter), and a
- * panel that printed "+1" above two `+` lines would be lying about what it shows.
- * Counting the lines is exact by construction.
- */
-export function directiveDiffCounts(diff: ProposedDirectiveDiff): { added: number; removed: number } {
-  let added = 0
-  let removed = 0
-  for (const line of diff.lines) {
-    if (line.kind === "added") added += 1
-    if (line.kind === "removed") removed += 1
-  }
-  return { added, removed }
-}

@@ -20,6 +20,7 @@ const OPERATOR_PATHS = {
   events: "/v1/operator/events/stream",
   traces: "/v1/operator/traces",
   traceDetail: "/v1/operator/traces/",
+  timeseries: "/v1/operator/timeseries",
   runDetail: "/v1/operator/traces/runs/",
   agents: "/v1/operator/agents",
   agentDetail: "/v1/operator/agents/",

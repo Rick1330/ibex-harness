@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest"
 import {
   DIRECTIVE_CONTENT_CONTRACT,
   directiveCoverage,
-  directiveDiffCounts,
   directiveDiffLines,
   proposedDiffTitle,
   proposedDirectiveMismatch,
@@ -69,10 +68,12 @@ describe("proposed directive contract", () => {
   it("parses the fixture against the proposed schema", () => {
     expect(body.text_captured).toBe(true)
     expect(diff.to_version).toBe("v14")
-    // The panel counts the lines it renders: the contract's own counters disagree
-    // with this fixture's line list, and the rendered text is what a reader sees.
-    expect(diff.added).toBe(1)
-    expect(directiveDiffCounts(diff)).toEqual({ added: 2, removed: 1 })
+    // The fixture's own counters must match the lines it renders, so no caller
+    // has to recompute them and disagree with the printed figure.
+    const addedLines = diff.lines.filter((line) => line.kind === "added").length
+    const removedLines = diff.lines.filter((line) => line.kind === "removed").length
+    expect(diff.added).toBe(addedLines)
+    expect(diff.removed).toBe(removedLines)
     expect(proposedDiffTitle(diff)).toBe("v13 → v14")
   })
 

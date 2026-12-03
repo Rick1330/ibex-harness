@@ -34,6 +34,7 @@ import {
   groupSessionRows,
   latencyFacet,
   liveAfterQuery,
+  refreshSessionListReads,
   savedViewById,
   searchTextOf,
   SESSION_SAVED_VIEWS,
@@ -54,9 +55,8 @@ import {
   contentBySession,
   presetWindow,
   rangeLabel,
-  sessionSeries,
+  useLiveSessionSeries,
   useProposedConversation,
-  useProposedTimeseries,
 } from "@/lib/session-content"
 import { describeSessionReadFailure, failureMeta, sessionAuthStatus, type SessionReadFailure } from "@/lib/session-read"
 import { createReadFailureRecorder } from "@/lib/read-failure"
@@ -72,8 +72,10 @@ import type { PublicOperatorSessionRecordPage } from "~~/shared/operator/public"
  *   surface: a failed read renders the error verdict and **no rows**, so nothing
  *   downstream can fall back to a fixture.
  * - the agents page, for the Agent column join (the API has no agents-by-id read).
- * - the proposed conversation and timeseries contracts through the seam, marked
- *   "Proposed contract" wherever they are shown.
+ * - the proposed conversation contract through the seam, marked "Proposed
+ *   contract" wherever it is shown.
+ * - the live `operator.timeseries.read.v1` session series through the seam; a
+ *   failed read renders the panel's refusal, never a fixture.
  *
  * State: the page owns the URL (`pages/sessions/index.vue`); this view emits a new
  * `SessionsViewState` for every edit. Request-scoped fields reset the cursor;
@@ -157,7 +159,15 @@ const contentChip = computed(() => {
 })
 
 const conversation = useProposedConversation()
-const timeseries = useProposedTimeseries()
+const sessionSeriesRead = useLiveSessionSeries({
+  cacheKey: "sessions-timeseries",
+  // Explicit bounds come from a chart brush. A preset only filters this page's
+  // rows, so it does not narrow the chart; the default window is the last 24h.
+  window: () => {
+    const { from, to } = props.state.query.range
+    return from && to ? { from, to } : null
+  },
+})
 const contentBySessionId = computed(() => contentBySession(conversation.data))
 
 const built = computed(() =>
@@ -304,7 +314,14 @@ const latestActivity = computed(() => {
   const times = allRows.value.map((row) => Date.parse(row.activityAt)).filter((value) => Number.isFinite(value))
   return times.length === 0 ? null : new Date(Math.max(...times)).toISOString()
 })
-const series = computed(() => sessionSeries(timeseries.data))
+const series = computed(() => sessionSeriesRead.series)
+
+// The chart's window follows the URL range when both bounds are set. A preset
+// only filters this page's rows, so it does not narrow the chart.
+watch(
+  () => [props.state.query.range.from, props.state.query.range.to],
+  () => void sessionSeriesRead.refresh(),
+)
 
 /* Actions ---------------------------------------------------------------- */
 
@@ -481,7 +498,7 @@ function onTableSelect(id: string): void {
 }
 
 function refresh(): void {
-  void Promise.all([sessions.refresh(), agentsState.refresh()]).catch(() => undefined)
+  void refreshSessionListReads({ sessions, agents: agentsState, series: sessionSeriesRead })
 }
 
 const presetOptions = [
@@ -576,7 +593,6 @@ function copyRequestId(): void {
 
       <IxPanel v-if="!unavailable" title="Sessions over time" sub="drag to set the time range" flush>
         <template #actions>
-          <IxChip mono dashed>Proposed contract</IxChip>
           <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
             <span class="sr-only">Time range</span>
             <select
@@ -594,10 +610,18 @@ function copyRequestId(): void {
 
         <div class="flex flex-col gap-3 px-4 py-3">
           <SessionOverTimeChart
+            v-if="series"
             :series="series"
             :from="state.query.range.from"
             :to="state.query.range.to"
             @brush="onBrush"
+          />
+          <p v-else-if="sessionSeriesRead.pending" class="text-xs text-fg-3">Reading the sessions series…</p>
+          <IxVerdict
+            v-else
+            tone="unavailable"
+            title="Could not read sessions over time"
+            :body="sessionSeriesRead.reason ?? undefined"
           />
         </div>
       </IxPanel>

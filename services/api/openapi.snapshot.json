@@ -3043,6 +3043,183 @@
         "title": "OperatorSessionTurn",
         "type": "object"
       },
+      "OperatorTimeseriesPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "n": {
+            "minimum": 0.0,
+            "title": "N",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "at",
+          "value",
+          "n",
+          "complete"
+        ],
+        "title": "OperatorTimeseriesPoint",
+        "type": "object"
+      },
+      "OperatorTimeseriesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "bucket": {
+            "enum": [
+              "15m",
+              "1h",
+              "6h",
+              "1d"
+            ],
+            "title": "Bucket",
+            "type": "string"
+          },
+          "from": {
+            "format": "date-time",
+            "title": "From",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "runs",
+              "latency",
+              "sessions"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "sample_reason": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Reason"
+          },
+          "sampled": {
+            "title": "Sampled",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": "operator.timeseries.read.v1",
+            "default": "operator.timeseries.read.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorTimeseriesSeries"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Series",
+            "type": "array"
+          },
+          "to": {
+            "format": "date-time",
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "bucket",
+          "sampled",
+          "from",
+          "to",
+          "observed_at",
+          "series"
+        ],
+        "title": "OperatorTimeseriesResponse",
+        "type": "object"
+      },
+      "OperatorTimeseriesSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "bucket": {
+            "enum": [
+              "15m",
+              "1h",
+              "6h",
+              "1d"
+            ],
+            "title": "Bucket",
+            "type": "string"
+          },
+          "covers_from": {
+            "format": "date-time",
+            "title": "Covers From",
+            "type": "string"
+          },
+          "key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorTimeseriesPoint"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "unit": {
+            "enum": [
+              "runs",
+              "ms",
+              "count"
+            ],
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "unit",
+          "bucket",
+          "covers_from",
+          "points"
+        ],
+        "title": "OperatorTimeseriesSeries",
+        "type": "object"
+      },
       "OperatorTraceAssemblyMetrics": {
         "additionalProperties": false,
         "properties": {
@@ -6922,6 +7099,109 @@
         "summary": "Operator Session Detail",
         "tags": [
           "operator-sessions"
+        ]
+      }
+    },
+    "/v1/operator/timeseries": {
+      "get": {
+        "operationId": "operator_timeseries_v1_operator_timeseries_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "metric",
+            "required": true,
+            "schema": {
+              "enum": [
+                "runs",
+                "latency",
+                "sessions"
+              ],
+              "title": "Metric",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "15m",
+                    "1h",
+                    "6h",
+                    "1d"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Bucket"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorTimeseriesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Operator Timeseries",
+        "tags": [
+          "operator-timeseries"
         ]
       }
     },

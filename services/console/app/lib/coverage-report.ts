@@ -82,10 +82,11 @@ export const COVERAGE_CONTRACT_ROWS: readonly CoverageContractRow[] = [
     surface: "platform",
   },
   {
-    contract: "operator.timeseries.read",
-    state: "not-served",
-    usedBy: "Charts in this design use sampled series until it exists",
-    registry: "design",
+    contract: "operator.timeseries.read.v1",
+    state: "live",
+    usedBy: "Overview (runs, latency), Explore, Sessions",
+    registry: "registry",
+    surface: "overview",
   },
   { contract: "operator.sessions.messages", state: "not-served", usedBy: "Message content", registry: "design" },
   { contract: "operator.memories.content", state: "not-served", usedBy: "Memory text", registry: "design" },
@@ -192,13 +193,7 @@ export const COVERAGE_HOW_A_GAP_CLOSES = [
   { label: "3. Page marker disappears", value: "here updates" },
 ]
 
-export const COVERAGE_GAPS = [
-  {
-    label: "Charts",
-    reason: "this design uses sampled series; a timeseries contract is the biggest single unlock",
-    source: "operator.timeseries.read",
-  },
-]
+export const COVERAGE_GAPS: ReadonlyArray<{ label: string; reason: string; source: string }> = []
 
 /**
  * The surface definition `/coverage` renders on, resolved by key so the page

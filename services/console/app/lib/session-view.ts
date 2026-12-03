@@ -14,6 +14,7 @@ import {
   type QuerySort,
 } from "@/lib/query"
 import { formatGovernClock, formatGovernNumber, formatGovernShortDate } from "@/lib/govern-format"
+import { refreshReads, type ReadRefresher } from "@/lib/refresh-reads"
 import {
   formatSessionLatency,
   shortId,
@@ -903,4 +904,19 @@ export function countWithoutClause(
 ): number {
   const without = { ...state, clauses: state.clauses.filter((_, cursor) => cursor !== index) }
   return filterSessionRowsByQuery(rows, predicates, without).length
+}
+
+export type SessionListReads = {
+  sessions: ReadRefresher
+  agents: ReadRefresher
+  series: ReadRefresher
+}
+
+/**
+ * The Sessions index Re-read control: the session page, the agent-name join and
+ * the sessions-over-time series. The series is required so a refresh cannot
+ * leave the chart on an older window than the table it sits above.
+ */
+export function refreshSessionListReads(reads: SessionListReads): Promise<void> {
+  return refreshReads([reads.sessions, reads.agents, reads.series])
 }

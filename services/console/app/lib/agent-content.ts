@@ -1,3 +1,5 @@
+import { z } from "zod"
+
 import {
   resolveSurfaceResult,
   type SurfaceDataStatus,
@@ -32,93 +34,119 @@ export const AGENT_ACTIVITY_CONTRACT = "agent.activity.v1"
 export const AGENT_DIRECTIVE_CONTRACT = "agent.directive.v1"
 export const AGENT_CONFIGURATION_CONTRACT = "agent.configuration.v1"
 
-export type AgentMetricSeries = {
+export const AgentMetricSeriesSchema = z.object({
   /** 24 hourly points, oldest first. A sparkline, not a chart. */
-  sessions: number[]
-  errors: number[]
-  latency_ms: number[]
-}
+  sessions: z.array(z.number()),
+  errors: z.array(z.number()),
+  latency_ms: z.array(z.number()),
+})
+export type AgentMetricSeries = z.infer<typeof AgentMetricSeriesSchema>
 
-export type AgentActivityRow = {
-  sessions_24h: number
-  error_rate_pct: number
-  p95_ms: number
-  sessions_delta: string
-  error_delta: string
-  latency_delta: string
-  spark: AgentMetricSeries
-}
+export const AgentActivityRowSchema = z.object({
+  sessions_24h: z.number(),
+  error_rate_pct: z.number(),
+  p95_ms: z.number(),
+  sessions_delta: z.string(),
+  error_delta: z.string(),
+  latency_delta: z.string(),
+  spark: AgentMetricSeriesSchema,
+})
+export type AgentActivityRow = z.infer<typeof AgentActivityRowSchema>
 
-export type AgentAnnotation = {
-  at: string
-  kind: "directive" | "config"
-  label: string
-}
+export const AgentAnnotationSchema = z.object({
+  at: z.string(),
+  kind: z.enum(["directive", "config"]),
+  label: z.string(),
+})
+export type AgentAnnotation = z.infer<typeof AgentAnnotationSchema>
 
-export type AgentVersionSeries = { version: string; latency_ms: number[] }
+export const AgentVersionSeriesSchema = z.object({
+  version: z.string(),
+  latency_ms: z.array(z.number()),
+})
+export type AgentVersionSeries = z.infer<typeof AgentVersionSeriesSchema>
 
-export type AgentOutcomeRow = { label: string; from: string; to: string }
+export const AgentOutcomeRowSchema = z.object({
+  label: z.string(),
+  from: z.string(),
+  to: z.string(),
+})
+export type AgentOutcomeRow = z.infer<typeof AgentOutcomeRowSchema>
 
-export type ProposedAgentActivity = {
+export const ProposedAgentActivitySchema = z.object({
   /** The agent the detail fixtures describe. */
-  agent_slug: string
-  from: string
-  to: string
-  bucket_minutes: number
-  sessions: number[]
-  errors: number[]
-  annotations: AgentAnnotation[]
-  latency_by_version: AgentVersionSeries[]
-  latency_budget_ms: number
-  sessions_by_version: { version: string; sessions: number }[]
-  memory_writes: number[]
-  outcome_compare: AgentOutcomeRow[]
-  outcome_versions: { from: string; to: string }
-  needs_review: { quarantined: number; never_retrieved: number; merged_this_week: number }
-  org_24h: {
-    sessions: number
-    sessions_delta: string
-    tokens_label: string
-    tokens_delta: string
-    sessions_spark: number[]
-    tokens_spark: number[]
-  }
-  agents: Record<string, AgentActivityRow>
-}
+  agent_slug: z.string(),
+  from: z.string(),
+  to: z.string(),
+  bucket_minutes: z.number(),
+  sessions: z.array(z.number()),
+  errors: z.array(z.number()),
+  annotations: z.array(AgentAnnotationSchema),
+  latency_by_version: z.array(AgentVersionSeriesSchema),
+  latency_budget_ms: z.number(),
+  sessions_by_version: z.array(z.object({ version: z.string(), sessions: z.number() })),
+  memory_writes: z.array(z.number()),
+  outcome_compare: z.array(AgentOutcomeRowSchema),
+  outcome_versions: z.object({ from: z.string(), to: z.string() }),
+  needs_review: z.object({
+    quarantined: z.number(),
+    never_retrieved: z.number(),
+    merged_this_week: z.number(),
+  }),
+  org_24h: z.object({
+    sessions: z.number(),
+    sessions_delta: z.string(),
+    tokens_label: z.string(),
+    tokens_delta: z.string(),
+    sessions_spark: z.array(z.number()),
+    tokens_spark: z.array(z.number()),
+  }),
+  agents: z.record(z.string(), AgentActivityRowSchema),
+})
+export type ProposedAgentActivity = z.infer<typeof ProposedAgentActivitySchema>
 
-export type ProposedAgentDirective = {
-  directive_id: string
-  agent_slug: string
-  version: string
-  previous_version: string
-  text: string
-  text_captured: boolean
-  injection: "full" | "pinned" | "off"
-  promoted_at: string
-  source: "operator" | "agent" | "import"
-  diff: { kind: "same" | "added" | "removed"; text: string; left: number | null; right: number | null }[]
-  added: number
-  removed: number
-}
+export const ProposedAgentDirectiveSchema = z.object({
+  directive_id: z.string(),
+  agent_slug: z.string(),
+  version: z.string(),
+  previous_version: z.string(),
+  text: z.string(),
+  text_captured: z.boolean(),
+  injection: z.enum(["full", "pinned", "off"]),
+  promoted_at: z.string(),
+  source: z.enum(["operator", "agent", "import"]),
+  diff: z.array(
+    z.object({
+      kind: z.enum(["same", "added", "removed"]),
+      text: z.string(),
+      left: z.number().nullable(),
+      right: z.number().nullable(),
+    }),
+  ),
+  added: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+})
+export type ProposedAgentDirective = z.infer<typeof ProposedAgentDirectiveSchema>
 
-export type ProposedAgentConfiguration = {
-  agent_slug: string
-  temperature: string
-  max_output_tokens: string
-  fallback_model: string
-  extraction: string
-  categories: string
-  recall_budget: string
-  rerank_threshold: string
-  dedup_threshold: string
-  max_memories_per_turn: string
-  redaction: string
-  reveal: string
-  tool_allowlist: string
-  max_turns: string
-  idle_timeout: string
-  retention: string
-}
+export const ProposedAgentConfigurationSchema = z.object({
+  agent_slug: z.string(),
+  temperature: z.string(),
+  max_output_tokens: z.string(),
+  fallback_model: z.string(),
+  extraction: z.string(),
+  categories: z.string(),
+  recall_budget: z.string(),
+  rerank_threshold: z.string(),
+  dedup_threshold: z.string(),
+  max_memories_per_turn: z.string(),
+  redaction: z.string(),
+  reveal: z.string(),
+  tool_allowlist: z.string(),
+  max_turns: z.string(),
+  idle_timeout: z.string(),
+  retention: z.string(),
+})
+export type ProposedAgentConfiguration = z.infer<typeof ProposedAgentConfigurationSchema>
 
 const FROM = "2026-11-23T12:00:00Z"
 const TO = "2026-11-24T12:00:00Z"
