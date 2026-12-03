@@ -13,7 +13,6 @@ on:
       - edited
       - synchronize
       - reopened
-  workflow_dispatch:
 
 permissions:
   contents: read

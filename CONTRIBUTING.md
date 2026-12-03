@@ -161,7 +161,7 @@ Re-apply the policy after org migration or repo transfer:
 bash .github/scripts/configure-fork-pr-ci-policy.sh Rick1330/ibex-harness first_time_contributors_new_to_github
 ```
 
-`pull_request_target` workflows (`label-pr`, `semantic-pr-title`) run without approval; they use read-only base-branch context.
+`pull_request_target` workflows (`label-pr`) run without approval; they use read-only base-branch context. `semantic-pr-title` runs on `pull_request`, so on a first-time contributor's fork PR it waits for the same workflow approval as any other `pull_request` workflow, and its title failure is reported only after approval.
 
 ## PR labels (auto-labeler)
 
