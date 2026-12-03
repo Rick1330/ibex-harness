@@ -76,17 +76,26 @@ def dead_globs(rules: list[dict[str, str]], hits: list[int]) -> list[str]:
     return [rule["glob"] for rule, count in zip(rules, hits, strict=True) if count == 0]
 
 
+def _print_unmatched(unmatched: list[str], limit: int) -> None:
+    print(f"{len(unmatched)} tracked file(s) match no licence rule:", file=sys.stderr)
+    for path in unmatched[:limit]:
+        print(f"  {path}", file=sys.stderr)
+    remaining = len(unmatched) - limit
+    if remaining > 0:
+        print(f"  ... and {remaining} more", file=sys.stderr)
+
+
+def _print_dead(dead: list[str]) -> None:
+    print("licence rule(s) match no tracked file:", file=sys.stderr)
+    for glob in dead:
+        print(f"  {glob}", file=sys.stderr)
+
+
 def report(unmatched: list[str], dead: list[str], limit: int = 40) -> None:
     if unmatched:
-        print(f"{len(unmatched)} tracked file(s) match no licence rule:", file=sys.stderr)
-        for path in unmatched[:limit]:
-            print(f"  {path}", file=sys.stderr)
-        if len(unmatched) > limit:
-            print(f"  ... and {len(unmatched) - limit} more", file=sys.stderr)
+        _print_unmatched(unmatched, limit)
     if dead:
-        print("licence rule(s) match no tracked file:", file=sys.stderr)
-        for glob in dead:
-            print(f"  {glob}", file=sys.stderr)
+        _print_dead(dead)
 
 
 def summarise(rules: list[dict[str, str]], hits: list[int]) -> None:
