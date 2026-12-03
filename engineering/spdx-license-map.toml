@@ -313,8 +313,71 @@ glob = "**/uv.lock"
 license = "Apache-2.0"
 note = "generated dependency metadata"
 
-# Everything else is first-party work authored by the project.
+# First-party areas. There is deliberately no `**` catch-all: with one, every new file would
+# match something and the "uncovered file" failure could never fire. A file in an area nobody
+# has classified is exactly the case that must stop CI and be looked at.
 [[rule]]
-glob = "**"
+glob = ".github/**"
 license = "Apache-2.0"
-note = "first-party default"
+note = "CI workflows, scripts and actions"
+
+[[rule]]
+glob = ".claude/**"
+license = "Apache-2.0"
+note = "agent editor rules"
+
+[[rule]]
+glob = ".codescene/**"
+license = "Apache-2.0"
+note = "scanner configuration"
+
+[[rule]]
+glob = ".cursor/**"
+license = "Apache-2.0"
+note = "agent editor rules"
+
+[[rule]]
+glob = ".opencode/**"
+license = "Apache-2.0"
+note = "agent editor rules"
+
+[[rule]]
+glob = ".semgrep/**"
+license = "Apache-2.0"
+note = "SAST rules"
+
+[[rule]]
+glob = "benchmarks/**"
+license = "Apache-2.0"
+note = "benchmark harnesses and fixtures"
+
+[[rule]]
+glob = "engineering/**"
+license = "Apache-2.0"
+note = "engineering records, ADRs and guides"
+
+[[rule]]
+glob = "infra/**"
+license = "Apache-2.0"
+note = "deployment, migrations and scripts"
+
+[[rule]]
+glob = "packages/**"
+license = "Apache-2.0"
+note = "shared Go and Python packages"
+
+[[rule]]
+glob = "services/**"
+license = "Apache-2.0"
+note = "service source"
+
+[[rule]]
+glob = "site/**"
+license = "Apache-2.0"
+note = "public site"
+
+# Root-level files only (no path separator).
+[[rule]]
+glob = "*"
+license = "Apache-2.0"
+note = "repository root files"
