@@ -78,6 +78,11 @@ go:
 site:
   - 'site/**'
   - 'engineering/**'
+  # The site build copies these into /licenses, so a licence-only edit changes the deployed
+  # text. Without them run_site stayed false and visitors kept the previous licence until an
+  # unrelated change happened to trigger a deploy.
+  - 'LICENSE'
+  - 'NOTICE'
   - 'CHANGELOG.md'
   - 'package.json'
   - '.npmrc'
