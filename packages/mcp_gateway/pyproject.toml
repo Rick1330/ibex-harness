@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-gateway"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "Shared, transport-agnostic enforcement core for the read-only IBEX MCP operator gateway (GAP-009)"
 readme = "README.md"
 requires-python = ">=3.12"

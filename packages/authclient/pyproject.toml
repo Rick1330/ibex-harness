@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "authclient"
 version = "0.1.5"
+license = "Apache-2.0"
 description = "Shared AuthService.ValidateToken wire codec, trust gates, and dial client for Python services"
 readme = "README.md"
 requires-python = ">=3.12"

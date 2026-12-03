@@ -67,7 +67,7 @@ Align with [engineering/CODING_STANDARDS.md](engineering/CODING_STANDARDS.md) wh
 
 ## Developer Certificate of Origin (DCO)
 
-Every commit must include a **Signed-off-by** line asserting you have the right to contribute under the project license ([MIT](LICENSE)). This satisfies [Developer Certificate of Origin](https://developercertificate.org/) requirements (OpenSSF OSPS-LE-01.01).
+Every commit must include a **Signed-off-by** line asserting you have the right to contribute under the project license ([Apache-2.0](LICENSE)). This satisfies [Developer Certificate of Origin](https://developercertificate.org/) requirements (OpenSSF OSPS-LE-01.01).
 
 Add to each commit message:
 
@@ -78,6 +78,13 @@ Signed-off-by: Your Name <your.email@example.com>
 Use the same name and email as your Git author. For squash merges, ensure the final commit includes `Signed-off-by` (GitHub preserves it from the PR branch when present on commits).
 
 CI enforces sign-off on pull requests via the `repo-guards` job ([`.github/scripts/check-dco-signoff.sh`](.github/scripts/check-dco-signoff.sh)). Automation commits from `github-actions[bot]`, `dependabot[bot]`, and `ibex-harness-benchmark[bot]` are exempt. Release-please commits must include `Signed-off-by` via [`version-release.config.json`](version-release.config.json) `signoff`.
+
+**What the gate checks, and what it does not.** CI verifies that a `Signed-off-by` trailer is
+present on each non-bot commit in the pull request. It does not compare the sign-off identity
+to the commit author, and it inspects the branch commits rather than the squash commit GitHub
+creates, so a sign-off can be present on every branch commit and absent from the commit that
+lands on `main`. The second case has happened here once. Reviewers must open the squash commit
+and confirm the trailer before merging; the gate cannot do it for them.
 
 ### DCO FAQ
 

@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "apierror-py"
 version = "0.1.2"
+license = "Apache-2.0"
 description = "IBEX HTTP error envelope (Python) matching packages/apierror and API_DOCUMENTATION.md"
 readme = "README.md"
 requires-python = ">=3.12"

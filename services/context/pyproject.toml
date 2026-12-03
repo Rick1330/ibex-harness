@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ibex-context"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "IBEX Harness context assembly library (budget + retrieval + packer + formatter + gRPC — m3.5.C.1–C.6)"
 readme = "README.md"
 requires-python = ">=3.12"
