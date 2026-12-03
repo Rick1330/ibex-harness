@@ -68,7 +68,7 @@ class MainTest(unittest.TestCase):
             path.write_text("x")
 
         original = mod.tracked_files
-        mod.tracked_files = lambda _root: sorted(files)  # noqa: ARG005
+        mod.tracked_files = lambda _root: sorted(files)
         self.addCleanup(setattr, mod, "tracked_files", original)
 
         err = io.StringIO()
@@ -102,20 +102,20 @@ class MainTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             mod.load_rules(Path(self._write_empty()))
 
-    def test_rule_without_license_fails_closed(self) -> None:
+    def _map_file(self, text: str) -> str:
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as handle:
-            handle.write('[[rule]]\nglob = "**"\n')
+            handle.write(text)
             name = handle.name
         self.addCleanup(Path(name).unlink)
+        return name
+
+    def test_rule_without_license_fails_closed(self) -> None:
+        name = self._map_file('[[rule]]\nglob = "**"\n')
         with self.assertRaises(SystemExit):
             mod.load_rules(Path(name))
 
     def _write_empty(self) -> str:
-        handle = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
-        handle.write("version = 1\n")
-        handle.close()
-        self.addCleanup(Path(handle.name).unlink)
-        return handle.name
+        return self._map_file("version = 1\n")
 
 
 class RealMapTest(unittest.TestCase):
