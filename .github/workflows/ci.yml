@@ -248,6 +248,13 @@ jobs:
       # The notice inventory is generated, and a stale one is a wrong legal record. It lives
       # here rather than in go-mod-tidy because that job only runs when a Go path changes,
       # so a notices-only edit -- or a dependency bump outside go.mod -- would skip it.
+      #
+      # The toolchain is pinned to go.mod because the inventory is derived from the resolved
+      # module graph: the runner's preinstalled Go resolves a different set, which reads as
+      # generator drift and fails a tree that is correct.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
       - name: Verify THIRD-PARTY-NOTICES.md is current
         run: bash infra/scripts/generate-third-party-notices.sh --check
 
