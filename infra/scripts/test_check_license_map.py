@@ -118,7 +118,24 @@ class MainTest(unittest.TestCase):
         return self._map_file("version = 1\n")
 
 
+class RootOnlyTest(unittest.TestCase):
+    def test_root_rule_does_not_match_a_nested_path(self) -> None:
+        rule = {"glob": "*", "root_only": True, "license": "Apache-2.0"}
+        self.assertTrue(mod.rule_matches(rule, "README.md"))
+        self.assertFalse(
+            mod.rule_matches(rule, "unclassified/thing.py"),
+            "a root-only rule must not absorb an unclassified directory",
+        )
+
+
 class RealMapTest(unittest.TestCase):
+    def test_an_unclassified_directory_is_unmatched(self) -> None:
+        """The committed map must reject a path no rule classifies."""
+        rules = mod.load_rules(HERE.parents[1] / mod.MAP_RELATIVE)
+        hits, unmatched = mod.classify(["unclassified/thing.py"], rules)
+        self.assertEqual(unmatched, ["unclassified/thing.py"])
+        self.assertEqual(sum(hits), 0)
+
     def test_the_committed_map_covers_the_repository(self) -> None:
         """The repository's own map must pass, or the guard is decorative."""
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):

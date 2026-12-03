@@ -376,8 +376,10 @@ glob = "site/**"
 license = "Apache-2.0"
 note = "public site"
 
-# Root-level files only (no path separator).
+# Root-level files only. `root_only` is enforced by the checker because `fnmatch` would let
+# `*` match across `/`.
 [[rule]]
 glob = "*"
+root_only = true
 license = "Apache-2.0"
 note = "repository root files"
