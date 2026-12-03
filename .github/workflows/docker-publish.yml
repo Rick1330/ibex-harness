@@ -78,6 +78,14 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/docker-publish.yml'
+      # Every service Dockerfile copies the licence material into the image
+      # (`COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses ...`),
+      # so a licence-only change produces a different image. Without these entries the PR
+      # scan and the post-merge publish both stayed cold on exactly that change.
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'engineering/THIRD-PARTY-NOTICES.md'
+      - 'engineering/licenses/**'
   workflow_call:
     inputs:
       image_tag:

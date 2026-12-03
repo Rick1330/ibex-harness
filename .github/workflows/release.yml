@@ -91,6 +91,13 @@ jobs:
       - name: Stamp project licence into the SBOM
         run: |
           set -euo pipefail
+          # The workflow can be dispatched for any tag, including the MIT-era ones. Stamping
+          # Apache-2.0 onto a historical release would publish a false claim, so the tag's own
+          # LICENSE is the authority: no match, no stamp.
+          if ! git show "${RELEASE_TAG}:LICENSE" 2>/dev/null | head -3 | grep -q "Apache License"; then
+            echo "::notice tile=${RELEASE_TAG}::LICENSE at this tag is not Apache-2.0; SBOM left as generated"
+            exit 0
+          fi
           root_id="$(jq -r '[.relationships[] | select(.relationshipType=="DESCRIBES") | .relatedSpdxElement][0] // empty' sbom.spdx.json)"
           if [ -z "$root_id" ]; then
             echo "SBOM has no DESCRIBES relationship; cannot identify the project package"

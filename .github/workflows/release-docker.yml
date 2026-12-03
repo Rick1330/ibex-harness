@@ -441,26 +441,48 @@ jobs:
               rc=1
               continue
             fi
-            # The image SBOMs name the project package and the first-party wheels, but Syft
-            # cannot infer a licence for either, so every one of them ships as NOASSERTION --
-            # the field a consumer reads to learn the terms. Stamp the verified licence in
-            # before the asset is bound to the release, then assert it took effect.
-            jq '
-              def firstparty: (.name | test("^(ibex[-_].*|authclient$|apierror[-_]py)$"));
-              (.packages[] | select(firstparty) | .licenseDeclared)  = "Apache-2.0"
-              | (.packages[] | select(firstparty) | .licenseConcluded) = "Apache-2.0"
+            # The image SBOMs name the project package and the first-party distributions, but
+            # Syft cannot infer a licence for either, so every one of them ships as NOASSERTION
+            # -- the field a consumer reads to learn the terms. The Go images name their root
+            # package after the module or the registry reference, so the matcher covers the
+            # document root and the module path as well as the workspace wheels; matching only
+            # on `ibex-*` names silently skipped auth, proxy and relay and then failed the
+            # assertion on those images.
+            case "$service" in
+              # services/memory ships contributor-authored code retained under MIT.
+              memory) project_license="Apache-2.0 AND MIT" ;;
+              *) project_license="Apache-2.0" ;;
+            esac
+            jq --arg lic "$project_license" '
+              def firstparty:
+                (.SPDXID | startswith("SPDXRef-DocumentRoot"))
+                or (.name | startswith("github.com/Rick1330/ibex-harness"))
+                or (.name | test("^(ibex[-_]|authclient$|apierror[-_]py$)") | not | not);
+              (.packages[] | select((.SPDXID | startswith("SPDXRef-DocumentRoot"))
+                                    or (.name | startswith("github.com/Rick1330/ibex-harness"))
+                                    or (.name | test("^(ibex[-_].*|authclient|apierror[-_]py)$")))
+               | .licenseDeclared)  = $lic
+              | (.packages[] | select((.SPDXID | startswith("SPDXRef-DocumentRoot"))
+                                      or (.name | startswith("github.com/Rick1330/ibex-harness"))
+                                      or (.name | test("^(ibex[-_].*|authclient|apierror[-_]py)$")))
+                 | .licenseConcluded) = $lic
             ' "$sbom" >"${sbom}.tmp"
             mv "${sbom}.tmp" "$sbom"
-            if ! jq -e '
-              [.packages[] | select((.name | test("^(ibex[-_].*|authclient$|apierror[-_]py)$")))] as $fp
-              | ($fp | length) > 0
-              and ([$fp[] | .licenseConcluded == "Apache-2.0"] | all)
+            if ! jq -e --arg lic "$project_license" '
+              ([.packages[] | select(.SPDXID | startswith("SPDXRef-DocumentRoot"))]) as $root
+              | ($root | length) > 0
+              and ([$root[] | .licenseConcluded == $lic] | all)
+              and ([.packages[]
+                    | select((.name | startswith("github.com/Rick1330/ibex-harness"))
+                             or (.name | test("^(ibex[-_].*|authclient|apierror[-_]py)$")))
+                    | select(.licenseConcluded == "NOASSERTION")]
+                   | length == 0)
             ' "$sbom" >/dev/null; then
-              echo "::error::${sbom} still asserts NOASSERTION for a first-party package"
+              echo "::error::${sbom} does not state ${project_license} for its project packages"
               rc=1
               continue
             fi
-            echo "ok      ${sbom} ${digest} (first-party licence stamped)"
+            echo "ok      ${sbom} ${digest} (${project_license})"
           done < <(jq -r '.images | keys[]' release-manifest.json)
           if [[ "$rc" -ne 0 ]]; then
             exit 1
