@@ -12,7 +12,10 @@ path.
 from __future__ import annotations
 
 import fnmatch
-import subprocess
+import shutil
+
+# subprocess is used once below with a fixed argv, an absolute executable and no shell.
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -38,8 +41,14 @@ def is_excluded(path: str) -> bool:
 
 
 def tracked_files(root: Path) -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files", "-z"],
+    # The executable is resolved to an absolute path so the call cannot pick up a different
+    # `git` from PATH, and the argument vector is fixed: no shell, no interpolation, no input
+    # from the filesystem being checked.
+    git = shutil.which("git")
+    if git is None:
+        raise SystemExit("git not found; cannot enumerate tracked files")
+    out = subprocess.run(  # nosec B603
+        [git, "ls-files", "-z"],
         cwd=root,
         capture_output=True,
         check=True,
