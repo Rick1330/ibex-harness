@@ -46,6 +46,17 @@ fi
 # Load the module graph once and fail loudly. A previous version used `|| true`, so a broken
 # module graph produced an empty list and --write replaced the committed notices with "no
 # module carries a NOTICE file" while exiting successfully.
+# `go list -m` reports Dir only for modules that are present in the module cache. On a cold
+# runner every Dir is empty, so the inventory silently contained four modules instead of
+# twelve and the check called a correct tree drift. Download when the graph is cold.
+# Unconditional: `go list -m` reports Dir only for modules present in the cache, and a cold
+# runner otherwise yields an inventory of four modules where the tree has twelve. The command
+# is idempotent and near-instant when the cache is warm.
+(cd "$ROOT" && go mod download all) || {
+  printf 'go mod download failed; cannot read module notice files\n' >&2
+  exit 1
+}
+
 # `.Main` is excluded explicitly: the project is not a third-party dependency, and the main
 # module resolves to the checkout root, whose NOTICE is this very file.
 modules="$(cd "$ROOT" && go list -m -f '{{if not .Main}}{{.Path}}	{{.Version}}	{{.Dir}}{{end}}' all)" || {
