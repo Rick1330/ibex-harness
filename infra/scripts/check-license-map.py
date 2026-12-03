@@ -59,13 +59,25 @@ def load_rules(map_path: Path) -> list[dict[str, str]]:
     return rules
 
 
+def rule_matches(rule: dict[str, str], path: str) -> bool:
+    """A rule matches by glob, and a `root_only` rule only against paths with no separator.
+
+    `fnmatch` lets `*` cross `/`, so a glob alone cannot express "repository root files";
+    without this, a catch-all-shaped rule would match every unclassified path and the
+    uncovered-file failure could never fire.
+    """
+    if rule.get("root_only") and "/" in path:
+        return False
+    return fnmatch.fnmatchcase(path, rule["glob"])
+
+
 def classify(paths: list[str], rules: list[dict[str, str]]) -> tuple[list[int], list[str]]:
     """Return per-rule match counts and the paths no rule matched."""
     hits = [0] * len(rules)
     unmatched: list[str] = []
     for path in paths:
         for index, rule in enumerate(rules):
-            if fnmatch.fnmatchcase(path, rule["glob"]):
+            if rule_matches(rule, path):
                 hits[index] += 1
                 break
         else:
