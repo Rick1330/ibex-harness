@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-tool-descriptors"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "Shared, checkable record of a published MCP tool surface for the IBEX MCP services (W5.5 / P0-14)"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -67,7 +67,7 @@ Align with [engineering/CODING_STANDARDS.md](engineering/CODING_STANDARDS.md) wh
 
 ## Developer Certificate of Origin (DCO)
 
-Every commit must include a **Signed-off-by** line asserting you have the right to contribute under the project license ([MIT](LICENSE)). This satisfies [Developer Certificate of Origin](https://developercertificate.org/) requirements (OpenSSF OSPS-LE-01.01).
+Every commit must include a **Signed-off-by** line asserting you have the right to contribute under the project license ([Apache-2.0](LICENSE)). This satisfies [Developer Certificate of Origin](https://developercertificate.org/) requirements (OpenSSF OSPS-LE-01.01).
 
 Add to each commit message:
 
@@ -78,6 +78,14 @@ Signed-off-by: Your Name <your.email@example.com>
 Use the same name and email as your Git author. For squash merges, ensure the final commit includes `Signed-off-by` (GitHub preserves it from the PR branch when present on commits).
 
 CI enforces sign-off on pull requests via the `repo-guards` job ([`.github/scripts/check-dco-signoff.sh`](.github/scripts/check-dco-signoff.sh)). Automation commits from `github-actions[bot]`, `dependabot[bot]`, and `ibex-harness-benchmark[bot]` are exempt. Release-please commits must include `Signed-off-by` via [`version-release.config.json`](version-release.config.json) `signoff`.
+
+**What the gate checks, and what it does not.** CI verifies that a `Signed-off-by` trailer is
+present on each non-bot commit in the pull request. It does not compare the sign-off identity
+to the commit author, and it inspects the branch commits rather than the squash commit GitHub
+creates, so a sign-off can be present on every branch commit and absent from the commit that
+lands on `main`. The second case has happened here once. Reviewers must read the commit message GitHub will use -- the
+merge box's squash-message field, which is editable before the merge -- and confirm the
+trailer is there; the gate cannot see it for them.
 
 ### DCO FAQ
 
@@ -161,7 +169,7 @@ Re-apply the policy after org migration or repo transfer:
 bash .github/scripts/configure-fork-pr-ci-policy.sh Rick1330/ibex-harness first_time_contributors_new_to_github
 ```
 
-`pull_request_target` workflows (`label-pr`, `semantic-pr-title`) run without approval; they use read-only base-branch context.
+`pull_request_target` workflows (`label-pr`) run without approval; they use read-only base-branch context. `semantic-pr-title` runs on `pull_request`, so on a first-time contributor's fork PR it waits for the same workflow approval as any other `pull_request` workflow, and its title failure is reported only after approval.
 
 ## PR labels (auto-labeler)
 

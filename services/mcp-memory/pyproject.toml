@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ibex-mcp-memory"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "IBEX Harness MCP memory resource server (G6.M1 skeleton — stub tools)"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -233,6 +233,31 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/validate-action-pins.sh
 
+      # The licence boundary has to be machine-readable, but a per-file header sweep touches
+      # every source file and collides with every open branch. The map is the same boundary
+      # expressed once, and this guard fails when a tracked file is not covered by it or when
+      # a rule stops matching anything.
+      - name: SPDX licence map is complete
+        run: python3 infra/scripts/check-license-map.py
+
+      # The map decides whether CI passes on a licensing boundary, so it carries its own
+      # regression tests: an uncovered file, a dead rule, and a map with no rules must all fail.
+      - name: SPDX licence map regression tests
+        run: python3 infra/scripts/test_check_license_map.py
+
+      # The notice inventory is generated, and a stale one is a wrong legal record. It lives
+      # here rather than in go-mod-tidy because that job only runs when a Go path changes,
+      # so a notices-only edit -- or a dependency bump outside go.mod -- would skip it.
+      #
+      # The toolchain is pinned to go.mod because the inventory is derived from the resolved
+      # module graph: the runner's preinstalled Go resolves a different set, which reads as
+      # generator drift and fails a tree that is correct.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Verify THIRD-PARTY-NOTICES.md is current
+        run: bash infra/scripts/generate-third-party-notices.sh --check
+
       - name: Require DCO Signed-off-by on PR commits
         if: github.event_name == 'pull_request'
         env:
@@ -363,6 +388,7 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code go.mod go.sum
+
 
   capability-catalog-freshness:
     name: capability-catalog-freshness

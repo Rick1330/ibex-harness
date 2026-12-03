@@ -1,0 +1,52 @@
+IBEX Harness
+Copyright 2026 IBEX Harness contributors
+
+This product includes software developed at IBEX Harness
+(<https://github.com/Rick1330/ibex-harness>).
+
+--------------------------------------------------------------------------------
+Licence
+--------------------------------------------------------------------------------
+
+Releases tagged before 2026-12-03 were published under the MIT License.
+Those tags, and the source archives GitHub generates from them, remain under
+MIT. They are not retroactively relicensed.
+
+From 2026-12-03 onward, first-party source is licensed under the Apache
+License, Version 2.0 (see LICENSE), except for the contributor-retained
+portions below. A release whose tag predates that date remains MIT.
+
+--------------------------------------------------------------------------------
+Contributor-retained portions (MIT)
+--------------------------------------------------------------------------------
+
+The following contributors' work remains available under the MIT License,
+reproduced in the MIT text shipped beside this file. It is not relicensed.
+
+  Copyright (c) 2026 Abinaya DS
+  Copyright (c) 2026 Peter Z
+  Copyright (c) 2026 Muhammad Ibnu Fauzi
+
+Wholly contributor-authored files are MIT in full. Mixed-origin files carry
+both licences: Apache-2.0 for the project's own expression, and MIT for the
+retained portions. The exact file list is machine-readable in the repository's
+engineering/spdx-license-map.toml. It was derived from `git blame` at the cut
+commit, not from memory, and infra/scripts/check-license-map.py fails if any
+tracked file is left unclassified.
+
+No contributor signed a CLA, copyright assignment, or relicensing waiver. This
+split exists so that none is needed: the project grants Apache-2.0 for its own
+work and leaves every contributor's expression under the terms it was
+contributed under.
+
+Do not remove or rewrite this section. It is the record that distinguishes a
+forward-only grant from a retroactive relicence.
+
+--------------------------------------------------------------------------------
+Third-party components
+--------------------------------------------------------------------------------
+
+Third-party components are covered by their own licenses, not by the
+Apache-2.0 grant above. The shipped inventory, the required notices, and the
+components whose terms are not yet established are listed in
+THIRD-PARTY-NOTICES.md, shipped beside this file.

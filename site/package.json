@@ -1,12 +1,13 @@
 {
   "name": "site",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "version": "0.0.0",
   "scripts": {
     "dev": "node scripts/build-releases.mjs && nuxt dev",
-    "build": "node scripts/build-releases.mjs && nuxt build",
-    "generate": "node scripts/build-releases.mjs && nuxt generate",
+    "build": "node scripts/build-releases.mjs && node scripts/build-licenses.mjs && nuxt build",
+    "generate": "node scripts/build-releases.mjs && node scripts/build-licenses.mjs && nuxt generate",
     "typecheck": "node scripts/build-releases.mjs && nuxt typecheck",
     "releases": "node scripts/build-releases.mjs",
     "preview": "nuxt preview",

@@ -1,7 +1,13 @@
 name: Semantic PR Title
 
+# Triggered on `pull_request`, not `pull_request_target`. The action only reads the pull
+# request title, so it needs no repository write access and no secrets, and a read-only token
+# is enough even for a fork. `pull_request_target` was measured failing to start for every run
+# in this repository from 2026-12-03T03:26Z (`startup_failure`, zero jobs, no check run), while
+# the workflow file was unchanged and every repository setting was normal. Since
+# `semantic-pr-title` is a required context, that blocked every pull request.
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited

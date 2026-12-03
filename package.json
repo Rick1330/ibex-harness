@@ -1,6 +1,7 @@
 {
   "name": "ibex-harness",
   "private": true,
+  "license": "Apache-2.0",
   "packageManager": "pnpm@9.15.9",
   "scripts": {
     "site:dev": "turbo dev --filter=site",
@@ -27,7 +28,7 @@
       "@modelcontextprotocol/sdk": ">=1.31.0",
       "@hono/node-server": ">=2.1.6 <3",
       "body-parser": ">=2.4.0 <3",
-      "dompurify": ">=3.4.17",
+      "dompurify": ">=3.4.18",
       "esbuild": ">=0.28.1",
       "fast-uri": ">=3.1.9 <4",
       "fast-xml-parser": ">=5.12.1 <6",

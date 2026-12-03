@@ -2,6 +2,7 @@
   "name": "@ibex/console",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "IBEX Console: Nuxt 4 operator application with a server-only operator BFF, explicit live/preview status, and no fabricated tenant data.",
   "scripts": {

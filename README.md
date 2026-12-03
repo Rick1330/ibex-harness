@@ -39,7 +39,7 @@
   <a href="https://codecov.io/gh/Rick1330/ibex-harness"><img alt="codecov" src="https://codecov.io/gh/Rick1330/ibex-harness/graph/badge.svg"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/Rick1330/ibex-harness&platform=github.com"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/Rick1330/ibex-harness/badge"></a>
   <a href="https://www.bestpractices.dev/projects/13590"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/13590/badge"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a>
 </p>
 
 ## Why IBEX
@@ -215,4 +215,13 @@ Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md). Every co
 
 ## License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE), with a [NOTICE](NOTICE) that records the MIT era and the
+contributor-retained portions. Releases tagged before the cutover remain MIT and are not
+retroactively relicensed.
+
+Contributor-authored material stays under MIT — wholly contributor-authored files in full, and
+mixed-origin files as Apache-2.0 for the project's expression with the MIT terms retained for
+theirs. The exact boundary is machine-readable in
+[`engineering/spdx-license-map.toml`](engineering/spdx-license-map.toml) and enforced by
+`infra/scripts/check-license-map.py`. Third-party components keep their own terms — see
+[THIRD-PARTY-NOTICES.md](engineering/THIRD-PARTY-NOTICES.md).

@@ -220,4 +220,25 @@ Where the release is proposed, the absence travels as far as the PR and no furth
 
 ## License on releases
 
-Project-authored source for each tag remains under the repository [MIT LICENSE](../LICENSE). That statement does **not** relicense third-party components listed in release SBOMs, nor the contents of container images: those materials remain under their own licenses. Use `sbom.spdx.json` (and image metadata) for third-party license notices and package identity.
+Project-authored source for each tag **before the cutover tag** remains under the repository
+MIT LICENSE. From the cutover tag onward, project-authored source is licensed under
+Apache-2.0, with the MIT era recorded in [NOTICE](../NOTICE).
+
+Contributor-authored material is **not** relicensed. Wholly contributor-authored files remain
+MIT; mixed-origin files carry Apache-2.0 for the project's expression and MIT for the retained
+portions. The boundary is `engineering/spdx-license-map.toml`, enforced by
+`infra/scripts/check-license-map.py`, and recorded in [NOTICE](../NOTICE) with each
+contributor's copyright line and the MIT text in
+[`engineering/licenses/mit.txt`](licenses/mit.txt).
+
+Neither statement relicenses third-party components listed in release SBOMs, or the contents
+of container images: those materials remain under their own licenses. Use
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for the shipped inventory, and
+`sbom.spdx.json` for package identity.
+
+A tagged release older than the cutover is not retroactively relicensed. Publishing the same
+tag again, or rebuilding it, does not change its terms.
+
+`THIRD-PARTY-NOTICES.md` §9 is generated. Run
+`infra/scripts/generate-third-party-notices.sh --write` after any dependency change; CI runs
+the same script without `--write` and fails when the committed block is stale.

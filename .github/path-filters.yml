@@ -78,6 +78,11 @@ go:
 site:
   - 'site/**'
   - 'engineering/**'
+  # The site build copies these into /licenses, so a licence-only edit changes the deployed
+  # text. Without them run_site stayed false and visitors kept the previous licence until an
+  # unrelated change happened to trigger a deploy.
+  - 'LICENSE'
+  - 'NOTICE'
   - 'CHANGELOG.md'
   - 'package.json'
   - '.npmrc'
@@ -105,6 +110,15 @@ console:
   # toolchain; widening this filter costs one already-defined job and keeps the check
   # with the package that owns it.
   - 'engineering/architecture-v2/contracts/**'
+  # Every service Dockerfile copies the licence material into the image, so a change to it
+  # changes the image. Without these entries a licence-only PR built a different image while
+  # the filter that gates the build stayed cold -- the same defect class as the .dockerignore
+  # entry below.
+  - 'LICENSE'
+  - 'NOTICE'
+  - 'engineering/THIRD-PARTY-NOTICES.md'
+  - 'engineering/licenses/**'
+
 proto:
   - 'packages/proto/**'
 docker:
@@ -128,6 +142,15 @@ docker:
   # run_docker stayed false. The `v1` and `compose` filters carry the same entry for
   # the same reason.
   - '.dockerignore'
+  # Every service Dockerfile copies the licence material into the image, so a change to it
+  # changes the image. Without these entries a licence-only PR built a different image while
+  # the filter that gates the build stayed cold -- the same defect class as the .dockerignore
+  # entry below.
+  - 'LICENSE'
+  - 'NOTICE'
+  - 'engineering/THIRD-PARTY-NOTICES.md'
+  - 'engineering/licenses/**'
+
 workflows:
   - '.github/workflows/**'
   - '.github/actions/**'
@@ -228,6 +251,15 @@ v1:
   - 'infra/provider-capabilities/**'
   - 'engineering/architecture-v2/contracts/deprecations.json'
   - 'engineering/architecture-v2/contracts/rest-route-registry.json'
+  # Every service Dockerfile copies the licence material into the image, so a change to it
+  # changes the image. Without these entries a licence-only PR built a different image while
+  # the filter that gates the build stayed cold -- the same defect class as the .dockerignore
+  # entry below.
+  - 'LICENSE'
+  - 'NOTICE'
+  - 'engineering/THIRD-PARTY-NOTICES.md'
+  - 'engineering/licenses/**'
+
 # Heavy Postgres PgVectorStore integration (memory-integration job).
 memory:
   - 'services/memory/**'

@@ -54,6 +54,9 @@ RUN uv sync --python "$UV_PYTHON" --frozen --no-build --no-install-project --fin
 # Stage 3 — runtime image                                                      #
 # --------------------------------------------------------------------------- #
 FROM python@sha256:413041be39649714885528a06586416279db85744b6dcdf290af0ae557d782f6 AS runtime
+LABEL org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
+COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
