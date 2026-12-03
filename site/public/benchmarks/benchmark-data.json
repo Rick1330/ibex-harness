@@ -3,17 +3,17 @@
   "baseline_sha": "48ea560b8e757aa7114a84c103dacdbef8ee8d34",
   "runs": [
     {
-      "sha": "3af18f0f46b48b9d4eb30ff2a19b0405476c4a3f",
-      "short_sha": "3af18f0",
-      "timestamp": "2026-12-01T21:41:05.265209+00:00",
+      "sha": "c761c8ab688b03f3b7f46a73b7424195876152c0",
+      "short_sha": "c761c8a",
+      "timestamp": "2026-12-03T03:25:44.928477+00:00",
       "branch": "main",
       "pr_number": null,
-      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/46750871885",
+      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/47027119073",
       "status": "pass",
       "regression_vs_baseline_pct": null,
       "baseline_sha": "48ea560b8e757aa7114a84c103dacdbef8ee8d34",
       "profile": "fast",
-      "run_number": 2295,
+      "run_number": 2301,
       "go_version": "1.26.11",
       "runner_os": "Linux",
       "runner_cpu": "x86_64",
@@ -23,11 +23,11 @@
       "k6": {
         "vus": 100,
         "duration_s": 120.0,
-        "p50_ms": 0.446173,
-        "p95_ms": 0.835497,
-        "p99_ms": 1.377877,
-        "p999_ms": 2.1819948000000573,
-        "req_per_s": 2269.3630666638146,
+        "p50_ms": 0.500645,
+        "p95_ms": 1.0256145999999997,
+        "p99_ms": 1.448511,
+        "p999_ms": 2.5396421440000068,
+        "req_per_s": 2257.9788694211625,
         "error_rate": 0.0,
         "check_rate": 1.0,
         "throughput_series": [
@@ -37,162 +37,162 @@
           },
           {
             "t_s": 10.0,
-            "req_per_s": 1322.74
+            "req_per_s": 1316.11
           },
           {
             "t_s": 20.0,
-            "req_per_s": 2097.9
+            "req_per_s": 2087.38
           },
           {
             "t_s": 30.0,
-            "req_per_s": 1945.79
+            "req_per_s": 1936.03
           },
           {
             "t_s": 40.0,
-            "req_per_s": 2268.03
+            "req_per_s": 2256.65
           },
           {
             "t_s": 50.0,
-            "req_per_s": 2337.1
+            "req_per_s": 2325.38
           },
           {
             "t_s": 60.0,
-            "req_per_s": 1997.07
+            "req_per_s": 1987.05
           },
           {
             "t_s": 70.0,
-            "req_per_s": 2015.62
+            "req_per_s": 2005.51
           },
           {
             "t_s": 80.0,
-            "req_per_s": 2350.87
+            "req_per_s": 2339.08
           },
           {
             "t_s": 90.0,
-            "req_per_s": 2245.93
+            "req_per_s": 2234.66
           },
           {
             "t_s": 100.0,
-            "req_per_s": 1937.72
+            "req_per_s": 1928.0
           },
           {
             "t_s": 110.0,
-            "req_per_s": 2122.08
+            "req_per_s": 2111.44
           },
           {
             "t_s": 120.0,
-            "req_per_s": 2382.78
+            "req_per_s": 2370.83
           }
         ]
       },
       "stages": {
-        "auth_lru_p50_ms": 0.000204,
-        "auth_lru_p95_ms": 0.000315,
-        "auth_lru_p99_ms": 0.000371,
-        "auth_lru_p999_ms": 0.000501,
-        "auth_grpc_p50_ms": 8.7e-05,
-        "auth_grpc_p95_ms": 0.000135,
-        "auth_grpc_p99_ms": 0.000159,
-        "auth_grpc_p999_ms": 0.000215,
-        "rate_limit_p50_ms": 0.066676,
-        "rate_limit_p95_ms": 0.103045,
-        "rate_limit_p99_ms": 0.121229,
-        "rate_limit_p999_ms": 0.163659,
-        "directive_resolve_p50_ms": 0.024519,
-        "directive_resolve_p95_ms": 0.037893,
-        "directive_resolve_p99_ms": 0.04458,
-        "directive_resolve_p999_ms": 0.060183,
-        "prompt_inject_p50_ms": 2e-05,
-        "prompt_inject_p95_ms": 3.2e-05,
-        "prompt_inject_p99_ms": 3.7e-05,
-        "prompt_inject_p999_ms": 5e-05,
-        "total_overhead_p50_ms": 0.093605,
-        "total_overhead_p95_ms": 0.144661,
-        "total_overhead_p99_ms": 0.17019,
-        "total_overhead_p999_ms": 0.229757
+        "auth_lru_p50_ms": 0.000268,
+        "auth_lru_p95_ms": 0.000414,
+        "auth_lru_p99_ms": 0.000487,
+        "auth_lru_p999_ms": 0.000657,
+        "auth_grpc_p50_ms": 0.000115,
+        "auth_grpc_p95_ms": 0.000177,
+        "auth_grpc_p99_ms": 0.000209,
+        "auth_grpc_p999_ms": 0.000282,
+        "rate_limit_p50_ms": 0.09635,
+        "rate_limit_p95_ms": 0.148904,
+        "rate_limit_p99_ms": 0.175181,
+        "rate_limit_p999_ms": 0.236494,
+        "directive_resolve_p50_ms": 0.040049,
+        "directive_resolve_p95_ms": 0.061894,
+        "directive_resolve_p99_ms": 0.072816,
+        "directive_resolve_p999_ms": 0.098302,
+        "prompt_inject_p50_ms": 2.7e-05,
+        "prompt_inject_p95_ms": 4.1e-05,
+        "prompt_inject_p99_ms": 4.9e-05,
+        "prompt_inject_p999_ms": 6.6e-05,
+        "total_overhead_p50_ms": 0.140082,
+        "total_overhead_p95_ms": 0.21649,
+        "total_overhead_p99_ms": 0.254694,
+        "total_overhead_p999_ms": 0.343837
       },
       "metric_deltas": {},
       "go_benchmarks": {
         "BenchmarkStageAuth": {
-          "ns_per_op": 529.9,
+          "ns_per_op": 695.2,
           "allocs_per_op": 5.0,
           "bytes_per_op": 336.0,
           "samples": 5,
-          "ci_95_low": 503.405,
-          "ci_95_high": 556.395,
-          "geomean_ns": 529.9
+          "ci_95_low": 660.44,
+          "ci_95_high": 729.96,
+          "geomean_ns": 695.2
         },
         "BenchmarkStageRateLimit": {
-          "ns_per_op": 121229.0,
+          "ns_per_op": 175181.0,
           "allocs_per_op": 819.0,
-          "bytes_per_op": 196275.0,
+          "bytes_per_op": 196278.0,
           "samples": 5,
-          "ci_95_low": 115167.54999999999,
-          "ci_95_high": 127290.45000000001,
-          "geomean_ns": 121229.0
+          "ci_95_low": 166421.94999999998,
+          "ci_95_high": 183940.05000000002,
+          "geomean_ns": 175181.0
         },
         "BenchmarkStageDirectiveResolve": {
-          "ns_per_op": 44580.0,
+          "ns_per_op": 72816.0,
           "allocs_per_op": 37.0,
           "bytes_per_op": 1552.0,
           "samples": 5,
-          "ci_95_low": 42351.0,
-          "ci_95_high": 46809.0,
-          "geomean_ns": 44580.0
+          "ci_95_low": 69175.2,
+          "ci_95_high": 76456.8,
+          "geomean_ns": 72816.0
         },
         "BenchmarkStagePromptInject": {
-          "ns_per_op": 37.1,
+          "ns_per_op": 48.58,
           "allocs_per_op": 1.0,
           "bytes_per_op": 96.0,
           "samples": 5,
-          "ci_95_low": 35.245,
-          "ci_95_high": 38.955000000000005,
-          "geomean_ns": 37.1
+          "ci_95_low": 46.150999999999996,
+          "ci_95_high": 51.009,
+          "geomean_ns": 48.58
         },
         "BenchmarkProxyOverhead": {
-          "ns_per_op": 170190.0,
+          "ns_per_op": 254694.0,
           "allocs_per_op": 862.0,
-          "bytes_per_op": 198262.0,
+          "bytes_per_op": 198267.0,
           "samples": 5,
-          "ci_95_low": 161680.5,
-          "ci_95_high": 178699.5,
-          "geomean_ns": 170190.0
+          "ci_95_low": 241959.3,
+          "ci_95_high": 267428.7,
+          "geomean_ns": 254694.0
         },
         "BenchmarkProxyChatOverhead": {
-          "ns_per_op": 264877.0,
+          "ns_per_op": 381440.0,
           "allocs_per_op": 1104.0,
-          "bytes_per_op": 230587.0,
+          "bytes_per_op": 230585.0,
           "samples": 5,
-          "ci_95_low": 251633.15,
-          "ci_95_high": 278120.85000000003,
-          "geomean_ns": 264877.0
+          "ci_95_low": 362368.0,
+          "ci_95_high": 400512.0,
+          "geomean_ns": 381440.0
         },
         "BenchmarkProxyChatOverheadParallel": {
-          "ns_per_op": 117651.0,
+          "ns_per_op": 163186.0,
           "allocs_per_op": 1104.0,
-          "bytes_per_op": 230628.0,
+          "bytes_per_op": 230645.0,
           "samples": 5,
-          "ci_95_low": 111768.45,
-          "ci_95_high": 123533.55,
-          "geomean_ns": 117651.0
+          "ci_95_low": 155026.69999999998,
+          "ci_95_high": 171345.30000000002,
+          "geomean_ns": 163186.0
         },
         "BenchmarkProxyChatOverheadWithAssemble": {
-          "ns_per_op": 257094.0,
+          "ns_per_op": 391532.0,
           "allocs_per_op": 1122.0,
           "bytes_per_op": 231234.0,
           "samples": 5,
-          "ci_95_low": 244239.3,
-          "ci_95_high": 269948.7,
-          "geomean_ns": 257094.0
+          "ci_95_low": 371955.39999999997,
+          "ci_95_high": 411108.60000000003,
+          "geomean_ns": 391532.0
         },
         "BenchmarkProxyHealth": {
-          "ns_per_op": 4044.0,
+          "ns_per_op": 5117.0,
           "allocs_per_op": 44.0,
           "bytes_per_op": 4344.0,
           "samples": 5,
-          "ci_95_low": 3841.7999999999997,
-          "ci_95_high": 4246.2,
-          "geomean_ns": 4044.0
+          "ci_95_low": 4861.15,
+          "ci_95_high": 5372.85,
+          "geomean_ns": 5117.0
         }
       },
       "stage_model": "go_microbench_warm_path"
