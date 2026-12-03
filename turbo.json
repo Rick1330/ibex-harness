@@ -1,5 +1,11 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [
+    "LICENSE",
+    "NOTICE",
+    "engineering/THIRD-PARTY-NOTICES.md",
+    "engineering/licenses/**"
+  ],
   "tasks": {
     "build": {
       "dependsOn": [

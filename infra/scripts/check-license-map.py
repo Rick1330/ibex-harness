@@ -17,80 +17,95 @@ import sys
 import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-MAP = ROOT / "engineering" / "spdx-license-map.toml"
+MAP_RELATIVE = Path("engineering") / "spdx-license-map.toml"
 
 # Paths that are not distributed and therefore carry no licence claim of their own.
 EXCLUDED_PREFIXES = ("test-results/", "node_modules/")
 EXCLUDED_SUFFIXES = (".pyc",)
 
 
-def tracked_files() -> list[str]:
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def is_excluded(path: str) -> bool:
+    if path.startswith(EXCLUDED_PREFIXES):
+        return True
+    if path.endswith(EXCLUDED_SUFFIXES):
+        return True
+    return "/node_modules/" in path or path.endswith("/node_modules")
+
+
+def tracked_files(root: Path) -> list[str]:
     out = subprocess.run(
         ["git", "ls-files", "-z"],
-        cwd=ROOT,
+        cwd=root,
         capture_output=True,
         check=True,
     ).stdout
-    files = [p.decode() for p in out.split(b"\0") if p]
-    keep = []
-    for path in files:
-        if path.startswith(EXCLUDED_PREFIXES):
-            continue
-        if path.endswith(EXCLUDED_SUFFIXES):
-            continue
-        if "/node_modules/" in path or path.endswith("/node_modules"):
-            continue
-        keep.append(path)
-    return keep
+    return [p.decode() for p in out.split(b"\0") if p and not is_excluded(p.decode())]
 
 
-def load_rules() -> list[dict[str, str]]:
-    data = tomllib.loads(MAP.read_text(encoding="utf-8"))
+def load_rules(map_path: Path) -> list[dict[str, str]]:
+    data = tomllib.loads(map_path.read_text(encoding="utf-8"))
     rules = data.get("rule") or []
     if not rules:
-        raise SystemExit(f"{MAP.relative_to(ROOT)}: no [[rule]] entries")
+        raise SystemExit(f"{map_path}: no [[rule]] entries")
     for index, rule in enumerate(rules):
         for key in ("glob", "license"):
             if not rule.get(key):
-                raise SystemExit(f"{MAP.relative_to(ROOT)}: rule {index} is missing '{key}'")
+                raise SystemExit(f"{map_path}: rule {index} is missing '{key}'")
     return rules
 
 
-def main() -> int:
-    rules = load_rules()
-    files = tracked_files()
-
+def classify(paths: list[str], rules: list[dict[str, str]]) -> tuple[list[int], list[str]]:
+    """Return per-rule match counts and the paths no rule matched."""
     hits = [0] * len(rules)
     unmatched: list[str] = []
-    for path in files:
+    for path in paths:
         for index, rule in enumerate(rules):
             if fnmatch.fnmatchcase(path, rule["glob"]):
                 hits[index] += 1
                 break
         else:
             unmatched.append(path)
+    return hits, unmatched
 
-    dead = [rules[i]["glob"] for i, count in enumerate(hits) if count == 0]
 
+def dead_globs(rules: list[dict[str, str]], hits: list[int]) -> list[str]:
+    return [rule["glob"] for rule, count in zip(rules, hits, strict=True) if count == 0]
+
+
+def report(unmatched: list[str], dead: list[str], limit: int = 40) -> None:
     if unmatched:
         print(f"{len(unmatched)} tracked file(s) match no licence rule:", file=sys.stderr)
-        for path in unmatched[:40]:
+        for path in unmatched[:limit]:
             print(f"  {path}", file=sys.stderr)
-        if len(unmatched) > 40:
-            print(f"  ... and {len(unmatched) - 40} more", file=sys.stderr)
-
+        if len(unmatched) > limit:
+            print(f"  ... and {len(unmatched) - limit} more", file=sys.stderr)
     if dead:
         print("licence rule(s) match no tracked file:", file=sys.stderr)
         for glob in dead:
             print(f"  {glob}", file=sys.stderr)
 
+
+def summarise(rules: list[dict[str, str]], hits: list[int]) -> None:
+    print("licence map: every tracked file is covered and every rule matches")
+    for rule, count in zip(rules, hits, strict=True):
+        print(f"  {rule['license']:<14} {rule['glob']:<42} {count} file(s)")
+
+
+def main(root: Path | None = None) -> int:
+    root = root or repo_root()
+    rules = load_rules(root / MAP_RELATIVE)
+    hits, unmatched = classify(tracked_files(root), rules)
+    dead = dead_globs(rules, hits)
+
     if unmatched or dead:
+        report(unmatched, dead)
         return 1
 
-    print("licence map: every tracked file is covered and every rule matches")
-    for index, rule in enumerate(rules):
-        print(f"  {rule['license']:<14} {rule['glob']:<42} {hits[index]} file(s)")
+    summarise(rules, hits)
     return 0
 
 

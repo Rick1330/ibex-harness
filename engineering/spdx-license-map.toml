@@ -281,6 +281,22 @@ glob = "site/package.json"
 license = "Apache-2.0 AND MIT"
 note = "contains contributor-authored portions retained under MIT"
 
+# Vendored font files. SIL OFL-1.1, shipped under their own terms; the OFL text ships with
+# the site at /licenses/ofl-1.1.txt.
+[[rule]]
+glob = "site/public/fonts/*.ttf"
+license = "OFL-1.1"
+holder = "The Geist Project Authors"
+note = "SIL Open Font License 1.1; see THIRD-PARTY-NOTICES.md 4.1"
+
+# Provider brand marks vendored from lobehub and used by the console. MIT, and the package
+# carries its own NOTICE.md beside them.
+[[rule]]
+glob = "services/console/app/assets/brands/*.svg"
+license = "MIT"
+holder = "lobehub"
+note = "provider brand marks; see services/console/app/assets/brands/NOTICE.md"
+
 # Third-party data that ships inside the proxy binary. The terms are recorded in
 # engineering/THIRD-PARTY-NOTICES.md section 5.1, including the caveat that the position is a
 # maintainer statement rather than a formal licence clause.

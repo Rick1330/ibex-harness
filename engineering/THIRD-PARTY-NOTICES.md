@@ -97,9 +97,9 @@ text to accompany the font files; no OFL text file is currently shipped. Add
 ### 4.2 Tailwind CSS
 
 The generated stylesheet carries a `MIT License` banner comment. That banner is a notice, not
-the license text. The MIT text is already satisfied by the repository `LICENSE` for
-first-party code but not for Tailwind's own copyright line; add the copyright line to the
-generated section.
+the license text. The repository `LICENSE` is Apache-2.0, so it no longer supplies the MIT text for the
+retained portions; that text is `engineering/licenses/mit.txt`. Tailwind's own copyright line
+is not covered by either and belongs in the generated section.
 
 ### 4.3 `vaul-vue` 0.4.1
 
@@ -228,26 +228,38 @@ The block between the markers is generated. Do not edit it by hand: run
 without `--write` and fails if the committed block differs.
 
 <!-- BEGIN GENERATED -->
+
 Generated from `go list -m -deps all`. Do not edit by hand.
 
-This block covers the material that ships **without its own license text**: Go modules
-carrying a `NOTICE` file, which Apache-2.0 section 4(d) requires to travel with the
-binary. Node and Python texts ship inside their packages and are bundled by the build.
+This block covers the material that ships **without its own licence text**: Go modules
+carrying a `NOTICE` or `NOTICE.txt`, which Apache-2.0 section 4(d) requires to travel
+with the binary. Node and Python texts ship inside their packages and are bundled by the
+build.
 
-| Module | Version | NOTICE present |
+| Module | Version | Notice file |
 |---|---|---|
-| `github.com/aws/smithy-go` | v1.28.1 | yes |
-| `github.com/docker/docker` | v28.3.3+incompatible | yes |
-| `github.com/pquerna/otp` | v1.5.0 | yes |
-| `github.com/prometheus/client_golang` | v1.23.2 | yes |
-| `github.com/prometheus/client_model` | v0.6.2 | yes |
-| `github.com/prometheus/common` | v0.68.1 | yes |
-| `github.com/prometheus/procfs` | v0.16.1 | yes |
-| `go.yaml.in/yaml/v2` | v2.4.4 | yes |
-| `go.yaml.in/yaml/v3` | v3.0.5 | yes |
-| `gopkg.in/yaml.v3` | v3.0.1 | yes |
+| `github.com/aws/aws-sdk-go-v2` | v1.47.0 | NOTICE.txt |
+| `github.com/aws/smithy-go` | v1.28.1 | NOTICE |
+| `github.com/docker/docker` | v28.3.3+incompatible | NOTICE |
+| `github.com/pquerna/otp` | v1.5.0 | NOTICE |
+| `github.com/prometheus/client_golang` | v1.23.2 | NOTICE |
+| `github.com/prometheus/client_model` | v0.6.2 | NOTICE |
+| `github.com/prometheus/common` | v0.68.1 | NOTICE |
+| `github.com/prometheus/procfs` | v0.16.1 | NOTICE |
+| `go.yaml.in/yaml/v2` | v2.4.4 | NOTICE |
+| `go.yaml.in/yaml/v3` | v3.0.5 | NOTICE |
+| `google.golang.org/grpc` | v1.83.2 | NOTICE.txt |
+| `gopkg.in/yaml.v3` | v3.0.1 | NOTICE |
 
-NOTICE text for each module follows.
+Notice text for each module follows.
+
+### github.com/aws/aws-sdk-go-v2 v1.47.0
+
+```text
+AWS SDK for Go
+Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+Copyright 2014-2015 Stripe, Inc.
+```
 
 ### github.com/aws/smithy-go v1.28.1
 
@@ -380,6 +392,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
+### google.golang.org/grpc v1.83.2
+
+```text
+Copyright 2014 gRPC authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
 ### gopkg.in/yaml.v3 v3.0.1
 
 ```text
@@ -397,4 +427,5 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ```
+
 <!-- END GENERATED -->

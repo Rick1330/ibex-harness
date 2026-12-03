@@ -83,8 +83,9 @@ CI enforces sign-off on pull requests via the `repo-guards` job ([`.github/scrip
 present on each non-bot commit in the pull request. It does not compare the sign-off identity
 to the commit author, and it inspects the branch commits rather than the squash commit GitHub
 creates, so a sign-off can be present on every branch commit and absent from the commit that
-lands on `main`. The second case has happened here once. Reviewers must open the squash commit
-and confirm the trailer before merging; the gate cannot do it for them.
+lands on `main`. The second case has happened here once. Reviewers must read the commit message GitHub will use -- the
+merge box's squash-message field, which is editable before the merge -- and confirm the
+trailer is there; the gate cannot see it for them.
 
 ### DCO FAQ
 

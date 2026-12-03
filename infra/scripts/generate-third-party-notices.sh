@@ -6,22 +6,19 @@
 #
 # Why only Go: Apache-2.0 section 4(d) requires a NOTICE file to travel with a distributed
 # work, and the Go binaries link modules whose NOTICE text is nowhere in the image. Node and
-# Python license texts do ship inside the packages themselves (dist-info licenses/, npm
-# tarballs), so they are bundled by the build rather than summarised here. This script exists
-# for the material no artifact carries on its own.
+# Python licence texts do ship inside the packages themselves (dist-info licenses/, npm
+# tarballs), so they are bundled by the build rather than summarised here.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TARGET="$ROOT/engineering/THIRD-PARTY-NOTICES.md"
-MARKER_BEGIN='<!-- BEGIN GENERATED -->'
-MARKER_END='<!-- END GENERATED -->'
 
 mode="check"
 case "${1:---check}" in
   --check) mode="check" ;;
   --write) mode="write" ;;
   -h | --help)
-    sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -30,74 +27,103 @@ case "${1:---check}" in
     ;;
 esac
 
-if [[ ! -f "$TARGET" ]]; then
-  printf 'missing %s\n' "$TARGET" >&2
-  exit 1
-fi
+[[ -f "$TARGET" ]] || { printf 'missing %s\n' "$TARGET" >&2; exit 1; }
 
 if ! command -v go >/dev/null 2>&1; then
-  # No toolchain: the guard cannot prove drift, so it reports that instead of passing.
+  # The guard cannot prove drift without the toolchain, so it reports that instead of passing.
   printf 'go not found; cannot verify the Go NOTICE inventory\n' >&2
   exit 1
 fi
 
-render() {
-  printf 'Generated from `go list -m -deps all`. Do not edit by hand.\n\n'
-  printf 'This block covers the material that ships **without its own license text**: Go modules\n'
-  printf 'carrying a `NOTICE` file, which Apache-2.0 section 4(d) requires to travel with the\n'
-  printf 'binary. Node and Python texts ship inside their packages and are bundled by the build.\n\n'
+# Load the module graph once and fail loudly. A previous version used `|| true`, so a broken
+# module graph produced an empty list and --write replaced the committed notices with "no
+# module carries a NOTICE file" while exiting successfully.
+modules="$(cd "$ROOT" && go list -m -f '{{.Path}}	{{.Version}}	{{.Dir}}' all)" || {
+  printf 'go list failed; refusing to generate or verify the notice inventory\n' >&2
+  exit 1
+}
 
-  local rows=0
+if [[ -z "$modules" ]]; then
+  printf 'go list returned no modules; refusing to treat that as an empty inventory\n' >&2
+  exit 1
+fi
+
+# notice_file <dir>: print the notice file that exists, preferring NOTICE.
+notice_file() {
+  local dir="$1"
+  if [[ -n "$dir" && -f "$dir/NOTICE" ]]; then
+    printf '%s' "$dir/NOTICE"
+  elif [[ -n "$dir" && -f "$dir/NOTICE.txt" ]]; then
+    printf '%s' "$dir/NOTICE.txt"
+  fi
+}
+
+render() {
+  local rows=0 path version dir notice
+  printf 'Generated from `go list -m -deps all`. Do not edit by hand.\n\n'
+  printf 'This block covers the material that ships **without its own licence text**: Go modules\n'
+  printf 'carrying a `NOTICE` or `NOTICE.txt`, which Apache-2.0 section 4(d) requires to travel\n'
+  printf 'with the binary. Node and Python texts ship inside their packages and are bundled by the\n'
+  printf 'build.\n\n'
+
   while IFS=$'\t' read -r path version dir; do
-    [[ -n "$dir" && -f "$dir/NOTICE" ]] || continue
+    notice="$(notice_file "$dir")"
+    [[ -n "$notice" ]] || continue
     if [[ "$rows" -eq 0 ]]; then
-      printf '| Module | Version | NOTICE present |\n|---|---|---|\n'
+      printf '| Module | Version | Notice file |\n|---|---|---|\n'
     fi
-    printf '| `%s` | %s | yes |\n' "$path" "${version:--}"
+    printf '| `%s` | %s | %s |\n' "$path" "${version:--}" "${notice#"$dir"/}"
     rows=$((rows + 1))
-  done < <(cd "$ROOT" && go list -m -f '{{.Path}}	{{.Version}}	{{.Dir}}' all 2>/dev/null || true)
+  done <<<"$modules"
 
   if [[ "$rows" -eq 0 ]]; then
-    printf 'No module in the graph carries a NOTICE file.\n'
-  else
-    printf '\nNOTICE text for each module follows.\n'
+    printf 'No module in the graph carries a notice file.\n'
+    return
   fi
 
+  printf '\nNotice text for each module follows.\n'
+
   while IFS=$'\t' read -r path version dir; do
-    [[ -n "$dir" && -f "$dir/NOTICE" ]] || continue
+    notice="$(notice_file "$dir")"
+    [[ -n "$notice" ]] || continue
     printf '\n### %s %s\n\n```text\n' "$path" "${version:--}"
-    sed -e 's/[[:space:]]*$//' "$dir/NOTICE"
+    sed -e 's/[[:space:]]*$//' "$notice"
     printf '```\n'
-  done < <(cd "$ROOT" && go list -m -f '{{.Path}}	{{.Version}}	{{.Dir}}' all 2>/dev/null || true)
+  done <<<"$modules"
 }
 
 generated="$(render)"
 
-if [[ "$mode" == "write" ]]; then
-  tmp="$(mktemp)"
-  trap 'rm -f "$tmp"' EXIT
-  awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" -v body="$generated" '
-    $0 == begin { print; print body; skip = 1; next }
-    $0 == end { skip = 0 }
-    !skip { print }
-  ' "$TARGET" >"$tmp"
-  mv "$tmp" "$TARGET"
-  printf 'rewrote the generated block in %s\n' "${TARGET#"$ROOT"/}"
-  exit 0
-fi
+# Marker handling is done in Python: passing multi-line notice text through `awk -v` made the
+# shell interpret backslash escapes inside a dependency's notice, which silently corrupted it.
+python3 - "$TARGET" "$mode" <<PYEOF
+import pathlib, sys
 
-current="$(awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" '
-  $0 == begin { inside = 1; next }
-  $0 == end { inside = 0 }
-  inside { print }
-' "$TARGET")"
+target = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+generated = $(printf '%s' "$generated" | python3 -c 'import sys,json;print(json.dumps(sys.stdin.read()))')
 
-if [[ "$current" == "$generated" ]]; then
-  printf 'third-party notices: generated block is current\n'
-  exit 0
-fi
+BEGIN = "<!-- BEGIN GENERATED -->"
+END = "<!-- END GENERATED -->"
 
-printf 'third-party notices: generated block is stale\n' >&2
-printf 'run: infra/scripts/generate-third-party-notices.sh --write\n' >&2
-diff -u <(printf '%s\n' "$current") <(printf '%s\n' "$generated") >&2 || true
-exit 1
+text = target.read_text()
+start = text.find(BEGIN)
+stop = text.find(END)
+if start == -1 or stop == -1:
+    sys.exit(f"{target}: generated markers not found")
+
+current = text[start + len(BEGIN):stop].strip("\n")
+
+if mode == "write":
+    target.write_text(text[:start + len(BEGIN)] + "\n\n" + generated.rstrip("\n") + "\n\n" + text[stop:])
+    print(f"rewrote the generated block in {target.name}")
+    raise SystemExit(0)
+
+if current == generated.strip("\n"):
+    print("third-party notices: generated block is current")
+    raise SystemExit(0)
+
+print("third-party notices: generated block is stale", file=sys.stderr)
+print("run: infra/scripts/generate-third-party-notices.sh --write", file=sys.stderr)
+raise SystemExit(1)
+PYEOF
