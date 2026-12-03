@@ -14,8 +14,9 @@ from __future__ import annotations
 import fnmatch
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 MAP_RELATIVE = Path("engineering") / "spdx-license-map.toml"
 
