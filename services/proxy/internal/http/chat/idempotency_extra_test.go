@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -246,4 +247,36 @@ func TestUnit_FinishIdempotency_NilClaim(t *testing.T) {
 	t.Parallel()
 	id := Idempotency{Store: idempotency.Noop()}
 	id.Finish(nil, 200, []byte(`{}`))
+}
+
+func TestFingerprint_coversToolsAndToolChoice(t *testing.T) {
+	t.Parallel()
+	base := &llm.ChatCompletionRequest{
+		Model:    "gpt-4o",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	}
+	got, err := fingerprintRequest(base, "chat", false)
+	if err != nil {
+		t.Fatalf("base: %v", err)
+	}
+
+	withTools := *base
+	withTools.Tools = json.RawMessage(`[{"type":"function","function":{"name":"f"}}]`)
+	toolsFP, err := fingerprintRequest(&withTools, "chat", false)
+	if err != nil {
+		t.Fatalf("with tools: %v", err)
+	}
+	if toolsFP == got {
+		t.Fatal("adding tools did not change the fingerprint; a reused key would replay a stale tool set")
+	}
+
+	withChoice := *base
+	withChoice.ToolChoice = json.RawMessage(`"required"`)
+	choiceFP, err := fingerprintRequest(&withChoice, "chat", false)
+	if err != nil {
+		t.Fatalf("with tool_choice: %v", err)
+	}
+	if choiceFP == got {
+		t.Fatal("changing tool_choice did not change the fingerprint")
+	}
 }

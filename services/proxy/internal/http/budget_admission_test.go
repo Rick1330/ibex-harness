@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -108,7 +109,7 @@ func TestUnit_EstimateInputTokens(t *testing.T) {
 		{Role: "system", Content: "0123456789"}, // 10 bytes/runes -> 10
 		{Role: "user", Content: ""},             // 0
 		{Role: "user", Content: "é"},            // 2 bytes, 1 rune -> max(0,1)=1
-	})
+	}, nil)
 	if got != (4+10)+(4+0)+(4+1) {
 		t.Fatalf("got %d", got)
 	}
@@ -649,5 +650,25 @@ func TestUnit_MaxTokensFromParsed(t *testing.T) {
 	explicit := 64
 	if got := maxTokensFromParsed(&llm.ChatCompletionRequest{MaxTokens: &explicit}); got != 64 {
 		t.Fatalf("explicit parsed: %d", got)
+	}
+}
+
+func TestUnit_EstimateInputTokens_countsTools(t *testing.T) {
+	t.Parallel()
+	tools := json.RawMessage(`{"type":"function","function":{"name":"weather"}}`)
+	withTools := estimateInputTokens([]provider.Message{{Role: "user"}}, tools)
+	without := estimateInputTokens([]provider.Message{{Role: "user"}}, nil)
+	if withTools <= without {
+		t.Fatalf("tool schema not counted: with=%d without=%d", withTools, without)
+	}
+}
+
+func TestUnit_EstimateInputTokens_countsAssistantToolCalls(t *testing.T) {
+	t.Parallel()
+	call := json.RawMessage(`[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]`)
+	with := estimateInputTokens([]provider.Message{{Role: "assistant", ToolCalls: call}}, nil)
+	without := estimateInputTokens([]provider.Message{{Role: "assistant"}}, nil)
+	if with <= without {
+		t.Fatalf("assistant tool_calls not counted: with=%d without=%d", with, without)
 	}
 }
