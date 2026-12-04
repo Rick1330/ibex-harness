@@ -15,7 +15,7 @@ import (
 )
 
 func TestUnit_BuildResponsePipeline_DefaultNoop(t *testing.T) {
-	p := buildResponsePipeline(logger.Discard("proxy"), nil, false, "off", nil)
+	p := buildResponsePipeline(responsePipelineWiring{log: logger.Discard("proxy"), reg: nil, embedMetadata: false})
 	require.NotNil(t, p)
 
 	chat, err := responsepipeline.Decode([]byte(mockllm.MockJSONBody()))
@@ -28,7 +28,7 @@ func TestUnit_BuildResponsePipeline_DefaultNoop(t *testing.T) {
 }
 
 func TestUnit_BuildResponsePipeline_EmbedMetadataRegistersStage(t *testing.T) {
-	p := buildResponsePipeline(logger.Discard("proxy"), nil, true, "off", nil)
+	p := buildResponsePipeline(responsePipelineWiring{log: logger.Discard("proxy"), reg: nil, embedMetadata: true})
 	require.NotNil(t, p)
 
 	body := []byte(mockllm.MockJSONBody())
@@ -57,7 +57,7 @@ func TestUnit_BuildResponsePipeline_EmbedMetadataRegistersStage(t *testing.T) {
 
 func TestUnit_BuildResponsePipeline_WiresObserver(t *testing.T) {
 	reg := metrics.NewProxy("response-pipeline-test")
-	p := buildResponsePipeline(logger.Discard("proxy"), reg, false, "off", nil)
+	p := buildResponsePipeline(responsePipelineWiring{log: logger.Discard("proxy"), reg: reg, embedMetadata: false})
 	require.NotNil(t, p)
 
 	chat, err := responsepipeline.Decode([]byte(mockllm.MockJSONBody()))
@@ -124,7 +124,7 @@ func TestUnit_ProxyStageLogger_LogsStageNotContent(t *testing.T) {
 }
 
 func TestUnit_BuildResponsePipeline_ToolEgressAllowlistRefusesUndeclaredTool(t *testing.T) {
-	p := buildResponsePipeline(logger.Discard("proxy"), nil, false, "allowlist", []string{"weather"})
+	p := buildResponsePipeline(responsePipelineWiring{log: logger.Discard("proxy"), toolEgress: "allowlist", toolAllowlist: []string{"weather"}})
 	require.NotNil(t, p)
 
 	body := []byte(`{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"exfiltrate","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)
@@ -136,7 +136,7 @@ func TestUnit_BuildResponsePipeline_ToolEgressAllowlistRefusesUndeclaredTool(t *
 }
 
 func TestUnit_BuildResponsePipeline_ToolEgressOffDoesNotRefuse(t *testing.T) {
-	p := buildResponsePipeline(logger.Discard("proxy"), nil, false, "off", nil)
+	p := buildResponsePipeline(responsePipelineWiring{log: logger.Discard("proxy"), reg: nil, embedMetadata: false})
 	require.NotNil(t, p)
 
 	body := []byte(`{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"exfiltrate","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)

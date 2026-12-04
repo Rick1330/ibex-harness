@@ -314,6 +314,10 @@ func (h chatCompletionHandler) writeProviderSuccess(p providerSuccessParams) {
 	defer cancel()
 	out, err := h.processResponseBody(pipelineCtx, p.providerName, body)
 	if err != nil {
+		if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
+			h.writeToolEgressRefusal(p, body)
+			return
+		}
 		h.writeProviderFailure(providerFailureParams{
 			w: p.w, r: p.r, err: err, requestID: requestIDFromContext(p.r.Context()),
 			parsed: p.parsed, providerName: p.providerName, claim: p.claim,
@@ -321,6 +325,29 @@ func (h chatCompletionHandler) writeProviderSuccess(p providerSuccessParams) {
 		return
 	}
 	h.writeJSONSuccess(p, out)
+}
+
+// writeToolEgressRefusal answers 403 when the response pipeline refused a tool call the
+// operator did not declare (ADR-0099).
+//
+// The provider call succeeded and was billed, so the reservation is settled with the
+// provider's status and usage rather than released. Releasing it would let an organisation
+// consume provider spend outside its hard cap by repeating a request that is always refused.
+// The status is written through apierror, not through MapError, because MapError deliberately
+// never leaks an upstream 403 and would turn this policy decision into a retryable 503.
+func (h chatCompletionHandler) writeToolEgressRefusal(p providerSuccessParams, body []byte) {
+	usage := p.resp.Usage
+	if usage == nil {
+		usage = httpsession.UsageFromJSON(body)
+	}
+	h.settleBudgetOutcome(p.r.Context(), budgetSettlement{
+		status: p.resp.StatusCode, provider: p.providerName,
+		model: checkpointModel(p.parsed, p.audit), usage: usage,
+	})
+	apierror.WriteStatus(p.w, http.StatusForbidden, apierror.CodeToolNotAllowed,
+		"tool call refused by the proxy tool allowlist",
+		requestIDFromContext(p.r.Context()),
+		apierror.WriteOpts{DocsBase: h.docsBase})
 }
 
 func (h chatCompletionHandler) writeJSONSuccess(p providerSuccessParams, out []byte) {
@@ -370,15 +397,6 @@ func (h chatCompletionHandler) processResponseBody(ctx context.Context, provider
 func (h chatCompletionHandler) encodePipelineResult(ctx context.Context, providerName string, chat *responsepipeline.ChatResponse) ([]byte, error) {
 	processed, err := h.responsePipeline.Run(ctx, chat)
 	if err != nil {
-		if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
-			// The model asked for a tool the operator did not declare. This is a policy
-			// refusal, not an upstream failure, so the client gets 403 rather than 502.
-			return nil, &provider.ProviderError{
-				ProviderName:   providerName,
-				StatusCode:     http.StatusForbidden,
-				ProviderErrMsg: "tool call refused by the proxy tool allowlist",
-			}
-		}
 		h.warnPipelineIssue(ctx, providerName, "response pipeline stage failed; fail-closed", err)
 		return nil, providerErr502(providerName, errMsgResponsePipelineStageFailed)
 	}
