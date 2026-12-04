@@ -16,6 +16,8 @@ from app.pagination import CursorPage, PaginationMeta
 from app.schemas.operator_memories import (
     OperatorMemory,
     OperatorMemoryDetail,
+    OperatorMemoryLifecycle,
+    OperatorMemoryLifecycleEvent,
     OperatorMemoryLineage,
     OperatorMemoryLineageEdge,
     OperatorMemoryLineageTarget,
@@ -122,6 +124,14 @@ def test_operator_memory_detail_projects_metadata(
                     tombstoned=False,
                 )
             ],
+        ),
+        lifecycle=OperatorMemoryLifecycle(
+            events=[
+                OperatorMemoryLifecycleEvent(
+                    event_type="created", revision=1, occurred_at=memory.created_at
+                )
+            ],
+            truncated=False,
         ),
     )
 
