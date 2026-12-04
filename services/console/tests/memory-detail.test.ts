@@ -152,7 +152,6 @@ describe("memory content and history", () => {
       events: fixtures.memoryEvents,
       retrievals: fixtures.retrievals,
       lineage: fixtures.memoryLineage,
-      lifecycle: { events: [], truncated: false },
     })
     expect(row.memoryId).toBe(fixtures.memoryContent.memory_id)
     expect(row.text).toBe(fixtures.memoryContent.content)
