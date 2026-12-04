@@ -349,6 +349,9 @@ func (h chatCompletionHandler) writeToolEgressRefusal(p providerSuccessParams, b
 		status: p.resp.StatusCode, provider: p.providerName,
 		model: checkpointModel(p.parsed, p.audit), usage: usage,
 	})
+	// Assembly may have run before the refusal, so the client keeps the same X-IBEX-* headers
+	// the failure path emits.
+	setContextAssembleResponseHeaders(p.w, p.r.Context())
 	cw := &capturingWriter{ResponseWriter: p.w}
 	apierror.WriteStatus(cw, http.StatusForbidden, apierror.CodeToolNotAllowed,
 		"tool call refused by the proxy tool allowlist",
@@ -358,6 +361,18 @@ func (h chatCompletionHandler) writeToolEgressRefusal(p providerSuccessParams, b
 	// Finish the claim with the refusal so a retry replays it instead of paying the provider
 	// again for a request that is refused deterministically.
 	h.finishIdempotencyCapture(p.claim, cw)
+
+	// The provider served and billed this call. Without a record it disappears from traces and
+	// usage facts even though the budget hold was settled.
+	h.enqueuePostResponse(p.r.Context(), checkpointInput{
+		Model: checkpointModel(p.parsed, p.audit), Provider: p.providerName,
+		IsStreaming: false, IsComplete: false,
+	}, requestOutcome{
+		StatusCode:      http.StatusForbidden,
+		IsComplete:      false,
+		ErrorCode:       string(apierror.CodeToolNotAllowed),
+		StreamRequested: p.parsed != nil && p.parsed.Stream,
+	})
 }
 
 func (h chatCompletionHandler) writeJSONSuccess(p providerSuccessParams, out []byte) {
