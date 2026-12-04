@@ -11,9 +11,16 @@ import (
 var ErrInvalidJSON = errors.New("invalid json")
 
 // Message is one chat message (content is never logged).
+//
+// ToolCalls, ToolCallID and Name carry OpenAI's tool-calling fields verbatim. They are
+// raw JSON because the proxy forwards them to the provider rather than interpreting them;
+// the shape belongs to the provider contract, not to this package.
 type Message struct {
-	Role    string
-	Content string
+	Role       string
+	Content    string
+	ToolCalls  json.RawMessage
+	ToolCallID string
+	Name       string
 }
 
 // ChatCompletionRequest is the normalized OpenAI-compatible chat body (minimal subset).
@@ -23,6 +30,10 @@ type ChatCompletionRequest struct {
 	Stream      bool
 	Temperature *float64
 	MaxTokens   *int
+	// Tools and ToolChoice are forwarded verbatim. Until this field existed the parser
+	// dropped them, so a client could declare tools and the model would never see them.
+	Tools      json.RawMessage
+	ToolChoice json.RawMessage
 }
 
 type wireRequest struct {
@@ -31,11 +42,16 @@ type wireRequest struct {
 	Stream      *bool           `json:"stream"`
 	Temperature *float64        `json:"temperature"`
 	MaxTokens   *int            `json:"max_tokens"`
+	Tools       json.RawMessage `json:"tools"`
+	ToolChoice  json.RawMessage `json:"tool_choice"`
 }
 
 type wireMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string          `json:"role"`
+	Content    string          `json:"content"`
+	ToolCalls  json.RawMessage `json:"tool_calls"`
+	ToolCallID string          `json:"tool_call_id"`
+	Name       string          `json:"name"`
 }
 
 // ParseChatCompletionRequest decodes an OpenAI-compatible chat completion body.
@@ -58,6 +74,8 @@ func ParseChatCompletionRequest(r io.Reader) (*ChatCompletionRequest, error) {
 		Stream:      wire.Stream != nil && *wire.Stream,
 		Temperature: wire.Temperature,
 		MaxTokens:   wire.MaxTokens,
+		Tools:       wire.Tools,
+		ToolChoice:  wire.ToolChoice,
 	}
 
 	if len(wire.Messages) == 0 {

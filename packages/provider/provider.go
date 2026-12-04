@@ -9,6 +9,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"time"
 )
@@ -52,6 +53,16 @@ type Request struct {
 type Message struct {
 	Role    string // "system", "user", "assistant", "tool"
 	Content string
+
+	// ToolCalls is the assistant's tool-call array, forwarded verbatim by providers whose
+	// dialect carries it. Nil when the message makes no tool calls.
+	ToolCalls json.RawMessage
+
+	// ToolCallID identifies the call a "tool" role message answers.
+	ToolCallID string
+
+	// Name is the function name on a "tool" role message.
+	Name string
 }
 
 // Response is the outcome of a Complete call.

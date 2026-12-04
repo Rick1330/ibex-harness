@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -255,7 +256,9 @@ func mustDecodeAnthropicRequest(t *testing.T, raw []byte) anthropicRequest {
 func assertMessagesUnchanged(t *testing.T, msgs, orig []provider.Message) {
 	t.Helper()
 	for i := range msgs {
-		if msgs[i] != orig[i] {
+		// provider.Message carries a json.RawMessage, so the struct is no longer
+		// comparable with ==; compare by value instead.
+		if !reflect.DeepEqual(msgs[i], orig[i]) {
 			t.Fatalf("mutated messages[%d]", i)
 		}
 	}
