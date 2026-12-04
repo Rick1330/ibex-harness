@@ -115,8 +115,39 @@ class OperatorMemoryLineage(BaseModel):
     edges_truncated: bool = False
 
 
+LifecycleEventType = Literal[
+    "created",
+    "quarantined",
+    "content_updated",
+    "superseded",
+    "forgotten",
+    "expired",
+    "purged",
+]
+
+
+class OperatorMemoryLifecycleEvent(BaseModel):
+    """One recorded state transition of a memory.
+
+    These are facts the write path already recorded in ``memory_lifecycle_outbox``;
+    nothing here is inferred from the current row.
+    """
+
+    event_type: LifecycleEventType
+    revision: int = Field(ge=1)
+    occurred_at: datetime
+
+
+class OperatorMemoryLifecycle(BaseModel):
+    events: list[OperatorMemoryLifecycleEvent]
+    # True when older transitions exist beyond the page; they are dropped from the start,
+    # so the most recent history is always present.
+    truncated: bool
+
+
 class OperatorMemoryDetail(OperatorMemory):
     lineage: OperatorMemoryLineage
+    lifecycle: OperatorMemoryLifecycle
 
 
 class OperatorMemoryListQuery(BaseModel):
