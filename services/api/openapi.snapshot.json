@@ -2311,6 +2311,9 @@
             ],
             "title": "Last Retrieved At"
           },
+          "lifecycle": {
+            "$ref": "#/components/schemas/OperatorMemoryLifecycle"
+          },
           "lifecycle_revision": {
             "title": "Lifecycle Revision",
             "type": "integer"
@@ -2437,9 +2440,66 @@
           "observed_at",
           "created_at",
           "updated_at",
-          "lineage"
+          "lineage",
+          "lifecycle"
         ],
         "title": "OperatorMemoryDetail",
+        "type": "object"
+      },
+      "OperatorMemoryLifecycle": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorMemoryLifecycleEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "events",
+          "truncated"
+        ],
+        "title": "OperatorMemoryLifecycle",
+        "type": "object"
+      },
+      "OperatorMemoryLifecycleEvent": {
+        "description": "One recorded state transition of a memory.\n\nThese are facts the write path already recorded in ``memory_lifecycle_outbox``;\nnothing here is inferred from the current row.",
+        "properties": {
+          "event_type": {
+            "enum": [
+              "created",
+              "quarantined",
+              "content_updated",
+              "superseded",
+              "forgotten",
+              "expired",
+              "purged"
+            ],
+            "title": "Event Type",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_type",
+          "revision",
+          "occurred_at"
+        ],
+        "title": "OperatorMemoryLifecycleEvent",
         "type": "object"
       },
       "OperatorMemoryLineage": {
