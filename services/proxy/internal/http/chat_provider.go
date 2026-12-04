@@ -314,17 +314,22 @@ func (h chatCompletionHandler) writeProviderSuccess(p providerSuccessParams) {
 	defer cancel()
 	out, err := h.processResponseBody(pipelineCtx, p.providerName, body)
 	if err != nil {
-		if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
-			h.writeToolEgressRefusal(p, body)
-			return
-		}
-		h.writeProviderFailure(providerFailureParams{
-			w: p.w, r: p.r, err: err, requestID: requestIDFromContext(p.r.Context()),
-			parsed: p.parsed, providerName: p.providerName, claim: p.claim,
-		})
+		h.handleResponsePipelineError(p, body, err)
 		return
 	}
 	h.writeJSONSuccess(p, out)
+}
+
+// handleResponsePipelineError separates a policy refusal from a provider failure.
+func (h chatCompletionHandler) handleResponsePipelineError(p providerSuccessParams, body []byte, err error) {
+	if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
+		h.writeToolEgressRefusal(p, body)
+		return
+	}
+	h.writeProviderFailure(providerFailureParams{
+		w: p.w, r: p.r, err: err, requestID: requestIDFromContext(p.r.Context()),
+		parsed: p.parsed, providerName: p.providerName, claim: p.claim,
+	})
 }
 
 // writeToolEgressRefusal answers 403 when the response pipeline refused a tool call the
@@ -344,10 +349,15 @@ func (h chatCompletionHandler) writeToolEgressRefusal(p providerSuccessParams, b
 		status: p.resp.StatusCode, provider: p.providerName,
 		model: checkpointModel(p.parsed, p.audit), usage: usage,
 	})
-	apierror.WriteStatus(p.w, http.StatusForbidden, apierror.CodeToolNotAllowed,
+	cw := &capturingWriter{ResponseWriter: p.w}
+	apierror.WriteStatus(cw, http.StatusForbidden, apierror.CodeToolNotAllowed,
 		"tool call refused by the proxy tool allowlist",
 		requestIDFromContext(p.r.Context()),
 		apierror.WriteOpts{DocsBase: h.docsBase})
+	flushIfSupported(cw)
+	// Finish the claim with the refusal so a retry replays it instead of paying the provider
+	// again for a request that is refused deterministically.
+	h.finishIdempotencyCapture(p.claim, cw)
 }
 
 func (h chatCompletionHandler) writeJSONSuccess(p providerSuccessParams, out []byte) {
@@ -397,6 +407,12 @@ func (h chatCompletionHandler) processResponseBody(ctx context.Context, provider
 func (h chatCompletionHandler) encodePipelineResult(ctx context.Context, providerName string, chat *responsepipeline.ChatResponse) ([]byte, error) {
 	processed, err := h.responsePipeline.Run(ctx, chat)
 	if err != nil {
+		// The tool-egress refusal is a policy decision, not a provider failure. It must reach
+		// the caller unchanged: replacing it with a 502 both loses the status and releases the
+		// budget hold for a call the provider already served.
+		if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
+			return nil, err
+		}
 		h.warnPipelineIssue(ctx, providerName, "response pipeline stage failed; fail-closed", err)
 		return nil, providerErr502(providerName, errMsgResponsePipelineStageFailed)
 	}
