@@ -370,6 +370,15 @@ func (h chatCompletionHandler) processResponseBody(ctx context.Context, provider
 func (h chatCompletionHandler) encodePipelineResult(ctx context.Context, providerName string, chat *responsepipeline.ChatResponse) ([]byte, error) {
 	processed, err := h.responsePipeline.Run(ctx, chat)
 	if err != nil {
+		if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
+			// The model asked for a tool the operator did not declare. This is a policy
+			// refusal, not an upstream failure, so the client gets 403 rather than 502.
+			return nil, &provider.ProviderError{
+				ProviderName:   providerName,
+				StatusCode:     http.StatusForbidden,
+				ProviderErrMsg: "tool call refused by the proxy tool allowlist",
+			}
+		}
 		h.warnPipelineIssue(ctx, providerName, "response pipeline stage failed; fail-closed", err)
 		return nil, providerErr502(providerName, errMsgResponsePipelineStageFailed)
 	}

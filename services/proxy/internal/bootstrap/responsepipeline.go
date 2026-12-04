@@ -40,7 +40,7 @@ func (o proxyPipelineObserver) IncStageFailOpen(stage string) {
 	o.reg.IncResponsePipelineStageFailOpen(stage)
 }
 
-func buildResponsePipeline(log *logger.Logger, reg *metrics.ProxyRegistry, embedMetadata bool) *responsepipeline.Pipeline {
+func buildResponsePipeline(log *logger.Logger, reg *metrics.ProxyRegistry, embedMetadata bool, toolEgress string, toolAllowlist []string) *responsepipeline.Pipeline {
 	opts := []responsepipeline.PipelineOption{
 		responsepipeline.WithStageLogger(proxyStageLogger{log: log}),
 	}
@@ -53,6 +53,12 @@ func buildResponsePipeline(log *logger.Logger, reg *metrics.ProxyRegistry, embed
 	// still no-ops per-request if Assemble was not attempted (dirty untouched).
 	if embedMetadata {
 		stages = append(stages, responsepipeline.IBEXMetadataStage{})
+	}
+	// ADR-0099 wholesale half: refuse a tool call the operator did not declare. Installed
+	// only in allowlist mode; config rejects that mode without a list, so this cannot be an
+	// accidental deny-all. The stage is security-critical, so a refusal aborts the request.
+	if toolEgress == "allowlist" {
+		stages = append(stages, responsepipeline.NewToolScopeStage(toolAllowlist))
 	}
 	return responsepipeline.NewPipeline(stages, opts...)
 }

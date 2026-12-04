@@ -438,7 +438,7 @@ func assembledRouterDeps(p routerAssembleParts) proxyhttp.RouterDeps {
 		ProviderRegistry:  p.providerReg,
 		ModelRouter:       p.modelRouter,
 		AgentDefaults:     p.agentDefaults,
-		ResponsePipeline:  buildResponsePipeline(in.log, in.reg, in.cfg.ContextEmbedMetadata),
+		ResponsePipeline:  buildResponsePipeline(in.log, in.reg, in.cfg.ContextEmbedMetadata, in.cfg.ToolEgress, in.cfg.ToolAllowlist),
 		IdempotencyStore:  p.idempStore,
 		TerminationLedger: p.terminationLedger,
 		BudgetLedger:      p.budgetLedger,

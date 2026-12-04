@@ -286,3 +286,48 @@ func TestLoad_RequiresExplicitEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_ToolEgress(t *testing.T) {
+	cases := []loadCase{
+		{
+			name: "defaults to off",
+			env:  map[string]string{"IBEX_ENV": "development"},
+			check: func(t *testing.T, cfg Config) {
+				t.Helper()
+				if cfg.ToolEgress != "off" || len(cfg.ToolAllowlist) != 0 {
+					t.Fatalf("ToolEgress=%q allowlist=%v, want off and empty", cfg.ToolEgress, cfg.ToolAllowlist)
+				}
+			},
+		},
+		{
+			name: "allowlist parses and trims names",
+			env: map[string]string{
+				"IBEX_ENV":            "development",
+				"IBEX_TOOL_EGRESS":    "allowlist",
+				"IBEX_TOOL_ALLOWLIST": " weather , search ,, ",
+			},
+			check: func(t *testing.T, cfg Config) {
+				t.Helper()
+				if cfg.ToolEgress != "allowlist" {
+					t.Fatalf("ToolEgress=%q", cfg.ToolEgress)
+				}
+				if len(cfg.ToolAllowlist) != 2 || cfg.ToolAllowlist[0] != "weather" || cfg.ToolAllowlist[1] != "search" {
+					t.Fatalf("ToolAllowlist=%v, want [weather search]", cfg.ToolAllowlist)
+				}
+			},
+		},
+		{
+			name:    "allowlist without names is a configuration error",
+			env:     map[string]string{"IBEX_ENV": "development", "IBEX_TOOL_EGRESS": "allowlist"},
+			wantErr: true,
+		},
+		{
+			name:    "unknown mode is rejected",
+			env:     map[string]string{"IBEX_ENV": "development", "IBEX_TOOL_EGRESS": "block-everything"},
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { runLoadCase(t, tc) })
+	}
+}

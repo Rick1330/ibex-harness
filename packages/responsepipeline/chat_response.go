@@ -25,9 +25,14 @@ type Choice struct {
 }
 
 // Message is the assistant message payload in a choice.
+//
+// ToolCalls is carried so a stage can inspect what the model asked to call, and so a stage
+// that marks the response dirty does not silently drop the calls on re-encode. Responses the
+// pipeline leaves untouched still return the upstream bytes verbatim.
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role      string          `json:"role"`
+	Content   string          `json:"content"`
+	ToolCalls json.RawMessage `json:"tool_calls,omitempty"`
 }
 
 // Usage holds token counts when present on the upstream response.
