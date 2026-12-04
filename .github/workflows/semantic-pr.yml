@@ -20,16 +20,6 @@ permissions:
 jobs:
   semantic-pr-title:
     name: semantic-pr-title
-    # Dependabot writes `chore(deps): Bump <pkg> from A to B`, and the subject pattern
-    # rejects a leading capital because a human subject should read as an imperative verb.
-    # A machine-generated title has no mood to enforce, so the bot is exempt. Without this,
-    # every dependency PR is unmergeable: the check only started reporting at all once this
-    # workflow moved to `pull_request` (see the trigger comment above).
-    #
-    # The PR author is the key, not `github.actor`: the actor is whoever triggered the run, so
-    # a maintainer editing or reopening a Dependabot PR would re-run the check against the
-    # unchanged title and block it again.
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
       pull-requests: read
     runs-on: ubuntu-latest
@@ -39,7 +29,20 @@ jobs:
         with:
           egress-policy: audit
 
+      # `semantic-pr-title` is a required status context, so the JOB must always run and
+      # succeed. Skipping the job leaves the context unreported and blocks every Dependabot
+      # PR -- which is exactly what a job-level guard did before this. The exemption belongs
+      # on the step: a job whose only step is skipped still concludes `success`.
+      #
+      # Dependabot writes `chore(deps): Bump <pkg> from A to B`, and the subject pattern
+      # rejects a leading capital because a human subject should read as an imperative verb.
+      # A machine-generated title has no mood to enforce.
+      #
+      # The PR author is the key, not `github.actor`: the actor is whoever triggered the run,
+      # so a maintainer editing or reopening a Dependabot PR would re-run the check against the
+      # unchanged title and block it again.
       - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

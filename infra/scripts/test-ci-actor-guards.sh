@@ -114,7 +114,7 @@ fi
 
 
 # --- the PR title guard ---------------------------------------------------------------------
-title_if="$(grep -m1 '^    if: github.event.pull_request.user.login' "$ROOT/.github/workflows/semantic-pr.yml" || true)"
+title_if="$(grep -m1 '^        if: github.event.pull_request.user.login' "$ROOT/.github/workflows/semantic-pr.yml" || true)"
 case "$title_if" in
   *"dependabot[bot]"*) ok "the PR title check exempts dependabot" ;;
   *) no "the PR title check would reject Dependabot's capitalised subject" ;;
@@ -122,9 +122,17 @@ esac
 
 # A guard that skips the job entirely must not also skip humans.
 case "$title_if" in
-  "    if: github.event.pull_request.user.login != 'dependabot[bot]'") ok "the title guard keys on the PR author, not the run actor" ;;
+  "        if: github.event.pull_request.user.login != 'dependabot[bot]'") ok "the title guard keys on the PR author, not the run actor" ;;
   *) no "the title guard keys on the run actor, so a maintainer edit re-blocks the bot" ;;
 esac
+
+# The exemption must be on the step, never on the job: `semantic-pr-title` is a required
+# context, and a skipped job leaves it unreported, which blocks every Dependabot PR.
+if grep -qE "^    if: github\.event\.pull_request\.user\.login" "$ROOT/.github/workflows/semantic-pr.yml"; then
+  no "the title exemption is on the job, so the required context goes unreported"
+else
+  ok "the title exemption is on the step, so the job still reports"
+fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]
