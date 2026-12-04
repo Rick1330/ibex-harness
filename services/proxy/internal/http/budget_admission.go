@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -55,6 +56,9 @@ type budgetAdmissionInput struct {
 	model     string
 	messages  []provider.Message
 	maxTokens int
+	// tools is the client's tool declaration. It is billed as prompt input, so a large
+	// schema must be reserved against the cap like any other prompt bytes.
+	tools json.RawMessage
 }
 
 // budgetSettlement carries the post-provider outcome for the owned hold.
@@ -92,7 +96,7 @@ func (h chatCompletionHandler) claimBudgetAdmission(
 	}
 	estimate, ok := estimateAdmissionCents(estimateAdmissionInput{
 		card: snap.PublishedCard, provider: in.provider, model: in.model,
-		messages: in.messages, maxTokens: in.maxTokens,
+		messages: in.messages, maxTokens: in.maxTokens, tools: in.tools,
 	})
 	if !ok {
 		h.writeBudgetAdmissionUnavailable(w, r, budgetEstimateDetail)
@@ -233,7 +237,7 @@ func (h chatCompletionHandler) rebudgetForFallback(
 	}
 	estimate, ok := estimateAdmissionCents(estimateAdmissionInput{
 		card: res.card, provider: in.provider, model: in.model,
-		messages: in.messages, maxTokens: in.maxTokens,
+		messages: in.messages, maxTokens: in.maxTokens, tools: in.tools,
 	})
 	if !ok {
 		return r, false
@@ -357,22 +361,37 @@ type estimateAdmissionInput struct {
 	model     string
 	messages  []provider.Message
 	maxTokens int
+	tools     json.RawMessage
 }
 
 func estimateAdmissionCents(in estimateAdmissionInput) (int64, bool) {
 	cents, _, ok := estimateCostChecked(estimateCostInput{
 		card: in.card, provider: in.provider, model: in.model,
-		inTok: estimateInputTokens(in.messages), outTok: estimateOutputTokens(in.maxTokens),
+		inTok:  estimateInputTokens(in.messages, forwardedTools(in.provider, in.tools)),
+		outTok: estimateOutputTokens(in.maxTokens),
 	})
 	return cents, ok
 }
 
 // estimateInputTokens approximates prompt tokens without a tokenizer: per
 // message take max(runes, bytes/4) plus framing overhead.
-func estimateInputTokens(messages []provider.Message) int64 {
-	var total int64
+// forwardedTools returns the tool declaration only for adapters that send it upstream.
+// The Anthropic adapter allowlists its passthrough fields and excludes tools, so counting
+// them there would reserve budget for prompt bytes the provider never receives and could
+// refuse an affordable request.
+func forwardedTools(providerName string, tools json.RawMessage) json.RawMessage {
+	if providerName == "anthropic" {
+		return nil
+	}
+	return tools
+}
+
+func estimateInputTokens(messages []provider.Message, tools json.RawMessage) int64 {
+	total := messageTokenHeuristic(string(tools))
 	for _, m := range messages {
 		total += budgetTokensPerMessage + messageTokenHeuristic(m.Content)
+		// Assistant tool calls are prompt input on the next turn too.
+		total += messageTokenHeuristic(string(m.ToolCalls))
 	}
 	return total
 }

@@ -101,6 +101,7 @@ func (h chatCompletionHandler) dispatchProviderCompletion(p chatForwardParams, c
 	p.r, budgetOK = h.claimBudgetAdmission(p.w, p.r, budgetAdmissionInput{
 		provider: p.prov.Name(), model: provReq.Model,
 		messages: provReq.Messages, maxTokens: maxTokensFromParsed(p.parsed),
+		tools: p.parsed.Tools,
 	})
 	if !budgetOK {
 		h.abandonIdempotency(claim)

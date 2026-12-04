@@ -108,7 +108,7 @@ func TestUnit_EstimateInputTokens(t *testing.T) {
 		{Role: "system", Content: "0123456789"}, // 10 bytes/runes -> 10
 		{Role: "user", Content: ""},             // 0
 		{Role: "user", Content: "é"},            // 2 bytes, 1 rune -> max(0,1)=1
-	})
+	}, nil)
 	if got != (4+10)+(4+0)+(4+1) {
 		t.Fatalf("got %d", got)
 	}
