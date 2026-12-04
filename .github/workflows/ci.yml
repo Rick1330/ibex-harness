@@ -245,11 +245,11 @@ jobs:
       - name: SPDX licence map regression tests
         run: python3 infra/scripts/test_check_license_map.py
 
-      # The benchmark workflows skip Dependabot because it cannot receive the bot App
-      # secrets. That decision is logic, so it carries its own cases: the bot must skip
-      # even when the path filter matched, and every other actor must be unchanged.
-      - name: Benchmark actor guard regression tests
-        run: bash infra/scripts/test-benchmark-actor-guard.sh
+      # CI exempts `dependabot[bot]` in two places for two reasons: benchmark collection
+      # cannot receive the bot App secrets, and the PR title check cannot accept a
+      # machine-generated capitalised subject. Both are logic, so both carry cases.
+      - name: CI actor guard regression tests
+        run: bash infra/scripts/test-ci-actor-guards.sh
 
       # The notice inventory is generated, and a stale one is a wrong legal record. It lives
       # here rather than in go-mod-tidy because that job only runs when a Go path changes,

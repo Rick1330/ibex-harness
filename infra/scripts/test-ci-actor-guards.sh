@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Regression tests for the actor guards that skip benchmark collection on Dependabot.
+# Regression tests for the actor guards that exempt `dependabot[bot]` in CI.
 #
-# Dependabot branches live inside this repository, so a same-repository check passes for
-# them, but GitHub withholds repository secrets from `dependabot[bot]` runs. The collectors
-# need the benchmark bot App, so the guard must skip rather than fail -- and must not change
-# behaviour for any other actor.
+# Two unrelated reasons, one actor. Benchmark collection needs the bot App credentials, and
+# GitHub withholds repository secrets from Dependabot runs, so the collectors must skip rather
+# than fail. The PR title check enforces an imperative subject, which a machine-generated
+# `chore(deps): Bump ...` title cannot satisfy.
+#
+# Both guards must skip the bot and must not change behaviour for any other actor.
 #
 # No YAML library: repo-guards runs this without PyYAML installed, and adding a pip install to
 # a guard step costs more than the two extractions below. Both files are hand-formatted at a
@@ -112,3 +114,16 @@ fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]
+
+# --- the PR title guard ---------------------------------------------------------------------
+title_if="$(grep -m1 '^    if: github.actor' "$ROOT/.github/workflows/semantic-pr.yml" || true)"
+case "$title_if" in
+  *"dependabot[bot]"*) ok "the PR title check exempts dependabot" ;;
+  *) no "the PR title check would reject Dependabot's capitalised subject" ;;
+esac
+
+# A guard that skips the job entirely must not also skip humans.
+case "$title_if" in
+  "    if: github.actor != 'dependabot[bot]'") ok "the title guard exempts only the bot" ;;
+  *) no "the title guard's condition is not the narrow one" ;;
+esac
