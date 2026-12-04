@@ -16,6 +16,8 @@ from app.pagination import CursorPage, encode_cursor, page_from_rows
 from app.schemas.operator_memories import (
     OperatorMemory,
     OperatorMemoryDetail,
+    OperatorMemoryLifecycle,
+    OperatorMemoryLifecycleEvent,
     OperatorMemoryLineage,
     OperatorMemoryLineageEdge,
     OperatorMemoryLineageTarget,
@@ -30,10 +32,22 @@ from app.services.operator_rows import row_value
 _MEMORY_NOT_FOUND_MSG = "Memory not found"
 # Supersession tip walk: the schema owns the depth cap and the cycle break.
 _SUPERSESSION_TIP_SQL = text(
-    "SELECT ibex_core.resolve_supersession_tip("
-    "CAST(:org_id AS uuid), CAST(:memory_id AS uuid), 5)"
+    "SELECT ibex_core.resolve_supersession_tip(CAST(:org_id AS uuid), CAST(:memory_id AS uuid), 5)"
 )
 _LINEAGE_EDGE_LIMIT = 20
+# Bounded like every other operator read: the newest transitions are kept, older ones are
+# reported as truncated rather than silently dropped.
+_LIFECYCLE_EVENT_LIMIT = 50
+
+_MEMORY_LIFECYCLE = table(
+    "memory_lifecycle_outbox",
+    column("org_id"),
+    column("memory_id"),
+    column("revision"),
+    column("event_type"),
+    column("occurred_at"),
+    schema="ibex_core",
+)
 
 _MEMORIES = table(
     "memories",
@@ -217,9 +231,7 @@ def _cursor_clause() -> Any:
 
 def _list_statement(filters: MemoryListFilters, cursor: KeysetCursor) -> Any:
     clauses: list[Any] = [_MEMORIES.c.org_id == bindparam("org_id")]
-    clauses.extend(
-        _MEMORIES.c[field] == bindparam(field) for field in _active_filters(filters)
-    )
+    clauses.extend(_MEMORIES.c[field] == bindparam(field) for field in _active_filters(filters))
     if cursor.created_at is not None and cursor.row_id is not None:
         clauses.append(_cursor_clause())
     return (
@@ -284,7 +296,45 @@ async def get_operator_memory(
         raise ApiError(code=NOT_FOUND, message=_MEMORY_NOT_FOUND_MSG)
     base = _memory_from_row(row)
     lineage = await _memory_lineage(session, org_id, memory_id, row)
-    return OperatorMemoryDetail(**base.model_dump(), lineage=lineage)
+    lifecycle = await _memory_lifecycle(session, org_id, memory_id)
+    return OperatorMemoryDetail(**base.model_dump(), lineage=lineage, lifecycle=lifecycle)
+
+
+async def _memory_lifecycle(
+    session: AsyncSession, org_id: UUID, memory_id: UUID
+) -> OperatorMemoryLifecycle:
+    """The recorded transitions of this memory, newest page returned oldest-first.
+
+    ``memory_lifecycle_outbox`` is written by the memory service on every transition and was
+    previously unread by the operator plane; the history tab had nothing to show. Ordering is
+    descending and then reversed so truncation drops the oldest events rather than the newest.
+    """
+    statement = (
+        select(
+            _MEMORY_LIFECYCLE.c.revision,
+            _MEMORY_LIFECYCLE.c.event_type,
+            _MEMORY_LIFECYCLE.c.occurred_at,
+        )
+        .where(
+            _MEMORY_LIFECYCLE.c.org_id == bindparam("org_id"),
+            _MEMORY_LIFECYCLE.c.memory_id == bindparam("memory_id"),
+        )
+        .order_by(_MEMORY_LIFECYCLE.c.revision.desc())
+        .limit(_LIFECYCLE_EVENT_LIMIT + 1)
+    )
+    result = await session.execute(statement, {"org_id": org_id, "memory_id": memory_id})
+    rows = list(result.mappings().all())
+    truncated = len(rows) > _LIFECYCLE_EVENT_LIMIT
+    kept = rows[:_LIFECYCLE_EVENT_LIMIT]
+    events = [
+        OperatorMemoryLifecycleEvent(
+            event_type=str(row_value(row, "event_type")),
+            revision=int(row_value(row, "revision")),
+            occurred_at=row_value(row, "occurred_at"),
+        )
+        for row in reversed(kept)
+    ]
+    return OperatorMemoryLifecycle(events=events, truncated=truncated)
 
 
 def _edge_statement(direction: str) -> Any:
@@ -369,9 +419,7 @@ async def _memory_lineage(
     session: AsyncSession, org_id: UUID, memory_id: UUID, row: Any
 ) -> OperatorMemoryLineage:
     params = {"org_id": org_id, "memory_id": memory_id}
-    tip_value = (
-        await session.execute(_SUPERSESSION_TIP_SQL, params)
-    ).scalar_one_or_none()
+    tip_value = (await session.execute(_SUPERSESSION_TIP_SQL, params)).scalar_one_or_none()
     out_rows = (await session.execute(_edge_statement("out"), params)).mappings().all()
     in_rows = (await session.execute(_edge_statement("in"), params)).mappings().all()
     replaces, out_truncated = _edge_rows(list(out_rows))
@@ -391,8 +439,10 @@ async def _memory_lineage(
     targets: dict[UUID, OperatorMemoryLineageTarget] = {}
     if pointer_ids:
         target_rows = (
-            await session.execute(_target_statement(pointer_ids), {"org_id": org_id})
-        ).mappings().all()
+            (await session.execute(_target_statement(pointer_ids), {"org_id": org_id}))
+            .mappings()
+            .all()
+        )
         targets = {
             row_value(target, "id"): OperatorMemoryLineageTarget(
                 id=row_value(target, "id"),

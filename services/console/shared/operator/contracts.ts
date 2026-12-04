@@ -358,8 +358,37 @@ export const OperatorMemoryLineageSchema = z
   })
   .strict()
 
+// Transitions recorded by the memory service. Metadata only: no content, no hashes.
+export const OperatorMemoryLifecycleEventSchema = z
+  .object({
+    event_type: z.enum([
+      "created",
+      "quarantined",
+      "content_updated",
+      "superseded",
+      "forgotten",
+      "expired",
+      "purged",
+    ]),
+    revision: z.number().int().min(1),
+    occurred_at: z.string().datetime({ offset: true }),
+  })
+  .strict()
+
+export const OperatorMemoryLifecycleSchema = z
+  .object({
+    // Chronological, capped at 50; `truncated` means older transitions exist.
+    events: z.array(OperatorMemoryLifecycleEventSchema).max(50),
+    truncated: z.boolean(),
+  })
+  .strict()
+
+// `.strict()` is deliberate: an undeclared field is a contract change, and the BFF must fail
+// rather than silently drop it. Adding `lifecycle` to the API without adding it here would
+// have turned every memory-detail read into an INVALID_UPSTREAM_PAYLOAD.
 export const OperatorMemoryDetailSchema = OperatorMemorySchema.extend({
   lineage: OperatorMemoryLineageSchema,
+  lifecycle: OperatorMemoryLifecycleSchema,
 }).strict()
 
 export const OperatorMemoryPageSchema = z

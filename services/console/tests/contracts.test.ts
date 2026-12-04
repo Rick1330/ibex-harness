@@ -366,7 +366,8 @@ const evidenceSummary = {
       edges_truncated: false,
     }
 
-    const parsed = OperatorMemoryDetailSchema.parse({ ...memory, lineage })
+    const lifecycle = { events: [], truncated: false }
+    const parsed = OperatorMemoryDetailSchema.parse({ ...memory, lineage, lifecycle })
     expect(parsed.lineage.replaced_by[0]?.relationship_type).toBe("supersedes")
     expect(parsed.lineage.tip?.id).toBe(target.id)
     expect(parsed.lineage.tip?.tombstoned).toBe(false)
@@ -378,10 +379,15 @@ const evidenceSummary = {
           ...lineage,
           replaced_by: [{ ...lineage.replaced_by[0], resolution_notes: "quoted content" }],
         },
+        lifecycle,
       }),
     ).toThrow()
     expect(() =>
-      OperatorMemoryDetailSchema.parse({ ...memory, lineage: { ...lineage, content: "leak" } }),
+      OperatorMemoryDetailSchema.parse({
+        ...memory,
+        lineage: { ...lineage, content: "leak" },
+        lifecycle,
+      }),
     ).toThrow()
     // The list projection stays lineage-free.
     expect(() => OperatorMemorySchema.parse({ ...memory, lineage })).toThrow()

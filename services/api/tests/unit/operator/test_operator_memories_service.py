@@ -91,9 +91,8 @@ async def test_get_memory_projects_metadata_and_parses_tags() -> None:
         _MapResult(scalar=str(replacement)),
         _MapResult(),
         _MapResult(),
-        _MapResult(
-            [{"id": replacement, "status": "active", "tombstoned": False}]
-        ),
+        _MapResult([{"id": replacement, "status": "active", "tombstoned": False}]),
+        _MapResult([{"revision": 1, "event_type": "created", "occurred_at": NOW}]),
     )
 
     memory = await memory_service.get_operator_memory(session, uuid4(), row.id)
@@ -262,9 +261,8 @@ async def test_lineage_maps_edges_and_truncates_over_the_cap() -> None:
         _MapResult(scalar=str(row.superseded_by)),
         _MapResult(successors),
         _MapResult(predecessors),
-        _MapResult(
-            [{"id": row.superseded_by, "status": "active", "tombstoned": False}]
-        ),
+        _MapResult([{"id": row.superseded_by, "status": "active", "tombstoned": False}]),
+        _MapResult([{"revision": 1, "event_type": "created", "occurred_at": NOW}]),
     )
 
     memory = await memory_service.get_operator_memory(session, uuid4(), row.id)
@@ -278,3 +276,115 @@ async def test_lineage_maps_edges_and_truncates_over_the_cap() -> None:
     # A deleted replacement stays visible as deleted rather than as a live link.
     assert memory.lineage.replaced_by[0].status == "deleted"
     assert memory.lineage.replaced_by[0].tombstoned is True
+
+
+def _detail_session(row: object, lifecycle: list[dict[str, object]]) -> AsyncMock:
+    """A session that answers by table, not by call order.
+
+    The lineage read issues a variable number of queries depending on the row, so a positional
+    side_effect list would hand the lifecycle result to whichever query happened to be fifth.
+    """
+    session = AsyncMock()
+
+    def execute(statement: object, params: object = None) -> _MapResult:
+        del params
+        rendered = str(statement)
+        if "memory_lifecycle_outbox" in rendered:
+            return _MapResult(lifecycle)
+        if "resolve_supersession_tip" in rendered:
+            return _MapResult(scalar=None)
+        # Both lineage edge queries and the target lookup join other tables; return nothing.
+        if "memory_relationships" in rendered or "ANY(" in rendered:
+            return _MapResult()
+        return _MapResult([row])
+
+    session.execute = AsyncMock(side_effect=execute)
+    return session
+
+
+@pytest.mark.asyncio
+async def test_get_memory_returns_the_recorded_lifecycle_oldest_first() -> None:
+    row = memory_row()
+    # The query is descending; the response is chronological.
+    lifecycle = [
+        {"revision": 3, "event_type": "superseded", "occurred_at": NOW},
+        {"revision": 2, "event_type": "content_updated", "occurred_at": NOW},
+        {"revision": 1, "event_type": "created", "occurred_at": NOW},
+    ]
+    memory = await memory_service.get_operator_memory(
+        _detail_session(row, lifecycle), uuid4(), row.id
+    )
+
+    assert [event.revision for event in memory.lifecycle.events] == [1, 2, 3]
+    assert [event.event_type for event in memory.lifecycle.events] == [
+        "created",
+        "content_updated",
+        "superseded",
+    ]
+    assert memory.lifecycle.truncated is False
+
+
+@pytest.mark.asyncio
+async def test_get_memory_truncates_the_oldest_lifecycle_events() -> None:
+    row = memory_row()
+    limit = memory_service._LIFECYCLE_EVENT_LIMIT
+    # One more than the page, newest first, as the query returns them.
+    lifecycle = [
+        {"revision": revision, "event_type": "content_updated", "occurred_at": NOW}
+        for revision in range(limit + 1, 0, -1)
+    ]
+    memory = await memory_service.get_operator_memory(
+        _detail_session(row, lifecycle), uuid4(), row.id
+    )
+
+    assert memory.lifecycle.truncated is True
+    assert len(memory.lifecycle.events) == limit
+    # Dropping the oldest means revision 1 is gone and the newest is present.
+    assert memory.lifecycle.events[-1].revision == limit + 1
+    assert memory.lifecycle.events[0].revision == 2
+
+
+@pytest.mark.asyncio
+async def test_get_memory_without_lifecycle_returns_an_empty_timeline() -> None:
+    row = memory_row()
+    memory = await memory_service.get_operator_memory(_detail_session(row, []), uuid4(), row.id)
+
+    assert memory.lifecycle.events == []
+    assert memory.lifecycle.truncated is False
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_query_is_tenant_scoped_ordered_and_bounded() -> None:
+    """The SQL itself must carry the tenancy filter and the newest-first bound.
+
+    A fake that returns rows by table name proves the mapping, not the query. These assertions
+    read the statement and the bound parameters that reach the database.
+    """
+    row = memory_row()
+    seen: dict[str, object] = {}
+    session = AsyncMock()
+
+    def execute(statement: object, params: object = None) -> _MapResult:
+        rendered = str(statement)
+        if "memory_lifecycle_outbox" in rendered:
+            seen["sql"] = rendered
+            seen["params"] = params
+            return _MapResult([])
+        if "resolve_supersession_tip" in rendered:
+            return _MapResult(scalar=None)
+        if "memory_relationships" in rendered or "ANY(" in rendered:
+            return _MapResult()
+        return _MapResult([row])
+
+    session.execute = AsyncMock(side_effect=execute)
+    org_id, memory_id = uuid4(), row.id
+    await memory_service.get_operator_memory(session, org_id, memory_id)
+
+    sql = str(seen["sql"])
+    assert "memory_lifecycle_outbox" in sql
+    assert "memory_lifecycle_outbox.org_id" in sql
+    assert "memory_lifecycle_outbox.memory_id" in sql
+    assert "ORDER BY ibex_core.memory_lifecycle_outbox.revision DESC" in sql
+    assert seen["params"] == {"org_id": org_id, "memory_id": memory_id}
+    # Newest page only, plus one row to detect truncation.
+    assert "LIMIT" in sql

@@ -75,6 +75,7 @@ function memory(overrides: Record<string, unknown> = {}): OperatorMemoryDetail {
     created_at: "2026-11-24T11:42:12.000Z",
     updated_at: "2026-11-24T11:44:03.000Z",
     lineage: lineage(),
+    lifecycle: { events: [], truncated: false },
     ...overrides,
   })
 }
