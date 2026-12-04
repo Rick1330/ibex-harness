@@ -41,14 +41,42 @@ the code today decide what is possible.
    decoded into a typed document, run through ordered stages, and re-encoded
    (`services/proxy/internal/http/chat_provider.go:357-366`). A stage sees the model's tool
    calls before the client does.
-3. **The pipeline is non-streaming only and its stages fail the request closed on error**
-   (`packages/responsepipeline/pipeline.go:25`, `:64`, `:107-135`). That is the exact posture a
-   security check needs, and it already exists — SEC-004 requires fail-closed.
+3. **The pipeline is non-streaming only, and it fails closed per stage, not by default**
+   (`packages/responsepipeline/pipeline.go:25`, `:107-124`). A failing stage is only allowed to
+   abort the request when it implements `SecurityCritical() bool` and returns true; every other
+   stage fails *open* with the unchanged response. The egress stage must therefore implement
+   that marker. SEC-004 is satisfied by the mechanism, not by the pipeline as a whole — an
+   earlier draft of this record said otherwise and was wrong.
 4. **The evidence type for this already exists with no producer.** `ToolAudit` is defined,
    schema-versioned and written by the outbox store (`packages/evidenceoutbox/types.go:143-144`,
    `store.go:752`), and the sanitizer *drops* tool fields today
-   (`services/proxy/internal/http/sanitize.go:192-194`). The capability is structurally present
+   (`services/proxy/internal/http/session/evidence/sanitize.go:192-194`). The capability is structurally present
    and functionally dead.
+
+## The check's input does not exist yet
+
+Before any of this can be built, the proxy has to know which memory items the model was shown
+and what may be done with them. It does not.
+
+`AssembleContextResponse` returns the packed `assembled_context` plus `memories_used`
+(`packages/proto/proto/ibex/context/v1/context.proto:58-71`), and `MemoryUsed` carries
+`memory_id`, scores, rank, `category`, `exclusion`, `similarity`, `confidence` and
+`token_estimate` — `:87-99`. It carries **no item content, no sensitivity class and no
+permitted-tool list**, and the formatter drops even the `source` field it has internally
+(`services/context/app/formatter.py:187-201`).
+
+Two ways to give the stage an input, and the choice belongs in this record rather than in an
+implementation:
+
+- **Per-item metadata (recommended).** Extend `MemoryUsed` with a sensitivity class and a
+  content fingerprint per included item. Scope decisions then key on data the write path
+  labelled, which is the property the whole design depends on.
+- **Match against `assembled_context`.** No schema change, but the stage can only ask "does this
+  argument appear in the prompt", not "which item, and may this tool see it", so scope
+  enforcement degrades to a single global check.
+
+This prerequisite is why the design is not implementable today even though the interception
+point exists.
 
 ## Decision
 
@@ -87,9 +115,14 @@ that does not depend on matching quality.
 ### 5. Record every disclosure
 
 Each decision — allowed, blocked, and which items were in play — becomes a `ToolAudit` row in
-the evidence outbox, keyed to the run and the tenant. The erase receipt then covers what left
-the system, and "what did you send to which tool about this person" becomes a query rather than
-a promise.
+the evidence outbox, keyed to the run and the tenant.
+
+The ledger must keep two outcomes apart. A **permitted call** records that IBEX allowed an
+argument to leave; a **confirmed disclosure** records that the call was actually made. The
+proxy sees the model's reply, not the tool's execution, so the first is provable here and the
+second is not. The erase receipt says "these items were permitted into a call to tool X at time
+T", which is honest; "what did you send to which tool about this person" is only answerable if
+the agent reports execution back, and that is out of scope for v1.
 
 ### 6. Treat tool replies as untrusted
 
@@ -106,7 +139,7 @@ These are the owner's, not the implementer's. Each changes the design.
 | D2 | Action when an argument exceeds scope | block / redact / human approval | **Block** in v1. Approval flows are defeated by approval spam and need their own budget |
 | D3 | Matching depth | scope-only / scope + match / scope + match + rate cap | **Scope + match + rate cap**; scope alone misses the same-tool case |
 | D4 | Source of the sensitivity class | reuse existing PII flags / new explicit field | **New field.** PII is one axis; "may this reach a third-party tool" is another |
-| D5 | Streaming tool calls in v1 | reject unregistered tool calls in a stream / buffer the stream / document the gap | **Buffer**, or reject; documenting a hole in the headline feature is not acceptable |
+| D5 | Streaming tool calls in v1 | buffer the stream and check every call / reject every streamed tool call / reject only unregistered ones / document the gap | **Buffer and check all**, or **reject all**. Rejecting only unregistered calls leaves a registered tool unchecked on the streamed path, which is the hole the feature exists to close |
 | D6 | Latency budget for the stage | measured increment on p99 | Needs a number before acceptance; the stage runs on every response |
 
 ## Consequences
@@ -116,8 +149,11 @@ These are the owner's, not the implementer's. Each changes the design.
   the path the proxy is meant to keep fast. D5 decides whether v1 pays it.
 - **Matching has a floor.** String matching misses paraphrase and encoding; the leftover rate is
   real and must be measured and published, not assumed away.
-- **Scope is stronger than matching.** The firm control is that a tool with no scope receives
-  nothing; matching is the second layer, not the first.
+- **Scope is only independent of matching in the wholesale case.** A tool with no scope can be
+  refused without inspecting anything, and that is the firm control. But a tool that *may*
+  receive some memory can only be limited by recognising the item inside an argument, so for
+  every partially-permitted tool the scope decision inherits the matcher's blind spots. Describing
+  scope as a separate layer, as an earlier draft did, overstates it.
 - **Coverage ends where IBEX ends.** IBEX sees what the model asks a tool to do, not what the
   tool does with it, and not data the agent's own code sends.
 - **False positives block real work.** A blocked request is a failed request. The rate has to be
