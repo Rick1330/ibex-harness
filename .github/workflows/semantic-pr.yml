@@ -25,7 +25,11 @@ jobs:
     # A machine-generated title has no mood to enforce, so the bot is exempt. Without this,
     # every dependency PR is unmergeable: the check only started reporting at all once this
     # workflow moved to `pull_request` (see the trigger comment above).
-    if: github.actor != 'dependabot[bot]'
+    #
+    # The PR author is the key, not `github.actor`: the actor is whoever triggered the run, so
+    # a maintainer editing or reopening a Dependabot PR would re-run the check against the
+    # unchanged title and block it again.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
       pull-requests: read
     runs-on: ubuntu-latest
