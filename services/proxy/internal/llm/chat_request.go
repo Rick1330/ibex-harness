@@ -78,25 +78,38 @@ func ParseChatCompletionRequest(r io.Reader) (*ChatCompletionRequest, error) {
 		ToolChoice:  wire.ToolChoice,
 	}
 
-	if len(wire.Messages) == 0 {
-		return out, nil
+	msgs, err := parseWireMessages(wire.Messages)
+	if err != nil {
+		return nil, err
 	}
-	if wire.Messages[0] != '[' {
+	out.Messages = msgs
+	return out, nil
+}
+
+// parseWireMessages decodes the messages array, keeping each message's tool-calling
+// fields intact. Split out of ParseChatCompletionRequest to keep that function's
+// cognitive complexity under the repository's gate.
+func parseWireMessages(raw json.RawMessage) ([]Message, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if raw[0] != '[' {
 		return nil, fmt.Errorf("%w: messages must be a JSON array", ErrInvalidJSON)
 	}
 	var rawMsgs []json.RawMessage
-	if err := json.Unmarshal(wire.Messages, &rawMsgs); err != nil {
+	if err := json.Unmarshal(raw, &rawMsgs); err != nil {
 		return nil, fmt.Errorf("%w: messages must be a JSON array", ErrInvalidJSON)
 	}
-	for i, raw := range rawMsgs {
-		if len(raw) == 0 || raw[0] != '{' {
+	out := make([]Message, 0, len(rawMsgs))
+	for i, item := range rawMsgs {
+		if len(item) == 0 || item[0] != '{' {
 			return nil, fmt.Errorf("%w: messages[%d] must be an object", ErrInvalidJSON, i)
 		}
 		var wm wireMessage
-		if err := json.Unmarshal(raw, &wm); err != nil {
+		if err := json.Unmarshal(item, &wm); err != nil {
 			return nil, fmt.Errorf("%w: messages[%d]: %v", ErrInvalidJSON, i, err)
 		}
-		out.Messages = append(out.Messages, Message(wm))
+		out = append(out, Message(wm))
 	}
 	return out, nil
 }
