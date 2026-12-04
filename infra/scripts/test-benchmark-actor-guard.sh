@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Regression tests for the actor guards that skip benchmark collection on Dependabot.
+#
+# Dependabot branches live inside this repository, so a same-repository check passes for
+# them, but GitHub withholds repository secrets from `dependabot[bot]` runs. The collectors
+# need the benchmark bot App, so the guard must skip rather than fail -- and must not change
+# behaviour for any other actor.
+#
+# The memory decision is tested by executing the step's own script. The benchmark decision is
+# a GitHub expression that cannot be evaluated here, so it is asserted structurally: the guard
+# is present, it is first, and the original event conditions are intact inside it.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+pass=0
+fail=0
+ok() { printf 'PASS: %s\n' "$1"; pass=$((pass + 1)); }
+no() { printf 'FAIL: %s\n' "$1"; fail=$((fail + 1)); }
+
+# --- the memory decision, executed for real -------------------------------------------------
+python3 - "$ROOT/.github/workflows/memory-benchmark.yml" "$WORK/decide.sh" <<'PY'
+import sys, yaml
+workflow = yaml.safe_load(open(sys.argv[1]))
+for job in workflow["jobs"].values():
+    for step in job.get("steps") or []:
+        if step.get("id") == "decide":
+            open(sys.argv[2], "w").write(step["run"])
+            sys.exit(0)
+sys.exit("decide step not found")
+PY
+
+run_decide() { # actor event filtered -> prints bench_active value
+  : >"$WORK/out"
+  ACTOR="$1" EVENT_NAME="$2" FILTERED="$3" GITHUB_OUTPUT="$WORK/out" \
+    bash "$WORK/decide.sh" >/dev/null 2>&1 || { echo "error"; return; }
+  sed -n 's/^bench_active=//p' "$WORK/out"
+}
+
+case "$(run_decide 'dependabot[bot]' pull_request true)" in
+  false) ok "dependabot pull request skips the collectors" ;;
+  *) no "dependabot pull request did not skip" ;;
+esac
+
+case "$(run_decide 'dependabot[bot]' pull_request false)" in
+  false) ok "dependabot skips even when the path filter matched" ;;
+  *) no "dependabot ran with a matching path filter" ;;
+esac
+
+case "$(run_decide 'Rick1330' pull_request true)" in
+  true) ok "a human pull request still activates on a matching filter" ;;
+  *) no "human pull request no longer activates" ;;
+esac
+
+case "$(run_decide 'Rick1330' pull_request false)" in
+  false) ok "a human pull request still skips on a non-matching filter" ;;
+  *) no "human pull request ignores the path filter now" ;;
+esac
+
+case "$(run_decide 'Rick1330' schedule '')" in
+  true) ok "a scheduled run still activates" ;;
+  *) no "scheduled run no longer activates" ;;
+esac
+
+case "$(run_decide 'Rick1330' workflow_dispatch '')" in
+  true) ok "a manual run still activates" ;;
+  *) no "manual run no longer activates" ;;
+esac
+
+# --- the benchmark decision, asserted structurally ------------------------------------------
+expr="$(python3 - "$ROOT/.github/workflows/benchmark.yml" <<'PY'
+import sys, yaml
+workflow = yaml.safe_load(open(sys.argv[1]))
+value = workflow["jobs"]["detect-benchmark-trigger"]["outputs"]["run_benchmarks"]
+# Strip the GitHub expression wrapper so the assertions read the condition itself.
+print(value.removeprefix("${{").removesuffix("}}").strip())
+PY
+)"
+
+case "$expr" in
+  *"github.actor != 'dependabot[bot]'"*) ok "benchmark guard excludes dependabot" ;;
+  *) no "benchmark guard does not exclude dependabot" ;;
+esac
+
+case "$expr" in
+  "github.actor != 'dependabot[bot]' &&"*) ok "the guard is the outermost condition" ;;
+  *) no "the guard is not outermost, so another condition could bypass it" ;;
+esac
+
+for condition in "github.event_name == 'schedule'" \
+  "github.event_name == 'workflow_dispatch'" \
+  "github.event_name == 'pull_request'" \
+  "github.event_name == 'push'"; do
+  case "$expr" in
+    *"$condition"*) ok "benchmark expression still carries: $condition" ;;
+    *) no "benchmark expression lost: $condition" ;;
+  esac
+done
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[[ "$fail" -eq 0 ]]
