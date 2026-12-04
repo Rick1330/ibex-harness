@@ -592,6 +592,14 @@ function fixtureBodies(org) {
       replaced_by: [],
       edges_truncated: false,
     },
+    // The detail carries the recorded transitions; the Console contract requires the field,
+    // so the stub must model it or the BFF rejects the response as an invalid payload.
+    lifecycle: {
+      events: [
+        { event_type: "created", revision: 1, occurred_at: observedAt },
+      ],
+      truncated: false,
+    },
   }
   const sessionTurn = {
     id: "99999999-9999-4999-8999-999999999999",
