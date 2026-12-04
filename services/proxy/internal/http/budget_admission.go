@@ -367,13 +367,25 @@ type estimateAdmissionInput struct {
 func estimateAdmissionCents(in estimateAdmissionInput) (int64, bool) {
 	cents, _, ok := estimateCostChecked(estimateCostInput{
 		card: in.card, provider: in.provider, model: in.model,
-		inTok: estimateInputTokens(in.messages, in.tools), outTok: estimateOutputTokens(in.maxTokens),
+		inTok:  estimateInputTokens(in.messages, forwardedTools(in.provider, in.tools)),
+		outTok: estimateOutputTokens(in.maxTokens),
 	})
 	return cents, ok
 }
 
 // estimateInputTokens approximates prompt tokens without a tokenizer: per
 // message take max(runes, bytes/4) plus framing overhead.
+// forwardedTools returns the tool declaration only for adapters that send it upstream.
+// The Anthropic adapter allowlists its passthrough fields and excludes tools, so counting
+// them there would reserve budget for prompt bytes the provider never receives and could
+// refuse an affordable request.
+func forwardedTools(providerName string, tools json.RawMessage) json.RawMessage {
+	if providerName == "anthropic" {
+		return nil
+	}
+	return tools
+}
+
 func estimateInputTokens(messages []provider.Message, tools json.RawMessage) int64 {
 	total := messageTokenHeuristic(string(tools))
 	for _, m := range messages {
