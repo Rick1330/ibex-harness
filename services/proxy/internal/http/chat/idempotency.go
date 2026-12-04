@@ -88,10 +88,16 @@ func fingerprintRequest(parsed *llm.ChatCompletionRequest, operation string, ski
 		Temperature *float64      `json:"temperature"`
 		MaxTokens   *int          `json:"max_tokens"`
 		SkipMemory  bool          `json:"skip_memory,omitempty"`
+		// Tools and ToolChoice change the upstream request, so they must change the
+		// fingerprint: a reused Idempotency-Key with a different tool set would otherwise
+		// replay a response that calls a tool the client no longer offers.
+		Tools      json.RawMessage `json:"tools,omitempty"`
+		ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
 	}{
 		Operation: operation,
 		Model:     parsed.Model, Messages: parsed.Messages, Stream: parsed.Stream,
 		Temperature: parsed.Temperature, MaxTokens: parsed.MaxTokens, SkipMemory: skipMemory,
+		Tools: parsed.Tools, ToolChoice: parsed.ToolChoice,
 	}
 	raw, err := marshalFingerprintJSON(payload)
 	if err != nil {

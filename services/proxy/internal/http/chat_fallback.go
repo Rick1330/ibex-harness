@@ -120,6 +120,7 @@ func (h chatCompletionHandler) tryFallbackHop(args *walkFallbackArgs, hopModel s
 	r, ok := h.rebudgetForFallback(args.p.r, budgetAdmissionInput{
 		provider: hopProv.Name(), model: hopReq.Model,
 		messages: hopReq.Messages, maxTokens: maxTokensFromParsed(args.p.parsed),
+		tools: args.p.parsed.Tools,
 	})
 	if !ok {
 		// Fail closed: never call a fallback the cap cannot cover.
