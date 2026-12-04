@@ -121,3 +121,41 @@ func TestParseChatCompletionRequest_emptyModelOK(t *testing.T) {
 		t.Fatalf("model: %q", req.Model)
 	}
 }
+
+func TestParseChatCompletionRequest_ForwardsTools(t *testing.T) {
+	t.Parallel()
+	body := `{
+		"model": "gpt-4o",
+		"messages": [
+			{"role":"user","content":"weather in Berlin?"},
+			{"role":"assistant","content":"","tool_calls":[
+				{"id":"call_1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Berlin\"}"}}
+			]},
+			{"role":"tool","content":"13C","tool_call_id":"call_1","name":"weather"}
+		],
+		"tools": [{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],
+		"tool_choice": "auto"
+	}`
+	parsed, err := ParseChatCompletionRequest(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(parsed.Tools) == 0 {
+		t.Fatal("tools were dropped; a client that declares tools must have them forwarded")
+	}
+	if string(parsed.ToolChoice) != `"auto"` {
+		t.Fatalf("tool_choice = %s, want \"auto\"", parsed.ToolChoice)
+	}
+	if len(parsed.Messages) != 3 {
+		t.Fatalf("messages = %d, want 3", len(parsed.Messages))
+	}
+	if len(parsed.Messages[1].ToolCalls) == 0 {
+		t.Fatal("assistant tool_calls were dropped")
+	}
+	if parsed.Messages[2].ToolCallID != "call_1" {
+		t.Fatalf("tool_call_id = %q, want call_1", parsed.Messages[2].ToolCallID)
+	}
+	if parsed.Messages[2].Name != "weather" {
+		t.Fatalf("name = %q, want weather", parsed.Messages[2].Name)
+	}
+}

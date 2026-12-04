@@ -15,8 +15,11 @@ type openAIRequest struct {
 }
 
 type openAIMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string          `json:"role"`
+	Content    string          `json:"content"`
+	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	Name       string          `json:"name,omitempty"`
 }
 
 var deniedPassthroughKeys = map[string]struct{}{
@@ -33,7 +36,13 @@ func toOpenAIRequest(req provider.Request) (openAIRequest, error) {
 	}
 	out.Messages = make([]openAIMessage, len(req.Messages))
 	for i, msg := range req.Messages {
-		out.Messages[i] = openAIMessage{Role: msg.Role, Content: msg.Content}
+		out.Messages[i] = openAIMessage{
+			Role:       msg.Role,
+			Content:    msg.Content,
+			ToolCalls:  msg.ToolCalls,
+			ToolCallID: msg.ToolCallID,
+			Name:       msg.Name,
+		}
 	}
 	return out, nil
 }
