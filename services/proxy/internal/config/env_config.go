@@ -33,6 +33,8 @@ type envConfig struct {
 	ContextEnabled            string            `env:"IBEX_CONTEXT_ENABLED" envDefault:"false"`
 	ContextColocated          string            `env:"IBEX_CONTEXT_COLOCATED" envDefault:"false"`
 	ContextEmbedMetadata      string            `env:"IBEX_CONTEXT_EMBED_METADATA" envDefault:"false"`
+	ToolEgress                string            `env:"IBEX_TOOL_EGRESS" envDefault:"off"`
+	ToolAllowlist             string            `env:"IBEX_TOOL_ALLOWLIST" envDefault:""`
 	MaxRequestBodyBytes       int64             `env:"IBEX_MAX_REQUEST_BODY_BYTES"`
 	RequestIDHeader           string            `env:"IBEX_REQUEST_ID_HEADER" envDefault:"X-Request-ID"`
 	TraceIDHeader             string            `env:"IBEX_TRACE_ID_HEADER" envDefault:"X-Trace-ID"`
@@ -311,6 +313,9 @@ func applyProxyEnvOverrides(cfg *Config, envCfg envConfig) error {
 	if err := applyContextEmbedMetadataEnv(cfg, envCfg); err != nil {
 		return err
 	}
+	if err := applyToolEgressEnv(cfg, envCfg); err != nil {
+		return err
+	}
 	if err := applyProxyShutdownEnv(cfg, envCfg); err != nil {
 		return err
 	}
@@ -377,6 +382,32 @@ func applyContextEmbedMetadataEnv(cfg *Config, envCfg envConfig) error {
 		return fmt.Errorf("IBEX_CONTEXT_EMBED_METADATA: %w", err)
 	}
 	cfg.ContextEmbedMetadata = enabled
+	return nil
+}
+
+// applyToolEgressEnv validates the egress mode. Allowlist mode without a list is a
+// configuration error rather than an implicit deny-all, because deny-all would look like a
+// working deployment that silently refuses every tool call.
+func applyToolEgressEnv(cfg *Config, envCfg envConfig) error {
+	switch mode := strings.ToLower(strings.TrimSpace(envCfg.ToolEgress)); mode {
+	case "", "off":
+		cfg.ToolEgress = "off"
+		return nil
+	case "allowlist":
+		cfg.ToolEgress = "allowlist"
+	default:
+		return fmt.Errorf("IBEX_TOOL_EGRESS: unsupported mode %q (want off or allowlist)", envCfg.ToolEgress)
+	}
+	names := make([]string, 0, 8)
+	for _, raw := range strings.Split(envCfg.ToolAllowlist, ",") {
+		if name := strings.TrimSpace(raw); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("IBEX_TOOL_EGRESS=allowlist requires a non-empty IBEX_TOOL_ALLOWLIST")
+	}
+	cfg.ToolAllowlist = names
 	return nil
 }
 
