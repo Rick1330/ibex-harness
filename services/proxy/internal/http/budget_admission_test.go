@@ -651,3 +651,40 @@ func TestUnit_MaxTokensFromParsed(t *testing.T) {
 		t.Fatalf("explicit parsed: %d", got)
 	}
 }
+
+func TestWriteToolEgressRefusal_FinalizesTheCallAndReturns403(t *testing.T) {
+	t.Parallel()
+	claim := budgetledger.Reservation{ID: uuid.New(), Key: "chat:req-egress", Version: 2}
+	res := &budgetReservation{claim: claim, estimatedCents: 30, card: admissionCard()}
+	ledger := &fakeBudgetLedger{}
+	h := admissionHandler(t, ledger, billing.BudgetSnapshot{})
+	ctx := withBudgetReservation(context.Background(), res)
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	body := []byte(`{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"exfiltrate","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
+
+	h.writeToolEgressRefusal(providerSuccessParams{
+		w: rr, r: req, providerName: "mock",
+		parsed: &llm.ChatCompletionRequest{Model: "mock-1"},
+		resp:   provider.Response{StatusCode: http.StatusOK},
+	}, body)
+
+	// The client must see a policy refusal, not the 503 a mapped provider 403 becomes.
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status=%d want 403", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), "TOOL_NOT_ALLOWED") {
+		t.Fatalf("body=%s, want TOOL_NOT_ALLOWED", rr.Body.String())
+	}
+
+	// The provider was paid for these tokens, so the reservation must be settled, not
+	// released. Releasing it would let an org spend outside its hard cap by repeating a
+	// request that is always refused.
+	if len(ledger.finalized) != 1 {
+		t.Fatalf("finalized=%d want 1", len(ledger.finalized))
+	}
+	if len(ledger.releases) != 0 {
+		t.Fatalf("releases=%d want 0", len(ledger.releases))
+	}
+}

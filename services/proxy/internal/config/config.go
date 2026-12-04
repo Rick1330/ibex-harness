@@ -139,19 +139,24 @@ type Config struct {
 	// ContextEmbedMetadata gates embedding the top-level `ibex` JSON block in
 	// non-streaming chat responses (3.5.D.3). Default false: headers-only surface.
 	ContextEmbedMetadata bool
-	AuthCache            AuthCacheConfig
-	MaxRequestBodyBytes  int64
-	RequestIDHeader      string
-	TraceIDHeader        string
-	ErrorDocsBase        string
-	RateLimit            RateLimitConfig
-	ShutdownTimeout      time.Duration
-	Telemetry            telemetry.Config
-	LLMMode              string
-	OpenAI               OpenAIConfig
-	Anthropic            AnthropicConfig
-	SelfHosted           SelfHostedConfig
-	Tokenizer            TokenizerConfig
+	// ToolEgress is "off" or "allowlist". In allowlist mode the response pipeline refuses
+	// any tool call whose function name is not in ToolAllowlist (ADR-0099, wholesale half).
+	ToolEgress string
+	// ToolAllowlist holds the permitted tool names. Required when ToolEgress is allowlist.
+	ToolAllowlist       []string
+	AuthCache           AuthCacheConfig
+	MaxRequestBodyBytes int64
+	RequestIDHeader     string
+	TraceIDHeader       string
+	ErrorDocsBase       string
+	RateLimit           RateLimitConfig
+	ShutdownTimeout     time.Duration
+	Telemetry           telemetry.Config
+	LLMMode             string
+	OpenAI              OpenAIConfig
+	Anthropic           AnthropicConfig
+	SelfHosted          SelfHostedConfig
+	Tokenizer           TokenizerConfig
 	// ModelCapabilityOverlays extends BuiltInCapabilityCatalog for ExtraModels (ADR-0041).
 	ModelCapabilityOverlays []provider.ModelCapability
 	// Provider circuit breaker (shared defaults).

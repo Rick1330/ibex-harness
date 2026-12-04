@@ -314,13 +314,65 @@ func (h chatCompletionHandler) writeProviderSuccess(p providerSuccessParams) {
 	defer cancel()
 	out, err := h.processResponseBody(pipelineCtx, p.providerName, body)
 	if err != nil {
-		h.writeProviderFailure(providerFailureParams{
-			w: p.w, r: p.r, err: err, requestID: requestIDFromContext(p.r.Context()),
-			parsed: p.parsed, providerName: p.providerName, claim: p.claim,
-		})
+		h.handleResponsePipelineError(p, body, err)
 		return
 	}
 	h.writeJSONSuccess(p, out)
+}
+
+// handleResponsePipelineError separates a policy refusal from a provider failure.
+func (h chatCompletionHandler) handleResponsePipelineError(p providerSuccessParams, body []byte, err error) {
+	if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
+		h.writeToolEgressRefusal(p, body)
+		return
+	}
+	h.writeProviderFailure(providerFailureParams{
+		w: p.w, r: p.r, err: err, requestID: requestIDFromContext(p.r.Context()),
+		parsed: p.parsed, providerName: p.providerName, claim: p.claim,
+	})
+}
+
+// writeToolEgressRefusal answers 403 when the response pipeline refused a tool call the
+// operator did not declare (ADR-0099).
+//
+// The provider call succeeded and was billed, so the reservation is settled with the
+// provider's status and usage rather than released. Releasing it would let an organisation
+// consume provider spend outside its hard cap by repeating a request that is always refused.
+// The status is written through apierror, not through MapError, because MapError deliberately
+// never leaks an upstream 403 and would turn this policy decision into a retryable 503.
+func (h chatCompletionHandler) writeToolEgressRefusal(p providerSuccessParams, body []byte) {
+	usage := p.resp.Usage
+	if usage == nil {
+		usage = httpsession.UsageFromJSON(body)
+	}
+	h.settleBudgetOutcome(p.r.Context(), budgetSettlement{
+		status: p.resp.StatusCode, provider: p.providerName,
+		model: checkpointModel(p.parsed, p.audit), usage: usage,
+	})
+	// Assembly may have run before the refusal, so the client keeps the same X-IBEX-* headers
+	// the failure path emits.
+	setContextAssembleResponseHeaders(p.w, p.r.Context())
+	cw := &capturingWriter{ResponseWriter: p.w}
+	apierror.WriteStatus(cw, http.StatusForbidden, apierror.CodeToolNotAllowed,
+		"tool call refused by the proxy tool allowlist",
+		requestIDFromContext(p.r.Context()),
+		apierror.WriteOpts{DocsBase: h.docsBase})
+	flushIfSupported(cw)
+	// Finish the claim with the refusal so a retry replays it instead of paying the provider
+	// again for a request that is refused deterministically.
+	h.finishIdempotencyCapture(p.claim, cw)
+
+	// The provider served and billed this call. Without a record it disappears from traces and
+	// usage facts even though the budget hold was settled.
+	h.enqueuePostResponse(p.r.Context(), checkpointInput{
+		Model: checkpointModel(p.parsed, p.audit), Provider: p.providerName,
+		IsStreaming: false, IsComplete: false,
+	}, requestOutcome{
+		StatusCode:      http.StatusForbidden,
+		IsComplete:      false,
+		ErrorCode:       string(apierror.CodeToolNotAllowed),
+		StreamRequested: p.parsed != nil && p.parsed.Stream,
+	})
 }
 
 func (h chatCompletionHandler) writeJSONSuccess(p providerSuccessParams, out []byte) {
@@ -370,6 +422,12 @@ func (h chatCompletionHandler) processResponseBody(ctx context.Context, provider
 func (h chatCompletionHandler) encodePipelineResult(ctx context.Context, providerName string, chat *responsepipeline.ChatResponse) ([]byte, error) {
 	processed, err := h.responsePipeline.Run(ctx, chat)
 	if err != nil {
+		// The tool-egress refusal is a policy decision, not a provider failure. It must reach
+		// the caller unchanged: replacing it with a 502 both loses the status and releases the
+		// budget hold for a call the provider already served.
+		if errors.Is(err, responsepipeline.ErrToolEgressBlocked) {
+			return nil, err
+		}
 		h.warnPipelineIssue(ctx, providerName, "response pipeline stage failed; fail-closed", err)
 		return nil, providerErr502(providerName, errMsgResponsePipelineStageFailed)
 	}

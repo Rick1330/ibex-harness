@@ -25,9 +25,14 @@ type Choice struct {
 }
 
 // Message is the assistant message payload in a choice.
+//
+// ToolCalls is carried so a stage can inspect what the model asked to call, and so a stage
+// that marks the response dirty does not silently drop the calls on re-encode. Responses the
+// pipeline leaves untouched still return the upstream bytes verbatim.
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role      string          `json:"role"`
+	Content   string          `json:"content"`
+	ToolCalls json.RawMessage `json:"tool_calls,omitempty"`
 }
 
 // Usage holds token counts when present on the upstream response.
@@ -208,6 +213,20 @@ func (c *ChatResponse) encodeModified() ([]byte, error) {
 	return out, nil
 }
 
+// copyToolCalls deep-copies each choice's tool-call bytes.
+//
+// ToolCalls is a byte slice: copying the Choice struct copies the header only, so a stage that
+// edited those bytes in place and then failed would leave the edit in the snapshot the pipeline
+// rolls back to, and the edit would reach the client.
+func copyToolCalls(choices []Choice) {
+	for i := range choices {
+		raw := choices[i].Message.ToolCalls
+		if len(raw) > 0 {
+			choices[i].Message.ToolCalls = append(json.RawMessage(nil), raw...)
+		}
+	}
+}
+
 func (c *ChatResponse) clone() *ChatResponse {
 	if c == nil {
 		return nil
@@ -219,6 +238,7 @@ func (c *ChatResponse) clone() *ChatResponse {
 	}
 	if len(c.doc.Choices) > 0 {
 		cp.doc.Choices = append([]Choice(nil), c.doc.Choices...)
+		copyToolCalls(cp.doc.Choices)
 	}
 	if c.doc.Usage != nil {
 		usage := *c.doc.Usage

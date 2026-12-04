@@ -22,6 +22,11 @@ const (
 	CodeProviderNotConfigured Code = "PROVIDER_NOT_CONFIGURED"
 	// CodeModelNotAllowed tells clients the org model policy denies the requested model.
 	CodeModelNotAllowed Code = "MODEL_NOT_ALLOWED"
+
+	// CodeToolNotAllowed tells clients the proxy refused a tool call the operator did not
+	// declare (ADR-0099). It is a policy decision, not an upstream failure, and it is not
+	// retryable with the same request.
+	CodeToolNotAllowed Code = "TOOL_NOT_ALLOWED"
 	// CodePayloadTooLarge tells clients to reduce the request body size and retry.
 	CodePayloadTooLarge Code = "PAYLOAD_TOO_LARGE"
 	// CodeUnsupportedMediaType tells clients to send application/json for JSON endpoints.
