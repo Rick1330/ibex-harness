@@ -213,6 +213,20 @@ func (c *ChatResponse) encodeModified() ([]byte, error) {
 	return out, nil
 }
 
+// copyToolCalls deep-copies each choice's tool-call bytes.
+//
+// ToolCalls is a byte slice: copying the Choice struct copies the header only, so a stage that
+// edited those bytes in place and then failed would leave the edit in the snapshot the pipeline
+// rolls back to, and the edit would reach the client.
+func copyToolCalls(choices []Choice) {
+	for i := range choices {
+		raw := choices[i].Message.ToolCalls
+		if len(raw) > 0 {
+			choices[i].Message.ToolCalls = append(json.RawMessage(nil), raw...)
+		}
+	}
+}
+
 func (c *ChatResponse) clone() *ChatResponse {
 	if c == nil {
 		return nil
@@ -224,6 +238,7 @@ func (c *ChatResponse) clone() *ChatResponse {
 	}
 	if len(c.doc.Choices) > 0 {
 		cp.doc.Choices = append([]Choice(nil), c.doc.Choices...)
+		copyToolCalls(cp.doc.Choices)
 	}
 	if c.doc.Usage != nil {
 		usage := *c.doc.Usage

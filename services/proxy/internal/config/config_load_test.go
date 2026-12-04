@@ -311,7 +311,10 @@ func TestLoad_ToolEgress(t *testing.T) {
 				if cfg.ToolEgress != "allowlist" {
 					t.Fatalf("ToolEgress=%q", cfg.ToolEgress)
 				}
-				if len(cfg.ToolAllowlist) != 2 || cfg.ToolAllowlist[0] != "weather" || cfg.ToolAllowlist[1] != "search" {
+				if len(cfg.ToolAllowlist) != 2 {
+					t.Fatalf("ToolAllowlist=%v, want two entries", cfg.ToolAllowlist)
+				}
+				if cfg.ToolAllowlist[0] != "weather" || cfg.ToolAllowlist[1] != "search" {
 					t.Fatalf("ToolAllowlist=%v, want [weather search]", cfg.ToolAllowlist)
 				}
 			},

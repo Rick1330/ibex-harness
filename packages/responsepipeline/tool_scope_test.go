@@ -135,3 +135,41 @@ func (mutatingStage) Process(_ context.Context, resp *ChatResponse) (*ChatRespon
 	resp.MarkModified()
 	return resp, nil
 }
+
+func TestPipeline_failedStageCannotEditTheSnapshotThroughSharedToolCalls(t *testing.T) {
+	t.Parallel()
+	// The response must be dirty first, or Bytes returns the untouched upstream body and the
+	// shared-bytes defect is invisible: a stage mutates `current`, while the pipeline keeps a
+	// snapshot taken before that stage. If the snapshot shares the ToolCalls bytes, the
+	// mutation survives into the response the client receives.
+	pipeline := NewPipeline([]Stage{mutatingStage{}, scribblingStage{}})
+	resp := decodeToolResponse(t, `[{"id":"c1","type":"function","function":{"name":"weather","arguments":"{}"}}]`)
+
+	out, err := pipeline.Run(context.Background(), resp)
+	if err != nil {
+		t.Fatalf("a fail-open stage must not abort the request: %v", err)
+	}
+	raw, err := out.Bytes()
+	if err != nil {
+		t.Fatalf("bytes: %v", err)
+	}
+	if strings.Contains(string(raw), "cccc") {
+		t.Fatalf("a failed stage's in-place edit reached the client: %s", raw)
+	}
+}
+
+// scribblingStage edits the tool-call bytes in place and then reports failure without marking
+// the response dirty. The pipeline keeps a snapshot before each stage and fails open for a
+// stage that is not security-critical, so that snapshot is what continues.
+type scribblingStage struct{}
+
+func (scribblingStage) Name() string { return "scribble" }
+
+func (scribblingStage) Process(_ context.Context, resp *ChatResponse) (*ChatResponse, error) {
+	for i := range resp.doc.Choices {
+		for j := range resp.doc.Choices[i].Message.ToolCalls {
+			resp.doc.Choices[i].Message.ToolCalls[j] = 'c'
+		}
+	}
+	return resp, errors.New("stage failed after editing")
+}

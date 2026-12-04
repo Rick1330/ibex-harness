@@ -40,7 +40,20 @@ func (o proxyPipelineObserver) IncStageFailOpen(stage string) {
 	o.reg.IncResponsePipelineStageFailOpen(stage)
 }
 
-func buildResponsePipeline(log *logger.Logger, reg *metrics.ProxyRegistry, embedMetadata bool, toolEgress string, toolAllowlist []string) *responsepipeline.Pipeline {
+// responsePipelineWiring is the set of switches that decide which stages are installed.
+// Grouped rather than passed positionally: five boolean-ish arguments at a call site are
+// unreadable, and CodeScene caps the count at four.
+type responsePipelineWiring struct {
+	log           *logger.Logger
+	reg           *metrics.ProxyRegistry
+	embedMetadata bool
+	toolEgress    string
+	toolAllowlist []string
+}
+
+func buildResponsePipeline(w responsePipelineWiring) *responsepipeline.Pipeline {
+	log, reg, embedMetadata := w.log, w.reg, w.embedMetadata
+	toolEgress, toolAllowlist := w.toolEgress, w.toolAllowlist
 	opts := []responsepipeline.PipelineOption{
 		responsepipeline.WithStageLogger(proxyStageLogger{log: log}),
 	}
