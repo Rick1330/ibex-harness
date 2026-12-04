@@ -112,11 +112,9 @@ else
   done
 fi
 
-printf '\n%d passed, %d failed\n' "$pass" "$fail"
-[[ "$fail" -eq 0 ]]
 
 # --- the PR title guard ---------------------------------------------------------------------
-title_if="$(grep -m1 '^    if: github.actor' "$ROOT/.github/workflows/semantic-pr.yml" || true)"
+title_if="$(grep -m1 '^    if: github.event.pull_request.user.login' "$ROOT/.github/workflows/semantic-pr.yml" || true)"
 case "$title_if" in
   *"dependabot[bot]"*) ok "the PR title check exempts dependabot" ;;
   *) no "the PR title check would reject Dependabot's capitalised subject" ;;
@@ -124,6 +122,9 @@ esac
 
 # A guard that skips the job entirely must not also skip humans.
 case "$title_if" in
-  "    if: github.actor != 'dependabot[bot]'") ok "the title guard exempts only the bot" ;;
-  *) no "the title guard's condition is not the narrow one" ;;
+  "    if: github.event.pull_request.user.login != 'dependabot[bot]'") ok "the title guard keys on the PR author, not the run actor" ;;
+  *) no "the title guard keys on the run actor, so a maintainer edit re-blocks the bot" ;;
 esac
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[[ "$fail" -eq 0 ]]
