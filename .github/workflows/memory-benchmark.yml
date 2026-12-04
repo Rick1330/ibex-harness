@@ -148,9 +148,19 @@ jobs:
         name: Decide whether the collectors run
         env:
           EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
           FILTERED: ${{ steps.filter.outputs.memory_bench }}
         run: |
           set -euo pipefail
+          # Dependabot branches live inside this repository, so the same-repository check
+          # passes for them, but GitHub withholds repository secrets from `dependabot[bot]`
+          # runs and the collectors need the benchmark bot App. Skipping is the honest
+          # outcome; a red run that everyone learns to ignore is worse than a skip.
+          if [ "$ACTOR" = "dependabot[bot]" ]; then
+            echo "bench_active=false" >> "$GITHUB_OUTPUT"
+            echo "MEMORY_BENCH_ACTIVE=false (dependabot run: no bot App credentials)"
+            exit 0
+          fi
           case "$EVENT_NAME" in
             schedule|workflow_dispatch)
               # Explicit full runs; there is no diff to filter on.

@@ -6,12 +6,13 @@ audience: contributor
 
 # Architecture Decision Records
 
-Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0098.
+Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0099.
 
 Decision records are not implementation evidence. A record can be **Proposed**, **Accepted**, **Rejected**, or **Superseded** while the runtime remains provisional or absent. The authoritative runtime claim is the [status ledger](../architecture-v2/00-status-and-evidence.md).
 
 Notable records:
 
+- [ADR-0099](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0099-tool-call-egress-control.md) — control what memory leaves through a tool call: fail-closed argument check, per-tool memory scope with default deny, sensitivity labels at write time, and a disclosure ledger the erase receipt covers. **Proposed**; six decisions are open.
 - [ADR-0098](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0098-remove-forgeable-service-bypass.md) — remove the forgeable service-account bypass: `current_user = 'ibex_service'` replaces the client-writable flag, `ibex_service` loses `BYPASSRLS`, and four capability roles plus five `SECURITY DEFINER` readers replace ambient cross-tenant reach. The tenant selector remains a transaction-local GUC.
 - [ADR-0097](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0097-v1-supported-profile.md) — the v1.0 supported profile: single-node self-hosted Compose, its component and transport contract, the dependency matrix, and the exclusions.
 - [ADR-0096](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0096-context-grpc-caller-authentication.md) — caller authentication for context assembly: shared service token, principal-bound selectors, memory-hit tenant validation, loopback-only plaintext.

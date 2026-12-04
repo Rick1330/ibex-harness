@@ -43,7 +43,12 @@ jobs:
       contents: read
     outputs:
       # PRs and main pushes: proxy/auth/packages/benchmarks (skip docs-only).
-      run_benchmarks: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (steps.detect.outputs.benchmarks == 'true' || steps.detect.outputs.go == 'true')) || (github.event_name == 'push' && (steps.detect.outputs.benchmarks == 'true' || steps.detect.outputs.go == 'true')) }}
+      # Dependabot branches live inside this repository, so `head.repo == github.repository`
+      # is true for them, but GitHub withholds repository secrets from `dependabot[bot]`
+      # runs. The collector's bot App credentials are therefore absent and the job fails
+      # instead of skipping. Benchmarking a dependency bump is not required: the bump's
+      # signal is the test suite, not a proxy p99.
+      run_benchmarks: ${{ github.actor != 'dependabot[bot]' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (steps.detect.outputs.benchmarks == 'true' || steps.detect.outputs.go == 'true')) || (github.event_name == 'push' && (steps.detect.outputs.benchmarks == 'true' || steps.detect.outputs.go == 'true'))) }}
       bench_profile: ${{ steps.profile.outputs.bench_profile }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
