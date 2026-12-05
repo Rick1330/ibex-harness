@@ -7,8 +7,10 @@ import { expect, type APIRequestContext, type APIResponse, type BrowserContext, 
  * operator API and the real Nuxt server path (see `playwright.live.config.ts`).
  * The stand-in implements the API's session contract — PAT exchange, single-use
  * refresh rotation, CSRF double-submit, revocation — and resolves every read
- * through the session's org, so a journey here is the Console's own contract
- * end to end. The upstream issuance rules themselves are covered by
+ * through the session's org. A journey here is therefore BFF contract coverage
+ * against a synthetic upstream, not end-to-end tenancy: one API process and one
+ * store stand in for two provisioned orgs. The upstream issuance rules
+ * themselves are covered by
  * `services/api/tests/unit/operator/test_operator_session*.py`.
  *
  * The two orgs below are the stand-in's tenants. They exist so a browser can
@@ -25,6 +27,12 @@ export type TenantOrg = {
   agentId: string
   agentName: string
   agentSlug: string
+  /** Memory record the stand-in serves to this org. */
+  memoryId: string
+  /** Session record the stand-in serves to this org. */
+  sessionId: string
+  /** The session record's external id, as the stand-in fixture builds it. */
+  sessionExternalId: string
 }
 
 export const ORG_A: TenantOrg = {
@@ -34,6 +42,9 @@ export const ORG_A: TenantOrg = {
   agentId: "33333333-3333-4333-8333-333333333333",
   agentName: "Support Agent",
   agentSlug: "support-agent",
+  memoryId: "44444444-4444-4444-8444-444444444444",
+  sessionId: "88888888-8888-4888-8888-888888888888",
+  sessionExternalId: "ext-a-1",
 }
 
 export const ORG_B: TenantOrg = {
@@ -43,6 +54,9 @@ export const ORG_B: TenantOrg = {
   agentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   agentName: "Billing Agent",
   agentSlug: "billing-agent",
+  memoryId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+  sessionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+  sessionExternalId: "ext-b-1",
 }
 
 /** Access cookie the browser holds while a session is live. */
