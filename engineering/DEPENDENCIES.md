@@ -458,10 +458,11 @@ section already prescribes for a suppression that suppresses nothing.
 | GHSA-vjh5-4x84-xrqp (case-variant paths skip server-side route rules) | `nuxt`, `@nuxt/nitro-server` 4.6.4 | Medium | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.2; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.0.0`, no `fixed` event), which this repository does not use. Introduced by #1029, the PR that added this filter. | 2027-03-01 |
 | GHSA-mp7h-j8pr-w35w (prototype pollution via the `locale` argument of `mergeLocaleMessage`, `mergeDateTimeFormat` and `mergeNumberFormat`) | `vue-i18n` 11.4.22 | High | Never imported by the site; absent from the deployed `site/.output/public` artifact | 11.4.14 fixes the 9.x line and this lock resolves 11.4.22; OSV still matches via its open-ended `introduced: 7.0.0` range with no `fixed` event, the range defect this waiver records. Version-based waiver, not build-time-only. Tracked in #1077. | 2027-03-01 |
 
-The four Nuxt rows are enforced, not only dated: `IgnoredVulns` is advisory-scoped, so each entry would
-suppress its advisory for the 3.x range as well. `infra/scripts/check-osv-waiver-floor.py` (run by
-`make repo-guards`) fails when `pnpm-lock.yaml` resolves `nuxt` or `@nuxt/nitro-server` below 4.6.4, checked per
-package so one cannot mask the other. A package absent from the lock has nothing to waive and is reported, not failed.
+The Nuxt rows and the `vue-i18n` row are enforced, not only dated: `IgnoredVulns` is advisory-scoped, so each entry
+would suppress its advisory for a version range the repository does not use. `infra/scripts/check-osv-waiver-floor.py`
+(run by `make repo-guards`) fails when `pnpm-lock.yaml` resolves below the fix a waiver cites — 4.6.4 for `nuxt` and
+`@nuxt/nitro-server`, 11.4.14 for `vue-i18n` — checked per package so one cannot mask the other. A package absent from
+the lock has nothing to waive and is reported, not failed.
 
 `glob` (GHSA-3g3m-2fjr-6pw4) is **fixed**, not waived: `pnpm.overrides` in the root `package.json` pins
 `>=14.0.2` (resolves to 14.0.3), and the site and console builds are verified against it.

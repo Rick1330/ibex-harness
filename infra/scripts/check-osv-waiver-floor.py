@@ -10,6 +10,11 @@ honest only while the installed version is past that fix. On a 3.x resolution
 the same entry would hide unpatched code until its expiry date, and nothing
 would say so.
 
+The Nuxt case is not special: any waiver whose justification is "the installed
+version is already past the fix" rests on a version floor, so the same drift is
+possible for a package on a different line (``vue-i18n`` cites 11.4.14) and is
+guarded the same way.
+
 This guard is the mechanical half of that reasoning: every package a waiver
 relies on must resolve *at or above* the fixed version the waiver cites. It
 reads ``pnpm-lock.yaml`` without a YAML parser and takes versions only from the
@@ -70,9 +75,10 @@ class Waiver:
 
 
 # Each floor is the `fixed` version the matching osv-scanner.toml `IgnoredVulns`
-# entry names for the 4.x range, and the advisories are the entries that would
-# otherwise suppress the advisory for a 3.x match. The two packages are checked
-# independently: a waiver can name both, but one passing must not mask the other.
+# entry names: 4.6.4 for the Nuxt 4.x line, 11.4.14 for the vue-i18n 9.x line.
+# The advisories are the entries that would otherwise suppress the advisory for
+# a version range this repository does not use. The packages are checked
+# independently: one passing must not mask another failing.
 WAIVERS = (
     Waiver(
         package="nuxt",
@@ -92,6 +98,11 @@ WAIVERS = (
             "GHSA-hf59-9xwc-2g4p",
             "GHSA-vjh5-4x84-xrqp",
         ),
+    ),
+    Waiver(
+        package="vue-i18n",
+        floor="11.4.14",
+        advisories=("GHSA-mp7h-j8pr-w35w",),
     ),
 )
 
@@ -295,10 +306,11 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         print(
-            "\nIgnoredVulns is advisory-scoped, so it suppresses the advisory "
-            "for the open-ended 3.x range as well. Upgrade the package to the "
-            "floor, or remove that waiver from osv-scanner.toml and let "
-            "osv-scan fail on the version actually resolved.",
+            "\nIgnoredVulns is advisory-scoped, so it suppresses every version "
+            "that advisory matches, not just the one the waiver was written "
+            "for. Upgrade the package to the floor, or remove that waiver from "
+            "osv-scanner.toml and let osv-scan fail on the version actually "
+            "resolved.",
             file=sys.stderr,
         )
         return 1
