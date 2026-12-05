@@ -12,13 +12,17 @@
  * stays open: this is two real provisioned organisations behind the real stack,
  * but a reduced one.
  *
- * Writes only inside a mkdtemp directory (or the directory the Playwright
- * config supplies through IBEX_REAL_STATE_DIR), prints only non-secret
- * readiness lines, and stops every child process it started on exit, on SIGINT,
- * and on SIGTERM. `make compose-test-down` runs without `-v`, so the test
- * database volume and its argon2id hashes survive; the database itself is only
- * stopped when this process started it. The PATs live only in the 0600 files the
- * bootstrap command writes; they are never read into a log line here.
+ * Writes only inside a fixture-owned state directory: it creates a mkdtemp
+ * directory when none is supplied, and otherwise claims a supplied directory
+ * only when it carries the `created-by-real-stack` marker. A pre-existing
+ * user-supplied directory without that marker is never removed, so a
+ * `--state-dir` pointing at real work cannot be deleted. Prints only non-secret
+ * readiness lines and stops every child process it started on exit, on SIGINT,
+ * and on SIGTERM. The test database is started as the single `postgres` compose
+ * service and stopped only when this process started it, so the volume and its
+ * argon2id hashes survive and Redis/ClickHouse are never touched. The PATs live
+ * only in the 0600 files the bootstrap command writes; they are never read into
+ * a log line here.
  *
  * Prerequisites: `pnpm install` at the repository root (the Console needs its
  * node_modules), `go`, `buf`, `uv`, `openssl`, and either Podman + Compose or a
@@ -51,6 +55,8 @@ const consoleDir = resolve(here, "..")
 const repoRoot = resolve(consoleDir, "..", "..")
 const apiDir = join(repoRoot, "services", "api")
 const seedHelper = join(here, "real-seed.py")
+const testComposeFile = join(repoRoot, "infra", "compose", "test", "docker-compose.yml")
+const testComposeEnv = join(repoRoot, "infra", "compose", "test", ".env.example")
 
 const CONSOLE_PORT = 3284
 const API_PORT = 8010
@@ -64,21 +70,19 @@ const AUTH_LOGIN_PASSWORD = "capability-test-only-auth"
 const BOOTSTRAP_LOGIN_PASSWORD = "capability-test-only-bootstrap"
 const WORKER_LOGIN_PASSWORD = "capability-test-only-worker"
 
-const stateArgIndex = process.argv.indexOf("--state-dir")
-const providedStateDir =
-  (stateArgIndex >= 0 ? process.argv[stateArgIndex + 1] : undefined) ??
-  process.env.IBEX_REAL_STATE_DIR?.trim()
-const stateDir = providedStateDir
-  ? resolve(providedStateDir)
-  : mkdtempSync(join(tmpdir(), "ibex-real-stack-"))
-mkdirSync(stateDir, { recursive: true, mode: 0o700 })
-chmodSync(stateDir, 0o700)
+// The marker the Playwright config writes into the state directory it creates,
+// and that this launcher writes into one it creates itself. Its presence is the
+// only proof that a directory belongs to this fixture and may be removed.
+export const STATE_DIR_MARKER = "created-by-real-stack"
 
-const tlsKey = join(stateDir, "server.key")
-const tlsCert = join(stateDir, "server.crt")
-const stateFile = join(stateDir, "state.json")
+let stateDir
+let tlsKey
+let tlsCert
+let stateFile
+let ownsStateDir = false
 
 const children = []
+let startedCompose = null
 let startedDatabase = false
 let closing = false
 let keepAlive
@@ -124,6 +128,48 @@ function sleep(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms))
 }
 
+function writeStateMarker(directory) {
+  writeFileSync(join(directory, STATE_DIR_MARKER), `${STATE_DIR_MARKER}\n`, { mode: 0o600 })
+}
+
+// Ownership rule: remove a state directory only when this fixture created it.
+// No directory supplied: create a mkdtemp directory and mark it. Supplied but
+// absent: create it and mark it. Supplied and already present: adopt it only
+// when it carries our marker (the config marks the temp directory it creates);
+// a pre-existing directory without the marker belongs to the caller and is
+// never removed. `baseDir` is injectable so the unit test does not touch the
+// real tmp root.
+export function claimStateDir(suppliedDir, baseDir = tmpdir()) {
+  if (!suppliedDir) {
+    const directory = mkdtempSync(join(baseDir, "ibex-real-stack-"))
+    writeStateMarker(directory)
+    return { dir: directory, owned: true }
+  }
+  const directory = resolve(suppliedDir)
+  if (!existsSync(directory)) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    writeStateMarker(directory)
+    return { dir: directory, owned: true }
+  }
+  const marker = join(directory, STATE_DIR_MARKER)
+  const owned = existsSync(marker) && readFileSync(marker, "utf8").trim() === STATE_DIR_MARKER
+  return { dir: directory, owned }
+}
+
+function prepareStateDir() {
+  const stateArgIndex = process.argv.indexOf("--state-dir")
+  const supplied =
+    (stateArgIndex >= 0 ? process.argv[stateArgIndex + 1] : undefined) ??
+    process.env.IBEX_REAL_STATE_DIR?.trim()
+  const claimed = claimStateDir(supplied)
+  stateDir = claimed.dir
+  ownsStateDir = claimed.owned
+  if (ownsStateDir) chmodSync(stateDir, 0o700)
+  tlsKey = join(stateDir, "server.key")
+  tlsCert = join(stateDir, "server.crt")
+  stateFile = join(stateDir, "state.json")
+}
+
 function stripDriver(dsn) {
   return dsn
     .replace(/^postgresql\+asyncpg:/i, "postgres:")
@@ -141,6 +187,16 @@ function asyncDsn(dsn) {
   const url = new URL(stripDriver(dsn))
   url.protocol = "postgresql+asyncpg:"
   return url.toString()
+}
+
+// `new URL(dsn).hostname` returns an IPv6 literal wrapped in brackets (`[::1]`),
+// which `net.connect` cannot resolve. Strip the brackets before the TCP probe.
+export function parseDsnHost(dsn) {
+  const url = new URL(stripDriver(dsn))
+  return {
+    host: url.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(url.port || 5432),
+  }
 }
 
 function probe(url, caFile) {
@@ -216,6 +272,77 @@ function ownerDsnFromEnvironment() {
   return stripDriver(raw)
 }
 
+function commandSucceeds(command, args) {
+  return spawnSync(command, args, { encoding: "utf8", stdio: "ignore" }).status === 0
+}
+
+// Mirror infra/scripts/dev-tool.sh `podman_engine`: a rootless install uses
+// plain `podman`; a rootful store is reached with `sudo -n podman`.
+function podmanEngine() {
+  if (process.env.IBEX_PODMAN_SUDO === "1") return ["sudo", "-n", "podman"]
+  const rootless = spawnSync("podman", ["info", "--format", "{{.Host.Security.Rootless}}"], {
+    encoding: "utf8",
+  })
+  if (rootless.status === 0 && rootless.stdout.trim() === "true") {
+    const rootful = spawnSync(
+      "sudo",
+      ["-n", "podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+      { encoding: "utf8" },
+    )
+    if (rootful.status === 0 && rootful.stdout.trim() === "false") return ["sudo", "-n", "podman"]
+  }
+  return ["podman"]
+}
+
+// Resolve the compose front-end the way infra/scripts/dev-tool.sh does, pinning
+// the test compose file and env file so the project name and ports match the
+// Makefile targets. The operator reads need only PostgreSQL, so the launcher
+// starts that one service; Redis and ClickHouse are never started or stopped.
+function resolveComposeInvocation() {
+  const files = ["-f", testComposeFile, "--env-file", testComposeEnv]
+  if (
+    commandExists("docker") &&
+    commandSucceeds("docker", ["compose", "version"]) &&
+    commandSucceeds("docker", ["info"])
+  ) {
+    return { program: "docker", prefix: ["compose", ...files] }
+  }
+  if (commandExists("podman") && commandSucceeds("podman", ["compose", "version"])) {
+    const engine = podmanEngine()
+    return { program: engine[0], prefix: [...engine.slice(1), "compose", ...files] }
+  }
+  if (commandExists("podman-compose")) {
+    return { program: "podman-compose", prefix: files }
+  }
+  fail("no supported container runtime found; install Docker Compose v2 or Podman + podman-compose")
+}
+
+function startTestPostgres() {
+  const compose = resolveComposeInvocation()
+  try {
+    run(compose.program, [...compose.prefix, "up", "-d", "postgres"], {
+      cwd: repoRoot,
+      label: "compose up -d postgres",
+      timeout: 600_000,
+    })
+  } catch (error) {
+    // A failed start can still leave a container behind. Undo only the service
+    // this process tried to start, then report the original failure unchanged.
+    try {
+      run(compose.program, [...compose.prefix, "stop", "postgres"], {
+        cwd: repoRoot,
+        label: "compose stop postgres (startup cleanup)",
+        timeout: 60_000,
+      })
+    } catch {
+      // The start error is the one that explains the failure.
+    }
+    throw error
+  }
+  startedCompose = compose
+  startedDatabase = true
+}
+
 async function resolveOwnerDsn() {
   const provided = ownerDsnFromEnvironment()
   if (provided) {
@@ -228,17 +355,11 @@ async function resolveOwnerDsn() {
     log("postgres: 127.0.0.1:5433 is already listening; leaving its lifecycle untouched")
     return "postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable"
   }
-  log("postgres: starting the repository test stack (make compose-test-up)")
-  if (!commandExists("make")) fail("make is required to start the repository test stack")
+  log("postgres: starting only the test PostgreSQL service (compose up -d postgres)")
   if (commandExists("systemctl")) {
     spawnSync("systemctl", ["--user", "start", "podman.socket"], { encoding: "utf8" })
   }
-  run("make", ["compose-test-up"], {
-    cwd: repoRoot,
-    label: "make compose-test-up",
-    timeout: 600_000,
-  })
-  startedDatabase = true
+  startTestPostgres()
   return "postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable"
 }
 
@@ -285,7 +406,7 @@ function ensureGeneratedProtos() {
   log("protos: generated the Go stubs")
 }
 
-function databaseIsStillStarting(message) {
+export function databaseIsStillStarting(message) {
   return /connection reset|connection refused|starting up|failed to open database|could not connect|no such host|server closed the connection/i.test(
     message,
   )
@@ -661,27 +782,31 @@ async function shutdown(code = 0) {
   if (keepAlive) clearInterval(keepAlive)
   log("teardown: stopping child processes")
   await stopChildren()
-  if (startedDatabase) {
-    log("teardown: stopping the repository test stack (make compose-test-down)")
+  if (startedDatabase && startedCompose) {
+    // Stop only the service this launcher started: Redis and ClickHouse may be
+    // running for another purpose and are not ours to touch.
+    log("teardown: stopping the PostgreSQL service this launcher started")
     let stopped = false
     for (let attempt = 1; attempt <= 2 && !stopped; attempt += 1) {
-      const result = spawnSync("make", ["compose-test-down"], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        timeout: 20_000,
-      })
+      const result = spawnSync(
+        startedCompose.program,
+        [...startedCompose.prefix, "stop", "postgres"],
+        { cwd: repoRoot, encoding: "utf8", timeout: 30_000 },
+      )
       stopped = result.status === 0
       if (!stopped && attempt === 1) await sleep(2_000)
     }
-    log(`teardown: repository test stack ${stopped ? "stopped" : "did not stop cleanly"}`)
+    log(`teardown: PostgreSQL service ${stopped ? "stopped" : "did not stop cleanly"}`)
   }
-  if (code === 0) {
+  if (code === 0 && ownsStateDir) {
     try {
       rmSync(stateDir, { recursive: true, force: true })
-      log("teardown: removed the temporary state directory")
+      log("teardown: removed the fixture-owned state directory")
     } catch {
       // best effort
     }
+  } else if (code === 0) {
+    log(`teardown: leaving the caller-owned state directory at ${stateDir}`)
   } else {
     log(`teardown: exit code ${code}; preserving the state directory at ${stateDir}`)
   }
@@ -690,10 +815,11 @@ async function shutdown(code = 0) {
 }
 
 async function main() {
+  prepareStateDir()
   ensureGeneratedProtos()
   const ownerDsn = await resolveOwnerDsn()
-  const ownerUrl = new URL(ownerDsn)
-  await waitForTcp("postgres", ownerUrl.hostname, Number(ownerUrl.port || 5432))
+  const { host, port } = parseDsnHost(ownerDsn)
+  await waitForTcp("postgres", host, port)
   generateTls()
   await migrateAndProvision(ownerDsn)
 
@@ -712,21 +838,28 @@ async function main() {
   keepAlive = setInterval(() => {}, 1 << 30)
 }
 
-process.on("SIGINT", () => void shutdown(0))
-process.on("SIGTERM", () => void shutdown(0))
-process.on("uncaughtException", (error) => {
-  console.error(`[real-stack] uncaught: ${redact(error?.stack ?? error)}`)
-  dumpRedactedLogs()
-  void shutdown(1)
-})
-process.on("unhandledRejection", (error) => {
-  console.error(`[real-stack] unhandled rejection: ${redact(error?.stack ?? error)}`)
-  dumpRedactedLogs()
-  void shutdown(1)
-})
+// Only run the stack when this file is the entrypoint. The unit test imports
+// the pure helpers above without starting anything or attaching handlers.
+const invokedDirectly =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
-main().catch((error) => {
-  console.error(`[real-stack] FAILED: ${redact(error?.message ?? error)}`)
-  dumpRedactedLogs()
-  void shutdown(1)
-})
+if (invokedDirectly) {
+  process.on("SIGINT", () => void shutdown(0))
+  process.on("SIGTERM", () => void shutdown(0))
+  process.on("uncaughtException", (error) => {
+    console.error(`[real-stack] uncaught: ${redact(error?.stack ?? error)}`)
+    dumpRedactedLogs()
+    void shutdown(1)
+  })
+  process.on("unhandledRejection", (error) => {
+    console.error(`[real-stack] unhandled rejection: ${redact(error?.stack ?? error)}`)
+    dumpRedactedLogs()
+    void shutdown(1)
+  })
+
+  main().catch((error) => {
+    console.error(`[real-stack] FAILED: ${redact(error?.message ?? error)}`)
+    dumpRedactedLogs()
+    void shutdown(1)
+  })
+}
