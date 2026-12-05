@@ -95,9 +95,24 @@ async function signIn(page: Page, tenant: TenantState, pat: string): Promise<voi
   // Tracing is disabled in playwright.real.config.ts because the login request
   // body carries a real bootstrap PAT; the password field type is a UI contract
   // check here, not a trace-redaction guarantee.
-  await expect(page.getByLabel("Personal access token")).toHaveAttribute("type", "password")
+  const patField = page.getByLabel("Personal access token")
+  await expect(patField).toHaveAttribute("type", "password")
 
-  await page.getByLabel("Personal access token").fill(pat)
+  // Playwright's fill() error log can echo the value it was given, and that value
+  // is a real bootstrap PAT. Catch the failure and rethrow an error that names
+  // only the selector and the reason, with every occurrence of the PAT removed,
+  // so a timeout or a non-editable field cannot print the secret.
+  try {
+    await patField.fill(pat)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    const safeReason = reason.split(pat).join("<redacted PAT>")
+    // Attaching the caught error as `cause` would put the PAT that fill()
+    // echoed back into the failure report, so this rethrow intentionally drops
+    // it. Suppress the rule on this one line, not across the file.
+    // eslint-disable-next-line preserve-caught-error -- a cause would leak the PAT
+    throw new Error(`could not fill the "Personal access token" field: ${safeReason}`)
+  }
   const loginResponse = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&

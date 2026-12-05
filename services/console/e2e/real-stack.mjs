@@ -85,6 +85,10 @@ const children = []
 let startedCompose = null
 let startedDatabase = false
 let closing = false
+// Set at the very start of shutdown, before any child is swept. Every child
+// spawn checks it so a retry that resumes during teardown cannot start a
+// process after stopChildren() has already finished.
+let shuttingDown = false
 let keepAlive
 
 function log(message) {
@@ -294,12 +298,7 @@ function podmanEngine() {
   return ["podman"]
 }
 
-// Resolve the compose front-end the way infra/scripts/dev-tool.sh does, pinning
-// the test compose file and env file so the project name and ports match the
-// Makefile targets. The operator reads need only PostgreSQL, so the launcher
-// starts that one service; Redis and ClickHouse are never started or stopped.
-function resolveComposeInvocation() {
-  const files = ["-f", testComposeFile, "--env-file", testComposeEnv]
+function dockerComposeInvocation(files) {
   if (
     commandExists("docker") &&
     commandSucceeds("docker", ["compose", "version"]) &&
@@ -307,6 +306,10 @@ function resolveComposeInvocation() {
   ) {
     return { program: "docker", prefix: ["compose", ...files] }
   }
+  return null
+}
+
+function podmanComposeInvocation(files) {
   if (commandExists("podman") && commandSucceeds("podman", ["compose", "version"])) {
     const engine = podmanEngine()
     return { program: engine[0], prefix: [...engine.slice(1), "compose", ...files] }
@@ -314,11 +317,57 @@ function resolveComposeInvocation() {
   if (commandExists("podman-compose")) {
     return { program: "podman-compose", prefix: files }
   }
+  return null
+}
+
+// Resolve the compose front-end the way infra/scripts/dev-tool.sh does, pinning
+// the test compose file and env file so the project name and ports match the
+// Makefile targets. An explicit IBEX_RUNTIME wins: when it names docker or
+// podman, that front-end is chosen first instead of picking Docker merely
+// because it happens to be installed. The operator reads need only PostgreSQL,
+// so the launcher starts that one service; Redis and ClickHouse are never
+// started or stopped.
+function resolveComposeInvocation() {
+  const files = ["-f", testComposeFile, "--env-file", testComposeEnv]
+  const requested = (process.env.IBEX_RUNTIME ?? "auto").trim().toLowerCase()
+
+  if (requested === "docker") {
+    const invocation = dockerComposeInvocation(files)
+    if (!invocation) fail("IBEX_RUNTIME=docker but Docker Compose v2 is unavailable")
+    return invocation
+  }
+  if (requested === "podman") {
+    const invocation = podmanComposeInvocation(files)
+    if (!invocation) fail("IBEX_RUNTIME=podman but Podman Compose is unavailable")
+    return invocation
+  }
+
+  const docker = dockerComposeInvocation(files)
+  if (docker) return docker
+  const podman = podmanComposeInvocation(files)
+  if (podman) return podman
   fail("no supported container runtime found; install Docker Compose v2 or Podman + podman-compose")
+}
+
+// A `compose ps -q postgres` line means the service container is already
+// running. The launcher must not claim it: `up -d` on a running container is a
+// no-op, and marking it owned would stop someone else's database on shutdown.
+function postgresIsAlreadyRunning(compose) {
+  const result = spawnSync(compose.program, [...compose.prefix, "ps", "-q", "postgres"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 30_000,
+  })
+  if (result.status !== 0) return false
+  // Some compose front-ends print a provider banner on stdout. Only a
+  // container-id line proves the service is running, so match an id rather than
+  // any non-empty output.
+  return /(?:^|\n)[0-9a-f]{12,64}(?:\r?\n|$)/.test(result.stdout ?? "")
 }
 
 function startTestPostgres() {
   const compose = resolveComposeInvocation()
+  const alreadyRunning = postgresIsAlreadyRunning(compose)
   try {
     run(compose.program, [...compose.prefix, "up", "-d", "postgres"], {
       cwd: repoRoot,
@@ -340,7 +389,9 @@ function startTestPostgres() {
     throw error
   }
   startedCompose = compose
-  startedDatabase = true
+  // Own the database only when this process started it. A container that was
+  // already running is left to its owner.
+  startedDatabase = !alreadyRunning
 }
 
 async function resolveOwnerDsn() {
@@ -430,6 +481,12 @@ async function migrateAndProvision(ownerDsn) {
   // failure is a not-ready connection and fail immediately on a real SQL error.
   const deadline = Date.now() + 120_000
   for (;;) {
+    // A signal can arrive during the previous retry sleep. Exit the loop rather
+    // than let a successful retry continue into startAuth() after teardown.
+    if (shuttingDown) {
+      log("postgres: shutdown requested; aborting the migration retry loop")
+      return
+    }
     try {
       run(
         "go",
@@ -526,6 +583,12 @@ function openLog(name) {
 }
 
 function startChild(name, command, args, options) {
+  // Shutdown may already have swept the child list; a spawn now would be
+  // orphaned. Refuse it and let the caller stop.
+  if (shuttingDown) {
+    log(`${name}: not starting; shutdown is in progress`)
+    return null
+  }
   const logFile = openLog(name)
   const child = spawn(command, args, {
     cwd: options.cwd,
@@ -688,6 +751,7 @@ async function startAuth(authDsn) {
     cwd: repoRoot,
     env,
   })
+  if (shuttingDown) return
   await waitForUrl("auth", `http://127.0.0.1:${AUTH_PORT}/health`, { timeoutMs: 180_000 })
   await waitForUrl("auth", `http://127.0.0.1:${AUTH_PORT}/ready`, { timeoutMs: 60_000 })
 }
@@ -733,6 +797,7 @@ async function startApi(runtimeDsn) {
     ],
     { cwd: apiDir, env },
   )
+  if (shuttingDown) return
   await waitForUrl("api", `${API_URL}/ready`, { timeoutMs: 180_000, caFile: tlsCert })
 }
 
@@ -769,6 +834,7 @@ async function startConsole() {
     ],
     { cwd: consoleDir, env },
   )
+  if (shuttingDown) return
   await waitForUrl("console", `${BASE_URL}/login`, {
     timeoutMs: 240_000,
     caFile: tlsCert,
@@ -777,6 +843,9 @@ async function startConsole() {
 }
 
 async function shutdown(code = 0) {
+  // First statement: a shutdown request must latch before any teardown work, so
+  // a retry that wakes up mid-teardown sees it and cannot start a new child.
+  shuttingDown = true
   if (closing) return
   closing = true
   if (keepAlive) clearInterval(keepAlive)
@@ -822,6 +891,7 @@ async function main() {
   await waitForTcp("postgres", host, port)
   generateTls()
   await migrateAndProvision(ownerDsn)
+  if (shuttingDown) return
 
   const suffix = `${Date.now().toString(36)}${process.pid.toString(36)}`.replace(/[^a-z0-9]/g, "")
   const bootstrapDsn = withLogin(ownerDsn, "ibex_bootstrap", BOOTSTRAP_LOGIN_PASSWORD)
@@ -831,8 +901,11 @@ async function main() {
   log(`tenants: seeded sessions and memories for ${tenants.map((t) => t.key).join(", ")}`)
 
   await startAuth(withLogin(ownerDsn, "ibex_auth", AUTH_LOGIN_PASSWORD))
+  if (shuttingDown) return
   await startApi(withLogin(ownerDsn, "ibex_runtime", RUNTIME_LOGIN_PASSWORD))
+  if (shuttingDown) return
   await startConsole()
+  if (shuttingDown) return
 
   log(`READY base=${BASE_URL} state=${stateFile}`)
   keepAlive = setInterval(() => {}, 1 << 30)
