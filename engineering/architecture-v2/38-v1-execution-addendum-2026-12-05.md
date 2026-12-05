@@ -111,9 +111,11 @@ Two limits follow, and they — not an unexited gate — are what constrain the 
 - **The ladder continues past G0.** The pieces sit at G4, G5, G6 and G9 (§3), which are later gates.
 
 So the accurate statement is **not** "blocked on G0". It is blocked on its own gates and on ADR-0099's six decisions.
-Available now, none of which is egress: documentation, review evidence, test-matrix preparation, and the three seams
+Available now, none of which is egress: documentation, review evidence and test-matrix preparation. The three seams
 `17:30` names — one additive proxy-to-context `PrincipalContext` mapping, one evidence
-persistence/idempotency/redaction slice, and one operational relay/sink/recovery pilot.
+persistence/idempotency/redaction slice, and one operational relay/sink/recovery pilot — are **eligible** after G0, but
+each still requires its own owner/status-ledger decision and its applicable G1/G2/G4 gate. Eligibility is not
+permission.
 
 Specific documentation corrections that are ready and unblocked:
 
