@@ -30,10 +30,11 @@ const CSRF_COOKIE = "ibex_csrf"
  * Two tenants behind one stand-in operator API.
  *
  * The stand-in issues a session per PAT and resolves every read through that
- * session's org, so a record id belonging to the other org is a 404 — which is
- * what the real API's tenant-scoped queries do. Distinct ids per org are what
- * make the browser-level negative meaningful: org A's session must ask for an id
- * that exists *somewhere* and still be told it does not exist.
+ * session's org, so a record id belonging to the other org is a 404. That models
+ * the refusal the Console must handle; it does not prove the real API's tenant
+ * isolation, which is covered elsewhere. Distinct ids per org are what make the
+ * browser-level negative meaningful: org A's session must ask for an id that
+ * exists *somewhere* in the stand-in and still be told it does not exist.
  */
 const ORG_A = {
   key: "a",
