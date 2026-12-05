@@ -92,8 +92,9 @@ async function signIn(page: Page, tenant: TenantState, pat: string): Promise<voi
   await waitForVue(page)
   await expect(page.getByRole("heading", { name: "Sign in to IBEX Console" })).toBeVisible()
 
-  // A retained-on-failure trace redacts this input only because it masks its
-  // value; a change to type="text" would write the PAT into a CI artefact.
+  // Tracing is disabled in playwright.real.config.ts because the login request
+  // body carries a real bootstrap PAT; the password field type is a UI contract
+  // check here, not a trace-redaction guarantee.
   await expect(page.getByLabel("Personal access token")).toHaveAttribute("type", "password")
 
   await page.getByLabel("Personal access token").fill(pat)
@@ -114,8 +115,40 @@ async function signIn(page: Page, tenant: TenantState, pat: string): Promise<voi
   await waitForHydration(page)
 }
 
+/**
+ * Cap in-flight module requests per browser context.
+ *
+ * The Console runs under `nuxt dev`, which serves the module graph unbundled: a
+ * single full-page load issues hundreds of `/_nuxt/**` requests, and the journey
+ * repeats that across two contexts and many deep links. Chromium rejects the
+ * burst with `net::ERR_INSUFFICIENT_RESOURCES`, which aborts hydration and makes
+ * the journey fail for a reason unrelated to any tenant assertion.
+ *
+ * Proxying those module requests through the test process with a concurrency cap
+ * keeps Chromium's network stack out of the burst; the bytes served, the URLs
+ * and every assertion are unchanged. This is harness backpressure only.
+ */
+async function capModuleRequests(context: BrowserContext, max = 24): Promise<void> {
+  let active = 0
+  const waiting: Array<() => void> = []
+  await context.route("**/_nuxt/**", async (route) => {
+    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve))
+    active += 1
+    try {
+      const response = await route.fetch()
+      await route.fulfill({ response })
+    } catch {
+      await route.abort()
+    } finally {
+      active -= 1
+      waiting.shift()?.()
+    }
+  })
+}
+
 async function openSession(browser: Browser, tenant: TenantState): Promise<Session> {
   const context = await browser.newContext({ baseURL: BASE_URL, ignoreHTTPSErrors: true })
+  await capModuleRequests(context)
   const page = await context.newPage()
   page.setDefaultTimeout(20_000)
   page.setDefaultNavigationTimeout(30_000)
@@ -286,12 +319,14 @@ test("two real organisations read their own records and are refused the other's 
   const alphaSession = await openSession(browser, alpha)
   const betaSession = await openSession(browser, beta)
 
-  // Two sessions, not one session used twice.
+  // Two sessions, not one session used twice. Presence and distinctness are
+  // compared as booleans so a failure never prints a session token.
   const alphaAccess = await accessCookie(alphaSession.context)
   const betaAccess = await accessCookie(betaSession.context)
-  expect(alphaAccess, "alpha holds an access cookie").toBeTruthy()
-  expect(betaAccess, "beta holds an access cookie").toBeTruthy()
-  expect(alphaAccess).not.toBe(betaAccess)
+  expect(Boolean(alphaAccess), "alpha holds an access cookie").toBe(true)
+  expect(Boolean(betaAccess), "beta holds an access cookie").toBe(true)
+  const distinctSessions = new Set([alphaAccess, betaAccess]).size === 2
+  expect(distinctSessions, "alpha and beta hold two distinct sessions").toBe(true)
 
   expect(alpha.orgId).not.toBe(beta.orgId)
   await expectOwnContext(alphaSession.context, alpha)
@@ -318,8 +353,11 @@ test("two real organisations read their own records and are refused the other's 
   }
 
   // A refusal is not a sign-out: the cookies survive and the owner still reads.
-  expect(await accessCookie(alphaSession.context)).toBe(alphaAccess)
-  expect(await accessCookie(betaSession.context)).toBe(betaAccess)
+  // Compared as booleans so a failure never prints a session token.
+  const alphaCookieSurvives = (await accessCookie(alphaSession.context)) === alphaAccess
+  expect(alphaCookieSurvives, "alpha session cookie survives a foreign read").toBe(true)
+  const betaCookieSurvives = (await accessCookie(betaSession.context)) === betaAccess
+  expect(betaCookieSurvives, "beta session cookie survives a foreign read").toBe(true)
   await alphaSession.page.goto(`/agents/${alpha.agentId}`)
   await waitForHydration(alphaSession.page)
   await expect(
