@@ -87,6 +87,16 @@ async def session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
 
 SeedStatement = tuple[str, dict[str, object]]
 
+
+async def _seed_rows(
+    factory: async_sessionmaker[AsyncSession],
+    statements: Iterable[SeedStatement],
+) -> None:
+    """Insert fixture rows in one owner transaction (no tenant GUC)."""
+    async with factory() as session, session.begin():
+        for sql, params in statements:
+            await session.execute(text(sql), params)
+
 # FK-safe teardown for every row the HTTP tenancy tests may seed. Seeding runs as
 # the DSN role (owner/superuser), so no `app.is_service_account` bypass is needed
 # or used; migration 000063 replaced that forgeable GUC with `current_user`.
@@ -139,9 +149,41 @@ class TwoTenantOperator:
 
     async def seed(self, statements: Iterable[SeedStatement]) -> None:
         """Insert fixture rows in one owner transaction (no tenant GUC)."""
-        async with self.factory() as session, session.begin():
-            for sql, params in statements:
-                await session.execute(text(sql), params)
+        await _seed_rows(self.factory, statements)
+
+
+@dataclass(frozen=True)
+class OperatorAuthzVariants:
+    """One tenant reached with and without the operator metadata-read bit.
+
+    ``no_metadata_client`` exchanged a PAT for ``ADMIN`` alone: against the
+    full client that differs by exactly bit 19 (``OPERATOR_METADATA_READ``), so
+    the operator read routes must reject it for that one reason. ``full_client``
+    exchanged a different PAT for ``ADMIN | OPERATOR_METADATA_READ`` against the
+    same org and user. ``foreign_client`` owns the rows a permitted read must
+    still not return; the foreign org's name, slug, and user email are carried
+    so the 404 leak assertions can look for them. The three clients are separate
+    app instances, so no cookie is shared between them.
+    """
+
+    org_a: UUID
+    org_b: UUID
+    user_a: UUID
+    user_b: UUID
+    org_b_name: str
+    org_b_slug: str
+    org_b_email: str
+    pat_no_metadata: str
+    pat_full: str
+    pat_foreign: str
+    no_metadata_client: TestClient
+    full_client: TestClient
+    foreign_client: TestClient
+    factory: async_sessionmaker[AsyncSession]
+
+    async def seed(self, statements: Iterable[SeedStatement]) -> None:
+        """Insert fixture rows in one owner transaction (no tenant GUC)."""
+        await _seed_rows(self.factory, statements)
 
 
 def _operator_settings() -> Settings:
@@ -158,12 +200,18 @@ def _operator_settings() -> Settings:
     )
 
 
-def _operator_client(org_id: UUID, user_id: UUID, pat: str) -> TestClient:
+def _operator_client(
+    org_id: UUID,
+    user_id: UUID,
+    pat: str,
+    *,
+    permissions: int = ADMIN | OPERATOR_METADATA_READ,
+) -> TestClient:
     validator = StaticTokenValidator(
         {
             pat: ValidateResult(
                 org_id=org_id,
-                permissions=ADMIN | OPERATOR_METADATA_READ,
+                permissions=permissions,
                 user_id=str(user_id),
             )
         }
@@ -266,6 +314,67 @@ async def two_tenant_operator() -> AsyncIterator[TwoTenantOperator]:
                 pat_b=pat_b,
                 client_a=client_a,
                 client_b=client_b,
+                factory=factory,
+            )
+    finally:
+        await _cleanup_tenants(factory, org_a, org_b)
+        await engine.dispose()
+
+
+@pytest.fixture
+async def operator_authz_variants() -> AsyncIterator[OperatorAuthzVariants]:
+    """Two orgs and three sessions: no-bit-19, full bitmap, and a foreign org."""
+    engine = create_engine(Settings(database_url=require_dsn()))
+    factory = create_session_factory(engine)
+    suffix = uuid4().hex[:12]
+    org_a, org_b = uuid4(), uuid4()
+    user_a, user_b = uuid4(), uuid4()
+    org_b_name = f"Authz Bravo {suffix}"
+    org_b_slug = f"authz-b-{suffix}"
+    org_b_email = f"authz-bravo-{suffix}@example.test"
+    pat_no_metadata = f"ibex_pat_authz_low_{suffix}"
+    pat_full = f"ibex_pat_authz_full_{suffix}"
+    pat_foreign = f"ibex_pat_authz_foreign_{suffix}"
+    try:
+        await _seed_tenant_identities(
+            factory,
+            [
+                (
+                    org_a,
+                    user_a,
+                    f"Authz Alpha {suffix}",
+                    f"authz-a-{suffix}",
+                    f"authz-alpha-{suffix}@example.test",
+                ),
+                (org_b, user_b, org_b_name, org_b_slug, org_b_email),
+            ],
+        )
+        with (
+            _operator_client(
+                org_a, user_a, pat_no_metadata, permissions=ADMIN
+            ) as no_metadata_client,
+            _operator_client(
+                org_a, user_a, pat_full, permissions=ADMIN | OPERATOR_METADATA_READ
+            ) as full_client,
+            _operator_client(org_b, user_b, pat_foreign) as foreign_client,
+        ):
+            _login(no_metadata_client, pat_no_metadata, org_a)
+            _login(full_client, pat_full, org_a)
+            _login(foreign_client, pat_foreign, org_b)
+            yield OperatorAuthzVariants(
+                org_a=org_a,
+                org_b=org_b,
+                user_a=user_a,
+                user_b=user_b,
+                org_b_name=org_b_name,
+                org_b_slug=org_b_slug,
+                org_b_email=org_b_email,
+                pat_no_metadata=pat_no_metadata,
+                pat_full=pat_full,
+                pat_foreign=pat_foreign,
+                no_metadata_client=no_metadata_client,
+                full_client=full_client,
+                foreign_client=foreign_client,
                 factory=factory,
             )
     finally:

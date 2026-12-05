@@ -435,9 +435,11 @@ Renewal is an edit, not code: re-audit the advisory as its `reason` describes, t
 `osv-scanner.toml` (`ignoreUntil`) and in that row's `Expires` cell. Closing the waiver — the correct outcome when the
 dependency has moved past the advisory — means deleting both entries, which the parity check requires.
 
-**Last re-audit: 2026-11-17**, with `osv-scanner` 2.3.8 against the committed `pnpm-lock.yaml`. Every remaining
-advisory still fires (the scan prints each one as a filtered advisory), so all six dates moved to 2027-03-01 — one
-quarter, the shortest interval that covers a release cycle for conditions only upstream can change.
+**Last re-audit: 2026-11-17**, with `osv-scanner` 2.3.8 against the committed `pnpm-lock.yaml`. Every advisory
+recorded at that audit still fires (the scan prints each one as a filtered advisory), so all six dates then recorded
+moved to 2027-03-01 — one quarter, the shortest interval that covers a release cycle for conditions only upstream can
+change. A later re-audit on 2026-12-06 added the `vue-i18n` waiver below, so the six-entry count here describes the
+2026-11-17 set, not the current record.
 `GHSA-gcqx-w48m-w2h4` (deepmerge) was **closed, not renewed**: GitHub withdrew it on 2026-11-16
 (`api.osv.dev/v1/vulns/GHSA-gcqx-w48m-w2h4` reports `withdrawn: 2026-11-16T18:55:38Z`), so the scanner no longer
 reports it and the ignore had become a suppression that suppressed nothing. The new guard is what surfaced that: the
@@ -454,11 +456,13 @@ section already prescribes for a suppression that suppresses nothing.
 | GHSA-96x6-fvhx-49hg (unhandled server-render error exposes message and data) | `nuxt` 4.6.4 | Medium | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.4; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.0.0`, no `fixed` event), which this repository does not use. Tracked in #1238. | 2027-03-01 |
 | GHSA-hf59-9xwc-2g4p (colliding island props share one `/__nuxt_island` path) | `nuxt`, `@nuxt/nitro-server` 4.6.4 | Low | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.4; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.21.6`, no `fixed` event), which this repository does not use. Tracked in #1238. | 2027-03-01 |
 | GHSA-vjh5-4x84-xrqp (case-variant paths skip server-side route rules) | `nuxt`, `@nuxt/nitro-server` 4.6.4 | Medium | Runtime, in the Console Nitro server artifact; no hosted Console (ADR-0088) | 4.x fixed upstream in 4.6.2; this lock resolves 4.6.4. OSV still matches via its open-ended 3.x range (`introduced >= 3.0.0`, no `fixed` event), which this repository does not use. Introduced by #1029, the PR that added this filter. | 2027-03-01 |
+| GHSA-mp7h-j8pr-w35w (prototype pollution via the `locale` argument of `mergeLocaleMessage`, `mergeDateTimeFormat` and `mergeNumberFormat`) | `vue-i18n` 11.4.22 | High | Never imported by the site; absent from the deployed `site/.output/public` artifact | 11.4.14 fixes the 9.x line and this lock resolves 11.4.22; OSV still matches via its open-ended `introduced: 7.0.0` range with no `fixed` event, the range defect this waiver records. Version-based waiver, not build-time-only. Tracked in #1077. | 2027-03-01 |
 
-The four Nuxt rows are enforced, not only dated: `IgnoredVulns` is advisory-scoped, so each entry would
-suppress its advisory for the 3.x range as well. `infra/scripts/check-osv-waiver-floor.py` (run by
-`make repo-guards`) fails when `pnpm-lock.yaml` resolves `nuxt` or `@nuxt/nitro-server` below 4.6.4, checked per
-package so one cannot mask the other. A package absent from the lock has nothing to waive and is reported, not failed.
+The Nuxt rows and the `vue-i18n` row are enforced, not only dated: `IgnoredVulns` is advisory-scoped, so each entry
+would suppress its advisory for a version range the repository does not use. `infra/scripts/check-osv-waiver-floor.py`
+(run by `make repo-guards`) fails when `pnpm-lock.yaml` resolves below the fix a waiver cites — 4.6.4 for `nuxt` and
+`@nuxt/nitro-server`, 11.4.14 for `vue-i18n` — checked per package so one cannot mask the other. A package absent from
+the lock has nothing to waive and is reported, not failed.
 
 `glob` (GHSA-3g3m-2fjr-6pw4) is **fixed**, not waived: `pnpm.overrides` in the root `package.json` pins
 `>=14.0.2` (resolves to 14.0.3), and the site and console builds are verified against it.
