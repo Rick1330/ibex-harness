@@ -2,12 +2,12 @@
 
 **Title:** What the December strategy inputs propose, where memory egress control slots into the gate ladder, and the corrections to rows that are commonly cited wrongly.
 **Base:** `main` at `523d5118` (2026-12-05). Every `file:line` below was opened at that commit.
-**Status:** Addendum to [`37-v1-tenancy-release-plan-2026-11-15.md`](37-v1-tenancy-release-plan-2026-11-15.md), which is a dated record and is **not rewritten**. This document changes no status, promotes no ledger row, and closes no gap. Sequencing remains `37`; the gap list remains [`35`](35-v1-remaining-gaps-staged-2026-11-13.md); the gate ladder remains [`17`](17-roadmap-and-gates.md), and its G0 prohibition stays authoritative.
-**Reads with:** `37` §1 (the ten decisions), `35` (the open rows), [`31`](31-v1-release-plan-2026-11-09.md) (W-wave map), [`00`](00-status-and-evidence.md) (claim vocabulary).
+**Status:** Addendum to [`37-v1-tenancy-release-plan-2026-11-15.md`](37-v1-tenancy-release-plan-2026-11-15.md), which is a dated record and is **not rewritten**. This document changes no status, promotes no ledger row, and closes no gap. Sequencing remains `37`; the gap list remains [`35`](35-v1-remaining-gaps-staged-2026-11-13.md); the gate ladder remains [`17`](17-roadmap-and-gates.md).
+**Reads with:** `37` §1 (the ten decisions), `35` (the open rows), [`31`](31-v1-release-plan-2026-11-09.md) (W-wave map), [`00`](00-status-and-evidence.md) (claim vocabulary), [`21-g0-owner-decision-record.md`](21-g0-owner-decision-record.md) (what G0 did and did not accept).
 
 Three words are used precisely below. **Recorded** means an accepted repository record says it (an ADR with status
-`Accepted`, a `37`/`36` decision, a ledger row). **Proposed** means a strategy document recommends it and no record
-adopts it. **Absent** means nothing exists in the tree.
+`Accepted`, a `37`/`36` decision, a ledger row, the G0 acceptance). **Proposed** means a strategy document recommends it
+and no record adopts it. **Absent** means nothing exists in the tree.
 
 ## 1. What changed since 2026-11-15
 
@@ -34,7 +34,8 @@ Three things, and none of them is a status change.
 
 - **`durable-before-ack` is not claimed** (`37` decision 4). A reversal needs a `37` amendment.
 - **Off-host backup is not in v1** (`37:20`), so **signed RPO/RTO numbers are not v1 requirements per `37`** — `35:444`
-  asserts the opposite and that conflict is unresolved (§5); `P0-09` and `P0-11` are reclassified, not closed. **This does not remove the restore drill:** see §5.
+  asserts the opposite and that conflict is unresolved (§5); `P0-09` and `P0-11` are reclassified, not closed. **This
+  does not remove the restore drill:** see §5.
 - **No benchmark number is published for v1** (`37:22`); `P0-20` and `D03` narrow to provenance.
 - **Console 1.0 is login plus mutations** (`37` decision 2), so core Console writes are in scope and only the **platform
   tier** write flows are excluded.
@@ -76,54 +77,74 @@ Each row below corrects a misreading that has already appeared in planning text.
 
 | Commonly said | Correct reading, with the text |
 |---|---|
-| `P0-09`–`P0-11` are all post-v1, so v1 needs no restore drill | **Three different things.** (1) **Off-host backup** — excluded: "Off-host backup \| **Not in v1.**" (`37:20`). (2) **Same-host, in-profile restore drill** — *required*: Stage 2's exit is "a **committed** drill report with a PITR mechanism" (`37:51`), and `P0-10` (committed PITR evidence) stays in stage-2 scope (`37:61`). (3) **Signed RPO/RTO numbers** — not required: "RPO/RTO stay unsigned" (`37:20`), `D-D` moves post-v1. So `P0-09` and `P0-11` are reclassified; **`P0-10` is still a v1 exit item** (`35:151`: the tracked report is a `pg_dump` fallback with `rpo_pass: false` and no committed PITR run) |
+| `P0-10` is open because no PITR evidence is committed | **The report is committed** and proves the restore and the target: `engineering/evidence/pitr/pitr-report.json` records a 2026-11-16 drill, `mechanism: pgbackrest_wal`, `restore_ok: true`, `recovery_target_reached: true` (`recovery_replay_timestamp` `07:42:42` against `target_timestamp` `07:42:48`). What it cannot carry is an RPO claim (`README.md`: "citable for the restore and the target; it carries no RPO claim, and cannot"): `rpo_pass: false`, `rto_pass: false`, `rpo_upper_bound_sec: null`, `wal_archive_quiesced_at: null`, `environment_class: local-podman-scratch`. `35:151`'s "No **committed** PITR evidence" is stale at this base; the row's residual is the RPO/RTO half, not the absence of a run |
+| `P0-09`–`P0-11` are all post-v1, so v1 needs no restore drill | **Three different things.** (1) **Off-host backup** — excluded: "Off-host backup \| **Not in v1.**" (`37:20`). (2) **Same-host, in-profile restore drill** — *required*: Stage 2's exit is "a **committed** drill report with a PITR mechanism" (`37:51`), and `P0-10` (committed PITR evidence) stays in stage-2 scope (`37:61`). (3) **Signed RPO/RTO numbers** — not required by `37`: "RPO/RTO stay unsigned" (`37:20`), `D-D` moves post-v1. `P0-09` and `P0-11` are reclassified; **`P0-10` is still a stage-2 item**, but on its RPO/RTO residual rather than on a missing run |
 | `P0-20` is a chat p99 | It is HNSW and ranking-quality **provenance** — "HNSW runs carry no provenance; the ranking baseline lacks `sha`, gold-set hash and seed" (`35:276`). The latency rows are separate: `P1-52` "the 20 ms proxy figure is a target; no published full-chat p99" (`35:291`), `P1-39` context 50/100 ms unmeasured (`35:287`), `GAP-004` the ms claims "conflict and are unmeasured" (`35:299`) |
 | No p99 is a v1 requirement | True, and stated at the right level: ADR-0097 §10 excludes "Hosted or measured SLOs; no p99 claim, and no benchmark result is an SLO" (`ADR-0097:210`), and `37:65` groups `P1-52`/`GAP-004` under "provenance for anything cited; the p99 stays a target". That is a statement about **publication and acceptance**, not about whether latency is measured: benchmark-v2 ranking quality (`P0-20`), proxy latency (`P1-52`) and context latency (`P1-39`) are three axes and none is closed |
-| `P0-05` is deletion certification | It is the **Console mutation** row. `P0-06` is not deletion either — it is the capability-DSN/RLS posture row (`35:209`). Deletion certification has no P0 row; it is a ledger limitation on the memory substrate (`00:27`) and lives in `S09`, `GAP-007` and `R05` (`35:234`, `35:225`, `35:160`); `S10` closed with PR #1260 and is counted closed at `35:387` |
+| `P0-05` is deletion certification | It is the **Console mutation** row. `P0-06` is not deletion either — it is the capability-DSN/RLS posture row (`35:209`). Deletion certification has no P0 row; it is a ledger limitation on the memory substrate (`00:27`) and lives in `GAP-005` ("Tenant isolation/deletion/evidence coverage not end-to-end proven", `35:223`), `S09` (`35:234`) and `R05` (`35:160`); `S10` closed with PR #1260 and is counted closed at `35:387` |
 | "84 open rows" | That is `37`'s stale count (`37:8`). `35` stages **75 open rows, 10 of them P0** (`35:383-388`) at this base |
 
 **One contradiction between records, recorded and not resolved here.** `37:51` and decision 3 (`37:20`) define the
 Stage 2 exit in terms of a **committed** drill and leave RPO/RTO unsigned. `35`'s §9 open question 3 (`35:444`) says
 the opposite: "Stage 2's exit gate is defined in terms of a *signed* target; without D-D the drill can be measured but
-not passed." Both cannot govern. The owner must rule which sentence controls stage 2, because it decides whether
-`P0-10` can close without `D-D`. Related citation drift: `37:35` cites `35:148,150` for `P0-09`/`P0-11`; the actual
-rows are `35:150` and `35:152`.
+not passed." Both cannot govern, and the committed report in row 1 now makes the difference concrete: under `37:51` the
+drill evidence exists and the residual is post-v1; under `35:444` `D-D` must land first. The owner must rule; this
+document does not. Related citation drift: `37:35` cites `35:148,150` for `P0-09`/`P0-11`; the actual rows are `35:150`
+and `35:152`.
 
-## 6. What is authorised before the freeze exits
+## 6. What the accepted G0 scope records
 
-`17:22` is the prohibition: no new service/package boundary, database lifecycle, provider adapter, write-capable tool,
-budget-enforcement change or model integration "may be treated as implementation-ready before the documentation and
-contract freeze is accepted". Documentation, review evidence and test-matrix preparation are not on that list, so they
-are permitted. The narrower sentence at `17:30` — "the only permitted work **on issue #935** is documentation, review
-evidence, and contract/test-matrix preparation" — governs issue #935, not every document in the tree.
+G0 was **accepted on 2026-10-10**: [`21-g0-owner-decision-record.md`](21-g0-owner-decision-record.md) §3 records "G0
+accepted by Rick1330 (acting owner, all roles) on 2026-10-10, review window closed early by owner authorization", and
+`00:56` logs the same. `00:3` scopes that acceptance to "contract text and safety semantics only" and adds "No
+independent reviewer is named in the decision record." `17:24`'s "records the packet location only; it is not a G0
+exit" describes the reference, not the acceptance, and does not cancel it.
 
-The freeze has **no recorded exit**: `00:3` records five shapes accepted on 2026-10-10, scoped to "contract text and
-safety semantics only", with no independent reviewer named, and `17:24` states the reference "records the packet
-location only; it is not a G0 exit".
+Two limits follow, and they — not an unexited gate — are what constrain the egress work:
 
-Permitted now, no owner decision and no running environment:
+- **G0's own non-decisions.** §4 of the record says: "This acceptance does not authorize runtime policy propagation,
+  public API exposure of historical memory search, evidence relay enablement, a durable RunEnvelope, atomic budget
+  reservation, provider expansion, MCP governance, control-plane side effects, or changes to cryptographic algorithms."
+  An argument check on tool calls is **runtime policy propagation**, which the record names explicitly. The same
+  section adds that the first implementation seams "may be additive and are `provisional` until their required tests
+  and evidence accumulate".
+- **The ladder continues past G0.** The pieces sit at G4, G5, G6 and G9 (§3), which are later gates.
+
+So the accurate statement is **not** "blocked on G0". It is blocked on its own gates and on ADR-0099's six decisions.
+Available now, none of which is egress: documentation, review evidence, test-matrix preparation, and the three seams
+`17:30` names — one additive proxy-to-context `PrincipalContext` mapping, one evidence
+persistence/idempotency/redaction slice, and one operational relay/sink/recovery pilot.
+
+Specific documentation corrections that are ready and unblocked:
 
 - **Record-only closings** that `37` already decided: decision 3's reclassification, decision 4 (`D4`, `D11`),
   decision 6 (`S13`), decision 7 (`O04`), decision 8 (`P1-46`), decision 9 (the Helm exclusion line), and decision 5's
-  "no v2 number is *claimed*" wording. These are ledger/register edits, i.e. documentation.
+  "no v2 number is *claimed*" wording. These are ledger/register edits, and they edit dated records, so they need the
+  owner's sign-off rather than an agent's.
 - **The `ADR-0099:15` correction** — documentation, and the same class as §1 item 3.
-- **Contract/test-matrix preparation**, of which the egress packet is one instance. A second, independent instance is
-  the **`P0-10` evidence contract** in §7. Writing it needs no database; running it does.
+- **The `P0-10` citation correction** — §7.
 
 Authorised in principle but **stage-blocked**, so not now: `v1-smoke` as a release criterion (`37:65`), the claims
-checker and `P1-11` required-check contexts (`37:65`, and the latter needs a `gh api` write), and Console core
-mutations `P0-05` (`37:69`, stage 4, and its verification needs Postgres/Compose). `36` authorises no implementation at
-all: "Nothing here is implemented by the stage-3 pass that writes it" (`36:6`).
+checker and `P1-25` required-check contexts (`37:65`; the live rule enforces five of nine, `35:92-98`, and changing it
+needs a `gh api` write), and Console core mutations `P0-05` (`37:69`, stage 4, and its verification needs
+Postgres/Compose). `36` authorises no implementation at all: "Nothing here is implemented by the stage-3 pass that
+writes it" (`36:6`).
 
 ## 7. Recommended first chunk after this addendum
 
-**The `P0-10` evidence contract** — one file, contract/test-matrix preparation: what a committed PITR report must
-contain before `35:151` can close. No schema, no proto, no proxy, and no database needed to write it. It does not close
-`P0-10`; the exit criterion is a committed report (`37:51`). What it does is turn an open-ended row into a checkable
-list, which is exactly the pre-exit work `17:22` leaves permitted.
+**Correct the `P0-10` citation — do not write a new evidence contract.**
 
-Its blocker is the §5 ruling: until the owner says whether the signed-target sentence (`35:444`) governs stage 2, the
-contract has to carry both readings as explicit alternatives rather than pick one.
+`engineering/evidence/pitr/README.md` already *is* the contract: it states what the report proves (the restore and the
+target), what it cannot (no quiesce instant, so no derivable RPO bound; a targeted restore stops where it was told), and
+what a stronger artefact needs (an untargeted restore plus two measured instants). Writing a second contract would
+duplicate it. What is actually wrong is `35:151`, which still says "No **committed** PITR evidence" while the report is
+tracked — a staleness that three independent reviewers found independently, from three different directions.
+
+Scope: one row, no schema, no proto, no proxy, no database. Caveats: `35` is a dated record, so the edit needs the
+owner's signature, and the §5 ruling decides whether the row **closes** or only **restates its residual** as RPO/RTO.
+
+The alternative — running an untargeted restore to produce a real RPO bound — needs Postgres and Podman, which are not
+running here.
 
 The egress G0 packet remains the right chunk **if** the owner takes decision §8.1 first. Writing a packet for a
 proposal nobody has adopted spends attention on the wrong problem.
@@ -153,7 +174,7 @@ Seven questions, of which four cover ADR-0099's six decisions (`D1`–`D6`, `ADR
   today / not done" table.
 - **v1.0** — ADR-0097's six Evidence bullets (`ADR-0097:263-273`), including bullet 6, a `v0.1.9`→1.0 upgrade and
   rollback rehearsal, on the `v1-single-node` profile (ADR-0097) with its row at `shipped-accepted` — today `00:39`
-  records that profile as `shipped-local` — and every P0 row closed or waived in writing.
+  records that profile as `shipped-local`.
 
 **Non-goals, already decided by the repository and not re-opened here:** hosted cloud, HA, Kubernetes and any rolling
 upgrade (ADR-0097 §10); the platform-tier Console surfaces (ADR-0090, ADR-0097 §10) — core Console mutations are in
@@ -174,12 +195,17 @@ which is a proposal and not a capability (`35:324`).
 `shipped-local` today (`00:39`) — and:
 
 1. ADR-0097's six Evidence bullets each have a published artefact, including the bullet 6 upgrade/rollback rehearsal;
-2. no P0 row from `35` is open without a written waiver;
+2. no P0 row **still in v1 scope** is open without a written waiver; `P0-09` and `P0-11` are post-v1 by `37:20` and
+   carry that disposition rather than a waiver;
 3. the two-tenant browser journey and the full-store isolation matrix are recorded;
-4. deletion certification reaches derived copies, with probe queries on the receipt (`S09`, `GAP-007`, `R05`);
-5. a committed in-profile restore drill with a PITR mechanism exists (`37:51`) — unless the owner rules that the
-   signed-target sentence (`35:444`) governs, in which case `D-D` must land first; off-host backup stays out either way;
+4. deletion certification reaches derived copies, with probe queries on the receipt (`GAP-005`, `S09`, `R05`);
+5. a committed in-profile restore drill with a PITR mechanism exists (`37:51`) — the 2026-11-16 report satisfies the
+   restore-and-target half; an RPO bound needs an untargeted run with two measured instants, and is required only if
+   the owner rules that the signed-target sentence (`35:444`) governs, in which case `D-D` must land first. Off-host
+   backup stays out either way;
 6. any published number carries provenance (`P0-20`); no p99 is claimed (ADR-0097 §10);
-7. every claim in `README.md` and the site resolves to a `shipped-accepted` ledger row.
+7. every claim that presents a capability as **shipped** resolves to a `shipped-accepted` ledger row, and every other
+   published claim carries its actual status (`shipped-local`, `provisional`, `deferred`, `unknown`) rather than a
+   stronger word.
 
 Until then the honest label is "proven, not accepted".
