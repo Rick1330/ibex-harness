@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test -c playwright.config.ts",
     "test:e2e:live": "playwright test -c playwright.live.config.ts",
+    "test:e2e:real": "playwright test -c e2e/playwright.real.config.ts",
     "check:surfaces": "vitest run tests/surface-status.test.ts tests/preview-policy.test.ts",
     "lint": "nuxt prepare && eslint .",
     "format": "prettier --write ."

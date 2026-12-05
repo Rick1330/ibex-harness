@@ -14,8 +14,10 @@
  *
  * Writes only inside a mkdtemp directory (or the directory the Playwright
  * config supplies through IBEX_REAL_STATE_DIR), prints only non-secret
- * readiness lines, and tears every child process and the test database down on
- * exit, on SIGINT, and on SIGTERM. The PATs live only in the 0600 files the
+ * readiness lines, and stops every child process it started on exit, on SIGINT,
+ * and on SIGTERM. `make compose-test-down` runs without `-v`, so the test
+ * database volume and its argon2id hashes survive; the database itself is only
+ * stopped when this process started it. The PATs live only in the 0600 files the
  * bootstrap command writes; they are never read into a log line here.
  *
  * Prerequisites: `pnpm install` at the repository root (the Console needs its
@@ -182,21 +184,24 @@ async function waitForUrl(label, url, options = {}) {
   fail(`${label}: not ready at ${url} (last status ${last || "no response"})`)
 }
 
+function portIsListening(host, port, timeoutMs = 1500) {
+  return new Promise((resolvePromise) => {
+    const socket = connect({ host, port })
+    const done = (value) => {
+      socket.destroy()
+      resolvePromise(value)
+    }
+    socket.setTimeout(timeoutMs)
+    socket.once("connect", () => done(true))
+    socket.once("error", () => done(false))
+    socket.once("timeout", () => done(false))
+  })
+}
+
 async function waitForTcp(label, host, port, timeoutMs = 120_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const ok = await new Promise((resolvePromise) => {
-      const socket = connect({ host, port })
-      const done = (value) => {
-        socket.destroy()
-        resolvePromise(value)
-      }
-      socket.setTimeout(1500)
-      socket.once("connect", () => done(true))
-      socket.once("error", () => done(false))
-      socket.once("timeout", () => done(false))
-    })
-    if (ok) {
+    if (await portIsListening(host, port)) {
       log(`${label}: accepting connections on ${host}:${port}`)
       return
     }
@@ -211,11 +216,17 @@ function ownerDsnFromEnvironment() {
   return stripDriver(raw)
 }
 
-function resolveOwnerDsn() {
+async function resolveOwnerDsn() {
   const provided = ownerDsnFromEnvironment()
   if (provided) {
     log("postgres: using IBEX_REAL_DSN")
     return provided
+  }
+  // Never stop a database this process did not start. If something already
+  // listens on the compose port, use it and leave its lifecycle alone.
+  if (await portIsListening("127.0.0.1", 5433)) {
+    log("postgres: 127.0.0.1:5433 is already listening; leaving its lifecycle untouched")
+    return "postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable"
   }
   log("postgres: starting the repository test stack (make compose-test-up)")
   if (!commandExists("make")) fail("make is required to start the repository test stack")
@@ -566,9 +577,11 @@ async function startApi(runtimeDsn) {
     IBEX_ENV: "development",
     IBEX_API_DATABASE_URL: asyncDsn(runtimeDsn),
     IBEX_AUTH_GRPC_ADDR: `127.0.0.1:${AUTH_GRPC_PORT}`,
-    // A real PAT is Argon2id-verified in AuthService. The 50 ms default is a
-    // readiness probe budget, not a login budget; without this the login fails
-    // closed with SERVICE_DEGRADED (auth gRPC DEADLINE_EXCEEDED).
+    // A real PAT is Argon2id-verified in AuthService. The 50 ms default is the
+    // PAT-validation budget on the login path in every environment; the v1
+    // compose profile overrides it to 2000 ms, which is why it stays latent
+    // there. At 50 ms this login fails closed with SERVICE_DEGRADED (auth gRPC
+    // DEADLINE_EXCEEDED).
     IBEX_API_AUTH_TIMEOUT_MS: "5000",
     JWT_HMAC_SECRET: randomBytes(32).toString("hex"),
     DASHBOARD_CSRF_SECRET: randomBytes(32).toString("hex"),
@@ -655,18 +668,22 @@ async function shutdown(code = 0) {
       const result = spawnSync("make", ["compose-test-down"], {
         cwd: repoRoot,
         encoding: "utf8",
-        timeout: 180_000,
+        timeout: 20_000,
       })
       stopped = result.status === 0
       if (!stopped && attempt === 1) await sleep(2_000)
     }
     log(`teardown: repository test stack ${stopped ? "stopped" : "did not stop cleanly"}`)
   }
-  try {
-    rmSync(stateDir, { recursive: true, force: true })
-    log("teardown: removed the temporary state directory")
-  } catch {
-    // best effort
+  if (code === 0) {
+    try {
+      rmSync(stateDir, { recursive: true, force: true })
+      log("teardown: removed the temporary state directory")
+    } catch {
+      // best effort
+    }
+  } else {
+    log(`teardown: exit code ${code}; preserving the state directory at ${stateDir}`)
   }
   log("teardown: complete")
   process.exit(code)
@@ -674,7 +691,7 @@ async function shutdown(code = 0) {
 
 async function main() {
   ensureGeneratedProtos()
-  const ownerDsn = resolveOwnerDsn()
+  const ownerDsn = await resolveOwnerDsn()
   const ownerUrl = new URL(ownerDsn)
   await waitForTcp("postgres", ownerUrl.hostname, Number(ownerUrl.port || 5432))
   generateTls()

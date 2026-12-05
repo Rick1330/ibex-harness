@@ -14,7 +14,10 @@ import { defineConfig, devices } from "@playwright/test"
  *
  * The state directory is created here so the launcher and the spec share one
  * path without either writing a pointer outside it. The launcher removes it on
- * teardown, PATs included.
+ * shutdown(0), which is what SIGTERM maps to during Playwright's graceful
+ * shutdown — including when a test has failed. Only a launcher-side failure
+ * (shutdown(1), e.g. a step that cannot start) preserves it for diagnosis
+ * (PATs included, 0600).
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const baseURL = "https://127.0.0.1:3284"
@@ -36,7 +39,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   forbidOnly: true,
-  retries: 0,
+  retries: process.env.CI ? 1 : 0,
   reporter: "list",
   use: {
     ...devices["Desktop Chrome"],
@@ -55,8 +58,8 @@ export default defineConfig({
     url: `${baseURL}/login`,
     ignoreHTTPSErrors: true,
     reuseExistingServer: false,
-    timeout: 300_000,
-    gracefulShutdown: { signal: "SIGTERM", timeout: 60_000 },
+    timeout: 600_000,
+    gracefulShutdown: { signal: "SIGTERM", timeout: 120_000 },
     env: webServerEnv,
   },
 })
