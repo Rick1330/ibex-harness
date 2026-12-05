@@ -92,6 +92,10 @@ async function signIn(page: Page, tenant: TenantState, pat: string): Promise<voi
   await waitForVue(page)
   await expect(page.getByRole("heading", { name: "Sign in to IBEX Console" })).toBeVisible()
 
+  // A retained-on-failure trace redacts this input only because it masks its
+  // value; a change to type="text" would write the PAT into a CI artefact.
+  await expect(page.getByLabel("Personal access token")).toHaveAttribute("type", "password")
+
   await page.getByLabel("Personal access token").fill(pat)
   const loginResponse = page.waitForResponse(
     (response) =>
@@ -251,7 +255,18 @@ async function expectForeignRefused(
   ).toHaveCount(0)
 
   const pageText = (await session.page.textContent("body")) ?? ""
-  for (const identifier of [foreign.name, foreign.slug, foreign.agentName, foreign.agentSlug]) {
+  // Check every foreign identifier except the record id the caller supplied:
+  // that id is in the address bar and the development error `url` echo by
+  // definition. On the agents surface it is `agentId`; on memories and sessions
+  // `agentId` is a different id and is still asserted.
+  for (const identifier of [
+    foreign.orgId,
+    foreign.name,
+    foreign.slug,
+    foreign.agentId,
+    foreign.agentName,
+    foreign.agentSlug,
+  ].filter((value) => value !== foreignId)) {
     expect(pageText, `${requester.key} ${surface} page leaks ${foreign.key}`).not.toContain(identifier)
   }
   expect(pageText, `${requester.key} ${surface} page leaks a foreign external id`).not.toContain(
