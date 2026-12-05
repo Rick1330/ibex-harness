@@ -24,8 +24,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 const baseURL = "https://127.0.0.1:3284"
 // A relative IBEX_REAL_STATE_DIR would otherwise resolve against `e2e/` here
 // and against the launcher's cwd in real-stack.mjs. Resolve it once, against
-// this file's directory, and hand the launcher the absolute path it receives
-// through --state-dir.
+// this file's directory, and hand the launcher the absolute path through the
+// environment. The path is never interpolated into the shell command below:
+// webServer.command runs through a shell, so `$` or backticks in the path would
+// expand there. IBEX_REAL_STATE_DIR carries it verbatim instead.
 const configuredStateDir = process.env.IBEX_REAL_STATE_DIR?.trim()
 let stateDir: string
 if (configuredStateDir) {
@@ -70,7 +72,7 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: `node real-stack.mjs --state-dir "${stateDir}"`,
+    command: "node real-stack.mjs",
     cwd: here,
     url: `${baseURL}/login`,
     ignoreHTTPSErrors: true,
