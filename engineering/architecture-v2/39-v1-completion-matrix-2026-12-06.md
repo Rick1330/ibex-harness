@@ -365,14 +365,15 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C3 (parent) | Tenancy spine | C3a, C3c, C3d | — |
 | C3a | S01 key split; S06/S07/S11 fix and record per decision 10; S13 write-gated forget | each row closed by merged change; S13 recorded per decision 6 | — |
 | C3c | T1.8 (P2-22 and S14) | both rows closed | — |
-| C3d | T1.7 final tenancy acceptance suite | the suite is green with `is_service_account` unavailable after per-org authority lands | C3a, C5c |
+| C3d | T1.7 initial tenancy acceptance (stage-1 exit) | the suite is green with `is_service_account` unavailable; recorded as the stage-1 exit evidence | C3a |
 | C4 (parent) | Derived copies and fan-out | C4a–C4b | — |
 | C4a | Locator contract: embedding-cache digest semantics and ClickHouse per-memory refs (S09) | locator receipt per store | owner decision on cache semantics |
 | C4b | Restore replay showing no resurrection (R05) | recorded replay | C4a |
-| C5 (parent) | Stage-2 recovery, upgrade and lifecycle evidence | C5a–C5c | — |
+| C5 (parent) | Stage-2 recovery, upgrade and lifecycle evidence | C5a–C5d | — |
 | C5a | Same-host PITR plus post-restore isolation, committed | committed report; the `35:444`/`37:51` conflict stays unresolved and `P0-10` does not close here | — |
 | C5b | Snapshot-backed application upgrade and rollback rehearsal (B6) | recorded rehearsal | C5a |
 | C5c | Credential lookup and P1-17 rotation first, then S04 per-org identity and S05 per-org lookup; `failed_tasks` retention evidence or decision (P1-21), object-store purge lifecycle rule (P1-24), keyset-grace runbook or removal (P2-06), typed lifecycle (GAP-007), retention windows ratified (P2-12), D-S9 retention decision | each row closed by its own merged change | C5b; D-S9 owner decision |
+| C5d | T1.7 final re-run after per-org authority | the same suite is green after S04/S05 land | C3d, C5c |
 | C6 (parent) | Release integrity | C6a–C6b | ADR-0097 B1/B4/B5, D-A |
 | C6a | Signed tag and signed release manifest (P1-07, P1-08) | tag and manifest verify; signature checked against D-A's key | D-A |
 | C6b | Cosign verification, production-profile start, required checks, claims owner (P1-09, P0-22, P1-25, GAP-001 owner, D02, W7.5) | each row closed by its named evidence | C6a |
@@ -392,10 +393,10 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 
 | Rows | Slice |
 |---|---|
-| P0-04, P0-21, P2-07 | C2a (the journeys already exist; `C2a` provides prerequisite/partial evidence for the session path; full closure of `P0-21` and `P2-07` is a supported-profile, full-store acceptance checkpoint, not `C2a` alone — see `C2b` and `C3d`) |
+| P0-04, P0-21, P2-07 | C2a (the journeys already exist; `C2a` provides prerequisite/partial evidence for the session path; full closure of `P0-21` and `P2-07` is a supported-profile, full-store acceptance checkpoint, not `C2a` alone — see `C2b` and `C5d`) |
 | P0-05 | C7a |
 | P1-40, P2-05 | C7b |
-| P0-06, S08 | C3a, C3c |
+| P0-06, S08 | C3a, C3c, C3d, C5d |
 | D6 | C3 (stage-1 entry condition; `37` §2.6) |
 | P0-10, P1-22, P1-23 | C5a–C5b |
 | P1-17, P1-21, P1-24, P2-06, GAP-007, P2-12, D-S9 | C5c |
@@ -414,10 +415,10 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 | GAP-001's four residuals | C8e |
 | P2-02 | C8 (stage 4 per `37:69`) |
 | GAP-002, GAP-003, GAP-009 | C8 with C3 where tenant authority is the subject |
-| GAP-005, GAP-011 | C3c and C5 |
+| GAP-005, GAP-011 | C3c, C3d, C5, C5d |
 | S01, S06, S07, S11, S13 | C3a |
 | P2-22, S14 | C3c |
-| T1.7 | C3d |
+| T1.7 | C3d (initial) and C5d (final) |
 | S09, S10 (closed), R05 | C4 |
 | D-S1…D-S8 | their landed status in §3.7; the open ones sit in C3/C8 |
 | W-wave items | mapped in `35` §8; each inherits its row's slice |
