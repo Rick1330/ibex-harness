@@ -191,19 +191,41 @@ def _sql_const_uses(code: str) -> list[tuple[str, int]]:
     return uses
 
 
+def _delimiter_depths(text: str) -> list[int]:
+    """Nesting depth of ``()``/``{}``/``[]`` at each character of ``text``."""
+    deltas = {"(": 1, "{": 1, "[": 1, ")": -1, "}": -1, "]": -1}
+    depths: list[int] = []
+    depth = 0
+    for char in text:
+        depths.append(depth)
+        depth += deltas.get(char, 0)
+    return depths
+
+
 def _grouped_binding_offsets(name: str, code: str) -> list[int]:
-    """Offsets where a grouped ``var (...)`` / ``const (...)`` binds ``name``."""
+    """Offsets where a grouped ``var (...)`` / ``const (...)`` binds ``name``.
+
+    Only a name at the group's top level binds it. A struct or interface field
+    that merely has the same spelling (``var ( scan = struct{ pinSQL string }{} )``)
+    is not a local, so it must not shadow a package const. Delimiter depth
+    separates the two: a binding sits at depth zero, a field inside the type's
+    braces does not.
+    """
+    entry = re.compile(rf"(?m)^[ \t]*{re.escape(name)}\b")
     offsets: list[int] = []
     for match in GROUPED_DECL.finditer(code):
         opening = code.find("(", match.start())
         closing = _match_pair(code, opening, "(", ")")
         if closing == -1:
             continue
-        entry = re.search(
-            rf"(?m)^[ \t]*{re.escape(name)}\b", code[opening + 1:closing]
+        body = code[opening + 1:closing]
+        depths = _delimiter_depths(body)
+        found = next(
+            (hit for hit in entry.finditer(body) if depths[hit.start()] == 0),
+            None,
         )
-        if entry is not None:
-            offsets.append(opening + 1 + entry.start())
+        if found is not None:
+            offsets.append(opening + 1 + found.start())
     return offsets
 
 
@@ -272,6 +294,14 @@ def _is_pin_statement(literal: str) -> bool:
     return not _combined_bind_prose(literal)
 
 
+def _body_literals(nocomment: str, unit: Unit) -> list[str]:
+    """String literal contents in the unit's own body, nested literals removed."""
+    return [
+        literal[1:-1]
+        for literal in STRING_LITERAL.findall(_own_text(nocomment, unit))
+    ]
+
+
 def _sql_pin_literals(nocomment: str, unit: Unit) -> str:
     """String literals in the body that are full SQL pin statements.
 
@@ -280,13 +310,47 @@ def _sql_pin_literals(nocomment: str, unit: Unit) -> str:
     ``loadOverrides``). A log line that merely names both symbols is prose and is
     not a SQL pin statement, so it is not evidence.
     """
-    body = _own_text(nocomment, unit)
-    literals = [
-        literal[1:-1]
-        for literal in STRING_LITERAL.findall(body)
-        if _is_pin_statement(literal[1:-1])
-    ]
-    return "\n".join(literals)
+    return "\n".join(
+        literal
+        for literal in _body_literals(nocomment, unit)
+        if _is_pin_statement(literal)
+    )
+
+
+def _is_guc_write_literal(literal: str) -> bool:
+    """True when a literal actually calls ``set_config`` for the org GUC.
+
+    GUC-write detection is independent of pin-statement recognition: a column
+    alias (``... AS org_id``) or any other clause around the call does not stop
+    it from writing the GUC, so the unpinned-write rule has to see it. Prose is
+    still excluded, and so is the combined role+GUC format string with a bind
+    that the guard already rejects as a log line.
+    """
+    if GUC_WRITE.search(literal) is None:
+        return False
+    if PROSE_LITERAL.search(literal):
+        return False
+    return not _combined_bind_prose(literal)
+
+
+def _sql_guc_literals(nocomment: str, unit: Unit) -> str:
+    """String literals in the body that write the org GUC, full pin statement or not."""
+    return "\n".join(
+        literal
+        for literal in _body_literals(nocomment, unit)
+        if _is_guc_write_literal(literal)
+    )
+
+
+def _unit_guc_text(pin_text: str, nocomment: str, unit: Unit) -> str:
+    """Text GUC-write detection reads: the pin text plus every GUC write call.
+
+    Only this predicate is independent of the pin-statement grammar. The pin
+    rule keeps its stricter view: ``_unit_pin_text`` supplies the GUC half of a
+    role+GUC pin only from a full statement, while a GUC call the grammar
+    rejected (an alias, an extra clause) still counts as a write on its own.
+    """
+    return "\n".join([pin_text, _sql_guc_literals(nocomment, unit)])
 
 
 def _unit_pin_text(
@@ -318,10 +382,12 @@ def _pinned(text: str) -> bool:
     return bool(ROLE_PIN.search(text)) and bool(GUC_WRITE.search(text))
 
 
-def _unit_problems(pin_text: str, read_text: str, exempt: bool) -> list[str]:
+def _unit_problems(
+    pin_text: str, guc_text: str, read_text: str, exempt: bool
+) -> list[str]:
     pinned = _pinned(pin_text)
     problems: list[str] = []
-    if GUC_WRITE.search(pin_text) and not pinned:
+    if GUC_WRITE.search(guc_text) and not pinned:
         problems.append("writes app.current_org_id without pinning a tenant role")
     if pinned or exempt:
         return problems

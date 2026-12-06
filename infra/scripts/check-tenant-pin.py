@@ -18,7 +18,9 @@ file, walks each function and func literal separately, and asks one question
 per function:
 
 * Does it write the org GUC without also pinning a role? (the original rule,
-  kept so an unpinned ``set_config`` is still a hard failure)
+  kept so an unpinned ``set_config`` is still a hard failure). GUC-write
+  detection does not require a full pin statement: an aliased call
+  (``... AS org_id``) still writes the GUC, so it is still reported.
 * Does it reference a tenant table -- ``ibex_core.<ident>`` after ``FROM``,
   ``JOIN``, ``UPDATE``, ``INSERT INTO`` or ``DELETE FROM`` -- without a pin?
 
@@ -131,6 +133,7 @@ from tenant_pin_rules import (  # noqa: E402
     _pinned_units,
     _shape_exempt,
     _tx_conduit,
+    _unit_guc_text,
     _unit_pin_text,
     _unit_problems,
     _unit_read_text,
@@ -563,9 +566,10 @@ class _Scan:
     def _describe(self, unit: Unit) -> list[str]:
         """The violation messages for one unit, in the guard's report format."""
         pin_text = _unit_pin_text(self.nocomment, self.masked, unit, self.consts)
+        guc_text = _unit_guc_text(pin_text, self.nocomment, unit)
         read_text = _unit_read_text(self.nocomment, self.masked, unit, self.consts)
         prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
-        problems = _unit_problems(pin_text, read_text, self.exempt(unit))
+        problems = _unit_problems(pin_text, guc_text, read_text, self.exempt(unit))
         return [f"{prefix} {problem}" for problem in problems]
 
     def exempt(self, unit: Unit) -> bool:
