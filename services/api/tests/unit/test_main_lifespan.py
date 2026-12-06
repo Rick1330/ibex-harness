@@ -215,7 +215,7 @@ async def test_api_lifespan_forwards_the_ca_file_to_every_auth_client(
 
 @pytest.mark.parametrize(
     ("configured_ms", "expected_seconds"),
-    [(50, 0.2), (200, 0.2)],
+    [(50, 0.2), (200, 0.2), (2000, 2.0)],
 )
 async def test_api_lifespan_floors_the_token_validator_deadline(
     monkeypatch: pytest.MonkeyPatch,
