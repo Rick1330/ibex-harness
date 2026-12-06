@@ -100,14 +100,14 @@ the page needs. Each is a candidate for a follow-up, not a defect:
 | `/settings` | `Data and privacy`, `Notifications`, `Integrations` | `Privacy and redaction`, notifications rows inside `Evidence and relay`, `Environments` | The preview fixture defines the groups and a test pins each label to its group; adding a group is new data, not a rename |
 | `/sessions` | No `Extracted to` column | Column present | Pinned by the frozen suite and by the extraction state the previous change added |
 
-## 8. Known limitation in the fixture, not in the page
+## 8. Sessions chart now reads live
 
-The proposed `operator.timeseries.read` fixture is anchored to a fixed window (23–24 Nov), while the
-sessions list reads live rows for the current window. On `/sessions` the chart therefore draws the proposed
-series and states, correctly, `No loaded session falls inside this proposed window`. It is honest — the
-page says which data is proposed and which is read — but it reads as a contradiction in a screenshot. The
-follow-up is to anchor the fixture window to the request window so the two agree; that is a fixture change
-with its own tests, not a page change.
+The sessions-over-time chart reads `operator.timeseries.read.v1` live through the seam
+(`services/console/app/lib/session-content.ts:284-292`); a failed read is `unavailable` with no data, and
+the chart renders the refusal rather than a fixture. Earlier it drew a proposed `operator.timeseries.read`
+fixture anchored to a fixed window (23–24 Nov), which could state `No loaded session falls inside this
+proposed window` against live session rows; the live read replaced the fixture and the contradiction is
+gone.
 
 ## 9. Verification state
 

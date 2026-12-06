@@ -1,6 +1,6 @@
 # Console v2 — implementation plan and decisions
 
-Owner: Elshaday Mengesha (@Rick1330). Source of truth for visuals: `reference/*.html` + `tokens.css`.
+Owner: Elshaday Mengesha (@Rick1330). Source of truth for visuals: `DESIGN-SPEC.md` + `tokens.css` + `CONFORMANCE.md`.
 This file records **the decisions the handoff left open** and the order of work. It is the plan of
 record for branch `redesign/console-v2`.
 
@@ -10,14 +10,13 @@ record for branch `redesign/console-v2`.
   (DOM `(tag,class)` sequence identical; only the root token block differs), so light mode is a
   token swap, not a second design.
 - The boards are **2560 × 1600 artboards** with fixed pixel columns (`flex: 0 0 470px` …). Those are
-  composition widths, **not** responsive rules. Board 94 is the only responsive specification.
+  composition widths, **not** responsive rules. Board 94 was the only responsive specification, and its rules are retained in `DESIGN-SPEC.md` §11.
 - Every `href` is `#` (2,130 of them). No route exists in the artifact; all paths are inferred from
   crumbs and tab labels.
 - The artifact implements **no** focus ring, no `prefers-reduced-motion`, one `aria-label`. Board 93
   is a *target*, not an implemented state.
-- Design-only boards, **not implemented as pages**: `01-Concept`, `02-DesignSystem`, `93-A11y`,
-  `94-Responsive`. `03-Filters`, `04-ContentModes`, `05-States`, `06-Search` are behaviour specs whose
-  rules are implemented across pages (`06-Search` becomes the ⌘K palette).
+- `03-Filters`, `04-ContentModes`, `05-States`, `06-Search` were behaviour specs whose rules are
+  implemented across pages (`06-Search` became the ⌘K palette).
 - The design already carries its own honesty markers (`Preview · fixtures`, `Proposed contract`,
   `.una` not-exposed rows), so fixture-backed surfaces are part of the design, not a deviation.
 

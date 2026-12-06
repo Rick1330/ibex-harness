@@ -3,13 +3,13 @@
 Scope: `services/console` only. The root `AGENTS.md` and `CLAUDE.md` still apply; where they conflict with this file, the root file wins.
 
 ## The job
-Rebuild the console UI to match the v2 design in `engineering/console-v2/` (`DESIGN-SPEC.md` + `reference/*.html` + `tokens.css`). This is a **visual and interaction redesign**. The console stays **read-only, evidence-first, and contract-driven**.
+Rebuild the console UI to match the v2 design in `engineering/console-v2/` (`DESIGN-SPEC.md` + `tokens.css` + `CONFORMANCE.md`). This is a **visual and interaction redesign**. The console stays **read-only, evidence-first, and contract-driven**.
 
 ## Stack (do not change)
-Nuxt 4 + Nitro, Vue 3 `<script setup lang="ts">`, Tailwind 4 (`@theme inline` in `app/assets/css/main.css`), shadcn-vue / reka-ui primitives in `app/components/ui`, Tabler icons, TanStack Table, VueUse, Vitest, Playwright. Do not add dependencies without asking. Prefer existing `ui/*` primitives; extend them, don't fork them.
+Nuxt 4 + Nitro, Vue 3 `<script setup lang="ts">`, Tailwind 4 (`@theme inline` in `app/assets/css/main.css`), shadcn-vue / reka-ui primitives in `app/components/ui`, Lucide icons, hand-rolled tables, VueUse, Vitest, Playwright. Do not add dependencies without asking. Prefer existing `ui/*` primitives; extend them, don't fork them.
 
-## The reference HTML is a picture, not source
-- Never copy the HTML/CSS from `reference/`. Read it to learn layout, spacing, copy and states, then write Vue components with Tailwind utilities that use the `--ix-*` tokens.
+## Implemented code is the reference
+- The design boards were removed. Read `DESIGN-SPEC.md`, `tokens.css` and `CONFORMANCE.md` for layout, spacing, copy and states, then write Vue components with Tailwind utilities that use the `--ix-*` tokens.
 - No hard-coded colours, no raw hex or oklch in components. Only token utilities (`bg-surface`, `text-fg-2`, `border-line`, …).
 - Sample data in the design is fake. Real data comes from `shared/operator/{surfaces,contracts}.ts` and `useOperatorData`.
 
@@ -24,7 +24,7 @@ Nuxt 4 + Nitro, Vue 3 `<script setup lang="ts">`, Tailwind 4 (`@theme inline` in
 8. Light and dark must both work (`.dark` class strategy already in the repo).
 
 ## Definition of done (per page)
-- Matches the reference at 2560×1600 and is sane at 1440×900 and 1280.
+- Matches `DESIGN-SPEC.md` at 2560×1600 and is sane at 1440×900 and 1280.
 - All states present: loading (skeleton), empty, error, partial, unavailable, forbidden.
 - Filters from the filtering spec wired to URL query state.
 - `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm check:surfaces` pass; add/adjust unit tests for any new query/serialisation logic.

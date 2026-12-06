@@ -2,7 +2,7 @@
 
 Waves 1–2 established the architecture. This file is the short version: read it before touching a
 page so the console stays one product rather than fifteen designs. `IMPLEMENTATION-PLAN.md` holds
-the decisions (D1–D9); `DESIGN-SPEC.md` holds the visuals; `reference/*.html` is the target.
+the decisions (D1–D9); `DESIGN-SPEC.md` holds the visuals, and the implemented components are the target.
 
 ## The five layers, and what belongs in each
 
@@ -52,8 +52,7 @@ component. Pages hold no logic beyond route ↔ state.
 
 ## States every list and detail must ship
 
-skeleton (row-shaped, not a spinner) · empty (the board 05 copy, both variants where the board shows
-two) · error (contract name + request id + `Retry`) · `unavailable` · 401/403 verdicts · metadata-only
+skeleton (row-shaped, not a spinner) · empty (each surface ships its own copy; the retired boards' wording is recoverable at commit `5c9b827b`) · error (contract name + request id + `Retry`) · `unavailable` · 401/403 verdicts · metadata-only
 degradation with the `Why · …` marker. Detail pages add partial/degraded where capture is incomplete.
 
 ## Frozen surfaces
