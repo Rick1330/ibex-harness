@@ -279,8 +279,10 @@ def _auth_timeout_seconds(cfg: Settings) -> float:
     """Auth call deadline, floored so a real Argon2id verify can finish.
 
     The configured value is a readiness-shaped budget (50 ms by default);
-    a PAT validation needs at least 200 ms or it fails closed with
-    DEADLINE_EXCEEDED and returns 503.
+    a PAT validation is given 200 ms so the verify can finish instead of
+    failing closed with DEADLINE_EXCEEDED and returning 503. The floor is
+    headroom above the verify itself and also covers the revoker,
+    token-manager, and provider-credential RPCs wired here.
     """
     return max(cfg.auth_timeout_ms / 1000.0, 0.2)
 

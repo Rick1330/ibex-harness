@@ -418,7 +418,7 @@ Auth stores ciphertext only. Management API validate-before-store then calls `Cr
 |----------|----------|---------|-------------|----------------|
 | `IBEX_API_DATABASE_URL` | for ready | (none) | Python Management API async Postgres DSN (`postgresql+asyncpg://...`) | Secret; do not substitute Go `POSTGRES_DSN` here |
 | `IBEX_AUTH_GRPC_ADDR` / `IBEX_API_AUTH_GRPC_ADDR` | Yes | `127.0.0.1:9091` | Auth ValidateToken gRPC target | Internal; port 9091 is Auth gRPC (8081 is Auth HTTP) |
-| `IBEX_API_AUTH_TIMEOUT_MS` | No | `50` | Auth call deadline (ms); the session/token validator floors at 200 ms because a real Argon2id verify exceeds 50 ms | Fails closed (HTTP 503) when the auth call times out |
+| `IBEX_API_AUTH_TIMEOUT_MS` | No | `50` | Auth call deadline (ms); the token validator used for bearer-authenticated requests floors at 200 ms because a real Argon2id verify exceeds 50 ms | Fails closed (HTTP 503) when the auth call times out |
 | `IBEX_AUTH_GRPC_CA_FILE` | Outside development | (empty) | PEM CA bundle used to verify the AuthService gRPC certificate | Required outside development; every API AuthService channel uses TLS 1.2+ with that CA. Development may omit it for the trust-gated plaintext path |
 | `IBEX_API_REDIS_URL` | No | (empty) | Org suspend + `ratelimit_config_updates:{org_id}` + `model_policy_updates:{org_id}` publish; live RPM counter GET | Secret if password present. Alias: `REDIS_URL`; `IBEX_API_REDIS_URL` wins when both are set |
 | `IBEX_API_RATE_LIMIT_DEFAULT_RPM` | No | `60` | Platform default when no `rate_limit_overrides` row | Matches proxy default |

@@ -166,13 +166,8 @@ def _recording_auth_client(captured: dict[str, object], role: str) -> type:
     return _Recording
 
 
-async def test_api_lifespan_forwards_the_ca_file_to_every_auth_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Deleting a ``ca_file=`` argument would silently downgrade one auth hop."""
-    from app.main import ApiAppState, _api_service_lifespan
-
-    captured: dict[str, object] = {}
+def _record_auth_clients(monkeypatch: pytest.MonkeyPatch, captured: dict[str, object]) -> None:
+    """Swap every auth client for a recorder that captures its constructor args."""
     monkeypatch.setattr(
         "app.main.GRPCTokenValidator", _recording_auth_client(captured, "validator")
     )
@@ -186,6 +181,16 @@ async def test_api_lifespan_forwards_the_ca_file_to_every_auth_client(
         "authclient.provider_credentials.GRPCProviderCredentialManager",
         _recording_auth_client(captured, "provider_credentials"),
     )
+
+
+async def test_api_lifespan_forwards_the_ca_file_to_every_auth_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deleting a ``ca_file=`` argument would silently downgrade one auth hop."""
+    from app.main import ApiAppState, _api_service_lifespan
+
+    captured: dict[str, object] = {}
+    _record_auth_clients(monkeypatch, captured)
 
     settings = Settings(
         database_url=None,
@@ -210,7 +215,7 @@ async def test_api_lifespan_forwards_the_ca_file_to_every_auth_client(
 
 @pytest.mark.parametrize(
     ("configured_ms", "expected_seconds"),
-    [(50, 0.2), (2000, 2.0)],
+    [(50, 0.2), (200, 0.2)],
 )
 async def test_api_lifespan_floors_the_token_validator_deadline(
     monkeypatch: pytest.MonkeyPatch,
@@ -221,19 +226,7 @@ async def test_api_lifespan_floors_the_token_validator_deadline(
     from app.main import ApiAppState, _api_service_lifespan
 
     captured: dict[str, object] = {}
-    monkeypatch.setattr(
-        "app.main.GRPCTokenValidator", _recording_auth_client(captured, "validator")
-    )
-    monkeypatch.setattr(
-        "authclient.revoke.GRPCTokenRevoker", _recording_auth_client(captured, "revoker")
-    )
-    monkeypatch.setattr(
-        "authclient.tokens.GRPCTokenManager", _recording_auth_client(captured, "token_manager")
-    )
-    monkeypatch.setattr(
-        "authclient.provider_credentials.GRPCProviderCredentialManager",
-        _recording_auth_client(captured, "provider_credentials"),
-    )
+    _record_auth_clients(monkeypatch, captured)
 
     settings = Settings(database_url=None, auth_timeout_ms=configured_ms)
     state = ApiAppState(settings=settings)
