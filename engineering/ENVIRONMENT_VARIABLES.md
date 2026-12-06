@@ -175,8 +175,11 @@ long-running service asserts the login at startup and refuses to run on the owne
 (`services/worker/app/db.py`:112-148). A login that cannot
 authenticate fails the start rather than degrading; a grant a service lacks surfaces on the first read as an error,
 never as a silent read on the owner. `make repo-guards` runs
-`infra/scripts/check-tenant-pin.py`, which fails a tracked Go or Python file that writes `app.current_org_id` without
-also pinning a tenant role (`SET LOCAL ROLE`, or `pgtenant.PinOrg`).
+`infra/scripts/check-tenant-pin.py`, which fails a tracked Go function that reads an `ibex_core` tenant table or writes
+`app.current_org_id` without also pinning a tenant role (both `SET LOCAL ROLE ibex_app` and the
+`set_config('app.current_org_id', ...)` GUC in the same function, or a pin wrapper: `pgtenant.PinOrg`, `setOrgRLS`, or
+`setOrgScope`), and a tracked Python file that writes `app.current_org_id` without a role pin. The check is same-file and
+syntactic, and it is neither order- nor path-sensitive, so a pass is not proof of isolation.
 
 ### RLS Context Settings (service internal behavior)
 
@@ -418,6 +421,7 @@ Auth stores ciphertext only. Management API validate-before-store then calls `Cr
 |----------|----------|---------|-------------|----------------|
 | `IBEX_API_DATABASE_URL` | for ready | (none) | Python Management API async Postgres DSN (`postgresql+asyncpg://...`) | Secret; do not substitute Go `POSTGRES_DSN` here |
 | `IBEX_AUTH_GRPC_ADDR` / `IBEX_API_AUTH_GRPC_ADDR` | Yes | `127.0.0.1:9091` | Auth ValidateToken gRPC target | Internal; port 9091 is Auth gRPC (8081 is Auth HTTP) |
+| `IBEX_API_AUTH_TIMEOUT_MS` | No | `50` | Auth call deadline (ms); the token validator used for bearer-authenticated requests floors at 200 ms because a real Argon2id verify exceeds 50 ms | Fails closed (HTTP 503) when the auth call times out |
 | `IBEX_AUTH_GRPC_CA_FILE` | Outside development | (empty) | PEM CA bundle used to verify the AuthService gRPC certificate | Required outside development; every API AuthService channel uses TLS 1.2+ with that CA. Development may omit it for the trust-gated plaintext path |
 | `IBEX_API_REDIS_URL` | No | (empty) | Org suspend + `ratelimit_config_updates:{org_id}` + `model_policy_updates:{org_id}` publish; live RPM counter GET | Secret if password present. Alias: `REDIS_URL`; `IBEX_API_REDIS_URL` wins when both are set |
 | `IBEX_API_RATE_LIMIT_DEFAULT_RPM` | No | `60` | Platform default when no `rate_limit_overrides` row | Matches proxy default |

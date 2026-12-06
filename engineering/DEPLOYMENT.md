@@ -133,8 +133,15 @@ Live-proven on 2026-11-15: all 13 health-checked containers came up healthy, no 
 unpinned cross-tenant read on `ibex_runtime` raises SQLSTATE `42501`, and a route-level cross-tenant request returns
 403. That is a live cross-tenant read plus the integration suites — not a full acceptance suite, and not a two-tenant
 browser journey (`P0-21`, `P2-07`). `make repo-guards` runs `infra/scripts/check-tenant-pin.py`, which fails a tracked
-Go or Python file that writes `app.current_org_id` without also pinning a tenant role (`SET LOCAL ROLE`, or
-`packages/pgtenant.PinOrg`).
+Go function that reads an `ibex_core` tenant table or writes `app.current_org_id` without also pinning a tenant role
+(both `SET LOCAL ROLE ibex_app` and the `set_config('app.current_org_id', ...)` GUC in the same function, or a pin
+wrapper: `pgtenant.PinOrg`, `setOrgRLS`, or `setOrgScope`), and a tracked Python file that writes `app.current_org_id`
+without a role pin. The check is same-file and syntactic, and it is neither order- nor path-sensitive, so a pass is not
+proof of isolation. Two further exemptions are assumptions about the caller, not proof in the callee: an unexported
+`*sql.Tx` helper (or a same-file struct method that uses its `*sql.Tx` field) with no caller visible in the same file
+can read a tenant table and pass, and the named transaction helpers (`withTenant`, `withOrgReadTx`, `withOrgTx`,
+`withClaimTx`, `settle`) are trusted by name. Functions in the hand-written allowlist are trusted too; every other
+function in the file is still scanned.
 
 **One published port.** The Compose project publishes only the edge HTTPS port (`${IBEX_EDGE_PORT:-443}:8443`; rootless
 runtimes should set `IBEX_EDGE_PORT=8443`). Datastores, AuthService, context, memory, worker and MCP ports stay on the

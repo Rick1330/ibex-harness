@@ -1,0 +1,459 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// preamble keeps every table source a complete Go file. The package clause
+// occupies line 1 and a blank line follows, so a source's first line is line 3.
+const preamble = "package sample\n\n"
+
+type factCase struct {
+	name   string
+	source string
+	check  func(*testing.T, []fact)
+}
+
+var declarationCases = []factCase{
+	{
+		name:   "generics",
+		source: "func F[T any](a, b T) (T, error) { return a, nil }",
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "F")
+			assertParams(t, found, "T", "T")
+			if !found.Exported || found.TakesSQLTx {
+				t.Fatalf("exported=%v takesSqlTx=%v", found.Exported, found.TakesSQLTx)
+			}
+		},
+	},
+	{
+		name: "composite and interface result types",
+		source: `func load() (map[string]any, error) { return nil, nil }
+func shape() struct{ ID int } { return struct{ ID int }{} }
+func iface() interface{ Read([]byte) (int, error) } { return nil }`,
+		check: func(t *testing.T, facts []fact) {
+			for _, name := range []string{"load", "shape", "iface"} {
+				found := unitNamed(t, facts, name)
+				if len(found.Params) != 0 {
+					t.Fatalf("%s params = %v", name, found.Params)
+				}
+			}
+		},
+	},
+	{
+		name:   "declared var func is not a unit",
+		source: "var h func()\nfunc run() {}",
+		check: func(t *testing.T, facts []fact) {
+			if len(facts) != 1 || facts[0].Name != "run" {
+				t.Fatalf("facts = %+v", facts)
+			}
+		},
+	},
+	{
+		name:   "package-level function literal",
+		source: "var X = func(v int) int { return v }",
+		check: func(t *testing.T, facts []fact) {
+			if len(facts) != 1 {
+				t.Fatalf("facts = %+v", facts)
+			}
+			found := facts[0]
+			if found.Name != literalName || found.Line != 3 || found.Exported {
+				t.Fatalf("name=%q line=%d exported=%v", found.Name, found.Line, found.Exported)
+			}
+			assertParams(t, found, "int")
+		},
+	},
+	{
+		name: "method with receiver",
+		source: `type Store struct{}
+func (s *Store) Get(ctx context.Context, id string) (string, error) { return "", nil }`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "Get")
+			if found.Receiver != "*Store" || !found.Exported {
+				t.Fatalf("receiver=%q exported=%v", found.Receiver, found.Exported)
+			}
+			assertParams(t, found, "context.Context", "string")
+		},
+	},
+}
+
+var callCases = []factCase{
+	{
+		name: "forwarded function value",
+		source: `func run(forward func(Tx), tx Tx) {
+	f := forward
+	f(tx)
+}`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "run")
+			assertParams(t, found, "func(Tx)", "Tx")
+			if !found.TakesSQLTx || !hasCall(found, "f", false) || found.DynamicSQL {
+				t.Fatalf("takesSqlTx=%v calls=%+v dynamic=%v", found.TakesSQLTx, found.Calls, found.DynamicSQL)
+			}
+		},
+	},
+	{
+		name: "receiver method call",
+		source: `type Store struct{ store *Store }
+func (s *Store) Load() { s.store.Get(1) }
+func (s *Store) Get(int) {}`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "Load")
+			if !hasCall(found, "Get", true) {
+				t.Fatalf("calls = %+v", found.Calls)
+			}
+		},
+	},
+	{
+		name: "dynamic SQL classification",
+		source: `func literal(db *sql.DB) { _, _ = db.Exec("SELECT 1") }
+func identifier(db *sql.DB, query string) { _, _ = db.Exec(query) }
+func concatenated(db *sql.DB, column string) { _, _ = db.Exec("SELECT " + column) }
+func formatted(db *sql.DB, table string) { _, _ = db.Exec(fmt.Sprintf("SELECT * FROM %s", table)) }`,
+		check: func(t *testing.T, facts []fact) {
+			want := map[string]bool{
+				"literal":      false,
+				"identifier":   false,
+				"concatenated": true,
+				"formatted":    true,
+			}
+			for name, dynamic := range want {
+				found := unitNamed(t, facts, name)
+				if found.DynamicSQL != dynamic {
+					t.Fatalf("%s dynamicSql = %v, want %v", name, found.DynamicSQL, dynamic)
+				}
+			}
+		},
+	},
+}
+
+var sqlCases = []factCase{
+	{
+		name: "insert with column list",
+		source: `func insert(db *sql.DB, id, org string) error {
+	_, err := db.Exec("INSERT INTO ibex_core.agents (id, org_id) VALUES ($1, $2)", id, org)
+	return err
+}`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "insert")
+			literal := literalWithArg(t, found, "Exec")
+			if !strings.Contains(literal.Text, "INSERT INTO ibex_core.agents (id, org_id)") {
+				t.Fatalf("literal = %q", literal.Text)
+			}
+			if !hasCall(found, "Exec", true) || found.DynamicSQL || found.TakesSQLTx {
+				t.Fatalf("calls=%+v dynamic=%v takesSqlTx=%v", found.Calls, found.DynamicSQL, found.TakesSQLTx)
+			}
+		},
+	},
+	{
+		name: "bind type casts",
+		source: `func pin(tx *sql.Tx, org string) {
+	_, _ = tx.Exec("set_config('app.current_org_id', $1::text, true)", org)
+	_, _ = tx.Exec("SELECT set_config('app.current_org_id', CAST($1 AS text), true)", org)
+}`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "pin")
+			if !found.HasGUCWrite || !found.TakesSQLTx {
+				t.Fatalf("hasGucWrite=%v takesSqlTx=%v", found.HasGUCWrite, found.TakesSQLTx)
+			}
+			if len(found.StringLiterals) != 2 {
+				t.Fatalf("literals = %+v", found.StringLiterals)
+			}
+			if !strings.Contains(found.StringLiterals[1].Text, "CAST($1 AS text)") {
+				t.Fatalf("second literal = %q", found.StringLiterals[1].Text)
+			}
+		},
+	},
+	{
+		name: "SQL literal with leading comment",
+		source: `func pin(tx *sql.Tx) {
+	_, _ = tx.Exec("/* tenant */ set_config('app.current_org_id', $1, true)", "org")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if !unitNamed(t, facts, "pin").HasGUCWrite {
+				t.Fatal("leading comment hid the GUC write")
+			}
+		},
+	},
+	{
+		name: "lowercase select",
+		source: `func pin(tx *sql.Tx) {
+	_, _ = tx.Exec("select set_config('app.current_org_id', $1, true)", "org")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if !unitNamed(t, facts, "pin").HasGUCWrite {
+				t.Fatal("lowercase select hid the GUC write")
+			}
+		},
+	},
+	{
+		name: "unqualified table name",
+		source: `func find(db *sql.DB, org string) {
+	_ = db.QueryRow("SELECT id FROM agents WHERE org_id = $1", org)
+}`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "find")
+			literal := literalWithArg(t, found, "QueryRow")
+			if !strings.Contains(literal.Text, "FROM agents") || !hasCall(found, "QueryRow", true) {
+				t.Fatalf("literal=%q calls=%+v", literal.Text, found.Calls)
+			}
+		},
+	},
+}
+
+var pinCases = []factCase{
+	{
+		name: "set_config as prose",
+		source: `func logIt() {
+	err := fmt.Errorf("failed to run set_config('app.current_org_id', $1, true)")
+	_ = err
+}`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "logIt")
+			if found.HasGUCWrite {
+				t.Fatal("prose counted as a GUC write")
+			}
+			if len(found.StringLiterals) != 1 || !strings.HasPrefix(found.StringLiterals[0].Text, "failed to run") {
+				t.Fatalf("literals = %+v", found.StringLiterals)
+			}
+		},
+	},
+	{
+		name:   "role pin statement",
+		source: "func pin(tx *sql.Tx) { _, _ = tx.Exec(\"SET LOCAL ROLE ibex_app\") }",
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "pin")
+			if !found.HasRolePin || found.HasGUCWrite || !found.TakesSQLTx {
+				t.Fatalf("rolePin=%v guc=%v takesSqlTx=%v", found.HasRolePin, found.HasGUCWrite, found.TakesSQLTx)
+			}
+		},
+	},
+	{
+		name:   "non app role is not a pin",
+		source: "func pin(tx *sql.Tx) { _, _ = tx.Exec(\"SET LOCAL ROLE ibex_service\") }",
+		check: func(t *testing.T, facts []fact) {
+			if unitNamed(t, facts, "pin").HasRolePin {
+				t.Fatal("ibex_service counted as a pin")
+			}
+		},
+	},
+	{
+		name: "pin wrapper call",
+		source: `func pin(tx *sql.Tx, org string) error {
+	return setOrgRLS(context.Background(), tx, org)
+}`,
+		check: func(t *testing.T, facts []fact) {
+			found := unitNamed(t, facts, "pin")
+			if !found.HasRolePin || !hasCall(found, "setOrgRLS", false) || !found.TakesSQLTx {
+				t.Fatalf("rolePin=%v calls=%+v takesSqlTx=%v", found.HasRolePin, found.Calls, found.TakesSQLTx)
+			}
+		},
+	},
+	{
+		name: "role pin message is not a pin",
+		source: `func logIt() {
+	_ = fmt.Errorf("expected SET LOCAL ROLE ibex_app first")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if unitNamed(t, facts, "logIt").HasRolePin {
+				t.Fatal("message counted as a role pin")
+			}
+		},
+	},
+	{
+		name: "pin behind a leading comment",
+		source: `func pin(tx *sql.Tx) {
+	_, _ = tx.Exec("/* pin */ SET LOCAL ROLE ibex_app")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if !unitNamed(t, facts, "pin").HasRolePin {
+				t.Fatal("leading comment hid the role pin")
+			}
+		},
+	},
+	{
+		name: "commented pin followed by select is not a pin",
+		source: `func pin(tx *sql.Tx) {
+	_, _ = tx.Exec("/* SET LOCAL ROLE ibex_app */ SELECT 1")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if unitNamed(t, facts, "pin").HasRolePin {
+				t.Fatal("commented statement counted as a role pin")
+			}
+		},
+	},
+}
+
+func TestDeclarationFacts(t *testing.T) {
+	t.Parallel()
+	runFactCases(t, declarationCases)
+}
+
+func TestCallFacts(t *testing.T) {
+	t.Parallel()
+	runFactCases(t, callCases)
+}
+
+func TestSQLFacts(t *testing.T) {
+	t.Parallel()
+	runFactCases(t, sqlCases)
+}
+
+func TestPinFacts(t *testing.T) {
+	t.Parallel()
+	runFactCases(t, pinCases)
+}
+
+func runFactCases(t *testing.T, cases []factCase) {
+	t.Helper()
+	for _, test := range cases {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			test.check(t, factsFromSource(t, test.source))
+		})
+	}
+}
+
+func factsFromSource(t *testing.T, source string) []fact {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "sample.go", preamble+source, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse source: %v\n%s", err, source)
+	}
+	return factsForFile(fset, "sample.go", file)
+}
+
+func unitNamed(t *testing.T, facts []fact, name string) fact {
+	t.Helper()
+	for _, found := range facts {
+		if found.Name == name {
+			return found
+		}
+	}
+	t.Fatalf("no unit %q in %+v", name, facts)
+	return fact{}
+}
+
+func hasCall(found fact, name string, selector bool) bool {
+	for _, made := range found.Calls {
+		if made.Name == name && made.Selector == selector {
+			return true
+		}
+	}
+	return false
+}
+
+func literalWithArg(t *testing.T, found fact, argTo string) stringLiteral {
+	t.Helper()
+	for _, literal := range found.StringLiterals {
+		if literal.ArgTo == argTo {
+			return literal
+		}
+	}
+	t.Fatalf("no literal with argTo %q in %+v", argTo, found.StringLiterals)
+	return stringLiteral{}
+}
+
+func assertParams(t *testing.T, found fact, want ...string) {
+	t.Helper()
+	if !slices.Equal(found.Params, want) {
+		t.Fatalf("params = %v, want %v", found.Params, want)
+	}
+}
+
+func TestRunVersion(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-version"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code %d, stderr %q", code, stderr.String())
+	}
+	if got := strings.TrimSpace(stdout.String()); got != "1" {
+		t.Fatalf("version = %q", got)
+	}
+}
+
+func TestRunRejects(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing.go")
+	cases := []struct {
+		name      string
+		args      []string
+		wantCode  int
+		wantError string
+	}{
+		{name: "usage with no paths", wantCode: 2, wantError: "usage:"},
+		{name: "missing file", args: []string{missing}, wantCode: 1, wantError: "tenantpin:"},
+	}
+	for _, test := range cases {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(test.args, strings.NewReader(""), &stdout, &stderr)
+			if code != test.wantCode {
+				t.Fatalf("exit code %d, want %d", code, test.wantCode)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			if !strings.Contains(stderr.String(), test.wantError) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), test.wantError)
+			}
+		})
+	}
+}
+
+func TestRunStdin(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	source := preamble + "func A() {}\n"
+	if code := run([]string{"-"}, strings.NewReader(source), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code %d, stderr %q", code, stderr.String())
+	}
+	var decoded document
+	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode: %v\n%s", err, stdout.String())
+	}
+	if decoded.Version != factsVersion {
+		t.Fatalf("version = %d, want %d", decoded.Version, factsVersion)
+	}
+	if len(decoded.Facts) != 1 {
+		t.Fatalf("facts = %+v, want one", decoded.Facts)
+	}
+	if decoded.Facts[0].Name != "A" {
+		t.Fatalf("fact name = %q, want A", decoded.Facts[0].Name)
+	}
+}
+
+func TestRunParseErrorEmitsNothing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.go")
+	bad := filepath.Join(dir, "bad.go")
+	if err := os.WriteFile(good, []byte(preamble+"func A() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte(preamble+"func ("), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{good, bad}, strings.NewReader(""), &stdout, &stderr); code != 1 {
+		t.Fatalf("exit code %d", code)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("partial JSON emitted: %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "bad.go:3") {
+		t.Fatalf("stderr lacks file:line: %q", stderr.String())
+	}
+}

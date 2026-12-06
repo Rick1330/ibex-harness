@@ -275,8 +275,20 @@ def _wire_runtime_defaults(state: ApiAppState, cfg: Settings) -> None:
         )
 
 
+def _auth_timeout_seconds(cfg: Settings) -> float:
+    """Auth call deadline, floored so a real Argon2id verify can finish.
+
+    The configured value is a readiness-shaped budget (50 ms by default);
+    a PAT validation is given 200 ms so the verify can finish instead of
+    failing closed with DEADLINE_EXCEEDED and returning 503. The floor is
+    headroom above the verify itself and also covers the revoker,
+    token-manager, and provider-credential RPCs wired here.
+    """
+    return max(cfg.auth_timeout_ms / 1000.0, 0.2)
+
+
 def _wire_auth_clients(state: ApiAppState, cfg: Settings) -> None:
-    timeout = max(cfg.auth_timeout_ms / 1000.0, 0.2)
+    timeout = _auth_timeout_seconds(cfg)
     if state.token_revoker is None:
         from authclient.revoke import GRPCTokenRevoker
 
@@ -418,7 +430,7 @@ async def _api_service_lifespan(
     logger.info("api service starting port=%s request_id=%s", cfg.port, request_id_for_log())
     auth = validator or GRPCTokenValidator(
         cfg.auth_grpc_addr,
-        timeout_seconds=cfg.auth_timeout_ms / 1000.0,
+        timeout_seconds=_auth_timeout_seconds(cfg),
         ca_file=cfg.auth_grpc_ca_file,
     )
     state.validator = auth
