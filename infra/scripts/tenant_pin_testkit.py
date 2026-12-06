@@ -72,12 +72,15 @@ def scratch_env(repo: Path) -> dict[str, str]:
     return env
 
 
-def run_guard(body: str) -> subprocess.CompletedProcess[str]:
+def run_guard(
+    body: str, *, timeout: float | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run check-tenant-pin.py against a one-file scratch checkout.
 
     The script enumerates tracked files with ``git ls-files`` in its working
     directory, so the checkout has to be a git index: ``git init`` plus
-    ``git add`` is enough, no commit required.
+    ``git add`` is enough, no commit required. ``timeout`` bounds the guard run
+    itself so a backtracking regression fails the test instead of hanging it.
     """
     with tempfile.TemporaryDirectory() as directory:
         repo = Path(directory)
@@ -112,6 +115,7 @@ def run_guard(body: str) -> subprocess.CompletedProcess[str]:
             capture_output=True,
             text=True,
             check=False,
+            timeout=timeout,
         )
 
 

@@ -211,6 +211,59 @@ FIXTURES: dict[str, str] = {
         return err
     }
 """),
+
+# Review finding: a package const whose value is a commented-out pin call is not
+# a pin. The const is resolved as the SQL argument, and the guard used to append
+# its comment text to the pin evidence. The read beside it stays unpinned.
+    "COMMENTED_PIN_ORG_CONST": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `/* replaces pgtenant.PinOrg(ctx, tx, orgID) */`
+
+    func ReadWithCommentedPin(ctx context.Context, db *sql.DB) error {
+        if _, err := db.QueryContext(ctx, pinSQL); err != nil {
+            return err
+        }
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Review finding: a commented-out role pin does not pair with a real GUC write.
+# The ``set_config`` call is live, so the unpinned write is still flagged.
+    "COMMENTED_ROLE_WITH_REAL_GUC": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadWithCommentedRole(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx,
+            `/* SET LOCAL ROLE ibex_app */ SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Control: a leading comment before a genuine role pin is still a pin. The
+# statement survives comment stripping, so role plus GUC still passes.
+    "LEADING_COMMENT_BEFORE_REAL_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadAsAppWithPrefix(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, `/* prefix */ SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Review finding: the leading-comment regex backtracked over every grouping of
+# adjacent block comments. This literal chains 200 of them before a non-statement
+# read, the shape that drove the old pattern into exponential backtracking.
+    "CHAINED_BLOCK_COMMENTS_READ": go(GO_PACKAGE, SQL_IMPORTS, f"""
+    func ReadAfterCommentChain(ctx context.Context, db *sql.DB) error {{
+        _, err := db.QueryContext(ctx, `{"/* x */" * 200} SELECT id FROM ibex_core.agents`)
+        return err
+    }}
+"""),
 }
 
 
@@ -302,3 +355,24 @@ class PinRuleRegressionTests(unittest.TestCase):
 
         control = run_guard(FIXTURES["ROLE_AND_CONST_GUC_PAIR"])
         self.assertEqual(control.returncode, 0, report(control))
+
+    def test_a_commented_pin_call_in_a_const_is_not_a_pin(self) -> None:
+        result = run_guard(FIXTURES["COMMENTED_PIN_ORG_CONST"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadWithCommentedPin", result.stderr)
+        self.assertIn("reads or writes ibex_core.agents", result.stderr)
+
+    def test_a_commented_role_pin_does_not_hide_a_real_guc_write(self) -> None:
+        result = run_guard(FIXTURES["COMMENTED_ROLE_WITH_REAL_GUC"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadWithCommentedRole", result.stderr)
+        self.assertIn("writes app.current_org_id", result.stderr)
+
+    def test_a_leading_comment_before_a_real_pin_still_passes(self) -> None:
+        result = run_guard(FIXTURES["LEADING_COMMENT_BEFORE_REAL_PIN"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_chain_of_block_comments_does_not_stall_the_guard(self) -> None:
+        result = run_guard(FIXTURES["CHAINED_BLOCK_COMMENTS_READ"], timeout=10)
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadAfterCommentChain", result.stderr)

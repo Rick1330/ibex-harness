@@ -27,13 +27,86 @@ from tenant_pin_lexer import _blank, _match_pair, _nesting_delta
 
 
 GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
-# A SQL comment may precede a statement. The guard reads a Go string literal as
-# a whole, so a comment inside the string is part of the text it sees; an
-# executed statement behind one is still SQL, not prose. Both comment forms are
-# accepted: block comments (``/* ... */``) and line comments (``-- ...`` to the
-# end of the line).
-SQL_LEADING_COMMENT = r"(?:/\*[\s\S]*?\*/|--[^\n]*)"
-SQL_STATEMENT_START = rf"^\s*(?:{SQL_LEADING_COMMENT}\s*)*"
+
+
+def _comment_end(text: str, index: int) -> int:
+    """Offset just past the SQL comment at ``index``; ``index`` when none.
+
+    Both comment forms are recognised: a block comment (``/* ... */``) and a
+    line comment (``-- ...``) that runs to the newline. An unterminated comment
+    runs to the end of the text, which is how SQL's lexer treats it.
+    """
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return len(text) if close == -1 else close + 2
+    if text.startswith("--", index):
+        newline = text.find("\n", index + 2)
+        return len(text) if newline == -1 else newline + 1
+    return index
+
+
+def _strip_leading_comments(text: str) -> int:
+    """Offset of the first token after leading SQL comments and whitespace.
+
+    A statement may begin after one or more comments, so the guard skips them
+    before anchoring the statement grammar. This walks the text once: whitespace
+    advances one character, a comment is skipped in a single ``find`` over a
+    span no later comment overlaps, and the first other character ends the walk.
+    There is no regex quantifier over comment alternatives, so the cost is
+    linear and a crafted literal cannot drive it into backtracking.
+    """
+    index = 0
+    length = len(text)
+    while index < length:
+        if text[index].isspace():
+            index += 1
+            continue
+        end = _comment_end(text, index)
+        if end == index:
+            break
+        index = end
+    return index
+
+
+def _strip_comments(text: str) -> str:
+    """Remove SQL comments, replacing each with a single space.
+
+    A comment is never evidence, so the pin and GUC predicates read this text:
+    a commented-out ``pgtenant.PinOrg`` or ``SET LOCAL ROLE ibex_app`` must not
+    satisfy the pin. One space, not an empty string, keeps tokens a comment
+    separated from fusing into a token SQL would not have (``SE/*x*/T`` is not
+    ``SET``). Linear: each character is copied once and each comment span is
+    found once, never re-scanned.
+    """
+    parts: list[str] = []
+    index = 0
+    last = 0
+    length = len(text)
+    while index < length:
+        end = _comment_end(text, index)
+        if end == index:
+            index += 1
+            continue
+        parts.append(text[last:index])
+        parts.append(" ")
+        index = end
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _statement_text(literal: str) -> str:
+    """The literal from its first token on, with every comment removed.
+
+    The leading-comment walk handles the prefix; ``_strip_comments`` handles a
+    comment between the remaining tokens. The result is what the anchored
+    statement grammars match, so a statement behind a comment is still seen
+    while text inside a comment is never part of the statement.
+    """
+    start = _strip_leading_comments(literal)
+    return _strip_comments(literal[start:])
+
+
 # A literal is a GUC write only when it *is* the call, not prose that names it.
 # A log or error line ("failed to run set_config('app.current_org_id', $1, true)")
 # carries the same substring but does not open with the statement, so matching
@@ -41,9 +114,7 @@ SQL_STATEMENT_START = rf"^\s*(?:{SQL_LEADING_COMMENT}\s*)*"
 # SELECT is the form that carries the call in a query. SQL keywords are
 # case-insensitive, so SELECT matches in any case; the trailing clause (an
 # ``AS`` alias, say) is irrelevant because the match is not end-anchored.
-GUC_WRITE_STATEMENT = re.compile(
-    SQL_STATEMENT_START + r"(?:(?i:SELECT)\s+)?set_config\s*\("
-)
+GUC_WRITE_STATEMENT = re.compile(r"^\s*(?:(?i:SELECT)\s+)?set_config\s*\(")
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
@@ -105,7 +176,7 @@ PIN_SET_VALUE = (
     r"|CAST\(\s*\$\d+\s+AS\s+[A-Za-z_]\w*(?:\s*\[\s*\])?\s*\))"
 )
 PIN_SQL_STATEMENT = re.compile(
-    r"(?is)" + SQL_STATEMENT_START + r"(?:"
+    r"(?is)^\s*(?:"
     r"SET\s+LOCAL\s+ROLE\s+ibex_app\s*;?"
     r"(?:\s*(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
     rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?)?"
@@ -303,12 +374,18 @@ def _combined_bind_prose(literal: str) -> bool:
 
 
 def _is_pin_statement(literal: str) -> bool:
-    """True when a string literal is a full pin statement, not prose."""
-    if PROSE_LITERAL.search(literal):
+    """True when a string literal is a full pin statement, not prose.
+
+    The literal is read with its comments removed. A comment may precede the
+    statement, and a statement behind one is still SQL, but nothing inside a
+    comment counts as part of the statement.
+    """
+    text = _statement_text(literal)
+    if PROSE_LITERAL.search(text):
         return False
-    if PIN_SQL_STATEMENT.match(literal) is None:
+    if PIN_SQL_STATEMENT.match(text) is None:
         return False
-    return not _combined_bind_prose(literal)
+    return not _combined_bind_prose(text)
 
 
 def _body_literals(nocomment: str, unit: Unit) -> list[str]:
@@ -328,7 +405,7 @@ def _sql_pin_literals(nocomment: str, unit: Unit) -> str:
     not a SQL pin statement, so it is not evidence.
     """
     return "\n".join(
-        literal
+        _strip_comments(literal)
         for literal in _body_literals(nocomment, unit)
         if _is_pin_statement(literal)
     )
@@ -343,21 +420,23 @@ def _is_guc_write_literal(literal: str) -> bool:
     still excluded, and so is the combined role+GUC format string with a bind
     that the guard already rejects as a log line. The literal must also open
     with the statement: a log or error line that merely names the call is prose,
-    not a write, so a function that executes no SQL is not failed.
+    not a write, so a function that executes no SQL is not failed. Comments are
+    removed first, so a commented-out prefix is not part of the statement.
     """
-    if GUC_WRITE_STATEMENT.match(literal) is None:
+    text = _statement_text(literal)
+    if GUC_WRITE_STATEMENT.match(text) is None:
         return False
-    if GUC_WRITE.search(literal) is None:
+    if GUC_WRITE.search(text) is None:
         return False
-    if PROSE_LITERAL.search(literal):
+    if PROSE_LITERAL.search(text):
         return False
-    return not _combined_bind_prose(literal)
+    return not _combined_bind_prose(text)
 
 
 def _sql_guc_literals(nocomment: str, unit: Unit) -> str:
     """String literals in the body that write the org GUC, full pin statement or not."""
     return "\n".join(
-        literal
+        _strip_comments(literal)
         for literal in _body_literals(nocomment, unit)
         if _is_guc_write_literal(literal)
     )
@@ -384,7 +463,7 @@ def _unit_pin_text(
     literal that actually carries a pin statement, plus resolved consts.
     """
     code = _own_masked(masked, unit)
-    values = _resolved_consts(code, unit, consts)
+    values = (_strip_comments(value) for value in _resolved_consts(code, unit, consts))
     return "\n".join([code, _sql_pin_literals(nocomment, unit), *values])
 
 
