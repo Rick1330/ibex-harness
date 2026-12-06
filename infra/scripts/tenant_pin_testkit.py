@@ -129,8 +129,9 @@ def run_guard_with_missing(
 ) -> subprocess.CompletedProcess[str]:
     """Stage two Go files, delete one from the tree, then run the guard.
 
-    ``git ls-files`` keeps returning a tracked path after ``rm``, so the guard
-    must skip a missing file instead of trying to open it.
+    ``git ls-files`` keeps returning a tracked path after ``rm``. The guard
+    fails closed on it: the missing tracked Go file is reported and the guard
+    exits non-zero, while the scan continues for the other files.
     """
     with tempfile.TemporaryDirectory() as directory:
         repo = Path(directory)
