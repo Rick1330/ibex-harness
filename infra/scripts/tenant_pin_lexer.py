@@ -112,12 +112,14 @@ def _match_pair(text: str, start: int, opening: str, closing: str) -> int:
 
     ``start`` is always the opening character. The first index whose running
     nesting depth falls back to zero is the matching close; deriving the depths
-    with a generator keeps the loop free of a nested branch.
+    with a generator keeps the loop free of a nested branch. The initial depth
+    belongs to ``start`` itself, so the depths are enumerated from ``start``,
+    not ``start + 1``.
     """
     deltas = (_nesting_delta(char, opening, closing) for char in text[start + 1:])
     depths = accumulate(deltas, initial=1)
     return next(
-        (index for index, depth in enumerate(depths, start + 1) if depth == 0),
+        (index for index, depth in enumerate(depths, start) if depth == 0),
         -1,
     )
 
