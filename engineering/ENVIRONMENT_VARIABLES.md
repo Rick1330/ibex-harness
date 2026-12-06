@@ -176,8 +176,10 @@ long-running service asserts the login at startup and refuses to run on the owne
 authenticate fails the start rather than degrading; a grant a service lacks surfaces on the first read as an error,
 never as a silent read on the owner. `make repo-guards` runs
 `infra/scripts/check-tenant-pin.py`, which fails a tracked Go function that reads an `ibex_core` tenant table or writes
-`app.current_org_id` without also pinning a tenant role (`SET LOCAL ROLE ibex_app`, or `pgtenant.PinOrg`), and a tracked
-Python file that writes `app.current_org_id` without a role pin.
+`app.current_org_id` without also pinning a tenant role (both `SET LOCAL ROLE ibex_app` and the
+`set_config('app.current_org_id', ...)` GUC in the same function, or a pin wrapper: `pgtenant.PinOrg`, `setOrgRLS`, or
+`setOrgScope`), and a tracked Python file that writes `app.current_org_id` without a role pin. The check is same-file and
+syntactic, and it is neither order- nor path-sensitive, so a pass is not proof of isolation.
 
 ### RLS Context Settings (service internal behavior)
 

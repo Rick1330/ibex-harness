@@ -22,8 +22,16 @@ per function:
 * Does it reference a tenant table -- ``ibex_core.<ident>`` after ``FROM``,
   ``JOIN``, ``UPDATE``, ``INSERT INTO`` or ``DELETE FROM`` -- without a pin?
 
-A reference immediately followed by ``(`` is a SECURITY DEFINER call, not a
-table read, and is out of scope here; the definer owns the access decision.
+After ``FROM`` or ``JOIN``, a reference immediately followed by ``(`` is a
+SECURITY DEFINER call, not a table read, and is out of scope here; the definer
+owns the access decision. After ``INSERT INTO``, ``UPDATE`` or ``DELETE FROM`` a
+following ``(`` is a column list, so the table is still a tenant write.
+
+Package-level ``var X = func(...) {...}`` literals are scanned as units of their
+own. A package-level string const/var is resolved only when a function passes it
+directly as the SQL argument of an ``Exec*``/``Query*`` call in the same file.
+Anything else -- a const built by a call, declared in another file, or assembled
+at runtime -- is not resolved, and its SQL is not seen.
 
 What counts as a pin
 --------------------
@@ -32,8 +40,7 @@ package's pin wrapper (``setOrgRLS`` or ``setOrgScope``), or issues both
 ``SET LOCAL ROLE ibex_app`` and ``set_config('app.current_org_id', ...)``. Only
 ``ibex_app`` counts: ``SET LOCAL ROLE ibex_service`` (or any other role) is not
 a tenant pin, because that role can bypass RLS. Comments are dropped before
-matching, so a commented-out pin does not count; the SQL string the code
-actually executes is what matches.
+matching, so a commented-out pin does not count.
 
 What the exemptions assume (they do not prove a pin)
 ----------------------------------------------------
@@ -42,13 +49,18 @@ evidence in the callee:
 
 * A func literal passed to one of the pinning helpers is assumed to run after
   that helper issued ``SET LOCAL ROLE ibex_app`` and then the GUC. The exempt set is
-  ``withTenant``, ``withOrgReadTx``, ``withOrgTx``, and ``withClaimTx`` -- each
-  body was read and confirmed to pin. ``withReaderTx`` and ``withTx`` do **not**
-  pin (``services/auth/internal/repository/tenant.go:44-50``); a literal passed
-  to either is scanned like any other code, not exempted.
-* An unexported helper that takes a ``*sql.Tx`` parameter is assumed to receive
-  a transaction its caller already pinned. It is exempt only when every caller
-  visible in the same file is itself pinned or exempt. A helper reached from an
+  ``withTenant``, ``withOrgReadTx``, ``withOrgTx``, ``withClaimTx``, and
+  ``settle`` -- each body was read and confirmed to pin. ``withReaderTx`` and
+  ``withTx`` do **not** pin (``services/auth/internal/repository/tenant.go:44-50``);
+  a literal passed to either is scanned like any other code, not exempted.
+* An unexported helper that takes a ``*sql.Tx`` parameter is assumed to receive a
+  transaction its caller already pinned. An unexported method/function whose
+  parameter or receiver is a same-file struct with a ``*sql.Tx`` field is exempt
+  only when its own body also references that field (``.tx``); a method that
+  carries the field but opens a fresh transaction without touching it is scanned.
+  Either shape is exempt only when every caller visible in the same file is
+  itself pinned, exempt, or an unexported pass-through that receives a
+  transaction and has no tenant access of its own. A helper reached from an
   exported function that does not pin is **not** exempt: that is the
   ``GetAgents`` -> ``getAgents`` delegation the old rule let through. Callers in
   other files are not visible to this parser, so a helper called only from
@@ -68,6 +80,8 @@ stay visible:
   ``ibex_billing.*`` are not matched and are out of scope.
 * Cross-file callers are invisible. A helper called only from another file is
   treated as having no in-file caller.
+* A SQL string assembled at runtime, built by a call, or declared in another
+  file is not resolved, so its tenant read is not seen.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
 
@@ -86,7 +100,11 @@ import shutil
 import subprocess  # nosec B404 - fixed argv, no shell, no user input
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tenant_pin_lexer import _blank, _match_pair, _nesting_delta, lex  # noqa: E402
 
 GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
@@ -97,12 +115,17 @@ PIN_ORG = re.compile(r"pgtenant\.PinOrg")
 # transaction exactly as the direct call does; listing them keeps the few
 # packages that wrap the pin from needing a separate allowlist entry.
 PIN_WRAPPER = re.compile(r"\b(?:setOrgRLS|setOrgScope)\s*\(")
-# A table reference is a schema-qualified identifier after a DML keyword. The
-# negative lookahead excludes ``ibex_core.some_definer(...)``, which is a
-# function call and not a table read.
+# A tenant table after FROM or JOIN. The negative lookahead excludes
+# ``ibex_core.some_definer(...)``, which is a function call and not a table read.
 TENANT_READ = re.compile(
-    r"(?is)\b(?:FROM|JOIN|UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+"
-    r"ibex_core\.([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()"
+    r"(?is)\b(?:FROM|JOIN)\s+ibex_core\.([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()"
+)
+# A DML target. A column list may follow the table name
+# (``INSERT INTO ibex_core.agents (id, ...)``), so a following ``(`` is not a
+# function call here and the table is still a tenant write.
+TENANT_WRITE = re.compile(
+    r"(?is)\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"
+    r"ibex_core\.([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 # Helpers whose bodies were read and confirmed to issue a tenant pin before
 # invoking the func literal. Only these exempt a literal:
@@ -110,11 +133,26 @@ TENANT_READ = re.compile(
 #   withOrgReadTx  packages/modelpolicy/store.go:87                (setOrgRLS -> pgtenant.PinOrg)
 #   withOrgTx      packages/budgetledger/ledger.go:279             (setOrgScope -> pgtenant.PinOrg)
 #   withClaimTx    packages/idempotency/ledger.go:222              (pgtenant.PinOrg)
+#   settle         packages/budgetledger/ledger.go:462             (withOrgTx -> setOrgScope -> pgtenant.PinOrg)
 # withReaderTx and withTx do NOT pin (tenant.go:44-50); a literal passed to
 # either is scanned. The match is by name, so a future helper that reuses one of
 # these names is trusted on its name alone -- read its body before reusing it.
-PINNING_HELPERS = frozenset({"withTenant", "withOrgReadTx", "withOrgTx", "withClaimTx"})
+PINNING_HELPERS = frozenset(
+    {"withTenant", "withOrgReadTx", "withOrgTx", "withClaimTx", "settle"}
+)
 IDENT = re.compile(r"[A-Za-z_]\w*")
+# A query/exec call whose SQL argument is a bare identifier: the const name is
+# the first argument, or the second after the context argument.
+CONTEXT_SQL_ARG = re.compile(
+    r"\b(?:QueryContext|QueryRowContext|ExecContext)\s*"
+    r"\(\s*[A-Za-z_][\w.]*\s*,\s*([A-Za-z_]\w*)\s*[,)]"
+)
+PLAIN_SQL_ARG = re.compile(r"\b(?:Query|QueryRow|Exec)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
+CONST_DECL = re.compile(
+    r'^[ \t]*(?:const[ \t]+|var[ \t]+)?([A-Za-z_]\w*)[ \t]*(?:string[ \t]*)?=[ \t]*'
+    r'("(?:[^"\\]|\\.)*"|`[^`]*`)',
+    re.MULTILINE,
+)
 
 
 class AllowlistEntry(NamedTuple):
@@ -197,114 +235,6 @@ class Unit:
     children: list["Unit"] = field(default_factory=list)
 
 
-def _blank(chars: list[str], start: int, end: int) -> None:
-    """Replace a span with spaces, preserving newlines and offsets."""
-    for index in range(start, end):
-        if chars[index] != "\n":
-            chars[index] = " "
-
-
-def lex(source: str) -> tuple[str, str]:
-    """Return (masked, nocomment).
-
-    ``masked`` has comments and every string/rune literal blanked, so braces and
-    keywords inside SQL or prose cannot steer the parser. ``nocomment`` keeps
-    string contents -- the SQL lives there -- while dropping comments, so a
-    commented-out query is not mistaken for a live read.
-    """
-    masked = list(source)
-    nocomment = list(source)
-    index = 0
-    while index < len(source):
-        index = _scan_token(source, index, masked, nocomment)
-    return "".join(masked), "".join(nocomment)
-
-
-def _scan_token(source: str, index: int, masked: list[str], nocomment: list[str]) -> int:
-    """Mask the token at ``index`` and return the offset just past it.
-
-    Only ``masked`` loses string literal text. ``nocomment`` keeps it, because
-    the SQL the guard reads lives inside Go string literals.
-    """
-    char = source[index]
-    if char == "/":
-        return _scan_slash(source, index, masked, nocomment)
-    if char in ('"', "'"):
-        return _scan_string(source, index, masked)
-    if char == "`":
-        return _scan_raw_string(source, index, masked)
-    return index + 1
-
-
-def _scan_slash(source: str, index: int, masked: list[str], nocomment: list[str]) -> int:
-    """Mask a line or block comment; a lone ``/`` just advances one character."""
-    if source.startswith("//", index):
-        end = _line_comment_end(source, index)
-    elif source.startswith("/*", index):
-        end = _block_comment_end(source, index)
-    else:
-        return index + 1
-    _blank(masked, index, end)
-    _blank(nocomment, index, end)
-    return end
-
-
-def _line_comment_end(source: str, index: int) -> int:
-    """Offset of the newline that ends the ``//`` comment at ``index``."""
-    end = source.find("\n", index)
-    return len(source) if end == -1 else end
-
-
-def _block_comment_end(source: str, index: int) -> int:
-    """Offset just past the ``*/`` that closes the comment, or the text end."""
-    end = source.find("*/", index + 2)
-    return len(source) if end == -1 else end + 2
-
-
-def _scan_string(source: str, index: int, masked: list[str]) -> int:
-    """Blank the interpreted string or rune literal that starts at ``index``.
-
-    A backslash escapes the next byte, so the scan skips two characters at a
-    time. An unterminated literal runs to the end of the source.
-    """
-    quote = source[index]
-    end = index + 1
-    while end < len(source):
-        if source[end] == "\\":
-            end += 2
-            continue
-        if source[end] == quote:
-            end += 1
-            break
-        end += 1
-    _blank(masked, index, end)
-    return end
-
-
-def _scan_raw_string(source: str, index: int, masked: list[str]) -> int:
-    """Blank the backquoted string at ``index``; an unterminated one runs on."""
-    end = source.find("`", index + 1)
-    end = len(source) if end == -1 else end + 1
-    _blank(masked, index, end)
-    return end
-
-
-def _match_pair(text: str, start: int, opening: str, closing: str) -> int:
-    """Offset of the ``closing`` that balances ``opening`` at ``start``; -1 if none."""
-    depth = 0
-    for index in range(start, len(text)):
-        char = text[index]
-        if char == closing and depth == 1:
-            return index
-        depth += _nesting_delta(char, opening, closing)
-    return -1
-
-
-def _nesting_delta(char: str, opening: str, closing: str) -> int:
-    """How much one character changes the nesting depth."""
-    return (char == opening) - (char == closing)
-
-
 def _is_keyword(text: str, index: int, word: str) -> bool:
     if not text.startswith(word, index):
         return False
@@ -337,9 +267,13 @@ def _skip_optional_group(masked: str, index: int, opening: str, closing: str) ->
 def _parse_decl(masked: str, start: int) -> Unit | None:
     """Parse a top-level ``func`` declaration starting at ``start``."""
     index = _skip_space(masked, start + len("func"), len(masked))
-    index = _skip_optional_group(masked, index, "(", ")")
-    if index < 0:
-        return None
+    receiver = ""
+    if masked[index:index + 1] == "(":
+        end = _match_pair(masked, index, "(", ")")
+        if end == -1:
+            return None
+        receiver = masked[index:end + 1]
+        index = _skip_space(masked, end + 1, len(masked))
     signature = _parse_signature(masked, index)
     if signature is None:
         return None
@@ -347,7 +281,9 @@ def _parse_decl(masked: str, start: int) -> Unit | None:
     body = _find_body(masked, params_end + 1, len(masked))
     if body is None:
         return None
-    return Unit(name=name, kind="decl", params=params, body=body)
+    # The receiver joins the params so a method on a transaction-carrying
+    # wrapper is recognized like a *sql.Tx parameter.
+    return Unit(name=name, kind="decl", params=receiver + params, body=body)
 
 
 def _parse_signature(masked: str, index: int) -> tuple[str, str, int] | None:
@@ -368,38 +304,76 @@ def _parse_signature(masked: str, index: int) -> tuple[str, str, int] | None:
     return name, masked[index:params_end + 1], params_end
 
 
+TYPE_STRUCT = re.compile(r"\btype\s+([A-Za-z_]\w*)\s+struct\s*\{")
+TYPE_WORD = re.compile(r"(?<![A-Za-z0-9_])(?:interface|struct)\s*$")
+# One struct field that holds a transaction: a named field (``tx *sql.Tx``) or
+# an embedded ``*sql.Tx``, whose promoted name is ``Tx``.
+TX_FIELD = re.compile(r"^(?:(?P<name>[A-Za-z_]\w*)\s+)?\*sql\.Tx\b")
+
+
+def _tx_wrapper_types(masked: str) -> dict[str, set[str]]:
+    """Same-file struct types with a ``*sql.Tx`` field, mapped to the field name.
+
+    The field name is what a method must reference before it can be assumed to
+    use the caller's transaction. A struct that merely carries a tx is not
+    evidence that a given method uses it: the method may ignore the field and
+    open a fresh, unpinned transaction, so the body is checked separately.
+    """
+    wrappers: dict[str, set[str]] = {}
+    for match in TYPE_STRUCT.finditer(masked):
+        start = match.end() - 1
+        end = _match_pair(masked, start, "{", "}")
+        if end == -1:
+            continue
+        fields = _tx_field_names(masked[start:end + 1])
+        if fields:
+            wrappers[match.group(1)] = fields
+    return wrappers
+
+
+def _tx_field_names(struct_body: str) -> set[str]:
+    """Names of the ``*sql.Tx`` fields declared inside one struct body."""
+    names: set[str] = set()
+    for line in struct_body.splitlines():
+        match = TX_FIELD.match(line.strip())
+        if match is not None:
+            names.add(match.group("name") or "Tx")
+    return names
+
+
 def _find_body(masked: str, index: int, limit: int) -> tuple[int, int] | None:
     """Span of the body block that opens between ``index`` and ``limit``."""
     body_start = _find_brace(masked, index, limit)
     if body_start == -1:
         return None
     body_end = _match_pair(masked, body_start, "{", "}")
-    if body_end == -1:
-        return None
-    return body_start, body_end
+    return (body_start, body_end) if body_end != -1 else None
 
 
 def _find_brace(masked: str, index: int, limit: int) -> int:
     """Offset of the ``{`` that opens outside every paren and bracket group.
 
     A ``{`` inside a parameter list or a generic constraint belongs to a type,
-    not to the body, so the scan ignores it until both groups close.
+    not to the body, so the scan ignores it until both groups close. An inline
+    ``interface{...}`` or ``struct{...}`` result type is skipped the same way.
     """
     parens = 0
     brackets = 0
     for cursor in range(index, limit):
         char = masked[cursor]
-        if char == "(":
-            parens += 1
-        elif char == ")":
-            parens -= 1
-        elif char == "[":
-            brackets += 1
-        elif char == "]":
-            brackets -= 1
-        elif char == "{" and _at_top_level(parens, brackets):
-            return cursor
+        parens += _nesting_delta(char, "(", ")")
+        brackets += _nesting_delta(char, "[", "]")
+        if char == "{" and _at_top_level(parens, brackets):
+            return _brace_or_nested(masked, cursor, limit)
     return -1
+
+
+def _brace_or_nested(masked: str, cursor: int, limit: int) -> int:
+    """The body brace at ``cursor``, or the body found after a type group."""
+    if TYPE_WORD.search(masked, 0, cursor) is None:
+        return cursor
+    end = _skip_group(masked, cursor, "{", "}")
+    return _find_brace(masked, end, limit) if end != -1 else -1
 
 
 def _at_top_level(parens: int, brackets: int) -> bool:
@@ -453,6 +427,8 @@ def _next_literal(masked: str, index: int, limit: int) -> Unit | None:
     """The func literal whose ``func`` keyword sits at ``index``, if it has a body."""
     if not _is_keyword(masked, index, "func"):
         return None
+    if not _is_literal_context(masked, index):
+        return None
     cursor = _skip_space(masked, index + len("func"), limit)
     if cursor >= limit or masked[cursor] != "(":
         return None
@@ -469,6 +445,48 @@ def _next_literal(masked: str, index: int, limit: int) -> Unit | None:
         body=body,
         callee=_callee_before(masked, index),
     )
+
+
+# Characters that put a func keyword in expression position. A func keyword
+# preceded by an identifier is a function *type* (``var hook func()``), whose
+# following block is unrelated code, not its body.
+LITERAL_PREFIXES = frozenset("=(,:{;")
+LITERAL_KEYWORDS = frozenset({"return", "go", "defer", "case"})
+
+
+def _is_literal_context(masked: str, index: int) -> bool:
+    """True when the ``func`` at ``index`` is a literal, not a function type."""
+    before = masked[:index].rstrip()
+    if not before:
+        return True
+    if before[-1] in LITERAL_PREFIXES:
+        return True
+    word = re.search(r"([A-Za-z_]\w*)$", before)
+    if word is None:
+        return False
+    return word.group(1) in LITERAL_KEYWORDS
+
+
+def _package_literals(masked: str) -> list[Unit]:
+    """Top-level ``var X = func(...) {...}`` literals, each its own unit."""
+    units: list[Unit] = []
+    depth = 0
+    for index, char in enumerate(masked):
+        units.extend(_package_literal_at(masked, index, depth))
+        depth += _nesting_delta(char, "{", "}")
+    return units
+
+
+def _package_literal_at(masked: str, index: int, depth: int) -> list[Unit]:
+    """The unit for a package-level ``func`` keyword at ``index``, if any."""
+    if depth != 0:
+        return []
+    if not _is_keyword(masked, index, "func"):
+        return []
+    unit = _next_literal(masked, index, len(masked))
+    if unit is None:
+        return []
+    return [unit]
 
 
 def _attach_children(unit: Unit, masked: str) -> None:
@@ -507,6 +525,37 @@ def _own_masked(masked: str, unit: Unit) -> str:
     return "".join(chars)
 
 
+def _line_depths(masked: str) -> dict[int, int]:
+    """Brace depth at the start of every line."""
+    depths = {0: 0}
+    depth = 0
+    for index, char in enumerate(masked):
+        depth += _nesting_delta(char, "{", "}")
+        if char == "\n":
+            depths[index + 1] = depth
+    return depths
+
+
+def _package_consts(masked: str, nocomment: str) -> dict[str, str]:
+    """Package-level string const/var values, for resolving SQL arguments."""
+    depths = _line_depths(masked)
+    consts: dict[str, str] = {}
+    for match in CONST_DECL.finditer(nocomment):
+        line = nocomment.rfind("\n", 0, match.start()) + 1
+        if depths.get(line, 1) == 0:
+            consts[match.group(1)] = match.group(2)[1:-1]
+    return consts
+
+
+def _unit_text(nocomment: str, masked: str, unit: Unit, consts: dict[str, str]) -> str:
+    """The unit's own text plus any package SQL constants it executes."""
+    text = _own_text(nocomment, unit)
+    own = _own_masked(masked, unit)
+    names = CONTEXT_SQL_ARG.findall(own) + PLAIN_SQL_ARG.findall(own)
+    values = [consts[name] for name in dict.fromkeys(names) if name in consts]
+    return "\n".join([text] + values)
+
+
 def _pinned(text: str) -> bool:
     if PIN_ORG.search(text) or PIN_WRAPPER.search(text):
         return True
@@ -524,10 +573,10 @@ def _unit_problems(text: str, exempt: bool) -> list[str]:
         problems.append("writes app.current_org_id without pinning a tenant role")
     if pinned or exempt:
         return problems
-    reads = TENANT_READ.findall(text)
+    reads = TENANT_WRITE.findall(text) + TENANT_READ.findall(text)
     if reads:
         tables = ", ".join(f"ibex_core.{name}" for name in dict.fromkeys(reads))
-        problems.append(f"reads {tables} without pinning a tenant role")
+        problems.append(f"reads or writes {tables} without pinning a tenant role")
     return problems
 
 
@@ -572,7 +621,10 @@ class _Scan:
 
     path: str
     source: str
+    masked: str
     nocomment: str
+    consts: dict[str, str]
+    tx_wrappers: dict[str, set[str]]
     roots: list[Unit]
     allowed: set[str]
     pinned: dict[int, bool]
@@ -586,30 +638,36 @@ class _Scan:
         with open(path, encoding="utf-8") as handle:
             source = handle.read()
         masked, nocomment = lex(source)
-        roots = _declarations(masked)
+        consts = _package_consts(masked, nocomment)
+        roots = _declarations(masked) + _package_literals(masked)
         for root in roots:
             _attach_children(root, masked)
         units = _flatten(roots)
         return cls(
             path=path,
             source=source,
+            masked=masked,
             nocomment=nocomment,
+            consts=consts,
+            tx_wrappers=_tx_wrapper_types(masked),
             roots=roots,
             allowed={entry.function for entry in ALLOWED if entry.file == path},
-            pinned=_pinned_units(nocomment, units),
+            pinned=_pinned_units(nocomment, masked, units, consts),
             callers=_caller_graph(masked, units, _decl_names(units)),
         )
 
     def violations(self) -> list[str]:
         """Every violation in the file, in the order the guard reports them."""
         messages: list[str] = []
-        for unit in _scan_order(self.roots, self.allowed):
+        for unit in _scan_order(self.roots):
+            if _is_allowlisted(unit, self.allowed):
+                continue
             messages.extend(self._describe(unit))
         return messages
 
     def _describe(self, unit: Unit) -> list[str]:
         """The violation messages for one unit, in the guard's report format."""
-        text = _own_text(self.nocomment, unit)
+        text = _unit_text(self.nocomment, self.masked, unit, self.consts)
         prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
         problems = _unit_problems(text, self.exempt(unit))
         return [f"{prefix} {problem}" for problem in problems]
@@ -618,7 +676,8 @@ class _Scan:
         """True when the unit needs no pin of its own (an assumed caller pins)."""
         if _is_allowlisted(unit, self.allowed):
             return True
-        if not _shape_exempt(unit):
+        body = _own_masked(self.masked, unit)
+        if not _shape_exempt(unit, self.tx_wrappers, body):
             return False
         if unit.kind == "literal":
             return True
@@ -646,7 +705,34 @@ class _Scan:
         """True when ``caller`` pins the transaction before calling ``unit``."""
         if caller is unit:
             return True
-        return self.pinned[id(caller)] or self.exempt(caller)
+        return (
+            self.pinned[id(caller)]
+            or self.exempt(caller)
+            or _tx_conduit(caller, self.tx_wrappers)
+        )
+
+
+def _tx_conduit(unit: Unit, tx_wrappers: dict[str, set[str]]) -> bool:
+    """True for an unexported unit that receives a transaction from its caller.
+
+    Such a unit can pass the transaction to another helper, so it is a trusted
+    *caller* in the exemption graph even when its own body never touches the tx
+    field: a pass-through method has no tenant access to report. It is not
+    exempt from being scanned itself; a direct unpinned read in its own body is
+    still a violation.
+    """
+    if unit.kind != "decl":
+        return False
+    if unit.name is None:
+        return False
+    if unit.name[0].isupper():
+        return False
+    if re.search(r"\*sql\.Tx\b", unit.params):
+        return True
+    return any(
+        re.search(rf"(?<![A-Za-z0-9_])\*?{re.escape(name)}\b", unit.params)
+        for name in tx_wrappers
+    )
 
 
 def _is_allowlisted(unit: Unit, allowed: set[str]) -> bool:
@@ -654,13 +740,34 @@ def _is_allowlisted(unit: Unit, allowed: set[str]) -> bool:
     return unit.name is not None and unit.name in allowed
 
 
-def _shape_exempt(unit: Unit) -> bool:
+def _shape_exempt(unit: Unit, tx_wrappers: dict[str, set[str]], body: str) -> bool:
     """True when the unit's shape, not its body, is what exempts it."""
     if unit.kind == "literal":
         return unit.callee in PINNING_HELPERS
     if unit.name is None:
         return False
-    return not unit.name[0].isupper() and "*sql.Tx" in unit.params
+    if unit.name[0].isupper():
+        return False
+    if re.search(r"\*sql\.Tx\b", unit.params):
+        return True
+    return _struct_tx_exempt(unit.params, body, tx_wrappers)
+
+
+def _struct_tx_exempt(
+    params: str, body: str, tx_wrappers: dict[str, set[str]]
+) -> bool:
+    """True when the unit receives a tx-carrying struct and reads its tx field.
+
+    Carrying a ``*sql.Tx`` is not enough: the method must actually use that
+    field. A method that ignores it and opens a fresh transaction is scanned like
+    any other code, so its unpinned read is reported.
+    """
+    for name, fields in tx_wrappers.items():
+        if not re.search(rf"(?<![A-Za-z0-9_])\*?{re.escape(name)}\b", params):
+            continue
+        if any(re.search(rf"\.\s*{re.escape(tx_field)}\b", body) for tx_field in fields):
+            return True
+    return False
 
 
 def _flatten(roots: list[Unit]) -> list[Unit]:
@@ -698,14 +805,20 @@ def _called_names(text: str, decl_names: set[str], own_name: str | None) -> list
     ]
 
 
-def _pinned_units(nocomment: str, units: list[Unit]) -> dict[int, bool]:
+def _pinned_units(
+    nocomment: str, masked: str, units: list[Unit], consts: dict[str, str]
+) -> dict[int, bool]:
     """Whether each unit's own text (nested literals removed) pins the role."""
-    return {id(unit): _pinned(_own_text(nocomment, unit)) for unit in units}
+    return {id(unit): _pinned(_unit_text(nocomment, masked, unit, consts)) for unit in units}
 
 
-def _scan_order(roots: list[Unit], allowed: set[str]) -> list[Unit]:
-    """Units in report order: a depth-first walk that skips allowlisted roots."""
-    stack = [root for root in roots if root.name not in allowed]
+def _scan_order(roots: list[Unit]) -> list[Unit]:
+    """Units in report order: a depth-first walk that includes every child.
+
+    An allowlisted root stays in the walk so its nested func literals are
+    reached; the caller skips only the root's own violations.
+    """
+    stack = list(roots)
     order: list[Unit] = []
     while stack:
         unit = stack.pop()
