@@ -88,13 +88,13 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-01..03 | closed | artifact | `35` §3.1 | — |
 | P1-04 | open | code | dependency matrix disagrees across dev/bundle/CI | reconcile matrix |
 | P1-05 | not in V1 | code | `35` §7 | — |
-| P1-06 | closed | artifact | `35` §4.1 | — |
+| P1-06 | closed | test-src | `35` §4.1 | — |
 | P1-07 | open | code | lightweight, unsigned tags | D-A |
 | P1-08 | open | code | manifest unsigned | signing + verification |
 | P1-09 | open | code | SBOMs exist; no verify | cosign verify |
 | P1-10 | open | code | not reproducible | reproducible builds |
 | P1-11 | open/partial | code | bundle smoke in CI; manifest `unverified` | wire the bundle result |
-| P1-12..13 | closed | artifact | `35` §5.1 | — |
+| P1-12..13 | closed | test-src | `35` §5.1 | — |
 | P1-14 | open | code | `allowed_hosts=[]` | host allow-list |
 | P1-15 | closed | artifact | truth pass | — |
 | P1-16 | open | code | OTLP scheme ignored | TLS by scheme |
@@ -120,7 +120,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-43..45 | closed | artifact | `35` §3.1 | — |
 | P1-46 | open → record-only | code | support window unsigned | decision 8 records it |
 | P1-47 | open | code | no soak evidence | load evidence |
-| P1-48/49 | closed | artifact | `35` §4.1 | — |
+| P1-48/49 | closed | code | `35` §4.1 | — |
 | P1-50 | closed | artifact | truth pass | — |
 | P1-51 | closed | artifact | `35` §8 | — |
 | P1-52 | open | code | proxy 20 ms is a target; no published p99 | measurement, not a gate |
@@ -135,7 +135,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-05 | open | code | policies/settings preview | stage 4 |
 | P2-06 | open | code | `JWT_KEYSET_GRACE_SECONDS` unread | runbook or remove |
 | **P2-07** | **stale — evidence exists** | test-src | `real-tenant-journey.spec.ts` (#1357) | full hosted/RS256 journey |
-| P2-08 | closed | artifact | `35` §5.1 | — |
+| P2-08 | closed | test-src | `35` §5.1 | — |
 | P2-09 | open | code | no whole-body cap | cap |
 | P2-10/11 | closed | artifact | `35` §3.1 | — |
 | P2-12 | open/partial | code | monthly purge; finance period unratified | finance |
@@ -144,7 +144,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-17 | open | code | heuristics with buffers | accuracy study |
 | P2-18 | open | code | unpaginated | paginate |
 | P2-19 | open | code | ad-hoc SSE envelope | stable envelope |
-| P2-20/21 | closed | artifact | `35` §4.1 | — |
+| P2-20/21 | closed | code | `35` §4.1 | — |
 | P2-22 | open | code | no login rate limit | limit |
 | P2-23 | closed | artifact | `35` §3.1 | — |
 | P2-24 | not in V1 | code | `37:26` | — |
@@ -188,7 +188,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 |---|---|---|---|
 | G01–G03 | closed | artifact | `35` §3.1 |
 | R01–R05 | closed except R05 partial | artifact / code | `35` §3.1, §4.2 |
-| O01–O03, O05–O08 | closed | artifact | `35` §4.1 |
+| O01–O03, O05–O08 | closed | code | `35` §4.1 |
 | O04 | open → decision 7 | code | Redis is the broker |
 | W4.6 | closed | artifact | `35` §4.1 |
 | W6.3 | open/partial | code | SLO burn unratified |
@@ -202,7 +202,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 
 ### 3.7 `D-S1…D-S9` — 9 rows
 
-Eight are records with nothing implemented (`36:6`); `D-S3` (org delete step-up) landed while its decision record stays open in `37` §2.6. They are dispositions, not work items; each becomes work when its row in `35` moves.
+The decision pass that wrote them implemented nothing itself (`36:6`); subsequent work landed `D-S1` (capability DSNs, `infra/compose/v1-single-node/compose.yml`:291,334,377,586), `D-S2` (worker claim verification, `services/worker/app/enqueue_http.py`:137-197) and `D-S3` (org-delete step-up, `services/api/app/routers/organizations.py`:82-86), while the decision records stay open — `D-S3` still sits open in `37` §2.6. They are dispositions, not work items; each becomes work when its row in `35` moves.
 
 ### 3.8 `37` decisions, `D-A/B/C/D`, `T1.*` — 22 rows
 
@@ -340,8 +340,8 @@ One chunk at a time, in `37`'s stage order. Each entry states its exit evidence 
 |---|---|---|---|
 | C1 | This matrix (documentation) | merged, docs gates green | — |
 | C2 | Non-development Auth-owned session proof (real PG capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, rotation, replay, logout revocation, cross-org refusal, fail-closed when auth is unavailable, no secrets in artefacts) and the full ADR-0097 B2 critical journey (authenticated chat with context, memory write, memory search, plus the Console read — not the Console read alone) | one recorded run covering all four B2 legs, each session assertion named | C1; no owner decision |
-| C3 | Tenancy-spine residuals: S01 key split, S04 per-org identity, S05 per-org lookup, T1.7 suite with bypass unavailable, T1.8 (P2-22 login rate limit and the S14 exception-log rule); fix and record S06/S07/S11 per decision 10; the residuals are open at this base | cross-tenant suite green with `is_service_account` unavailable; T1.8: both rows closed by merged change | not gated by C2 |
-| C4 | Derived-copy locators and fan-out: S09 embedding-cache digest semantics, ClickHouse per-memory refs, restore-replay no-resurrection | locator receipt per store | owner decision on cache semantics |
+| C3 | Tenancy-spine residuals: S01 key split, S04 per-org identity, S05 per-org lookup, T1.7 suite with bypass unavailable, T1.8 (P2-22 login rate limit and the S14 exception-log rule); fix and record S06/S07/S11 per decision 10; the residuals are open at this base | cross-tenant suite green with `is_service_account` unavailable; T1.8: both rows closed by merged change; S06/S07/S11: each residual closed with the cited evidence and recorded per decision 10 | not gated by C2 |
+| C4 | Derived-copy locators and fan-out: S09 embedding-cache digest semantics, ClickHouse per-memory refs, restore-replay no-resurrection | locator receipt per store, plus a recorded restore replay showing the erased rows do not reappear | owner decision on cache semantics |
 | C5 | Committed PITR + post-restore isolation + upgrade/rollback rehearsal (ADR-0097 B6) | committed report, `rpo`/`rto` disposition per §5.7 | depends on nothing new; D-D is answered post-V1 by decision 3 |
 | C6 | Release integrity: signed tag and manifest, cosign verify, production-profile start, required checks, claims owner | ADR-0097 B1/B4/B5 | D-A |
 | C7 | Console core mutations and provisioning (P0-05, P1-40, P2-05) | mutation journey with two orgs | decision 2; C2 for session authority |
