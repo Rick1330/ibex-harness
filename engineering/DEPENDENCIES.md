@@ -459,8 +459,9 @@ The Nuxt rows are enforced, not only dated: `IgnoredVulns` is advisory-scoped, s
 advisory for a version range the repository does not use. `infra/scripts/check-osv-waiver-floor.py` (run by
 `make repo-guards`) fails when `pnpm-lock.yaml` resolves below the fix a waiver cites — 4.6.4 for `nuxt` and
 `@nuxt/nitro-server` — checked per package so one cannot mask the other. It also fails when the lock resolves
-`vue-i18n` below 11.4.14, the fix that keeps GHSA-mp7h-j8pr-w35w from matching; that guards the resolution, not a
-waiver. A package absent from the lock has nothing to check and is reported, not failed.
+`vue-i18n` below 11.4.14, the fix that separates patched from vulnerable code for GHSA-mp7h-j8pr-w35w; that guards
+the resolution, not a waiver. The floor does not clear OSV's match: the advisory still reports the lock's 11.4.22
+and remains tracked in #1359. A package absent from the lock has nothing to check and is reported, not failed.
 
 `glob` (GHSA-3g3m-2fjr-6pw4) is **fixed**, not waived: `pnpm.overrides` in the root `package.json` pins
 `>=14.0.2` (resolves to 14.0.3), and the site and console builds are verified against it.

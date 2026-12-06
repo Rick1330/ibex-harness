@@ -12,10 +12,12 @@ would say so.
 
 The same version floor matters after a waiver is gone. ``vue-i18n`` carries no
 ``IgnoredVulns`` entry, but GHSA-mp7h-j8pr-w35w still matches any resolution at
-or above 7.0.0 because OSV dropped the upper bound. The lock resolves 11.4.22,
-past the 11.4.14 fix, so the advisory does not match; a drop back to 11.4.13
-would reintroduce it. The floor is a resolution guard, not a waiver: it keeps
-the lock from regressing below the fix that keeps the advisory away.
+or above 7.0.0 because OSV dropped the upper bound, so it still reports the
+lock's 11.4.22; the advisory remains reported and tracked in #1359. The floor
+does not clear that match. What it does is keep the lock from resolving
+*vulnerable* code for the advisory: 11.4.14 is the fix boundary, so a drop back
+to 11.4.13 would reintroduce the vulnerable code. The floor is a resolution
+guard, not a waiver.
 
 This guard is the mechanical half of that reasoning: every package named here
 must resolve *at or above* the fix its advisory cites. It reads
@@ -76,13 +78,15 @@ class Waiver:
     advisories: tuple[str, ...]
 
 
-# Each floor is the `fixed` version that keeps its advisory from matching:
-# 4.6.4 for the Nuxt 4.x line, 11.4.14 for the vue-i18n 9.x line. For the Nuxt
-# entries an `IgnoredVulns` waiver suppresses the advisory for a version range
-# this repository does not use, so the floor keeps that waiver honest. vue-i18n
-# carries no waiver; its floor only stops the lock regressing below the fix.
-# The packages are checked independently: one passing must not mask another
-# failing.
+# Each floor is the `fixed` version that separates patched from vulnerable
+# code: 4.6.4 for the Nuxt 4.x line, 11.4.14 for the vue-i18n 9.x line. The
+# floor keeps the lock from resolving vulnerable code for these advisories; it
+# does not make OSV stop matching them, because the ranges it matches have no
+# upper bound. For the Nuxt entries an `IgnoredVulns` waiver suppresses the
+# advisory for a version range this repository does not use, so the floor keeps
+# that waiver honest. vue-i18n carries no waiver; its floor only stops the lock
+# regressing below the fix. The packages are checked independently: one passing
+# must not mask another failing.
 WAIVERS = (
     Waiver(
         package="nuxt",
@@ -250,7 +254,7 @@ def check(resolutions: dict[str, set[str]]) -> tuple[list[str], list[str]]:
             advisories = ", ".join(waiver.advisories)
             problems.append(
                 f"{waiver.package} {', '.join(below)} is below the {waiver.floor} "
-                f"floor that keeps {advisories} from matching"
+                f"floor that separates patched from vulnerable code for {advisories}"
             )
             continue
         notes.append(
