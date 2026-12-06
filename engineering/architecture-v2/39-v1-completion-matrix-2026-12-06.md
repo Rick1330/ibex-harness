@@ -103,7 +103,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-17 | open | code | no token rotation | rotation runbook |
 | P1-18 | closed | artifact | truth pass | — |
 | P1-20 | closed | artifact | `35` §8 | — |
-| P1-21 | open/partial | code | `failed_tasks` retention is grant-based by design: the table has no RLS because `org_id` is nullable, and access is confined to `ibex_service`/`ibex_worker` (`000076`:10,25-31,170-176) | The guarantee is grant-based; evidence or a decision is needed before any policy-based claim |
+| P1-21 | open/partial | code | `failed_tasks` retention is grant-based by design: the table has no RLS because `org_id` is nullable. `ibex_app` holds INSERT only (`000021`:29; SELECT revoked in `000022`:2); `ibex_service` holds the column-scoped SELECT/UPDATE/DELETE the retention definers need, and `ibex_worker` holds only EXECUTE (`000076`:10-13,174-184) | The guarantee is grant-based; evidence or a decision is needed before any policy-based claim |
 | P1-22 | open/partial | code | no released-tag start | rehearsal |
 | P1-23 | open/partial | code | full down impossible | migration reversibility |
 | P1-24 | open/partial | code | purge exists; no lifecycle rule | bucket rule |
@@ -363,28 +363,31 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C2a | **Non-development Auth-owned session proof**: non-development `IBEX_ENV`, real PostgreSQL capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, refresh rotation, replay refused, logout revokes the family, cross-org refusal, auth unavailable fails closed, no cookies/PATs/keys in output or traces | one recorded run, each assertion named; the development characterisation stays | C1 |
 | C2b | **Full supported-profile B2 journey**: authenticated chat with context, memory write, memory search, Console read | one recorded run covering all four legs | C2a |
 | C3 (parent) | Tenancy spine | C3a, C3c, C3d | — |
-| C3a | S01 key split; S06/S07/S11 fix and record per decision 10; S13 write-gated forget | each row closed by merged change; S13 recorded per decision 6 | — |
+| C3a | S01 key split; S06/S07/S11 fix and record per decision 10; S13 write-gated forget; D6 PrincipalContext signing | each row closed by merged change; S13 recorded per decision 6; PrincipalContext signed, or the owner records the accepted alternative | — |
 | C3c | T1.8 (P2-22 and S14) | both rows closed | — |
-| C3d | T1.7 initial tenancy acceptance (stage-1 exit) | the suite is green with `is_service_account` unavailable; recorded as the stage-1 exit evidence | C3a |
+| C3d | T1.7 initial tenancy acceptance (stage-1 exit) | the suite is green with `is_service_account` unavailable; a startup assertion that `current_user` is the expected capability role; a test that a GUC-only transaction under `ibex_runtime` fails `42501`; recorded as the stage-1 exit evidence | C3a |
 | C4 (parent) | Derived copies and fan-out | C4a–C4b | — |
 | C4a | Locator contract: embedding-cache digest semantics and ClickHouse per-memory refs (S09) | locator receipt per store | owner decision on cache semantics |
-| C4b | Restore replay showing no resurrection (R05) | recorded replay | C4a |
-| C5 (parent) | Stage-2 recovery, upgrade and lifecycle evidence | C5a–C5d | — |
+| C4b | Restore replay showing no resurrection (R05) | recorded replay; a forget with copies absent and receipted across all four stores within a stated deadline | C4a |
+| C5 (parent) | Stage-2 recovery, upgrade and lifecycle evidence | C5a–C5e | — |
 | C5a | Same-host PITR plus post-restore isolation, committed | committed report; the `35:444`/`37:51` conflict stays unresolved and `P0-10` does not close here | — |
 | C5b | Snapshot-backed application upgrade and rollback rehearsal (B6) | recorded rehearsal | C5a |
 | C5c | Credential lookup and P1-17 rotation first, then S04 per-org identity and S05 per-org lookup; `failed_tasks` retention evidence or decision (P1-21), object-store purge lifecycle rule (P1-24), keyset-grace runbook or removal (P2-06), typed lifecycle (GAP-007), retention windows ratified (P2-12), D-S9 retention decision | each row closed by its own merged change | C5b; D-S9 owner decision |
 | C5d | T1.7 final re-run after per-org authority | the same suite is green after S04/S05 land | C3d, C5c |
-| C6 (parent) | Release integrity | C6a–C6b | ADR-0097 B1/B4/B5, D-A |
+| C5e | Full-store isolation matrix | the matrix is recorded, every store covered | C5d |
+| C6 (parent) | Release integrity | C6a–C6c | ADR-0097 B1/B4/B5, D-A |
 | C6a | Signed tag and signed release manifest (P1-07, P1-08) | tag and manifest verify; signature checked against D-A's key | D-A |
-| C6b | Cosign verification, production-profile start, required checks, claims owner (P1-09, P0-22, P1-25, GAP-001 owner, D02, W7.5) | each row closed by its named evidence | C6a |
+| C6b | Cosign verification, matrix reconciliation, reproducible build, manifest wiring, production-profile start, required checks, claims owner (P1-04, P1-09, P1-10, P1-11, P0-22, P1-25, GAP-001 owner, D02, W7.5) | each row closed by its named evidence; the matrix is reconciled, the build is reproducible, and the bundle result is wired into the manifest | C6a |
+| C6c | Stage-3 rows from `37:65`: P1-14 (`mcp-memory` host allow-list), P1-16 (OTLP TLS by scheme), P1-47 (soak record), P2-25 (waivers and Dependabot coverage) | each row closed by merged change — `allowed_hosts` populated and enforced; OTLP TLS honoured by scheme; a recorded soak; every Dockerfile covered or its waiver closed | — |
 | C7 (parent) | Console mutations and provisioning | C7a–C7b | decision 2; C2a |
 | C7a | Console core mutations (P0-05) | mutation journey with two orgs | C2a |
 | C7b | Org provisioning and the two preview surfaces (P1-40, P2-05) | provisioning journey; both preview surfaces resolved | C7a |
-| C8 (parent) | Remaining rows with no dedicated child: P1-14, P1-16, P1-47, P2-25, GAP-001's four residuals, GAP-002, GAP-003, GAP-009 | C8a–C8c and C8e plus one merged change per remaining row | — |
+| C8 (parent) | Remaining rows with no dedicated child: P2-02 (package pruning), GAP-001's four residuals, GAP-002, GAP-003, GAP-009 | C8a–C8c, C8e and C8f plus one merged change per remaining row (P2-02 included) | — |
 | C8a | Remove no-op task skeletons, generate Console schemas from OpenAPI, unify the error envelopes (P2-01, P1-41, P1-42, P2-19) | one merged change per row | — |
 | C8b | Whole-body cap, pagination, `packages/mcp_runtime` tests (P2-09, P2-18, mcp_runtime) | one merged change per row; package tests green | — |
-| C8c | Reported token total then heuristic accuracy; GAP-006 settlement, reconciliation and usage export (P2-16, P2-17, GAP-006) | reported total defined and asserted; usage export exists | — |
+| C8c | Reported token total then heuristic accuracy; GAP-006 settlement, reconciliation and usage export (P2-16, P2-17, GAP-006) | reported total defined and asserted; usage export exists; budget reconciliation balances a settlement run; crash/replay evidence recorded | — |
 | C8e | GAP-001's four residuals: management API idempotency coverage, a reconciliation worker, retention/legal-hold policy, broader task/memory lifecycle paths | one merged change per residual, each named | — |
+| C8f | S08 guard corrections: the documented limits — order/branch sensitivity, one table-reference shape, cross-file callers, runtime-assembled SQL, the trusted no-caller helper | each limit either closed or recorded as an accepted limit in the guard docstring | — |
 | C9 | AST differential and cutover | parity over the tree, parser deleted | — |
 
 Stage prerequisites are not release acceptance: C2a can be developed and proven without closing stage 3, and an unrelated owner decision does not stop C3.
@@ -396,7 +399,7 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 | P0-04, P0-21, P2-07 | C2a (the journeys already exist; `C2a` provides prerequisite/partial evidence for the session path; full closure of `P0-21` and `P2-07` is a supported-profile, full-store acceptance checkpoint, not `C2a` alone — see `C2b` and `C5d`) |
 | P0-05 | C7a |
 | P1-40, P2-05 | C7b |
-| P0-06, S08 | C3a, C3c, C3d, C5d |
+| P0-06, S08 | C3a, C3c, C3d, C5d, C5e, C8f |
 | D6 | C3 (stage-1 entry condition; `37` §2.6) |
 | P0-10, P1-22, P1-23 | C5a–C5b |
 | P1-17, P1-21, P1-24, P2-06, GAP-007, P2-12, D-S9 | C5c |
@@ -408,14 +411,14 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 | P0-22, P1-09, P1-25, D02, W7.5, GAP-001 | C6b |
 | D1, D4, D11 | C6 |
 | P1-04, P1-10, P1-11 | C6 |
-| P1-14, P1-16, P1-47, P2-25 | C8 |
+| P1-14, P1-16, P1-47, P2-25 | C6c |
 | P2-01, P1-41, P1-42, P2-19 | C8a |
 | P2-09, P2-18, `packages/mcp_runtime` | C8b |
 | P2-16, P2-17, GAP-006 | C8c |
 | GAP-001's four residuals | C8e |
 | P2-02 | C8 (stage 4 per `37:69`) |
 | GAP-002, GAP-003, GAP-009 | C8 with C3 where tenant authority is the subject |
-| GAP-005, GAP-011 | C3c, C3d, C5, C5d |
+| GAP-005, GAP-011 | C3c, C3d, C5, C5d, C5e |
 | S01, S06, S07, S11, S13 | C3a |
 | P2-22, S14 | C3c |
 | T1.7 | C3d (initial) and C5d (final) |
