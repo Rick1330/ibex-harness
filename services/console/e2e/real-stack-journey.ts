@@ -145,7 +145,7 @@ export async function fillPat(page: Page, pat: string): Promise<void> {
  * timeout. Tracing is disabled in `playwright.real.config.ts` because the login
  * request body carries a real bootstrap PAT.
  */
-export async function signIn(page: Page, tenant: TenantState, pat: string): Promise<void> {
+export async function signIn(page: Page, tenant: TenantState, pat: string): Promise<string[]> {
   await page.goto("/login")
   await waitForVue(page)
   await expect(page.getByRole("heading", { name: "Sign in to IBEX Console" })).toBeVisible()
@@ -167,6 +167,14 @@ export async function signIn(page: Page, tenant: TenantState, pat: string): Prom
 
   await page.waitForURL((url) => url.pathname === "/")
   await waitForHydration(page)
+
+  // Return the login response's own `Set-Cookie` headers. A later page load can
+  // silently rotate a missing access cookie through the refresh cookie, so the
+  // jar alone cannot prove login set it; callers assert on this response instead.
+  const setCookies = await response.headersArray()
+  return setCookies
+    .filter((header) => header.name.toLowerCase() === "set-cookie")
+    .map((header) => header.value)
 }
 
 /**

@@ -86,8 +86,29 @@ test("a clean browser signs in, reads a live page, rotates an access cookie, and
 
     // 2. Sign in through the real form. `signIn` performs the BFF's login relay
     // assertions: the route answered 200 and the session is bound to this
-    // tenant's org in AuthService, not to a fixture.
-    await signIn(page, tenant, pat)
+    // tenant's org in AuthService, not to a fixture. It also returns the login
+    // response's `Set-Cookie` headers.
+    const loginCookies = await signIn(page, tenant, pat)
+    expect(loginCookies.length, "the login response sets session cookies").toBeGreaterThan(0)
+
+    // The response is the authority for what login set. The page read in step 3
+    // can restore a missing `ibex_session` through the server-side refresh, so a
+    // login regression that dropped the access cookie would still leave a full
+    // jar. These checks run before that read. Each cookie is located by name and
+    // asserted as a boolean, so a failure message cannot print a token value.
+    const accessSetCookie = loginCookies.find((cookie) => cookie.startsWith(`${ACCESS_COOKIE}=`))
+    expect(Boolean(accessSetCookie), "the login response sets the access cookie").toBe(true)
+    expect(
+      accessSetCookie?.toLowerCase().includes("httponly") === true,
+      "the login response marks the access cookie HttpOnly",
+    ).toBe(true)
+
+    const refreshSetCookie = loginCookies.find((cookie) => cookie.startsWith(`${REFRESH_COOKIE}=`))
+    expect(Boolean(refreshSetCookie), "the login response sets the refresh cookie").toBe(true)
+    expect(
+      refreshSetCookie?.toLowerCase().includes("httponly") === true,
+      "the login response marks the refresh cookie HttpOnly",
+    ).toBe(true)
 
     // 3. A live page backed by the real API. The BFF's context read is 200 and
     // names this tenant; the page renders this tenant's own agent record rather
@@ -300,9 +321,18 @@ test("development logout clears cookies but does not revoke the access token (kn
 
     // Replay the token the browser no longer holds. Development validation is a
     // local HMAC verify with no revocation lookup, so it still authenticates.
-    const replay = await context.request.get("/api/operator/context", {
-      headers: { cookie: `${ACCESS_COOKIE}=${accessToken}` },
-    })
+    //
+    // The explicit `cookie` header carries the access token, and Playwright's
+    // request-call log lists request headers. A connection error would embed that
+    // log in the thrown error, so catch it and rethrow a message-only error with
+    // no cause. The token cannot reach an assertion report this way.
+    const replay = await context.request
+      .get("/api/operator/context", {
+        headers: { cookie: `${ACCESS_COOKIE}=${accessToken}` },
+      })
+      .catch(() => {
+        throw new Error("session replay request failed")
+      })
     expect(replay.status(), "the pre-logout access token still authenticates in development").toBe(200)
     const replayBody = (await replay.json()) as { org_name?: string }
     expect(replayBody.org_name, "the replayed token still resolves this tenant").toBe(tenant.name)
