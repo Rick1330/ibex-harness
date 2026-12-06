@@ -13,6 +13,7 @@ export default defineConfig({
     "login-journey.spec.ts",
     "tenant-journey.spec.ts",
     "real-tenant-journey.spec.ts",
+    "real-clean-browser-journey.spec.ts",
   ],
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),

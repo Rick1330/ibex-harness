@@ -47,10 +47,18 @@ for (const [key, value] of Object.entries(process.env)) {
   if (value !== undefined) webServerEnv[key] = value
 }
 webServerEnv.IBEX_REAL_STATE_DIR = stateDir
+// The clean-browser journey asserts the session cookies carry `Secure`. The API
+// defaults `DASHBOARD_COOKIE_SECURE` to false in development; this is a
+// deployment setting, not a code path, so the stack runs its development flow
+// with the production cookie flag. The browser trusts the fixture certificate.
+// The pin is what production requires: `services/api/app/config.py:440-442`
+// refuses to start with a non-Secure cookie outside development, so the flag is
+// the only thing keeping that contract under test on this development stack.
+webServerEnv.DASHBOARD_COOKIE_SECURE = "true"
 
 export default defineConfig({
   testDir: here,
-  testMatch: ["real-tenant-journey.spec.ts"],
+  testMatch: ["real-tenant-journey.spec.ts", "real-clean-browser-journey.spec.ts"],
   fullyParallel: false,
   workers: 1,
   forbidOnly: true,
