@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from tenant_pin_lexer import _blank, _nesting_delta
+from tenant_pin_lexer import _blank, _match_pair, _nesting_delta
 
 
 GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
@@ -69,17 +69,32 @@ CONTEXT_SQL_ARG = re.compile(
     r"(?:[^(),]|\([^()]*\))*,\s*([A-Za-z_]\w*)\s*[,)]"
 )
 PLAIN_SQL_ARG = re.compile(r"\b(?:Query|QueryRow|Exec)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
-# A string literal is evidence only when it is a pin statement: the guard keeps
-# such statements even when a function hands them to a helper (``LoadOrg``
-# builds its SET LOCAL ROLE / set_config strings and passes them to
-# ``loadOverrides``). A log line naming a pin symbol is prose, not SQL.
-PIN_SQL_LITERAL = re.compile(r"(?i)\b(?:SET\s+LOCAL\s+ROLE|set_config\s*\()")
+# A string literal is evidence only when it is a *full pin statement*. A log or
+# error line that merely names both symbols (``expected SET LOCAL ROLE ibex_app;
+# set_config('app.current_org_id', $1, true) first``) is prose, not SQL, so it is
+# not evidence. Each statement is anchored at both ends of the literal, and Go
+# format verbs (``%s``, ``%v``) or ``{}`` placeholders mark a format string
+# rather than an executed statement. ``$N`` is a real SQL bind parameter, so it
+# is allowed only where the anchored grammar puts it -- the value slot of
+# ``set_config`` -- and prose that carries it elsewhere does not match.
+PIN_SQL_STATEMENT = re.compile(
+    r"(?is)^\s*(?:"
+    r"SET\s+LOCAL\s+ROLE\s+ibex_app\s*;?"
+    r"(?:\s*(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
+    r"\s*(?:'[^']*'|\$\d+)\s*,\s*(?:true|false)\s*\)\s*;?)?"
+    r"|(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
+    r"\s*(?:'[^']*'|\$\d+)\s*,\s*(?:true|false)\s*\)\s*;?"
+    r")\s*$"
+)
+PROSE_LITERAL = re.compile(r"%[-+ #0-9.*]*[a-zA-Z]|\{\}")
+BIND_PLACEHOLDER = re.compile(r"\$\d+")
 STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`')
 CONST_DECL = re.compile(
     r'^[ \t]*(?:const[ \t]+|var[ \t]+)?([A-Za-z_]\w*)[ \t]*(?:string[ \t]*)?=[ \t]*'
     r'("(?:[^"\\]|\\.)*"|`[^`]*`)',
     re.MULTILINE,
 )
+GROUPED_DECL = re.compile(r"\b(?:var|const)\s*\(")
 
 
 @dataclass
@@ -146,49 +161,110 @@ def _package_consts(masked: str, nocomment: str) -> dict[str, str]:
     return consts
 
 
-def _sql_const_names(code: str) -> list[str]:
-    """Bare const names passed in the SQL argument position of a call."""
-    return CONTEXT_SQL_ARG.findall(code) + PLAIN_SQL_ARG.findall(code)
+def _sql_const_uses(code: str) -> list[tuple[str, int]]:
+    """Bare const names and offsets in the SQL argument position of a call."""
+    uses: list[tuple[str, int]] = []
+    for pattern in (CONTEXT_SQL_ARG, PLAIN_SQL_ARG):
+        uses.extend(
+            (match.group(1), match.start(1)) for match in pattern.finditer(code)
+        )
+    return uses
 
 
-def _shadows(name: str, unit: Unit, code: str) -> bool:
-    """True when the unit declares ``name`` as a parameter or local variable.
+def _grouped_binding_offsets(name: str, code: str) -> list[int]:
+    """Offsets where a grouped ``var (...)`` / ``const (...)`` binds ``name``."""
+    offsets: list[int] = []
+    for match in GROUPED_DECL.finditer(code):
+        opening = code.find("(", match.start())
+        closing = _match_pair(code, opening, "(", ")")
+        if closing == -1:
+            continue
+        entry = re.search(
+            rf"(?m)^[ \t]*{re.escape(name)}\b", code[opening + 1:closing]
+        )
+        if entry is not None:
+            offsets.append(opening + 1 + entry.start())
+    return offsets
 
-    A local binding hides the package const: the value the function actually
-    passes as SQL is the local one, so importing the const's text would be
-    fabricated evidence. A parameter hides it for the same reason.
+
+def _binding_offsets(name: str, code: str) -> list[int]:
+    """Offsets in the body where a local declaration binds ``name``."""
+    word = re.escape(name)
+    offsets = [
+        match.end()
+        for match in re.finditer(rf"\b(?:var|const)\s+{word}\b", code)
+    ]
+    offsets.extend(
+        match.end()
+        for match in re.finditer(rf"(?<![A-Za-z0-9_]){word}\s*:=", code)
+    )
+    return offsets + _grouped_binding_offsets(name, code)
+
+
+def _shadowed_at(name: str, unit: Unit, code: str, position: int) -> bool:
+    """True when a local binding hides the package const at ``position``.
+
+    A parameter binds at function entry, so it shadows for the whole body. A
+    local ``var``/``const``/``:=`` binds only from its declaration onward: a use
+    before it still reads the package const, and importing the local value there
+    (or dropping the const value there) would be wrong in the opposite direction.
     """
     word = rf"(?<![A-Za-z0-9_]){re.escape(name)}\b"
-    return (
-        re.search(word, unit.params) is not None
-        or re.search(rf"\bvar\s+{re.escape(name)}\b", code) is not None
-        or re.search(rf"{word}\s*:=", code) is not None
-    )
+    if re.search(word, unit.params):
+        return True
+    return any(offset <= position for offset in _binding_offsets(name, code))
 
 
 def _resolved_consts(code: str, unit: Unit, consts: dict[str, str]) -> list[str]:
     """Package const values the unit uses as SQL, minus names it shadows."""
-    names = dict.fromkeys(_sql_const_names(code))
-    return [
-        consts[name]
-        for name in names
-        if name in consts and not _shadows(name, unit, code)
-    ]
+    values: list[str] = []
+    seen: set[str] = set()
+    for name, position in _sql_const_uses(code):
+        if name in seen:
+            continue
+        if name not in consts:
+            continue
+        if _shadowed_at(name, unit, code, position):
+            continue
+        values.append(consts[name])
+        seen.add(name)
+    return values
+
+
+def _combined_bind_prose(literal: str) -> bool:
+    """True for one literal that joins both statements with a bind placeholder.
+
+    ``LoadOrg`` issues the role and the GUC as two separate statements. A single
+    literal that packs both together *and* carries a ``$N`` placeholder is what a
+    log or error format string looks like, so it is not evidence. A combined
+    statement that uses a literal value still counts.
+    """
+    both = ROLE_PIN.search(literal) and GUC_WRITE.search(literal)
+    return bool(both) and BIND_PLACEHOLDER.search(literal) is not None
+
+
+def _is_pin_statement(literal: str) -> bool:
+    """True when a string literal is a full pin statement, not prose."""
+    if PROSE_LITERAL.search(literal):
+        return False
+    if PIN_SQL_STATEMENT.match(literal) is None:
+        return False
+    return not _combined_bind_prose(literal)
 
 
 def _sql_pin_literals(nocomment: str, unit: Unit) -> str:
-    """String literals in the body that carry a SQL pin statement.
+    """String literals in the body that are full SQL pin statements.
 
     The pin is a SQL statement string even when the function builds it and hands
     it to a helper (``LoadOrg`` passes its SET LOCAL ROLE / set_config strings to
-    ``loadOverrides``). A log line that merely names a pin symbol is prose and is
+    ``loadOverrides``). A log line that merely names both symbols is prose and is
     not a SQL pin statement, so it is not evidence.
     """
     body = _own_text(nocomment, unit)
     literals = [
         literal[1:-1]
         for literal in STRING_LITERAL.findall(body)
-        if PIN_SQL_LITERAL.search(literal)
+        if _is_pin_statement(literal[1:-1])
     ]
     return "\n".join(literals)
 
@@ -322,15 +398,17 @@ def _caller_graph(
 
 
 def _called_names(text: str, decl_names: set[str], own_name: str | None) -> list[str]:
-    """Declaration names called in ``text``, excluding the unit's own name.
+    """Declaration names referenced in ``text``, excluding the unit's own name.
 
-    A generic call writes its type arguments between the name and ``(``
-    (``read[int](tx)``), so an optional bracket group is allowed there. Without
-    it the call edge is lost and an unexported helper looks caller-less.
+    A bare reference is a call edge too: ``f := forward`` then ``f(tx)`` runs
+    ``forward`` even though the name never appears in call position. A broad
+    word match records both shapes; a selector (``x.forward``) is a different
+    symbol, so a leading ``.`` disqualifies the match. Extra edges can only make
+    an unexported helper *less* trusted, so over-recording fails closed.
     """
     return [
         name
         for name in decl_names
         if name != own_name
-        and re.search(rf"\b{re.escape(name)}\s*(?:\[[^()]*\]\s*)?\(", text)
+        and re.search(rf"(?<![A-Za-z0-9_.]){re.escape(name)}\b", text)
     ]
