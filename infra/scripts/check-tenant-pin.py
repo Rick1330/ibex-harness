@@ -42,9 +42,11 @@ package's pin wrapper (``setOrgRLS`` or ``setOrgScope``), or issues both
 a tenant pin, because that role can bypass RLS. Comments and non-SQL string
 literals are dropped before matching, so a commented-out pin, or a log line that
 merely names a pin symbol, does not count. A string literal counts only when it
-carries a pin statement (``SET LOCAL ROLE`` or ``set_config``); that keeps a pin
-the function builds and hands to a helper, such as ``LoadOrg``'s statement
-slice, while ignoring prose.
+is a full pin statement -- the ``SET LOCAL ROLE ibex_app`` and/or
+``set_config('app.current_org_id', ...)`` statement, anchored end to end, with no
+Go format verb that marks it as prose. That keeps a pin the function builds and
+hands to a helper, such as ``LoadOrg``'s statement slice, while rejecting a log
+line that names both symbols.
 
 What the exemptions assume (they do not prove a pin)
 ----------------------------------------------------
@@ -714,28 +716,37 @@ def sets_org_guc_without_pin(path: str) -> bool:
     return bool(GUC_WRITE.search(body)) and not ROLE_PIN.search(body)
 
 
-def _go_violations() -> list[str]:
-    """Violations from every tracked Go file the rule applies to.
+def _go_violations() -> tuple[list[str], list[str]]:
+    """Violations from tracked Go files, and tracked paths with no file.
 
     ``git ls-files`` still names a file after it is deleted from the working
-    tree, so a missing path is skipped and reported rather than opened.
+    tree. A missing path is not skipped: a sparse or broken checkout would then
+    hide an unpinned read, so it is returned as a hard failure instead.
     """
     violations: list[str] = []
+    missing: list[str] = []
     for path in tracked_go_files():
         if is_skipped(path):
             continue
         if not Path(path).is_file():
-            _report_missing(path)
+            missing.append(path)
             continue
         violations.extend(tenant_pin_violations(path))
-    return violations
+    return violations, missing
 
 
-def _report_missing(path: str) -> None:
-    """Say that a tracked path has no working-tree file and will be skipped."""
+def _report_missing(paths: list[str]) -> None:
+    """Report tracked paths with no working-tree file, and why that fails closed."""
+    for path in paths:
+        print(
+            "check-tenant-pin: tracked file missing from the working tree: "
+            f"{path}",
+            file=sys.stderr,
+        )
     print(
-        "check-tenant-pin: skipping tracked file missing from the working tree: "
-        f"{path}",
+        "check-tenant-pin: failing closed: a sparse or broken checkout must not "
+        "hide an unpinned read; restore the file (git checkout -- <path>) or "
+        "update the index.",
         file=sys.stderr,
     )
 
@@ -781,12 +792,16 @@ def _report_violations(violations: list[str]) -> None:
 
 
 def main() -> int:
-    violations = _go_violations() + _python_violations()
-    if not violations:
-        _report_clean()
-        return 0
-    _report_violations(violations)
-    return 1
+    go_violations, missing = _go_violations()
+    violations = go_violations + _python_violations()
+    if missing:
+        _report_missing(missing)
+    if violations:
+        _report_violations(violations)
+    if violations or missing:
+        return 1
+    _report_clean()
+    return 0
 
 
 if __name__ == "__main__":

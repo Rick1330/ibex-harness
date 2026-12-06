@@ -665,6 +665,102 @@ FIXTURES: dict[str, str] = {
         return err
     }
 """),
+
+# Finding 1: one log line names *both* pin symbols, with a format placeholder
+# and surrounding prose, so it is not a pin statement. The unpinned read beside
+# it must still be reported.
+    "PROSE_LOG_WITH_BOTH_PIN_TOKENS": go(GO_PACKAGE, """
+    import (
+        "context"
+        "database/sql"
+        "log"
+    )
+""", """
+    func LogsFullPinThenReads(ctx context.Context, db *sql.DB) error {
+        log.Printf(
+            "expected SET LOCAL ROLE ibex_app; set_config('app.current_org_id', $1, true) first",
+        )
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Finding 1, hardest shape: the log literal is *exactly* a combined pin
+# statement but carries the ``$1`` bind placeholder, which marks it as a log or
+# error format string rather than an executed pin statement.
+    "EXACT_COMBINED_LOG_WITH_BIND": go(GO_PACKAGE, """
+    import (
+        "context"
+        "database/sql"
+        "log"
+    )
+""", """
+    func LogsExactCombinedPin(ctx context.Context, db *sql.DB) error {
+        log.Printf("SET LOCAL ROLE ibex_app; set_config('app.current_org_id', $1, true)")
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Finding 2: the read through the package const runs *before* a local binding of
+# the same name in a later block. A shadow may hide the const only from the
+# point it is declared, so the earlier read must be resolved and reported.
+    "READ_BEFORE_LATER_SHADOW": go(GO_PACKAGE, SQL_IMPORTS, """
+    const agentsQuery = `SELECT id FROM ibex_core.agents`
+
+    func ReadBeforeShadow(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, agentsQuery)
+        if err != nil {
+            return err
+        }
+        if true {
+            agentsQuery := `SELECT 1`
+            _ = agentsQuery
+        }
+        return nil
+    }
+"""),
+
+# Finding 3a: a local ``const`` of the package const's name shadows it, so the
+# package's pin statement must not be imported into this unpinned read.
+    "LOCAL_CONST_SHADOWS_PACKAGE_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadWithLocalConst(ctx context.Context, tx *sql.Tx) error {
+        const pinSQL = `SELECT id FROM ibex_core.agents`
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+"""),
+
+# Finding 3b: a grouped ``var (...)`` of the package const's name shadows it for
+# the same reason; the grouped form must be recognised, not just ``var name``.
+    "GROUPED_VAR_SHADOWS_PACKAGE_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadWithGroupedVar(ctx context.Context, tx *sql.Tx) error {
+        var (
+            pinSQL = `SELECT id FROM ibex_core.agents`
+        )
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+"""),
+
+# Finding 4: a bare identifier reference (``f := forward``) is a call edge to
+# the declared function, so ``forward`` has a caller and cannot be vacuously
+# trusted. The unpinned read it holds must be reported.
+    "BARE_IDENTIFIER_CALL_EDGE": go(GO_PACKAGE, SQL_IMPORTS, """
+    func GetAgents(ctx context.Context, tx *sql.Tx) error {
+        f := forward
+        return f(ctx, tx)
+    }
+
+    func forward(ctx context.Context, tx *sql.Tx) error {
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
 }
 
 
@@ -834,6 +930,37 @@ class TenantPinGuardTests(unittest.TestCase):
         result = run_guard(FIXTURES["REAL_PIN_WITH_LOG_LINE"])
         self.assertEqual(result.returncode, 0, report(result))
 
+    def test_a_log_line_naming_both_pin_tokens_is_not_a_pin_statement(self) -> None:
+        result = run_guard(FIXTURES["PROSE_LOG_WITH_BOTH_PIN_TOKENS"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("LogsFullPinThenReads", result.stderr)
+
+    def test_an_exact_combined_statement_with_a_bind_placeholder_is_prose(self) -> None:
+        result = run_guard(FIXTURES["EXACT_COMBINED_LOG_WITH_BIND"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("LogsExactCombinedPin", result.stderr)
+
+    def test_a_read_through_a_const_before_a_later_shadow_is_reported(self) -> None:
+        result = run_guard(FIXTURES["READ_BEFORE_LATER_SHADOW"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadBeforeShadow", result.stderr)
+        self.assertIn("reads or writes ibex_core.agents", result.stderr)
+
+    def test_a_local_const_shadowing_a_package_const_hides_its_pin(self) -> None:
+        result = run_guard(FIXTURES["LOCAL_CONST_SHADOWS_PACKAGE_PIN"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadWithLocalConst", result.stderr)
+
+    def test_a_grouped_var_shadowing_a_package_const_hides_its_pin(self) -> None:
+        result = run_guard(FIXTURES["GROUPED_VAR_SHADOWS_PACKAGE_PIN"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadWithGroupedVar", result.stderr)
+
+    def test_a_bare_identifier_reference_is_a_call_edge(self) -> None:
+        result = run_guard(FIXTURES["BARE_IDENTIFIER_CALL_EDGE"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("forward", result.stderr)
+
 
 class MatchPairTests(unittest.TestCase):
     """``_match_pair`` returns the index of the closing character itself."""
@@ -856,13 +983,14 @@ class MatchPairTests(unittest.TestCase):
 
 
 class DeletedTrackedFileTests(unittest.TestCase):
-    """A tracked path with no working-tree file is skipped, not a traceback."""
+    """A tracked path with no working-tree file fails closed, never silently."""
 
-    def test_a_deleted_tracked_go_file_is_skipped(self) -> None:
+    def test_a_deleted_tracked_go_file_fails_closed(self) -> None:
         result = run_guard_with_missing(FIXTURES["PIN_ONLY"])
-        self.assertEqual(result.returncode, 0, report(result))
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertNotIn("Traceback", result.stderr, report(result))
         self.assertIn("gone.go", result.stderr, report(result))
+        self.assertIn("fail", result.stderr.lower(), report(result))
 
 
 class KnownLimitTests(unittest.TestCase):
