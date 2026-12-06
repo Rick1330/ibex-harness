@@ -114,6 +114,45 @@ def report(result: subprocess.CompletedProcess[str]) -> str:
     )
 
 
+def run_guard_with_missing(
+    body: str, missing: str = "gone.go"
+) -> subprocess.CompletedProcess[str]:
+    """Stage two Go files, delete one from the tree, then run the guard.
+
+    ``git ls-files`` keeps returning a tracked path after ``rm``, so the guard
+    must skip a missing file instead of trying to open it.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        repo = Path(directory)
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        init = subprocess.run(  # nosec B603 B607 - fixed argv (git + repo path), no shell, no user input
+            ["git", "init", "-q"], cwd=repo, capture_output=True, text=True, check=False
+        )
+        if init.returncode != 0:
+            raise RuntimeError(f"git init failed: {init.stderr.strip()}")
+        (repo / FIXTURE).write_text(textwrap.dedent(body), encoding="utf-8")
+        (repo / missing).write_text("package fixture\n", encoding="utf-8")
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        staged = subprocess.run(  # nosec B603 B607 - fixed argv (git + paths), no shell, no user input
+            ["git", "add", "--", FIXTURE, missing],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if staged.returncode != 0:
+            raise RuntimeError(f"git add failed: {staged.stderr.strip()}")
+        (repo / missing).unlink()
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        return subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
+            [sys.executable, str(SCRIPT)],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
 IMPORT_PATH = "github.com/Rick1330/ibex-harness/packages/privacyaudit"
 IMPORT_FORMS = (f'"{IMPORT_PATH}"', f"`{IMPORT_PATH}`")
 
@@ -525,6 +564,107 @@ FIXTURES: dict[str, str] = {
         return err
     }
 """),
+
+# Generic call: ``read[int](tx)`` has a type argument list before ``(``, so
+# the caller edge must still be recorded or the unexported helper inherits the
+# no-caller exemption.
+    "GENERIC_CALLER_READ": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadAll(ctx context.Context, tx *sql.Tx) error {
+        return read[int](ctx, tx)
+    }
+
+    func read[T any](ctx context.Context, tx *sql.Tx) error {
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Generic declaration: ``[T any]`` must not stop the body from being parsed.
+# Exported, so no helper exemption can mask a parse failure.
+    "GENERIC_DECL_UNPINNED_READ": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadAgents[T any](db *sql.DB) error {
+        _, err := db.QueryContext(context.Background(), `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Conduit trust: a pass-through must not launder trust for a caller it already
+# rejected. GetAgents -> forward -> readAgents, with no pin anywhere.
+    "THREE_HOP_CONDUIT_READ": go(GO_PACKAGE, SQL_IMPORTS, """
+    func GetAgents(ctx context.Context, tx *sql.Tx) error {
+        return forward(ctx, tx)
+    }
+
+    func forward(ctx context.Context, tx *sql.Tx) error {
+        return readAgents(ctx, tx)
+    }
+
+    func readAgents(ctx context.Context, tx *sql.Tx) error {
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Context-first SQL argument: the const is the second argument of
+# QueryContext, and the first argument is itself a call, not a bare name.
+    "CONTEXT_FIRST_CONST_READ": go(GO_PACKAGE, SQL_IMPORTS, """
+    const listAgents = `SELECT id FROM ibex_core.agents`
+
+    func ReadViaBackground(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(context.Background(), listAgents)
+        return err
+    }
+"""),
+
+# Shadowed const: the local ``shadowQuery`` shadows the package const of the
+# same name, so the const's pin text must not be imported into the function.
+    "SHADOWED_CONST_NOT_RESOLVED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const shadowQuery = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadShadowed(ctx context.Context, db *sql.DB) error {
+        shadowQuery := `SELECT id FROM ibex_core.agents`
+        _, err := db.QueryContext(ctx, shadowQuery)
+        return err
+    }
+"""),
+
+# Log prose: a log line that merely mentions the pin symbol is not a call. The
+# unpinned read beside it must still be reported.
+    "LOG_STRING_PIN_LOOKALIKE": go(GO_PACKAGE, """
+    import (
+        "context"
+        "database/sql"
+        "log"
+    )
+""", """
+    func LogsPinText(ctx context.Context, db *sql.DB) error {
+        log.Printf("expected pgtenant.PinOrg here")
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Control: a real pgtenant.PinOrg call still pins, even with the same
+# misleading log line in the body.
+    "REAL_PIN_WITH_LOG_LINE": go(GO_PACKAGE, """
+    import (
+        "context"
+        "database/sql"
+        "log"
+
+        "github.com/Rick1330/ibex-harness/packages/pgtenant"
+        "github.com/google/uuid"
+    )
+""", """
+    func RealPin(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
+        log.Printf("expected pgtenant.PinOrg here")
+        if err := pgtenant.PinOrg(ctx, tx, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
 }
 
 
@@ -658,6 +798,71 @@ class TenantPinGuardTests(unittest.TestCase):
         result = run_guard(FIXTURES["TX_OPTIONS_LOOKALIKE_UNPINNED_READ"])
         self.assertEqual(result.returncode, 1, report(result))
         self.assertIn("readAgentsWithOpts", result.stderr)
+
+    def test_a_generic_call_is_a_caller_edge(self) -> None:
+        result = run_guard(FIXTURES["GENERIC_CALLER_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("read", result.stderr)
+
+    def test_a_generic_declaration_body_is_parsed(self) -> None:
+        result = run_guard(FIXTURES["GENERIC_DECL_UNPINNED_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadAgents", result.stderr)
+
+    def test_a_rejected_conduit_cannot_launder_trust(self) -> None:
+        result = run_guard(FIXTURES["THREE_HOP_CONDUIT_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("readAgents", result.stderr)
+
+    def test_a_context_first_const_call_is_resolved(self) -> None:
+        result = run_guard(FIXTURES["CONTEXT_FIRST_CONST_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadViaBackground", result.stderr)
+
+    def test_a_shadowed_const_is_not_resolved(self) -> None:
+        result = run_guard(FIXTURES["SHADOWED_CONST_NOT_RESOLVED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadShadowed", result.stderr)
+        self.assertIn("reads or writes ibex_core.agents", result.stderr)
+
+    def test_pin_text_in_a_log_string_is_not_a_pin(self) -> None:
+        result = run_guard(FIXTURES["LOG_STRING_PIN_LOOKALIKE"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("LogsPinText", result.stderr)
+
+    def test_a_real_pin_call_still_passes_beside_a_log_line(self) -> None:
+        result = run_guard(FIXTURES["REAL_PIN_WITH_LOG_LINE"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+
+class MatchPairTests(unittest.TestCase):
+    """``_match_pair`` returns the index of the closing character itself."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.guard = load_guard()
+
+    def test_empty_braces(self) -> None:
+        self.assertEqual(self.guard._match_pair("{}", 0, "{", "}"), 1)
+
+    def test_single_character_parens(self) -> None:
+        self.assertEqual(self.guard._match_pair("(a)", 0, "(", ")"), 2)
+
+    def test_nested_braces(self) -> None:
+        self.assertEqual(self.guard._match_pair("{a{b}}", 0, "{", "}"), 5)
+
+    def test_unbalanced_returns_minus_one(self) -> None:
+        self.assertEqual(self.guard._match_pair("{", 0, "{", "}"), -1)
+
+
+class DeletedTrackedFileTests(unittest.TestCase):
+    """A tracked path with no working-tree file is skipped, not a traceback."""
+
+    def test_a_deleted_tracked_go_file_is_skipped(self) -> None:
+        result = run_guard_with_missing(FIXTURES["PIN_ONLY"])
+        self.assertEqual(result.returncode, 0, report(result))
+        self.assertNotIn("Traceback", result.stderr, report(result))
+        self.assertIn("gone.go", result.stderr, report(result))
 
 
 class KnownLimitTests(unittest.TestCase):
