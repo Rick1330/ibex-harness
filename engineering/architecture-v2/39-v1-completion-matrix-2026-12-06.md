@@ -359,11 +359,11 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | # | Chunk | Exit evidence | Depends on |
 |---|---|---|---|
 | C1 | This matrix (documentation) | merged, docs gates green | — |
-| C1b | **Console design-board cleanup**: remove the 96 tracked `engineering/console-v2/reference/*.html` boards in a separate PR; keep `DESIGN-SPEC.md`, `tokens.css`, `CONFORMANCE.md` and every unique responsive/a11y requirement; update the active references (`README.md:15,61`, `DESIGN-SPEC.md:3`, `IMPLEMENTATION-PLAN.md:3`, `WAVE-BRIEF.md:5`, `prompts/*`, `AGENTS-console-redesign.md:6,11-12,27`, `services/console/AGENTS.md:6,11-12,27`, `services/console/README.md:31`, `token-contrast.test.ts:8`, `.sonarcloud.properties`:3,6) and name the recovering commit | no active path points at a removed board; Console visual and contrast tests unchanged and green | C1 |
+| C1b | **Console design-board cleanup**: remove the 96 tracked `engineering/console-v2/reference/*.html` boards in a separate PR; keep `DESIGN-SPEC.md`, `tokens.css`, `CONFORMANCE.md` and every unique responsive/a11y requirement; update the nine active references (`README.md:15,61`, `DESIGN-SPEC.md:3`, `IMPLEMENTATION-PLAN.md:3`, `WAVE-BRIEF.md:5`, `prompts/*`, `AGENTS-console-redesign.md:6,11-12,27`, `services/console/README.md:31`, `token-contrast.test.ts:8`, `.sonarcloud.properties`:3,6) and name the recovering commit | no active path points at a removed board; Console visual and contrast tests unchanged and green | C1 |
 | C2a | **Non-development Auth-owned session proof**: non-development `IBEX_ENV`, real PostgreSQL capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, refresh rotation, replay refused, logout revokes the family, cross-org refusal, auth unavailable fails closed, no cookies/PATs/keys in output or traces | one recorded run, each assertion named; the development characterisation stays | C1 |
 | C2b | **Full supported-profile B2 journey**: authenticated chat with context, memory write, memory search, Console read | one recorded run covering all four legs | C2a |
 | C3 (parent) | Tenancy spine | C3a–C3c | — |
-| C3a | S01 key split; S06/S07/S11 fix and record per decision 10 | each row closed by merged change | — |
+| C3a | S01 key split; S06/S07/S11 fix and record per decision 10; S13 write-gated forget | each row closed by merged change; S13 recorded per decision 6 | — |
 | C3b | S04 per-org identity; S05 per-org lookup | each row closed by merged change | C3a |
 | C3c | T1.7 cross-tenant suite with `is_service_account` unavailable; T1.8 (P2-22 and S14) | suite green; both rows closed | C3b |
 | C4 (parent) | Derived copies and fan-out | C4a–C4b | — |
@@ -378,7 +378,7 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C7 (parent) | Console mutations and provisioning | C7a–C7b | decision 2; C2a |
 | C7a | Console core mutations (P0-05) | mutation journey with two orgs | C2a |
 | C7b | Org provisioning and the two preview surfaces (P1-40, P2-05) | provisioning journey; both preview surfaces resolved | C7a |
-| C8 (parent) | Remaining rows with no dedicated child: P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-22, P2-25, GAP-002, GAP-003, GAP-009 | C8a–C8d plus one merged change per remaining row | — |
+| C8 (parent) | Remaining rows with no dedicated child: P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-25, GAP-002, GAP-003, GAP-009 | C8a–C8d plus one merged change per remaining row | — |
 | C8a | Remove no-op task skeletons, generate Console schemas from OpenAPI, unify the error envelopes (P2-01, P1-41, P1-42, P2-19) | one merged change per row | — |
 | C8b | Whole-body cap, pagination, `packages/mcp_runtime` tests (P2-09, P2-18, mcp_runtime) | one merged change per row; package tests green | — |
 | C8c | Reported token total then heuristic accuracy; GAP-006 settlement, reconciliation and usage export (P2-16, P2-17, GAP-006) | reported total defined and asserted; usage export exists | — |
@@ -403,7 +403,7 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 | P0-22, P1-09, P1-25, D02, W7.5, GAP-001 | C6b |
 | D1, D4, D11 | C6 |
 | P1-04, P1-10, P1-11 | C6 |
-| P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-22, P2-25 | C8 |
+| P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-25 | C8 |
 | P2-01, P1-41, P1-42, P2-19 | C8a |
 | P2-09, P2-18, `packages/mcp_runtime` | C8b |
 | P2-16, P2-17, GAP-006 | C8c |
@@ -411,7 +411,8 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 | P2-02 | C8 (stage 4 per `37:69`) |
 | GAP-002, GAP-003, GAP-009 | C8 with C3 where tenant authority is the subject |
 | GAP-005, GAP-011 | C3c and C5 |
-| S13, S14, S06, S07, S11, T1.8 | C3a and C3c |
+| S13, S06, S07, S11 | C3a |
+| S14, T1.8 | C3c |
 | S09, S10 (closed), R05 | C4 |
 | D-S1…D-S8 | their landed status in §3.7; the open ones sit in C3/C8 |
 | W-wave items | mapped in `35` §8; each inherits its row's slice |
