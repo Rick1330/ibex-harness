@@ -39,8 +39,12 @@ A function is pinning when its own body contains ``pgtenant.PinOrg``, calls the
 package's pin wrapper (``setOrgRLS`` or ``setOrgScope``), or issues both
 ``SET LOCAL ROLE ibex_app`` and ``set_config('app.current_org_id', ...)``. Only
 ``ibex_app`` counts: ``SET LOCAL ROLE ibex_service`` (or any other role) is not
-a tenant pin, because that role can bypass RLS. Comments are dropped before
-matching, so a commented-out pin does not count.
+a tenant pin, because that role can bypass RLS. Comments and non-SQL string
+literals are dropped before matching, so a commented-out pin, or a log line that
+merely names a pin symbol, does not count. A string literal counts only when it
+carries a pin statement (``SET LOCAL ROLE`` or ``set_config``); that keeps a pin
+the function builds and hands to a helper, such as ``LoadOrg``'s statement
+slice, while ignoring prose.
 
 What the exemptions assume (they do not prove a pin)
 ----------------------------------------------------
@@ -59,8 +63,9 @@ evidence in the callee:
   only when its own body also references that field (``.tx``); a method that
   carries the field but opens a fresh transaction without touching it is scanned.
   Either shape is exempt only when every caller visible in the same file is
-  itself pinned, exempt, or an unexported pass-through that receives a
-  transaction and has no tenant access of its own. A helper reached from an
+  itself pinned, exempt, or a transaction conduit whose own callers are trusted.
+  A pass-through that merely carries a transaction cannot launder trust for a
+  caller that was already rejected. A helper reached from an
   exported function that does not pin is **not** exempt: that is the
   ``GetAgents`` -> ``getAgents`` delegation the old rule let through. Callers in
   other files are not visible to this parser, so a helper called only from
@@ -90,6 +95,10 @@ keyed by ``(file, function)``: an entry exempts only the named function, and the
 rest of the file is still scanned. The reason names the ``ibex_core`` object the
 function reaches and either a SECURITY DEFINER function or an owner-DSN CLI path.
 
+The Go parser, the file selection, the allowlist, and the CLI are here; the
+detection rules -- const resolution, the pin/GUC predicates, the exemption
+predicates, and the caller-graph helpers -- live in ``tenant_pin_rules.py``.
+
 Exit 1 on a violation, 0 otherwise. Stdlib only.
 """
 
@@ -104,55 +113,34 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tenant_pin_lexer import _blank, _match_pair, _nesting_delta, lex  # noqa: E402
+# The parsing surface stays importable from this module: the tests import
+# ``lex``, ``_match_pair`` and ``_declarations`` here, and the move did not
+# change that entry point. ``_blank`` is re-exported only.
+from tenant_pin_lexer import _blank, _match_pair, _nesting_delta, lex  # noqa: F401,E402
+from tenant_pin_rules import (  # noqa: E402
+    GUC_WRITE,
+    ROLE_PIN,
+    Unit,
+    _caller_graph,
+    _decl_names,
+    _is_allowlisted,
+    _own_masked,
+    _package_consts,
+    _pinned_units,
+    _shape_exempt,
+    _tx_conduit,
+    _unit_pin_text,
+    _unit_problems,
+    _unit_read_text,
+)
 
-GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
-# Only ibex_app enforces the RLS policies. ibex_service and the other capability
-# roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
-ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
-PIN_ORG = re.compile(r"pgtenant\.PinOrg")
-# The package-local wrappers around pgtenant.PinOrg. A call to one pins the
-# transaction exactly as the direct call does; listing them keeps the few
-# packages that wrap the pin from needing a separate allowlist entry.
-PIN_WRAPPER = re.compile(r"\b(?:setOrgRLS|setOrgScope)\s*\(")
-# A tenant table after FROM or JOIN. The negative lookahead excludes
-# ``ibex_core.some_definer(...)``, which is a function call and not a table read.
-TENANT_READ = re.compile(
-    r"(?is)\b(?:FROM|JOIN)\s+ibex_core\.([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()"
-)
-# A DML target. A column list may follow the table name
-# (``INSERT INTO ibex_core.agents (id, ...)``), so a following ``(`` is not a
-# function call here and the table is still a tenant write.
-TENANT_WRITE = re.compile(
-    r"(?is)\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"
-    r"ibex_core\.([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-# Helpers whose bodies were read and confirmed to issue a tenant pin before
-# invoking the func literal. Only these exempt a literal:
-#   withTenant     services/auth/internal/repository/tenant.go:25  (ROLE ibex_app + GUC)
-#   withOrgReadTx  packages/modelpolicy/store.go:87                (setOrgRLS -> pgtenant.PinOrg)
-#   withOrgTx      packages/budgetledger/ledger.go:279             (setOrgScope -> pgtenant.PinOrg)
-#   withClaimTx    packages/idempotency/ledger.go:222              (pgtenant.PinOrg)
-#   settle         packages/budgetledger/ledger.go:462             (withOrgTx -> setOrgScope -> pgtenant.PinOrg)
-# withReaderTx and withTx do NOT pin (tenant.go:44-50); a literal passed to
-# either is scanned. The match is by name, so a future helper that reuses one of
-# these names is trusted on its name alone -- read its body before reusing it.
-PINNING_HELPERS = frozenset(
-    {"withTenant", "withOrgReadTx", "withOrgTx", "withClaimTx", "settle"}
-)
+
 IDENT = re.compile(r"[A-Za-z_]\w*")
-# A query/exec call whose SQL argument is a bare identifier: the const name is
-# the first argument, or the second after the context argument.
-CONTEXT_SQL_ARG = re.compile(
-    r"\b(?:QueryContext|QueryRowContext|ExecContext)\s*"
-    r"\(\s*[A-Za-z_][\w.]*\s*,\s*([A-Za-z_]\w*)\s*[,)]"
-)
-PLAIN_SQL_ARG = re.compile(r"\b(?:Query|QueryRow|Exec)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
-CONST_DECL = re.compile(
-    r'^[ \t]*(?:const[ \t]+|var[ \t]+)?([A-Za-z_]\w*)[ \t]*(?:string[ \t]*)?=[ \t]*'
-    r'("(?:[^"\\]|\\.)*"|`[^`]*`)',
-    re.MULTILINE,
-)
+TYPE_STRUCT = re.compile(r"\btype\s+([A-Za-z_]\w*)\s+struct\s*\{")
+TYPE_WORD = re.compile(r"(?<![A-Za-z0-9_])(?:interface|struct)\s*$")
+# One struct field that holds a transaction: a named field (``tx *sql.Tx``) or
+# an embedded ``*sql.Tx``, whose promoted name is ``Tx``.
+TX_FIELD = re.compile(r"^(?:(?P<name>[A-Za-z_]\w*)\s+)?\*sql\.Tx\b")
 
 
 class AllowlistEntry(NamedTuple):
@@ -223,18 +211,6 @@ SKIP_SEGMENTS = (
 SKIP_PREFIXES = ("benchmarks/",)
 
 
-@dataclass
-class Unit:
-    """One function or func literal, with its own body span and children."""
-
-    name: str | None
-    kind: str
-    params: str
-    body: tuple[int, int]
-    callee: str | None = None
-    children: list["Unit"] = field(default_factory=list)
-
-
 def _is_keyword(text: str, index: int, word: str) -> bool:
     if not text.startswith(word, index):
         return False
@@ -302,13 +278,6 @@ def _parse_signature(masked: str, index: int) -> tuple[str, str, int] | None:
     if params_end == -1:
         return None
     return name, masked[index:params_end + 1], params_end
-
-
-TYPE_STRUCT = re.compile(r"\btype\s+([A-Za-z_]\w*)\s+struct\s*\{")
-TYPE_WORD = re.compile(r"(?<![A-Za-z0-9_])(?:interface|struct)\s*$")
-# One struct field that holds a transaction: a named field (``tx *sql.Tx``) or
-# an embedded ``*sql.Tx``, whose promoted name is ``Tx``.
-TX_FIELD = re.compile(r"^(?:(?P<name>[A-Za-z_]\w*)\s+)?\*sql\.Tx\b")
 
 
 def _tx_wrapper_types(masked: str) -> dict[str, set[str]]:
@@ -495,89 +464,8 @@ def _attach_children(unit: Unit, masked: str) -> None:
         _attach_children(child, masked)
 
 
-def _own_text(nocomment: str, unit: Unit) -> str:
-    """The unit's body with nested func-literal bodies removed.
-
-    A pin or a read inside a nested literal belongs to the literal, not to the
-    function that contains it; attributing it to the parent is how the old
-    file-scope rule let a pinned sibling cover an unpinned one.
-    """
-    start, end = unit.body
-    chars = list(nocomment[start:end + 1])
-    for child in unit.children:
-        child_start, child_end = child.body
-        _blank(chars, child_start - start, child_end - start + 1)
-    return "".join(chars)
-
-
-def _own_masked(masked: str, unit: Unit) -> str:
-    """The unit's masked body with nested func-literal bodies removed.
-
-    Used to find calls for the in-file caller graph. Masking drops string and
-    comment text, so a call written inside a SQL string is not mistaken for a
-    call.
-    """
-    start, end = unit.body
-    chars = list(masked[start:end + 1])
-    for child in unit.children:
-        child_start, child_end = child.body
-        _blank(chars, child_start - start, child_end - start + 1)
-    return "".join(chars)
-
-
-def _line_depths(masked: str) -> dict[int, int]:
-    """Brace depth at the start of every line."""
-    depths = {0: 0}
-    depth = 0
-    for index, char in enumerate(masked):
-        depth += _nesting_delta(char, "{", "}")
-        if char == "\n":
-            depths[index + 1] = depth
-    return depths
-
-
-def _package_consts(masked: str, nocomment: str) -> dict[str, str]:
-    """Package-level string const/var values, for resolving SQL arguments."""
-    depths = _line_depths(masked)
-    consts: dict[str, str] = {}
-    for match in CONST_DECL.finditer(nocomment):
-        line = nocomment.rfind("\n", 0, match.start()) + 1
-        if depths.get(line, 1) == 0:
-            consts[match.group(1)] = match.group(2)[1:-1]
-    return consts
-
-
-def _unit_text(nocomment: str, masked: str, unit: Unit, consts: dict[str, str]) -> str:
-    """The unit's own text plus any package SQL constants it executes."""
-    text = _own_text(nocomment, unit)
-    own = _own_masked(masked, unit)
-    names = CONTEXT_SQL_ARG.findall(own) + PLAIN_SQL_ARG.findall(own)
-    values = [consts[name] for name in dict.fromkeys(names) if name in consts]
-    return "\n".join([text] + values)
-
-
-def _pinned(text: str) -> bool:
-    if PIN_ORG.search(text) or PIN_WRAPPER.search(text):
-        return True
-    return bool(ROLE_PIN.search(text)) and bool(GUC_WRITE.search(text))
-
-
 def _line_of(source: str, offset: int) -> int:
     return source.count("\n", 0, offset) + 1
-
-
-def _unit_problems(text: str, exempt: bool) -> list[str]:
-    pinned = _pinned(text)
-    problems: list[str] = []
-    if GUC_WRITE.search(text) and not pinned:
-        problems.append("writes app.current_org_id without pinning a tenant role")
-    if pinned or exempt:
-        return problems
-    reads = TENANT_WRITE.findall(text) + TENANT_READ.findall(text)
-    if reads:
-        tables = ", ".join(f"ibex_core.{name}" for name in dict.fromkeys(reads))
-        problems.append(f"reads or writes {tables} without pinning a tenant role")
-    return problems
 
 
 def _declarations(masked: str) -> list[Unit]:
@@ -633,8 +521,13 @@ class _Scan:
     visiting: set[int] = field(default_factory=set)
 
     @classmethod
-    def load(cls, path: str) -> "_Scan":
-        """Read one Go file and collect the facts a scan of it needs."""
+    def load(cls, path: str, allow: set[str]) -> "_Scan":
+        """Read one Go file and collect the facts a scan of it needs.
+
+        ``allow`` is the set of function names the allowlist exempts in this
+        file. The caller resolves it from ``ALLOWED``, so the allowlist is read
+        at call time and the policy stays in one place.
+        """
         with open(path, encoding="utf-8") as handle:
             source = handle.read()
         masked, nocomment = lex(source)
@@ -651,7 +544,7 @@ class _Scan:
             consts=consts,
             tx_wrappers=_tx_wrapper_types(masked),
             roots=roots,
-            allowed={entry.function for entry in ALLOWED if entry.file == path},
+            allowed=set(allow),
             pinned=_pinned_units(nocomment, masked, units, consts),
             callers=_caller_graph(masked, units, _decl_names(units)),
         )
@@ -667,9 +560,10 @@ class _Scan:
 
     def _describe(self, unit: Unit) -> list[str]:
         """The violation messages for one unit, in the guard's report format."""
-        text = _unit_text(self.nocomment, self.masked, unit, self.consts)
+        pin_text = _unit_pin_text(self.nocomment, self.masked, unit, self.consts)
+        read_text = _unit_read_text(self.nocomment, self.masked, unit, self.consts)
         prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
-        problems = _unit_problems(text, self.exempt(unit))
+        problems = _unit_problems(pin_text, read_text, self.exempt(unit))
         return [f"{prefix} {problem}" for problem in problems]
 
     def exempt(self, unit: Unit) -> bool:
@@ -702,72 +596,21 @@ class _Scan:
         return all(self._caller_trusted(caller, unit) for caller in callers)
 
     def _caller_trusted(self, caller: Unit, unit: Unit) -> bool:
-        """True when ``caller`` pins the transaction before calling ``unit``."""
+        """True when ``caller`` already pins the transaction it passes on.
+
+        A transaction conduit launders trust only when its own callers are
+        trusted: a conduit reached from an unpinned exported function was
+        rejected, and that rejection must reach the callee. A conduit is not
+        itself exempt from scanning, so a direct read in its own body is still
+        reported.
+        """
         if caller is unit:
             return True
-        return (
-            self.pinned[id(caller)]
-            or self.exempt(caller)
-            or _tx_conduit(caller, self.tx_wrappers)
-        )
-
-
-def _tx_conduit(unit: Unit, tx_wrappers: dict[str, set[str]]) -> bool:
-    """True for an unexported unit that receives a transaction from its caller.
-
-    Such a unit can pass the transaction to another helper, so it is a trusted
-    *caller* in the exemption graph even when its own body never touches the tx
-    field: a pass-through method has no tenant access to report. It is not
-    exempt from being scanned itself; a direct unpinned read in its own body is
-    still a violation.
-    """
-    if unit.kind != "decl":
-        return False
-    if unit.name is None:
-        return False
-    if unit.name[0].isupper():
-        return False
-    if re.search(r"\*sql\.Tx\b", unit.params):
-        return True
-    return any(
-        re.search(rf"(?<![A-Za-z0-9_])\*?{re.escape(name)}\b", unit.params)
-        for name in tx_wrappers
-    )
-
-
-def _is_allowlisted(unit: Unit, allowed: set[str]) -> bool:
-    """True when the unit is one of the file's hand-asserted exceptions."""
-    return unit.name is not None and unit.name in allowed
-
-
-def _shape_exempt(unit: Unit, tx_wrappers: dict[str, set[str]], body: str) -> bool:
-    """True when the unit's shape, not its body, is what exempts it."""
-    if unit.kind == "literal":
-        return unit.callee in PINNING_HELPERS
-    if unit.name is None:
-        return False
-    if unit.name[0].isupper():
-        return False
-    if re.search(r"\*sql\.Tx\b", unit.params):
-        return True
-    return _struct_tx_exempt(unit.params, body, tx_wrappers)
-
-
-def _struct_tx_exempt(
-    params: str, body: str, tx_wrappers: dict[str, set[str]]
-) -> bool:
-    """True when the unit receives a tx-carrying struct and reads its tx field.
-
-    Carrying a ``*sql.Tx`` is not enough: the method must actually use that
-    field. A method that ignores it and opens a fresh transaction is scanned like
-    any other code, so its unpinned read is reported.
-    """
-    for name, fields in tx_wrappers.items():
-        if not re.search(rf"(?<![A-Za-z0-9_])\*?{re.escape(name)}\b", params):
-            continue
-        if any(re.search(rf"\.\s*{re.escape(tx_field)}\b", body) for tx_field in fields):
+        if self.pinned[id(caller)] or self.exempt(caller):
             return True
-    return False
+        return _tx_conduit(caller, self.tx_wrappers) and self._trusted_by_callers(
+            caller
+        )
 
 
 def _flatten(roots: list[Unit]) -> list[Unit]:
@@ -777,39 +620,6 @@ def _flatten(roots: list[Unit]) -> list[Unit]:
         units.append(root)
         units.extend(_flatten(root.children))
     return units
-
-
-def _decl_names(units: list[Unit]) -> set[str]:
-    """Names of the declared functions among ``units``."""
-    return {unit.name for unit in units if unit.kind == "decl" and unit.name}
-
-
-def _caller_graph(
-    masked: str, units: list[Unit], decl_names: set[str]
-) -> dict[str, list[Unit]]:
-    """In-file caller graph: declaration name -> the units that call it."""
-    callers: dict[str, list[Unit]] = {name: [] for name in decl_names}
-    for unit in units:
-        text = _own_masked(masked, unit)
-        for name in _called_names(text, decl_names, unit.name):
-            callers[name].append(unit)
-    return callers
-
-
-def _called_names(text: str, decl_names: set[str], own_name: str | None) -> list[str]:
-    """Declaration names called in ``text``, excluding the unit's own name."""
-    return [
-        name
-        for name in decl_names
-        if name != own_name and re.search(rf"\b{re.escape(name)}\s*\(", text)
-    ]
-
-
-def _pinned_units(
-    nocomment: str, masked: str, units: list[Unit], consts: dict[str, str]
-) -> dict[int, bool]:
-    """Whether each unit's own text (nested literals removed) pins the role."""
-    return {id(unit): _pinned(_unit_text(nocomment, masked, unit, consts)) for unit in units}
 
 
 def _scan_order(roots: list[Unit]) -> list[Unit]:
@@ -832,14 +642,21 @@ def _label(unit: Unit) -> str:
     return unit.name if unit.name is not None else "<func literal>"
 
 
+def _allowed_functions(path: str) -> set[str]:
+    """Function names the allowlist exempts in ``path``."""
+    return {entry.function for entry in ALLOWED if entry.file == path}
+
+
 def tenant_pin_violations(path: str) -> list[str]:
     """Human-readable violations for one Go file, empty when it is clean.
 
-    An allowlisted function is skipped by name; every other function in the same
-    file is still scanned. An unexported ``*sql.Tx`` helper is exempt only when
-    every caller visible in this file is pinned or exempt.
+    The scan lives in ``tenant_pin_rules.py`` and the parser here; this wrapper
+    supplies the allowlist, which is authored in this file. An allowlisted
+    function is skipped by name; every other function in the same file is still
+    scanned. An unexported ``*sql.Tx`` helper is exempt only when every caller
+    visible in this file is pinned or exempt.
     """
-    return _Scan.load(path).violations()
+    return _Scan.load(path, _allowed_functions(path)).violations()
 
 
 def tracked_go_files() -> list[str]:
@@ -898,12 +715,29 @@ def sets_org_guc_without_pin(path: str) -> bool:
 
 
 def _go_violations() -> list[str]:
-    """Violations from every tracked Go file the rule applies to."""
+    """Violations from every tracked Go file the rule applies to.
+
+    ``git ls-files`` still names a file after it is deleted from the working
+    tree, so a missing path is skipped and reported rather than opened.
+    """
     violations: list[str] = []
     for path in tracked_go_files():
-        if not is_skipped(path):
-            violations.extend(tenant_pin_violations(path))
+        if is_skipped(path):
+            continue
+        if not Path(path).is_file():
+            _report_missing(path)
+            continue
+        violations.extend(tenant_pin_violations(path))
     return violations
+
+
+def _report_missing(path: str) -> None:
+    """Say that a tracked path has no working-tree file and will be skipped."""
+    print(
+        "check-tenant-pin: skipping tracked file missing from the working tree: "
+        f"{path}",
+        file=sys.stderr,
+    )
 
 
 def _python_violations() -> list[str]:
