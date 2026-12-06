@@ -63,6 +63,15 @@ TENANT_IMPORTS = """
 """
 
 
+def go(*parts: str) -> str:
+    """Compose Go fixture text.
+
+    Each part is a fragment of Go source - package clause, imports, body. The
+    join is fixture assembly; none of it is executed as SQL, so the SQL
+    keywords inside the fragments are data, not a query.
+    """
+    return "".join(parts)
+
 
 def run_guard(body: str) -> subprocess.CompletedProcess[str]:
     """Run check-tenant-pin.py against a one-file scratch checkout.
@@ -150,7 +159,7 @@ FIXTURES: dict[str, str] = {
 # reads a tenant table with no role pin and no GUC. Under the old guard the file
 # did not even reach the candidate filter (no set_config literal); once it did,
 # PinOrg exempted the whole file.
-    "PGTENANT_PIN_AND_UNPINNED_READ": GO_PACKAGE + TENANT_IMPORTS + """
+    "PGTENANT_PIN_AND_UNPINNED_READ": go(GO_PACKAGE, TENANT_IMPORTS, """
     func pinOne(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
         return pgtenant.PinOrg(ctx, tx, orgID)
     }
@@ -160,12 +169,12 @@ FIXTURES: dict[str, str] = {
             `SELECT id FROM ibex_core.directives WHERE org_id = $1`, uuid.Nil)
         return err
     }
-""",
+"""),
 
 # The pure whole-file exemption: the file is a candidate (it writes the GUC)
 # and it contains a role pin, so the old guard never inspected the second
 # function.
-    "DIRECT_PIN_AND_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "DIRECT_PIN_AND_UNPINNED_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     func pinOne(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err
@@ -178,10 +187,10 @@ FIXTURES: dict[str, str] = {
         _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.directives LIMIT 1`)
         return err
     }
-""",
+"""),
 
 # Control: the only function pins both parts and reads nothing.
-    "PIN_ONLY": GO_PACKAGE + SQL_IMPORTS + """
+    "PIN_ONLY": go(GO_PACKAGE, SQL_IMPORTS, """
     func pinOnly(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err
@@ -189,10 +198,10 @@ FIXTURES: dict[str, str] = {
         _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgID)
         return err
     }
-""",
+"""),
 
 # Control: pgtenant.PinOrg and the tenant read are in the same function.
-    "PIN_THEN_READ": GO_PACKAGE + TENANT_IMPORTS + """
+    "PIN_THEN_READ": go(GO_PACKAGE, TENANT_IMPORTS, """
     func pinnedRead(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
         if err := pgtenant.PinOrg(ctx, tx, orgID); err != nil {
             return err
@@ -200,61 +209,61 @@ FIXTURES: dict[str, str] = {
         _, err := tx.ExecContext(ctx, `SELECT id FROM ibex_core.directives LIMIT 1`)
         return err
     }
-""",
+"""),
 
 # Control that keeps the current rule honest: a GUC write with no pin is the
 # defect the guard already catches, so the scratch harness is proven live.
-    "GUC_WITHOUT_PIN": GO_PACKAGE + SQL_IMPORTS + """
+    "GUC_WITHOUT_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
     func unpinned(ctx context.Context, tx *sql.Tx, orgID string) error {
         _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgID)
         return err
     }
-""",
+"""),
 
 # The heuristic's positive control: unexported and fed a transaction by the
 # caller, so the guard assumes the caller pinned it and stays quiet.
-    "UNEXPORTED_TX_HELPER_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "UNEXPORTED_TX_HELPER_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     func readAgents(ctx context.Context, tx *sql.Tx) error {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # The `settle` helper is in the body-verified pinning set, so a func literal
 # passed to it is assumed to run after the pin and is exempt.
-    "SETTLE_PINNED_LITERAL": GO_PACKAGE + TENANT_IMPORTS + """
+    "SETTLE_PINNED_LITERAL": go(GO_PACKAGE, TENANT_IMPORTS, """
     func readViaSettle(ctx context.Context, db *sql.DB, orgID uuid.UUID) error {
         return settle(ctx, db, orgID, func(tx *sql.Tx) error {
             _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
             return err
         })
     }
-""",
+"""),
 
 # `settle` is trusted only as the callee of a func literal. A named function
 # that happens to be called `settle` is still scanned, so its own unpinned read
 # is a violation.
-    "SETTLE_NAMED_FUNCTION_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    "SETTLE_NAMED_FUNCTION_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     func settle(ctx context.Context, db *sql.DB) error {
         _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # A literal passed to a helper whose name merely resembles `settle` is not
 # exempt: the match is the exact callee name.
-    "SETTLE_LOOKALIKE_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    "SETTLE_LOOKALIKE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     func readViaSettleAsync(ctx context.Context, db *sql.DB) error {
         return settleAsync(ctx, db, func(tx *sql.Tx) error {
             _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
             return err
         })
     }
-""",
+"""),
 
 # The struct-carrying-tx positive control: an unexported method on a same-file
 # struct whose body actually uses the embedded transaction is exempt.
-    "STRUCT_TX_FIELD_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "STRUCT_TX_FIELD_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     type txStore struct {
         tx *sql.Tx
     }
@@ -263,12 +272,12 @@ FIXTURES: dict[str, str] = {
         _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # The struct-carrying-tx negative control: carrying the *sql.Tx field is not
 # enough. `readFresh` ignores it and opens a new, unpinned transaction, so it
 # must be scanned and reported.
-    "STRUCT_IGNORES_TX_READ_FRESH": GO_PACKAGE + SQL_IMPORTS + """
+    "STRUCT_IGNORES_TX_READ_FRESH": go(GO_PACKAGE, SQL_IMPORTS, """
     type freshStore struct {
         tx *sql.Tx
         db *sql.DB
@@ -283,52 +292,52 @@ FIXTURES: dict[str, str] = {
         _, err = tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # The heuristic is narrow: exported code that merely happens to take a
 # transaction is still an entry point someone can call with an unpinned tx.
-    "EXPORTED_TX_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "EXPORTED_TX_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     func ReadAgents(ctx context.Context, tx *sql.Tx) error {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # A definer call is not a table read: the reference is followed by ``(``.
-    "DEFINER_CALL_ONLY": GO_PACKAGE + SQL_IMPORTS + """
+    "DEFINER_CALL_ONLY": go(GO_PACKAGE, SQL_IMPORTS, """
     func readToken(ctx context.Context, db *sql.DB) error {
         _, err := db.QueryContext(ctx,
             `SELECT * FROM ibex_core.auth_find_token_by_prefix($1)`, "ibex_pat")
         return err
     }
-""",
+"""),
 
 # withReaderTx does NOT pin (services/auth/internal/repository/tenant.go:44-50),
 # so a tenant read inside a literal passed to it is still an unpinned read.
-    "WITH_READER_TX_READS_AGENTS": GO_PACKAGE + SQL_IMPORTS + """
+    "WITH_READER_TX_READS_AGENTS": go(GO_PACKAGE, SQL_IMPORTS, """
     func readViaReader(ctx context.Context, db *sql.DB) error {
         return withReaderTx(ctx, db, func(tx *sql.Tx) error {
             _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
             return err
         })
     }
-""",
+"""),
 
 # withTenant DOES pin (role and GUC, in order) before invoking the literal, so
 # the same read behind it is exempt.
-    "WITH_TENANT_READS_AGENTS": GO_PACKAGE + SQL_IMPORTS + """
+    "WITH_TENANT_READS_AGENTS": go(GO_PACKAGE, SQL_IMPORTS, """
     func readViaTenant(ctx context.Context, db *sql.DB, orgID string) error {
         return withTenant(ctx, db, orgID, func(tx *sql.Tx) error {
             _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
             return err
         })
     }
-""",
+"""),
 
 # Exported -> lowercase delegation: the exported entry point takes an unpinned
 # transaction and hands it to a helper that reads. The helper must not inherit
 # the unexported-helper exemption when the only caller does not pin.
-    "EXPORTED_DELEGATES_TO_LOWERCASE": GO_PACKAGE + SQL_IMPORTS + """
+    "EXPORTED_DELEGATES_TO_LOWERCASE": go(GO_PACKAGE, SQL_IMPORTS, """
     func GetAgents(ctx context.Context, tx *sql.Tx) error {
         return getAgents(ctx, tx)
     }
@@ -337,11 +346,11 @@ FIXTURES: dict[str, str] = {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # Only ibex_app enforces RLS. ibex_service is a full bypass, so a SET LOCAL
 # ROLE for it is not a tenant pin.
-    "SERVICE_ROLE_PIN_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "SERVICE_ROLE_PIN_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     func readAsService(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_service`); err != nil {
             return err
@@ -352,10 +361,10 @@ FIXTURES: dict[str, str] = {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # Control for the role pin: ibex_app plus the GUC is a real pin.
-    "APP_ROLE_PIN_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "APP_ROLE_PIN_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     func readAsApp(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err
@@ -366,7 +375,7 @@ FIXTURES: dict[str, str] = {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # KNOWN LIMITATION: the guard is not order-sensitive. A pin written *after* the
 # tenant read still passes, because any pin text in the function body satisfies
@@ -375,7 +384,7 @@ FIXTURES: dict[str, str] = {
 # Exported, and its transaction is opened from a *sql.DB argument rather than
 # received as a *sql.Tx parameter, so the unexported-*sql.Tx helper exemption
 # cannot be the reason it passes: stray pin text is.
-    "PIN_AFTER_READ": GO_PACKAGE + TENANT_IMPORTS + """
+    "PIN_AFTER_READ": go(GO_PACKAGE, TENANT_IMPORTS, """
     func ReadAgentsThenPin(ctx context.Context, db *sql.DB, orgID uuid.UUID) error {
         if _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); err != nil {
             return err
@@ -387,7 +396,7 @@ FIXTURES: dict[str, str] = {
         defer func() { _ = tx.Rollback() }()
         return pgtenant.PinOrg(ctx, tx, orgID)
     }
-""",
+"""),
 
 # KNOWN LIMITATION: the guard is not path-sensitive. A pin on only one branch of
 # a conditional still passes, even though the read runs unpinned when that
@@ -396,7 +405,7 @@ FIXTURES: dict[str, str] = {
 # Exported, and its transaction is opened from a *sql.DB argument rather than
 # received as a *sql.Tx parameter, so the unexported-*sql.Tx helper exemption
 # cannot be the reason it passes: the branch-local pin text is.
-    "CONDITIONAL_PIN": GO_PACKAGE + TENANT_IMPORTS + """
+    "CONDITIONAL_PIN": go(GO_PACKAGE, TENANT_IMPORTS, """
     func MaybePinnedReadAgents(
         ctx context.Context, db *sql.DB, orgID uuid.UUID, pin bool,
     ) error {
@@ -413,22 +422,22 @@ FIXTURES: dict[str, str] = {
         _, err = tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 
 
 # Finding 1: a column list follows the table name in an INSERT, so the name is
 # not a function call. The table is still a tenant write.
-    "INSERT_WITH_COLUMN_LIST_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    "INSERT_WITH_COLUMN_LIST_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     func InsertAgent(ctx context.Context, db *sql.DB, id, orgID string) error {
         _, err := db.ExecContext(ctx,
             `INSERT INTO ibex_core.agents (id, org_id) VALUES ($1, $2)`, id, orgID)
         return err
     }
-""",
+"""),
 
 # Control for finding 1: the same INSERT behind a real pin passes.
-    "INSERT_WITH_COLUMN_LIST_PINNED": GO_PACKAGE + TENANT_IMPORTS + """
+    "INSERT_WITH_COLUMN_LIST_PINNED": go(GO_PACKAGE, TENANT_IMPORTS, """
     func InsertAgent(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, id string) error {
         if err := pgtenant.PinOrg(ctx, tx, orgID); err != nil {
             return err
@@ -437,33 +446,33 @@ FIXTURES: dict[str, str] = {
             `INSERT INTO ibex_core.agents (id, org_id) VALUES ($1, $2)`, id, orgID)
         return err
     }
-""",
+"""),
 
 # Finding 2: the SQL lives in a package-level const, so the call argument is a
 # bare identifier and the tenant read is invisible to a literal-only scan.
-    "SHARED_SQL_CONST_READ_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    "SHARED_SQL_CONST_READ_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     const selectAgents = `SELECT id FROM ibex_core.agents`
 
     func ReadAllAgents(ctx context.Context, db *sql.DB) error {
         _, err := db.QueryContext(ctx, selectAgents)
         return err
     }
-""",
+"""),
 
 # Finding 3: the GUC write lives in a const too, so the same resolution has to
 # keep the "GUC without a pin" rule alive.
-    "SHARED_GUC_CONST_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    "SHARED_GUC_CONST_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     const setOrgSQL = "SELECT set_config('app.current_org_id', $1, true)"
 
     func SetOrgUnpinned(ctx context.Context, tx *sql.Tx, orgID string) error {
         _, err := tx.ExecContext(ctx, setOrgSQL, orgID)
         return err
     }
-""",
+"""),
 
 # Finding 5: the result type is an inline interface, whose braces must not be
 # mistaken for the function body.
-    "INLINE_INTERFACE_RESULT_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    "INLINE_INTERFACE_RESULT_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     func LoadAgents(ctx context.Context, db *sql.DB) interface{} {
         rows, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         if err != nil {
@@ -472,10 +481,10 @@ FIXTURES: dict[str, str] = {
         defer rows.Close()
         return rows
     }
-""",
+"""),
 
 # Finding 5, struct form: an inline struct result type has the same shape.
-    "INLINE_STRUCT_RESULT_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    "INLINE_STRUCT_RESULT_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     func LoadAgentRows(ctx context.Context, db *sql.DB) struct{ Rows *sql.Rows } {
         rows, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         if err != nil {
@@ -483,11 +492,11 @@ FIXTURES: dict[str, str] = {
         }
         return struct{ Rows *sql.Rows }{Rows: rows}
     }
-""",
+"""),
 
 # Finding 6: ``var hook func()`` declares a function type, not a literal. The
 # if-block that follows must stay with the real function, not become a body.
-    "DECLARED_FUNC_TYPE_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "DECLARED_FUNC_TYPE_UNPINNED_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     func ReadWithHook(ctx context.Context, db *sql.DB) error {
         var hook func()
         if true {
@@ -497,25 +506,25 @@ FIXTURES: dict[str, str] = {
         _ = hook
         return nil
     }
-""",
+"""),
 
 # Finding 7: a package-level func literal is executable code with no named
 # declaration, so it must be scanned as a unit of its own.
-    "PACKAGE_LITERAL_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "PACKAGE_LITERAL_UNPINNED_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     var SetOrg = func(ctx context.Context, tx *sql.Tx) error {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 
 # Finding 8: ``*sql.TxOptions`` starts with ``*sql.Tx`` but is not a
 # transaction, so it must not trigger the unexported-helper exemption.
-    "TX_OPTIONS_LOOKALIKE_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
+    "TX_OPTIONS_LOOKALIKE_UNPINNED_READ": go(GO_PACKAGE, SQL_IMPORTS, """
     func readAgentsWithOpts(ctx context.Context, db *sql.DB, opts *sql.TxOptions) error {
         _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-""",
+"""),
 }
 
 
