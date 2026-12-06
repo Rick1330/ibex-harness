@@ -3,7 +3,7 @@
 **Title:** What the December strategy inputs propose, where memory egress control slots into the gate ladder, and the corrections to rows that are commonly cited wrongly.
 **Base:** `main` at `523d5118` (2026-12-05). Every `file:line` below was opened at that commit.
 **Status:** Addendum to [`37-v1-tenancy-release-plan-2026-11-15.md`](37-v1-tenancy-release-plan-2026-11-15.md), which is a dated record and is **not rewritten**. This document changes no status, promotes no ledger row, and closes no gap. Sequencing remains `37`; the gap list remains [`35`](35-v1-remaining-gaps-staged-2026-11-13.md); the gate ladder remains [`17`](17-roadmap-and-gates.md).
-**Reads with:** `37` §1 (the ten decisions), `35` (the open rows), [`31`](31-v1-release-plan-2026-11-09.md) (W-wave map), [`00`](00-status-and-evidence.md) (claim vocabulary), [`21-g0-owner-decision-record.md`](21-g0-owner-decision-record.md) (what G0 did and did not accept).
+**Reads with:** `37` §1 (the ten decisions), `35` (the open rows), [`31`](31-v1-release-plan-2026-11-09.md) (W-wave map), [`00`](00-status-and-evidence.md) (claim vocabulary), [`21-g0-owner-decision-record.md`](21-g0-owner-decision-record.md) (what G0 did and did not accept). Also [`39-v1-completion-matrix-2026-12-06.md`](39-v1-completion-matrix-2026-12-06.md) — current per-row disposition of every V1 row, proposal intake, corrections, and the serial queue.
 
 Three words are used precisely below. **Recorded** means an accepted repository record says it (an ADR with status
 `Accepted`, a `37`/`36` decision, a ledger row, the G0 acceptance). **Proposed** means a strategy document recommends it
