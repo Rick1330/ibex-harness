@@ -369,20 +369,21 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C4 (parent) | Derived copies and fan-out | C4a–C4b | — |
 | C4a | Locator contract: embedding-cache digest semantics and ClickHouse per-memory refs (S09) | locator receipt per store | owner decision on cache semantics |
 | C4b | Restore replay showing no resurrection (R05) | recorded replay | C4a |
-| C5 (parent) | Recovery and upgrade evidence | C5a–C5b | — |
+| C5 (parent) | Stage-2 recovery, upgrade and lifecycle evidence | C5a–C5c | — |
 | C5a | Same-host PITR plus post-restore isolation, committed | committed report; the `35:444`/`37:51` conflict stays unresolved and `P0-10` does not close here | — |
 | C5b | Snapshot-backed application upgrade and rollback rehearsal (B6) | recorded rehearsal | C5a |
+| C5c | Credential lifecycle and rotation (P1-17), `failed_tasks` retention evidence or decision (P1-21), object-store purge lifecycle rule (P1-24), keyset-grace runbook or removal (P2-06), typed lifecycle (GAP-007), retention windows ratified (P2-12), D-S9 retention decision | each row closed by its own merged change | C5b; D-S9 owner decision |
 | C6 (parent) | Release integrity | C6a–C6b | ADR-0097 B1/B4/B5, D-A |
 | C6a | Signed tag and signed release manifest (P1-07, P1-08) | tag and manifest verify; signature checked against D-A's key | D-A |
 | C6b | Cosign verification, production-profile start, required checks, claims owner (P1-09, P0-22, P1-25, GAP-001 owner, D02, W7.5) | each row closed by its named evidence | C6a |
 | C7 (parent) | Console mutations and provisioning | C7a–C7b | decision 2; C2a |
 | C7a | Console core mutations (P0-05) | mutation journey with two orgs | C2a |
 | C7b | Org provisioning and the two preview surfaces (P1-40, P2-05) | provisioning journey; both preview surfaces resolved | C7a |
-| C8 (parent) | Remaining rows with no dedicated child: P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-25, GAP-002, GAP-003, GAP-009 | C8a–C8d plus one merged change per remaining row | — |
+| C8 (parent) | Remaining rows with no dedicated child: P1-14, P1-16, P1-47, P2-25, GAP-001's four residuals, GAP-002, GAP-003, GAP-009 | C8a–C8c and C8e plus one merged change per remaining row | — |
 | C8a | Remove no-op task skeletons, generate Console schemas from OpenAPI, unify the error envelopes (P2-01, P1-41, P1-42, P2-19) | one merged change per row | — |
 | C8b | Whole-body cap, pagination, `packages/mcp_runtime` tests (P2-09, P2-18, mcp_runtime) | one merged change per row; package tests green | — |
 | C8c | Reported token total then heuristic accuracy; GAP-006 settlement, reconciliation and usage export (P2-16, P2-17, GAP-006) | reported total defined and asserted; usage export exists | — |
-| C8d | Typed lifecycle and the retention-period owner decision (GAP-007, P2-12, D-S9) | lifecycle typed; retention windows ratified or recorded | D-S9 owner decision |
+| C8e | GAP-001's four residuals: management API idempotency coverage, a reconciliation worker, retention/legal-hold policy, broader task/memory lifecycle paths | one merged change per residual, each named | — |
 | C9 | AST differential and cutover | parity over the tree, parser deleted | — |
 
 Stage prerequisites are not release acceptance: C2a can be developed and proven without closing stage 3, and an unrelated owner decision does not stop C3.
@@ -397,17 +398,19 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 | P0-06, S01, S04, S05, S08 | C3a–C3c |
 | D6 | C3 (stage-1 entry condition; `37` §2.6) |
 | P0-10, P1-22, P1-23 | C5a–C5b |
+| P1-17, P1-21, P1-24, P2-06, GAP-007, P2-12, D-S9 | C5c |
 | P0-19 | C6 with a workflow and owner step |
-| P0-20, D03, P1-26/27/33/38/39, P1-52, GAP-004, W6.3 | measurement backlog; no acceptance gate, no published number |
+| P0-20, D03 | provenance is a gate, not backlog: a published number must carry a recorded source before it is cited (`37` decision 5); no new benchmark number is published for V1. Slice: `C6b`. |
+| P1-26/27/33/38/39, P1-52, GAP-004, W6.3 | measurement backlog; no acceptance gate, no published number |
 | P1-07, P1-08, D-A | C6a |
 | P0-22, P1-09, P1-25, D02, W7.5, GAP-001 | C6b |
 | D1, D4, D11 | C6 |
 | P1-04, P1-10, P1-11 | C6 |
-| P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-25 | C8 |
+| P1-14, P1-16, P1-47, P2-25 | C8 |
 | P2-01, P1-41, P1-42, P2-19 | C8a |
 | P2-09, P2-18, `packages/mcp_runtime` | C8b |
 | P2-16, P2-17, GAP-006 | C8c |
-| GAP-007, P2-12, D-S9 | C8d |
+| GAP-001's four residuals | C8e |
 | P2-02 | C8 (stage 4 per `37:69`) |
 | GAP-002, GAP-003, GAP-009 | C8 with C3 where tenant authority is the subject |
 | GAP-005, GAP-011 | C3c and C5 |
