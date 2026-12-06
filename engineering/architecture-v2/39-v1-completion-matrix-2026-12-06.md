@@ -362,17 +362,17 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C1b | **Console design-board cleanup**: remove the 96 tracked `engineering/console-v2/reference/*.html` boards in a separate PR; keep `DESIGN-SPEC.md`, `tokens.css`, `CONFORMANCE.md` and every unique responsive/a11y requirement; update the nine active references (`README.md:15,61`, `DESIGN-SPEC.md:3`, `IMPLEMENTATION-PLAN.md:3`, `WAVE-BRIEF.md:5`, `prompts/*`, `AGENTS-console-redesign.md:6,11-12,27`, `services/console/README.md:31`, `token-contrast.test.ts:8`, `.sonarcloud.properties`:3,6) and name the recovering commit | no active path points at a removed board; Console visual and contrast tests unchanged and green | C1 |
 | C2a | **Non-development Auth-owned session proof**: non-development `IBEX_ENV`, real PostgreSQL capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, refresh rotation, replay refused, logout revokes the family, cross-org refusal, auth unavailable fails closed, no cookies/PATs/keys in output or traces | one recorded run, each assertion named; the development characterisation stays | C1 |
 | C2b | **Full supported-profile B2 journey**: authenticated chat with context, memory write, memory search, Console read | one recorded run covering all four legs | C2a |
-| C3 (parent) | Tenancy spine | C3a–C3c | — |
+| C3 (parent) | Tenancy spine | C3a, C3c, C3d | — |
 | C3a | S01 key split; S06/S07/S11 fix and record per decision 10; S13 write-gated forget | each row closed by merged change; S13 recorded per decision 6 | — |
-| C3b | S04 per-org identity; S05 per-org lookup | each row closed by merged change | C3a |
-| C3c | T1.7 cross-tenant suite with `is_service_account` unavailable; T1.8 (P2-22 and S14) | suite green; both rows closed | C3b |
+| C3c | T1.8 (P2-22 and S14) | both rows closed | — |
+| C3d | T1.7 final tenancy acceptance suite | the suite is green with `is_service_account` unavailable after per-org authority lands | C3a, C5c |
 | C4 (parent) | Derived copies and fan-out | C4a–C4b | — |
 | C4a | Locator contract: embedding-cache digest semantics and ClickHouse per-memory refs (S09) | locator receipt per store | owner decision on cache semantics |
 | C4b | Restore replay showing no resurrection (R05) | recorded replay | C4a |
 | C5 (parent) | Stage-2 recovery, upgrade and lifecycle evidence | C5a–C5c | — |
 | C5a | Same-host PITR plus post-restore isolation, committed | committed report; the `35:444`/`37:51` conflict stays unresolved and `P0-10` does not close here | — |
 | C5b | Snapshot-backed application upgrade and rollback rehearsal (B6) | recorded rehearsal | C5a |
-| C5c | Credential lifecycle and rotation (P1-17), `failed_tasks` retention evidence or decision (P1-21), object-store purge lifecycle rule (P1-24), keyset-grace runbook or removal (P2-06), typed lifecycle (GAP-007), retention windows ratified (P2-12), D-S9 retention decision | each row closed by its own merged change | C5b; D-S9 owner decision |
+| C5c | Credential lookup and P1-17 rotation first, then S04 per-org identity and S05 per-org lookup; `failed_tasks` retention evidence or decision (P1-21), object-store purge lifecycle rule (P1-24), keyset-grace runbook or removal (P2-06), typed lifecycle (GAP-007), retention windows ratified (P2-12), D-S9 retention decision | each row closed by its own merged change | C5b; D-S9 owner decision |
 | C6 (parent) | Release integrity | C6a–C6b | ADR-0097 B1/B4/B5, D-A |
 | C6a | Signed tag and signed release manifest (P1-07, P1-08) | tag and manifest verify; signature checked against D-A's key | D-A |
 | C6b | Cosign verification, production-profile start, required checks, claims owner (P1-09, P0-22, P1-25, GAP-001 owner, D02, W7.5) | each row closed by its named evidence | C6a |
@@ -392,13 +392,14 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 
 | Rows | Slice |
 |---|---|
-| P0-04, P0-21, P2-07 | C2a (the journeys already exist; the supported-profile run is the gap) |
+| P0-04, P0-21, P2-07 | C2a (the journeys already exist; `C2a` provides prerequisite/partial evidence for the session path; full closure of `P0-21` and `P2-07` is a supported-profile, full-store acceptance checkpoint, not `C2a` alone — see `C2b` and `C3d`) |
 | P0-05 | C7a |
 | P1-40, P2-05 | C7b |
-| P0-06, S01, S04, S05, S08 | C3a–C3c |
+| P0-06, S08 | C3a, C3c |
 | D6 | C3 (stage-1 entry condition; `37` §2.6) |
 | P0-10, P1-22, P1-23 | C5a–C5b |
 | P1-17, P1-21, P1-24, P2-06, GAP-007, P2-12, D-S9 | C5c |
+| S04, S05 | C5c |
 | P0-19 | C6 with a workflow and owner step |
 | P0-20, D03 | provenance is a gate, not backlog: a published number must carry a recorded source before it is cited (`37` decision 5); no new benchmark number is published for V1. Slice: `C6b`. |
 | P1-26/27/33/38/39, P1-52, GAP-004, W6.3 | measurement backlog; no acceptance gate, no published number |
@@ -414,8 +415,9 @@ Stage prerequisites are not release acceptance: C2a can be developed and proven 
 | P2-02 | C8 (stage 4 per `37:69`) |
 | GAP-002, GAP-003, GAP-009 | C8 with C3 where tenant authority is the subject |
 | GAP-005, GAP-011 | C3c and C5 |
-| S13, S06, S07, S11 | C3a |
-| S14, T1.8 | C3c |
+| S01, S06, S07, S11, S13 | C3a |
+| P2-22, S14 | C3c |
+| T1.7 | C3d |
 | S09, S10 (closed), R05 | C4 |
 | D-S1…D-S8 | their landed status in §3.7; the open ones sit in C3/C8 |
 | W-wave items | mapped in `35` §8; each inherits its row's slice |
