@@ -79,7 +79,31 @@ The light twins were the same pages in `:root` tokens; light mode is a token swa
 Match the project's real handling, do not invent flows: PAT → same-origin login route → API-issued access/refresh/CSRF cookies via BFF; rotate on 401 with one retry; refresh replay revokes the family; logout with CSRF clears cookies even if the API is down; cross-origin login rejected (`ORIGIN_REJECTED`); `next` accepts only same-origin single-slash paths; API origin must be HTTPS. **There is no SSO, MFA, sign-up or password reset: do not add UI for them.** Only restyle and add the listed states (invalid token, expired, rejected origin, API unreachable, signed out, etc.). Do not touch the server login logic.
 
 ## 10. A11y
-Contrast baselines are recomputed from the tokens by `services/console/tests/token-contrast.test.ts` (light warn L=.53 to pass). Focus ring 2px accent offset 2px on every interactive element. Tabs: `role=tablist/tab/tabpanel`, arrow keys. Tables: real `<table>` semantics (or `role=grid` with roving tabindex for row navigation `j/k`, `Enter` opens, `Esc` closes preview). Keyboard map: `⌘K` search, `F` filters, `/` focus query, `g s/m/a` go to sessions/memories/agents (existing `useGovernShortcuts.ts`). Respect `prefers-reduced-motion`. Live regions for live-tail counts.
+
+Contrast baselines are recomputed from the tokens by `services/console/tests/token-contrast.test.ts` (light warn L=.53 to pass). Focus ring 2px accent offset 2px on every interactive element, never removed. Tabs: `role=tablist/tab/tabpanel`, arrow keys. Tables: real `<table>` semantics (or `role=grid` with roving tabindex for row navigation `j/k`, `Enter` opens, `Esc` closes preview). Keyboard map: `⌘K` search, `F` filters, `/` focus query, `g s/m/a` go to sessions/memories/agents (existing `useGovernShortcuts.ts`). Respect `prefers-reduced-motion`. Live regions for live-tail counts.
+
+The following were carried only by the retired accessibility board (`93-A11y.html`, recoverable at commit `5c9b827b`) and bind the same way:
+
+- Every shortcut has a visible alternative. `?` lists them; `Esc` closes a popover or clears the selection; `x` selects a row for compare; `[` and `]` move to the previous or next item; `1`–`9` jump to a turn in a conversation; `m`, `t` and `r` toggle the memory, tool and recall rows. `/` focuses the query everywhere, and finds inside a conversation.
+- Landmarks are `banner`, `navigation`, `main` and `contentinfo`, with one `h1` per page.
+- Tables are real tables with column headers, and row selection is exposed with `aria-selected`.
+- Filter chips are buttons whose accessible name includes the field and the value.
+- A conversation is a list of turns, each with a heading; events are list items, not decoration.
+- Charts carry a text summary and a table fallback, and a brushed range is announced.
+- Live regions are polite for counts and the live tail, and assertive only for errors.
+- Focus is restored after a popover closes.
+- Targets are at least 32px, and row height is 36 to 54px.
+- Reduced motion removes the sparkline and tail animation, and zoom to 200% reflows without horizontal scrolling on content.
 
 ## 11. Responsive
+
 ≥1536 full design; 1280 sidebar collapses to icons and preview becomes a drawer; 834 tables become title-first cards, filters in a sheet; 390 single column, read-only triage, conversation as transcript with bottom-sheet inspector.
+
+The following were carried only by the retired responsive board (`94-Responsive.html`, recoverable at commit `5c9b827b`) and bind the same way:
+
+- At 1280, facets move into the Filters popover.
+- At 834, the sidebar becomes an overlay.
+- The title and snippet stay first at every width: recognition is what makes a list usable.
+- Charts keep their time axis; at narrower widths brushing becomes press-and-drag with a visible handle.
+- Wide tables such as Explore scroll inside their panel and keep the first column pinned.
+- Nothing at a narrow width adds a write action: a phone is for reading and triage.
