@@ -214,58 +214,95 @@ def lex(source: str) -> tuple[str, str]:
     """
     masked = list(source)
     nocomment = list(source)
-    length = len(source)
     index = 0
-    while index < length:
-        char = source[index]
-        if char == "/" and index + 1 < length and source[index + 1] == "/":
-            end = source.find("\n", index)
-            end = length if end == -1 else end
-            _blank(masked, index, end)
-            _blank(nocomment, index, end)
-            index = end
-        elif char == "/" and index + 1 < length and source[index + 1] == "*":
-            end = source.find("*/", index + 2)
-            end = length if end == -1 else end + 2
-            _blank(masked, index, end)
-            _blank(nocomment, index, end)
-            index = end
-        elif char in ('"', "'"):
-            end = index + 1
-            while end < length:
-                if source[end] == "\\":
-                    end += 2
-                    continue
-                if source[end] == char:
-                    end += 1
-                    break
-                end += 1
-            _blank(masked, index, end)
-            index = end
-        elif char == "`":
-            end = source.find("`", index + 1)
-            end = length if end == -1 else end + 1
-            _blank(masked, index, end)
-            index = end
-        else:
-            index += 1
+    while index < len(source):
+        index = _scan_token(source, index, masked, nocomment)
     return "".join(masked), "".join(nocomment)
 
 
+def _scan_token(source: str, index: int, masked: list[str], nocomment: list[str]) -> int:
+    """Mask the token at ``index`` and return the offset just past it.
+
+    Only ``masked`` loses string literal text. ``nocomment`` keeps it, because
+    the SQL the guard reads lives inside Go string literals.
+    """
+    char = source[index]
+    if char == "/":
+        return _scan_slash(source, index, masked, nocomment)
+    if char in ('"', "'"):
+        return _scan_string(source, index, masked)
+    if char == "`":
+        return _scan_raw_string(source, index, masked)
+    return index + 1
+
+
+def _scan_slash(source: str, index: int, masked: list[str], nocomment: list[str]) -> int:
+    """Mask a line or block comment; a lone ``/`` just advances one character."""
+    if source.startswith("//", index):
+        end = _line_comment_end(source, index)
+    elif source.startswith("/*", index):
+        end = _block_comment_end(source, index)
+    else:
+        return index + 1
+    _blank(masked, index, end)
+    _blank(nocomment, index, end)
+    return end
+
+
+def _line_comment_end(source: str, index: int) -> int:
+    """Offset of the newline that ends the ``//`` comment at ``index``."""
+    end = source.find("\n", index)
+    return len(source) if end == -1 else end
+
+
+def _block_comment_end(source: str, index: int) -> int:
+    """Offset just past the ``*/`` that closes the comment, or the text end."""
+    end = source.find("*/", index + 2)
+    return len(source) if end == -1 else end + 2
+
+
+def _scan_string(source: str, index: int, masked: list[str]) -> int:
+    """Blank the interpreted string or rune literal that starts at ``index``.
+
+    A backslash escapes the next byte, so the scan skips two characters at a
+    time. An unterminated literal runs to the end of the source.
+    """
+    quote = source[index]
+    end = index + 1
+    while end < len(source):
+        if source[end] == "\\":
+            end += 2
+            continue
+        if source[end] == quote:
+            end += 1
+            break
+        end += 1
+    _blank(masked, index, end)
+    return end
+
+
+def _scan_raw_string(source: str, index: int, masked: list[str]) -> int:
+    """Blank the backquoted string at ``index``; an unterminated one runs on."""
+    end = source.find("`", index + 1)
+    end = len(source) if end == -1 else end + 1
+    _blank(masked, index, end)
+    return end
+
+
 def _match_pair(text: str, start: int, opening: str, closing: str) -> int:
+    """Offset of the ``closing`` that balances ``opening`` at ``start``; -1 if none."""
     depth = 0
-    index = start
-    length = len(text)
-    while index < length:
+    for index in range(start, len(text)):
         char = text[index]
-        if char == opening:
-            depth += 1
-        elif char == closing:
-            depth -= 1
-            if depth == 0:
-                return index
-        index += 1
+        if char == closing and depth == 1:
+            return index
+        depth += _nesting_delta(char, opening, closing)
     return -1
+
+
+def _nesting_delta(char: str, opening: str, closing: str) -> int:
+    """How much one character changes the nesting depth."""
+    return (char == opening) - (char == closing)
 
 
 def _is_keyword(text: str, index: int, word: str) -> bool:
@@ -282,55 +319,92 @@ def _skip_space(text: str, index: int, limit: int) -> int:
     return index
 
 
+def _skip_group(masked: str, index: int, opening: str, closing: str) -> int:
+    """Offset just past the balanced group at ``index``; -1 when unbalanced."""
+    end = _match_pair(masked, index, opening, closing)
+    if end == -1:
+        return -1
+    return _skip_space(masked, end + 1, len(masked))
+
+
+def _skip_optional_group(masked: str, index: int, opening: str, closing: str) -> int:
+    """Offset past a group when one opens at ``index``; ``index`` when none does."""
+    if index >= len(masked) or masked[index] != opening:
+        return index
+    return _skip_group(masked, index, opening, closing)
+
+
 def _parse_decl(masked: str, start: int) -> Unit | None:
     """Parse a top-level ``func`` declaration starting at ``start``."""
-    length = len(masked)
-    index = _skip_space(masked, start + len("func"), length)
-    if index < length and masked[index] == "(":
-        end = _match_pair(masked, index, "(", ")")
-        if end == -1:
-            return None
-        index = _skip_space(masked, end + 1, length)
+    index = _skip_space(masked, start + len("func"), len(masked))
+    index = _skip_optional_group(masked, index, "(", ")")
+    if index < 0:
+        return None
+    signature = _parse_signature(masked, index)
+    if signature is None:
+        return None
+    name, params, params_end = signature
+    body = _find_body(masked, params_end + 1, len(masked))
+    if body is None:
+        return None
+    return Unit(name=name, kind="decl", params=params, body=body)
+
+
+def _parse_signature(masked: str, index: int) -> tuple[str, str, int] | None:
+    """Name, parameter text, and the params' closing offset of a declaration."""
     match = IDENT.match(masked, index)
     if match is None:
         return None
     name = match.group(0)
-    index = _skip_space(masked, match.end(), length)
-    if index < length and masked[index] == "[":
-        end = _match_pair(masked, index, "[", "]")
-        if end == -1:
-            return None
-        index = _skip_space(masked, end + 1, length)
-    if index >= length or masked[index] != "(":
+    index = _skip_space(masked, match.end(), len(masked))
+    index = _skip_optional_group(masked, index, "[", "]")
+    if index < 0:
+        return None
+    if index >= len(masked) or masked[index] != "(":
         return None
     params_end = _match_pair(masked, index, "(", ")")
     if params_end == -1:
         return None
-    params = masked[index:params_end + 1]
-    index = params_end + 1
-    paren_depth = 0
-    bracket_depth = 0
-    body_start = -1
-    while index < length:
-        char = masked[index]
-        if char == "(":
-            paren_depth += 1
-        elif char == ")":
-            paren_depth -= 1
-        elif char == "[":
-            bracket_depth += 1
-        elif char == "]":
-            bracket_depth -= 1
-        elif char == "{" and paren_depth == 0 and bracket_depth == 0:
-            body_start = index
-            break
-        index += 1
+    return name, masked[index:params_end + 1], params_end
+
+
+def _find_body(masked: str, index: int, limit: int) -> tuple[int, int] | None:
+    """Span of the body block that opens between ``index`` and ``limit``."""
+    body_start = _find_brace(masked, index, limit)
     if body_start == -1:
         return None
     body_end = _match_pair(masked, body_start, "{", "}")
     if body_end == -1:
         return None
-    return Unit(name=name, kind="decl", params=params, body=(body_start, body_end))
+    return body_start, body_end
+
+
+def _find_brace(masked: str, index: int, limit: int) -> int:
+    """Offset of the ``{`` that opens outside every paren and bracket group.
+
+    A ``{`` inside a parameter list or a generic constraint belongs to a type,
+    not to the body, so the scan ignores it until both groups close.
+    """
+    parens = 0
+    brackets = 0
+    for cursor in range(index, limit):
+        char = masked[cursor]
+        if char == "(":
+            parens += 1
+        elif char == ")":
+            parens -= 1
+        elif char == "[":
+            brackets += 1
+        elif char == "]":
+            brackets -= 1
+        elif char == "{" and _at_top_level(parens, brackets):
+            return cursor
+    return -1
+
+
+def _at_top_level(parens: int, brackets: int) -> bool:
+    """True when no paren or bracket group is open."""
+    return parens == 0 and brackets == 0
 
 
 def _callee_before(masked: str, position: int) -> str | None:
@@ -340,20 +414,25 @@ def _callee_before(masked: str, position: int) -> str | None:
         index -= 1
     if index < 0 or masked[index] not in "(,":
         return None
-    depth = 0
-    cursor = index
-    while cursor >= 0:
-        if masked[cursor] == ")":
-            depth += 1
-        elif masked[cursor] == "(":
-            if depth == 0:
-                break
-            depth -= 1
-        cursor -= 1
-    if cursor < 0:
+    opening = _open_paren_of(masked, index)
+    if opening == -1:
         return None
-    match = re.search(r"([A-Za-z_]\w*)\s*$", masked[max(0, cursor - 120):cursor])
+    match = re.search(r"([A-Za-z_]\w*)\s*$", masked[max(0, opening - 120):opening])
     return match.group(1) if match else None
+
+
+def _open_paren_of(masked: str, index: int) -> int:
+    """Offset of the ``(`` that opens the argument list closed at ``index``."""
+    depth = 0
+    for cursor in range(index, -1, -1):
+        char = masked[cursor]
+        if char == ")":
+            depth += 1
+        elif char == "(" and depth == 0:
+            return cursor
+        elif char == "(":
+            depth -= 1
+    return -1
 
 
 def _find_literals(masked: str, body: tuple[int, int]) -> list[Unit]:
@@ -361,40 +440,35 @@ def _find_literals(masked: str, body: tuple[int, int]) -> list[Unit]:
     units: list[Unit] = []
     index = body[0] + 1
     while index < body[1]:
-        if _is_keyword(masked, index, "func"):
-            cursor = _skip_space(masked, index + len("func"), body[1])
-            if cursor < body[1] and masked[cursor] == "(":
-                params_end = _match_pair(masked, cursor, "(", ")")
-                if params_end != -1:
-                    tail = params_end + 1
-                    paren_depth = 0
-                    body_start = -1
-                    while tail < body[1]:
-                        char = masked[tail]
-                        if char == "(":
-                            paren_depth += 1
-                        elif char == ")":
-                            paren_depth -= 1
-                        elif char == "{" and paren_depth == 0:
-                            body_start = tail
-                            break
-                        tail += 1
-                    if body_start != -1:
-                        body_end = _match_pair(masked, body_start, "{", "}")
-                        if body_end != -1:
-                            units.append(
-                                Unit(
-                                    name=None,
-                                    kind="literal",
-                                    params=masked[cursor:params_end + 1],
-                                    body=(body_start, body_end),
-                                    callee=_callee_before(masked, index),
-                                )
-                            )
-                            index = body_end + 1
-                            continue
-        index += 1
+        unit = _next_literal(masked, index, body[1])
+        if unit is None:
+            index += 1
+            continue
+        units.append(unit)
+        index = unit.body[1] + 1
     return units
+
+
+def _next_literal(masked: str, index: int, limit: int) -> Unit | None:
+    """The func literal whose ``func`` keyword sits at ``index``, if it has a body."""
+    if not _is_keyword(masked, index, "func"):
+        return None
+    cursor = _skip_space(masked, index + len("func"), limit)
+    if cursor >= limit or masked[cursor] != "(":
+        return None
+    params_end = _match_pair(masked, cursor, "(", ")")
+    if params_end == -1:
+        return None
+    body = _find_body(masked, params_end + 1, limit)
+    if body is None:
+        return None
+    return Unit(
+        name=None,
+        kind="literal",
+        params=masked[cursor:params_end + 1],
+        body=body,
+        callee=_callee_before(masked, index),
+    )
 
 
 def _attach_children(unit: Unit, masked: str) -> None:
@@ -448,8 +522,10 @@ def _unit_problems(text: str, exempt: bool) -> list[str]:
     problems: list[str] = []
     if GUC_WRITE.search(text) and not pinned:
         problems.append("writes app.current_org_id without pinning a tenant role")
+    if pinned or exempt:
+        return problems
     reads = TENANT_READ.findall(text)
-    if reads and not pinned and not exempt:
+    if reads:
         tables = ", ".join(f"ibex_core.{name}" for name in dict.fromkeys(reads))
         problems.append(f"reads {tables} without pinning a tenant role")
     return problems
@@ -467,14 +543,180 @@ def _declarations(masked: str) -> list[Unit]:
             depth += 1
         elif char == "}":
             depth -= 1
-        elif depth == 0 and _is_keyword(masked, index, "func"):
-            unit = _parse_decl(masked, index)
-            if unit is not None:
-                units.append(unit)
-                index = unit.body[1] + 1
-                continue
+        elif _starts_decl(masked, index, depth):
+            index = _collect_decl(masked, index, units)
+            continue
         index += 1
     return units
+
+
+def _starts_decl(masked: str, index: int, depth: int) -> bool:
+    """True when a top-level ``func`` keyword starts at ``index``."""
+    if depth != 0:
+        return False
+    return _is_keyword(masked, index, "func")
+
+
+def _collect_decl(masked: str, index: int, units: list[Unit]) -> int:
+    """Append the declaration at ``index``; return the offset just past it."""
+    unit = _parse_decl(masked, index)
+    if unit is None:
+        return index + 1
+    units.append(unit)
+    return unit.body[1] + 1
+
+
+@dataclass
+class _Scan:
+    """One file's text and units, plus the facts an exemption decision needs."""
+
+    path: str
+    source: str
+    nocomment: str
+    roots: list[Unit]
+    allowed: set[str]
+    pinned: dict[int, bool]
+    callers: dict[str, list[Unit]]
+    trusted: dict[int, bool] = field(default_factory=dict)
+    visiting: set[int] = field(default_factory=set)
+
+    @classmethod
+    def load(cls, path: str) -> "_Scan":
+        """Read one Go file and collect the facts a scan of it needs."""
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+        masked, nocomment = lex(source)
+        roots = _declarations(masked)
+        for root in roots:
+            _attach_children(root, masked)
+        units = _flatten(roots)
+        return cls(
+            path=path,
+            source=source,
+            nocomment=nocomment,
+            roots=roots,
+            allowed={entry.function for entry in ALLOWED if entry.file == path},
+            pinned=_pinned_units(nocomment, units),
+            callers=_caller_graph(masked, units, _decl_names(units)),
+        )
+
+    def violations(self) -> list[str]:
+        """Every violation in the file, in the order the guard reports them."""
+        messages: list[str] = []
+        for unit in _scan_order(self.roots, self.allowed):
+            messages.extend(self._describe(unit))
+        return messages
+
+    def _describe(self, unit: Unit) -> list[str]:
+        """The violation messages for one unit, in the guard's report format."""
+        text = _own_text(self.nocomment, unit)
+        prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
+        problems = _unit_problems(text, self.exempt(unit))
+        return [f"{prefix} {problem}" for problem in problems]
+
+    def exempt(self, unit: Unit) -> bool:
+        """True when the unit needs no pin of its own (an assumed caller pins)."""
+        if _is_allowlisted(unit, self.allowed):
+            return True
+        if not _shape_exempt(unit):
+            return False
+        if unit.kind == "literal":
+            return True
+        return self._trusted_by_callers(unit)
+
+    def _trusted_by_callers(self, unit: Unit) -> bool:
+        """Memoized caller-graph check; a cycle in that graph is not trusted."""
+        key = id(unit)
+        if key in self.trusted:
+            return self.trusted[key]
+        if key in self.visiting:
+            return False
+        self.visiting.add(key)
+        trusted = self._all_callers_trusted(unit)
+        self.visiting.discard(key)
+        self.trusted[key] = trusted
+        return trusted
+
+    def _all_callers_trusted(self, unit: Unit) -> bool:
+        """True when every in-file caller is itself pinned or exempt."""
+        callers = self.callers.get(unit.name or "", [])
+        return all(self._caller_trusted(caller, unit) for caller in callers)
+
+    def _caller_trusted(self, caller: Unit, unit: Unit) -> bool:
+        """True when ``caller`` pins the transaction before calling ``unit``."""
+        if caller is unit:
+            return True
+        return self.pinned[id(caller)] or self.exempt(caller)
+
+
+def _is_allowlisted(unit: Unit, allowed: set[str]) -> bool:
+    """True when the unit is one of the file's hand-asserted exceptions."""
+    return unit.name is not None and unit.name in allowed
+
+
+def _shape_exempt(unit: Unit) -> bool:
+    """True when the unit's shape, not its body, is what exempts it."""
+    if unit.kind == "literal":
+        return unit.callee in PINNING_HELPERS
+    if unit.name is None:
+        return False
+    return not unit.name[0].isupper() and "*sql.Tx" in unit.params
+
+
+def _flatten(roots: list[Unit]) -> list[Unit]:
+    """Every unit, parents before their children."""
+    units: list[Unit] = []
+    for root in roots:
+        units.append(root)
+        units.extend(_flatten(root.children))
+    return units
+
+
+def _decl_names(units: list[Unit]) -> set[str]:
+    """Names of the declared functions among ``units``."""
+    return {unit.name for unit in units if unit.kind == "decl" and unit.name}
+
+
+def _caller_graph(
+    masked: str, units: list[Unit], decl_names: set[str]
+) -> dict[str, list[Unit]]:
+    """In-file caller graph: declaration name -> the units that call it."""
+    callers: dict[str, list[Unit]] = {name: [] for name in decl_names}
+    for unit in units:
+        text = _own_masked(masked, unit)
+        for name in _called_names(text, decl_names, unit.name):
+            callers[name].append(unit)
+    return callers
+
+
+def _called_names(text: str, decl_names: set[str], own_name: str | None) -> list[str]:
+    """Declaration names called in ``text``, excluding the unit's own name."""
+    return [
+        name
+        for name in decl_names
+        if name != own_name and re.search(rf"\b{re.escape(name)}\s*\(", text)
+    ]
+
+
+def _pinned_units(nocomment: str, units: list[Unit]) -> dict[int, bool]:
+    """Whether each unit's own text (nested literals removed) pins the role."""
+    return {id(unit): _pinned(_own_text(nocomment, unit)) for unit in units}
+
+
+def _scan_order(roots: list[Unit], allowed: set[str]) -> list[Unit]:
+    """Units in report order: a depth-first walk that skips allowlisted roots."""
+    stack = [root for root in roots if root.name not in allowed]
+    order: list[Unit] = []
+    while stack:
+        unit = stack.pop()
+        order.append(unit)
+        stack.extend(unit.children)
+    return order
+
+
+def _label(unit: Unit) -> str:
+    """The function name, or the placeholder a func literal is reported under."""
+    return unit.name if unit.name is not None else "<func literal>"
 
 
 def tenant_pin_violations(path: str) -> list[str]:
@@ -484,82 +726,7 @@ def tenant_pin_violations(path: str) -> list[str]:
     file is still scanned. An unexported ``*sql.Tx`` helper is exempt only when
     every caller visible in this file is pinned or exempt.
     """
-    with open(path, encoding="utf-8") as handle:
-        source = handle.read()
-    masked, nocomment = lex(source)
-    roots = _declarations(masked)
-    for root in roots:
-        _attach_children(root, masked)
-
-    units: list[Unit] = []
-
-    def _collect(unit: Unit) -> None:
-        units.append(unit)
-        for child in unit.children:
-            _collect(child)
-
-    for root in roots:
-        _collect(root)
-
-    pinned_by_id = {id(unit): _pinned(_own_text(nocomment, unit)) for unit in units}
-    allowed = {entry.function for entry in ALLOWED if entry.file == path}
-
-    decl_names = {unit.name for unit in units if unit.kind == "decl" and unit.name}
-    callers: dict[str, list[Unit]] = {name: [] for name in decl_names}
-    for unit in units:
-        text = _own_masked(masked, unit)
-        for name in decl_names:
-            if name == unit.name:
-                continue
-            if re.search(rf"\b{re.escape(name)}\s*\(", text):
-                callers[name].append(unit)
-
-    trusted_cache: dict[int, bool] = {}
-    visiting: set[int] = set()
-
-    def _shape_exempt(unit: Unit) -> bool:
-        if unit.kind == "literal":
-            return unit.callee in PINNING_HELPERS
-        if unit.name is None:
-            return False
-        return not unit.name[0].isupper() and "*sql.Tx" in unit.params
-
-    def _exempt(unit: Unit) -> bool:
-        if unit.name is not None and unit.name in allowed:
-            return True
-        if not _shape_exempt(unit):
-            return False
-        if unit.kind == "literal":
-            return True
-        key = id(unit)
-        if key in trusted_cache:
-            return trusted_cache[key]
-        if key in visiting:
-            return False
-        visiting.add(key)
-        trusted = True
-        for caller in callers.get(unit.name, []):
-            if caller is unit:
-                continue
-            if pinned_by_id[id(caller)] or _exempt(caller):
-                continue
-            trusted = False
-            break
-        visiting.discard(key)
-        trusted_cache[key] = trusted
-        return trusted
-
-    violations: list[str] = []
-    stack = [root for root in roots if root.name not in allowed]
-    while stack:
-        unit = stack.pop()
-        stack.extend(unit.children)
-        text = _own_text(nocomment, unit)
-        for problem in _unit_problems(text, _exempt(unit)):
-            label = unit.name if unit.name is not None else "<func literal>"
-            line = _line_of(source, unit.body[0])
-            violations.append(f"{path}:{line}: {label} {problem}")
-    return violations
+    return _Scan.load(path).violations()
 
 
 def tracked_go_files() -> list[str]:
@@ -617,25 +784,38 @@ def sets_org_guc_without_pin(path: str) -> bool:
     return bool(GUC_WRITE.search(body)) and not ROLE_PIN.search(body)
 
 
-def main() -> int:
+def _go_violations() -> list[str]:
+    """Violations from every tracked Go file the rule applies to."""
     violations: list[str] = []
     for path in tracked_go_files():
+        if not is_skipped(path):
+            violations.extend(tenant_pin_violations(path))
+    return violations
+
+
+def _python_violations() -> list[str]:
+    """Violations from the legacy file-scope rule that Python files still use."""
+    violations: list[str] = []
+    for path in tracked_guc_python_files():
         if is_skipped(path):
             continue
-        violations.extend(tenant_pin_violations(path))
-    for path in tracked_guc_python_files():
-        if not is_skipped(path) and sets_org_guc_without_pin(path):
+        if sets_org_guc_without_pin(path):
             violations.append(
                 f"{path}: writes app.current_org_id without pinning a tenant role"
             )
+    return violations
 
-    if not violations:
-        print(
-            "check-tenant-pin: scanned Go functions pin the role, or are exempt by the "
-            "documented heuristic (same-file and syntactic; see known limits)"
-        )
-        return 0
 
+def _report_clean() -> None:
+    """Print the success message the guard has always printed."""
+    print(
+        "check-tenant-pin: scanned Go functions pin the role, or are exempt by the "
+        "documented heuristic (same-file and syntactic; see known limits)"
+    )
+
+
+def _report_violations(violations: list[str]) -> None:
+    """Print every violation and the fix, to stderr."""
     print(
         "check-tenant-pin: these functions reach tenant data without pinning a "
         "tenant role:",
@@ -651,6 +831,14 @@ def main() -> int:
         "function, the ibex_core object it relies on, and a date.",
         file=sys.stderr,
     )
+
+
+def main() -> int:
+    violations = _go_violations() + _python_violations()
+    if not violations:
+        _report_clean()
+        return 0
+    _report_violations(violations)
     return 1
 
 
