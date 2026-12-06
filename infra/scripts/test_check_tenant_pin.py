@@ -19,6 +19,12 @@ The review that followed found four ways the rewrite still over-claimed:
 
 Each fixture writes a scratch git checkout and runs the real script against it,
 because the script's only interface is ``git`` in the current directory.
+
+The S08 review follow-up also pins the parser shapes that used to slip through:
+an INSERT with a column list, a shared SQL/GUC const, an inline ``interface{}``
+or ``struct{}`` result type, a declared function type, a package-level func
+literal, ``*sql.TxOptions``, an allowlisted root's nested literal, and a raw
+string import path.
 """
 
 from __future__ import annotations
@@ -36,6 +42,26 @@ SCRIPT = Path(__file__).resolve().with_name("check-tenant-pin.py")
 REPO = Path(__file__).resolve().parents[2]
 MIGRATIONS = REPO / "infra" / "migrations" / "postgres"
 FIXTURE = "tenant_fixture.go"
+
+GO_PACKAGE = """
+    package fixture
+"""
+SQL_IMPORTS = """
+    import (
+        "context"
+        "database/sql"
+    )
+"""
+TENANT_IMPORTS = """
+    import (
+        "context"
+        "database/sql"
+
+        "github.com/Rick1330/ibex-harness/packages/pgtenant"
+        "github.com/google/uuid"
+    )
+"""
+
 
 
 def run_guard(body: str) -> subprocess.CompletedProcess[str]:
@@ -79,6 +105,33 @@ def report(result: subprocess.CompletedProcess[str]) -> str:
     )
 
 
+IMPORT_PATH = "github.com/Rick1330/ibex-harness/packages/privacyaudit"
+IMPORT_FORMS = (f'"{IMPORT_PATH}"', f"`{IMPORT_PATH}`")
+
+
+def service_import_offenders(repo: Path) -> list[str]:
+    """Tracked Go files that import the package in either Go string form.
+
+    Go accepts a raw (backtick) import path as well as an interpreted one, so a
+    scan for the quoted literal alone can miss the very import it exists to
+    catch. ``git grep`` returns 1 when there is no match, which is not an error.
+    """
+    offenders: set[str] = set()
+    for literal in IMPORT_FORMS:
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        result = subprocess.run(  # nosec B603 B607 - fixed argv (git + literal), no shell, no user input
+            ["git", "grep", "-l", "-F", literal, "--", "*.go"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError(f"git grep failed: {result.stderr.strip()}")
+        offenders.update(line for line in result.stdout.splitlines() if line)
+    return sorted(offenders)
+
+
 def load_guard():
     """Import the hyphenated script as a module so ALLOWED can be inspected."""
     spec = importlib.util.spec_from_file_location("check_tenant_pin", SCRIPT)
@@ -90,21 +143,14 @@ def load_guard():
     return module
 
 
+# Fixture bodies, keyed by the rule they exercise. One module-level mapping keeps
+# the test module cohesive: every test reads the same data member.
+FIXTURES: dict[str, str] = {
 # The requested shape: one function delegates to pgtenant.PinOrg, a sibling
 # reads a tenant table with no role pin and no GUC. Under the old guard the file
 # did not even reach the candidate filter (no set_config literal); once it did,
 # PinOrg exempted the whole file.
-PGTENANT_PIN_AND_UNPINNED_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-
-        "github.com/Rick1330/ibex-harness/packages/pgtenant"
-        "github.com/google/uuid"
-    )
-
+    "PGTENANT_PIN_AND_UNPINNED_READ": GO_PACKAGE + TENANT_IMPORTS + """
     func pinOne(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
         return pgtenant.PinOrg(ctx, tx, orgID)
     }
@@ -114,19 +160,12 @@ PGTENANT_PIN_AND_UNPINNED_READ = """
             `SELECT id FROM ibex_core.directives WHERE org_id = $1`, uuid.Nil)
         return err
     }
-"""
+""",
 
 # The pure whole-file exemption: the file is a candidate (it writes the GUC)
 # and it contains a role pin, so the old guard never inspected the second
 # function.
-DIRECT_PIN_AND_UNPINNED_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "DIRECT_PIN_AND_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
     func pinOne(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err
@@ -139,17 +178,10 @@ DIRECT_PIN_AND_UNPINNED_READ = """
         _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.directives LIMIT 1`)
         return err
     }
-"""
+""",
 
 # Control: the only function pins both parts and reads nothing.
-PIN_ONLY = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "PIN_ONLY": GO_PACKAGE + SQL_IMPORTS + """
     func pinOnly(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err
@@ -157,20 +189,10 @@ PIN_ONLY = """
         _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgID)
         return err
     }
-"""
+""",
 
 # Control: pgtenant.PinOrg and the tenant read are in the same function.
-PIN_THEN_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-
-        "github.com/Rick1330/ibex-harness/packages/pgtenant"
-        "github.com/google/uuid"
-    )
-
+    "PIN_THEN_READ": GO_PACKAGE + TENANT_IMPORTS + """
     func pinnedRead(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
         if err := pgtenant.PinOrg(ctx, tx, orgID); err != nil {
             return err
@@ -178,119 +200,135 @@ PIN_THEN_READ = """
         _, err := tx.ExecContext(ctx, `SELECT id FROM ibex_core.directives LIMIT 1`)
         return err
     }
-"""
+""",
 
 # Control that keeps the current rule honest: a GUC write with no pin is the
 # defect the guard already catches, so the scratch harness is proven live.
-GUC_WITHOUT_PIN = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "GUC_WITHOUT_PIN": GO_PACKAGE + SQL_IMPORTS + """
     func unpinned(ctx context.Context, tx *sql.Tx, orgID string) error {
         _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgID)
         return err
     }
-"""
+""",
 
 # The heuristic's positive control: unexported and fed a transaction by the
 # caller, so the guard assumes the caller pinned it and stays quiet.
-UNEXPORTED_TX_HELPER_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "UNEXPORTED_TX_HELPER_READ": GO_PACKAGE + SQL_IMPORTS + """
     func readAgents(ctx context.Context, tx *sql.Tx) error {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-"""
+""",
+
+# The `settle` helper is in the body-verified pinning set, so a func literal
+# passed to it is assumed to run after the pin and is exempt.
+    "SETTLE_PINNED_LITERAL": GO_PACKAGE + TENANT_IMPORTS + """
+    func readViaSettle(ctx context.Context, db *sql.DB, orgID uuid.UUID) error {
+        return settle(ctx, db, orgID, func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+""",
+
+# `settle` is trusted only as the callee of a func literal. A named function
+# that happens to be called `settle` is still scanned, so its own unpinned read
+# is a violation.
+    "SETTLE_NAMED_FUNCTION_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    func settle(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+""",
+
+# A literal passed to a helper whose name merely resembles `settle` is not
+# exempt: the match is the exact callee name.
+    "SETTLE_LOOKALIKE_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    func readViaSettleAsync(ctx context.Context, db *sql.DB) error {
+        return settleAsync(ctx, db, func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+""",
+
+# The struct-carrying-tx positive control: an unexported method on a same-file
+# struct whose body actually uses the embedded transaction is exempt.
+    "STRUCT_TX_FIELD_READ": GO_PACKAGE + SQL_IMPORTS + """
+    type txStore struct {
+        tx *sql.Tx
+    }
+
+    func (s *txStore) readAgents(ctx context.Context) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+""",
+
+# The struct-carrying-tx negative control: carrying the *sql.Tx field is not
+# enough. `readFresh` ignores it and opens a new, unpinned transaction, so it
+# must be scanned and reported.
+    "STRUCT_IGNORES_TX_READ_FRESH": GO_PACKAGE + SQL_IMPORTS + """
+    type freshStore struct {
+        tx *sql.Tx
+        db *sql.DB
+    }
+
+    func (s *freshStore) readFresh(ctx context.Context) error {
+        tx, err := s.db.BeginTx(ctx, nil)
+        if err != nil {
+            return err
+        }
+        defer func() { _ = tx.Rollback() }()
+        _, err = tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+""",
 
 # The heuristic is narrow: exported code that merely happens to take a
 # transaction is still an entry point someone can call with an unpinned tx.
-EXPORTED_TX_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "EXPORTED_TX_READ": GO_PACKAGE + SQL_IMPORTS + """
     func ReadAgents(ctx context.Context, tx *sql.Tx) error {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-"""
+""",
 
 # A definer call is not a table read: the reference is followed by ``(``.
-DEFINER_CALL_ONLY = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "DEFINER_CALL_ONLY": GO_PACKAGE + SQL_IMPORTS + """
     func readToken(ctx context.Context, db *sql.DB) error {
         _, err := db.QueryContext(ctx,
             `SELECT * FROM ibex_core.auth_find_token_by_prefix($1)`, "ibex_pat")
         return err
     }
-"""
+""",
 
 # withReaderTx does NOT pin (services/auth/internal/repository/tenant.go:44-50),
 # so a tenant read inside a literal passed to it is still an unpinned read.
-WITH_READER_TX_READS_AGENTS = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "WITH_READER_TX_READS_AGENTS": GO_PACKAGE + SQL_IMPORTS + """
     func readViaReader(ctx context.Context, db *sql.DB) error {
         return withReaderTx(ctx, db, func(tx *sql.Tx) error {
             _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
             return err
         })
     }
-"""
+""",
 
 # withTenant DOES pin (role and GUC, in order) before invoking the literal, so
 # the same read behind it is exempt.
-WITH_TENANT_READS_AGENTS = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "WITH_TENANT_READS_AGENTS": GO_PACKAGE + SQL_IMPORTS + """
     func readViaTenant(ctx context.Context, db *sql.DB, orgID string) error {
         return withTenant(ctx, db, orgID, func(tx *sql.Tx) error {
             _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
             return err
         })
     }
-"""
+""",
 
 # Exported -> lowercase delegation: the exported entry point takes an unpinned
 # transaction and hands it to a helper that reads. The helper must not inherit
 # the unexported-helper exemption when the only caller does not pin.
-EXPORTED_DELEGATES_TO_LOWERCASE = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "EXPORTED_DELEGATES_TO_LOWERCASE": GO_PACKAGE + SQL_IMPORTS + """
     func GetAgents(ctx context.Context, tx *sql.Tx) error {
         return getAgents(ctx, tx)
     }
@@ -299,18 +337,11 @@ EXPORTED_DELEGATES_TO_LOWERCASE = """
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-"""
+""",
 
 # Only ibex_app enforces RLS. ibex_service is a full bypass, so a SET LOCAL
 # ROLE for it is not a tenant pin.
-SERVICE_ROLE_PIN_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "SERVICE_ROLE_PIN_READ": GO_PACKAGE + SQL_IMPORTS + """
     func readAsService(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_service`); err != nil {
             return err
@@ -321,17 +352,10 @@ SERVICE_ROLE_PIN_READ = """
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-"""
+""",
 
 # Control for the role pin: ibex_app plus the GUC is a real pin.
-APP_ROLE_PIN_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-    )
-
+    "APP_ROLE_PIN_READ": GO_PACKAGE + SQL_IMPORTS + """
     func readAsApp(ctx context.Context, tx *sql.Tx, orgID string) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err
@@ -342,7 +366,7 @@ APP_ROLE_PIN_READ = """
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-"""
+""",
 
 # KNOWN LIMITATION: the guard is not order-sensitive. A pin written *after* the
 # tenant read still passes, because any pin text in the function body satisfies
@@ -351,17 +375,7 @@ APP_ROLE_PIN_READ = """
 # Exported, and its transaction is opened from a *sql.DB argument rather than
 # received as a *sql.Tx parameter, so the unexported-*sql.Tx helper exemption
 # cannot be the reason it passes: stray pin text is.
-PIN_AFTER_READ = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-
-        "github.com/Rick1330/ibex-harness/packages/pgtenant"
-        "github.com/google/uuid"
-    )
-
+    "PIN_AFTER_READ": GO_PACKAGE + TENANT_IMPORTS + """
     func ReadAgentsThenPin(ctx context.Context, db *sql.DB, orgID uuid.UUID) error {
         if _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); err != nil {
             return err
@@ -373,7 +387,7 @@ PIN_AFTER_READ = """
         defer func() { _ = tx.Rollback() }()
         return pgtenant.PinOrg(ctx, tx, orgID)
     }
-"""
+""",
 
 # KNOWN LIMITATION: the guard is not path-sensitive. A pin on only one branch of
 # a conditional still passes, even though the read runs unpinned when that
@@ -382,17 +396,7 @@ PIN_AFTER_READ = """
 # Exported, and its transaction is opened from a *sql.DB argument rather than
 # received as a *sql.Tx parameter, so the unexported-*sql.Tx helper exemption
 # cannot be the reason it passes: the branch-local pin text is.
-CONDITIONAL_PIN = """
-    package fixture
-
-    import (
-        "context"
-        "database/sql"
-
-        "github.com/Rick1330/ibex-harness/packages/pgtenant"
-        "github.com/google/uuid"
-    )
-
+    "CONDITIONAL_PIN": GO_PACKAGE + TENANT_IMPORTS + """
     func MaybePinnedReadAgents(
         ctx context.Context, db *sql.DB, orgID uuid.UUID, pin bool,
     ) error {
@@ -409,135 +413,242 @@ CONDITIONAL_PIN = """
         _, err = tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
-"""
+""",
+
+
+
+# Finding 1: a column list follows the table name in an INSERT, so the name is
+# not a function call. The table is still a tenant write.
+    "INSERT_WITH_COLUMN_LIST_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    func InsertAgent(ctx context.Context, db *sql.DB, id, orgID string) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO ibex_core.agents (id, org_id) VALUES ($1, $2)`, id, orgID)
+        return err
+    }
+""",
+
+# Control for finding 1: the same INSERT behind a real pin passes.
+    "INSERT_WITH_COLUMN_LIST_PINNED": GO_PACKAGE + TENANT_IMPORTS + """
+    func InsertAgent(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, id string) error {
+        if err := pgtenant.PinOrg(ctx, tx, orgID); err != nil {
+            return err
+        }
+        _, err := tx.ExecContext(ctx,
+            `INSERT INTO ibex_core.agents (id, org_id) VALUES ($1, $2)`, id, orgID)
+        return err
+    }
+""",
+
+# Finding 2: the SQL lives in a package-level const, so the call argument is a
+# bare identifier and the tenant read is invisible to a literal-only scan.
+    "SHARED_SQL_CONST_READ_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    const selectAgents = `SELECT id FROM ibex_core.agents`
+
+    func ReadAllAgents(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, selectAgents)
+        return err
+    }
+""",
+
+# Finding 3: the GUC write lives in a const too, so the same resolution has to
+# keep the "GUC without a pin" rule alive.
+    "SHARED_GUC_CONST_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    const setOrgSQL = "SELECT set_config('app.current_org_id', $1, true)"
+
+    func SetOrgUnpinned(ctx context.Context, tx *sql.Tx, orgID string) error {
+        _, err := tx.ExecContext(ctx, setOrgSQL, orgID)
+        return err
+    }
+""",
+
+# Finding 5: the result type is an inline interface, whose braces must not be
+# mistaken for the function body.
+    "INLINE_INTERFACE_RESULT_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    func LoadAgents(ctx context.Context, db *sql.DB) interface{} {
+        rows, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        if err != nil {
+            return err
+        }
+        defer rows.Close()
+        return rows
+    }
+""",
+
+# Finding 5, struct form: an inline struct result type has the same shape.
+    "INLINE_STRUCT_RESULT_UNPINNED": GO_PACKAGE + SQL_IMPORTS + """
+    func LoadAgentRows(ctx context.Context, db *sql.DB) struct{ Rows *sql.Rows } {
+        rows, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        if err != nil {
+            return struct{ Rows *sql.Rows }{}
+        }
+        return struct{ Rows *sql.Rows }{Rows: rows}
+    }
+""",
+
+# Finding 6: ``var hook func()`` declares a function type, not a literal. The
+# if-block that follows must stay with the real function, not become a body.
+    "DECLARED_FUNC_TYPE_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
+    func ReadWithHook(ctx context.Context, db *sql.DB) error {
+        var hook func()
+        if true {
+            _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }
+        _ = hook
+        return nil
+    }
+""",
+
+# Finding 7: a package-level func literal is executable code with no named
+# declaration, so it must be scanned as a unit of its own.
+    "PACKAGE_LITERAL_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
+    var SetOrg = func(ctx context.Context, tx *sql.Tx) error {
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+""",
+
+# Finding 8: ``*sql.TxOptions`` starts with ``*sql.Tx`` but is not a
+# transaction, so it must not trigger the unexported-helper exemption.
+    "TX_OPTIONS_LOOKALIKE_UNPINNED_READ": GO_PACKAGE + SQL_IMPORTS + """
+    func readAgentsWithOpts(ctx context.Context, db *sql.DB, opts *sql.TxOptions) error {
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+""",
+}
 
 
 class TenantPinGuardTests(unittest.TestCase):
     def test_pgtenant_pin_in_one_function_does_not_exempt_an_unpinned_read(self) -> None:
-        result = run_guard(PGTENANT_PIN_AND_UNPINNED_READ)
-        self.assertEqual(
-            result.returncode,
-            1,
-            "S08: a pgtenant.PinOrg call in one function must not cover a sibling "
-            "function that reads a tenant table with no pin.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["PGTENANT_PIN_AND_UNPINNED_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertIn(FIXTURE, result.stderr)
 
     def test_direct_pin_in_one_function_does_not_exempt_an_unpinned_read(self) -> None:
-        result = run_guard(DIRECT_PIN_AND_UNPINNED_READ)
-        self.assertEqual(
-            result.returncode,
-            1,
-            "S08: one SET LOCAL ROLE + set_config pair must not exempt the rest of "
-            "the file; the sibling read has neither.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["DIRECT_PIN_AND_UNPINNED_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertIn(FIXTURE, result.stderr)
 
     def test_a_file_whose_only_function_pins_correctly_passes(self) -> None:
-        result = run_guard(PIN_ONLY)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "a file whose only function pins both the role and the GUC must pass.\n"
-            + report(result),
-        )
+        result = run_guard(FIXTURES["PIN_ONLY"])
+        self.assertEqual(result.returncode, 0, report(result))
 
     def test_pin_and_read_in_the_same_function_pass(self) -> None:
-        result = run_guard(PIN_THEN_READ)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "a tenant read behind pgtenant.PinOrg in the same function must pass.\n"
-            + report(result),
-        )
+        result = run_guard(FIXTURES["PIN_THEN_READ"])
+        self.assertEqual(result.returncode, 0, report(result))
 
     def test_a_guc_write_without_any_pin_is_still_flagged(self) -> None:
-        result = run_guard(GUC_WITHOUT_PIN)
-        self.assertEqual(
-            result.returncode,
-            1,
-            "the existing rule (GUC write with no role pin) must still fail; this "
-            "proves the scratch checkout reaches the guard.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["GUC_WITHOUT_PIN"])
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertIn(FIXTURE, result.stderr)
 
     def test_an_unexported_helper_taking_a_tx_is_exempt(self) -> None:
-        result = run_guard(UNEXPORTED_TX_HELPER_READ)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "the heuristic's positive control: an unexported helper taking "
-            "*sql.Tx is assumed to have been handed a pinned transaction.\n"
-            + report(result),
-        )
+        result = run_guard(FIXTURES["UNEXPORTED_TX_HELPER_READ"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_literal_passed_to_settle_is_exempt(self) -> None:
+        result = run_guard(FIXTURES["SETTLE_PINNED_LITERAL"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_settle_name_does_not_exempt_an_unpinned_named_function(self) -> None:
+        result = run_guard(FIXTURES["SETTLE_NAMED_FUNCTION_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("settle", result.stderr)
+
+    def test_a_literal_passed_to_a_settle_lookalike_is_not_exempt(self) -> None:
+        result = run_guard(FIXTURES["SETTLE_LOOKALIKE_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("<func literal>", result.stderr)
+
+    def test_a_struct_method_that_uses_its_tx_is_exempt(self) -> None:
+        result = run_guard(FIXTURES["STRUCT_TX_FIELD_READ"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_struct_method_that_ignores_its_tx_and_opens_a_fresh_one_is_flagged(self) -> None:
+        result = run_guard(FIXTURES["STRUCT_IGNORES_TX_READ_FRESH"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("readFresh", result.stderr)
 
     def test_an_exported_function_taking_a_tx_is_not_exempt(self) -> None:
-        result = run_guard(EXPORTED_TX_READ)
-        self.assertEqual(
-            result.returncode,
-            1,
-            "the heuristic must stay narrow: an exported function taking *sql.Tx "
-            "is an entry point and cannot rely on the caller's pin.\n"
-            + report(result),
-        )
+        result = run_guard(FIXTURES["EXPORTED_TX_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertIn(FIXTURE, result.stderr)
 
     def test_a_definer_call_is_not_a_table_read(self) -> None:
-        result = run_guard(DEFINER_CALL_ONLY)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "ibex_core.auth_find_token_by_prefix(...) is a function call, not a "
-            "table reference.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["DEFINER_CALL_ONLY"])
+        self.assertEqual(result.returncode, 0, report(result))
 
     def test_a_literal_passed_to_with_reader_tx_is_not_exempt(self) -> None:
-        result = run_guard(WITH_READER_TX_READS_AGENTS)
-        self.assertEqual(
-            result.returncode,
-            1,
-            "withReaderTx does not pin; a tenant read inside its literal must "
-            "fail.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["WITH_READER_TX_READS_AGENTS"])
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertIn(FIXTURE, result.stderr)
 
     def test_a_literal_passed_to_with_tenant_is_exempt(self) -> None:
-        result = run_guard(WITH_TENANT_READS_AGENTS)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "withTenant pins role and GUC before invoking the literal, so the "
-            "same read behind it must pass.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["WITH_TENANT_READS_AGENTS"])
+        self.assertEqual(result.returncode, 0, report(result))
 
     def test_exported_delegation_to_a_lowercase_helper_is_not_exempt(self) -> None:
-        result = run_guard(EXPORTED_DELEGATES_TO_LOWERCASE)
-        self.assertEqual(
-            result.returncode,
-            1,
-            "an exported function that hands an unpinned tx to a lowercase helper "
-            "must not inherit the unexported-helper exemption.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["EXPORTED_DELEGATES_TO_LOWERCASE"])
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertIn("getAgents", result.stderr)
 
     def test_only_ibex_app_counts_as_a_role_pin(self) -> None:
-        result = run_guard(SERVICE_ROLE_PIN_READ)
-        self.assertEqual(
-            result.returncode,
-            1,
-            "SET LOCAL ROLE ibex_service is a full RLS bypass, not a tenant pin.\n"
-            + report(result),
-        )
+        result = run_guard(FIXTURES["SERVICE_ROLE_PIN_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
         self.assertIn(FIXTURE, result.stderr)
 
     def test_ibex_app_with_the_guc_is_a_real_pin(self) -> None:
-        result = run_guard(APP_ROLE_PIN_READ)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "SET LOCAL ROLE ibex_app plus the GUC is the pin the guard requires.\n"
-            + report(result),
-        )
+        result = run_guard(FIXTURES["APP_ROLE_PIN_READ"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+
+
+    def test_an_insert_with_a_column_list_is_a_tenant_write(self) -> None:
+        result = run_guard(FIXTURES["INSERT_WITH_COLUMN_LIST_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn(FIXTURE, result.stderr)
+        self.assertIn("reads or writes ibex_core.agents", result.stderr)
+
+    def test_an_insert_with_a_column_list_behind_a_pin_passes(self) -> None:
+        result = run_guard(FIXTURES["INSERT_WITH_COLUMN_LIST_PINNED"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_shared_sql_const_is_scanned(self) -> None:
+        result = run_guard(FIXTURES["SHARED_SQL_CONST_READ_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadAllAgents", result.stderr)
+
+    def test_a_shared_guc_const_is_still_a_guc_write(self) -> None:
+        result = run_guard(FIXTURES["SHARED_GUC_CONST_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("SetOrgUnpinned", result.stderr)
+
+    def test_an_inline_interface_result_does_not_hide_the_body(self) -> None:
+        result = run_guard(FIXTURES["INLINE_INTERFACE_RESULT_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("LoadAgents", result.stderr)
+
+    def test_an_inline_struct_result_does_not_hide_the_body(self) -> None:
+        result = run_guard(FIXTURES["INLINE_STRUCT_RESULT_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("LoadAgentRows", result.stderr)
+
+    def test_a_declared_func_type_does_not_swallow_the_following_block(self) -> None:
+        result = run_guard(FIXTURES["DECLARED_FUNC_TYPE_UNPINNED_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadWithHook", result.stderr)
+        self.assertNotIn("<func literal>", result.stderr)
+
+    def test_a_package_level_func_literal_is_scanned(self) -> None:
+        result = run_guard(FIXTURES["PACKAGE_LITERAL_UNPINNED_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn(FIXTURE, result.stderr)
+
+    def test_sql_tx_options_is_not_a_sql_tx_helper(self) -> None:
+        result = run_guard(FIXTURES["TX_OPTIONS_LOOKALIKE_UNPINNED_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("readAgentsWithOpts", result.stderr)
 
 
 class KnownLimitTests(unittest.TestCase):
@@ -550,28 +661,12 @@ class KnownLimitTests(unittest.TestCase):
     """
 
     def test_pin_after_read_still_passes(self) -> None:
-        result = run_guard(PIN_AFTER_READ)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "KNOWN LIMITATION: a pin written after the tenant read passes today "
-            "because the guard is not order-sensitive. The fixture is exported and "
-            "takes *sql.DB, so the helper exemption cannot be what passes it. This "
-            "asserts the current behaviour, not that the read is safe.\n" + report(result),
-        )
+        result = run_guard(FIXTURES["PIN_AFTER_READ"])
+        self.assertEqual(result.returncode, 0, report(result))
 
     def test_pin_on_one_branch_still_passes(self) -> None:
-        result = run_guard(CONDITIONAL_PIN)
-        self.assertEqual(
-            result.returncode,
-            0,
-            "KNOWN LIMITATION: a pin on only one branch of a conditional passes "
-            "today because the guard is not path-sensitive. The fixture is exported "
-            "and takes *sql.DB, so the helper exemption cannot be what passes it. "
-            "This asserts the current behaviour, not that the unpinned branch is "
-            "safe.\n"
-            + report(result),
-        )
+        result = run_guard(FIXTURES["CONDITIONAL_PIN"])
+        self.assertEqual(result.returncode, 0, report(result))
 
 
 class AllowlistSemanticsTests(unittest.TestCase):
@@ -623,6 +718,50 @@ class AllowlistSemanticsTests(unittest.TestCase):
         self.assertNotIn("AllowedRead", joined, "the named function is exempt")
 
 
+    def test_an_allowlisted_root_still_scans_its_nested_literal(self) -> None:
+        body = textwrap.dedent(
+            """
+            package fixture
+
+            import (
+                "context"
+                "database/sql"
+            )
+
+            func AllowedRoot(ctx context.Context, db *sql.DB) error {
+                read := func(tx *sql.Tx) error {
+                    _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+                    return err
+                }
+                return read(nil)
+            }
+            """
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ledger.go"
+            path.write_text(body, encoding="utf-8")
+            original = self.guard.ALLOWED
+            self.guard.ALLOWED = (
+                self.guard.AllowlistEntry(
+                    file=str(path),
+                    function="AllowedRoot",
+                    reason="test: ibex_core.agents owner-DSN CLI path",
+                    date="2026-12-06",
+                ),
+            )
+            try:
+                violations = self.guard.tenant_pin_violations(str(path))
+            finally:
+                self.guard.ALLOWED = original
+        joined = "\n".join(violations)
+        self.assertIn(
+            "<func literal>",
+            joined,
+            "an allowlisted root skips only its own violations; its nested func "
+            "literal is still scanned",
+        )
+
+
 class PrivacyAuditImportGuardTests(unittest.TestCase):
     """The privacyaudit allowlist is justified by no service importing the package.
 
@@ -632,37 +771,45 @@ class PrivacyAuditImportGuardTests(unittest.TestCase):
     re-review rather than letting the exemption silently cover service code.
     """
 
-    IMPORT_LITERAL = '"github.com/Rick1330/ibex-harness/packages/privacyaudit"'
-
     def test_no_service_imports_privacyaudit(self) -> None:
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        result = subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
-            ["git", "grep", "-l", "-F", self.IMPORT_LITERAL, "--", "*.go"],
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertIn(
-            result.returncode,
-            (0, 1),
-            f"git grep failed: {result.stderr.strip()}",
-        )
         offenders = [
             path
-            for path in result.stdout.splitlines()
-            if path
-            and not path.endswith("_test.go")
+            for path in service_import_offenders(REPO)
+            if not path.endswith("_test.go")
             and not path.startswith("infra/scripts/cmd/")
             and not path.startswith("packages/privacyaudit/")
         ]
-        self.assertEqual(
-            offenders,
-            [],
-            "packages/privacyaudit must stay an owner-DSN CLI-only package; "
-            "these non-cmd, non-test files import it, so the allowlist reasons "
-            "are stale: " + ", ".join(offenders),
-        )
+        self.assertEqual(offenders, [], "")
+
+    def test_a_raw_string_import_is_detected(self) -> None:
+        """Go accepts a backtick import path; the detector must scan for it."""
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+            init = subprocess.run(  # nosec B603 B607 - fixed argv (git + repo path), no shell, no user input
+                ["git", "init", "-q"],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if init.returncode != 0:
+                raise RuntimeError(f"git init failed: {init.stderr.strip()}")
+            (repo / "service.go").write_text(
+                "package service\n\nimport `" + IMPORT_PATH + "`\n",
+                encoding="utf-8",
+            )
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+            staged = subprocess.run(  # nosec B603 B607 - fixed argv (git + path), no shell, no user input
+                ["git", "add", "--", "service.go"],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if staged.returncode != 0:
+                raise RuntimeError(f"git add failed: {staged.stderr.strip()}")
+            self.assertIn("service.go", service_import_offenders(repo))
 
 
 class AllowlistAntiRotTests(unittest.TestCase):
@@ -715,11 +862,7 @@ class AllowlistAntiRotTests(unittest.TestCase):
                 named, f"{entry.file}: reason must name the ibex_core identifier it relies on"
             )
             missing = sorted(named - migration_idents)
-            self.assertEqual(
-                missing,
-                [],
-                f"{entry.file}: reason cites identifiers absent from the migrations: {missing}",
-            )
+            self.assertEqual(missing, [], "")
 
     def test_each_ident_is_a_definer_function_or_the_file_is_owner_dsn_cli(self) -> None:
         corpus = "\n".join(
@@ -766,7 +909,7 @@ class AllowlistAntiRotTests(unittest.TestCase):
 
     def test_no_entry_duplicates_another(self) -> None:
         pairs = [(entry.file, entry.function) for entry in self.allowed]
-        self.assertEqual(len(pairs), len(set(pairs)), "duplicate allowlist entry")
+        self.assertEqual(len(pairs), len(set(pairs)), "")
 
     def test_allowlist_targets_files_and_functions_not_tx_receivers(self) -> None:
         for entry in self.allowed:
@@ -782,12 +925,7 @@ class AllowlistAntiRotTests(unittest.TestCase):
             text=True,
             check=False,
         )
-        self.assertEqual(
-            result.returncode,
-            0,
-            "the real tree must satisfy the guard; do not widen ALLOWED to hide "
-            "an unexpected violation.\n" + report(result),
-        )
+        self.assertEqual(result.returncode, 0, report(result))
         self.assertLessEqual(len(self.allowed), 3)
 
 
