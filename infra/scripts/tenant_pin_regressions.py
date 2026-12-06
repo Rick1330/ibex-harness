@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Rule-level regression tests for ``check-tenant-pin.py``.
+
+Split from ``test_check_tenant_pin.py`` along the module boundary: the harness
+lives in ``tenant_pin_testkit.py``, the original suite stays in the entrypoint,
+and the pin-rule cases added in the S08 review live here. The entrypoint imports
+``PinRuleRegressionTests``, so ``python3 infra/scripts/test_check_tenant_pin.py``
+still runs every test.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tenant_pin_testkit import (
+    GO_PACKAGE,
+    SQL_IMPORTS,
+    TENANT_IMPORTS,
+    go,
+    report,
+    run_guard,
+    run_guard_with_missing,
+)
+
+FIXTURES: dict[str, str] = {
+# Finding 1 (pin literal regression): a ``$N`` bind with a type cast is a real
+# GUC write, so the "GUC without a role pin" rule must see it. Rejecting the
+# cast made the write disappear and the unpinned function pass.
+    "CAST_GUC_WITHOUT_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func SetOrgCast(ctx context.Context, tx *sql.Tx, orgID string) error {
+        _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1::text, true)`, orgID)
+        return err
+    }
+"""),
+
+# Control for the cast literal: ibex_app plus a cast GUC write is a full pin,
+# so the tenant read behind it passes.
+    "CAST_ROLE_PIN_READ": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadAsAppCast(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1::text, true)`, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Finding 1 (prose): a log line naming set_config with a cast and a Go format
+# verb is prose, not a GUC write. The unpinned read beside it is still
+# reported, but the log line must not add a "writes app.current_org_id" problem.
+    "CAST_PROSE_LOG_BESIDE_READ": go(GO_PACKAGE, """
+    import (
+        "context"
+        "database/sql"
+        "log"
+    )
+""", """
+    func LogsCastThenReads(ctx context.Context, db *sql.DB) error {
+        log.Printf("set_config('app.current_org_id', $1::text, %s)", "true")
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Finding 2: a discarded function value is not a call. ``_ = pgtenant.PinOrg``
+# does not pin, so the tenant read is unpinned.
+    "DISCARDED_PIN_VALUE": go(GO_PACKAGE, TENANT_IMPORTS, """
+    func ReadWithoutPin(ctx context.Context, tx *sql.Tx) error {
+        _ = pgtenant.PinOrg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Finding 3: a declaration-shaped line inside a string literal is not a
+# declaration. The fake ``pinText`` const must not resolve, so the real read
+# stays unpinned.
+    "FAKE_CONST_IN_STRING": go(GO_PACKAGE, SQL_IMPORTS, """
+    var banner = "" + `
+    var pinText = "SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)"
+    `
+
+    func ReadAgents(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, pinText)
+        if err != nil {
+            return err
+        }
+        _, err = db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Finding 4: an exported method delegates through a receiver method call
+# (``s.readAgents``) to a helper that reads through the same transaction. The
+# method call is a caller edge, so the helper cannot inherit the no-caller
+# exemption and its unpinned read is reported.
+    "METHOD_CALLER_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct {
+        tx *sql.Tx
+    }
+
+    func (s *txStore) ReadAgents(ctx context.Context) error {
+        return s.readAgents(ctx)
+    }
+
+    func (s *txStore) readAgents(ctx context.Context) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+}
+
+
+class PinRuleRegressionTests(unittest.TestCase):
+    """The S08 pin-rule findings; each test asserts the guard's verdict."""
+
+    def test_a_cast_bind_guc_write_without_a_pin_is_flagged(self) -> None:
+        result = run_guard(FIXTURES["CAST_GUC_WITHOUT_PIN"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("writes app.current_org_id", result.stderr)
+
+    def test_a_cast_bind_guc_write_behind_a_role_pin_passes(self) -> None:
+        result = run_guard(FIXTURES["CAST_ROLE_PIN_READ"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_prose_cast_log_line_is_not_a_guc_write(self) -> None:
+        result = run_guard(FIXTURES["CAST_PROSE_LOG_BESIDE_READ"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("reads or writes ibex_core.agents", result.stderr)
+        self.assertNotIn("writes app.current_org_id", result.stderr)
+
+    def test_a_discarded_pin_function_value_does_not_pin(self) -> None:
+        result = run_guard(FIXTURES["DISCARDED_PIN_VALUE"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadWithoutPin", result.stderr)
+
+    def test_a_declaration_inside_a_string_is_not_a_const(self) -> None:
+        result = run_guard(FIXTURES["FAKE_CONST_IN_STRING"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadAgents", result.stderr)
+        self.assertIn("reads or writes ibex_core.agents", result.stderr)
+
+    def test_a_receiver_method_call_is_a_caller_edge(self) -> None:
+        result = run_guard(FIXTURES["METHOD_CALLER_UNPINNED"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("readAgents", result.stderr)
+
+    def test_a_missing_file_does_not_stop_scanning_the_surviving_file(self) -> None:
+        result = run_guard_with_missing(FIXTURES["DISCARDED_PIN_VALUE"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertNotIn("Traceback", result.stderr, report(result))
+        self.assertIn("gone.go", result.stderr, report(result))
+        self.assertIn("ReadWithoutPin", result.stderr, report(result))
+        self.assertIn("reads or writes ibex_core.agents", result.stderr, report(result))
+
+    def test_a_caller_git_index_does_not_capture_the_scratch_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            decoy = Path(directory)
+            (decoy / "index").write_bytes(b"not a git index")
+            captured = {
+                "GIT_INDEX_FILE": str(decoy / "index"),
+                "GIT_DIR": str(decoy / "decoy.git"),
+                "GIT_WORK_TREE": str(decoy),
+            }
+            with mock.patch.dict(os.environ, captured):
+                result = run_guard(FIXTURES["CAST_ROLE_PIN_READ"])
+        self.assertEqual(result.returncode, 0, report(result))

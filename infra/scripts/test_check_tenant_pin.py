@@ -38,131 +38,36 @@ import textwrap
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().with_name("check-tenant-pin.py")
-REPO = Path(__file__).resolve().parents[2]
-MIGRATIONS = REPO / "infra" / "migrations" / "postgres"
-FIXTURE = "tenant_fixture.go"
-
-GO_PACKAGE = """
-    package fixture
-"""
-SQL_IMPORTS = """
-    import (
-        "context"
-        "database/sql"
-    )
-"""
-TENANT_IMPORTS = """
-    import (
-        "context"
-        "database/sql"
-
-        "github.com/Rick1330/ibex-harness/packages/pgtenant"
-        "github.com/google/uuid"
-    )
-"""
-
-
-def go(*parts: str) -> str:
-    """Compose Go fixture text.
-
-    Each part is a fragment of Go source - package clause, imports, body. The
-    join is fixture assembly; none of it is executed as SQL, so the SQL
-    keywords inside the fragments are data, not a query.
-    """
-    return "".join(parts)
-
-
-def run_guard(body: str) -> subprocess.CompletedProcess[str]:
-    """Run check-tenant-pin.py against a one-file scratch checkout.
-
-    The script enumerates tracked files with ``git ls-files`` in its working
-    directory, so the checkout has to be a git index: ``git init`` plus
-    ``git add`` is enough, no commit required.
-    """
-    with tempfile.TemporaryDirectory() as directory:
-        repo = Path(directory)
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        init = subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
-            ["git", "init", "-q"], cwd=repo, capture_output=True, text=True, check=False
-        )
-        if init.returncode != 0:
-            raise RuntimeError(f"git init failed: {init.stderr.strip()}")
-        (repo / FIXTURE).write_text(textwrap.dedent(body), encoding="utf-8")
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        staged = subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
-            ["git", "add", "--", FIXTURE], cwd=repo, capture_output=True, text=True, check=False
-        )
-        if staged.returncode != 0:
-            raise RuntimeError(f"git add failed: {staged.stderr.strip()}")
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        return subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
-            [sys.executable, str(SCRIPT)],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-
-def report(result: subprocess.CompletedProcess[str]) -> str:
-    """The guard's whole answer, so a failed expectation shows what it said."""
-    return (
-        f"exit={result.returncode}\n"
-        f"stdout={result.stdout.strip()!r}\n"
-        f"stderr={result.stderr.strip()!r}"
-    )
-
-
-def run_guard_with_missing(
-    body: str, missing: str = "gone.go"
-) -> subprocess.CompletedProcess[str]:
-    """Stage two Go files, delete one from the tree, then run the guard.
-
-    ``git ls-files`` keeps returning a tracked path after ``rm``, so the guard
-    must skip a missing file instead of trying to open it.
-    """
-    with tempfile.TemporaryDirectory() as directory:
-        repo = Path(directory)
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        init = subprocess.run(  # nosec B603 B607 - fixed argv (git + repo path), no shell, no user input
-            ["git", "init", "-q"], cwd=repo, capture_output=True, text=True, check=False
-        )
-        if init.returncode != 0:
-            raise RuntimeError(f"git init failed: {init.stderr.strip()}")
-        (repo / FIXTURE).write_text(textwrap.dedent(body), encoding="utf-8")
-        (repo / missing).write_text("package fixture\n", encoding="utf-8")
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        staged = subprocess.run(  # nosec B603 B607 - fixed argv (git + paths), no shell, no user input
-            ["git", "add", "--", FIXTURE, missing],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if staged.returncode != 0:
-            raise RuntimeError(f"git add failed: {staged.stderr.strip()}")
-        (repo / missing).unlink()
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        return subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
-            [sys.executable, str(SCRIPT)],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
+from tenant_pin_testkit import (
+    FIXTURE,
+    GO_PACKAGE,
+    MIGRATIONS,
+    REPO,
+    SCRIPT,
+    SQL_IMPORTS,
+    TENANT_IMPORTS,
+    go,
+    report,
+    run_guard,
+    run_guard_with_missing,
+    scratch_env,
+)
+from tenant_pin_regressions import PinRuleRegressionTests  # noqa: F401
 
 IMPORT_PATH = "github.com/Rick1330/ibex-harness/packages/privacyaudit"
 IMPORT_FORMS = (f'"{IMPORT_PATH}"', f"`{IMPORT_PATH}`")
 
 
-def service_import_offenders(repo: Path) -> list[str]:
+def service_import_offenders(
+    repo: Path, env: dict[str, str] | None = None
+) -> list[str]:
     """Tracked Go files that import the package in either Go string form.
 
     Go accepts a raw (backtick) import path as well as an interpreted one, so a
     scan for the quoted literal alone can miss the very import it exists to
     catch. ``git grep`` returns 1 when there is no match, which is not an error.
+    ``env`` isolates a scratch checkout from a caller's git environment; the
+    real repository is scanned with the inherited environment.
     """
     offenders: set[str] = set()
     for literal in IMPORT_FORMS:
@@ -170,6 +75,7 @@ def service_import_offenders(repo: Path) -> list[str]:
         result = subprocess.run(  # nosec B603 B607 - fixed argv (git + literal), no shell, no user input
             ["git", "grep", "-l", "-F", literal, "--", "*.go"],
             cwd=repo,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -1131,6 +1037,7 @@ class PrivacyAuditImportGuardTests(unittest.TestCase):
             init = subprocess.run(  # nosec B603 B607 - fixed argv (git + repo path), no shell, no user input
                 ["git", "init", "-q"],
                 cwd=repo,
+                env=scratch_env(repo),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1145,13 +1052,16 @@ class PrivacyAuditImportGuardTests(unittest.TestCase):
             staged = subprocess.run(  # nosec B603 B607 - fixed argv (git + path), no shell, no user input
                 ["git", "add", "--", "service.go"],
                 cwd=repo,
+                env=scratch_env(repo),
                 capture_output=True,
                 text=True,
                 check=False,
             )
             if staged.returncode != 0:
                 raise RuntimeError(f"git add failed: {staged.stderr.strip()}")
-            self.assertIn("service.go", service_import_offenders(repo))
+            self.assertIn(
+                "service.go", service_import_offenders(repo, env=scratch_env(repo))
+            )
 
 
 class AllowlistAntiRotTests(unittest.TestCase):
