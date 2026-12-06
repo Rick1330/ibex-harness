@@ -29,7 +29,7 @@ Every row below carries one class. They are not interchangeable, and a row is on
 
 `37:8` says "84 open rows"; `35:388` says 75 staged rows. Neither is current: rows have closed since, and `37` also carries decisions and stage-4 items that `35` does not.
 
-Distinct canonical IDs in this matrix: **197**.
+Distinct canonical IDs in this matrix: **198**.
 
 | Group | Count | Where defined |
 |---|---|---|
@@ -41,7 +41,7 @@ Distinct canonical IDs in this matrix: **197**.
 | `G*`, `R*`, `O*`, `W*`, `D0*` | 22 | `35` §3–§6 |
 | `D1`/`D4`/`D6`/`D11` | 4 | `35` §4.2/§5.2 |
 | `D-S1…D-S9` | 9 | `36` |
-| `37` decisions 1–10, `D-A`/`D-C`/`D-D` | 13 | `37` §1, §2.6 |
+| `37` decisions 1–10, `D-A`/`D-B`/`D-C`/`D-D` | 14 | `37` §1, §2.6 |
 | `T1.1…T1.8` | 8 | `37` §3.8 |
 | `G0…G11` | 12 | `17` |
 | `ADR0097-B1…B6` | 6 | ADR-0097 Evidence |
@@ -204,12 +204,13 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 
 Eight are records with nothing implemented (`36:6`); `D-S3` (org delete step-up) landed while its decision record stays open in `37` §2.6. They are dispositions, not work items; each becomes work when its row in `35` moves.
 
-### 3.8 `37` decisions, `D-A/C/D`, `T1.*` — 21 rows
+### 3.8 `37` decisions, `D-A/B/C/D`, `T1.*` — 22 rows
 
 | ID | D | Note |
 |---|---|---|
 | Decisions 1–10 | taken 2026-11-15 | `37:18-27`; not re-opened |
 | D-A | open | tag-signing key |
+| D-B | answered by decision 9 — Helm retired | `37`:26,98; `35`:318 |
 | D-C | answered by decision 2 | login + mutations |
 | D-D | post-V1 by decision 3 | off-host + signed numbers |
 | T1.1–T1.6 | landed or live-proven | `37:187-192`; residuals S01/S04/S05 |
@@ -234,7 +235,7 @@ Eight are records with nothing implemented (`36:6`); `D-S3` (org delete step-up)
 | B3 negative transport tests | partial | test-src | TLS negatives landed; ports asserted |
 | B4 published, digest-pinned, signed images; bundle smoke on the release commit | partial | code | images are signed; image verification (P1-09) and manifest/tag signing (P1-08) are absent |
 | B5 matrix + exclusions verbatim in docs and release note | partial | code | matrix drifted (P1-04) |
-| B6 `v0.1.9`→1.0 upgrade and rollback rehearsal | partial | test-src | `P1-22` records a `v0.1.9`→head up/down/up rehearsal; the missing piece is a snapshot-backed release-tag rollback |
+| B6 `v0.1.9`→1.0 upgrade and rollback rehearsal | partial | test-src | `P1-22` records only a migration rehearsal (`v0.1.9`→head→`v0.1.9`→head) and explicitly exercises neither a released-tag binary nor an application start. Two pieces are missing: a snapshot-backed application upgrade (start the upgraded build on a real snapshot) and the rollback rehearsal (the `P1-22` down leg stops at 39 and deletes the tombstoned row, so it is not a clean rollback of the irreversible family). |
 
 ## 4. Intake: the six December documents
 
@@ -313,7 +314,7 @@ None of these rewrites a dated record. They are the current reading, with eviden
 7. **`35:444` vs `37:20`**: `35` says Stage 2's exit is defined by a signed target; `37` removes off-host backup and signed RPO/RTO. `37` supersedes, and `35` was not rewritten. A same-host PITR and post-restore isolation rehearsal can proceed; `P0-10` does not close from the targeted scratch report.
 8. **GAP-002 / GAP-006**: remain real. `budget_ledger.py:12-15` states extraction usage is not exported.
 9. **Dead citations**: `lifecycle_erasure.py` is the package `services/worker/app/tasks/lifecycle_erasure/`; `35:203,217,234` cite the removed file. `route_inventory.json` lives under `services/api/scripts/`.
-10. **Counts**: 84 (`37:8`) and 75 (`35:388`) are both historical; use the 197-ID enumeration in §3.
+10. **Counts**: 84 (`37:8`) and 75 (`35:388`) are both historical; use the 198-ID enumeration in §3.
 11. **S06/S07/S11**: decision 10 records S06/S07/S11 as fixed; the code at this base still shows all three gaps (`infra/compose/v1-single-node/compose.yml:108-111`, `services/api/app/config.py:59,67`, `services/mcp-memory/app/config.py:58-61`), so the rows stay open.
 
 ## 6. Owner and external actions
@@ -338,8 +339,8 @@ One chunk at a time, in `37`'s stage order. Each entry states its exit evidence 
 | # | Chunk | Exit evidence | Depends on |
 |---|---|---|---|
 | C1 | This matrix (documentation) | merged, docs gates green | — |
-| C2 | Non-development Auth-owned session proof (real PG capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, rotation, replay, logout revocation, cross-org refusal, fail-closed when auth is unavailable, no secrets in artefacts) | one recorded run, each assertion named | C1; no owner decision |
-| C3 | Tenancy-spine residuals: S01 key split, S04 per-org identity, S05 per-org lookup, T1.7 suite with bypass unavailable; fix and record S06/S07/S11 per decision 10; the residuals are open at this base | cross-tenant suite green with `is_service_account` unavailable | not gated by C2 |
+| C2 | Non-development Auth-owned session proof (real PG capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, rotation, replay, logout revocation, cross-org refusal, fail-closed when auth is unavailable, no secrets in artefacts) and the full ADR-0097 B2 critical journey (authenticated chat with context, memory write, memory search, plus the Console read — not the Console read alone) | one recorded run covering all four B2 legs, each session assertion named | C1; no owner decision |
+| C3 | Tenancy-spine residuals: S01 key split, S04 per-org identity, S05 per-org lookup, T1.7 suite with bypass unavailable, T1.8 (P2-22 login rate limit and the S14 exception-log rule); fix and record S06/S07/S11 per decision 10; the residuals are open at this base | cross-tenant suite green with `is_service_account` unavailable; T1.8: both rows closed by merged change | not gated by C2 |
 | C4 | Derived-copy locators and fan-out: S09 embedding-cache digest semantics, ClickHouse per-memory refs, restore-replay no-resurrection | locator receipt per store | owner decision on cache semantics |
 | C5 | Committed PITR + post-restore isolation + upgrade/rollback rehearsal (ADR-0097 B6) | committed report, `rpo`/`rto` disposition per §5.7 | depends on nothing new; D-D is answered post-V1 by decision 3 |
 | C6 | Release integrity: signed tag and manifest, cosign verify, production-profile start, required checks, claims owner | ADR-0097 B1/B4/B5 | D-A |
@@ -350,4 +351,4 @@ Stage prerequisites are not release acceptance: C2 can be developed and proven w
 
 ## 8. What is not claimed
 
-No ledger status moves. The matrix does not prove isolation, deletion, recovery, session authority or performance: it records what exists and what does not. The 197 IDs are a count of records, not of remaining work. Downloaded proposals are proposals. The Console is 18 surfaces, 10 core (8 live, 2 preview) and 8 platform previews, unchanged; a design board is not a backend contract, and "Console later" is not a disposition.
+No ledger status moves. The matrix does not prove isolation, deletion, recovery, session authority or performance: it records what exists and what does not. The 198 IDs are a count of records, not of remaining work. Downloaded proposals are proposals. The Console is 18 surfaces, 10 core (8 live, 2 preview) and 8 platform previews, unchanged; a design board is not a backend contract, and "Console later" is not a disposition.
