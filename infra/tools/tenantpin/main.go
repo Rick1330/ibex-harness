@@ -35,16 +35,19 @@ const (
 )
 
 var (
-	// rolePinPattern mirrors the guard: only ibex_app enforces the RLS
-	// policies, and SQL keywords are case-insensitive. The trailing boundary
-	// keeps ibex_app_admin from counting as a pin.
-	rolePinPattern = regexp.MustCompile(`(?i)\bSET\s+LOCAL\s+ROLE\s+ibex_app\b`)
+	// rolePinPattern matches the exact pin statement as the first SQL
+	// statement in a literal, after any leading SQL comments are stripped.
+	// Only ibex_app enforces the RLS policies, SQL keywords are
+	// case-insensitive, and the trailing boundary keeps ibex_app_admin from
+	// counting as a pin. A later statement or a message that merely mentions
+	// the pin does not match because the pattern is anchored at the start.
+	rolePinPattern = regexp.MustCompile(`(?is)^SET\s+LOCAL\s+ROLE\s+ibex_app\b(?:\s*;|$)`)
 	// gucWritePattern matches a literal that opens with the org GUC write.
-	// A leading SQL comment and an optional SELECT are allowed. A prose
-	// sentence that merely names the call does not match because the pattern
-	// is anchored at the start of the literal.
+	// Leading comments are removed before the pattern runs, and an optional
+	// SELECT is allowed. A prose sentence that merely names the call does not
+	// match because the pattern is anchored at the start.
 	gucWritePattern = regexp.MustCompile(
-		`(?is)^\s*(?:(?:/\*[\s\S]*?\*/|--[^\n]*)\s*)*(?:SELECT\s+)?set_config\s*\(\s*'app\.current_org_id'`,
+		`(?is)^\s*(?:SELECT\s+)?set_config\s*\(\s*'app\.current_org_id'`,
 	)
 )
 
@@ -309,12 +312,6 @@ func (a *unitAnalysis) visitLiteral(fset *token.FileSet, lit *ast.BasicLit) {
 		Line: fset.Position(lit.Pos()).Line,
 	})
 	a.literalSet = append(a.literalSet, lit)
-	if rolePinPattern.MatchString(text) {
-		a.rolePin = true
-	}
-	if gucWritePattern.MatchString(text) {
-		a.gucWrite = true
-	}
 }
 
 func (a *unitAnalysis) visitCall(callExpr *ast.CallExpr) {
@@ -353,12 +350,53 @@ func (a *unitAnalysis) classifySQLArg(arg ast.Expr, name string) {
 	a.dynamicSQL = true
 }
 
+// applyArgTo records the call each SQL literal belongs to and classifies only
+// literals passed as a SQL argument. A message, log line, or comment that
+// merely names a pin or a GUC write is not SQL and does not set the flags.
 func (a *unitAnalysis) applyArgTo() {
 	for i, lit := range a.literalSet {
-		if target, ok := a.argTo[lit]; ok {
-			a.literals[i].ArgTo = target
+		target, ok := a.argTo[lit]
+		if !ok {
+			continue
+		}
+		a.literals[i].ArgTo = target
+		statement := stripLeadingSQLComments(a.literals[i].Text)
+		if rolePinPattern.MatchString(statement) {
+			a.rolePin = true
+		}
+		if gucWritePattern.MatchString(statement) {
+			a.gucWrite = true
 		}
 	}
+}
+
+// stripLeadingSQLComments removes leading whitespace and SQL comments so a
+// literal is classified by the statement that follows them.
+func stripLeadingSQLComments(text string) string {
+	rest := strings.TrimLeft(text, " \t\r\n")
+	for {
+		next, stripped := stripSQLComment(rest)
+		if !stripped {
+			return rest
+		}
+		rest = strings.TrimLeft(next, " \t\r\n")
+	}
+}
+
+// stripSQLComment removes one leading /* ... */ or -- line comment. It
+// reports false when the text does not open with a complete comment.
+func stripSQLComment(text string) (string, bool) {
+	switch {
+	case strings.HasPrefix(text, "/*"):
+		if end := strings.Index(text[2:], "*/"); end >= 0 {
+			return text[2+end+2:], true
+		}
+	case strings.HasPrefix(text, "--"):
+		if end := strings.IndexByte(text, '\n'); end >= 0 {
+			return text[end+1:], true
+		}
+	}
+	return text, false
 }
 
 func callTarget(expression ast.Expr) (string, bool, bool) {
