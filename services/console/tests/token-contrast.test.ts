@@ -5,16 +5,15 @@ import { describe, expect, it } from "vitest"
 /**
  * Token contrast gate.
  *
- * Board 93 (`engineering/console-v2/reference/93-A11y.html`) publishes contrast ratios
- * "computed from the real tokens". This test recomputes them from
- * `app/assets/css/main.css` instead of trusting the board, so the palette cannot
- * drift away from the published accessibility claim without failing here.
+ * The baseline ratios are recomputed from `app/assets/css/main.css`, so the
+ * palette cannot drift away from the published accessibility claim without
+ * failing here.
  *
  * Method: parse the `:root` (light) and `.dark` blocks, resolve `var(--ix-*)`
  * aliases, convert OKLCH -> OKLab -> linear sRGB -> WCAG relative luminance, and
  * measure each foreground token against `--ix-surface` for the same theme. The
- * board's numbers match that pairing to within 0.05, which is the evidence that
- * `surface` is the background it measured against.
+ * published numbers match that pairing to within 0.05, which is the evidence that
+ * `surface` is the background they were measured against.
  */
 
 const cssPath = path.resolve(import.meta.dirname, "../app/assets/css/main.css")

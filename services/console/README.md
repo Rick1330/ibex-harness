@@ -11,8 +11,9 @@ Live surfaces render only evidence returned by the operator API. Preview surface
 ## Structure and design record
 
 The console was rebuilt against the design record in [`engineering/console-v2`](../../engineering/console-v2/README.md):
-the spec, the token palette, the 96 boards, the wave conventions, and a conformance table that records every place
-the shipped UI deliberately differs from a board.
+the spec, the token palette, the wave conventions, and a conformance table that records every place the shipped UI
+deliberately differs from a design intent. The 96 design boards that record was built against were removed in a
+later cleanup and are recoverable at commit `5c9b827b`.
 
 Each area follows the same five layers, so a page reads as one product rather than fifteen:
 
@@ -28,7 +29,7 @@ Each area follows the same five layers, so a page reads as one product rather th
 `IxNotExposed`, …). A value the contract does not serve renders `IxNotExposed` with the contract that would carry it —
 never a placeholder, and never a zero that was not read.
 
-Responsive behaviour follows `engineering/console-v2/reference/94-Responsive.html`: the design canvas at 1536 and up, an
+Responsive behaviour follows `engineering/console-v2/DESIGN-SPEC.md` §11: the design canvas at 1536 and up, an
 icon rail with drawer previews at 1280, an overlay nav with card lists at 834, and one column at 390. The thresholds
 live once in `app/assets/css/main.css` and are checked against `app/composables/useBreakpoint.ts` by a unit test.
 
