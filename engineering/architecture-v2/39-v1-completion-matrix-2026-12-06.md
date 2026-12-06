@@ -29,24 +29,26 @@ Every row below carries one class. They are not interchangeable, and a row is on
 
 `37:8` says "84 open rows"; `35:388` says 75 staged rows. Neither is current: rows have closed since, and `37` also carries decisions and stage-4 items that `35` does not.
 
-Distinct canonical IDs in this matrix: **198**.
+Distinct canonical IDs in this matrix: **198**. Records enumerated: **201** — the three extras are `GAP-003` (an alias with a broader residual) and the historical `D-E`/`D-F`.
 
 | Group | Count | Where defined |
 |---|---|---|
 | `P0-*` | 22 | `27` §3, `35` |
 | `P1-*` | 51 | `27` §4, `35` |
 | `P2-*` | 25 | `27` §5, `35` |
-| `GAP-*` | 11 | `18` |
+| `GAP-*` | 12 (11 rows + `GAP-003`, an alias with a broader residual) | `18` |
 | `S*` | 14 | `35` §5 |
 | `G*`, `R*`, `O*`, `W*`, `D0*` | 22 | `35` §3–§6 |
 | `D1`/`D4`/`D6`/`D11` | 4 | `35` §4.2/§5.2 |
 | `D-S1…D-S9` | 9 | `36` |
 | `37` decisions 1–10, `D-A`/`D-B`/`D-C`/`D-D` | 14 | `37` §1, §2.6 |
+| `31` `D-E`/`D-F` (historical) | 2 | `31:191-192` |
 | `T1.1…T1.8` | 8 | `37` §3.8 |
 | `G0…G11` | 12 | `17` |
 | `ADR0097-B1…B6` | 6 | ADR-0097 Evidence |
+| **Total** | **201** | |
 
-`GAP-003` is an alias of `P0-14`, not a separate row, so the GAP group is 11 here against 12 in `18`.
+The total counts **records, not work**. `GAP-003` is an alias for the three surfaces `P0-14` covers, but `18:9` still records a broader registry residual, so it stays visible rather than folded away. `D-E` and `D-F` are historical (`31:191-192`; `D-E` decided 2026-11-11, `D-F` answered by `P1-51`/ADR-0097), carried so they cannot reappear as open questions. `35:389` also maps 38 W-wave items from `31`; those are tracked in §3.6 rather than counted here, because most alias a `P*` row.
 
 No completion percentage is claimed: several rows are unverifiable without a run, and a percentage over a mixed-evidence population is a false precision.
 
@@ -61,7 +63,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P0-01 | closed | artifact | `31:36`, `35` §8 | — | — |
 | P0-02 | closed | artifact | `31:37` | — | — |
 | P0-03 | closed by exclusion | artifact | `31:38`, `37:26` | Helm retired | — |
-| **P0-04** | **stale — journey now exists** | test-src | `services/console/e2e/real-clean-browser-journey.spec.ts` (#1368) | The test source asserts the journey on the reduced stack; nobody re-ran it for this matrix. Production-session proof is chunk C2 | — |
+| **P0-04** | **stale — journey now exists** | test-src | `services/console/e2e/real-clean-browser-journey.spec.ts` (#1368) | The test source asserts the journey on the reduced stack; nobody re-ran it for this matrix. Production-session proof is chunk C2a | — |
 | P0-05 | open | code | no operator mutation route; three session POSTs only | Console core mutations (stage 4) | D-C answered |
 | P0-06 | open | code | DSNs on capability logins; two-tenant proof partial | Full-profile isolation | — |
 | P0-07 | closed | artifact | `31:42` | — | — |
@@ -78,7 +80,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P0-18 | closed | artifact | `31:54` | — | — |
 | P0-19 | open | code | routing built; in-network URL | Human paging destination | owner + workflow |
 | P0-20 | open (narrowed) | code | `37:22` provenance only | Provenance block on artifacts | — |
-| P0-21 | open | test-src | route and proxy/chat negatives green; the test source asserts a two-tenant browser journey (#1353/#1357); no run is cited here | Full-profile two-tenant acceptance | — |
+| P0-21 | open | test-src | The test source asserts route-level and proxy/chat two-tenant negatives, and a two-tenant browser journey (#1353/#1357); no run is cited here | Supported-profile two-tenant acceptance |
 | P0-22 | open | code | only staging+mock start recorded | Production-profile chat acceptance | — |
 
 ### 3.2 `P1-*` — 51 rows
@@ -101,7 +103,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-17 | open | code | no token rotation | rotation runbook |
 | P1-18 | closed | artifact | truth pass | — |
 | P1-20 | closed | artifact | `35` §8 | — |
-| P1-21 | open/partial | code | `failed_tasks` sweep; no RLS | RLS |
+| P1-21 | open/partial | code | `failed_tasks` retention is grant-based by design: the table has no RLS because `org_id` is nullable, and access is confined to `ibex_service`/`ibex_worker` (`000076`:10,25-31,170-176) | The guarantee is grant-based; evidence or a decision is needed before any policy-based claim |
 | P1-22 | open/partial | code | no released-tag start | rehearsal |
 | P1-23 | open/partial | code | full down impossible | migration reversibility |
 | P1-24 | open/partial | code | purge exists; no lifecycle rule | bucket rule |
@@ -114,7 +116,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-34/35 | closed | artifact | `35` §8 | — |
 | P1-36/37 | not in V1 | code | `35` §7 | — |
 | P1-38/39 | post-V1 | code | `37:22` | — |
-| P1-40 | open | code | no provisioning route | provisioning (stage 4) |
+| P1-40 | open | none | No provisioning route exists; the nearest seam is org suspend/delete in `organizations.py` | Provisioning (stage 4) |
 | P1-41 | open | code | duplicated Zod schemas | generate from OpenAPI |
 | P1-42 | open | code | memory `{"detail"}` vs `{"error"}` | unify envelope |
 | P1-43..45 | closed | artifact | `35` §3.1 | — |
@@ -134,7 +136,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-03/04 | closed | artifact | `35` §3.1 | — |
 | P2-05 | open | code | policies/settings preview | stage 4 |
 | P2-06 | open | code | `JWT_KEYSET_GRACE_SECONDS` unread | runbook or remove |
-| **P2-07** | **stale — evidence exists** | test-src | `real-tenant-journey.spec.ts` (#1357) | full hosted/RS256 journey |
+| **P2-07** | **stale — evidence exists** | test-src | `real-tenant-journey.spec.ts` (#1357) asserts two real orgs and a non-leaking 404 | Supported-profile RS256, full-store proof. Hosted and HA are excluded by ADR-0097 and are not a V1 residual |
 | P2-08 | closed | test-src | `35` §5.1 | — |
 | P2-09 | open | code | no whole-body cap | cap |
 | P2-10/11 | closed | artifact | `35` §3.1 | — |
@@ -150,12 +152,13 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-24 | not in V1 | code | `37:26` | — |
 | P2-25 | open/partial | code | 2 of 11 Dockerfiles | coverage |
 
-### 3.4 `GAP-*` — 11 rows
+### 3.4 `GAP-*` — 12 rows
 
 | ID | D | C | Evidence | Residual |
 |---|---|---|---|---|
-| GAP-001 | open | code | checker exists; no claim owner | owner |
-| GAP-002 | open | code | authority/PolicySnapshot/async continuation open | §5.8 |
+| GAP-001 | open | code | Idempotency partial: PostgreSQL claim/finalize/replay/conflict/lease handling exists for proxy termination, chat, worker enqueue and memory write, with a conformance suite. Management API coverage, a reconciliation worker, retention/legal-hold policy and broader task/memory lifecycle paths remain open | Those four residuals; hosted evidence is excluded |
+| GAP-002 | open | code | Policy-snapshot slice ships (Auth-issued RS256, proxy enforcement, typed failures). Budget reservation/enforcement, context-assembly propagation and asynchronous continuation (5-minute durable-claim class) remain open | Each residual separately |
+| GAP-003 | alias | code | Aliases `P0-14` for routes, gRPC methods and MCP tools only; `18:9` still records a broader registry residual and event contracts are out of scope on `P0-14` | Registry completeness beyond the three covered surfaces |
 | GAP-004 | open | code | conflicting ms claims | measurement |
 | GAP-005 | open | code | isolation/deletion not end-to-end | acceptance |
 | GAP-006 | open | code | `budget_ledger.py:12-15` no usage export | settlement/replay |
@@ -182,7 +185,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | S13 | open → decision 6 | code | write-gated forget | record-only |
 | S14 | open | code | exception reaches ASGI log | redact |
 
-### 3.6 `G*`, `R*`, `O*`, `W*`, `D0*`, `D1/D4/D6/D11` — 26 rows
+### 3.6 `G*`, `R*`, `O*`, `W*`, `D0*`, `D1/D4/D6/D11` — 28 rows
 
 | ID | D | C | Evidence |
 |---|---|---|---|
@@ -192,17 +195,31 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | O04 | open → decision 7 | code | Redis is the broker |
 | W4.6 | closed | artifact | `35` §4.1 |
 | W6.3 | open/partial | code | SLO burn unratified |
-| W7.5 | open | code | `v1-smoke` green on main; no tag-triggered run |
+| W7.5 | open | artifact | `35:302`: the run at `44348192757` passed all four assertions; no tag-triggered run |
 | D01 | closed | artifact | `35` §6.1 |
 | D02 | open | code | README does not reach the profile |
 | D03 | open → decision 5 | code | 146 unrecorded runs |
 | D1 | open | code | no independent reviewer |
 | D4/D11 | open → decision 4 | code | recorded, not implemented |
 | D6 | open | code | unsigned PrincipalContext |
+| W-waves | 38 items | artifact | `35:389` maps `31` §4 once: W0 3, W4 6, W5 5, W6 4, W7 5, W8 6, W9 4, W10 5. Most alias a `P*` row; the mapping lives in `35` §8 and is not re-counted |
+| D-E / D-F | historical | artifact | `D-E` renewed `idempotency-operation.v1` to 2027-02-06 (`31:191`); `D-F` confirmed hosted/HA stays out and its claims reword, answered by `P1-51` and ADR-0097 (`31:192`) |
 
 ### 3.7 `D-S1…D-S9` — 9 rows
 
-The decision pass that wrote them implemented nothing itself (`36:6`); subsequent work landed `D-S1` (capability DSNs, `infra/compose/v1-single-node/compose.yml`:291,334,377,586), `D-S2` (worker claim verification, `services/worker/app/enqueue_http.py`:137-197) and `D-S3` (org-delete step-up, `services/api/app/routers/organizations.py`:82-86), while the decision records stay open — `D-S3` still sits open in `37` §2.6. They are dispositions, not work items; each becomes work when its row in `35` moves.
+The pass that wrote these implemented nothing itself (`36:6`); later work landed some of them. Each is a disposition, and becomes work when its row in `35` moves.
+
+| ID | Decision | Landed? |
+|---|---|---|
+| D-S1 | Per-service DSNs and role pinning | landed (capability DSNs, `compose.yml`:291,334,377,586) |
+| D-S2 | Worker enqueue org binding | landed (signed claim, `enqueue_http.py`:137-197) |
+| D-S3 | Org deletion step-up | landed (`organizations.py`:82-86); decision record open in `37` §2.6 |
+| D-S4 | Auth service-token scope split | partial: split landed, per-org authority absent (S04) |
+| D-S5 | Erasure fan-out across stores | partial: four stores, derived copies open (S09) |
+| D-S6 | Secrets hygiene (argv / plain str) | open at this base (S06/S07) |
+| D-S7 | MCP default environment | open at this base (S11) |
+| D-S8 | Whole-body caps | open (P2-09) |
+| D-S9 | Retention windows | partial: three windows, finance period unratified (P2-12) |
 
 ### 3.8 `37` decisions, `D-A/B/C/D`, `T1.*` — 22 rows
 
@@ -297,8 +314,11 @@ They are **proposals**, not accepted scope. Nothing becomes a V1 requirement by 
 | Three-minute demo (two users, hostile tool, check off/on, blocked arguments, disclosure ledger, erase receipt, leftover rate) | proposed |
 | Five-question rival table with links and dates | proposed; a rival may only be named if run |
 | Egress needs its own fail-closed stage type and its own ADR | proposed; ADR-0099 is `Proposed` |
-| Licence self-retraction: the owner cannot relicense alone with contributors | proposal; see §6 |
-| Stop claiming "cannot leak", accuracy, or erase before the probe and derived-item tests | not accepted; owner action |
+| Licence self-retraction: the owner cannot relicense alone with contributors | owner action; see §6 |
+| Timed clean-host first memory | proposed launch usability proof; not scheduled, not a V1 acceptance item |
+| Three unassisted outside installs | proposed launch usability proof; human, cannot be automated |
+| CI integration example with no proxy+SDK double injection | proposed; no example exists today |
+| Claim discipline: do not assert unproven leakage, accuracy or erase | **existing rule**, not a proposal: `00` and `AGENTS.md` already require evidence-bounded claims, and `38` repeats it. This matrix does not make honesty conditional on an owner decision |
 | Do not re-specify the ten images, merge services, or add a CLA | proposal |
 
 ## 5. Corrections to records that are now stale
@@ -306,15 +326,15 @@ They are **proposals**, not accepted scope. Nothing becomes a V1 requirement by 
 None of these rewrites a dated record. They are the current reading, with evidence.
 
 1. **P0-04** (`35:274`): "no test drives login → live page → refresh → logout" is false at this base. The test source asserts that journey (`real-clean-browser-journey.spec.ts`, #1368). `test:e2e:real` has no CI caller, and the spec is excluded from the default Playwright project. Residual: the reduced stack and the development session path.
-2. **P2-07** (`35:219`): "no two-tenant browser evidence" is false. The test source asserts two real orgs, own reads, 404 not 403, and no identifier leak (`real-tenant-journey.spec.ts`, #1357). `test:e2e:real` has no CI caller, and the spec is excluded from the default Playwright project. Residual: hosted, RS256, full profile.
+2. **P2-07** (`35:219`): "no two-tenant browser evidence" is false. The test source asserts two real orgs, own reads, 404 not 403, and no identifier leak (`real-tenant-journey.spec.ts`, #1357). `test:e2e:real` has no CI caller, and the spec is excluded from the default Playwright project. Residual: Supported-profile RS256 and full-store proof. Hosted and HA are excluded by ADR-0097, not a V1 residual.
 3. **S02** (`35:228`): "org deletion needs no step-up" is false. `organizations.py:82-86` enforces step-up with action `org.delete`; landed in `3778902a`. The permission-mask note remains true.
 4. **S08** (`35:233`): still open, but its stated gap is narrower than the current guard. The guard is function-scoped; what remains is: not path- or order-sensitive, one table-reference shape, cross-file callers invisible, runtime-assembled SQL unresolved, a helper with no in-file caller trusted.
 5. **CONFORMANCE §8** (`engineering/console-v2/CONFORMANCE.md:103-111`): still says the session-timeseries chart draws "the proposed series". `services/console/app/lib/session-content.ts:22-25` reads `operator.timeseries.read.v1` live. §8 is stale.
 6. **P2-16**: `budget.py:213-215` subtracts tool-schema and formatter overhead exactly once; `assemble.py:373-375` reports a narrower total. The gap is **reporting**, not double counting. Any fix must first define the reported total.
-7. **`35:444` vs `37:20`**: `35` says Stage 2's exit is defined by a signed target; `37` removes off-host backup and signed RPO/RTO. `37` supersedes, and `35` was not rewritten. A same-host PITR and post-restore isolation rehearsal can proceed; `P0-10` does not close from the targeted scratch report.
+7. **`35:444` vs `37:51` is unresolved and stays that way.** `35` says Stage 2's exit is defined by a signed target; `37:20` removes off-host backup and signed RPO/RTO, and `37:51` requires a committed drill with no signed number. This document does not choose: `38` §5 records the conflict as requiring an owner ruling, and so does this matrix. A **same-host PITR with post-restore isolation** can proceed and be recorded under the existing requirement; `P0-10` cannot close from the targeted scratch report, and no reader should infer that `37` settles the acceptance sentence.
 8. **GAP-002 / GAP-006**: remain real. `budget_ledger.py:12-15` states extraction usage is not exported.
 9. **Dead citations**: `lifecycle_erasure.py` is the package `services/worker/app/tasks/lifecycle_erasure/`; `35:203,217,234` cite the removed file. `route_inventory.json` lives under `services/api/scripts/`.
-10. **Counts**: 84 (`37:8`) and 75 (`35:388`) are both historical; use the 198-ID enumeration in §3.
+10. **Counts**: 84 (`37:8`) and 75 (`35:388`) are both historical; use the 201-record enumeration in §3.
 11. **S06/S07/S11**: decision 10 records S06/S07/S11 as fixed; the code at this base still shows all three gaps (`infra/compose/v1-single-node/compose.yml:108-111`, `services/api/app/config.py:59,67`, `services/mcp-memory/app/config.py:58-61`), so the rows stay open.
 
 ## 6. Owner and external actions
@@ -334,21 +354,68 @@ Not engineering tasks. Listed so they are not lost, with no invented values.
 
 ## 7. Serial chunk queue
 
-One chunk at a time, in `37`'s stage order. Each entry states its exit evidence and its dependencies. It is not a schedule.
+One executable chunk at a time, in `37`'s stage order. Parent workstreams carry child checkpoints, because none of them is a single reviewable PR. The row map in §7.1 shows where every accepted remaining row lands.
 
 | # | Chunk | Exit evidence | Depends on |
 |---|---|---|---|
 | C1 | This matrix (documentation) | merged, docs gates green | — |
-| C2 | Non-development Auth-owned session proof (real PG capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, rotation, replay, logout revocation, cross-org refusal, fail-closed when auth is unavailable, no secrets in artefacts) and the full ADR-0097 B2 critical journey (authenticated chat with context, memory write, memory search, plus the Console read — not the Console read alone) | one recorded run covering all four B2 legs, each session assertion named | C1; no owner decision |
-| C3 | Tenancy-spine residuals: S01 key split, S04 per-org identity, S05 per-org lookup, T1.7 suite with bypass unavailable, T1.8 (P2-22 login rate limit and the S14 exception-log rule); fix and record S06/S07/S11 per decision 10; the residuals are open at this base | cross-tenant suite green with `is_service_account` unavailable; T1.8: both rows closed by merged change; S06/S07/S11: each residual closed with the cited evidence and recorded per decision 10 | not gated by C2 |
-| C4 | Derived-copy locators and fan-out: S09 embedding-cache digest semantics, ClickHouse per-memory refs, restore-replay no-resurrection | locator receipt per store, plus a recorded restore replay showing the erased rows do not reappear | owner decision on cache semantics |
-| C5 | Committed PITR + post-restore isolation + upgrade/rollback rehearsal (ADR-0097 B6) | committed report, `rpo`/`rto` disposition per §5.7 | depends on nothing new; D-D is answered post-V1 by decision 3 |
-| C6 | Release integrity: signed tag and manifest, cosign verify, production-profile start, required checks, claims owner | ADR-0097 B1/B4/B5 | D-A |
-| C7 | Console core mutations and provisioning (P0-05, P1-40, P2-05) | mutation journey with two orgs | decision 2; C2 for session authority |
-| C8 | Guard maintenance: AST differential and cutover | parity over the whole tree, parser deleted | none; not an acceptance item |
+| C1b | **Console design-board cleanup**: remove the 96 tracked `engineering/console-v2/reference/*.html` boards in a separate PR; keep `DESIGN-SPEC.md`, `tokens.css`, `CONFORMANCE.md` and every unique responsive/a11y requirement; update the active references (`README.md:15,61`, `DESIGN-SPEC.md:3`, `IMPLEMENTATION-PLAN.md:3`, `WAVE-BRIEF.md:5`, `prompts/*`, `AGENTS-console-redesign.md:6,11-12,27`, `services/console/AGENTS.md:6,11-12,27`, `services/console/README.md:31`, `token-contrast.test.ts:8`, `.sonarcloud.properties`:3,6) and name the recovering commit | no active path points at a removed board; Console visual and contrast tests unchanged and green | C1 |
+| C2a | **Non-development Auth-owned session proof**: non-development `IBEX_ENV`, real PostgreSQL capability roles, Auth TLS gRPC, ephemeral RS256, distinct issue/lifecycle credentials, API+BFF+browser; clean login, refresh rotation, replay refused, logout revokes the family, cross-org refusal, auth unavailable fails closed, no cookies/PATs/keys in output or traces | one recorded run, each assertion named; the development characterisation stays | C1 |
+| C2b | **Full supported-profile B2 journey**: authenticated chat with context, memory write, memory search, Console read | one recorded run covering all four legs | C2a |
+| C3 (parent) | Tenancy spine | C3a–C3c | — |
+| C3a | S01 key split; S06/S07/S11 fix and record per decision 10 | each row closed by merged change | — |
+| C3b | S04 per-org identity; S05 per-org lookup | each row closed by merged change | C3a |
+| C3c | T1.7 cross-tenant suite with `is_service_account` unavailable; T1.8 (P2-22 and S14) | suite green; both rows closed | C3b |
+| C4 (parent) | Derived copies and fan-out | C4a–C4b | — |
+| C4a | Locator contract: embedding-cache digest semantics and ClickHouse per-memory refs (S09) | locator receipt per store | owner decision on cache semantics |
+| C4b | Restore replay showing no resurrection (R05) | recorded replay | C4a |
+| C5 (parent) | Recovery and upgrade evidence | C5a–C5b | — |
+| C5a | Same-host PITR plus post-restore isolation, committed | committed report; the `35:444`/`37:51` conflict stays unresolved and `P0-10` does not close here | — |
+| C5b | Snapshot-backed application upgrade and rollback rehearsal (B6) | recorded rehearsal | C5a |
+| C6 (parent) | Release integrity | C6a–C6b | ADR-0097 B1/B4/B5, D-A |
+| C6a | Signed tag and signed release manifest (P1-07, P1-08) | tag and manifest verify; signature checked against D-A's key | D-A |
+| C6b | Cosign verification, production-profile start, required checks, claims owner (P1-09, P0-22, P1-25, GAP-001 owner, D02, W7.5) | each row closed by its named evidence | C6a |
+| C7 (parent) | Console mutations and provisioning | C7a–C7b | decision 2; C2a |
+| C7a | Console core mutations (P0-05) | mutation journey with two orgs | C2a |
+| C7b | Org provisioning and the two preview surfaces (P1-40, P2-05) | provisioning journey; both preview surfaces resolved | C7a |
+| C8 (parent) | Remaining rows with no dedicated child: P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-22, P2-25, GAP-002, GAP-003, GAP-009 | C8a–C8d plus one merged change per remaining row | — |
+| C8a | Remove no-op task skeletons, generate Console schemas from OpenAPI, unify the error envelopes (P2-01, P1-41, P1-42, P2-19) | one merged change per row | — |
+| C8b | Whole-body cap, pagination, `packages/mcp_runtime` tests (P2-09, P2-18, mcp_runtime) | one merged change per row; package tests green | — |
+| C8c | Reported token total then heuristic accuracy; GAP-006 settlement, reconciliation and usage export (P2-16, P2-17, GAP-006) | reported total defined and asserted; usage export exists | — |
+| C8d | Typed lifecycle and the retention-period owner decision (GAP-007, P2-12, D-S9) | lifecycle typed; retention windows ratified or recorded | D-S9 owner decision |
+| C9 | AST differential and cutover | parity over the tree, parser deleted | — |
 
-Stage prerequisites are not release acceptance: C2 can be developed and proven without closing stage 3, and an unrelated owner decision does not stop C3.
+Stage prerequisites are not release acceptance: C2a can be developed and proven without closing stage 3, and an unrelated owner decision does not stop C3.
+
+### 7.1 Row → slice map
+
+| Rows | Slice |
+|---|---|
+| P0-04, P0-21, P2-07 | C2a (the journeys already exist; the supported-profile run is the gap) |
+| P0-05 | C7a |
+| P1-40, P2-05 | C7b |
+| P0-06, S01, S04, S05, S08 | C3a–C3c |
+| D6 | C3 (stage-1 entry condition; `37` §2.6) |
+| P0-10, P1-22, P1-23 | C5a–C5b |
+| P0-19 | C6 with a workflow and owner step |
+| P0-20, D03, P1-26/27/33/38/39, P1-52, GAP-004, W6.3 | measurement backlog; no acceptance gate, no published number |
+| P1-07, P1-08, D-A | C6a |
+| P0-22, P1-09, P1-25, D02, W7.5, GAP-001 | C6b |
+| D1, D4, D11 | C6 |
+| P1-04, P1-10, P1-11 | C6 |
+| P1-14, P1-16, P1-17, P1-21, P1-24, P1-47, P2-06, P2-22, P2-25 | C8 |
+| P2-01, P1-41, P1-42, P2-19 | C8a |
+| P2-09, P2-18, `packages/mcp_runtime` | C8b |
+| P2-16, P2-17, GAP-006 | C8c |
+| GAP-007, P2-12, D-S9 | C8d |
+| P2-02 | C8 (stage 4 per `37:69`) |
+| GAP-002, GAP-003, GAP-009 | C8 with C3 where tenant authority is the subject |
+| GAP-005, GAP-011 | C3c and C5 |
+| S13, S14, S06, S07, S11, T1.8 | C3a and C3c |
+| S09, S10 (closed), R05 | C4 |
+| D-S1…D-S8 | their landed status in §3.7; the open ones sit in C3/C8 |
+| W-wave items | mapped in `35` §8; each inherits its row's slice |
 
 ## 8. What is not claimed
 
-No ledger status moves. The matrix does not prove isolation, deletion, recovery, session authority or performance: it records what exists and what does not. The 198 IDs are a count of records, not of remaining work. Downloaded proposals are proposals. The Console is 18 surfaces, 10 core (8 live, 2 preview) and 8 platform previews, unchanged; a design board is not a backend contract, and "Console later" is not a disposition.
+No ledger status moves. The matrix does not prove isolation, deletion, recovery, session authority or performance: it records what exists and what does not. The 201 records are a count of records, not of work. The count is records, not work; alias and historical rows are marked, and §7.1 is what maps records to executable slices. Downloaded proposals are proposals. The Console is 18 surfaces, 10 core (8 live, 2 preview) and 8 platform previews, unchanged; a design board is not a backend contract, and "Console later" is not a disposition.
