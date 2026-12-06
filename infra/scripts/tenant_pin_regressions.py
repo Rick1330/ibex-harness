@@ -26,6 +26,11 @@ from tenant_pin_testkit import (
     run_guard_with_missing,
 )
 
+# 200 chained block comments: the shape that drove the old leading-comment
+# pattern into exponential backtracking. Kept as a separate ``go`` part so the
+# fixture holds no SQL literal assembled by an f-string or ``+``.
+_CHAINED_COMMENTS = "/* x */" * 200
+
 FIXTURES: dict[str, str] = {
 # Finding 1 (pin literal regression): a ``$N`` bind with a type cast is a real
 # GUC write, so the "GUC without a role pin" rule must see it. Rejecting the
@@ -258,12 +263,18 @@ FIXTURES: dict[str, str] = {
 # Review finding: the leading-comment regex backtracked over every grouping of
 # adjacent block comments. This literal chains 200 of them before a non-statement
 # read, the shape that drove the old pattern into exponential backtracking.
-    "CHAINED_BLOCK_COMMENTS_READ": go(GO_PACKAGE, SQL_IMPORTS, f"""
-    func ReadAfterCommentChain(ctx context.Context, db *sql.DB) error {{
-        _, err := db.QueryContext(ctx, `{"/* x */" * 200} SELECT id FROM ibex_core.agents`)
+    "CHAINED_BLOCK_COMMENTS_READ": go(
+        GO_PACKAGE,
+        SQL_IMPORTS,
+        """
+    func ReadAfterCommentChain(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `""",
+        _CHAINED_COMMENTS,
+        """ SELECT id FROM ibex_core.agents`)
         return err
-    }}
-"""),
+    }
+""",
+    ),
 }
 
 
