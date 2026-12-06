@@ -667,6 +667,60 @@ FIXTURES: dict[str, str] = {
         return err
     }
 """),
+
+# Greptile finding: a leading SQL comment is inside the Go string literal, so
+# the rule sees it. It does not stop the literal from being an executed GUC
+# write, and an unpinned function that writes the org GUC must still be flagged.
+    "COMMENTED_GUC_WRITE_WITHOUT_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func setOrgCommented(ctx context.Context, tx *sql.Tx, orgID string) error {
+        _, err := tx.ExecContext(ctx,
+            `/* tenant scope */ SELECT set_config('app.current_org_id', $1, true)`, orgID)
+        return err
+    }
+"""),
+
+# Greptile finding: SQL keywords are case-insensitive. A lowercase SELECT is
+# still a GUC write, and the trailing column alias does not change that.
+    "LOWERCASE_SELECT_GUC_WRITE_WITHOUT_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func setOrgLowercase(ctx context.Context, tx *sql.Tx, orgID string) error {
+        _, err := tx.ExecContext(ctx,
+            `select set_config('app.current_org_id', $1, true) AS org_id`, orgID)
+        return err
+    }
+"""),
+
+# Control: a commented role pin plus a commented GUC write is still a pin, so
+# the tenant read behind them passes.
+    "COMMENTED_ROLE_AND_GUC_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadAsCommentedApp(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, `/* pin */ SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `/* scope */ SELECT set_config('app.current_org_id', $1, true)`, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Control: prose that merely names the call is not a GUC write. The unpinned
+# read beside it is still reported, and the failure must be the read, not a
+# phantom GUC write.
+    "LOG_LINE_NAMING_SET_CONFIG": go(GO_PACKAGE, """
+    import (
+        "context"
+        "database/sql"
+        "log"
+    )
+""", """
+    func LogsSetConfigThenReads(ctx context.Context, db *sql.DB) error {
+        log.Print("failed to run set_config('app.current_org_id', $1, true)")
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
 }
 
 
@@ -774,6 +828,26 @@ class TenantPinGuardTests(unittest.TestCase):
         result = run_guard(FIXTURES["SHARED_GUC_CONST_UNPINNED"])
         self.assertEqual(result.returncode, 1, report(result))
         self.assertIn("SetOrgUnpinned", result.stderr)
+
+    def test_a_commented_guc_write_without_a_role_pin_is_flagged(self) -> None:
+        result = run_guard(FIXTURES["COMMENTED_GUC_WRITE_WITHOUT_PIN"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("writes app.current_org_id", result.stderr)
+
+    def test_a_lowercase_select_guc_write_without_a_role_pin_is_flagged(self) -> None:
+        result = run_guard(FIXTURES["LOWERCASE_SELECT_GUC_WRITE_WITHOUT_PIN"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("writes app.current_org_id", result.stderr)
+
+    def test_a_commented_role_and_guc_pair_still_pins(self) -> None:
+        result = run_guard(FIXTURES["COMMENTED_ROLE_AND_GUC_PIN"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_log_line_mentioning_set_config_is_still_not_a_guc_write(self) -> None:
+        result = run_guard(FIXTURES["LOG_LINE_NAMING_SET_CONFIG"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn(FIXTURE, result.stderr)
+        self.assertNotIn("writes app.current_org_id", result.stderr)
 
     def test_an_inline_interface_result_does_not_hide_the_body(self) -> None:
         result = run_guard(FIXTURES["INLINE_INTERFACE_RESULT_UNPINNED"])
