@@ -208,6 +208,42 @@ async def test_api_lifespan_forwards_the_ca_file_to_every_auth_client(
         assert call["target"] == "auth.example.com:9091", role
 
 
+@pytest.mark.parametrize(
+    ("configured_ms", "expected_seconds"),
+    [(50, 0.2), (2000, 2.0)],
+)
+async def test_api_lifespan_floors_the_token_validator_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    configured_ms: int,
+    expected_seconds: float,
+) -> None:
+    """A 50 ms deadline cannot finish a real Argon2id PAT verify on login."""
+    from app.main import ApiAppState, _api_service_lifespan
+
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        "app.main.GRPCTokenValidator", _recording_auth_client(captured, "validator")
+    )
+    monkeypatch.setattr(
+        "authclient.revoke.GRPCTokenRevoker", _recording_auth_client(captured, "revoker")
+    )
+    monkeypatch.setattr(
+        "authclient.tokens.GRPCTokenManager", _recording_auth_client(captured, "token_manager")
+    )
+    monkeypatch.setattr(
+        "authclient.provider_credentials.GRPCProviderCredentialManager",
+        _recording_auth_client(captured, "provider_credentials"),
+    )
+
+    settings = Settings(database_url=None, auth_timeout_ms=configured_ms)
+    state = ApiAppState(settings=settings)
+
+    async with _api_service_lifespan(state, settings, None):
+        assert state.validator is not None
+
+    assert captured["validator"]["timeout_seconds"] == expected_seconds
+
+
 def test_wire_publishers_budget_redis_and_preset() -> None:
     from app.budget_publish import NoopBudgetPublisher, RedisBudgetPublisher
     from app.main import ApiAppState, _wire_publishers
