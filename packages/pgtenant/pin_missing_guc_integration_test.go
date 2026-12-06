@@ -29,11 +29,13 @@ func seedHazardFixture(t *testing.T, ctx context.Context, db *sql.DB, orgID uuid
 			`DELETE FROM ibex_core.organizations WHERE id = $1`, orgID)
 	})
 
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every flagged value is a bound argument.
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO ibex_core.organizations (id, name, slug) VALUES ($1, $2, $3)`,
 		orgID, "S08 characterisation", slug); err != nil {
 		t.Fatalf("seed organization: %v", err)
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every flagged value is a bound argument.
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO ibex_core.agents (id, org_id, name, slug) VALUES ($1, $2, $3, $4)`,
 		agentID, orgID, "S08 agent", slug); err != nil {
