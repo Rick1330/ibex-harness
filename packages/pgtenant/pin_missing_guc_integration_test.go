@@ -4,11 +4,57 @@ package pgtenant_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/Rick1330/ibex-harness/infra/testing/runtimeconn"
 	"github.com/google/uuid"
 )
+
+// seedHazardFixture inserts one organization and one agent as the owner and
+// asserts the row is visible to its author. It registers the delete cleanup, so
+// a failed assertion cannot leave the fixture behind for the next run.
+//
+// The test DSN connects as the migration owner, a superuser, so the seed
+// bypasses RLS without writing a tenant GUC.
+func seedHazardFixture(t *testing.T, ctx context.Context, db *sql.DB, orgID uuid.UUID) {
+	t.Helper()
+	agentID := uuid.New()
+	slug := "s08-" + orgID.String()[:8]
+
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(),
+			`DELETE FROM ibex_core.agents WHERE org_id = $1`, orgID)
+		_, _ = db.ExecContext(context.Background(),
+			`DELETE FROM ibex_core.organizations WHERE id = $1`, orgID)
+	})
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO ibex_core.organizations (id, name, slug) VALUES ($1, $2, $3)`,
+		orgID, "S08 characterisation", slug); err != nil {
+		t.Fatalf("seed organization: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO ibex_core.agents (id, org_id, name, slug) VALUES ($1, $2, $3, $4)`,
+		agentID, orgID, "S08 agent", slug); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	assertSeededAsOwner(t, ctx, db, orgID)
+}
+
+// assertSeededAsOwner fails unless exactly the one seeded agent is visible to
+// the owner login that wrote it.
+func assertSeededAsOwner(t *testing.T, ctx context.Context, db *sql.DB, orgID uuid.UUID) {
+	t.Helper()
+	var seeded int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM ibex_core.agents WHERE org_id = $1`, orgID).Scan(&seeded); err != nil {
+		t.Fatalf("count seeded row as owner: %v", err)
+	}
+	if seeded != 1 {
+		t.Fatalf("seeded rows = %d, want 1", seeded)
+	}
+}
 
 // TestHazard_RolePinWithoutOrgGUC_ReturnsZeroRows characterises a hazard, not an
 // isolation guarantee. It is deliberately NOT an isolation test and must not be
@@ -33,38 +79,7 @@ func TestHazard_RolePinWithoutOrgGUC_ReturnsZeroRows(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	orgID := uuid.New()
-	agentID := uuid.New()
-	slug := "s08-" + orgID.String()[:8]
-
-	// The test DSN connects as the migration owner, a superuser, so the seed
-	// bypasses RLS without writing a tenant GUC. The cleanup is the safety net:
-	// a failed assertion must not leave the fixture behind for the next run.
-	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(),
-			`DELETE FROM ibex_core.agents WHERE org_id = $1`, orgID)
-		_, _ = db.ExecContext(context.Background(),
-			`DELETE FROM ibex_core.organizations WHERE id = $1`, orgID)
-	})
-
-	if _, err := db.ExecContext(ctx,
-		`INSERT INTO ibex_core.organizations (id, name, slug) VALUES ($1, $2, $3)`,
-		orgID, "S08 characterisation", slug); err != nil {
-		t.Fatalf("seed organization: %v", err)
-	}
-	if _, err := db.ExecContext(ctx,
-		`INSERT INTO ibex_core.agents (id, org_id, name, slug) VALUES ($1, $2, $3, $4)`,
-		agentID, orgID, "S08 agent", slug); err != nil {
-		t.Fatalf("seed agent: %v", err)
-	}
-
-	var seeded int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM ibex_core.agents WHERE org_id = $1`, orgID).Scan(&seeded); err != nil {
-		t.Fatalf("count seeded row as owner: %v", err)
-	}
-	if seeded != 1 {
-		t.Fatalf("seeded rows = %d, want 1", seeded)
-	}
+	seedHazardFixture(t, ctx, db, orgID)
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
