@@ -185,8 +185,8 @@ SQL as the first argument; the `*Context` forms take it as the second.
 | `stringLiterals` | Interpreted and raw strings in the unit's own body, unquoted. |
 | `stringLiterals[].argTo` | `""` unless the literal is the SQL argument of an `Exec*`/`Query*` call. |
 | `calls` | Every call in the unit's own body: `name` is the function or method name, `selector` is true for `x.y(...)`. |
-| `hasRolePin` | A literal matches the exact `SET LOCAL ROLE ibex_app` statement (case-insensitive, word-bounded), or the unit calls `PinOrg`, `setOrgRLS`, or `setOrgScope`. |
-| `hasGucWrite` | A literal opens a SQL statement with `set_config('app.current_org_id'`, allowing leading whitespace, a leading `/* */` or `--` comment, and an optional `SELECT`. Prose that merely mentions the call does not match. |
+| `hasRolePin` | A literal passed as the SQL argument of an `Exec*`/`Query*` call matches the exact `SET LOCAL ROLE ibex_app` statement as its first statement (case-insensitive, leading SQL comments stripped, a `;`-separated suffix is ignored), or the unit calls `PinOrg`, `setOrgRLS`, or `setOrgScope`. A message, log line, or comment that merely names the pin does not match. |
+| `hasGucWrite` | A literal passed as the SQL argument of an `Exec*`/`Query*` call opens a SQL statement with `set_config('app.current_org_id'`, allowing leading whitespace, a leading `/* */` or `--` comment, and an optional `SELECT`. Prose that merely mentions the call does not match. |
 | `dynamicSql` | An `Exec*`/`Query*` call whose SQL argument is neither a string literal nor a bare identifier (concatenation, a call such as `fmt.Sprintf`, a selector, a missing argument). |
 
 A function literal nested inside another function is its own fact. The outer

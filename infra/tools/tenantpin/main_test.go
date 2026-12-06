@@ -257,6 +257,39 @@ var pinCases = []factCase{
 			}
 		},
 	},
+	{
+		name: "role pin message is not a pin",
+		source: `func logIt() {
+	_ = fmt.Errorf("expected SET LOCAL ROLE ibex_app first")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if unitNamed(t, facts, "logIt").HasRolePin {
+				t.Fatal("message counted as a role pin")
+			}
+		},
+	},
+	{
+		name: "pin behind a leading comment",
+		source: `func pin(tx *sql.Tx) {
+	_, _ = tx.Exec("/* pin */ SET LOCAL ROLE ibex_app")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if !unitNamed(t, facts, "pin").HasRolePin {
+				t.Fatal("leading comment hid the role pin")
+			}
+		},
+	},
+	{
+		name: "commented pin followed by select is not a pin",
+		source: `func pin(tx *sql.Tx) {
+	_, _ = tx.Exec("/* SET LOCAL ROLE ibex_app */ SELECT 1")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			if unitNamed(t, facts, "pin").HasRolePin {
+				t.Fatal("commented statement counted as a role pin")
+			}
+		},
+	},
 }
 
 func TestDeclarationFacts(t *testing.T) {
@@ -349,14 +382,34 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
-func TestRunUsage(t *testing.T) {
+func TestRunRejects(t *testing.T) {
 	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	if code := run(nil, strings.NewReader(""), &stdout, &stderr); code != 2 {
-		t.Fatalf("exit code %d", code)
+	missing := filepath.Join(t.TempDir(), "missing.go")
+	cases := []struct {
+		name      string
+		args      []string
+		wantCode  int
+		wantError string
+	}{
+		{name: "usage with no paths", wantCode: 2, wantError: "usage:"},
+		{name: "missing file", args: []string{missing}, wantCode: 1, wantError: "tenantpin:"},
 	}
-	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
-		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+	for _, test := range cases {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(test.args, strings.NewReader(""), &stdout, &stderr)
+			if code != test.wantCode {
+				t.Fatalf("exit code %d, want %d", code, test.wantCode)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			if !strings.Contains(stderr.String(), test.wantError) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), test.wantError)
+			}
+		})
 	}
 }
 
@@ -371,20 +424,14 @@ func TestRunStdin(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
 		t.Fatalf("decode: %v\n%s", err, stdout.String())
 	}
-	if decoded.Version != factsVersion || len(decoded.Facts) != 1 || decoded.Facts[0].Name != "A" {
-		t.Fatalf("document = %+v", decoded)
+	if decoded.Version != factsVersion {
+		t.Fatalf("version = %d, want %d", decoded.Version, factsVersion)
 	}
-}
-
-func TestRunMissingFile(t *testing.T) {
-	t.Parallel()
-	missing := filepath.Join(t.TempDir(), "missing.go")
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{missing}, strings.NewReader(""), &stdout, &stderr); code != 1 {
-		t.Fatalf("exit code %d", code)
+	if len(decoded.Facts) != 1 {
+		t.Fatalf("facts = %+v, want one", decoded.Facts)
 	}
-	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "tenantpin:") {
-		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+	if decoded.Facts[0].Name != "A" {
+		t.Fatalf("fact name = %q, want A", decoded.Facts[0].Name)
 	}
 }
 
