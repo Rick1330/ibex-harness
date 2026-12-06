@@ -30,7 +30,10 @@ GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
-PIN_ORG = re.compile(r"pgtenant\.PinOrg")
+# ``pgtenant.PinOrg`` pins only when it is *called*. A discarded function
+# value (``_ = pgtenant.PinOrg``) or a bare reference is not a pin, so the call
+# must open an argument list with at least one non-empty argument.
+PIN_ORG = re.compile(r"pgtenant\.PinOrg\s*\(\s*[^)\s]")
 # The package-local wrappers around pgtenant.PinOrg. A call to one pins the
 # transaction exactly as the direct call does; listing them keeps the few
 # packages that wrap the pin from needing a separate allowlist entry.
@@ -76,14 +79,21 @@ PLAIN_SQL_ARG = re.compile(r"\b(?:Query|QueryRow|Exec)\s*\(\s*([A-Za-z_]\w*)\s*[
 # format verbs (``%s``, ``%v``) or ``{}`` placeholders mark a format string
 # rather than an executed statement. ``$N`` is a real SQL bind parameter, so it
 # is allowed only where the anchored grammar puts it -- the value slot of
-# ``set_config`` -- and prose that carries it elsewhere does not match.
+# ``set_config`` -- and prose that carries it elsewhere does not match. A bind
+# may carry a type cast (``$1::text``, ``$1::uuid``, ``$1::uuid[]``) or use an
+# explicit ``CAST($1 AS text)``; that is still one SQL argument, not prose.
+PIN_SET_VALUE = (
+    r"(?:'[^']*'"
+    r"|\$\d+(?:\s*::\s*[A-Za-z_]\w*(?:\s*\[\s*\])?)*"
+    r"|CAST\(\s*\$\d+\s+AS\s+[A-Za-z_]\w*(?:\s*\[\s*\])?\s*\))"
+)
 PIN_SQL_STATEMENT = re.compile(
     r"(?is)^\s*(?:"
     r"SET\s+LOCAL\s+ROLE\s+ibex_app\s*;?"
     r"(?:\s*(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
-    r"\s*(?:'[^']*'|\$\d+)\s*,\s*(?:true|false)\s*\)\s*;?)?"
+    rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?)?"
     r"|(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
-    r"\s*(?:'[^']*'|\$\d+)\s*,\s*(?:true|false)\s*\)\s*;?"
+    rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?"
     r")\s*$"
 )
 PROSE_LITERAL = re.compile(r"%[-+ #0-9.*]*[a-zA-Z]|\{\}")
@@ -151,10 +161,20 @@ def _line_depths(masked: str) -> dict[int, int]:
 
 
 def _package_consts(masked: str, nocomment: str) -> dict[str, str]:
-    """Package-level string const/var values, for resolving SQL arguments."""
+    """Package-level string const/var values, for resolving SQL arguments.
+
+    A declaration is recognised only in live code. ``masked`` blanks string
+    contents while ``nocomment`` keeps them, so a declaration-shaped line that
+    sits inside a string literal leaves the declaration prefix blank in
+    ``masked`` and differs from ``nocomment``; that match is skipped. The value
+    itself is still read from ``nocomment``, where the literal exists.
+    """
     depths = _line_depths(masked)
     consts: dict[str, str] = {}
     for match in CONST_DECL.finditer(nocomment):
+        prefix = slice(match.start(), match.start(1))
+        if masked[prefix] != nocomment[prefix]:
+            continue
         line = nocomment.rfind("\n", 0, match.start()) + 1
         if depths.get(line, 1) == 0:
             consts[match.group(1)] = match.group(2)[1:-1]
@@ -398,17 +418,24 @@ def _caller_graph(
 
 
 def _called_names(text: str, decl_names: set[str], own_name: str | None) -> list[str]:
-    """Declaration names referenced in ``text``, excluding the unit's own name.
+    """Declaration names referenced or method-called in ``text``, minus self.
 
     A bare reference is a call edge too: ``f := forward`` then ``f(tx)`` runs
-    ``forward`` even though the name never appears in call position. A broad
-    word match records both shapes; a selector (``x.forward``) is a different
-    symbol, so a leading ``.`` disqualifies the match. Extra edges can only make
-    an unexported helper *less* trusted, so over-recording fails closed.
+    ``forward`` even though the name never appears in call position. A method
+    call (``s.readAgents(...)``) is an edge as well: the receiver selects the
+    same-file method, and a method that reads through its receiver's transaction
+    must keep the caller that reached it. A bare selector without a call
+    (``x.forward``) is a different symbol, so only a dotted name followed by an
+    argument list counts. Extra edges can only make an unexported helper *less*
+    trusted, so over-recording fails closed.
     """
-    return [
-        name
-        for name in decl_names
-        if name != own_name
-        and re.search(rf"(?<![A-Za-z0-9_.]){re.escape(name)}\b", text)
-    ]
+    edges: list[str] = []
+    for name in decl_names:
+        if name == own_name:
+            continue
+        word = re.escape(name)
+        if re.search(rf"(?<![A-Za-z0-9_.]){word}\b", text):
+            edges.append(name)
+        elif re.search(rf"\.\s*{word}\s*\(", text):
+            edges.append(name)
+    return edges
