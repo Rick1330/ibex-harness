@@ -27,12 +27,23 @@ from tenant_pin_lexer import _blank, _match_pair, _nesting_delta
 
 
 GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
+# A SQL comment may precede a statement. The guard reads a Go string literal as
+# a whole, so a comment inside the string is part of the text it sees; an
+# executed statement behind one is still SQL, not prose. Both comment forms are
+# accepted: block comments (``/* ... */``) and line comments (``-- ...`` to the
+# end of the line).
+SQL_LEADING_COMMENT = r"(?:/\*[\s\S]*?\*/|--[^\n]*)"
+SQL_STATEMENT_START = rf"^\s*(?:{SQL_LEADING_COMMENT}\s*)*"
 # A literal is a GUC write only when it *is* the call, not prose that names it.
 # A log or error line ("failed to run set_config('app.current_org_id', $1, true)")
 # carries the same substring but does not open with the statement, so matching
 # the substring alone would fail a function that executes no SQL. The optional
-# SELECT is the form that carries the call in a query.
-GUC_WRITE_STATEMENT = re.compile(r"^\s*(?:SELECT\s+)?set_config\s*\(")
+# SELECT is the form that carries the call in a query. SQL keywords are
+# case-insensitive, so SELECT matches in any case; the trailing clause (an
+# ``AS`` alias, say) is irrelevant because the match is not end-anchored.
+GUC_WRITE_STATEMENT = re.compile(
+    SQL_STATEMENT_START + r"(?:(?i:SELECT)\s+)?set_config\s*\("
+)
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
@@ -94,7 +105,7 @@ PIN_SET_VALUE = (
     r"|CAST\(\s*\$\d+\s+AS\s+[A-Za-z_]\w*(?:\s*\[\s*\])?\s*\))"
 )
 PIN_SQL_STATEMENT = re.compile(
-    r"(?is)^\s*(?:"
+    r"(?is)" + SQL_STATEMENT_START + r"(?:"
     r"SET\s+LOCAL\s+ROLE\s+ibex_app\s*;?"
     r"(?:\s*(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
     rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?)?"
