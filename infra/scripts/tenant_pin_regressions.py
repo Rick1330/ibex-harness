@@ -186,6 +186,31 @@ FIXTURES: dict[str, str] = {
         return err
     }
 """),
+
+# A log line that names the GUC call inside prose is not a GUC write. The
+# substring ``set_config('app.current_org_id'`` appears, but the literal does not
+# start with a ``set_config`` call, so the function executes no SQL and passes.
+    "LOG_LINE_MENTIONING_SET_CONFIG": go(GO_PACKAGE, """
+    import (
+        "context"
+        "database/sql"
+        "log"
+    )
+""", """
+    func LogRunFailure(ctx context.Context, db *sql.DB) error {
+        log.Print("failed to run set_config('app.current_org_id', $1, true)")
+        return nil
+    }
+"""),
+
+# Control for the log-line fix: a genuine ``set_config`` call is still a GUC
+# write even when it carries no role pin, so the unpinned write is flagged.
+    "REAL_SET_CONFIG_WITHOUT_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func SetOrgDirect(ctx context.Context, tx *sql.Tx, orgID string) error {
+        _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgID)
+        return err
+    }
+"""),
 }
 
 
@@ -261,3 +286,19 @@ class PinRuleRegressionTests(unittest.TestCase):
     def test_a_role_and_guc_pair_still_passes(self) -> None:
         result = run_guard(FIXTURES["ROLE_AND_CONST_GUC_PAIR"])
         self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_log_line_mentioning_set_config_is_not_a_guc_write(self) -> None:
+        result = run_guard(FIXTURES["LOG_LINE_MENTIONING_SET_CONFIG"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_real_set_config_call_is_still_a_guc_write(self) -> None:
+        direct = run_guard(FIXTURES["REAL_SET_CONFIG_WITHOUT_PIN"])
+        self.assertEqual(direct.returncode, 1, report(direct))
+        self.assertIn("writes app.current_org_id", direct.stderr)
+
+        aliased = run_guard(FIXTURES["ALIASED_GUC_WITHOUT_PIN"])
+        self.assertEqual(aliased.returncode, 1, report(aliased))
+        self.assertIn("writes app.current_org_id", aliased.stderr)
+
+        control = run_guard(FIXTURES["ROLE_AND_CONST_GUC_PAIR"])
+        self.assertEqual(control.returncode, 0, report(control))

@@ -27,6 +27,12 @@ from tenant_pin_lexer import _blank, _match_pair, _nesting_delta
 
 
 GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
+# A literal is a GUC write only when it *is* the call, not prose that names it.
+# A log or error line ("failed to run set_config('app.current_org_id', $1, true)")
+# carries the same substring but does not open with the statement, so matching
+# the substring alone would fail a function that executes no SQL. The optional
+# SELECT is the form that carries the call in a query.
+GUC_WRITE_STATEMENT = re.compile(r"^\s*(?:SELECT\s+)?set_config\s*\(")
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
@@ -324,8 +330,12 @@ def _is_guc_write_literal(literal: str) -> bool:
     alias (``... AS org_id``) or any other clause around the call does not stop
     it from writing the GUC, so the unpinned-write rule has to see it. Prose is
     still excluded, and so is the combined role+GUC format string with a bind
-    that the guard already rejects as a log line.
+    that the guard already rejects as a log line. The literal must also open
+    with the statement: a log or error line that merely names the call is prose,
+    not a write, so a function that executes no SQL is not failed.
     """
+    if GUC_WRITE_STATEMENT.match(literal) is None:
+        return False
     if GUC_WRITE.search(literal) is None:
         return False
     if PROSE_LITERAL.search(literal):
