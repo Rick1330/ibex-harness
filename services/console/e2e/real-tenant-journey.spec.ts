@@ -1,6 +1,15 @@
-import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test"
+import {
+  ACCESS_COOKIE,
+  BASE_URL,
+  capModuleRequests,
+  cookieValue,
+  readPat,
+  readStackState,
+  signIn,
+  waitForHydration,
+  type TenantState,
+} from "./real-stack-journey"
 
 /**
  * Two real organisations through the real Console, BFF, Python API, AuthService
@@ -28,138 +37,8 @@ import { expect, test, type Browser, type BrowserContext, type Page } from "@pla
  * are never logged, asserted against, or written into a test artefact.
  */
 
-type TenantState = {
-  key: string
-  name: string
-  slug: string
-  orgId: string
-  userId: string
-  agentId: string
-  agentName: string
-  agentSlug: string
-  memoryId: string
-  sessionId: string
-  sessionExternalId: string
-  patFile: string
-}
-
-type StackState = {
-  baseURL: string
-  tenants: TenantState[]
-  services: Record<string, string>
-  skipped: string[]
-}
-
 type Surface = "agents" | "memories" | "sessions"
 type Session = { context: BrowserContext; page: Page }
-
-const BASE_URL = "https://127.0.0.1:3284"
-
-function readStackState(): StackState {
-  const directory = process.env.IBEX_REAL_STATE_DIR
-  if (!directory) {
-    throw new Error("IBEX_REAL_STATE_DIR is not set; run via e2e/playwright.real.config.ts")
-  }
-  const path = join(directory, "state.json")
-  if (!existsSync(path)) {
-    throw new Error(`the real stack did not publish ${path}; the launcher failed before readiness`)
-  }
-  return JSON.parse(readFileSync(path, "utf8")) as StackState
-}
-
-function readPat(tenant: TenantState): string {
-  const pat = readFileSync(tenant.patFile, "utf8").trim()
-  expect(pat.length, `${tenant.key} PAT is present`).toBeGreaterThanOrEqual(8)
-  expect(pat.startsWith("ibex_pat_"), `${tenant.key} PAT is a real bootstrap PAT`).toBe(true)
-  return pat
-}
-
-async function waitForVue(page: Page): Promise<void> {
-  await page.waitForFunction(() => {
-    const root = document.querySelector("#__nuxt") as (HTMLElement & { __vue_app__?: unknown }) | null
-    return Boolean(root?.__vue_app__)
-  })
-}
-
-async function waitForHydration(page: Page): Promise<void> {
-  await waitForVue(page)
-  await page.locator('[data-console-hydrated="true"]').waitFor({ state: "attached" })
-}
-
-/** Sign in through the Console's own login page with this organisation's PAT. */
-async function signIn(page: Page, tenant: TenantState, pat: string): Promise<void> {
-  await page.goto("/login")
-  await waitForVue(page)
-  await expect(page.getByRole("heading", { name: "Sign in to IBEX Console" })).toBeVisible()
-
-  // Tracing is disabled in playwright.real.config.ts because the login request
-  // body carries a real bootstrap PAT; the password field type is a UI contract
-  // check here, not a trace-redaction guarantee.
-  const patField = page.getByLabel("Personal access token")
-  await expect(patField).toHaveAttribute("type", "password")
-
-  // Playwright's fill() error log can echo the value it was given, and that value
-  // is a real bootstrap PAT. Catch the failure and rethrow an error that names
-  // only the selector and the reason, with every occurrence of the PAT removed,
-  // so a timeout or a non-editable field cannot print the secret.
-  try {
-    await patField.fill(pat)
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    const safeReason = reason.split(pat).join("<redacted PAT>")
-    // Attaching the caught error as `cause` would put the PAT that fill()
-    // echoed back into the failure report, so this rethrow intentionally drops
-    // it. Suppress the rule on this one line, not across the file.
-    // eslint-disable-next-line preserve-caught-error -- a cause would leak the PAT
-    throw new Error(`could not fill the "Personal access token" field: ${safeReason}`)
-  }
-  const loginResponse = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/operator/session/login",
-  )
-  await page.getByRole("button", { name: "Sign in", exact: true }).click()
-
-  const response = await loginResponse
-  expect(response.status(), `${tenant.key} BFF login`).toBe(200)
-  const payload = (await response.json()) as { org_id?: string }
-  // The real PAT resolved to this organisation in AuthService, not a fixture.
-  expect(payload.org_id, `${tenant.key} session is bound to its own org`).toBe(tenant.orgId)
-
-  await page.waitForURL(`${BASE_URL}/`)
-  await waitForHydration(page)
-}
-
-/**
- * Cap in-flight module requests per browser context.
- *
- * The Console runs under `nuxt dev`, which serves the module graph unbundled: a
- * single full-page load issues hundreds of `/_nuxt/**` requests, and the journey
- * repeats that across two contexts and many deep links. Chromium rejects the
- * burst with `net::ERR_INSUFFICIENT_RESOURCES`, which aborts hydration and makes
- * the journey fail for a reason unrelated to any tenant assertion.
- *
- * Proxying those module requests through the test process with a concurrency cap
- * keeps Chromium's network stack out of the burst; the bytes served, the URLs
- * and every assertion are unchanged. This is harness backpressure only.
- */
-async function capModuleRequests(context: BrowserContext, max = 24): Promise<void> {
-  let active = 0
-  const waiting: Array<() => void> = []
-  await context.route("**/_nuxt/**", async (route) => {
-    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve))
-    active += 1
-    try {
-      const response = await route.fetch()
-      await route.fulfill({ response })
-    } catch {
-      await route.abort()
-    } finally {
-      active -= 1
-      waiting.shift()?.()
-    }
-  })
-}
 
 async function openSession(browser: Browser, tenant: TenantState): Promise<Session> {
   const context = await browser.newContext({ baseURL: BASE_URL, ignoreHTTPSErrors: true })
@@ -169,11 +48,6 @@ async function openSession(browser: Browser, tenant: TenantState): Promise<Sessi
   page.setDefaultNavigationTimeout(30_000)
   await signIn(page, tenant, readPat(tenant))
   return { context, page }
-}
-
-async function accessCookie(context: BrowserContext): Promise<string | undefined> {
-  const cookies = await context.cookies(BASE_URL)
-  return cookies.find((cookie) => cookie.name === "ibex_session")?.value
 }
 
 function ownRecordId(tenant: TenantState, surface: Surface): string {
@@ -336,8 +210,8 @@ test("two real organisations read their own records and are refused the other's 
 
   // Two sessions, not one session used twice. Presence and distinctness are
   // compared as booleans so a failure never prints a session token.
-  const alphaAccess = await accessCookie(alphaSession.context)
-  const betaAccess = await accessCookie(betaSession.context)
+  const alphaAccess = await cookieValue(alphaSession.context, ACCESS_COOKIE)
+  const betaAccess = await cookieValue(betaSession.context, ACCESS_COOKIE)
   expect(Boolean(alphaAccess), "alpha holds an access cookie").toBe(true)
   expect(Boolean(betaAccess), "beta holds an access cookie").toBe(true)
   const distinctSessions = new Set([alphaAccess, betaAccess]).size === 2
@@ -369,9 +243,9 @@ test("two real organisations read their own records and are refused the other's 
 
   // A refusal is not a sign-out: the cookies survive and the owner still reads.
   // Compared as booleans so a failure never prints a session token.
-  const alphaCookieSurvives = (await accessCookie(alphaSession.context)) === alphaAccess
+  const alphaCookieSurvives = (await cookieValue(alphaSession.context, ACCESS_COOKIE)) === alphaAccess
   expect(alphaCookieSurvives, "alpha session cookie survives a foreign read").toBe(true)
-  const betaCookieSurvives = (await accessCookie(betaSession.context)) === betaAccess
+  const betaCookieSurvives = (await cookieValue(betaSession.context, ACCESS_COOKIE)) === betaAccess
   expect(betaCookieSurvives, "beta session cookie survives a foreign read").toBe(true)
   await alphaSession.page.goto(`/agents/${alpha.agentId}`)
   await waitForHydration(alphaSession.page)
