@@ -115,6 +115,77 @@ FIXTURES: dict[str, str] = {
         return err
     }
 """),
+
+# Finding 5: a name declared inside a struct or interface type in a grouped
+# ``var (...)`` is not a binding. ``pinSQL`` there names a struct field and an
+# interface method, not a local, so the package const must still resolve and the
+# function stays pinned.
+    "GROUPED_STRUCT_FIELD_NOT_A_SHADOW": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadPastStructField(ctx context.Context, tx *sql.Tx) error {
+        var (
+            scan = struct {
+                pinSQL string
+            }{}
+            hook interface {
+                pinSQL() string
+            }
+        )
+        _ = scan
+        _ = hook
+        if _, err := tx.ExecContext(ctx, pinSQL); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# Control for the struct-field case: a genuine binding at the group's top level
+# still shadows the package const, even with a same-named struct field above it.
+    "GROUPED_STRUCT_FIELD_WITH_REAL_BINDING": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadWithStructFieldAndBinding(ctx context.Context, tx *sql.Tx) error {
+        var (
+            scan = struct {
+                pinSQL string
+            }{}
+            pinSQL = `SELECT id FROM ibex_core.agents`
+        )
+        _ = scan
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+"""),
+
+# Finding 6: a GUC write carries its own evidence. The ``AS org_id`` column
+# alias only stops the literal from matching the full pin-statement grammar; it
+# does not stop the call from writing the GUC, so the unpinned write is flagged.
+    "ALIASED_GUC_WITHOUT_PIN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func SetOrgWithAlias(ctx context.Context, tx *sql.Tx, orgID string) error {
+        _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true) AS org_id`, orgID)
+        return err
+    }
+"""),
+
+# Control for the split detection: role plus GUC still pin, here with the GUC
+# supplied by a package const resolved into the Exec argument.
+    "ROLE_AND_CONST_GUC_PAIR": go(GO_PACKAGE, SQL_IMPORTS, """
+    const orgGUC = `SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadAsApp(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, orgGUC, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
 }
 
 
@@ -171,4 +242,22 @@ class PinRuleRegressionTests(unittest.TestCase):
             }
             with mock.patch.dict(os.environ, captured):
                 result = run_guard(FIXTURES["CAST_ROLE_PIN_READ"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_grouped_struct_field_does_not_shadow_a_package_const(self) -> None:
+        result = run_guard(FIXTURES["GROUPED_STRUCT_FIELD_NOT_A_SHADOW"])
+        self.assertEqual(result.returncode, 0, report(result))
+
+    def test_a_genuine_grouped_binding_still_shadows_a_package_const(self) -> None:
+        result = run_guard(FIXTURES["GROUPED_STRUCT_FIELD_WITH_REAL_BINDING"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("ReadWithStructFieldAndBinding", result.stderr)
+
+    def test_an_aliased_guc_write_without_a_role_pin_is_flagged(self) -> None:
+        result = run_guard(FIXTURES["ALIASED_GUC_WITHOUT_PIN"])
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("writes app.current_org_id", result.stderr)
+
+    def test_a_role_and_guc_pair_still_passes(self) -> None:
+        result = run_guard(FIXTURES["ROLE_AND_CONST_GUC_PAIR"])
         self.assertEqual(result.returncode, 0, report(result))
