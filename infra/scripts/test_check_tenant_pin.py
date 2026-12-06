@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
-import subprocess
+import subprocess  # nosec B404 - fixed argv, no shell, no user input
 import sys
 import tempfile
 import textwrap
@@ -47,18 +47,21 @@ def run_guard(body: str) -> subprocess.CompletedProcess[str]:
     """
     with tempfile.TemporaryDirectory() as directory:
         repo = Path(directory)
-        init = subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        init = subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
             ["git", "init", "-q"], cwd=repo, capture_output=True, text=True, check=False
         )
         if init.returncode != 0:
             raise RuntimeError(f"git init failed: {init.stderr.strip()}")
         (repo / FIXTURE).write_text(textwrap.dedent(body), encoding="utf-8")
-        staged = subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        staged = subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
             ["git", "add", "--", FIXTURE], cwd=repo, capture_output=True, text=True, check=False
         )
         if staged.returncode != 0:
             raise RuntimeError(f"git add failed: {staged.stderr.strip()}")
-        return subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        return subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
             [sys.executable, str(SCRIPT)],
             cwd=repo,
             capture_output=True,
@@ -632,7 +635,8 @@ class PrivacyAuditImportGuardTests(unittest.TestCase):
     IMPORT_LITERAL = '"github.com/Rick1330/ibex-harness/packages/privacyaudit"'
 
     def test_no_service_imports_privacyaudit(self) -> None:
-        result = subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        result = subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
             ["git", "grep", "-l", "-F", self.IMPORT_LITERAL, "--", "*.go"],
             cwd=REPO,
             capture_output=True,
@@ -770,7 +774,8 @@ class AllowlistAntiRotTests(unittest.TestCase):
             self.assertNotRegex(entry.function, r"^with\w*Tx$", "with*Tx helpers are never allowlisted")
 
     def test_the_real_repository_is_clean(self) -> None:
-        result = subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        result = subprocess.run(  # nosec B603 B607 - fixed argv (git/python + repo path), no shell, no user input
             [sys.executable, str(SCRIPT)],
             cwd=REPO,
             capture_output=True,
