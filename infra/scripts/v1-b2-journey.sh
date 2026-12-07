@@ -49,6 +49,21 @@ set -euo pipefail
 # a safe default and the cookie jar, curl config and PAT envelope all land here.
 umask 077
 
+# Narrow test hook: stop after chunk A (the bootstrap + PAT reconcile) so the
+# ownership invariant can be proved without starting the application plane.
+THROUGH=""
+while (( $# )); do
+  case "$1" in
+    --through) THROUGH="${2:-}"; shift 2 ;;
+    --through=*) THROUGH="${1#*=}"; shift ;;
+    *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+if [[ -n "$THROUGH" && "$THROUGH" != "chunk-A" ]]; then
+  printf 'unsupported --through value: %s (only chunk-A is supported)\n' "$THROUGH" >&2
+  exit 2
+fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEV_TOOL="$ROOT_DIR/infra/scripts/dev-tool.sh"
 COMPOSE_FILE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
@@ -365,6 +380,20 @@ if isinstance(build_info, dict):
         f"- images: {build_info.get('mode')} "
         f"({build_info.get('services')} build services{suffix})"
     )
+backup = doc.get("profile_pat_backup")
+if backup:
+    lines.append(f"- profile PAT backup: taken={backup.get('taken')} digest={backup.get('digest')}")
+reconcile = doc.get("profile_pat_reconcile")
+if reconcile:
+    lines.append(
+        f"- profile PAT reconcile: changed={reconcile.get('changed')} "
+        f"restored={reconcile.get('restored')} removed={reconcile.get('removed')} "
+        f"unchanged={reconcile.get('unchanged')} digest={reconcile.get('digest')}"
+    )
+if doc.get("stopped_after"):
+    lines.append(f"- stopped after: {doc.get('stopped_after')}")
+if doc.get("scoped_pat_present") is not None:
+    lines.append(f"- project-scoped PAT present: {doc.get('scoped_pat_present')}")
 posture = doc.get("posture", {})
 lines.append(
     f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}` "
@@ -577,6 +606,77 @@ print(json.dumps({
   "shortfall_bytes": max(0, (int(sys.argv[2]) - int(sys.argv[1])) * 1024),
 }))' "$avail" "$RESERVE_KB")"
   exit 1
+}
+
+# profile_pat_backup copies the profile-wide bootstrap.pat, byte-for-byte at
+# mode 0600, to a private directory outside the bind mount. It runs before
+# anything starts. The backup exists so the invariant does not depend on
+# compose's `run -e` handling: if the bootstrap writes to the profile-wide path
+# anyway, this run's PAT is moved and the operator's bytes are restored.
+profile_pat_backup() {
+  PROFILE_PAT="$BOOTSTRAP_ROOT/bootstrap.pat"
+  PROFILE_PAT_BACKUP=""
+  PROFILE_PAT_BACKUP_DIGEST=""
+  PROFILE_PAT_PRE_STATE="absent"
+  if [[ ! -f "$PROFILE_PAT" ]]; then
+    artifact_set profile_pat_backup '{"taken": false, "pre_state": "absent"}'
+    return 0
+  fi
+  PROFILE_PAT_PRE_STATE="present"
+  local backup_root="${XDG_STATE_HOME:-$HOME/.local/state}/ibex/journey-pat-backup"
+  mkdir -p "$backup_root"
+  chmod 0700 "$backup_root"
+  PROFILE_PAT_BACKUP="$(mktemp "$backup_root/$(compact_utc)-${JOURNEY_PROJECT}.XXXXXX")"
+  install -m 0600 "$PROFILE_PAT" "$PROFILE_PAT_BACKUP"
+  PROFILE_PAT_BACKUP_DIGEST="$(sha256sum "$PROFILE_PAT_BACKUP" | cut -d' ' -f1)"
+  artifact_set profile_pat_backup "$(python3 -c '
+import json, sys
+print(json.dumps({"taken": True, "pre_state": "present", "digest": sys.argv[1]}))
+' "$PROFILE_PAT_BACKUP_DIGEST")"
+}
+
+# profile_pat_reconcile enforces the ownership invariant after the bootstrap
+# one-shot. If the profile-wide file changed, this run's PAT is moved to the
+# project-scoped path and the operator's bytes are restored; if it did not
+# exist before, the profile-wide path is left absent. The restore is verified
+# byte-for-byte (digest) and the mode is 0600. Only digests are recorded.
+profile_pat_reconcile() {
+  local current_digest="" changed=false restored_digest
+  [[ -f "$PROFILE_PAT" ]] && current_digest="$(sha256sum "$PROFILE_PAT" | cut -d' ' -f1)"
+  if [[ "$PROFILE_PAT_PRE_STATE" == "present" ]]; then
+    [[ "$current_digest" != "$PROFILE_PAT_BACKUP_DIGEST" ]] && changed=true
+  else
+    [[ -f "$PROFILE_PAT" ]] && changed=true
+  fi
+  if [[ "$changed" != true ]]; then
+    artifact_set profile_pat_reconcile '{"changed": false, "restored": false, "unchanged": true}'
+    [[ -n "$PROFILE_PAT_BACKUP" ]] && rm -f "$PROFILE_PAT_BACKUP"
+    return 0
+  fi
+  # The bootstrap wrote its PAT over the profile-wide file: that is this run's
+  # credential, so move it to the project-scoped path before restoring the
+  # operator's bytes over the profile-wide path.
+  mkdir -p "$JOURNEY_BOOTSTRAP_DIR"
+  chmod 0700 "$JOURNEY_BOOTSTRAP_DIR"
+  mv -f "$PROFILE_PAT" "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat"
+  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat"
+  if [[ "$PROFILE_PAT_PRE_STATE" == "present" ]]; then
+    install -m 0600 "$PROFILE_PAT_BACKUP" "$PROFILE_PAT"
+    restored_digest="$(sha256sum "$PROFILE_PAT" | cut -d' ' -f1)"
+    if [[ "$restored_digest" != "$PROFILE_PAT_BACKUP_DIGEST" ]]; then
+      fail "pat-restore" "restored profile-wide bootstrap.pat is not byte-identical to the backup"
+    fi
+    artifact_set profile_pat_reconcile "$(python3 -c '
+import json, sys
+print(json.dumps({"changed": True, "restored": True, "digest": sys.argv[1]}))
+' "$restored_digest")"
+    rm -f "$PROFILE_PAT_BACKUP"
+  else
+    if [[ -e "$PROFILE_PAT" ]]; then
+      fail "pat-restore" "profile-wide bootstrap.pat should be absent after moving this run's PAT"
+    fi
+    artifact_set profile_pat_reconcile '{"changed": true, "removed": true}'
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1201,6 +1301,11 @@ fi
 printf '%s\n' "$JOURNEY_PROJECT" >"$JOURNEY_BOOTSTRAP_DIR/owner"
 chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
 
+# Safety net: preserve the profile-wide PAT before anything starts. The
+# bootstrap override is the primary mechanism; this guarantees the operator's
+# file is restored even if compose ignores the override.
+profile_pat_backup
+
 EDGE_PORT="$(env_val IBEX_EDGE_PORT 443)"
 EDGE_PORT="${IBEX_EDGE_PORT:-$EDGE_PORT}"
 BASE="https://localhost:${EDGE_PORT}"
@@ -1258,7 +1363,18 @@ if (( PRE_EXISTING == 0 )); then
   if ! run_v1 run --rm --no-deps -e "IBEX_BOOTSTRAP_PAT_FILE=/run/ibex/${JOURNEY_BOOTSTRAP_REL}" bootstrap; then
     fail "chunk-A" "bootstrap one-shot failed"
   fi
+  profile_pat_reconcile
   record_chunk "A" "postgres,redis,objectstore"
+
+  if [[ "$THROUGH" == "chunk-A" ]]; then
+    SCOPED_PAT_PRESENT=false
+    [[ -f "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]] && SCOPED_PAT_PRESENT=true
+    artifact_set scoped_pat_present "$(python3 -c 'import json,sys; print("true" if sys.argv[1] == "true" else "false")' "$SCOPED_PAT_PRESENT")"
+    artifact_set stopped_after "$(json_str "chunk-A")"
+    artifact_set outcome '"stopped"'
+    log "stopping after chunk-A (--through chunk-A)"
+    exit 0
+  fi
 
   # Chunk B: TEI alone, then one real embed and its cgroup peak.
   if ! run_v1 up -d tei; then
