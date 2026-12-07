@@ -210,8 +210,18 @@ v1_bootstrap_pat_read() {
   # The PAT is written by the one-shot into a host bind mount, so it outlives
   # the container. Reading the host file avoids `cp` (which streams a tar
   # archive) and any rootful/rootless container-store mismatch.
+  #
+  # IBEX_V1_BOOTSTRAP_PAT_REL selects a path relative to the bootstrap directory
+  # (the journey uses journeys/<project>/bootstrap.pat so two projects cannot
+  # collide and the profile-wide bootstrap.pat is never touched). It is
+  # validated as a safe relative path before use.
+  local rel="${IBEX_V1_BOOTSTRAP_PAT_REL:-bootstrap.pat}"
+  if [[ "$rel" == /* || "$rel" == *..* || ! "$rel" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    echo "refusing IBEX_V1_BOOTSTRAP_PAT_REL='$rel': must be a relative path under the bootstrap directory" >&2
+    return 1
+  fi
   local dir="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
-  local path="$dir/bootstrap.pat" mode
+  local path="$dir/$rel" mode
   local -a engine
   if [[ ! -f "$path" ]]; then
     echo "no bootstrap PAT at $path; a first install writes it once during make v1-up" >&2
@@ -234,12 +244,12 @@ v1_bootstrap_pat_read() {
   read -r -a engine <<<"$(container_runtime_bin)"
   run_args=("${engine[@]}" run --rm --user 0:0 --entrypoint cat)
   run_args+=(--security-opt label=disable)
-  run_args+=(-v "$dir:/run/ibex:ro" ibex-v1-auth:local /run/ibex/bootstrap.pat)
+  run_args+=(-v "$dir:/run/ibex:ro" ibex-v1-auth:local "/run/ibex/$rel")
   "${run_args[@]}"
 }
 
 v1_bootstrap_pat() {
-  local pat rc
+  local pat rc rel="${IBEX_V1_BOOTSTRAP_PAT_REL:-bootstrap.pat}"
   # `! cmd` reports the inverted status, so capture the function's real exit
   # code before testing it. A missing file is exit 3, not a success with no
   # output.
@@ -247,7 +257,7 @@ v1_bootstrap_pat() {
   if (( rc != 0 )); then
     return "$rc"
   fi
-  echo "bootstrap PAT (store it in your secret manager, then delete infra/compose/v1-single-node/bootstrap/bootstrap.pat):" >&2
+  echo "bootstrap PAT (store it in your secret manager, then delete infra/compose/v1-single-node/bootstrap/$rel):" >&2
   printf '%s\n' "$pat"
 }
 
@@ -1530,6 +1540,27 @@ v1_run() {
   compose_with_mode v1 run "$@"
 }
 
+# v1_image_plan prints one line per compose service:
+#   service<TAB>image-reference<TAB>1-if-the-service-defines-a-build
+# It renders the config inside this process and emits only those three fields,
+# so no environment value or secret is ever printed. Callers that need to know
+# which project-prefixed images must exist use this instead of `v1 config`.
+v1_image_plan() {
+  local cfg
+  cfg="$(compose_with_mode v1 config --format json)" || return 1
+  printf '%s' "$cfg" | python3 -c '
+import json
+import sys
+
+doc = json.load(sys.stdin)
+project = doc.get("name") or ""
+for name, svc in sorted(doc.get("services", {}).items()):
+    build = 1 if "build" in svc else 0
+    image = svc.get("image") or (f"{project}-{name}" if build else "")
+    print(f"{name}\t{image}\t{build}")
+'
+}
+
 # v1_ids prints the bootstrap organization and agent ids as one JSON object:
 # {"org_id":"...","agent_id":"..."}. It reuses the smoke's resolvers so the
 # slug lookup, the IBEX_V1_ORG_ID override and the tenant scoping stay in one
@@ -1783,7 +1814,8 @@ case "${1:-help}" in
       provision) v1_provision "$@" ;;
       exec) v1_exec "$@" ;;
       run) v1_run "$@" ;;
-      config) compose_with_mode v1 config "$@" ;;
+      image-plan) v1_image_plan ;;
+      engine) v1_container_cli ;;
       ids) v1_ids ;;
       read-pat) v1_read_pat ;;
       logs) compose_with_mode v1 logs -f "$@" ;;
@@ -1794,7 +1826,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|migrate|provision|config|exec|run|ids|read-pat|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|migrate|provision|image-plan|engine|exec|run|ids|read-pat|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac

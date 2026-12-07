@@ -3,9 +3,9 @@
 #
 # This script orchestrates and asserts; it does not implement product behaviour.
 # It drives the v1-single-node profile through the pass-throughs that
-# dev-tool.sh owns (`v1 config`, `v1 exec`, `v1 run`, `v1 ids`, `v1 read-pat`)
-# so the .env, Compose project name, runtime selection and bootstrap-directory
-# guard stay in one place.
+# dev-tool.sh owns (`v1 image-plan`, `v1 engine`, `v1 exec`, `v1 run`, `v1 ids`,
+# `v1 read-pat`) so the .env, Compose project name, runtime selection and
+# bootstrap-directory guard stay in one place.
 #
 # The journey runs in its own Compose project by default (`ibex-b2-journey`).
 # A journey that adopts an existing stack can inherit stale credentials, write
@@ -15,6 +15,11 @@
 # to target an existing project; an explicitly targeted project that already has
 # a Postgres volume is refused early unless IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1
 # says so. The default project's own volume is reused on a rerun.
+#
+# The journey's bootstrap PAT lives under bootstrap/journeys/<project>/, so it
+# never replaces the profile-wide bootstrap.pat that the operator's real
+# installation owns; a PAT found at that path without a matching owner marker is
+# refused rather than overwritten.
 #
 # Compose derives a service's image name from the project, so a fresh project
 # has no images even when the same build exists under another project's name.
@@ -88,25 +93,13 @@ else
   JOURNEY_PROJECT_EXPLICIT=0
 fi
 export COMPOSE_PROJECT_NAME="$JOURNEY_PROJECT"
-
-# ---------------------------------------------------------------------------
-# Runtime selection for the few direct engine reads (cgroup memory). Compose
-# operations always go through dev-tool.sh; this mirror only chooses which
-# binary reads /proc and image metadata. A rootful `sudo -n podman` store is not
-# handled here; it is reported rather than guessed.
-# ---------------------------------------------------------------------------
-detect_engine() {
-  case "${IBEX_RUNTIME:-auto}" in
-    docker) printf 'docker' ; return 0 ;;
-    podman|podman-compose) printf 'podman' ; return 0 ;;
-  esac
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    printf 'docker'
-  else
-    printf 'podman'
-  fi
-}
-mapfile -t ENGINE < <(detect_engine)
+# The journey's bootstrap PAT is project-scoped under the same host bind mount
+# the compose file already uses. It never replaces the profile-wide
+# bootstrap.pat that the operator's real installation owns.
+BOOTSTRAP_ROOT="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
+JOURNEY_BOOTSTRAP_REL="journeys/${JOURNEY_PROJECT}/bootstrap.pat"
+JOURNEY_BOOTSTRAP_DIR="$BOOTSTRAP_ROOT/journeys/${JOURNEY_PROJECT}"
+export IBEX_V1_BOOTSTRAP_PAT_REL="$JOURNEY_BOOTSTRAP_REL"
 
 # volume_exists NAME reports whether the selected engine has a named volume.
 volume_exists() {
@@ -126,6 +119,13 @@ log() { printf '%s\n' "$*" >&2; }
 # dev-tool.sh is tracked non-executable; the Makefile always runs it with bash.
 # Invoke it the same way so a checkout without the execute bit still works.
 dev_tool() { bash "$DEV_TOOL" "$@"; }
+
+# Engine binary for the few direct reads (volumes, images, cgroup memory).
+# dev-tool owns the docker/podman and rootful-podman (`sudo -n podman`)
+# resolution, so the journey does not re-derive it. The value may be multi-word;
+# read splits it into an argv array.
+ENGINE_RAW="$(dev_tool v1 engine 2>/dev/null || true)"
+read -r -a ENGINE <<<"$ENGINE_RAW" || true
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 compact_utc() { date -u +%Y%m%dT%H%M%SZ; }
@@ -366,7 +366,10 @@ if isinstance(build_info, dict):
         f"({build_info.get('services')} build services{suffix})"
     )
 posture = doc.get("posture", {})
-lines.append(f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}`")
+lines.append(
+    f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}` "
+    f"(source: {posture.get('source')})"
+)
 reserve_line = f"- application-plane reserve: {doc.get('reserve_mb')} MiB"
 if doc.get("reserve_mb_override") is not None:
     reserve_line += f" (override; default {doc.get('reserve_mb_default')} MiB; reason: {doc.get('reserve_override_reason')})"
@@ -442,12 +445,19 @@ evidence = chat.get("evidence", {})
 lines.append(row("evidence found", evidence.get("found")))
 lines.append(row("evidence run_id / final_rank", f"`{evidence.get('run_id')}` / {evidence.get('final_rank')}"))
 lines.append(row("evidence exclusion / similarity", f"{evidence.get('exclusion')} / {evidence.get('similarity')}"))
-lines.append(row("chat skip-memory", f"{chat.get('negative_skip_status')} context_headers={chat.get('negative_skip_has_context_headers')}"))
+lines.append(row(
+    "chat skip-memory",
+    f"{chat.get('negative_skip_status')} "
+    f"context_headers={chat.get('negative_skip_has_context_headers')} "
+    f"candidates={chat.get('negative_skip_candidates')} "
+    f"evidence_run={chat.get('negative_skip_evidence_run_found')}",
+))
 console = legs.get("console", {})
 lines.append(row("console login", console.get("login_status")))
 lines.append(row("console detail", f"{console.get('detail_status')} id={console.get('detail_id_matches')} agent={console.get('detail_agent_matches')} tombstoned={console.get('tombstoned')}"))
 lines.append(row("console no-cookie / random", f"{console.get('negative_no_cookie_status')} / {console.get('negative_random_status')}"))
 lines.append(row("cross-tenant strength", console.get("cross_tenant_strength")))
+lines.append(row("console second org available", console.get("second_org_available")))
 lines.append("")
 
 lines.append("## Provenance")
@@ -675,24 +685,17 @@ print(json.dumps(out))' )" || json='{}'
 }
 
 # load_build_images prints "service<TAB>image" for every service with a build:
-# section, using the rendered compose config so the project name, .env and
-# service set stay owned by Compose. A service with no explicit image: uses
-# Compose's default project-prefixed name.
+# section, from dev-tool's narrow image-plan helper (service, image, build flag;
+# no environment or secret values). The helper already computes Compose's
+# project-prefixed image name for services without an explicit image.
 load_build_images() {
-  local cfg
-  cfg="$(dev_tool v1 config --format json)" || return 1
-  printf '%s' "$cfg" | python3 -c '
-import json
-import sys
-
-project = sys.argv[1]
-doc = json.load(sys.stdin)
-for name, svc in sorted(doc.get("services", {}).items()):
-    if "build" not in svc:
-        continue
-    image = svc.get("image") or f"{project}-{name}"
-    print(f"{name}\t{image}")
-' "$JOURNEY_PROJECT"
+  local name image build
+  local plan="$TMP_DIR/image-plan.tsv"
+  dev_tool v1 image-plan >"$plan" || return 1
+  while IFS=$'\t' read -r name image build; do
+    [[ -n "$name" && "$build" == "1" ]] || continue
+    printf '%s\t%s\n' "$name" "$image"
+  done <"$plan"
 }
 
 # ensure_images makes the project-prefixed images exist before the first chunk.
@@ -705,7 +708,7 @@ ensure_images() {
   local force="${IBEX_JOURNEY_BUILD:-0}"
 
   load_build_images >"$TMP_DIR/build-images.tsv" \
-    || fail "build-detect" "cannot render the compose config (v1 config --format json); refusing to guess image names"
+    || fail "build-detect" "cannot read the image plan (v1 image-plan); refusing to guess image names"
   while IFS=$'\t' read -r name image; do
     [[ -n "$name" ]] || continue
     build_names+=("$name")
@@ -904,9 +907,11 @@ ENVELOPE_BUILDER=$(cat <<'PY'
 import json
 import sys
 
-mode = sys.argv[1]
-args = sys.argv[2:]
-pat = sys.stdin.readline().rstrip("\n")
+lines = sys.stdin.read().splitlines()
+if len(lines) < 2:
+    raise SystemExit("envelope input must contain the PAT and mode")
+pat, mode = lines[0], lines[1]
+args = lines[2:]
 env = {"pat": pat, "base": "http://127.0.0.1:8005"}
 if mode == "write":
     agent, phrase = args[0], args[1]
@@ -995,9 +1000,9 @@ PY
 )
 
 envelope_build() {
-  # The builder program is passed with -c so stdin stays free for the PAT. A
-  # heredoc here would be read as the program and the PAT would be lost.
-  python3 -c "$ENVELOPE_BUILDER" "$@"
+  # The builder program is passed with -c; the PAT, mode and arguments are read
+  # from stdin so no credential or memory content appears in argv.
+  python3 -c "$ENVELOPE_BUILDER"
 }
 
 # PII_ANALYZER runs the memory service's own Presidio analyzer on the write
@@ -1012,14 +1017,23 @@ from app.config import Settings
 from app.pii.engine import build_analyzer
 
 analyzer = build_analyzer(Settings())
-results = analyzer.analyze(text=sys.argv[1], language="en")
+results = analyzer.analyze(text=sys.stdin.read(), language="en")
 print(json.dumps([{"entity_type": r.entity_type, "score": round(float(r.score), 4)} for r in results]))
 PY
 )
 
 make_envelope() {
-  local out="$1"; shift
-  printf '%s\n' "$PAT" | envelope_build "$@" >"$out"
+  local out="$1" mode="$2"; shift 2
+  case "$mode" in
+    write)
+      # The PAT and the synthetic memory content travel on stdin, never argv.
+      printf '%s\n' "$PAT" "$mode" "$1" "$2" | envelope_build >"$out" ;;
+    search)
+      printf '%s\n' "$PAT" "$mode" "$1" "$2" "$3" "$4" "$5" | envelope_build >"$out" ;;
+    *)
+      printf 'unknown envelope mode: %s\n' "$mode" >&2
+      return 2 ;;
+  esac
 }
 
 mem_exec() {
@@ -1109,7 +1123,16 @@ if (( RESERVE_MB != 2048 )); then
   artifact_set reserve_mb_override "$RESERVE_MB"
   artifact_set reserve_override_reason "$(json_str "${IBEX_JOURNEY_RESERVE_REASON:-}")"
 fi
-artifact_set posture '{"environment":"staging","llm_mode":"mock"}'
+PREFLIGHT_ENVIRONMENT="${IBEX_ENV:-$(env_val IBEX_ENV "")}"
+PREFLIGHT_LLM="${IBEX_LLM_MODE:-$(env_val IBEX_LLM_MODE "")}"
+artifact_set posture "$(python3 -c '
+import json, sys
+print(json.dumps({
+  "environment": sys.argv[1] or "unknown",
+  "llm_mode": sys.argv[2] or "unknown",
+  "source": "env",
+}))
+' "$PREFLIGHT_ENVIRONMENT" "$PREFLIGHT_LLM")"
 
 if [[ ! -f "$V1_ENV" ]]; then
   block_precondition "preflight-env" "missing $V1_ENV; run make v1-secrets before the journey"
@@ -1143,6 +1166,10 @@ print(json.dumps({
 ' "$COMPOSE_FILE" "$V1_ENV" "$(env_val IBEX_EDGE_PORT 443)" \
   "$JOURNEY_PROJECT" "$JOURNEY_PROJECT_DEFAULT" "$JOURNEY_PROJECT_EXPLICIT" "$ALLOW_EXISTING_VOLUME")"
 
+if (( ${#ENGINE[@]} == 0 )); then
+  block_precondition "engine" "cannot resolve the container engine from dev-tool (v1 engine); check IBEX_RUNTIME and IBEX_PODMAN_SUDO"
+fi
+
 # Fail before starting anything when an explicitly targeted project already owns
 # a Postgres volume. Adopting it can inherit stale credentials or another
 # operator's data, and teardown would stop a stack this run did not start. The
@@ -1159,6 +1186,20 @@ if volume_exists "$PG_VOLUME"; then
     block_precondition "existing-volume" "Compose project '${JOURNEY_PROJECT}' already has a Postgres volume (${PG_VOLUME}). Refusing to adopt or mutate an existing installation: its credentials may not match this .env, and teardown would stop a stack this run did not start. Use the isolated default (unset IBEX_JOURNEY_PROJECT -> '${JOURNEY_PROJECT_DEFAULT}'), choose a fresh IBEX_JOURNEY_PROJECT, or set IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1 to reuse this project knowingly."
   fi
 fi
+
+# Project-scoped bootstrap PAT. Create the directory and refuse a conflicting
+# PAT now, before anything starts: the path is journeys/<project>/... so it
+# cannot collide with the profile-wide bootstrap.pat the operator's real
+# installation owns, and an unexplained file there is not overwritten.
+mkdir -p "$JOURNEY_BOOTSTRAP_DIR"
+chmod 0700 "$JOURNEY_BOOTSTRAP_DIR"
+if [[ -f "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
+  if [[ ! -f "$JOURNEY_BOOTSTRAP_DIR/owner" || "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner" 2>/dev/null)" != "$JOURNEY_PROJECT" ]]; then
+    block_precondition "bootstrap-pat-owner" "refusing to write ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat: it exists but is not owned by project '${JOURNEY_PROJECT}' (owner marker missing or different). Use a fresh IBEX_JOURNEY_PROJECT or remove the stale file after verifying it is not a live credential."
+  fi
+fi
+printf '%s\n' "$JOURNEY_PROJECT" >"$JOURNEY_BOOTSTRAP_DIR/owner"
+chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
 
 EDGE_PORT="$(env_val IBEX_EDGE_PORT 443)"
 EDGE_PORT="${IBEX_EDGE_PORT:-$EDGE_PORT}"
@@ -1210,7 +1251,11 @@ if (( PRE_EXISTING == 0 )); then
   if ! run_v1 run --rm --no-deps provision; then
     fail "chunk-A" "provision one-shot failed"
   fi
-  if ! run_v1 run --rm --no-deps bootstrap; then
+  # Project-scoped PAT: the compose file's bootstrap service writes to
+  # /run/ibex/bootstrap.pat; overriding the path keeps the journey's credential
+  # under journeys/<project>/ and leaves the profile-wide bootstrap.pat alone.
+  # The ownership check ran in preflight, before anything started.
+  if ! run_v1 run --rm --no-deps -e "IBEX_BOOTSTRAP_PAT_FILE=/run/ibex/${JOURNEY_BOOTSTRAP_REL}" bootstrap; then
     fail "chunk-A" "bootstrap one-shot failed"
   fi
   record_chunk "A" "postgres,redis,objectstore"
@@ -1298,12 +1343,30 @@ print(json.dumps({
   record_chunk "F" "edge,proxy,console"
 fi
 
+# The proxy's own environment is the effective posture: compose interpolates
+# IBEX_ENV and IBEX_LLM_MODE from the shell or .env, so reading the running
+# proxy is authoritative. Only those two non-secret variables are read. If the
+# proxy is not up (a blocked partial run), keep the preflight value.
+PROXY_POSTURE="$(dev_tool v1 exec proxy printenv IBEX_ENV IBEX_LLM_MODE 2>/dev/null || true)"
+PROXY_ENVIRONMENT="$(printf '%s\n' "$PROXY_POSTURE" | sed -n '1p')"
+PROXY_LLM="$(printf '%s\n' "$PROXY_POSTURE" | sed -n '2p')"
+if [[ -n "$PROXY_ENVIRONMENT" || -n "$PROXY_LLM" ]]; then
+  artifact_set posture "$(python3 -c '
+import json, sys
+print(json.dumps({
+  "environment": sys.argv[1] or "unknown",
+  "llm_mode": sys.argv[2] or "unknown",
+  "source": "proxy",
+}))
+' "$PROXY_ENVIRONMENT" "$PROXY_LLM")"
+fi
+
 # ---------------------------------------------------------------------------
 # Credentials and ids
 # ---------------------------------------------------------------------------
 PAT="$(dev_tool v1 read-pat 2>/dev/null)" || true
 if [[ -z "${PAT:-}" ]]; then
-  block_precondition "read-pat" "no readable bootstrap PAT (run make v1-bootstrap-pat; a consumed one-time PAT blocks the journey)"
+  block_precondition "read-pat" "no readable bootstrap PAT at ${BOOTSTRAP_ROOT}/${JOURNEY_BOOTSTRAP_REL}; the one-time PAT is written by the first chunk-A bootstrap for project '${JOURNEY_PROJECT}'. If this project predates the project-scoped PAT path, use a fresh IBEX_JOURNEY_PROJECT (or restore the project-scoped PAT); the profile-wide bootstrap.pat is deliberately not read."
 fi
 # The PAT is written into a curl config and a JSON envelope. Refuse a value that
 # would break either format rather than corrupt the request or the reason.
@@ -1358,7 +1421,7 @@ if [[ "$WRITE_STATUS" == "202" ]]; then
   Q_STATUS="$(json_get "$TMP_DIR/write.result.json" write.data.status)"
   Q_REASON="$(json_get "$TMP_DIR/write.result.json" write.data.quarantine_reason)"
   Q_PII="$(json_get "$TMP_DIR/write.result.json" write.data.pii_detected)"
-  PII_FINDINGS="$("$DEV_TOOL" v1 exec memory python -c "$PII_ANALYZER" "$PHRASE" 2>>"$LOG_FILE" || true)"
+  PII_FINDINGS="$(printf '%s' "$PHRASE" | dev_tool v1 exec memory python -c "$PII_ANALYZER" 2>>"$LOG_FILE" || true)"
   [[ -n "$PII_FINDINGS" ]] || PII_FINDINGS="[]"
   artifact_set write_quarantine "$(python3 -c '
 import json, sys
@@ -1534,6 +1597,7 @@ done
 
 # Negative: skip-memory must omit the context headers.
 chat_once 1 skip
+SKIP_REQID="$CHAT_REQID"
 SKIP_STATUS="$CHAT_STATUS"
 [[ "$SKIP_STATUS" == "200" ]] || fail "chat-skip" "skip-memory chat returned ${SKIP_STATUS:-<none>}, want 200"
 chat_body_ok "$TMP_DIR/skip.body" || fail "chat-skip" "skip-memory chat body is not one non-empty assistant message"
@@ -1544,6 +1608,34 @@ for header in X-IBEX-Context-Fallback X-IBEX-Memories-Injected X-IBEX-Context-To
   fi
 done
 [[ "$SKIP_HAS_HEADERS" == "false" ]] || fail "chat-skip" "skip-memory response still carried a context header"
+
+# Headers alone are weak: an injection that omitted them would pass. The durable
+# proof is the candidate table. The proxy writes one evidence_runs row per chat
+# request (including skip-memory, as the persisted DB shows), so its presence is
+# expected and is recorded; the assertion is that no evidence_score_candidates
+# row exists for this request id.
+SKIP_RUN_FOUND=false
+SKIP_CANDIDATES=0
+SKIP_RUN_COUNT=0
+for (( second = 0; second < EVIDENCE_POLL_SECONDS; second++ )); do
+  SKIP_COUNTS="$(dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -At -F '|' -c \
+    "SELECT (SELECT count(*) FROM ibex_core.evidence_runs WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}'), (SELECT count(*) FROM ibex_core.evidence_score_candidates WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}')" \
+    2>/dev/null || true)"
+  IFS='|' read -r SKIP_RUN_COUNT SKIP_CANDIDATES <<<"$SKIP_COUNTS"
+  [[ "$SKIP_RUN_COUNT" =~ ^[0-9]+$ ]] || SKIP_RUN_COUNT=0
+  [[ "$SKIP_CANDIDATES" =~ ^[0-9]+$ ]] || SKIP_CANDIDATES=0
+  if (( SKIP_CANDIDATES > 0 )); then
+    break
+  fi
+  if (( SKIP_RUN_COUNT > 0 )); then
+    SKIP_RUN_FOUND=true
+    break
+  fi
+  sleep 1
+done
+if (( SKIP_CANDIDATES > 0 )); then
+  fail "chat-skip" "skip-memory request ${SKIP_REQID} produced ${SKIP_CANDIDATES} evidence_score_candidates row(s); headers were absent but assembly evidence was not"
+fi
 
 # Evidence attribution: poll for the (org_id, request_id, memory_id) candidate
 # with exclusion='included' and a non-null final_rank, joined to its run.
@@ -1594,8 +1686,11 @@ print(json.dumps({
   },
   "negative_skip_status": int(sys.argv[12]),
   "negative_skip_has_context_headers": sys.argv[13] == "true",
+  "negative_skip_evidence_run_found": sys.argv[14] == "true",
+  "negative_skip_candidates": int(sys.argv[15]),
 }))' "$CHAT_SUCCESS_STATUS" "$CHAT_SUCCESS_REQID" "$CHAT_SUCCESS_FALLBACK" "$CHAT_SUCCESS_MEMORIES" "$CHAT_SUCCESS_TOKENS" "$CHAT_ATTEMPTS" \
-  "$EV_EXCLUSION" "$EV_FINAL_RANK" "$EV_SIM" "$EV_RUN_ID" "$EV_TRACE_ID" "$SKIP_STATUS" "$SKIP_HAS_HEADERS")"
+  "$EV_EXCLUSION" "$EV_FINAL_RANK" "$EV_SIM" "$EV_RUN_ID" "$EV_TRACE_ID" "$SKIP_STATUS" "$SKIP_HAS_HEADERS" \
+  "$SKIP_RUN_FOUND" "$SKIP_CANDIDATES")"
 
 # ---------------------------------------------------------------------------
 # Leg 4: Console (BFF on the edge; PAT on stdin into a 0600 cookie jar)
@@ -1642,9 +1737,9 @@ print(json.dumps({
   "tombstoned": False,
   "negative_no_cookie_status": int(sys.argv[3]),
   "negative_random_status": int(sys.argv[4]),
-  "second_org_available": False,
+  "second_org_available": int(sys.argv[6]) > 1,
   "cross_tenant_strength": sys.argv[5],
-}))' "$LOGIN_STATUS" "$DETAIL_STATUS" "$NO_COOKIE_STATUS" "$RANDOM_STATUS" "$CROSS_TENANT_STRENGTH")"
+}))' "$LOGIN_STATUS" "$DETAIL_STATUS" "$NO_COOKIE_STATUS" "$RANDOM_STATUS" "$CROSS_TENANT_STRENGTH" "$ORG_COUNT")"
 
 artifact_set outcome '"pass"'
 finished_at_now="$(now_utc)"
