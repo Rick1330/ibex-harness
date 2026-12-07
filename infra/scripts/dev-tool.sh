@@ -1563,6 +1563,25 @@ for name, svc in sorted(doc.get("services", {}).items()):
 '
 }
 
+# v1_network_plan prints the compose network key and its effective name:
+#   key<TAB>name
+# It renders the config inside this process and prints no environment or secret
+# values. The journey uses it to name the profile's fixed network for the
+# isolation guard.
+v1_network_plan() {
+  local cfg
+  cfg="$(compose_with_mode v1 config --format json)" || return 1
+  printf '%s' "$cfg" | python3 -c '
+import json
+import sys
+
+doc = json.load(sys.stdin)
+for key, net in sorted(doc.get("networks", {}).items()):
+    name = (net or {}).get("name") or key
+    print(f"{key}\t{name}")
+'
+}
+
 # v1_ids prints the bootstrap organization and agent ids as one JSON object:
 # {"org_id":"...","agent_id":"..."}. It reuses the smoke's resolvers so the
 # slug lookup, the IBEX_V1_ORG_ID override and the tenant scoping stay in one
@@ -1817,6 +1836,7 @@ case "${1:-help}" in
       exec) v1_exec "$@" ;;
       run) v1_run "$@" ;;
       image-plan) v1_image_plan ;;
+      network-plan) v1_network_plan ;;
       engine) v1_container_cli ;;
       ids) v1_ids ;;
       read-pat) v1_read_pat ;;
@@ -1828,7 +1848,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|migrate|provision|image-plan|engine|exec|run|ids|read-pat|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|migrate|provision|image-plan|network-plan|engine|exec|run|ids|read-pat|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac

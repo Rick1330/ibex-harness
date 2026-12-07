@@ -48,6 +48,16 @@
 # memory peak must stay under the documented-footprint cap (8,900 MiB). If it
 # cannot fit, the run stops, writes outcome `blocked-memory` with the measured
 # numbers, and exits non-zero. There is no degraded mode.
+#
+# Scope of this record: with the profile's default IBEX_LLM_MODE=mock, the run
+# establishes transport and pipeline plumbing — edge TLS/routing, PAT auth and
+# tenant scoping, memory write/search (including embedding retrieval), context
+# assembly and evidence attribution, and the console BFF session/read — and the
+# exercised negatives. It does NOT establish LLM model quality, answer quality,
+# production readiness, capacity, latency SLOs, real-provider behavior/cost, or
+# a genuinely foreign-memory cross-tenant result where only a random UUID was
+# available. The mock provider returns a fixed body; do not read this record as
+# a model or production claim. run.md and run.json carry the scope explicitly.
 set -euo pipefail
 
 # Every file this run creates is a credential or an artifact; keep the default
@@ -359,6 +369,40 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 doc.setdefault("schema", "ibex.c2b.b2-journey.v1")
 doc.setdefault("outcome", "fail")
 doc.setdefault("failing_step", None)
+
+posture = doc.get("posture", {})
+scope_llm = posture.get("llm_mode") or "unknown"
+if scope_llm == "mock":
+    scope_statement = (
+        "With IBEX_LLM_MODE=mock, this run proves transport and pipeline "
+        "plumbing, not model quality or production readiness. The mock provider "
+        "returns a fixed body."
+    )
+    model_bullet = "LLM model quality or answer quality: the mock provider returns a fixed body"
+else:
+    scope_statement = (
+        "This run does not establish model quality or production readiness, "
+        "regardless of the configured provider."
+    )
+    model_bullet = "LLM model quality or answer quality"
+doc["scope"] = {
+    "llm_mode": scope_llm,
+    "statement": scope_statement,
+    "establishes": [
+        "edge TLS termination and path routing",
+        "PAT authentication and tenant scoping on the exercised routes",
+        "memory write and search plumbing, including embedding retrieval and the semantic paraphrase",
+        "chat transport through the proxy with context assembly, response headers and durable evidence attribution",
+        "console BFF session login and operator memory read",
+        "the exercised negative paths (401, 403 ORG_MISMATCH, 404, skip-memory)",
+    ],
+    "does_not_establish": [
+        model_bullet,
+        "production readiness, capacity, latency SLOs or HA/failover behaviour",
+        "real-provider cost, rate limits or vendor behaviour",
+        "cross-tenant isolation against a genuinely foreign memory where only a random UUID was available; the run records that strength",
+    ],
+}
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump(doc, handle, indent=2, sort_keys=True)
     handle.write("\n")
@@ -429,6 +473,20 @@ lines.append(
     f"- project pre-existing: {project.get('pre_existing')}; "
     f"started by this run: {doc.get('teardown', {}).get('started_by_run')}"
 )
+lines.append("")
+
+scope = doc.get("scope", {})
+lines.append("## Scope")
+lines.append("")
+lines.append(scope.get("statement", ""))
+lines.append("")
+lines.append("Establishes:")
+for item in scope.get("establishes", []):
+    lines.append(f"- {item}")
+lines.append("")
+lines.append("Does not establish:")
+for item in scope.get("does_not_establish", []):
+    lines.append(f"- {item}")
 lines.append("")
 
 lines.append("## Memory timeline")
@@ -1312,6 +1370,50 @@ if (( ${#ENGINE[@]} == 0 )); then
   block_precondition "engine" "cannot resolve the container engine from dev-tool (v1 engine); check IBEX_RUNTIME and IBEX_PODMAN_SUDO"
 fi
 
+# The compose file pins the network name (`ibex-v1-single-node-internal`), so a
+# container from another project attached to that network can make `postgres`
+# resolve to their database. Refuse before starting anything if any container
+# not belonging to this journey's project is attached. The network name comes
+# from the rendered config so the compose file stays the source of truth.
+NETWORK_PLAN="$(dev_tool v1 network-plan 2>/dev/null || true)"
+NETWORK_NAME="$(printf '%s\n' "$NETWORK_PLAN" | awk -F'\t' '$1 == "internal" {print $2; exit}')"
+if [[ -z "$NETWORK_NAME" ]]; then
+  fail "network" "cannot resolve the profile's internal network name from the compose config (v1 network-plan)"
+fi
+NETWORK_PRE_EXISTING=0
+NETWORK_ATTACHED_PROJECTS=()
+NETWORK_OTHER_PROJECTS=()
+if "${ENGINE[@]}" network inspect "$NETWORK_NAME" >/dev/null 2>&1; then
+  NETWORK_PRE_EXISTING=1
+  NETWORK_ROWS="$("${ENGINE[@]}" ps --filter "network=$NETWORK_NAME" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null || true)"
+  while IFS='|' read -r network_container network_project; do
+    [[ -n "$network_container" ]] || continue
+    network_project="${network_project:-<no-compose-project>}"
+    NETWORK_ATTACHED_PROJECTS+=("$network_project")
+    [[ "$network_project" == "$JOURNEY_PROJECT" ]] || NETWORK_OTHER_PROJECTS+=("$network_project")
+  done <<<"$NETWORK_ROWS"
+  if (( ${#NETWORK_ATTACHED_PROJECTS[@]} )); then
+    mapfile -t NETWORK_ATTACHED_PROJECTS < <(printf '%s\n' "${NETWORK_ATTACHED_PROJECTS[@]}" | awk '!seen[$0]++')
+  fi
+  if (( ${#NETWORK_OTHER_PROJECTS[@]} )); then
+    mapfile -t NETWORK_OTHER_PROJECTS < <(printf '%s\n' "${NETWORK_OTHER_PROJECTS[@]}" | awk '!seen[$0]++')
+  fi
+fi
+NETWORK_ATTACHED_JSON="$(printf '%s\n' "${NETWORK_ATTACHED_PROJECTS[@]}" | awk 'NF' | python3 -c 'import json, sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()]))')"
+NETWORK_OTHER_JSON="$(printf '%s\n' "${NETWORK_OTHER_PROJECTS[@]}" | awk 'NF' | python3 -c 'import json, sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()]))')"
+artifact_set network "$(python3 -c '
+import json, sys
+print(json.dumps({
+  "name": sys.argv[1],
+  "pre_existing": sys.argv[2] == "1",
+  "attached_projects": json.loads(sys.argv[3]),
+  "other_projects": json.loads(sys.argv[4]),
+}))
+' "$NETWORK_NAME" "$NETWORK_PRE_EXISTING" "$NETWORK_ATTACHED_JSON" "$NETWORK_OTHER_JSON")"
+if (( ${#NETWORK_OTHER_PROJECTS[@]} )); then
+  block_precondition "network-isolation" "profile network '${NETWORK_NAME}' already has containers from project(s): ${NETWORK_OTHER_PROJECTS[*]}. The compose file pins a fixed network name, so 'postgres' could resolve to another project's database. Stop those stacks (or use a compose file that scopes the network name) and rerun; this journey's project is '${JOURNEY_PROJECT}'."
+fi
+
 # Fail before starting anything when an explicitly targeted project already owns
 # a Postgres volume. Adopting it can inherit stale credentials or another
 # operator's data, and teardown would stop a stack this run did not start. The
@@ -1506,6 +1608,42 @@ print(json.dumps({
   wait_healthy edge 120
   record_chunk "F" "edge,proxy,console"
 fi
+
+# The network guard proved no foreign container is attached before start; this
+# assertion proves the hostname the memory client actually uses points at this
+# journey's postgres. If `postgres` resolves to any other address, the client
+# could read or write another project's database.
+PG_CID="$(dev_tool v1 ps -q postgres 2>/dev/null | head -n1 || true)"
+if [[ -z "$PG_CID" ]]; then
+  fail "db-identity" "the journey's postgres container is not running; cannot prove the database hostname identity"
+fi
+PG_IP="$("${ENGINE[@]}" inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{if $net.IPAddress}}{{$name}}={{$net.IPAddress}}{{"\n"}}{{end}}{{end}}' "$PG_CID" 2>/dev/null \
+  | awk -F= -v n="$NETWORK_NAME" -v k="internal" '$1 == n || $1 == k {print $2; exit}')"
+if [[ -z "$PG_IP" ]]; then
+  PG_IP="$("${ENGINE[@]}" inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{if $net.IPAddress}}{{$net.IPAddress}}{{"\n"}}{{end}}{{end}}' "$PG_CID" 2>/dev/null | head -n1)"
+fi
+if [[ -z "$PG_IP" ]]; then
+  fail "db-identity" "cannot read the journey's postgres container address on network ${NETWORK_NAME}"
+fi
+CLIENT_RESOLVED="$(dev_tool v1 exec memory python -c 'import socket; print("\n".join(sorted({ai[4][0] for ai in socket.getaddrinfo("postgres", 5432, socket.AF_INET, socket.SOCK_STREAM)})))' 2>/dev/null || true)"
+if [[ -z "$CLIENT_RESOLVED" ]]; then
+  fail "db-identity" "the memory container could not resolve 'postgres'; the database hostname identity is unproven"
+fi
+BAD_IPS="$(printf '%s\n' "$CLIENT_RESOLVED" | sed '/^$/d' | grep -vxF "$PG_IP" || true)"
+if [[ -n "$BAD_IPS" ]]; then
+  fail "db-identity" "postgres resolves from the memory container to $(printf '%s' "$BAD_IPS" | tr '\n' ' '); the journey's postgres is ${PG_IP}. A mis-resolved hostname could reach another project's database."
+fi
+artifact_set postgres_identity "$(python3 -c '
+import json, sys
+resolved = [x for x in sys.argv[4].splitlines() if x]
+print(json.dumps({
+  "container_id": sys.argv[1],
+  "network": sys.argv[2],
+  "ip": sys.argv[3],
+  "client_resolved": resolved,
+  "matches": True,
+}))
+' "$PG_CID" "$NETWORK_NAME" "$PG_IP" "$CLIENT_RESOLVED")"
 
 # The proxy's own environment is the effective posture: compose interpolates
 # IBEX_ENV and IBEX_LLM_MODE from the shell or .env, so reading the running
