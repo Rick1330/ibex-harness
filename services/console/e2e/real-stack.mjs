@@ -24,6 +24,10 @@
  * only in the 0600 files the bootstrap command writes; they are never read into
  * a log line here.
  *
+ * `IBEX_REAL_PROFILE=nondev` switches the same fixture to the Auth-owned session
+ * profile: staging AuthService and API, RS256 session issuance over TLS gRPC to
+ * AuthService, and a real Redis. The default `development` profile is unchanged.
+ *
  * Prerequisites: `pnpm install` at the repository root (the Console needs its
  * node_modules), `go`, `buf`, `uv`, `openssl`, and either Podman + Compose or a
  * reachable PostgreSQL named by IBEX_REAL_DSN (an owner-capable DSN).
@@ -64,6 +68,9 @@ const AUTH_PORT = 8081
 const AUTH_GRPC_PORT = 9091
 const BASE_URL = `https://127.0.0.1:${CONSOLE_PORT}`
 const API_URL = `https://127.0.0.1:${API_PORT}`
+const REDIS_PORT = 6380
+const REDIS_URL = `redis://127.0.0.1:${REDIS_PORT}/0`
+const NONDEV_ENVIRONMENT = "staging"
 
 const RUNTIME_LOGIN_PASSWORD = "capability-test-only-runtime"
 const AUTH_LOGIN_PASSWORD = "capability-test-only-auth"
@@ -74,6 +81,18 @@ const WORKER_LOGIN_PASSWORD = "capability-test-only-worker"
 // and that this launcher writes into one it creates itself. Its presence is the
 // only proof that a directory belongs to this fixture and may be removed.
 export const STATE_DIR_MARKER = "created-by-real-stack"
+// The spec records the frozen Auth here immediately before it SIGSTOPs Auth. The
+// path is fixed and deliberately outside the per-run state directory: that
+// directory is mkdtemp'd fresh each run, so a marker inside it would be stranded
+// in a directory the next run never opens, and a hard-killed run would leave Auth
+// stopped with its ports bound. The file is 0600 and carries the pid, the pid's
+// start time, and the state directory that froze it.
+export const AUTH_FREEZE_MARKER_NAME = "ibex-real-stack-auth-frozen.json"
+
+/** The freeze marker's stable path. `baseDir` is injectable for tests and proofs. */
+export function authFreezeMarkerPath(baseDir = tmpdir()) {
+  return join(baseDir, AUTH_FREEZE_MARKER_NAME)
+}
 
 let stateDir
 let tlsKey
@@ -90,16 +109,35 @@ let closing = false
 // process after stopChildren() has already finished.
 let shuttingDown = false
 let keepAlive
+// IBEX_REAL_PROFILE selects the session profile. `development` keeps the
+// historical HMAC-provisional stack; `nondev` boots the Auth-owned RS256 path.
+let profile = "development"
+let authIssueToken = ""
+let authLifecycleToken = ""
+let dashboardCsrfSecret = ""
+let operatorCursorSecret = ""
+let redisUrl = ""
+let startedRedis = false
+let authServerPid = null
+let sessionPrivateKeyFile
+let sessionPublicKeyFile
+let policySigningKeyFile
+let grpcCertFile
+let grpcKeyFile
 
 function log(message) {
   console.log(`[real-stack] ${message}`)
 }
 
-function redact(value) {
-  return String(value).replace(
-    /postgres(?:ql)?(?:\+asyncpg)?:\/\/[^@\s'"`]+@/gi,
-    "postgres://<redacted>@",
-  )
+export function redact(value) {
+  return String(value)
+    .replace(
+      /postgres(?:ql)?(?:\+asyncpg)?:\/\/[^@\s'"`]+@/gi,
+      "postgres://<redacted>@",
+    )
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "<redacted JWT>")
+    .replace(/ibex_pat_[A-Za-z0-9_-]+/g, "<redacted PAT>")
+    .replace(/\b[0-9a-f]{64}\b/gi, "<redacted hex64>")
 }
 
 function fail(message) {
@@ -134,6 +172,110 @@ function sleep(ms) {
 
 function writeStateMarker(directory) {
   writeFileSync(join(directory, STATE_DIR_MARKER), `${STATE_DIR_MARKER}\n`, { mode: 0o600 })
+}
+
+// Field 22 of /proc/<pid>/stat: the process start time in clock ticks. Comparing
+// it rules out a pid recycled by an unrelated process between the freeze and the
+// resume. `comm` can contain spaces and parentheses, so split only after the last
+// `)`: the fields that follow begin at field 3, which makes field 22 index 19.
+// Returns null when the process is gone or /proc is unreadable.
+export function processStartTime(pid) {
+  let stat
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+  } catch {
+    return null
+  }
+  const close = stat.lastIndexOf(")")
+  if (close < 0) return null
+  const fields = stat.slice(close + 2).trim().split(/\s+/)
+  return fields[19] ?? null
+}
+
+function processCommandLine(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8")
+  } catch {
+    return null
+  }
+}
+
+// A recorded pid alone proves nothing: Linux recycles pids. The triple check —
+// the process exists, its start time still matches the recorded one, and its
+// command line is the Auth binary — is what makes a recorded pid safe to signal.
+// Returns null when all three match, otherwise the reason the marker is stale.
+export function frozenAuthMismatch(pid, startTime) {
+  if (!Number.isInteger(pid) || pid <= 0) return "the marker carries no usable pid"
+  if (typeof startTime !== "string" || startTime === "") return "the marker carries no start time"
+  const current = processStartTime(pid)
+  if (current === null) return `pid ${pid} no longer exists`
+  if (current !== startTime) {
+    return `pid ${pid} was recycled (start time ${current}, recorded ${startTime})`
+  }
+  const cmdline = processCommandLine(pid)
+  if (cmdline === null) return `pid ${pid} has no readable command line`
+  if (!cmdline.includes("auth")) return `pid ${pid} is not the Auth binary`
+  return null
+}
+
+// Resume an Auth this fixture (or a previous run) left in SIGSTOP. SIGSTOP is
+// uncatchable, so a hard kill of the spec or the launcher can strand Auth
+// stopped with its ports bound. A marker that fails a check is never signalled.
+// The marker is deleted in every path: a stale marker must not survive into the
+// next start, and a gone process is tolerated, not an error.
+export function resumeFrozenAuth(markerPath) {
+  if (!existsSync(markerPath)) return
+  let marker
+  try {
+    marker = JSON.parse(readFileSync(markerPath, "utf8"))
+  } catch {
+    log(`auth: deleting an unreadable freeze marker at ${markerPath}; nothing signalled`)
+    rmSync(markerPath, { force: true })
+    return
+  }
+  const reason = frozenAuthMismatch(marker?.pid, marker?.startTime)
+  if (reason !== null) {
+    log(`auth: freeze marker rejected (${reason}); nothing signalled`)
+  } else {
+    try {
+      process.kill(marker.pid, "SIGCONT")
+      log(`auth: resumed a previous run's frozen Auth pid ${marker.pid}`)
+    } catch {
+      log(`auth: previous run's frozen Auth pid ${marker.pid} went away before the resume`)
+    }
+  }
+  rmSync(markerPath, { force: true })
+}
+
+// The fixture start path: resume whatever a previous run froze before this run
+// starts its own Auth and binds the ports. `baseDir` is injectable for proofs.
+export function resumeFrozenAuthOnStartup(baseDir = tmpdir()) {
+  resumeFrozenAuth(authFreezeMarkerPath(baseDir))
+}
+
+// Delete the freeze marker on teardown so a normal exit never leaves one behind.
+// Only the run whose state directory the marker records may remove it: a marker
+// written by a concurrent run with a different state directory belongs to that
+// run and is left for its own startup to resume. Unreadable content is junk and
+// is removed.
+export function discardFrozenAuthMarker(stateDirectory, baseDir = tmpdir()) {
+  const markerPath = authFreezeMarkerPath(baseDir)
+  if (!existsSync(markerPath)) return false
+  let owner
+  try {
+    owner = JSON.parse(readFileSync(markerPath, "utf8"))?.stateDir
+  } catch {
+    owner = undefined
+  }
+  if (typeof owner === "string") {
+    if (stateDirectory === undefined) return false
+    if (resolve(owner) !== resolve(stateDirectory)) {
+      log("auth: leaving a freeze marker owned by another run's state directory")
+      return false
+    }
+  }
+  rmSync(markerPath, { force: true })
+  return true
 }
 
 // Ownership rule: remove a state directory only when this fixture created it.
@@ -172,6 +314,11 @@ function prepareStateDir() {
   tlsKey = join(stateDir, "server.key")
   tlsCert = join(stateDir, "server.crt")
   stateFile = join(stateDir, "state.json")
+  sessionPrivateKeyFile = join(stateDir, "session-signing.key")
+  sessionPublicKeyFile = join(stateDir, "session-signing.pub")
+  policySigningKeyFile = join(stateDir, "policy-signing.key")
+  grpcCertFile = join(stateDir, "grpc-server.crt")
+  grpcKeyFile = join(stateDir, "grpc-server.key")
 }
 
 function stripDriver(dsn) {
@@ -349,11 +496,11 @@ function resolveComposeInvocation() {
   fail("no supported container runtime found; install Docker Compose v2 or Podman + podman-compose")
 }
 
-// A `compose ps -q postgres` line means the service container is already
+// A `compose ps -q <service>` line means the service container is already
 // running. The launcher must not claim it: `up -d` on a running container is a
 // no-op, and marking it owned would stop someone else's database on shutdown.
-function postgresIsAlreadyRunning(compose) {
-  const result = spawnSync(compose.program, [...compose.prefix, "ps", "-q", "postgres"], {
+function composeServiceIsAlreadyRunning(compose, service) {
+  const result = spawnSync(compose.program, [...compose.prefix, "ps", "-q", service], {
     cwd: repoRoot,
     encoding: "utf8",
     timeout: 30_000,
@@ -363,6 +510,10 @@ function postgresIsAlreadyRunning(compose) {
   // container-id line proves the service is running, so match an id rather than
   // any non-empty output.
   return /(?:^|\n)[0-9a-f]{12,64}(?:\r?\n|$)/.test(result.stdout ?? "")
+}
+
+function postgresIsAlreadyRunning(compose) {
+  return composeServiceIsAlreadyRunning(compose, "postgres")
 }
 
 function startTestPostgres() {
@@ -440,6 +591,200 @@ function generateTls() {
   )
   chmodSync(tlsKey, 0o600)
   log("tls: generated a one-day CA:TRUE certificate for 127.0.0.1/localhost")
+}
+
+// Resolve IBEX_REAL_PROFILE. Only the two documented profiles are accepted, so a
+// typo cannot silently fall back to the development HMAC path.
+function resolveProfile() {
+  const raw = (process.env.IBEX_REAL_PROFILE ?? "development").trim().toLowerCase()
+  if (raw !== "development" && raw !== "nondev") {
+    fail(`IBEX_REAL_PROFILE must be development or nondev, got ${raw || "empty"}`)
+  }
+  return raw
+}
+
+function generateRandomToken() {
+  return randomBytes(32).toString("hex")
+}
+
+function opensslPath() {
+  return process.env.OPENSSL_BIN || "openssl"
+}
+
+// Generate an RSA 2048 private key (0600) and, when asked, the public key as a
+// 0644 file the API can load through DASHBOARD_JWT_PUBLIC_KEYS_FILE.
+function generateRsaKeyPair(privateFile, publicFile) {
+  run(
+    opensslPath(),
+    ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", privateFile],
+    { label: "openssl genpkey" },
+  )
+  chmodSync(privateFile, 0o600)
+  if (!publicFile) return
+  const publicPem = run(opensslPath(), ["pkey", "-in", privateFile, "-pubout"], {
+    label: "openssl pkey",
+  })
+  writeFileSync(publicFile, publicPem, { mode: 0o644 })
+  chmodSync(publicFile, 0o644)
+}
+
+// Sign a dedicated gRPC leaf with the fixture's one-day CA. A CA:TRUE leaf is
+// rejected by some TLS clients, so the CA only signs; it never serves. The leaf
+// carries an IP SAN because modern clients reject a CN-only certificate.
+function generateGrpcLeaf() {
+  const csr = join(stateDir, "grpc-server.csr")
+  const extensions = join(stateDir, "grpc-server.ext")
+  run(
+    opensslPath(),
+    ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", grpcKeyFile],
+    { label: "openssl genpkey (grpc leaf)" },
+  )
+  chmodSync(grpcKeyFile, 0o600)
+  run(
+    opensslPath(),
+    ["req", "-new", "-key", grpcKeyFile, "-subj", "/CN=127.0.0.1", "-out", csr],
+    { label: "openssl req (grpc leaf)" },
+  )
+  writeFileSync(
+    extensions,
+    [
+      "basicConstraints=critical,CA:FALSE",
+      "keyUsage=critical,digitalSignature,keyEncipherment",
+      "extendedKeyUsage=serverAuth",
+      "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  )
+  run(
+    opensslPath(),
+    [
+      "x509",
+      "-req",
+      "-in",
+      csr,
+      "-CA",
+      tlsCert,
+      "-CAkey",
+      tlsKey,
+      "-CAcreateserial",
+      "-days",
+      "1",
+      "-extfile",
+      extensions,
+      "-out",
+      grpcCertFile,
+    ],
+    { label: "openssl x509 (grpc leaf)" },
+  )
+  chmodSync(grpcCertFile, 0o644)
+  rmSync(csr, { force: true })
+  rmSync(extensions, { force: true })
+}
+
+// Generate the per-run nondev material. Tokens live only in this process and the
+// spawn env; the keys live in 0600 files. Nothing here is written to state.json.
+function generateNonDevMaterial() {
+  authIssueToken = generateRandomToken()
+  authLifecycleToken = generateRandomToken()
+  while (authLifecycleToken === authIssueToken) authLifecycleToken = generateRandomToken()
+  dashboardCsrfSecret = generateRandomToken()
+  operatorCursorSecret = generateRandomToken()
+  generateRsaKeyPair(sessionPrivateKeyFile, sessionPublicKeyFile)
+  generateRsaKeyPair(policySigningKeyFile, null)
+  generateGrpcLeaf()
+  const lifecycleFile = join(stateDir, "lifecycle.token")
+  writeFileSync(lifecycleFile, `${authLifecycleToken}\n`, { mode: 0o600 })
+  chmodSync(lifecycleFile, 0o600)
+  log(
+    "nondev: generated RS256 session key, policy signing key, gRPC leaf, and distinct service tokens",
+  )
+}
+
+// Start the repository's own Redis on 6380, but only when nothing already
+// answers there. A pre-existing listener (compose or host) is left alone, and
+// only a service this launcher started is stopped on teardown. ClickHouse is
+// never touched.
+async function startTestRedis() {
+  redisUrl = REDIS_URL
+  // Never adopt a foreign listener. A developer's own Redis would silently
+  // receive this run's session keys, and a broken one could leave Redis inert
+  // while the proof still passed. Only an instance this run starts is used.
+  if (await portIsListening("127.0.0.1", REDIS_PORT)) {
+    fail(
+      `redis: 127.0.0.1:${REDIS_PORT} is already in use and this run did not start it; ` +
+        `stop the listener on port ${REDIS_PORT} (lsof -iTCP:${REDIS_PORT} -sTCP:LISTEN) and retry`,
+    )
+  }
+  const compose = resolveComposeInvocation()
+  if (composeServiceIsAlreadyRunning(compose, "redis")) {
+    fail(
+      `redis: the compose redis service is already running on port ${REDIS_PORT} but this run did not start it; ` +
+        `stop it (compose stop redis) and retry`,
+    )
+  }
+  try {
+    run(compose.program, [...compose.prefix, "up", "-d", "redis"], {
+      cwd: repoRoot,
+      label: "compose up -d redis",
+      timeout: 300_000,
+    })
+  } catch (error) {
+    try {
+      run(compose.program, [...compose.prefix, "stop", "redis"], {
+        cwd: repoRoot,
+        label: "compose stop redis (startup cleanup)",
+        timeout: 60_000,
+      })
+    } catch {
+      // The start error is the one that explains the failure.
+    }
+    throw error
+  }
+  startedCompose = compose
+  startedRedis = true
+  log(`redis: this run started the session store on 127.0.0.1:${REDIS_PORT}`)
+  await waitForTcp("redis", "127.0.0.1", REDIS_PORT, 120_000)
+}
+
+// Resolve the pid that owns a listening TCP port. The SIGSTOP proof must signal
+// the process that actually serves the socket, not a parent runner. `ss` is
+// preferred; `lsof` is the fallback.
+function findListenerPid(port) {
+  if (commandExists("ss")) {
+    const result = spawnSync("ss", ["-ltnpH", `sport = :${port}`], { encoding: "utf8" })
+    const match = /pid=(\d+)/.exec(result.stdout ?? "")
+    if (result.status === 0 && match) return Number(match[1])
+  }
+  if (commandExists("lsof")) {
+    const result = spawnSync("lsof", ["-tiTCP:" + port, "-sTCP:LISTEN"], { encoding: "utf8" })
+    const first = (result.stdout ?? "").trim().split(/\s+/).filter(Boolean)[0]
+    if (result.status === 0 && first) return Number(first)
+  }
+  return null
+}
+
+// `go run` builds the auth binary and executes it as a child. The SIGSTOP proof
+// needs the server's own pid, because SIGSTOP is uncatchable and cannot be
+// forwarded from the `go run` parent. Read /proc first and fall back to pgrep;
+// if neither finds a child, the parent itself is the runner.
+async function findDescendantPid(parentPid) {
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    try {
+      const children = readFileSync(`/proc/${parentPid}/task/${parentPid}/children`, "utf8")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+      if (children.length > 0) return Number(children[0])
+    } catch {
+      const pgrep = spawnSync("pgrep", ["-P", String(parentPid)], { encoding: "utf8" })
+      const first = (pgrep.stdout ?? "").trim().split(/\s+/).filter(Boolean)[0]
+      if (first) return Number(first)
+    }
+    await sleep(100)
+  }
+  return parentPid
 }
 
 function ensureGeneratedProtos() {
@@ -679,6 +1024,9 @@ function writeState(tenants) {
       browser: "real",
     },
     skipped: ["TEI/embeddings", "memory service", "workers", "ClickHouse"],
+    ...(profile === "nondev"
+      ? { profile, environment: NONDEV_ENVIRONMENT, authPid: authServerPid }
+      : {}),
     tenants: tenants.map((tenant) => ({
       key: tenant.key,
       name: tenant.name,
@@ -731,8 +1079,8 @@ function buildTenants(suffix) {
   }))
 }
 
-async function startAuth(authDsn) {
-  const env = {
+function developmentAuthEnv(authDsn) {
+  return {
     ...process.env,
     IBEX_ENV: "development",
     IBEX_LOG_LEVEL: "INFO",
@@ -747,17 +1095,47 @@ async function startAuth(authDsn) {
     IBEX_AUTH_TOTP_ENABLED: "false",
     OTEL_EXPORTER_OTLP_ENDPOINT: "",
   }
-  startChild("auth", "go", ["-C", repoRoot, "run", "./services/auth/cmd/auth"], {
+}
+
+function nonDevAuthEnv(authDsn) {
+  return {
+    ...process.env,
+    IBEX_ENV: NONDEV_ENVIRONMENT,
+    IBEX_LOG_LEVEL: "INFO",
+    POSTGRES_DSN: authDsn,
+    IBEX_PORT: String(AUTH_PORT),
+    IBEX_GRPC_PORT: String(AUTH_GRPC_PORT),
+    REDIS_URL: redisUrl,
+    JWT_PRIVATE_KEY_PEM: "",
+    JWT_PRIVATE_KEY_FILE: sessionPrivateKeyFile,
+    IBEX_AUTH_ISSUE_TOKEN: authIssueToken,
+    IBEX_AUTH_LIFECYCLE_TOKEN: authLifecycleToken,
+    IBEX_AUTH_POLICY_SIGNING_KEY_PEM: "",
+    IBEX_AUTH_POLICY_SIGNING_KEY_FILE: policySigningKeyFile,
+    IBEX_AUTH_GRPC_TLS_CERT_FILE: grpcCertFile,
+    IBEX_AUTH_GRPC_TLS_KEY_FILE: grpcKeyFile,
+    IBEX_AUTH_TOTP_ENABLED: "false",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "",
+  }
+}
+
+async function startAuth(authDsn) {
+  const env = profile === "nondev" ? nonDevAuthEnv(authDsn) : developmentAuthEnv(authDsn)
+  const record = startChild("auth", "go", ["-C", repoRoot, "run", "./services/auth/cmd/auth"], {
     cwd: repoRoot,
     env,
   })
   if (shuttingDown) return
   await waitForUrl("auth", `http://127.0.0.1:${AUTH_PORT}/health`, { timeoutMs: 180_000 })
   await waitForUrl("auth", `http://127.0.0.1:${AUTH_PORT}/ready`, { timeoutMs: 60_000 })
+  if (profile === "nondev" && record) {
+    authServerPid = findListenerPid(AUTH_PORT) ?? (await findDescendantPid(record.child.pid))
+    log("auth: resolved the running server pid for the SIGSTOP proof")
+  }
 }
 
-async function startApi(runtimeDsn) {
-  const env = {
+function developmentApiEnv(runtimeDsn) {
+  return {
     ...process.env,
     IBEX_ENV: "development",
     IBEX_API_DATABASE_URL: asyncDsn(runtimeDsn),
@@ -777,6 +1155,48 @@ async function startApi(runtimeDsn) {
     DASHBOARD_JWT_PUBLIC_KEYS_PEM: "",
     PYTHONUNBUFFERED: "1",
   }
+}
+
+function nonDevApiEnv(runtimeDsn) {
+  const env = {
+    ...process.env,
+    IBEX_ENV: NONDEV_ENVIRONMENT,
+    IBEX_API_DATABASE_URL: asyncDsn(runtimeDsn),
+    IBEX_AUTH_GRPC_ADDR: `127.0.0.1:${AUTH_GRPC_PORT}`,
+    IBEX_AUTH_GRPC_CA_FILE: tlsCert,
+    // 2000 ms bounds the Auth gRPC call, including the Argon2id PAT validation
+    // on login, and stays below the BFF's five-second fetch timeout, so a
+    // frozen or loaded AuthService surfaces as a 503 from the API instead of
+    // racing the relay and becoming a transport error. This matches the v1
+    // compose profile; the development profile above uses 5000.
+    IBEX_API_AUTH_TIMEOUT_MS: "2000",
+    IBEX_AUTH_ISSUE_TOKEN: authIssueToken,
+    IBEX_AUTH_LIFECYCLE_TOKEN: authLifecycleToken,
+    IBEX_OPERATOR_CURSOR_SECRET: operatorCursorSecret,
+    DASHBOARD_CSRF_SECRET: dashboardCsrfSecret,
+    DASHBOARD_COOKIE_SECURE: "true",
+    DASHBOARD_JWT_PUBLIC_KEYS_FILE: sessionPublicKeyFile,
+    IBEX_OPERATOR_FEATURE_ENABLED: "true",
+    IBEX_ALLOWED_ORIGINS: BASE_URL,
+    REDIS_URL: redisUrl,
+    IBEX_API_REDIS_URL: redisUrl,
+    PYTHONUNBUFFERED: "1",
+  }
+  // The nondev profile must not carry the development HMAC escape hatch or an
+  // ambient inline public key that would shadow the generated file, and the API
+  // child reaches the database only through the least-privilege ibex_runtime
+  // login in IBEX_API_DATABASE_URL. Drop every launcher-only variable.
+  delete env.IBEX_REAL_DSN
+  delete env.POSTGRES_DSN
+  delete env.JWT_HMAC_SECRET
+  delete env.IBEX_API_JWT_HMAC_SECRET
+  delete env.DASHBOARD_JWT_PUBLIC_KEYS_PEM
+  delete env.IBEX_API_JWT_PUBLIC_KEYS_PEM
+  return env
+}
+
+async function startApi(runtimeDsn) {
+  const env = profile === "nondev" ? nonDevApiEnv(runtimeDsn) : developmentApiEnv(runtimeDsn)
   startChild(
     "api",
     "uv",
@@ -849,8 +1269,23 @@ async function shutdown(code = 0) {
   if (closing) return
   closing = true
   if (keepAlive) clearInterval(keepAlive)
+  if (discardFrozenAuthMarker(stateDir)) log("teardown: removed the freeze marker")
   log("teardown: stopping child processes")
   await stopChildren()
+  if (startedRedis && startedCompose) {
+    log("teardown: stopping the Redis service this launcher started")
+    let stopped = false
+    for (let attempt = 1; attempt <= 2 && !stopped; attempt += 1) {
+      const result = spawnSync(
+        startedCompose.program,
+        [...startedCompose.prefix, "stop", "redis"],
+        { cwd: repoRoot, encoding: "utf8", timeout: 30_000 },
+      )
+      stopped = result.status === 0
+      if (!stopped && attempt === 1) await sleep(2_000)
+    }
+    log(`teardown: Redis service ${stopped ? "stopped" : "did not stop cleanly"}`)
+  }
   if (startedDatabase && startedCompose) {
     // Stop only the service this launcher started: Redis and ClickHouse may be
     // running for another purpose and are not ours to touch.
@@ -884,14 +1319,21 @@ async function shutdown(code = 0) {
 }
 
 async function main() {
+  profile = resolveProfile()
   prepareStateDir()
+  resumeFrozenAuthOnStartup()
   ensureGeneratedProtos()
   const ownerDsn = await resolveOwnerDsn()
   const { host, port } = parseDsnHost(ownerDsn)
   await waitForTcp("postgres", host, port)
   generateTls()
+  if (profile === "nondev") generateNonDevMaterial()
   await migrateAndProvision(ownerDsn)
   if (shuttingDown) return
+  if (profile === "nondev") {
+    await startTestRedis()
+    if (shuttingDown) return
+  }
 
   const suffix = `${Date.now().toString(36)}${process.pid.toString(36)}`.replace(/[^a-z0-9]/g, "")
   const bootstrapDsn = withLogin(ownerDsn, "ibex_bootstrap", BOOTSTRAP_LOGIN_PASSWORD)
@@ -902,6 +1344,7 @@ async function main() {
 
   await startAuth(withLogin(ownerDsn, "ibex_auth", AUTH_LOGIN_PASSWORD))
   if (shuttingDown) return
+  if (profile === "nondev") writeState(tenants)
   await startApi(withLogin(ownerDsn, "ibex_runtime", RUNTIME_LOGIN_PASSWORD))
   if (shuttingDown) return
   await startConsole()
