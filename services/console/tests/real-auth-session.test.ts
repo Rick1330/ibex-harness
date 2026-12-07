@@ -3,7 +3,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
-import { cookieFlags, recordScenario, writeEvidence } from "../e2e/real-auth-session"
+import {
+  EXPECTED_SCENARIOS,
+  cookieFlags,
+  recordScenario,
+  writeEvidence,
+} from "../e2e/real-auth-session"
 
 /**
  * `cookieFlags` must read complete attribute names, never substrings. A cookie
@@ -141,6 +146,84 @@ describe("evidence run scoping", () => {
     expect(data.orgIds).toBeUndefined()
     expect(data.permissions).toBeUndefined()
     expect(data.scenarios.stale).toBeUndefined()
+  })
+
+  it("marks a run complete only when all six scenarios completed and no test failed", () => {
+    publishRunId("run-complete")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        runId: "run-complete",
+        scenarios: Object.fromEntries(
+          EXPECTED_SCENARIOS.map((name) => [name, { runId: "run-complete" }]),
+        ),
+      }),
+    )
+    writeEvidence()
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      runStatus: string
+      completedScenarios: string[]
+      missingScenarios: string[]
+      failedTests: string[]
+    }
+    expect(data.runStatus).toBe("complete")
+    expect(data.completedScenarios).toEqual([...EXPECTED_SCENARIOS].sort())
+    expect(data.missingScenarios).toEqual([])
+    expect(data.failedTests).toEqual([])
+  })
+
+  it("marks a run partial when a scenario is missing", () => {
+    publishRunId("run-partial")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        runId: "run-partial",
+        scenarios: { s1_login: { runId: "run-partial" } },
+      }),
+    )
+    writeEvidence()
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      runStatus: string
+      completedScenarios: string[]
+      missingScenarios: string[]
+    }
+    expect(data.runStatus).toBe("partial")
+    expect(data.completedScenarios).toEqual(["s1_login"])
+    expect(data.missingScenarios).toContain("s6_auth_unavailable")
+  })
+
+  it("marks a run partial when a same-run test failed after all scenarios completed", () => {
+    publishRunId("run-failed")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        runId: "run-failed",
+        failedTests: ["S6 a frozen AuthService fails closed"],
+        scenarios: Object.fromEntries(
+          EXPECTED_SCENARIOS.map((name) => [name, { runId: "run-failed" }]),
+        ),
+      }),
+    )
+    writeEvidence()
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      runStatus: string
+      failedTests: string[]
+    }
+    expect(data.runStatus).toBe("partial")
+    expect(data.failedTests).toEqual(["S6 a frozen AuthService fails closed"])
+  })
+
+  it("marks a run aborted when no scenario completed", () => {
+    publishRunId("run-aborted")
+    writeEvidence()
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      runStatus: string
+      completedScenarios: string[]
+      missingScenarios: string[]
+    }
+    expect(data.runStatus).toBe("aborted")
+    expect(data.completedScenarios).toEqual([])
+    expect(data.missingScenarios).toEqual([...EXPECTED_SCENARIOS])
   })
 
   it("writes a scenario immediately with the launcher's run id", () => {

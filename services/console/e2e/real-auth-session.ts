@@ -1,5 +1,5 @@
-import { execSync } from "node:child_process"
-import { verify as cryptoVerify } from "node:crypto"
+import { execFileSync } from "node:child_process"
+import { createHash, verify as cryptoVerify } from "node:crypto"
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { connect as http2Connect } from "node:http2"
 import { request as httpsRequest } from "node:https"
@@ -471,12 +471,96 @@ export function authValidateWithExpectedOrg(args: {
   })
 }
 
-/** The current commit, so the evidence names exactly what ran. */
-export function repoCommit(): string {
+/**
+ * What git commands mean in this module: a trimmed UTF-8 answer or the raw bytes.
+ *
+ * Every failure is loud. Source identity must never quietly become `unknown`:
+ * a run that cannot name its source has not produced durable evidence.
+ */
+function gitText(args: string[]): string {
   try {
-    return execSync("git rev-parse HEAD", { encoding: "utf8" }).trim()
+    return execFileSync("git", ["-C", here, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim()
   } catch {
-    return "unknown"
+    throw new Error(`could not determine source identity: git ${args.join(" ")} failed`)
+  }
+}
+
+function gitBytes(args: string[]): Buffer {
+  try {
+    return execFileSync("git", ["-C", here, ...args], {
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+  } catch {
+    throw new Error(`could not determine source identity: git ${args.join(" ")} failed`)
+  }
+}
+
+function repoRoot(): string {
+  const root = gitText(["rev-parse", "--show-toplevel"])
+  if (root === "") {
+    throw new Error("could not determine source identity: git rev-parse --show-toplevel was empty")
+  }
+  return root
+}
+
+export type SourceIdentity = {
+  commit: string
+  worktree: "clean" | "dirty"
+  sourceDigest?: {
+    algorithm: "sha256"
+    covers: string
+    value: string
+  }
+}
+
+const SOURCE_DIGEST_COVERS =
+  "sha256 over `git diff --binary HEAD` followed by each untracked file's " +
+  "NUL-terminated relative path and raw bytes, sorted by path"
+
+/**
+ * The exact source that ran.
+ *
+ * A clean tree records only the committed SHA. A dirty tree is supported, but
+ * must not masquerade as a commit: it records the base SHA plus a SHA-256 digest
+ * of the working tree. The digest covers tracked and staged changes against
+ * HEAD (`git diff --binary HEAD`) and every untracked, non-ignored file's
+ * NUL-terminated relative path and raw bytes, sorted by path. Ignored files are
+ * excluded exactly as `git status` excludes them.
+ */
+export function sourceIdentity(): SourceIdentity {
+  const commit = gitText(["rev-parse", "HEAD"])
+  if (!/^[0-9a-f]{40}$/i.test(commit)) {
+    throw new Error(
+      "could not determine source identity: git rev-parse HEAD did not return a full commit SHA",
+    )
+  }
+  const status = gitText(["status", "--porcelain=v1", "--untracked-files=all"])
+  if (status === "") return { commit, worktree: "clean" }
+
+  const root = repoRoot()
+  const digest = createHash("sha256")
+  digest.update(gitBytes(["diff", "--binary", "HEAD"]))
+  const untracked = gitBytes(["ls-files", "--others", "--exclude-standard", "-z"])
+    .toString("utf8")
+    .split("\0")
+    .filter((file) => file !== "")
+    .sort()
+  for (const file of untracked) {
+    digest.update(Buffer.from(file, "utf8"))
+    digest.update(Buffer.from([0]))
+    digest.update(readFileSync(join(root, file)))
+  }
+  return {
+    commit,
+    worktree: "dirty",
+    sourceDigest: {
+      algorithm: "sha256",
+      covers: SOURCE_DIGEST_COVERS,
+      value: digest.digest("hex"),
+    },
   }
 }
 
@@ -516,7 +600,18 @@ export function logoutSession(session: AuthSession): Promise<ApiResponse> {
   })
 }
 
+/** The six scenarios this proof must complete for a `complete` run. */
+export const EXPECTED_SCENARIOS = [
+  "s1_login",
+  "s2_rotation",
+  "s3_replay",
+  "s4_logout",
+  "s5_two_orgs",
+  "s6_auth_unavailable",
+] as const
+
 const evidence: Record<string, unknown> = {}
+const failedTests = new Set<string>()
 let evidenceBase: Record<string, unknown> = {}
 
 /**
@@ -549,6 +644,12 @@ export function setEvidenceBase(base: Record<string, unknown>): void {
  */
 export function recordScenario(name: string, values: Record<string, unknown>): void {
   evidence[name] = { runId: runId(), ...values }
+  writeEvidence()
+}
+
+/** Record a Playwright test that failed or timed out, and persist it at once. */
+export function recordTestOutcome(title: string): void {
+  failedTests.add(title)
   writeEvidence()
 }
 
@@ -594,6 +695,25 @@ export function writeEvidence(): string {
     ),
   )
   const sameRun = existing.runId === currentRunId
+  const scenarios = { ...sameRunScenarios, ...evidence }
+  const completedScenarios = Object.keys(scenarios).sort()
+  const missingScenarios = EXPECTED_SCENARIOS.filter((name) => !(name in scenarios))
+  const sameRunFailedTests =
+    sameRun && Array.isArray(existing.failedTests)
+      ? existing.failedTests.filter((title: unknown): title is string => typeof title === "string")
+      : []
+  const allFailedTests = Array.from(new Set([...sameRunFailedTests, ...failedTests])).sort()
+  // A run with no recorded scenario is aborted. It is complete only when every
+  // expected scenario completed and no test failed; anything else is partial, so
+  // a failed run can never present as a finished six-scenario run.
+  const runStatus =
+    completedScenarios.length === 0
+      ? "aborted"
+      : completedScenarios.length === EXPECTED_SCENARIOS.length &&
+          missingScenarios.length === 0 &&
+          allFailedTests.length === 0
+        ? "complete"
+        : "partial"
   const payload = {
     // Run-level fields (org ids, permission mask) belong to one run. A new
     // launcher reusing the same evidence file must not inherit the previous
@@ -602,7 +722,12 @@ export function writeEvidence(): string {
     ...(sameRun ? existing : {}),
     ...evidenceBase,
     runId: currentRunId,
-    scenarios: { ...sameRunScenarios, ...evidence },
+    runStatus,
+    expectedScenarios: [...EXPECTED_SCENARIOS],
+    completedScenarios,
+    missingScenarios,
+    failedTests: allFailedTests,
+    scenarios,
   }
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
   chmodSync(path, 0o600)
