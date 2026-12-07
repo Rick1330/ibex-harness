@@ -2,18 +2,33 @@
 # C2b/B2 integrated journey: write -> search -> chat -> console, with evidence.
 #
 # This script orchestrates and asserts; it does not implement product behaviour.
-# It drives the v1-single-node profile through the four pass-throughs that
-# dev-tool.sh owns (`v1 exec`, `v1 run`, `v1 ids`, `v1 read-pat`) so the .env,
-# Compose project name, runtime selection and bootstrap-directory guard stay in
-# one place.
+# It drives the v1-single-node profile through the pass-throughs that
+# dev-tool.sh owns (`v1 config`, `v1 exec`, `v1 run`, `v1 ids`, `v1 read-pat`)
+# so the .env, Compose project name, runtime selection and bootstrap-directory
+# guard stay in one place.
 #
 # The journey runs in its own Compose project by default (`ibex-b2-journey`).
 # A journey that adopts an existing stack can inherit stale credentials, write
 # into another operator's data, or tear down a stack it did not start, so the
 # default is a dedicated project rather than the compose file's name.
 # IBEX_JOURNEY_PROJECT is the explicit override for an operator who really means
-# to target an existing project; an existing Postgres volume under that project
-# is refused early unless IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1 says so.
+# to target an existing project; an explicitly targeted project that already has
+# a Postgres volume is refused early unless IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1
+# says so. The default project's own volume is reused on a rerun.
+#
+# Compose derives a service's image name from the project, so a fresh project
+# has no images even when the same build exists under another project's name.
+# Before chunk A the journey renders the compose config, finds every service
+# with a build: section, and checks its project-prefixed image; it builds only
+# the missing ones (or all of them when IBEX_JOURNEY_BUILD=1 explicitly forces
+# it). An existing complete image set is reused, so a repeat run does not spend
+# the build time again.
+#
+# Compose may warn that a manually seeded tei-cache volume "was not created by
+# Docker Compose". That is expected and harmless: the warning is about the
+# volume's creator label, and a cache pre-seeded for the same pinned bge-m3
+# revision is exactly what the gate wants to measure. The harness never deletes
+# it.
 #
 # The host this runs on is memory-tight, so the profile is started in six gated
 # chunks and the run refuses to continue below the application-plane reserve
@@ -53,10 +68,10 @@ TEI_TIMEOUT="${IBEX_JOURNEY_TEI_TIMEOUT:-7200}"
 CHAT_MAX_ATTEMPTS="${IBEX_JOURNEY_CHAT_ATTEMPTS:-5}"
 EVIDENCE_POLL_SECONDS="${IBEX_JOURNEY_EVIDENCE_POLL:-20}"
 
-# A fresh start skips the implicit rebuild `v1 up` otherwise performs: images
-# are expected to exist (the journey records their digests), and a build would
-# compete with the memory the run is trying to measure. `IBEX_JOURNEY_BUILD=1`
-# opts into an explicit `v1 build` before the first chunk.
+# `v1 up` would rebuild every build service. The journey instead checks the
+# project-prefixed images and builds only the missing ones (see ensure_images),
+# so an unchanged repeat run is cheap. IBEX_V1_SKIP_BUILD keeps `v1 up` from
+# rebuilding behind that check.
 export IBEX_V1_SKIP_BUILD=1
 
 # Isolated Compose project. The compose file's own `name:` is shared with the
@@ -96,6 +111,11 @@ mapfile -t ENGINE < <(detect_engine)
 # volume_exists NAME reports whether the selected engine has a named volume.
 volume_exists() {
   "${ENGINE[@]}" volume ls --format '{{.Name}}' 2>/dev/null | grep -Fxq "$1"
+}
+
+# image_exists REF reports whether the selected engine has the image locally.
+image_exists() {
+  "${ENGINE[@]}" image inspect "$1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -336,6 +356,15 @@ lines.append(
 )
 if doc.get("existing_volume_override"):
     lines.append("- existing Postgres volume reuse: explicitly allowed")
+if doc.get("existing_volume_reused"):
+    lines.append("- existing Postgres volume: journey's own default project, reused")
+build_info = doc.get("build")
+if isinstance(build_info, dict):
+    suffix = f", {build_info.get('seconds')}s" if build_info.get("seconds") else ""
+    lines.append(
+        f"- images: {build_info.get('mode')} "
+        f"({build_info.get('services')} build services{suffix})"
+    )
 posture = doc.get("posture", {})
 lines.append(f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}`")
 reserve_line = f"- application-plane reserve: {doc.get('reserve_mb')} MiB"
@@ -628,6 +657,93 @@ for line in sys.stdin:
     out[parts[0]] = {"digest": parts[1], "id": parts[2]}
 print(json.dumps(out))' )" || json='{}'
   artifact_set images "$json"
+}
+
+# load_build_images prints "service<TAB>image" for every service with a build:
+# section, using the rendered compose config so the project name, .env and
+# service set stay owned by Compose. A service with no explicit image: uses
+# Compose's default project-prefixed name.
+load_build_images() {
+  local cfg
+  cfg="$(dev_tool v1 config --format json)" || return 1
+  printf '%s' "$cfg" | python3 -c '
+import json
+import sys
+
+project = sys.argv[1]
+doc = json.load(sys.stdin)
+for name, svc in sorted(doc.get("services", {}).items()):
+    if "build" not in svc:
+        continue
+    image = svc.get("image") or f"{project}-{name}"
+    print(f"{name}\t{image}")
+' "$JOURNEY_PROJECT"
+}
+
+# ensure_images makes the project-prefixed images exist before the first chunk.
+# It is idempotent: when every build service already has its image, the set is
+# reused and nothing is rebuilt. IBEX_JOURNEY_BUILD=1 explicitly forces a build
+# of every build service; it is never the default.
+ensure_images() {
+  local name image mode start elapsed image_ref
+  local -a build_names=() build_images=() missing_names=() missing_images=()
+  local force="${IBEX_JOURNEY_BUILD:-0}"
+
+  load_build_images >"$TMP_DIR/build-images.tsv" \
+    || fail "build-detect" "cannot render the compose config (v1 config --format json); refusing to guess image names"
+  while IFS=$'\t' read -r name image; do
+    [[ -n "$name" ]] || continue
+    build_names+=("$name")
+    build_images+=("$image")
+  done <"$TMP_DIR/build-images.tsv"
+
+  if (( ${#build_names[@]} == 0 )); then
+    fail "build-detect" "the rendered compose config has no build services"
+  fi
+
+  if [[ "$force" == 1 ]]; then
+    missing_names=("${build_names[@]}")
+    missing_images=("${build_images[@]}")
+    mode=forced
+    echo "images: IBEX_JOURNEY_BUILD=1 -- forcing a build of ${#missing_names[@]} services under project ${JOURNEY_PROJECT}" >&2
+  else
+    local i
+    for i in "${!build_names[@]}"; do
+      if ! image_exists "${build_images[$i]}"; then
+        missing_names+=("${build_names[$i]}")
+        missing_images+=("${build_images[$i]}")
+      fi
+    done
+    if (( ${#missing_names[@]} == 0 )); then
+      echo "images: reusing ${#build_names[@]} existing project images (none missing)" >&2
+      artifact_set build "$(python3 -c '
+import json, sys
+print(json.dumps({"mode": "reused", "services": len(sys.argv[1:]), "seconds": 0}))
+' "${build_names[@]}")"
+      return 0
+    fi
+    mode=built-missing
+    echo "images: missing ${#missing_names[@]} of ${#build_names[@]}: ${missing_images[*]}" >&2
+    echo "images: building ${missing_names[*]} under project ${JOURNEY_PROJECT}" >&2
+  fi
+
+  start=$SECONDS
+  if ! run_v1 build "${missing_names[@]}"; then
+    fail "build" "compose build failed for ${missing_names[*]}; see the journey log"
+  fi
+  elapsed=$(( SECONDS - start ))
+  echo "images: build finished in ${elapsed}s" >&2
+
+  for image_ref in "${missing_images[@]}"; do
+    image_exists "$image_ref" || fail "build" "image ${image_ref} is still missing after the build"
+  done
+
+  artifact_set build "$(python3 -c '
+import json, sys
+mode, seconds = sys.argv[1], int(sys.argv[2])
+names = sys.argv[3:]
+print(json.dumps({"mode": mode, "services": len(names), "built": names, "seconds": seconds}))
+' "$mode" "$elapsed" "${missing_names[@]}")"
 }
 
 record_chunk() {
@@ -960,16 +1076,21 @@ print(json.dumps({
 ' "$COMPOSE_FILE" "$V1_ENV" "$(env_val IBEX_EDGE_PORT 443)" \
   "$JOURNEY_PROJECT" "$JOURNEY_PROJECT_DEFAULT" "$JOURNEY_PROJECT_EXPLICIT" "$ALLOW_EXISTING_VOLUME")"
 
-# Fail before starting anything when the target project already owns a Postgres
-# volume. Adopting it can inherit stale credentials or another operator's data,
-# and teardown would stop a stack this run did not start. The explicit opt-in is
-# for an operator who really means to reuse the project.
+# Fail before starting anything when an explicitly targeted project already owns
+# a Postgres volume. Adopting it can inherit stale credentials or another
+# operator's data, and teardown would stop a stack this run did not start. The
+# default project is the journey's own: gen-v1-secrets is idempotent, so a rerun
+# after a failed attempt reuses the credentials it created itself.
 PG_VOLUME="${JOURNEY_PROJECT}_postgres-data"
 if volume_exists "$PG_VOLUME"; then
-  if (( ALLOW_EXISTING_VOLUME == 0 )); then
-    block_precondition "existing-volume" "Compose project '${JOURNEY_PROJECT}' already has a Postgres volume (${PG_VOLUME}). Refusing to adopt or mutate an existing installation: its credentials may not match this .env, and teardown would stop a stack this run did not start. Unset IBEX_JOURNEY_PROJECT to use the isolated default '${JOURNEY_PROJECT_DEFAULT}', choose a fresh IBEX_JOURNEY_PROJECT, or set IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1 to reuse this project knowingly."
+  if (( ALLOW_EXISTING_VOLUME == 1 )); then
+    artifact_set existing_volume_override true
+  elif (( JOURNEY_PROJECT_EXPLICIT == 0 )); then
+    artifact_set existing_volume_reused true
+    echo "project: reusing the journey's own default project '${JOURNEY_PROJECT}' volume ${PG_VOLUME}" >&2
+  else
+    block_precondition "existing-volume" "Compose project '${JOURNEY_PROJECT}' already has a Postgres volume (${PG_VOLUME}). Refusing to adopt or mutate an existing installation: its credentials may not match this .env, and teardown would stop a stack this run did not start. Use the isolated default (unset IBEX_JOURNEY_PROJECT -> '${JOURNEY_PROJECT_DEFAULT}'), choose a fresh IBEX_JOURNEY_PROJECT, or set IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1 to reuse this project knowingly."
   fi
-  artifact_set existing_volume_override true
 fi
 
 EDGE_PORT="$(env_val IBEX_EDGE_PORT 443)"
@@ -1006,15 +1127,8 @@ record_images
 # The artifact records the edge service under both chunks' actual snapshots.
 # ---------------------------------------------------------------------------
 if (( PRE_EXISTING == 0 )); then
+  ensure_images
   STARTED_BY_US=1
-  if [[ "${IBEX_JOURNEY_BUILD:-0}" == 1 ]]; then
-    artifact_set build "$(json_str built)"
-    if ! run_v1 build; then
-      fail "build" "v1 build failed; see the journey log for the failing image"
-    fi
-  else
-    artifact_set build "$(json_str reused)"
-  fi
 
   # Chunk A: stateful dependencies and their one-shots.
   if ! run_v1 up -d postgres redis objectstore; then
