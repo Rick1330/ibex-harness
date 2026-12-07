@@ -410,6 +410,7 @@ function startTestPostgres() {
     env: composeEnvironment(),
     label: "compose up -d postgres",
     timeout: 600_000,
+    log,
   })
   startedDatabaseCompose = compose
   startedDatabase = !alreadyRunning
@@ -874,7 +875,7 @@ async function shutdown(code = 0) {
     })
     log(`teardown: PostgreSQL service ${stopped ? "stopped" : "did not stop cleanly"}`)
   }
-  if (profile === "nondev") discardLauncherMarker(stateDir)
+  discardLauncherMarker(stateDir)
   if (code === 0 && ownsStateDir) {
     try {
       rmSync(stateDir, { recursive: true, force: true })
@@ -894,14 +895,13 @@ async function shutdown(code = 0) {
 async function main() {
   profile = resolveProfile()
   prepareStateDir()
-  if (profile === "nondev") {
-    // Claim the state directory before any per-run secret is written. A second
-    // nondev launcher sharing --state-dir must not overwrite a live run's
-    // lifecycle token; the claim uses the same pid + start-time guard as the
-    // Auth freeze marker.
-    const claim = claimLauncherMarker(stateDir, { runId, profile })
-    if (!claim.claimed) fail(claim.refusal)
-  }
+  // Claim the state directory for every profile before any material is written
+  // into it. A second launcher sharing --state-dir must not overwrite a live
+  // run's files: a development launcher writing server.crt into the directory a
+  // live nondev run owns would clobber that run's TLS material. The claim uses
+  // the same pid + start-time guard as the Auth freeze marker.
+  const claim = claimLauncherMarker(stateDir, { runId, profile })
+  if (!claim.claimed) fail(claim.refusal)
   resumeFrozenAuthOnStartup()
   ensureGeneratedProtos()
   const ownerDsn = await resolveOwnerDsn()

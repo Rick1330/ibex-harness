@@ -30,6 +30,7 @@ import {
 } from "./real-stack.mjs"
 import {
   claimLauncherMarker,
+  deleteLauncherMarkerIfUnchanged,
   discardLauncherMarker,
   launcherMarkerPath,
   readStateFile,
@@ -41,6 +42,7 @@ import {
   composeInvocationPrefix,
   lookupComposeServiceContainer,
   redisOwnershipRefusal,
+  resolveComposeInvocation,
   startComposeService,
   startFixtureRedis,
   stopAndRemoveComposeService,
@@ -541,23 +543,120 @@ test("composeEnvironment leaves an unused invalid REDIS_PORT untouched", () => {
   assert.throws(() => resolveRedisPort({ REDIS_PORT: "not-a-port" }), /REDIS_PORT/)
 })
 
+// Simulate a Docker Compose front end of an exact version. `which docker`,
+// `docker compose version`, `docker info` and every compose call resolve to the
+// script.
+function withFakeDocker(version, fn) {
+  const bin = mkdtempSync(join(scratch, "fake-docker-"))
+  const script = join(bin, "docker")
+  writeFileSync(
+    script,
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      "  compose)",
+      '    case "$2" in',
+      `      version) echo "${version}"; exit 0 ;;`,
+      "    esac",
+      "    ;;",
+      "  info) exit 0 ;;",
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"),
+  )
+  chmodSync(script, 0o755)
+  const previous = process.env.PATH
+  process.env.PATH = `${bin}:${previous ?? ""}`
+  try {
+    return fn()
+  } finally {
+    process.env.PATH = previous
+  }
+}
+
+function resolveAsDocker({ extraComposeFiles = [] } = {}) {
+  return resolveComposeInvocation({
+    environ: { IBEX_RUNTIME: "docker" },
+    fail: (message) => {
+      throw new Error(message)
+    },
+    composeFile: "compose.yml",
+    composeEnvFile: "env",
+    extraComposeFiles,
+  })
+}
+
+test("the Compose floor gates only the invocation that carries the loopback override", () => {
+  withFakeDocker("2.23.0", () => {
+    // The development profile passes no override, so PostgreSQL starts on a
+    // Compose version the repository already supported.
+    const compose = resolveAsDocker()
+    assert.equal(compose.program, "docker")
+    const calls = []
+    startComposeService({
+      compose,
+      service: "postgres",
+      run: (program, args, options) => {
+        calls.push(args.join(" "))
+        const result = spawnSync(program, args, { ...options, encoding: "utf8" })
+        if (result.status !== 0) throw new Error(`${program} exited ${result.status}`)
+        return result.stdout ?? ""
+      },
+      cwd: scratch,
+      env: { ...process.env },
+      label: "compose up -d postgres",
+      timeout: 30_000,
+    })
+    assert.equal(
+      calls.some((call) => call.includes("up -d postgres")),
+      true,
+      "PostgreSQL was started without a version gate",
+    )
+    // The nondev Redis start carries the override, so the same front end is
+    // refused before anything is started.
+    assert.throws(
+      () => resolveAsDocker({ extraComposeFiles: ["redis-loopback.override.yml"] }),
+      (error) => error.message.includes("2.23.0") && error.message.includes("2.24.4"),
+    )
+  })
+})
+
+test("the loopback override requires Compose 2.24.4, not 2.24.0", () => {
+  for (const version of ["2.24.0", "2.24.3"]) {
+    withFakeDocker(version, () => {
+      assert.throws(
+        () => resolveAsDocker({ extraComposeFiles: ["redis-loopback.override.yml"] }),
+        (error) => error.message.includes(version) && error.message.includes("2.24.4"),
+        `${version} cannot apply !override`,
+      )
+    })
+  }
+  withFakeDocker("2.24.4", () => {
+    const compose = resolveAsDocker({ extraComposeFiles: ["redis-loopback.override.yml"] })
+    assert.equal(compose.program, "docker")
+  })
+})
+
 test("startComposeService does not stop a service that was already running", () => {
   const calls = []
   const run = (_program, args) => {
     calls.push(args.join(" "))
     if (args.includes("up")) throw new Error("up failed")
   }
-  assert.throws(() =>
-    startComposeService({
-      compose: { program: "compose", prefix: [] },
-      service: "postgres",
-      run,
-      cwd: scratch,
-      env: {},
-      label: "up",
-      timeout: 1,
-      alreadyRunning: true,
-    }),
+  assert.throws(
+    () =>
+      startComposeService({
+        compose: fakeComposeScript("exit 0"),
+        service: "postgres",
+        run,
+        cwd: scratch,
+        env: {},
+        label: "up",
+        timeout: 1,
+        alreadyRunning: true,
+      }),
+    /up failed/,
   )
   assert.equal(
     calls.some((call) => call.includes("stop")),
@@ -572,17 +671,19 @@ test("startComposeService stops only the service this run started", () => {
     calls.push(args.join(" "))
     if (args.includes("up")) throw new Error("up failed")
   }
-  assert.throws(() =>
-    startComposeService({
-      compose: { program: "compose", prefix: [] },
-      service: "postgres",
-      run,
-      cwd: scratch,
-      env: {},
-      label: "up",
-      timeout: 1,
-      alreadyRunning: false,
-    }),
+  assert.throws(
+    () =>
+      startComposeService({
+        compose: fakeComposeScript("exit 0"),
+        service: "postgres",
+        run,
+        cwd: scratch,
+        env: {},
+        label: "up",
+        timeout: 1,
+        alreadyRunning: false,
+      }),
+    /up failed/,
   )
   assert.equal(
     calls.some((call) => call.includes("stop postgres")),
@@ -593,6 +694,61 @@ test("startComposeService stops only the service this run started", () => {
     calls.some((call) => call.includes("rm -f postgres")),
     true,
     "a container created by the failed start is removed, not only stopped",
+  )
+})
+
+test("startComposeService never removes a stopped container it did not create", () => {
+  const calls = []
+  // `ps -a` sees the stopped container; the running-only lookup does not.
+  const compose = fakeComposeScript(
+    'case "$1" in ps) if [ "$2" = "-a" ]; then echo deadbeef1234; fi ;; esac\nexit 0',
+  )
+  const run = (_program, args) => {
+    calls.push(args.join(" "))
+    if (args.includes("up")) throw new Error("up failed")
+  }
+  assert.throws(
+    () =>
+      startComposeService({
+        compose,
+        service: "postgres",
+        run,
+        cwd: scratch,
+        env: {},
+        label: "up",
+        timeout: 1,
+        alreadyRunning: false,
+      }),
+    /up failed/,
+  )
+  assert.equal(
+    calls.some((call) => call.includes("rm -f postgres")),
+    false,
+    "another run's stopped container is not removed",
+  )
+  assert.equal(
+    calls.some((call) => call.includes("stop postgres")),
+    true,
+    "the start is rolled back to the state it found",
+  )
+})
+
+test("startComposeService refuses to start when the all-container lookup is unknown", () => {
+  assert.throws(
+    () =>
+      startComposeService({
+        compose: fakeComposeScript("exit 7"),
+        service: "postgres",
+        run: () => {
+          throw new Error("must not run")
+        },
+        cwd: scratch,
+        env: {},
+        label: "up",
+        timeout: 1,
+        alreadyRunning: false,
+      }),
+    /could not prove whether postgres exists/,
   )
 })
 
@@ -676,6 +832,7 @@ test("readRedisOwnerMarker treats an invalid shape as unknown and refuses", () =
     "[]\n",
     "{}\n",
     '{"launcherPid":"not-an-integer","launcherStartTime":"1"}\n',
+    '{"launcherPid":1,"launcherStartTime":" "}\n',
     '{"launcherPid":1}\n',
     "truncated",
   ]) {
@@ -745,7 +902,7 @@ test("startComposeService refuses to start when the running state is unknown", (
         label: "up",
         timeout: 1,
       }),
-    /could not prove whether postgres is running/,
+    /could not prove whether postgres exists/,
   )
 })
 
@@ -908,9 +1065,43 @@ test("claimLauncherMarker refuses a state directory whose launcher is alive", as
     const claim = claimLauncherMarker(directory, { runId: "run-b", profile: "nondev" })
     assert.equal(claim.claimed, false)
     assert.match(claim.refusal, /still running/)
+    // The claim is profile-agnostic: a development launcher is blocked by the
+    // live nondev marker before it can write server.crt into this directory.
+    const development = claimLauncherMarker(directory, {
+      runId: "run-c",
+      profile: "development",
+    })
+    assert.equal(development.claimed, false)
+    assert.match(development.refusal, /still running/)
   } finally {
     killQuietly(other.pid, "SIGKILL")
   }
+})
+
+test("a launcher reclaim refuses a marker that another launcher replaced", () => {
+  const directory = mkdtempSync(join(scratch, "launcher-race-"))
+  const path = launcherMarkerPath(directory)
+  const dead = `${JSON.stringify({
+    runId: "run-a",
+    profile: "nondev",
+    launcherPid: 2147483647,
+    launcherStartTime: "1",
+  })}\n`
+  writeFileSync(path, dead)
+  // Another launcher saw the same dead marker and replaced it with its own live
+  // claim before this launcher acted. Deleting on the earlier read would erase
+  // that fresh claim.
+  const live = `${JSON.stringify({
+    runId: "run-b",
+    profile: "nondev",
+    launcherPid: process.pid,
+    launcherStartTime: processStartTime(process.pid),
+  })}\n`
+  writeFileSync(path, live)
+  const result = deleteLauncherMarkerIfUnchanged(path, dead)
+  assert.equal(result.removed, false)
+  assert.match(result.refusal, /won the claim/)
+  assert.equal(readFileSync(path, "utf8"), live, "the live claim was not deleted")
 })
 
 test("claimLauncherMarker reclaims a dead launcher's directory and refuses an unreadable one", () => {
@@ -938,7 +1129,6 @@ test("claimLauncherMarker reclaims a dead launcher's directory and refuses an un
 test("stopChildRecords does not signal a pid recycled by another process", async () => {
   const child = spawn("sleep", ["30"], { stdio: "ignore" })
   const startTime = processStartTime(child.pid)
-  const stateBefore = processState(child.pid)
   const signals = []
   const originalKill = process.kill
   process.kill = (pid, signal) => {
@@ -957,7 +1147,7 @@ test("stopChildRecords does not signal a pid recycled by another process", async
       "no signal was attempted for the recycled pid",
     )
     assert.equal(processStartTime(child.pid), startTime, "the live unrelated process was not signalled")
-    assert.equal(processState(child.pid), stateBefore, "the live process stayed in the same state")
+    assert.deepEqual(signals, [], "no process.kill was attempted for the recycled pid")
   } finally {
     process.kill = originalKill
     killQuietly(child.pid, "SIGKILL")
