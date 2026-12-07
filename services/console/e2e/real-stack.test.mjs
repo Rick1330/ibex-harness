@@ -23,6 +23,7 @@ import {
   parseDsnHost,
   processIdentity,
   processStartTime,
+  procStartTimeAvailable,
   redisOwnerMarkerPath,
   redact,
   resolveRedisPort,
@@ -47,6 +48,20 @@ import { killQuietly } from "./real-stack-test-helpers.mjs"
 
 const scratch = mkdtempSync(join(tmpdir(), "ibex-real-stack-unit-"))
 after(() => rmSync(scratch, { recursive: true, force: true }))
+
+// The recycled-pid proof reads /proc/<pid>/stat for a start time to show it is
+// not reused. Without /proc there is no start time to compare, so the test
+// skips with this reason. Where /proc exists it runs unchanged.
+const procAvailable = procStartTimeAvailable()
+const procUnavailable = procAvailable
+  ? false
+  : "requires a readable /proc to record and compare a process start time"
+// The fixture Redis owner marker stores the launcher's /proc start time so a
+// recycled pid cannot inherit the claim; without /proc the writer refuses, so
+// the Redis start proofs cannot run there.
+const redisMarkerUnavailable = procAvailable
+  ? false
+  : "the Redis owner marker records a /proc start time, which this host does not provide"
 
 test("parseDsnHost reads a host and port from a plain DSN", () => {
   assert.deepEqual(parseDsnHost("postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable"), {
@@ -473,7 +488,7 @@ test("assertRedisLoopback reads the container's network configuration", () => {
   )
 })
 
-test("startFixtureRedis keeps the marker when a failed start may leave a container", async () => {
+test("startFixtureRedis keeps the marker when a failed start may leave a container", { skip: redisMarkerUnavailable }, async () => {
   const base = mkdtempSync(join(scratch, "redis-fail-keep-"))
   const markerPath = redisOwnerMarkerPath(base)
   const compose = fakeComposeScript(
@@ -518,7 +533,7 @@ test("startFixtureRedis keeps the marker when a failed start may leave a contain
   }
 })
 
-test("startFixtureRedis removes the marker when the failed start left nothing", async () => {
+test("startFixtureRedis removes the marker when the failed start left nothing", { skip: redisMarkerUnavailable }, async () => {
   const base = mkdtempSync(join(scratch, "redis-fail-empty-"))
   const markerPath = redisOwnerMarkerPath(base)
   const compose = fakeComposeScript('case "$1" in up) exit 1 ;; esac\nexit 0')
@@ -686,7 +701,7 @@ test("discardLauncherMarker never throws when the state directory or marker is a
   assert.equal(discardLauncherMarker(join(scratch, "launcher-absent-dir")), false)
 })
 
-test("stopChildRecords does not signal a pid recycled by another process", async () => {
+test("stopChildRecords does not signal a pid recycled by another process", { skip: procUnavailable }, async () => {
   const child = spawn("sleep", ["30"], { stdio: "ignore" })
   const startTime = processStartTime(child.pid)
   const signals = []

@@ -32,6 +32,7 @@ import {
   discardFrozenAuthMarker,
   discardRedisOwnerMarker,
   processStartTime,
+  procStartTimeAvailable,
   readRedisOwnerMarker,
   redisOwnerMarkerPath,
   redisOwnerStillRunning,
@@ -47,6 +48,22 @@ import { killQuietly } from "./real-stack-test-helpers.mjs"
 
 const scratch = mkdtempSync(join(tmpdir(), "ibex-real-stack-ownership-"))
 after(() => rmSync(scratch, { recursive: true, force: true }))
+
+// The stopped/resumed-state proofs read /proc/<pid>/stat to observe that a
+// process is in state `T` and to compare its recorded start time. A host
+// without /proc (macOS, the BSDs, Windows) cannot produce that evidence, so
+// those tests skip with this reason instead of timing out. Where /proc exists
+// every assertion below still runs unchanged.
+const procAvailable = procStartTimeAvailable()
+const procUnavailable = procAvailable
+  ? false
+  : "requires a readable /proc to observe a process's stopped state and start time"
+// The Redis owner marker records a /proc start time so a recycled pid cannot
+// inherit the claim; without /proc the writer refuses rather than claim on a
+// pid guess, so the marker proofs cannot run there.
+const redisMarkerUnavailable = procAvailable
+  ? false
+  : "the Redis owner marker records a /proc start time, which this host does not provide"
 
 test("claimStateDir creates and owns a directory when none is supplied", () => {
   const claimed = claimStateDir(undefined, scratch)
@@ -219,7 +236,7 @@ function captureLog(run) {
   return lines.join("\n")
 }
 
-test("resumeFrozenAuth SIGCONTs a frozen Auth whose pid, start time and command line match", async () => {
+test("resumeFrozenAuth SIGCONTs a frozen Auth whose pid, start time and command line match", { skip: procUnavailable }, async () => {
   const child = spawnFrozenAuth()
   const marker = join(scratch, "auth-frozen-match.json")
   try {
@@ -234,7 +251,7 @@ test("resumeFrozenAuth SIGCONTs a frozen Auth whose pid, start time and command 
   }
 })
 
-test("resumeFrozenAuth rejects a stale start time, signals nothing and deletes the marker", async () => {
+test("resumeFrozenAuth rejects a stale start time, signals nothing and deletes the marker", { skip: procUnavailable }, async () => {
   const child = spawnFrozenAuth()
   const marker = join(scratch, "auth-frozen-stale.json")
   try {
@@ -298,7 +315,7 @@ test("discardFrozenAuthMarker removes this run's marker and leaves another run's
   rmSync(marker, { force: true })
 })
 
-test("resumeFrozenAuth leaves a marker owned by a still-running launcher", async () => {
+test("resumeFrozenAuth leaves a marker owned by a still-running launcher", { skip: procUnavailable }, async () => {
   const child = spawnFrozenAuth()
   const marker = join(scratch, "auth-frozen-live-launcher.json")
   try {
@@ -359,7 +376,7 @@ async function spawnGroupWithFrozenMember() {
   return { group, pid }
 }
 
-test("resumeFrozenAuthForShutdown leaves a marker owned by another live launcher", async () => {
+test("resumeFrozenAuthForShutdown leaves a marker owned by another live launcher", { skip: procUnavailable }, async () => {
   const child = spawnFrozenAuth()
   const otherLauncher = spawn("sleep", ["30"], { stdio: "ignore" })
   const base = join(scratch, "shutdown-live-launcher")
@@ -390,7 +407,7 @@ test("resumeFrozenAuthForShutdown leaves a marker owned by another live launcher
   }
 })
 
-test("teardown SIGKILLs a suspended Auth after the group leader has exited", async () => {
+test("teardown SIGKILLs a suspended Auth after the group leader has exited", { skip: procUnavailable }, async () => {
   const { group, pid } = await spawnGroupWithFrozenMember()
   const base = join(scratch, "teardown")
   const stateDirectory = join(base, "state")
@@ -440,7 +457,7 @@ test("teardown SIGKILLs a suspended Auth after the group leader has exited", asy
   }
 })
 
-test("redis owner marker refuses a container owned by a live launcher", () => {
+test("redis owner marker refuses a container owned by a live launcher", { skip: redisMarkerUnavailable }, () => {
   const markerPath = redisOwnerMarkerPath(scratch)
   try {
     writeRedisOwnerMarker({
@@ -493,7 +510,7 @@ test("redis owner marker refuses a container owned by a live launcher", () => {
   }
 })
 
-test("writeRedisOwnerMarker claims atomically and refuses a second claim", () => {
+test("writeRedisOwnerMarker claims atomically and refuses a second claim", { skip: redisMarkerUnavailable }, () => {
   const base = mkdtempSync(join(scratch, "redis-atomic-"))
   const markerPath = redisOwnerMarkerPath(base)
   writeRedisOwnerMarker({
