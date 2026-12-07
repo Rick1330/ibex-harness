@@ -26,15 +26,17 @@ import {
   readLifecycleToken,
   readSessionPublicKey,
   recordScenario,
+  recordTestOutcome,
   refreshSession,
-  repoCommit,
   responseCookieValue,
   sessionCookieHeader,
   setCookieFor,
   setEvidenceBase,
+  sourceIdentity,
   verifyAccessTokenRs256,
   writeEvidence,
   type ApiResponse,
+  type AuthSession,
   type NonDevStackState,
 } from "./real-auth-session"
 
@@ -93,6 +95,65 @@ async function waitForOk(access: string, timeoutMs: number): Promise<ApiResponse
   return last
 }
 
+type BffContextProbe = {
+  status: number
+  text: string
+  json: unknown
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function jsonOrUndefined(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/** Call the same BFF route before, during and after the Auth freeze. */
+async function probeBffContext(session: AuthSession): Promise<BffContextProbe> {
+  const response = await session.context.request.get("/api/operator/context")
+  const text = await response.text()
+  return { status: response.status(), text, json: jsonOrUndefined(text) }
+}
+
+async function waitForBffOk(session: AuthSession, timeoutMs: number): Promise<BffContextProbe> {
+  const deadline = Date.now() + timeoutMs
+  let last = await probeBffContext(session)
+  while (last.status !== 200 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    last = await probeBffContext(session)
+  }
+  return last
+}
+
+test.beforeAll(() => {
+  const identity = sourceIdentity()
+  setEvidenceBase({
+    profile: "nondev",
+    environment: "staging",
+    commit: identity.commit,
+    sourceIdentity: identity,
+    generatedAt: new Date().toISOString(),
+    baseURL: BASE_URL,
+    apiOrigin: API_URL,
+  })
+  // Persist the identity even if the first scenario fails before recording.
+  writeEvidence()
+})
+
+test.afterEach(() => {
+  const info = test.info()
+  if (info.error !== undefined || info.status !== info.expectedStatus) {
+    recordTestOutcome(info.title)
+  }
+})
+
 test.afterAll(() => {
   writeEvidence()
 })
@@ -100,15 +161,7 @@ test.afterAll(() => {
 test("S1 login mints an Auth-owned RS256 session with Secure cookies", async ({ browser }) => {
   test.setTimeout(300_000)
   const [alpha, beta] = tenants()
-  setEvidenceBase({
-    profile: "nondev",
-    environment: "staging",
-    commit: repoCommit(),
-    generatedAt: new Date().toISOString(),
-    baseURL: BASE_URL,
-    apiOrigin: API_URL,
-    organizations: { alpha: alpha.orgId, beta: beta.orgId },
-  })
+  setEvidenceBase({ organizations: { alpha: alpha.orgId, beta: beta.orgId } })
 
   const session = await loginTenant(browser, alpha)
   try {
@@ -233,21 +286,38 @@ test("S3 replaying a consumed refresh revokes the family; the control survives",
   const controlFamily = await loginTenant(browser, alpha)
   try {
     const first = await refreshSession(replayFamily)
-    const replayAccess = responseCookieValue(first.headers, ACCESS_COOKIE)
-    const replayAccessValue = requiredString(replayAccess, "first refresh set no access cookie")
-    // Assert the rotated access is actually usable before the replay: a rotation
+    const replayAccess = requiredString(
+      responseCookieValue(first.headers, ACCESS_COOKIE),
+      "first refresh set no access cookie",
+    )
+    const replayRefresh = requiredString(
+      responseCookieValue(first.headers, REFRESH_COOKIE),
+      "first refresh set no refresh cookie",
+    )
+    const replayCsrf = responseCookieValue(first.headers, CSRF_COOKIE) ?? replayFamily.csrf
+    // Assert the rotated pair is actually usable before the replay: a rotation
     // that returns unusable credentials must not pass on the refusal alone.
-    const firstAccessRead = await fetchMe(replayAccessValue)
+    const firstAccessRead = await fetchMe(replayAccess)
     const replay = await refreshSession({
       refresh: replayFamily.refresh,
       csrf: replayFamily.csrf,
     })
-    const revokedRead = await fetchMe(replayAccessValue)
+    const revokedAccessRead = await fetchMe(replayAccess)
+    const descendantRefresh = await refreshSession({
+      refresh: replayRefresh,
+      csrf: replayCsrf,
+    })
     const controlRead = await fetchMe(controlFamily.access)
+    const accessRotated = replayAccess !== replayFamily.access
+    const refreshRotated = replayRefresh !== replayFamily.refresh
+    const familiesDistinct = replayFamily.refresh !== controlFamily.refresh
 
     await test.step("the first refresh of family R is the positive control", () => {
       expect(first.status, "first refresh of family R").toBe(200)
       expect(Boolean(replayAccess), "first refresh set an access cookie").toBe(true)
+      expect(Boolean(replayRefresh), "first refresh set a refresh cookie").toBe(true)
+      expect(accessRotated, "rotated access differs from the login access").toBe(true)
+      expect(refreshRotated, "rotated refresh differs from the login refresh").toBe(true)
       expect(firstAccessRead.status, "rotated access reads before the replay").toBe(200)
     })
 
@@ -257,8 +327,15 @@ test("S3 replaying a consumed refresh revokes the family; the control survives",
     })
 
     await test.step("family R's rotated access is revoked after the replay", () => {
-      expect(revokedRead.status, "revoked access status").toBe(401)
-      expect(errorCodeOf(revokedRead.json), "revoked access error code").toBe("INVALID_TOKEN")
+      expect(revokedAccessRead.status, "revoked access status").toBe(401)
+      expect(errorCodeOf(revokedAccessRead.json), "revoked access error code").toBe("INVALID_TOKEN")
+    })
+
+    await test.step("family R's rotated refresh is revoked after the replay", () => {
+      expect(descendantRefresh.status, "revoked refresh status").toBe(401)
+      expect(errorCodeOf(descendantRefresh.json), "revoked refresh error code").toBe(
+        "INVALID_TOKEN",
+      )
     })
 
     await test.step("the independent control family still reads", () => {
@@ -268,12 +345,16 @@ test("S3 replaying a consumed refresh revokes the family; the control survives",
     recordScenario("s3_replay", {
       firstRefreshStatus: first.status,
       firstAccessReadStatus: firstAccessRead.status,
+      accessRotated,
+      refreshRotated,
       replayStatus: replay.status,
       replayCode: errorCodeOf(replay.json),
-      revokedAccessStatus: revokedRead.status,
-      revokedAccessCode: errorCodeOf(revokedRead.json),
+      revokedAccessStatus: revokedAccessRead.status,
+      revokedAccessCode: errorCodeOf(revokedAccessRead.json),
+      descendantRefreshStatus: descendantRefresh.status,
+      descendantRefreshCode: errorCodeOf(descendantRefresh.json),
       controlStatus: controlRead.status,
-      familiesDistinct: replayFamily.refresh !== controlFamily.refresh,
+      familiesDistinct,
     })
   } finally {
     await closeSession(replayFamily)
@@ -281,44 +362,102 @@ test("S3 replaying a consumed refresh revokes the family; the control survives",
   }
 })
 
-test("S4 logout revokes the family; the old access and refresh are refused", async ({ browser }) => {
+test("S4 logout revokes the family; the earlier access, rotated access and refresh are refused", async ({
+  browser,
+}) => {
   test.setTimeout(300_000)
   const [alpha] = tenants()
-  const session = await loginTenant(browser, alpha)
+  const logoutFamily = await loginTenant(browser, alpha)
+  const controlFamily = await loginTenant(browser, alpha)
   try {
-    const pre = await fetchMe(session.access)
-    const logout = await logoutSession(session)
-    const oldAccess = await fetchMe(session.access)
-    const oldRefresh = await refreshSession({ refresh: session.refresh, csrf: session.csrf })
+    const earlierAccess = logoutFamily.access
+    const rotated = await refreshSession(logoutFamily)
+    const rotatedAccess = requiredString(
+      responseCookieValue(rotated.headers, ACCESS_COOKIE),
+      "logout family refresh set no access cookie",
+    )
+    const rotatedRefresh = requiredString(
+      responseCookieValue(rotated.headers, REFRESH_COOKIE),
+      "logout family refresh set no refresh cookie",
+    )
+    const rotatedCsrf = responseCookieValue(rotated.headers, CSRF_COOKIE) ?? logoutFamily.csrf
 
-    await test.step("the session reads before logout", () => {
-      expect(pre.status, "pre-logout read").toBe(200)
+    // Rotation does not invalidate the earlier access before its expiry; this
+    // proof asserts that accepted rule, then logs out the same family.
+    const rotatedAccessRead = await fetchMe(rotatedAccess)
+    const earlierAccessBeforeLogout = await fetchMe(earlierAccess)
+    const logout = await logoutSession({
+      ...logoutFamily,
+      access: rotatedAccess,
+      refresh: rotatedRefresh,
+      csrf: rotatedCsrf,
     })
 
-    await test.step("logout succeeds", () => {
+    const earlierAccessAfterLogout = await fetchMe(earlierAccess)
+    const rotatedAccessAfterLogout = await fetchMe(rotatedAccess)
+    const descendantRefresh = await refreshSession({
+      refresh: rotatedRefresh,
+      csrf: rotatedCsrf,
+    })
+    const controlRead = await fetchMe(controlFamily.access)
+    const familiesDistinct = logoutFamily.refresh !== controlFamily.refresh
+
+    await test.step("the refresh rotates the logout family and both access tokens read", () => {
+      expect(rotated.status, "logout family refresh status").toBe(200)
+      expect(rotatedAccessRead.status, "rotated access reads before logout").toBe(200)
+      expect(
+        earlierAccessBeforeLogout.status,
+        "earlier access still reads after ordinary rotation",
+      ).toBe(200)
+    })
+
+    await test.step("logout of the rotated family succeeds", () => {
       expect(logout.status, "logout status").toBe(200)
     })
 
-    await test.step("the old access is refused after logout", () => {
-      expect(oldAccess.status, "old access status").toBe(401)
-      expect(errorCodeOf(oldAccess.json), "old access error code").toBe("INVALID_TOKEN")
+    await test.step("the earlier access is refused after logout", () => {
+      expect(earlierAccessAfterLogout.status, "earlier access status").toBe(401)
+      expect(
+        errorCodeOf(earlierAccessAfterLogout.json),
+        "earlier access error code",
+      ).toBe("INVALID_TOKEN")
     })
 
-    await test.step("the old refresh is refused after logout", () => {
-      expect(oldRefresh.status, "old refresh status").toBe(401)
-      expect(errorCodeOf(oldRefresh.json), "old refresh error code").toBe("INVALID_TOKEN")
+    await test.step("the rotated access is refused after logout", () => {
+      expect(rotatedAccessAfterLogout.status, "rotated access status").toBe(401)
+      expect(errorCodeOf(rotatedAccessAfterLogout.json), "rotated access error code").toBe(
+        "INVALID_TOKEN",
+      )
+    })
+
+    await test.step("the current descendant refresh is refused after logout", () => {
+      expect(descendantRefresh.status, "descendant refresh status").toBe(401)
+      expect(
+        errorCodeOf(descendantRefresh.json),
+        "descendant refresh error code",
+      ).toBe("INVALID_TOKEN")
+    })
+
+    await test.step("the independent control family still reads", () => {
+      expect(controlRead.status, "control family read").toBe(200)
     })
 
     recordScenario("s4_logout", {
-      preLogoutStatus: pre.status,
+      preLogoutRotatedAccessStatus: rotatedAccessRead.status,
+      preLogoutEarlierAccessStatus: earlierAccessBeforeLogout.status,
       logoutStatus: logout.status,
-      oldAccessStatus: oldAccess.status,
-      oldAccessCode: errorCodeOf(oldAccess.json),
-      oldRefreshStatus: oldRefresh.status,
-      oldRefreshCode: errorCodeOf(oldRefresh.json),
+      earlierAccessStatus: earlierAccessAfterLogout.status,
+      earlierAccessCode: errorCodeOf(earlierAccessAfterLogout.json),
+      rotatedAccessStatus: rotatedAccessAfterLogout.status,
+      rotatedAccessCode: errorCodeOf(rotatedAccessAfterLogout.json),
+      descendantRefreshStatus: descendantRefresh.status,
+      descendantRefreshCode: errorCodeOf(descendantRefresh.json),
+      controlStatus: controlRead.status,
+      familiesDistinct,
     })
   } finally {
-    await closeSession(session)
+    await closeSession(logoutFamily)
+    await closeSession(controlFamily)
   }
 })
 
@@ -462,10 +601,19 @@ test("S6 a frozen AuthService fails closed with SERVICE_DEGRADED and recovers", 
   const session = await loginTenant(browser, alpha)
   try {
     const pre = await fetchMe(session.access)
+    const bffBefore = await probeBffContext(session)
+    const bffBeforeBody = asRecord(bffBefore.json)
+    const bffBeforeKeys = bffBeforeBody ? Object.keys(bffBeforeBody).sort() : []
 
-    await test.step("the fixture published the Auth pid and the session reads before the freeze", () => {
+    await test.step("the fixture published the Auth pid and both surfaces read before the freeze", () => {
       expect(typeof authPid, "fixture published the Auth server pid").toBe("number")
-      expect(pre.status, "pre-freeze read").toBe(200)
+      expect(pre.status, "pre-freeze direct read").toBe(200)
+      expect(bffBefore.status, "pre-freeze BFF context status").toBe(200)
+      expect(bffBeforeBody?.schema_version, "pre-freeze BFF context schema").toBe(
+        "operator.context.v1",
+      )
+      expect(bffBeforeBody?.org_name, "pre-freeze BFF context org name").toBe(alpha.name)
+      expect(bffBeforeBody?.org_slug, "pre-freeze BFF context org slug").toBe(alpha.slug)
     })
     if (typeof authPid !== "number" || authPid <= 0) {
       throw new Error("the nondev fixture did not publish a usable Auth server pid; S6 cannot freeze Auth")
@@ -476,18 +624,15 @@ test("S6 a frozen AuthService fails closed with SERVICE_DEGRADED and recovers", 
     markAuthFrozen(authPid)
     process.kill(authPid, "SIGSTOP")
     let direct: ApiResponse | undefined
-    let bffStatus = 0
-    let bffCode: string | undefined
+    let bffDuring: BffContextProbe | undefined
+    let bffDuringCode: string | undefined
     try {
       direct = await fetchMe(session.access, 20_000)
-      const bff = await session.context.request.get("/api/operator/context")
-      bffStatus = bff.status()
-      const bffText = await bff.text()
-      try {
-        bffCode = errorCodeOf(JSON.parse(bffText))
-      } catch {
-        bffCode = ["SERVICE_DEGRADED", "OPERATOR_API_UNREACHABLE"].find((code) =>
-          bffText.includes(code),
+      bffDuring = await probeBffContext(session)
+      bffDuringCode = errorCodeOf(bffDuring.json)
+      if (bffDuringCode === undefined) {
+        bffDuringCode = ["SERVICE_DEGRADED", "OPERATOR_API_UNREACHABLE"].find((code) =>
+          bffDuring?.text.includes(code),
         )
       }
     } finally {
@@ -496,27 +641,47 @@ test("S6 a frozen AuthService fails closed with SERVICE_DEGRADED and recovers", 
     }
 
     const recovered = await waitForOk(session.access, 20_000)
+    const bffRecovered = await waitForBffOk(session, 20_000)
+    const bffRecoveredBody = asRecord(bffRecovered.json)
 
     await test.step("the direct API read fails closed, not 200/401/403/404", () => {
       expect(direct?.status, "frozen direct read status").toBe(503)
       expect(errorCodeOf(direct?.json), "frozen direct read code").toBe("SERVICE_DEGRADED")
     })
 
-    await test.step("the same read through the BFF is 503", () => {
-      expect(bffStatus, "frozen BFF status").toBe(503)
-      expect(["SERVICE_DEGRADED", "OPERATOR_API_UNREACHABLE"], "frozen BFF code").toContain(bffCode)
+    await test.step("the same BFF context route is 503 during the freeze", () => {
+      expect(bffDuring?.status, "frozen BFF status").toBe(503)
+      expect(["SERVICE_DEGRADED", "OPERATOR_API_UNREACHABLE"], "frozen BFF code").toContain(
+        bffDuringCode,
+      )
     })
 
-    await test.step("the API recovers after Auth resumes", () => {
-      expect(recovered.status, "post-recovery read").toBe(200)
+    await test.step("the direct API and the same BFF route recover with the tenant org", () => {
+      expect(recovered.status, "post-recovery direct read").toBe(200)
+      expect(bffRecovered.status, "post-recovery BFF status").toBe(200)
+      expect(bffRecoveredBody?.schema_version, "post-recovery BFF schema").toBe(
+        "operator.context.v1",
+      )
+      expect(bffRecoveredBody?.org_name, "post-recovery BFF org name").toBe(alpha.name)
+      expect(bffRecoveredBody?.org_slug, "post-recovery BFF org slug").toBe(alpha.slug)
     })
 
     recordScenario("s6_auth_unavailable", {
+      preFreezeDirectStatus: pre.status,
+      preFreezeBffStatus: bffBefore.status,
+      preFreezeBffSchemaVersion: bffBeforeBody?.schema_version,
+      preFreezeBffOrgNameMatches: bffBeforeBody?.org_name === alpha.name,
+      preFreezeBffOrgSlugMatches: bffBeforeBody?.org_slug === alpha.slug,
+      preFreezeBffShape: bffBeforeKeys,
       frozenDirectStatus: direct?.status,
       frozenDirectCode: errorCodeOf(direct?.json),
-      frozenBffStatus: bffStatus,
-      frozenBffCode: bffCode,
-      recoveredStatus: recovered.status,
+      frozenBffStatus: bffDuring?.status,
+      frozenBffCode: bffDuringCode,
+      recoveredDirectStatus: recovered.status,
+      recoveredBffStatus: bffRecovered.status,
+      recoveredBffSchemaVersion: bffRecoveredBody?.schema_version,
+      recoveredBffOrgNameMatches: bffRecoveredBody?.org_name === alpha.name,
+      recoveredBffOrgSlugMatches: bffRecoveredBody?.org_slug === alpha.slug,
       realTransportFailure: direct?.status === 503,
     })
   } finally {
