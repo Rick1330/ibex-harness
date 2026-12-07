@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
@@ -7,7 +8,9 @@ import {
   EXPECTED_SCENARIOS,
   cookieFlags,
   recordScenario,
+  sourceIdentity,
   writeEvidence,
+  type SourceIdentity,
 } from "../e2e/real-auth-session"
 
 /**
@@ -236,5 +239,117 @@ describe("evidence run scoping", () => {
       runId: "run-immediate",
       observed: true,
     })
+  })
+})
+
+/**
+ * The dirty-tree digest must name the source that actually ran. The module
+ * executes git from its own directory, so the regression is a scan that lists
+ * only `services/console/e2e` while joining paths onto the repository root: an
+ * untracked file in `e2e` throws ENOENT and an untracked file elsewhere is
+ * silently omitted. Each case below builds a throwaway repository and asks from
+ * the `e2e` directory, exactly as the Playwright spec does.
+ */
+describe("sourceIdentity source digest", () => {
+  const repos: string[] = []
+
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()
+  }
+
+  function createRepo(): string {
+    const dir = mkdtempSync(join(tmpdir(), "ibex-source-identity-"))
+    repos.push(dir)
+    git(dir, "init", "-q")
+    git(dir, "config", "user.email", "source-identity@example.invalid")
+    git(dir, "config", "user.name", "IBEX source identity test")
+    mkdirSync(join(dir, "services/console/e2e"), { recursive: true })
+    writeFileSync(join(dir, "tracked.txt"), "committed\n")
+    git(dir, "add", "-A")
+    git(dir, "commit", "-qm", "initial")
+    return dir
+  }
+
+  /** What the Playwright spec calls: the module's own directory, in this repo. */
+  function moduleDir(repo: string): string {
+    return join(repo, "services/console/e2e")
+  }
+
+  function digestOf(identity: SourceIdentity): string {
+    if (identity.sourceDigest === undefined) {
+      throw new Error("expected a dirty tree to carry a source digest")
+    }
+    return identity.sourceDigest.value
+  }
+
+  afterEach(() => {
+    for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("records the exact commit and no digest on a clean tree", () => {
+    const repo = createRepo()
+    const identity = sourceIdentity({ cwd: moduleDir(repo) })
+    expect(identity.worktree).toBe("clean")
+    expect(identity.commit).toBe(git(repo, "rev-parse", "HEAD"))
+    expect(identity.sourceDigest).toBeUndefined()
+  })
+
+  it("changes the digest when a tracked file changes", () => {
+    const repo = createRepo()
+    const cwd = moduleDir(repo)
+    writeFileSync(join(repo, "tracked.txt"), "first edit\n")
+    const first = digestOf(sourceIdentity({ cwd }))
+    writeFileSync(join(repo, "tracked.txt"), "second edit\n")
+    const second = digestOf(sourceIdentity({ cwd }))
+    expect(second).toMatch(/^[0-9a-f]{64}$/)
+    expect(second).not.toBe(first)
+  })
+
+  it("includes an untracked file inside services/console/e2e without throwing", () => {
+    const repo = createRepo()
+    const cwd = moduleDir(repo)
+    writeFileSync(join(repo, "tracked.txt"), "dirty baseline\n")
+    const before = digestOf(sourceIdentity({ cwd }))
+    writeFileSync(join(repo, "services/console/e2e/untracked.json"), "{}\n")
+    const after = digestOf(sourceIdentity({ cwd }))
+    expect(after).not.toBe(before)
+  })
+
+  it("includes an untracked file elsewhere in the repository", () => {
+    const repo = createRepo()
+    const cwd = moduleDir(repo)
+    writeFileSync(join(repo, "tracked.txt"), "dirty baseline\n")
+    const before = digestOf(sourceIdentity({ cwd }))
+    writeFileSync(join(repo, "root-untracked.txt"), "outside the module directory\n")
+    const after = digestOf(sourceIdentity({ cwd }))
+    expect(after).not.toBe(before)
+  })
+
+  it("produces different digests for two different dirty states", () => {
+    const repo = createRepo()
+    const cwd = moduleDir(repo)
+    writeFileSync(join(repo, "first-untracked.txt"), "one\n")
+    const first = digestOf(sourceIdentity({ cwd }))
+    writeFileSync(join(repo, "second-untracked.txt"), "two\n")
+    const second = digestOf(sourceIdentity({ cwd }))
+    expect(second).not.toBe(first)
+  })
+
+  it("hashes binary bytes without decoding them as text", () => {
+    const repo = createRepo()
+    const cwd = moduleDir(repo)
+    writeFileSync(join(repo, "blob.bin"), Buffer.from([0x00, 0xff, 0xfe, 0x01]))
+    const first = digestOf(sourceIdentity({ cwd }))
+    writeFileSync(join(repo, "blob.bin"), Buffer.from([0x00, 0xff, 0xfe, 0x02]))
+    const second = digestOf(sourceIdentity({ cwd }))
+    expect(second).not.toBe(first)
+  })
+
+  it("throws instead of returning a partial digest when an untracked file cannot be read", () => {
+    const repo = createRepo()
+    const cwd = moduleDir(repo)
+    // A dangling symlink is listed as untracked, but it has no bytes to hash.
+    symlinkSync(join(repo, "does-not-exist"), join(repo, "dangling-link"))
+    expect(() => sourceIdentity({ cwd })).toThrow()
   })
 })

@@ -1,6 +1,15 @@
 import { execFileSync } from "node:child_process"
-import { createHash, verify as cryptoVerify } from "node:crypto"
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createHash, verify as cryptoVerify, type Hash } from "node:crypto"
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { connect as http2Connect } from "node:http2"
 import { request as httpsRequest } from "node:https"
 import { tmpdir } from "node:os"
@@ -474,12 +483,16 @@ export function authValidateWithExpectedOrg(args: {
 /**
  * What git commands mean in this module: a trimmed UTF-8 answer or the raw bytes.
  *
+ * `cwd` defaults to this module's directory; tests point it at a throwaway
+ * repository. The untracked scan always runs at the repository root, because
+ * `git ls-files` prints paths relative to its own working directory.
+ *
  * Every failure is loud. Source identity must never quietly become `unknown`:
  * a run that cannot name its source has not produced durable evidence.
  */
-function gitText(args: string[]): string {
+function gitText(args: string[], cwd: string = here): string {
   try {
-    return execFileSync("git", ["-C", here, ...args], {
+    return execFileSync("git", ["-C", cwd, ...args], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim()
@@ -488,9 +501,9 @@ function gitText(args: string[]): string {
   }
 }
 
-function gitBytes(args: string[]): Buffer {
+function gitBytes(args: string[], cwd: string = here): Buffer {
   try {
-    return execFileSync("git", ["-C", here, ...args], {
+    return execFileSync("git", ["-C", cwd, ...args], {
       stdio: ["ignore", "pipe", "ignore"],
     })
   } catch {
@@ -498,12 +511,27 @@ function gitBytes(args: string[]): Buffer {
   }
 }
 
-function repoRoot(): string {
-  const root = gitText(["rev-parse", "--show-toplevel"])
+function repoRoot(cwd: string): string {
+  const root = gitText(["rev-parse", "--show-toplevel"], cwd)
   if (root === "") {
     throw new Error("could not determine source identity: git rev-parse --show-toplevel was empty")
   }
   return root
+}
+
+/** Hash one file's raw bytes in bounded chunks; content is never decoded as text. */
+function hashFileBytes(digest: Hash, path: string): void {
+  const handle = openSync(path, "r")
+  const chunk = Buffer.allocUnsafe(64 * 1024)
+  try {
+    for (;;) {
+      const bytesRead = readSync(handle, chunk, 0, chunk.length, null)
+      if (bytesRead === 0) break
+      digest.update(chunk.subarray(0, bytesRead))
+    }
+  } finally {
+    closeSync(handle)
+  }
 }
 
 export type SourceIdentity = {
@@ -517,8 +545,13 @@ export type SourceIdentity = {
 }
 
 const SOURCE_DIGEST_COVERS =
-  "sha256 over `git diff --binary HEAD` followed by each untracked file's " +
-  "NUL-terminated relative path and raw bytes, sorted by path"
+  "sha256 over `git diff --binary HEAD`, then every untracked, non-ignored " +
+  "file's repo-root-relative path, one NUL byte, and raw bytes, in sorted path order"
+
+export type SourceIdentityOptions = {
+  /** A directory inside the repository to identify; defaults to this module's directory. */
+  cwd?: string
+}
 
 /**
  * The exact source that ran.
@@ -527,23 +560,28 @@ const SOURCE_DIGEST_COVERS =
  * must not masquerade as a commit: it records the base SHA plus a SHA-256 digest
  * of the working tree. The digest covers tracked and staged changes against
  * HEAD (`git diff --binary HEAD`) and every untracked, non-ignored file's
- * NUL-terminated relative path and raw bytes, sorted by path. Ignored files are
+ * repo-root-relative path and raw bytes, sorted by path. Ignored files are
  * excluded exactly as `git status` excludes them.
  */
-export function sourceIdentity(): SourceIdentity {
-  const commit = gitText(["rev-parse", "HEAD"])
+export function sourceIdentity(options: SourceIdentityOptions = {}): SourceIdentity {
+  const cwd = options.cwd ?? here
+  const commit = gitText(["rev-parse", "HEAD"], cwd)
   if (!/^[0-9a-f]{40}$/i.test(commit)) {
     throw new Error(
       "could not determine source identity: git rev-parse HEAD did not return a full commit SHA",
     )
   }
-  const status = gitText(["status", "--porcelain=v1", "--untracked-files=all"])
+  const status = gitText(["status", "--porcelain=v1", "--untracked-files=all"], cwd)
   if (status === "") return { commit, worktree: "clean" }
 
-  const root = repoRoot()
+  const root = repoRoot(cwd)
   const digest = createHash("sha256")
-  digest.update(gitBytes(["diff", "--binary", "HEAD"]))
-  const untracked = gitBytes(["ls-files", "--others", "--exclude-standard", "-z"])
+  digest.update(gitBytes(["diff", "--binary", "HEAD"], cwd))
+  // Run the untracked scan at the repository root, never through `-C` into a
+  // subdirectory: `git ls-files` prints paths relative to its working directory,
+  // so enumerating from this module's directory would omit every untracked file
+  // outside it and would join its own relative paths onto the wrong root.
+  const untracked = gitBytes(["ls-files", "--others", "--exclude-standard", "-z"], root)
     .toString("utf8")
     .split("\0")
     .filter((file) => file !== "")
@@ -551,7 +589,7 @@ export function sourceIdentity(): SourceIdentity {
   for (const file of untracked) {
     digest.update(Buffer.from(file, "utf8"))
     digest.update(Buffer.from([0]))
-    digest.update(readFileSync(join(root, file)))
+    hashFileBytes(digest, join(root, file))
   }
   return {
     commit,
