@@ -13,7 +13,12 @@
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { NONDEV_ENVIRONMENT, launcherStillRunning, processStartTime } from "./real-stack-nondev.mjs"
+import {
+  NONDEV_ENVIRONMENT,
+  isNumericStartTime,
+  launcherStillRunning,
+  processStartTime,
+} from "./real-stack-nondev.mjs"
 
 export const STATE_FILE_NAME = "state.json"
 export const LAUNCHER_MARKER_NAME = "launcher.json"
@@ -45,9 +50,39 @@ function isValidLauncherMarker(marker) {
     !Array.isArray(marker) &&
     Number.isInteger(marker.launcherPid) &&
     marker.launcherPid > 0 &&
-    typeof marker.launcherStartTime === "string" &&
-    marker.launcherStartTime !== ""
+    isNumericStartTime(marker.launcherStartTime)
   )
+}
+
+/**
+ * Delete a launcher marker only while it still carries the exact content that
+ * was read. Two launchers that both saw the same dead marker can otherwise each
+ * delete and re-create it, and the second delete would remove the first
+ * launcher's fresh claim. Any difference on the re-read is a lost race: refuse
+ * and delete nothing.
+ */
+export function deleteLauncherMarkerIfUnchanged(path, expectedContent) {
+  let current
+  try {
+    current = readFileSync(path, "utf8")
+  } catch {
+    return {
+      removed: false,
+      refusal:
+        `state directory marker ${path} disappeared while this launcher was reclaiming it; ` +
+        "another launcher won the claim. Refusing to adopt the state directory.",
+    }
+  }
+  if (current !== expectedContent) {
+    return {
+      removed: false,
+      refusal:
+        `state directory marker ${path} changed while this launcher was reclaiming it; ` +
+        "another launcher won the claim. Refusing to adopt the state directory.",
+    }
+  }
+  rmSync(path, { force: true })
+  return { removed: true }
 }
 
 /**
@@ -78,9 +113,11 @@ export function claimLauncherMarker(directory, { runId, profile }) {
       return { claimed: true }
     } catch (error) {
       if (error?.code !== "EEXIST") throw error
+      let existingRaw
       let existing
       try {
-        existing = JSON.parse(readFileSync(path, "utf8"))
+        existingRaw = readFileSync(path, "utf8")
+        existing = JSON.parse(existingRaw)
       } catch {
         return {
           claimed: false,
@@ -112,7 +149,8 @@ export function claimLauncherMarker(directory, { runId, profile }) {
             "choose another --state-dir.",
         }
       }
-      rmSync(path, { force: true })
+      const reclaimed = deleteLauncherMarkerIfUnchanged(path, existingRaw)
+      if (!reclaimed.removed) return { claimed: false, refusal: reclaimed.refusal }
     }
   }
   return {
@@ -125,15 +163,16 @@ export function claimLauncherMarker(directory, { runId, profile }) {
 export function discardLauncherMarker(directory, { pid = process.pid, startTime = processStartTime(pid) } = {}) {
   const path = launcherMarkerPath(directory)
   if (!existsSync(path)) return false
+  let raw
   let marker
   try {
-    marker = JSON.parse(readFileSync(path, "utf8"))
+    raw = readFileSync(path, "utf8")
+    marker = JSON.parse(raw)
   } catch {
     return false
   }
   if (marker?.launcherPid !== pid || marker?.launcherStartTime !== startTime) return false
-  rmSync(path, { force: true })
-  return true
+  return deleteLauncherMarkerIfUnchanged(path, raw).removed
 }
 
 // Fields the journeys consume from each provisioned tenant.

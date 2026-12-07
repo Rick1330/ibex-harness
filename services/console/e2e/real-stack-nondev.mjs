@@ -102,6 +102,16 @@ export function processStartTime(pid) {
   return fields[19] ?? null
 }
 
+/**
+ * A `/proc` start time is always a run of digits. A blank or whitespace string
+ * is not "some start time": it can never match a live process, so validating it
+ * as numeric keeps a malformed marker `unknown` (fail closed) instead of
+ * letting it read as a dead owner.
+ */
+export function isNumericStartTime(value) {
+  return typeof value === "string" && /^[0-9]+$/.test(value)
+}
+
 function processCommandLine(pid) {
   try {
     return readFileSync(`/proc/${pid}/cmdline`, "utf8")
@@ -146,9 +156,7 @@ export function frozenAuthMismatch(pid, startTime) {
  */
 export function launcherStillRunning(marker) {
   if (!Number.isInteger(marker?.launcherPid) || marker.launcherPid <= 0) return false
-  if (typeof marker?.launcherStartTime !== "string" || marker.launcherStartTime === "") {
-    return false
-  }
+  if (!isNumericStartTime(marker?.launcherStartTime)) return false
   return processStartTime(marker.launcherPid) === marker.launcherStartTime
 }
 
@@ -296,8 +304,7 @@ export function isValidRedisOwnerMarker(marker) {
     !Array.isArray(marker) &&
     Number.isInteger(marker.launcherPid) &&
     marker.launcherPid > 0 &&
-    typeof marker.launcherStartTime === "string" &&
-    marker.launcherStartTime !== ""
+    isNumericStartTime(marker.launcherStartTime)
   )
 }
 
@@ -327,7 +334,7 @@ export function readRedisOwnerMarker(markerPath) {
     return {
       state: REDIS_OWNER_MARKER_UNKNOWN,
       path: markerPath,
-      reason: "not an object with an integer launcherPid and a string launcherStartTime",
+      reason: "not an object with an integer launcherPid and a numeric launcherStartTime",
     }
   }
   return { state: REDIS_OWNER_MARKER_VALID, path: markerPath, marker: parsed }

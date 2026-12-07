@@ -28,7 +28,10 @@ import {
 } from "./real-stack-nondev.mjs"
 
 // Compose feature floor for `!override` in the Redis loopback override file.
-const COMPOSE_FEATURE_FLOOR = [2, 24, 0]
+// `!override` first shipped in Compose 2.24.4, so an earlier 2.24.x parses the
+// file and then rejects the tag. The floor is enforced only for an invocation
+// that carries the loopback override, never for a plain `compose up`.
+const COMPOSE_FEATURE_FLOOR = [2, 24, 4]
 
 function commandSucceeds(command, args) {
   return spawnSync(command, args, { encoding: "utf8", stdio: "ignore" }).status === 0
@@ -75,7 +78,7 @@ function versionAtLeast(actual, minimum) {
   return true
 }
 
-// Probe the front-end version because `!override` needs Compose 2.24+. An
+// Probe the front-end version because `!override` needs Compose 2.24.4+. An
 // unparsable version is unknown, not "probably fine"; the caller refuses.
 function composeVersionCheck(program, args) {
   const result = spawnSync(program, args, { encoding: "utf8", timeout: 30_000 })
@@ -97,15 +100,20 @@ function composeVersionCheck(program, args) {
   return { ok: true, version }
 }
 
-function dockerComposeInvocation(files, project) {
+function dockerComposeInvocation(files, project, requireOverrideFeature) {
   if (
     commandExists("docker") &&
     commandSucceeds("docker", ["compose", "version"]) &&
     commandSucceeds("docker", ["info"])
   ) {
-    const version = composeVersionCheck("docker", ["compose", "version", "--short"])
-    if (!version.ok) {
-      return { invocation: null, failure: `Docker Compose is unusable for this fixture: ${version.reason}` }
+    // Only the loopback override needs the feature floor. A plain `compose up`
+    // (the development profile's PostgreSQL) must keep working on any Compose
+    // the repository already supported, so the version is not probed at all.
+    if (requireOverrideFeature) {
+      const version = composeVersionCheck("docker", ["compose", "version", "--short"])
+      if (!version.ok) {
+        return { invocation: null, failure: `Docker Compose is unusable for this fixture: ${version.reason}` }
+      }
     }
     return {
       invocation: {
@@ -119,17 +127,19 @@ function dockerComposeInvocation(files, project) {
   return { invocation: null, failure: null }
 }
 
-function podmanComposeInvocation(files, environ, project) {
+function podmanComposeInvocation(files, environ, project, requireOverrideFeature) {
   if (commandExists("podman") && commandSucceeds("podman", ["compose", "version"])) {
     const engine = podmanEngine(environ)
-    const version = composeVersionCheck(engine[0], [
-      ...engine.slice(1),
-      "compose",
-      "version",
-      "--short",
-    ])
-    if (!version.ok) {
-      return { invocation: null, failure: `Podman Compose is unusable for this fixture: ${version.reason}` }
+    if (requireOverrideFeature) {
+      const version = composeVersionCheck(engine[0], [
+        ...engine.slice(1),
+        "compose",
+        "version",
+        "--short",
+      ])
+      if (!version.ok) {
+        return { invocation: null, failure: `Podman Compose is unusable for this fixture: ${version.reason}` }
+      }
     }
     return {
       invocation: {
@@ -180,27 +190,36 @@ export function resolveComposeInvocation({
     composeEnvFile,
   ]
   const requested = (environ.IBEX_RUNTIME ?? "auto").trim().toLowerCase()
+  // The feature floor applies only to an invocation that carries the loopback
+  // override. The development profile passes none, so it is never gated on the
+  // Compose version.
+  const requireOverrideFeature = extraComposeFiles.length > 0
 
   if (requested === "docker") {
-    const { invocation, failure } = dockerComposeInvocation(files, project)
+    const { invocation, failure } = dockerComposeInvocation(files, project, requireOverrideFeature)
     if (!invocation) fail(failure ?? "IBEX_RUNTIME=docker but Docker Compose v2 is unavailable")
     return invocation
   }
   if (requested === "podman") {
-    const { invocation, failure } = podmanComposeInvocation(files, environ, project)
+    const { invocation, failure } = podmanComposeInvocation(
+      files,
+      environ,
+      project,
+      requireOverrideFeature,
+    )
     if (!invocation) fail(failure ?? "IBEX_RUNTIME=podman but Podman Compose is unavailable")
     return invocation
   }
 
-  const docker = dockerComposeInvocation(files, project)
+  const docker = dockerComposeInvocation(files, project, requireOverrideFeature)
   if (docker.invocation) return docker.invocation
-  const podman = podmanComposeInvocation(files, environ, project)
+  const podman = podmanComposeInvocation(files, environ, project, requireOverrideFeature)
   if (podman.invocation) return podman.invocation
   const failures = [docker.failure, podman.failure].filter(Boolean)
   fail(
     failures.length > 0
       ? `no usable container runtime: ${failures.join("; ")}`
-      : "no supported container runtime found; install Docker Compose v2 (2.24+) or Podman + podman-compose",
+      : "no supported container runtime found; install Docker Compose v2 or Podman + podman-compose",
   )
 }
 
@@ -247,9 +266,10 @@ export function lookupComposeServiceContainer(compose, service, { cwd, env, all 
   return { state: CONTAINER_LOOKUP_FOUND, id: match[1] }
 }
 
-function unknownLookupError(service, lookup) {
+function unknownLookupError(service, lookup, state = "is running") {
   return new Error(
-    `compose: could not prove whether ${service} is running (${lookup.reason}); refusing to start or clean up on a guess`,
+    `compose: could not prove whether ${service} ${state} (${lookup.reason}); ` +
+      "refusing to start or clean up on a guess",
   )
 }
 
@@ -274,7 +294,14 @@ export function startComposeService({
   label,
   timeout,
   alreadyRunning,
+  log = () => {},
 }) {
+  // `all: true` sees a stopped container that the running-only lookup reports as
+  // empty. A container that already exists belongs to someone else even when it
+  // is stopped, so a failed start must never remove it.
+  const before = lookupComposeServiceContainer(compose, service, { cwd, env, all: true })
+  if (before.state === CONTAINER_LOOKUP_UNKNOWN) throw unknownLookupError(service, before, "exists")
+  const preexisting = before.state === CONTAINER_LOOKUP_FOUND
   const wasRunning = alreadyRunning ?? composeServiceIsAlreadyRunning(compose, service, { cwd, env })
   try {
     run(compose.program, [...compose.prefix, "up", "-d", service], { cwd, env, label, timeout })
@@ -287,10 +314,22 @@ export function startComposeService({
       // stop alone would leave a stopped container this run cannot prove it owns
       // while the caller drops the owner marker. Both actions are best effort;
       // the caller keeps the marker whenever the container may remain.
-      for (const args of [
-        ["stop", service],
-        ["rm", "-f", service],
-      ]) {
+      //
+      // A container that predates this call was not created by this run: stop it
+      // back to its previous state, but never `rm -f` it.
+      if (preexisting) {
+        log(
+          `${service}: the failed start left a container this run did not create; ` +
+            "stopping it but not removing it",
+        )
+      }
+      const cleanup = preexisting
+        ? [["stop", service]]
+        : [
+            ["stop", service],
+            ["rm", "-f", service],
+          ]
+      for (const args of cleanup) {
         try {
           run(compose.program, [...compose.prefix, ...args], {
             cwd,
@@ -628,6 +667,7 @@ export async function startFixtureRedis({
       env,
       label: "compose up -d redis",
       timeout: 300_000,
+      log,
     })
   } catch (error) {
     // Keep the marker whenever a container may remain: only an empty lookup
