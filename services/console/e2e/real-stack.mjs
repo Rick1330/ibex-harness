@@ -39,8 +39,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process"
-import { randomBytes } from "node:crypto"
-import { once } from "node:events"
+import { randomBytes, randomUUID } from "node:crypto"
 import {
   chmodSync,
   closeSync,
@@ -62,7 +61,6 @@ import { fileURLToPath } from "node:url"
 import {
   AUTH_FREEZE_MARKER_NAME,
   COMPOSE_PROJECT,
-  NONDEV_ENVIRONMENT,
   authFreezeMarkerPath,
   buildNonDevApiEnv,
   buildNonDevAuthEnv,
@@ -70,11 +68,15 @@ import {
   commandExists,
   composeEnvironment,
   discardFrozenAuthMarker,
+  discardRedisOwnerMarker,
   frozenAuthMismatch,
   generateNonDevMaterial,
   isAuthServerCommandLine,
   processStartTime,
   readOwnedFreezeMarker,
+  readRedisOwnerMarker,
+  redisOwnerMarkerPath,
+  redisOwnerStillRunning,
   resolveAuthServerPid,
   resolveRedisPort,
   resumeFrozenAuth,
@@ -82,15 +84,21 @@ import {
   resumeFrozenAuthOnStartup,
   sleep,
   waitForProcessGone,
+  writeRedisOwnerMarker,
 } from "./real-stack-nondev.mjs"
 import {
+  assertRedisLoopback,
   composeServiceContainerId,
   composeServiceIsAlreadyRunning,
   resolveComposeInvocation,
   startComposeService,
   startFixtureRedis,
+  stopAndRemoveComposeService,
   stopComposeService,
+  writeRedisLoopbackOverride,
 } from "./real-stack-compose.mjs"
+import { stopChildRecords } from "./real-stack-process.mjs"
+import { stateFilePath, writeState } from "./real-stack-state.mjs"
 import { bootstrapTenant, buildTenants, seedTenants } from "./real-stack-tenants.mjs"
 
 // Re-exported so the unit test and the freeze proofs keep one import surface.
@@ -102,15 +110,21 @@ export {
   composeServiceContainerId,
   composeServiceIsAlreadyRunning,
   discardFrozenAuthMarker,
+  discardRedisOwnerMarker,
   frozenAuthMismatch,
   isAuthServerCommandLine,
   processStartTime,
   readOwnedFreezeMarker,
+  readRedisOwnerMarker,
+  redisOwnerMarkerPath,
+  redisOwnerStillRunning,
   resolveRedisPort,
   resumeFrozenAuth,
   resumeFrozenAuthForShutdown,
   resumeFrozenAuthOnStartup,
+  stopChildRecords,
   waitForProcessGone,
+  writeRedisOwnerMarker,
 }
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -127,9 +141,9 @@ const AUTH_PORT = 8081
 const AUTH_GRPC_PORT = 9091
 const BASE_URL = `https://127.0.0.1:${CONSOLE_PORT}`
 const API_URL = `https://127.0.0.1:${API_PORT}`
-// One resolved value shared by Compose and both clients; see resolveRedisPort.
-const REDIS_PORT = resolveRedisPort()
-const REDIS_URL = `redis://127.0.0.1:${REDIS_PORT}/0`
+// Resolved only when the nondev profile starts Redis. A development run with a
+// reachable PostgreSQL must not validate REDIS_PORT it never uses.
+let redisPort = null
 
 const RUNTIME_LOGIN_PASSWORD = "capability-test-only-runtime"
 const AUTH_LOGIN_PASSWORD = "capability-test-only-auth"
@@ -146,6 +160,11 @@ let tlsKey
 let tlsCert
 let stateFile
 let ownsStateDir = false
+// Minted once per launcher invocation. Evidence is scoped to this id rather than
+// to the state-directory name, so a new run that reuses a state directory gets a
+// new id (dropping the previous run's scenarios) while a Playwright worker
+// restart in the same run resolves the same id (keeping its scenarios).
+const runId = randomUUID()
 
 const children = []
 // One invocation per service: Redis pins the fixture-owned project, PostgreSQL
@@ -251,7 +270,7 @@ function prepareStateDir() {
   if (ownsStateDir) chmodSync(stateDir, 0o700)
   tlsKey = join(stateDir, "server.key")
   tlsCert = join(stateDir, "server.crt")
-  stateFile = join(stateDir, "state.json")
+  stateFile = stateFilePath(stateDir)
   sessionPrivateKeyFile = join(stateDir, "session-signing.key")
   sessionPublicKeyFile = join(stateDir, "session-signing.pub")
   policySigningKeyFile = join(stateDir, "policy-signing.key")
@@ -361,13 +380,14 @@ function ownerDsnFromEnvironment() {
   return stripDriver(raw)
 }
 
-function resolveCompose(project) {
+function resolveCompose(project, extraComposeFiles = []) {
   return resolveComposeInvocation({
     environ: process.env,
     fail,
     composeFile: testComposeFile,
     composeEnvFile: testComposeEnv,
     project,
+    extraComposeFiles,
   })
 }
 
@@ -448,28 +468,50 @@ function resolveProfile() {
   return raw
 }
 
+function nonDevRedisPort() {
+  if (redisPort === null) redisPort = resolveRedisPort()
+  return redisPort
+}
+
 // Start the repository's own Redis on the resolved port, in the fixture project.
 // The Compose helper removes this project's own leftover container (a hard kill
-// leaves one detached) before the port check; a foreign listener still fails.
+// leaves one detached) only when its launcher marker proves the owner is gone;
+// a foreign listener still fails.
 async function startTestRedis() {
-  redisUrl = REDIS_URL
-  const compose = resolveCompose(COMPOSE_PROJECT)
+  const port = nonDevRedisPort()
+  redisUrl = `redis://127.0.0.1:${port}/0`
+  const overrideFile = writeRedisLoopbackOverride(stateDir)
+  const compose = resolveCompose(COMPOSE_PROJECT, [overrideFile])
   const started = await startFixtureRedis({
     compose,
-    redisPort: REDIS_PORT,
+    redisPort: port,
     cwd: repoRoot,
-    env: composeEnvironment(),
+    env: composeEnvironment(process.env, port),
     run,
     log,
     fail,
     portIsListening,
     isShuttingDown: () => shuttingDown,
+    owner: {
+      markerPath: redisOwnerMarkerPath(),
+      stateDirectory: stateDir,
+      launcherPid: process.pid,
+      project: COMPOSE_PROJECT,
+    },
   })
   if (!started) return
   startedRedisCompose = compose
   startedRedis = true
-  log(`redis: this run started the session store on 127.0.0.1:${REDIS_PORT}`)
-  await waitForTcp("redis", "127.0.0.1", REDIS_PORT, 120_000)
+  log(`redis: this run started the session store on 127.0.0.1:${port}`)
+  await waitForTcp("redis", "127.0.0.1", port, 120_000)
+  assertRedisLoopback({
+    compose,
+    port,
+    cwd: repoRoot,
+    env: composeEnvironment(process.env, port),
+    fail,
+    log,
+  })
 }
 
 function ensureGeneratedProtos() {
@@ -558,7 +600,15 @@ function startChild(name, command, args, options) {
     stdio: ["ignore", logFile.fd, logFile.fd],
     detached: true,
   })
-  const record = { name, child, logPath: logFile.path, fd: logFile.fd }
+  const record = {
+    name,
+    child,
+    logPath: logFile.path,
+    fd: logFile.fd,
+    // Field 22 of /proc/<pid>/stat, captured at spawn. The final sweep must not
+    // signal a pid recycled by an unrelated process after the child exited.
+    startTime: processStartTime(child.pid),
+  }
   children.push(record)
   let logClosed = false
   const closeLog = () => {
@@ -587,44 +637,6 @@ function startChild(name, command, args, options) {
   return record
 }
 
-// Signal a child's whole process group. The signal must reach the group, not
-// only the group leader: `go run` exits while the compiled Auth it started can
-// still be alive in the same group.
-function signalProcessGroup(pid, signal) {
-  try {
-    process.kill(-pid, signal)
-  } catch {
-    try {
-      process.kill(pid, signal)
-    } catch {
-      // already gone
-    }
-  }
-}
-
-/**
- * Stop child records and always finish with SIGKILL to every group, even when the
- * group leader's `exitCode` is already set. A stopped or orphaned member cannot be
- * reached through the leader's exit state, and skipping the group SIGKILL leaves
- * it running. Exported so the unit test can prove that guarantee.
- */
-export async function stopChildRecords(records) {
-  for (const record of [...records].reverse()) {
-    signalProcessGroup(record.child.pid, "SIGTERM")
-  }
-  // A process killed by a signal has `exitCode === null` and `signalCode` set, so
-  // both must count as exited or the wait below blocks for the full grace.
-  const exited = (record) => record.child.exitCode !== null || record.child.signalCode !== null
-  await Promise.race([
-    Promise.all(
-      records.map((record) => (exited(record) ? Promise.resolve() : once(record.child, "exit").catch(() => {}))),
-    ),
-    sleep(6_000),
-  ])
-  // Unconditional: the leader having exited says nothing about the group.
-  for (const record of records) signalProcessGroup(record.child.pid, "SIGKILL")
-}
-
 async function stopChildren() {
   await stopChildRecords(children)
 }
@@ -640,47 +652,18 @@ function dumpRedactedLogs() {
   }
 }
 
-function writeState(tenants) {
-  const state = {
-    generatedAt: new Date().toISOString(),
+// The launcher mints `runId` once and publishes the same shape twice for the
+// nondev profile: before Auth starts, and again once the running server pid is
+// known. The state-file write itself lives in real-stack-state.mjs.
+function publishState(tenants) {
+  writeState(stateFile, {
+    runId,
     baseURL: BASE_URL,
     apiOrigin: API_URL,
-    services: {
-      postgres: "real",
-      authservice: "real",
-      api: "real",
-      bff: "real",
-      browser: "real",
-    },
-    skipped: ["TEI/embeddings", "memory service", "workers", "ClickHouse"],
-    ...(profile === "nondev"
-      ? {
-          profile,
-          environment: NONDEV_ENVIRONMENT,
-          authPid: authServerPid,
-          // The freeze marker records these so another launcher can tell a live
-          // run that owns its freeze from a hard-killed one that abandoned it.
-          launcherPid: process.pid,
-          launcherStartTime: processStartTime(process.pid),
-        }
-      : {}),
-    tenants: tenants.map((tenant) => ({
-      key: tenant.key,
-      name: tenant.name,
-      slug: tenant.slug,
-      orgId: tenant.orgId,
-      userId: tenant.userId,
-      agentId: tenant.agentId,
-      agentName: tenant.agentName,
-      agentSlug: tenant.agentSlug,
-      memoryId: tenant.memoryId,
-      sessionId: tenant.sessionId,
-      sessionExternalId: tenant.sessionExternalId,
-      patFile: tenant.patFile,
-    })),
-  }
-  writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 })
-  chmodSync(stateFile, 0o600)
+    profile,
+    authPid: authServerPid,
+    tenants,
+  })
 }
 
 function developmentAuthEnv(authDsn) {
@@ -855,12 +838,22 @@ async function shutdown(code = 0) {
   await clearFrozenAuthAfterStop(frozen, stateDir)
   if (startedRedis && startedRedisCompose) {
     log("teardown: stopping the Redis service this launcher started")
-    const stopped = await stopComposeService({
+    const { stopped, removed } = await stopAndRemoveComposeService({
       compose: startedRedisCompose,
       service: "redis",
       cwd: repoRoot,
-      env: composeEnvironment(),
+      env: composeEnvironment(process.env, redisPort),
+      run,
     })
+    if (removed) {
+      discardRedisOwnerMarker({
+        markerPath: redisOwnerMarkerPath(),
+        stateDir,
+        pid: process.pid,
+      })
+    } else if (stopped) {
+      log("teardown: leaving the Redis owner marker; the container is still present")
+    }
     log(`teardown: Redis service ${stopped ? "stopped" : "did not stop cleanly"}`)
   }
   if (startedDatabase && startedDatabaseCompose) {
@@ -937,12 +930,12 @@ async function main() {
     bootstrapTenant(tenant, bootstrapDsn, { run, fail, log, repoRoot }),
   )
   seedTenants(ownerDsn, tenants, { run, stateDir, apiDir, seedHelper })
-  writeState(tenants)
+  publishState(tenants)
   log(`tenants: seeded sessions and memories for ${tenants.map((t) => t.key).join(", ")}`)
 
   await startAuth(withLogin(ownerDsn, "ibex_auth", AUTH_LOGIN_PASSWORD))
   if (shuttingDown) return
-  if (profile === "nondev") writeState(tenants)
+  if (profile === "nondev") publishState(tenants)
   await startApi(withLogin(ownerDsn, "ibex_runtime", RUNTIME_LOGIN_PASSWORD))
   if (shuttingDown) return
   await startConsole()

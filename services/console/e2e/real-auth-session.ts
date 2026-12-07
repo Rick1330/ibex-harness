@@ -413,26 +413,36 @@ export function authValidateWithExpectedOrg(args: {
     })
     let settled = false
     let sawStatus = false
-    const timer = setTimeout(() => fail(new Error("auth gRPC org-fence probe timed out")), 10_000)
+    const timer = setTimeout(() => fail(new Error("auth gRPC org-fence probe timed out"), true), 10_000)
     const finish = (value: { status: number; message: string | undefined }): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      client.close()
+      client.destroy()
       resolve(value)
     }
-    const fail = (error: Error): void => {
+    const fail = (error: Error, destroy = false): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      client.close()
+      // A timeout leaves the HTTP/2 session open if it is only closed, so the
+      // timeout path destroys it. Every settle drains the probe session.
+      if (destroy) client.destroy()
+      else client.close()
       reject(error)
     }
     const finishFromMetadata = (headers: Record<string, unknown>): void => {
-      const status = grpcMetadataValue(headers, "grpc-status")
-      if (status === undefined) return
+      const raw = grpcMetadataValue(headers, "grpc-status")
+      if (raw === undefined) return
+      const trimmed = raw.trim()
+      // An empty or non-numeric status is an incomplete response. `Number("")`
+      // is 0, which would otherwise count as a successful call.
+      if (trimmed === "" || !/^-?\d+$/.test(trimmed)) {
+        fail(new Error("auth gRPC org-fence probe returned an empty or non-numeric grpc-status"))
+        return
+      }
       sawStatus = true
-      finish({ status: Number(status), message: grpcMetadataValue(headers, "grpc-message") })
+      finish({ status: Number(trimmed), message: grpcMetadataValue(headers, "grpc-message") })
     }
     client.on("error", fail)
     const stream = client.request({
@@ -509,20 +519,45 @@ export function logoutSession(session: AuthSession): Promise<ApiResponse> {
 const evidence: Record<string, unknown> = {}
 let evidenceBase: Record<string, unknown> = {}
 
-/** Attach run-level facts once they are known (org ids, permission mask). */
-export function setEvidenceBase(base: Record<string, unknown>): void {
-  evidenceBase = { ...evidenceBase, ...base }
+/**
+ * The launcher mints one run id per invocation and writes it to `state.json`.
+ * A Playwright worker restart reads the same file and keeps accumulating, while
+ * a new launcher reusing the same state directory writes a new id and starts a
+ * new run. The directory name is deliberately not the id: callers may reuse
+ * `IBEX_REAL_STATE_DIR` or `--state-dir` across runs.
+ */
+function runId(): string {
+  const state = readStackState() as { runId?: unknown }
+  const id = typeof state.runId === "string" ? state.runId.trim() : ""
+  if (id === "") {
+    throw new Error(
+      "the real stack state.json has no runId; the launcher must mint one per run",
+    )
+  }
+  return id
 }
 
-/** Record one scenario's observed values. Never pass a token, cookie, key or DSN. */
-export function recordScenario(name: string, values: Record<string, unknown>): void {
-  evidence[name] = values
+/** Attach run-level facts once they are known (org ids, permission mask). */
+export function setEvidenceBase(base: Record<string, unknown>): void {
+  evidenceBase = { ...evidenceBase, runId: runId(), ...base }
 }
 
 /**
- * One evidence file per run. The Playwright config hands every worker the same
- * `IBEX_REAL_STATE_DIR`, so a worker that restarts resolves the same path and
- * `writeEvidence` merges instead of orphaning the scenarios that already passed.
+ * Record one scenario's observed values and write the file immediately. A
+ * worker restart must not lose a scenario that already passed. Never pass a
+ * token, cookie, key or DSN.
+ */
+export function recordScenario(name: string, values: Record<string, unknown>): void {
+  evidence[name] = { runId: runId(), ...values }
+  writeEvidence()
+}
+
+/**
+ * One evidence file per state directory. The Playwright config hands every
+ * worker the same `IBEX_REAL_STATE_DIR`, so a worker that restarts resolves the
+ * same path and `writeEvidence` merges instead of orphaning the scenarios that
+ * already passed. The run id inside the file, not its path, decides which
+ * scenarios belong to the current run.
  */
 function evidencePath(): string {
   const explicit = process.env.IBEX_REAL_EVIDENCE_FILE?.trim()
@@ -546,13 +581,23 @@ function readExistingEvidence(path: string): Record<string, unknown> {
  */
 export function writeEvidence(): string {
   const path = evidencePath()
+  const currentRunId = runId()
   mkdirSync(dirname(path), { recursive: true })
   const existing = readExistingEvidence(path)
   const existingScenarios = asRecord(existing.scenarios) ?? {}
+  // Only this run's scenarios may survive a merge. A scenario from a previous
+  // run is stale even when the state directory was reused, so it is dropped
+  // instead of being presented as a result of this run.
+  const sameRunScenarios = Object.fromEntries(
+    Object.entries(existingScenarios).filter(
+      ([, value]) => asRecord(value)?.runId === currentRunId,
+    ),
+  )
   const payload = {
     ...existing,
     ...evidenceBase,
-    scenarios: { ...existingScenarios, ...evidence },
+    runId: currentRunId,
+    scenarios: { ...sameRunScenarios, ...evidence },
   }
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
   chmodSync(path, 0o600)
