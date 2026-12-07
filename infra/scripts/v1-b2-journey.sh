@@ -413,10 +413,25 @@ lines.append(row("write content_tokens", write.get("content_tokens")))
 lines.append(row("write is_duplicate", write.get("is_duplicate")))
 lines.append(row("write no-token", write.get("negative_no_token_status")))
 search = legs.get("search", {})
-lines.append(row("search status", search.get("status")))
-lines.append(row("search found / rank / similarity", f"{search.get('found')} / {search.get('rank')} / {search.get('similarity')}"))
+semantic = search.get("semantic", {})
+exact = search.get("exact", {})
+written_id = write.get("memory_id")
+lines.append(row(
+    "search paraphrase",
+    f"status={semantic.get('status')} id={semantic.get('memory_id')} "
+    f"match={str(semantic.get('memory_id')) == str(written_id)} "
+    f"rank={semantic.get('rank')} similarity={semantic.get('similarity')}",
+))
+lines.append(row(
+    "search exact content",
+    f"status={exact.get('status')} id={exact.get('memory_id')} "
+    f"rank={exact.get('rank')} similarity={exact.get('similarity')}",
+))
 lines.append(row("search org-mismatch", f"{search.get('negative_org_status')} ({search.get('negative_org_code')})"))
-lines.append(row("search control", f"{search.get('control_status')} found={search.get('control_found')}"))
+lines.append(row("search own-org control", f"{search.get('control_status')} found={search.get('control_found')}"))
+observed = doc.get("search_observed")
+if observed:
+    lines.append(row("search failure observation", f"`{json.dumps(observed)}`"))
 chat = legs.get("chat", {})
 lines.append(row("chat status", chat.get("status")))
 lines.append(row("chat request_id", f"`{chat.get('request_id')}`"))
@@ -812,6 +827,22 @@ def find(doc, memory_id):
     return {"found": False, "results_seen": len(results)}
 
 
+def top_results(doc, limit=5):
+    results = ((doc or {}).get("data") or {}).get("results") or []
+    out = []
+    for item in results[:limit]:
+        memory = (item or {}).get("memory") or {}
+        out.append(
+            {
+                "memory_id": memory.get("id"),
+                "rank": item.get("rank"),
+                "similarity": item.get("similarity"),
+                "source": item.get("source"),
+            }
+        )
+    return out
+
+
 def error_code(doc):
     if not isinstance(doc, dict):
         return None
@@ -862,6 +893,8 @@ for req in env.get("requests", []):
         set_path(record, path, resolve(doc, path))
     if req.get("find_memory_id"):
         record["match"] = find(doc, req["find_memory_id"])
+    if req.get("include_top"):
+        record["top"] = top_results(doc)
     out[req.get("name")] = record
 json.dump(out, sys.stdout)
 PY
@@ -910,18 +943,52 @@ if mode == "write":
         },
     ]
 elif mode == "search":
-    agent, phrase, memory_id, random_org = args[0], args[1], args[2], args[3]
-    body = {"agent_id": agent, "query": phrase, "limit": 10}
+    agent, phrase, paraphrase, memory_id, random_org = (
+        args[0],
+        args[1],
+        args[2],
+        args[3],
+        args[4],
+    )
+    semantic_body = {"agent_id": agent, "query": paraphrase, "limit": 10, "min_similarity": 0.0}
+    exact_body = {"agent_id": agent, "query": phrase, "limit": 10, "min_similarity": 0.0}
+    # The service's default ANN cutoff is 0.70 (vector_search_min_similarity).
+    # A 0.5-0.7 semantic hit would be filtered before the journey could assert
+    # the 0.5-0.999 band, so the request asks for 0.0 candidates; the assertion
+    # still rejects a score outside the band.
     env["requests"] = [
-        {"name": "search", "method": "POST", "path": "/v1/memories/search", "body": body, "find_memory_id": memory_id},
+        {
+            "name": "semantic",
+            "method": "POST",
+            "path": "/v1/memories/search",
+            "body": semantic_body,
+            "find_memory_id": memory_id,
+            "include_top": True,
+        },
+        {
+            "name": "exact",
+            "method": "POST",
+            "path": "/v1/memories/search",
+            "body": exact_body,
+            "find_memory_id": memory_id,
+            "include_top": True,
+        },
         {
             "name": "search_org_mismatch",
             "method": "POST",
             "path": "/v1/memories/search",
             "headers": {"X-Ibex-Org-Id": random_org},
-            "body": body,
+            "body": semantic_body,
+            "include_top": True,
         },
-        {"name": "search_control", "method": "POST", "path": "/v1/memories/search", "body": body, "find_memory_id": memory_id},
+        {
+            "name": "search_org_control",
+            "method": "POST",
+            "path": "/v1/memories/search",
+            "body": semantic_body,
+            "find_memory_id": memory_id,
+            "include_top": True,
+        },
     ]
 print(json.dumps(env))
 PY
@@ -1263,9 +1330,21 @@ MARKER_WORDS=(plover lantern river quill maple oriole cedar harbor meadow cinder
 MARKER_WORD="${MARKER_WORDS[$((RANDOM % ${#MARKER_WORDS[@]}))]}"
 MARKER_NUMBER=$(printf '%04d' $((RANDOM % 10000)))
 MARKER="c2b-journey marker ${MARKER_WORD}-${MARKER_NUMBER}"
-PHRASE="${MARKER}: the spare key lives in the blue tin"
+# A run-scoped semantic topic keeps the paraphrase's rank-1 assertion about this
+# memory when the project DB already holds near-identical memories from earlier
+# runs. It is a normal noun, not the marker token, and older memories do not
+# carry it.
+TOPIC_WORDS=(observatory lighthouse orangery aviary boathouse clocktower greenhouse millpond)
+TOPIC="${TOPIC_WORDS[$((RANDOM % ${#TOPIC_WORDS[@]}))]}"
+PHRASE="${MARKER}: the spare key for the ${TOPIC} lives in the blue tin"
+# The primary search is a paraphrase that deliberately omits the marker and the
+# exact wording, so an exact-match shortcut cannot satisfy its rank/similarity
+# assertion. The exact-content query (PHRASE) is kept as the verbatim ceiling.
+PARAPHRASE="where is the spare key for the ${TOPIC} kept"
 MARKER_DIGEST="$(printf '%s' "$PHRASE" | sha256sum | cut -d' ' -f1)"
+PARAPHRASE_DIGEST="$(printf '%s' "$PARAPHRASE" | sha256sum | cut -d' ' -f1)"
 artifact_set marker_digest "$(json_str "$MARKER_DIGEST")"
+artifact_set paraphrase_digest "$(json_str "$PARAPHRASE_DIGEST")"
 
 # ---------------------------------------------------------------------------
 # Leg 1: Write (inside the memory container; PAT on stdin)
@@ -1319,40 +1398,105 @@ print(json.dumps({
 # Leg 2: Search (inside the memory container)
 # ---------------------------------------------------------------------------
 RANDOM_ORG="$(uuid4)"
-make_envelope "$TMP_DIR/search.env.json" search "$AGENT_ID" "$PHRASE" "$MEM_ID" "$RANDOM_ORG"
+make_envelope "$TMP_DIR/search.env.json" search "$AGENT_ID" "$PHRASE" "$PARAPHRASE" "$MEM_ID" "$RANDOM_ORG"
 if ! mem_exec "$TMP_DIR/search.env.json" "$TMP_DIR/search.result.json"; then
   fail "search" "the in-container memory HTTP helper failed to run"
 fi
-SEARCH_STATUS="$(json_get "$TMP_DIR/search.result.json" search.status)"
-SEARCH_FOUND="$(json_get "$TMP_DIR/search.result.json" search.match.found)"
-SEARCH_RANK="$(json_get "$TMP_DIR/search.result.json" search.match.rank)"
-SEARCH_SIM="$(json_get "$TMP_DIR/search.result.json" search.match.similarity)"
+
+# A semantic-search miss is reported with the ids, ranks and similarities that
+# came back, never resolved by loosening the assertion.
+search_observed() {
+  python3 - "$TMP_DIR/search.result.json" <<'PY'
+import json
+import sys
+
+
+def summarize(record, kind):
+    match = record.get("match") or {}
+    return {
+        "kind": kind,
+        "status": record.get("status"),
+        "found": match.get("found"),
+        "rank": match.get("rank"),
+        "similarity": match.get("similarity"),
+        "returned_memory_id": match.get("memory_id"),
+        "top": record.get("top") or [],
+    }
+
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    doc = json.load(handle)
+print(json.dumps({
+    "semantic": summarize(doc.get("semantic", {}), "paraphrase"),
+    "exact": summarize(doc.get("exact", {}), "exact-content"),
+}))
+PY
+}
+
+search_fail() {
+  local reason="$1" observed
+  observed="$(search_observed)"
+  artifact_set search_observed "$observed"
+  log "search observed (paraphrase): ${observed}"
+  fail "search" "$reason"
+}
+
+SEM_STATUS="$(json_get "$TMP_DIR/search.result.json" semantic.status)"
+SEM_FOUND="$(json_get "$TMP_DIR/search.result.json" semantic.match.found)"
+SEM_RANK="$(json_get "$TMP_DIR/search.result.json" semantic.match.rank)"
+SEM_SIM="$(json_get "$TMP_DIR/search.result.json" semantic.match.similarity)"
+SEM_ID="$(json_get "$TMP_DIR/search.result.json" semantic.match.memory_id)"
+EXACT_STATUS="$(json_get "$TMP_DIR/search.result.json" exact.status)"
+EXACT_FOUND="$(json_get "$TMP_DIR/search.result.json" exact.match.found)"
+EXACT_RANK="$(json_get "$TMP_DIR/search.result.json" exact.match.rank)"
+EXACT_SIM="$(json_get "$TMP_DIR/search.result.json" exact.match.similarity)"
+EXACT_ID="$(json_get "$TMP_DIR/search.result.json" exact.match.memory_id)"
 NEG_ORG_STATUS="$(json_get "$TMP_DIR/search.result.json" search_org_mismatch.status)"
 NEG_ORG_CODE="$(json_get "$TMP_DIR/search.result.json" search_org_mismatch.error_code)"
-CONTROL_STATUS="$(json_get "$TMP_DIR/search.result.json" search_control.status)"
-CONTROL_FOUND="$(json_get "$TMP_DIR/search.result.json" search_control.match.found)"
-[[ "$SEARCH_STATUS" == "200" ]] || fail "search" "POST /v1/memories/search returned ${SEARCH_STATUS:-<none>}, want 200"
-[[ "$SEARCH_FOUND" == "true" ]] || fail "search" "search did not return the written memory id ${MEM_ID}"
-[[ -n "$SEARCH_SIM" ]] || fail "search" "matching result carried no similarity"
-python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$SEARCH_SIM" \
-  || fail "search" "similarity ${SEARCH_SIM} is not > 0"
-[[ "$NEG_ORG_STATUS" == "403" ]] || fail "search" "org-mismatch search returned ${NEG_ORG_STATUS}, want 403"
-[[ "$NEG_ORG_CODE" == "ORG_MISMATCH" ]] || fail "search" "org-mismatch code ${NEG_ORG_CODE:-<none>}, want ORG_MISMATCH"
-[[ "$CONTROL_STATUS" == "200" ]] || fail "search" "control search returned ${CONTROL_STATUS}, want 200"
-[[ "$CONTROL_FOUND" == "true" ]] || fail "search" "control search did not find the written memory"
+CONTROL_STATUS="$(json_get "$TMP_DIR/search.result.json" search_org_control.status)"
+CONTROL_FOUND="$(json_get "$TMP_DIR/search.result.json" search_org_control.match.found)"
+
+[[ "$SEM_STATUS" == "200" ]] || search_fail "paraphrase search returned ${SEM_STATUS:-<none>}, want 200"
+[[ "$SEM_FOUND" == "true" ]] || search_fail "paraphrase search did not return the written memory id ${MEM_ID}"
+[[ "$SEM_ID" == "$MEM_ID" ]] || search_fail "paraphrase returned memory ${SEM_ID:-<none>}, want ${MEM_ID}"
+[[ "$SEM_RANK" == "1" ]] || search_fail "paraphrase rank ${SEM_RANK:-<none>}, want 1"
+python3 -c 'import sys; s=float(sys.argv[1]); sys.exit(0 if 0.5 < s < 0.999 else 1)' "$SEM_SIM" \
+  || search_fail "paraphrase similarity ${SEM_SIM:-<none>}, want 0.5 < similarity < 0.999 (an exact-match shortcut cannot satisfy this)"
+[[ "$EXACT_STATUS" == "200" ]] || search_fail "exact-content search returned ${EXACT_STATUS:-<none>}, want 200"
+[[ "$EXACT_FOUND" == "true" ]] || search_fail "exact-content search did not return the written memory id ${MEM_ID}"
+[[ "$EXACT_ID" == "$MEM_ID" ]] || search_fail "exact-content returned memory ${EXACT_ID:-<none>}, want ${MEM_ID}"
+[[ "$NEG_ORG_STATUS" == "403" ]] || search_fail "org-mismatch search returned ${NEG_ORG_STATUS}, want 403"
+[[ "$NEG_ORG_CODE" == "ORG_MISMATCH" ]] || search_fail "org-mismatch code ${NEG_ORG_CODE:-<none>}, want ORG_MISMATCH"
+[[ "$CONTROL_STATUS" == "200" ]] || search_fail "own-org control search returned ${CONTROL_STATUS}, want 200"
+[[ "$CONTROL_FOUND" == "true" ]] || search_fail "own-org control search did not find the written memory"
+
 artifact_set legs.search "$(python3 -c '
 import json, sys
 print(json.dumps({
-  "status": int(sys.argv[1]),
-  "found": sys.argv[2] == "true",
-  "rank": int(sys.argv[3]),
-  "similarity": float(sys.argv[4]),
-  "negative_org_status": int(sys.argv[5]),
-  "negative_org_code": sys.argv[6],
-  "control_status": int(sys.argv[7]),
-  "control_found": sys.argv[8] == "true",
-  "random_org": sys.argv[9],
-}))' "$SEARCH_STATUS" "$SEARCH_FOUND" "$SEARCH_RANK" "$SEARCH_SIM" "$NEG_ORG_STATUS" "$NEG_ORG_CODE" "$CONTROL_STATUS" "$CONTROL_FOUND" "$RANDOM_ORG")"
+  "semantic": {
+    "kind": "paraphrase",
+    "status": int(sys.argv[1]),
+    "found": sys.argv[2] == "true",
+    "rank": int(sys.argv[3]),
+    "similarity": float(sys.argv[4]),
+    "memory_id": sys.argv[5],
+  },
+  "exact": {
+    "kind": "exact-content",
+    "status": int(sys.argv[6]),
+    "found": sys.argv[7] == "true",
+    "rank": int(sys.argv[8]),
+    "similarity": float(sys.argv[9]),
+    "memory_id": sys.argv[10],
+  },
+  "negative_org_status": int(sys.argv[11]),
+  "negative_org_code": sys.argv[12],
+  "control_status": int(sys.argv[13]),
+  "control_found": sys.argv[14] == "true",
+  "random_org": sys.argv[15],
+}))' "$SEM_STATUS" "$SEM_FOUND" "$SEM_RANK" "$SEM_SIM" "$SEM_ID" \
+  "$EXACT_STATUS" "$EXACT_FOUND" "$EXACT_RANK" "$EXACT_SIM" "$EXACT_ID" \
+  "$NEG_ORG_STATUS" "$NEG_ORG_CODE" "$CONTROL_STATUS" "$CONTROL_FOUND" "$RANDOM_ORG")"
 
 # ---------------------------------------------------------------------------
 # Leg 3: Chat through the edge, then the evidence attribution proof
@@ -1510,7 +1654,9 @@ artifact_set finished_at "$(json_str "$finished_at_now")"
 
 printf 'PASS: v1 B2 journey\n'
 printf '  memory: %s (org %s, agent %s, %s tokens, duplicate=%s)\n' "$MEM_ID" "$WRITE_ORG" "$WRITE_AGENT" "$WRITE_TOKENS" "$IS_DUP"
-printf '  search: rank %s similarity %s; org-mismatch %s %s; control 200 found\n' "$SEARCH_RANK" "$SEARCH_SIM" "$NEG_ORG_STATUS" "$NEG_ORG_CODE"
+printf '  search paraphrase: rank %s similarity %s (id match)\n' "$SEM_RANK" "$SEM_SIM"
+printf '  search exact content: rank %s similarity %s; org-mismatch %s %s; own-org control %s found\n' \
+  "$EXACT_RANK" "$EXACT_SIM" "$NEG_ORG_STATUS" "$NEG_ORG_CODE" "$CONTROL_STATUS"
 printf '  chat: request %s, fallback %s, memories %s, tokens %s, evidence run %s final_rank %s\n' \
   "$CHAT_SUCCESS_REQID" "$CHAT_SUCCESS_FALLBACK" "$CHAT_SUCCESS_MEMORIES" "$CHAT_SUCCESS_TOKENS" "$EV_RUN_ID" "$EV_FINAL_RANK"
 printf '  console: login 200, detail 200 (id+agent match, tombstoned=false), no-cookie %s, random %s (%s)\n' \
