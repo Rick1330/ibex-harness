@@ -75,6 +75,7 @@ import {
   pidIsAlive,
   processIdentity,
   processStartTime,
+  procStartTimeAvailable,
   readOwnedFreezeMarker,
   readRedisOwnerMarker,
   redisOwnerMarkerPath,
@@ -123,6 +124,7 @@ export {
   pidIsAlive,
   processIdentity,
   processStartTime,
+  procStartTimeAvailable,
   readOwnedFreezeMarker,
   readRedisOwnerMarker,
   redisOwnerMarkerPath,
@@ -879,7 +881,10 @@ async function shutdown(code = 0) {
     })
     log(`teardown: PostgreSQL service ${stopped ? "stopped" : "did not stop cleanly"}`)
   }
-  discardLauncherMarker(stateDir)
+  // Remove a fixture-owned tree while still holding launcher.json. Releasing
+  // the claim first lets a second launcher claim the directory, write its
+  // key/TLS material, and lose both to the removal below. A caller-owned
+  // directory is never removed: the fixture cannot prove everything in it.
   if (code === 0 && ownsStateDir) {
     try {
       rmSync(stateDir, { recursive: true, force: true })
@@ -887,9 +892,11 @@ async function shutdown(code = 0) {
     } catch {
       // best effort
     }
-  } else if (code === 0) {
+  }
+  discardLauncherMarker(stateDir)
+  if (code === 0 && !ownsStateDir) {
     log(`teardown: leaving the caller-owned state directory at ${stateDir}`)
-  } else {
+  } else if (code !== 0) {
     log(`teardown: exit code ${code}; preserving the state directory at ${stateDir}`)
   }
   log("teardown: complete")
