@@ -5,7 +5,9 @@
 # It drives the v1-single-node profile through the pass-throughs that
 # dev-tool.sh owns (`v1 image-plan`, `v1 engine`, `v1 exec`, `v1 run`, `v1 ids`,
 # `v1 read-pat`) so the .env, Compose project name, runtime selection and
-# bootstrap-directory guard stay in one place.
+# bootstrap-directory guard stay in one place. `v1 exec` and `v1 run` pass
+# arbitrary argv into the project's containers and are NOT read-only; the
+# journey keeps them because the bootstrap needs `compose run -e`.
 #
 # The journey runs in its own Compose project by default (`ibex-b2-journey`).
 # A journey that adopts an existing stack can inherit stale credentials, write
@@ -20,6 +22,10 @@
 # never replaces the profile-wide bootstrap.pat that the operator's real
 # installation owns; a PAT found at that path without a matching owner marker is
 # refused rather than overwritten.
+#
+# The semantic topic carries a run-unique, letter-only code derived from the run
+# id, so a rerun against the same volume stays deterministic: the paraphrase
+# cannot collide with an earlier memory and rank 1 is not a near-tie.
 #
 # Compose derives a service's image name from the project, so a fresh project
 # has no images even when the same build exists under another project's name.
@@ -107,6 +113,13 @@ else
   JOURNEY_PROJECT="$JOURNEY_PROJECT_DEFAULT"
   JOURNEY_PROJECT_EXPLICIT=0
 fi
+# Validate before interpolating the name into any host path. Compose's own rule:
+# lowercase letters, digits, underscores or hyphens, starting with a letter or
+# digit. A leading slash or `..` must never reach the filesystem.
+if [[ ! "$JOURNEY_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+  printf 'invalid project name %q: Compose project names must match [a-z0-9][a-z0-9_-]* (lowercase letters, digits, underscore or hyphen; begin with a letter or digit)\n' "$JOURNEY_PROJECT" >&2
+  exit 2
+fi
 export COMPOSE_PROJECT_NAME="$JOURNEY_PROJECT"
 # The journey's bootstrap PAT is project-scoped under the same host bind mount
 # the compose file already uses. It never replaces the profile-wide
@@ -115,6 +128,14 @@ BOOTSTRAP_ROOT="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
 JOURNEY_BOOTSTRAP_REL="journeys/${JOURNEY_PROJECT}/bootstrap.pat"
 JOURNEY_BOOTSTRAP_DIR="$BOOTSTRAP_ROOT/journeys/${JOURNEY_PROJECT}"
 export IBEX_V1_BOOTSTRAP_PAT_REL="$JOURNEY_BOOTSTRAP_REL"
+
+# Profile-PAT safety-net state. profile_pat_backup fills these; the exit path
+# reconciles them even when the run fails before chunk A.
+PROFILE_PAT=""
+PROFILE_PAT_BACKUP=""
+PROFILE_PAT_BACKUP_DIGEST=""
+PROFILE_PAT_PRE_STATE=""
+PROFILE_PAT_RECONCILED=0
 
 # volume_exists NAME reports whether the selected engine has a named volume.
 volume_exists() {
@@ -513,9 +534,16 @@ PY
 }
 
 finish() {
-  local rc=$?
+  local rc=$? pat_rc=0
   set +e
   trap - EXIT
+  # The PAT safety net runs on every termination, not only after a successful
+  # bootstrap: a failure at build, `up`, `migrate` or `provision` must still
+  # restore the operator's bytes and remove the backup. The explicit
+  # post-bootstrap call sets PROFILE_PAT_RECONCILED, so this is a no-op then.
+  if [[ -n "$STATE_FILE" && -f "$STATE_FILE" && "${PROFILE_PAT_RECONCILED:-0}" != 1 ]]; then
+    profile_pat_reconcile || pat_rc=$?
+  fi
   if [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]]; then
     if [[ "${STARTED_BY_US:-0}" == 1 ]]; then
       artifact_set teardown.performed true
@@ -530,6 +558,9 @@ finish() {
       artifact_set teardown.preserved_volumes true
     fi
     artifact_set finished_at "$(json_str "$(now_utc)")"
+  fi
+  if (( pat_rc != 0 )) && (( rc == 0 )); then
+    rc=1
   fi
   finalize_artifact
   [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"
@@ -618,6 +649,7 @@ profile_pat_backup() {
   PROFILE_PAT_BACKUP=""
   PROFILE_PAT_BACKUP_DIGEST=""
   PROFILE_PAT_PRE_STATE="absent"
+  PROFILE_PAT_RECONCILED=0
   if [[ ! -f "$PROFILE_PAT" ]]; then
     artifact_set profile_pat_backup '{"taken": false, "pre_state": "absent"}'
     return 0
@@ -641,6 +673,13 @@ print(json.dumps({"taken": True, "pre_state": "present", "digest": sys.argv[1]})
 # exist before, the profile-wide path is left absent. The restore is verified
 # byte-for-byte (digest) and the mode is 0600. Only digests are recorded.
 profile_pat_reconcile() {
+  if [[ "${PROFILE_PAT_RECONCILED:-0}" == 1 ]]; then
+    return 0
+  fi
+  PROFILE_PAT_RECONCILED=1
+  if [[ -z "${PROFILE_PAT_PRE_STATE:-}" ]]; then
+    return 0
+  fi
   local current_digest="" changed=false restored_digest
   [[ -f "$PROFILE_PAT" ]] && current_digest="$(sha256sum "$PROFILE_PAT" | cut -d' ' -f1)"
   if [[ "$PROFILE_PAT_PRE_STATE" == "present" ]]; then
@@ -664,7 +703,8 @@ profile_pat_reconcile() {
     install -m 0600 "$PROFILE_PAT_BACKUP" "$PROFILE_PAT"
     restored_digest="$(sha256sum "$PROFILE_PAT" | cut -d' ' -f1)"
     if [[ "$restored_digest" != "$PROFILE_PAT_BACKUP_DIGEST" ]]; then
-      fail "pat-restore" "restored profile-wide bootstrap.pat is not byte-identical to the backup"
+      artifact_set profile_pat_reconcile '{"changed": true, "restored": false, "error": "digest-mismatch"}'
+      return 1
     fi
     artifact_set profile_pat_reconcile "$(python3 -c '
 import json, sys
@@ -673,10 +713,12 @@ print(json.dumps({"changed": True, "restored": True, "digest": sys.argv[1]}))
     rm -f "$PROFILE_PAT_BACKUP"
   else
     if [[ -e "$PROFILE_PAT" ]]; then
-      fail "pat-restore" "profile-wide bootstrap.pat should be absent after moving this run's PAT"
+      artifact_set profile_pat_reconcile '{"changed": true, "removed": false, "error": "profile-pat-still-present"}'
+      return 1
     fi
     artifact_set profile_pat_reconcile '{"changed": true, "removed": true}'
   fi
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1350,6 +1392,12 @@ if (( PRE_EXISTING == 0 )); then
   wait_healthy postgres 180
   wait_healthy redis 120
   wait_healthy objectstore 180
+  # Test-only failure injection for the exit-path PAT restore proof. It fails
+  # after the backup has been taken and the first services have started, before
+  # the bootstrap can write a PAT.
+  if [[ "${IBEX_JOURNEY_INJECT_CHUNK_A_FAILURE:-0}" == 1 ]]; then
+    fail "chunk-A" "injected failure before migrate (IBEX_JOURNEY_INJECT_CHUNK_A_FAILURE=1)"
+  fi
   if ! run_v1 run --rm migrate; then
     fail "chunk-A" "migrate one-shot failed"
   fi
@@ -1363,7 +1411,7 @@ if (( PRE_EXISTING == 0 )); then
   if ! run_v1 run --rm --no-deps -e "IBEX_BOOTSTRAP_PAT_FILE=/run/ibex/${JOURNEY_BOOTSTRAP_REL}" bootstrap; then
     fail "chunk-A" "bootstrap one-shot failed"
   fi
-  profile_pat_reconcile
+  profile_pat_reconcile || fail "pat-restore" "profile-wide bootstrap.pat was not restored byte-for-byte; the backup remains under the state directory"
   record_chunk "A" "postgres,redis,objectstore"
 
   if [[ "$THROUGH" == "chunk-A" ]]; then
@@ -1463,15 +1511,25 @@ fi
 # IBEX_ENV and IBEX_LLM_MODE from the shell or .env, so reading the running
 # proxy is authoritative. Only those two non-secret variables are read. If the
 # proxy is not up (a blocked partial run), keep the preflight value.
-PROXY_POSTURE="$(dev_tool v1 exec proxy printenv IBEX_ENV IBEX_LLM_MODE 2>/dev/null || true)"
-PROXY_ENVIRONMENT="$(printf '%s\n' "$PROXY_POSTURE" | sed -n '1p')"
-PROXY_LLM="$(printf '%s\n' "$PROXY_POSTURE" | sed -n '2p')"
-if [[ -n "$PROXY_ENVIRONMENT" || -n "$PROXY_LLM" ]]; then
+PROXY_POSTURE="$(dev_tool v1 exec proxy sh -c 'printf "IBEX_ENV=%s\n" "${IBEX_ENV-}"; printf "IBEX_LLM_MODE=%s\n" "${IBEX_LLM_MODE-}"' 2>/dev/null || true)"
+PROXY_ENVIRONMENT="unknown"
+PROXY_LLM="unknown"
+while IFS= read -r line; do
+  case "$line" in
+    IBEX_ENV=*)
+      PROXY_ENVIRONMENT="${line#IBEX_ENV=}"
+      [[ -n "$PROXY_ENVIRONMENT" ]] || PROXY_ENVIRONMENT="unknown" ;;
+    IBEX_LLM_MODE=*)
+      PROXY_LLM="${line#IBEX_LLM_MODE=}"
+      [[ -n "$PROXY_LLM" ]] || PROXY_LLM="unknown" ;;
+  esac
+done <<<"$PROXY_POSTURE"
+if [[ -n "$PROXY_POSTURE" ]]; then
   artifact_set posture "$(python3 -c '
 import json, sys
 print(json.dumps({
-  "environment": sys.argv[1] or "unknown",
-  "llm_mode": sys.argv[2] or "unknown",
+  "environment": sys.argv[1],
+  "llm_mode": sys.argv[2],
   "source": "proxy",
 }))
 ' "$PROXY_ENVIRONMENT" "$PROXY_LLM")"
@@ -1509,12 +1567,16 @@ MARKER_WORDS=(plover lantern river quill maple oriole cedar harbor meadow cinder
 MARKER_WORD="${MARKER_WORDS[$((RANDOM % ${#MARKER_WORDS[@]}))]}"
 MARKER_NUMBER=$(printf '%04d' $((RANDOM % 10000)))
 MARKER="c2b-journey marker ${MARKER_WORD}-${MARKER_NUMBER}"
-# A run-scoped semantic topic keeps the paraphrase's rank-1 assertion about this
-# memory when the project DB already holds near-identical memories from earlier
-# runs. It is a normal noun, not the marker token, and older memories do not
-# carry it.
+# The topic carries a run-unique, letter-only code derived from the run id.
+# Each hex digit maps injectively to a letter (0-9a-f -> g-v), so the code is
+# unique per run without looking like a digit/hex PII pattern. A rerun against
+# the same volume therefore cannot collide with an earlier memory and rank 1
+# stays deterministic.
+RUN_ID="$(uuid4)"
+RUN_CODE="$(printf '%s' "${RUN_ID%%-*}" | tr '0-9a-f' 'ghijklmnopqrstuv')"
 TOPIC_WORDS=(observatory lighthouse orangery aviary boathouse clocktower greenhouse millpond)
-TOPIC="${TOPIC_WORDS[$((RANDOM % ${#TOPIC_WORDS[@]}))]}"
+TOPIC_WORD="${TOPIC_WORDS[$((RANDOM % ${#TOPIC_WORDS[@]}))]}"
+TOPIC="${TOPIC_WORD}-${RUN_CODE}"
 PHRASE="${MARKER}: the spare key for the ${TOPIC} lives in the blue tin"
 # The primary search is a paraphrase that deliberately omits the marker and the
 # exact wording, so an exact-match shortcut cannot satisfy its rank/similarity
@@ -1522,6 +1584,7 @@ PHRASE="${MARKER}: the spare key for the ${TOPIC} lives in the blue tin"
 PARAPHRASE="where is the spare key for the ${TOPIC} kept"
 MARKER_DIGEST="$(printf '%s' "$PHRASE" | sha256sum | cut -d' ' -f1)"
 PARAPHRASE_DIGEST="$(printf '%s' "$PARAPHRASE" | sha256sum | cut -d' ' -f1)"
+artifact_set run_id "$(json_str "$RUN_ID")"
 artifact_set marker_digest "$(json_str "$MARKER_DIGEST")"
 artifact_set paraphrase_digest "$(json_str "$PARAPHRASE_DIGEST")"
 

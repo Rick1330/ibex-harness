@@ -1529,13 +1529,15 @@ v1_provision() {
 # and TTY disabled. It is a thin pass-through to `compose ... exec -T` so the
 # journey orchestration reuses this file's runtime selection, project name,
 # environment file and bootstrap-directory guard instead of re-implementing
-# them. The `-T` is added here, so callers must not pass it.
+# them. The `-T` is added here, so callers must not pass it. This is NOT a
+# read-only helper: it executes the caller's argv in the container.
 v1_exec() {
   compose_with_mode v1 exec -T "$@"
 }
 
 # v1_run runs a one-off service container. It is a thin pass-through to
 # `compose ... run`; callers choose `--rm`, `--no-deps` and the service name.
+# This is NOT a read-only helper: it executes the caller's argv.
 v1_run() {
   compose_with_mode v1 run "$@"
 }
@@ -1716,7 +1718,7 @@ case "${1:-help}" in
       '  compose-test-up/down   Manage test stack' '  observability-up/down/smoke  Manage observability' '  alert-delivery-test   Prove alerts reach a real webhook receiver' \
       '  v1-secrets             Generate the v1-single-node .env and file secrets' \
       '  v1-up/down/migrate/provision/logs/ps  Manage the v1-single-node profile (use --no-build for rollback image reuse)' \
-      '  v1 exec/run            Pass through to compose exec -T / compose run for the profile' \
+      '  v1 exec/run            Pass arbitrary argv to compose exec -T / compose run (not read-only)' \
       '  v1 ids/read-pat        Print the bootstrap org+agent ids (JSON) / the one-time bootstrap PAT' \
       '  v1-journey             Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
