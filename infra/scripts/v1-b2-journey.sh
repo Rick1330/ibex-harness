@@ -7,13 +7,21 @@
 # Compose project name, runtime selection and bootstrap-directory guard stay in
 # one place.
 #
+# The journey runs in its own Compose project by default (`ibex-b2-journey`).
+# A journey that adopts an existing stack can inherit stale credentials, write
+# into another operator's data, or tear down a stack it did not start, so the
+# default is a dedicated project rather than the compose file's name.
+# IBEX_JOURNEY_PROJECT is the explicit override for an operator who really means
+# to target an existing project; an existing Postgres volume under that project
+# is refused early unless IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1 says so.
+#
 # The host this runs on is memory-tight, so the profile is started in six gated
-# chunks and the run refuses to continue below a 3 GiB MemAvailable reserve.
-# TEI (the CPU embedding server) is the largest consumer: after it is healthy it
-# is forced through one real embed request and its cgroup memory peak must stay
-# under a 7.5 GiB cap. If it cannot fit, the run stops, writes outcome
-# `blocked-memory` with the measured numbers, and exits non-zero. There is no
-# degraded mode.
+# chunks and the run refuses to continue below the application-plane reserve
+# (2048 MiB by default). TEI (the CPU embedding server) is the largest consumer:
+# after it is healthy it is forced through one real embed request and its cgroup
+# memory peak must stay under the documented-footprint cap (8,900 MiB). If it
+# cannot fit, the run stops, writes outcome `blocked-memory` with the measured
+# numbers, and exits non-zero. There is no degraded mode.
 set -euo pipefail
 
 # Every file this run creates is a credential or an artifact; keep the default
@@ -51,6 +59,21 @@ EVIDENCE_POLL_SECONDS="${IBEX_JOURNEY_EVIDENCE_POLL:-20}"
 # opts into an explicit `v1 build` before the first chunk.
 export IBEX_V1_SKIP_BUILD=1
 
+# Isolated Compose project. The compose file's own `name:` is shared with the
+# operator's real installation; inheriting it is how a journey adopted a stale
+# Postgres volume whose password no longer matched `.env`. Setting
+# COMPOSE_PROJECT_NAME here also overrides the file's `name:` for every compose
+# call this script makes (the dev-tool pass-throughs inherit it).
+JOURNEY_PROJECT_DEFAULT="ibex-b2-journey"
+if [[ -n "${IBEX_JOURNEY_PROJECT:-}" ]]; then
+  JOURNEY_PROJECT="$IBEX_JOURNEY_PROJECT"
+  JOURNEY_PROJECT_EXPLICIT=1
+else
+  JOURNEY_PROJECT="$JOURNEY_PROJECT_DEFAULT"
+  JOURNEY_PROJECT_EXPLICIT=0
+fi
+export COMPOSE_PROJECT_NAME="$JOURNEY_PROJECT"
+
 # ---------------------------------------------------------------------------
 # Runtime selection for the few direct engine reads (cgroup memory). Compose
 # operations always go through dev-tool.sh; this mirror only chooses which
@@ -69,6 +92,11 @@ detect_engine() {
   fi
 }
 mapfile -t ENGINE < <(detect_engine)
+
+# volume_exists NAME reports whether the selected engine has a named volume.
+volume_exists() {
+  "${ENGINE[@]}" volume ls --format '{{.Name}}' 2>/dev/null | grep -Fxq "$1"
+}
 
 # ---------------------------------------------------------------------------
 # Small utilities
@@ -301,6 +329,13 @@ inputs = doc.get("inputs", {})
 lines.append(f"- compose digest: `{inputs.get('compose_digest')}`")
 lines.append(f"- .env digest: `{inputs.get('env_digest')}`")
 lines.append(f"- edge port: {inputs.get('edge_port')}")
+lines.append(
+    f"- journey project: `{inputs.get('journey_project')}` "
+    f"(default `{inputs.get('journey_project_default')}`, "
+    f"explicit override: {inputs.get('journey_project_explicit')})"
+)
+if doc.get("existing_volume_override"):
+    lines.append("- existing Postgres volume reuse: explicitly allowed")
 posture = doc.get("posture", {})
 lines.append(f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}`")
 reserve_line = f"- application-plane reserve: {doc.get('reserve_mb')} MiB"
@@ -903,6 +938,11 @@ if [[ ! -f "$CA_FILE" ]]; then
   block_precondition "preflight-ca" "missing $CA_FILE; run make v1-secrets"
 fi
 
+ALLOW_EXISTING_VOLUME=0
+if [[ "${IBEX_JOURNEY_ALLOW_EXISTING_VOLUME:-0}" == 1 ]]; then
+  ALLOW_EXISTING_VOLUME=1
+fi
+
 artifact_set inputs "$(python3 -c '
 import hashlib, json, sys
 def digest(path):
@@ -912,9 +952,25 @@ print(json.dumps({
     "compose_digest": digest(sys.argv[1]),
     "env_digest": digest(sys.argv[2]),
     "edge_port": sys.argv[3],
-    "project_name_env": sys.argv[4] or None,
+    "journey_project": sys.argv[4],
+    "journey_project_default": sys.argv[5],
+    "journey_project_explicit": sys.argv[6] == "1",
+    "allow_existing_volume": sys.argv[7] == "1",
 }))
-' "$COMPOSE_FILE" "$V1_ENV" "$(env_val IBEX_EDGE_PORT 443)" "${COMPOSE_PROJECT_NAME:-}")"
+' "$COMPOSE_FILE" "$V1_ENV" "$(env_val IBEX_EDGE_PORT 443)" \
+  "$JOURNEY_PROJECT" "$JOURNEY_PROJECT_DEFAULT" "$JOURNEY_PROJECT_EXPLICIT" "$ALLOW_EXISTING_VOLUME")"
+
+# Fail before starting anything when the target project already owns a Postgres
+# volume. Adopting it can inherit stale credentials or another operator's data,
+# and teardown would stop a stack this run did not start. The explicit opt-in is
+# for an operator who really means to reuse the project.
+PG_VOLUME="${JOURNEY_PROJECT}_postgres-data"
+if volume_exists "$PG_VOLUME"; then
+  if (( ALLOW_EXISTING_VOLUME == 0 )); then
+    block_precondition "existing-volume" "Compose project '${JOURNEY_PROJECT}' already has a Postgres volume (${PG_VOLUME}). Refusing to adopt or mutate an existing installation: its credentials may not match this .env, and teardown would stop a stack this run did not start. Unset IBEX_JOURNEY_PROJECT to use the isolated default '${JOURNEY_PROJECT_DEFAULT}', choose a fresh IBEX_JOURNEY_PROJECT, or set IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1 to reuse this project knowingly."
+  fi
+  artifact_set existing_volume_override true
+fi
 
 EDGE_PORT="$(env_val IBEX_EDGE_PORT 443)"
 EDGE_PORT="${IBEX_EDGE_PORT:-$EDGE_PORT}"

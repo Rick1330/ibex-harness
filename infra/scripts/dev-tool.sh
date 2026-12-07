@@ -1687,6 +1687,7 @@ case "${1:-help}" in
       '  v1-up/down/migrate/provision/logs/ps  Manage the v1-single-node profile (use --no-build for rollback image reuse)' \
       '  v1 exec/run            Pass through to compose exec -T / compose run for the profile' \
       '  v1 ids/read-pat        Print the bootstrap org+agent ids (JSON) / the one-time bootstrap PAT' \
+      '  v1-journey             Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
       '  db-migrate/down/version/seed  Manage Postgres migrations' \

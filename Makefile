@@ -249,7 +249,7 @@ v1-restore: ## Restore the latest pgBackRest backup into the v1-single-node prof
 v1-pitr: ## Restore to a timestamp (TARGET=<ISO8601>; SCRATCH_VOLUME=<name> restores beside the live cluster; PITR_REPORT=<path>)
 	@IBEX_PITR_SCRATCH_VOLUME="$(SCRATCH_VOLUME)" IBEX_PITR_REPORT="$(PITR_REPORT)" "$(BASH)" "$(DEV_TOOL)" v1 pitr "$(TARGET)"
 
-v1-journey: ## Run the integrated write->search->chat->console journey against v1-single-node
+v1-journey: ## Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)
 	@"$(BASH)" infra/scripts/v1-b2-journey.sh
 
 observability-up: ## Start local LGTM observability stack (Prometheus/Grafana/Tempo/Loki)
