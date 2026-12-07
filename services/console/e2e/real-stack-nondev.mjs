@@ -244,7 +244,16 @@ export function readOwnedFreezeMarker(stateDirectory, baseDir = tmpdir()) {
 // Redis owner marker
 // ---------------------------------------------------------------------------
 
+// Ownership rule: when this fixture cannot prove it owns a container or a
+// marker, it refuses to act and reports why. It never deletes, stops, or claims
+// a resource on a guess: a marker whose shape cannot be validated is `unknown`,
+// and every caller treats `unknown` as fail-closed. A marker is claimed with an
+// exclusive create so two live launchers cannot both believe they own it.
+
 export const REDIS_OWNER_MARKER_NAME = "ibex-real-stack-redis-owner.json"
+export const REDIS_OWNER_MARKER_ABSENT = "absent"
+export const REDIS_OWNER_MARKER_VALID = "valid"
+export const REDIS_OWNER_MARKER_UNKNOWN = "unknown"
 
 /** The Redis owner marker's stable path. `baseDir` is injectable for tests. */
 export function redisOwnerMarkerPath(baseDir = tmpdir()) {
@@ -256,29 +265,72 @@ export function redisOwnerMarkerPath(baseDir = tmpdir()) {
  * `compose up -d redis`, so a concurrent or later run can prove who owns the
  * container before stopping or removing it. The pid alone is not proof: the
  * recorded `/proc` start time rejects a pid recycled by another process.
- * Written 0600.
+ * The create is exclusive (`wx`), so two live launchers cannot both claim the
+ * same project. Written 0600.
  */
 export function writeRedisOwnerMarker({ markerPath, stateDir, project, pid = process.pid }) {
+  const launcherStartTime = processStartTime(pid)
+  if (typeof launcherStartTime !== "string" || launcherStartTime === "") {
+    throw new Error(
+      `redis: cannot record an owner marker for pid ${pid}: its /proc start time is unavailable, ` +
+        "so ownership cannot be proven",
+    )
+  }
   const marker = {
     project,
     stateDir,
     launcherPid: pid,
-    launcherStartTime: processStartTime(pid),
+    launcherStartTime,
     at: new Date().toISOString(),
   }
-  writeFileSync(markerPath, `${JSON.stringify(marker)}\n`, { mode: 0o600 })
+  writeFileSync(markerPath, `${JSON.stringify(marker)}\n`, { mode: 0o600, flag: "wx" })
   chmodSync(markerPath, 0o600)
   return marker
 }
 
-/** The Redis owner marker, or null when absent. Unreadable content is returned as {}. */
+/** The exact shape `redisOwnerStillRunning` can safely consume. */
+export function isValidRedisOwnerMarker(marker) {
+  return (
+    marker !== null &&
+    typeof marker === "object" &&
+    !Array.isArray(marker) &&
+    Number.isInteger(marker.launcherPid) &&
+    marker.launcherPid > 0 &&
+    typeof marker.launcherStartTime === "string" &&
+    marker.launcherStartTime !== ""
+  )
+}
+
+/**
+ * Read the Redis owner marker as a discriminated result:
+ * `{ state: "absent" }`, `{ state: "valid", marker }`, or
+ * `{ state: "unknown", path, reason }`. A truncated file, an array, or any
+ * object without an integer `launcherPid` and a non-empty string
+ * `launcherStartTime` is `unknown`; callers must fail closed and name the file
+ * rather than treating it as an owner that is gone.
+ */
 export function readRedisOwnerMarker(markerPath) {
-  if (!existsSync(markerPath)) return null
-  try {
-    return JSON.parse(readFileSync(markerPath, "utf8"))
-  } catch {
-    return {}
+  if (!existsSync(markerPath)) {
+    return { state: REDIS_OWNER_MARKER_ABSENT, path: markerPath }
   }
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(markerPath, "utf8"))
+  } catch {
+    return {
+      state: REDIS_OWNER_MARKER_UNKNOWN,
+      path: markerPath,
+      reason: "the file is not readable JSON",
+    }
+  }
+  if (!isValidRedisOwnerMarker(parsed)) {
+    return {
+      state: REDIS_OWNER_MARKER_UNKNOWN,
+      path: markerPath,
+      reason: "not an object with an integer launcherPid and a string launcherStartTime",
+    }
+  }
+  return { state: REDIS_OWNER_MARKER_VALID, path: markerPath, marker: parsed }
 }
 
 /** Whether the marker's launcher is still alive, using the same pid + start time guard as Auth. */
@@ -288,21 +340,21 @@ export function redisOwnerStillRunning(marker) {
 
 /**
  * Remove the marker only when it still names this run's state directory and
- * launcher pid. A marker written by another launcher is left for its own run.
+ * launcher pid. An unreadable or invalid marker is `unknown` and is left in
+ * place: deleting it on a guess would hide an owner that may still be alive.
  */
 export function discardRedisOwnerMarker({ markerPath, stateDir, pid = process.pid }) {
-  if (!existsSync(markerPath)) return false
-  let marker
-  try {
-    marker = JSON.parse(readFileSync(markerPath, "utf8"))
-  } catch {
-    rmSync(markerPath, { force: true })
-    return true
-  }
-  if (typeof marker?.stateDir === "string" && resolve(marker.stateDir) !== resolve(stateDir)) {
+  const markerState = readRedisOwnerMarker(markerPath)
+  if (markerState.state === REDIS_OWNER_MARKER_ABSENT) return false
+  if (markerState.state === REDIS_OWNER_MARKER_UNKNOWN) {
+    log(`redis: leaving an unreadable owner marker at ${markerPath}; nothing removed`)
     return false
   }
-  if (Number.isInteger(marker?.launcherPid) && marker.launcherPid !== pid) return false
+  const marker = markerState.marker
+  if (typeof marker.stateDir === "string" && resolve(marker.stateDir) !== resolve(stateDir)) {
+    return false
+  }
+  if (marker.launcherPid !== pid) return false
   rmSync(markerPath, { force: true })
   return true
 }

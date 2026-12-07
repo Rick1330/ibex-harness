@@ -115,6 +115,34 @@ describe("evidence run scoping", () => {
     expect(data.scenarios.earlier_worker.value).toBe("kept")
   })
 
+  it("does not carry a previous run's base fields into a new run", () => {
+    // A new launcher reusing IBEX_REAL_EVIDENCE_FILE starts a new run. If no
+    // scenario calls setEvidenceBase, the file must still not present the old
+    // run's org ids or permission mask as this run's base.
+    publishRunId("run-base-one")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        runId: "run-base-one",
+        orgIds: { alpha: "org-old" },
+        permissions: 12345,
+        scenarios: { stale: { runId: "run-base-one", value: "old" } },
+      }),
+    )
+    publishRunId("run-base-two")
+    writeEvidence()
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      runId: string
+      orgIds?: unknown
+      permissions?: unknown
+      scenarios: Record<string, unknown>
+    }
+    expect(data.runId).toBe("run-base-two")
+    expect(data.orgIds).toBeUndefined()
+    expect(data.permissions).toBeUndefined()
+    expect(data.scenarios.stale).toBeUndefined()
+  })
+
   it("writes a scenario immediately with the launcher's run id", () => {
     publishRunId("run-immediate")
     recordScenario("immediate_evidence", { observed: true })

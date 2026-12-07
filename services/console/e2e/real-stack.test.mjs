@@ -1,7 +1,7 @@
 import test, { after } from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { spawn, spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -28,11 +28,22 @@ import {
   waitForProcessGone,
   writeRedisOwnerMarker,
 } from "./real-stack.mjs"
-import { readStateFile, stateFilePath, writeState } from "./real-stack-state.mjs"
 import {
+  claimLauncherMarker,
+  discardLauncherMarker,
+  launcherMarkerPath,
+  readStateFile,
+  stateFilePath,
+  writeState,
+} from "./real-stack-state.mjs"
+import {
+  assertRedisLoopback,
   composeInvocationPrefix,
+  lookupComposeServiceContainer,
   redisOwnershipRefusal,
   startComposeService,
+  startFixtureRedis,
+  stopAndRemoveComposeService,
 } from "./real-stack-compose.mjs"
 
 const scratch = mkdtempSync(join(tmpdir(), "ibex-real-stack-unit-"))
@@ -187,6 +198,7 @@ test("writeState adds the launcher ownership fields for the nondev profile", () 
   assert.equal(state.environment, "staging")
   assert.equal(state.authPid, 4242)
   assert.equal(state.launcherPid, process.pid)
+  assert.equal(state.launcherStartTime, processStartTime(process.pid))
 })
 
 test("readStateFile refuses a missing state file and a missing directory", () => {
@@ -575,7 +587,12 @@ test("startComposeService stops only the service this run started", () => {
   assert.equal(
     calls.some((call) => call.includes("stop postgres")),
     true,
-    "a service this run started is cleaned up",
+    "a service this run started is stopped",
+  )
+  assert.equal(
+    calls.some((call) => call.includes("rm -f postgres")),
+    true,
+    "a container created by the failed start is removed, not only stopped",
   )
 })
 
@@ -588,10 +605,11 @@ test("redis owner marker refuses a container owned by a live launcher", () => {
       project: "ibex-real-e2e",
       pid: process.pid,
     })
-    const marker = readRedisOwnerMarker(markerPath)
-    assert.equal(redisOwnerStillRunning(marker), true)
-    assert.match(redisOwnershipRefusal(marker, process.pid + 1), /still running/)
-    assert.equal(redisOwnershipRefusal(marker, process.pid), null)
+    const markerState = readRedisOwnerMarker(markerPath)
+    assert.equal(markerState.state, "valid")
+    assert.equal(redisOwnerStillRunning(markerState.marker), true)
+    assert.match(redisOwnershipRefusal(markerState, process.pid + 1), /still running/)
+    assert.equal(redisOwnershipRefusal(markerState, process.pid), null)
     assert.equal(
       discardRedisOwnerMarker({
         markerPath,
@@ -613,29 +631,335 @@ test("redis owner marker refuses a container owned by a live launcher", () => {
   const deadPath = redisOwnerMarkerPath(join(scratch, "dead"))
   mkdirSync(join(scratch, "dead"), { recursive: true })
   try {
-    writeRedisOwnerMarker({
-      markerPath: deadPath,
-      stateDir: join(scratch, "run-dead"),
-      project: "ibex-real-e2e",
-      pid: 2147483647,
-    })
+    // A dead owner still has a recorded start time; a marker without one is
+    // invalid, not dead, and is handled by the shape test below.
+    writeFileSync(
+      deadPath,
+      `${JSON.stringify({
+        project: "ibex-real-e2e",
+        stateDir: join(scratch, "run-dead"),
+        launcherPid: 2147483647,
+        launcherStartTime: "1",
+      })}\n`,
+      { mode: 0o600 },
+    )
     assert.equal(redisOwnershipRefusal(readRedisOwnerMarker(deadPath), process.pid), null)
   } finally {
     rmSync(deadPath, { force: true })
   }
 })
 
+test("writeRedisOwnerMarker claims atomically and refuses a second claim", () => {
+  const base = mkdtempSync(join(scratch, "redis-atomic-"))
+  const markerPath = redisOwnerMarkerPath(base)
+  writeRedisOwnerMarker({
+    markerPath,
+    stateDir: base,
+    project: "ibex-real-e2e",
+    pid: process.pid,
+  })
+  assert.throws(
+    () =>
+      writeRedisOwnerMarker({
+        markerPath,
+        stateDir: base,
+        project: "ibex-real-e2e",
+        pid: process.pid,
+      }),
+    (error) => error.code === "EEXIST",
+    "a live marker is ownership held by someone else",
+  )
+})
+
+test("readRedisOwnerMarker treats an invalid shape as unknown and refuses", () => {
+  for (const content of [
+    "[]\n",
+    "{}\n",
+    '{"launcherPid":"not-an-integer","launcherStartTime":"1"}\n',
+    '{"launcherPid":1}\n',
+    "truncated",
+  ]) {
+    const base = mkdtempSync(join(scratch, "redis-invalid-"))
+    const markerPath = redisOwnerMarkerPath(base)
+    writeFileSync(markerPath, content)
+    const markerState = readRedisOwnerMarker(markerPath)
+    assert.equal(markerState.state, "unknown", content)
+    const refusal = redisOwnershipRefusal(markerState, process.pid)
+    assert.match(refusal, /cannot be validated/)
+    assert.equal(refusal.includes(markerPath), true, "the refusal names the file")
+  }
+})
+
+let fakeComposeSequence = 0
+
+// A compose stand-in that runs `body` as /bin/sh. The real lookup calls append
+// `ps -q <service>` and the caller controls what the script prints or exits.
+function fakeComposeScript(body) {
+  fakeComposeSequence += 1
+  const path = join(scratch, `fake-compose-${fakeComposeSequence}.sh`)
+  writeFileSync(path, `#!/bin/sh\n${body}\n`)
+  chmodSync(path, 0o755)
+  return { program: path, prefix: [], inspect: [path] }
+}
+
+function fakeRun(program, args, options = {}) {
+  const result = spawnSync(program, args, { encoding: "utf8", env: options.env ?? process.env })
+  if (result.status !== 0) {
+    throw new Error(`${options.label ?? program} exited ${result.status}`)
+  }
+  return result.stdout ?? ""
+}
+
+test("lookupComposeServiceContainer distinguishes found, empty and unknown", () => {
+  const found = fakeComposeScript("echo deadbeef1234")
+  assert.deepEqual(lookupComposeServiceContainer(found, "redis", { cwd: scratch, env: {} }), {
+    state: "found",
+    id: "deadbeef1234",
+  })
+  const empty = fakeComposeScript("exit 0")
+  assert.deepEqual(lookupComposeServiceContainer(empty, "redis", { cwd: scratch, env: {} }), {
+    state: "empty",
+  })
+  const failed = fakeComposeScript("exit 7")
+  assert.equal(
+    lookupComposeServiceContainer(failed, "redis", { cwd: scratch, env: {} }).state,
+    "unknown",
+  )
+  const unparsable = fakeComposeScript("echo not-an-id")
+  assert.equal(
+    lookupComposeServiceContainer(unparsable, "redis", { cwd: scratch, env: {} }).state,
+    "unknown",
+  )
+})
+
+test("startComposeService refuses to start when the running state is unknown", () => {
+  const compose = fakeComposeScript("exit 7")
+  assert.throws(
+    () =>
+      startComposeService({
+        compose,
+        service: "postgres",
+        run: fakeRun,
+        cwd: scratch,
+        env: {},
+        label: "up",
+        timeout: 1,
+      }),
+    /could not prove whether postgres is running/,
+  )
+})
+
+test("stopAndRemoveComposeService does not claim removal when the lookup is unknown", async () => {
+  const compose = fakeComposeScript('case "$1" in ps) exit 7;; esac\nexit 0')
+  const result = await stopAndRemoveComposeService({
+    compose,
+    service: "redis",
+    cwd: scratch,
+    env: {},
+    run: fakeRun,
+  })
+  assert.equal(result.stopped, true)
+  assert.equal(result.removed, false, "an unknown lookup is not proof of removal")
+})
+
+test("assertRedisLoopback reads the container's network configuration", () => {
+  const bindings = (host, hostPort) =>
+    `printf '%s' '{"6379/tcp":[{"HostIp":"${host}","HostPort":"${hostPort}"}]}'`
+  const loopback = fakeComposeScript("echo deadbeef1234")
+  loopback.inspect = [fakeComposeScript(bindings("127.0.0.1", "6380")).program]
+  const logs = []
+  assertRedisLoopback({
+    compose: loopback,
+    port: 6380,
+    cwd: scratch,
+    env: {},
+    fail: (message) => {
+      throw new Error(message)
+    },
+    log: (message) => logs.push(message),
+  })
+  assert.match(logs.join("\n"), /loopback-only/)
+
+  const exposed = fakeComposeScript("echo deadbeef1234")
+  exposed.inspect = [fakeComposeScript(bindings("0.0.0.0", "6380")).program]
+  assert.throws(
+    () =>
+      assertRedisLoopback({
+        compose: exposed,
+        port: 6380,
+        cwd: scratch,
+        env: {},
+        fail: (message) => {
+          throw new Error(message)
+        },
+        log: () => {},
+      }),
+    /not loopback-only/,
+  )
+
+  const unknown = fakeComposeScript("exit 7")
+  assert.throws(
+    () =>
+      assertRedisLoopback({
+        compose: unknown,
+        port: 6380,
+        cwd: scratch,
+        env: {},
+        fail: (message) => {
+          throw new Error(message)
+        },
+        log: () => {},
+      }),
+    /container lookup is unknown/,
+  )
+})
+
+test("startFixtureRedis keeps the marker when a failed start may leave a container", async () => {
+  const base = mkdtempSync(join(scratch, "redis-fail-keep-"))
+  const markerPath = redisOwnerMarkerPath(base)
+  const compose = fakeComposeScript(
+    [
+      'case "$1" in',
+      "  ps)",
+      '    if [ "$2" = "-a" ]; then',
+      '      if [ -f "$SEEN_FILE" ]; then echo deadbeef1234; else : > "$SEEN_FILE"; fi',
+      "    fi",
+      "    ;;",
+      "  up) exit 1 ;;",
+      "esac",
+      "exit 0",
+    ].join("\n"),
+  )
+  try {
+    await assert.rejects(
+      startFixtureRedis({
+        compose,
+        redisPort: 6399,
+        cwd: base,
+        env: { ...process.env, SEEN_FILE: join(base, "seen") },
+        run: fakeRun,
+        log: () => {},
+        fail: (message) => {
+          throw new Error(message)
+        },
+        portIsListening: async () => false,
+        isShuttingDown: () => false,
+        owner: {
+          markerPath,
+          stateDirectory: base,
+          launcherPid: process.pid,
+          project: "ibex-real-e2e",
+        },
+      }),
+      /compose up -d redis exited 1/,
+    )
+    assert.equal(existsSync(markerPath), true, "the marker is kept while a container may remain")
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("startFixtureRedis removes the marker when the failed start left nothing", async () => {
+  const base = mkdtempSync(join(scratch, "redis-fail-empty-"))
+  const markerPath = redisOwnerMarkerPath(base)
+  const compose = fakeComposeScript('case "$1" in up) exit 1 ;; esac\nexit 0')
+  try {
+    await assert.rejects(
+      startFixtureRedis({
+        compose,
+        redisPort: 6399,
+        cwd: base,
+        env: {},
+        run: fakeRun,
+        log: () => {},
+        fail: (message) => {
+          throw new Error(message)
+        },
+        portIsListening: async () => false,
+        isShuttingDown: () => false,
+        owner: {
+          markerPath,
+          stateDirectory: base,
+          launcherPid: process.pid,
+          project: "ibex-real-e2e",
+        },
+      }),
+      /compose up -d redis exited 1/,
+    )
+    assert.equal(existsSync(markerPath), false, "an empty lookup proves nothing remains")
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("claimLauncherMarker refuses a state directory whose launcher is alive", async () => {
+  const directory = mkdtempSync(join(scratch, "launcher-live-"))
+  const other = spawn("sleep", ["30"], { stdio: "ignore" })
+  try {
+    writeFileSync(
+      launcherMarkerPath(directory),
+      `${JSON.stringify({
+        runId: "run-a",
+        profile: "nondev",
+        launcherPid: other.pid,
+        launcherStartTime: processStartTime(other.pid),
+      })}\n`,
+    )
+    const claim = claimLauncherMarker(directory, { runId: "run-b", profile: "nondev" })
+    assert.equal(claim.claimed, false)
+    assert.match(claim.refusal, /still running/)
+  } finally {
+    killQuietly(other.pid, "SIGKILL")
+  }
+})
+
+test("claimLauncherMarker reclaims a dead launcher's directory and refuses an unreadable one", () => {
+  const directory = mkdtempSync(join(scratch, "launcher-dead-"))
+  writeFileSync(
+    launcherMarkerPath(directory),
+    `${JSON.stringify({
+      runId: "run-a",
+      profile: "nondev",
+      launcherPid: 2147483647,
+      launcherStartTime: "1",
+    })}\n`,
+  )
+  const claim = claimLauncherMarker(directory, { runId: "run-b", profile: "nondev" })
+  assert.equal(claim.claimed, true)
+  assert.equal(discardLauncherMarker(directory), true)
+
+  const unreadable = mkdtempSync(join(scratch, "launcher-unreadable-"))
+  writeFileSync(launcherMarkerPath(unreadable), "not json\n")
+  const refused = claimLauncherMarker(unreadable, { runId: "run-c", profile: "nondev" })
+  assert.equal(refused.claimed, false)
+  assert.match(refused.refusal, /unreadable/)
+})
+
 test("stopChildRecords does not signal a pid recycled by another process", async () => {
   const child = spawn("sleep", ["30"], { stdio: "ignore" })
   const startTime = processStartTime(child.pid)
+  const stateBefore = processState(child.pid)
+  const signals = []
+  const originalKill = process.kill
+  process.kill = (pid, signal) => {
+    signals.push([pid, signal])
+    return originalKill.call(process, pid, signal)
+  }
   try {
     const record = {
       child: { pid: child.pid, exitCode: 0, signalCode: null },
       startTime: String(Number(startTime) + 1),
     }
     await stopChildRecords([record])
+    assert.equal(
+      signals.filter(([pid]) => pid === child.pid || pid === -child.pid).length,
+      0,
+      "no signal was attempted for the recycled pid",
+    )
     assert.equal(processStartTime(child.pid), startTime, "the live unrelated process was not signalled")
+    assert.equal(processState(child.pid), stateBefore, "the live process stayed in the same state")
   } finally {
+    process.kill = originalKill
     killQuietly(child.pid, "SIGKILL")
   }
 })

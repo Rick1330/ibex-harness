@@ -593,8 +593,13 @@ export function writeEvidence(): string {
       ([, value]) => asRecord(value)?.runId === currentRunId,
     ),
   )
+  const sameRun = existing.runId === currentRunId
   const payload = {
-    ...existing,
+    // Run-level fields (org ids, permission mask) belong to one run. A new
+    // launcher reusing the same evidence file must not inherit the previous
+    // run's base when no scenario has called `setEvidenceBase` yet; only a
+    // worker restart inside the current run may carry them forward.
+    ...(sameRun ? existing : {}),
     ...evidenceBase,
     runId: currentRunId,
     scenarios: { ...sameRunScenarios, ...evidence },
