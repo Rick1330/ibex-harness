@@ -1515,6 +1515,49 @@ v1_provision() {
   compose_with_mode v1 run --rm provision "$@"
 }
 
+# v1_exec runs a command inside a running profile service, with stdin attached
+# and TTY disabled. It is a thin pass-through to `compose ... exec -T` so the
+# journey orchestration reuses this file's runtime selection, project name,
+# environment file and bootstrap-directory guard instead of re-implementing
+# them. The `-T` is added here, so callers must not pass it.
+v1_exec() {
+  compose_with_mode v1 exec -T "$@"
+}
+
+# v1_run runs a one-off service container. It is a thin pass-through to
+# `compose ... run`; callers choose `--rm`, `--no-deps` and the service name.
+v1_run() {
+  compose_with_mode v1 run "$@"
+}
+
+# v1_ids prints the bootstrap organization and agent ids as one JSON object:
+# {"org_id":"...","agent_id":"..."}. It reuses the smoke's resolvers so the
+# slug lookup, the IBEX_V1_ORG_ID override and the tenant scoping stay in one
+# place, and emits one document instead of a positional pair callers would have
+# to keep in order.
+v1_ids() {
+  local org agent
+  org="$(v1_smoke_org_id)" || return $?
+  if ! v1_is_uuid "$org"; then
+    echo "cannot resolve the bootstrap org id (got '${org:-<empty>}'); run make v1-ps and make v1-logs" >&2
+    return 1
+  fi
+  agent="$(v1_smoke_agent_id "$org")" || return $?
+  if ! v1_is_uuid "$agent"; then
+    echo "cannot resolve the bootstrap agent id (got '${agent:-<empty>}'); run make v1-ps and make v1-logs" >&2
+    return 1
+  fi
+  printf '{"org_id":"%s","agent_id":"%s"}\n' "$org" "$agent"
+}
+
+# v1_read_pat prints only the one-time bootstrap PAT on stdout, with no banner
+# or other text. The banner belongs to v1_bootstrap_pat; a caller that needs the
+# value (the journey hands it to a container on stdin) must be able to capture
+# exactly the credential. Absence (3) and a non-0600 mode (1) are preserved.
+v1_read_pat() {
+  v1_bootstrap_pat_read
+}
+
 v1_down() {
   compose_with_mode v1 down "$@" || {
     echo 'v1 down reported a runtime cleanup error; retrying' >&2
@@ -1642,6 +1685,8 @@ case "${1:-help}" in
       '  compose-test-up/down   Manage test stack' '  observability-up/down/smoke  Manage observability' '  alert-delivery-test   Prove alerts reach a real webhook receiver' \
       '  v1-secrets             Generate the v1-single-node .env and file secrets' \
       '  v1-up/down/migrate/provision/logs/ps  Manage the v1-single-node profile (use --no-build for rollback image reuse)' \
+      '  v1 exec/run            Pass through to compose exec -T / compose run for the profile' \
+      '  v1 ids/read-pat        Print the bootstrap org+agent ids (JSON) / the one-time bootstrap PAT' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
       '  db-migrate/down/version/seed  Manage Postgres migrations' \
@@ -1735,6 +1780,10 @@ case "${1:-help}" in
       bootstrap-pat) v1_bootstrap_pat ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
+      exec) v1_exec "$@" ;;
+      run) v1_run "$@" ;;
+      ids) v1_ids ;;
+      read-pat) v1_read_pat ;;
       logs) compose_with_mode v1 logs -f "$@" ;;
       ps) compose_with_mode v1 ps "$@" ;;
       smoke) v1_smoke "$@" ;;
@@ -1743,7 +1792,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|migrate|provision|exec|run|ids|read-pat|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac
