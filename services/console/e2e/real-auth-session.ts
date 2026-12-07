@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { connect as http2Connect } from "node:http2"
 import { request as httpsRequest } from "node:https"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Browser, BrowserContext, Page } from "@playwright/test"
 import {
@@ -15,6 +15,7 @@ import {
   capModuleRequests,
   cookieValue,
   readPat,
+  readStackState,
   requiredString,
   signIn,
   type TenantState,
@@ -119,17 +120,24 @@ function processStartTime(pid: number): string {
 
 /**
  * Record the frozen Auth immediately before SIGSTOP: the pid, the pid's start
- * time (so a recycled pid is never resumed), and the state directory that froze
- * it. If the run is hard-killed inside the freeze window the marker survives at
- * the stable path, and the next fixture start resumes Auth and deletes it.
- * Written 0600.
+ * time (so a recycled pid is never resumed), the state directory that froze it,
+ * and the launcher that owns the freeze. If the run is hard-killed inside the
+ * freeze window the marker survives at the stable path, and the next fixture
+ * start resumes Auth and deletes it. A different launcher that starts while this
+ * one is still alive leaves the marker alone. Written 0600.
  */
 export function markAuthFrozen(pid: number): void {
+  const stack = readStackState() as {
+    launcherPid?: number
+    launcherStartTime?: string
+  }
   const marker = {
     pid,
     startTime: processStartTime(pid),
     stateDir: stateDir(),
     at: new Date().toISOString(),
+    launcherPid: stack.launcherPid,
+    launcherStartTime: stack.launcherStartTime,
   }
   writeFileSync(AUTH_FREEZE_MARKER, `${JSON.stringify(marker)}\n`, { mode: 0o600 })
   chmodSync(AUTH_FREEZE_MARKER, 0o600)
@@ -212,12 +220,26 @@ export function setCookieFor(setCookies: string[], name: string): string | undef
 
 /** Parse the flags on one `Set-Cookie` value; the value itself is not returned. */
 export function cookieFlags(setCookie: string): CookieFlags {
-  const lower = setCookie.toLowerCase()
+  // Split on `;`, trim each attribute, and compare complete names
+  // case-insensitively. `SecureDisabled` and `HttpOnlyDisabled` must not satisfy
+  // `Secure` or `HttpOnly`, and a front-end that omits the space after `;` must
+  // still parse.
+  const attributes = new Map<string, string | true>()
+  for (const part of setCookie.split(";").slice(1)) {
+    const trimmed = part.trim()
+    if (trimmed === "") continue
+    const separator = trimmed.indexOf("=")
+    const name = (separator < 0 ? trimmed : trimmed.slice(0, separator)).trim().toLowerCase()
+    if (name === "") continue
+    attributes.set(name, separator < 0 ? true : trimmed.slice(separator + 1).trim())
+  }
+  const sameSite = attributes.get("samesite")
+  const path = attributes.get("path")
   return {
-    httpOnly: lower.includes("; httponly"),
-    secure: lower.includes("; secure"),
-    sameSite: /;\s*samesite=([^;]+)/i.exec(setCookie)?.[1]?.trim().toLowerCase(),
-    path: /;\s*path=([^;]+)/i.exec(setCookie)?.[1]?.trim(),
+    httpOnly: attributes.has("httponly"),
+    secure: attributes.has("secure"),
+    sameSite: typeof sameSite === "string" ? sameSite.toLowerCase() : undefined,
+    path: typeof path === "string" ? path : undefined,
   }
 }
 
@@ -325,6 +347,10 @@ export function apiRequest(
         response.on("data", (chunk: string) => {
           text += chunk
         })
+        // A reset after the response headers arrive surfaces here, not on the
+        // request. Without these handlers the promise is never settled.
+        response.on("error", reject)
+        response.on("aborted", () => reject(new Error("operator API response aborted")))
         response.on("end", () => {
           resolve({
             status: response.statusCode ?? 0,
@@ -386,6 +412,7 @@ export function authValidateWithExpectedOrg(args: {
       rejectUnauthorized: true,
     })
     let settled = false
+    let sawStatus = false
     const timer = setTimeout(() => fail(new Error("auth gRPC org-fence probe timed out")), 10_000)
     const finish = (value: { status: number; message: string | undefined }): void => {
       if (settled) return
@@ -401,6 +428,12 @@ export function authValidateWithExpectedOrg(args: {
       client.close()
       reject(error)
     }
+    const finishFromMetadata = (headers: Record<string, unknown>): void => {
+      const status = grpcMetadataValue(headers, "grpc-status")
+      if (status === undefined) return
+      sawStatus = true
+      finish({ status: Number(status), message: grpcMetadataValue(headers, "grpc-message") })
+    }
     client.on("error", fail)
     const stream = client.request({
       ":method": "POST",
@@ -410,22 +443,19 @@ export function authValidateWithExpectedOrg(args: {
       "x-ibex-service-token": args.lifecycleToken,
       "x-ibex-expected-org": args.expectedOrg,
     })
-    stream.on("response", (headers) => {
-      const status = grpcMetadataValue(headers, "grpc-status")
-      if (status !== undefined && status !== "0") {
-        finish({ status: Number(status), message: grpcMetadataValue(headers, "grpc-message") })
-      }
-    })
-    stream.on("trailers", (trailers) => {
-      const status = grpcMetadataValue(trailers, "grpc-status")
-      finish({
-        status: status === undefined ? -1 : Number(status),
-        message: grpcMetadataValue(trailers, "grpc-message"),
-      })
-    })
+    stream.on("response", finishFromMetadata)
+    stream.on("trailers", finishFromMetadata)
     stream.on("error", fail)
     stream.on("end", () => {
-      if (!settled) finish({ status: 0, message: undefined })
+      if (settled) return
+      // An explicit grpc-status is required. A stream that ends without one is
+      // an incomplete response, not a successful call; counting it as 0 would
+      // let the positive control pass on a truncated RPC.
+      if (!sawStatus) {
+        fail(new Error("auth gRPC org-fence probe ended without a grpc-status"))
+        return
+      }
+      finish({ status: 0, message: undefined })
     })
     stream.end(validateSessionRequest(args.accessToken))
   })
@@ -489,18 +519,41 @@ export function recordScenario(name: string, values: Record<string, unknown>): v
   evidence[name] = values
 }
 
+/**
+ * One evidence file per run. The Playwright config hands every worker the same
+ * `IBEX_REAL_STATE_DIR`, so a worker that restarts resolves the same path and
+ * `writeEvidence` merges instead of orphaning the scenarios that already passed.
+ */
 function evidencePath(): string {
-  return (
-    process.env.IBEX_REAL_EVIDENCE_FILE?.trim() ||
-    join(here, ".evidence", `real-auth-${Date.now()}.json`)
-  )
+  const explicit = process.env.IBEX_REAL_EVIDENCE_FILE?.trim()
+  if (explicit) return explicit
+  return join(here, ".evidence", `real-auth-${basename(stateDir())}.json`)
 }
 
-/** Write the evidence file outside the state directory, 0600. Returns its path. */
+function readExistingEvidence(path: string): Record<string, unknown> {
+  try {
+    return asRecord(JSON.parse(readFileSync(path, "utf8"))) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Write the evidence file outside the state directory, 0600. Existing scenarios
+ * are merged by scenario key, so a run that fails part-way still records the
+ * scenarios that passed instead of replacing them with only this worker's map.
+ * Returns its path.
+ */
 export function writeEvidence(): string {
   const path = evidencePath()
   mkdirSync(dirname(path), { recursive: true })
-  const payload = { ...evidenceBase, scenarios: evidence }
+  const existing = readExistingEvidence(path)
+  const existingScenarios = asRecord(existing.scenarios) ?? {}
+  const payload = {
+    ...existing,
+    ...evidenceBase,
+    scenarios: { ...existingScenarios, ...evidence },
+  }
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
   chmodSync(path, 0o600)
   return path
