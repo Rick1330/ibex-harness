@@ -17,10 +17,10 @@ export default defineConfig({
     "real-tenant-journey.spec.ts",
     "real-clean-browser-journey.spec.ts",
     "real-auth-session.spec.ts",
-    // A node:test unit suite, not a Playwright spec. Without this ignore
-    // Playwright imports it as a test file and runs the Node test runner inside
-    // the browser gate.
-    "real-stack.test.mjs",
+    // node:test unit suites, not Playwright specs. Without this ignore
+    // Playwright imports them as test files and runs the Node test runner
+    // inside the browser gate.
+    "real-stack*.test.mjs",
   ],
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),

@@ -17,6 +17,7 @@ import {
   NONDEV_ENVIRONMENT,
   isNumericStartTime,
   launcherStillRunning,
+  processIdentity,
   processStartTime,
 } from "./real-stack-nondev.mjs"
 
@@ -50,7 +51,10 @@ function isValidLauncherMarker(marker) {
     !Array.isArray(marker) &&
     Number.isInteger(marker.launcherPid) &&
     marker.launcherPid > 0 &&
-    isNumericStartTime(marker.launcherStartTime)
+    // A null start time is a marker written on a host without /proc (macOS,
+    // the BSDs, Windows). It is valid: such a host falls back to pid liveness.
+    // Any other non-numeric value is malformed and stays fail-closed.
+    (marker.launcherStartTime === null || isNumericStartTime(marker.launcherStartTime))
   )
 }
 
@@ -91,11 +95,17 @@ export function deleteLauncherMarkerIfUnchanged(path, expectedContent) {
  * someone else until its pid + start time prove that launcher is gone: the same
  * guard the Auth freeze marker uses. Without this, a second nondev launcher
  * sharing `--state-dir` would overwrite the live run's lifecycle token.
+ *
+ * On a host without /proc the start time is unavailable, so the marker records
+ * `launcherStartTime: null` and the claim proceeds on pid liveness instead of
+ * blocking every launch. That is weaker than the strict start-time check, which
+ * still applies wherever /proc exists. `procRoot` is injectable for proofs.
  */
-export function claimLauncherMarker(directory, { runId, profile }) {
+export function claimLauncherMarker(directory, { runId, profile, procRoot } = {}) {
   const path = launcherMarkerPath(directory)
-  const launcherStartTime = processStartTime(process.pid)
-  if (typeof launcherStartTime !== "string" || launcherStartTime === "") {
+  const identity = processIdentity(process.pid, procRoot)
+  const launcherStartTime = identity.startTime
+  if (!identity.pidOnly && (typeof launcherStartTime !== "string" || launcherStartTime === "")) {
     return {
       claimed: false,
       refusal:
@@ -159,20 +169,25 @@ export function claimLauncherMarker(directory, { runId, profile }) {
   }
 }
 
-/** Remove the launcher claim only when it still names this process and start time. */
+/**
+ * Remove the launcher claim only when it still names this process and start
+ * time. Best-effort and never throws: teardown calls this after a startup
+ * failure, when the state directory may not exist yet, and a throw here would
+ * mask the original error. No state directory or no marker means there is
+ * nothing to remove.
+ */
 export function discardLauncherMarker(directory, { pid = process.pid, startTime = processStartTime(pid) } = {}) {
-  const path = launcherMarkerPath(directory)
-  if (!existsSync(path)) return false
-  let raw
-  let marker
+  if (typeof directory !== "string" || directory === "") return false
   try {
-    raw = readFileSync(path, "utf8")
-    marker = JSON.parse(raw)
+    const path = launcherMarkerPath(directory)
+    if (!existsSync(path)) return false
+    const raw = readFileSync(path, "utf8")
+    const marker = JSON.parse(raw)
+    if (marker?.launcherPid !== pid || marker?.launcherStartTime !== startTime) return false
+    return deleteLauncherMarkerIfUnchanged(path, raw).removed
   } catch {
     return false
   }
-  if (marker?.launcherPid !== pid || marker?.launcherStartTime !== startTime) return false
-  return deleteLauncherMarkerIfUnchanged(path, raw).removed
 }
 
 // Fields the journeys consume from each provisioned tenant.
