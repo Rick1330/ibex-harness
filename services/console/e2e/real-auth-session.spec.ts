@@ -220,6 +220,9 @@ test("S3 replaying a consumed refresh revokes the family; the control survives",
     const first = await refreshSession(replayFamily)
     const replayAccess = responseCookieValue(first.headers, ACCESS_COOKIE)
     const replayAccessValue = requiredString(replayAccess, "first refresh set no access cookie")
+    // Assert the rotated access is actually usable before the replay: a rotation
+    // that returns unusable credentials must not pass on the refusal alone.
+    const firstAccessRead = await fetchMe(replayAccessValue)
     const replay = await refreshSession({
       refresh: replayFamily.refresh,
       csrf: replayFamily.csrf,
@@ -230,6 +233,7 @@ test("S3 replaying a consumed refresh revokes the family; the control survives",
     await test.step("the first refresh of family R is the positive control", () => {
       expect(first.status, "first refresh of family R").toBe(200)
       expect(Boolean(replayAccess), "first refresh set an access cookie").toBe(true)
+      expect(firstAccessRead.status, "rotated access reads before the replay").toBe(200)
     })
 
     await test.step("replaying the consumed refresh is 401 INVALID_TOKEN", () => {
@@ -248,6 +252,7 @@ test("S3 replaying a consumed refresh revokes the family; the control survives",
 
     recordScenario("s3_replay", {
       firstRefreshStatus: first.status,
+      firstAccessReadStatus: firstAccessRead.status,
       replayStatus: replay.status,
       replayCode: errorCodeOf(replay.json),
       revokedAccessStatus: revokedRead.status,
@@ -348,10 +353,12 @@ test("S5 two organisations read their own records and the lifecycle org fence re
 
     const foreignIdentifiers = [
       beta.orgId,
+      beta.userId,
       beta.agentId,
       beta.agentSlug,
       beta.name,
       beta.slug,
+      beta.sessionId,
       beta.sessionExternalId,
       beta.memoryId,
     ]
@@ -365,7 +372,9 @@ test("S5 two organisations read their own records and the lifecycle org fence re
     await test.step("a foreign record is 404 NOT_FOUND with no foreign identifier", () => {
       expect(foreign.status, "foreign record status").toBe(404)
       expect(errorCodeOf(foreign.json), "foreign record error code").toBe("NOT_FOUND")
-      expect(leaked, "foreign identifiers found in the refusal body").toEqual([])
+      // Assert the count, not the list: a failure must never print an
+      // identifier from the other organisation.
+      expect(leaked.length, "foreign identifiers found in the refusal body").toBe(0)
     })
 
     await test.step("a refresh keeps the organisation", () => {
