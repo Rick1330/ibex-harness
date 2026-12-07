@@ -8,8 +8,16 @@
  * Split out of `real-stack.mjs` to keep that file inside the file-size gate.
  */
 import { spawnSync } from "node:child_process"
+import { rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
-import { commandExists, sleep } from "./real-stack-nondev.mjs"
+import {
+  commandExists,
+  readRedisOwnerMarker,
+  redisOwnerStillRunning,
+  sleep,
+  writeRedisOwnerMarker,
+} from "./real-stack-nondev.mjs"
 
 function commandSucceeds(command, args) {
   return spawnSync(command, args, { encoding: "utf8", stdio: "ignore" }).status === 0
@@ -83,8 +91,15 @@ export function resolveComposeInvocation({
   composeFile,
   composeEnvFile,
   project,
+  extraComposeFiles = [],
 }) {
-  const files = ["-f", composeFile, "--env-file", composeEnvFile]
+  const files = [
+    "-f",
+    composeFile,
+    ...extraComposeFiles.flatMap((file) => ["-f", file]),
+    "--env-file",
+    composeEnvFile,
+  ]
   const requested = (environ.IBEX_RUNTIME ?? "auto").trim().toLowerCase()
 
   if (requested === "docker") {
@@ -133,24 +148,38 @@ export function composeServiceIsAlreadyRunning(compose, service, { cwd, env }) {
  * Returns whether the service was already running before the call, so the
  * launcher owns only what it started.
  */
-export function startComposeService({ compose, service, run, cwd, env, label, timeout }) {
-  const alreadyRunning = composeServiceIsAlreadyRunning(compose, service, { cwd, env })
+export function startComposeService({
+  compose,
+  service,
+  run,
+  cwd,
+  env,
+  label,
+  timeout,
+  alreadyRunning,
+}) {
+  const wasRunning = alreadyRunning ?? composeServiceIsAlreadyRunning(compose, service, { cwd, env })
   try {
     run(compose.program, [...compose.prefix, "up", "-d", service], { cwd, env, label, timeout })
   } catch (error) {
-    try {
-      run(compose.program, [...compose.prefix, "stop", service], {
-        cwd,
-        env,
-        label: `compose stop ${service} (startup cleanup)`,
-        timeout: 60_000,
-      })
-    } catch {
-      // The start error is the one that explains the failure.
+    // Only undo a service this run started. A container can be up before its
+    // TCP port accepts connections, so `up -d` may fail on a service that was
+    // already running and belongs to another run.
+    if (!wasRunning) {
+      try {
+        run(compose.program, [...compose.prefix, "stop", service], {
+          cwd,
+          env,
+          label: `compose stop ${service} (startup cleanup)`,
+          timeout: 60_000,
+        })
+      } catch {
+        // The start error is the one that explains the failure.
+      }
     }
     throw error
   }
-  return alreadyRunning
+  return wasRunning
 }
 
 /** Stop this project's service container, retrying once. Returns whether it stopped. */
@@ -170,9 +199,82 @@ export async function stopComposeService({ compose, service, cwd, env, timeoutMs
 }
 
 /**
+ * A fixture-owned Compose override that republishes Redis on loopback only. The
+ * base compose file publishes `${REDIS_PORT:-6380}:6379` with no host binding;
+ * editing that shared file is out of scope, so a second `-f` overrides the
+ * mapping. `!override` replaces the base list instead of appending a second
+ * binding to 0.0.0.0.
+ */
+export function writeRedisLoopbackOverride(stateDir) {
+  const overrideFile = join(stateDir, "redis-loopback.override.yml")
+  writeFileSync(
+    overrideFile,
+    [
+      "services:",
+      "  redis:",
+      "    ports: !override",
+      '      - "127.0.0.1:${REDIS_PORT:-6380}:6379"',
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  )
+  return overrideFile
+}
+
+/**
+ * The published mapping must be loopback-only. A base-file binding to 0.0.0.0 or
+ * a missing override fails here instead of silently exposing Redis.
+ */
+export function assertRedisLoopback({ compose, port, cwd, env, fail, log }) {
+  const result = spawnSync(compose.program, [...compose.prefix, "port", "redis", "6379"], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 30_000,
+  })
+  if (result.status !== 0) fail("redis: could not read the published port from compose")
+  const lines = (result.stdout ?? "")
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length === 0) fail("redis: compose reported no published port for 6379")
+  for (const line of lines) {
+    const separator = line.lastIndexOf(":")
+    const host = (separator < 0 ? line : line.slice(0, separator)).replace(/^\[|\]$/g, "")
+    if (host !== "127.0.0.1") {
+      fail(`redis: published on ${host || "all interfaces"}, not loopback-only on 127.0.0.1:${port}`)
+    }
+  }
+  log(`redis: published loopback-only on 127.0.0.1:${port}`)
+}
+
+/**
+ * Stop and remove a service this launcher started. A normal teardown leaves no
+ * container behind that the next run cannot prove it owns; the caller keeps the
+ * ownership marker when removal fails.
+ */
+export async function stopAndRemoveComposeService({ compose, service, cwd, env, run }) {
+  const stopped = await stopComposeService({ compose, service, cwd, env })
+  if (!stopped) return { stopped, removed: false }
+  try {
+    run(compose.program, [...compose.prefix, "rm", "-f", service], {
+      cwd,
+      env,
+      label: `compose rm -f ${service} (fixture teardown)`,
+      timeout: 60_000,
+    })
+  } catch {
+    return { stopped, removed: false }
+  }
+  const removed = composeServiceContainerId(compose, service, { cwd, env, all: true }) === null
+  return { stopped, removed }
+}
+
+/**
  * Remove this invocation's service container if it exists, running or stopped.
  * Only the invocation's project is touched: a container outside it is never a
- * candidate.
+ * candidate. The caller has already proven that the recorded owner is gone.
  */
 function removeProjectService({ compose, service, run, cwd, env, log }) {
   if (!composeServiceContainerId(compose, service, { cwd, env, all: true })) return false
@@ -196,9 +298,26 @@ function removeProjectService({ compose, service, run, cwd, env, log }) {
 }
 
 /**
+ * The refusal text for a Redis container owned by a launcher that is still
+ * alive, or null when this run may proceed. A matching launcher pid is this run
+ * itself; a dead or recycled launcher pid is a leftover this run may clean.
+ */
+export function redisOwnershipRefusal(marker, launcherPid) {
+  if (!marker) return null
+  if (marker.launcherPid === launcherPid) return null
+  if (!redisOwnerStillRunning(marker)) return null
+  return (
+    `redis: this fixture project's redis container is owned by launcher pid ${marker.launcherPid} ` +
+    `(state ${marker.stateDir ?? "unknown"}), which is still running; another run owns it. ` +
+    "Nothing was stopped. Wait for that run to finish, or stop it first."
+  )
+}
+
+/**
  * Start the repository's Redis in the invocation's project after clearing that
- * project's own leftover container. A foreign listener on the port still fails
- * the run: a developer's Redis would silently receive this run's session keys.
+ * project's own leftover container. Ownership is proven by the launcher marker
+ * before anything is stopped: a running container owned by a live launcher is
+ * never removed. A foreign listener on the port still fails the run.
  * Returns false when shutdown latched before the container started.
  */
 export async function startFixtureRedis({
@@ -211,8 +330,32 @@ export async function startFixtureRedis({
   fail,
   portIsListening,
   isShuttingDown,
+  owner,
 }) {
-  removeProjectService({ compose, service: "redis", run, cwd, env, log })
+  const runningId = composeServiceContainerId(compose, "redis", { cwd, env })
+  const existingId =
+    runningId ?? composeServiceContainerId(compose, "redis", { cwd, env, all: true })
+  const marker = readRedisOwnerMarker(owner.markerPath)
+  const refusal = redisOwnershipRefusal(marker, owner.launcherPid)
+  if (refusal !== null) fail(refusal)
+  if (existingId) {
+    if (marker === null) {
+      fail(
+        `redis: this fixture project has a ${runningId ? "running" : "stopped"} redis container ` +
+          "but no launcher marker proves who owns it; refusing to remove it. " +
+          "Remove it manually only when no other run is using it.",
+      )
+    }
+    removeProjectService({ compose, service: "redis", run, cwd, env, log })
+    // Keep the marker if the container is still there: the next run must see the
+    // dead owner and retry, not refuse an unowned container.
+    if (!composeServiceContainerId(compose, "redis", { cwd, env, all: true })) {
+      rmSync(owner.markerPath, { force: true })
+    }
+  } else if (marker !== null) {
+    // A run died between publishing the marker and starting the container.
+    rmSync(owner.markerPath, { force: true })
+  }
   if (isShuttingDown()) return false
   if (await portIsListening("127.0.0.1", redisPort)) {
     fail(
@@ -229,14 +372,25 @@ export async function startFixtureRedis({
         "stop it (compose stop redis) and retry",
     )
   }
-  startComposeService({
-    compose,
-    service: "redis",
-    run,
-    cwd,
-    env,
-    label: "compose up -d redis",
-    timeout: 300_000,
+  writeRedisOwnerMarker({
+    markerPath: owner.markerPath,
+    stateDir: owner.stateDirectory,
+    project: owner.project,
+    pid: owner.launcherPid,
   })
+  try {
+    startComposeService({
+      compose,
+      service: "redis",
+      run,
+      cwd,
+      env,
+      label: "compose up -d redis",
+      timeout: 300_000,
+    })
+  } catch (error) {
+    rmSync(owner.markerPath, { force: true })
+    throw error
+  }
   return true
 }

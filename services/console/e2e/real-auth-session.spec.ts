@@ -59,6 +59,21 @@ import {
 const PERMISSION_OPERATOR_METADATA_READ = 19
 const PERMISSION_SECRET_USE = 45
 
+// The stable IBEX envelope for a domain error. A 404 that carries any other key
+// (for example a `detail` with `content_tokens`) is not the refusal under test.
+const ERROR_ENVELOPE_KEYS = ["code", "docs_url", "message", "request_id", "timestamp"]
+
+function containsNumber(value: unknown, target: number): boolean {
+  if (typeof value === "number") return value === target
+  if (Array.isArray(value)) return value.some((item) => containsNumber(item, target))
+  if (value !== null && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).some((item) =>
+      containsNumber(item, target),
+    )
+  }
+  return false
+}
+
 function stack(): NonDevStackState & { tenants: TenantState[] } {
   return readStackState() as unknown as NonDevStackState & { tenants: TenantState[] }
 }
@@ -363,18 +378,38 @@ test("S5 two organisations read their own records and the lifecycle org fence re
       beta.memoryId,
     ]
     const leaked = foreignIdentifiers.filter((identifier) => foreign.text.includes(identifier))
+    const foreignError =
+      foreign.json !== null && typeof foreign.json === "object"
+        ? (foreign.json as { error?: Record<string, unknown> }).error
+        : undefined
+    const foreignErrorKeys =
+      foreignError !== null && typeof foreignError === "object"
+        ? Object.keys(foreignError).sort()
+        : []
+    // The seeder writes `len(name.split()) + 6`; it must not surface in a refusal.
+    const betaContentTokens = beta.name.trim().split(/\s+/).length + 6
 
     await test.step("both organisations read their own memory record", () => {
       expect(ownAlpha.status, "alpha own record").toBe(200)
       expect(ownBeta.status, "beta own record").toBe(200)
     })
 
-    await test.step("a foreign record is 404 NOT_FOUND with no foreign identifier", () => {
+    await test.step("a foreign record is 404 NOT_FOUND with the exact envelope and no foreign data", () => {
       expect(foreign.status, "foreign record status").toBe(404)
       expect(errorCodeOf(foreign.json), "foreign record error code").toBe("NOT_FOUND")
+      // The key set is exact, so an added `detail` carrying seeded values fails.
+      expect(foreignErrorKeys, "foreign refusal envelope keys").toEqual(ERROR_ENVELOPE_KEYS)
       // Assert the count, not the list: a failure must never print an
       // identifier from the other organisation.
       expect(leaked.length, "foreign identifiers found in the refusal body").toBe(0)
+      expect(
+        Object.prototype.hasOwnProperty.call(foreignError ?? {}, "content_tokens"),
+        "foreign refusal carries a token count field",
+      ).toBe(false)
+      expect(
+        containsNumber(foreign.json, betaContentTokens),
+        "foreign refusal carries the seeded token count",
+      ).toBe(false)
     })
 
     await test.step("a refresh keeps the organisation", () => {

@@ -1,7 +1,7 @@
 import test, { after } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -13,16 +13,27 @@ import {
   composeEnvironment,
   databaseIsStillStarting,
   discardFrozenAuthMarker,
+  discardRedisOwnerMarker,
   isAuthServerCommandLine,
   parseDsnHost,
   processStartTime,
+  readRedisOwnerMarker,
   redact,
+  redisOwnerMarkerPath,
+  redisOwnerStillRunning,
   resolveRedisPort,
   resumeFrozenAuth,
   resumeFrozenAuthForShutdown,
   stopChildRecords,
+  waitForProcessGone,
+  writeRedisOwnerMarker,
 } from "./real-stack.mjs"
-import { composeInvocationPrefix } from "./real-stack-compose.mjs"
+import { readStateFile, stateFilePath, writeState } from "./real-stack-state.mjs"
+import {
+  composeInvocationPrefix,
+  redisOwnershipRefusal,
+  startComposeService,
+} from "./real-stack-compose.mjs"
 
 const scratch = mkdtempSync(join(tmpdir(), "ibex-real-stack-unit-"))
 after(() => rmSync(scratch, { recursive: true, force: true }))
@@ -117,6 +128,71 @@ test("claimStateDir does not adopt a directory with a foreign marker value", () 
   mkdirSync(target, { recursive: true })
   writeFileSync(join(target, STATE_DIR_MARKER), "someone-else\n")
   assert.equal(claimStateDir(target).owned, false)
+})
+
+function stateTenant(directory, key) {
+  return {
+    key,
+    name: `Tenant ${key}`,
+    slug: `tenant-${key}`,
+    orgId: `org-${key}`,
+    userId: `user-${key}`,
+    agentId: `agent-${key}`,
+    agentName: `Agent ${key}`,
+    agentSlug: `agent-${key}`,
+    memoryId: `memory-${key}`,
+    sessionId: `session-${key}`,
+    sessionExternalId: `external-${key}`,
+    patFile: join(directory, `${key}.pat`),
+  }
+}
+
+test("writeState publishes the run id, ports, orgs and 0600 PAT paths", () => {
+  const directory = mkdtempSync(join(scratch, "state-dev-"))
+  const file = stateFilePath(directory)
+  writeState(file, {
+    runId: "run-dev",
+    baseURL: "https://127.0.0.1:3284",
+    apiOrigin: "https://127.0.0.1:8010",
+    profile: "development",
+    authPid: null,
+    tenants: [stateTenant(directory, "alpha")],
+  })
+  const state = readStateFile(directory)
+  assert.equal(state.runId, "run-dev")
+  assert.equal(state.baseURL, "https://127.0.0.1:3284")
+  assert.equal(state.apiOrigin, "https://127.0.0.1:8010")
+  assert.equal(state.tenants[0].orgId, "org-alpha")
+  assert.equal(state.tenants[0].patFile, join(directory, "alpha.pat"))
+  // The PAT file path is published; the token itself is never copied here.
+  assert.equal(JSON.stringify(state).includes("ibex_pat_"), false)
+  // The development profile publishes none of the nondev-only fields.
+  assert.equal("profile" in state, false)
+  assert.equal("launcherPid" in state, false)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+})
+
+test("writeState adds the launcher ownership fields for the nondev profile", () => {
+  const directory = mkdtempSync(join(scratch, "state-nondev-"))
+  writeState(stateFilePath(directory), {
+    runId: "run-nondev",
+    baseURL: "https://127.0.0.1:3284",
+    apiOrigin: "https://127.0.0.1:8010",
+    profile: "nondev",
+    authPid: 4242,
+    tenants: [],
+  })
+  const state = readStateFile(directory)
+  assert.equal(state.profile, "nondev")
+  assert.equal(state.environment, "staging")
+  assert.equal(state.authPid, 4242)
+  assert.equal(state.launcherPid, process.pid)
+})
+
+test("readStateFile refuses a missing state file and a missing directory", () => {
+  const directory = mkdtempSync(join(scratch, "state-absent-"))
+  assert.throws(() => readStateFile(directory), /did not publish/)
+  assert.throws(() => readStateFile(undefined), /IBEX_REAL_STATE_DIR is not set/)
 })
 
 test("databaseIsStillStarting recognises a not-ready connection", () => {
@@ -347,16 +423,49 @@ async function spawnGroupWithFrozenMember() {
   return { group, pid }
 }
 
-test("teardown removes a frozen Auth after the group leader has exited", async () => {
+test("resumeFrozenAuthForShutdown leaves a marker owned by another live launcher", async () => {
+  const child = spawnFrozenAuth()
+  const otherLauncher = spawn("sleep", ["30"], { stdio: "ignore" })
+  const base = join(scratch, "shutdown-live-launcher")
+  mkdirSync(base, { recursive: true })
+  const marker = authFreezeMarkerPath(base)
+  try {
+    await waitForStopped(child.pid)
+    writeFileSync(
+      marker,
+      freezeMarker(child.pid, {
+        stateDir: scratch,
+        launcherPid: otherLauncher.pid,
+        launcherStartTime: processStartTime(otherLauncher.pid),
+      }),
+    )
+    const output = captureLog(() => {
+      assert.equal(resumeFrozenAuthForShutdown(scratch, base), null)
+    })
+    assert.match(output, /which is still running/)
+    assert.equal(existsSync(marker), true)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.equal(processState(child.pid), "T", "the other launcher's Auth stayed frozen")
+  } finally {
+    killQuietly(child.pid, "SIGCONT")
+    killQuietly(child.pid, "SIGKILL")
+    killQuietly(otherLauncher.pid, "SIGKILL")
+    rmSync(marker, { force: true })
+  }
+})
+
+test("teardown SIGKILLs a suspended Auth after the group leader has exited", async () => {
   const { group, pid } = await spawnGroupWithFrozenMember()
   const base = join(scratch, "teardown")
   const stateDirectory = join(base, "state")
   mkdirSync(stateDirectory, { recursive: true })
   const marker = authFreezeMarkerPath(base)
+  const memberStartTime = processStartTime(pid)
+  const groupStartTime = processStartTime(group.pid)
   try {
     writeFileSync(
       marker,
-      `${JSON.stringify({ pid, startTime: processStartTime(pid), stateDir: stateDirectory })}\n`,
+      `${JSON.stringify({ pid, startTime: memberStartTime, stateDir: stateDirectory })}\n`,
     )
     // Emulate `go run` exiting first: the stopped Auth is left in the group.
     process.kill(group.pid, "SIGKILL")
@@ -373,11 +482,19 @@ test("teardown removes a frozen Auth after the group leader has exited", async (
     // delete the marker only once the recorded pid is gone.
     const frozen = resumeFrozenAuthForShutdown(stateDirectory, base)
     assert.equal(frozen?.pid, pid)
-    await stopChildRecords([{ child: group }])
+    // Suspend it again: SIGTERM must not be able to end it, so only the final
+    // SIGKILL can remove the member.
+    process.kill(pid, "SIGSTOP")
+    await waitForStopped(pid)
+    await stopChildRecords([{ child: group, startTime: groupStartTime }])
     const removed = await clearFrozenAuthAfterStop(frozen, stateDirectory, base, 8_000)
 
     assert.equal(removed, true, "the marker was removed")
-    assert.equal(processStartTime(pid), null, "the frozen Auth pid is gone")
+    assert.equal(
+      await waitForProcessGone(pid, memberStartTime, 8_000),
+      true,
+      "the frozen Auth pid was reaped after SIGKILL",
+    )
     assert.equal(existsSync(marker), false)
   } finally {
     killQuietly(pid, "SIGCONT")
@@ -403,6 +520,124 @@ test("resolveRedisPort pins one value for Compose and both clients", () => {
   assert.equal(resolveRedisPort({ REDIS_PORT: "6400" }), 6400)
   assert.throws(() => resolveRedisPort({ REDIS_PORT: "nope" }), /REDIS_PORT/)
   assert.equal(composeEnvironment({ REDIS_PORT: "6400" }, 6400).REDIS_PORT, "6400")
+})
+
+test("composeEnvironment leaves an unused invalid REDIS_PORT untouched", () => {
+  // The development profile passes no port, so an invalid value is never
+  // validated. The nondev path resolves it explicitly and still rejects it.
+  assert.equal(composeEnvironment({ REDIS_PORT: "not-a-port" }).REDIS_PORT, "not-a-port")
+  assert.throws(() => resolveRedisPort({ REDIS_PORT: "not-a-port" }), /REDIS_PORT/)
+})
+
+test("startComposeService does not stop a service that was already running", () => {
+  const calls = []
+  const run = (_program, args) => {
+    calls.push(args.join(" "))
+    if (args.includes("up")) throw new Error("up failed")
+  }
+  assert.throws(() =>
+    startComposeService({
+      compose: { program: "compose", prefix: [] },
+      service: "postgres",
+      run,
+      cwd: scratch,
+      env: {},
+      label: "up",
+      timeout: 1,
+      alreadyRunning: true,
+    }),
+  )
+  assert.equal(
+    calls.some((call) => call.includes("stop")),
+    false,
+    "a service this run did not start was left alone",
+  )
+})
+
+test("startComposeService stops only the service this run started", () => {
+  const calls = []
+  const run = (_program, args) => {
+    calls.push(args.join(" "))
+    if (args.includes("up")) throw new Error("up failed")
+  }
+  assert.throws(() =>
+    startComposeService({
+      compose: { program: "compose", prefix: [] },
+      service: "postgres",
+      run,
+      cwd: scratch,
+      env: {},
+      label: "up",
+      timeout: 1,
+      alreadyRunning: false,
+    }),
+  )
+  assert.equal(
+    calls.some((call) => call.includes("stop postgres")),
+    true,
+    "a service this run started is cleaned up",
+  )
+})
+
+test("redis owner marker refuses a container owned by a live launcher", () => {
+  const markerPath = redisOwnerMarkerPath(scratch)
+  try {
+    writeRedisOwnerMarker({
+      markerPath,
+      stateDir: join(scratch, "run-a"),
+      project: "ibex-real-e2e",
+      pid: process.pid,
+    })
+    const marker = readRedisOwnerMarker(markerPath)
+    assert.equal(redisOwnerStillRunning(marker), true)
+    assert.match(redisOwnershipRefusal(marker, process.pid + 1), /still running/)
+    assert.equal(redisOwnershipRefusal(marker, process.pid), null)
+    assert.equal(
+      discardRedisOwnerMarker({
+        markerPath,
+        stateDir: join(scratch, "run-b"),
+        pid: process.pid + 1,
+      }),
+      false,
+      "another launcher's marker is left in place",
+    )
+    assert.equal(existsSync(markerPath), true)
+    assert.equal(
+      discardRedisOwnerMarker({ markerPath, stateDir: join(scratch, "run-a"), pid: process.pid }),
+      true,
+    )
+  } finally {
+    rmSync(markerPath, { force: true })
+  }
+
+  const deadPath = redisOwnerMarkerPath(join(scratch, "dead"))
+  mkdirSync(join(scratch, "dead"), { recursive: true })
+  try {
+    writeRedisOwnerMarker({
+      markerPath: deadPath,
+      stateDir: join(scratch, "run-dead"),
+      project: "ibex-real-e2e",
+      pid: 2147483647,
+    })
+    assert.equal(redisOwnershipRefusal(readRedisOwnerMarker(deadPath), process.pid), null)
+  } finally {
+    rmSync(deadPath, { force: true })
+  }
+})
+
+test("stopChildRecords does not signal a pid recycled by another process", async () => {
+  const child = spawn("sleep", ["30"], { stdio: "ignore" })
+  const startTime = processStartTime(child.pid)
+  try {
+    const record = {
+      child: { pid: child.pid, exitCode: 0, signalCode: null },
+      startTime: String(Number(startTime) + 1),
+    }
+    await stopChildRecords([record])
+    assert.equal(processStartTime(child.pid), startTime, "the live unrelated process was not signalled")
+  } finally {
+    killQuietly(child.pid, "SIGKILL")
+  }
 })
 
 test("redact strips a 64-hex secret and leaves shorter and longer runs alone", () => {

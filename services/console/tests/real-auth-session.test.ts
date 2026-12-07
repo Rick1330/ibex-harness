@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
-import { cookieFlags } from "../e2e/real-auth-session"
+import { cookieFlags, recordScenario, writeEvidence } from "../e2e/real-auth-session"
 
 /**
  * `cookieFlags` must read complete attribute names, never substrings. A cookie
@@ -30,6 +33,97 @@ describe("cookieFlags", () => {
       secure: true,
       sameSite: "strict",
       path: "/",
+    })
+  })
+})
+
+/**
+ * Evidence is one file per state directory but one run id per launcher
+ * invocation. A worker restart in the same run must keep the scenarios it
+ * already recorded, while a new launcher that reuses the state directory must
+ * drop the previous run's scenarios. The reuse case is the regression: the id
+ * comes from `state.json`, never from the directory name.
+ */
+describe("evidence run scoping", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ibex-real-evidence-"))
+  const file = join(dir, "evidence.json")
+  const stateFile = join(dir, "state.json")
+  const previousStateDir = process.env.IBEX_REAL_STATE_DIR
+  const previousEvidenceFile = process.env.IBEX_REAL_EVIDENCE_FILE
+
+  function publishRunId(runId: string): void {
+    writeFileSync(stateFile, JSON.stringify({ runId }))
+  }
+
+  beforeEach(() => {
+    process.env.IBEX_REAL_STATE_DIR = dir
+    process.env.IBEX_REAL_EVIDENCE_FILE = file
+  })
+
+  afterEach(() => {
+    rmSync(file, { force: true })
+    rmSync(stateFile, { force: true })
+    if (previousStateDir === undefined) delete process.env.IBEX_REAL_STATE_DIR
+    else process.env.IBEX_REAL_STATE_DIR = previousStateDir
+    if (previousEvidenceFile === undefined) delete process.env.IBEX_REAL_EVIDENCE_FILE
+    else process.env.IBEX_REAL_EVIDENCE_FILE = previousEvidenceFile
+  })
+
+  it("drops an earlier run's scenario and keeps the current run's scenario", () => {
+    // The same state-directory path, as when a caller reuses
+    // `IBEX_REAL_STATE_DIR` or `--state-dir` between runs.
+    publishRunId("run-one")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        runId: "run-one",
+        scenarios: {
+          stale: { runId: "run-one", value: "must not survive" },
+          kept: { runId: "run-two", value: "same run" },
+        },
+      }),
+    )
+    // A new launcher reusing the directory mints a new id and overwrites it.
+    publishRunId("run-two")
+    writeEvidence()
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      runId: string
+      scenarios: Record<string, { runId: string; value: string }>
+    }
+    expect(data.runId).toBe("run-two")
+    expect(data.scenarios.stale).toBeUndefined()
+    expect(data.scenarios.kept.value).toBe("same run")
+  })
+
+  it("keeps a scenario when a worker restart rereads the same run id", () => {
+    publishRunId("run-two")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        runId: "run-two",
+        scenarios: {
+          earlier_worker: { runId: "run-two", value: "kept" },
+        },
+      }),
+    )
+    writeEvidence()
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      runId: string
+      scenarios: Record<string, { runId: string; value: string }>
+    }
+    expect(data.runId).toBe("run-two")
+    expect(data.scenarios.earlier_worker.value).toBe("kept")
+  })
+
+  it("writes a scenario immediately with the launcher's run id", () => {
+    publishRunId("run-immediate")
+    recordScenario("immediate_evidence", { observed: true })
+    const data = JSON.parse(readFileSync(file, "utf8")) as {
+      scenarios: Record<string, { runId: string; observed: boolean }>
+    }
+    expect(data.scenarios.immediate_evidence).toEqual({
+      runId: "run-immediate",
+      observed: true,
     })
   })
 })

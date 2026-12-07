@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { readFileSync } from "node:fs"
 import { expect, type BrowserContext, type Page } from "@playwright/test"
+
+import { readStateFile } from "./real-stack-state.mjs"
 
 /**
  * Shared plumbing for the real-stack Console journeys.
@@ -41,6 +42,7 @@ export type TenantState = {
 }
 
 export type StackState = {
+  runId: string
   baseURL: string
   tenants: TenantState[]
   services: Record<string, string>
@@ -48,15 +50,7 @@ export type StackState = {
 }
 
 export function readStackState(): StackState {
-  const directory = process.env.IBEX_REAL_STATE_DIR
-  if (!directory) {
-    throw new Error("IBEX_REAL_STATE_DIR is not set; run via e2e/playwright.real.config.ts")
-  }
-  const path = join(directory, "state.json")
-  if (!existsSync(path)) {
-    throw new Error(`the real stack did not publish ${path}; the launcher failed before readiness`)
-  }
-  return JSON.parse(readFileSync(path, "utf8")) as StackState
+  return readStateFile(process.env.IBEX_REAL_STATE_DIR) as StackState
 }
 
 export function readPat(tenant: TenantState): string {

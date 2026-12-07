@@ -62,8 +62,14 @@ export function resolveRedisPort(environ = process.env) {
   return port
 }
 
-/** The environment every compose invocation must share, with the resolved port pinned. */
-export function composeEnvironment(environ = process.env, redisPort = resolveRedisPort(environ)) {
+/**
+ * The environment every compose invocation must share. The Redis port is
+ * validated and pinned only when a caller supplies one: the development profile
+ * never starts Redis, so an invalid REDIS_PORT must not fail a run that only
+ * uses a reachable PostgreSQL.
+ */
+export function composeEnvironment(environ = process.env, redisPort) {
+  if (redisPort === undefined) return { ...environ }
   return { ...environ, REDIS_PORT: String(redisPort) }
 }
 
@@ -138,7 +144,7 @@ export function frozenAuthMismatch(pid, startTime) {
  * executing owns its own freeze: another launcher must not SIGCONT an Auth that
  * run is deliberately holding stopped.
  */
-function launcherStillRunning(marker) {
+export function launcherStillRunning(marker) {
   if (!Number.isInteger(marker?.launcherPid) || marker.launcherPid <= 0) return false
   if (typeof marker?.launcherStartTime !== "string" || marker.launcherStartTime === "") {
     return false
@@ -233,6 +239,74 @@ export function readOwnedFreezeMarker(stateDirectory, baseDir = tmpdir()) {
   return marker
 }
 
+
+// ---------------------------------------------------------------------------
+// Redis owner marker
+// ---------------------------------------------------------------------------
+
+export const REDIS_OWNER_MARKER_NAME = "ibex-real-stack-redis-owner.json"
+
+/** The Redis owner marker's stable path. `baseDir` is injectable for tests. */
+export function redisOwnerMarkerPath(baseDir = tmpdir()) {
+  return join(baseDir, REDIS_OWNER_MARKER_NAME)
+}
+
+/**
+ * Record the launcher that owns the fixture Redis container. Written before
+ * `compose up -d redis`, so a concurrent or later run can prove who owns the
+ * container before stopping or removing it. The pid alone is not proof: the
+ * recorded `/proc` start time rejects a pid recycled by another process.
+ * Written 0600.
+ */
+export function writeRedisOwnerMarker({ markerPath, stateDir, project, pid = process.pid }) {
+  const marker = {
+    project,
+    stateDir,
+    launcherPid: pid,
+    launcherStartTime: processStartTime(pid),
+    at: new Date().toISOString(),
+  }
+  writeFileSync(markerPath, `${JSON.stringify(marker)}\n`, { mode: 0o600 })
+  chmodSync(markerPath, 0o600)
+  return marker
+}
+
+/** The Redis owner marker, or null when absent. Unreadable content is returned as {}. */
+export function readRedisOwnerMarker(markerPath) {
+  if (!existsSync(markerPath)) return null
+  try {
+    return JSON.parse(readFileSync(markerPath, "utf8"))
+  } catch {
+    return {}
+  }
+}
+
+/** Whether the marker's launcher is still alive, using the same pid + start time guard as Auth. */
+export function redisOwnerStillRunning(marker) {
+  return launcherStillRunning(marker)
+}
+
+/**
+ * Remove the marker only when it still names this run's state directory and
+ * launcher pid. A marker written by another launcher is left for its own run.
+ */
+export function discardRedisOwnerMarker({ markerPath, stateDir, pid = process.pid }) {
+  if (!existsSync(markerPath)) return false
+  let marker
+  try {
+    marker = JSON.parse(readFileSync(markerPath, "utf8"))
+  } catch {
+    rmSync(markerPath, { force: true })
+    return true
+  }
+  if (typeof marker?.stateDir === "string" && resolve(marker.stateDir) !== resolve(stateDir)) {
+    return false
+  }
+  if (Number.isInteger(marker?.launcherPid) && marker.launcherPid !== pid) return false
+  rmSync(markerPath, { force: true })
+  return true
+}
+
 /** True once `pid` is gone or a different process has taken the pid. */
 export async function waitForProcessGone(pid, startTime, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs
@@ -252,6 +326,20 @@ export async function waitForProcessGone(pid, startTime, timeoutMs = 5_000) {
 export function resumeFrozenAuthForShutdown(stateDirectory, baseDir = tmpdir()) {
   const frozen = readOwnedFreezeMarker(stateDirectory, baseDir)
   if (!frozen) return null
+  // A marker can name this state directory while belonging to another, still
+  // running launcher (a reused --state-dir). Resuming that Auth would break the
+  // other run's deliberate freeze, so leave it alone.
+  if (
+    Number.isInteger(frozen.launcherPid) &&
+    frozen.launcherPid !== process.pid &&
+    launcherStillRunning(frozen)
+  ) {
+    log(
+      `teardown: freeze marker belongs to launcher pid ${frozen.launcherPid}, which is still running; ` +
+        "nothing signalled",
+    )
+    return null
+  }
   if (frozenAuthMismatch(frozen.pid, frozen.startTime) !== null) return null
   try {
     process.kill(frozen.pid, "SIGCONT")
