@@ -84,15 +84,18 @@ export function authFreezeMarkerPath(baseDir = tmpdir()) {
   return join(baseDir, AUTH_FREEZE_MARKER_NAME)
 }
 
+export const PROC_ROOT = "/proc"
+
 // Field 22 of /proc/<pid>/stat: the process start time in clock ticks. Comparing
 // it rules out a pid recycled by an unrelated process between the freeze and the
 // resume. `comm` can contain spaces and parentheses, so split only after the last
 // `)`: the fields that follow begin at field 3, which makes field 22 index 19.
-// Returns null when the process is gone or /proc is unreadable.
-export function processStartTime(pid) {
+// Returns null when the process is gone or /proc is unreadable. `procRoot` is
+// injectable so a proof can point this at a missing path.
+export function processStartTime(pid, procRoot = PROC_ROOT) {
   let stat
   try {
-    stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    stat = readFileSync(`${procRoot}/${pid}/stat`, "utf8")
   } catch {
     return null
   }
@@ -100,6 +103,44 @@ export function processStartTime(pid) {
   if (close < 0) return null
   const fields = stat.slice(close + 2).trim().split(/\s+/)
   return fields[19] ?? null
+}
+
+/** Whether this host exposes a readable /proc, i.e. the start-time check exists. */
+export function procStartTimeAvailable(procRoot = PROC_ROOT) {
+  try {
+    readFileSync(`${procRoot}/self/stat`, "utf8")
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The identity of a process for ownership checks, and how strong that identity
+ * is. Where /proc exists (Linux, WSL) `startTime` is field 22 of
+ * /proc/<pid>/stat and the strict start-time check applies: a pid the kernel
+ * recycled carries a different start time and is rejected. Where /proc does not
+ * exist (macOS, the BSDs, Windows) the start time is unavailable, so this returns
+ * `startTime: null` with `pidOnly: true`: ownership falls back to pid liveness
+ * (`process.kill(pid, 0)` in `pidIsAlive`). That guarantee is weaker, because a
+ * recycled pid keeps the marker's shape and reads as the same process; the
+ * stricter check applies automatically on any host that has /proc.
+ */
+export function processIdentity(pid, procRoot = PROC_ROOT) {
+  const startTime = processStartTime(pid, procRoot)
+  if (startTime !== null) return { startTime, pidOnly: false }
+  return { startTime: null, pidOnly: !procStartTimeAvailable(procRoot) }
+}
+
+/** Whether a pid exists, working without /proc. EPERM means it exists but is not ours. */
+export function pidIsAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === "EPERM"
+  }
 }
 
 /**
@@ -153,9 +194,16 @@ export function frozenAuthMismatch(pid, startTime) {
  * Whether the launcher that wrote the marker is still alive. A run that is still
  * executing owns its own freeze: another launcher must not SIGCONT an Auth that
  * run is deliberately holding stopped.
+ *
+ * A marker carrying a start time gets the strict check. A marker with
+ * `launcherStartTime: null` was written on a host without /proc (macOS, the
+ * BSDs, Windows); there the guarantee is pid-only and weaker, so pid liveness
+ * decides and a recycled pid reads as the same launcher. Refusing on that false
+ * positive is safe: the directory is simply not adopted.
  */
 export function launcherStillRunning(marker) {
   if (!Number.isInteger(marker?.launcherPid) || marker.launcherPid <= 0) return false
+  if (marker?.launcherStartTime === null) return pidIsAlive(marker.launcherPid)
   if (!isNumericStartTime(marker?.launcherStartTime)) return false
   return processStartTime(marker.launcherPid) === marker.launcherStartTime
 }
