@@ -10,16 +10,130 @@
  * Nothing here holds a secret: the PAT is published as the 0600 file path the
  * bootstrap wrote, never as the token itself.
  */
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { NONDEV_ENVIRONMENT, processStartTime } from "./real-stack-nondev.mjs"
+import { NONDEV_ENVIRONMENT, launcherStillRunning, processStartTime } from "./real-stack-nondev.mjs"
 
 export const STATE_FILE_NAME = "state.json"
+export const LAUNCHER_MARKER_NAME = "launcher.json"
 
 /** Absolute path of the state file inside a fixture state directory. */
 export function stateFilePath(directory) {
   return join(directory, STATE_FILE_NAME)
+}
+
+/** Absolute path of the nondev launcher claim inside a fixture state directory. */
+export function launcherMarkerPath(directory) {
+  return join(directory, LAUNCHER_MARKER_NAME)
+}
+
+function launcherMarker(runId, profile, launcherStartTime) {
+  return {
+    runId,
+    profile,
+    launcherPid: process.pid,
+    launcherStartTime,
+    at: new Date().toISOString(),
+  }
+}
+
+function isValidLauncherMarker(marker) {
+  return (
+    marker !== null &&
+    typeof marker === "object" &&
+    !Array.isArray(marker) &&
+    Number.isInteger(marker.launcherPid) &&
+    marker.launcherPid > 0 &&
+    typeof marker.launcherStartTime === "string" &&
+    marker.launcherStartTime !== ""
+  )
+}
+
+/**
+ * Claim a state directory for this launcher before any per-run secret is
+ * written. The create is exclusive, and an existing marker is ownership held by
+ * someone else until its pid + start time prove that launcher is gone: the same
+ * guard the Auth freeze marker uses. Without this, a second nondev launcher
+ * sharing `--state-dir` would overwrite the live run's lifecycle token.
+ */
+export function claimLauncherMarker(directory, { runId, profile }) {
+  const path = launcherMarkerPath(directory)
+  const launcherStartTime = processStartTime(process.pid)
+  if (typeof launcherStartTime !== "string" || launcherStartTime === "") {
+    return {
+      claimed: false,
+      refusal:
+        `cannot read the /proc start time for pid ${process.pid}; ownership of ${directory} ` +
+        "cannot be proven, so the state directory is not adopted.",
+    }
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeFileSync(path, `${JSON.stringify(launcherMarker(runId, profile, launcherStartTime))}\n`, {
+        mode: 0o600,
+        flag: "wx",
+      })
+      chmodSync(path, 0o600)
+      return { claimed: true }
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error
+      let existing
+      try {
+        existing = JSON.parse(readFileSync(path, "utf8"))
+      } catch {
+        return {
+          claimed: false,
+          refusal:
+            `state directory ${directory} has an unreadable ${path}; its launcher cannot be proven gone, ` +
+            "so it is not adopted. Remove it or choose another --state-dir.",
+        }
+      }
+      if (!isValidLauncherMarker(existing)) {
+        return {
+          claimed: false,
+          refusal:
+            `state directory ${directory} has an invalid ${path}; its launcher cannot be proven gone, ` +
+            "so it is not adopted. Remove it or choose another --state-dir.",
+        }
+      }
+      if (
+        existing.launcherPid === process.pid &&
+        existing.launcherStartTime === launcherStartTime
+      ) {
+        return { claimed: true }
+      }
+      if (launcherStillRunning(existing)) {
+        return {
+          claimed: false,
+          refusal:
+            `state directory ${directory} is owned by launcher pid ${existing.launcherPid}, ` +
+            "which is still running; refusing to adopt it. Wait for that run to finish, or " +
+            "choose another --state-dir.",
+        }
+      }
+      rmSync(path, { force: true })
+    }
+  }
+  return {
+    claimed: false,
+    refusal: `could not claim ${path} for this launcher; refusing to adopt the state directory`,
+  }
+}
+
+/** Remove the launcher claim only when it still names this process and start time. */
+export function discardLauncherMarker(directory, { pid = process.pid, startTime = processStartTime(pid) } = {}) {
+  const path = launcherMarkerPath(directory)
+  if (!existsSync(path)) return false
+  let marker
+  try {
+    marker = JSON.parse(readFileSync(path, "utf8"))
+  } catch {
+    return false
+  }
+  if (marker?.launcherPid !== pid || marker?.launcherStartTime !== startTime) return false
+  rmSync(path, { force: true })
+  return true
 }
 
 // Fields the journeys consume from each provisioned tenant.

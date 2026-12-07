@@ -88,8 +88,8 @@ import {
 } from "./real-stack-nondev.mjs"
 import {
   assertRedisLoopback,
-  composeServiceContainerId,
   composeServiceIsAlreadyRunning,
+  lookupComposeServiceContainer,
   resolveComposeInvocation,
   startComposeService,
   startFixtureRedis,
@@ -98,7 +98,12 @@ import {
   writeRedisLoopbackOverride,
 } from "./real-stack-compose.mjs"
 import { stopChildRecords } from "./real-stack-process.mjs"
-import { stateFilePath, writeState } from "./real-stack-state.mjs"
+import {
+  claimLauncherMarker,
+  discardLauncherMarker,
+  stateFilePath,
+  writeState,
+} from "./real-stack-state.mjs"
 import { bootstrapTenant, buildTenants, seedTenants } from "./real-stack-tenants.mjs"
 
 // Re-exported so the unit test and the freeze proofs keep one import surface.
@@ -107,12 +112,12 @@ export {
   authFreezeMarkerPath,
   clearFrozenAuthAfterStop,
   composeEnvironment,
-  composeServiceContainerId,
   composeServiceIsAlreadyRunning,
   discardFrozenAuthMarker,
   discardRedisOwnerMarker,
   frozenAuthMismatch,
   isAuthServerCommandLine,
+  lookupComposeServiceContainer,
   processStartTime,
   readOwnedFreezeMarker,
   readRedisOwnerMarker,
@@ -869,6 +874,7 @@ async function shutdown(code = 0) {
     })
     log(`teardown: PostgreSQL service ${stopped ? "stopped" : "did not stop cleanly"}`)
   }
+  if (profile === "nondev") discardLauncherMarker(stateDir)
   if (code === 0 && ownsStateDir) {
     try {
       rmSync(stateDir, { recursive: true, force: true })
@@ -888,6 +894,14 @@ async function shutdown(code = 0) {
 async function main() {
   profile = resolveProfile()
   prepareStateDir()
+  if (profile === "nondev") {
+    // Claim the state directory before any per-run secret is written. A second
+    // nondev launcher sharing --state-dir must not overwrite a live run's
+    // lifecycle token; the claim uses the same pid + start-time guard as the
+    // Auth freeze marker.
+    const claim = claimLauncherMarker(stateDir, { runId, profile })
+    if (!claim.claimed) fail(claim.refusal)
+  }
   resumeFrozenAuthOnStartup()
   ensureGeneratedProtos()
   const ownerDsn = await resolveOwnerDsn()
