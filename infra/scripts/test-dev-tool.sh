@@ -368,10 +368,18 @@ if dir="$(dev_tool v1 bootstrap-dir)"; then
 else
   fail 'default: v1 bootstrap-dir refused an unset override'
 fi
-if expect_mode "$DEFAULT_DIR"; then
-  pass 'default: the profile default directory is created 0700'
+# Inspection plans the directory and only a start creates it, after its render
+# check. Both halves are asserted: a command that created it here would build it
+# before the check that is supposed to gate creation.
+if [[ ! -e "$DEFAULT_DIR" ]]; then
+  pass 'default: inspection plans the profile default without creating it'
 else
-  fail "default: the profile default is not 0700 ($("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null))"
+  fail 'default: v1 bootstrap-dir created the profile default'
+fi
+if dev_tool v1 up --no-build >/dev/null 2>&1 && expect_mode "$DEFAULT_DIR"; then
+  pass 'default: a start creates the profile default 0700'
+else
+  fail "default: a start did not create the profile default 0700 ($("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null))"
 fi
 if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$DEFAULT_DIR" ]]; then
   pass 'default: the rendered bind source equals the resolved value'
@@ -396,10 +404,10 @@ if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
 else
   fail "default symlink: resolved '${dir:-}', expected $DEFAULT_DIR"
 fi
-if expect_mode "$DEFAULT_DIR"; then
-  pass 'default symlink: the directory is created 0700 through the symlinked path'
+if dev_tool v1 up --no-build >/dev/null 2>&1 && expect_mode "$DEFAULT_DIR"; then
+  pass 'default symlink: a start creates the directory 0700 through the symlinked path'
 else
-  fail 'default symlink: the directory is not 0700'
+  fail 'default symlink: a start did not create the directory 0700'
 fi
 if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$DEFAULT_DIR" ]]; then
   pass 'default symlink: the rendered bind source keeps the symlinked path'
@@ -440,10 +448,20 @@ fi
 new_case default-existing-mode
 mkdir -p "$DEFAULT_DIR"
 chmod 0755 "$DEFAULT_DIR"
-if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]] && expect_mode "$DEFAULT_DIR"; then
-  pass 'default: an existing directory with another mode is tightened to 0700, not refused'
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
+  pass 'default mode: inspection resolves an existing directory with another mode'
 else
-  fail "default mode: resolved '${dir:-}' with mode $("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null)"
+  fail "default mode: inspection resolved '${dir:-}', expected $DEFAULT_DIR"
+fi
+if [[ "$("$REAL_STAT" -c %a -- "$DEFAULT_DIR")" == "755" ]]; then
+  pass 'default mode: inspection did not change the existing mode'
+else
+  fail "default mode: inspection changed the mode ($("$REAL_STAT" -c %a -- "$DEFAULT_DIR"))"
+fi
+if dev_tool v1 up --no-build >/dev/null 2>&1 && expect_mode "$DEFAULT_DIR"; then
+  pass 'default: a start tightens an existing directory with another mode to 0700, not refused'
+else
+  fail "default mode: a start did not tighten the directory ($("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null))"
 fi
 
 # A symlink at the default leaf is refused before anything is created or
@@ -486,10 +504,10 @@ if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$private_env" ]]; then
 else
   fail "env file: resolved '${dir:-}', expected $private_env"
 fi
-if expect_mode "$private_env"; then
-  pass 'env file: the env-file directory is created 0700'
+if dev_tool v1 up --no-build >/dev/null 2>&1 && expect_mode "$private_env"; then
+  pass 'env file: a start creates the env-file directory 0700'
 else
-  fail 'env file: the env-file directory is not 0700'
+  fail 'env file: a start did not create the env-file directory 0700'
 fi
 if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$private_env" ]]; then
   pass 'env file: the rendered bind source equals the resolver'
@@ -552,10 +570,10 @@ if dir="$(IBEX_V1_BOOTSTRAP_DIR="$private_state" dev_tool v1 bootstrap-dir)" && 
 else
   fail "override: resolved '${dir:-}', expected $private_state"
 fi
-if expect_mode "$private_state"; then
-  pass 'override: the private directory is created 0700'
+if IBEX_V1_BOOTSTRAP_DIR="$private_state" dev_tool v1 up --no-build >/dev/null 2>&1 && expect_mode "$private_state"; then
+  pass 'override: a start creates the private directory 0700'
 else
-  fail 'override: the private directory is not 0700'
+  fail 'override: a start did not create the private directory 0700'
 fi
 IBEX_V1_BOOTSTRAP_DIR="$private_state"
 if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$private_state" ]]; then
@@ -584,10 +602,11 @@ if dir="$(OMIT_HOME=1 IBEX_V1_BOOTSTRAP_DIR="$private_no_home" dev_tool v1 boots
 else
   fail "override: unset HOME broke the XDG_STATE_HOME override (resolved '${dir:-}', stderr: $(cat "$FAKE/omit-home.err" 2>/dev/null))"
 fi
-if expect_mode "$private_no_home"; then
-  pass 'override: the no-HOME directory is created 0700'
+if OMIT_HOME=1 IBEX_V1_BOOTSTRAP_DIR="$private_no_home" dev_tool v1 up --no-build >/dev/null 2>&1 \
+  && expect_mode "$private_no_home"; then
+  pass 'override: a start creates the no-HOME directory 0700'
 else
-  fail "override: the no-HOME directory is not 0700 ($("$REAL_STAT" -c %a -- "$private_no_home" 2>/dev/null))"
+  fail "override: a start did not create the no-HOME directory 0700 ($("$REAL_STAT" -c %a -- "$private_no_home" 2>/dev/null))"
 fi
 
 # --- refusals ---------------------------------------------------------------
@@ -859,6 +878,10 @@ if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$FAKE/tmp/rootful-boot" ]
 else
   fail "rootful: resolved '${dir:-}'"
 fi
+# Inspection creates nothing now, so the operator's own 0700 directory is staged
+# here before the one-time PAT is placed in it.
+mkdir -p "$FAKE/tmp/rootful-boot"
+chmod 0700 "$FAKE/tmp/rootful-boot"
 printf 'rootful-token\n' >"$FAKE/tmp/rootful-boot/bootstrap.pat"
 chmod 0600 "$FAKE/tmp/rootful-boot/bootstrap.pat"
 : >"$FAKE/argv.log"
@@ -1011,6 +1034,142 @@ if IBEX_V1_BOOTSTRAP_DIR="$render_override" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up 
   fi
 else
   fail 'matching render: v1 up refused a render that matched'
+fi
+
+# --- a start's build step must not create anything -------------------------
+#
+# `v1 up` runs `v1 build` first. `build` took the non-start branch of
+# compose_with_mode, which resolved - and therefore created or tightened - the
+# bootstrap directory before `up`'s render check ran: a mismatching render refused
+# only after the directory existed, or after an existing default had already been
+# tightened. Every non-start v1 command now plans and validates without touching
+# the filesystem; only the start's materialise step, after the render comparison,
+# creates or chmods anything.
+new_case up-build-plans-only
+up_build_override="$FAKE/tmp/up-build-boot"
+FAKE_RENDER_SOURCE="$FAKE/tmp/somewhere-else"
+up_build_ok=1
+: >"$FAKE/argv.log"
+if output="$(IBEX_V1_BOOTSTRAP_DIR="$up_build_override" dev_tool v1 up 2>&1)"; then
+  up_build_ok=0
+  fail 'up build: v1 up started although the render disagreed with the resolver'
+elif [[ "$output" != *"refusing to start"* ]]; then
+  up_build_ok=0
+  fail "up build: the refusal message is missing: $output"
+fi
+if ! grep -q ' build$' "$FAKE/argv.log"; then
+  up_build_ok=0
+  fail 'up build: the build step never reached the provider, so the case proves nothing about it'
+fi
+if grep -q ' up -d' "$FAKE/argv.log"; then
+  up_build_ok=0
+  fail 'up build: the provider was asked to start although the render disagreed'
+fi
+if [[ -e "$up_build_override" ]]; then
+  up_build_ok=0
+  fail 'up build: the build step created the absent override before the render check'
+fi
+# The default keeps the legacy create-and-tighten rule, so the same order is
+# proven where a wrong render could also have changed a mode: an existing 0775
+# default must still be 0775 after the refusal.
+unset IBEX_V1_BOOTSTRAP_DIR
+mkdir -p "$DEFAULT_DIR"
+chmod 0775 "$DEFAULT_DIR"
+: >"$FAKE/argv.log"
+if output="$(dev_tool v1 up 2>&1)"; then
+  up_build_ok=0
+  fail 'up build: v1 up started although the render disagreed with the default'
+elif [[ "$output" != *"refusing to start"* ]]; then
+  up_build_ok=0
+  fail "up build: the default refusal message is missing: $output"
+fi
+mode_after="$("$REAL_STAT" -c %a -- "$DEFAULT_DIR")"
+if [[ "$mode_after" != "775" ]]; then
+  up_build_ok=0
+  fail "up build: the build step tightened an existing default before the render check (mode $mode_after, expected 775)"
+fi
+if (( up_build_ok )); then
+  pass 'up build: a mismatching render leaves an absent override absent and an existing default mode unchanged'
+fi
+
+# --- materialise acts only on the planned value ----------------------------
+#
+# v1_bootstrap_dir_materialize re-read the selection itself and let that fresh
+# answer choose the preparation rule for a path the plan had validated under the
+# old one: a value changed between planning and materialising could switch a
+# planned default, whose rule creates and tightens, to the leaf-only override
+# rule. materialize now takes the planned value as its only input and never
+# consults the environment or the env file again, so the rule is the one the plan
+# validated and a second value is never created.
+materialise_probe() {
+  local plan_value="$1" second="$2"
+  # shellcheck disable=SC2016 # the single-quoted program expands in the child bash
+  ( cd "$FAKE/tmp" && env "HOME=$FAKE/home" "XDG_STATE_HOME=$FAKE/state" \
+      "XDG_RUNTIME_DIR=$FAKE/run" "TMPDIR=$FAKE/tmp" \
+      "V1_BOOTSTRAP_LIB_ROOT=$FAKE/repo" "V1_BOOTSTRAP_ENV_FILE=$FAKE/tmp/absent.env" \
+      bash -c '
+        set -uo pipefail
+        source "$1"
+        export IBEX_V1_BOOTSTRAP_DIR="$2"
+        if planned="$(v1_bootstrap_dir_plan)"; then
+          printf "PLANNED=%s\n" "$planned"
+        else
+          printf "PLAN_FAILED\n"
+          exit 0
+        fi
+        export IBEX_V1_BOOTSTRAP_DIR="$3"
+        if resolved="$(v1_bootstrap_dir_materialize "$planned")"; then
+          printf "MATERIALIZED=%s\n" "$resolved"
+        else
+          printf "REFUSED\n"
+        fi
+      ' _ "$FAKE/repo/infra/scripts/lib/v1-bootstrap-dir.sh" "$plan_value" "$second" )
+}
+new_case materialise-planned
+materialise_ok=1
+# (a) the regression: the profile default is planned as create-and-tighten (an
+#     empty value selects it), then the variable changes to an invalid value
+#     before materialising. The planned value must still be prepared by the rule
+#     the plan named - tightened to 0700 - and the changed value must not select
+#     the leaf-only override rule, which refuses a non-0700 directory.
+mkdir -p "$DEFAULT_DIR"
+chmod 0775 "$DEFAULT_DIR"
+probe="$(materialise_probe "" "relative/dir")" || true
+if [[ "$probe" != *"PLANNED=$DEFAULT_DIR"* ]]; then
+  materialise_ok=0
+  fail "materialize: the probe did not plan the profile default: $probe"
+fi
+if [[ "$probe" != *"MATERIALIZED=$DEFAULT_DIR"* ]]; then
+  materialise_ok=0
+  fail "materialize: a value changed after planning chose the preparation rule: $probe"
+fi
+if [[ "$("$REAL_STAT" -c %a -- "$DEFAULT_DIR")" != "700" ]]; then
+  materialise_ok=0
+  fail "materialize: the planned default was not tightened to 0700 ($("$REAL_STAT" -c %a -- "$DEFAULT_DIR"))"
+fi
+if [[ -e "$FAKE/tmp/relative" ]]; then
+  materialise_ok=0
+  fail 'materialize: the value set after planning was created instead of the planned one'
+fi
+# (b) the literal requirement: a valid planned override, then an invalid value.
+#     The call must act on the planned path and never create the second value.
+planned_with_parent="$FAKE/tmp/planned-existing"
+mkdir -p "$planned_with_parent"
+probe="$(materialise_probe "$planned_with_parent/leaf" "relative/dir")" || true
+if [[ "$probe" != *"MATERIALIZED=$planned_with_parent/leaf"* ]]; then
+  materialise_ok=0
+  fail "materialize: the call did not act on the planned value: $probe"
+fi
+if ! expect_mode "$planned_with_parent/leaf"; then
+  materialise_ok=0
+  fail "materialize: the planned path is not 0700 after the call ($("$REAL_STAT" -c %a -- "$planned_with_parent/leaf" 2>/dev/null))"
+fi
+if [[ -e "$FAKE/tmp/relative" ]]; then
+  materialise_ok=0
+  fail 'materialize: the value set after planning was created instead of the planned one'
+fi
+if (( materialise_ok )); then
+  pass 'materialize: acts on the planned value after the environment changes, and never on the new one'
 fi
 
 # --- the environment cannot select relaxed mode ---------------------------

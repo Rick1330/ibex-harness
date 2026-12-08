@@ -46,6 +46,13 @@
 # Relaxed preparation is chosen in dev-tool.sh by the teardown path itself, never
 # by an environment variable, so nothing in the invoking environment can start an
 # unvalidated bind source.
+#
+# Preparation is split in two so a start can prove the provider renders the value
+# first: v1_bootstrap_dir_plan validates without touching the filesystem, and
+# v1_bootstrap_dir_materialize acts on the planned value alone. Only a start, and
+# the commands whose purpose is to create (the secret generator and the PAT
+# reader), call materialise; every inspection and every build plans, validates and
+# creates nothing.
 
 : "${V1_BOOTSTRAP_LIB_ROOT:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 : "${V1_BOOTSTRAP_ENV_FILE:=$V1_BOOTSTRAP_LIB_ROOT/infra/compose/v1-single-node/.env}"
@@ -188,23 +195,33 @@ v1_bootstrap_dir_stat_dir() {
   return 0
 }
 
+# v1_bootstrap_dir_check_default_leaf PATH ORIGIN refuses a symbolic link at the
+# profile default's own leaf. `mkdir -p` succeeds on an existing symlink and
+# `chmod` follows it, so a link there turned the 0700 tightening into a chmod of
+# its target: pointed at the checkout root that reproduced 0775 -> 0700, and as
+# root it would have chmod-ed '/'. The check is read-only, so planning and
+# preparing share it: a command that only plans refuses the value a start would.
+v1_bootstrap_dir_check_default_leaf() {
+  local path="$1" origin="$2"
+  if [[ -L "$path" ]]; then
+    v1_bootstrap_dir_reject "the profile default itself is a symbolic link, and it is not operated through" "$path" "$origin"
+    return 1
+  fi
+  return 0
+}
+
 # v1_bootstrap_dir_prepare_default PATH ORIGIN applies the legacy behaviour to the
 # profile default: create it when absent (with any missing parent), then tighten
 # it to 0700. It deliberately skips the canonicality, owner and mode checks that
 # apply to an explicit override: the default lives inside the checkout, and a
 # checkout may be reached through a symlinked ancestor, which stays supported.
 #
-# The leaf itself may not be a symbolic link. `mkdir -p` succeeds on an existing
-# symlink and `chmod` follows it, so a link at the leaf turned the 0700
-# tightening into a chmod of its target: pointed at the checkout root that
-# reproduced 0775 -> 0700, and as root it would have chmod-ed '/'. The test runs
-# before mkdir and chmod, so a refusal leaves the filesystem untouched.
+# The leaf itself may not be a symbolic link (v1_bootstrap_dir_check_default_leaf),
+# and the test runs before mkdir and chmod, so a refusal leaves the filesystem
+# untouched.
 v1_bootstrap_dir_prepare_default() {
   local path="$1" origin="$2"
-  if [[ -L "$path" ]]; then
-    v1_bootstrap_dir_reject "the profile default itself is a symbolic link, and it is not operated through" "$path" "$origin"
-    return 1
-  fi
+  v1_bootstrap_dir_check_default_leaf "$path" "$origin" || return 1
   if ! mkdir -p -- "$path" 2>/dev/null; then
     printf 'IBEX_V1_BOOTSTRAP_DIR=%q (from %s) could not be created\n' "$path" "$origin" >&2
     return 1
@@ -345,31 +362,47 @@ v1_bootstrap_dir_read_effective() {
 
 # v1_bootstrap_dir_plan prints the directory v1_bootstrap_dir_resolve would use,
 # after every validation and before anything is created, tightened or refused for
-# its absence. A caller that must not mutate the filesystem yet (dev-tool proves
-# the provider renders the same source first) plans, proves, then materialises.
+# its absence. It never mutates the filesystem: every command that is not a start
+# plans, and only a start materialises the printed value after its render proof.
 v1_bootstrap_dir_plan() {
   local canonical=""
   v1_bootstrap_dir_read_effective || return 1
   if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
+    # The default is created when materialised, but a symbolic link at its leaf
+    # is refused here as well: the check is read-only, and a command that only
+    # plans must not report a value a start would refuse to prepare.
+    v1_bootstrap_dir_check_default_leaf "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
     printf '%s\n' "$V1_BOOTSTRAP_DIR_VALUE"
     return 0
   fi
   canonical="$(v1_bootstrap_dir_canonical_override "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
   v1_bootstrap_dir_stat_dir "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
+  # An absent override is created leaf-only, so its parent must already be a
+  # directory. Materialise would refuse; validating it here is what makes every
+  # command that only plans refuse the same value instead of reporting it as
+  # usable and leaving the refusal to a later creation step.
+  if [[ ! -e "$canonical" && ! -L "$canonical" && ! -d "$(dirname -- "$canonical")" ]]; then
+    v1_bootstrap_dir_reject "it could not be created with mode 0700 (its parent must already exist; missing parents are not created)" "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN"
+    return 1
+  fi
   printf '%s\n' "$canonical"
 }
 
-# v1_bootstrap_dir_materialize PATH creates or tightens the planned directory and
-# prints it. The checks are not repeated: v1_bootstrap_dir_plan already refused
-# every unusable value, so this only applies the preparation the plan named.
+# v1_bootstrap_dir_materialize PLANNED creates or tightens the directory the plan
+# printed and prints it. PLANNED is the only input: the environment and the env
+# file are not read again, so a value that changes between planning and
+# materialising cannot select a different directory, origin or preparation rule
+# than the one the checks ran against. The rule is derived from PLANNED itself: an
+# override can never resolve to the profile default (v1_bootstrap_dir_canonical_override
+# refuses that path), so equality with the profile default is exactly the default
+# case.
 v1_bootstrap_dir_materialize() {
   local planned="$1"
-  v1_bootstrap_dir_read_effective || return 1
-  if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
-    v1_bootstrap_dir_prepare_default "$planned" "$V1_BOOTSTRAP_DIR_ORIGIN"
+  if [[ "$planned" == "$(v1_bootstrap_dir_profile_default)" ]]; then
+    v1_bootstrap_dir_prepare_default "$planned" "the profile default"
     return
   fi
-  v1_bootstrap_dir_create_override "$planned" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
+  v1_bootstrap_dir_create_override "$planned" "the operator override this command planned" || return 1
   printf '%s\n' "$planned"
 }
 

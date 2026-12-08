@@ -195,8 +195,9 @@ and it never creates or chmods an ancestor. The profile default keeps the previo
 created when absent and tightened to `0700` — so a checkout reached through a symlinked ancestor is not refused; its
 own leaf may not be a symlink, because `chmod` would follow it, so a link there is refused before anything is created
 or tightened.
-`dev-tool.sh` resolves the directory without creating it, renders the bind source, and blocks `up`/`run` unless the
-provider agrees with the resolved value; the directory is created only after the render agrees. The render is always
+`dev-tool.sh` plans and validates the directory without creating it for every command, renders the bind source, and
+blocks `up`/`run` unless the provider agrees with the resolved value; the directory is created only after the render
+agrees, so the `build` a start runs first cannot create or tighten it ahead of that check. The render is always
 performed with the resolved value passed explicitly, including the profile default, so inspection, start and PAT read
 agree for any combination. `gen-v1-secrets.sh` refuses a bootstrap override that is, or lies inside, the secrets or
 certs directory it writes and tightens. `down` and `stop` select a relaxed teardown path in code, and when the
