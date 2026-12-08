@@ -414,6 +414,130 @@ first start, and alert on it increasing *after* the profile reports up.
 claim a measured RPO/RTO SLO, an off-site replica, or that the drill has run in a hosted environment; the drill evidence
 is local and must be repeated per install.
 
+#### Two-tenant C2B observation on a disposable install
+
+`infra/scripts/probes/b2_probe.py` is a standard-library observer for a prepared `v1-single-node` profile. It has no
+lifecycle capability: it does not build, start, stop, restart, tear down, back up, reconcile credentials, infer
+ownership, recover a service, or arbitrate a launcher, and there is no code path for one. Preparation and teardown are
+the operator's. The probe also **mutates** the install (it writes memories and chat runs for both tenants), so run it
+only against a disposable install with disposable volumes: never a shared, developer, staging, or production profile,
+and never an install whose volumes will be reused. One run per install.
+
+The probe takes one JSON file on argv:
+
+- `edge_origin` — the profile edge origin, e.g. `https://localhost:443` (from `make v1-up` / `make v1 url`)
+- `ca_file` — `infra/compose/v1-single-node/secrets/ca.crt`
+- `orgs.a`, `orgs.b` — each `{ "pat_file", "org_id", "agent_id" }`; the PAT is read only from the file
+- `inventory_file` — optional declared image inventory (recorded as `declared`, not observed)
+- `timeout_seconds`, `poll_seconds` — optional request timeout and trace-poll deadline
+
+Credentials are read only from the PAT files. They are never taken from argv, the environment, or a log, and the
+evidence is scrubbed of tokens, cookies, keys, DSNs, and memory content. Before observing any leg the probe verifies
+each credential's organization and agent identity through authenticated reads.
+
+Procedure, from the checkout root, on one disposable install:
+
+```bash
+set -euo pipefail
+STATE="$(mktemp -d "${XDG_STATE_HOME:-$HOME/.local/state}/c2b-probe.XXXXXX")"
+chmod 700 "$STATE"
+COMPOSE_FILE=infra/compose/v1-single-node/compose.yml
+ENV_FILE=infra/compose/v1-single-node/.env
+CA=infra/compose/v1-single-node/secrets/ca.crt
+
+# 1. Generate secrets and start the disposable profile. `v1-up` builds, starts,
+#    and waits for health, then proves the edge with the bootstrap PAT.
+make v1-secrets
+make v1-up
+
+# 2. Capture org A's credential and identity. `v1-bootstrap-pat` prints the PAT
+#    on stdout and its hint on stderr; redirect stdout straight into a 0600 file
+#    so the PAT never lands on a terminal. Then delete the one-time file.
+make v1-bootstrap-pat > "$STATE/a.pat"
+chmod 600 "$STATE/a.pat"
+rm -f infra/compose/v1-single-node/bootstrap/bootstrap.pat
+#    The bootstrap one-shot printed org A's Organization and Agent UUIDs when it
+#    ran. Read them from that service's own logs; they are ids, not credentials.
+docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --no-log-prefix bootstrap
+
+# 3. Bootstrap a second tenant. Run the same one-shot again with the second-org
+#    guard asserted explicitly and a private PAT directory, so org A's credential
+#    is not touched. Create that directory 0700 first.
+#
+#    IBEX_MEMORY_API_TOKEN is cleared for this run on purpose. The installation
+#    has one memory service token, already bound to org A, and
+#    ibex_core.bootstrap_upsert_service_token refuses to bind one token prefix to
+#    a second organization. Org B needs no memory credential for this probe, so
+#    the second run skips that write instead of minting a second one. If this run
+#    still reports prefix_conflict, the empty override did not take effect: stop
+#    and fix it rather than proceeding with a half-created tenant.
+install -d -m 700 "$STATE/org-b-bootstrap"
+IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
+  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  run --rm --no-deps \
+    -e IBEX_MEMORY_API_TOKEN= \
+    -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
+    -e IBEX_BOOTSTRAP_ORG_SLUG=c2b-probe-b \
+    -e IBEX_BOOTSTRAP_ORG_NAME="C2B Probe B" \
+    -e IBEX_BOOTSTRAP_USER_EMAIL=c2b-probe-b@example.invalid \
+    -e IBEX_BOOTSTRAP_USER_NAME="C2B Probe B Owner" \
+    -e IBEX_BOOTSTRAP_AGENT_NAME="C2B Probe B Agent" \
+    -e IBEX_BOOTSTRAP_AGENT_SLUG=c2b-probe-b-agent \
+    -e IBEX_BOOTSTRAP_PAT_NAME="C2B Probe B PAT" \
+    bootstrap
+#    This prints org B's Organization and Agent UUIDs and writes its PAT to
+#    $STATE/org-b-bootstrap/bootstrap.pat. A podman install substitutes
+#    `podman compose` for `docker compose`.
+#
+#    A rootful Docker daemon writes that file as root, so the copy below fails
+#    with EACCES; run it as
+#      sudo install -m 600 -o "$(id -u)" -g "$(id -g)" \
+#        "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
+#    in that case. A rootless runtime writes the file as the operator.
+install -m 600 "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
+
+# 4. Declare the image inventory. The probe records it as declared, with its
+#    sha256 and contents, and does not verify it.
+docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  images --format json > "$STATE/images.json"
+
+# 5. Write the input file 0600. Substitute the four UUIDs noted above and the
+#    edge origin from `make v1 url`.
+umask 077
+cat > "$STATE/input.json" <<JSON
+{
+  "edge_origin": "https://localhost:443",
+  "ca_file": "$PWD/$CA",
+  "orgs": {
+    "a": {"pat_file": "$STATE/a.pat", "org_id": "<org A id>", "agent_id": "<agent A id>"},
+    "b": {"pat_file": "$STATE/b.pat", "org_id": "<org B id>", "agent_id": "<agent B id>"}
+  },
+  "inventory_file": "$STATE/images.json"
+}
+JSON
+
+# 6. Observe. The probe verifies both credentials before any leg, then runs the
+#    write, search, chat, console, skip, and auth legs. Exit 0 means all six
+#    passed; 1 means partial or aborted (read the evidence); 2 is an input error.
+python3 infra/scripts/probes/b2_probe.py "$STATE/input.json"
+```
+
+Evidence is written to `engineering/evidence/c2b/<UTC>-<short-sha>/` as `run.json` and `run.md`. It records observed
+values only: statuses, booleans, counts, ids, ranks, and digests. A `complete` run is observation evidence for one
+disposable install, not a hosted, measured-SLO, or release-acceptance claim.
+
+Teardown is explicit; the probe never stops anything. Stop and **delete** the disposable install when the run is done,
+because its volumes hold probe data:
+
+```bash
+make v1-down
+docker compose -f infra/compose/v1-single-node/compose.yml \
+  --env-file infra/compose/v1-single-node/.env down -v
+rm -rf "$STATE"
+```
+
+Do not reuse the install or its volumes for another run or for any other purpose.
+
 ---
 
 ## 4) Source Control → Artifact → Deployment Flow (High-Level)

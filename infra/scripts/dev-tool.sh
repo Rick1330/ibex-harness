@@ -716,6 +716,22 @@ v1_edge_ca() {
   printf '%s\n' "$ROOT_DIR/infra/compose/v1-single-node/secrets/ca.crt"
 }
 
+# v1_memory_http runs the tracked C2B probe client inside the memory container.
+# It is memory-only by construction: there is no service or file argument, the
+# client's base URL is fixed to the memory loopback address, and the request
+# JSON (including any bearer header) travels on stdin. No credential appears in
+# argv, the container environment, or a log.
+v1_memory_http() {
+  local client="$ROOT_DIR/infra/scripts/probes/b2_memory_client.py"
+  if [[ ! -f "$client" ]]; then
+    echo "missing $client" >&2
+    return 1
+  fi
+  # `python`, not `python3`: the memory image's own healthcheck proves that name
+  # resolves, and the script is version-agnostic standard library.
+  compose_with_mode v1 exec -T memory python -c "$(cat "$client")"
+}
+
 # v1_smoke_http is the one curl call the assertion uses. Keeping it separate
 # lets the self-test replace `curl` with a stub and exercise the parsing and
 # status assertions without a running profile.
@@ -2053,6 +2069,7 @@ case "${1:-help}" in
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
       '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR)' \
       '  v1 bootstrap-bind-source  Print only the bind source Compose renders for the bootstrap mount' \
+      '  v1 memory-http         Run the tracked C2B probe memory client inside the memory container (stdin JSON in, stdout JSON out)' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
       '  db-migrate/down/version/seed  Manage Postgres migrations' \
       '  clickhouse-migrate/down/version  Manage ClickHouse migrations' \
@@ -2146,6 +2163,7 @@ case "${1:-help}" in
       url) v1_url ;;
       secrets) bash "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" ;;
       bootstrap-pat) v1_bootstrap_pat ;;
+      memory-http) v1_memory_http ;;
       bootstrap-dir) v1_bootstrap_dir_plan ;;
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
       migrate) v1_migrate "$@" ;;
@@ -2158,7 +2176,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|memory-http|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac
