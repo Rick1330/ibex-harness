@@ -89,6 +89,19 @@ jobs:
       - name: Dotenv parser unit tests
         run: python3 -m unittest discover -s infra/tests/dotenv -t infra/tests/dotenv -q
 
+      # The C2B probe decides whether a tenant observed an injected candidate or
+      # a proven skip from the operator trace contract. These tests pin that
+      # contract, the leak scan, the Git provenance and the fixed memory adapter
+      # without Docker. Stdlib-only, offline.
+      - name: C2B probe unit tests
+        run: python3 -m unittest discover -s infra/tests/b2_probe -t infra/tests/b2_probe -q
+
+      # A static scan cannot prove which container-cli verbs the shell adapter
+      # reaches; this stubs the CLI on PATH and rejects anything but the fixed
+      # read-only setup and the single exec.
+      - name: C2B probe memory-adapter guard
+        run: bash infra/scripts/test-b2-probe-adapter.sh
+
       - name: PR tracking guard regression tests
         run: bash .github/scripts/test-check-pr-tracking.sh
 
