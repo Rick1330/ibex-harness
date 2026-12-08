@@ -55,8 +55,12 @@ v1_bootstrap_dir_resolve() {
       v1_bootstrap_dir_reject "$original" "must be an absolute path"
       return 1
     fi
-    if [[ ! "$requested" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
-      v1_bootstrap_dir_reject "$original" "may contain only letters, digits, '.', '_', '/' and '-' (no space, ':' or ',')"
+    # Pin the match to the C locale: under a UTF-8 locale the ranges in
+    # [A-Za-z0-9._/-] are collation-aware and admit non-ASCII bytes, so a path
+    # like 'uni-é' would pass a check the message describes as ASCII-only.
+    # LC_ALL=C makes each bracket range mean exactly the bytes written here.
+    if ! ( LC_ALL=C; [[ "$requested" =~ ^/[A-Za-z0-9._/-]+$ ]] ); then
+      v1_bootstrap_dir_reject "$original" "may contain only ASCII letters, digits, '.', '_', '/' and '-' (no spaces, ':', ',', or non-ASCII characters)"
       return 1
     fi
     if [[ "$requested" == *"//"* ]]; then

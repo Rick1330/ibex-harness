@@ -87,6 +87,20 @@ if resolve "$TMPDIR/link/boot" >/dev/null 2>&1; then
   t_fail "the resolver accepted a path through a symlink"
 fi
 
+# A non-ASCII component must be refused in every locale. Under en_US.UTF-8 the
+# collation ranges in the pattern admit bytes like 'é' unless the match is
+# pinned to the C locale, so exercise the resolver under en_US.UTF-8 and assert
+# both the refusal and the stated charset. Skip when that locale is not
+# installed: a locale without the collation quirk would not exercise the pin.
+utf8_locale="$(locale -a 2>/dev/null | grep -iE '^en_US\.utf-?8$' | head -n1 || true)"
+if [[ -n "$utf8_locale" ]]; then
+  if unicode_err="$(LC_ALL="$utf8_locale" resolve "$TMPDIR/uni-é" 2>&1 >/dev/null)"; then
+    t_fail "the resolver accepted a non-ASCII path under $utf8_locale"
+  fi
+  [[ "$unicode_err" == *"ASCII letters"* ]] \
+    || t_fail "the non-ASCII rejection did not state the permitted charset: $unicode_err"
+fi
+
 # --- rendered config: ordinary vs journey, and a failing config -----------
 
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/bin-fail" "$TEST_TMP/tmp"
