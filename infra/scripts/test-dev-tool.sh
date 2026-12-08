@@ -236,8 +236,9 @@ YAML
   write_fake_docker
   write_fake_podman
   write_fake_sudo
-  unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE
+  unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE V1_BOOTSTRAP_MODE
   PROVIDER=docker
+  DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
   DEFAULT_DIR="$FAKE/repo/infra/compose/v1-single-node/bootstrap"
 }
 
@@ -269,7 +270,10 @@ dev_tool() {
   if [[ -n "${FAKE_RENDER_SOURCE+set}" ]]; then
     environment+=("FAKE_RENDER_SOURCE=$FAKE_RENDER_SOURCE")
   fi
-  env "${environment[@]}" bash "$FAKE/repo/infra/scripts/dev-tool.sh" "$@"
+  if [[ -n "${V1_BOOTSTRAP_MODE+set}" ]]; then
+    environment+=("V1_BOOTSTRAP_MODE=$V1_BOOTSTRAP_MODE")
+  fi
+  env "${environment[@]}" bash "$DEV_TOOL_PATH" "$@"
 }
 
 # log_line_matches NEEDLE... succeeds when one logged line contains every needle.
@@ -321,6 +325,38 @@ if grep -q '^IBEX_V1_BOOTSTRAP_DIR=' "$ROOT_DIR/infra/compose/v1-single-node/.en
   fail 'default: .env.example assigns IBEX_V1_BOOTSTRAP_DIR; the ordinary profile must not set it'
 else
   pass 'default: the tracked .env.example carries no IBEX_V1_BOOTSTRAP_DIR assignment'
+fi
+
+# The default keeps the legacy behaviour: a checkout reached through a symlinked
+# ancestor (a symlinked HOME, a bind-mounted home, a symlinked worktree) is not
+# refused, and an existing default directory is tightened rather than rejected.
+new_case default-symlink-ancestor
+ln -s "$FAKE/repo" "$FAKE/checkout-link"
+DEV_TOOL_PATH="$FAKE/checkout-link/infra/scripts/dev-tool.sh"
+DEFAULT_DIR="$FAKE/checkout-link/infra/compose/v1-single-node/bootstrap"
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
+  pass 'default: a checkout reached through a symlinked ancestor is accepted'
+else
+  fail "default symlink: resolved '${dir:-}', expected $DEFAULT_DIR"
+fi
+if expect_mode "$DEFAULT_DIR"; then
+  pass 'default symlink: the directory is created 0700 through the symlinked path'
+else
+  fail 'default symlink: the directory is not 0700'
+fi
+if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$DEFAULT_DIR" ]]; then
+  pass 'default symlink: the rendered bind source keeps the symlinked path'
+else
+  fail "default symlink: rendered '${rendered:-}', expected $DEFAULT_DIR"
+fi
+
+new_case default-existing-mode
+mkdir -p "$DEFAULT_DIR"
+chmod 0755 "$DEFAULT_DIR"
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]] && expect_mode "$DEFAULT_DIR"; then
+  pass 'default: an existing directory with another mode is tightened to 0700, not refused'
+else
+  fail "default mode: resolved '${dir:-}' with mode $("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null)"
 fi
 
 # --- env-file selection -----------------------------------------------------
@@ -494,6 +530,9 @@ rejection_case home '@CASE@/home' 'must not be HOME itself'
 rejection_case inside-profile '@CASE@/repo/infra/compose/v1-single-node/bootstrap/private' 'must not be, or lie inside, the profile bootstrap directory'
 rejection_case symlink '@CASE@/tmp/link/boot' 'no component of it may be a symbolic link' setup_symlink
 rejection_case wrong-mode '@CASE@/tmp/wrong-mode' 'has mode 755, expected 0700' setup_wrong_mode
+# An override is created leaf-only: a missing parent is refused instead of being
+# created with the caller's umask.
+rejection_case missing-parent '@CASE@/home/missing-parent/leaf' 'its parent must already exist'
 
 # The owner refusal runs through the shim, so the case above is created, then
 # re-run with the shim installed: the plain case proves the message, this one
@@ -593,12 +632,41 @@ else
   fail 'wrong render: the directory the render named was created'
 fi
 
+# --- the environment cannot select relaxed mode ---------------------------
+#
+# V1_BOOTSTRAP_MODE is not a product variable. It was removed after a review
+# demonstrated that exporting it as `relaxed` started `up` with an unvalidated
+# bind source. The mode is now chosen in code by `down`/`stop` only.
+new_case env-relaxed-ignored
+
+IBEX_V1_BOOTSTRAP_DIR='relative/dir'
+: >"$FAKE/argv.log"
+if output="$(V1_BOOTSTRAP_MODE=relaxed IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+  fail 'env relaxed: up was not refused although the override is invalid'
+elif [[ "$output" != *'must be an absolute path'* ]]; then
+  fail "env relaxed: up did not name the override reason: $output"
+elif log_line_matches ' up -d'; then
+  fail 'env relaxed: the provider still received the up command'
+else
+  pass 'env relaxed: V1_BOOTSTRAP_MODE=relaxed cannot start up with an invalid override'
+fi
+: >"$FAKE/argv.log"
+if output="$(V1_BOOTSTRAP_MODE=relaxed IBEX_V1_SKIP_BUILD=1 dev_tool v1 provision 2>&1)"; then
+  fail 'env relaxed: provision was not refused although the override is invalid'
+elif [[ "$output" != *'must be an absolute path'* ]]; then
+  fail "env relaxed: provision did not name the override reason: $output"
+elif log_line_matches 'run --rm provision'; then
+  fail 'env relaxed: the provider still received the run command'
+else
+  pass 'env relaxed: V1_BOOTSTRAP_MODE=relaxed cannot run provision with an invalid override'
+fi
+
 # --- teardown is never blocked ---------------------------------------------
 
 new_case teardown
-if output="$(IBEX_V1_BOOTSTRAP_DIR=relative/dir dev_tool v1 down 2>&1)"; then
+if output="$(V1_BOOTSTRAP_MODE=strict IBEX_V1_BOOTSTRAP_DIR=relative/dir dev_tool v1 down 2>&1)"; then
   if [[ "$output" == *'skipping IBEX_V1_BOOTSTRAP_DIR validation'* ]]; then
-    pass 'teardown: down skips validation and says so'
+    pass 'teardown: down chooses relaxed in code even when the environment says strict'
   else
     fail "teardown: down did not log the skipped validation: $output"
   fi

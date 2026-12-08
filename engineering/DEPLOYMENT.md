@@ -188,11 +188,14 @@ one-shot writes the installation's only admin PAT there, so a second consumer of
 a second Compose project, a test harness, a dependency-triggered start — must point `IBEX_V1_BOOTSTRAP_DIR` at its own
 private directory instead of writing into, and potentially replacing, the credential of the installation already there.
 `infra/scripts/lib/v1-bootstrap-dir.sh` is the only resolver: it applies Compose's precedence (process environment, then
-the selected profile env file, then `./bootstrap`), refuses a non-canonical, symlinked, foreign-owned or wrongly
-permissioned directory without touching it, and creates a new one `0700`. `dev-tool.sh` renders the bind source and
-blocks `up`/`run` unless the provider agrees with the resolved value; `down` and `stop` skip that validation so teardown
-is never blocked, and `bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source` prints what the profile actually
-mounts. The variable is documented in [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §15.2.
+the selected profile env file, then `./bootstrap`). An explicit override is strictly validated: a non-canonical,
+symlinked, foreign-owned or wrongly permissioned directory is refused without being touched, and a new one is created
+`0700` only after the parent that already exists passes. The profile default keeps the previous behaviour exactly — it is
+created when absent and tightened to `0700` — so a checkout reached through a symlinked ancestor is not refused.
+`dev-tool.sh` renders the bind source and blocks `up`/`run` unless the provider agrees with the resolved value; `down`
+and `stop` select a relaxed teardown path in code so teardown is never blocked, and no environment variable can enable
+that relaxed path for `up`/`run`. `bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source` prints what the profile
+actually mounts. The variable is documented in [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §15.2.
 
 **Posture.** The tracked `infra/compose/v1-single-node/.env.example` defaults to `IBEX_ENV=staging` + `IBEX_LLM_MODE=mock` so the
 profile starts on a clean host without an external LLM. The supported deployment posture is `IBEX_ENV=production` +
