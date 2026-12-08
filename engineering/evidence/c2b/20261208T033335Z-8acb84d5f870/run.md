@@ -2,9 +2,9 @@
 
 - outcome: **pass**
 - failing step: `None`
-- started: 2026-12-08T02:54:41Z
-- finished: 2026-12-08T03:00:26Z
-- source commit: `0fe25dc91ed47ece189948afc6612bcee020abef` (dirty: False)
+- started: 2026-12-08T03:33:35Z
+- finished: 2026-12-08T03:39:20Z
+- source commit: `8acb84d5f8708ed5590766ac9b16393291d4df73` (dirty: False)
 - compose digest: `8922f9744fefd1b0fea48b0f2903767d9ec2501563737e23ed2152e71e8ded77`
 - .env digest: `3af0e72990b73ad16b61cb37424fafdaac8e62eac7c722463d68e2fd00123850`
 - edge port: 8443
@@ -15,7 +15,7 @@
 - bootstrap PAT present in private dir: True
 - posture: staging, LLM `mock` (source: proxy)
 - application-plane reserve: 2048 MiB
-- reserve reconciliation: the plan reserved 3072 MiB; applied 2048 MiB; measured application plane 1339117568 bytes with 808366080 bytes headroom at the applied value
+- reserve reconciliation: the plan reserved 3072 MiB; applied 2048 MiB; measured application plane 1404190720 bytes with 743292928 bytes headroom at the applied value
 - reserve note: The plan reserved 3 GiB. The measured application plane on this host class is ~1.2-1.4 GiB, so the 2 GiB default is a measured floor with headroom above that plane, not the plan's original 3 GiB. The reference 16 GB host keeps several GiB free above it.
 - project pre-existing: False; started by this run: True
 
@@ -41,37 +41,37 @@ Does not establish:
 
 | chunk | MemAvailable (kB) | services RSS (bytes) |
 |---|---|---|
-| A | 10948692 | objectstore=152403968, postgres=30535680, redis=5128192 |
-| B | 3795228 | objectstore=153321472, postgres=31944704, redis=4861952, tei=8610156544 |
-| C | 3867832 | auth=74764288, embedder=82595840, objectstore=153374720, postgres=33959936, redis=5128192, tei=8612151296 |
-| D | 3626316 | auth=75177984, embedder=82595840, memory=197681152, objectstore=153649152, postgres=35667968, redis=4931584, tei=8612159488 |
-| E | 2992900 | api=117506048, auth=77131776, context=81981440, edge=36966400, embedder=73027584, memory=169426944, objectstore=127070208, postgres=48455680, redis=8736768, tei=8605827072, worker=379387904 |
-| F | 2860972 | api=117616640, auth=77168640, console=86310912, context=81768448, edge=33955840, embedder=71512064, memory=166395904, objectstore=132788224, postgres=55566336, proxy=122970112, redis=9773056, tei=8453918720, worker=383291392 |
+| A | 10866884 | objectstore=138317824, postgres=28139520, redis=7720960 |
+| B | 3742248 | objectstore=135831552, postgres=29417472, redis=9019392, tei=8594141184 |
+| C | 3594568 | auth=85131264, embedder=97677312, objectstore=141205504, postgres=30720000, redis=8491008, tei=8597639168 |
+| D | 3511624 | auth=86958080, embedder=90927104, memory=201084928, objectstore=129904640, postgres=31322112, redis=9072640, tei=8597622784 |
+| E | 2875096 | api=125407232, auth=87261184, context=83120128, edge=53604352, embedder=83959808, memory=189030400, objectstore=123322368, postgres=46956544, redis=11096064, tei=8603176960, worker=382074880 |
+| F | 2790324 | api=119189504, auth=87375872, console=87273472, context=83189760, edge=54038528, embedder=83431424, memory=188289024, objectstore=128991232, postgres=53436416, proxy=126181376, redis=12439552, tei=8428797952, worker=380354560 |
 
-- TEI peak: 8887705600 bytes (cap 9332326400), embed status 200, reserve held: True
+- TEI peak: 8869998592 bytes (cap 9332326400), embed status 200, reserve held: True
 
 ## Legs
 
 | leg | observed |
 |---|---|
 | write status | 201 |
-| write memory_id | `c35c677a-949d-4ef1-b26d-a0720fd795fb` |
+| write memory_id | `9e1a7aac-5a17-4494-8097-c3f407918ae4` |
 | write org/agent | `2a236a01-5880-48d2-b055-584624ca502e` / `7e8f56ea-a418-4e6b-a2a7-1157d181f238` |
 | write content_tokens | 14 |
 | write is_duplicate | False |
 | write no-token | 401 |
-| search paraphrase | status=200 id=c35c677a-949d-4ef1-b26d-a0720fd795fb match=True rank=1 similarity=0.7816181881682476 |
-| search exact content | status=200 id=c35c677a-949d-4ef1-b26d-a0720fd795fb rank=1 similarity=1.0 |
+| search paraphrase | status=200 id=9e1a7aac-5a17-4494-8097-c3f407918ae4 match=True rank=1 similarity=0.7838092083874112 |
+| search exact content | status=200 id=9e1a7aac-5a17-4494-8097-c3f407918ae4 rank=1 similarity=0.9283397155010548 |
 | search org-mismatch | 403 (ORG_MISMATCH) |
 | search own-org control | 200 found=True |
 | chat status | 200 |
-| chat request_id | `d5f9d754-f063-42d0-9831-dd3c799e4ef6` |
+| chat request_id | `45305fb3-e6e2-4d04-9906-efd3c85bff68` |
 | chat echo matches | True |
-| chat fallback / memories / tokens | false / 4 / 244 |
+| chat fallback / memories / tokens | false / 6 / 351 |
 | chat attempts | 1 |
 | evidence found | True |
-| evidence run_id / final_rank | `1e7fdfee-af3a-4b94-9718-cbe085f4642c` / 1 |
-| evidence exclusion / similarity | included / 1.0 |
+| evidence run_id / final_rank | `dfc21f2c-2c56-4aa8-8f15-fe5cde0b450c` / 1 |
+| evidence exclusion / similarity | included / 0.9283397197723389 |
 | chat skip-memory | 200 context_headers=False candidates=0 evidence_run=True |
 | console login | 200 |
 | console detail | 200 id=True agent=True tombstoned=False |
@@ -85,7 +85,7 @@ Does not establish:
 
 - org_id / agent_id: `2a236a01-5880-48d2-b055-584624ca502e` / `7e8f56ea-a418-4e6b-a2a7-1157d181f238`
 - organizations in profile: 2
-- marker digest (content not stored): `2fdad25415458a5af3ed5138b3f0304df6108b2b48961aef89639ddfd3f63764`
+- marker digest (content not stored): `5f3fdf1a114be347f79c0b640250be4636c9e96d6fdacd9eea0a5ef22b6f4dbd`
 
 Images actually running (reference, image ID, container image ID):
 
@@ -106,7 +106,7 @@ Images actually running (reference, image ID, container image ID):
 | worker | `docker.io/library/ibex-b2-journey-h1-worker:latest` | `2aaa8208c8d27f56629eb36a6b21c924703506c825e7a7530e0e5ad92e17a651` | `2aaa8208c8d27f56629eb36a6b21c924703506c825e7a7530e0e5ad92e17a651` | True | 2026-12-07 19:47:17.512784792 +0000 UTC |
 
 - image source binding: **unknown**
-- source commit / dirty: `0fe25dc91ed47ece189948afc6612bcee020abef` / False
+- source commit / dirty: `8acb84d5f8708ed5590766ac9b16393291d4df73` / False
 - provenance note: The application images carry no revision label. A build performed by this run is bound to the tested commit and dirty state; a reused image is recorded as unknown rather than inheriting the harness SHA, which does not prove the image is fresh. The image table records each running image's build timestamp.
 
 - embedding: TEI `BAAI/bge-m3` revision `5617a9f61b028005a4858fdac845db406aefb181`; embedder profile `gpu` model `BAAI/bge-m3` dim 1024
