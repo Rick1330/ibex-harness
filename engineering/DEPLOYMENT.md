@@ -190,8 +190,10 @@ private directory instead of writing into, and potentially replacing, the creden
 `infra/scripts/lib/v1-bootstrap-dir.sh` is the only resolver: it applies Compose's precedence (process environment, then
 the selected profile env file, then `./bootstrap`). An explicit override is strictly validated: a non-canonical,
 symlinked, foreign-owned or wrongly permissioned directory is refused without being touched, and a new one is created
-`0700` only after the parent that already exists passes. The profile default keeps the previous behaviour exactly — it is
-created when absent and tightened to `0700` — so a checkout reached through a symlinked ancestor is not refused.
+`0700` only after the parent that already exists passes. The profile default keeps the previous behaviour — it is
+created when absent and tightened to `0700` — so a checkout reached through a symlinked ancestor is not refused; its
+own leaf may not be a symlink, because `chmod` would follow it, so a link there is refused before anything is created
+or tightened.
 `dev-tool.sh` renders the bind source and blocks `up`/`run` unless the provider agrees with the resolved value; `down`
 and `stop` select a relaxed teardown path in code so teardown is never blocked, and no environment variable can enable
 that relaxed path for `up`/`run`. `bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source` prints what the profile
