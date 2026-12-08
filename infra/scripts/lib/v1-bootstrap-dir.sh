@@ -111,11 +111,37 @@ v1_bootstrap_dir_effective_vars() {
 }
 
 # v1_bootstrap_dir_effective_value prints only the effective value, validated by
-# nothing. Teardown uses it: `down` and `stop` must target the project they
-# started even when the override is unusable.
+# nothing. A caller that may not refuse (a render, a message) uses it.
 v1_bootstrap_dir_effective_value() {
   v1_bootstrap_dir_effective_vars || return 1
   printf '%s\n' "$V1_BOOTSTRAP_DIR_VALUE"
+}
+
+# v1_bootstrap_dir_is_mount_source VALUE succeeds when VALUE parses as the source
+# of the profile's mount, `${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}:/run/ibex:Z`.
+#
+# Compose parses that spec for `down` and `stop` as well as for `up`: an
+# interpolated value with a colon splits the short syntax ("too many colons"),
+# and a value Compose does not treat as a path becomes a named volume
+# ("undefined volume"). Both fail the command with rc=1, so forwarding an
+# unusable override strands the stack instead of stopping it. Measured with
+# Docker Compose v5.3.1: `relative/dir` and `a:b:c:d` both failed `down`, while
+# an absolute path and the empty value (which `:-` turns into the default) did
+# not.
+#
+# Only a source Compose treats as a path is accepted. Relative path forms that
+# Compose recognises (`.`, `..`, `./...`, `../...`, `~`, `~/...`) are accepted
+# too: the mount may resolve elsewhere, but teardown targets the project by the
+# `name: ibex-v1-single-node` the profile fixes, so only parsing matters here.
+v1_bootstrap_dir_is_mount_source() {
+  local value="$1"
+  [[ -n "$value" ]] || return 1
+  [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || return 1
+  [[ "$value" != *:* ]] || return 1
+  case "$value" in
+    /* | . | .. | ./* | ../* | '~' | '~/'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # v1_bootstrap_dir_has_symlink PATH succeeds when any component of PATH is a

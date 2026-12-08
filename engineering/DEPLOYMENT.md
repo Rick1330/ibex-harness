@@ -194,10 +194,17 @@ symlinked, foreign-owned or wrongly permissioned directory is refused without be
 created when absent and tightened to `0700` — so a checkout reached through a symlinked ancestor is not refused; its
 own leaf may not be a symlink, because `chmod` would follow it, so a link there is refused before anything is created
 or tightened.
-`dev-tool.sh` renders the bind source and blocks `up`/`run` unless the provider agrees with the resolved value; `down`
-and `stop` select a relaxed teardown path in code so teardown is never blocked, and no environment variable can enable
-that relaxed path for `up`/`run`. `bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source` prints what the profile
-actually mounts. The variable is documented in [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §15.2.
+`dev-tool.sh` renders the bind source and blocks `up`/`run` unless the provider agrees with the resolved value; the
+render is always performed with the resolved value passed explicitly, including the profile default, so inspection,
+start and PAT read agree for any combination. `down` and `stop` select a relaxed teardown path in code, and when the
+effective value would not parse as a mount source they omit it (supplying an empty interpolation value after the profile
+env file when that file carries the unusable value) so Compose uses the profile default mount spec; the project is still
+stopped by its fixed name `ibex-v1-single-node`, and the omission, reason and value used are logged. No environment
+variable can enable that relaxed path for `up`/`run`. The rootful `sudo -n podman` basis is simulated in the tests with a
+fake sudo that drops the environment; no test invokes real sudo. `gen-v1-secrets.sh --force` carries an env-file-only
+`IBEX_V1_BOOTSTRAP_DIR` across the rewrite and says so. `bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source` prints
+what the profile actually mounts. The variable is documented in
+[`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §15.2.
 
 **Posture.** The tracked `infra/compose/v1-single-node/.env.example` defaults to `IBEX_ENV=staging` + `IBEX_LLM_MODE=mock` so the
 profile starts on a clean host without an external LLM. The supported deployment posture is `IBEX_ENV=production` +

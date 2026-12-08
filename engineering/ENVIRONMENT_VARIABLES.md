@@ -1010,11 +1010,25 @@ world-writable cannot end up holding the credential directory.
 
 Before any `up` or `run`, dev-tool renders the bootstrap bind source through the selected provider and store and blocks
 the command unless it equals the resolved value; only that one path is read out of the render, never the expanded
-configuration. `down` and `stop` never validate — they pass the effective value through unchanged, so teardown targets
-exactly the project it started. Relaxed teardown is chosen in code by those two call sites; no environment variable can
-select it, so nothing in the invoking environment can start `up` or `run` with an unvalidated bind source. Under a
-rootful `sudo -n podman` store the value is carried as one explicit `env IBEX_V1_BOOTSTRAP_DIR=<path>` argument on the
-compose invocation, because `sudo -n` resets the environment.
+configuration. The render is always performed with the resolved value passed explicitly, including the profile default,
+so inspection (`bootstrap-bind-source`), a start and the PAT read cannot disagree for any combination of process value
+and env-file value. `down` and `stop` never validate, but they cannot forward an unusable value either: Compose parses
+the mount spec for teardown too, so `relative/dir` fails as an undefined volume and `a:b:c:d` fails with too many colons.
+When the effective value would not parse as a mount source, the variable is omitted (and, when the profile env file
+carries it, an empty interpolation value is appended after that env file so the unusable value is not read again), so
+Compose interpolates the profile default mount spec. Only the mount spec changes: the profile fixes
+`name: ibex-v1-single-node`, so the same project is stopped by name. The command logs the omission, the reason and the
+value used; it never substitutes a different directory silently. Relaxed teardown is chosen in code by those two call
+sites; no environment variable can select it, so nothing in the invoking environment can start `up` or `run` with an
+unvalidated bind source. Under a rootful `sudo -n podman` store the value is carried as one explicit
+`env IBEX_V1_BOOTSTRAP_DIR=<path>` argument on the compose invocation, because `sudo -n` resets the environment. That
+rootful basis is **simulated** in the test suite: a fake `sudo -n` drops the environment and a fake engine records what
+arrived. No test invokes real `sudo`.
+
+`gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
+previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.
+Without that, the isolation a second consumer configured would be lost silently even though the private directory still
+exists, and the next start and PAT read would return to the profile default.
 
 Inspection commands (no make targets exist for these):
 

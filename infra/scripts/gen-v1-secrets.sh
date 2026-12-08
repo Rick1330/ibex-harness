@@ -42,11 +42,18 @@
 # convenience. Rotation is requested explicitly with --rotate-master-key, which
 # warns that every affected org must re-submit its provider key.
 #
+# --force also carries IBEX_V1_BOOTSTRAP_DIR across when the previous .env set
+# it. That value is a second consumer's isolation: the private directory already
+# exists, so dropping the key would silently send the next start and PAT read
+# back to the profile default. The preserved values are named in the rewrite
+# message.
+#
 # An unreadable .env is a hard error, not an empty value: reading it as empty
 # would generate a new passphrase or master key and orphan the data each one
-# opens. The replacement .env is staged in a temporary file with both retained
-# values already written, then renamed into place, so an interruption between
-# the two cannot leave .env without the only copy of a key.
+# opens, or discard the bootstrap directory. The replacement .env is staged in a
+# temporary file with the retained values already written, then renamed into
+# place, so an interruption between them cannot leave .env without the only copy
+# of a key.
 #
 # An exported REDIS_PASSWORD that disagrees with .env is refused before the redis
 # config is written: Compose interpolates the environment value first, so the two
@@ -305,6 +312,17 @@ ensure_env_file() {
       exit 1
     fi
   fi
+  # The bootstrap directory is the isolation a second consumer relies on. It was
+  # already resolved and prepared above, so dropping it from .env would send the
+  # next start and PAT read back to the profile default while the private
+  # directory still exists.
+  if [[ -n "$PREVIOUS_BOOTSTRAP_DIR" ]]; then
+    if ! env_set_file "$tmp" IBEX_V1_BOOTSTRAP_DIR "$PREVIOUS_BOOTSTRAP_DIR"; then
+      rm -f "$tmp"
+      echo "gen-v1-secrets.sh: could not carry IBEX_V1_BOOTSTRAP_DIR into the staged .env; $ENV_FILE is unchanged" >&2
+      exit 1
+    fi
+  fi
   mv -f "$tmp" "$ENV_FILE"
   chmod 0600 "$ENV_FILE"
   if [[ "$FORCE" -eq 1 ]]; then
@@ -313,7 +331,10 @@ ensure_env_file() {
       preserved="repository passphrase"
     fi
     if [[ -n "$PREVIOUS_MASTER_KEY" ]]; then
-      preserved="${preserved:+$preserved and }credentials master key"
+      preserved="${preserved:+$preserved, }credentials master key"
+    fi
+    if [[ -n "$PREVIOUS_BOOTSTRAP_DIR" ]]; then
+      preserved="${preserved:+$preserved, }private bootstrap directory"
     fi
     if [[ -n "$preserved" ]]; then
       echo "gen-v1-secrets.sh: --force rewrote $ENV_FILE from the template ($preserved preserved)" >&2
@@ -639,6 +660,7 @@ echo
 # unreadable file therefore aborts here, before ensure_env_file can replace it.
 PREVIOUS_CIPHER_PASS=""
 PREVIOUS_MASTER_KEY=""
+PREVIOUS_BOOTSTRAP_DIR=""
 if [[ -e "$ENV_FILE" || -L "$ENV_FILE" ]]; then
   if [[ ! -f "$ENV_FILE" ]]; then
     echo "gen-v1-secrets.sh: $ENV_FILE exists but is not a regular file; refusing to continue" >&2
@@ -664,6 +686,20 @@ gen-v1-secrets.sh: cannot read $ENV_FILE.
 IBEX_CREDENTIALS_MASTER_KEY may be set there, and it decrypts every sealed
 provider credential. Refusing to continue: a new key would leave those
 credentials unreadable, and rewriting .env would discard the old one. Fix the
+ownership/permissions on the file and rerun.
+EOF
+    exit 1
+  fi
+  # The bootstrap directory is the isolation a second consumer set up. --force
+  # replaces .env from the template, which would drop it while the private
+  # directory it named already exists, and the next start and PAT read would
+  # silently return to the profile default. Carry it, and say so below.
+  if ! PREVIOUS_BOOTSTRAP_DIR="$(env_value IBEX_V1_BOOTSTRAP_DIR)"; then
+    cat >&2 <<EOF
+gen-v1-secrets.sh: cannot read $ENV_FILE.
+IBEX_V1_BOOTSTRAP_DIR may be set there, and it keeps this installation's
+credential directory separate from the profile default. Refusing to continue:
+--force would replace .env and silently discard that isolation. Fix the
 ownership/permissions on the file and rerun.
 EOF
     exit 1
