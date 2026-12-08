@@ -1,0 +1,293 @@
+# shellcheck shell=bash
+# v1-bootstrap-dir.sh — the single resolver for the v1 bootstrap bind directory.
+#
+# infra/compose/v1-single-node/compose.yml mounts
+# ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap} at /run/ibex, and the one-shot bootstrap
+# service writes the one-time admin PAT there. Every consumer of that value —
+# dev-tool's Compose wrapper, its PAT reader, gen-v1-secrets.sh and any future
+# second consumer — calls this library, so the mount source and the reader
+# cannot resolve to different directories.
+#
+# Precedence is Compose's, with the profile .env as the interpolated env file:
+#
+#   * a non-empty value in the process environment wins outright;
+#   * a set-but-empty process value takes the profile default and does NOT fall
+#     through to the env file. Compose lets a shell value win over the env file
+#     even when it is empty, and `:-` then supplies the default. Measured with
+#     Docker Compose v5.3.1 against an env file carrying another directory:
+#
+#       IBEX_V1_BOOTSTRAP_DIR= docker compose -f compose.yml \
+#         --env-file .env config        # source: <project>/bootstrap
+#       env -u IBEX_V1_BOOTSTRAP_DIR docker compose ... \
+#         config                        # source: <env file value>
+#
+#     Reproducing that is not cosmetic: if this resolver returned the env-file
+#     value where Compose renders the default, the pre-start render check in
+#     dev-tool.sh would block a start Compose would have completed.
+#   * otherwise a non-empty value in the selected env file (read with
+#     lib/dotenv.py, which already encodes Compose's parsing rules);
+#   * otherwise the profile default, infra/compose/v1-single-node/bootstrap.
+#
+# Validation is non-destructive. Nothing is created and no mode is changed until
+# every check has passed: an existing directory with the wrong owner or mode is
+# refused, never repaired. A rejected override leaves the filesystem exactly as
+# it was, and the message says so and names the reason.
+#
+# The profile default is validated too (no symlinked component, already
+# canonical, then owner and mode), so a checkout reached through a symlink is
+# refused instead of mounting a directory this process cannot prove it owns.
+
+: "${V1_BOOTSTRAP_LIB_ROOT:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+: "${V1_BOOTSTRAP_ENV_FILE:=$V1_BOOTSTRAP_LIB_ROOT/infra/compose/v1-single-node/.env}"
+: "${V1_BOOTSTRAP_DOTENV:=$V1_BOOTSTRAP_LIB_ROOT/infra/scripts/lib/dotenv.py}"
+
+v1_bootstrap_dir_profile_default() {
+  printf '%s\n' "${V1_BOOTSTRAP_LIB_ROOT%/}/infra/compose/v1-single-node/bootstrap"
+}
+
+# v1_bootstrap_dir_reject REASON VALUE ORIGIN writes one refusal to stderr.
+# VALUE is quoted with %q so a value carrying control bytes cannot rewrite the
+# operator's terminal, and the message states that the filesystem is untouched.
+v1_bootstrap_dir_reject() {
+  local reason="$1" value="$2" origin="$3"
+  printf 'IBEX_V1_BOOTSTRAP_DIR=%q (from %s) is not usable: %s; nothing was created or modified\n' \
+    "$value" "$origin" "$reason" >&2
+}
+
+# v1_bootstrap_dir_env_file_value prints the env file's value, empty when the
+# file or the key is absent. A parse failure (a broken ${...:?} expression in the
+# file) is a non-zero exit, never an empty value: an empty read would be taken
+# as "not configured" and silently select the default.
+v1_bootstrap_dir_env_file_value() {
+  [[ -f "$V1_BOOTSTRAP_ENV_FILE" ]] || return 0
+  python3 "$V1_BOOTSTRAP_DOTENV" IBEX_V1_BOOTSTRAP_DIR <"$V1_BOOTSTRAP_ENV_FILE"
+}
+
+# v1_bootstrap_dir_effective_vars sets, in the caller's shell:
+#   V1_BOOTSTRAP_DIR_VALUE       the value Compose would interpolate
+#   V1_BOOTSTRAP_DIR_ORIGIN      where it came from, for messages
+#   V1_BOOTSTRAP_DIR_IS_DEFAULT  1 when the profile default was selected
+# The env file is read only when the process environment does not set the
+# variable, which is Compose's precedence. Returns 1 when the env file cannot be
+# parsed, so no caller mistakes a failed read for "unset".
+v1_bootstrap_dir_effective_vars() {
+  V1_BOOTSTRAP_DIR_VALUE="$(v1_bootstrap_dir_profile_default)"
+  V1_BOOTSTRAP_DIR_ORIGIN="the profile default"
+  V1_BOOTSTRAP_DIR_IS_DEFAULT=1
+
+  if [[ -n "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
+    V1_BOOTSTRAP_DIR_ORIGIN="the process environment"
+    if [[ -n "$IBEX_V1_BOOTSTRAP_DIR" ]]; then
+      V1_BOOTSTRAP_DIR_VALUE="$IBEX_V1_BOOTSTRAP_DIR"
+      V1_BOOTSTRAP_DIR_IS_DEFAULT=0
+    else
+      V1_BOOTSTRAP_DIR_ORIGIN="the process environment (set but empty, so Compose's :- takes the profile default)"
+    fi
+    return 0
+  fi
+
+  V1_BOOTSTRAP_DIR_ORIGIN="the profile env file $V1_BOOTSTRAP_ENV_FILE"
+  local from_file
+  if ! from_file="$(v1_bootstrap_dir_env_file_value)"; then
+    return 1
+  fi
+  if [[ -n "$from_file" ]]; then
+    V1_BOOTSTRAP_DIR_VALUE="$from_file"
+    V1_BOOTSTRAP_DIR_IS_DEFAULT=0
+  else
+    V1_BOOTSTRAP_DIR_ORIGIN="the profile default"
+  fi
+  return 0
+}
+
+# v1_bootstrap_dir_effective_value prints only the effective value, validated by
+# nothing. Teardown uses it: `down` and `stop` must target the project they
+# started even when the override is unusable.
+v1_bootstrap_dir_effective_value() {
+  v1_bootstrap_dir_effective_vars || return 1
+  printf '%s\n' "$V1_BOOTSTRAP_DIR_VALUE"
+}
+
+# v1_bootstrap_dir_has_symlink PATH succeeds when any component of PATH is a
+# symbolic link. Missing components are not links, so a path under a directory
+# that does not exist yet passes; every component that does exist is checked.
+v1_bootstrap_dir_has_symlink() {
+  local path="$1" prefix="" part
+  local -a parts
+  IFS='/' read -r -a parts <<<"$path"
+  for part in "${parts[@]}"; do
+    [[ -n "$part" ]] || continue
+    prefix="$prefix/$part"
+    if [[ -L "$prefix" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# v1_bootstrap_dir_stat_dir PATH ORIGIN refuses PATH unless it is absent or a
+# directory owned by the effective user with mode 0700. It never changes an
+# existing directory: a wrong owner or mode is a refusal, because chmod-ing a
+# directory an operator pointed at is not this resolver's decision to make.
+v1_bootstrap_dir_stat_dir() {
+  local path="$1" origin="$2" owner mode
+  [[ -e "$path" || -L "$path" ]] || return 0
+  if [[ ! -d "$path" ]]; then
+    v1_bootstrap_dir_reject "it exists and is not a directory" "$path" "$origin"
+    return 1
+  fi
+  if ! owner="$(stat -c %u -- "$path" 2>/dev/null)" || ! mode="$(stat -c %a -- "$path" 2>/dev/null)"; then
+    v1_bootstrap_dir_reject "it exists and cannot be inspected" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$owner" != "$EUID" ]]; then
+    v1_bootstrap_dir_reject "it is owned by uid $owner, not the effective uid $EUID (refusing rather than changing ownership)" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$mode" != "700" ]]; then
+    v1_bootstrap_dir_reject "it has mode $mode, expected 0700 (refusing rather than changing the mode)" "$path" "$origin"
+    return 1
+  fi
+  return 0
+}
+
+# v1_bootstrap_dir_canonical_default PATH ORIGIN prints the profile default after
+# checking it is symlink-free and already canonical. The default is not subject
+# to the override rules: it lives inside the checkout by design.
+v1_bootstrap_dir_canonical_default() {
+  local path="$1" origin="$2" canonical
+  if v1_bootstrap_dir_has_symlink "$path"; then
+    v1_bootstrap_dir_reject "no component of it may be a symbolic link" "$path" "$origin"
+    return 1
+  fi
+  if ! canonical="$(realpath -m -- "$path" 2>/dev/null)"; then
+    v1_bootstrap_dir_reject "it cannot be canonicalised" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$canonical" != "$path" ]]; then
+    v1_bootstrap_dir_reject "the profile default is not canonical ($path resolves to $canonical)" "$path" "$origin"
+    return 1
+  fi
+  printf '%s\n' "$canonical"
+}
+
+# v1_bootstrap_dir_canonical_override PATH ORIGIN prints PATH after proving it is
+# an absolute, ASCII-only, canonical path without '..', '//' or a symlinked
+# component, that lies strictly inside a root this user owns, outside the
+# profile's own bootstrap directory, and is neither '/' nor HOME.
+v1_bootstrap_dir_canonical_override() {
+  local path="$1" origin="$2" requested="$1" home="${HOME%/}" profile canonical root permitted=0
+  local -a roots=()
+
+  if [[ "$path" != /* ]]; then
+    v1_bootstrap_dir_reject "it must be an absolute path" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$path" == "/" ]]; then
+    v1_bootstrap_dir_reject "it must not be the filesystem root" "$path" "$origin"
+    return 1
+  fi
+  # Pin the match to the C locale: under a UTF-8 locale the bracket ranges are
+  # collation-aware and admit non-ASCII bytes, so a UTF-8 path would pass a
+  # check whose message says ASCII-only.
+  if ! ( LC_ALL=C; [[ "$path" =~ ^/[A-Za-z0-9._/-]+$ ]] ); then
+    v1_bootstrap_dir_reject "it may contain only ASCII letters, digits, '.', '_', '/' and '-' (no spaces, ':', ',', or non-ASCII characters)" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$path" == *"//"* ]]; then
+    v1_bootstrap_dir_reject "it must not contain '//'" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$path" == *".."* ]]; then
+    v1_bootstrap_dir_reject "it must not contain '..'" "$path" "$origin"
+    return 1
+  fi
+  if v1_bootstrap_dir_has_symlink "$path"; then
+    v1_bootstrap_dir_reject "no component of it may be a symbolic link" "$path" "$origin"
+    return 1
+  fi
+
+  # A trailing slash is normalised, then the normalised form must be its own
+  # canonical form: realpath's answer is what Compose renders as the source.
+  path="${path%/}"
+  if ! canonical="$(realpath -m -- "$path" 2>/dev/null)"; then
+    v1_bootstrap_dir_reject "it cannot be canonicalised" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$canonical" != "$path" ]]; then
+    v1_bootstrap_dir_reject "it must already be canonical ($path resolves to $canonical)" "$path" "$origin"
+    return 1
+  fi
+  if [[ "$canonical" == "/" ]]; then
+    v1_bootstrap_dir_reject "it must not be the filesystem root" "$requested" "$origin"
+    return 1
+  fi
+  if [[ -n "$home" && "$canonical" == "$home" ]]; then
+    v1_bootstrap_dir_reject "it must not be HOME itself" "$canonical" "$origin"
+    return 1
+  fi
+  profile="$(v1_bootstrap_dir_profile_default)"
+  case "$canonical/" in
+    "${profile%/}/"*)
+      v1_bootstrap_dir_reject "it must not be, or lie inside, the profile bootstrap directory $profile, which belongs to the ordinary profile" "$canonical" "$origin"
+      return 1
+      ;;
+  esac
+
+  [[ -n "$home" ]] && roots+=("$home")
+  [[ -n "${XDG_STATE_HOME:-}" ]] && roots+=("${XDG_STATE_HOME%/}")
+  [[ -n "${XDG_RUNTIME_DIR:-}" ]] && roots+=("${XDG_RUNTIME_DIR%/}")
+  [[ -n "${TMPDIR:-}" ]] && roots+=("${TMPDIR%/}")
+  for root in "${roots[@]}"; do
+    [[ "$root" == /* ]] || continue
+    [[ -n "$root" ]] || continue
+    if [[ "$canonical" == "$root"/* ]]; then
+      permitted=1
+      break
+    fi
+  done
+  if (( ! permitted )); then
+    v1_bootstrap_dir_reject "it must lie inside HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR or TMPDIR, and not be one of them" "$canonical" "$origin"
+    return 1
+  fi
+  printf '%s\n' "$canonical"
+}
+
+# v1_bootstrap_dir_create PATH ORIGIN creates PATH with install -d -m 0700 and
+# re-stats it. Only called after every check has passed.
+v1_bootstrap_dir_create() {
+  local path="$1" origin="$2" owner mode
+  if ! install -d -m 0700 -- "$path" 2>/dev/null; then
+    v1_bootstrap_dir_reject "it could not be created with mode 0700" "$path" "$origin"
+    return 1
+  fi
+  if ! owner="$(stat -c %u -- "$path" 2>/dev/null)" || ! mode="$(stat -c %a -- "$path" 2>/dev/null)"; then
+    printf 'IBEX_V1_BOOTSTRAP_DIR=%q (from %s) was created but cannot be inspected; remove it before retrying\n' \
+      "$path" "$origin" >&2
+    return 1
+  fi
+  if [[ "$owner" != "$EUID" || "$mode" != "700" ]]; then
+    printf 'IBEX_V1_BOOTSTRAP_DIR=%q (from %s) was created, but it is owned by uid %s with mode %s (expected uid %s and 0700); remove it before retrying\n' \
+      "$path" "$origin" "$owner" "$mode" "$EUID" >&2
+    return 1
+  fi
+  return 0
+}
+
+# v1_bootstrap_dir_resolve prints the resolved directory, creating it 0700 when
+# every check passes. This is the strict path: a start may refuse.
+v1_bootstrap_dir_resolve() {
+  local canonical=""
+  if ! v1_bootstrap_dir_effective_vars; then
+    printf 'cannot read IBEX_V1_BOOTSTRAP_DIR from %s; refusing to choose a bootstrap directory\n' "$V1_BOOTSTRAP_ENV_FILE" >&2
+    return 1
+  fi
+  if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
+    canonical="$(v1_bootstrap_dir_canonical_default "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
+  else
+    canonical="$(v1_bootstrap_dir_canonical_override "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
+  fi
+  v1_bootstrap_dir_stat_dir "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
+  v1_bootstrap_dir_create "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
+  printf '%s\n' "$canonical"
+}

@@ -9,12 +9,19 @@
 #   env file     infra/compose/v1-single-node/.env               (mode 0600)
 #   secrets dir  infra/compose/v1-single-node/secrets/          (mode 0700)
 #   certs dir    infra/compose/v1-single-node/certs/            (canonical TLS)
+#   bootstrap    infra/compose/v1-single-node/bootstrap/        (mode 0700)
 #
 # Overrides for testing (no repository path is touched):
 #   IBEX_V1_ENV_FILE=/tmp/x/.env
 #   IBEX_V1_SECRETS_DIR=/tmp/x/secrets
 #   IBEX_V1_CERTS_DIR=/tmp/x/certs
 #   IBEX_V1_PGBACKREST_CONF=/tmp/x/pgbackrest.conf
+#
+# IBEX_V1_BOOTSTRAP_DIR is not a test override: it is the production knob a
+# second consumer of the profile sets to keep its own credential directory, and
+# it is validated by infra/scripts/lib/v1-bootstrap-dir.sh (absolute, canonical,
+# ASCII-only, no symlinked component, inside HOME/XDG_STATE_HOME/
+# XDG_RUNTIME_DIR/TMPDIR, outside the profile bootstrap directory).
 #
 # Idempotent: existing non-empty secret values and valid keypairs are kept.
 # --force rewrites .env from infra/compose/v1-single-node/.env.example and regenerates the
@@ -55,11 +62,16 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ENV_FILE="${IBEX_V1_ENV_FILE:-$ROOT_DIR/infra/compose/v1-single-node/.env}"
 SECRETS_DIR="${IBEX_V1_SECRETS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/secrets}"
 CERTS_DIR="${IBEX_V1_CERTS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/certs}"
-# The bootstrap PAT must survive the one-shot container's exit. It is written to
-# a host bind mount (0700) rather than a container tmpfs, so a first install
-# cannot lose its only admin credential. The path is fixed: the Compose mount
-# and `make v1-bootstrap-pat` must resolve the same directory.
-BOOTSTRAP_DIR="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
+# One library resolves the bootstrap bind directory, so the Compose mount,
+# `make v1-bootstrap-pat` and this generator cannot disagree about where the
+# one-time admin PAT lands. It reads IBEX_V1_BOOTSTRAP_DIR from the process
+# environment, then from the env file selected here, then the profile default,
+# and creates the directory 0700 only after validating it.
+V1_BOOTSTRAP_LIB_ROOT="$ROOT_DIR"
+V1_BOOTSTRAP_ENV_FILE="$ENV_FILE"
+# shellcheck source=infra/scripts/lib/v1-bootstrap-dir.sh
+source "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
+BOOTSTRAP_DIR=""
 EXAMPLE_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env.example"
 TLS_SCRIPT="$ROOT_DIR/infra/scripts/gen-v1-tls.sh"
 # The stanza config is generated output, not a secret. The override exists so
@@ -115,6 +127,13 @@ command -v openssl >/dev/null 2>&1 || {
 }
 [[ -x "$TLS_SCRIPT" ]] || {
   echo "gen-v1-secrets.sh: TLS generator not found or not executable: $TLS_SCRIPT" >&2
+  exit 1
+}
+
+# Resolve the bootstrap directory now, before anything is written. A refusal
+# here leaves .env and every secret untouched.
+BOOTSTRAP_DIR="$(v1_bootstrap_dir_resolve)" || {
+  echo "gen-v1-secrets.sh: refusing to continue without a usable bootstrap directory" >&2
   exit 1
 }
 
@@ -751,8 +770,9 @@ fi
 
 mkdir -p "$SECRETS_DIR"
 chmod 0700 "$SECRETS_DIR"
-mkdir -p "$BOOTSTRAP_DIR"
-chmod 0700 "$BOOTSTRAP_DIR"
+# The bootstrap directory already exists and is 0700: v1_bootstrap_dir_resolve
+# created it above and refused anything it could not prove. It is deliberately
+# not created or chmod-ed here, so there is no second rule for it.
 
 if [[ "$SECRETS_DIR" -ef "$CERTS_DIR" ]]; then
   echo "gen-v1-secrets.sh: secrets dir and certs dir are the same; canonical TLS keys will become container copies (0444)" >&2

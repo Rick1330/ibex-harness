@@ -80,7 +80,8 @@ profile a 1.0 claim may cite. Kubernetes, Helm and HA are outside the profile (�
 
 **One operator entry point.** `make v1-secrets` generates `infra/compose/v1-single-node/.env` (mode `0600`), the
 files under `infra/compose/v1-single-node/secrets/` (directory `0700`; the container copies are `0444` so uid 10001 can
-read them), and the `bootstrap/` directory (`0700`) that receives the one-time admin PAT. That directory also carries
+read them), and the `bootstrap/` directory (`0700`, or the directory `IBEX_V1_BOOTSTRAP_DIR` names) that receives the
+one-time admin PAT. That directory also carries
 `secrets/redis.conf`: the Redis server configuration, regenerated on every run from `REDIS_PASSWORD`, mounted
 read-only at `/run/secrets/redis.conf`. The password is a `requirepass` directive there rather than a `--requirepass` argument, so it does not appear in the
 container's command line: `podman inspect` shows only the mount path, and `/proc/*/cmdline` shows `redis-server
@@ -174,12 +175,24 @@ the host-local bridge are recorded limitations, not a public interface.
 
 **Identity bootstrap.** The one-shot `bootstrap` service creates the organization, owner user, default agent, allow-all
 model policy and the memory service token in one transaction, then writes the admin PAT to the host bind mount
-`infra/compose/v1-single-node/bootstrap/` (directory `0700`, file `0600`; inside the container `/run/ibex/bootstrap.pat`).
+`infra/compose/v1-single-node/bootstrap/` by default, or to `IBEX_V1_BOOTSTRAP_DIR` when it is set (directory `0700`,
+file `0600`; inside the container `/run/ibex/bootstrap.pat`).
 Retrieve it with `make v1-bootstrap-pat`, store it, then delete the file. It is written once, never to the logs or to
 the process output, stored only as an Argon2id hash, and is not recoverable. `IBEX_BOOTSTRAP_PAT_FILE` is required
 for a first install, so the command cannot fall back to printing the credential. The memory token is a separate
 scoped `service_token` (`MemoryRead|MemoryWrite`) used by context and worker; reconciliation binds it to an active
 owner and agent and fails closed when either is missing. The committed `seed_dev.sql` token is **not** used.
+
+**A second consumer sets its own bootstrap directory.** The mount above is `${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}`. The
+one-shot writes the installation's only admin PAT there, so a second consumer of the same profile in the same checkout —
+a second Compose project, a test harness, a dependency-triggered start — must point `IBEX_V1_BOOTSTRAP_DIR` at its own
+private directory instead of writing into, and potentially replacing, the credential of the installation already there.
+`infra/scripts/lib/v1-bootstrap-dir.sh` is the only resolver: it applies Compose's precedence (process environment, then
+the selected profile env file, then `./bootstrap`), refuses a non-canonical, symlinked, foreign-owned or wrongly
+permissioned directory without touching it, and creates a new one `0700`. `dev-tool.sh` renders the bind source and
+blocks `up`/`run` unless the provider agrees with the resolved value; `down` and `stop` skip that validation so teardown
+is never blocked, and `bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source` prints what the profile actually
+mounts. The variable is documented in [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §15.2.
 
 **Posture.** The tracked `infra/compose/v1-single-node/.env.example` defaults to `IBEX_ENV=staging` + `IBEX_LLM_MODE=mock` so the
 profile starts on a clean host without an external LLM. The supported deployment posture is `IBEX_ENV=production` +

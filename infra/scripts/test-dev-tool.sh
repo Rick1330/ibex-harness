@@ -1,21 +1,708 @@
 #!/usr/bin/env bash
+# test-dev-tool.sh — checks for dev-tool.sh.
+#
+# Part 1 keeps the two contributor checks the file has always carried: the tool
+# manifest matches and the telemetry isolation helper strips OTEL_* variables.
+#
+# Part 2 tests the v1 bootstrap bind-directory boundary (issue #1385). Every case
+# runs against a temporary fake checkout with its own library root, env file,
+# HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR, TMPDIR and fake providers, so no case can
+# create or chmod the real infra/compose/v1-single-node/bootstrap. The suite
+# records the state of that real directory before and after and fails if it
+# changed, which is the proof rather than the promise.
+#
+# The fake providers implement the ${VAR:-default} precedence with --env-file
+# documented in infra/scripts/lib/v1-bootstrap-dir.sh; they are a simulation of
+# Compose, not Compose. The live cases at the end use the real provider binary
+# when it is installed, so the resolver is compared with an actual render; they
+# skip (and say so) when no provider is available. The rootful `sudo -n podman`
+# transport is simulated with a fake sudo that drops the environment, because no
+# test may invoke real sudo.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/infra/tool-versions.conf"
 
-out="$(IBEX_TEST_MODE=1 bash "$ROOT_DIR/infra/scripts/dev-tool.sh" check-tools 2>&1)" || {
-  echo "$out"
-  exit 1
-}
-grep -q 'GO_VERSION' <<<"$out"
-grep -q 'PASS' <<<"$out"
+FAILURES=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1" >&2; FAILURES=$((FAILURES + 1)); }
+
+# Part 1 failures are recorded and the suite continues: a host whose installed
+# toolchain does not match infra/tool-versions.conf must still exercise the parts
+# it can run, and the exit status at the end is non-zero either way.
+if out="$(IBEX_TEST_MODE=1 bash "$ROOT_DIR/infra/scripts/dev-tool.sh" check-tools 2>&1)"; then
+  if grep -q 'GO_VERSION' <<<"$out" && grep -q 'PASS' <<<"$out"; then
+    pass 'check-tools reports the manifest versions'
+  else
+    fail 'check-tools ran but its output did not carry a version line'
+  fi
+else
+  printf '%s\n' "$out" >&2
+  fail 'check-tools: an installed tool does not match infra/tool-versions.conf'
+fi
 
 if OTEL_EXPORTER_OTLP_ENDPOINT=http://injected.example \
    bash -c 'source "$1"; test -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"' _ "$ROOT_DIR/infra/scripts/test-env.sh"; then
-  :
+  pass 'telemetry isolation strips injected OTEL_* variables'
 else
-  echo 'telemetry isolation test failed' >&2
-  exit 1
+  fail 'telemetry isolation: OTEL_EXPORTER_OTLP_ENDPOINT survived'
 fi
 
+# ---------------------------------------------------------------------------
+# v1 bootstrap bind directory
+# ---------------------------------------------------------------------------
+
+REAL_STAT="$(command -v stat)"
+REAL_BOOTSTRAP="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-dev-tool-test.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+# snapshot_state prints a deterministic listing of every directory a case may
+# touch, with mode, size and mtime, so "nothing was created or modified" is
+# checkable instead of asserted.
+snapshot_state() {
+  local root
+  for root in "$FAKE/repo" "$FAKE/tmp" "$FAKE/home" "$FAKE/state" "$FAKE/run"; do
+    if [[ -e "$root" ]]; then
+      (cd "$root" && find . -mindepth 1 -printf "%p|%y|%m|%s|%T@\n" 2>/dev/null | sort | sed "s|^|$root|")
+    fi
+  done
+}
+
+FOREIGN_OWNER_PATH=""
+
+write_fake_docker() {
+  cat >"$FAKE/bin/docker" <<'SH'
+#!/usr/bin/env bash
+# Fake Docker CLI and Compose provider.
+#
+# It records every invocation and renders `compose config` with Compose's
+# precedence for ${VAR:-default} plus --env-file: a set process value wins, an
+# empty one takes the project default, and the env file is consulted only when
+# the process does not set the variable. FAKE_RENDER_SOURCE overrides the answer
+# so a deliberately wrong render can be tested.
+set -euo pipefail
+printf 'docker %s\n' "$*" >>"${IBEX_TEST_ARGV_LOG:?}"
+printf 'docker-env IBEX_V1_BOOTSTRAP_DIR=%s\n' "${IBEX_V1_BOOTSTRAP_DIR-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+if [[ "${1:-}" == "info" ]]; then
+  echo true
+  exit 0
+fi
+if [[ "${1:-}" != "compose" ]]; then
+  echo "fake docker: unsupported: ${1:-}" >&2
+  exit 1
+fi
+shift
+file="" envfile="" command=""
+while (( $# )); do
+  case "$1" in
+    -f) file="$2"; shift 2 ;;
+    --env-file) envfile="$2"; shift 2 ;;
+    -p | --project-name) shift 2 ;;
+    *) command="$1"; shift; break ;;
+  esac
+done
+case "$command" in
+  version)
+    echo 'fake compose 0.0'
+    exit 0
+    ;;
+  config)
+    format=yaml
+    for arg in "$@"; do
+      if [[ "$arg" == "json" ]]; then
+        format=json
+      fi
+    done
+    project="$(cd "$(dirname "$file")" && pwd)"
+    from_file=""
+    if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" && -n "$envfile" && -f "$envfile" ]]; then
+      from_file="$(python3 "$IBEX_TEST_DOTENV" IBEX_V1_BOOTSTRAP_DIR <"$envfile")"
+    fi
+    if [[ -n "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
+      source_value="${IBEX_V1_BOOTSTRAP_DIR:-$project/bootstrap}"
+    else
+      source_value="${from_file:-$project/bootstrap}"
+    fi
+    source_value="${FAKE_RENDER_SOURCE:-$source_value}"
+    if [[ "$format" == "json" ]]; then
+      python3 - "$source_value" <<'PY'
+import json
+import sys
+
+print(json.dumps({"services": {"bootstrap": {"volumes": [
+    {"type": "bind", "source": sys.argv[1], "target": "/run/ibex", "bind": {"selinux": "Z"}}
+]}}}))
+PY
+    else
+      cat <<YAML
+name: ibex-fake
+services:
+  bootstrap:
+    image: busybox:1.36
+    volumes:
+      - type: bind
+        source: $source_value
+        target: /run/ibex
+        bind:
+          selinux: Z
+YAML
+    fi
+    exit 0
+    ;;
+  build | up | down | stop | run | logs | ps | exec)
+    exit 0
+    ;;
+  *)
+    echo "fake compose: unsupported command $command" >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$FAKE/bin/docker"
+}
+
+write_fake_podman() {
+  cat >"$FAKE/bin/podman" <<'SH'
+#!/usr/bin/env bash
+# Fake podman. It records the variable it actually received, so a test can prove
+# the value arrived in the engine's environment rather than only in an argument.
+set -euo pipefail
+printf 'podman %s\n' "$*" >>"${IBEX_TEST_ARGV_LOG:?}"
+printf 'podman-env IBEX_V1_BOOTSTRAP_DIR=%s\n' "${IBEX_V1_BOOTSTRAP_DIR-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+case "${1:-}" in
+  compose)
+    shift
+    exec "$(dirname "$0")/docker" compose "$@"
+    ;;
+  info)
+    echo false
+    exit 0
+    ;;
+  run)
+    exit 0
+    ;;
+  *)
+    echo "fake podman: unsupported: $*" >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$FAKE/bin/podman"
+}
+
+write_fake_sudo() {
+  cat >"$FAKE/bin/sudo" <<'SH'
+#!/usr/bin/env bash
+# Fake `sudo -n`. Like the real thing, it drops the environment: only PATH, HOME,
+# TMPDIR and the harness log variable survive. A value can therefore reach the
+# engine only through the explicit `env VAR=value` argument dev-tool adds, which
+# is exactly what the rootful transport test asserts.
+set -euo pipefail
+printf 'sudo %s\n' "$*" >>"${IBEX_TEST_ARGV_LOG:?}"
+if [[ "${1:-}" != "-n" ]]; then
+  echo 'fake sudo: expected -n' >&2
+  exit 1
+fi
+shift
+# IBEX_TEST_DOTENV is harness plumbing for the fake provider, not a product
+# variable: IBEX_V1_BOOTSTRAP_DIR is deliberately not among them, so it can only
+# arrive through the explicit `env VAR=value` argument.
+exec env -i "PATH=$PATH" "HOME=$HOME" "TMPDIR=${TMPDIR:-}" "IBEX_TEST_ARGV_LOG=${IBEX_TEST_ARGV_LOG:?}" \
+  "IBEX_TEST_DOTENV=${IBEX_TEST_DOTENV:?}" "$@"
+SH
+  chmod +x "$FAKE/bin/sudo"
+}
+
+new_case() {
+  local name="$1"
+  FAKE="$WORK/$name"
+  rm -rf "$FAKE"
+  mkdir -p "$FAKE/repo/infra/scripts/lib" "$FAKE/repo/infra/compose/v1-single-node" \
+    "$FAKE/bin" "$FAKE/home" "$FAKE/state" "$FAKE/run" "$FAKE/tmp"
+  cp "$ROOT_DIR/infra/scripts/dev-tool.sh" "$FAKE/repo/infra/scripts/dev-tool.sh"
+  cp "$ROOT_DIR/infra/scripts/lib/dotenv.py" "$FAKE/repo/infra/scripts/lib/dotenv.py"
+  cp "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh" "$FAKE/repo/infra/scripts/lib/v1-bootstrap-dir.sh"
+  cp "$ROOT_DIR/infra/tool-versions.conf" "$FAKE/repo/infra/tool-versions.conf"
+  printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+  # The same interpolation the profile uses, small enough for the real provider to
+  # render in the live cases.
+  cat >"$FAKE/repo/infra/compose/v1-single-node/compose.yml" <<'YAML'
+services:
+  bootstrap:
+    image: busybox:1.36
+    volumes:
+      - ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}:/run/ibex:Z
+YAML
+  write_fake_docker
+  write_fake_podman
+  write_fake_sudo
+  unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE
+  PROVIDER=docker
+  DEFAULT_DIR="$FAKE/repo/infra/compose/v1-single-node/bootstrap"
+}
+
+# dev_tool runs the fake checkout's dev-tool with an explicit environment. The
+# override is forwarded deliberately, including "unset", so a case can never
+# inherit the caller's shell value by accident.
+dev_tool() {
+  local -a environment=()
+  if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
+    environment+=(-u IBEX_V1_BOOTSTRAP_DIR)
+  fi
+  environment+=(
+    "PATH=$FAKE/bin:$PATH"
+    "HOME=$FAKE/home"
+    "XDG_STATE_HOME=$FAKE/state"
+    "XDG_RUNTIME_DIR=$FAKE/run"
+    "TMPDIR=$FAKE/tmp"
+    "IBEX_TEST_ARGV_LOG=$FAKE/argv.log"
+    "IBEX_TEST_DOTENV=$FAKE/repo/infra/scripts/lib/dotenv.py"
+    "PROVIDER=${PROVIDER:-docker}"
+    "IBEX_RUNTIME=${PROVIDER:-docker}"
+  )
+  if [[ -n "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
+    environment+=("IBEX_V1_BOOTSTRAP_DIR=$IBEX_V1_BOOTSTRAP_DIR")
+  fi
+  if [[ -n "${IBEX_PODMAN_SUDO+set}" ]]; then
+    environment+=("IBEX_PODMAN_SUDO=$IBEX_PODMAN_SUDO")
+  fi
+  if [[ -n "${FAKE_RENDER_SOURCE+set}" ]]; then
+    environment+=("FAKE_RENDER_SOURCE=$FAKE_RENDER_SOURCE")
+  fi
+  env "${environment[@]}" bash "$FAKE/repo/infra/scripts/dev-tool.sh" "$@"
+}
+
+# log_line_matches NEEDLE... succeeds when one logged line contains every needle.
+log_line_matches() {
+  python3 - "$FAKE/argv.log" "$@" <<'PY'
+import sys
+
+path, needles = sys.argv[1], sys.argv[2:]
+try:
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        lines = handle.readlines()
+except OSError:
+    sys.exit(1)
+sys.exit(0 if any(all(needle in line for needle in needles) for line in lines) else 1)
+PY
+}
+
+expect_mode() {
+  local path="$1" mode
+  mode="$("$REAL_STAT" -c %a -- "$path" 2>/dev/null)" || return 1
+  [[ "$mode" == "700" ]]
+}
+
+real_bootstrap_before="$(if [[ -e "$REAL_BOOTSTRAP" ]]; then "$REAL_STAT" -c '%a %u %s %Y' -- "$REAL_BOOTSTRAP"; else echo absent; fi)"
+
+# --- default resolution -----------------------------------------------------
+
+new_case default
+if dir="$(dev_tool v1 bootstrap-dir)"; then
+  if [[ "$dir" == "$DEFAULT_DIR" ]]; then
+    pass 'default: an unset override resolves to the profile default'
+  else
+    fail "default: resolved $dir, expected $DEFAULT_DIR"
+  fi
+else
+  fail 'default: v1 bootstrap-dir refused an unset override'
+fi
+if expect_mode "$DEFAULT_DIR"; then
+  pass 'default: the profile default directory is created 0700'
+else
+  fail "default: the profile default is not 0700 ($("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null))"
+fi
+if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$DEFAULT_DIR" ]]; then
+  pass 'default: the rendered bind source equals the resolved value'
+else
+  fail "default: rendered bind source '${rendered:-}' does not equal $DEFAULT_DIR"
+fi
+if grep -q '^IBEX_V1_BOOTSTRAP_DIR=' "$ROOT_DIR/infra/compose/v1-single-node/.env.example"; then
+  fail 'default: .env.example assigns IBEX_V1_BOOTSTRAP_DIR; the ordinary profile must not set it'
+else
+  pass 'default: the tracked .env.example carries no IBEX_V1_BOOTSTRAP_DIR assignment'
+fi
+
+# --- env-file selection -----------------------------------------------------
+
+new_case env-file
+private_env="$FAKE/tmp/from-env-file"
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\n' "$private_env" >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$private_env" ]]; then
+  pass 'env file: an override set only in the profile env file is honoured'
+else
+  fail "env file: resolved '${dir:-}', expected $private_env"
+fi
+if expect_mode "$private_env"; then
+  pass 'env file: the env-file directory is created 0700'
+else
+  fail 'env file: the env-file directory is not 0700'
+fi
+if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$private_env" ]]; then
+  pass 'env file: the rendered bind source equals the resolver'
+else
+  fail "env file: rendered '${rendered:-}' does not equal $private_env"
+fi
+
+# --- process environment precedence ----------------------------------------
+
+new_case shell-precedence
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\n' "$FAKE/tmp/from-file" >"$FAKE/repo/infra/compose/v1-single-node/.env"
+IBEX_V1_BOOTSTRAP_DIR="$FAKE/tmp/from-shell"
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$FAKE/tmp/from-shell" ]]; then
+  pass 'precedence: a non-empty process value overrides the env file'
+else
+  fail "precedence: resolved '${dir:-}', expected $FAKE/tmp/from-shell"
+fi
+if [[ ! -e "$FAKE/tmp/from-file" ]]; then
+  pass 'precedence: the shadowed env-file directory is never created'
+else
+  fail 'precedence: the shadowed env-file directory was created'
+fi
+if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$FAKE/tmp/from-shell" ]]; then
+  pass 'precedence: the rendered bind source follows the process value'
+else
+  fail "precedence: rendered '${rendered:-}' does not equal the process value"
+fi
+
+# A set-but-empty process value is Compose's empty-set: the shell value wins over
+# the env file and `:-` takes the default. Measured with Docker Compose v5.3.1;
+# the counter-intuitive part is that the env file is NOT consulted.
+new_case empty-shell
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\n' "$FAKE/tmp/from-file" >"$FAKE/repo/infra/compose/v1-single-node/.env"
+IBEX_V1_BOOTSTRAP_DIR=""
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
+  pass 'empty shell value: Compose takes the profile default, not the env-file value'
+else
+  fail "empty shell value: resolved '${dir:-}', expected $DEFAULT_DIR"
+fi
+if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$DEFAULT_DIR" ]]; then
+  pass 'empty shell value: the rendered bind source agrees'
+else
+  fail "empty shell value: rendered '${rendered:-}', expected $DEFAULT_DIR"
+fi
+
+new_case empty-env-file
+printf 'IBEX_V1_BOOTSTRAP_DIR=\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
+  pass 'empty env-file value: falls through to the profile default'
+else
+  fail "empty env-file value: resolved '${dir:-}', expected $DEFAULT_DIR"
+fi
+
+# --- a private override under another permitted root -------------------------
+
+new_case private-override
+private_state="$FAKE/state/ibex-bootstrap"
+if dir="$(IBEX_V1_BOOTSTRAP_DIR="$private_state" dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$private_state" ]]; then
+  pass 'override: a private directory under XDG_STATE_HOME is accepted'
+else
+  fail "override: resolved '${dir:-}', expected $private_state"
+fi
+if expect_mode "$private_state"; then
+  pass 'override: the private directory is created 0700'
+else
+  fail 'override: the private directory is not 0700'
+fi
+IBEX_V1_BOOTSTRAP_DIR="$private_state"
+if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$private_state" ]]; then
+  pass 'override: the rendered bind source equals the resolved value'
+else
+  fail "override: rendered '${rendered:-}' does not equal the resolved value"
+fi
+
+# A trailing slash is normalised rather than refused; the reported path is what
+# Compose renders.
+if dir="$(IBEX_V1_BOOTSTRAP_DIR="$private_state/" dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$private_state" ]]; then
+  pass 'override: a trailing slash is normalised to the canonical path'
+else
+  fail "override: a trailing slash resolved '${dir:-}', expected $private_state"
+fi
+
+# --- refusals ---------------------------------------------------------------
+#
+# Every refusal must name the reason, say the filesystem was untouched, and leave
+# the fake tree byte-for-byte identical.
+
+setup_symlink() { ln -sfn "$FAKE/tmp/target" "$FAKE/tmp/link"; mkdir -p "$FAKE/tmp/target"; }
+setup_wrong_mode() { mkdir -p "$FAKE/tmp/wrong-mode"; chmod 0755 "$FAKE/tmp/wrong-mode"; }
+setup_foreign_owner() {
+  mkdir -p "$FAKE/tmp/foreign-owner"
+  FOREIGN_OWNER_PATH="$FAKE/tmp/foreign-owner"
+}
+setup_nothing() { :; }
+
+# ownership_reported_foreign makes the resolver see a different owner for one
+# path. When the suite runs as root the directory is really re-owned; otherwise a
+# stat shim answers for that path only and everything else is the real stat.
+ownership_reported_foreign() {
+  if [[ "$(id -u)" == "0" ]]; then
+    chown 4242 "$FOREIGN_OWNER_PATH"
+    return 0
+  fi
+  cat >"$FAKE/bin/stat" <<SH
+#!/usr/bin/env bash
+# Simulated foreign owner for $FOREIGN_OWNER_PATH: this host has no directory
+# owned by another uid inside a permitted root, and the suite does not run as
+# root. Every other call is the real stat.
+if [[ "\${1:-}" == "-c" && "\${2:-}" == "%u" && "\${4:-}" == "$FOREIGN_OWNER_PATH" ]]; then
+  echo 4242
+  exit 0
+fi
+exec "$REAL_STAT" "\$@"
+SH
+  chmod +x "$FAKE/bin/stat"
+}
+
+rejection_case() {
+  local name="$1" value="$2" reason="$3" setup="${4:-setup_nothing}"
+  new_case "reject-$name"
+  value="${value//@CASE@/$FAKE}"
+  "$setup"
+  local before after output rc
+  before="$(snapshot_state)"
+  output="$(IBEX_V1_BOOTSTRAP_DIR="$value" dev_tool v1 bootstrap-dir 2>&1)" && rc=0 || rc=$?
+  after="$(snapshot_state)"
+  if (( rc == 0 )); then
+    fail "refusal ($name): the resolver accepted an unusable path"
+    return
+  fi
+  if [[ "$output" != *"$reason"* ]]; then
+    fail "refusal ($name): the message does not name the reason '$reason': $output"
+    return
+  fi
+  if [[ "$output" != *"nothing was created or modified"* ]]; then
+    fail "refusal ($name): the message does not state that the filesystem is untouched: $output"
+    return
+  fi
+  if [[ "$before" != "$after" ]]; then
+    fail "refusal ($name): the filesystem changed"
+    return
+  fi
+  pass "refusal ($name): named reason, filesystem unchanged"
+}
+
+rejection_case relative 'relative/dir' 'must be an absolute path'
+rejection_case root '/' 'must not be the filesystem root'
+rejection_case double-slash '@CASE@/tmp//double' "must not contain '//'"
+rejection_case dot-dot '@CASE@/tmp/../tmp/x' "must not contain '..'"
+rejection_case space '@CASE@/tmp/with space' 'may contain only ASCII'
+rejection_case colon '@CASE@/tmp/with:colon' 'may contain only ASCII'
+rejection_case non-ascii '@CASE@/tmp/ünïcode' 'may contain only ASCII'
+rejection_case outside-root '/etc/ibex-bootstrap' 'must lie inside HOME, XDG_STATE_HOME'
+rejection_case home '@CASE@/home' 'must not be HOME itself'
+rejection_case inside-profile '@CASE@/repo/infra/compose/v1-single-node/bootstrap/private' 'must not be, or lie inside, the profile bootstrap directory'
+rejection_case symlink '@CASE@/tmp/link/boot' 'no component of it may be a symbolic link' setup_symlink
+rejection_case wrong-mode '@CASE@/tmp/wrong-mode' 'has mode 755, expected 0700' setup_wrong_mode
+
+# The owner refusal runs through the shim, so the case above is created, then
+# re-run with the shim installed: the plain case proves the message, this one
+# proves the owner branch is reached.
+new_case reject-foreign-owner
+setup_foreign_owner
+chmod 0700 "$FOREIGN_OWNER_PATH"
+ownership_reported_foreign
+before="$(snapshot_state)"
+output="$(IBEX_V1_BOOTSTRAP_DIR="$FOREIGN_OWNER_PATH" dev_tool v1 bootstrap-dir 2>&1)" && rc=0 || rc=$?
+after="$(snapshot_state)"
+if (( rc != 0 )) && [[ "$output" == *"owned by uid 4242"* ]] && [[ "$output" == *'nothing was created or modified'* ]] && [[ "$before" == "$after" ]]; then
+  if [[ "$(id -u)" == "0" ]]; then
+    pass 'refusal (foreign owner): real ownership refusal'
+  else
+    pass 'refusal (foreign owner): ownership refusal, owner reported by a stat shim (simulated)'
+  fi
+else
+  fail "refusal (foreign owner): unexpected result rc=$rc: $output"
+fi
+
+# --- rootful transport ------------------------------------------------------
+
+new_case rootful
+IBEX_V1_BOOTSTRAP_DIR="$FAKE/tmp/rootful-boot"
+IBEX_PODMAN_SUDO=1
+PROVIDER=podman
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$FAKE/tmp/rootful-boot" ]]; then
+  pass 'rootful: the directory resolves under the rootful shell too'
+else
+  fail "rootful: resolved '${dir:-}'"
+fi
+printf 'rootful-token\n' >"$FAKE/tmp/rootful-boot/bootstrap.pat"
+chmod 0600 "$FAKE/tmp/rootful-boot/bootstrap.pat"
+: >"$FAKE/argv.log"
+if rendered="$(dev_tool v1 bootstrap-bind-source 2>/dev/null)" && [[ "$rendered" == "$FAKE/tmp/rootful-boot" ]]; then
+  pass 'rootful: the rendered bind source equals the resolved directory'
+else
+  fail "rootful: the rendered bind source '${rendered:-}' does not equal the resolved directory"
+fi
+if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'config'; then
+  pass 'rootful: config carries the value as one explicit env argument'
+else
+  fail 'rootful: config did not carry the value across the sudo boundary'
+fi
+if log_line_matches "podman-env IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot"; then
+  pass 'rootful: the engine environment received the value after sudo dropped the environment'
+else
+  fail 'rootful: the engine environment did not receive the value'
+fi
+: >"$FAKE/argv.log"
+if IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
+  if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'up -d'; then
+    pass 'rootful: up carries the value as one explicit env argument'
+  else
+    fail 'rootful: up did not carry the value across the sudo boundary'
+  fi
+else
+  fail 'rootful: v1 up failed under the rootful transport'
+fi
+: >"$FAKE/argv.log"
+if IBEX_V1_SKIP_BUILD=1 dev_tool v1 provision >/dev/null 2>&1; then
+  if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'run --rm provision'; then
+    pass 'rootful: run carries the value as one explicit env argument'
+  else
+    fail 'rootful: run did not carry the value across the sudo boundary'
+  fi
+else
+  fail 'rootful: v1 provision failed under the rootful transport'
+fi
+if pat="$(dev_tool v1 bootstrap-pat 2>/dev/null)" && [[ "$pat" == "rootful-token" ]]; then
+  pass 'rootful: the PAT reader resolves the same directory the mount uses'
+else
+  fail "rootful: the PAT reader did not read $FAKE/tmp/rootful-boot/bootstrap.pat"
+fi
+
+# --- a wrong render blocks the start ---------------------------------------
+
+new_case wrong-render
+if ! dev_tool v1 bootstrap-dir >/dev/null; then
+  fail 'wrong render: the baseline directory did not resolve'
+fi
+: >"$FAKE/argv.log"
+FAKE_RENDER_SOURCE="$FAKE/tmp/somewhere-else"
+if output="$(IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+  fail 'wrong render: v1 up started although the render disagreed with the resolver'
+elif [[ "$output" != *"refusing to start"* ]]; then
+  fail "wrong render: the refusal message is missing: $output"
+elif grep -q ' up -d' "$FAKE/argv.log"; then
+  fail 'wrong render: the provider still received the up command'
+else
+  pass 'wrong render: up is blocked before the provider is asked to start anything'
+fi
+if [[ ! -e "$FAKE/tmp/somewhere-else" ]]; then
+  pass 'wrong render: the directory the render named was not created'
+else
+  fail 'wrong render: the directory the render named was created'
+fi
+
+# --- teardown is never blocked ---------------------------------------------
+
+new_case teardown
+if output="$(IBEX_V1_BOOTSTRAP_DIR=relative/dir dev_tool v1 down 2>&1)"; then
+  if [[ "$output" == *'skipping IBEX_V1_BOOTSTRAP_DIR validation'* ]]; then
+    pass 'teardown: down skips validation and says so'
+  else
+    fail "teardown: down did not log the skipped validation: $output"
+  fi
+else
+  fail 'teardown: down was blocked by an invalid override'
+fi
+if log_line_matches 'docker-env IBEX_V1_BOOTSTRAP_DIR=relative/dir'; then
+  pass 'teardown: the invalid value is passed through unchanged, not replaced by the default'
+else
+  fail 'teardown: the effective value reaching the provider changed'
+fi
+if [[ ! -e "$DEFAULT_DIR" ]]; then
+  pass 'teardown: the profile default was not substituted or created'
+else
+  fail 'teardown: the profile default was created during teardown'
+fi
+if output="$(IBEX_V1_BOOTSTRAP_DIR='../escape' dev_tool v1 stop 2>&1)"; then
+  if [[ "$output" == *'skipping IBEX_V1_BOOTSTRAP_DIR validation'* ]] && log_line_matches "docker-env IBEX_V1_BOOTSTRAP_DIR=../escape"; then
+    pass 'teardown: stop keeps working and passes the value through'
+  else
+    fail "teardown: stop did not pass the value through: $output"
+  fi
+else
+  fail 'teardown: stop was blocked by an invalid override'
+fi
+if output="$(dev_tool v1 down 2>&1)"; then
+  if [[ "$output" == *'no override is selected, so Compose uses the profile default'* ]]; then
+    pass 'teardown: an unset override logs that Compose takes the profile default'
+  else
+    fail "teardown: the unset case did not log the reason: $output"
+  fi
+else
+  fail 'teardown: down failed with the override unset'
+fi
+
+# --- live provider (real Compose render, when one is installed) -------------
+
+new_case live-provider
+rm -f "$FAKE/bin/docker" "$FAKE/bin/sudo" "$FAKE/bin/podman"
+LIVE_PROVIDER=""
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  LIVE_PROVIDER=docker
+elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
+  LIVE_PROVIDER=podman
+fi
+if [[ -z "$LIVE_PROVIDER" ]]; then
+  echo 'SKIP  live provider: no Docker Compose v2 or podman compose on PATH; the render comparison is proven against the fake provider only' >&2
+else
+  PROVIDER="$LIVE_PROVIDER"
+  if dir="$(dev_tool v1 bootstrap-dir)" && rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$dir" ]]; then
+    pass "live provider ($LIVE_PROVIDER): the real render of an unset override equals the resolved default"
+  else
+    fail "live provider ($LIVE_PROVIDER): unresolved mismatch (dir='${dir:-}' rendered='${rendered:-}')"
+  fi
+  live_private="$FAKE/tmp/live-boot"
+  if rendered="$(IBEX_V1_BOOTSTRAP_DIR="$live_private" dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$live_private" ]]; then
+    pass "live provider ($LIVE_PROVIDER): the real render of a process override equals the resolved value"
+  else
+    fail "live provider ($LIVE_PROVIDER): override render '${rendered:-}' does not equal $live_private"
+  fi
+  printf 'IBEX_V1_BOOTSTRAP_DIR=%s\n' "$FAKE/tmp/live-from-file" >"$FAKE/repo/infra/compose/v1-single-node/.env"
+  if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$FAKE/tmp/live-from-file" ]]; then
+    pass "live provider ($LIVE_PROVIDER): the real render of an env-file-only override is honoured"
+  else
+    fail "live provider ($LIVE_PROVIDER): env-file render '${rendered:-}' does not equal the env-file value"
+  fi
+  IBEX_V1_BOOTSTRAP_DIR=''
+  if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$DEFAULT_DIR" ]]; then
+    pass "live provider ($LIVE_PROVIDER): an empty shell value renders the profile default"
+  else
+    fail "live provider ($LIVE_PROVIDER): empty shell value rendered '${rendered:-}', expected $DEFAULT_DIR"
+  fi
+  unset IBEX_V1_BOOTSTRAP_DIR
+  # A real, deliberately wrong render: the compose file stops honouring the
+  # variable and pins an unrelated host path, so the render disagrees with the
+  # resolver and up must be blocked before the provider is asked to start
+  # anything (no container image or daemon is needed to prove that).
+  cat >"$FAKE/repo/infra/compose/v1-single-node/compose.yml" <<'YAML'
+services:
+  bootstrap:
+    image: busybox:1.36
+    volumes:
+      - /tmp/ibex-unrelated-bootstrap:/run/ibex:Z
+YAML
+  if output="$(IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+    fail "live provider ($LIVE_PROVIDER): up was not blocked by a disagreeing render"
+  elif [[ "$output" == *'refusing to start'* ]]; then
+    pass "live provider ($LIVE_PROVIDER): a disagreeing real render blocks up"
+  else
+    fail "live provider ($LIVE_PROVIDER): unexpected failure: $output"
+  fi
+fi
+
+# --- the real bootstrap directory is untouched ------------------------------
+
+real_bootstrap_after="$(if [[ -e "$REAL_BOOTSTRAP" ]]; then "$REAL_STAT" -c '%a %u %s %Y' -- "$REAL_BOOTSTRAP"; else echo absent; fi)"
+if [[ "$real_bootstrap_before" == "$real_bootstrap_after" ]]; then
+  pass 'isolation: the real infra/compose/v1-single-node/bootstrap is unchanged'
+else
+  fail "isolation: the real bootstrap directory changed ($real_bootstrap_before -> $real_bootstrap_after)"
+fi
+
+if (( FAILURES > 0 )); then
+  echo "dev-tool tests: $FAILURES FAILED" >&2
+  exit 1
+fi
 echo 'dev-tool tests: PASS'
