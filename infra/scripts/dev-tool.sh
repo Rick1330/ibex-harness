@@ -95,14 +95,32 @@ podman_engine() {
   fi
 }
 
+# v1_bootstrap_compose_value VALUE prints the value exported to the provider
+# for one resolved decision. The profile default is exported as the empty
+# string, not as its absolute path: Compose's `:-` then selects the compose
+# file's own `./bootstrap`, which Compose resolves relative to the file after it
+# has parsed the mount spec. Passing the absolute default instead put the whole
+# checkout path into the spec, so a checkout under a directory containing ':'
+# failed as "too many colons" where the compose file's own `./bootstrap` had
+# worked. An override is exported unchanged: it is the value the resolver
+# validated.
+v1_bootstrap_compose_value() {
+  local value="${1:-}"
+  if [[ "$value" == "$(v1_bootstrap_dir_profile_default)" ]]; then
+    return 0
+  fi
+  printf '%s\n' "$value"
+}
+
 # compose_engine fills PODMAN_ENGINE with the podman invocation that owns the
 # containers. When that invocation is a rootful `sudo -n podman` and a bootstrap
 # directory is resolved for this command, it inserts one explicit
-# `env IBEX_V1_BOOTSTRAP_DIR=<resolved>` argument: `sudo -n` resets the
-# environment, so an exported variable would not arrive, and preserving the whole
-# environment to carry one value is not an option. The value is the one resolved
-# for this command, so `up`, `run` and `config` all render the bind source the
-# resolver validated.
+# `env IBEX_V1_BOOTSTRAP_DIR=<value>` argument: `sudo -n` resets the environment,
+# so an exported variable would not arrive, and preserving the whole environment
+# to carry one value is not an option. The value is the one resolved for this
+# command, so `up`, `run` and `config` all render the bind source the resolver
+# validated; the profile default crosses as an empty assignment so Compose still
+# uses its own `./bootstrap`.
 compose_engine() {
   PODMAN_ENGINE=()
   read -r -a PODMAN_ENGINE <<<"$(podman_engine)"
@@ -110,7 +128,7 @@ compose_engine() {
   if (( last >= 1 )) && [[ -n "${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" ]]; then
     PODMAN_ENGINE=(
       "${PODMAN_ENGINE[@]:0:last}"
-      env "IBEX_V1_BOOTSTRAP_DIR=${V1_BOOTSTRAP_DIR_EFFECTIVE}"
+      env "IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")"
       "${PODMAN_ENGINE[last]}"
     )
   fi
@@ -120,12 +138,14 @@ compose() {
   # The resolved value (or its omission) is applied to every transport, so the
   # provider renders the decision this command made rather than inheriting a raw
   # process value. Under a rootful sudo the outer `env` is dropped and
-  # compose_engine adds the same value after sudo instead.
+  # compose_engine adds the same value after sudo instead. The profile default
+  # is applied as an empty value, so Compose interpolates the compose file's own
+  # `./bootstrap` and a checkout path containing ':' never enters the mount spec.
   local -a env_prefix=()
   if (( V1_BOOTSTRAP_COMPOSE_UNSET )); then
     env_prefix=(env -u IBEX_V1_BOOTSTRAP_DIR)
   elif [[ -n "${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" ]]; then
-    env_prefix=(env "IBEX_V1_BOOTSTRAP_DIR=${V1_BOOTSTRAP_DIR_EFFECTIVE}")
+    env_prefix=(env "IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")")
   fi
   case "$(runtime)" in
     docker) "${env_prefix[@]+"${env_prefix[@]}"}" docker compose "$@" ;;
@@ -358,7 +378,7 @@ v1_bootstrap_prepare() {
   fi
   V1_BOOTSTRAP_DIR_EFFECTIVE="$value"
   if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
-    printf 'v1 teardown: no override is selected; passing the profile default %q through so teardown uses the same decision as a start; nothing was created\n' "$value" >&2
+    printf 'v1 teardown: no override is selected; leaving the profile default %q to the compose file and its own ./bootstrap so teardown uses the same decision as a start; nothing was created\n' "$value" >&2
   else
     printf 'v1 teardown: skipping IBEX_V1_BOOTSTRAP_DIR validation (a stop must not be blocked by the override); passing %q through unchanged; nothing was created\n' "$value" >&2
   fi

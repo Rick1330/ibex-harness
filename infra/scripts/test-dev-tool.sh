@@ -9,7 +9,9 @@
 # HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR, TMPDIR and fake providers, so no case can
 # create or chmod the real infra/compose/v1-single-node/bootstrap. The suite
 # records the state of that real directory before and after and fails if it
-# changed, which is the proof rather than the promise.
+# changed, which is the proof rather than the promise. An entry it cannot read is
+# compared by path, type, mode, owner, size and mtime and reported as content not
+# verified, so an untouched root-owned credential is not a false failure.
 #
 # The fake providers implement the ${VAR:-default} precedence with --env-file
 # documented in infra/scripts/lib/v1-bootstrap-dir.sh, and they parse the mount
@@ -127,6 +129,62 @@ SH
     chmod +x "$dir/$name"
   done
 }
+
+# install_sentinel_engine DIR writes docker and podman stand-ins that sit at the
+# engine boundary without a real provider. They answer the read-only verbs
+# dev-tool needs (version, info, compose version|config) and record a REFUSE for
+# every mutating verb, so the guard-disabled containment probe runs on a host
+# with no Compose. The sentinel never invokes a real binary; a REFUSE line is the
+# proof that the verb reached the boundary and was not executed, and an ALLOW
+# line carrying a mutating verb fails the probe.
+install_sentinel_engine() {
+  local dir="$1" name
+  mkdir -p "$dir"
+  for name in docker podman; do
+    cat >"$dir/$name" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+tool="$(basename "$0")"
+log="${IBEX_TEST_ARGV_LOG:?}"
+printf 'SENTINEL %s ARGV %s\n' "$tool" "$*" >>"$log"
+if [[ "${1:-}" == compose ]]; then
+  shift
+  expect=0
+  verb=""
+  for arg in "$@"; do
+    if (( expect )); then expect=0; continue; fi
+    case "$arg" in
+      -f|--file|--env-file|-p|--project-name|--project-directory|--profile|--ansi|--log-level) expect=1 ;;
+      -*) ;;
+      *) verb="$arg"; break ;;
+    esac
+  done
+  if [[ "$verb" == version ]]; then
+    printf 'SENTINEL %s ALLOW compose version\n' "$tool" >>"$log"
+    echo 'sentinel compose 0.0'
+    exit 0
+  fi
+  if [[ "$verb" == config ]]; then
+    printf 'SENTINEL %s ALLOW compose config\n' "$tool" >>"$log"
+    echo '{}'
+    exit 0
+  fi
+  printf 'SENTINEL %s REFUSE compose %s\n' "$tool" "$*" >>"$log"
+  printf 'sentinel engine refused %s compose %s\n' "$tool" "$*" >&2
+  exit 126
+fi
+case "${1:-}" in
+  version|--version) echo 'sentinel 0.0'; exit 0 ;;
+  info) echo '{}'; exit 0 ;;
+esac
+printf 'SENTINEL %s REFUSE %s\n' "$tool" "$*" >>"$log"
+printf 'sentinel engine refused %s %s\n' "$tool" "$*" >&2
+exit 126
+SH
+    chmod +x "$dir/$name"
+  done
+}
+
 install_readonly_provider_wrappers "$READONLY_WRAPPER_DIR"
 # Put the wrappers ahead of the real binaries for the whole suite. Each case's
 # fake providers are still first inside dev_tool (PATH=$FAKE/bin:$PATH), but a
@@ -134,13 +192,11 @@ install_readonly_provider_wrappers "$READONLY_WRAPPER_DIR"
 PATH="$READONLY_WRAPPER_DIR:$PATH"
 export PATH
 
-# credential_fingerprint PATH prints a recursive identity for every entry in
-# PATH: relative path, type, mode, size and, for regular files, a SHA-256 digest
-# of the content. It never prints content. An entry that cannot be read or
-# listed is reported as UNREADABLE so a caller can say "not verified" instead of
-# calling an unreadable tree unchanged; a missing root is ABSENT.
-credential_fingerprint() {
-  python3 - "$1" <<'PY'
+# credential_fingerprint_program prints the Python program credential_fingerprint
+# runs. It is a separate function so a probe can run the same program as another
+# user (a host running the suite as root cannot create a file root cannot read).
+credential_fingerprint_program() {
+  cat <<'PY'
 import hashlib
 import os
 import stat
@@ -159,6 +215,14 @@ def kind(mode):
     return "other"
 
 
+def describe(st, what):
+    """The identity comparable without reading the entry's content."""
+    return (
+        f"{what}|{stat.S_IMODE(st.st_mode):04o}|{st.st_uid}"
+        f"|{st.st_size}|{st.st_mtime_ns}"
+    )
+
+
 def entry(path, relative):
     st = os.lstat(path)
     what = kind(st.st_mode)
@@ -171,33 +235,37 @@ def entry(path, relative):
                     hasher.update(chunk)
             digest = hasher.hexdigest()
         except OSError:
-            digest = "UNREADABLE"
+            # The content is not verified, but path, type, mode, owner, size and
+            # mtime still are; the marker says exactly which comparison happened.
+            digest = "UNREADABLE (metadata compared)"
     elif what == "link":
         try:
             digest = "->" + os.readlink(path)
         except OSError:
-            digest = "UNREADABLE"
-    print(f"{relative}|{what}|{stat.S_IMODE(st.st_mode):04o}|{st.st_size}|{digest}")
+            digest = "UNREADABLE (metadata compared)"
+    print(f"{relative}|{describe(st, what)}|{digest}")
 
 
 def walk(path, relative):
     try:
         entries = sorted(os.scandir(path), key=lambda item: item.name)
     except OSError:
-        print(f"{relative or '.'}|UNREADABLE|directory")
+        # The directory entry itself was compared above; its children were not
+        # listed, so their content and metadata are not verified.
+        print(f"{relative or '.'}|listing|UNREADABLE (metadata compared)")
         return
     for item in entries:
         child = f"{relative}/{item.name}" if relative else item.name
         try:
             entry(item.path, child)
         except OSError:
-            print(f"{child}|UNREADABLE|entry")
+            print(f"{child}|UNREADABLE|metadata unavailable")
             continue
         try:
             if item.is_dir(follow_symlinks=False):
                 walk(item.path, child)
         except OSError:
-            print(f"{child}|UNREADABLE|directory")
+            print(f"{child}|listing|UNREADABLE (metadata compared)")
 
 
 try:
@@ -206,12 +274,52 @@ except FileNotFoundError:
     print("ABSENT")
     sys.exit(0)
 except OSError:
-    print("UNREADABLE|root")
+    # Not even metadata is observable: this is genuinely unverified, not an
+    # unreadable entry whose metadata was compared.
+    print("UNREADABLE|root|metadata unavailable")
     sys.exit(0)
 entry(root, ".")
 if stat.S_ISDIR(root_stat.st_mode):
     walk(root, "")
 PY
+}
+
+# credential_fingerprint PATH prints a recursive identity for every entry in
+# PATH: relative path, type, mode, owner, size and mtime, plus, for a readable
+# entry, a SHA-256 digest of the content (or a link target). It never prints
+# content. An entry whose content cannot be read is reported as
+# "UNREADABLE (metadata compared)": the observable metadata is still compared, and
+# the marker says content was not verified. A tree whose metadata cannot be read
+# at all is "UNREADABLE|root|metadata unavailable"; a missing root is ABSENT.
+credential_fingerprint() {
+  python3 - "$1" <<<"$(credential_fingerprint_program)"
+}
+
+# isolation_verdict BEFORE AFTER prints PASS|message or FAIL|message for the
+# real bootstrap directory. An unreadable entry whose metadata matched is a PASS
+# whose message says content was not verified -- not a false red on a host where
+# an install left bootstrap.pat root-owned. A difference is always a FAIL, and
+# so is a tree whose metadata could not be read at all.
+isolation_verdict() {
+  local before="$1" after="$2"
+  if [[ "$before" != "$after" ]]; then
+    printf 'FAIL|isolation: the real bootstrap tree changed (recursive path/type/mode/owner/size/mtime fingerprint, plus content digest where readable, differs)\n'
+    return
+  fi
+  case "$before" in
+    ABSENT)
+      printf 'PASS|isolation: the real infra/compose/v1-single-node/bootstrap is absent before and after\n'
+      ;;
+    *'UNREADABLE|metadata unavailable'* | 'UNREADABLE|root|metadata unavailable')
+      printf 'FAIL|isolation: the real bootstrap tree could not be read, so it was not verified (not reported as unchanged)\n'
+      ;;
+    *'UNREADABLE (metadata compared)'*)
+      printf 'PASS|isolation: the observable real bootstrap tree matched in path, type, mode, owner, size and mtime; one or more entries could not be read or listed, so content was NOT verified (UNREADABLE (metadata compared))\n'
+      ;;
+    *)
+      printf 'PASS|isolation: the real bootstrap tree is unchanged (recursive path/type/mode/owner/size/mtime fingerprint and content digest)\n'
+      ;;
+  esac
 }
 
 # snapshot_state prints a deterministic listing of every directory a case may
@@ -270,21 +378,36 @@ while (( $# )); do
   esac
 done
 
-# mount_source prints the bootstrap bind source Compose would interpolate for the
-# profile mount ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}:/run/ibex:Z, with Compose's
-# precedence: a set process value wins (empty takes the project default), and the
-# last --env-file is consulted only when the process does not set the variable.
-mount_source() {
-  local project from_file=""
-  project="$(cd "$(dirname "$file")" && pwd)"
+# mount_literal prints the value Compose interpolates before it parses the short
+# syntax: a set process value wins even when empty (empty means the compose
+# file's ./bootstrap wins through :-), the last --env-file is consulted only when
+# the process does not set the variable, and otherwise the compose file's own
+# ./bootstrap is used.
+mount_literal() {
+  local from_file=""
   if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" && -n "$envfile" && -f "$envfile" ]]; then
     from_file="$(python3 "$IBEX_TEST_DOTENV" IBEX_V1_BOOTSTRAP_DIR <"$envfile")"
   fi
   if [[ -n "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
-    printf '%s\n' "${IBEX_V1_BOOTSTRAP_DIR:-$project/bootstrap}"
+    printf '%s\n' "${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}"
   else
-    printf '%s\n' "${from_file:-$project/bootstrap}"
+    printf '%s\n' "${from_file:-./bootstrap}"
   fi
+}
+
+# mount_source prints the source Compose renders from that literal. An absolute
+# literal is rendered unchanged; a relative one is resolved against the compose
+# file's directory. Resolution happens after parsing, so a ':' in the checkout
+# path survives here, while a ':' in the literal is rejected by
+# reject_mount_source before this runs.
+mount_source() {
+  local literal project
+  literal="$(mount_literal)"
+  project="$(cd "$(dirname "$file")" && pwd)"
+  case "$literal" in
+    /*) printf '%s\n' "$literal" ;;
+    *) printf '%s\n' "$project/${literal#./}" ;;
+  esac
 }
 
 # reject_mount_source VALUE exits 1 with the message Compose gives when
@@ -321,9 +444,9 @@ case "$command" in
         format=json
       fi
     done
+    reject_mount_source "$(mount_literal)"
     source_value="$(mount_source)"
     source_value="${FAKE_RENDER_SOURCE:-$source_value}"
-    reject_mount_source "$source_value"
     if [[ "$format" == "json" ]]; then
       python3 - "$source_value" <<'PY'
 import json
@@ -355,7 +478,7 @@ YAML
   down | stop)
     # Teardown parses the same mount spec, so forwarding a value the real
     # provider rejects fails here the way it fails in Compose instead of passing.
-    reject_mount_source "$(mount_source)"
+    reject_mount_source "$(mount_literal)"
     exit 0
     ;;
   *)
@@ -557,6 +680,72 @@ else
   fail 'credential fingerprint: a mode change of bootstrap.pat was not detected'
 fi
 
+# An unreadable credential must not be reported as an unverified failure: a
+# rootful install leaves bootstrap.pat unreadable to the operator, and comparing
+# nothing would red a tree nobody touched. Path, type, mode, owner, size and
+# mtime remain observable, so they are compared and the marker says content was
+# not verified. The fixture lives under WORK; a host running the suite as root
+# cannot create a file root cannot read, so the same program runs as uid 65534
+# there and WORK is made traversable for that probe only.
+unreadable_probe="$WORK/unreadable-probe"
+rm -rf "$unreadable_probe"
+mkdir -m 0755 "$unreadable_probe"
+printf 'AAAA' >"$unreadable_probe/bootstrap.pat"
+chmod 000 "$unreadable_probe/bootstrap.pat"
+fingerprint_program="$(credential_fingerprint_program)"
+run_unreadable_fingerprint() {
+  if python3 -c 'import sys; open(sys.argv[1], "rb").read(1)' "$unreadable_probe/bootstrap.pat" 2>/dev/null; then
+    if [[ "$(id -u)" == "0" ]] && command -v setpriv >/dev/null 2>&1; then
+      chmod 0711 "$WORK"
+      setpriv --reuid=65534 --regid=65534 --clear-groups \
+        python3 - "$unreadable_probe" <<<"$fingerprint_program"
+    else
+      return 1
+    fi
+  else
+    python3 - "$unreadable_probe" <<<"$fingerprint_program"
+  fi
+}
+unreadable_before="$(run_unreadable_fingerprint)" && unreadable_rc=0 || unreadable_rc=$?
+if (( unreadable_rc != 0 )); then
+  fail 'credential fingerprint: could not stage an unreadable credential on this host'
+elif ! grep -Eq '^bootstrap\.pat\|file\|[0-7]{4}\|[0-9]+\|[0-9]+\|[0-9]+\|UNREADABLE \(metadata compared\)$' <<<"$unreadable_before"; then
+  fail "credential fingerprint: an unreadable file was not reported as UNREADABLE (metadata compared): $unreadable_before"
+else
+  pass 'credential fingerprint: an unreadable bootstrap.pat is reported as UNREADABLE (metadata compared) with owner, size and mtime'
+fi
+unreadable_again="$(run_unreadable_fingerprint)" || true
+if [[ "$unreadable_before" == "$unreadable_again" ]]; then
+  pass 'credential fingerprint: an untouched unreadable credential compares equal'
+else
+  fail "credential fingerprint: two reads of the same unreadable credential differ: $unreadable_before vs $unreadable_again"
+fi
+chmod 0400 "$unreadable_probe/bootstrap.pat"
+unreadable_changed="$(run_unreadable_fingerprint)" || true
+if [[ "$unreadable_before" != "$unreadable_changed" ]]; then
+  pass 'credential fingerprint: a metadata change to an unreadable credential is detected without reading content'
+else
+  fail 'credential fingerprint: a mode change to an unreadable credential was not detected'
+fi
+verdict="$(isolation_verdict "$unreadable_before" "$unreadable_before")"
+if [[ "$verdict" == PASS\|* && "$verdict" == *'content was NOT verified'* && "$verdict" == *'mode, owner, size and mtime'* ]]; then
+  pass 'isolation verdict: an unreadable tree whose metadata matches passes and says content was not verified'
+else
+  fail "isolation verdict: an unreadable tree whose metadata matched was not reported as content-unverified: $verdict"
+fi
+verdict_changed="$(isolation_verdict "$unreadable_before" "$unreadable_changed")"
+if [[ "$verdict_changed" == FAIL\|* ]]; then
+  pass 'isolation verdict: a metadata difference is still a hard failure'
+else
+  fail "isolation verdict: a metadata difference was not a hard failure: $verdict_changed"
+fi
+verdict_unknown="$(isolation_verdict 'UNREADABLE|root|metadata unavailable' 'UNREADABLE|root|metadata unavailable')"
+if [[ "$verdict_unknown" == FAIL\|* ]]; then
+  pass 'isolation verdict: a tree whose metadata could not be read is not reported as unchanged'
+else
+  fail "isolation verdict: an unreadable-metadata tree was not reported as unverified: $verdict_unknown"
+fi
+
 # --- default resolution -----------------------------------------------------
 
 new_case default
@@ -614,6 +803,46 @@ if rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$DEFAUL
   pass 'default symlink: the rendered bind source keeps the symlinked path'
 else
   fail "default symlink: rendered '${rendered:-}', expected $DEFAULT_DIR"
+fi
+
+# A checkout path containing ':' worked through the compose file's own
+# ./bootstrap. Passing the resolved default as an absolute value put the colon
+# into the mount spec, which Compose rejects as "too many colons". The default is
+# now exported as an empty value, so Compose interpolates its own relative source
+# and resolves the absolute path after parsing.
+new_case default-colon-checkout
+colon_root="$FAKE/tmp/co:lon"
+mv "$FAKE/repo" "$colon_root"
+DEV_TOOL_PATH="$colon_root/infra/scripts/dev-tool.sh"
+DEFAULT_DIR="$colon_root/infra/compose/v1-single-node/bootstrap"
+: >"$FAKE/argv.log"
+if output="$(IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+  # The up invocation must carry an empty assignment, not the absolute default:
+  # the provider records its environment immediately after the argv line.
+  if python3 - "$FAKE/argv.log" <<'PY'
+import sys
+
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+for line, following in zip(lines, lines[1:]):
+    if "docker compose" in line and "up -d" in line:
+        if following == "docker-env IBEX_V1_BOOTSTRAP_DIR=":
+            sys.exit(0)
+sys.exit(1)
+PY
+  then
+    colon_start_empty=1
+  else
+    colon_start_empty=0
+  fi
+  if expect_mode "$DEFAULT_DIR" \
+    && (( colon_start_empty )) \
+    && ! grep -qF "IBEX_V1_BOOTSTRAP_DIR=$DEFAULT_DIR" "$FAKE/argv.log"; then
+    pass 'colon checkout: a start reaches the provider and creates the default without putting the colon path into the mount spec'
+  else
+    fail "colon checkout: the start completed but the mount state was wrong (mode=$("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null || echo absent)): $(grep -E 'docker-env|compose' "$FAKE/argv.log" 2>/dev/null || true)"
+  fi
+else
+  fail "colon checkout: a start on a checkout path containing ':' failed: $output"
 fi
 
 # The default keeps the form the checkout was reached by, which may be a symlinked
@@ -1079,6 +1308,64 @@ else
     pass 'generator order: the safety loop refuses before the default bootstrap leaf is created'
   fi
 
+  # The .env shape guard used to run after the bootstrap directory had been
+  # resolved, so a refusal created the profile default first. It now runs before
+  # the resolution, and this case proves the refused run leaves the tree exactly
+  # as it was.
+  new_case gen-env-not-file
+  write_fake_generator
+  rm -f "$FAKE/repo/infra/compose/v1-single-node/.env"
+  mkdir "$FAKE/repo/infra/compose/v1-single-node/.env"
+  before="$(snapshot_state)"
+  output="$(env -u IBEX_V1_BOOTSTRAP_DIR "PATH=$FAKE/bin:$PATH" "HOME=$FAKE/home" \
+    "XDG_STATE_HOME=$FAKE/state" "XDG_RUNTIME_DIR=$FAKE/run" "TMPDIR=$FAKE/tmp" \
+    "IBEX_V1_ENV_FILE=$FAKE/repo/infra/compose/v1-single-node/.env" \
+    "IBEX_V1_SECRETS_DIR=$FAKE/tmp/gen-secrets" \
+    "IBEX_V1_CERTS_DIR=$FAKE/tmp/gen-certs" \
+    "IBEX_V1_PGBACKREST_CONF=$FAKE/tmp/gen-pgbackrest.conf" \
+    bash "$FAKE/repo/infra/scripts/gen-v1-secrets.sh" 2>&1)" && rc=0 || rc=$?
+  after="$(snapshot_state)"
+  if (( rc == 0 )); then
+    fail 'generator order: a .env that is not a regular file was accepted'
+  elif [[ "$output" != *'exists but is not a regular file'* ]]; then
+    fail "generator order: the .env shape refusal did not name the reason: $output"
+  elif [[ -e "$DEFAULT_DIR" ]]; then
+    fail 'generator order: the default bootstrap leaf was created before the .env guard refused'
+  elif [[ "$before" != "$after" ]]; then
+    fail 'generator order: the .env refusal mutated the tree'
+  else
+    pass 'generator order: a refused .env shape leaves the tree untouched and the default bootstrap leaf uncreated'
+  fi
+
+  # The exported-Redis-password guard used to run inside write_redis_conf, after
+  # the bootstrap directory had been resolved (creating the profile default) and
+  # after .env had been rewritten. It now runs before the bootstrap resolution,
+  # so a refused run leaves the tree untouched.
+  new_case gen-redis-conflict
+  write_fake_generator
+  printf 'REDIS_PASSWORD=alpha\n' >>"$FAKE/repo/infra/compose/v1-single-node/.env"
+  before="$(snapshot_state)"
+  output="$(env -u IBEX_V1_BOOTSTRAP_DIR "PATH=$FAKE/bin:$PATH" "HOME=$FAKE/home" \
+    "XDG_STATE_HOME=$FAKE/state" "XDG_RUNTIME_DIR=$FAKE/run" "TMPDIR=$FAKE/tmp" \
+    "REDIS_PASSWORD=beta" \
+    "IBEX_V1_ENV_FILE=$FAKE/repo/infra/compose/v1-single-node/.env" \
+    "IBEX_V1_SECRETS_DIR=$FAKE/tmp/gen-secrets" \
+    "IBEX_V1_CERTS_DIR=$FAKE/tmp/gen-certs" \
+    "IBEX_V1_PGBACKREST_CONF=$FAKE/tmp/gen-pgbackrest.conf" \
+    bash "$FAKE/repo/infra/scripts/gen-v1-secrets.sh" 2>&1)" && rc=0 || rc=$?
+  after="$(snapshot_state)"
+  if (( rc == 0 )); then
+    fail 'generator order: an exported REDIS_PASSWORD conflict was accepted'
+  elif [[ "$output" != *'REDIS_PASSWORD is set in the environment'* ]]; then
+    fail "generator order: the Redis refusal did not name the conflict: $output"
+  elif [[ -e "$DEFAULT_DIR" ]]; then
+    fail 'generator order: the default bootstrap leaf was created before the Redis guard refused'
+  elif [[ "$before" != "$after" ]]; then
+    fail 'generator order: the Redis refusal mutated the tree'
+  else
+    pass 'generator order: a Redis conflict refuses with the default bootstrap leaf uncreated and the tree untouched'
+  fi
+
   # A bootstrap override that is, or lies inside, the secrets or certs directory
   # would put the one-time PAT inside the generator's own 0444 sweep (and an equal
   # value would collide with the directory outright), so it is refused before
@@ -1217,10 +1504,11 @@ fi
 # --- inspection, start and PAT read agree on the resolver's decision --------
 #
 # A set-but-empty process value wins over the env file and `:-` selects the
-# profile default. Under rootful Podman, `sudo -n` drops the empty value, so
-# leaving V1_BOOTSTRAP_DIR_EFFECTIVE empty made Compose read the env-file value:
-# inspection printed a directory a start would not mount. The resolved value is
-# now always passed explicitly, including the default, so all three agree.
+# profile default. Under rootful Podman, `sudo -n` drops the environment, so the
+# decision has to cross the boundary explicitly. The default crosses as an empty
+# assignment: Compose's `:-` then takes its own ./bootstrap, which is the same
+# directory a start resolves, while an absolute default would put a checkout path
+# containing ':' into the mount spec. An override still crosses unchanged.
 new_case rootful-empty-shell
 printf 'IBEX_V1_BOOTSTRAP_DIR=%s\n' "$FAKE/tmp/env-file-only" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 IBEX_V1_BOOTSTRAP_DIR=""
@@ -1237,10 +1525,10 @@ if rendered="$(dev_tool v1 bootstrap-bind-source 2>/dev/null)" && [[ "$rendered"
 else
   fail "rootful empty shell: inspection rendered '${rendered:-}', expected $DEFAULT_DIR"
 fi
-if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$DEFAULT_DIR" 'podman compose' 'config'; then
-  pass 'rootful empty shell: the resolved default is carried as one explicit env argument'
+if log_line_matches 'sudo -n env' 'IBEX_V1_BOOTSTRAP_DIR= podman compose' 'config'; then
+  pass 'rootful empty shell: the default crosses the sudo boundary as an empty assignment so Compose uses its own ./bootstrap'
 else
-  fail 'rootful empty shell: the resolved default did not cross the sudo boundary'
+  fail 'rootful empty shell: the default did not cross the sudo boundary as an empty assignment'
 fi
 if [[ ! -e "$FAKE/tmp/env-file-only" ]]; then
   pass 'rootful empty shell: the env-file directory the resolver did not select was not created'
@@ -1249,10 +1537,10 @@ else
 fi
 : >"$FAKE/argv.log"
 if IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
-  if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$DEFAULT_DIR" 'podman compose' 'up -d'; then
-    pass 'rootful empty shell: a start mounts the resolved default, not the env-file value'
+  if log_line_matches 'sudo -n env' 'IBEX_V1_BOOTSTRAP_DIR= podman compose' 'up -d'; then
+    pass 'rootful empty shell: a start leaves the default to the compose file, not the env-file value'
   else
-    fail 'rootful empty shell: the start did not carry the resolved default'
+    fail 'rootful empty shell: the start did not leave the default to the compose file'
   fi
 else
   fail 'rootful empty shell: v1 up failed'
@@ -1735,12 +2023,20 @@ YAML
     pass "live provider ($LIVE_PROVIDER): no provider command was invoked through sudo"
   fi
 
-  # Prove the boundary does not depend on the guard under test. Disable the
-  # render check in a copy of dev-tool and run the same start. The wrapper must
-  # be asked for `up` and reject it, the start must fail loudly, and no mutating
-  # verb may have been delegated to a real binary or created a path.
-  bypass_tool="$FAKE/repo/infra/scripts/dev-tool-no-render-guard.sh"
-  python3 - "$DEV_TOOL_PATH" "$bypass_tool" <<'PY'
+fi
+
+# --- the guard-disabled containment probe (no real provider needed) ---------
+#
+# This probe used to be nested under the live-provider case, so a host without
+# Compose printed SKIP and the "no mutating verb reaches an engine" claim was
+# only conditionally proven. It now runs unconditionally against a sentinel
+# engine: a stand-in at the engine boundary that answers the read-only verbs
+# dev-tool needs and records a REFUSE for every mutating verb.
+new_case incapability-sentinel
+install_sentinel_engine "$FAKE/bin"
+printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+bypass_tool="$FAKE/repo/infra/scripts/dev-tool-no-render-guard.sh"
+python3 - "$DEV_TOOL_PATH" "$bypass_tool" <<'PY'
 import sys
 
 source, target = sys.argv[1], sys.argv[2]
@@ -1751,38 +2047,33 @@ if text.count(needle) != 1:
 text = text.replace(needle, "        : # render guard deliberately disabled by the incapability probe\n")
 open(target, "w", encoding="utf-8").write(text)
 PY
-  probe_boot="$FAKE/tmp/guardless-boot"
-  mkdir -m 0700 "$probe_boot"
-  : >"$FAKE/argv.log"
-  if output="$(DEV_TOOL_SCRIPT="$bypass_tool" IBEX_V1_BOOTSTRAP_DIR="$probe_boot" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
-    fail "incapability ($LIVE_PROVIDER): the guard-disabled start completed instead of failing at the provider wrapper"
-  elif [[ "$output" != *'read-only provider wrapper refused'* ]]; then
-    fail "incapability ($LIVE_PROVIDER): the guard-disabled start failed for another reason: $output"
-  elif ! grep -Eq '^READONLY .* REJECT .* up -d' "$FAKE/argv.log"; then
-    fail "incapability ($LIVE_PROVIDER): the provider was not asked for up and rejected: $(cat "$FAKE/argv.log")"
-  elif grep -Eq '^READONLY .* DELEGATE .* (up|run|build|down|stop|start|create|rm|exec|logs|ps|pull|push|volume|network|system)( |$)' "$FAKE/argv.log"; then
-    fail "incapability ($LIVE_PROVIDER): a mutating verb reached a real binary: $(grep DELEGATE "$FAKE/argv.log")"
-  elif [[ -e "$live_unrelated" || -e "$DEFAULT_DIR" ]]; then
-    fail "incapability ($LIVE_PROVIDER): the guard-disabled start created a path (unrelated=$([[ -e "$live_unrelated" ]] && echo yes || echo no), default=$([[ -e "$DEFAULT_DIR" ]] && echo yes || echo no))"
-  else
-    pass "incapability ($LIVE_PROVIDER): with the render guard disabled the wrapper was asked for up, rejected it, delegated no mutating verb and created no path; the start failed loudly"
-  fi
+probe_boot="$FAKE/tmp/guardless-boot"
+mkdir -m 0700 "$probe_boot"
+before="$(snapshot_state)"
+: >"$FAKE/argv.log"
+if output="$(DEV_TOOL_SCRIPT="$bypass_tool" IBEX_V1_BOOTSTRAP_DIR="$probe_boot" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+  fail 'incapability (sentinel): the guard-disabled start completed instead of failing at the sentinel engine'
+elif [[ "$output" != *'sentinel engine refused'* ]]; then
+  fail "incapability (sentinel): the guard-disabled start failed for another reason: $output"
+elif ! grep -Eq '^SENTINEL .* REFUSE compose .* up -d' "$FAKE/argv.log"; then
+  fail "incapability (sentinel): the engine was not asked for up and did not refuse: $(cat "$FAKE/argv.log")"
+elif grep -Eq '^SENTINEL .* ALLOW .* (up|run|build|down|stop|start|create|rm|exec|logs|ps|pull|push|volume|network|system)( |$)' "$FAKE/argv.log"; then
+  fail "incapability (sentinel): a mutating verb was allowed through the engine boundary: $(grep ALLOW "$FAKE/argv.log")"
+elif [[ -e "$DEFAULT_DIR" || "$before" != "$(snapshot_state)" ]]; then
+  fail 'incapability (sentinel): the guard-disabled start created or modified a path'
+else
+  pass 'incapability (sentinel): with the render guard disabled the sentinel engine was asked for up, refused it, allowed no mutating verb and no path changed; the start failed loudly'
 fi
 
 # --- the real bootstrap directory is untouched ------------------------------
 
 real_bootstrap_after="$(credential_fingerprint "$REAL_BOOTSTRAP")"
-if [[ "$real_bootstrap_before" == "$real_bootstrap_after" ]]; then
-  if [[ "$real_bootstrap_before" == *UNREADABLE* ]]; then
-    fail 'isolation: the real bootstrap tree could not be fully read, so it was not verified (not reported as unchanged)'
-  elif [[ "$real_bootstrap_before" == "ABSENT" ]]; then
-    pass 'isolation: the real infra/compose/v1-single-node/bootstrap is absent before and after'
-  else
-    pass 'isolation: the real bootstrap tree is unchanged (recursive path/type/mode/size/digest fingerprint)'
-  fi
-else
-  fail 'isolation: the real bootstrap tree changed (recursive path/type/mode/size/digest fingerprint differs)'
-fi
+verdict="$(isolation_verdict "$real_bootstrap_before" "$real_bootstrap_after")"
+case "$verdict" in
+  PASS\|*) pass "${verdict#PASS|}" ;;
+  FAIL\|*) fail "${verdict#FAIL|}" ;;
+  *) fail "isolation: unexpected verdict: $verdict" ;;
+esac
 
 if (( FAILURES > 0 )); then
   echo "dev-tool tests: $FAILURES FAILED" >&2

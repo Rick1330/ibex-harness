@@ -991,8 +991,8 @@ a symlinked ancestor, a non-canonical path, a foreign owner or an existing mode 
 through a symlinked `$HOME`, a bind-mounted home or a symlinked worktree therefore keeps working. The default's own
 leaf may not be a symlink: `chmod` follows it, so a link there would tighten whatever it points at (the checkout root,
 `.git`, or `/`). It is refused before anything is created or chmod-ed, and `gen-v1-secrets.sh` refuses it the same
-way: that script performs its unsafe-directory safety loop before it resolves or prepares the bootstrap directory, so
-no refusal path runs after a mutation.
+way: that script runs its unsafe-directory safety loop, its `.env` and master-key checks and its exported-Redis-password
+check before it resolves or prepares the bootstrap directory, so a refused generation does not create or chmod it.
 
 An **operator override** is strictly validated and refused rather than repaired. Every failure is a refusal that creates
 and modifies nothing, and says so:
@@ -1024,10 +1024,13 @@ refuses with nothing created, and the `build` a start runs first cannot create o
 A PAT read is plan-only: `bootstrap-pat` (and the smoke's internal read) resolves the same directory but creates and
 chmods nothing, so an absent credential returns the existing missing-PAT result; only `up`/`run` after their render
 proof and `gen-v1-secrets.sh` create the directory.
-Only that one path is read out of the render, never the expanded configuration. The render is always performed
-with the resolved value passed explicitly, including the profile default,
-so inspection (`bootstrap-bind-source`), a start and the PAT read cannot disagree for any combination of process value
-and env-file value. `down` and `stop` never validate, but they cannot forward an unusable value either: Compose parses
+Only that one path is read out of the render, never the expanded configuration. The render is always performed with
+the resolved decision passed explicitly: an override is exported unchanged, and the profile default is exported as an
+**empty** value so Compose's `:-` selects the compose file's own `./bootstrap`. The empty value also reproduces a
+set-but-empty process value's precedence over the env file, and it keeps a checkout path containing `:` out of the mount
+spec until Compose has parsed it (an absolute default would fail as `too many colons`), so inspection
+(`bootstrap-bind-source`), a start and the PAT read cannot disagree for any combination of process value and env-file
+value. `down` and `stop` never validate, but they cannot forward an unusable value either: Compose parses
 the mount spec for teardown too, so `relative/dir` fails as an undefined volume and `a:b:c:d` fails with too many colons.
 When the effective value would not parse as a mount source, the variable is omitted (and, when the profile env file
 carries it, an empty interpolation value is appended after that env file so the unusable value is not read again), so
@@ -1035,10 +1038,11 @@ Compose interpolates the profile default mount spec. Only the mount spec changes
 `name: ibex-v1-single-node`, so the same project is stopped by name. The command logs the omission, the reason and the
 value used; it never substitutes a different directory silently. Relaxed teardown is chosen in code by those two call
 sites; no environment variable can select it, so nothing in the invoking environment can start `up` or `run` with an
-unvalidated bind source. Under a rootful `sudo -n podman` store the value is carried as one explicit
-`env IBEX_V1_BOOTSTRAP_DIR=<path>` argument on the compose invocation, because `sudo -n` resets the environment. That
-rootful basis is **simulated** in the test suite: a fake `sudo -n` drops the environment and a fake engine records what
-arrived. No test invokes real `sudo`.
+unvalidated bind source. Under a rootful `sudo -n podman` store the decision is carried as one explicit
+`env IBEX_V1_BOOTSTRAP_DIR=<value>` argument on the compose invocation, because `sudo -n` resets the environment; an
+override crosses unchanged and the profile default crosses as an empty assignment so Compose still uses its own
+`./bootstrap`. That rootful basis is **simulated** in the test suite: a fake `sudo -n` drops the environment and a fake
+engine records what arrived. No test invokes real `sudo`.
 
 `gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
 previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.
