@@ -958,6 +958,56 @@ Used by: **`infra/scripts/smoke_local.sh`** (not read by service binaries)
 
 ---
 
+## 15.2) v1-single-node bootstrap directory (`IBEX_V1_BOOTSTRAP_DIR`)
+
+Used by **`infra/scripts/dev-tool.sh`**, **`infra/scripts/gen-v1-secrets.sh`** and the `bootstrap` service's bind mount in
+`infra/compose/v1-single-node/compose.yml`. No service binary reads it.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `IBEX_V1_BOOTSTRAP_DIR` | No | `infra/compose/v1-single-node/bootstrap` | Host directory the one-shot `bootstrap` service mounts at `/run/ibex` and writes `bootstrap.pat` into |
+
+The one-shot writes the installation's only admin PAT into this directory (directory `0700`, file `0600`). A second
+consumer of the same profile — a second Compose project, a test harness, a dependency-triggered start — that mounted the
+same directory would write into, and could replace, the credential of the installation already there. Such a consumer
+sets its own directory; the ordinary profile leaves the variable unset, so its bind source is unchanged.
+
+**Precedence** is Compose's, with the profile env file as the `--env-file`:
+
+1. a non-empty value in the process environment;
+2. otherwise a non-empty value in the selected profile env file (`infra/compose/v1-single-node/.env`, or
+   `IBEX_V1_ENV_FILE` for `gen-v1-secrets.sh`), read with `infra/scripts/lib/dotenv.py`;
+3. otherwise the profile default.
+
+A set-but-empty **process** value takes the default and does not fall through to the env file: Compose lets an empty
+shell value win over the env file, and `:-` then supplies the default. The resolver reproduces that deliberately —
+measured with Docker Compose v5.3.1: with the env file naming another directory, `IBEX_V1_BOOTSTRAP_DIR= docker compose
+--env-file .env config` still renders `<project>/bootstrap`. An empty value in the env file falls through to the default
+in the same way.
+
+**Validation** (every failure is a refusal that creates and modifies nothing, and says so):
+
+- absolute and canonical (`realpath -m` equals the path), ASCII only under `LC_ALL=C`;
+- no `..`, `//`, spaces, `:`, `,`, and no symlinked path component — the profile default included;
+- strictly inside `$HOME`, `$XDG_STATE_HOME`, `$XDG_RUNTIME_DIR` or `$TMPDIR`;
+- not `/`, not `$HOME`, and neither the profile bootstrap directory nor anything inside it;
+- if it already exists it must be a directory owned by the effective user with mode `0700`. A wrong owner or mode is
+  refused, never repaired with `chown`/`chmod`.
+
+Only after every check passes is the directory created with `install -d -m 0700` and re-checked. Before any `up` or
+`run`, dev-tool renders the bootstrap bind source through the selected provider and store and blocks the command unless
+it equals the resolved value; only that one path is read out of the render, never the expanded configuration. `down` and
+`stop` never validate — they pass the effective value through unchanged, so teardown targets exactly the project it
+started. Under a rootful `sudo -n podman` store the value is carried as one explicit
+`env IBEX_V1_BOOTSTRAP_DIR=<path>` argument on the compose invocation, because `sudo -n` resets the environment.
+
+Inspection commands (no make targets exist for these):
+
+```bash
+bash infra/scripts/dev-tool.sh v1 bootstrap-dir           # resolved, validated directory
+bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # only the bind source the provider renders
+```
+
 ## 16) Local development configuration
 
 There is no root `.env.example`. The tracked Compose reference is
