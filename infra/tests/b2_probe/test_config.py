@@ -15,7 +15,7 @@ class ConfigTests(unittest.TestCase):
     """The input file is the only credential channel; pin its contract."""
 
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="b2-config-", dir="/tmp/opencode"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="b2-config-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.pat_a = self.tmp / "a.pat"
         self.pat_b = self.tmp / "b.pat"
