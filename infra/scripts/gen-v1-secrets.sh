@@ -9,12 +9,19 @@
 #   env file     infra/compose/v1-single-node/.env               (mode 0600)
 #   secrets dir  infra/compose/v1-single-node/secrets/          (mode 0700)
 #   certs dir    infra/compose/v1-single-node/certs/            (canonical TLS)
+#   bootstrap    infra/compose/v1-single-node/bootstrap/        (mode 0700)
 #
 # Overrides for testing (no repository path is touched):
 #   IBEX_V1_ENV_FILE=/tmp/x/.env
 #   IBEX_V1_SECRETS_DIR=/tmp/x/secrets
 #   IBEX_V1_CERTS_DIR=/tmp/x/certs
 #   IBEX_V1_PGBACKREST_CONF=/tmp/x/pgbackrest.conf
+#
+# IBEX_V1_BOOTSTRAP_DIR is not a test override: it is the production knob a
+# second consumer of the profile sets to keep its own credential directory, and
+# it is validated by infra/scripts/lib/v1-bootstrap-dir.sh (absolute, canonical,
+# ASCII-only, no symlinked component, inside HOME/XDG_STATE_HOME/
+# XDG_RUNTIME_DIR/TMPDIR, outside the profile bootstrap directory).
 #
 # Idempotent: existing non-empty secret values and valid keypairs are kept.
 # --force rewrites .env from infra/compose/v1-single-node/.env.example and regenerates the
@@ -35,11 +42,18 @@
 # convenience. Rotation is requested explicitly with --rotate-master-key, which
 # warns that every affected org must re-submit its provider key.
 #
+# --force also carries IBEX_V1_BOOTSTRAP_DIR across when the previous .env set
+# it. That value is a second consumer's isolation: the private directory already
+# exists, so dropping the key would silently send the next start and PAT read
+# back to the profile default. The preserved values are named in the rewrite
+# message.
+#
 # An unreadable .env is a hard error, not an empty value: reading it as empty
 # would generate a new passphrase or master key and orphan the data each one
-# opens. The replacement .env is staged in a temporary file with both retained
-# values already written, then renamed into place, so an interruption between
-# the two cannot leave .env without the only copy of a key.
+# opens, or discard the bootstrap directory. The replacement .env is staged in a
+# temporary file with the retained values already written, then renamed into
+# place, so an interruption between them cannot leave .env without the only copy
+# of a key.
 #
 # An exported REDIS_PASSWORD that disagrees with .env is refused before the redis
 # config is written: Compose interpolates the environment value first, so the two
@@ -55,11 +69,17 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ENV_FILE="${IBEX_V1_ENV_FILE:-$ROOT_DIR/infra/compose/v1-single-node/.env}"
 SECRETS_DIR="${IBEX_V1_SECRETS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/secrets}"
 CERTS_DIR="${IBEX_V1_CERTS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/certs}"
-# The bootstrap PAT must survive the one-shot container's exit. It is written to
-# a host bind mount (0700) rather than a container tmpfs, so a first install
-# cannot lose its only admin credential. The path is fixed: the Compose mount
-# and `make v1-bootstrap-pat` must resolve the same directory.
-BOOTSTRAP_DIR="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
+# One library resolves the bootstrap bind directory, so the Compose mount,
+# `make v1-bootstrap-pat` and this generator cannot disagree about where the
+# one-time admin PAT lands. It reads IBEX_V1_BOOTSTRAP_DIR from the process
+# environment, then from the env file selected here, then the profile default.
+# An explicit override is validated first and refused rather than repaired; the
+# profile default keeps the previous create-and-tighten-to-0700 behaviour.
+V1_BOOTSTRAP_LIB_ROOT="$ROOT_DIR"
+V1_BOOTSTRAP_ENV_FILE="$ENV_FILE"
+# shellcheck source=infra/scripts/lib/v1-bootstrap-dir.sh
+source "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
+BOOTSTRAP_DIR=""
 EXAMPLE_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env.example"
 TLS_SCRIPT="$ROOT_DIR/infra/scripts/gen-v1-tls.sh"
 # The stanza config is generated output, not a secret. The override exists so
@@ -125,13 +145,46 @@ resolve_path() {
   python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$target"
 }
 root_real="$(resolve_path "$ROOT_DIR")"
-for dir in "$SECRETS_DIR" "$CERTS_DIR" "$BOOTSTRAP_DIR"; do
+
+# The safety loop runs before the bootstrap directory is resolved, because
+# resolving the profile default creates it and tightens it to 0700; a refusal
+# checked afterwards would already have mutated the filesystem. That is exactly
+# what a review reproduced when a symlinked default leaf let the tightening
+# chmod the link target. The bootstrap entry is the value Compose would
+# interpolate, read without creating anything; the resolve call below runs only
+# after every refusal guard, and refuses before preparing anything.
+bootstrap_candidate=""
+if v1_bootstrap_dir_effective_vars; then
+  bootstrap_candidate="$V1_BOOTSTRAP_DIR_VALUE"
+fi
+for dir in "$SECRETS_DIR" "$CERTS_DIR" "$bootstrap_candidate"; do
+  [[ -n "$dir" ]] || continue
   real="$(resolve_path "$dir")"
   if [[ "$real" == "/" || "$real" == "$root_real" || "$real" == "$root_real/.git" || "$real" == "$root_real"/.git/* ]]; then
     echo "gen-v1-secrets.sh: refusing unsafe directory override: $dir (resolved $real)" >&2
     exit 1
   fi
 done
+
+# A bootstrap override that is, or lies inside, the secrets or certs directory
+# puts the one-time PAT inside a directory this script writes and tightens. In
+# SECRETS_DIR the final step sets every file to 0444 (world-readable so uid 10001
+# can read the container copies) and the directory to 0700, so the credential
+# would be exposed by the sweep, and an override equal to SECRETS_DIR would
+# collide with it outright; CERTS_DIR is the TLS key directory gen-v1-tls.sh
+# tightens in the same run. Refused before anything is created, like the loop
+# above.
+secrets_real="$(resolve_path "$SECRETS_DIR")"
+certs_real="$(resolve_path "$CERTS_DIR")"
+if [[ -n "$bootstrap_candidate" ]]; then
+  bootstrap_real="$(resolve_path "$bootstrap_candidate")"
+  for swept in "$secrets_real" "$certs_real"; do
+    if [[ "$bootstrap_real" == "$swept" || "$bootstrap_real" == "${swept%/}"/* ]]; then
+      echo "gen-v1-secrets.sh: refusing unsafe directory override: $bootstrap_candidate resolves to $bootstrap_real, which is, or lies inside, $swept, a directory this script writes and tightens; nothing was created or modified" >&2
+      exit 1
+    fi
+  done
+fi
 
 # Never let a permissive ambient umask leak secret files, and never let a
 # partial write survive an interrupted run.
@@ -270,6 +323,17 @@ ensure_env_file() {
       exit 1
     fi
   fi
+  # The bootstrap directory is the isolation a second consumer relies on. It was
+  # already resolved and prepared above, so dropping it from .env would send the
+  # next start and PAT read back to the profile default while the private
+  # directory still exists.
+  if [[ -n "$PREVIOUS_BOOTSTRAP_DIR" ]]; then
+    if ! env_set_file "$tmp" IBEX_V1_BOOTSTRAP_DIR "$PREVIOUS_BOOTSTRAP_DIR"; then
+      rm -f "$tmp"
+      echo "gen-v1-secrets.sh: could not carry IBEX_V1_BOOTSTRAP_DIR into the staged .env; $ENV_FILE is unchanged" >&2
+      exit 1
+    fi
+  fi
   mv -f "$tmp" "$ENV_FILE"
   chmod 0600 "$ENV_FILE"
   if [[ "$FORCE" -eq 1 ]]; then
@@ -278,7 +342,10 @@ ensure_env_file() {
       preserved="repository passphrase"
     fi
     if [[ -n "$PREVIOUS_MASTER_KEY" ]]; then
-      preserved="${preserved:+$preserved and }credentials master key"
+      preserved="${preserved:+$preserved, }credentials master key"
+    fi
+    if [[ -n "$PREVIOUS_BOOTSTRAP_DIR" ]]; then
+      preserved="${preserved:+$preserved, }private bootstrap directory"
     fi
     if [[ -n "$preserved" ]]; then
       echo "gen-v1-secrets.sh: --force rewrote $ENV_FILE from the template ($preserved preserved)" >&2
@@ -604,6 +671,7 @@ echo
 # unreadable file therefore aborts here, before ensure_env_file can replace it.
 PREVIOUS_CIPHER_PASS=""
 PREVIOUS_MASTER_KEY=""
+PREVIOUS_BOOTSTRAP_DIR=""
 if [[ -e "$ENV_FILE" || -L "$ENV_FILE" ]]; then
   if [[ ! -f "$ENV_FILE" ]]; then
     echo "gen-v1-secrets.sh: $ENV_FILE exists but is not a regular file; refusing to continue" >&2
@@ -633,6 +701,20 @@ ownership/permissions on the file and rerun.
 EOF
     exit 1
   fi
+  # The bootstrap directory is the isolation a second consumer set up. --force
+  # replaces .env from the template, which would drop it while the private
+  # directory it named already exists, and the next start and PAT read would
+  # silently return to the profile default. Carry it, and say so below.
+  if ! PREVIOUS_BOOTSTRAP_DIR="$(env_value IBEX_V1_BOOTSTRAP_DIR)"; then
+    cat >&2 <<EOF
+gen-v1-secrets.sh: cannot read $ENV_FILE.
+IBEX_V1_BOOTSTRAP_DIR may be set there, and it keeps this installation's
+credential directory separate from the profile default. Refusing to continue:
+--force would replace .env and silently discard that isolation. Fix the
+ownership/permissions on the file and rerun.
+EOF
+    exit 1
+  fi
 fi
 if (( ROTATE_CIPHER )) && [[ -n "$PREVIOUS_CIPHER_PASS" ]] \
   && [[ "${IBEX_PGBACKREST_ALLOW_CIPHER_ROTATION:-0}" != "1" ]]; then
@@ -646,6 +728,27 @@ accepting that existing backups become unreadable.
 EOF
   exit 1
 fi
+
+# An exported REDIS_PASSWORD that disagrees with .env is refused here, before the
+# bootstrap directory is resolved or anything is written. write_redis_conf keeps
+# its own call, but it runs after .env and the secrets exist, so on its own it
+# could only refuse a run that had already mutated the tree. A first install has
+# no .env to compare against; the call in write_redis_conf still guards the
+# value once ensure_env_file has created one.
+if [[ -e "$ENV_FILE" ]]; then
+  refuse_exported_redis_conflict
+fi
+
+# Resolve the bootstrap directory only after every refusal guard that can run
+# before it (.env shape and readability, the master key, rotation, and the
+# exported Redis password when .env exists). Resolving it earlier created or
+# chmodded the profile default on a run one of those guards then refused, which
+# contradicted the documented ordering. The resolver still refuses a symlinked
+# default leaf before creating or tightening it.
+BOOTSTRAP_DIR="$(v1_bootstrap_dir_resolve)" || {
+  echo "gen-v1-secrets.sh: refusing to continue without a usable bootstrap directory" >&2
+  exit 1
+}
 
 ensure_env_file
 
@@ -751,8 +854,10 @@ fi
 
 mkdir -p "$SECRETS_DIR"
 chmod 0700 "$SECRETS_DIR"
-mkdir -p "$BOOTSTRAP_DIR"
-chmod 0700 "$BOOTSTRAP_DIR"
+# The bootstrap directory already exists and is 0700: v1_bootstrap_dir_resolve
+# prepared it above (legacy create-and-tighten for the default, validated create
+# for an override). It is deliberately not created or chmod-ed here, so there is
+# no second rule for it.
 
 if [[ "$SECRETS_DIR" -ef "$CERTS_DIR" ]]; then
   echo "gen-v1-secrets.sh: secrets dir and certs dir are the same; canonical TLS keys will become container copies (0444)" >&2

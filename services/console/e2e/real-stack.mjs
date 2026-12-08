@@ -19,19 +19,27 @@
  * `--state-dir` pointing at real work cannot be deleted. Prints only non-secret
  * readiness lines and stops every child process it started on exit, on SIGINT,
  * and on SIGTERM. The test database is started as the single `postgres` compose
- * service and stopped only when this process started it, so the volume and its
- * argon2id hashes survive and Redis/ClickHouse are never touched. The PATs live
- * only in the 0600 files the bootstrap command writes; they are never read into
- * a log line here.
+ * service in the compose file's default project (so it stays `test-postgres-1`)
+ * and stopped only when this process started it, so the volume and its argon2id
+ * hashes survive. The development profile never touches Redis or ClickHouse. The
+ * PATs live only in the 0600 files the bootstrap command writes; they are never
+ * read into a log line here.
+ *
+ * `IBEX_REAL_PROFILE=nondev` switches the same fixture to the Auth-owned session
+ * profile: staging AuthService and API, RS256 session issuance over TLS gRPC to
+ * AuthService, and a real Redis. The default `development` profile is unchanged.
  *
  * Prerequisites: `pnpm install` at the repository root (the Console needs its
  * node_modules), `go`, `buf`, `uv`, `openssl`, and either Podman + Compose or a
  * reachable PostgreSQL named by IBEX_REAL_DSN (an owner-capable DSN).
+ *
+ * The `nondev` profile has an additional prerequisite: it starts its own Redis,
+ * so a working Compose runtime is required even when IBEX_REAL_DSN supplies
+ * PostgreSQL. A reachable PostgreSQL alone is not enough for `nondev`.
  */
 
 import { spawn, spawnSync } from "node:child_process"
-import { randomUUID, randomBytes, createHash } from "node:crypto"
-import { once } from "node:events"
+import { randomBytes, randomUUID } from "node:crypto"
 import {
   chmodSync,
   closeSync,
@@ -50,6 +58,86 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import {
+  AUTH_FREEZE_MARKER_NAME,
+  COMPOSE_PROJECT,
+  authFreezeMarkerPath,
+  buildNonDevApiEnv,
+  buildNonDevAuthEnv,
+  clearFrozenAuthAfterStop,
+  commandExists,
+  composeEnvironment,
+  discardFrozenAuthMarker,
+  discardRedisOwnerMarker,
+  frozenAuthMismatch,
+  generateNonDevMaterial,
+  isAuthServerCommandLine,
+  pidIsAlive,
+  processIdentity,
+  processStartTime,
+  procStartTimeAvailable,
+  readOwnedFreezeMarker,
+  readRedisOwnerMarker,
+  redisOwnerMarkerPath,
+  redisOwnerStillRunning,
+  resolveAuthServerPid,
+  resolveRedisPort,
+  resumeFrozenAuth,
+  resumeFrozenAuthForShutdown,
+  resumeFrozenAuthOnStartup,
+  sleep,
+  waitForProcessGone,
+  writeRedisOwnerMarker,
+} from "./real-stack-nondev.mjs"
+import {
+  assertRedisLoopback,
+  composeServiceIsAlreadyRunning,
+  lookupComposeServiceContainer,
+  resolveComposeInvocation,
+  startComposeService,
+  startFixtureRedis,
+  stopAndRemoveComposeService,
+  stopComposeService,
+  writeRedisLoopbackOverride,
+} from "./real-stack-compose.mjs"
+import { stopChildRecords } from "./real-stack-process.mjs"
+import {
+  claimLauncherMarker,
+  discardLauncherMarker,
+  stateFilePath,
+  writeState,
+} from "./real-stack-state.mjs"
+import { bootstrapTenant, buildTenants, seedTenants } from "./real-stack-tenants.mjs"
+
+// Re-exported so the unit test and the freeze proofs keep one import surface.
+export {
+  AUTH_FREEZE_MARKER_NAME,
+  authFreezeMarkerPath,
+  clearFrozenAuthAfterStop,
+  composeEnvironment,
+  composeServiceIsAlreadyRunning,
+  discardFrozenAuthMarker,
+  discardRedisOwnerMarker,
+  frozenAuthMismatch,
+  isAuthServerCommandLine,
+  lookupComposeServiceContainer,
+  pidIsAlive,
+  processIdentity,
+  processStartTime,
+  procStartTimeAvailable,
+  readOwnedFreezeMarker,
+  readRedisOwnerMarker,
+  redisOwnerMarkerPath,
+  redisOwnerStillRunning,
+  resolveRedisPort,
+  resumeFrozenAuth,
+  resumeFrozenAuthForShutdown,
+  resumeFrozenAuthOnStartup,
+  stopChildRecords,
+  waitForProcessGone,
+  writeRedisOwnerMarker,
+}
+
 const here = dirname(fileURLToPath(import.meta.url))
 const consoleDir = resolve(here, "..")
 const repoRoot = resolve(consoleDir, "..", "..")
@@ -64,6 +152,9 @@ const AUTH_PORT = 8081
 const AUTH_GRPC_PORT = 9091
 const BASE_URL = `https://127.0.0.1:${CONSOLE_PORT}`
 const API_URL = `https://127.0.0.1:${API_PORT}`
+// Resolved only when the nondev profile starts Redis. A development run with a
+// reachable PostgreSQL must not validate REDIS_PORT it never uses.
+let redisPort = null
 
 const RUNTIME_LOGIN_PASSWORD = "capability-test-only-runtime"
 const AUTH_LOGIN_PASSWORD = "capability-test-only-auth"
@@ -80,9 +171,17 @@ let tlsKey
 let tlsCert
 let stateFile
 let ownsStateDir = false
+// Minted once per launcher invocation. Evidence is scoped to this id rather than
+// to the state-directory name, so a new run that reuses a state directory gets a
+// new id (dropping the previous run's scenarios) while a Playwright worker
+// restart in the same run resolves the same id (keeping its scenarios).
+const runId = randomUUID()
 
 const children = []
-let startedCompose = null
+// One invocation per service: Redis pins the fixture-owned project, PostgreSQL
+// keeps the compose file's default project so `test-postgres-1` is unchanged.
+let startedRedisCompose = null
+let startedDatabaseCompose = null
 let startedDatabase = false
 let closing = false
 // Set at the very start of shutdown, before any child is swept. Every child
@@ -90,16 +189,35 @@ let closing = false
 // process after stopChildren() has already finished.
 let shuttingDown = false
 let keepAlive
+// IBEX_REAL_PROFILE selects the session profile. `development` keeps the
+// historical HMAC-provisional stack; `nondev` boots the Auth-owned RS256 path.
+let profile = "development"
+let authIssueToken = ""
+let authLifecycleToken = ""
+let dashboardCsrfSecret = ""
+let operatorCursorSecret = ""
+let redisUrl = ""
+let startedRedis = false
+let authServerPid = null
+let sessionPrivateKeyFile
+let sessionPublicKeyFile
+let policySigningKeyFile
+let grpcCertFile
+let grpcKeyFile
 
 function log(message) {
   console.log(`[real-stack] ${message}`)
 }
 
-function redact(value) {
-  return String(value).replace(
-    /postgres(?:ql)?(?:\+asyncpg)?:\/\/[^@\s'"`]+@/gi,
-    "postgres://<redacted>@",
-  )
+export function redact(value) {
+  return String(value)
+    .replace(
+      /postgres(?:ql)?(?:\+asyncpg)?:\/\/[^@\s'"`]+@/gi,
+      "postgres://<redacted>@",
+    )
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "<redacted JWT>")
+    .replace(/ibex_pat_[A-Za-z0-9_-]+/g, "<redacted PAT>")
+    .replace(/\b[0-9a-f]{64}\b/gi, "<redacted hex64>")
 }
 
 function fail(message) {
@@ -122,14 +240,6 @@ function run(command, args, options = {}) {
     fail(`${options.label ?? command} exited ${result.status}\n${tail}`)
   }
   return result.stdout ?? ""
-}
-
-function commandExists(name) {
-  return spawnSync("which", [name], { encoding: "utf8" }).status === 0
-}
-
-function sleep(ms) {
-  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms))
 }
 
 function writeStateMarker(directory) {
@@ -171,7 +281,12 @@ function prepareStateDir() {
   if (ownsStateDir) chmodSync(stateDir, 0o700)
   tlsKey = join(stateDir, "server.key")
   tlsCert = join(stateDir, "server.crt")
-  stateFile = join(stateDir, "state.json")
+  stateFile = stateFilePath(stateDir)
+  sessionPrivateKeyFile = join(stateDir, "session-signing.key")
+  sessionPublicKeyFile = join(stateDir, "session-signing.pub")
+  policySigningKeyFile = join(stateDir, "policy-signing.key")
+  grpcCertFile = join(stateDir, "grpc-server.crt")
+  grpcKeyFile = join(stateDir, "grpc-server.key")
 }
 
 function stripDriver(dsn) {
@@ -276,121 +391,34 @@ function ownerDsnFromEnvironment() {
   return stripDriver(raw)
 }
 
-function commandSucceeds(command, args) {
-  return spawnSync(command, args, { encoding: "utf8", stdio: "ignore" }).status === 0
-}
-
-// Mirror infra/scripts/dev-tool.sh `podman_engine`: a rootless install uses
-// plain `podman`; a rootful store is reached with `sudo -n podman`.
-function podmanEngine() {
-  if (process.env.IBEX_PODMAN_SUDO === "1") return ["sudo", "-n", "podman"]
-  const rootless = spawnSync("podman", ["info", "--format", "{{.Host.Security.Rootless}}"], {
-    encoding: "utf8",
+function resolveCompose(project, extraComposeFiles = []) {
+  return resolveComposeInvocation({
+    environ: process.env,
+    fail,
+    composeFile: testComposeFile,
+    composeEnvFile: testComposeEnv,
+    project,
+    extraComposeFiles,
   })
-  if (rootless.status === 0 && rootless.stdout.trim() === "true") {
-    const rootful = spawnSync(
-      "sudo",
-      ["-n", "podman", "info", "--format", "{{.Host.Security.Rootless}}"],
-      { encoding: "utf8" },
-    )
-    if (rootful.status === 0 && rootful.stdout.trim() === "false") return ["sudo", "-n", "podman"]
-  }
-  return ["podman"]
 }
 
-function dockerComposeInvocation(files) {
-  if (
-    commandExists("docker") &&
-    commandSucceeds("docker", ["compose", "version"]) &&
-    commandSucceeds("docker", ["info"])
-  ) {
-    return { program: "docker", prefix: ["compose", ...files] }
-  }
-  return null
-}
-
-function podmanComposeInvocation(files) {
-  if (commandExists("podman") && commandSucceeds("podman", ["compose", "version"])) {
-    const engine = podmanEngine()
-    return { program: engine[0], prefix: [...engine.slice(1), "compose", ...files] }
-  }
-  if (commandExists("podman-compose")) {
-    return { program: "podman-compose", prefix: files }
-  }
-  return null
-}
-
-// Resolve the compose front-end the way infra/scripts/dev-tool.sh does, pinning
-// the test compose file and env file so the project name and ports match the
-// Makefile targets. An explicit IBEX_RUNTIME wins: when it names docker or
-// podman, that front-end is chosen first instead of picking Docker merely
-// because it happens to be installed. The operator reads need only PostgreSQL,
-// so the launcher starts that one service; Redis and ClickHouse are never
-// started or stopped.
-function resolveComposeInvocation() {
-  const files = ["-f", testComposeFile, "--env-file", testComposeEnv]
-  const requested = (process.env.IBEX_RUNTIME ?? "auto").trim().toLowerCase()
-
-  if (requested === "docker") {
-    const invocation = dockerComposeInvocation(files)
-    if (!invocation) fail("IBEX_RUNTIME=docker but Docker Compose v2 is unavailable")
-    return invocation
-  }
-  if (requested === "podman") {
-    const invocation = podmanComposeInvocation(files)
-    if (!invocation) fail("IBEX_RUNTIME=podman but Podman Compose is unavailable")
-    return invocation
-  }
-
-  const docker = dockerComposeInvocation(files)
-  if (docker) return docker
-  const podman = podmanComposeInvocation(files)
-  if (podman) return podman
-  fail("no supported container runtime found; install Docker Compose v2 or Podman + podman-compose")
-}
-
-// A `compose ps -q postgres` line means the service container is already
-// running. The launcher must not claim it: `up -d` on a running container is a
-// no-op, and marking it owned would stop someone else's database on shutdown.
-function postgresIsAlreadyRunning(compose) {
-  const result = spawnSync(compose.program, [...compose.prefix, "ps", "-q", "postgres"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 30_000,
-  })
-  if (result.status !== 0) return false
-  // Some compose front-ends print a provider banner on stdout. Only a
-  // container-id line proves the service is running, so match an id rather than
-  // any non-empty output.
-  return /(?:^|\n)[0-9a-f]{12,64}(?:\r?\n|$)/.test(result.stdout ?? "")
-}
-
+// Start the test PostgreSQL service in the compose file's default project and
+// record whether this run owns it. No project is passed, so the container stays
+// `test-postgres-1` for the `infra/scripts/*` psql fallbacks. A container that
+// was already running is left to its owner.
 function startTestPostgres() {
-  const compose = resolveComposeInvocation()
-  const alreadyRunning = postgresIsAlreadyRunning(compose)
-  try {
-    run(compose.program, [...compose.prefix, "up", "-d", "postgres"], {
-      cwd: repoRoot,
-      label: "compose up -d postgres",
-      timeout: 600_000,
-    })
-  } catch (error) {
-    // A failed start can still leave a container behind. Undo only the service
-    // this process tried to start, then report the original failure unchanged.
-    try {
-      run(compose.program, [...compose.prefix, "stop", "postgres"], {
-        cwd: repoRoot,
-        label: "compose stop postgres (startup cleanup)",
-        timeout: 60_000,
-      })
-    } catch {
-      // The start error is the one that explains the failure.
-    }
-    throw error
-  }
-  startedCompose = compose
-  // Own the database only when this process started it. A container that was
-  // already running is left to its owner.
+  const compose = resolveCompose()
+  const alreadyRunning = startComposeService({
+    compose,
+    service: "postgres",
+    run,
+    cwd: repoRoot,
+    env: composeEnvironment(),
+    label: "compose up -d postgres",
+    timeout: 600_000,
+    log,
+  })
+  startedDatabaseCompose = compose
   startedDatabase = !alreadyRunning
 }
 
@@ -440,6 +468,62 @@ function generateTls() {
   )
   chmodSync(tlsKey, 0o600)
   log("tls: generated a one-day CA:TRUE certificate for 127.0.0.1/localhost")
+}
+
+// Resolve IBEX_REAL_PROFILE. Only the two documented profiles are accepted, so a
+// typo cannot silently fall back to the development HMAC path.
+function resolveProfile() {
+  const raw = (process.env.IBEX_REAL_PROFILE ?? "development").trim().toLowerCase()
+  if (raw !== "development" && raw !== "nondev") {
+    fail(`IBEX_REAL_PROFILE must be development or nondev, got ${raw || "empty"}`)
+  }
+  return raw
+}
+
+function nonDevRedisPort() {
+  if (redisPort === null) redisPort = resolveRedisPort()
+  return redisPort
+}
+
+// Start the repository's own Redis on the resolved port, in the fixture project.
+// The Compose helper removes this project's own leftover container (a hard kill
+// leaves one detached) only when its launcher marker proves the owner is gone;
+// a foreign listener still fails.
+async function startTestRedis() {
+  const port = nonDevRedisPort()
+  redisUrl = `redis://127.0.0.1:${port}/0`
+  const overrideFile = writeRedisLoopbackOverride(stateDir)
+  const compose = resolveCompose(COMPOSE_PROJECT, [overrideFile])
+  const started = await startFixtureRedis({
+    compose,
+    redisPort: port,
+    cwd: repoRoot,
+    env: composeEnvironment(process.env, port),
+    run,
+    log,
+    fail,
+    portIsListening,
+    isShuttingDown: () => shuttingDown,
+    owner: {
+      markerPath: redisOwnerMarkerPath(),
+      stateDirectory: stateDir,
+      launcherPid: process.pid,
+      project: COMPOSE_PROJECT,
+    },
+  })
+  if (!started) return
+  startedRedisCompose = compose
+  startedRedis = true
+  log(`redis: this run started the session store on 127.0.0.1:${port}`)
+  await waitForTcp("redis", "127.0.0.1", port, 120_000)
+  assertRedisLoopback({
+    compose,
+    port,
+    cwd: repoRoot,
+    env: composeEnvironment(process.env, port),
+    fail,
+    log,
+  })
 }
 
 function ensureGeneratedProtos() {
@@ -508,74 +592,6 @@ async function migrateAndProvision(ownerDsn) {
   log("postgres: migrations applied and capability logins provisioned")
 }
 
-function parseBootstrapIds(stdout) {
-  const read = (label) => {
-    const match = new RegExp(`${label}:\\s+([0-9a-f-]{36})`, "i").exec(stdout)
-    if (!match) fail(`bootstrap did not report ${label}`)
-    return match[1]
-  }
-  return { orgId: read("Organization"), userId: read("Owner user"), agentId: read("Agent") }
-}
-
-function bootstrapTenant(tenant, bootstrapDsn) {
-  const stdout = run(
-    "go",
-    ["-C", repoRoot, "run", "./services/auth/cmd/bootstrap"],
-    {
-      env: {
-        ...process.env,
-        POSTGRES_DSN: bootstrapDsn,
-        IBEX_BOOTSTRAP_ORG_NAME: tenant.name,
-        IBEX_BOOTSTRAP_ORG_SLUG: tenant.slug,
-        IBEX_BOOTSTRAP_USER_EMAIL: tenant.email,
-        IBEX_BOOTSTRAP_USER_NAME: tenant.userName,
-        IBEX_BOOTSTRAP_AGENT_NAME: tenant.agentName,
-        IBEX_BOOTSTRAP_AGENT_SLUG: tenant.agentSlug,
-        IBEX_BOOTSTRAP_PAT_NAME: tenant.patName,
-        IBEX_BOOTSTRAP_PAT_FILE: tenant.patFile,
-        IBEX_BOOTSTRAP_ALLOW_SECOND_ORG: "true",
-      },
-      label: `bootstrap ${tenant.key}`,
-      timeout: 300_000,
-    },
-  )
-  const ids = parseBootstrapIds(stdout)
-  if (!existsSync(tenant.patFile)) fail(`bootstrap ${tenant.key} did not write its PAT file`)
-  chmodSync(tenant.patFile, 0o600)
-  log(`tenant ${tenant.key}: bootstrapped org=${ids.orgId} agent=${ids.agentId}`)
-  return { ...tenant, ...ids }
-}
-
-function seedTenants(ownerDsn, tenants) {
-  const seedFile = join(stateDir, "seed.json")
-  writeFileSync(
-    seedFile,
-    JSON.stringify({
-      tenants: tenants.map((tenant) => ({
-        key: tenant.key,
-        name: tenant.name,
-        orgId: tenant.orgId,
-        agentId: tenant.agentId,
-        memoryId: tenant.memoryId,
-        sessionId: tenant.sessionId,
-        sessionExternalId: tenant.sessionExternalId,
-        contentHash: tenant.contentHash,
-      })),
-    }),
-    { mode: 0o600 },
-  )
-  chmodSync(seedFile, 0o600)
-  run("uv", ["run", "--directory", apiDir, "python", seedHelper], {
-    env: {
-      ...process.env,
-      IBEX_REAL_OWNER_DSN: ownerDsn,
-      IBEX_REAL_SEED_FILE: seedFile,
-    },
-    label: "seed tenants",
-    timeout: 300_000,
-  })
-}
-
 function openLog(name) {
   const path = join(stateDir, `${name}.log`)
   const fd = openSync(path, "a", 0o600)
@@ -596,7 +612,15 @@ function startChild(name, command, args, options) {
     stdio: ["ignore", logFile.fd, logFile.fd],
     detached: true,
   })
-  const record = { name, child, logPath: logFile.path, fd: logFile.fd }
+  const record = {
+    name,
+    child,
+    logPath: logFile.path,
+    fd: logFile.fd,
+    // Field 22 of /proc/<pid>/stat, captured at spawn. The final sweep must not
+    // signal a pid recycled by an unrelated process after the child exited.
+    startTime: processStartTime(child.pid),
+  }
   children.push(record)
   let logClosed = false
   const closeLog = () => {
@@ -625,34 +649,8 @@ function startChild(name, command, args, options) {
   return record
 }
 
-function signalChild(record, signal) {
-  try {
-    process.kill(-record.child.pid, signal)
-  } catch {
-    try {
-      record.child.kill(signal)
-    } catch {
-      // already gone
-    }
-  }
-}
-
 async function stopChildren() {
-  for (const record of [...children].reverse()) {
-    if (record.child.exitCode !== null) continue
-    signalChild(record, "SIGTERM")
-  }
-  await Promise.race([
-    Promise.all(
-      children.map((record) =>
-        record.child.exitCode !== null ? Promise.resolve() : once(record.child, "exit").catch(() => {}),
-      ),
-    ),
-    sleep(6_000),
-  ])
-  for (const record of children) {
-    if (record.child.exitCode === null) signalChild(record, "SIGKILL")
-  }
+  await stopChildRecords(children)
 }
 
 function dumpRedactedLogs() {
@@ -666,73 +664,22 @@ function dumpRedactedLogs() {
   }
 }
 
-function writeState(tenants) {
-  const state = {
-    generatedAt: new Date().toISOString(),
+// The launcher mints `runId` once and publishes the same shape twice for the
+// nondev profile: before Auth starts, and again once the running server pid is
+// known. The state-file write itself lives in real-stack-state.mjs.
+function publishState(tenants) {
+  writeState(stateFile, {
+    runId,
     baseURL: BASE_URL,
     apiOrigin: API_URL,
-    services: {
-      postgres: "real",
-      authservice: "real",
-      api: "real",
-      bff: "real",
-      browser: "real",
-    },
-    skipped: ["TEI/embeddings", "memory service", "workers", "ClickHouse"],
-    tenants: tenants.map((tenant) => ({
-      key: tenant.key,
-      name: tenant.name,
-      slug: tenant.slug,
-      orgId: tenant.orgId,
-      userId: tenant.userId,
-      agentId: tenant.agentId,
-      agentName: tenant.agentName,
-      agentSlug: tenant.agentSlug,
-      memoryId: tenant.memoryId,
-      sessionId: tenant.sessionId,
-      sessionExternalId: tenant.sessionExternalId,
-      patFile: tenant.patFile,
-    })),
-  }
-  writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 })
-  chmodSync(stateFile, 0o600)
+    profile,
+    authPid: authServerPid,
+    tenants,
+  })
 }
 
-function buildTenants(suffix) {
-  const definitions = [
-    {
-      key: "alpha",
-      name: "Real Stack Alpha",
-      slug: `real-e2e-alpha-${suffix}`,
-      email: `alpha-${suffix}@example.com`,
-      userName: "Alpha Real Owner",
-      agentName: "Alpha Real Agent",
-      agentSlug: `alpha-real-agent-${suffix}`,
-      patName: "Real Stack Alpha PAT",
-    },
-    {
-      key: "beta",
-      name: "Real Stack Beta",
-      slug: `real-e2e-beta-${suffix}`,
-      email: `beta-${suffix}@example.com`,
-      userName: "Beta Real Owner",
-      agentName: "Beta Real Agent",
-      agentSlug: `beta-real-agent-${suffix}`,
-      patName: "Real Stack Beta PAT",
-    },
-  ]
-  return definitions.map((tenant) => ({
-    ...tenant,
-    patFile: join(stateDir, `${tenant.key}.pat`),
-    memoryId: randomUUID(),
-    sessionId: randomUUID(),
-    sessionExternalId: `ext-${tenant.key}-${suffix}`,
-    contentHash: createHash("sha256").update(`${tenant.slug}:${tenant.key}`).digest("hex"),
-  }))
-}
-
-async function startAuth(authDsn) {
-  const env = {
+function developmentAuthEnv(authDsn) {
+  return {
     ...process.env,
     IBEX_ENV: "development",
     IBEX_LOG_LEVEL: "INFO",
@@ -747,17 +694,43 @@ async function startAuth(authDsn) {
     IBEX_AUTH_TOTP_ENABLED: "false",
     OTEL_EXPORTER_OTLP_ENDPOINT: "",
   }
-  startChild("auth", "go", ["-C", repoRoot, "run", "./services/auth/cmd/auth"], {
+}
+
+function nonDevAuthEnv(authDsn) {
+  return buildNonDevAuthEnv({
+    environ: process.env,
+    authDsn,
+    authPort: AUTH_PORT,
+    authGrpcPort: AUTH_GRPC_PORT,
+    redisUrl,
+    sessionPrivateKeyFile,
+    policySigningKeyFile,
+    grpcCertFile,
+    grpcKeyFile,
+    authIssueToken,
+    authLifecycleToken,
+  })
+}
+
+async function startAuth(authDsn) {
+  const env = profile === "nondev" ? nonDevAuthEnv(authDsn) : developmentAuthEnv(authDsn)
+  const record = startChild("auth", "go", ["-C", repoRoot, "run", "./services/auth/cmd/auth"], {
     cwd: repoRoot,
     env,
   })
   if (shuttingDown) return
   await waitForUrl("auth", `http://127.0.0.1:${AUTH_PORT}/health`, { timeoutMs: 180_000 })
   await waitForUrl("auth", `http://127.0.0.1:${AUTH_PORT}/ready`, { timeoutMs: 60_000 })
+  if (profile === "nondev" && record) {
+    // Verify the listener is the compiled Auth binary, not the `go run` wrapper:
+    // freezing the wrapper would leave the real server running.
+    authServerPid = await resolveAuthServerPid({ port: AUTH_PORT, parentPid: record.child.pid })
+    log(`auth: resolved the running server pid ${authServerPid} for the SIGSTOP proof`)
+  }
 }
 
-async function startApi(runtimeDsn) {
-  const env = {
+function developmentApiEnv(runtimeDsn) {
+  return {
     ...process.env,
     IBEX_ENV: "development",
     IBEX_API_DATABASE_URL: asyncDsn(runtimeDsn),
@@ -777,6 +750,26 @@ async function startApi(runtimeDsn) {
     DASHBOARD_JWT_PUBLIC_KEYS_PEM: "",
     PYTHONUNBUFFERED: "1",
   }
+}
+
+function nonDevApiEnv(runtimeDsn) {
+  return buildNonDevApiEnv({
+    environ: process.env,
+    runtimeDatabaseUrl: asyncDsn(runtimeDsn),
+    authGrpcPort: AUTH_GRPC_PORT,
+    tlsCert,
+    authIssueToken,
+    authLifecycleToken,
+    operatorCursorSecret,
+    dashboardCsrfSecret,
+    sessionPublicKeyFile,
+    baseUrl: BASE_URL,
+    redisUrl,
+  })
+}
+
+async function startApi(runtimeDsn) {
+  const env = profile === "nondev" ? nonDevApiEnv(runtimeDsn) : developmentApiEnv(runtimeDsn)
   startChild(
     "api",
     "uv",
@@ -849,24 +842,49 @@ async function shutdown(code = 0) {
   if (closing) return
   closing = true
   if (keepAlive) clearInterval(keepAlive)
+  // A frozen Auth cannot act on SIGTERM, so resume it before the sweep. The
+  // marker is deleted only after the recorded pid is confirmed gone.
+  const frozen = resumeFrozenAuthForShutdown(stateDir)
   log("teardown: stopping child processes")
   await stopChildren()
-  if (startedDatabase && startedCompose) {
-    // Stop only the service this launcher started: Redis and ClickHouse may be
-    // running for another purpose and are not ours to touch.
-    log("teardown: stopping the PostgreSQL service this launcher started")
-    let stopped = false
-    for (let attempt = 1; attempt <= 2 && !stopped; attempt += 1) {
-      const result = spawnSync(
-        startedCompose.program,
-        [...startedCompose.prefix, "stop", "postgres"],
-        { cwd: repoRoot, encoding: "utf8", timeout: 30_000 },
-      )
-      stopped = result.status === 0
-      if (!stopped && attempt === 1) await sleep(2_000)
+  await clearFrozenAuthAfterStop(frozen, stateDir)
+  if (startedRedis && startedRedisCompose) {
+    log("teardown: stopping the Redis service this launcher started")
+    const { stopped, removed } = await stopAndRemoveComposeService({
+      compose: startedRedisCompose,
+      service: "redis",
+      cwd: repoRoot,
+      env: composeEnvironment(process.env, redisPort),
+      run,
+    })
+    if (removed) {
+      discardRedisOwnerMarker({
+        markerPath: redisOwnerMarkerPath(),
+        stateDir,
+        pid: process.pid,
+      })
+    } else if (stopped) {
+      log("teardown: leaving the Redis owner marker; the container is still present")
     }
+    log(`teardown: Redis service ${stopped ? "stopped" : "did not stop cleanly"}`)
+  }
+  if (startedDatabase && startedDatabaseCompose) {
+    // Stop only the service this launcher started: Redis and ClickHouse may be
+    // running for another purpose and are not ours to touch. This invocation
+    // carries no project, matching the `compose up` that started it.
+    log("teardown: stopping the PostgreSQL service this launcher started")
+    const stopped = await stopComposeService({
+      compose: startedDatabaseCompose,
+      service: "postgres",
+      cwd: repoRoot,
+      env: composeEnvironment(),
+    })
     log(`teardown: PostgreSQL service ${stopped ? "stopped" : "did not stop cleanly"}`)
   }
+  // Remove a fixture-owned tree while still holding launcher.json. Releasing
+  // the claim first lets a second launcher claim the directory, write its
+  // key/TLS material, and lose both to the removal below. A caller-owned
+  // directory is never removed: the fixture cannot prove everything in it.
   if (code === 0 && ownsStateDir) {
     try {
       rmSync(stateDir, { recursive: true, force: true })
@@ -874,9 +892,11 @@ async function shutdown(code = 0) {
     } catch {
       // best effort
     }
-  } else if (code === 0) {
+  }
+  discardLauncherMarker(stateDir)
+  if (code === 0 && !ownsStateDir) {
     log(`teardown: leaving the caller-owned state directory at ${stateDir}`)
-  } else {
+  } else if (code !== 0) {
     log(`teardown: exit code ${code}; preserving the state directory at ${stateDir}`)
   }
   log("teardown: complete")
@@ -884,24 +904,63 @@ async function shutdown(code = 0) {
 }
 
 async function main() {
+  profile = resolveProfile()
   prepareStateDir()
+  // Claim the state directory for every profile before any material is written
+  // into it. A second launcher sharing --state-dir must not overwrite a live
+  // run's files: a development launcher writing server.crt into the directory a
+  // live nondev run owns would clobber that run's TLS material. The claim uses
+  // the same pid + start-time guard as the Auth freeze marker.
+  const claim = claimLauncherMarker(stateDir, { runId, profile })
+  if (!claim.claimed) fail(claim.refusal)
+  resumeFrozenAuthOnStartup()
   ensureGeneratedProtos()
   const ownerDsn = await resolveOwnerDsn()
   const { host, port } = parseDsnHost(ownerDsn)
   await waitForTcp("postgres", host, port)
   generateTls()
+  if (profile === "nondev") {
+    const material = generateNonDevMaterial({
+      run,
+      opensslPath: process.env.OPENSSL_BIN || "openssl",
+      stateDir,
+      files: {
+        sessionPrivateKeyFile,
+        sessionPublicKeyFile,
+        policySigningKeyFile,
+        grpcCertFile,
+        grpcKeyFile,
+        tlsCert,
+        tlsKey,
+      },
+    })
+    authIssueToken = material.authIssueToken
+    authLifecycleToken = material.authLifecycleToken
+    dashboardCsrfSecret = material.dashboardCsrfSecret
+    operatorCursorSecret = material.operatorCursorSecret
+    log(
+      "nondev: generated RS256 session key, policy signing key, gRPC leaf, and distinct service tokens",
+    )
+  }
   await migrateAndProvision(ownerDsn)
   if (shuttingDown) return
+  if (profile === "nondev") {
+    await startTestRedis()
+    if (shuttingDown) return
+  }
 
   const suffix = `${Date.now().toString(36)}${process.pid.toString(36)}`.replace(/[^a-z0-9]/g, "")
   const bootstrapDsn = withLogin(ownerDsn, "ibex_bootstrap", BOOTSTRAP_LOGIN_PASSWORD)
-  const tenants = buildTenants(suffix).map((tenant) => bootstrapTenant(tenant, bootstrapDsn))
-  seedTenants(ownerDsn, tenants)
-  writeState(tenants)
+  const tenants = buildTenants(suffix, stateDir).map((tenant) =>
+    bootstrapTenant(tenant, bootstrapDsn, { run, fail, log, repoRoot }),
+  )
+  seedTenants(ownerDsn, tenants, { run, stateDir, apiDir, seedHelper })
+  publishState(tenants)
   log(`tenants: seeded sessions and memories for ${tenants.map((t) => t.key).join(", ")}`)
 
   await startAuth(withLogin(ownerDsn, "ibex_auth", AUTH_LOGIN_PASSWORD))
   if (shuttingDown) return
+  if (profile === "nondev") publishState(tenants)
   await startApi(withLogin(ownerDsn, "ibex_runtime", RUNTIME_LOGIN_PASSWORD))
   if (shuttingDown) return
   await startConsole()

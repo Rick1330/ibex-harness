@@ -312,9 +312,14 @@ services:
     # image, so the operator does not need sudo.
     user: "0:0"
     volumes:
-      # :Z relabels the directory for container access on an SELinux host; it is
-      # ignored where SELinux is disabled.
-      - ./bootstrap:/run/ibex:Z
+      # The bind source is the one configuration boundary a second consumer of
+      # this profile uses to keep its own credential directory: the ordinary
+      # profile leaves IBEX_V1_BOOTSTRAP_DIR unset and mounts ./bootstrap
+      # unchanged. infra/scripts/lib/v1-bootstrap-dir.sh resolves and validates
+      # the value; `bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source`
+      # prints what this line renders. :Z relabels the directory for container
+      # access on an SELinux host; it is ignored where SELinux is disabled.
+      - ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}:/run/ibex:Z
     depends_on:
       provision:
         condition: service_completed_successfully

@@ -958,6 +958,123 @@ Used by: **`infra/scripts/smoke_local.sh`** (not read by service binaries)
 
 ---
 
+## 15.2) v1-single-node bootstrap directory (`IBEX_V1_BOOTSTRAP_DIR`)
+
+Used by **`infra/scripts/dev-tool.sh`**, **`infra/scripts/gen-v1-secrets.sh`** and the `bootstrap` service's bind mount in
+`infra/compose/v1-single-node/compose.yml`. No service binary reads it.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `IBEX_V1_BOOTSTRAP_DIR` | No | `infra/compose/v1-single-node/bootstrap` | Host directory the one-shot `bootstrap` service mounts at `/run/ibex` and writes `bootstrap.pat` into |
+
+The one-shot writes the installation's only admin PAT into this directory (directory `0700`, file `0600`). A second
+consumer of the same profile — a second Compose project, a test harness, a dependency-triggered start — that mounted the
+same directory would write into, and could replace, the credential of the installation already there. Such a consumer
+sets its own directory; the ordinary profile leaves the variable unset, so its bind source is unchanged.
+
+**Precedence** is Compose's, with the profile env file as the `--env-file`:
+
+1. a non-empty value in the process environment;
+2. otherwise a non-empty value in the selected profile env file (`infra/compose/v1-single-node/.env`, or
+   `IBEX_V1_ENV_FILE` for `gen-v1-secrets.sh`), read with `infra/scripts/lib/dotenv.py`;
+3. otherwise the profile default.
+
+A set-but-empty **process** value takes the default and does not fall through to the env file: Compose lets an empty
+shell value win over the env file, and `:-` then supplies the default. The resolver reproduces that deliberately —
+measured with Docker Compose v5.3.1: with the env file naming another directory, `IBEX_V1_BOOTSTRAP_DIR= docker compose
+--env-file .env config` still renders `<project>/bootstrap`. An empty value in the env file falls through to the default
+in the same way.
+
+**The default and an override are held to different rules.** The profile default keeps the previous behaviour:
+it is created when absent (with any missing parent), its existing mode is tightened to `0700`, and it is not refused for
+a symlinked ancestor, a non-canonical path, a foreign owner or an existing mode other than `0700`. A checkout reached
+through a symlinked `$HOME`, a bind-mounted home or a symlinked worktree therefore keeps working. The default's own
+leaf may not be a symlink: `chmod` follows it, so a link there would tighten whatever it points at (the checkout root,
+`.git`, or `/`). It is refused before anything is created or chmod-ed, and `gen-v1-secrets.sh` refuses it the same
+way: that script runs its unsafe-directory safety loop, its `.env` and master-key checks and its exported-Redis-password
+check before it resolves or prepares the bootstrap directory, so a refused generation does not create or chmod it.
+
+An **operator override** is strictly validated and refused rather than repaired. Every failure is a refusal that creates
+and modifies nothing, and says so:
+
+- absolute and canonical (`realpath -m` equals the path), ASCII only under `LC_ALL=C`;
+- no `..`, `//`, spaces, `:`, `,`, and no symlinked path component;
+- strictly inside `$HOME`, `$XDG_STATE_HOME`, `$XDG_RUNTIME_DIR` or `$TMPDIR`;
+- not `/`, not `$HOME`, and neither the profile bootstrap directory nor anything inside it. Both sides of that
+  comparison are canonicalised, so a checkout reached through a symlinked ancestor cannot hide the profile directory
+  behind its link form;
+- if it already exists it must be a directory owned by the effective user with mode `0700`. A wrong owner or mode is
+  refused, never repaired with `chown`/`chmod`.
+
+`gen-v1-secrets.sh` additionally refuses a bootstrap override that is, or lies inside, `IBEX_V1_SECRETS_DIR` or
+`IBEX_V1_CERTS_DIR`. The first is swept at the end of the run — every file set to `0444` so uid 10001 can read the
+container copies — so a PAT written there would be exposed by the generator's own permission pass; the second is the TLS
+key directory the same run writes and tightens.
+
+Only after every check passes is an override directory created with `mkdir -m 0700`, which creates the leaf only: its
+parent must already exist, and no ancestor is created or chmodded. The mode of an existing parent is **not** inspected,
+so a parent that is already group- or world-writable is accepted. What is guaranteed is narrower than "no permissive
+ancestor can hold the directory": this code never creates an ancestor with the caller's umask, never chmods one, and
+creates the leaf itself as `0700`.
+
+Every dev-tool command resolves the directory without creating it, but the two inspection commands do not check the
+same things. `v1 bootstrap-dir` **plans and validates**: it applies the precedence above, every override rule, and the
+default leaf's symlink and non-directory refusals, so it applies every refusal a start applies before it creates
+anything; a start can still fail later, at creation or at its render proof. `v1 bootstrap-bind-source`
+**only renders**: it reads the effective value, passes it to the provider and prints the bind source, without validating
+anything, so an absolute override that already exists with a foreign owner or a mode other than `0700` (or a
+non-canonical path) is printed there and refused by a start. Use `bootstrap-bind-source` to see what the provider would
+mount, not to decide whether the value is usable. Before `up` or `run`, dev-tool renders the bootstrap bind source
+through the selected provider and store and blocks the command unless it equals the resolved value. The directory is
+created only once the render agrees, so a provider that would mount another source refuses with nothing created, and the
+`build` a start runs first cannot create or tighten it ahead of that check.
+A PAT read is plan-only: `bootstrap-pat` (and the smoke's internal read) resolves the same directory but creates and
+chmods nothing, so an absent credential returns the existing missing-PAT result; only `up`/`run` after their render
+proof and `gen-v1-secrets.sh` create the directory.
+
+Only that one path is read out of the render, never the expanded configuration. The render is always performed with
+the resolved decision passed explicitly: an override is exported unchanged, and the profile default is exported as an
+**empty** value so Compose's `:-` selects the compose file's own `./bootstrap`. The empty value also reproduces a
+set-but-empty process value's precedence over the env file, and it keeps a checkout path containing `:` out of the mount
+spec until Compose has parsed it (an absolute default would fail as `too many colons`), so `bootstrap-bind-source`, a
+start and the PAT read all render the same value for any combination of process value and env-file value. Rendering the
+same value is not the same as accepting it: only a start (and `bootstrap-dir`) apply the refusals. `down` and `stop`
+never validate, but they cannot forward an unusable value either: Compose parses the mount spec for teardown too, so
+`relative/dir` fails as an undefined volume and `a:b:c:d` fails with too many colons.
+When the effective value would not parse as a mount source, the variable is omitted (and, when the profile env file
+carries it, an empty interpolation value is appended after that env file so the unusable value is not read again), so
+Compose interpolates the profile default mount spec. Only the mount spec changes: the profile fixes
+`name: ibex-v1-single-node`, so the same project is stopped by name. The command logs the omission, the reason and the
+value used; it never substitutes a different directory silently. Relaxed teardown is chosen in code by those two call
+sites; no environment variable can select it, so nothing in the invoking environment can start `up` or `run` with an
+unvalidated bind source. Under a rootful `sudo -n podman` store the decision is carried as one explicit
+`env IBEX_V1_BOOTSTRAP_DIR=<value>` argument on the compose invocation, because `sudo -n` resets the environment; an
+override crosses unchanged and the profile default crosses as an empty assignment so Compose still uses its own
+`./bootstrap`. That rootful basis is **simulated** in the test suite: a fake `sudo -n` drops the environment and a fake
+engine records what arrived. No test invokes real `sudo`.
+
+`gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
+previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.
+Without that, the isolation a second consumer configured would be lost silently even though the private directory still
+exists, and the next start and PAT read would return to the profile default.
+
+The `make v1-up` recipe orders these steps differently from that render-then-create rule, by design: it runs
+`gen-v1-secrets.sh` **before** `v1 up`, and
+the generator creates the bootstrap directory itself, after the same resolver validation and before it writes `.env` and
+the file secrets. The directory can therefore exist before the start's render proof runs. The render proof guards the
+start: a provider that would render another source still blocks `v1 up` with nothing further created. It does not guard,
+and is not claimed to guard, the generator's own creation.
+
+Inspection commands (no make targets exist for these):
+
+```bash
+bash infra/scripts/dev-tool.sh v1 bootstrap-dir           # plans and validates every rule; creates nothing
+bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # renders only: prints the bind source, validates nothing
+```
+
+`bootstrap-dir` is the command whose answer a start must agree with; `bootstrap-bind-source` answers what the provider
+would mount for the effective value and deliberately does not refuse an unusable one.
+
 ## 16) Local development configuration
 
 There is no root `.env.example`. The tracked Compose reference is
