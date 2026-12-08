@@ -432,11 +432,15 @@ memory adapter reads: it resolves the memory container by that project and the `
 `podman`, refuses when `podman ps` fails or when it does not find exactly one container, and never falls back to Docker,
 another project or the default project. The internal network is **not** project-relative — it is pinned to
 `ibex-v1-single-node-internal` — so a run inside a dedicated checkout still must refuse to start if that network already
-exists, and the adapter re-reads that network's membership before every exec: it lists every container attached to it
-and refuses when any of them carries another project's `com.docker.compose.project` label, and it refuses when the
+exists, and the adapter reads that network's membership immediately before every exec: it lists every container attached
+to it and refuses when any of them carries another project's `com.docker.compose.project` label, and it refuses when the
 network, the membership or a label cannot be read, because an unreadable membership is not proof of isolation. The
-procedure below repeats that membership check immediately before the start, for the window between its first preflight
-and the start itself. Everything the run writes is recorded and removed with the checkout.
+membership read and the exec are two separate store operations and Podman holds no lock across them, so that check
+narrows the window rather than closing it: a container that joins the network, or changes its label, after the last read
+and before the exec is not seen. No command here can close that window, and none claims to. The operator provides the
+guarantee by holding **exclusive access to the install for the whole run**: no other project is created on, or attached
+to, that network while the probe runs. The procedure below repeats the membership check immediately before the start,
+which narrows the earlier window the same way. Everything the run writes is recorded and removed with the checkout.
 
 The probe takes one JSON file on argv:
 
@@ -452,7 +456,10 @@ evidence is scrubbed of tokens, cookies, keys, DSNs, and memory content. Before 
 each credential's organization and agent identity through authenticated reads.
 
 The whole procedure, from the designated checkout. It refuses to proceed if the project, its volumes, the shared
-network, or any credential path already exists, rather than assuming ownership of an existing install:
+network, or any credential path already exists, rather than assuming ownership of an existing install. Every store read
+in the preflight goes through the engine `dev-tool` resolves (`v1 engine`), never through plain `podman`, so the
+preflight inspects the same store the profile runs in: under a rootful install a plain `podman` would read the rootless
+store and clear an installation it never looked at.
 
 ```bash
 set -euo pipefail
@@ -471,6 +478,24 @@ ENV_FILE="$CHECKOUT/infra/compose/v1-single-node/.env"
 CA="$CHECKOUT/infra/compose/v1-single-node/secrets/ca.crt"
 SHARED_NETWORK="ibex-v1-single-node-internal"
 [[ "$PWD" == "$CHECKOUT" ]] || { echo "run this from the designated checkout: $CHECKOUT" >&2; exit 1; }
+
+# Resolve the engine that owns the containers once, with the tooling that already
+# resolves it: dev-tool honours IBEX_CONTAINER_CLI, IBEX_PODMAN_SUDO and a rootful
+# store. Every store read in the preflight below must use this value — plainly
+# invoking `podman` would inspect the rootless store while a rootful profile runs
+# in the rootful one, so the preflight would clear an install it never looked at.
+# The value is one word (`podman`, `docker`) or several (`sudo -n podman`), so use
+# it unquoted (the shell splits it) or as an array, and never quote it.
+# IBEX_RUNTIME=podman pins this run to the same runtime dev-tool resolved, so
+# preparation and every later Compose command stay on Podman and never switch to
+# Docker.
+export IBEX_RUNTIME=podman
+# For a rootful store, export IBEX_PODMAN_SUDO=1 before this line, and for every
+# later command in the procedure: it is the store choice the memory adapter reads,
+# and this resolution then answers `sudo -n podman`. The preflight and the
+# re-check below read the store through it; the `podman compose` invocations in
+# the later steps must be run in that same store too.
+ENGINE="$(bash infra/scripts/dev-tool.sh v1 engine)"
 
 # Record the inputs before any mutation. STATE is a private directory inside the
 # checkout; creating it does not touch the install.
@@ -491,13 +516,13 @@ JSON
 # Refuse to infer ownership of anything that already exists. This covers the
 # project's containers, its project-relative volumes, the pinned shared network,
 # the private bootstrap directory, and this checkout's own credentials.
-if [[ -n "$(podman ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+if [[ -n "$($ENGINE ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
   echo "project $PROJECT already has containers; refusing" >&2; exit 1
 fi
-if [[ -n "$(podman volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+if [[ -n "$($ENGINE volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
   echo "project $PROJECT already has volumes; refusing" >&2; exit 1
 fi
-if podman network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
+if $ENGINE network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
   echo "the shared network $SHARED_NETWORK already exists; refusing (it is not project-scoped)" >&2; exit 1
 fi
 for path in "$BOOTSTRAP" "$ENV_FILE"; do
@@ -510,34 +535,33 @@ for dir in "$CHECKOUT/infra/compose/v1-single-node/secrets" "$CHECKOUT/infra/com
 done
 
 # Every command — Compose, the probe's native memory exec and the inventory —
-# names this one explicit project and this checkout through these exports.
+# names this one explicit project and this checkout through these exports. The
+# preflight above and the re-check below read the store through the engine
+# resolved in step 1, so both inspect the same store as the profile.
 export COMPOSE_PROJECT_NAME="$PROJECT"
 export IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP"
-# Bind preparation and every later command to Podman, so the run never switches
-# to Docker. For a rootful store, also export IBEX_PODMAN_SUDO=1: that is the
-# store choice the memory adapter reads, and the Compose and inspect commands
-# above must be run in that same store.
-export IBEX_RUNTIME=podman
 
 # 2. Generate the checkout's own secrets and start the disposable profile with
 #    its private bootstrap directory. `v1-up` builds, starts, and waits for
 #    health, then prints the edge URL.
 make v1-secrets
 
-#    Re-check network ownership immediately before the start. The preflight above
-#    ran once, and the pinned network is shared, so anything created in between
-#    can attach to it first. Refuse when the network exists and carries a
-#    container whose `com.docker.compose.project` label is not $PROJECT, and
-#    refuse when the membership or one of its labels cannot be read: an
-#    unreadable membership is not proof of isolation. When the network does not
-#    exist yet nothing is attached to it and Compose creates it for this project.
-if podman network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
-  members="$(podman ps -a --filter "network=$SHARED_NETWORK" --format '{{.ID}}')" \
+#    Re-check network ownership immediately before the start, in the same store
+#    ($ENGINE) as the profile. The preflight above ran once, and the pinned
+#    network is shared, so anything created in between can attach to it first.
+#    Refuse when the network exists and carries a container whose
+#    `com.docker.compose.project` label is not $PROJECT, and refuse when the
+#    membership or one of its labels cannot be read: an unreadable membership is
+#    not proof of isolation. When the network does not exist yet nothing is
+#    attached to it and Compose creates it for this project. This check narrows
+#    the window between the preflight and the start; it is a read, not a lock.
+if $ENGINE network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
+  members="$($ENGINE ps -a --filter "network=$SHARED_NETWORK" --format '{{.ID}}')" \
     || { echo "cannot list the containers attached to $SHARED_NETWORK; refusing to start" >&2; exit 1; }
   foreign=""
   while IFS= read -r cid; do
     [[ -n "$cid" ]] || continue
-    label="$(podman inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" \
+    label="$($ENGINE inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" \
       || { echo "cannot read the project label of container $cid on $SHARED_NETWORK; refusing to start" >&2; exit 1; }
     [[ -n "$label" ]] \
       || { echo "container $cid on $SHARED_NETWORK carries no com.docker.compose.project label; refusing to start" >&2; exit 1; }
@@ -664,8 +688,11 @@ rm -rf "$STATE" "$BOOTSTRAP"
 
 The preflight above refused to start if the shared network already existed, and the membership check immediately before
 the start refused if it had appeared with another project attached, so Compose created the network for this project and
-the project-scoped `down -v` removes it with the containers and volumes. Then remove the designated checkout with the
-same tool that created it — delete the dedicated clone's directory, or `git worktree remove "$CHECKOUT"`.
+the project-scoped `down -v` removes it with the containers and volumes. Those checks are ordinary store reads, not
+locks: they reduce, and do not eliminate, the chance that another project attaches to the network between the last check
+and the start or the exec. The run depends on the operator's exclusive access to the install, as stated above. Then
+remove the designated checkout with the same tool that created it — delete the dedicated clone's directory, or
+`git worktree remove "$CHECKOUT"`.
 
 Do not reuse the install or its volumes for another run or for any other purpose.
 

@@ -747,6 +747,17 @@ v1_edge_ca() {
 # requires each to carry the selected project's
 # `com.docker.compose.project` label, and refuses when a foreign project is
 # attached or when that membership cannot be read.
+#
+# That check and the exec are two separate store operations, and Podman has no
+# lock that spans them. A container can join the network, or a label can change,
+# after the last read and before the exec, so the check narrows that window; it
+# does not close it, and this command does not claim atomicity it cannot
+# establish. Re-reading the membership immediately before the exec would move the
+# remaining gap rather than remove it, and add a second read whose own failure
+# must refuse. The operator therefore holds exclusive access to the install for
+# the duration of a run: no other project is created on or attached to that
+# network while the probe runs. engineering/DEPLOYMENT.md states the same window
+# and the same obligation.
 v1_memory_http() {
   local client="$ROOT_DIR/infra/scripts/probes/b2_memory_client.py"
   if [[ ! -f "$client" ]]; then
@@ -1809,6 +1820,11 @@ EOF
 # platform scripts split the value into an argv array, so a multi-word engine is
 # passed through consistently instead of being rejected here (that rejection made
 # a rootful profile unable to arm archiving at all).
+#
+# `dev-tool.sh v1 engine` prints this same value so a documented procedure can
+# resolve the engine once and then read the store with it; a caller that runs
+# plain `podman inspect`/`podman ps` under a rootful install reads the rootless
+# store while the profile runs in the rootful one.
 v1_container_cli() {
   if [[ -n "${IBEX_CONTAINER_CLI:-}" ]]; then
     printf '%s\n' "$IBEX_CONTAINER_CLI"
@@ -2316,6 +2332,7 @@ case "${1:-help}" in
       memory-http) v1_memory_http ;;
       bootstrap-dir) v1_bootstrap_dir_plan ;;
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
+      engine) v1_container_cli ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
       logs) compose_with_mode v1 logs -f "$@" ;;
@@ -2326,7 +2343,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|memory-http|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|engine|memory-http|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac
