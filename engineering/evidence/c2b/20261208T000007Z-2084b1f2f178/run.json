@@ -12,12 +12,12 @@
       "worker"
     ],
     "mode": "built-missing",
-    "seconds": 59,
+    "seconds": 60,
     "services": 9
   },
   "chunks": [
     {
-      "mem_available_kb": 10571656,
+      "mem_available_kb": 10832360,
       "name": "A",
       "services": [
         "postgres",
@@ -25,58 +25,58 @@
         "objectstore"
       ],
       "services_rss_bytes": {
-        "objectstore": 190111744,
-        "postgres": 120803328,
-        "redis": 14397440
+        "objectstore": 198897664,
+        "postgres": 141516800,
+        "redis": 18558976
       }
     },
     {
-      "mem_available_kb": 3628768,
+      "mem_available_kb": 3959748,
       "name": "B",
       "services": [
         "tei"
       ],
       "services_rss_bytes": {
-        "objectstore": 145870848,
-        "postgres": 55590912,
-        "redis": 14245888,
-        "tei": 8390152192
+        "objectstore": 150519808,
+        "postgres": 72896512,
+        "redis": 18362368,
+        "tei": 8540168192
       }
     },
     {
-      "mem_available_kb": 3631340,
+      "mem_available_kb": 3771692,
       "name": "C",
       "services": [
         "auth",
         "embedder"
       ],
       "services_rss_bytes": {
-        "auth": 91475968,
-        "embedder": 97099776,
-        "objectstore": 145907712,
-        "postgres": 57667584,
-        "redis": 14241792,
-        "tei": 8392802304
+        "auth": 91533312,
+        "embedder": 104288256,
+        "objectstore": 150732800,
+        "postgres": 76369920,
+        "redis": 18362368,
+        "tei": 8543141888
       }
     },
     {
-      "mem_available_kb": 3627788,
+      "mem_available_kb": 3639432,
       "name": "D",
       "services": [
         "memory"
       ],
       "services_rss_bytes": {
-        "auth": 93163520,
-        "embedder": 87642112,
-        "memory": 209063936,
-        "objectstore": 147177472,
-        "postgres": 60579840,
-        "redis": 14348288,
-        "tei": 8392802304
+        "auth": 93302784,
+        "embedder": 99086336,
+        "memory": 198496256,
+        "objectstore": 152408064,
+        "postgres": 78229504,
+        "redis": 18472960,
+        "tei": 8542875648
       }
     },
     {
-      "mem_available_kb": 3184092,
+      "mem_available_kb": 3030936,
       "name": "E",
       "services": [
         "api",
@@ -84,21 +84,21 @@
         "worker"
       ],
       "services_rss_bytes": {
-        "api": 123740160,
-        "auth": 93454336,
-        "context": 85557248,
-        "edge": 62136320,
-        "embedder": 87134208,
-        "memory": 210665472,
-        "objectstore": 137089024,
-        "postgres": 70610944,
-        "redis": 14626816,
-        "tei": 8389091328,
-        "worker": 345513984
+        "api": 131588096,
+        "auth": 93577216,
+        "context": 88702976,
+        "edge": 62091264,
+        "embedder": 95563776,
+        "memory": 197570560,
+        "objectstore": 151293952,
+        "postgres": 87429120,
+        "redis": 18706432,
+        "tei": 8222326784,
+        "worker": 381497344
       }
     },
     {
-      "mem_available_kb": 2951556,
+      "mem_available_kb": 2890852,
       "name": "F",
       "services": [
         "edge",
@@ -106,35 +106,35 @@
         "console"
       ],
       "services_rss_bytes": {
-        "api": 122683392,
-        "auth": 93622272,
-        "console": 85856256,
-        "context": 85286912,
-        "edge": 62468096,
-        "embedder": 86769664,
-        "memory": 197173248,
-        "objectstore": 137383936,
-        "postgres": 75743232,
-        "proxy": 119689216,
-        "redis": 12931072,
-        "tei": 8206569472,
-        "worker": 345972736
+        "api": 129507328,
+        "auth": 93904896,
+        "console": 80850944,
+        "context": 85938176,
+        "edge": 62496768,
+        "embedder": 94035968,
+        "memory": 197574656,
+        "objectstore": 151150592,
+        "postgres": 92942336,
+        "proxy": 119291904,
+        "redis": 18255872,
+        "tei": 8023351296,
+        "worker": 381546496
       }
     }
   ],
   "failing_step": null,
-  "finished_at": "2026-12-07T23:36:41Z",
+  "finished_at": "2026-12-08T00:05:59Z",
   "host": {
-    "disk_free_bytes": 279274098688,
+    "disk_free_bytes": 274585964544,
     "disk_total_bytes": 982240026624,
-    "mem_available_kb": 10807116,
+    "mem_available_kb": 10842488,
     "mem_total_kb": 15322308,
-    "swap_used_kb": 3892704
+    "swap_used_kb": 4061972
   },
   "ids": {
-    "agent_id": "6d5478d1-c461-4648-afce-fb2d3fe73560",
+    "agent_id": "3ca2d127-fcc3-42ca-8394-941e3bfdcfeb",
     "org_count": 1,
-    "org_id": "6e92e828-6d60-42e7-b45c-10309f911011"
+    "org_id": "902cb34e-fc69-4add-bb68-4e5f3e4f77ee"
   },
   "images": {
     "docker.io/library/ibex-b2-journey-195513-api:latest": {
@@ -210,6 +210,42 @@
       "id": "329f89461725"
     },
     "docker.io/library/ibex-b2-journey-c2b-worker:latest": {
+      "digest": "sha256:f9646d87d5e3b2b6055703dc491957427629516cae529b1dd611ad252a113507",
+      "id": "2aaa8208c8d2"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-api:latest": {
+      "digest": "sha256:91d37d16d8397c44589b61f51906beb21f7ca084d14389d8a27ffebc553005c9",
+      "id": "3b06dbe531b5"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-console:latest": {
+      "digest": "sha256:7e7e5b102b50953e4c74923c0576eef53b83c76944b760123022dce284e824a6",
+      "id": "1231ad3f1356"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-context:latest": {
+      "digest": "sha256:f94d7f52d95c420d3e61606bd32e08d6f56979368ee9f9856630b17a9fc3e71e",
+      "id": "5b782ce980d7"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-embedder:latest": {
+      "digest": "sha256:273055c3dd598593aaa931faad3f3b763cd8ab11ec594a6800baa50846833701",
+      "id": "77b8295f3fea"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-memory:latest": {
+      "digest": "sha256:72c27fe74d485e3e2782aa9c380efc3233ae1bbf4c44cd583b204d2d51ad09af",
+      "id": "ba1041375616"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-migrate:latest": {
+      "digest": "sha256:d8741999fa008743687eb8bac8710ed25ecf53bf0eca786c3d360c211ef82cf5",
+      "id": "159f9720110c"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-provision:latest": {
+      "digest": "sha256:d8741999fa008743687eb8bac8710ed25ecf53bf0eca786c3d360c211ef82cf5",
+      "id": "159f9720110c"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-proxy:latest": {
+      "digest": "sha256:bb1b90c0b7f8f654c85a8c2b3a7e35e82c46e50d6862e90ae7ab29617d8001ac",
+      "id": "329f89461725"
+    },
+    "docker.io/library/ibex-b2-journey-c2b2-worker:latest": {
       "digest": "sha256:f9646d87d5e3b2b6055703dc491957427629516cae529b1dd611ad252a113507",
       "id": "2aaa8208c8d2"
     },
@@ -427,7 +463,7 @@
     "compose_digest": "38a7cc187d13369feb30cb6da56eeae220cf8a5df585724a226cd237597f43e9",
     "edge_port": "8443",
     "env_digest": "3af0e72990b73ad16b61cb37424fafdaac8e62eac7c722463d68e2fd00123850",
-    "journey_project": "ibex-b2-journey-c2b2",
+    "journey_project": "ibex-b2-journey-final",
     "journey_project_default": "ibex-b2-journey",
     "journey_project_explicit": true
   },
@@ -435,15 +471,15 @@
     "chat": {
       "assistant": true,
       "attempts": 1,
-      "context_tokens": 81,
+      "context_tokens": 80,
       "echo_matches": true,
       "evidence": {
         "exclusion": "included",
         "final_rank": 1,
         "found": true,
-        "run_id": "7bfd8505-b5d0-4dad-b16d-18c86fe85b92",
+        "run_id": "5ff60861-1e0e-4c7f-b843-b9e32a3f084f",
         "similarity": 1.0,
-        "trace_id": "cdd838454052a6c24b76941a2f094953"
+        "trace_id": "695b27ead903b2ccbd00034abbb27ad1"
       },
       "fallback": "false",
       "memories_injected": 1,
@@ -451,7 +487,7 @@
       "negative_skip_evidence_run_found": true,
       "negative_skip_has_context_headers": false,
       "negative_skip_status": 200,
-      "request_id": "a2627d88-c602-411c-85e4-0890522c5a25",
+      "request_id": "462dff16-6fc2-4fa1-854c-60e206123eed",
       "status": 200
     },
     "console": {
@@ -471,36 +507,51 @@
       "exact": {
         "found": true,
         "kind": "exact-content",
-        "memory_id": "05cc53bb-dd3a-441a-8a28-be20ae53aad7",
+        "memory_id": "fecd9226-3c9a-406e-8674-2bb7f66774a7",
         "rank": 1,
         "similarity": 1.0,
         "status": 200
       },
       "negative_org_code": "ORG_MISMATCH",
       "negative_org_status": 403,
-      "random_org": "9ad17c14-e050-4aff-b364-23fad7d38685",
+      "random_org": "19728e76-d927-4619-aa33-2c561bc01f48",
       "semantic": {
         "found": true,
         "kind": "paraphrase",
-        "memory_id": "05cc53bb-dd3a-441a-8a28-be20ae53aad7",
+        "memory_id": "fecd9226-3c9a-406e-8674-2bb7f66774a7",
         "rank": 1,
-        "similarity": 0.769510805606842,
+        "similarity": 0.7635332801063838,
         "status": 200
       }
     },
     "write": {
-      "agent_id": "6d5478d1-c461-4648-afce-fb2d3fe73560",
+      "agent_id": "3ca2d127-fcc3-42ca-8394-941e3bfdcfeb",
       "content_tokens": 14,
       "is_duplicate": false,
-      "memory_id": "05cc53bb-dd3a-441a-8a28-be20ae53aad7",
+      "memory_id": "fecd9226-3c9a-406e-8674-2bb7f66774a7",
       "negative_no_token_status": 401,
-      "org_id": "6e92e828-6d60-42e7-b45c-10309f911011",
+      "org_id": "902cb34e-fc69-4add-bb68-4e5f3e4f77ee",
       "status": 201
     }
   },
-  "marker_digest": "d9171390ae05f513faa8bb4b3c8a3a430856dad9259384bc96ee31c6b4b0566e",
+  "marker_digest": "ed433aa6f0dc81ea84d99cbc8e9e42b016ff8298c3481df0d61562192c6d7c53",
+  "network": {
+    "attached_projects": [],
+    "name": "ibex-v1-single-node-internal",
+    "other_projects": [],
+    "pre_existing": false
+  },
   "outcome": "pass",
-  "paraphrase_digest": "2c936c9f0827e8d1459162682587264c2d82b6cd3a2c06073ea5571a7278cd32",
+  "paraphrase_digest": "74ca3828a21412fbc3853d065efece322760230bbac6c515192bf95184422b02",
+  "postgres_identity": {
+    "client_resolved": [
+      "10.89.2.6"
+    ],
+    "container_id": "d2ab693a91827b588ea5d6fe3ee952716817df5049bd61d214f0cfdd6dc82e14",
+    "ip": "10.89.2.6",
+    "matches": true,
+    "network": "ibex-v1-single-node-internal"
+  },
   "posture": {
     "environment": "staging",
     "llm_mode": "mock",
@@ -521,14 +572,32 @@
   },
   "reserve_mb": 2048,
   "reserve_mb_default": 2048,
-  "run_id": "9bdbef94-3c3c-4760-9fc8-9af4f1ec9efb",
+  "run_id": "182bd9c6-186a-4c71-a806-ff9b4174d2dc",
   "schema": "ibex.c2b.b2-journey.v1",
+  "scope": {
+    "does_not_establish": [
+      "LLM model quality or answer quality: the mock provider returns a fixed body",
+      "production readiness, capacity, latency SLOs or HA/failover behaviour",
+      "real-provider cost, rate limits or vendor behaviour",
+      "cross-tenant isolation against a genuinely foreign memory where only a random UUID was available; the run records that strength"
+    ],
+    "establishes": [
+      "edge TLS termination and path routing",
+      "PAT authentication and tenant scoping on the exercised routes",
+      "memory write and search plumbing, including embedding retrieval and the semantic paraphrase",
+      "chat transport through the proxy with context assembly, response headers and durable evidence attribution",
+      "console BFF session login and operator memory read",
+      "the exercised negative paths (401, 403 ORG_MISMATCH, 404, skip-memory)"
+    ],
+    "llm_mode": "mock",
+    "statement": "With IBEX_LLM_MODE=mock, this run proves transport and pipeline plumbing, not model quality or production readiness. The mock provider returns a fixed body."
+  },
   "source": {
-    "commit": "47fe624641202d676182849b267e7cdbd4ca172a",
+    "commit": "2084b1f2f17867569c7f0a737d84f09aeaa40a1d",
     "dirty": false,
     "dirty_digest": null
   },
-  "started_at": "2026-12-07T23:31:05Z",
+  "started_at": "2026-12-08T00:00:07Z",
   "teardown": {
     "down_clean": true,
     "performed": true,
@@ -539,8 +608,8 @@
     "cap_bytes": 9332326400,
     "embed_status": 200,
     "healthy": true,
-    "mem_available_after_embed_kb": 3647452,
-    "peak_bytes": 8664436736,
+    "mem_available_after_embed_kb": 3739872,
+    "peak_bytes": 8817344512,
     "peak_source": "memory.peak",
     "reserve_held": true,
     "reserve_kb": 2097152

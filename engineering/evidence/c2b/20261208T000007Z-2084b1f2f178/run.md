@@ -2,54 +2,72 @@
 
 - outcome: **pass**
 - failing step: `None`
-- started: 2026-12-07T23:31:05Z
-- finished: 2026-12-07T23:36:41Z
-- source commit: `47fe624641202d676182849b267e7cdbd4ca172a` (dirty: False)
+- started: 2026-12-08T00:00:07Z
+- finished: 2026-12-08T00:05:59Z
+- source commit: `2084b1f2f17867569c7f0a737d84f09aeaa40a1d` (dirty: False)
 - compose digest: `38a7cc187d13369feb30cb6da56eeae220cf8a5df585724a226cd237597f43e9`
 - .env digest: `3af0e72990b73ad16b61cb37424fafdaac8e62eac7c722463d68e2fd00123850`
 - edge port: 8443
-- journey project: `ibex-b2-journey-c2b2` (default `ibex-b2-journey`, explicit override: True)
-- images: built-missing (9 build services, 59s)
+- journey project: `ibex-b2-journey-final` (default `ibex-b2-journey`, explicit override: True)
+- images: built-missing (9 build services, 60s)
 - profile PAT backup: taken=True digest=945ee39c4e5bfa0c3ce6811c5ea28511db8194e00c6b2902531cde54a36bcb5b
 - profile PAT reconcile: changed=False restored=False removed=None unchanged=True digest=None
 - posture: staging, LLM `mock` (source: proxy)
 - application-plane reserve: 2048 MiB
 - project pre-existing: False; started by this run: True
 
+## Scope
+
+With IBEX_LLM_MODE=mock, this run proves transport and pipeline plumbing, not model quality or production readiness. The mock provider returns a fixed body.
+
+Establishes:
+- edge TLS termination and path routing
+- PAT authentication and tenant scoping on the exercised routes
+- memory write and search plumbing, including embedding retrieval and the semantic paraphrase
+- chat transport through the proxy with context assembly, response headers and durable evidence attribution
+- console BFF session login and operator memory read
+- the exercised negative paths (401, 403 ORG_MISMATCH, 404, skip-memory)
+
+Does not establish:
+- LLM model quality or answer quality: the mock provider returns a fixed body
+- production readiness, capacity, latency SLOs or HA/failover behaviour
+- real-provider cost, rate limits or vendor behaviour
+- cross-tenant isolation against a genuinely foreign memory where only a random UUID was available; the run records that strength
+
 ## Memory timeline
 
 | chunk | MemAvailable (kB) | services RSS (bytes) |
 |---|---|---|
-| A | 10571656 | objectstore=190111744, postgres=120803328, redis=14397440 |
-| B | 3628768 | objectstore=145870848, postgres=55590912, redis=14245888, tei=8390152192 |
-| C | 3631340 | auth=91475968, embedder=97099776, objectstore=145907712, postgres=57667584, redis=14241792, tei=8392802304 |
-| D | 3627788 | auth=93163520, embedder=87642112, memory=209063936, objectstore=147177472, postgres=60579840, redis=14348288, tei=8392802304 |
-| E | 3184092 | api=123740160, auth=93454336, context=85557248, edge=62136320, embedder=87134208, memory=210665472, objectstore=137089024, postgres=70610944, redis=14626816, tei=8389091328, worker=345513984 |
-| F | 2951556 | api=122683392, auth=93622272, console=85856256, context=85286912, edge=62468096, embedder=86769664, memory=197173248, objectstore=137383936, postgres=75743232, proxy=119689216, redis=12931072, tei=8206569472, worker=345972736 |
+| A | 10832360 | objectstore=198897664, postgres=141516800, redis=18558976 |
+| B | 3959748 | objectstore=150519808, postgres=72896512, redis=18362368, tei=8540168192 |
+| C | 3771692 | auth=91533312, embedder=104288256, objectstore=150732800, postgres=76369920, redis=18362368, tei=8543141888 |
+| D | 3639432 | auth=93302784, embedder=99086336, memory=198496256, objectstore=152408064, postgres=78229504, redis=18472960, tei=8542875648 |
+| E | 3030936 | api=131588096, auth=93577216, context=88702976, edge=62091264, embedder=95563776, memory=197570560, objectstore=151293952, postgres=87429120, redis=18706432, tei=8222326784, worker=381497344 |
+| F | 2890852 | api=129507328, auth=93904896, console=80850944, context=85938176, edge=62496768, embedder=94035968, memory=197574656, objectstore=151150592, postgres=92942336, proxy=119291904, redis=18255872, tei=8023351296, worker=381546496 |
 
-- TEI peak: 8664436736 bytes (cap 9332326400), embed status 200, reserve held: True
+- TEI peak: 8817344512 bytes (cap 9332326400), embed status 200, reserve held: True
 
 ## Legs
 
 | leg | observed |
 |---|---|
 | write status | 201 |
-| write memory_id | `05cc53bb-dd3a-441a-8a28-be20ae53aad7` |
-| write org/agent | `6e92e828-6d60-42e7-b45c-10309f911011` / `6d5478d1-c461-4648-afce-fb2d3fe73560` |
+| write memory_id | `fecd9226-3c9a-406e-8674-2bb7f66774a7` |
+| write org/agent | `902cb34e-fc69-4add-bb68-4e5f3e4f77ee` / `3ca2d127-fcc3-42ca-8394-941e3bfdcfeb` |
 | write content_tokens | 14 |
 | write is_duplicate | False |
 | write no-token | 401 |
-| search paraphrase | status=200 id=05cc53bb-dd3a-441a-8a28-be20ae53aad7 match=True rank=1 similarity=0.769510805606842 |
-| search exact content | status=200 id=05cc53bb-dd3a-441a-8a28-be20ae53aad7 rank=1 similarity=1.0 |
+| search paraphrase | status=200 id=fecd9226-3c9a-406e-8674-2bb7f66774a7 match=True rank=1 similarity=0.7635332801063838 |
+| search exact content | status=200 id=fecd9226-3c9a-406e-8674-2bb7f66774a7 rank=1 similarity=1.0 |
 | search org-mismatch | 403 (ORG_MISMATCH) |
 | search own-org control | 200 found=True |
 | chat status | 200 |
-| chat request_id | `a2627d88-c602-411c-85e4-0890522c5a25` |
+| chat request_id | `462dff16-6fc2-4fa1-854c-60e206123eed` |
 | chat echo matches | True |
-| chat fallback / memories / tokens | false / 1 / 81 |
+| chat fallback / memories / tokens | false / 1 / 80 |
 | chat attempts | 1 |
 | evidence found | True |
-| evidence run_id / final_rank | `7bfd8505-b5d0-4dad-b16d-18c86fe85b92` / 1 |
+| evidence run_id / final_rank | `5ff60861-1e0e-4c7f-b843-b9e32a3f084f` / 1 |
 | evidence exclusion / similarity | included / 1.0 |
 | chat skip-memory | 200 context_headers=False candidates=0 evidence_run=True |
 | console login | 200 |
@@ -60,9 +78,9 @@
 
 ## Provenance
 
-- org_id / agent_id: `6e92e828-6d60-42e7-b45c-10309f911011` / `6d5478d1-c461-4648-afce-fb2d3fe73560`
+- org_id / agent_id: `902cb34e-fc69-4add-bb68-4e5f3e4f77ee` / `3ca2d127-fcc3-42ca-8394-941e3bfdcfeb`
 - organizations in profile: 1
-- marker digest (content not stored): `d9171390ae05f513faa8bb4b3c8a3a430856dad9259384bc96ee31c6b4b0566e`
+- marker digest (content not stored): `ed433aa6f0dc81ea84d99cbc8e9e42b016ff8298c3481df0d61562192c6d7c53`
 - images:
   - `docker.io/library/ibex-b2-journey-195513-api:latest`: `3b06dbe531b5` (sha256:91d37d16d8397c44589b61f51906beb21f7ca084d14389d8a27ffebc553005c9)
   - `docker.io/library/ibex-b2-journey-195513-console:latest`: `1231ad3f1356` (sha256:7e7e5b102b50953e4c74923c0576eef53b83c76944b760123022dce284e824a6)
@@ -83,6 +101,15 @@
   - `docker.io/library/ibex-b2-journey-c2b-provision:latest`: `159f9720110c` (sha256:d8741999fa008743687eb8bac8710ed25ecf53bf0eca786c3d360c211ef82cf5)
   - `docker.io/library/ibex-b2-journey-c2b-proxy:latest`: `329f89461725` (sha256:bb1b90c0b7f8f654c85a8c2b3a7e35e82c46e50d6862e90ae7ab29617d8001ac)
   - `docker.io/library/ibex-b2-journey-c2b-worker:latest`: `2aaa8208c8d2` (sha256:f9646d87d5e3b2b6055703dc491957427629516cae529b1dd611ad252a113507)
+  - `docker.io/library/ibex-b2-journey-c2b2-api:latest`: `3b06dbe531b5` (sha256:91d37d16d8397c44589b61f51906beb21f7ca084d14389d8a27ffebc553005c9)
+  - `docker.io/library/ibex-b2-journey-c2b2-console:latest`: `1231ad3f1356` (sha256:7e7e5b102b50953e4c74923c0576eef53b83c76944b760123022dce284e824a6)
+  - `docker.io/library/ibex-b2-journey-c2b2-context:latest`: `5b782ce980d7` (sha256:f94d7f52d95c420d3e61606bd32e08d6f56979368ee9f9856630b17a9fc3e71e)
+  - `docker.io/library/ibex-b2-journey-c2b2-embedder:latest`: `77b8295f3fea` (sha256:273055c3dd598593aaa931faad3f3b763cd8ab11ec594a6800baa50846833701)
+  - `docker.io/library/ibex-b2-journey-c2b2-memory:latest`: `ba1041375616` (sha256:72c27fe74d485e3e2782aa9c380efc3233ae1bbf4c44cd583b204d2d51ad09af)
+  - `docker.io/library/ibex-b2-journey-c2b2-migrate:latest`: `159f9720110c` (sha256:d8741999fa008743687eb8bac8710ed25ecf53bf0eca786c3d360c211ef82cf5)
+  - `docker.io/library/ibex-b2-journey-c2b2-provision:latest`: `159f9720110c` (sha256:d8741999fa008743687eb8bac8710ed25ecf53bf0eca786c3d360c211ef82cf5)
+  - `docker.io/library/ibex-b2-journey-c2b2-proxy:latest`: `329f89461725` (sha256:bb1b90c0b7f8f654c85a8c2b3a7e35e82c46e50d6862e90ae7ab29617d8001ac)
+  - `docker.io/library/ibex-b2-journey-c2b2-worker:latest`: `2aaa8208c8d2` (sha256:f9646d87d5e3b2b6055703dc491957427629516cae529b1dd611ad252a113507)
   - `docker.io/library/ibex-b2-journey-console:latest`: `1231ad3f1356` (sha256:7e7e5b102b50953e4c74923c0576eef53b83c76944b760123022dce284e824a6)
   - `docker.io/library/ibex-b2-journey-context:latest`: `5b782ce980d7` (sha256:f94d7f52d95c420d3e61606bd32e08d6f56979368ee9f9856630b17a9fc3e71e)
   - `docker.io/library/ibex-b2-journey-embedder:latest`: `77b8295f3fea` (sha256:273055c3dd598593aaa931faad3f3b763cd8ab11ec594a6800baa50846833701)
