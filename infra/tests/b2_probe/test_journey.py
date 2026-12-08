@@ -1,0 +1,40 @@
+"""The complete positive two-tenant journey, end to end."""
+
+from __future__ import annotations
+
+import unittest
+
+from harness import ProbeCase
+from support import PAT_A, PAT_B, b2_probe
+
+
+class JourneyTests(ProbeCase):
+    def test_complete_two_tenant_journey(self):
+        evidence, executor = self.run_probe()
+        self.assertEqual(evidence["runStatus"], "complete", evidence.get("failure"))
+        for name in ("write", "search", "chat", "console", "skip", "auth"):
+            self.assertEqual(evidence["legs"][name]["status"], "pass", (name, evidence["legs"][name]))
+        self.assertEqual(evidence["legs"]["write"]["unauthenticated_status"], 401)
+        self.assertEqual(evidence["legs"]["search"]["org_mismatch_status"], 403)
+        self.assertEqual(evidence["legs"]["search"]["org_mismatch_code"], "ORG_MISMATCH")
+        self.assertTrue(evidence["legs"]["search"]["without_header_found"])
+        self.assertEqual(evidence["legs"]["chat"]["final_rank"], 1)
+        self.assertEqual(evidence["legs"]["console"]["foreign_status"], 404)
+        self.assertTrue(evidence["legs"]["skip"]["rechecked_empty"])
+        self.assertGreaterEqual(evidence["legs"]["chat"]["memories_injected"], 1)
+        self.assertEqual(
+            executor.calls,
+            [["bash", str(b2_probe.DEV_TOOL), "v1", "memory-http"]] * len(executor.calls),
+        )
+        self.assertTrue(executor.calls)
+        raw = self.evidence_text(evidence)
+        self.assertNotIn(PAT_A, raw)
+        self.assertNotIn(PAT_B, raw)
+        self.assertNotIn("blue ceramic mugs", raw)
+        self.assertNotIn("red stapler", raw)
+        self.assertNotIn(PAT_A, evidence["command"])
+        self.assertTrue((self.tmp / "evidence").is_dir())
+
+
+if __name__ == "__main__":
+    unittest.main()

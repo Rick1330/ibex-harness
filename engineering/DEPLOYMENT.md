@@ -419,14 +419,22 @@ is local and must be repeated per install.
 `infra/scripts/probes/b2_probe.py` is a standard-library observer for a prepared `v1-single-node` profile. It has no
 lifecycle capability: it does not build, start, stop, restart, tear down, back up, reconcile credentials, infer
 ownership, recover a service, or arbitrate a launcher, and there is no code path for one. Preparation and teardown are
-the operator's. The probe also **mutates** the install (it writes memories and chat runs for both tenants), so run it
-only against a disposable install with disposable volumes: never a shared, developer, staging, or production profile,
-and never an install whose volumes will be reused. One run per install.
+the operator's. The probe also **mutates** the install (it writes memories and chat runs for both tenants), so it must
+run only against a disposable install with disposable volumes: never a shared, developer, staging, or production
+profile, and never an install whose volumes will be reused. One run per install.
+
+**Run against a separate checkout, never the canonical checkout.** Create a dedicated clone or Git worktree and run
+every command below from it. The profile resolves its `.env`, its file secrets, its `bootstrap/` directory and its
+compose file relative to the checkout, so the checkout is what keeps the run away from the canonical install. Give the
+run a unique fixed `COMPOSE_PROJECT_NAME`; the profile's volume names are project-relative, so a unique project name
+keeps the volumes disjoint. The internal network is **not** project-relative — it is pinned to
+`ibex-v1-single-node-internal` — so a run inside a dedicated checkout still must refuse to start if that network already
+exists. Everything the run writes is recorded and removed with the checkout.
 
 The probe takes one JSON file on argv:
 
-- `edge_origin` — the profile edge origin, e.g. `https://localhost:443` (from `make v1-up` / `make v1 url`)
-- `ca_file` — `infra/compose/v1-single-node/secrets/ca.crt`
+- `edge_origin` — the profile edge origin, e.g. `https://localhost:443` (printed by `make v1-up`)
+- `ca_file` — `<checkout>/infra/compose/v1-single-node/secrets/ca.crt`
 - `orgs.a`, `orgs.b` — each `{ "pat_file", "org_id", "agent_id" }`; the PAT is read only from the file
 - `inventory_file` — optional declared image inventory (recorded as `declared`, not observed)
 - `timeout_seconds`, `poll_seconds` — optional request timeout and trace-poll deadline
@@ -435,45 +443,96 @@ Credentials are read only from the PAT files. They are never taken from argv, th
 evidence is scrubbed of tokens, cookies, keys, DSNs, and memory content. Before observing any leg the probe verifies
 each credential's organization and agent identity through authenticated reads.
 
-Procedure, from the checkout root, on one disposable install:
+The whole procedure, from the designated checkout. It refuses to proceed if the project, its volumes, the shared
+network, or any credential path already exists, rather than assuming ownership of an existing install:
 
 ```bash
 set -euo pipefail
-STATE="$(mktemp -d "${XDG_STATE_HOME:-$HOME/.local/state}/c2b-probe.XXXXXX")"
-chmod 700 "$STATE"
-COMPOSE_FILE=infra/compose/v1-single-node/compose.yml
-ENV_FILE=infra/compose/v1-single-node/.env
-CA=infra/compose/v1-single-node/secrets/ca.crt
 
-# 1. Generate secrets and start the disposable profile. `v1-up` builds, starts,
-#    and waits for health, then proves the edge with the bootstrap PAT.
+# 1. Designate the separate checkout and the run's identities. Both must be set
+#    explicitly; nothing below falls back to the canonical checkout or the
+#    default project name. The checkout must live under $HOME (or under
+#    $XDG_STATE_HOME / $TMPDIR with that variable exported) because the supported
+#    bootstrap-directory override is validated to lie inside one of those roots.
+CHECKOUT="${CHECKOUT:?set CHECKOUT to a dedicated clone or worktree under \$HOME}"
+PROJECT="${PROJECT:?set PROJECT to a unique fixed project name, e.g. c2b-$(date -u +%Y%m%dT%H%M%SZ)}"
+BOOTSTRAP="$CHECKOUT/.c2b-bootstrap"
+STATE="$CHECKOUT/.c2b-state"
+COMPOSE_FILE="$CHECKOUT/infra/compose/v1-single-node/compose.yml"
+ENV_FILE="$CHECKOUT/infra/compose/v1-single-node/.env"
+CA="$CHECKOUT/infra/compose/v1-single-node/secrets/ca.crt"
+SHARED_NETWORK="ibex-v1-single-node-internal"
+[[ "$PWD" == "$CHECKOUT" ]] || { echo "run this from the designated checkout: $CHECKOUT" >&2; exit 1; }
+
+# Record the inputs before any mutation. STATE is a private directory inside the
+# checkout; creating it does not touch the install.
+install -d -m 700 "$STATE"
+umask 077
+cat > "$STATE/inputs.json" <<JSON
+{
+  "checkout": "$CHECKOUT",
+  "project": "$PROJECT",
+  "bootstrap_dir": "$BOOTSTRAP",
+  "compose_file": "$COMPOSE_FILE",
+  "env_file": "$ENV_FILE",
+  "source_commit": "$(git -C "$CHECKOUT" rev-parse HEAD)",
+  "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+JSON
+
+# Refuse to infer ownership of anything that already exists. This covers the
+# project's containers, its project-relative volumes, the pinned shared network,
+# the private bootstrap directory, and this checkout's own credentials.
+if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+  echo "project $PROJECT already has containers; refusing" >&2; exit 1
+fi
+if [[ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+  echo "project $PROJECT already has volumes; refusing" >&2; exit 1
+fi
+if docker network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
+  echo "the shared network $SHARED_NETWORK already exists; refusing (it is not project-scoped)" >&2; exit 1
+fi
+for path in "$BOOTSTRAP" "$ENV_FILE"; do
+  [[ -e "$path" ]] && { echo "$path already exists; refusing" >&2; exit 1; }
+done
+for dir in "$CHECKOUT/infra/compose/v1-single-node/secrets" "$CHECKOUT/infra/compose/v1-single-node/certs"; do
+  if [[ -d "$dir" && -n "$(ls -A "$dir" 2>/dev/null)" ]]; then
+    echo "$dir already holds credentials; refusing to reuse or delete them" >&2; exit 1
+  fi
+done
+
+# Every command names this project and this checkout through these two exports.
+export COMPOSE_PROJECT_NAME="$PROJECT"
+export IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP"
+
+# 2. Generate the checkout's own secrets and start the disposable profile with
+#    its private bootstrap directory. `v1-up` builds, starts, and waits for
+#    health, then prints the edge URL.
 make v1-secrets
 make v1-up
 
-# 2. Capture org A's credential and identity. `v1-bootstrap-pat` prints the PAT
-#    on stdout and its hint on stderr; redirect stdout straight into a 0600 file
-#    so the PAT never lands on a terminal. Then delete the one-time file.
+# 3. Capture org A's credential and identity. `v1-bootstrap-pat` reads only the
+#    private bootstrap directory; redirect it straight into a 0600 file so the
+#    PAT never lands on a terminal, then delete that one-time file. It is this
+#    checkout's private credential, not a canonical or shared one.
 make v1-bootstrap-pat > "$STATE/a.pat"
 chmod 600 "$STATE/a.pat"
-rm -f infra/compose/v1-single-node/bootstrap/bootstrap.pat
-#    The bootstrap one-shot printed org A's Organization and Agent UUIDs when it
-#    ran. Read them from that service's own logs; they are ids, not credentials.
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --no-log-prefix bootstrap
+rm -f "$BOOTSTRAP/bootstrap.pat"
+#    The bootstrap one-shot printed org A's Organization and Agent UUIDs. Read
+#    them from its logs; they are ids, not credentials. The project is named
+#    explicitly so this never inspects another project.
+docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  logs --no-log-prefix bootstrap
 
-# 3. Bootstrap a second tenant. Run the same one-shot again with the second-org
-#    guard asserted explicitly and a private PAT directory, so org A's credential
-#    is not touched. Create that directory 0700 first.
-#
-#    IBEX_MEMORY_API_TOKEN is cleared for this run on purpose. The installation
-#    has one memory service token, already bound to org A, and
-#    ibex_core.bootstrap_upsert_service_token refuses to bind one token prefix to
-#    a second organization. Org B needs no memory credential for this probe, so
-#    the second run skips that write instead of minting a second one. If this run
-#    still reports prefix_conflict, the empty override did not take effect: stop
-#    and fix it rather than proceeding with a half-created tenant.
+# 4. Bootstrap a second tenant into a private PAT directory inside this checkout.
+#    Run the same one-shot with the second-org guard asserted and a private PAT
+#    directory, so org A's credential is not touched. IBEX_MEMORY_API_TOKEN is
+#    cleared for this run on purpose: the installation has one memory service
+#    token, already bound to org A, and the bootstrap refuses to bind one prefix
+#    to a second organization. Org B needs no memory credential for this probe.
 install -d -m 700 "$STATE/org-b-bootstrap"
 IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
-  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   run --rm --no-deps \
     -e IBEX_MEMORY_API_TOKEN= \
     -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
@@ -487,7 +546,7 @@ IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
     bootstrap
 #    This prints org B's Organization and Agent UUIDs and writes its PAT to
 #    $STATE/org-b-bootstrap/bootstrap.pat. A podman install substitutes
-#    `podman compose` for `docker compose`.
+#    `podman compose` for `docker compose` and keeps the same flags.
 #
 #    A rootful Docker daemon writes that file as root, so the copy below fails
 #    with EACCES; run it as
@@ -496,18 +555,33 @@ IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
 #    in that case. A rootless runtime writes the file as the operator.
 install -m 600 "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
 
-# 4. Declare the image inventory. The probe records it as declared, with its
-#    sha256 and contents, and does not verify it.
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+# 5. Record the OBSERVED running per-service image ids and the source/build
+#    record. This is required and is distinct from the declared inventory the
+#    probe accepts: it is what the runtime is actually serving now.
+git -C "$CHECKOUT" rev-parse HEAD > "$STATE/source-head.txt"
+git -C "$CHECKOUT" status --porcelain > "$STATE/source-status.txt"
+docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  ps --format json > "$STATE/running-services.json"
+: > "$STATE/running-image-ids.tsv"
+while IFS= read -r container; do
+  docker inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
+    >> "$STATE/running-image-ids.tsv"
+done < <(docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)
+cat "$STATE/source-head.txt" "$STATE/source-status.txt" \
+  "$STATE/running-services.json" "$STATE/running-image-ids.tsv"
+
+# 6. Declare an inventory file too if the record above should accompany the
+#    evidence as a declared (not verified) artifact.
+docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   images --format json > "$STATE/images.json"
 
-# 5. Write the input file 0600. Substitute the four UUIDs noted above and the
-#    edge origin from `make v1 url`.
+# 7. Write the input file 0600. Substitute the four UUIDs noted above and the
+#    edge origin printed by `make v1-up`.
 umask 077
 cat > "$STATE/input.json" <<JSON
 {
   "edge_origin": "https://localhost:443",
-  "ca_file": "$PWD/$CA",
+  "ca_file": "$CA",
   "orgs": {
     "a": {"pat_file": "$STATE/a.pat", "org_id": "<org A id>", "agent_id": "<agent A id>"},
     "b": {"pat_file": "$STATE/b.pat", "org_id": "<org B id>", "agent_id": "<agent B id>"}
@@ -516,25 +590,34 @@ cat > "$STATE/input.json" <<JSON
 }
 JSON
 
-# 6. Observe. The probe verifies both credentials before any leg, then runs the
-#    write, search, chat, console, skip, and auth legs. Exit 0 means all six
-#    passed; 1 means partial or aborted (read the evidence); 2 is an input error.
+# 8. Observe. Run the probe from the designated checkout so its fixed
+#    `dev-tool.sh v1 memory-http` adapter resolves this checkout's env and
+#    compose file, not the canonical checkout's. The probe verifies both
+#    credentials before any leg, then runs the write, search, chat, console,
+#    skip, and auth legs. Exit 0 means all six passed; 1 means partial or
+#    aborted (read the evidence); 2 is an input error.
 python3 infra/scripts/probes/b2_probe.py "$STATE/input.json"
 ```
 
-Evidence is written to `engineering/evidence/c2b/<UTC>-<short-sha>/` as `run.json` and `run.md`. It records observed
-values only: statuses, booleans, counts, ids, ranks, and digests. A `complete` run is observation evidence for one
-disposable install, not a hosted, measured-SLO, or release-acceptance claim.
+Evidence is written under the **designated checkout's** `engineering/evidence/c2b/<UTC>-<short-sha>/` as `run.json`
+and `run.md`, alongside `$STATE/inputs.json`, `source-head.txt`, `source-status.txt`, `running-services.json` and
+`running-image-ids.tsv`. It records observed values only: statuses, booleans, counts, ids, ranks, and digests. A
+`complete` run is observation evidence for one disposable install, not a hosted, measured-SLO, or release-acceptance
+claim. Copy the evidence directory into the canonical repository under the same path before you remove the checkout;
+the checkout's uncommitted state is otherwise lost with it.
 
-Teardown is explicit; the probe never stops anything. Stop and **delete** the disposable install when the run is done,
-because its volumes hold probe data:
+Teardown is explicit; the probe never stops anything. Stop and **delete only the designated project**, then remove the
+designated checkout. Never run this against a project, volume, network, or credential path you did not create for this
+run:
 
 ```bash
-make v1-down
-docker compose -f infra/compose/v1-single-node/compose.yml \
-  --env-file infra/compose/v1-single-node/.env down -v
-rm -rf "$STATE"
+docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v
+rm -rf "$STATE" "$BOOTSTRAP"
 ```
+
+The preflight above refused to start if the shared network already existed, so Compose created it for this project and
+the project-scoped `down -v` removes it with the containers and volumes. Then remove the designated checkout with the
+same tool that created it — delete the dedicated clone's directory, or `git worktree remove "$CHECKOUT"`.
 
 Do not reuse the install or its volumes for another run or for any other purpose.
 
