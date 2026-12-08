@@ -98,11 +98,61 @@ file="" envfile="" command=""
 while (( $# )); do
   case "$1" in
     -f) file="$2"; shift 2 ;;
-    --env-file) envfile="$2"; shift 2 ;;
+    --env-file)
+      envfile="$2"
+      # Record the bytes the provider reads, because dev-tool removes the
+      # interpolation file on exit: a test can then assert the file's content
+      # instead of only its path. A multi-line file becomes several log lines,
+      # so an exact whole-line match is also a one-line assertion.
+      if [[ -f "$2" ]]; then
+        printf 'docker-envfile %s\n' "$(cat -- "$2")" >>"${IBEX_TEST_ARGV_LOG:?}"
+      fi
+      shift 2
+      ;;
     -p | --project-name) shift 2 ;;
     *) command="$1"; shift; break ;;
   esac
 done
+
+# mount_source prints the bootstrap bind source Compose would interpolate for the
+# profile mount ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}:/run/ibex:Z, with Compose's
+# precedence: a set process value wins (empty takes the project default), and the
+# last --env-file is consulted only when the process does not set the variable.
+mount_source() {
+  local project from_file=""
+  project="$(cd "$(dirname "$file")" && pwd)"
+  if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" && -n "$envfile" && -f "$envfile" ]]; then
+    from_file="$(python3 "$IBEX_TEST_DOTENV" IBEX_V1_BOOTSTRAP_DIR <"$envfile")"
+  fi
+  if [[ -n "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
+    printf '%s\n' "${IBEX_V1_BOOTSTRAP_DIR:-$project/bootstrap}"
+  else
+    printf '%s\n' "${from_file:-$project/bootstrap}"
+  fi
+}
+
+# reject_mount_source VALUE exits 1 with the message Compose gives when
+# VALUE:/run/ibex:Z does not parse as the short-syntax mount the profile uses: a
+# value with ':' splits the spec ("too many colons"), and a value Compose does
+# not treat as a path becomes a named volume ("undefined volume"). Compose
+# parses the spec for `down` and `stop` as well as for `up` (v5.3.1), so a stub
+# that accepted any string here would let a case pass while the real provider
+# rejects the teardown.
+reject_mount_source() {
+  local source_value="$1"
+  if [[ "$source_value" == *:* ]]; then
+    echo "invalid spec: $source_value:/run/ibex:Z: too many colons" >&2
+    exit 1
+  fi
+  case "$source_value" in
+    /* | . | .. | ./* | ../* | '~' | '~/'*) ;;
+    *)
+      echo "service \"bootstrap\" refers to undefined volume $source_value: invalid compose project" >&2
+      exit 1
+      ;;
+  esac
+}
+
 case "$command" in
   version)
     echo 'fake compose 0.0'
@@ -115,33 +165,9 @@ case "$command" in
         format=json
       fi
     done
-    project="$(cd "$(dirname "$file")" && pwd)"
-    from_file=""
-    if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" && -n "$envfile" && -f "$envfile" ]]; then
-      from_file="$(python3 "$IBEX_TEST_DOTENV" IBEX_V1_BOOTSTRAP_DIR <"$envfile")"
-    fi
-    if [[ -n "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
-      source_value="${IBEX_V1_BOOTSTRAP_DIR:-$project/bootstrap}"
-    else
-      source_value="${from_file:-$project/bootstrap}"
-    fi
+    source_value="$(mount_source)"
     source_value="${FAKE_RENDER_SOURCE:-$source_value}"
-    # Parse the short-syntax mount the profile uses the way Compose does, so a
-    # case cannot pass by handing the provider a spec the real provider rejects:
-    # a source with ':' splits the spec, and a source Compose does not treat as
-    # a path is a named volume. Both fail `config` and `down` alike in Docker
-    # Compose v5.3.1.
-    if [[ "$source_value" == *:* ]]; then
-      echo "invalid spec: $source_value:/run/ibex:Z: too many colons" >&2
-      exit 1
-    fi
-    case "$source_value" in
-      /* | . | .. | ./* | ../* | '~' | '~/'*) ;;
-      *)
-        echo "service \"bootstrap\" refers to undefined volume $source_value: invalid compose project" >&2
-        exit 1
-        ;;
-    esac
+    reject_mount_source "$source_value"
     if [[ "$format" == "json" ]]; then
       python3 - "$source_value" <<'PY'
 import json
@@ -167,7 +193,13 @@ YAML
     fi
     exit 0
     ;;
-  build | up | down | stop | run | logs | ps | exec)
+  build | up | run | logs | ps | exec)
+    exit 0
+    ;;
+  down | stop)
+    # Teardown parses the same mount spec, so forwarding a value the real
+    # provider rejects fails here the way it fails in Compose instead of passing.
+    reject_mount_source "$(mount_source)"
     exit 0
     ;;
   *)
@@ -924,8 +956,9 @@ fi
 # unusable override strands the stack. The variable is omitted instead, and
 # Compose interpolates the profile default mount spec. Only the mount spec
 # changes: the profile fixes `name: ibex-v1-single-node`, so the same project is
-# targeted by name. The fake provider now parses the spec, so these cases fail
-# the way the real provider does instead of accepting any string.
+# targeted by name. The fake provider parses the same spec for `down` and `stop`
+# as it does for `config`, so forwarding an unparseable value makes these cases
+# fail the way the real provider fails instead of passing on any string.
 
 teardown_case() {
   local name="$1" value="$2" needle="$3"
@@ -985,6 +1018,16 @@ if [[ "$last_env" == "$FAKE/tmp/ibex-bootstrap-default."* ]]; then
   pass 'teardown (env-file): an empty interpolation value is appended after the profile env file'
 else
   fail "teardown (env-file): the last env file was '${last_env:-<none>}', expected the empty interpolation file"
+fi
+# Being appended is not enough: the file has to carry the empty assignment and
+# nothing else, because a value written into it is interpolated straight back into
+# the mount spec and Compose would read the unusable env-file value again. The
+# provider records the content it read, since dev-tool removes the file on exit;
+# an exact whole-line match is also the assertion that the file holds one line.
+if grep -qxF 'docker-envfile IBEX_V1_BOOTSTRAP_DIR=' "$FAKE/argv.log"; then
+  pass 'teardown (env-file): the appended file holds exactly the empty assignment with no value'
+else
+  fail "teardown (env-file): no appended env file held exactly IBEX_V1_BOOTSTRAP_DIR= with no value; the provider read: $(grep '^docker-envfile ' "$FAKE/argv.log" | paste -sd ';' - || true)"
 fi
 if log_line_matches 'docker-env IBEX_V1_BOOTSTRAP_DIR=<unset>'; then
   pass 'teardown (env-file): the process value is not forwarded'
