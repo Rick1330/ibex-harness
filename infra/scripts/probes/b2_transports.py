@@ -9,6 +9,7 @@ origin.
 
 from __future__ import annotations
 
+import http.client
 import http.cookiejar
 import json
 import ssl
@@ -33,6 +34,15 @@ class Response:
 
     def header(self, name: str) -> str | None:
         return self.headers.get(name.lower())
+
+
+def _read_body(source: Any, label: str) -> bytes:
+    try:
+        return source.read(const.MAX_RESPONSE_BYTES + 1)
+    except (TimeoutError, OSError, http.client.HTTPException) as exc:
+        # Normalise every read failure into one sanitized type so a leg records
+        # that the transport failed rather than losing the observation.
+        raise TransportError(f"{label} read failed: {type(exc).__name__}") from exc
 
 
 def _parse_json(text: str) -> Any:
@@ -158,20 +168,27 @@ class EdgeTransport:
         try:
             raw_response = self._opener.open(request, timeout=self._timeout)
         except urllib.error.HTTPError as exc:
-            try:
-                raw = exc.read(const.MAX_RESPONSE_BYTES + 1)
-            finally:
-                exc.close()
-            return self._response(exc.code, exc.headers, raw)
+            return self._error_response(exc)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise TransportError(f"edge request failed: {type(exc).__name__}") from exc
         try:
-            raw = raw_response.read(const.MAX_RESPONSE_BYTES + 1)
+            raw = _read_body(raw_response, "edge response")
             status = int(getattr(raw_response, "status", raw_response.getcode()))
             response_headers = raw_response.headers
         finally:
             raw_response.close()
         return self._response(status, response_headers, raw)
+
+    @staticmethod
+    def _error_response(exc: urllib.error.HTTPError) -> Response:
+        # A readable error body is evidence and must survive: it is returned as a
+        # normal response. A read that fails mid-body (timeout, truncation) is a
+        # transport failure, never an empty body.
+        try:
+            raw = _read_body(exc, "edge error response")
+        finally:
+            exc.close()
+        return EdgeTransport._response(exc.code, exc.headers, raw)
 
     @staticmethod
     def _response(status: int, headers: Any, raw: bytes) -> Response:

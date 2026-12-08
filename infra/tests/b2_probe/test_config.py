@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import AGENT_A, AGENT_B, ORG_A, ORG_B, PAT_A, PAT_B, b2_probe
+from support_env import AGENT_A, AGENT_B, ORG_A, ORG_B, PAT_A, PAT_B, b2_probe
 
 
 class ConfigTests(unittest.TestCase):
@@ -79,6 +79,44 @@ class ConfigTests(unittest.TestCase):
     def test_non_positive_timeout_is_refused(self):
         with self.assertRaises(b2_probe.ProbeFailure):
             b2_probe.load_config(self.write_input(timeout_seconds=0))
+
+    def test_non_finite_numeric_and_boolean_timeouts_are_refused(self):
+        for value in (float("nan"), float("inf"), True, "20", None):
+            with self.subTest(value=value):
+                with self.assertRaises(b2_probe.ProbeFailure):
+                    b2_probe.load_config(self.write_input(timeout_seconds=value))
+
+    def test_oversize_timeouts_and_polls_are_refused(self):
+        for field in ("timeout_seconds", "poll_seconds"):
+            with self.subTest(field=field):
+                with self.assertRaises(b2_probe.ProbeFailure) as caught:
+                    b2_probe.load_config(self.write_input(**{field: 10**9}))
+                self.assertIn("at most", caught.exception.message)
+
+    def test_non_finite_poll_is_refused(self):
+        with self.assertRaises(b2_probe.ProbeFailure):
+            b2_probe.load_config(self.write_input(poll_seconds=float("inf")))
+
+    def test_two_tenants_must_be_distinct_organizations(self):
+        with self.assertRaises(b2_probe.ProbeFailure) as caught:
+            b2_probe.load_config(self.write_input(orgs={
+                "a": {"pat_file": str(self.pat_a), "org_id": ORG_A, "agent_id": AGENT_A},
+                "b": {"pat_file": str(self.pat_b), "org_id": ORG_A, "agent_id": AGENT_B},
+            }))
+        self.assertIn("distinct", caught.exception.message)
+
+    def test_oversize_input_file_is_refused(self):
+        path = Path(self.write_input())
+        path.write_text(" " * (b2_probe.const.MAX_CONFIG_BYTES + 1), encoding="utf-8")
+        with self.assertRaises(b2_probe.ProbeFailure) as caught:
+            b2_probe.load_config(str(path))
+        self.assertIn("size cap", caught.exception.message)
+
+    def test_oversize_pat_file_is_refused(self):
+        self.pat_b.write_text("x" * (b2_probe.const.MAX_SECRET_BYTES + 1), encoding="utf-8")
+        with self.assertRaises(b2_probe.ProbeFailure) as caught:
+            b2_probe.load_config(self.write_input())
+        self.assertIn("size cap", caught.exception.message)
 
     def test_non_https_edge_origin_is_refused(self):
         with self.assertRaises(b2_probe.ProbeFailure) as caught:

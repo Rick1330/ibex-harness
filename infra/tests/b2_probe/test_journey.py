@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 from harness import ProbeCase
-from support import PAT_A, PAT_B, b2_probe
+from support_env import PAT_A, PAT_B, b2_probe
 
 
 class JourneyTests(ProbeCase):
@@ -19,6 +19,12 @@ class JourneyTests(ProbeCase):
         self.assertEqual(evidence["legs"]["search"]["org_mismatch_code"], "ORG_MISMATCH")
         self.assertTrue(evidence["legs"]["search"]["without_header_found"])
         self.assertEqual(evidence["legs"]["chat"]["final_rank"], 1)
+        self.assertIn("proxy.chat", evidence["legs"]["chat"]["spans"])
+        self.assertIn("context.assemble", evidence["legs"]["chat"]["spans"])
+        self.assertIn("proxy.chat", evidence["legs"]["skip"]["spans"])
+        self.assertNotIn("context.assemble", evidence["legs"]["skip"]["spans"])
+        self.assertEqual(evidence["legs"]["chat"]["delivery"], "published")
+        self.assertEqual(evidence["legs"]["chat"]["freshness"], "fresh")
         self.assertEqual(evidence["legs"]["console"]["foreign_status"], 404)
         self.assertTrue(evidence["legs"]["skip"]["rechecked_empty"])
         self.assertGreaterEqual(evidence["legs"]["chat"]["memories_injected"], 1)

@@ -427,7 +427,10 @@ profile, and never an install whose volumes will be reused. One run per install.
 every command below from it. The profile resolves its `.env`, its file secrets, its `bootstrap/` directory and its
 compose file relative to the checkout, so the checkout is what keeps the run away from the canonical install. Give the
 run a unique fixed `COMPOSE_PROJECT_NAME`; the profile's volume names are project-relative, so a unique project name
-keeps the volumes disjoint. The internal network is **not** project-relative — it is pinned to
+keeps the volumes disjoint. The same exported `COMPOSE_PROJECT_NAME` is the one explicit project input the probe's
+memory adapter reads: it resolves the memory container by that project and the `memory` service through native
+`podman`, refuses when `podman ps` fails or when it does not find exactly one container, and never falls back to Docker,
+another project or the default project. The internal network is **not** project-relative — it is pinned to
 `ibex-v1-single-node-internal` — so a run inside a dedicated checkout still must refuse to start if that network already
 exists. Everything the run writes is recorded and removed with the checkout.
 
@@ -436,7 +439,8 @@ The probe takes one JSON file on argv:
 - `edge_origin` — the profile edge origin, e.g. `https://localhost:443` (printed by `make v1-up`)
 - `ca_file` — `<checkout>/infra/compose/v1-single-node/secrets/ca.crt`
 - `orgs.a`, `orgs.b` — each `{ "pat_file", "org_id", "agent_id" }`; the PAT is read only from the file
-- `inventory_file` — optional declared image inventory (recorded as `declared`, not observed)
+- `inventory_file` — optional declared image inventory; only its file digest and item count are recorded (`declared`,
+  not observed), never a value from its contents
 - `timeout_seconds`, `poll_seconds` — optional request timeout and trace-poll deadline
 
 Credentials are read only from the PAT files. They are never taken from argv, the environment, or a log, and the
@@ -483,13 +487,13 @@ JSON
 # Refuse to infer ownership of anything that already exists. This covers the
 # project's containers, its project-relative volumes, the pinned shared network,
 # the private bootstrap directory, and this checkout's own credentials.
-if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+if [[ -n "$(podman ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
   echo "project $PROJECT already has containers; refusing" >&2; exit 1
 fi
-if [[ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+if [[ -n "$(podman volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
   echo "project $PROJECT already has volumes; refusing" >&2; exit 1
 fi
-if docker network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
+if podman network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
   echo "the shared network $SHARED_NETWORK already exists; refusing (it is not project-scoped)" >&2; exit 1
 fi
 for path in "$BOOTSTRAP" "$ENV_FILE"; do
@@ -501,9 +505,15 @@ for dir in "$CHECKOUT/infra/compose/v1-single-node/secrets" "$CHECKOUT/infra/com
   fi
 done
 
-# Every command names this project and this checkout through these two exports.
+# Every command — Compose, the probe's native memory exec and the inventory —
+# names this one explicit project and this checkout through these exports.
 export COMPOSE_PROJECT_NAME="$PROJECT"
 export IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP"
+# Bind preparation and every later command to Podman, so the run never switches
+# to Docker. For a rootful store, also export IBEX_PODMAN_SUDO=1: that is the
+# store choice the memory adapter reads, and the Compose and inspect commands
+# above must be run in that same store.
+export IBEX_RUNTIME=podman
 
 # 2. Generate the checkout's own secrets and start the disposable profile with
 #    its private bootstrap directory. `v1-up` builds, starts, and waits for
@@ -521,7 +531,7 @@ rm -f "$BOOTSTRAP/bootstrap.pat"
 #    The bootstrap one-shot printed org A's Organization and Agent UUIDs. Read
 #    them from its logs; they are ids, not credentials. The project is named
 #    explicitly so this never inspects another project.
-docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   logs --no-log-prefix bootstrap
 
 # 4. Bootstrap a second tenant into a private PAT directory inside this checkout.
@@ -532,7 +542,7 @@ docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
 #    to a second organization. Org B needs no memory credential for this probe.
 install -d -m 700 "$STATE/org-b-bootstrap"
 IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
-  docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   run --rm --no-deps \
     -e IBEX_MEMORY_API_TOKEN= \
     -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
@@ -545,10 +555,10 @@ IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
     -e IBEX_BOOTSTRAP_PAT_NAME="C2B Probe B PAT" \
     bootstrap
 #    This prints org B's Organization and Agent UUIDs and writes its PAT to
-#    $STATE/org-b-bootstrap/bootstrap.pat. A podman install substitutes
-#    `podman compose` for `docker compose` and keeps the same flags.
+#    $STATE/org-b-bootstrap/bootstrap.pat. Every command in this procedure uses
+#    `podman`/`podman compose`; there is no Docker fallback.
 #
-#    A rootful Docker daemon writes that file as root, so the copy below fails
+#    A rootful Podman store writes that file as root, so the copy below fails
 #    with EACCES; run it as
 #      sudo install -m 600 -o "$(id -u)" -g "$(id -g)" \
 #        "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
@@ -560,19 +570,21 @@ install -m 600 "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
 #    probe accepts: it is what the runtime is actually serving now.
 git -C "$CHECKOUT" rev-parse HEAD > "$STATE/source-head.txt"
 git -C "$CHECKOUT" status --porcelain > "$STATE/source-status.txt"
-docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   ps --format json > "$STATE/running-services.json"
 : > "$STATE/running-image-ids.tsv"
 while IFS= read -r container; do
-  docker inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
+  podman inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
     >> "$STATE/running-image-ids.tsv"
-done < <(docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)
+done < <(podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)
 cat "$STATE/source-head.txt" "$STATE/source-status.txt" \
   "$STATE/running-services.json" "$STATE/running-image-ids.tsv"
 
-# 6. Declare an inventory file too if the record above should accompany the
-#    evidence as a declared (not verified) artifact.
-docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+# 6. Declare an inventory file too if a manifest should accompany the evidence.
+#    The evidence records only this file's digest and item count, never a value
+#    from its contents: the observed runtime image ids above are the record of
+#    what is actually running, and they stay in $STATE, not in the evidence.
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   images --format json > "$STATE/images.json"
 
 # 7. Write the input file 0600. Substitute the four UUIDs noted above and the
@@ -591,8 +603,9 @@ cat > "$STATE/input.json" <<JSON
 JSON
 
 # 8. Observe. Run the probe from the designated checkout so its fixed
-#    `dev-tool.sh v1 memory-http` adapter resolves this checkout's env and
-#    compose file, not the canonical checkout's. The probe verifies both
+#    `dev-tool.sh v1 memory-http` adapter resolves the memory container by the
+#    exported COMPOSE_PROJECT_NAME and the `memory` service through native
+#    `podman`, never by Docker or the default project. The probe verifies both
 #    credentials before any leg, then runs the write, search, chat, console,
 #    skip, and auth legs. Exit 0 means all six passed; 1 means partial or
 #    aborted (read the evidence); 2 is an input error.
@@ -611,7 +624,7 @@ designated checkout. Never run this against a project, volume, network, or crede
 run:
 
 ```bash
-docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v
 rm -rf "$STATE" "$BOOTSTRAP"
 ```
 

@@ -1,97 +1,338 @@
 #!/usr/bin/env bash
-# Prove the probe's memory adapter can only reach the fixed, read-only dev-tool
-# path with a stub container CLI on PATH. A static AST scan cannot prove which
-# verbs the shell adapter invokes; this test intercepts every CLI call, allows
-# only `compose version` (runtime detection) and the single fixed
-# `compose ... exec -T memory python -c <client>` call, and rejects anything else.
+# Prove the probe's memory adapter reaches only the fixed, read-only dev-tool
+# path using native `podman exec`, with a stub container CLI on PATH.
+#
+# A static AST scan cannot prove which verbs the shell adapter invokes. This test
+# intercepts every selectable engine (docker, podman, podman-compose), sudo and
+# the compose fallback, parses the exact argv the adapter builds, and rejects
+# anything else. It also proves:
+#
+#   * the project comes from COMPOSE_PROJECT_NAME, so a non-default project
+#     resolves its own memory container while a default-project sentinel in the
+#     same store is never executed;
+#   * a wrong project, a wrong store, zero, one and two matching ids, and a
+#     failed `podman ps` (including one that already wrote partial stdout) are
+#     refused, and the message names the failure;
+#   * a deliberately forbidden mutation (an `exec -e` environment injection, or
+#     a compose exec) is still intercepted when the guard is regressed;
+#   * a sentinel credential travels only on stdin and never appears in argv, the
+#     environment or any log.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/b2-adapter.XXXXXX")"
 TMP="$(realpath "$TMP")"
-ENV_FILE="$ROOT/infra/compose/v1-single-node/.env"
-CREATED_ENV=0
 
 cleanup() {
   rm -rf "$TMP"
-  if [[ "$CREATED_ENV" == "1" ]]; then
-    rm -f "$ENV_FILE"
-  fi
 }
 trap cleanup EXIT
 
-if [[ ! -f "$ENV_FILE" ]]; then
-  : >"$ENV_FILE"
-  CREATED_ENV=1
-fi
+mkdir -p "$TMP/bin" "$TMP/work"
+BOOTSTRAP="$(realpath "$TMP/work")"
+ARGV_LOG="$TMP/argv.log"
+ENV_LOG="$TMP/env.log"
+EXEC_LOG="$TMP/exec.log"
+FORBIDDEN_LOG="$TMP/forbidden.log"
+SENTINEL_LOG="$TMP/sentinel.log"
+STDOUT_LOG="$TMP/stdout.log"
+STDERR_LOG="$TMP/stderr.log"
+SENTINEL_FILE="$TMP/sentinel"
+DEFAULT_CID="fixture-memory-container"
+for log in "$ARGV_LOG" "$ENV_LOG" "$EXEC_LOG" "$FORBIDDEN_LOG" "$SENTINEL_LOG"; do
+  : >"$log"
+done
+python3 -c 'import secrets; print("sentinel-" + secrets.token_hex(16))' >"$SENTINEL_FILE"
+chmod 600 "$SENTINEL_FILE"
+SENTINEL="$(cat "$SENTINEL_FILE")"
+REQUEST="$(printf '{"method":"POST","path":"/v1/memories","headers":{"Authorization":"Bearer %s","Content-Type":"application/json"},"body":{"agent_id":"00000000-0000-4000-8000-000000000000","content":"x"}}' "$SENTINEL")"
+export ARGV_LOG ENV_LOG EXEC_LOG FORBIDDEN_LOG SENTINEL_LOG SENTINEL_FILE DEFAULT_CID
 
-mkdir -p "$TMP/bin" "$TMP/bootstrap"
-chmod 700 "$TMP/bootstrap"
-BOOTSTRAP="$(realpath "$TMP/bootstrap")"
-LOG="$TMP/verbs.log"
-FULL_LOG="$TMP/argv.log"
-: >"$LOG"
-: >"$FULL_LOG"
-
-cat >"$TMP/bin/docker" <<'STUB'
+cat >"$TMP/bin/podman" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"${FULL_LOG:?}"
-if [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then
-  printf 'compose version\n' >>"${STUB_LOG:?}"
-  exit 0
-fi
-if [[ "${1:-}" == "compose" ]] && printf '%s\n' "$*" | grep -q ' exec -T memory python -c '; then
-  printf 'compose exec -T memory python -c\n' >>"${STUB_LOG:?}"
-  printf '{"status":200,"headers":{},"json":{"data":{"ok":true}}}\n'
-  exit 0
-fi
-printf 'REJECTED %s\n' "$*" >>"${STUB_LOG:?}"
+# Record argv and environment, then accept only the exact adapter commands.
+set -euo pipefail
+env | sort >>"${ENV_LOG:?}"
+
+reject() {
+  printf 'REJECTED %s\n' "$*" >>"${FORBIDDEN_LOG:?}"
+  exit 64
+}
+
+project_ids() {
+  local project="$1"
+  if [[ "$project" == "ibex-v1-single-node" ]]; then
+    printf '%s\n' "$DEFAULT_CID"
+  elif [[ "$project" == "${FAKE_PROJECT:-ibex-v1-single-node}" ]]; then
+    printf '%s\n' "${FAKE_CID:-$DEFAULT_CID}"
+  fi
+}
+
+case "${1:-}" in
+  info)
+    [[ "$#" -eq 3 && "$2" == "--format" && "$3" == '{{.Host.Security.Rootless}}' ]] || reject "$@"
+    printf 'info --format {{.Host.Security.Rootless}}\n' >>"${ARGV_LOG:?}"
+    printf 'false\n'
+    ;;
+  ps)
+    [[ "$#" -eq 7 ]] || reject "$@"
+    [[ "$2" == "--filter" && "$3" == label=com.docker.compose.project=* ]] || reject "$@"
+    project="${3#label=com.docker.compose.project=}"
+    [[ "$4" == "--filter" && "$5" == "label=com.docker.compose.service=memory" ]] || reject "$@"
+    [[ "$6" == "--format" && "$7" == "{{.ID}}" ]] || reject "$@"
+    printf 'ps --filter label=com.docker.compose.project=%s --filter label=com.docker.compose.service=memory --format {{.ID}}\n' "$project" >>"${ARGV_LOG:?}"
+    mapfile -t ids < <(project_ids "$project")
+    case "${PS_MODE:-single}" in
+      single)
+        if (( ${#ids[@]} > 0 )); then
+          printf '%s\n' "${ids[@]}"
+        fi
+        ;;
+      zero) : ;;
+      two) printf '%s\n%s\n' "${ids[0]:-$DEFAULT_CID}" "${ids[1]:-second-${FAKE_CID:-$DEFAULT_CID}}" ;;
+      fail-empty) printf 'Error: unable to connect to the Podman store\n' >&2; exit 1 ;;
+      fail-partial)
+        printf '%s\n' "${ids[0]:-${FAKE_CID:-$DEFAULT_CID}}"
+        printf 'Error: truncated read from the store\n' >&2
+        exit 1
+        ;;
+      *) reject "$@" ;;
+    esac
+    ;;
+  exec)
+    # Exactly: exec -i <cid> python -c <fixed-client>. Any -e/--env flag shifts
+    # the argv and is rejected, so a service environment cannot enter the call.
+    [[ "$#" -eq 6 ]] || reject "$@"
+    [[ "$2" == "-i" && "$4" == "python" && "$5" == "-c" ]] || reject "$@"
+    cid="$3"
+    if [[ "$cid" == -* ]]; then
+      reject "$@"
+    fi
+    if [[ "$cid" == "$DEFAULT_CID" ]]; then
+      printf 'default-sentinel-exec\n' >>"${SENTINEL_LOG:?}"
+    fi
+    printf 'exec %s python -c <fixed-client>\n' "$cid" >>"${ARGV_LOG:?}"
+    request="$(cat)"
+    if printf '%s' "$request" | grep -q '"Authorization"'; then
+      printf '<auth-header-on-stdin>\n' >>"${EXEC_LOG:?}"
+    fi
+    printf '{"status":200,"headers":{},"json":{"data":{"ok":true}}}\n'
+    ;;
+  compose)
+    reject "$@"
+    ;;
+  *)
+    reject "$@"
+    ;;
+esac
+STUB
+chmod +x "$TMP/bin/podman"
+
+for engine in docker podman-compose; do
+  cat >"$TMP/bin/$engine" <<'STUB'
+#!/usr/bin/env bash
+printf 'REJECTED %s %s\n' "$(basename "$0")" "$*" >>"${FORBIDDEN_LOG:?}"
 exit 64
 STUB
-chmod +x "$TMP/bin/docker"
+  chmod +x "$TMP/bin/$engine"
+done
 
-STUB_LOG="$LOG" FULL_LOG="$FULL_LOG" PATH="$TMP/bin:$PATH" TMPDIR="$TMP" \
-  IBEX_RUNTIME=docker IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
+cat >"$TMP/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+printf 'REJECTED sudo %s\n' "$*" >>"${FORBIDDEN_LOG:?}"
+exit 64
+STUB
+chmod +x "$TMP/bin/sudo"
+
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+reset_logs() {
+  for log in "$ARGV_LOG" "$ENV_LOG" "$EXEC_LOG" "$FORBIDDEN_LOG" "$SENTINEL_LOG" "$STDOUT_LOG" "$STDERR_LOG"; do
+    : >"$log"
+  done
+}
+
+assert_line() {
+  grep -qxF "$2" "$1" || fail "missing [$2] in $1: $(cat "$1")"
+}
+
+assert_no_exec() {
+  if grep -q '^exec ' "$ARGV_LOG"; then
+    fail "the adapter executed a container after the container resolution failed: $(cat "$ARGV_LOG")"
+  fi
+}
+
+assert_rejected_message() {
+  grep -Fq "$1" "$STDERR_LOG" || fail "expected [$1] in the refusal message: $(cat "$STDERR_LOG")"
+}
+
+assert_no_secret() {
+  local log
+  for log in "$ARGV_LOG" "$ENV_LOG" "$EXEC_LOG" "$FORBIDDEN_LOG" "$STDOUT_LOG" "$STDERR_LOG"; do
+    if grep -Fq "$SENTINEL" "$log"; then
+      fail "the sentinel credential leaked into $log"
+    fi
+  done
+}
+
+run_adapter() {
+  local _name="$1"
+  shift
+  reset_logs
+  set +e
+  env -u COMPOSE_PROJECT_NAME "$@" \
+    PATH="$TMP/bin:$PATH" TMPDIR="$TMP" IBEX_PODMAN_SUDO=0 \
+    IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
+    bash "$ROOT/infra/scripts/dev-tool.sh" v1 memory-http \
+    <<<"$REQUEST" >"$STDOUT_LOG" 2>"$STDERR_LOG"
+  RC=$?
+  set -e
+}
+
+# 1. The legitimate path through the tracked client: default project, native
+#    podman exec, request (with its bearer header) on stdin.
+reset_logs
+set +e
+env -u COMPOSE_PROJECT_NAME \
+  ARGV_LOG="$ARGV_LOG" ENV_LOG="$ENV_LOG" EXEC_LOG="$EXEC_LOG" \
+  FORBIDDEN_LOG="$FORBIDDEN_LOG" SENTINEL_LOG="$SENTINEL_LOG" \
+  SENTINEL_FILE="$SENTINEL_FILE" DEFAULT_CID="$DEFAULT_CID" \
+  FAKE_PROJECT=ibex-v1-single-node FAKE_CID="$DEFAULT_CID" PS_MODE=single \
+  PATH="$TMP/bin:$PATH" TMPDIR="$TMP" \
+  IBEX_PODMAN_SUDO=0 IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
   PYTHONPATH="$ROOT/infra/scripts/probes" \
   python3 - <<'PY'
-import b2_probe
+import os
+import sys
 
-transport = b2_probe.MemoryTransport(timeout_seconds=5.0)
-response = transport.call(
-    "POST",
-    "/v1/memories",
-    headers={"Authorization": "Bearer test-token", "Content-Type": "application/json"},
-    body={"agent_id": "00000000-0000-4000-8000-000000000000", "content": "x"},
-)
-assert response.status == 200, response.status
+from b2_probe import MemoryTransport
+
+with open(os.environ["SENTINEL_FILE"], encoding="utf-8") as handle:
+    sentinel = handle.read().strip()
+
+try:
+    transport = MemoryTransport(timeout_seconds=5.0)
+    response = transport.call(
+        "POST",
+        "/v1/memories",
+        headers={"Authorization": f"Bearer {sentinel}", "Content-Type": "application/json"},
+        body={"agent_id": "00000000-0000-4000-8000-000000000000", "content": "x"},
+    )
+except Exception as exc:  # noqa: BLE001 - report the failure, do not hide it
+    print(f"adapter call failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+    sys.exit(1)
+if response.status != 200:
+    print(f"unexpected adapter status: {response.status}", file=sys.stderr)
+    sys.exit(1)
 print("ADAPTER_OK")
 PY
-
-if grep -q '^REJECTED ' "$LOG"; then
-  echo "the adapter reached a forbidden container-cli verb:" >&2
-  grep '^REJECTED ' "$LOG" >&2
-  exit 1
+rc=$?
+set -e
+(( rc == 0 )) || fail "the tracked client could not reach the adapter"
+if [[ -s "$FORBIDDEN_LOG" ]]; then
+  fail "the adapter reached a forbidden engine, sudo or compose path: $(cat "$FORBIDDEN_LOG")"
 fi
-
-if ! grep -qx 'compose version' "$LOG"; then
-  echo "expected exactly one read-only 'compose version' setup call" >&2
-  cat "$LOG" >&2
-  exit 1
+assert_line "$ARGV_LOG" 'ps --filter label=com.docker.compose.project=ibex-v1-single-node --filter label=com.docker.compose.service=memory --format {{.ID}}'
+assert_line "$ARGV_LOG" 'exec fixture-memory-container python -c <fixed-client>'
+assert_line "$EXEC_LOG" '<auth-header-on-stdin>'
+if grep -Eq '(^| )compose( |$)|--env|(^| )-e( |$)|(^| )docker( |$)' "$ARGV_LOG"; then
+  fail "argv carried a forbidden compose/env/docker token: $(cat "$ARGV_LOG")"
 fi
+assert_no_secret
 
-exec_count="$(grep -c '^compose exec -T memory python -c$' "$LOG" || true)"
-if [[ "$exec_count" != "1" ]]; then
-  echo "expected exactly one fixed exec call, saw $exec_count" >&2
-  cat "$LOG" >&2
-  exit 1
+# 2. A non-default project resolves its own container. The default-project
+#    sentinel exists in the same store but must never be executed.
+run_adapter "non-default project" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=single
+(( RC == 0 )) || fail "the non-default project did not resolve its memory container: $(cat "$STDERR_LOG")"
+grep -q '"status":200' "$STDOUT_LOG" || fail "the non-default project produced no envelope"
+assert_line "$ARGV_LOG" 'ps --filter label=com.docker.compose.project=c2b-alt-project --filter label=com.docker.compose.service=memory --format {{.ID}}'
+assert_line "$ARGV_LOG" 'exec alt-memory python -c <fixed-client>'
+if [[ -s "$SENTINEL_LOG" ]]; then
+  fail "the default-project sentinel container was executed by a non-default project"
 fi
+if grep -q 'project=ibex-v1-single-node' "$ARGV_LOG"; then
+  fail "a non-default project run queried the default project"
+fi
+assert_no_secret
 
-allowed="compose version|compose exec -T memory python -c"
-while IFS= read -r line; do
-  if [[ ! "$line" =~ ^($allowed)$ ]]; then
-    echo "unexpected container-cli invocation: $line" >&2
-    exit 1
+# 3. A wrong project is refused: the label is never broadened and the default
+#    project is never tried as a fallback.
+run_adapter "wrong project" \
+  COMPOSE_PROJECT_NAME=c2b-wrong-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=single
+(( RC != 0 )) || fail "a wrong project was not refused"
+assert_rejected_message 'cannot resolve exactly one memory container in project c2b-wrong-project (found 0)'
+assert_no_exec
+assert_no_secret
+
+# 4. A wrong store is refused: the project exists only in the other store, so the
+#    selected store sees no container and the adapter does not fall back.
+run_adapter "wrong store" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=zero
+(( RC != 0 )) || fail "a wrong store was not refused"
+assert_rejected_message 'cannot resolve exactly one memory container in project c2b-alt-project (found 0)'
+assert_no_exec
+assert_no_secret
+
+# 5. Exactly zero newline-separated ids is refused.
+run_adapter "zero ids" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=zero
+(( RC != 0 )) || fail "zero ids was not refused"
+assert_rejected_message '(found 0)'
+assert_no_exec
+
+# 6. Two newline-separated ids are refused, even though the first line alone
+#    would have satisfied a single-line read.
+run_adapter "two ids" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=two
+(( RC != 0 )) || fail "two ids was not refused"
+assert_rejected_message '(found 2)'
+assert_no_exec
+assert_no_secret
+
+# 7. A failed `podman ps` with empty stdout is an inspection failure, not an
+#    absence, and the message names the failure.
+run_adapter "failed ps, empty stdout" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=fail-empty
+(( RC != 0 )) || fail "a failed podman ps with empty stdout was not refused"
+assert_rejected_message 'podman ps failed (exit 1)'
+assert_no_exec
+assert_no_secret
+
+# 8. A failed `podman ps` that already wrote partial stdout is still an
+#    inspection failure: the partial id is never executed.
+run_adapter "failed ps, partial stdout" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=fail-partial
+(( RC != 0 )) || fail "a failed podman ps with partial stdout was not refused"
+assert_rejected_message 'podman ps failed (exit 1)'
+assert_no_exec
+assert_no_secret
+
+# 9. The guard cannot be the only defence: every mutating engine verb, the sudo
+#    path and the compose fallback is intercepted by the stub even when an
+#    "allow" switch is set, as if the guard in the adapter had regressed.
+forbidden_probe() {
+  local label="$1"
+  shift
+  if PATH="$TMP/bin:$PATH" IBEX_ALLOW_SERVICE_ENV=1 "$@" >/dev/null 2>&1; then
+    fail "a forbidden $label invocation was not intercepted: $*"
   fi
-done <"$LOG"
+}
+
+forbidden_probe "exec -e" "$TMP/bin/podman" exec -i fixture-memory-container -e IBEX_SECRET=leak python -c x
+forbidden_probe "compose exec" "$TMP/bin/podman" compose exec -T memory python -c x
+forbidden_probe "run" "$TMP/bin/podman" run --rm image
+forbidden_probe "start" "$TMP/bin/podman" start fixture-memory-container
+forbidden_probe "stop" "$TMP/bin/podman" stop fixture-memory-container
+forbidden_probe "rm" "$TMP/bin/podman" rm -f fixture-memory-container
+forbidden_probe "docker fallback" "$TMP/bin/docker" run image
+forbidden_probe "podman-compose fallback" "$TMP/bin/podman-compose" up
+forbidden_probe "sudo path" "$TMP/bin/sudo" -n podman ps
+if ! grep -q '^REJECTED ' "$FORBIDDEN_LOG"; then
+  fail "the forbidden-mutation probe left no rejection record"
+fi
 
 echo "b2 probe adapter guard: PASS"

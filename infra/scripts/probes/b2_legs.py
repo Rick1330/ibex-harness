@@ -16,26 +16,19 @@ from datetime import timedelta, timezone
 from typing import Any
 
 import b2_constants as const
+import b2_search
 import b2_trace as trace
 from b2_errors import ProbeFailure
+
+SKIP_ABSENT_HEADERS = (
+    ("X-IBEX-Memories-Injected", "x-ibex-memories-injected"),
+    ("X-IBEX-Context-Tokens", "x-ibex-context-tokens"),
+    ("X-IBEX-Context-Fallback", "x-ibex-context-fallback"),
+)
 
 
 def _iso(moment) -> str:
     return moment.astimezone(timezone.utc).isoformat()
-
-
-def _find_hit(response, memory_id: str) -> dict[str, Any] | None:
-    data = response.json.get("data") if isinstance(response.json, dict) else None
-    results = data.get("results") if isinstance(data, dict) else None
-    if not isinstance(results, list):
-        return None
-    for item in results:
-        if not isinstance(item, dict):
-            continue
-        memory = item.get("memory") if isinstance(item.get("memory"), dict) else {}
-        if str(memory.get("id", "")).lower() == memory_id:
-            return item
-    return None
 
 
 def _write_memory(probe, org_key: str, content: str):
@@ -59,8 +52,8 @@ def _write_memory(probe, org_key: str, content: str):
     )
 
 
-def _search(probe, query: str, extra_headers: dict[str, str] | None = None):
-    org = probe.org("a")
+def _search(probe, org_key: str, query: str, extra_headers: dict[str, str] | None = None):
+    org = probe.org(org_key)
     headers = {
         "Authorization": f"Bearer {org.pat}",
         "Content-Type": "application/json",
@@ -167,14 +160,21 @@ def _poll_trace(probe, step: str, query: dict[str, str]):
     return item, 0
 
 
+def _backoff_delay(probe, retries: int) -> float:
+    """Bounded exponential backoff with jitter for a 503 retry."""
+    exponent = min(max(retries - 1, 0), 5)
+    capped = min(const.POLL_INTERVAL_SECONDS * (2 ** exponent), const.MAX_BACKOFF_SECONDS)
+    return capped * (0.5 + 0.5 * probe.jitter())
+
+
 def _wait_for_next_attempt(probe, step: str, deadline: float, retries_503: int) -> None:
     remaining = deadline - probe.monotonic()
-    if remaining > 0:
-        probe.sleep(min(const.POLL_INTERVAL_SECONDS, remaining))
-        return
-    if retries_503:
-        raise ProbeFailure(step, "trace list kept returning 503 until the poll window elapsed")
-    raise ProbeFailure(step, "the trace was not observable before the poll window elapsed")
+    if remaining <= 0:
+        if retries_503:
+            raise ProbeFailure(step, "trace list kept returning 503 until the poll window elapsed")
+        raise ProbeFailure(step, "the trace was not observable before the poll window elapsed")
+    delay = _backoff_delay(probe, retries_503) if retries_503 else const.POLL_INTERVAL_SECONDS
+    probe.sleep(min(delay, remaining))
 
 
 def wait_for_trace(probe, step: str, request_id: str) -> dict[str, Any]:
@@ -194,23 +194,33 @@ def wait_for_trace(probe, step: str, request_id: str) -> dict[str, Any]:
 
 def _trace_detail(probe, step: str, run_id: str) -> Any:
     deadline = probe.monotonic() + float(probe.config["poll_seconds"])
+    retries = 0
     while True:
         response = probe.edge("a").call("GET", f"/api/operator/traces/runs/{run_id}")
         if response.status == 503:
+            retries += 1
             remaining = deadline - probe.monotonic()
             if remaining <= 0:
                 raise ProbeFailure(step, "trace detail kept returning 503 until the poll window elapsed")
-            probe.sleep(min(const.POLL_INTERVAL_SECONDS, remaining))
+            probe.sleep(min(_backoff_delay(probe, retries), remaining))
             continue
         if response.status != 200:
             raise ProbeFailure(step, f"trace detail returned {response.status}")
         return response.json
 
 
-def _validated_detail(probe, step: str, run_id: str, request_id: str) -> dict[str, Any]:
-    detail = trace.validate_detail(_trace_detail(probe, step, run_id), step)
-    expected = trace.ExpectedTrace(run_id=run_id, request_id=request_id, agent_id=probe.org("a").agent_id)
-    trace.require_finished(detail, expected, step)
+def _expected_trace(probe, item: dict[str, Any]) -> trace.ExpectedTrace:
+    return trace.ExpectedTrace(
+        run_id=item["run_id"],
+        request_id=item["request_id"],
+        trace_id=item["trace_id"],
+        agent_id=probe.org("a").agent_id,
+    )
+
+
+def _validated_detail(probe, step: str, item: dict[str, Any]) -> dict[str, Any]:
+    detail = trace.validate_detail(_trace_detail(probe, step, item["run_id"]), step)
+    trace.require_finished(detail, _expected_trace(probe, item), step)
     return detail
 
 
@@ -250,9 +260,9 @@ def leg_search(probe) -> dict[str, Any]:
     probe.require(probe.memory_id is not None, "search", "the write leg produced no memory id")
     memory_id = probe.memory_id
     paraphrase = "Where are the blue ceramic mugs kept in the office kitchen?"
-    response = _search(probe, paraphrase)
+    response = _search(probe, "a", paraphrase)
     probe.require(response.status == 200, "search", f"search returned {response.status}")
-    hit = _find_hit(response, memory_id)
+    hit = b2_search.find_hit(response, memory_id, "search")
     probe.require(hit is not None, "search", "paraphrase search did not return the written memory")
     rank = hit.get("rank")
     probe.require(rank == 1, "search", f"paraphrase hit rank was {rank}, expected 1")
@@ -262,9 +272,9 @@ def leg_search(probe) -> dict[str, Any]:
     probe.require(
         0.5 < similarity < 0.999, "search", f"paraphrase similarity {similarity} is outside (0.5, 0.999)"
     )
-    control = _search(probe, probe.marker)
+    control = _search(probe, "a", probe.marker)
     probe.require(control.status == 200, "search", f"control search returned {control.status}")
-    control_hit = _find_hit(control, memory_id)
+    control_hit = b2_search.find_hit(control, memory_id, "search")
     control_record = {
         "found": control_hit is not None,
         "rank": control_hit.get("rank") if control_hit else None,
@@ -272,16 +282,16 @@ def leg_search(probe) -> dict[str, Any]:
         if control_hit and isinstance(control_hit.get("similarity"), (int, float))
         else None,
     }
-    mismatch = _search(probe, paraphrase, {"X-Ibex-Org-Id": str(uuid.uuid4())})
+    mismatch = _search(probe, "a", paraphrase, {"X-Ibex-Org-Id": str(uuid.uuid4())})
     probe.require(mismatch.status == 403, "search", f"org-mismatch search returned {mismatch.status}")
     mismatch_body = mismatch.json if isinstance(mismatch.json, dict) else {}
     detail = mismatch_body.get("detail") if isinstance(mismatch_body.get("detail"), dict) else {}
     probe.require(detail.get("code") == "ORG_MISMATCH", "search", "org-mismatch search did not report ORG_MISMATCH")
-    without_header = _search(probe, paraphrase)
+    without_header = _search(probe, "a", paraphrase)
     probe.require(
         without_header.status == 200, "search", f"search without the org header returned {without_header.status}"
     )
-    found_without_header = _find_hit(without_header, memory_id) is not None
+    found_without_header = b2_search.find_hit(without_header, memory_id, "search") is not None
     probe.require(found_without_header, "search", "search without the org header did not find the memory")
     return {
         "http_status": response.status,
@@ -314,21 +324,28 @@ def leg_chat(probe) -> dict[str, Any]:
         _injected(response) >= 1, "chat", f"chat injected {_injected(response)} memories, expected at least 1"
     )
     observed = wait_for_trace(probe, "chat", request_id)
-    run_id = observed["item"]["run_id"]
-    detail = _validated_detail(probe, "chat", run_id, request_id)
+    detail = _validated_detail(probe, "chat", observed["item"])
     probe.require(probe.memory_id is not None, "chat", "the write leg produced no memory id")
     candidate = trace.included_candidate(detail, probe.memory_id)
     probe.require(candidate is not None, "chat", "the written memory was not an included, ranked trace candidate")
+    trace.require_positive_assembly(detail, "chat")
     return {
         "http_status": response.status,
         "request_id_echoed": True,
         "context_fallback": response.header("x-ibex-context-fallback"),
         "memories_injected": _injected(response),
-        "run_id": run_id,
+        "run_id": observed["item"]["run_id"],
+        "trace_id": observed["item"]["trace_id"],
         "trace_attempts": observed["attempts"],
         "trace_retries_503": observed["retries_503"],
         "attributed_candidates": 1,
         "final_rank": candidate["final_rank"],
+        "assembly_total_ms": detail["assembly"]["total_ms"],
+        "spans": [span["operation_kind"] for span in detail["spans"]],
+        "delivery": detail["evidence"]["publication_state"],
+        "freshness": detail["evidence"]["freshness"],
+        "retention": detail["evidence"]["retention"],
+        "source_watermark": detail["evidence"]["source_watermark"],
     }
 
 
@@ -359,7 +376,7 @@ class LeakCheck:
 
 
 def _assert_no_foreign_identifiers(probe, response, check: LeakCheck) -> None:
-    """Allow the top-level request-url echo; scan every other field for ids."""
+    """Allow the top-level request-url echo; scan every other key and value for ids."""
     allowed_url = {
         check.request_path,
         probe.config["edge_origin"].rstrip("/") + check.request_path,
@@ -376,6 +393,7 @@ def _assert_no_foreign_identifiers(probe, response, check: LeakCheck) -> None:
 
 def _scan_mapping(probe, parsed: dict[str, Any], allowed_url: set[str], check: LeakCheck) -> None:
     for key, value in parsed.items():
+        _scan_text(probe, key, check)
         if not _is_allowed_url_echo(key, value, allowed_url):
             _scan_text(probe, json.dumps(value, sort_keys=True), check)
 
@@ -412,9 +430,42 @@ def _scan_text(probe, text: str, check: LeakCheck) -> None:
 
 def leg_console(probe) -> dict[str, Any]:
     probe.require(probe.memory_id is not None, "console", "the write leg produced no memory id")
+    b_org, b_id = _console_fixture(probe)
+    b_own_status = _console_own_read(probe, b_id, b_org.agent_id)
+    b_own_search_status = _console_own_search(probe, b_id)
+    b_cross_search_status = _console_cross_search(probe)
+    foreign_status = _console_foreign_refusal(probe, b_id, b_org)
+    a_own_status = _console_a_own_read(probe)
+    b_reread_status = _console_b_reread(probe, b_id, b_org.agent_id)
+    return {
+        "b_fixture_org_matches": True,
+        "b_fixture_agent_matches": True,
+        "b_own_status": b_own_status,
+        "b_own_identity_matches": True,
+        "b_own_search_status": b_own_search_status,
+        "b_own_search_found": True,
+        "b_cross_search_status": b_cross_search_status,
+        "b_cross_search_found_a": False,
+        "foreign_status": foreign_status,
+        "foreign_leaked_identifiers": False,
+        "a_own_status": a_own_status,
+        "a_own_identity_matches": True,
+        "b_reread_status": b_reread_status,
+    }
+
+
+def _console_fixture(probe):
+    """Write the org B fixture memory and return the org and its memory id."""
     b_org = probe.org("b")
     b_fixture = _write_memory(probe, "b", probe.b_marker)
     probe.require(b_fixture.status == 201, "console", f"tenant B fixture write returned {b_fixture.status}")
+    b_id = _fixture_echo(probe, b_fixture, b_org)
+    probe.b_memory_id = b_id
+    return b_org, b_id
+
+
+def _fixture_echo(probe, b_fixture, b_org) -> str:
+    """The fixture write must echo the identity of the tenant that wrote it."""
     fixture_data = b_fixture.json.get("data") if isinstance(b_fixture.json, dict) else None
     if not isinstance(fixture_data, dict):
         raise ProbeFailure("console", "tenant B fixture response has no data object")
@@ -430,16 +481,47 @@ def leg_console(probe) -> dict[str, Any]:
         "console",
         "tenant B fixture write echoed an unexpected agent_id",
     )
-    probe.b_memory_id = b_id
+    return b_id
 
+
+def _console_own_read(probe, b_id: str, b_agent_id: str) -> int:
+    """Org B reads its own memory through its own session."""
     b_own = _memory_read(probe, "b", b_id)
     probe.require(b_own.status == 200, "console", f"org B own-memory read returned {b_own.status}")
     probe.require(
-        _own_identity(b_own.json, b_id, b_org.agent_id),
+        _own_identity(b_own.json, b_id, b_agent_id),
         "console",
         "org B own-memory read did not match its identity",
     )
+    return b_own.status
 
+
+def _console_own_search(probe, b_id: str) -> int:
+    """Org B's own search finds the memory org B just wrote."""
+    b_own_search = _search(probe, "b", probe.b_marker)
+    probe.require(b_own_search.status == 200, "console", f"org B own search returned {b_own_search.status}")
+    probe.require(
+        b2_search.find_hit(b_own_search, b_id, "console") is not None,
+        "console",
+        "org B own search did not return its own memory",
+    )
+    return b_own_search.status
+
+
+def _console_cross_search(probe) -> int:
+    """Org B's search for org A's marker must not return org A's memory."""
+    b_cross_search = _search(probe, "b", probe.marker)
+    probe.require(b_cross_search.status == 200, "console", f"org B cross search returned {b_cross_search.status}")
+    probe.require(
+        b2_search.find_hit(b_cross_search, probe.memory_id, "console") is None,
+        "console",
+        "org B search returned org A's memory; tenant isolation is broken",
+    )
+    return b_cross_search.status
+
+
+def _console_foreign_refusal(probe, b_id: str, b_org) -> int:
+    """Org A reading org B's memory is refused without leaking an identifier."""
     foreign_path = f"/api/operator/memories/{b_id}"
     foreign = _memory_read(probe, "a", b_id)
     probe.require(foreign.status == 404, "console", f"org A read of org B memory returned {foreign.status}")
@@ -449,37 +531,68 @@ def leg_console(probe) -> dict[str, Any]:
         forbidden=(b_org.org_id, b_org.agent_id, b_id.lower()),
     )
     _assert_no_foreign_identifiers(probe, foreign, check)
+    return foreign.status
 
-    a_org = probe.org("a")
+
+def _console_a_own_read(probe) -> int:
+    """Org A still reads its own memory through its own session."""
     a_own = _memory_read(probe, "a", probe.memory_id)
     probe.require(a_own.status == 200, "console", f"org A own-memory read returned {a_own.status}")
     probe.require(
-        _own_identity(a_own.json, probe.memory_id, a_org.agent_id),
+        _own_identity(a_own.json, probe.memory_id, probe.org("a").agent_id),
         "console",
         "org A own-memory read did not match its identity",
     )
+    return a_own.status
 
+
+def _console_b_reread(probe, b_id: str, b_agent_id: str) -> int:
+    """Org B's second read of its own memory is unchanged."""
     b_again = _memory_read(probe, "b", b_id)
     probe.require(b_again.status == 200, "console", f"org B own-memory re-read returned {b_again.status}")
     probe.require(
-        _own_identity(b_again.json, b_id, b_org.agent_id),
+        _own_identity(b_again.json, b_id, b_agent_id),
         "console",
         "org B own-memory re-read did not match its identity",
     )
-    return {
-        "b_fixture_org_matches": True,
-        "b_fixture_agent_matches": True,
-        "b_own_status": b_own.status,
-        "b_own_identity_matches": True,
-        "foreign_status": foreign.status,
-        "foreign_leaked_identifiers": False,
-        "a_own_status": a_own.status,
-        "a_own_identity_matches": True,
-        "b_reread_status": b_again.status,
-    }
+    return b_again.status
+
+
+def _skip_signature(detail: dict[str, Any]) -> tuple:
+    """The immutable capture and identity of one skip observation.
+
+    Delivery state, watermark, freshness, retention and the read timestamp are
+    deliberately excluded: they are observations, not capture identity, and a
+    legitimate pending-to-published transition must not make an unchanged
+    capture look like a different one. Everything that decides the zero is
+    compared.
+    """
+    evidence = detail["evidence"]
+    return (
+        detail["run_id"],
+        detail["request_id"],
+        detail["trace_id"],
+        detail["agent_id"],
+        detail["status"],
+        detail["error_code"],
+        tuple(candidate["memory_id"] for candidate in detail["candidates"]),
+        detail["assembly"],
+        tuple(sorted(detail["unavailable_sections"])),
+        tuple(sorted(span["operation_kind"] for span in detail["spans"])),
+        evidence["completeness"],
+        evidence["capture_mode"],
+        evidence["sample_decision"],
+        evidence["source"],
+    )
 
 
 def leg_skip(probe) -> dict[str, Any]:
+    identity = probe.identity_record or {}
+    probe.require(
+        identity.get("a", {}).get("org_id_matches") is True,
+        "skip",
+        "the expected org session was not validated before the skip leg",
+    )
     request_id = str(uuid.uuid4())
     response = _chat(
         probe,
@@ -490,28 +603,42 @@ def leg_skip(probe) -> dict[str, Any]:
     )
     probe.require(response.status == 200, "skip", f"skip chat returned {response.status}")
     probe.require(response.header("x-request-id") == request_id, "skip", "skip chat did not echo the request id")
-    injected_header = response.header("x-ibex-memories-injected")
-    if injected_header is not None:
-        probe.require(_injected(response) == 0, "skip", f"skip chat reported {injected_header} memories injected")
+    for name, lookup in SKIP_ABSENT_HEADERS:
+        probe.require(
+            response.header(lookup) is None,
+            "skip",
+            f"skip response carried {name}, which a skip request omits",
+        )
     observed = wait_for_trace(probe, "skip", request_id)
-    run_id = observed["item"]["run_id"]
-    first = _validated_detail(probe, "skip", run_id, request_id)
+    first = _validated_detail(probe, "skip", observed["item"])
     trace.require_complete_capture(first, "skip")
     trace.assert_skip_zero(first, "skip")
-    probe.sleep(probe.skip_recheck_seconds)
-    second = _validated_detail(probe, "skip", run_id, request_id)
+    second = _validated_detail(probe, "skip", observed["item"])
     trace.require_complete_capture(second, "skip")
     trace.assert_skip_zero(second, "skip")
+    probe.require(
+        _skip_signature(first) == _skip_signature(second),
+        "skip",
+        "the two reads did not observe the same atomic capture",
+    )
+    evidence = second["evidence"]
     return {
         "http_status": response.status,
         "request_id_echoed": True,
-        "memories_injected": 0 if injected_header is None else _injected(response),
-        "run_id": run_id,
+        "headers_absent": [name for name, _lookup in SKIP_ABSENT_HEADERS],
+        "run_id": observed["item"]["run_id"],
+        "trace_id": observed["item"]["trace_id"],
         "trace_attempts": observed["attempts"],
         "trace_retries_503": observed["retries_503"],
         "candidates": 0,
+        "assembly": None,
         "rechecked_empty": True,
         "unavailable_sections": sorted(second["unavailable_sections"]),
+        "spans": [span["operation_kind"] for span in second["spans"]],
+        "delivery": evidence["publication_state"],
+        "freshness": evidence["freshness"],
+        "retention": evidence["retention"],
+        "source_watermark": evidence["source_watermark"],
     }
 
 

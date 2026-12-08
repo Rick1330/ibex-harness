@@ -20,15 +20,16 @@ Transports:
   which runs ``b2_memory_client.py`` inside the memory container. Used for the
   memory write and search legs, which are not published at the edge.
 
-Evidence is written under ``engineering/evidence/c2b/<UTC>-<short-sha>/`` as
-``run.json`` and ``run.md``. It records observed values only: statuses, booleans,
-counts, ids, ranks and digests. Tokens, cookies, keys, DSNs and memory content
-are never written.
+Evidence is written under
+``engineering/evidence/c2b/<UTC-with-subseconds>-<short-sha>-<run-id>/`` as
+``run.json`` and ``run.md``, with exclusive creation so two runs cannot overwrite
+each other. It records observed values only: statuses, booleans, counts, ids, ranks
+and digests. Tokens, cookies, keys, DSNs and memory content are never written.
 """
 
 from __future__ import annotations
 
-import json
+import random
 import shlex
 import sys
 import time
@@ -96,7 +97,7 @@ class ProbeDeps:
     utcnow: Callable[[], datetime] = _utcnow
     identity: dict[str, Any] | None = None
     evidence_root: Path = const.EVIDENCE_ROOT
-    skip_recheck_seconds: float = const.SKIP_RECHECK_SECONDS
+    jitter: Callable[[], float] = random.random
 
 
 class Probe:
@@ -124,7 +125,7 @@ class Probe:
         self.utcnow = self.deps.utcnow
         self.identity = self.deps.identity
         self.evidence_root = self.deps.evidence_root
-        self.skip_recheck_seconds = self.deps.skip_recheck_seconds
+        self.jitter = self.deps.jitter
         self.orgs: dict[str, OrgConfig] = config["orgs"]
         self.transports: dict[str, Any] = {}
         self.legs: dict[str, Any] = {}
@@ -184,26 +185,12 @@ class Probe:
         inventory_file = self.config.get("inventory_file")
         if not inventory_file:
             return {"status": "not_provided"}
-        path = Path(inventory_file)
-        digest = b2_evidence.file_digest(path)
-        if digest is None:
-            raise ProbeFailure("input", "inventory_file could not be read")
         try:
-            contents = json.loads(path.read_text(encoding="utf-8"))
-            parse_error = None
-        except ValueError:
-            contents = None
-            parse_error = "invalid JSON"
-        record = {
-            "status": "declared",
-            "path": str(path),
-            "sha256": digest,
-            "contents": contents,
-            "provenance": "declared_by_input_file; not observed by this probe",
-        }
-        if parse_error:
-            record["parse_error"] = parse_error
-        return record
+            return b2_evidence.declared_inventory(Path(inventory_file))
+        except OSError as exc:
+            raise ProbeFailure("input", "inventory_file could not be read") from exc
+        except ValueError as exc:
+            raise ProbeFailure("input", f"inventory_file {exc}") from exc
 
     def _run_status(self) -> str:
         if self.failure is None:
@@ -234,7 +221,9 @@ class Probe:
             else:
                 self._run_legs()
         evidence = self._evidence()
-        self.evidence_path = b2_evidence.write_evidence(self.evidence_root, self.started_at, evidence)
+        self.evidence_path = b2_evidence.write_evidence(
+            self.evidence_root, self.started_at, evidence, self._run_tag
+        )
         return evidence
 
     def _run_legs(self) -> None:

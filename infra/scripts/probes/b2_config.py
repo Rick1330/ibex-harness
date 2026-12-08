@@ -4,19 +4,26 @@ The input file is the probe's only channel for a credential path, an identity an
 a timeout. Every value is validated here, before any transport is created, so a
 malformed input aborts with a clear message instead of failing mid-leg. Secrets
 are read only from the files the input names; nothing secret is echoed.
+
+Every timeout and poll value is finite, numeric (never a boolean), bounded and
+positive as required. Every file read is bounded by a byte cap, so a hostile or
+corrupt input cannot make the probe read without limit.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import urllib.parse
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import b2_constants as const
 from b2_errors import ProbeFailure
+
+_NUMBER_TYPES = (int, float)
 
 
 @dataclass(frozen=True)
@@ -27,20 +34,44 @@ class OrgConfig:
     agent_id: str
 
 
-def _read_json_file(path: Path) -> Any:
+class _SecondsRule(NamedTuple):
+    """One bounded seconds value: its input name, default, cap and floor."""
+
+    name: str
+    default: float
+    maximum: float
+    allow_zero: bool = False
+
+
+_TIMEOUT_RULE = _SecondsRule("timeout_seconds", const.DEFAULT_TIMEOUT_SECONDS, const.MAX_TIMEOUT_SECONDS)
+_POLL_RULE = _SecondsRule("poll_seconds", const.DEFAULT_POLL_SECONDS, const.MAX_POLL_SECONDS, allow_zero=True)
+
+
+def _read_bounded_bytes(path: Path, limit: int, label: str) -> bytes:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        with path.open("rb") as handle:
+            data = handle.read(limit + 1)
     except OSError as exc:
-        raise ProbeFailure("input", f"cannot read {path.name}: {type(exc).__name__}") from exc
-    except ValueError as exc:
+        raise ProbeFailure("input", f"cannot read {label}: {type(exc).__name__}") from exc
+    if len(data) > limit:
+        raise ProbeFailure("input", f"{label} exceeds the {limit}-byte size cap")
+    return data
+
+
+def _read_json_file(path: Path) -> Any:
+    data = _read_bounded_bytes(path, const.MAX_CONFIG_BYTES, path.name)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
         raise ProbeFailure("input", f"{path.name} is not valid JSON") from exc
 
 
 def _read_secret(path: str, key: str) -> str:
+    data = _read_bounded_bytes(Path(path), const.MAX_SECRET_BYTES, f"the PAT file for org {key}")
     try:
-        value = Path(path).read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise ProbeFailure("input", f"cannot read the PAT file for org {key}: {type(exc).__name__}") from exc
+        value = data.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise ProbeFailure("input", f"the PAT file for org {key} is not UTF-8") from exc
     if not value:
         raise ProbeFailure("input", f"the PAT file for org {key} is empty")
     return value
@@ -106,23 +137,35 @@ def _load_org(key: str, entry: Any) -> OrgConfig:
 
 def _load_orgs(raw: Any) -> dict[str, OrgConfig]:
     orgs_raw = _require_object(raw, "orgs is required")
-    return {key: _load_org(key, orgs_raw.get(key)) for key in const.ORG_KEYS}
+    orgs = {key: _load_org(key, orgs_raw.get(key)) for key in const.ORG_KEYS}
+    if orgs["a"].org_id == orgs["b"].org_id:
+        raise ProbeFailure("input", "orgs.a.org_id and orgs.b.org_id must be two distinct organizations")
+    return orgs
 
 
-def _resolve_seconds(raw: dict[str, Any], name: str, default: float, *, allow_zero: bool) -> float:
-    value = _as_seconds(raw, name, default)
-    if allow_zero:
-        _require_non_negative(name, value)
-    else:
-        _require_positive(name, value)
+def _resolve_seconds(raw: dict[str, Any], rule: _SecondsRule) -> float:
+    value = _as_seconds(raw, rule)
+    _require_bounded(rule, value)
     return value
 
 
-def _as_seconds(raw: dict[str, Any], name: str, default: float) -> float:
-    try:
-        return float(raw.get(name, default))
-    except (TypeError, ValueError) as exc:
-        raise ProbeFailure("input", f"{name} must be a number") from exc
+def _as_seconds(raw: dict[str, Any], rule: _SecondsRule) -> float:
+    value = raw.get(rule.name, rule.default)
+    if isinstance(value, bool) or not isinstance(value, _NUMBER_TYPES):
+        raise ProbeFailure("input", f"{rule.name} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ProbeFailure("input", f"{rule.name} must be finite")
+    if number > rule.maximum:
+        raise ProbeFailure("input", f"{rule.name} must be at most {rule.maximum:g}")
+    return number
+
+
+def _require_bounded(rule: _SecondsRule, value: float) -> None:
+    if rule.allow_zero:
+        _require_non_negative(rule.name, value)
+    else:
+        _require_positive(rule.name, value)
 
 
 def _require_non_negative(name: str, value: float) -> None:
@@ -149,11 +192,7 @@ def load_config(path: str) -> dict[str, Any]:
         "edge_origin": _validate_edge_origin(raw.get("edge_origin")),
         "ca_file": _validate_ca_file(raw.get("ca_file")),
         "orgs": _load_orgs(raw.get("orgs")),
-        "timeout_seconds": _resolve_seconds(
-            raw, "timeout_seconds", const.DEFAULT_TIMEOUT_SECONDS, allow_zero=False
-        ),
-        "poll_seconds": _resolve_seconds(
-            raw, "poll_seconds", const.DEFAULT_POLL_SECONDS, allow_zero=True
-        ),
+        "timeout_seconds": _resolve_seconds(raw, _TIMEOUT_RULE),
+        "poll_seconds": _resolve_seconds(raw, _POLL_RULE),
         "inventory_file": _optional_inventory(raw),
     }

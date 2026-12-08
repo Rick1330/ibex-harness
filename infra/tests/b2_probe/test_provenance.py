@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import b2_probe
+from support_env import b2_probe
 
 
 class ProvenanceTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class ProvenanceTests(unittest.TestCase):
         identity = b2_probe.source_identity(self.root)
         self.assertEqual(identity["commit"], self._git("rev-parse", "HEAD"))
         self.assertFalse(identity["dirty"])
-        self.assertIsNone(identity["dirty_digest"])
+        self.assertIsNone(identity["dirty_path_digest"])
         self.assertEqual(identity["dirty_basis"], "git_worktree_clean")
 
     def test_staged_change_only_is_dirty(self):
@@ -47,7 +47,7 @@ class ProvenanceTests(unittest.TestCase):
         # Worktree now matches the index; only the staged set proves the change.
         identity = b2_probe.source_identity(self.root)
         self.assertTrue(identity["dirty"])
-        self.assertEqual(len(identity["dirty_digest"]), 64)
+        self.assertEqual(len(identity["dirty_path_digest"]), 64)
 
     def test_unstaged_change_is_dirty(self):
         (self.root / "tracked.txt").write_text("two", encoding="utf-8")
@@ -93,6 +93,15 @@ class ProvenanceTests(unittest.TestCase):
         self.assertIsNone(identity["commit"])
         self.assertIsNone(identity["dirty"])
         self.assertTrue(identity["dirty_basis"].startswith("unknown"))
+
+    def test_digest_covers_the_path_set_not_the_contents(self):
+        (self.root / "tracked.txt").write_text("two", encoding="utf-8")
+        first = b2_probe.source_identity(self.root)["dirty_path_digest"]
+        (self.root / "tracked.txt").write_text("completely different bytes", encoding="utf-8")
+        second = b2_probe.source_identity(self.root)["dirty_path_digest"]
+        # The same changed path with different bytes shares the digest: the value
+        # is a path-set digest and is labelled as one, never a content digest.
+        self.assertEqual(first, second)
 
     def test_only_read_only_git_commands_are_used(self):
         seen: list[list[str]] = []

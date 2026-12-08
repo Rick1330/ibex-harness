@@ -12,6 +12,14 @@ TEST_ENV="$ROOT_DIR/infra/compose/test/.env.example"
 OBS_COMPOSE="$ROOT_DIR/infra/compose/observability/docker-compose.yml"
 OBS_ENV="$ROOT_DIR/infra/compose/observability/.env.example"
 V1_COMPOSE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
+# The Compose project is one explicit input: every v1 Compose command honours
+# COMPOSE_PROJECT_NAME, and the profile's own name is the compatible default.
+# The memory adapter resolves the container by this project and the memory
+# service label, so preparation, the native memory exec and the inventory all
+# bind to the same project. It never guesses a name or falls back to Docker or
+# to the default project.
+V1_DEFAULT_PROJECT="ibex-v1-single-node"
+V1_MEMORY_SERVICE="memory"
 # The supported profile uses its own operator-owned .env (0600) under
 # infra/compose/v1-single-node so development credentials cannot leak in.
 V1_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env"
@@ -721,15 +729,58 @@ v1_edge_ca() {
 # client's base URL is fixed to the memory loopback address, and the request
 # JSON (including any bearer header) travels on stdin. No credential appears in
 # argv, the container environment, or a log.
+#
+# The container is resolved with native podman, by the explicitly selected
+# project (COMPOSE_PROJECT_NAME) and the memory service label, and executed with
+# native `podman exec -i`. `compose exec` is deliberately not used: it can copy
+# service environment into the argv of the process it starts, which would expose
+# install credentials. The adapter fails closed when `podman ps` fails or when it
+# cannot resolve exactly one container in exactly that project and store, and it
+# never falls back to another engine, another project or the default project.
 v1_memory_http() {
   local client="$ROOT_DIR/infra/scripts/probes/b2_memory_client.py"
   if [[ ! -f "$client" ]]; then
     echo "missing $client" >&2
     return 1
   fi
+  require_tool podman 'Podman is missing; the C2B memory adapter uses native podman exec.'
+  local -a engine
+  read -r -a engine <<<"$(podman_engine)"
+  local project="${COMPOSE_PROJECT_NAME:-$V1_DEFAULT_PROJECT}"
+  local err_file
+  if ! err_file="$(mktemp "${TMPDIR:-/tmp}/ibex-memory-http.XXXXXX" 2>/dev/null)"; then
+    echo "cannot resolve the $V1_MEMORY_SERVICE container: no temporary file for podman diagnostics; refusing to guess" >&2
+    return 1
+  fi
+  local ids rc=0
+  ids="$("${engine[@]}" ps \
+    --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.service=$V1_MEMORY_SERVICE" \
+    --format '{{.ID}}' 2>"$err_file")" || rc=$?
+  if (( rc != 0 )); then
+    # A real ps failure is an inspection failure even when it already wrote
+    # partial stdout, so the captured ids are never read on this path.
+    local detail
+    detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$err_file"
+    echo "cannot resolve the $V1_MEMORY_SERVICE container in project $project: podman ps failed (exit $rc)${detail:+: $detail}; refusing to guess" >&2
+    return 1
+  fi
+  rm -f "$err_file"
+  local -a id_list=()
+  local line
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || id_list+=("$line")
+  done <<<"$ids"
+  if (( ${#id_list[@]} != 1 )); then
+    echo "cannot resolve exactly one $V1_MEMORY_SERVICE container in project $project (found ${#id_list[@]}); refusing to guess" >&2
+    return 1
+  fi
   # `python`, not `python3`: the memory image's own healthcheck proves that name
-  # resolves, and the script is version-agnostic standard library.
-  compose_with_mode v1 exec -T memory python -c "$(cat "$client")"
+  # resolves, and the script is version-agnostic standard library. The fixed
+  # client travels with -c; the request, including its bearer header, arrives on
+  # stdin. No `--env`/`-e` flag is ever passed.
+  "${engine[@]}" exec -i "${id_list[0]}" python -c "$(cat "$client")"
 }
 
 # v1_smoke_http is the one curl call the assertion uses. Keeping it separate

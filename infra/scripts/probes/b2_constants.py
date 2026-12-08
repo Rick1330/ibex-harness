@@ -13,14 +13,26 @@ SCHEMA = "c2b.probe.v1"
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_POLL_SECONDS = 30.0
 POLL_INTERVAL_SECONDS = 2.0
-# A skip observation is confirmed twice across this gap so a candidate that is
-# published late cannot slip past a single read.
-SKIP_RECHECK_SECONDS = 1.0
+# Every wait is finite: a timeout or poll window the transport cannot carry is
+# refused by config validation rather than allowed to become a busy loop.
+MAX_TIMEOUT_SECONDS = 3600.0
+MAX_POLL_SECONDS = 3600.0
+# 503 retries use bounded exponential backoff with jitter, capped well inside a
+# normal poll window so the retry never extends the deadline.
+MAX_BACKOFF_SECONDS = 5.0
 
 MAX_RESPONSE_BYTES = 1 << 20
 MAX_LIST_ITEMS = 100
 MAX_TRACE_PAGES = 20
 MAX_CANDIDATES = 500
+
+# Bounded input reads: a malformed or hostile file cannot make the probe read
+# without limit.
+MAX_CONFIG_BYTES = 64 * 1024
+MAX_SECRET_BYTES = 8 * 1024
+MAX_INVENTORY_BYTES = 1 << 20
+# The in-container client reads exactly one request from stdin.
+MAX_REQUEST_BYTES = 1 << 20
 
 ORG_KEYS = ("a", "b")
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import timezone
 from pathlib import Path
 from typing import Any
@@ -16,11 +17,53 @@ from typing import Any
 import b2_constants as const
 
 
+def _read_bounded(path: Path, limit: int) -> bytes:
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"exceeds the {limit}-byte size cap")
+    return data
+
+
 def file_digest(path: Path) -> str | None:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
+        return hashlib.sha256(_read_bounded(path, const.MAX_INVENTORY_BYTES)).hexdigest()
+    except (OSError, ValueError):
         return None
+
+
+def _declared_item_count(parsed: Any) -> int:
+    if not isinstance(parsed, dict):
+        return 0
+    source = parsed.get("services")
+    if not isinstance(source, list):
+        source = parsed.get("images")
+    return len(source) if isinstance(source, list) else 0
+
+
+def declared_inventory(path: Path) -> dict[str, Any]:
+    """Record a declared inventory as a file digest and an item count.
+
+    The input file is operator-declared, not observed. Nothing from its
+    contents is copied into the evidence: only the digest, the number of
+    declared items and the declared/not-observed provenance are recorded. An
+    observed runtime image id belongs in the separate preparation record, not
+    here, so a credential pasted into any declared field never reaches the
+    evidence, the Markdown view or a log.
+    """
+    data = _read_bounded(path, const.MAX_INVENTORY_BYTES)
+    record: dict[str, Any] = {
+        "status": "declared",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "provenance": "declared_by_input_file; not observed by this probe",
+    }
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        record["parse_error"] = "invalid JSON"
+        return record
+    record["item_count"] = _declared_item_count(parsed)
+    return record
 
 
 def scrub(value: Any, secrets: list[str]) -> Any:
@@ -62,14 +105,27 @@ def assemble_evidence(probe, *, identity: dict[str, Any], run_status: str, elaps
     return scrub(evidence, probe.secrets)
 
 
-def write_evidence(root: Path, started_at, evidence: dict[str, Any]) -> Path:
+def _exclusive_write(path: Path, text: str) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def write_evidence(root: Path, started_at, evidence: dict[str, Any], run_id: str) -> Path:
+    """Write one run under a unique directory with exclusive file creation.
+
+    The directory carries sub-second time and the run's unique identifier and is
+    created with ``exist_ok=False``; both files are opened with ``O_EXCL``. Two
+    runs therefore cannot overwrite each other even when they start in the same
+    second.
+    """
     commit = (evidence.get("source") or {}).get("commit") or "unknown"
-    stamp = started_at.strftime("%Y%m%dT%H%M%SZ")
-    directory = root / f"{stamp}-{commit[:12]}"
-    directory.mkdir(parents=True, exist_ok=True)
+    stamp = started_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    directory = root / f"{stamp}-{commit[:12]}-{run_id}"
+    directory.mkdir(parents=True, exist_ok=False)
     json_path = directory / "run.json"
-    json_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (directory / "run.md").write_text(markdown(evidence), encoding="utf-8")
+    _exclusive_write(json_path, json.dumps(evidence, indent=2, sort_keys=True) + "\n")
+    _exclusive_write(directory / "run.md", markdown(evidence))
     return json_path
 
 
@@ -93,7 +149,7 @@ def _header_lines(evidence: dict[str, Any]) -> list[str]:
         f"- command: `{evidence['command']}`",
         f"- source commit: {evidence['source'].get('commit')}",
         f"- source dirty: {evidence['source'].get('dirty')}",
-        f"- source dirty digest: {evidence['source'].get('dirty_digest')}",
+        f"- source dirty path-set digest: {evidence['source'].get('dirty_path_digest')}",
         f"- CA sha256: {evidence['ca_sha256']}",
     ]
 
@@ -101,7 +157,10 @@ def _header_lines(evidence: dict[str, Any]) -> list[str]:
 def _inventory_line(evidence: dict[str, Any]) -> str:
     inventory = evidence.get("image_inventory") or {}
     if inventory.get("status") == "declared":
-        return f"- image inventory: declared, sha256 {inventory.get('sha256')}"
+        return (
+            f"- image inventory: declared, sha256 {inventory.get('sha256')}, "
+            f"items {inventory.get('item_count', 0)}"
+        )
     return "- image inventory: not provided"
 
 
