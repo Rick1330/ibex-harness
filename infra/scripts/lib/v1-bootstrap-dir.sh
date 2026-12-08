@@ -28,14 +28,22 @@
 #     lib/dotenv.py, which already encodes Compose's parsing rules);
 #   * otherwise the profile default, infra/compose/v1-single-node/bootstrap.
 #
-# Validation is non-destructive. Nothing is created and no mode is changed until
-# every check has passed: an existing directory with the wrong owner or mode is
-# refused, never repaired. A rejected override leaves the filesystem exactly as
-# it was, and the message says so and names the reason.
+# The default and an operator override are held to different rules, deliberately:
 #
-# The profile default is validated too (no symlinked component, already
-# canonical, then owner and mode), so a checkout reached through a symlink is
-# refused instead of mounting a directory this process cannot prove it owns.
+#   * the profile default keeps the legacy behaviour exactly. It is created when
+#     absent and tightened to 0700 as the previous flow did, and it is not
+#     subjected to the symlink, canonicality, owner or mode refusals. A checkout
+#     reached through a symlinked ancestor (a symlinked HOME, a bind-mounted
+#     home, a symlinked worktree) therefore keeps working.
+#   * an operator override is strictly validated and refused rather than
+#     repaired. Nothing is created and no mode is changed until every check has
+#     passed: a symlinked component, a non-canonical path, a foreign owner or a
+#     wrong mode is refused, never fixed. A rejected override leaves the
+#     filesystem exactly as it was, and the message says so and names the reason.
+#
+# Relaxed preparation is chosen in dev-tool.sh by the teardown path itself, never
+# by an environment variable, so nothing in the invoking environment can start an
+# unvalidated bind source.
 
 : "${V1_BOOTSTRAP_LIB_ROOT:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 : "${V1_BOOTSTRAP_ENV_FILE:=$V1_BOOTSTRAP_LIB_ROOT/infra/compose/v1-single-node/.env}"
@@ -125,10 +133,11 @@ v1_bootstrap_dir_has_symlink() {
   return 1
 }
 
-# v1_bootstrap_dir_stat_dir PATH ORIGIN refuses PATH unless it is absent or a
-# directory owned by the effective user with mode 0700. It never changes an
-# existing directory: a wrong owner or mode is a refusal, because chmod-ing a
-# directory an operator pointed at is not this resolver's decision to make.
+# v1_bootstrap_dir_stat_dir PATH ORIGIN refuses an explicit override unless it
+# is absent or a directory owned by the effective user with mode 0700. It never
+# changes an existing directory: a wrong owner or mode is a refusal, because
+# chmod-ing a directory an operator pointed at is not this resolver's decision to
+# make.
 v1_bootstrap_dir_stat_dir() {
   local path="$1" origin="$2" owner mode
   [[ -e "$path" || -L "$path" ]] || return 0
@@ -151,24 +160,23 @@ v1_bootstrap_dir_stat_dir() {
   return 0
 }
 
-# v1_bootstrap_dir_canonical_default PATH ORIGIN prints the profile default after
-# checking it is symlink-free and already canonical. The default is not subject
-# to the override rules: it lives inside the checkout by design.
-v1_bootstrap_dir_canonical_default() {
-  local path="$1" origin="$2" canonical
-  if v1_bootstrap_dir_has_symlink "$path"; then
-    v1_bootstrap_dir_reject "no component of it may be a symbolic link" "$path" "$origin"
+# v1_bootstrap_dir_prepare_default PATH ORIGIN applies the legacy behaviour to the
+# profile default: create it when absent (with any missing parent), then tighten
+# it to 0700. It deliberately skips the symlink, canonicality, owner and mode
+# checks that apply to an explicit override: the default lives inside the
+# checkout, and a checkout may be reached through a symlinked ancestor. This is
+# what the previous flow did, so an ordinary installation is not made stricter.
+v1_bootstrap_dir_prepare_default() {
+  local path="$1" origin="$2"
+  if ! mkdir -p -- "$path" 2>/dev/null; then
+    printf 'IBEX_V1_BOOTSTRAP_DIR=%q (from %s) could not be created\n' "$path" "$origin" >&2
     return 1
   fi
-  if ! canonical="$(realpath -m -- "$path" 2>/dev/null)"; then
-    v1_bootstrap_dir_reject "it cannot be canonicalised" "$path" "$origin"
+  if ! chmod 0700 -- "$path" 2>/dev/null; then
+    printf 'IBEX_V1_BOOTSTRAP_DIR=%q (from %s) could not be tightened to mode 0700\n' "$path" "$origin" >&2
     return 1
   fi
-  if [[ "$canonical" != "$path" ]]; then
-    v1_bootstrap_dir_reject "the profile default is not canonical ($path resolves to $canonical)" "$path" "$origin"
-    return 1
-  fi
-  printf '%s\n' "$canonical"
+  printf '%s\n' "$path"
 }
 
 # v1_bootstrap_dir_canonical_override PATH ORIGIN prints PATH after proving it is
@@ -253,12 +261,16 @@ v1_bootstrap_dir_canonical_override() {
   printf '%s\n' "$canonical"
 }
 
-# v1_bootstrap_dir_create PATH ORIGIN creates PATH with install -d -m 0700 and
-# re-stats it. Only called after every check has passed.
-v1_bootstrap_dir_create() {
+# v1_bootstrap_dir_create_override PATH ORIGIN creates only the leaf of an
+# operator override with mkdir -m 0700, then re-stats it. Only called after every
+# check has passed. It does not create missing parents: install -d would create
+# them with the caller's umask, and a group- or world-writable ancestor would then
+# hold the credential directory. A missing parent is a refusal, and no directory
+# above the permitted leaf is ever created or chmodded.
+v1_bootstrap_dir_create_override() {
   local path="$1" origin="$2" owner mode
-  if ! install -d -m 0700 -- "$path" 2>/dev/null; then
-    v1_bootstrap_dir_reject "it could not be created with mode 0700" "$path" "$origin"
+  if [[ ! -d "$path" ]] && ! mkdir -m 0700 -- "$path" 2>/dev/null; then
+    v1_bootstrap_dir_reject "it could not be created with mode 0700 (its parent must already exist; missing parents are not created)" "$path" "$origin"
     return 1
   fi
   if ! owner="$(stat -c %u -- "$path" 2>/dev/null)" || ! mode="$(stat -c %a -- "$path" 2>/dev/null)"; then
@@ -274,8 +286,10 @@ v1_bootstrap_dir_create() {
   return 0
 }
 
-# v1_bootstrap_dir_resolve prints the resolved directory, creating it 0700 when
-# every check passes. This is the strict path: a start may refuse.
+# v1_bootstrap_dir_resolve prints the resolved directory and prepares it. The
+# profile default keeps the legacy create-and-tighten behaviour; an explicit
+# override is strictly validated and refused rather than repaired, so a start may
+# refuse an operator-supplied path.
 v1_bootstrap_dir_resolve() {
   local canonical=""
   if ! v1_bootstrap_dir_effective_vars; then
@@ -283,11 +297,11 @@ v1_bootstrap_dir_resolve() {
     return 1
   fi
   if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
-    canonical="$(v1_bootstrap_dir_canonical_default "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
-  else
-    canonical="$(v1_bootstrap_dir_canonical_override "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
+    v1_bootstrap_dir_prepare_default "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN"
+    return
   fi
+  canonical="$(v1_bootstrap_dir_canonical_override "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
   v1_bootstrap_dir_stat_dir "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
-  v1_bootstrap_dir_create "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
+  v1_bootstrap_dir_create_override "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
   printf '%s\n' "$canonical"
 }

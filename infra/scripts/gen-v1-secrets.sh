@@ -65,8 +65,9 @@ CERTS_DIR="${IBEX_V1_CERTS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/certs}"
 # One library resolves the bootstrap bind directory, so the Compose mount,
 # `make v1-bootstrap-pat` and this generator cannot disagree about where the
 # one-time admin PAT lands. It reads IBEX_V1_BOOTSTRAP_DIR from the process
-# environment, then from the env file selected here, then the profile default,
-# and creates the directory 0700 only after validating it.
+# environment, then from the env file selected here, then the profile default.
+# An explicit override is validated first and refused rather than repaired; the
+# profile default keeps the previous create-and-tighten-to-0700 behaviour.
 V1_BOOTSTRAP_LIB_ROOT="$ROOT_DIR"
 V1_BOOTSTRAP_ENV_FILE="$ENV_FILE"
 # shellcheck source=infra/scripts/lib/v1-bootstrap-dir.sh
@@ -771,8 +772,9 @@ fi
 mkdir -p "$SECRETS_DIR"
 chmod 0700 "$SECRETS_DIR"
 # The bootstrap directory already exists and is 0700: v1_bootstrap_dir_resolve
-# created it above and refused anything it could not prove. It is deliberately
-# not created or chmod-ed here, so there is no second rule for it.
+# prepared it above (legacy create-and-tighten for the default, validated create
+# for an override). It is deliberately not created or chmod-ed here, so there is
+# no second rule for it.
 
 if [[ "$SECRETS_DIR" -ef "$CERTS_DIR" ]]; then
   echo "gen-v1-secrets.sh: secrets dir and certs dir are the same; canonical TLS keys will become container copies (0444)" >&2

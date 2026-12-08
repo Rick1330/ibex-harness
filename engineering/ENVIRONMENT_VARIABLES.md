@@ -985,21 +985,32 @@ measured with Docker Compose v5.3.1: with the env file naming another directory,
 --env-file .env config` still renders `<project>/bootstrap`. An empty value in the env file falls through to the default
 in the same way.
 
-**Validation** (every failure is a refusal that creates and modifies nothing, and says so):
+**The default and an override are held to different rules.** The profile default keeps the previous behaviour
+exactly: it is created when absent (with any missing parent), its existing mode is tightened to `0700`, and it is not
+refused for a symlinked ancestor, a non-canonical path, a foreign owner or an existing mode other than `0700`. A
+checkout reached through a symlinked `$HOME`, a bind-mounted home or a symlinked worktree therefore keeps working.
+
+An **operator override** is strictly validated and refused rather than repaired. Every failure is a refusal that creates
+and modifies nothing, and says so:
 
 - absolute and canonical (`realpath -m` equals the path), ASCII only under `LC_ALL=C`;
-- no `..`, `//`, spaces, `:`, `,`, and no symlinked path component — the profile default included;
+- no `..`, `//`, spaces, `:`, `,`, and no symlinked path component;
 - strictly inside `$HOME`, `$XDG_STATE_HOME`, `$XDG_RUNTIME_DIR` or `$TMPDIR`;
 - not `/`, not `$HOME`, and neither the profile bootstrap directory nor anything inside it;
 - if it already exists it must be a directory owned by the effective user with mode `0700`. A wrong owner or mode is
   refused, never repaired with `chown`/`chmod`.
 
-Only after every check passes is the directory created with `install -d -m 0700` and re-checked. Before any `up` or
-`run`, dev-tool renders the bootstrap bind source through the selected provider and store and blocks the command unless
-it equals the resolved value; only that one path is read out of the render, never the expanded configuration. `down` and
-`stop` never validate — they pass the effective value through unchanged, so teardown targets exactly the project it
-started. Under a rootful `sudo -n podman` store the value is carried as one explicit
-`env IBEX_V1_BOOTSTRAP_DIR=<path>` argument on the compose invocation, because `sudo -n` resets the environment.
+Only after every check passes is an override directory created with `mkdir -m 0700`, which creates the leaf only: its
+parent must already exist, and no ancestor is created or chmodded, so an ancestor the caller's umask made group- or
+world-writable cannot end up holding the credential directory.
+
+Before any `up` or `run`, dev-tool renders the bootstrap bind source through the selected provider and store and blocks
+the command unless it equals the resolved value; only that one path is read out of the render, never the expanded
+configuration. `down` and `stop` never validate — they pass the effective value through unchanged, so teardown targets
+exactly the project it started. Relaxed teardown is chosen in code by those two call sites; no environment variable can
+select it, so nothing in the invoking environment can start `up` or `run` with an unvalidated bind source. Under a
+rootful `sudo -n podman` store the value is carried as one explicit `env IBEX_V1_BOOTSTRAP_DIR=<path>` argument on the
+compose invocation, because `sudo -n` resets the environment.
 
 Inspection commands (no make targets exist for these):
 

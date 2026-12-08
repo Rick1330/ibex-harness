@@ -138,6 +138,13 @@ compose_files() {
 
 compose_with_mode() {
   local kind="$1"; shift
+  local bootstrap_mode=strict
+  # --relaxed-bootstrap is an internal option chosen by the teardown call sites,
+  # never by the environment: nothing that can export a variable can select it.
+  if [[ "$kind" == v1 && "${1:-}" == "--relaxed-bootstrap" ]]; then
+    bootstrap_mode=relaxed
+    shift
+  fi
   local args=()
   if [[ "$kind" == v1 && "${IBEX_NETWORK:-bridge}" == host ]]; then
     echo 'IBEX_NETWORK=host is not supported for v1-single-node: the profile publishes only the edge HTTPS port' >&2
@@ -152,7 +159,7 @@ compose_with_mode() {
     # used by the PAT reader, the banner and every v1 Compose invocation.
     # Creation is the resolver's job and happens only after it has passed every
     # check, so a bad override cannot leave a directory behind.
-    v1_bootstrap_prepare || exit 1
+    v1_bootstrap_prepare "$bootstrap_mode" || exit 1
   fi
   if [[ "${IBEX_NETWORK:-bridge}" == host ]]; then
     local overlay="$ROOT_DIR/infra/compose/overlays/host/${kind}.yml"
@@ -199,19 +206,30 @@ v1_bootstrap_use_effective_value() {
   return 0
 }
 
-# v1_bootstrap_prepare sets V1_BOOTSTRAP_DIR_EFFECTIVE for one v1 command.
+# v1_bootstrap_prepare MODE sets V1_BOOTSTRAP_DIR_EFFECTIVE for one v1 command.
 #
-# strict (the default) resolves the directory through the shared library, which
-# validates it and creates it 0700 only after every check passes: a start may
-# refuse. relaxed is for teardown only. `down` and `stop` must target the project
-# they started, so they pass the effective value through without validating it
-# and without substituting the profile default, and say so.
+# MODE is `strict` or `relaxed` and is chosen by this script, never by the
+# environment: no variable can select relaxed mode, so nothing that can export a
+# variable can start an unvalidated bind source.
+#
+# strict resolves the directory through the shared library, which validates an
+# operator override and creates it 0700 only after every check passes: a start
+# may refuse. relaxed is for teardown only. `down` and `stop` must target the
+# project they started, so they pass the effective value through without
+# validating it and without substituting the profile default, and say so.
 v1_bootstrap_prepare() {
-  local mode="${V1_BOOTSTRAP_MODE:-strict}"
-  if [[ "$mode" != "relaxed" ]]; then
-    V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_resolve)" || return 1
-    return 0
-  fi
+  local mode="$1"
+  case "$mode" in
+    strict)
+      V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_resolve)" || return 1
+      return 0
+      ;;
+    relaxed) ;;
+    *)
+      printf 'internal error: v1_bootstrap_prepare got mode %q, expected strict or relaxed\n' "$mode" >&2
+      return 2
+      ;;
+  esac
   if ! v1_bootstrap_dir_effective_vars; then
     printf 'v1 teardown: IBEX_V1_BOOTSTRAP_DIR could not be read from %s; leaving it unset for Compose instead of substituting a value\n' "$V1_BOOTSTRAP_ENV_FILE" >&2
     V1_BOOTSTRAP_DIR_EFFECTIVE=""
@@ -1739,11 +1757,11 @@ v1_provision() {
 
 v1_down() {
   # A stop may not refuse: the override is passed through unvalidated so this
-  # targets exactly the project it started.
-  V1_BOOTSTRAP_MODE=relaxed
-  compose_with_mode v1 down "$@" || {
+  # targets exactly the project it started. The relaxed mode is selected here, in
+  # code, and cannot be reached from the environment.
+  compose_with_mode v1 --relaxed-bootstrap down "$@" || {
     echo 'v1 down reported a runtime cleanup error; retrying' >&2
-    compose_with_mode v1 down "$@"
+    compose_with_mode v1 --relaxed-bootstrap down "$@"
   }
 }
 
@@ -1957,8 +1975,7 @@ case "${1:-help}" in
       down) v1_down "$@" ;;
       stop)
         # Same rule as `down`: a stop must never be blocked by an override.
-        V1_BOOTSTRAP_MODE=relaxed
-        compose_with_mode v1 stop "$@"
+        compose_with_mode v1 --relaxed-bootstrap stop "$@"
         ;;
       wait) v1_wait_healthy ;;
       url) v1_url ;;
