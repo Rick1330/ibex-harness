@@ -459,7 +459,9 @@ The whole procedure, from the designated checkout. It refuses to proceed if the 
 network, or any credential path already exists, rather than assuming ownership of an existing install. Every store read
 in the preflight goes through the engine `dev-tool` resolves (`v1 engine`), never through plain `podman`, so the
 preflight inspects the same store the profile runs in: under a rootful install a plain `podman` would read the rootless
-store and clear an installation it never looked at.
+store and clear an installation it never looked at. `v1 engine` resolves that store through the same path Compose and
+the memory adapter use, and it ignores `IBEX_CONTAINER_CLI`: that variable is a test-only override the platform scripts
+read when invoked directly, so an export cannot make the preflight inspect a store the profile never runs in.
 
 ```bash
 set -euo pipefail
@@ -479,9 +481,12 @@ CA="$CHECKOUT/infra/compose/v1-single-node/secrets/ca.crt"
 SHARED_NETWORK="ibex-v1-single-node-internal"
 [[ "$PWD" == "$CHECKOUT" ]] || { echo "run this from the designated checkout: $CHECKOUT" >&2; exit 1; }
 
-# Resolve the engine that owns the containers once, with the tooling that already
-# resolves it: dev-tool honours IBEX_CONTAINER_CLI, IBEX_PODMAN_SUDO and a rootful
-# store. Every store read in the preflight below must use this value — plainly
+# Resolve the engine that owns the containers once, through the same path Compose
+# and the memory adapter use: dev-tool selects the runtime (IBEX_RUNTIME) and the
+# podman store (IBEX_PODMAN_SUDO and a rootful install). It deliberately ignores
+# IBEX_CONTAINER_CLI, a test-only override the platform scripts read, so that
+# export cannot point this preflight at a store the profile never runs in.
+# Every store read in the preflight below must use this value — plainly
 # invoking `podman` would inspect the rootless store while a rootful profile runs
 # in the rootful one, so the preflight would clear an install it never looked at.
 # The value is one word (`podman`, `docker`) or several (`sudo -n podman`), so use

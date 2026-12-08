@@ -1814,22 +1814,29 @@ EOF
   printf '%s\n' "$conf"
 }
 
-# v1_container_cli prints the engine invocation the platform scripts can exec.
-# IBEX_CONTAINER_CLI wins when set; otherwise the selected engine is returned as
-# given, including the multi-word `sudo -n podman` a rootful store needs. The
-# platform scripts split the value into an argv array, so a multi-word engine is
-# passed through consistently instead of being rejected here (that rejection made
-# a rootful profile unable to arm archiving at all).
+# v1_container_cli prints the engine invocation that owns the profile's
+# containers, for the platform scripts and for `dev-tool.sh v1 engine`.
 #
-# `dev-tool.sh v1 engine` prints this same value so a documented procedure can
-# resolve the engine once and then read the store with it; a caller that runs
+# It is resolved through the same path Compose uses: runtime() selects the
+# front-end and podman_engine() owns the podman store, including the multi-word
+# `sudo -n podman` a rootful install needs. The memory adapter's native exec
+# resolves its engine the same way, so a documented preflight that reads the
+# store with this value reads the store the profile runs in. A caller that runs
 # plain `podman inspect`/`podman ps` under a rootful install reads the rootless
-# store while the profile runs in the rootful one.
+# store instead.
+#
+# IBEX_CONTAINER_CLI is deliberately not consulted here. It is a test-only
+# override read by the platform scripts themselves (pgbackrest-backup.sh,
+# pgbackrest-restore.sh) when they are invoked directly; it is not a
+# profile-engine selector. Honouring it here would let
+# `IBEX_CONTAINER_CLI='podman --remote'` make the preflight inspect one store
+# while Compose and the memory adapter used another, and the same-store
+# guarantee in engineering/DEPLOYMENT.md would be false.
+#
+# The platform scripts split the value into an argv array, so a multi-word
+# engine is passed through consistently instead of being rejected here (that
+# rejection made a rootful profile unable to arm archiving at all).
 v1_container_cli() {
-  if [[ -n "${IBEX_CONTAINER_CLI:-}" ]]; then
-    printf '%s\n' "$IBEX_CONTAINER_CLI"
-    return 0
-  fi
   case "$(runtime)" in
     docker)
       printf 'docker\n'
@@ -2332,6 +2339,9 @@ case "${1:-help}" in
       memory-http) v1_memory_http ;;
       bootstrap-dir) v1_bootstrap_dir_plan ;;
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
+      # The store the profile runs in, resolved through the same path Compose
+      # and the memory adapter use. IBEX_CONTAINER_CLI is a test-only override
+      # for the platform scripts and does not select the profile engine here.
       engine) v1_container_cli ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;

@@ -548,6 +548,7 @@ if [[ -s "$FORBIDDEN_LOG" ]]; then
   fail "the foreign-membership refusal reached a forbidden engine, sudo or compose path: $(cat "$FORBIDDEN_LOG")"
 fi
 assert_no_secret
+printf 'refused (foreign project): %s\n' "$(cat "$STDERR_LOG")"
 
 # 12. Membership that cannot be read is not proof of isolation: a failed or empty
 #     network read, a failed membership read and a failed label read all refuse
@@ -656,5 +657,16 @@ negative_control no-project-label \
   COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
   PS_MODE=single LABEL_MODE=empty
 printf 'negative control (no project label): guard removed, run proceeded and execd\n'
+
+# Case 11's refusal is load-bearing too: with only the foreign-membership guard
+# replaced in a private copy, the same scenario (a foreign project attached to
+# the shared network) proceeds and execs. A guard that never decided anything
+# would leave the copy refusing and fail here.
+# shellcheck disable=SC2016
+negative_control foreign-project \
+  'if [[ -n "$foreign" ]]; then' 'if false; then' \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single MEMBERS_MODE=foreign
+printf 'negative control (foreign project): guard removed, run proceeded and execd\n'
 
 echo "b2 probe adapter guard: PASS"
