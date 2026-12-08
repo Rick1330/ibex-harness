@@ -68,15 +68,27 @@ umask 077
 # Narrow test hook: stop after chunk A (the bootstrap + PAT reconcile) so the
 # ownership invariant can be proved without starting the application plane.
 THROUGH=""
+RENDER_DIR=""
 while (( $# )); do
   case "$1" in
     --through) THROUGH="${2:-}"; shift 2 ;;
     --through=*) THROUGH="${1#*=}"; shift ;;
+    render)
+      RENDER_DIR="${2:-}"
+      if [[ -z "$RENDER_DIR" ]]; then
+        printf 'usage: %s render <evidence-dir>\n' "$0" >&2
+        exit 2
+      fi
+      shift 2 ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
 if [[ -n "$THROUGH" && "$THROUGH" != "chunk-A" ]]; then
   printf 'unsupported --through value: %s (only chunk-A is supported)\n' "$THROUGH" >&2
+  exit 2
+fi
+if [[ -n "$RENDER_DIR" && -n "$THROUGH" ]]; then
+  printf 'render does not accept --through\n' >&2
   exit 2
 fi
 
@@ -353,13 +365,219 @@ with open(sys.argv[1], "w", encoding="utf-8") as handle:
 PY
 }
 
+# render_run_md reads a recorded run.json and writes run.md from it. Both the
+# finalizer and the `render <evidence-dir>` command use this one generator, so a
+# committed artifact can be re-rendered without running the stack. Sections are
+# explicit blocks joined with one blank line: the output never contains two
+# consecutive blank lines and never ends with a blank line.
+render_run_md() {
+  local run_json="$1" run_md="$2"
+  python3 - "$run_json" "$run_md" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    doc = json.load(handle)
+
+legs = doc.get("legs", {})
+
+
+def block(*lines):
+    out = []
+    for line in lines:
+        if line == "":
+            if not out or out[-1] == "":
+                continue
+            out.append("")
+        else:
+            out.append(line)
+    while out and out[-1] == "":
+        out.pop()
+    return out
+
+
+def row(label, value):
+    return f"| {label} | {value} |"
+
+
+sections = []
+
+header = [
+    "# C2b/B2 integrated journey",
+    "",
+    f"- outcome: **{doc.get('outcome')}**",
+    f"- failing step: `{doc.get('failing_step')}`",
+    f"- started: {doc.get('started_at')}",
+    f"- finished: {doc.get('finished_at')}",
+]
+source = doc.get("source", {})
+header.append(f"- source commit: `{source.get('commit')}` (dirty: {source.get('dirty')})")
+if source.get("dirty_digest"):
+    header.append(f"- dirty digest: `{source.get('dirty_digest')}`")
+inputs = doc.get("inputs", {})
+header.append(f"- compose digest: `{inputs.get('compose_digest')}`")
+header.append(f"- .env digest: `{inputs.get('env_digest')}`")
+header.append(f"- edge port: {inputs.get('edge_port')}")
+header.append(
+    f"- journey project: `{inputs.get('journey_project')}` "
+    f"(default `{inputs.get('journey_project_default')}`, "
+    f"explicit override: {inputs.get('journey_project_explicit')})"
+)
+if doc.get("existing_volume_override"):
+    header.append("- existing Postgres volume reuse: explicitly allowed")
+if doc.get("existing_volume_reused"):
+    header.append("- existing Postgres volume: journey's own default project, reused")
+build_info = doc.get("build")
+if isinstance(build_info, dict):
+    suffix = f", {build_info.get('seconds')}s" if build_info.get("seconds") else ""
+    header.append(
+        f"- images: {build_info.get('mode')} "
+        f"({build_info.get('services')} build services{suffix})"
+    )
+backup = doc.get("profile_pat_backup")
+if backup:
+    header.append(f"- profile PAT backup: taken={backup.get('taken')} digest={backup.get('digest')}")
+reconcile = doc.get("profile_pat_reconcile")
+if reconcile:
+    header.append(
+        f"- profile PAT reconcile: changed={reconcile.get('changed')} "
+        f"restored={reconcile.get('restored')} removed={reconcile.get('removed')} "
+        f"unchanged={reconcile.get('unchanged')} digest={reconcile.get('digest')}"
+    )
+if doc.get("stopped_after"):
+    header.append(f"- stopped after: {doc.get('stopped_after')}")
+if doc.get("scoped_pat_present") is not None:
+    header.append(f"- project-scoped PAT present: {doc.get('scoped_pat_present')}")
+posture = doc.get("posture", {})
+header.append(
+    f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}` "
+    f"(source: {posture.get('source')})"
+)
+reserve_line = f"- application-plane reserve: {doc.get('reserve_mb')} MiB"
+if doc.get("reserve_mb_override") is not None:
+    reserve_line += f" (override; default {doc.get('reserve_mb_default')} MiB; reason: {doc.get('reserve_override_reason')})"
+header.append(reserve_line)
+project = doc.get("project", {})
+header.append(
+    f"- project pre-existing: {project.get('pre_existing')}; "
+    f"started by this run: {doc.get('teardown', {}).get('started_by_run')}"
+)
+sections.append(block(*header))
+
+scope = doc.get("scope", {})
+scope_lines = ["## Scope", "", scope.get("statement", "")]
+if scope.get("establishes"):
+    scope_lines += ["", "Establishes:"] + [f"- {item}" for item in scope["establishes"]]
+if scope.get("does_not_establish"):
+    scope_lines += ["", "Does not establish:"] + [f"- {item}" for item in scope["does_not_establish"]]
+if scope.get("statement") or scope.get("establishes") or scope.get("does_not_establish"):
+    sections.append(block(*scope_lines))
+
+memory = ["## Memory timeline", "", "| chunk | MemAvailable (kB) | services RSS (bytes) |", "|---|---|---|"]
+for chunk in doc.get("chunks", []):
+    rss = chunk.get("services_rss_bytes", {})
+    rss_text = ", ".join(f"{k}={v}" for k, v in sorted(rss.items())) or "n/a"
+    memory.append(f"| {chunk.get('name')} | {chunk.get('mem_available_kb')} | {rss_text} |")
+tei = doc.get("tei", {})
+memory += [
+    "",
+    f"- TEI peak: {tei.get('peak_bytes')} bytes (cap {tei.get('cap_bytes')}), "
+    f"embed status {tei.get('embed_status')}, reserve held: {tei.get('reserve_held')}",
+]
+reserve_block = doc.get("reserve_blocked")
+if reserve_block:
+    memory.append(
+        f"- reserve block: MemAvailable {reserve_block.get('mem_available_kb')} kB "
+        f"vs reserve {reserve_block.get('reserve_kb')} kB "
+        f"(shortfall {reserve_block.get('shortfall_bytes')} bytes)"
+    )
+sections.append(block(*memory))
+
+legs_lines = ["## Legs", "", "| leg | observed |", "|---|---|"]
+write = legs.get("write", {})
+legs_lines.append(row("write status", write.get("status")))
+legs_lines.append(row("write memory_id", f"`{write.get('memory_id')}`"))
+legs_lines.append(row("write org/agent", f"`{write.get('org_id')}` / `{write.get('agent_id')}`"))
+legs_lines.append(row("write content_tokens", write.get("content_tokens")))
+legs_lines.append(row("write is_duplicate", write.get("is_duplicate")))
+legs_lines.append(row("write no-token", write.get("negative_no_token_status")))
+search = legs.get("search", {})
+semantic = search.get("semantic", {})
+exact = search.get("exact", {})
+written_id = write.get("memory_id")
+legs_lines.append(row(
+    "search paraphrase",
+    f"status={semantic.get('status')} id={semantic.get('memory_id')} "
+    f"match={str(semantic.get('memory_id')) == str(written_id)} "
+    f"rank={semantic.get('rank')} similarity={semantic.get('similarity')}",
+))
+legs_lines.append(row(
+    "search exact content",
+    f"status={exact.get('status')} id={exact.get('memory_id')} "
+    f"rank={exact.get('rank')} similarity={exact.get('similarity')}",
+))
+legs_lines.append(row("search org-mismatch", f"{search.get('negative_org_status')} ({search.get('negative_org_code')})"))
+legs_lines.append(row("search own-org control", f"{search.get('control_status')} found={search.get('control_found')}"))
+observed = doc.get("search_observed")
+if observed:
+    legs_lines.append(row("search failure observation", f"`{json.dumps(observed)}`"))
+chat = legs.get("chat", {})
+legs_lines.append(row("chat status", chat.get("status")))
+legs_lines.append(row("chat request_id", f"`{chat.get('request_id')}`"))
+legs_lines.append(row("chat echo matches", chat.get("echo_matches")))
+legs_lines.append(row("chat fallback / memories / tokens", f"{chat.get('fallback')} / {chat.get('memories_injected')} / {chat.get('context_tokens')}"))
+legs_lines.append(row("chat attempts", chat.get("attempts")))
+evidence = chat.get("evidence", {})
+legs_lines.append(row("evidence found", evidence.get("found")))
+legs_lines.append(row("evidence run_id / final_rank", f"`{evidence.get('run_id')}` / {evidence.get('final_rank')}"))
+legs_lines.append(row("evidence exclusion / similarity", f"{evidence.get('exclusion')} / {evidence.get('similarity')}"))
+legs_lines.append(row(
+    "chat skip-memory",
+    f"{chat.get('negative_skip_status')} "
+    f"context_headers={chat.get('negative_skip_has_context_headers')} "
+    f"candidates={chat.get('negative_skip_candidates')} "
+    f"evidence_run={chat.get('negative_skip_evidence_run_found')}",
+))
+console = legs.get("console", {})
+legs_lines.append(row("console login", console.get("login_status")))
+legs_lines.append(row("console detail", f"{console.get('detail_status')} id={console.get('detail_id_matches')} agent={console.get('detail_agent_matches')} tombstoned={console.get('tombstoned')}"))
+legs_lines.append(row("console no-cookie / random", f"{console.get('negative_no_cookie_status')} / {console.get('negative_random_status')}"))
+legs_lines.append(row("cross-tenant strength", console.get("cross_tenant_strength")))
+legs_lines.append(row("console second org available", console.get("second_org_available")))
+sections.append(block(*legs_lines))
+
+provenance = ["## Provenance", ""]
+provenance.append(f"- org_id / agent_id: `{doc.get('ids', {}).get('org_id')}` / `{doc.get('ids', {}).get('agent_id')}`")
+provenance.append(f"- organizations in profile: {doc.get('ids', {}).get('org_count')}")
+provenance.append(f"- marker digest (content not stored): `{doc.get('marker_digest')}`")
+images = doc.get("images", {})
+if images:
+    provenance.append("- images:")
+    for name, info in sorted(images.items()):
+        provenance.append(f"  - `{name}`: `{info.get('id')}` ({info.get('digest')})")
+sections.append(block(*provenance))
+
+teardown = doc.get("teardown", {})
+sections.append(block(
+    "## Teardown", "",
+    f"- performed: {teardown.get('performed')}",
+    f"- preserved volumes: {teardown.get('preserved_volumes')}",
+    f"- down clean: {teardown.get('down_clean')}",
+))
+
+text = "\n\n".join("\n".join(section) for section in sections if section) + "\n"
+with open(sys.argv[2], "w", encoding="utf-8") as handle:
+    handle.write(text)
+PY
+}
+
 finalize_artifact() {
   if (( ARTIFACT_FINALIZED == 1 )); then
     return 0
   fi
   ARTIFACT_FINALIZED=1
   [[ -n "$OUT_DIR" ]] || return 0
-  python3 - "$STATE_FILE" "$OUT_DIR/run.json" "$OUT_DIR/run.md" <<'PY'
+  python3 - "$STATE_FILE" "$OUT_DIR/run.json" <<'PY'
 import json
 import sys
 
@@ -406,189 +624,8 @@ doc["scope"] = {
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump(doc, handle, indent=2, sort_keys=True)
     handle.write("\n")
-
-legs = doc.get("legs", {})
-
-
-def row(label, value):
-    return f"| {label} | {value} |"
-
-
-lines = []
-lines.append("# C2b/B2 integrated journey")
-lines.append("")
-lines.append(f"- outcome: **{doc.get('outcome')}**")
-lines.append(f"- failing step: `{doc.get('failing_step')}`")
-lines.append(f"- started: {doc.get('started_at')}")
-lines.append(f"- finished: {doc.get('finished_at')}")
-source = doc.get("source", {})
-lines.append(f"- source commit: `{source.get('commit')}` (dirty: {source.get('dirty')})")
-if source.get("dirty_digest"):
-    lines.append(f"- dirty digest: `{source.get('dirty_digest')}`")
-inputs = doc.get("inputs", {})
-lines.append(f"- compose digest: `{inputs.get('compose_digest')}`")
-lines.append(f"- .env digest: `{inputs.get('env_digest')}`")
-lines.append(f"- edge port: {inputs.get('edge_port')}")
-lines.append(
-    f"- journey project: `{inputs.get('journey_project')}` "
-    f"(default `{inputs.get('journey_project_default')}`, "
-    f"explicit override: {inputs.get('journey_project_explicit')})"
-)
-if doc.get("existing_volume_override"):
-    lines.append("- existing Postgres volume reuse: explicitly allowed")
-if doc.get("existing_volume_reused"):
-    lines.append("- existing Postgres volume: journey's own default project, reused")
-build_info = doc.get("build")
-if isinstance(build_info, dict):
-    suffix = f", {build_info.get('seconds')}s" if build_info.get("seconds") else ""
-    lines.append(
-        f"- images: {build_info.get('mode')} "
-        f"({build_info.get('services')} build services{suffix})"
-    )
-backup = doc.get("profile_pat_backup")
-if backup:
-    lines.append(f"- profile PAT backup: taken={backup.get('taken')} digest={backup.get('digest')}")
-reconcile = doc.get("profile_pat_reconcile")
-if reconcile:
-    lines.append(
-        f"- profile PAT reconcile: changed={reconcile.get('changed')} "
-        f"restored={reconcile.get('restored')} removed={reconcile.get('removed')} "
-        f"unchanged={reconcile.get('unchanged')} digest={reconcile.get('digest')}"
-    )
-if doc.get("stopped_after"):
-    lines.append(f"- stopped after: {doc.get('stopped_after')}")
-if doc.get("scoped_pat_present") is not None:
-    lines.append(f"- project-scoped PAT present: {doc.get('scoped_pat_present')}")
-posture = doc.get("posture", {})
-lines.append(
-    f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}` "
-    f"(source: {posture.get('source')})"
-)
-reserve_line = f"- application-plane reserve: {doc.get('reserve_mb')} MiB"
-if doc.get("reserve_mb_override") is not None:
-    reserve_line += f" (override; default {doc.get('reserve_mb_default')} MiB; reason: {doc.get('reserve_override_reason')})"
-lines.append(reserve_line)
-project = doc.get("project", {})
-lines.append(
-    f"- project pre-existing: {project.get('pre_existing')}; "
-    f"started by this run: {doc.get('teardown', {}).get('started_by_run')}"
-)
-lines.append("")
-
-scope = doc.get("scope", {})
-lines.append("## Scope")
-lines.append("")
-lines.append(scope.get("statement", ""))
-lines.append("")
-lines.append("Establishes:")
-for item in scope.get("establishes", []):
-    lines.append(f"- {item}")
-lines.append("")
-lines.append("Does not establish:")
-for item in scope.get("does_not_establish", []):
-    lines.append(f"- {item}")
-lines.append("")
-
-lines.append("## Memory timeline")
-lines.append("")
-lines.append("| chunk | MemAvailable (kB) | services RSS (bytes) |")
-lines.append("|---|---|---|")
-for chunk in doc.get("chunks", []):
-    rss = chunk.get("services_rss_bytes", {})
-    rss_text = ", ".join(f"{k}={v}" for k, v in sorted(rss.items())) or "n/a"
-    lines.append(f"| {chunk.get('name')} | {chunk.get('mem_available_kb')} | {rss_text} |")
-tei = doc.get("tei", {})
-lines.append("")
-lines.append(
-    f"- TEI peak: {tei.get('peak_bytes')} bytes (cap {tei.get('cap_bytes')}), "
-    f"embed status {tei.get('embed_status')}, reserve held: {tei.get('reserve_held')}"
-)
-reserve_block = doc.get("reserve_blocked")
-if reserve_block:
-    lines.append(
-        f"- reserve block: MemAvailable {reserve_block.get('mem_available_kb')} kB "
-        f"vs reserve {reserve_block.get('reserve_kb')} kB "
-        f"(shortfall {reserve_block.get('shortfall_bytes')} bytes)"
-    )
-lines.append("")
-
-lines.append("## Legs")
-lines.append("")
-lines.append("| leg | observed |")
-lines.append("|---|---|")
-write = legs.get("write", {})
-lines.append(row("write status", write.get("status")))
-lines.append(row("write memory_id", f"`{write.get('memory_id')}`"))
-lines.append(row("write org/agent", f"`{write.get('org_id')}` / `{write.get('agent_id')}`"))
-lines.append(row("write content_tokens", write.get("content_tokens")))
-lines.append(row("write is_duplicate", write.get("is_duplicate")))
-lines.append(row("write no-token", write.get("negative_no_token_status")))
-search = legs.get("search", {})
-semantic = search.get("semantic", {})
-exact = search.get("exact", {})
-written_id = write.get("memory_id")
-lines.append(row(
-    "search paraphrase",
-    f"status={semantic.get('status')} id={semantic.get('memory_id')} "
-    f"match={str(semantic.get('memory_id')) == str(written_id)} "
-    f"rank={semantic.get('rank')} similarity={semantic.get('similarity')}",
-))
-lines.append(row(
-    "search exact content",
-    f"status={exact.get('status')} id={exact.get('memory_id')} "
-    f"rank={exact.get('rank')} similarity={exact.get('similarity')}",
-))
-lines.append(row("search org-mismatch", f"{search.get('negative_org_status')} ({search.get('negative_org_code')})"))
-lines.append(row("search own-org control", f"{search.get('control_status')} found={search.get('control_found')}"))
-observed = doc.get("search_observed")
-if observed:
-    lines.append(row("search failure observation", f"`{json.dumps(observed)}`"))
-chat = legs.get("chat", {})
-lines.append(row("chat status", chat.get("status")))
-lines.append(row("chat request_id", f"`{chat.get('request_id')}`"))
-lines.append(row("chat echo matches", chat.get("echo_matches")))
-lines.append(row("chat fallback / memories / tokens", f"{chat.get('fallback')} / {chat.get('memories_injected')} / {chat.get('context_tokens')}"))
-lines.append(row("chat attempts", chat.get("attempts")))
-evidence = chat.get("evidence", {})
-lines.append(row("evidence found", evidence.get("found")))
-lines.append(row("evidence run_id / final_rank", f"`{evidence.get('run_id')}` / {evidence.get('final_rank')}"))
-lines.append(row("evidence exclusion / similarity", f"{evidence.get('exclusion')} / {evidence.get('similarity')}"))
-lines.append(row(
-    "chat skip-memory",
-    f"{chat.get('negative_skip_status')} "
-    f"context_headers={chat.get('negative_skip_has_context_headers')} "
-    f"candidates={chat.get('negative_skip_candidates')} "
-    f"evidence_run={chat.get('negative_skip_evidence_run_found')}",
-))
-console = legs.get("console", {})
-lines.append(row("console login", console.get("login_status")))
-lines.append(row("console detail", f"{console.get('detail_status')} id={console.get('detail_id_matches')} agent={console.get('detail_agent_matches')} tombstoned={console.get('tombstoned')}"))
-lines.append(row("console no-cookie / random", f"{console.get('negative_no_cookie_status')} / {console.get('negative_random_status')}"))
-lines.append(row("cross-tenant strength", console.get("cross_tenant_strength")))
-lines.append(row("console second org available", console.get("second_org_available")))
-lines.append("")
-
-lines.append("## Provenance")
-lines.append("")
-lines.append(f"- org_id / agent_id: `{doc.get('ids', {}).get('org_id')}` / `{doc.get('ids', {}).get('agent_id')}`")
-lines.append(f"- organizations in profile: {doc.get('ids', {}).get('org_count')}")
-lines.append(f"- marker digest (content not stored): `{doc.get('marker_digest')}`")
-images = doc.get("images", {})
-if images:
-    lines.append("- images:")
-    for name, info in sorted(images.items()):
-        lines.append(f"  - `{name}`: `{info.get('id')}` ({info.get('digest')})")
-teardown = doc.get("teardown", {})
-lines.append("")
-lines.append("## Teardown")
-lines.append("")
-lines.append(f"- performed: {teardown.get('performed')}")
-lines.append(f"- preserved volumes: {teardown.get('preserved_volumes')}")
-lines.append(f"- down clean: {teardown.get('down_clean')}")
-lines.append("")
-with open(sys.argv[3], "w", encoding="utf-8") as handle:
-    handle.write("\n".join(lines) + "\n")
 PY
+  render_run_md "$OUT_DIR/run.json" "$OUT_DIR/run.md"
 }
 
 finish() {
@@ -1278,6 +1315,18 @@ http_get() {
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
+# `render <evidence-dir>` re-renders run.md from the recorded run.json and
+# exits. It never starts the stack, creates an artifact, or writes run.json.
+if [[ -n "${RENDER_DIR:-}" ]]; then
+  if [[ ! -f "$RENDER_DIR/run.json" ]]; then
+    printf 'render: missing %s/run.json\n' "$RENDER_DIR" >&2
+    exit 2
+  fi
+  render_run_md "$RENDER_DIR/run.json" "$RENDER_DIR/run.md"
+  printf 'rendered %s/run.md from %s/run.json\n' "$RENDER_DIR" "$RENDER_DIR"
+  exit 0
+fi
+
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ibex-b2-journey.XXXXXX")"
 STATE_FILE="$TMP_DIR/state.json"
 LOG_FILE="$TMP_DIR/journey.log"
