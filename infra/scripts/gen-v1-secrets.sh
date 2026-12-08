@@ -166,6 +166,26 @@ for dir in "$SECRETS_DIR" "$CERTS_DIR" "$bootstrap_candidate"; do
   fi
 done
 
+# A bootstrap override that is, or lies inside, the secrets or certs directory
+# puts the one-time PAT inside a directory this script writes and tightens. In
+# SECRETS_DIR the final step sets every file to 0444 (world-readable so uid 10001
+# can read the container copies) and the directory to 0700, so the credential
+# would be exposed by the sweep, and an override equal to SECRETS_DIR would
+# collide with it outright; CERTS_DIR is the TLS key directory gen-v1-tls.sh
+# tightens in the same run. Refused before anything is created, like the loop
+# above.
+secrets_real="$(resolve_path "$SECRETS_DIR")"
+certs_real="$(resolve_path "$CERTS_DIR")"
+if [[ -n "$bootstrap_candidate" ]]; then
+  bootstrap_real="$(resolve_path "$bootstrap_candidate")"
+  for swept in "$secrets_real" "$certs_real"; do
+    if [[ "$bootstrap_real" == "$swept" || "$bootstrap_real" == "${swept%/}"/* ]]; then
+      echo "gen-v1-secrets.sh: refusing unsafe directory override: $bootstrap_candidate resolves to $bootstrap_real, which is, or lies inside, $swept, a directory this script writes and tightens; nothing was created or modified" >&2
+      exit 1
+    fi
+  done
+fi
+
 # Resolve the bootstrap directory now, before anything else is written. A
 # refusal here leaves .env and every secret untouched: the loop above has already
 # refused every path whose preparation could be destructive, and the resolver

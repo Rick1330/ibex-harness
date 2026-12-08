@@ -190,13 +190,16 @@ private directory instead of writing into, and potentially replacing, the creden
 `infra/scripts/lib/v1-bootstrap-dir.sh` is the only resolver: it applies Compose's precedence (process environment, then
 the selected profile env file, then `./bootstrap`). An explicit override is strictly validated: a non-canonical,
 symlinked, foreign-owned or wrongly permissioned directory is refused without being touched, and a new one is created
-`0700` only after the parent that already exists passes. The profile default keeps the previous behaviour — it is
+`0700` only after the parent that already exists is confirmed present; the resolver does not inspect that parent's mode,
+and it never creates or chmods an ancestor. The profile default keeps the previous behaviour — it is
 created when absent and tightened to `0700` — so a checkout reached through a symlinked ancestor is not refused; its
 own leaf may not be a symlink, because `chmod` would follow it, so a link there is refused before anything is created
 or tightened.
-`dev-tool.sh` renders the bind source and blocks `up`/`run` unless the provider agrees with the resolved value; the
-render is always performed with the resolved value passed explicitly, including the profile default, so inspection,
-start and PAT read agree for any combination. `down` and `stop` select a relaxed teardown path in code, and when the
+`dev-tool.sh` resolves the directory without creating it, renders the bind source, and blocks `up`/`run` unless the
+provider agrees with the resolved value; the directory is created only after the render agrees. The render is always
+performed with the resolved value passed explicitly, including the profile default, so inspection, start and PAT read
+agree for any combination. `gen-v1-secrets.sh` refuses a bootstrap override that is, or lies inside, the secrets or
+certs directory it writes and tightens. `down` and `stop` select a relaxed teardown path in code, and when the
 effective value would not parse as a mount source they omit it (supplying an empty interpolation value after the profile
 env file when that file carries the unusable value) so Compose uses the profile default mount spec; the project is still
 stopped by its fixed name `ibex-v1-single-node`, and the omission, reason and value used are logged. No environment

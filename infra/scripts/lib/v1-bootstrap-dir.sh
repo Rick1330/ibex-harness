@@ -221,7 +221,7 @@ v1_bootstrap_dir_prepare_default() {
 # component, that lies strictly inside a root this user owns, outside the
 # profile's own bootstrap directory, and is neither '/' nor HOME.
 v1_bootstrap_dir_canonical_override() {
-  local path="$1" origin="$2" requested="$1" home profile canonical root permitted=0
+  local path="$1" origin="$2" requested="$1" home profile profile_real canonical root permitted=0
   local -a roots=()
 
   # HOME may be unset: a unit can configure only XDG_STATE_HOME or TMPDIR. The
@@ -277,8 +277,14 @@ v1_bootstrap_dir_canonical_override() {
     return 1
   fi
   profile="$(v1_bootstrap_dir_profile_default)"
+  # The default keeps whatever form the checkout was reached by, which may be a
+  # symlinked ancestor, while an override is canonical. Comparing the two
+  # textually missed an override that names the default's real path, so only the
+  # comparison target is canonicalised: the default itself is still returned and
+  # rendered in its original form.
+  profile_real="$(realpath -m -- "$profile" 2>/dev/null)" || profile_real="$profile"
   case "$canonical/" in
-    "${profile%/}/"*)
+    "${profile_real%/}/"*)
       v1_bootstrap_dir_reject "it must not be, or lie inside, the profile bootstrap directory $profile, which belongs to the ordinary profile" "$canonical" "$origin"
       return 1
       ;;
@@ -328,22 +334,51 @@ v1_bootstrap_dir_create_override() {
   return 0
 }
 
+# v1_bootstrap_dir_read_effective runs v1_bootstrap_dir_effective_vars and turns
+# an unreadable env file into one refusal, so every caller reports the same
+# reason instead of mistaking a failed read for "not configured".
+v1_bootstrap_dir_read_effective() {
+  v1_bootstrap_dir_effective_vars && return 0
+  printf 'cannot read IBEX_V1_BOOTSTRAP_DIR from %s; refusing to choose a bootstrap directory\n' "$V1_BOOTSTRAP_ENV_FILE" >&2
+  return 1
+}
+
+# v1_bootstrap_dir_plan prints the directory v1_bootstrap_dir_resolve would use,
+# after every validation and before anything is created, tightened or refused for
+# its absence. A caller that must not mutate the filesystem yet (dev-tool proves
+# the provider renders the same source first) plans, proves, then materialises.
+v1_bootstrap_dir_plan() {
+  local canonical=""
+  v1_bootstrap_dir_read_effective || return 1
+  if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
+    printf '%s\n' "$V1_BOOTSTRAP_DIR_VALUE"
+    return 0
+  fi
+  canonical="$(v1_bootstrap_dir_canonical_override "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
+  v1_bootstrap_dir_stat_dir "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
+  printf '%s\n' "$canonical"
+}
+
+# v1_bootstrap_dir_materialize PATH creates or tightens the planned directory and
+# prints it. The checks are not repeated: v1_bootstrap_dir_plan already refused
+# every unusable value, so this only applies the preparation the plan named.
+v1_bootstrap_dir_materialize() {
+  local planned="$1"
+  v1_bootstrap_dir_read_effective || return 1
+  if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
+    v1_bootstrap_dir_prepare_default "$planned" "$V1_BOOTSTRAP_DIR_ORIGIN"
+    return
+  fi
+  v1_bootstrap_dir_create_override "$planned" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
+  printf '%s\n' "$planned"
+}
+
 # v1_bootstrap_dir_resolve prints the resolved directory and prepares it. The
 # profile default keeps the legacy create-and-tighten behaviour; an explicit
 # override is strictly validated and refused rather than repaired, so a start may
 # refuse an operator-supplied path.
 v1_bootstrap_dir_resolve() {
-  local canonical=""
-  if ! v1_bootstrap_dir_effective_vars; then
-    printf 'cannot read IBEX_V1_BOOTSTRAP_DIR from %s; refusing to choose a bootstrap directory\n' "$V1_BOOTSTRAP_ENV_FILE" >&2
-    return 1
-  fi
-  if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
-    v1_bootstrap_dir_prepare_default "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN"
-    return
-  fi
-  canonical="$(v1_bootstrap_dir_canonical_override "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN")" || return 1
-  v1_bootstrap_dir_stat_dir "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
-  v1_bootstrap_dir_create_override "$canonical" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
-  printf '%s\n' "$canonical"
+  local planned
+  planned="$(v1_bootstrap_dir_plan)" || return 1
+  v1_bootstrap_dir_materialize "$planned"
 }

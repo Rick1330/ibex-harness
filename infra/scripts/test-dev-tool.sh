@@ -407,6 +407,36 @@ else
   fail "default symlink: rendered '${rendered:-}', expected $DEFAULT_DIR"
 fi
 
+# The default keeps the form the checkout was reached by, which may be a symlinked
+# ancestor, while an override is canonical. The exclusion comparison therefore has
+# to canonicalise its target: an override that names the same profile directory by
+# its real path is inside it even though the two strings differ. Before that fix
+# the real path passed every other check (it is under HOME and canonical) and the
+# directory was created.
+new_case default-symlink-canonical-exclusion
+mv "$FAKE/repo" "$FAKE/home/real-checkout"
+ln -s "$FAKE/home/real-checkout" "$FAKE/home/checkout"
+DEV_TOOL_PATH="$FAKE/home/checkout/infra/scripts/dev-tool.sh"
+DEFAULT_DIR="$FAKE/home/checkout/infra/compose/v1-single-node/bootstrap"
+canonical_profile_dir="$FAKE/home/real-checkout/infra/compose/v1-single-node/bootstrap"
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
+  pass 'default symlink: the profile default keeps the symlinked form'
+else
+  fail "default symlink: resolved '${dir:-}', expected $DEFAULT_DIR"
+fi
+before="$(snapshot_state)"
+output="$(IBEX_V1_BOOTSTRAP_DIR="$canonical_profile_dir/private" dev_tool v1 bootstrap-dir 2>&1)" && rc=0 || rc=$?
+after="$(snapshot_state)"
+if (( rc == 0 )); then
+  fail 'default symlink canonical exclusion: an override naming the profile directory by its real path was accepted'
+elif [[ "$output" != *'lie inside, the profile bootstrap directory'* ]]; then
+  fail "default symlink canonical exclusion: the refusal does not name the profile directory: $output"
+elif [[ -e "$canonical_profile_dir/private" || "$before" != "$after" ]]; then
+  fail 'default symlink canonical exclusion: the case tree changed'
+else
+  pass 'default symlink canonical exclusion: an override inside the profile directory is refused by its real path'
+fi
+
 new_case default-existing-mode
 mkdir -p "$DEFAULT_DIR"
 chmod 0755 "$DEFAULT_DIR"
@@ -742,6 +772,42 @@ else
     pass 'generator order: the safety loop refuses before the default bootstrap leaf is created'
   fi
 
+  # A bootstrap override that is, or lies inside, the secrets or certs directory
+  # would put the one-time PAT inside the generator's own 0444 sweep (and an equal
+  # value would collide with the directory outright), so it is refused before
+  # anything is created. The suffixes are resolved inside the case because
+  # new_case chooses $FAKE.
+  generator_sweep_case() {
+    local name="$1" bootstrap_suffix="$2" secrets_suffix="$3" certs_suffix="$4" needle="$5"
+    new_case "$name"
+    write_fake_generator
+    local bootstrap_value="$FAKE/tmp/$bootstrap_suffix" secrets_value="$FAKE/tmp/$secrets_suffix" certs_value="$FAKE/tmp/$certs_suffix"
+    local before after output rc
+    before="$(snapshot_state)"
+    output="$(env -u IBEX_V1_BOOTSTRAP_DIR "PATH=$FAKE/bin:$PATH" "HOME=$FAKE/home" \
+      "XDG_STATE_HOME=$FAKE/state" "XDG_RUNTIME_DIR=$FAKE/run" "TMPDIR=$FAKE/tmp" \
+      "IBEX_V1_ENV_FILE=$FAKE/repo/infra/compose/v1-single-node/.env" \
+      "IBEX_V1_BOOTSTRAP_DIR=$bootstrap_value" \
+      "IBEX_V1_SECRETS_DIR=$secrets_value" \
+      "IBEX_V1_CERTS_DIR=$certs_value" \
+      "IBEX_V1_PGBACKREST_CONF=$FAKE/tmp/gen-pgbackrest.conf" \
+      bash "$FAKE/repo/infra/scripts/gen-v1-secrets.sh" 2>&1)" && rc=0 || rc=$?
+    after="$(snapshot_state)"
+    if (( rc == 0 )); then
+      fail "generator sweep ($name): the bootstrap override was accepted"
+    elif [[ "$output" != *'refusing unsafe directory override'* || "$output" != *"$needle"* ]]; then
+      fail "generator sweep ($name): the refusal does not name the swept directory: $output"
+    elif [[ -e "$bootstrap_value" || "$before" != "$after" ]]; then
+      fail "generator sweep ($name): the case tree changed"
+    else
+      pass "generator sweep ($name): refused before anything was created"
+    fi
+  }
+  generator_sweep_case gen-bootstrap-in-secrets gen-secrets/nested gen-secrets gen-certs gen-secrets
+  generator_sweep_case gen-bootstrap-equals-secrets gen-secrets gen-secrets gen-certs gen-secrets
+  generator_sweep_case gen-bootstrap-in-certs gen-certs/nested gen-secrets gen-certs gen-certs
+  generator_sweep_case gen-bootstrap-equals-certs gen-certs gen-secrets gen-certs gen-certs
+
   # --force rewrites .env from the template. An env-file-only private bootstrap
   # directory is the isolation a second consumer set up, so it must survive that
   # rewrite: the private directory already exists, and losing the key would send
@@ -889,6 +955,11 @@ else
 fi
 
 # --- a wrong render blocks the start ---------------------------------------
+#
+# The render is checked before the directory is created. An absent override that
+# every other check accepts therefore stays absent when the render disagrees; the
+# previous order resolved and created it first, so the mismatch was reported only
+# after a directory existed.
 
 new_case wrong-render
 if ! dev_tool v1 bootstrap-dir >/dev/null; then
@@ -909,6 +980,37 @@ if [[ ! -e "$FAKE/tmp/somewhere-else" ]]; then
   pass 'wrong render: the directory the render named was not created'
 else
   fail 'wrong render: the directory the render named was created'
+fi
+wrong_render_override="$FAKE/tmp/planned-boot"
+if [[ -e "$wrong_render_override" ]]; then
+  fail 'wrong render: the override directory existed before the case ran'
+fi
+: >"$FAKE/argv.log"
+if output="$(IBEX_V1_BOOTSTRAP_DIR="$wrong_render_override" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+  fail 'wrong render: v1 up accepted an override the render disagreed with'
+elif [[ "$output" != *"refusing to start"* ]]; then
+  fail "wrong render: the absent-override refusal message is missing: $output"
+elif [[ -e "$wrong_render_override" ]]; then
+  fail 'wrong render: the override directory was created before the render check'
+elif grep -q ' up -d' "$FAKE/argv.log"; then
+  fail 'wrong render: the provider still received the up command for the absent override'
+else
+  pass 'wrong render: an absent override is not created when the render disagrees'
+fi
+
+# The check gates creation, it does not replace it: when the render agrees the
+# planned override is still created 0700 and handed to the provider.
+new_case matching-render
+render_override="$FAKE/tmp/render-ok"
+: >"$FAKE/argv.log"
+if IBEX_V1_BOOTSTRAP_DIR="$render_override" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
+  if expect_mode "$render_override" && log_line_matches "docker-env IBEX_V1_BOOTSTRAP_DIR=$render_override"; then
+    pass 'matching render: up creates the planned override 0700 and passes it to the provider'
+  else
+    fail "matching render: the override is not 0700 or was not forwarded ($("$REAL_STAT" -c %a -- "$render_override" 2>/dev/null || echo absent))"
+  fi
+else
+  fail 'matching render: v1 up refused a render that matched'
 fi
 
 # --- the environment cannot select relaxed mode ---------------------------
@@ -1073,7 +1175,11 @@ fi
 # --- live provider (real Compose render, when one is installed) -------------
 
 new_case live-provider
-rm -f "$FAKE/bin/docker" "$FAKE/bin/sudo" "$FAKE/bin/podman"
+# The real provider must be reachable, so its fake is removed. The fake `sudo`
+# deliberately stays on PATH: removing it would expose the host's real sudo to
+# podman_engine's rootless probe on a Podman-only host, and this suite never
+# invokes real sudo. The assertions at the end of this block prove it.
+rm -f "$FAKE/bin/docker" "$FAKE/bin/podman"
 LIVE_PROVIDER=""
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   LIVE_PROVIDER=docker
@@ -1147,6 +1253,19 @@ YAML
     pass "live provider ($LIVE_PROVIDER): a disagreeing real render blocks up"
   else
     fail "live provider ($LIVE_PROVIDER): unexpected failure: $output"
+  fi
+  # The fake sudo stayed on PATH, so any `sudo` dev-tool could resolve is the
+  # recorder, never the host binary: the host sudo is unreachable by construction.
+  # Its log then proves no provider command was launched through it.
+  if [[ "$(PATH="$FAKE/bin:$PATH" command -v sudo)" == "$FAKE/bin/sudo" ]]; then
+    pass "live provider ($LIVE_PROVIDER): the fake sudo shadows the host sudo"
+  else
+    fail "live provider ($LIVE_PROVIDER): sudo resolves to $(PATH="$FAKE/bin:$PATH" command -v sudo), not the fake"
+  fi
+  if [[ -f "$FAKE/argv.log" ]] && grep -Eq '^sudo .*(up -d|down|stop|compose)' "$FAKE/argv.log"; then
+    fail "live provider ($LIVE_PROVIDER): a sudo invocation carried a provider command: $(grep '^sudo ' "$FAKE/argv.log")"
+  else
+    pass "live provider ($LIVE_PROVIDER): no provider command was invoked through sudo"
   fi
 fi
 

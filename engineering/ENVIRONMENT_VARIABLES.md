@@ -1000,17 +1000,28 @@ and modifies nothing, and says so:
 - absolute and canonical (`realpath -m` equals the path), ASCII only under `LC_ALL=C`;
 - no `..`, `//`, spaces, `:`, `,`, and no symlinked path component;
 - strictly inside `$HOME`, `$XDG_STATE_HOME`, `$XDG_RUNTIME_DIR` or `$TMPDIR`;
-- not `/`, not `$HOME`, and neither the profile bootstrap directory nor anything inside it;
+- not `/`, not `$HOME`, and neither the profile bootstrap directory nor anything inside it. Both sides of that
+  comparison are canonicalised, so a checkout reached through a symlinked ancestor cannot hide the profile directory
+  behind its link form;
 - if it already exists it must be a directory owned by the effective user with mode `0700`. A wrong owner or mode is
   refused, never repaired with `chown`/`chmod`.
 
-Only after every check passes is an override directory created with `mkdir -m 0700`, which creates the leaf only: its
-parent must already exist, and no ancestor is created or chmodded, so an ancestor the caller's umask made group- or
-world-writable cannot end up holding the credential directory.
+`gen-v1-secrets.sh` additionally refuses a bootstrap override that is, or lies inside, `IBEX_V1_SECRETS_DIR` or
+`IBEX_V1_CERTS_DIR`. The first is swept at the end of the run — every file set to `0444` so uid 10001 can read the
+container copies — so a PAT written there would be exposed by the generator's own permission pass; the second is the TLS
+key directory the same run writes and tightens.
 
-Before any `up` or `run`, dev-tool renders the bootstrap bind source through the selected provider and store and blocks
-the command unless it equals the resolved value; only that one path is read out of the render, never the expanded
-configuration. The render is always performed with the resolved value passed explicitly, including the profile default,
+Only after every check passes is an override directory created with `mkdir -m 0700`, which creates the leaf only: its
+parent must already exist, and no ancestor is created or chmodded. The mode of an existing parent is **not** inspected,
+so a parent that is already group- or world-writable is accepted. What is guaranteed is narrower than "no permissive
+ancestor can hold the directory": this code never creates an ancestor with the caller's umask, never chmods one, and
+creates the leaf itself as `0700`.
+
+Before any `up` or `run`, dev-tool resolves and validates the directory without creating it, renders the bootstrap bind
+source through the selected provider and store, and blocks the command unless it equals the resolved value; the
+directory is created only once the render agrees, so a provider that would mount another source refuses with nothing
+created. Only that one path is read out of the render, never the expanded configuration. The render is always performed
+with the resolved value passed explicitly, including the profile default,
 so inspection (`bootstrap-bind-source`), a start and the PAT read cannot disagree for any combination of process value
 and env-file value. `down` and `stop` never validate, but they cannot forward an unusable value either: Compose parses
 the mount spec for teardown too, so `relative/dir` fails as an undefined volume and `a:b:c:d` fails with too many colons.
