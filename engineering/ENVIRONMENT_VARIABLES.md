@@ -1021,6 +1021,9 @@ For every command, dev-tool plans and validates the directory without creating i
 renders the bootstrap bind source through the selected provider and store, and blocks the command unless it equals the
 resolved value. The directory is created only once the render agrees, so a provider that would mount another source
 refuses with nothing created, and the `build` a start runs first cannot create or tighten it ahead of that check.
+A PAT read is plan-only: `bootstrap-pat` (and the smoke's internal read) resolves the same directory but creates and
+chmods nothing, so an absent credential returns the existing missing-PAT result; only `up`/`run` after their render
+proof and `gen-v1-secrets.sh` create the directory.
 Only that one path is read out of the render, never the expanded configuration. The render is always performed
 with the resolved value passed explicitly, including the profile default,
 so inspection (`bootstrap-bind-source`), a start and the PAT read cannot disagree for any combination of process value

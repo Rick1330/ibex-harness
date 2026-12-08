@@ -295,8 +295,8 @@ v1_bootstrap_materialize() {
 # strict plans the directory through the shared library, which validates an
 # operator override and refuses an unusable one: a command may refuse, and none
 # creates anything here. `up` and `run` use v1_bootstrap_prepare_start, which
-# plans the same way, and materialise only after their render check; the PAT
-# reader and the secret generator resolve (and so create) for themselves.
+# plans the same way, and materialise only after their render check; the secret
+# generator resolves and creates for itself, and the PAT reader only plans.
 # relaxed is for teardown only. `down` and `stop` must target the project they
 # started, so they pass the effective value through without validating it and say
 # so.
@@ -314,8 +314,10 @@ v1_bootstrap_prepare() {
   case "$mode" in
     strict)
       # Plan only: refuse an unusable value without creating or chmod-ing
-      # anything. A start materialises after its render check; the PAT reader and
-      # the secret generator resolve, and so create, for themselves.
+      # anything. A start materialises after its render check; the secret
+      # generator resolves and creates for itself; the PAT reader only plans, so
+      # an absent credential returns its missing result without preparing a
+      # directory.
       V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_plan)" || return 1
       return 0
       ;;
@@ -558,7 +560,9 @@ v1_bootstrap_pat_read() {
   local path mode
   local -a engine
   if [[ -z "$dir" ]]; then
-    if ! dir="$(v1_bootstrap_dir_resolve)"; then
+    # A read plans only: an absent credential returns the missing-file result
+    # without creating or chmod-ing the directory the reader would look in.
+    if ! dir="$(v1_bootstrap_dir_plan)"; then
       echo 'cannot read the bootstrap PAT: the bootstrap directory did not resolve' >&2
       return 1
     fi
@@ -591,7 +595,9 @@ v1_bootstrap_pat_read() {
 
 v1_bootstrap_pat() {
   local pat rc dir
-  if ! dir="$(v1_bootstrap_dir_resolve)"; then
+  # Reading is plan-only: a missing PAT is reported, never manufactured, so this
+  # command creates and chmods nothing.
+  if ! dir="$(v1_bootstrap_dir_plan)"; then
     echo 'cannot read the bootstrap PAT: the bootstrap directory did not resolve' >&2
     return 1
   fi
