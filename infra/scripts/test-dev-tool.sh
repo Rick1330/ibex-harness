@@ -729,15 +729,34 @@ elif ! grep -Eq '^bootstrap\.pat\|file\|[0-7]{4}\|[0-9]+\|[0-9]+\|[0-9]+\|UNREAD
 else
   pass 'credential fingerprint: an unreadable bootstrap.pat is reported as UNREADABLE (metadata compared) with owner, size and mtime'
 fi
-unreadable_again="$(run_unreadable_fingerprint)" || true
-if [[ "$unreadable_before" == "$unreadable_again" ]]; then
+unreadable_again_rc=0
+unreadable_again="$(run_unreadable_fingerprint)" || unreadable_again_rc=$?
+if (( unreadable_again_rc != 0 )); then
+  fail 'credential fingerprint: could not re-read the untouched unreadable credential'
+elif [[ -z "$unreadable_again" ]]; then
+  fail 'credential fingerprint: the untouched unreadable credential produced an empty fingerprint'
+elif [[ "$unreadable_before" == "$unreadable_again" ]]; then
   pass 'credential fingerprint: an untouched unreadable credential compares equal'
 else
   fail "credential fingerprint: two reads of the same unreadable credential differ: $unreadable_before vs $unreadable_again"
 fi
-chmod 0400 "$unreadable_probe/bootstrap.pat"
-unreadable_changed="$(run_unreadable_fingerprint)" || true
-if [[ "$unreadable_before" != "$unreadable_changed" ]]; then
+# 0200 is write-only: the owner cannot read it, so the fingerprint program takes
+# the UNREADABLE (metadata compared) path. 0400 is wrong here -- on a non-root run
+# the owner *can* read it, run_unreadable_fingerprint then returns 1 with no
+# output, and a `|| true` plus a comparison against the empty string reported a
+# metadata change that had never been observed. The capture must now succeed and
+# be non-empty, and the result must carry the UNREADABLE marker, before the two
+# readings are compared.
+chmod 0200 "$unreadable_probe/bootstrap.pat"
+unreadable_changed_rc=0
+unreadable_changed="$(run_unreadable_fingerprint)" || unreadable_changed_rc=$?
+if (( unreadable_changed_rc != 0 )); then
+  fail 'credential fingerprint: could not fingerprint the mode-changed unreadable credential'
+elif [[ -z "$unreadable_changed" ]]; then
+  fail 'credential fingerprint: the mode-changed unreadable credential produced an empty fingerprint'
+elif ! grep -Eq '^bootstrap\.pat\|file\|[0-7]{4}\|[0-9]+\|[0-9]+\|[0-9]+\|UNREADABLE \(metadata compared\)$' <<<"$unreadable_changed"; then
+  fail "credential fingerprint: the mode-changed fixture was readable, so the metadata-compared path was not exercised: $unreadable_changed"
+elif [[ "$unreadable_before" != "$unreadable_changed" ]]; then
   pass 'credential fingerprint: a metadata change to an unreadable credential is detected without reading content'
 else
   fail 'credential fingerprint: a mode change to an unreadable credential was not detected'
@@ -1173,6 +1192,45 @@ elif [[ "$output" != *'no spaces'* ]]; then
   fail "env file trailing space: the refusal does not say the space is the problem: $output"
 else
   pass 'env file trailing space: the trailing space is preserved and named, not trimmed'
+fi
+
+# A render-only command forwards the resolved value through a command
+# substitution, which strips trailing newlines. Before the guard, a value ending
+# in a newline reached the provider as the shorter path and `bootstrap-bind-source`
+# printed that shorter path as if it were the decision: the value was silently
+# changed between the resolver and the provider. No usable value can carry a
+# newline (the override and env-file checks refuse one), so the render-only path
+# refuses it and names it. The provider must not be invoked at all, directly or
+# after the `sudo -n env` insertion.
+new_case render-only-trailing-newline
+newline_value="$FAKE/tmp/private"$'\n'
+quoted_newline="$(printf '%q' "$newline_value")"
+IBEX_V1_BOOTSTRAP_DIR="$newline_value"
+: >"$FAKE/argv.log"
+if output="$(dev_tool v1 bootstrap-bind-source 2>&1)"; then
+  fail 'render-only trailing newline (direct): a value ending in a newline was rendered instead of refused'
+elif [[ "$output" != *"$quoted_newline"* ]]; then
+  fail "render-only trailing newline (direct): the refusal does not name the value with its newline: $output"
+elif [[ "$output" != *'newline'* ]]; then
+  fail "render-only trailing newline (direct): the refusal does not say a newline is why: $output"
+elif [[ -s "$FAKE/argv.log" ]]; then
+  fail "render-only trailing newline (direct): the provider was invoked with a value that could not be forwarded unchanged: $(cat "$FAKE/argv.log")"
+else
+  pass 'render-only trailing newline (direct): the value is refused before the provider is invoked, and the refusal names the newline it carries'
+fi
+IBEX_PODMAN_SUDO=1
+PROVIDER=podman
+: >"$FAKE/argv.log"
+if output="$(dev_tool v1 bootstrap-bind-source 2>&1)"; then
+  fail 'render-only trailing newline (rootful): a value ending in a newline was rendered instead of refused'
+elif [[ "$output" != *"$quoted_newline"* ]]; then
+  fail "render-only trailing newline (rootful): the refusal does not name the value with its newline: $output"
+elif [[ "$output" != *'newline'* ]]; then
+  fail "render-only trailing newline (rootful): the refusal does not say a newline is why: $output"
+elif [[ -s "$FAKE/argv.log" ]]; then
+  fail "render-only trailing newline (rootful): sudo or the provider was invoked with a value that could not be forwarded unchanged: $(cat "$FAKE/argv.log")"
+else
+  pass 'render-only trailing newline (rootful): the value is refused before the sudo transport can alter it'
 fi
 
 # --- a private override under another permitted root -------------------------
