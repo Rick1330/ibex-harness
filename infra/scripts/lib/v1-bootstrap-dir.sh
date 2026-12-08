@@ -30,11 +30,13 @@
 #
 # The default and an operator override are held to different rules, deliberately:
 #
-#   * the profile default keeps the legacy behaviour exactly. It is created when
-#     absent and tightened to 0700 as the previous flow did, and it is not
-#     subjected to the symlink, canonicality, owner or mode refusals. A checkout
-#     reached through a symlinked ancestor (a symlinked HOME, a bind-mounted
-#     home, a symlinked worktree) therefore keeps working.
+#   * the profile default keeps the legacy behaviour: it is created when absent
+#     and tightened to 0700 as the previous flow did, and it is not subjected to
+#     the canonicality, owner or mode refusals. A checkout reached through a
+#     symlinked ancestor (a symlinked HOME, a bind-mounted home, a symlinked
+#     worktree) therefore keeps working. The default's own leaf is the one
+#     exception: chmod follows a symlink, so a link at the leaf is refused before
+#     anything is created or tightened instead of being operated through.
 #   * an operator override is strictly validated and refused rather than
 #     repaired. Nothing is created and no mode is changed until every check has
 #     passed: a symlinked component, a non-canonical path, a foreign owner or a
@@ -162,12 +164,21 @@ v1_bootstrap_dir_stat_dir() {
 
 # v1_bootstrap_dir_prepare_default PATH ORIGIN applies the legacy behaviour to the
 # profile default: create it when absent (with any missing parent), then tighten
-# it to 0700. It deliberately skips the symlink, canonicality, owner and mode
-# checks that apply to an explicit override: the default lives inside the
-# checkout, and a checkout may be reached through a symlinked ancestor. This is
-# what the previous flow did, so an ordinary installation is not made stricter.
+# it to 0700. It deliberately skips the canonicality, owner and mode checks that
+# apply to an explicit override: the default lives inside the checkout, and a
+# checkout may be reached through a symlinked ancestor, which stays supported.
+#
+# The leaf itself may not be a symbolic link. `mkdir -p` succeeds on an existing
+# symlink and `chmod` follows it, so a link at the leaf turned the 0700
+# tightening into a chmod of its target: pointed at the checkout root that
+# reproduced 0775 -> 0700, and as root it would have chmod-ed '/'. The test runs
+# before mkdir and chmod, so a refusal leaves the filesystem untouched.
 v1_bootstrap_dir_prepare_default() {
   local path="$1" origin="$2"
+  if [[ -L "$path" ]]; then
+    v1_bootstrap_dir_reject "the profile default itself is a symbolic link, and it is not operated through" "$path" "$origin"
+    return 1
+  fi
   if ! mkdir -p -- "$path" 2>/dev/null; then
     printf 'IBEX_V1_BOOTSTRAP_DIR=%q (from %s) could not be created\n' "$path" "$origin" >&2
     return 1
@@ -184,9 +195,14 @@ v1_bootstrap_dir_prepare_default() {
 # component, that lies strictly inside a root this user owns, outside the
 # profile's own bootstrap directory, and is neither '/' nor HOME.
 v1_bootstrap_dir_canonical_override() {
-  local path="$1" origin="$2" requested="$1" home="${HOME%/}" profile canonical root permitted=0
+  local path="$1" origin="$2" requested="$1" home profile canonical root permitted=0
   local -a roots=()
 
+  # HOME may be unset: a unit can configure only XDG_STATE_HOME or TMPDIR. The
+  # empty-safe form keeps `set -u` from aborting every override with "HOME:
+  # unbound variable"; an unset HOME is simply not a permitted root.
+  home="${HOME-}"
+  home="${home%/}"
   if [[ "$path" != /* ]]; then
     v1_bootstrap_dir_reject "it must be an absolute path" "$path" "$origin"
     return 1

@@ -131,13 +131,6 @@ command -v openssl >/dev/null 2>&1 || {
   exit 1
 }
 
-# Resolve the bootstrap directory now, before anything is written. A refusal
-# here leaves .env and every secret untouched.
-BOOTSTRAP_DIR="$(v1_bootstrap_dir_resolve)" || {
-  echo "gen-v1-secrets.sh: refusing to continue without a usable bootstrap directory" >&2
-  exit 1
-}
-
 # A mistaken override must never chmod the repository root or the filesystem
 # root: the final step sets every file in the secrets directory to 0444.
 resolve_path() {
@@ -145,13 +138,35 @@ resolve_path() {
   python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$target"
 }
 root_real="$(resolve_path "$ROOT_DIR")"
-for dir in "$SECRETS_DIR" "$CERTS_DIR" "$BOOTSTRAP_DIR"; do
+
+# The safety loop runs before the bootstrap directory is resolved, because
+# resolving the profile default creates it and tightens it to 0700; a refusal
+# checked afterwards would already have mutated the filesystem. That is exactly
+# what a review reproduced when a symlinked default leaf let the tightening
+# chmod the link target. The bootstrap entry is the value Compose would
+# interpolate, read without creating anything; if it cannot be read at all,
+# v1_bootstrap_dir_resolve below refuses before preparing anything.
+bootstrap_candidate=""
+if v1_bootstrap_dir_effective_vars; then
+  bootstrap_candidate="$V1_BOOTSTRAP_DIR_VALUE"
+fi
+for dir in "$SECRETS_DIR" "$CERTS_DIR" "$bootstrap_candidate"; do
+  [[ -n "$dir" ]] || continue
   real="$(resolve_path "$dir")"
   if [[ "$real" == "/" || "$real" == "$root_real" || "$real" == "$root_real/.git" || "$real" == "$root_real"/.git/* ]]; then
     echo "gen-v1-secrets.sh: refusing unsafe directory override: $dir (resolved $real)" >&2
     exit 1
   fi
 done
+
+# Resolve the bootstrap directory now, before anything else is written. A
+# refusal here leaves .env and every secret untouched: the loop above has already
+# refused every path whose preparation could be destructive, and the resolver
+# refuses a symlinked default leaf before creating or tightening it.
+BOOTSTRAP_DIR="$(v1_bootstrap_dir_resolve)" || {
+  echo "gen-v1-secrets.sh: refusing to continue without a usable bootstrap directory" >&2
+  exit 1
+}
 
 # Never let a permissive ambient umask leak secret files, and never let a
 # partial write survive an interrupted run.

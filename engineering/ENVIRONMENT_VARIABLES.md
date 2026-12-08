@@ -985,10 +985,14 @@ measured with Docker Compose v5.3.1: with the env file naming another directory,
 --env-file .env config` still renders `<project>/bootstrap`. An empty value in the env file falls through to the default
 in the same way.
 
-**The default and an override are held to different rules.** The profile default keeps the previous behaviour
-exactly: it is created when absent (with any missing parent), its existing mode is tightened to `0700`, and it is not
-refused for a symlinked ancestor, a non-canonical path, a foreign owner or an existing mode other than `0700`. A
-checkout reached through a symlinked `$HOME`, a bind-mounted home or a symlinked worktree therefore keeps working.
+**The default and an override are held to different rules.** The profile default keeps the previous behaviour:
+it is created when absent (with any missing parent), its existing mode is tightened to `0700`, and it is not refused for
+a symlinked ancestor, a non-canonical path, a foreign owner or an existing mode other than `0700`. A checkout reached
+through a symlinked `$HOME`, a bind-mounted home or a symlinked worktree therefore keeps working. The default's own
+leaf may not be a symlink: `chmod` follows it, so a link there would tighten whatever it points at (the checkout root,
+`.git`, or `/`). It is refused before anything is created or chmod-ed, and `gen-v1-secrets.sh` refuses it the same
+way: that script performs its unsafe-directory safety loop before it resolves or prepares the bootstrap directory, so
+no refusal path runs after a mutation.
 
 An **operator override** is strictly validated and refused rather than repaired. Every failure is a refusal that creates
 and modifies nothing, and says so:

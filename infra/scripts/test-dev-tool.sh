@@ -237,6 +237,7 @@ YAML
   write_fake_podman
   write_fake_sudo
   unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE V1_BOOTSTRAP_MODE
+  OMIT_HOME=0
   PROVIDER=docker
   DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
   DEFAULT_DIR="$FAKE/repo/infra/compose/v1-single-node/bootstrap"
@@ -244,15 +245,21 @@ YAML
 
 # dev_tool runs the fake checkout's dev-tool with an explicit environment. The
 # override is forwarded deliberately, including "unset", so a case can never
-# inherit the caller's shell value by accident.
+# inherit the caller's shell value by accident. HOME is forwarded unless
+# OMIT_HOME=1, which drops it so a unit that configures only XDG_STATE_HOME or
+# TMPDIR can be exercised (the `-u` must precede every assignment).
 dev_tool() {
   local -a environment=()
   if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
     environment+=(-u IBEX_V1_BOOTSTRAP_DIR)
   fi
+  if [[ "${OMIT_HOME:-0}" == 1 ]]; then
+    environment+=(-u HOME)
+  else
+    environment+=("HOME=$FAKE/home")
+  fi
   environment+=(
     "PATH=$FAKE/bin:$PATH"
-    "HOME=$FAKE/home"
     "XDG_STATE_HOME=$FAKE/state"
     "XDG_RUNTIME_DIR=$FAKE/run"
     "TMPDIR=$FAKE/tmp"
@@ -359,6 +366,36 @@ else
   fail "default mode: resolved '${dir:-}' with mode $("$REAL_STAT" -c %a -- "$DEFAULT_DIR" 2>/dev/null)"
 fi
 
+# A symlink at the default leaf is refused before anything is created or
+# chmod-ed. `mkdir -p` succeeds on an existing symlink and `chmod` follows it, so
+# pointing the leaf at the checkout root (or /) turned the 0700 tightening into a
+# chmod of that target; a review reproduced 0775 -> 0700 this way. A symlinked
+# *ancestor* stays accepted (case above): only the leaf is a link the resolver
+# may not operate through.
+new_case default-symlink-leaf
+link_target="$FAKE/tmp/default-link-target"
+mkdir -p "$link_target"
+chmod 0775 "$link_target"
+ln -s "$link_target" "$DEFAULT_DIR"
+target_mode_before="$("$REAL_STAT" -c %a -- "$link_target")"
+before="$(snapshot_state)"
+output="$(dev_tool v1 bootstrap-dir 2>&1)" && rc=0 || rc=$?
+after="$(snapshot_state)"
+target_mode_after="$("$REAL_STAT" -c %a -- "$link_target")"
+if (( rc == 0 )); then
+  fail 'default symlink leaf: the resolver operated through the link instead of refusing it'
+elif [[ "$output" != *'symbolic link'* || "$output" != *"$DEFAULT_DIR"* ]]; then
+  fail "default symlink leaf: the refusal does not name the link and its path: $output"
+elif [[ "$output" != *'nothing was created or modified'* ]]; then
+  fail "default symlink leaf: the refusal does not state that the filesystem is untouched: $output"
+elif [[ "$target_mode_before" != "$target_mode_after" ]]; then
+  fail "default symlink leaf: the link target changed mode $target_mode_before -> $target_mode_after"
+elif [[ "$before" != "$after" ]]; then
+  fail 'default symlink leaf: the case tree changed'
+else
+  pass "default symlink leaf: refused before any mutation; link target stayed $target_mode_after, filesystem unchanged"
+fi
+
 # --- env-file selection -----------------------------------------------------
 
 new_case env-file
@@ -453,6 +490,24 @@ if dir="$(IBEX_V1_BOOTSTRAP_DIR="$private_state/" dev_tool v1 bootstrap-dir)" &&
   pass 'override: a trailing slash is normalised to the canonical path'
 else
   fail "override: a trailing slash resolved '${dir:-}', expected $private_state"
+fi
+
+# A unit that sets only XDG_STATE_HOME (or TMPDIR) and leaves HOME unset must
+# still resolve. The permitted-root check reads HOME with the empty-safe form, so
+# an unset HOME is not a permitted root rather than a `set -u` abort that failed
+# every override with "HOME: unbound variable".
+new_case override-without-home
+private_no_home="$FAKE/state/ibex-bootstrap-no-home"
+if dir="$(OMIT_HOME=1 IBEX_V1_BOOTSTRAP_DIR="$private_no_home" dev_tool v1 bootstrap-dir 2>"$FAKE/omit-home.err")" \
+  && [[ "$dir" == "$private_no_home" ]] && [[ ! -s "$FAKE/omit-home.err" ]]; then
+  pass 'override: an unset HOME does not abort a private XDG_STATE_HOME override'
+else
+  fail "override: unset HOME broke the XDG_STATE_HOME override (resolved '${dir:-}', stderr: $(cat "$FAKE/omit-home.err" 2>/dev/null))"
+fi
+if expect_mode "$private_no_home"; then
+  pass 'override: the no-HOME directory is created 0700'
+else
+  fail "override: the no-HOME directory is not 0700 ($("$REAL_STAT" -c %a -- "$private_no_home" 2>/dev/null))"
 fi
 
 # --- refusals ---------------------------------------------------------------
@@ -554,6 +609,90 @@ else
   fail "refusal (foreign owner): unexpected result rc=$rc: $output"
 fi
 
+# --- the generator refuses before it prepares -------------------------------
+#
+# gen-v1-secrets.sh resolved the bootstrap directory (creating and tightening the
+# profile default) before its unsafe-directory safety loop, so a refusal could
+# arrive after a chmod. The loop now runs first. These cases run the real
+# generator against the fake checkout with its profile redirected, so no secret,
+# certificate or real directory is touched.
+#
+# (a) the symlinked default leaf is refused with the link target's mode unchanged
+#     and nothing created;
+# (b) an unsafe secrets directory is refused before the default leaf exists at
+#     all, which is the order itself: on the previous order the leaf was created
+#     first and the refusal came second.
+
+write_fake_generator() {
+  cp "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" "$FAKE/repo/infra/scripts/gen-v1-secrets.sh"
+  : >"$FAKE/repo/infra/compose/v1-single-node/.env.example"
+  cat >"$FAKE/repo/infra/scripts/gen-v1-tls.sh" <<'SH'
+#!/usr/bin/env bash
+echo 'gen-v1-tls.sh stub: gen-v1-secrets.sh must have refused before this ran' >&2
+exit 1
+SH
+  chmod +x "$FAKE/repo/infra/scripts/gen-v1-tls.sh"
+  printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+}
+
+if ! command -v openssl >/dev/null 2>&1; then
+  echo 'SKIP  generator order: openssl is not installed, so gen-v1-secrets.sh exits before the bootstrap check' >&2
+else
+  new_case gen-symlink-leaf
+  write_fake_generator
+  gen_target="$FAKE/tmp/gen-link-target"
+  mkdir -p "$gen_target"
+  chmod 0775 "$gen_target"
+  ln -s "$gen_target" "$DEFAULT_DIR"
+  gen_target_mode_before="$("$REAL_STAT" -c %a -- "$gen_target")"
+  before="$(snapshot_state)"
+  output="$(env -u IBEX_V1_BOOTSTRAP_DIR "PATH=$FAKE/bin:$PATH" "HOME=$FAKE/home" \
+    "XDG_STATE_HOME=$FAKE/state" "XDG_RUNTIME_DIR=$FAKE/run" "TMPDIR=$FAKE/tmp" \
+    "IBEX_V1_ENV_FILE=$FAKE/repo/infra/compose/v1-single-node/.env" \
+    "IBEX_V1_SECRETS_DIR=$FAKE/tmp/gen-secrets" \
+    "IBEX_V1_CERTS_DIR=$FAKE/tmp/gen-certs" \
+    "IBEX_V1_PGBACKREST_CONF=$FAKE/tmp/gen-pgbackrest.conf" \
+    bash "$FAKE/repo/infra/scripts/gen-v1-secrets.sh" 2>&1)" && rc=0 || rc=$?
+  after="$(snapshot_state)"
+  gen_target_mode_after="$("$REAL_STAT" -c %a -- "$gen_target")"
+  if (( rc == 0 )); then
+    fail 'generator order: gen-v1-secrets.sh accepted a symlinked default leaf'
+  elif [[ "$output" != *'symbolic link'* || "$output" != *"$DEFAULT_DIR"* ]]; then
+    fail "generator order: the refusal does not name the symlinked default and its path: $output"
+  elif [[ "$output" != *'nothing was created or modified'* ]]; then
+    fail "generator order: the refusal does not state that the filesystem is untouched: $output"
+  elif [[ "$gen_target_mode_before" != "$gen_target_mode_after" ]]; then
+    fail "generator order: the link target changed mode $gen_target_mode_before -> $gen_target_mode_after"
+  elif [[ "$before" != "$after" ]]; then
+    fail 'generator order: the case tree changed'
+  else
+    pass "generator order: a symlinked default leaf is refused; link target stayed $gen_target_mode_after, nothing created"
+  fi
+
+  new_case gen-unsafe-secrets
+  write_fake_generator
+  before="$(snapshot_state)"
+  output="$(env -u IBEX_V1_BOOTSTRAP_DIR "PATH=$FAKE/bin:$PATH" "HOME=$FAKE/home" \
+    "XDG_STATE_HOME=$FAKE/state" "XDG_RUNTIME_DIR=$FAKE/run" "TMPDIR=$FAKE/tmp" \
+    "IBEX_V1_ENV_FILE=$FAKE/repo/infra/compose/v1-single-node/.env" \
+    "IBEX_V1_SECRETS_DIR=$FAKE/repo" \
+    "IBEX_V1_CERTS_DIR=$FAKE/tmp/gen-certs" \
+    "IBEX_V1_PGBACKREST_CONF=$FAKE/tmp/gen-pgbackrest.conf" \
+    bash "$FAKE/repo/infra/scripts/gen-v1-secrets.sh" 2>&1)" && rc=0 || rc=$?
+  after="$(snapshot_state)"
+  if (( rc == 0 )); then
+    fail 'generator order: an unsafe secrets directory was accepted'
+  elif [[ "$output" != *'refusing unsafe directory override'* ]]; then
+    fail "generator order: the refusal came from somewhere other than the safety loop: $output"
+  elif [[ -e "$DEFAULT_DIR" ]]; then
+    fail 'generator order: the default leaf was created before the safety loop refused'
+  elif [[ "$before" != "$after" ]]; then
+    fail 'generator order: the case tree changed'
+  else
+    pass 'generator order: the safety loop refuses before the default bootstrap leaf is created'
+  fi
+fi
+
 # --- rootful transport ------------------------------------------------------
 
 new_case rootful
@@ -637,28 +776,36 @@ fi
 # V1_BOOTSTRAP_MODE is not a product variable. It was removed after a review
 # demonstrated that exporting it as `relaxed` started `up` with an unvalidated
 # bind source. The mode is now chosen in code by `down`/`stop` only.
+#
+# Each case asserts the two observables that make the refusal specific rather
+# than incidental: the strict resolver names the invalid path with its reason,
+# and the provider is never invoked for that command (an empty argv log). If the
+# lever came back, up/run would ask the provider to render the profile before any
+# later check could fail, so the empty log is what fails first - and a refusal
+# that happened for a different reason than strict validation is caught by the
+# reason-and-path assertion instead of being read as success.
 new_case env-relaxed-ignored
 
 IBEX_V1_BOOTSTRAP_DIR='relative/dir'
 : >"$FAKE/argv.log"
 if output="$(V1_BOOTSTRAP_MODE=relaxed IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
   fail 'env relaxed: up was not refused although the override is invalid'
-elif [[ "$output" != *'must be an absolute path'* ]]; then
-  fail "env relaxed: up did not name the override reason: $output"
-elif log_line_matches ' up -d'; then
-  fail 'env relaxed: the provider still received the up command'
+elif [[ "$output" != *'relative/dir'* || "$output" != *'must be an absolute path'* ]]; then
+  fail "env relaxed: up did not refuse the invalid path with the strict reason: $output"
+elif [[ -s "$FAKE/argv.log" ]]; then
+  fail "env relaxed: the provider was invoked before the refusal: $(cat "$FAKE/argv.log")"
 else
-  pass 'env relaxed: V1_BOOTSTRAP_MODE=relaxed cannot start up with an invalid override'
+  pass 'env relaxed: up refuses the invalid path and the provider is never invoked'
 fi
 : >"$FAKE/argv.log"
 if output="$(V1_BOOTSTRAP_MODE=relaxed IBEX_V1_SKIP_BUILD=1 dev_tool v1 provision 2>&1)"; then
   fail 'env relaxed: provision was not refused although the override is invalid'
-elif [[ "$output" != *'must be an absolute path'* ]]; then
-  fail "env relaxed: provision did not name the override reason: $output"
-elif log_line_matches 'run --rm provision'; then
-  fail 'env relaxed: the provider still received the run command'
+elif [[ "$output" != *'relative/dir'* || "$output" != *'must be an absolute path'* ]]; then
+  fail "env relaxed: provision did not refuse the invalid path with the strict reason: $output"
+elif [[ -s "$FAKE/argv.log" ]]; then
+  fail "env relaxed: the provider was invoked before the refusal: $(cat "$FAKE/argv.log")"
 else
-  pass 'env relaxed: V1_BOOTSTRAP_MODE=relaxed cannot run provision with an invalid override'
+  pass 'env relaxed: provision refuses the invalid path and the provider is never invoked'
 fi
 
 # --- teardown is never blocked ---------------------------------------------
