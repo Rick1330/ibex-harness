@@ -151,8 +151,8 @@ root_real="$(resolve_path "$ROOT_DIR")"
 # checked afterwards would already have mutated the filesystem. That is exactly
 # what a review reproduced when a symlinked default leaf let the tightening
 # chmod the link target. The bootstrap entry is the value Compose would
-# interpolate, read without creating anything; if it cannot be read at all,
-# v1_bootstrap_dir_resolve below refuses before preparing anything.
+# interpolate, read without creating anything; the resolve call below runs only
+# after every refusal guard, and refuses before preparing anything.
 bootstrap_candidate=""
 if v1_bootstrap_dir_effective_vars; then
   bootstrap_candidate="$V1_BOOTSTRAP_DIR_VALUE"
@@ -185,15 +185,6 @@ if [[ -n "$bootstrap_candidate" ]]; then
     fi
   done
 fi
-
-# Resolve the bootstrap directory now, before anything else is written. A
-# refusal here leaves .env and every secret untouched: the loop above has already
-# refused every path whose preparation could be destructive, and the resolver
-# refuses a symlinked default leaf before creating or tightening it.
-BOOTSTRAP_DIR="$(v1_bootstrap_dir_resolve)" || {
-  echo "gen-v1-secrets.sh: refusing to continue without a usable bootstrap directory" >&2
-  exit 1
-}
 
 # Never let a permissive ambient umask leak secret files, and never let a
 # partial write survive an interrupted run.
@@ -737,6 +728,27 @@ accepting that existing backups become unreadable.
 EOF
   exit 1
 fi
+
+# An exported REDIS_PASSWORD that disagrees with .env is refused here, before the
+# bootstrap directory is resolved or anything is written. write_redis_conf keeps
+# its own call, but it runs after .env and the secrets exist, so on its own it
+# could only refuse a run that had already mutated the tree. A first install has
+# no .env to compare against; the call in write_redis_conf still guards the
+# value once ensure_env_file has created one.
+if [[ -e "$ENV_FILE" ]]; then
+  refuse_exported_redis_conflict
+fi
+
+# Resolve the bootstrap directory only after every refusal guard that can run
+# before it (.env shape and readability, the master key, rotation, and the
+# exported Redis password when .env exists). Resolving it earlier created or
+# chmodded the profile default on a run one of those guards then refused, which
+# contradicted the documented ordering. The resolver still refuses a symlinked
+# default leaf before creating or tightening it.
+BOOTSTRAP_DIR="$(v1_bootstrap_dir_resolve)" || {
+  echo "gen-v1-secrets.sh: refusing to continue without a usable bootstrap directory" >&2
+  exit 1
+}
 
 ensure_env_file
 
