@@ -58,6 +58,162 @@ REAL_BOOTSTRAP="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-dev-tool-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
+# Capture the real provider binaries before any fake is installed. The live
+# cases install read-only wrappers ahead of them on PATH, so a mutating verb
+# cannot reach the real binary even when the behaviour under test is wrong.
+REAL_DOCKER="$(command -v docker 2>/dev/null || true)"
+REAL_PODMAN="$(command -v podman 2>/dev/null || true)"
+IBEX_TEST_COMPOSE_PROJECT="${IBEX_TEST_COMPOSE_PROJECT:-ibex-dev-tool-test-$$}"
+READONLY_WRAPPER_DIR="$WORK/readonly-providers"
+
+# install_readonly_provider_wrappers DIR writes docker and podman wrappers that
+# delegate only version/--version/info and "compose version|config" to the real
+# binary captured above. Every other verb is logged and rejected with a non-zero
+# exit, so up/run/build/down and the rest cannot create a container, network or
+# path. The real path is stored beside the wrapper, so the wrapper never needs
+# to resolve a binary from the environment. Install this before any live case
+# and put DIR at the front of PATH there.
+install_readonly_provider_wrappers() {
+  local dir="$1" name real_bin
+  mkdir -p "$dir"
+  for name in docker podman; do
+    case "$name" in
+      docker) real_bin="$REAL_DOCKER" ;;
+      podman) real_bin="$REAL_PODMAN" ;;
+    esac
+    printf '%s\n' "$real_bin" >"$dir/$name.real"
+    cat >"$dir/$name" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+tool="$(basename "$0")"
+real_bin=""
+[[ -r "$(dirname "$0")/$tool.real" ]] && IFS= read -r real_bin <"$(dirname "$0")/$tool.real" || true
+log="${IBEX_TEST_ARGV_LOG:?}"
+compose_verb() {
+  local expect=0 arg
+  shift
+  for arg in "$@"; do
+    if (( expect )); then expect=0; continue; fi
+    case "$arg" in
+      -f|--file|--env-file|-p|--project-name|--project-directory|--profile|--ansi|--log-level) expect=1 ;;
+      -*) ;;
+      *) printf '%s\n' "$arg"; return 0 ;;
+    esac
+  done
+}
+if [[ -z "$real_bin" ]] || [[ ! -x "$real_bin" ]]; then
+  printf 'READONLY %s REJECT no-real-binary %s\n' "$tool" "$*" >>"$log"
+  printf 'read-only provider wrapper refused %s %s: no real binary was captured\n' "$tool" "$*" >&2
+  exit 126
+fi
+allowed=0
+if [[ "${1:-}" == compose ]]; then
+  case "$(compose_verb "$@")" in
+    version|config) allowed=1 ;;
+  esac
+else
+  case "${1:-}" in
+    version|--version|info) allowed=1 ;;
+  esac
+fi
+if (( allowed )); then
+  printf 'READONLY %s DELEGATE %s\n' "$tool" "$*" >>"$log"
+  exec "$real_bin" "$@"
+fi
+printf 'READONLY %s REJECT %s\n' "$tool" "$*" >>"$log"
+printf 'read-only provider wrapper refused %s %s\n' "$tool" "$*" >&2
+exit 126
+SH
+    chmod +x "$dir/$name"
+  done
+}
+install_readonly_provider_wrappers "$READONLY_WRAPPER_DIR"
+# Put the wrappers ahead of the real binaries for the whole suite. Each case's
+# fake providers are still first inside dev_tool (PATH=$FAKE/bin:$PATH), but a
+# case that accidentally reaches a provider cannot reach the real binary.
+PATH="$READONLY_WRAPPER_DIR:$PATH"
+export PATH
+
+# credential_fingerprint PATH prints a recursive identity for every entry in
+# PATH: relative path, type, mode, size and, for regular files, a SHA-256 digest
+# of the content. It never prints content. An entry that cannot be read or
+# listed is reported as UNREADABLE so a caller can say "not verified" instead of
+# calling an unreadable tree unchanged; a missing root is ABSENT.
+credential_fingerprint() {
+  python3 - "$1" <<'PY'
+import hashlib
+import os
+import stat
+import sys
+
+root = sys.argv[1]
+
+
+def kind(mode):
+    if stat.S_ISDIR(mode):
+        return "dir"
+    if stat.S_ISLNK(mode):
+        return "link"
+    if stat.S_ISREG(mode):
+        return "file"
+    return "other"
+
+
+def entry(path, relative):
+    st = os.lstat(path)
+    what = kind(st.st_mode)
+    digest = "-"
+    if what == "file":
+        hasher = hashlib.sha256()
+        try:
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(65536), b""):
+                    hasher.update(chunk)
+            digest = hasher.hexdigest()
+        except OSError:
+            digest = "UNREADABLE"
+    elif what == "link":
+        try:
+            digest = "->" + os.readlink(path)
+        except OSError:
+            digest = "UNREADABLE"
+    print(f"{relative}|{what}|{stat.S_IMODE(st.st_mode):04o}|{st.st_size}|{digest}")
+
+
+def walk(path, relative):
+    try:
+        entries = sorted(os.scandir(path), key=lambda item: item.name)
+    except OSError:
+        print(f"{relative or '.'}|UNREADABLE|directory")
+        return
+    for item in entries:
+        child = f"{relative}/{item.name}" if relative else item.name
+        try:
+            entry(item.path, child)
+        except OSError:
+            print(f"{child}|UNREADABLE|entry")
+            continue
+        try:
+            if item.is_dir(follow_symlinks=False):
+                walk(item.path, child)
+        except OSError:
+            print(f"{child}|UNREADABLE|directory")
+
+
+try:
+    root_stat = os.lstat(root)
+except FileNotFoundError:
+    print("ABSENT")
+    sys.exit(0)
+except OSError:
+    print("UNREADABLE|root")
+    sys.exit(0)
+entry(root, ".")
+if stat.S_ISDIR(root_stat.st_mode):
+    walk(root, "")
+PY
+}
+
 # snapshot_state prints a deterministic listing of every directory a case may
 # touch, with mode, size and mtime, so "nothing was created or modified" is
 # checkable instead of asserted.
@@ -229,6 +385,10 @@ case "${1:-}" in
     exit 0
     ;;
   run)
+    # Only the PAT reader's protected fallback invokes `podman run` directly;
+    # Compose commands are forwarded to the docker fake above. Printing the
+    # token proves the fallback read is the path that produced the value.
+    printf 'rootful-fallback-token\n'
     exit 0
     ;;
   *)
@@ -290,6 +450,7 @@ YAML
   OMIT_HOME=0
   PROVIDER=docker
   DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
+  DEV_TOOL_SCRIPT=""
   DEFAULT_DIR="$FAKE/repo/infra/compose/v1-single-node/bootstrap"
 }
 
@@ -299,17 +460,23 @@ YAML
 # OMIT_HOME=1, which drops it so a unit that configures only XDG_STATE_HOME or
 # TMPDIR can be exercised (the `-u` must precede every assignment).
 dev_tool() {
-  local -a environment=()
+  # Unset ambient routing first, then pin a project name unique to this run, so
+  # a case can neither join an existing Compose project nor create one under a
+  # shared name. Options must precede assignments for env(1).
+  local -a env_args=(-u COMPOSE_PROJECT_NAME -u DOCKER_HOST -u DOCKER_CONTEXT
+    -u CONTAINER_HOST -u CONTAINER_CONNECTION -u PODMAN_HOST -u PODMAN_CONNECTION)
+  local -a assignments=()
   if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
-    environment+=(-u IBEX_V1_BOOTSTRAP_DIR)
+    env_args+=(-u IBEX_V1_BOOTSTRAP_DIR)
   fi
   if [[ "${OMIT_HOME:-0}" == 1 ]]; then
-    environment+=(-u HOME)
+    env_args+=(-u HOME)
   else
-    environment+=("HOME=$FAKE/home")
+    assignments+=("HOME=$FAKE/home")
   fi
-  environment+=(
+  assignments+=(
     "PATH=$FAKE/bin:$PATH"
+    "COMPOSE_PROJECT_NAME=$IBEX_TEST_COMPOSE_PROJECT"
     "XDG_STATE_HOME=$FAKE/state"
     "XDG_RUNTIME_DIR=$FAKE/run"
     "TMPDIR=$FAKE/tmp"
@@ -319,18 +486,18 @@ dev_tool() {
     "IBEX_RUNTIME=${PROVIDER:-docker}"
   )
   if [[ -n "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
-    environment+=("IBEX_V1_BOOTSTRAP_DIR=$IBEX_V1_BOOTSTRAP_DIR")
+    assignments+=("IBEX_V1_BOOTSTRAP_DIR=$IBEX_V1_BOOTSTRAP_DIR")
   fi
   if [[ -n "${IBEX_PODMAN_SUDO+set}" ]]; then
-    environment+=("IBEX_PODMAN_SUDO=$IBEX_PODMAN_SUDO")
+    assignments+=("IBEX_PODMAN_SUDO=$IBEX_PODMAN_SUDO")
   fi
   if [[ -n "${FAKE_RENDER_SOURCE+set}" ]]; then
-    environment+=("FAKE_RENDER_SOURCE=$FAKE_RENDER_SOURCE")
+    assignments+=("FAKE_RENDER_SOURCE=$FAKE_RENDER_SOURCE")
   fi
   if [[ -n "${V1_BOOTSTRAP_MODE+set}" ]]; then
-    environment+=("V1_BOOTSTRAP_MODE=$V1_BOOTSTRAP_MODE")
+    assignments+=("V1_BOOTSTRAP_MODE=$V1_BOOTSTRAP_MODE")
   fi
-  env "${environment[@]}" bash "$DEV_TOOL_PATH" "$@"
+  env "${env_args[@]}" "${assignments[@]}" bash "${DEV_TOOL_SCRIPT:-$DEV_TOOL_PATH}" "$@"
 }
 
 # log_line_matches NEEDLE... succeeds when one logged line contains every needle.
@@ -354,7 +521,41 @@ expect_mode() {
   [[ "$mode" == "700" ]]
 }
 
-real_bootstrap_before="$(if [[ -e "$REAL_BOOTSTRAP" ]]; then "$REAL_STAT" -c '%a %u %s %Y' -- "$REAL_BOOTSTRAP"; else echo absent; fi)"
+real_bootstrap_before="$(credential_fingerprint "$REAL_BOOTSTRAP")"
+
+# The fingerprint is load-bearing. Prove it detects a same-length rewrite that
+# the previous mode/owner/size/second-resolution-mtime tuple cannot see, and a
+# mode change. The mtime is restored to the captured second so the legacy tuple
+# is genuinely blind to the rewrite rather than accidentally noticing it.
+fingerprint_probe="$WORK/fingerprint-probe"
+rm -rf "$fingerprint_probe"
+mkdir -m 0700 "$fingerprint_probe"
+printf 'AAAA' >"$fingerprint_probe/bootstrap.pat"
+chmod 0600 "$fingerprint_probe/bootstrap.pat"
+fingerprint_before="$(credential_fingerprint "$fingerprint_probe")"
+legacy_before="$("$REAL_STAT" -c '%a %u %s %Y' -- "$fingerprint_probe/bootstrap.pat")"
+legacy_epoch="$("$REAL_STAT" -c %Y -- "$fingerprint_probe/bootstrap.pat")"
+printf 'BBBB' >"$fingerprint_probe/bootstrap.pat"
+touch -m -d "@$legacy_epoch" -- "$fingerprint_probe/bootstrap.pat"
+fingerprint_after_rewrite="$(credential_fingerprint "$fingerprint_probe")"
+legacy_after_rewrite="$("$REAL_STAT" -c '%a %u %s %Y' -- "$fingerprint_probe/bootstrap.pat")"
+if [[ "$fingerprint_before" != "$fingerprint_after_rewrite" ]]; then
+  pass 'credential fingerprint: a same-length content rewrite of bootstrap.pat is detected'
+else
+  fail 'credential fingerprint: a same-length content rewrite was not detected'
+fi
+if [[ "$legacy_before" == "$legacy_after_rewrite" ]]; then
+  pass 'credential fingerprint: the previous mode/owner/size/mtime tuple misses that rewrite'
+else
+  fail "credential fingerprint: the previous tuple unexpectedly detected the rewrite; the probe is not proving the gap ($legacy_before -> $legacy_after_rewrite)"
+fi
+chmod 0400 "$fingerprint_probe/bootstrap.pat"
+fingerprint_after_mode="$(credential_fingerprint "$fingerprint_probe")"
+if [[ "$fingerprint_after_rewrite" != "$fingerprint_after_mode" ]]; then
+  pass 'credential fingerprint: a mode change of bootstrap.pat is detected'
+else
+  fail 'credential fingerprint: a mode change of bootstrap.pat was not detected'
+fi
 
 # --- default resolution -----------------------------------------------------
 
@@ -492,6 +693,93 @@ elif [[ "$before" != "$after" ]]; then
   fail 'default symlink leaf: the case tree changed'
 else
   pass "default symlink leaf: refused before any mutation; link target stayed $target_mode_after, filesystem unchanged"
+fi
+
+# --- PAT reads are plan-only ------------------------------------------------
+#
+# A read must not manufacture the directory it looks in: an absent credential
+# returns the existing missing-PAT result (exit 3) and creates or chmods
+# nothing, for the profile default and for an override. An existing credential
+# is read without modifying it.
+
+new_case pat-absent-default
+before="$(snapshot_state)"
+if output="$(dev_tool v1 bootstrap-pat 2>&1)"; then
+  fail 'pat read: an absent default PAT succeeded'
+else
+  rc=$?
+  if (( rc == 3 )) && [[ "$output" == *'no bootstrap PAT'* ]] \
+    && [[ ! -e "$DEFAULT_DIR" ]] && [[ "$(snapshot_state)" == "$before" ]]; then
+    pass 'pat read: an absent default PAT returns the missing result without creating the directory'
+  else
+    fail "pat read: absent default rc=$rc, created=$([[ -e "$DEFAULT_DIR" ]] && echo yes || echo no): $output"
+  fi
+fi
+
+new_case pat-absent-override
+pat_absent_override="$FAKE/state/pat-absent"
+before="$(snapshot_state)"
+if output="$(IBEX_V1_BOOTSTRAP_DIR="$pat_absent_override" dev_tool v1 bootstrap-pat 2>&1)"; then
+  fail 'pat read: an absent override PAT succeeded'
+else
+  rc=$?
+  if (( rc == 3 )) && [[ "$output" == *'no bootstrap PAT'* ]] \
+    && [[ ! -e "$pat_absent_override" ]] && [[ "$(snapshot_state)" == "$before" ]]; then
+    pass 'pat read: an absent override PAT returns the missing result without creating the directory'
+  else
+    fail "pat read: absent override rc=$rc, created=$([[ -e "$pat_absent_override" ]] && echo yes || echo no): $output"
+  fi
+fi
+
+new_case pat-read-existing
+pat_existing="$FAKE/state/pat-existing"
+mkdir -m 0700 "$pat_existing"
+printf 'existing-token\n' >"$pat_existing/bootstrap.pat"
+chmod 0600 "$pat_existing/bootstrap.pat"
+pat_fingerprint_before="$(credential_fingerprint "$pat_existing")"
+before="$(snapshot_state)"
+if pat="$(IBEX_V1_BOOTSTRAP_DIR="$pat_existing" dev_tool v1 bootstrap-pat 2>/dev/null)" \
+  && [[ "$pat" == 'existing-token' ]] \
+  && [[ "$(credential_fingerprint "$pat_existing")" == "$pat_fingerprint_before" ]] \
+  && [[ "$(snapshot_state)" == "$before" ]]; then
+  pass 'pat read: an existing PAT is returned and the credential tree is unmodified'
+else
+  fail 'pat read: existing PAT was not returned unchanged'
+fi
+
+# The protected rootful fallback reads an existing 0600 PAT through the engine
+# when the operator cannot open it. The real file is write-only (0200) so the
+# `-r` check fails, while a stat shim reports the 0600 mode the resolver requires
+# without touching the file. The fake podman prints the token, proving that path
+# ran and that nothing was rewritten.
+new_case pat-rootful-fallback
+pat_rootful="$FAKE/tmp/pat-rootful-fallback"
+mkdir -m 0700 "$pat_rootful"
+printf 'rootful-fallback-token\n' >"$pat_rootful/bootstrap.pat"
+chmod 0200 "$pat_rootful/bootstrap.pat"
+cat >"$FAKE/bin/stat" <<SH
+#!/usr/bin/env bash
+# Report the protected PAT as 0600 while the real file is write-only, so the
+# reader's unreadable fallback is exercised without changing its mode.
+if [[ "\${1:-}" == "-c" && "\${2:-}" == "%a" ]]; then
+  for arg in "\$@"; do
+    if [[ "\$arg" == "$pat_rootful/bootstrap.pat" ]]; then
+      echo 600
+      exit 0
+    fi
+  done
+fi
+exec "$REAL_STAT" "\$@"
+SH
+chmod +x "$FAKE/bin/stat"
+PROVIDER=podman
+before="$(snapshot_state)"
+if pat="$(IBEX_V1_BOOTSTRAP_DIR="$pat_rootful" dev_tool v1 bootstrap-pat 2>/dev/null)" \
+  && [[ "$pat" == 'rootful-fallback-token' ]] \
+  && [[ "$(snapshot_state)" == "$before" ]]; then
+  pass 'pat read: the protected rootful fallback reads through the engine without changing the credential tree'
+else
+  fail "pat read: protected rootful fallback returned '${pat:-}' or changed the tree"
 fi
 
 # --- env-file selection -----------------------------------------------------
@@ -1334,11 +1622,16 @@ fi
 # --- live provider (real Compose render, when one is installed) -------------
 
 new_case live-provider
-# The real provider must be reachable, so its fake is removed. The fake `sudo`
-# deliberately stays on PATH: removing it would expose the host's real sudo to
-# podman_engine's rootless probe on a Podman-only host, and this suite never
-# invokes real sudo. The assertions at the end of this block prove it.
+# The fake providers are removed and replaced by the read-only wrappers that
+# were installed before any case ran. They delegate only version/--version/info
+# and "compose version|config" to the real binaries captured at startup; every
+# mutating verb is logged and rejected. The fake sudo stays on PATH so the host
+# sudo is unreachable by construction; the suite never invokes real sudo.
 rm -f "$FAKE/bin/docker" "$FAKE/bin/podman"
+export IBEX_TEST_ARGV_LOG="$FAKE/argv.log"
+export COMPOSE_PROJECT_NAME="$IBEX_TEST_COMPOSE_PROJECT"
+unset DOCKER_HOST DOCKER_CONTEXT CONTAINER_HOST CONTAINER_CONNECTION PODMAN_HOST PODMAN_CONNECTION
+export XDG_RUNTIME_DIR="$FAKE/run"
 LIVE_PROVIDER=""
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   LIVE_PROVIDER=docker
@@ -1346,9 +1639,16 @@ elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1
   LIVE_PROVIDER=podman
 fi
 if [[ -z "$LIVE_PROVIDER" ]]; then
-  echo 'SKIP  live provider: no Docker Compose v2 or podman compose on PATH; the render comparison is proven against the fake provider only' >&2
+  echo 'SKIP  live provider: no Docker Compose v2 or podman compose on PATH (or the real binary was not captured); the render comparison is proven against the fake provider only' >&2
 else
   PROVIDER="$LIVE_PROVIDER"
+  live_bin="$READONLY_WRAPPER_DIR/$LIVE_PROVIDER"
+  if [[ "$(command -v "$LIVE_PROVIDER")" == "$live_bin" ]]; then
+    pass "live provider ($LIVE_PROVIDER): the read-only wrapper shadows the real binary"
+  else
+    fail "live provider ($LIVE_PROVIDER): $LIVE_PROVIDER resolves to $(command -v "$LIVE_PROVIDER"), not the read-only wrapper"
+  fi
+  : >"$FAKE/argv.log"
   if dir="$(dev_tool v1 bootstrap-dir)" && rendered="$(dev_tool v1 bootstrap-bind-source)" && [[ "$rendered" == "$dir" ]]; then
     pass "live provider ($LIVE_PROVIDER): the real render of an unset override equals the resolved default"
   else
@@ -1379,7 +1679,7 @@ else
   live_compose="$FAKE/repo/infra/compose/v1-single-node/compose.yml"
   live_env="$FAKE/repo/infra/compose/v1-single-node/.env"
   for bad in 'relative/dir' 'a:b:c:d'; do
-    if IBEX_V1_BOOTSTRAP_DIR="$bad" "$LIVE_PROVIDER" compose -f "$live_compose" --env-file "$live_env" config >/dev/null 2>&1; then
+    if IBEX_V1_BOOTSTRAP_DIR="$bad" "$live_bin" compose -f "$live_compose" --env-file "$live_env" config >/dev/null 2>&1; then
       fail "live provider ($LIVE_PROVIDER): config accepted the unusable source $bad; the fake provider's blind spot is back"
     else
       pass "live provider ($LIVE_PROVIDER): config rejects $bad, the teardown parse failure is real"
@@ -1387,7 +1687,7 @@ else
   done
   printf 'IBEX_V1_BOOTSTRAP_DIR=relative/dir\n' >"$live_env"
   printf 'IBEX_V1_BOOTSTRAP_DIR=\n' >"$FAKE/tmp/empty-bootstrap.env"
-  if env -u IBEX_V1_BOOTSTRAP_DIR "$LIVE_PROVIDER" compose -f "$live_compose" \
+  if env -u IBEX_V1_BOOTSTRAP_DIR "$live_bin" compose -f "$live_compose" \
       --env-file "$live_env" --env-file "$FAKE/tmp/empty-bootstrap.env" config >"$FAKE/tmp/teardown-render.yml" 2>/dev/null \
     && grep -q "source: $DEFAULT_DIR" "$FAKE/tmp/teardown-render.yml"; then
     pass "live provider ($LIVE_PROVIDER): an unusable env-file value is overridden to the default mount spec"
@@ -1396,22 +1696,30 @@ else
   fi
   printf 'IBEX_EDGE_PORT=8443\n' >"$live_env"
   # A real, deliberately wrong render: the compose file stops honouring the
-  # variable and pins an unrelated host path, so the render disagrees with the
+  # variable and pins a host path inside WORK, so the render disagrees with the
   # resolver and up must be blocked before the provider is asked to start
-  # anything (no container image or daemon is needed to prove that).
-  cat >"$FAKE/repo/infra/compose/v1-single-node/compose.yml" <<'YAML'
+  # anything (no container image or daemon is needed to prove that). The source
+  # stays inside WORK; no /tmp/ibex-* path is used.
+  live_unrelated="$FAKE/tmp/unrelated-bootstrap"
+  cat >"$live_compose" <<YAML
 services:
   bootstrap:
     image: busybox:1.36
     volumes:
-      - /tmp/ibex-unrelated-bootstrap:/run/ibex:Z
+      - $live_unrelated:/run/ibex:Z
 YAML
+  : >"$FAKE/argv.log"
   if output="$(IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
     fail "live provider ($LIVE_PROVIDER): up was not blocked by a disagreeing render"
   elif [[ "$output" == *'refusing to start'* ]]; then
     pass "live provider ($LIVE_PROVIDER): a disagreeing real render blocks up"
   else
     fail "live provider ($LIVE_PROVIDER): unexpected failure: $output"
+  fi
+  if grep -q ' up -d' "$FAKE/argv.log"; then
+    fail "live provider ($LIVE_PROVIDER): the provider received up although the render disagreed"
+  else
+    pass "live provider ($LIVE_PROVIDER): the provider never received up while the render guard was active"
   fi
   # The fake sudo stayed on PATH, so any `sudo` dev-tool could resolve is the
   # recorder, never the host binary: the host sudo is unreachable by construction.
@@ -1426,15 +1734,54 @@ YAML
   else
     pass "live provider ($LIVE_PROVIDER): no provider command was invoked through sudo"
   fi
+
+  # Prove the boundary does not depend on the guard under test. Disable the
+  # render check in a copy of dev-tool and run the same start. The wrapper must
+  # be asked for `up` and reject it, the start must fail loudly, and no mutating
+  # verb may have been delegated to a real binary or created a path.
+  bypass_tool="$FAKE/repo/infra/scripts/dev-tool-no-render-guard.sh"
+  python3 - "$DEV_TOOL_PATH" "$bypass_tool" <<'PY'
+import sys
+
+source, target = sys.argv[1], sys.argv[2]
+text = open(source, encoding="utf-8").read()
+needle = '        v1_bootstrap_verify_render "${args[@]}" || exit 1\n'
+if text.count(needle) != 1:
+    raise SystemExit(f"expected exactly one render-guard call, found {text.count(needle)}")
+text = text.replace(needle, "        : # render guard deliberately disabled by the incapability probe\n")
+open(target, "w", encoding="utf-8").write(text)
+PY
+  probe_boot="$FAKE/tmp/guardless-boot"
+  mkdir -m 0700 "$probe_boot"
+  : >"$FAKE/argv.log"
+  if output="$(DEV_TOOL_SCRIPT="$bypass_tool" IBEX_V1_BOOTSTRAP_DIR="$probe_boot" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+    fail "incapability ($LIVE_PROVIDER): the guard-disabled start completed instead of failing at the provider wrapper"
+  elif [[ "$output" != *'read-only provider wrapper refused'* ]]; then
+    fail "incapability ($LIVE_PROVIDER): the guard-disabled start failed for another reason: $output"
+  elif ! grep -Eq '^READONLY .* REJECT .* up -d' "$FAKE/argv.log"; then
+    fail "incapability ($LIVE_PROVIDER): the provider was not asked for up and rejected: $(cat "$FAKE/argv.log")"
+  elif grep -Eq '^READONLY .* DELEGATE .* (up|run|build|down|stop|start|create|rm|exec|logs|ps|pull|push|volume|network|system)( |$)' "$FAKE/argv.log"; then
+    fail "incapability ($LIVE_PROVIDER): a mutating verb reached a real binary: $(grep DELEGATE "$FAKE/argv.log")"
+  elif [[ -e "$live_unrelated" || -e "$DEFAULT_DIR" ]]; then
+    fail "incapability ($LIVE_PROVIDER): the guard-disabled start created a path (unrelated=$([[ -e "$live_unrelated" ]] && echo yes || echo no), default=$([[ -e "$DEFAULT_DIR" ]] && echo yes || echo no))"
+  else
+    pass "incapability ($LIVE_PROVIDER): with the render guard disabled the wrapper was asked for up, rejected it, delegated no mutating verb and created no path; the start failed loudly"
+  fi
 fi
 
 # --- the real bootstrap directory is untouched ------------------------------
 
-real_bootstrap_after="$(if [[ -e "$REAL_BOOTSTRAP" ]]; then "$REAL_STAT" -c '%a %u %s %Y' -- "$REAL_BOOTSTRAP"; else echo absent; fi)"
+real_bootstrap_after="$(credential_fingerprint "$REAL_BOOTSTRAP")"
 if [[ "$real_bootstrap_before" == "$real_bootstrap_after" ]]; then
-  pass 'isolation: the real infra/compose/v1-single-node/bootstrap is unchanged'
+  if [[ "$real_bootstrap_before" == *UNREADABLE* ]]; then
+    fail 'isolation: the real bootstrap tree could not be fully read, so it was not verified (not reported as unchanged)'
+  elif [[ "$real_bootstrap_before" == "ABSENT" ]]; then
+    pass 'isolation: the real infra/compose/v1-single-node/bootstrap is absent before and after'
+  else
+    pass 'isolation: the real bootstrap tree is unchanged (recursive path/type/mode/size/digest fingerprint)'
+  fi
 else
-  fail "isolation: the real bootstrap directory changed ($real_bootstrap_before -> $real_bootstrap_after)"
+  fail 'isolation: the real bootstrap tree changed (recursive path/type/mode/size/digest fingerprint differs)'
 fi
 
 if (( FAILURES > 0 )); then

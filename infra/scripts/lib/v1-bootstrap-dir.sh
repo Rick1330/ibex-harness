@@ -49,10 +49,10 @@
 #
 # Preparation is split in two so a start can prove the provider renders the value
 # first: v1_bootstrap_dir_plan validates without touching the filesystem, and
-# v1_bootstrap_dir_materialize acts on the planned value alone. Only a start, and
-# the commands whose purpose is to create (the secret generator and the PAT
-# reader), call materialise; every inspection and every build plans, validates and
-# creates nothing.
+# v1_bootstrap_dir_materialize acts on the planned value alone. Only a start
+# (after its render proof) and the secret generator's deliberate creation call
+# materialise; every inspection, every build and every PAT read plans, validates
+# and creates nothing.
 
 : "${V1_BOOTSTRAP_LIB_ROOT:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 : "${V1_BOOTSTRAP_ENV_FILE:=$V1_BOOTSTRAP_LIB_ROOT/infra/compose/v1-single-node/.env}"
@@ -363,7 +363,8 @@ v1_bootstrap_dir_read_effective() {
 # v1_bootstrap_dir_plan prints the directory v1_bootstrap_dir_resolve would use,
 # after every validation and before anything is created, tightened or refused for
 # its absence. It never mutates the filesystem: every command that is not a start
-# plans, and only a start materialises the printed value after its render proof.
+# or the secret generator plans, and only a start (after its render proof) or the
+# deliberate secret generation materialises the printed value.
 v1_bootstrap_dir_plan() {
   local canonical=""
   v1_bootstrap_dir_read_effective || return 1
@@ -406,10 +407,12 @@ v1_bootstrap_dir_materialize() {
   printf '%s\n' "$planned"
 }
 
-# v1_bootstrap_dir_resolve prints the resolved directory and prepares it. The
-# profile default keeps the legacy create-and-tighten behaviour; an explicit
-# override is strictly validated and refused rather than repaired, so a start may
-# refuse an operator-supplied path.
+# v1_bootstrap_dir_resolve prints the resolved directory and prepares it. It is
+# for the two deliberate creators: a start and the secret generator. A reader
+# calls v1_bootstrap_dir_plan, which never creates or chmods. The profile default
+# keeps the legacy create-and-tighten behaviour; an explicit override is strictly
+# validated and refused rather than repaired, so a start may refuse an
+# operator-supplied path.
 v1_bootstrap_dir_resolve() {
   local planned
   planned="$(v1_bootstrap_dir_plan)" || return 1
