@@ -12,12 +12,14 @@
 # changed, which is the proof rather than the promise.
 #
 # The fake providers implement the ${VAR:-default} precedence with --env-file
-# documented in infra/scripts/lib/v1-bootstrap-dir.sh; they are a simulation of
-# Compose, not Compose. The live cases at the end use the real provider binary
-# when it is installed, so the resolver is compared with an actual render; they
-# skip (and say so) when no provider is available. The rootful `sudo -n podman`
-# transport is simulated with a fake sudo that drops the environment, because no
-# test may invoke real sudo.
+# documented in infra/scripts/lib/v1-bootstrap-dir.sh, and they parse the mount
+# spec the way Compose does (a colon splits it; a non-path source is an undefined
+# volume). They are a simulation of Compose, not Compose. The live cases at the
+# end use the real provider binary when it is installed, so the resolver and the
+# teardown rule are compared with an actual render; they skip (and say so) when
+# no provider is available. The rootful `sudo -n podman` transport is simulated
+# with a fake sudo that drops the environment, because no test may invoke real
+# sudo.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/infra/tool-versions.conf"
@@ -124,6 +126,22 @@ case "$command" in
       source_value="${from_file:-$project/bootstrap}"
     fi
     source_value="${FAKE_RENDER_SOURCE:-$source_value}"
+    # Parse the short-syntax mount the profile uses the way Compose does, so a
+    # case cannot pass by handing the provider a spec the real provider rejects:
+    # a source with ':' splits the spec, and a source Compose does not treat as
+    # a path is a named volume. Both fail `config` and `down` alike in Docker
+    # Compose v5.3.1.
+    if [[ "$source_value" == *:* ]]; then
+      echo "invalid spec: $source_value:/run/ibex:Z: too many colons" >&2
+      exit 1
+    fi
+    case "$source_value" in
+      /* | . | .. | ./* | ../* | '~' | '~/'*) ;;
+      *)
+        echo "service \"bootstrap\" refers to undefined volume $source_value: invalid compose project" >&2
+        exit 1
+        ;;
+    esac
     if [[ "$format" == "json" ]]; then
       python3 - "$source_value" <<'PY'
 import json
@@ -691,6 +709,45 @@ else
   else
     pass 'generator order: the safety loop refuses before the default bootstrap leaf is created'
   fi
+
+  # --force rewrites .env from the template. An env-file-only private bootstrap
+  # directory is the isolation a second consumer set up, so it must survive that
+  # rewrite: the private directory already exists, and losing the key would send
+  # the next start and PAT read back to the profile default.
+  #
+  # This is a full generator run against the fake checkout with every output
+  # redirected under $FAKE/tmp, so no repository path is touched.
+  new_case gen-force-bootstrap
+  cp "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" "$FAKE/repo/infra/scripts/gen-v1-secrets.sh"
+  cp "$ROOT_DIR/infra/scripts/gen-v1-tls.sh" "$FAKE/repo/infra/scripts/gen-v1-tls.sh"
+  cp "$ROOT_DIR/infra/compose/v1-single-node/.env.example" "$FAKE/repo/infra/compose/v1-single-node/.env.example"
+  chmod +x "$FAKE/repo/infra/scripts/gen-v1-secrets.sh" "$FAKE/repo/infra/scripts/gen-v1-tls.sh"
+  force_private="$FAKE/tmp/force-bootstrap"
+  printf 'IBEX_V1_BOOTSTRAP_DIR=%s\nIBEX_EDGE_PORT=8455\n' "$force_private" \
+    >"$FAKE/repo/infra/compose/v1-single-node/.env"
+  output="$(env -u IBEX_V1_BOOTSTRAP_DIR "PATH=$FAKE/bin:$PATH" "HOME=$FAKE/home" \
+    "XDG_STATE_HOME=$FAKE/state" "XDG_RUNTIME_DIR=$FAKE/run" "TMPDIR=$FAKE/tmp" \
+    "IBEX_V1_ENV_FILE=$FAKE/repo/infra/compose/v1-single-node/.env" \
+    "IBEX_V1_SECRETS_DIR=$FAKE/tmp/gen-force-secrets" \
+    "IBEX_V1_CERTS_DIR=$FAKE/tmp/gen-force-certs" \
+    "IBEX_V1_PGBACKREST_CONF=$FAKE/tmp/gen-force-pgbackrest.conf" \
+    bash "$FAKE/repo/infra/scripts/gen-v1-secrets.sh" --force 2>&1)" && rc=0 || rc=$?
+  force_value="$(python3 "$FAKE/repo/infra/scripts/lib/dotenv.py" IBEX_V1_BOOTSTRAP_DIR \
+    <"$FAKE/repo/infra/compose/v1-single-node/.env" 2>/dev/null)" || force_value=""
+  if (( rc != 0 )); then
+    fail "generator force: --force failed: $output"
+  elif [[ "$force_value" != "$force_private" ]]; then
+    fail "generator force: --force dropped the private bootstrap directory (kept '${force_value:-<empty>}')"
+  elif [[ "$output" != *'private bootstrap directory preserved'* ]]; then
+    fail "generator force: --force did not say it preserved the bootstrap directory: $output"
+  else
+    pass 'generator force: --force keeps an env-file-only private bootstrap directory and says so'
+  fi
+  if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$force_private" ]]; then
+    pass 'generator force: the next start resolves the private directory from the regenerated .env'
+  else
+    fail "generator force: the regenerated .env resolves '${dir:-}', expected $force_private"
+  fi
 fi
 
 # --- rootful transport ------------------------------------------------------
@@ -746,6 +803,57 @@ if pat="$(dev_tool v1 bootstrap-pat 2>/dev/null)" && [[ "$pat" == "rootful-token
   pass 'rootful: the PAT reader resolves the same directory the mount uses'
 else
   fail "rootful: the PAT reader did not read $FAKE/tmp/rootful-boot/bootstrap.pat"
+fi
+
+# --- inspection, start and PAT read agree on the resolver's decision --------
+#
+# A set-but-empty process value wins over the env file and `:-` selects the
+# profile default. Under rootful Podman, `sudo -n` drops the empty value, so
+# leaving V1_BOOTSTRAP_DIR_EFFECTIVE empty made Compose read the env-file value:
+# inspection printed a directory a start would not mount. The resolved value is
+# now always passed explicitly, including the default, so all three agree.
+new_case rootful-empty-shell
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\n' "$FAKE/tmp/env-file-only" >"$FAKE/repo/infra/compose/v1-single-node/.env"
+IBEX_V1_BOOTSTRAP_DIR=""
+IBEX_PODMAN_SUDO=1
+PROVIDER=podman
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
+  pass 'rootful empty shell: the resolver takes the profile default, not the env-file value'
+else
+  fail "rootful empty shell: resolved '${dir:-}', expected $DEFAULT_DIR"
+fi
+: >"$FAKE/argv.log"
+if rendered="$(dev_tool v1 bootstrap-bind-source 2>/dev/null)" && [[ "$rendered" == "$DEFAULT_DIR" ]]; then
+  pass 'rootful empty shell: inspection renders the same default a start resolves'
+else
+  fail "rootful empty shell: inspection rendered '${rendered:-}', expected $DEFAULT_DIR"
+fi
+if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$DEFAULT_DIR" 'podman compose' 'config'; then
+  pass 'rootful empty shell: the resolved default is carried as one explicit env argument'
+else
+  fail 'rootful empty shell: the resolved default did not cross the sudo boundary'
+fi
+if [[ ! -e "$FAKE/tmp/env-file-only" ]]; then
+  pass 'rootful empty shell: the env-file directory the resolver did not select was not created'
+else
+  fail 'rootful empty shell: the unselected env-file directory was created'
+fi
+: >"$FAKE/argv.log"
+if IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
+  if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$DEFAULT_DIR" 'podman compose' 'up -d'; then
+    pass 'rootful empty shell: a start mounts the resolved default, not the env-file value'
+  else
+    fail 'rootful empty shell: the start did not carry the resolved default'
+  fi
+else
+  fail 'rootful empty shell: v1 up failed'
+fi
+printf 'default-token\n' >"$DEFAULT_DIR/bootstrap.pat"
+chmod 0600 "$DEFAULT_DIR/bootstrap.pat"
+if pat="$(dev_tool v1 bootstrap-pat 2>/dev/null)" && [[ "$pat" == "default-token" ]]; then
+  pass 'rootful empty shell: the PAT read uses the same default as the mount'
+else
+  fail "rootful empty shell: the PAT read did not use $DEFAULT_DIR/bootstrap.pat"
 fi
 
 # --- a wrong render blocks the start ---------------------------------------
@@ -809,44 +917,114 @@ else
 fi
 
 # --- teardown is never blocked ---------------------------------------------
+#
+# Compose parses the bootstrap mount spec for `down` and `stop`, not only for a
+# start: `relative/dir` fails as an undefined volume and `a:b:c:d` fails with too
+# many colons (both reproduced with Docker Compose v5.3.1), so forwarding an
+# unusable override strands the stack. The variable is omitted instead, and
+# Compose interpolates the profile default mount spec. Only the mount spec
+# changes: the profile fixes `name: ibex-v1-single-node`, so the same project is
+# targeted by name. The fake provider now parses the spec, so these cases fail
+# the way the real provider does instead of accepting any string.
 
-new_case teardown
-if output="$(V1_BOOTSTRAP_MODE=strict IBEX_V1_BOOTSTRAP_DIR=relative/dir dev_tool v1 down 2>&1)"; then
-  if [[ "$output" == *'skipping IBEX_V1_BOOTSTRAP_DIR validation'* ]]; then
-    pass 'teardown: down chooses relaxed in code even when the environment says strict'
+teardown_case() {
+  local name="$1" value="$2" needle="$3"
+  new_case "$name"
+  local output
+  if output="$(IBEX_V1_BOOTSTRAP_DIR="$value" V1_BOOTSTRAP_MODE=strict dev_tool v1 down 2>&1)"; then
+    if [[ "$output" == *'omitting it'* && "$output" == *"$needle"* && "$output" == *'profile default mount spec'* ]]; then
+      pass "teardown ($name): an unusable override is omitted with the reason and the value used"
+    else
+      fail "teardown ($name): the omission was not explained: $output"
+    fi
   else
-    fail "teardown: down did not log the skipped validation: $output"
+    fail "teardown ($name): down was blocked by an unusable override: $output"
   fi
-else
-  fail 'teardown: down was blocked by an invalid override'
-fi
-if log_line_matches 'docker-env IBEX_V1_BOOTSTRAP_DIR=relative/dir'; then
-  pass 'teardown: the invalid value is passed through unchanged, not replaced by the default'
-else
-  fail 'teardown: the effective value reaching the provider changed'
-fi
-if [[ ! -e "$DEFAULT_DIR" ]]; then
-  pass 'teardown: the profile default was not substituted or created'
-else
-  fail 'teardown: the profile default was created during teardown'
-fi
-if output="$(IBEX_V1_BOOTSTRAP_DIR='../escape' dev_tool v1 stop 2>&1)"; then
-  if [[ "$output" == *'skipping IBEX_V1_BOOTSTRAP_DIR validation'* ]] && log_line_matches "docker-env IBEX_V1_BOOTSTRAP_DIR=../escape"; then
-    pass 'teardown: stop keeps working and passes the value through'
+  if log_line_matches 'docker-env IBEX_V1_BOOTSTRAP_DIR=<unset>'; then
+    pass "teardown ($name): the unusable override is not forwarded to the provider"
   else
-    fail "teardown: stop did not pass the value through: $output"
+    fail "teardown ($name): the provider received $(grep 'docker-env' "$FAKE/argv.log" || true)"
   fi
-else
-  fail 'teardown: stop was blocked by an invalid override'
-fi
+  if grep -E '^(docker|podman|sudo) ' "$FAKE/argv.log" | grep -qF -- "$value"; then
+    fail "teardown ($name): the unusable value reached a provider command line: $(cat "$FAKE/argv.log")"
+  else
+    pass "teardown ($name): the unusable value never reaches the provider argv"
+  fi
+  if [[ ! -e "$DEFAULT_DIR" ]]; then
+    pass "teardown ($name): the profile default was not substituted or created"
+  else
+    fail "teardown ($name): the profile default was created during teardown"
+  fi
+  if compgen -G "$FAKE/tmp/ibex-bootstrap-default.*" >/dev/null; then
+    fail "teardown ($name): the one-line interpolation file was left behind"
+  else
+    pass "teardown ($name): the one-line interpolation file is removed on exit"
+  fi
+}
+
+teardown_case teardown-relative 'relative/dir' 'relative/dir'
+teardown_case teardown-colons 'a:b:c:d' 'a:b:c:d'
+
+# The overriding value can also come from the profile env file. Unsetting the
+# process variable would expose it again, so an appended one-line env file
+# supplies an empty value; Compose's `:-` then takes the default. That file is
+# the last --env-file argument, which is the value the fake provider reads.
+new_case teardown-env-file
+printf 'IBEX_V1_BOOTSTRAP_DIR=a:b:c:d\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if output="$(dev_tool v1 down 2>&1)"; then
-  if [[ "$output" == *'no override is selected, so Compose uses the profile default'* ]]; then
-    pass 'teardown: an unset override logs that Compose takes the profile default'
+  if [[ "$output" == *'omitting it'* && "$output" == *'profile env file'* && "$output" == *'profile default mount spec'* ]]; then
+    pass 'teardown (env-file): an unusable env-file override is omitted with the reason and the value used'
   else
-    fail "teardown: the unset case did not log the reason: $output"
+    fail "teardown (env-file): the omission was not explained: $output"
+  fi
+else
+  fail 'teardown (env-file): down was blocked by an unusable env-file override'
+fi
+last_env="$(grep -o -- '--env-file [^ ]*' "$FAKE/argv.log" | tail -n 1 | awk '{print $2}')"
+if [[ "$last_env" == "$FAKE/tmp/ibex-bootstrap-default."* ]]; then
+  pass 'teardown (env-file): an empty interpolation value is appended after the profile env file'
+else
+  fail "teardown (env-file): the last env file was '${last_env:-<none>}', expected the empty interpolation file"
+fi
+if log_line_matches 'docker-env IBEX_V1_BOOTSTRAP_DIR=<unset>'; then
+  pass 'teardown (env-file): the process value is not forwarded'
+else
+  fail 'teardown (env-file): the process value was forwarded'
+fi
+
+# A relative path Compose recognises as a bind source parses, so it is passed
+# through rather than omitted: teardown targets the project by name and must not
+# refuse a value Compose can use.
+new_case teardown-relative-bind
+if output="$(IBEX_V1_BOOTSTRAP_DIR='./private-boot' dev_tool v1 down 2>&1)"; then
+  if [[ "$output" == *'passing ./private-boot'* ]] && log_line_matches 'docker-env IBEX_V1_BOOTSTRAP_DIR=./private-boot'; then
+    pass 'teardown: a relative bind source Compose parses is passed through, not omitted'
+  else
+    fail "teardown: a relative bind source was not passed through: $output"
+  fi
+else
+  fail 'teardown: down failed for a relative bind source'
+fi
+
+new_case teardown-default
+if output="$(dev_tool v1 down 2>&1)"; then
+  if [[ "$output" == *'no override is selected'* && "$output" == *"$DEFAULT_DIR"* ]]; then
+    pass 'teardown: an unset override passes the profile default through explicitly'
+  else
+    fail "teardown: the unset case did not name the default: $output"
   fi
 else
   fail 'teardown: down failed with the override unset'
+fi
+
+# `stop` shares the teardown preparation; prove it uses the same omission.
+new_case teardown-stop
+if output="$(IBEX_V1_BOOTSTRAP_DIR='a:b:c:d' dev_tool v1 stop 2>&1)" \
+  && [[ "$output" == *'omitting it'* ]] \
+  && log_line_matches 'docker-env IBEX_V1_BOOTSTRAP_DIR=<unset>'; then
+  pass 'teardown: stop omits an unusable override and does not forward it'
+else
+  fail "teardown: stop did not omit the unusable override: $output"
 fi
 
 # --- live provider (real Compose render, when one is installed) -------------
@@ -887,6 +1065,28 @@ else
     fail "live provider ($LIVE_PROVIDER): empty shell value rendered '${rendered:-}', expected $DEFAULT_DIR"
   fi
   unset IBEX_V1_BOOTSTRAP_DIR
+  # Compose parses the mount spec for teardown too. Prove the failure that
+  # stranded the stack is real, then prove the omission dev-tool performs parses:
+  # a later env file with an empty value wins over the profile env file.
+  live_compose="$FAKE/repo/infra/compose/v1-single-node/compose.yml"
+  live_env="$FAKE/repo/infra/compose/v1-single-node/.env"
+  for bad in 'relative/dir' 'a:b:c:d'; do
+    if IBEX_V1_BOOTSTRAP_DIR="$bad" "$LIVE_PROVIDER" compose -f "$live_compose" --env-file "$live_env" config >/dev/null 2>&1; then
+      fail "live provider ($LIVE_PROVIDER): config accepted the unusable source $bad; the fake provider's blind spot is back"
+    else
+      pass "live provider ($LIVE_PROVIDER): config rejects $bad, the teardown parse failure is real"
+    fi
+  done
+  printf 'IBEX_V1_BOOTSTRAP_DIR=relative/dir\n' >"$live_env"
+  printf 'IBEX_V1_BOOTSTRAP_DIR=\n' >"$FAKE/tmp/empty-bootstrap.env"
+  if env -u IBEX_V1_BOOTSTRAP_DIR "$LIVE_PROVIDER" compose -f "$live_compose" \
+      --env-file "$live_env" --env-file "$FAKE/tmp/empty-bootstrap.env" config >"$FAKE/tmp/teardown-render.yml" 2>/dev/null \
+    && grep -q "source: $DEFAULT_DIR" "$FAKE/tmp/teardown-render.yml"; then
+    pass "live provider ($LIVE_PROVIDER): an unusable env-file value is overridden to the default mount spec"
+  else
+    fail "live provider ($LIVE_PROVIDER): the omitted teardown value did not render the default mount spec"
+  fi
+  printf 'IBEX_EDGE_PORT=8443\n' >"$live_env"
   # A real, deliberately wrong render: the compose file stops honouring the
   # variable and pins an unrelated host path, so the render disagrees with the
   # resolver and up must be blocked before the provider is asked to start

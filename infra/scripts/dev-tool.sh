@@ -35,6 +35,21 @@ V1_BOOTSTRAP_ENV_FILE="${V1_BOOTSTRAP_ENV_FILE:-$V1_ENV}"
 # shellcheck source=infra/scripts/lib/v1-bootstrap-dir.sh
 source "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
 
+# Per-command bootstrap state. One v1 command runs per process, and
+# v1_bootstrap_prepare resets these before choosing the value, so a teardown
+# cannot inherit a decision from an earlier call in the same process.
+V1_BOOTSTRAP_DIR_EFFECTIVE=""
+V1_BOOTSTRAP_COMPOSE_UNSET=0
+V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+
+# v1_bootstrap_default_env_file_cleanup removes the one-line interpolation file
+# an omitted teardown value may need. It is registered only on that path.
+v1_bootstrap_default_env_file_cleanup() {
+  local file="${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}"
+  [[ -n "$file" ]] && rm -f -- "$file"
+  return 0
+}
+
 if command -v cygpath >/dev/null 2>&1 && [[ -n "${LOCALAPPDATA:-}" ]]; then
   export PATH="$(cygpath -u "$LOCALAPPDATA")/Microsoft/WinGet/Links:$PATH"
 fi
@@ -102,13 +117,23 @@ compose_engine() {
 }
 
 compose() {
+  # The resolved value (or its omission) is applied to every transport, so the
+  # provider renders the decision this command made rather than inheriting a raw
+  # process value. Under a rootful sudo the outer `env` is dropped and
+  # compose_engine adds the same value after sudo instead.
+  local -a env_prefix=()
+  if (( V1_BOOTSTRAP_COMPOSE_UNSET )); then
+    env_prefix=(env -u IBEX_V1_BOOTSTRAP_DIR)
+  elif [[ -n "${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" ]]; then
+    env_prefix=(env "IBEX_V1_BOOTSTRAP_DIR=${V1_BOOTSTRAP_DIR_EFFECTIVE}")
+  fi
   case "$(runtime)" in
-    docker) docker compose "$@" ;;
+    docker) "${env_prefix[@]+"${env_prefix[@]}"}" docker compose "$@" ;;
     podman)
       local -a podman_bin
       compose_engine
       podman_bin=("${PODMAN_ENGINE[@]}")
-      "${podman_bin[@]}" compose "$@" ;;
+      "${env_prefix[@]+"${env_prefix[@]}"}" "${podman_bin[@]}" compose "$@" ;;
     podman-compose)
       # podman-compose selects its engine with --podman-path, a single
       # executable; it has no lever for `sudo -n podman`. Refuse the rootful
@@ -120,7 +145,7 @@ compose() {
         echo 'podman-compose cannot target the rootful podman store; install the podman compose provider or run as the store owner' >&2
         return 2
       fi
-      podman-compose "$@" ;;
+      "${env_prefix[@]+"${env_prefix[@]}"}" podman-compose "$@" ;;
     *) echo "unsupported container runtime: $(runtime)" >&2; return 2 ;;
   esac
 }
@@ -170,6 +195,12 @@ compose_with_mode() {
   else
     while IFS= read -r arg; do args+=("$arg"); done < <(compose_files "$kind")
   fi
+  if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
+    # Appended after the profile env file so its empty value wins: Compose then
+    # interpolates ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap} as the profile default.
+    # The file holds one line and never carries a secret.
+    args+=( --env-file "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" )
+  fi
   if [[ "$kind" == v1 ]]; then
     case "${1:-}" in
       up | run)
@@ -195,12 +226,14 @@ container_runtime_bin() {
 
 # v1_bootstrap_use_effective_value sets V1_BOOTSTRAP_DIR_EFFECTIVE from the value
 # Compose would interpolate, without validating it, creating anything or printing
-# anything. It is what a render-only command uses so its render carries the same
-# value a start would. When no override is selected the variable stays empty, so
-# Compose computes its own profile default rather than being handed one.
+# anything. It is what a render-only command uses so its render carries the
+# resolver's decision, including the profile default: leaving the variable empty
+# here made an inspection disagree with a start when the process set it to empty
+# and the env file named another directory, because `sudo -n` dropped the empty
+# value and Compose then read the env file.
 v1_bootstrap_use_effective_value() {
   V1_BOOTSTRAP_DIR_EFFECTIVE=""
-  if v1_bootstrap_dir_effective_vars && (( ! V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
+  if v1_bootstrap_dir_effective_vars; then
     V1_BOOTSTRAP_DIR_EFFECTIVE="$V1_BOOTSTRAP_DIR_VALUE"
   fi
   return 0
@@ -216,9 +249,23 @@ v1_bootstrap_use_effective_value() {
 # operator override and creates it 0700 only after every check passes: a start
 # may refuse. relaxed is for teardown only. `down` and `stop` must target the
 # project they started, so they pass the effective value through without
-# validating it and without substituting the profile default, and say so.
+# validating it and say so.
+#
+# Teardown cannot simply forward an unusable value: Compose parses the mount spec
+# for `down` and `stop` too, so `relative/dir` fails as an undefined volume and
+# `a:b:c:d` fails with too many colons, leaving the stack stranded. When the
+# effective value would not parse, the variable is omitted instead, and Compose
+# interpolates the profile default mount spec. Only the mount spec is affected:
+# the project name is fixed by `name: ibex-v1-single-node` in the profile, so
+# teardown still targets the same stack.
 v1_bootstrap_prepare() {
   local mode="$1"
+  # Reset the per-command state: a retry re-enters this function.
+  V1_BOOTSTRAP_COMPOSE_UNSET=0
+  if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
+    rm -f -- "$V1_BOOTSTRAP_DEFAULT_ENV_FILE"
+    V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+  fi
   case "$mode" in
     strict)
       V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_resolve)" || return 1
@@ -231,19 +278,40 @@ v1_bootstrap_prepare() {
       ;;
   esac
   if ! v1_bootstrap_dir_effective_vars; then
-    printf 'v1 teardown: IBEX_V1_BOOTSTRAP_DIR could not be read from %s; leaving it unset for Compose instead of substituting a value\n' "$V1_BOOTSTRAP_ENV_FILE" >&2
+    printf 'v1 teardown: IBEX_V1_BOOTSTRAP_DIR could not be read from %s; omitting it so Compose uses the profile default mount spec; nothing was created\n' "$V1_BOOTSTRAP_ENV_FILE" >&2
     V1_BOOTSTRAP_DIR_EFFECTIVE=""
+    V1_BOOTSTRAP_COMPOSE_UNSET=1
     return 0
   fi
+  local value="$V1_BOOTSTRAP_DIR_VALUE" origin="$V1_BOOTSTRAP_DIR_ORIGIN"
+  if ! v1_bootstrap_dir_is_mount_source "$value"; then
+    printf 'v1 teardown: IBEX_V1_BOOTSTRAP_DIR=%q (from %s) does not parse as a mount source in %q; omitting it so Compose uses the profile default mount spec (the value used is the profile default); the project ibex-v1-single-node is targeted by name; nothing was created\n' \
+      "$value" "$origin" "${value}:/run/ibex:Z" >&2
+    V1_BOOTSTRAP_DIR_EFFECTIVE=""
+    V1_BOOTSTRAP_COMPOSE_UNSET=1
+    # The profile env file is passed with --env-file. If it carries the unusable
+    # value, unsetting the process variable would expose it again, so a later
+    # one-line env file supplies an empty value; `:-` then takes the default.
+    local override
+    if override="$(mktemp "${TMPDIR:-/tmp}/ibex-bootstrap-default.XXXXXX" 2>/dev/null)"; then
+      if printf 'IBEX_V1_BOOTSTRAP_DIR=\n' >"$override"; then
+        chmod 0600 -- "$override" 2>/dev/null || true
+        V1_BOOTSTRAP_DEFAULT_ENV_FILE="$override"
+        trap v1_bootstrap_default_env_file_cleanup EXIT
+      else
+        rm -f -- "$override"
+      fi
+    else
+      printf 'v1 teardown: could not stage an empty interpolation value; a value the profile env file carries may still be read by Compose\n' >&2
+    fi
+    return 0
+  fi
+  V1_BOOTSTRAP_DIR_EFFECTIVE="$value"
   if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
-    # No override is selected, so the effective value is the profile default:
-    # passing it would be substituting the default, and Compose computes it.
-    V1_BOOTSTRAP_DIR_EFFECTIVE=""
-    echo 'v1 teardown: skipping IBEX_V1_BOOTSTRAP_DIR validation (a stop must not be blocked by the override); no override is selected, so Compose uses the profile default; nothing was created' >&2
-    return 0
+    printf 'v1 teardown: no override is selected; passing the profile default %q through so teardown uses the same decision as a start; nothing was created\n' "$value" >&2
+  else
+    printf 'v1 teardown: skipping IBEX_V1_BOOTSTRAP_DIR validation (a stop must not be blocked by the override); passing %q through unchanged; nothing was created\n' "$value" >&2
   fi
-  V1_BOOTSTRAP_DIR_EFFECTIVE="$V1_BOOTSTRAP_DIR_VALUE"
-  printf 'v1 teardown: skipping IBEX_V1_BOOTSTRAP_DIR validation (a stop must not be blocked by the override); passing %q through unchanged; nothing was created\n' "$V1_BOOTSTRAP_DIR_EFFECTIVE" >&2
   return 0
 }
 
