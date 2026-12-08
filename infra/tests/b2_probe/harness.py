@@ -14,18 +14,10 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from support import (
-    AGENT_A,
-    AGENT_B,
-    ORG_A,
-    ORG_B,
-    PAT_A,
-    PAT_B,
-    Backend,
-    FakeExecutor,
-    FakeHTTPServer,
-    b2_probe,
-)
+from support_backend import Backend
+from support_env import AGENT_A, AGENT_B, ORG_A, ORG_B, PAT_A, PAT_B, b2_probe
+from support_executor import FakeExecutor
+from support_server import FakeHTTPServer
 
 
 def edge_factory(origin: str, ca_file: str | None, timeout: float):
@@ -84,11 +76,11 @@ class ProbeCase(unittest.TestCase):
                 identity={
                     "commit": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
                     "dirty": False,
-                    "dirty_digest": None,
+                    "dirty_path_digest": None,
                     "dirty_basis": "test",
                 },
                 evidence_root=self.tmp / "evidence",
-                skip_recheck_seconds=0.0,
+                jitter=lambda: 0.5,
             ),
         )
         evidence = probe.run()

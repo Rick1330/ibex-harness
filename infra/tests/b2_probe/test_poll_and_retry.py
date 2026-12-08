@@ -6,7 +6,7 @@ import unittest
 import uuid
 
 from harness import ProbeCase
-from support import AGENT_B
+from support_env import AGENT_B
 
 
 class PollAndRetryTests(ProbeCase):
@@ -44,11 +44,37 @@ class PollAndRetryTests(ProbeCase):
         self.assertEqual(evidence["legs"]["skip"]["status"], "fail")
         self.assertIn("carried candidates", evidence["legs"]["skip"]["message"])
 
-    def test_skip_injected_memories_must_be_zero(self):
-        self.backend.skip_injected_override = True
+    def test_skip_with_an_injected_header_fails(self):
+        self.backend.skip_forbidden_headers = {"X-IBEX-Memories-Injected"}
         evidence, _ = self.run_probe()
         self.assertEqual(evidence["legs"]["skip"]["status"], "fail")
-        self.assertIn("injected", evidence["legs"]["skip"]["message"])
+        self.assertIn("X-IBEX-Memories-Injected", evidence["legs"]["skip"]["message"])
+
+    def test_skip_with_a_context_tokens_header_fails(self):
+        self.backend.skip_forbidden_headers = {"X-IBEX-Context-Tokens"}
+        evidence, _ = self.run_probe()
+        self.assertEqual(evidence["legs"]["skip"]["status"], "fail")
+        self.assertIn("X-IBEX-Context-Tokens", evidence["legs"]["skip"]["message"])
+
+    def test_skip_with_a_fallback_header_fails(self):
+        self.backend.skip_forbidden_headers = {"X-IBEX-Context-Fallback"}
+        evidence, _ = self.run_probe()
+        self.assertEqual(evidence["legs"]["skip"]["status"], "fail")
+        self.assertIn("X-IBEX-Context-Fallback", evidence["legs"]["skip"]["message"])
+
+    def test_trace_detail_503_is_a_failure_not_zero(self):
+        self.backend.detail_always_503 = True
+        evidence, _ = self.run_probe()
+        self.assertEqual(evidence["legs"]["chat"]["status"], "fail")
+        self.assertIn("503", evidence["legs"]["chat"]["message"])
+        self.assertNotEqual(evidence["legs"]["chat"].get("candidates"), 0)
+
+    def test_memory_child_failure_is_a_failure_not_zero(self):
+        self.backend.executor_exit_code = 2
+        evidence, _ = self.run_probe()
+        self.assertEqual(evidence["runStatus"], "aborted")
+        self.assertEqual(evidence["legs"]["write"]["status"], "fail")
+        self.assertIn("exited 2", evidence["legs"]["write"]["message"])
 
     def test_chat_request_echo_mismatch_fails(self):
         self.backend.request_echo_override = str(uuid.uuid4())

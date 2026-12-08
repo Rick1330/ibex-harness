@@ -55,7 +55,13 @@ def _split_paths(output: str) -> list[str]:
     return sorted(part for part in output.split("\0") if part)
 
 
-def _digest(groups: dict[str, list[str]]) -> str:
+def _path_set_digest(groups: dict[str, list[str]]) -> str:
+    """Digest the changed path set, not the file contents.
+
+    Two trees with the same changed paths but different bytes share this digest,
+    so it is labelled a path-set digest wherever it is recorded. Hashing contents
+    would claim a content fingerprint this function does not compute.
+    """
     digest = hashlib.sha256()
     for label in ("staged", "unstaged", "untracked"):
         digest.update(label.encode("utf-8"))
@@ -73,21 +79,21 @@ def source_identity(
     runner: Callable[..., Any] = subprocess.run,
     probe_paths: tuple[str, ...] = const.PROVENANCE_PATHS,
 ) -> dict[str, Any]:
-    """Return commit, dirty flag and a digest of the dirty set."""
+    """Return commit, dirty flag and a digest of the changed path set."""
     try:
         commit = _run_git(repo_root, ["rev-parse", "HEAD"], git_binary=git_binary, runner=runner).strip()
     except _GitError as exc:
         return {
             "commit": None,
             "dirty": None,
-            "dirty_digest": None,
+            "dirty_path_digest": None,
             "dirty_basis": f"unknown: {exc}",
         }
     if not commit:
         return {
             "commit": None,
             "dirty": None,
-            "dirty_digest": None,
+            "dirty_path_digest": None,
             "dirty_basis": "unknown: HEAD is empty",
         }
     try:
@@ -111,19 +117,19 @@ def source_identity(
         return {
             "commit": commit,
             "dirty": None,
-            "dirty_digest": None,
+            "dirty_path_digest": None,
             "dirty_basis": f"unknown: {exc}",
         }
     if not any(groups.values()):
         return {
             "commit": commit,
             "dirty": False,
-            "dirty_digest": None,
+            "dirty_path_digest": None,
             "dirty_basis": "git_worktree_clean",
         }
     return {
         "commit": commit,
         "dirty": True,
-        "dirty_digest": _digest(groups),
+        "dirty_path_digest": _path_set_digest(groups),
         "dirty_basis": "git_worktree_dirty",
     }

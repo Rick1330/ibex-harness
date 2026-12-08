@@ -16,6 +16,7 @@ environment.
 from __future__ import annotations
 
 import json
+import math
 import sys
 import urllib.error
 import urllib.parse
@@ -26,8 +27,10 @@ MEMORY_BASE_URL = "http://127.0.0.1:8005"
 ALLOWED_PATH_PREFIX = "/v1/memories"
 ALLOWED_METHODS = frozenset({"GET", "POST"})
 DEFAULT_TIMEOUT_SECONDS = 20.0
+MAX_TIMEOUT_SECONDS = 3600.0
 MAX_RESPONSE_BYTES = 1 << 20
 MAX_ERROR_TEXT_CHARS = 4096
+MAX_REQUEST_BYTES = 1 << 20
 
 _MEMORY_ORIGIN = urllib.parse.urlsplit(MEMORY_BASE_URL)
 
@@ -144,13 +147,25 @@ def _validated_headers(payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _validated_timeout(payload: dict[str, Any]) -> float:
-    try:
-        timeout = float(payload.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
-    except (TypeError, ValueError):
-        raise _InvalidRequest("timeout_seconds must be a number") from None
+    timeout = _numeric_timeout(payload.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
+    _require_timeout_range(timeout)
+    return timeout
+
+
+def _numeric_timeout(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _InvalidRequest("timeout_seconds must be a number")
+    timeout = float(value)
+    if not math.isfinite(timeout):
+        raise _InvalidRequest("timeout_seconds must be finite")
+    return timeout
+
+
+def _require_timeout_range(timeout: float) -> None:
     if timeout <= 0:
         raise _InvalidRequest("timeout_seconds must be positive")
-    return timeout
+    if timeout > MAX_TIMEOUT_SECONDS:
+        raise _InvalidRequest(f"timeout_seconds must be at most {MAX_TIMEOUT_SECONDS:g}")
 
 
 def _validated_request(payload: Any) -> _Request:
@@ -221,16 +236,22 @@ def handle_request(payload: Any, opener: Any | None = None) -> dict[str, Any]:
     return _send(request, opener)
 
 
-def main() -> int:
-    raw = sys.stdin.read()
+def _handle_stdin(raw: str) -> dict[str, Any]:
     try:
         payload = json.loads(raw) if raw else None
     except ValueError:
         payload = None
     if payload is None:
-        envelope = _error("request", "stdin is not valid JSON")
+        return _error("request", "stdin is not valid JSON")
+    return handle_request(payload)
+
+
+def main() -> int:
+    raw = sys.stdin.read(MAX_REQUEST_BYTES + 1)
+    if len(raw) > MAX_REQUEST_BYTES:
+        envelope = _error("request", "stdin exceeds the size cap")
     else:
-        envelope = handle_request(payload)
+        envelope = _handle_stdin(raw)
     sys.stdout.write(json.dumps(envelope, sort_keys=True, separators=(",", ":")) + "\n")
     return 0
 

@@ -130,6 +130,15 @@ class FramingTests(unittest.TestCase):
         self.assertEqual(envelope["status"], 0)
         self.assertEqual(envelope["error"]["kind"], "request")
 
+    def test_timeout_must_be_finite_positive_and_bounded(self):
+        for value in (float("nan"), float("inf"), True, "7", 0, -1, memory_client.MAX_TIMEOUT_SECONDS + 1):
+            with self.subTest(value=value):
+                opener = RecordingOpener(FakeResponse(b"{}"))
+                envelope = memory_client.handle_request(self._payload(timeout_seconds=value), opener=opener)
+                self.assertEqual(envelope["status"], 0)
+                self.assertEqual(envelope["error"]["kind"], "request")
+                self.assertEqual(opener.requests, [])
+
     def test_header_names_and_values_must_be_strings(self):
         opener = RecordingOpener(FakeResponse(b"{}"))
         envelope = memory_client.handle_request(
@@ -198,6 +207,19 @@ class StdoutContractTests(unittest.TestCase):
         lines = stdout.getvalue().splitlines()
         self.assertEqual(len(lines), 1)
         self.assertEqual(json.loads(lines[0]), envelope)
+
+    def test_main_refuses_oversize_stdin_without_touching_the_network(self):
+        stdout = io.StringIO()
+        oversize = "x" * (memory_client.MAX_REQUEST_BYTES + 1)
+        with mock.patch.object(memory_client.sys, "stdin", io.StringIO(oversize)), \
+             mock.patch.object(memory_client.sys, "stdout", stdout), \
+             mock.patch.object(memory_client, "handle_request") as handler:
+            self.assertEqual(memory_client.main(), 0)
+            handler.assert_not_called()
+        envelope = json.loads(stdout.getvalue())
+        self.assertEqual(envelope["status"], 0)
+        self.assertEqual(envelope["error"]["kind"], "request")
+        self.assertIn("size cap", envelope["error"]["message"])
 
     def test_main_rejects_invalid_stdin_without_touching_the_network(self):
         stdout = io.StringIO()

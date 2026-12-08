@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import unittest
 
-from support import PROBES
+from support_env import PROBES
 
 LIFECYCLE_VERBS = frozenset(
     {
