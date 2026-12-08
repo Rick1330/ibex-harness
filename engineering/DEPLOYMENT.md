@@ -432,7 +432,11 @@ memory adapter reads: it resolves the memory container by that project and the `
 `podman`, refuses when `podman ps` fails or when it does not find exactly one container, and never falls back to Docker,
 another project or the default project. The internal network is **not** project-relative — it is pinned to
 `ibex-v1-single-node-internal` — so a run inside a dedicated checkout still must refuse to start if that network already
-exists. Everything the run writes is recorded and removed with the checkout.
+exists, and the adapter re-reads that network's membership before every exec: it lists every container attached to it
+and refuses when any of them carries another project's `com.docker.compose.project` label, and it refuses when the
+network, the membership or a label cannot be read, because an unreadable membership is not proof of isolation. The
+procedure below repeats that membership check immediately before the start, for the window between its first preflight
+and the start itself. Everything the run writes is recorded and removed with the checkout.
 
 The probe takes one JSON file on argv:
 
@@ -519,6 +523,36 @@ export IBEX_RUNTIME=podman
 #    its private bootstrap directory. `v1-up` builds, starts, and waits for
 #    health, then prints the edge URL.
 make v1-secrets
+
+#    Re-check network ownership immediately before the start. The preflight above
+#    ran once, and the pinned network is shared, so anything created in between
+#    can attach to it first. Refuse when the network exists and carries a
+#    container whose `com.docker.compose.project` label is not $PROJECT, and
+#    refuse when the membership or one of its labels cannot be read: an
+#    unreadable membership is not proof of isolation. When the network does not
+#    exist yet nothing is attached to it and Compose creates it for this project.
+if podman network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
+  members="$(podman ps -a --filter "network=$SHARED_NETWORK" --format '{{.ID}}')" \
+    || { echo "cannot list the containers attached to $SHARED_NETWORK; refusing to start" >&2; exit 1; }
+  foreign=""
+  while IFS= read -r cid; do
+    [[ -n "$cid" ]] || continue
+    label="$(podman inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" \
+      || { echo "cannot read the project label of container $cid on $SHARED_NETWORK; refusing to start" >&2; exit 1; }
+    [[ -n "$label" ]] \
+      || { echo "container $cid on $SHARED_NETWORK carries no com.docker.compose.project label; refusing to start" >&2; exit 1; }
+    if [[ "$label" != "$PROJECT" ]]; then
+      case " $foreign " in
+        *" $label "*) ;;
+        *) foreign="${foreign:+$foreign, }$label" ;;
+      esac
+    fi
+  done <<<"$members"
+  if [[ -n "$foreign" ]]; then
+    echo "network $SHARED_NETWORK is shared with project(s) $foreign; refusing to start project $PROJECT" >&2
+    exit 1
+  fi
+fi
 make v1-up
 
 # 3. Capture org A's credential and identity. `v1-bootstrap-pat` reads only the
@@ -628,7 +662,8 @@ podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v
 rm -rf "$STATE" "$BOOTSTRAP"
 ```
 
-The preflight above refused to start if the shared network already existed, so Compose created it for this project and
+The preflight above refused to start if the shared network already existed, and the membership check immediately before
+the start refused if it had appeared with another project attached, so Compose created the network for this project and
 the project-scoped `down -v` removes it with the containers and volumes. Then remove the designated checkout with the
 same tool that created it — delete the dedicated clone's directory, or `git worktree remove "$CHECKOUT"`.
 

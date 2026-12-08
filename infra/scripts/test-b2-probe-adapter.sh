@@ -13,6 +13,10 @@
 #   * a wrong project, a wrong store, zero, one and two matching ids, and a
 #     failed `podman ps` (including one that already wrote partial stdout) are
 #     refused, and the message names the failure;
+#   * the shared internal network is read before any exec: a membership that
+#     holds only this project proceeds, one holding a foreign project is refused
+#     before the exec and names the network and both projects, and a membership
+#     or label that cannot be read is refused;
 #   * a deliberately forbidden mutation (an `exec -e` environment injection, or
 #     a compose exec) is still intercepted when the guard is regressed;
 #   * a sentinel credential travels only on stdin and never appears in argv, the
@@ -68,6 +72,41 @@ project_ids() {
   fi
 }
 
+# The selected project and its memory container, as the adapter sees them.
+sel_project() {
+  printf '%s\n' "${COMPOSE_PROJECT_NAME:-ibex-v1-single-node}"
+}
+
+memory_cid() {
+  if [[ "$(sel_project)" == "ibex-v1-single-node" ]]; then
+    printf '%s\n' "$DEFAULT_CID"
+  else
+    printf '%s\n' "${FAKE_CID:-$DEFAULT_CID}"
+  fi
+}
+
+# cid=project pairs. The default membership is this project only; a case adds a
+# foreign container with MEMBERS_MODE=foreign.
+label_map() {
+  local sel mem
+  sel="$(sel_project)"
+  mem="$(memory_cid)"
+  printf '%s=%s\n%s=%s\nforeign-memory-container=%s\n' \
+    "$mem" "$sel" "${mem}-postgres" "$sel" "${FOREIGN_PROJECT:-other-install-project}"
+}
+
+label_of() {
+  local cid="$1" line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "${line%%=*}" == "$cid" ]]; then
+      printf '%s\n' "${line#*=}"
+      return 0
+    fi
+  done <<<"$(label_map)"
+  printf '\n'
+}
+
 case "${1:-}" in
   info)
     [[ "$#" -eq 3 && "$2" == "--format" && "$3" == '{{.Host.Security.Rootless}}' ]] || reject "$@"
@@ -75,6 +114,23 @@ case "${1:-}" in
     printf 'false\n'
     ;;
   ps)
+    if [[ "${2:-}" == "-a" ]]; then
+      # Exactly: ps -a --filter network=<net> --format {{.ID}}. The shared-network
+      # membership read; it stays read-only.
+      [[ "$#" -eq 6 ]] || reject "$@"
+      [[ "$3" == "--filter" && "$4" == network=* ]] || reject "$@"
+      [[ "$5" == "--format" && "$6" == "{{.ID}}" ]] || reject "$@"
+      printf 'ps -a --filter network=%s --format {{.ID}}\n' "${4#network=}" >>"${ARGV_LOG:?}"
+      case "${MEMBERS_MODE:-own}" in
+        own) printf '%s\n%s\n' "$(memory_cid)" "$(memory_cid)-postgres" ;;
+        foreign)
+          printf '%s\n%s\n%s\n' "$(memory_cid)" "$(memory_cid)-postgres" foreign-memory-container
+          ;;
+        fail) printf 'Error: unable to connect to the Podman store\n' >&2; exit 1 ;;
+        *) reject "$@" ;;
+      esac
+      exit 0
+    fi
     [[ "$#" -eq 7 ]] || reject "$@"
     [[ "$2" == "--filter" && "$3" == label=com.docker.compose.project=* ]] || reject "$@"
     project="${3#label=com.docker.compose.project=}"
@@ -95,6 +151,36 @@ case "${1:-}" in
         printf '%s\n' "${ids[0]:-${FAKE_CID:-$DEFAULT_CID}}"
         printf 'Error: truncated read from the store\n' >&2
         exit 1
+        ;;
+      *) reject "$@" ;;
+    esac
+    ;;
+  inspect)
+    # Two exact read-only forms: the container's network names, and one
+    # container's com.docker.compose.project label.
+    [[ "$#" -eq 4 && "$2" == "--format" ]] || reject "$@"
+    case "$3" in
+      '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}')
+        case "${NETWORK_MODE:-ok}" in
+          ok) : ;;
+          empty)
+            printf 'inspect network %s\n' "$4" >>"${ARGV_LOG:?}"
+            exit 0
+            ;;
+          fail) printf 'Error: no such container\n' >&2; exit 125 ;;
+          *) reject "$@" ;;
+        esac
+        printf 'inspect network %s\n' "$4" >>"${ARGV_LOG:?}"
+        printf '%s\n' "${NETWORK:-ibex-v1-single-node-internal}"
+        ;;
+      '{{index .Config.Labels "com.docker.compose.project"}}')
+        case "${LABEL_MODE:-ok}" in
+          ok) : ;;
+          fail) printf 'Error: no such container\n' >&2; exit 125 ;;
+          *) reject "$@" ;;
+        esac
+        printf 'inspect project-label %s\n' "$4" >>"${ARGV_LOG:?}"
+        label_of "$4"
         ;;
       *) reject "$@" ;;
     esac
@@ -163,6 +249,18 @@ assert_no_exec() {
   if grep -q '^exec ' "$ARGV_LOG"; then
     fail "the adapter executed a container after the container resolution failed: $(cat "$ARGV_LOG")"
   fi
+}
+
+# The membership is read before anything is executed, so a refusal can never sit
+# behind an exec in the log.
+assert_exec_after_membership() {
+  local members_line exec_line
+  members_line="$(grep -n '^ps -a --filter network=' "$ARGV_LOG" | head -n1 | cut -d: -f1)"
+  exec_line="$(grep -n '^exec ' "$ARGV_LOG" | head -n1 | cut -d: -f1)"
+  [[ -n "$members_line" && -n "$exec_line" ]] ||
+    fail "the membership read or the exec is missing: $(cat "$ARGV_LOG")"
+  (( members_line < exec_line )) ||
+    fail "the adapter exec'd before reading the network membership: $(cat "$ARGV_LOG")"
 }
 
 assert_rejected_message() {
@@ -238,6 +336,7 @@ fi
 assert_line "$ARGV_LOG" 'ps --filter label=com.docker.compose.project=ibex-v1-single-node --filter label=com.docker.compose.service=memory --format {{.ID}}'
 assert_line "$ARGV_LOG" 'exec fixture-memory-container python -c <fixed-client>'
 assert_line "$EXEC_LOG" '<auth-header-on-stdin>'
+assert_exec_after_membership
 if grep -Eq '(^| )compose( |$)|--env|(^| )-e( |$)|(^| )docker( |$)' "$ARGV_LOG"; then
   fail "argv carried a forbidden compose/env/docker token: $(cat "$ARGV_LOG")"
 fi
@@ -334,5 +433,74 @@ forbidden_probe "sudo path" "$TMP/bin/sudo" -n podman ps
 if ! grep -q '^REJECTED ' "$FORBIDDEN_LOG"; then
   fail "the forbidden-mutation probe left no rejection record"
 fi
+
+# 10. The shared internal network carries only this project's containers, so the
+#     read proves isolation and the adapter proceeds to the single exec, after
+#     the membership reads.
+run_adapter "own network membership" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=single
+(( RC == 0 )) || fail "an own-project network membership was not accepted: $(cat "$STDERR_LOG")"
+grep -q '"status":200' "$STDOUT_LOG" || fail "the own-project membership run produced no envelope"
+assert_line "$ARGV_LOG" 'inspect network alt-memory'
+assert_line "$ARGV_LOG" 'ps -a --filter network=ibex-v1-single-node-internal --format {{.ID}}'
+assert_line "$ARGV_LOG" 'inspect project-label alt-memory'
+assert_line "$ARGV_LOG" 'inspect project-label alt-memory-postgres'
+assert_line "$ARGV_LOG" 'exec alt-memory python -c <fixed-client>'
+assert_exec_after_membership
+assert_no_secret
+
+# 11. A foreign project is attached to the same shared network: the adapter
+#     refuses before any exec, names the network and both projects, and issues no
+#     mutating verb. An exec here could read or write that installation's data.
+run_adapter "foreign project on the shared network" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single MEMBERS_MODE=foreign
+(( RC != 0 )) || fail "a foreign project on the shared network was not refused"
+assert_rejected_message 'network ibex-v1-single-node-internal'
+assert_rejected_message 'other-install-project'
+assert_rejected_message 'refusing to exec in project c2b-alt-project'
+assert_no_exec
+if grep -Eq '^(run|start|stop|rm|kill|create|exec) ' "$ARGV_LOG"; then
+  fail "the foreign-membership refusal issued a mutating verb: $(cat "$ARGV_LOG")"
+fi
+if [[ -s "$FORBIDDEN_LOG" ]]; then
+  fail "the foreign-membership refusal reached a forbidden engine, sudo or compose path: $(cat "$FORBIDDEN_LOG")"
+fi
+assert_no_secret
+
+# 12. Membership that cannot be read is not proof of isolation: a failed or empty
+#     network read, a failed membership read and a failed label read all refuse
+#     before any exec.
+run_adapter "unreadable network" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single NETWORK_MODE=fail
+(( RC != 0 )) || fail "an unreadable container network was not refused"
+assert_rejected_message 'cannot read the network of the memory container alt-memory in project c2b-alt-project: podman inspect failed (exit 125)'
+assert_no_exec
+assert_no_secret
+
+run_adapter "network listed no name" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single NETWORK_MODE=empty
+(( RC != 0 )) || fail "a container with no readable network was not refused"
+assert_rejected_message 'cannot resolve exactly one network for the memory container alt-memory in project c2b-alt-project (found 0)'
+assert_no_exec
+assert_no_secret
+
+run_adapter "unreadable membership" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single MEMBERS_MODE=fail
+(( RC != 0 )) || fail "an unreadable network membership was not refused"
+assert_rejected_message 'cannot list the containers attached to network ibex-v1-single-node-internal for project c2b-alt-project: podman ps failed (exit 1)'
+assert_no_exec
+assert_no_secret
+
+run_adapter "unreadable label" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single LABEL_MODE=fail
+(( RC != 0 )) || fail "an unreadable project label was not refused"
+assert_rejected_message 'cannot read the project label of container alt-memory on network ibex-v1-single-node-internal: podman inspect failed (exit 125)'
+assert_no_exec
+assert_no_secret
 
 echo "b2 probe adapter guard: PASS"

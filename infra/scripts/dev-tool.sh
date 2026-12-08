@@ -737,6 +737,16 @@ v1_edge_ca() {
 # install credentials. The adapter fails closed when `podman ps` fails or when it
 # cannot resolve exactly one container in exactly that project and store, and it
 # never falls back to another engine, another project or the default project.
+#
+# The profile's internal network is pinned to one fixed name, so every
+# installation started from this compose file shares it: a second project's
+# container joined to that network can answer for `postgres` and `memory`, and an
+# exec here would then read or write another installation's data while this
+# command believed it addressed its own. Before any exec the adapter therefore
+# reads the resolved container's network and every container attached to it,
+# requires each to carry the selected project's
+# `com.docker.compose.project` label, and refuses when a foreign project is
+# attached or when that membership cannot be read.
 v1_memory_http() {
   local client="$ROOT_DIR/infra/scripts/probes/b2_memory_client.py"
   if [[ ! -f "$client" ]]; then
@@ -774,6 +784,95 @@ v1_memory_http() {
   done <<<"$ids"
   if (( ${#id_list[@]} != 1 )); then
     echo "cannot resolve exactly one $V1_MEMORY_SERVICE container in project $project (found ${#id_list[@]}); refusing to guess" >&2
+    return 1
+  fi
+  # A shared network is not proof of a shared project. Read this container's
+  # network, list every container attached to it, and require each one to carry
+  # this project's `com.docker.compose.project` label. Membership that cannot be
+  # read is not proof of isolation, so an unreadable read refuses exactly like a
+  # foreign project does. The whole check is read-only and bounded: `podman
+  # inspect` and `podman ps`, a 512-byte diagnostic cap, and a container cap
+  # above which the network cannot be one installation.
+  if ! err_file="$(mktemp "${TMPDIR:-/tmp}/ibex-memory-http.XXXXXX" 2>/dev/null)"; then
+    echo "cannot read the network membership for project $project: no temporary file for podman diagnostics; refusing to guess" >&2
+    return 1
+  fi
+  local detail="" network="" members=""
+  local net_rc=0 ps_rc=0
+  network="$("${engine[@]}" inspect \
+    --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' \
+    "${id_list[0]}" 2>"$err_file")" || net_rc=$?
+  if (( net_rc != 0 )); then
+    detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$err_file"
+    echo "cannot read the network of the $V1_MEMORY_SERVICE container ${id_list[0]} in project $project: podman inspect failed (exit $net_rc)${detail:+: $detail}; refusing to guess" >&2
+    return 1
+  fi
+  local -a network_list=()
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || network_list+=("$line")
+  done <<<"$network"
+  if (( ${#network_list[@]} != 1 )); then
+    rm -f "$err_file"
+    echo "cannot resolve exactly one network for the $V1_MEMORY_SERVICE container ${id_list[0]} in project $project (found ${#network_list[@]}); refusing to guess" >&2
+    return 1
+  fi
+  local network_name="${network_list[0]}"
+  members="$("${engine[@]}" ps -a \
+    --filter "network=$network_name" \
+    --format '{{.ID}}' 2>"$err_file")" || ps_rc=$?
+  if (( ps_rc != 0 )); then
+    detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$err_file"
+    echo "cannot list the containers attached to network $network_name for project $project: podman ps failed (exit $ps_rc)${detail:+: $detail}; refusing to guess" >&2
+    return 1
+  fi
+  local -a members_list=()
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || members_list+=("$line")
+  done <<<"$members"
+  if (( ${#members_list[@]} == 0 )); then
+    rm -f "$err_file"
+    echo "no container is listed on network $network_name, so the membership of the $V1_MEMORY_SERVICE container ${id_list[0]} could not be read: refusing to exec in project $project" >&2
+    return 1
+  fi
+  if (( ${#members_list[@]} > 256 )); then
+    rm -f "$err_file"
+    echo "network $network_name carries ${#members_list[@]} containers, more than one installation; refusing to inspect it for project $project" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "${members_list[@]}" | grep -qxF "${id_list[0]}"; then
+    rm -f "$err_file"
+    echo "the $V1_MEMORY_SERVICE container ${id_list[0]} is not listed on network $network_name: refusing to exec in project $project" >&2
+    return 1
+  fi
+  local cid="" label="" foreign="" label_rc=0
+  for cid in "${members_list[@]}"; do
+    label_rc=0
+    label="$("${engine[@]}" inspect \
+      --format '{{index .Config.Labels "com.docker.compose.project"}}' \
+      "$cid" 2>"$err_file")" || label_rc=$?
+    if (( label_rc != 0 )); then
+      detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+      rm -f "$err_file"
+      echo "cannot read the project label of container $cid on network $network_name: podman inspect failed (exit $label_rc)${detail:+: $detail}; refusing to guess" >&2
+      return 1
+    fi
+    if [[ -z "$label" ]]; then
+      rm -f "$err_file"
+      echo "container $cid on network $network_name carries no com.docker.compose.project label, so its project is unknown: refusing to exec in project $project" >&2
+      return 1
+    fi
+    if [[ "$label" != "$project" ]]; then
+      case " $foreign " in
+        *" $label "*) ;;
+        *) foreign="${foreign:+$foreign, }$label" ;;
+      esac
+    fi
+  done
+  rm -f "$err_file"
+  if [[ -n "$foreign" ]]; then
+    echo "network $network_name is shared with project(s) $foreign; refusing to exec in project $project" >&2
     return 1
   fi
   # `python`, not `python3`: the memory image's own healthcheck proves that name
