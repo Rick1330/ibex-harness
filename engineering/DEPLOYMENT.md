@@ -195,14 +195,27 @@ and it never creates or chmods an ancestor. The profile default keeps the previo
 created when absent and tightened to `0700` — so a checkout reached through a symlinked ancestor is not refused; its
 own leaf may not be a symlink, because `chmod` would follow it, so a link there is refused before anything is created
 or tightened.
-`dev-tool.sh` plans and validates the directory without creating it for every command, renders the bind source, and
+`dev-tool.sh` plans the directory without creating it for every command, renders the bind source, and
 blocks `up`/`run` unless the provider agrees with the resolved value; the directory is created only after the render
 agrees, so the `build` a start runs first cannot create or tighten it ahead of that check. A PAT read is plan-only:
 `make v1-bootstrap-pat` and the smoke's internal read resolve the same directory but create and chmod nothing, so an
 absent credential returns the existing missing-PAT result instead of manufacturing a directory. Only `up`/`run` after
 their render proof and `gen-v1-secrets.sh` create the directory. The render is always
-performed with the resolved value passed explicitly, including the profile default, so inspection, start and PAT read
-agree for any combination. `gen-v1-secrets.sh` refuses a bootstrap override that is, or lies inside, the secrets or
+performed with the resolved value passed explicitly, including the profile default, so a start and the PAT read agree
+for any combination.
+
+The two inspection commands are not the same check. `v1 bootstrap-dir` plans **and validates**: it applies the
+precedence, every override rule and the default leaf's refusals, so it applies every refusal a start applies before it
+creates anything; a start can still fail later, at creation or at its render proof.
+`v1 bootstrap-bind-source` **only renders**: it prints the bind source the provider produces for the effective value
+without validating it, so an absolute override that exists with a foreign owner or a mode other than `0700` is printed
+there and refused by a start. It answers "what would be mounted", not "is this usable".
+
+`make v1-up` orders these differently, by design: it runs `gen-v1-secrets.sh` before `v1 up`, and the generator creates
+the bootstrap directory itself, after the same resolver validation and before it writes `.env` and the file secrets. The
+directory can therefore exist before the start's render proof runs; that proof guards the start, not the generator's
+creation, and a provider that would render another source still blocks `v1 up` with nothing further created.
+`gen-v1-secrets.sh` refuses a bootstrap override that is, or lies inside, the secrets or
 certs directory it writes and tightens. `down` and `stop` select a relaxed teardown path in code, and when the
 effective value would not parse as a mount source they omit it (supplying an empty interpolation value after the profile
 env file when that file carries the unusable value) so Compose uses the profile default mount spec; the project is still

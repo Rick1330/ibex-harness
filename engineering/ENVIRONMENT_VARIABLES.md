@@ -1017,21 +1017,30 @@ so a parent that is already group- or world-writable is accepted. What is guaran
 ancestor can hold the directory": this code never creates an ancestor with the caller's umask, never chmods one, and
 creates the leaf itself as `0700`.
 
-For every command, dev-tool plans and validates the directory without creating it; before `up` or `run` it then
-renders the bootstrap bind source through the selected provider and store, and blocks the command unless it equals the
-resolved value. The directory is created only once the render agrees, so a provider that would mount another source
-refuses with nothing created, and the `build` a start runs first cannot create or tighten it ahead of that check.
+Every dev-tool command resolves the directory without creating it, but the two inspection commands do not check the
+same things. `v1 bootstrap-dir` **plans and validates**: it applies the precedence above, every override rule, and the
+default leaf's symlink and non-directory refusals, so it applies every refusal a start applies before it creates
+anything; a start can still fail later, at creation or at its render proof. `v1 bootstrap-bind-source`
+**only renders**: it reads the effective value, passes it to the provider and prints the bind source, without validating
+anything, so an absolute override that already exists with a foreign owner or a mode other than `0700` (or a
+non-canonical path) is printed there and refused by a start. Use `bootstrap-bind-source` to see what the provider would
+mount, not to decide whether the value is usable. Before `up` or `run`, dev-tool renders the bootstrap bind source
+through the selected provider and store and blocks the command unless it equals the resolved value. The directory is
+created only once the render agrees, so a provider that would mount another source refuses with nothing created, and the
+`build` a start runs first cannot create or tighten it ahead of that check.
 A PAT read is plan-only: `bootstrap-pat` (and the smoke's internal read) resolves the same directory but creates and
 chmods nothing, so an absent credential returns the existing missing-PAT result; only `up`/`run` after their render
 proof and `gen-v1-secrets.sh` create the directory.
+
 Only that one path is read out of the render, never the expanded configuration. The render is always performed with
 the resolved decision passed explicitly: an override is exported unchanged, and the profile default is exported as an
 **empty** value so Compose's `:-` selects the compose file's own `./bootstrap`. The empty value also reproduces a
 set-but-empty process value's precedence over the env file, and it keeps a checkout path containing `:` out of the mount
-spec until Compose has parsed it (an absolute default would fail as `too many colons`), so inspection
-(`bootstrap-bind-source`), a start and the PAT read cannot disagree for any combination of process value and env-file
-value. `down` and `stop` never validate, but they cannot forward an unusable value either: Compose parses
-the mount spec for teardown too, so `relative/dir` fails as an undefined volume and `a:b:c:d` fails with too many colons.
+spec until Compose has parsed it (an absolute default would fail as `too many colons`), so `bootstrap-bind-source`, a
+start and the PAT read all render the same value for any combination of process value and env-file value. Rendering the
+same value is not the same as accepting it: only a start (and `bootstrap-dir`) apply the refusals. `down` and `stop`
+never validate, but they cannot forward an unusable value either: Compose parses the mount spec for teardown too, so
+`relative/dir` fails as an undefined volume and `a:b:c:d` fails with too many colons.
 When the effective value would not parse as a mount source, the variable is omitted (and, when the profile env file
 carries it, an empty interpolation value is appended after that env file so the unusable value is not read again), so
 Compose interpolates the profile default mount spec. Only the mount spec changes: the profile fixes
@@ -1049,12 +1058,22 @@ previous `.env` when that file set it, and reports the private bootstrap directo
 Without that, the isolation a second consumer configured would be lost silently even though the private directory still
 exists, and the next start and PAT read would return to the profile default.
 
+The `make v1-up` recipe orders these steps differently from that render-then-create rule, by design: it runs
+`gen-v1-secrets.sh` **before** `v1 up`, and
+the generator creates the bootstrap directory itself, after the same resolver validation and before it writes `.env` and
+the file secrets. The directory can therefore exist before the start's render proof runs. The render proof guards the
+start: a provider that would render another source still blocks `v1 up` with nothing further created. It does not guard,
+and is not claimed to guard, the generator's own creation.
+
 Inspection commands (no make targets exist for these):
 
 ```bash
-bash infra/scripts/dev-tool.sh v1 bootstrap-dir           # resolved and validated; creates nothing
-bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # only the bind source the provider renders
+bash infra/scripts/dev-tool.sh v1 bootstrap-dir           # plans and validates every rule; creates nothing
+bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # renders only: prints the bind source, validates nothing
 ```
+
+`bootstrap-dir` is the command whose answer a start must agree with; `bootstrap-bind-source` answers what the provider
+would mount for the effective value and deliberately does not refuse an unusable one.
 
 ## 16) Local development configuration
 

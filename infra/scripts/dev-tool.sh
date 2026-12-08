@@ -498,7 +498,10 @@ v1_bootstrap_verify_render() {
 
 # v1_bootstrap_bind_source_command prints only the rendered bind source, for an
 # operator inspecting what a second consumer would mount. It resolves and creates
-# nothing, so it also works while an override is invalid.
+# nothing, so it also works while an override is invalid -- and that is exactly
+# its contract: it does not validate the value, so an absolute override whose
+# directory exists with a foreign owner or a mode other than 0700 is printed
+# here and refused by a start. `v1 bootstrap-dir` is the validating inspection.
 v1_bootstrap_bind_source_command() {
   local -a args=()
   if [[ ! -f "$V1_ENV" ]]; then
