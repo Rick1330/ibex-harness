@@ -569,7 +569,8 @@ YAML
   write_fake_docker
   write_fake_podman
   write_fake_sudo
-  unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE V1_BOOTSTRAP_MODE
+  unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE V1_BOOTSTRAP_MODE \
+    TEST_V1_SKIP_BUILD
   OMIT_HOME=0
   PROVIDER=docker
   DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
@@ -586,8 +587,16 @@ dev_tool() {
   # Unset ambient routing first, then pin a project name unique to this run, so
   # a case can neither join an existing Compose project nor create one under a
   # shared name. Options must precede assignments for env(1).
+  # `-u V1_BOOTSTRAP_LIB_ROOT` pins the library root: the library prefers an
+  # exported value over the checkout it sits in, so a developer's export would
+  # resolve the copied dev-tool against the real repository and the case would
+  # operate on the real bootstrap directory. Dropping it lets the copy under test
+  # derive its own root from its location, which is what a run without the export
+  # does - including a case that symlinks or moves the copy. The pin is asserted
+  # by the `lib root` case below.
   local -a env_args=(-u COMPOSE_PROJECT_NAME -u DOCKER_HOST -u DOCKER_CONTEXT
-    -u CONTAINER_HOST -u CONTAINER_CONNECTION -u PODMAN_HOST -u PODMAN_CONNECTION)
+    -u CONTAINER_HOST -u CONTAINER_CONNECTION -u PODMAN_HOST -u PODMAN_CONNECTION
+    -u V1_BOOTSTRAP_LIB_ROOT)
   local -a assignments=()
   if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
     env_args+=(-u IBEX_V1_BOOTSTRAP_DIR)
@@ -599,6 +608,12 @@ dev_tool() {
   fi
   assignments+=(
     "PATH=$FAKE/bin:$PATH"
+    # Pin the build switch: IBEX_V1_SKIP_BUILD is a product variable, and a
+    # developer's export must not decide whether `v1 up` builds. The build-order
+    # case exports it and asserts the build still ran, which is what makes this
+    # pin load-bearing rather than cosmetic. TEST_V1_SKIP_BUILD is suite-internal:
+    # new_case unsets it, so only a call site can set it.
+    "IBEX_V1_SKIP_BUILD=${TEST_V1_SKIP_BUILD:-0}"
     "COMPOSE_PROJECT_NAME=$IBEX_TEST_COMPOSE_PROJECT"
     "XDG_STATE_HOME=$FAKE/state"
     "XDG_RUNTIME_DIR=$FAKE/run"
@@ -782,6 +797,55 @@ else
   pass 'default: the tracked .env.example carries no IBEX_V1_BOOTSTRAP_DIR assignment'
 fi
 
+# The suite pins the library root, because the library prefers an exported
+# V1_BOOTSTRAP_LIB_ROOT over the checkout it sits in. Without the pin, a
+# developer's export would resolve the copied dev-tool against the real
+# repository and every case would operate on the real bootstrap directory. A
+# decoy root with its own env file proves the pin: without it the resolver would
+# answer with the decoy's env-file value, and with it the answer is the fake
+# checkout's default.
+new_case lib-root-pinned
+decoy_root="$FAKE/decoy-root"
+mkdir -p "$decoy_root/infra/compose/v1-single-node"
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\n' "$FAKE/tmp/decoy-env-boot" >"$decoy_root/infra/compose/v1-single-node/.env"
+if dir="$(V1_BOOTSTRAP_LIB_ROOT="$decoy_root" dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
+  pass 'lib root: an exported V1_BOOTSTRAP_LIB_ROOT does not replace the root the suite pinned'
+else
+  fail "lib root: resolved '${dir:-}' with V1_BOOTSTRAP_LIB_ROOT=$decoy_root exported, expected the pinned $DEFAULT_DIR"
+fi
+if [[ ! -e "$FAKE/tmp/decoy-env-boot" ]]; then
+  pass 'lib root: the decoy root the invoking shell exported was neither resolved nor created'
+else
+  fail 'lib root: the decoy root was resolved and created'
+fi
+
+# A regular file at the profile default path is not a directory the mount could
+# use. Planning reported it as usable, so `bootstrap-dir` announced a value a
+# start would refuse, and the refusal arrived only after the value had been
+# printed. The check now names what it found, before mkdir or chmod runs.
+new_case default-leaf-file
+mkdir -p "$(dirname "$DEFAULT_DIR")"
+printf 'not a directory\n' >"$DEFAULT_DIR"
+default_file_before="$("$REAL_STAT" -c '%F %a %u %s %Y' -- "$DEFAULT_DIR")"
+if output="$(dev_tool v1 bootstrap-dir 2>&1)"; then
+  fail 'default leaf file: inspection reported a regular file at the default path as usable'
+elif [[ "$output" != *'regular file'* || "$output" != *"$DEFAULT_DIR"* ]]; then
+  fail "default leaf file: the refusal does not name the file and its path: $output"
+elif [[ "$("$REAL_STAT" -c '%F %a %u %s %Y' -- "$DEFAULT_DIR")" != "$default_file_before" ]]; then
+  fail 'default leaf file: the refusal changed the file it refused'
+else
+  pass 'default leaf file: inspection refuses a regular file at the default path, names it, and changes nothing'
+fi
+if output="$(dev_tool v1 up --no-build 2>&1)"; then
+  fail 'default leaf file: a start accepted the regular file at the default path'
+elif [[ "$output" != *'regular file'* ]]; then
+  fail "default leaf file: the start refusal does not say what was found: $output"
+elif [[ "$("$REAL_STAT" -c '%F %a %u %s %Y' -- "$DEFAULT_DIR")" != "$default_file_before" ]]; then
+  fail 'default leaf file: the refused start replaced or modified the file'
+else
+  pass 'default leaf file: a start refuses it too, before replacing it'
+fi
+
 # The default keeps the legacy behaviour: a checkout reached through a symlinked
 # ancestor (a symlinked HOME, a bind-mounted home, a symlinked worktree) is not
 # refused, and an existing default directory is tightened rather than rejected.
@@ -816,7 +880,7 @@ mv "$FAKE/repo" "$colon_root"
 DEV_TOOL_PATH="$colon_root/infra/scripts/dev-tool.sh"
 DEFAULT_DIR="$colon_root/infra/compose/v1-single-node/bootstrap"
 : >"$FAKE/argv.log"
-if output="$(IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+if output="$(TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
   # The up invocation must carry an empty assignment, not the absolute default:
   # the provider records its environment immediately after the argv line.
   if python3 - "$FAKE/argv.log" <<'PY'
@@ -1076,6 +1140,39 @@ if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$DEFAULT_DIR" ]]; then
   pass 'empty env-file value: falls through to the profile default'
 else
   fail "empty env-file value: resolved '${dir:-}', expected $DEFAULT_DIR"
+fi
+
+# The reader terminates every value with one newline, and a bare command
+# substitution strips every trailing newline. A quoted value that legitimately
+# ends in a newline was therefore trimmed to a shorter path and accepted, so
+# `bootstrap-dir` announced a directory Compose would not mount. Exactly the one
+# newline the reader adds is now removed; the value keeps its own bytes, which is
+# why both of these are refused rather than shortened, and why a trailing space
+# is still a space and not a silent trim.
+new_case env-file-trailing-newline
+printf 'IBEX_V1_BOOTSTRAP_DIR="%s\\n"\n' "$FAKE/tmp/newline-boot" >"$FAKE/repo/infra/compose/v1-single-node/.env"
+newline_quoted="$(printf '%q' "$FAKE/tmp/newline-boot"$'\n')"
+if output="$(dev_tool v1 bootstrap-dir 2>&1)"; then
+  fail 'env file trailing newline: a quoted value ending in a newline was accepted as a shorter path'
+elif [[ "$output" != *"$newline_quoted"* ]]; then
+  fail "env file trailing newline: the refusal does not carry the newline the value ends with: $output"
+elif [[ "$output" != *'may contain only ASCII'* ]]; then
+  fail "env file trailing newline: the refusal does not say why the value is unusable: $output"
+else
+  pass 'env file trailing newline: the value keeps its trailing newline, is refused, and the refusal names it'
+fi
+
+new_case env-file-trailing-space
+printf 'IBEX_V1_BOOTSTRAP_DIR="%s "\n' "$FAKE/tmp/space-boot" >"$FAKE/repo/infra/compose/v1-single-node/.env"
+space_quoted="$(printf '%q' "$FAKE/tmp/space-boot ")"
+if output="$(dev_tool v1 bootstrap-dir 2>&1)"; then
+  fail 'env file trailing space: a quoted value ending in a space was accepted'
+elif [[ "$output" != *"$space_quoted"* ]]; then
+  fail "env file trailing space: the refusal does not carry the space the value ends with: $output"
+elif [[ "$output" != *'no spaces'* ]]; then
+  fail "env file trailing space: the refusal does not say the space is the problem: $output"
+else
+  pass 'env file trailing space: the trailing space is preserved and named, not trimmed'
 fi
 
 # --- a private override under another permitted root -------------------------
@@ -1476,7 +1573,7 @@ else
   fail 'rootful: the engine environment did not receive the value'
 fi
 : >"$FAKE/argv.log"
-if IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
+if TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
   if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'up -d'; then
     pass 'rootful: up carries the value as one explicit env argument'
   else
@@ -1486,7 +1583,7 @@ else
   fail 'rootful: v1 up failed under the rootful transport'
 fi
 : >"$FAKE/argv.log"
-if IBEX_V1_SKIP_BUILD=1 dev_tool v1 provision >/dev/null 2>&1; then
+if TEST_V1_SKIP_BUILD=1 dev_tool v1 provision >/dev/null 2>&1; then
   if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'run --rm provision'; then
     pass 'rootful: run carries the value as one explicit env argument'
   else
@@ -1536,7 +1633,7 @@ else
   fail 'rootful empty shell: the unselected env-file directory was created'
 fi
 : >"$FAKE/argv.log"
-if IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
+if TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
   if log_line_matches 'sudo -n env' 'IBEX_V1_BOOTSTRAP_DIR= podman compose' 'up -d'; then
     pass 'rootful empty shell: a start leaves the default to the compose file, not the env-file value'
   else
@@ -1566,7 +1663,7 @@ if ! dev_tool v1 bootstrap-dir >/dev/null; then
 fi
 : >"$FAKE/argv.log"
 FAKE_RENDER_SOURCE="$FAKE/tmp/somewhere-else"
-if output="$(IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+if output="$(TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
   fail 'wrong render: v1 up started although the render disagreed with the resolver'
 elif [[ "$output" != *"refusing to start"* ]]; then
   fail "wrong render: the refusal message is missing: $output"
@@ -1585,7 +1682,7 @@ if [[ -e "$wrong_render_override" ]]; then
   fail 'wrong render: the override directory existed before the case ran'
 fi
 : >"$FAKE/argv.log"
-if output="$(IBEX_V1_BOOTSTRAP_DIR="$wrong_render_override" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+if output="$(IBEX_V1_BOOTSTRAP_DIR="$wrong_render_override" TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
   fail 'wrong render: v1 up accepted an override the render disagreed with'
 elif [[ "$output" != *"refusing to start"* ]]; then
   fail "wrong render: the absent-override refusal message is missing: $output"
@@ -1602,7 +1699,7 @@ fi
 new_case matching-render
 render_override="$FAKE/tmp/render-ok"
 : >"$FAKE/argv.log"
-if IBEX_V1_BOOTSTRAP_DIR="$render_override" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
+if IBEX_V1_BOOTSTRAP_DIR="$render_override" TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
   if expect_mode "$render_override" && log_line_matches "docker-env IBEX_V1_BOOTSTRAP_DIR=$render_override"; then
     pass 'matching render: up creates the planned override 0700 and passes it to the provider'
   else
@@ -1626,7 +1723,11 @@ up_build_override="$FAKE/tmp/up-build-boot"
 FAKE_RENDER_SOURCE="$FAKE/tmp/somewhere-else"
 up_build_ok=1
 : >"$FAKE/argv.log"
-if output="$(IBEX_V1_BOOTSTRAP_DIR="$up_build_override" dev_tool v1 up 2>&1)"; then
+# IBEX_V1_SKIP_BUILD=1 is exported here on purpose: the suite pins that product
+# switch, so this arm still exercises the build. If the pin were dropped, the
+# developer's export would skip the build, the build assertion below would fail,
+# and the case could not pass on an ordering it never exercised.
+if output="$(IBEX_V1_SKIP_BUILD=1 IBEX_V1_BOOTSTRAP_DIR="$up_build_override" dev_tool v1 up 2>&1)"; then
   up_build_ok=0
   fail 'up build: v1 up started although the render disagreed with the resolver'
 elif [[ "$output" != *"refusing to start"* ]]; then
@@ -1658,6 +1759,10 @@ if output="$(dev_tool v1 up 2>&1)"; then
 elif [[ "$output" != *"refusing to start"* ]]; then
   up_build_ok=0
   fail "up build: the default refusal message is missing: $output"
+fi
+if ! grep -q ' build$' "$FAKE/argv.log"; then
+  up_build_ok=0
+  fail 'up build: the build step never reached the provider for the default, so the mode check proves nothing about the ordering'
 fi
 mode_after="$("$REAL_STAT" -c %a -- "$DEFAULT_DIR")"
 if [[ "$mode_after" != "775" ]]; then
@@ -1765,7 +1870,7 @@ new_case env-relaxed-ignored
 
 IBEX_V1_BOOTSTRAP_DIR='relative/dir'
 : >"$FAKE/argv.log"
-if output="$(V1_BOOTSTRAP_MODE=relaxed IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+if output="$(V1_BOOTSTRAP_MODE=relaxed TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
   fail 'env relaxed: up was not refused although the override is invalid'
 elif [[ "$output" != *'relative/dir'* || "$output" != *'must be an absolute path'* ]]; then
   fail "env relaxed: up did not refuse the invalid path with the strict reason: $output"
@@ -1775,7 +1880,7 @@ else
   pass 'env relaxed: up refuses the invalid path and the provider is never invoked'
 fi
 : >"$FAKE/argv.log"
-if output="$(V1_BOOTSTRAP_MODE=relaxed IBEX_V1_SKIP_BUILD=1 dev_tool v1 provision 2>&1)"; then
+if output="$(V1_BOOTSTRAP_MODE=relaxed TEST_V1_SKIP_BUILD=1 dev_tool v1 provision 2>&1)"; then
   fail 'env relaxed: provision was not refused although the override is invalid'
 elif [[ "$output" != *'relative/dir'* || "$output" != *'must be an absolute path'* ]]; then
   fail "env relaxed: provision did not refuse the invalid path with the strict reason: $output"
@@ -1997,7 +2102,7 @@ services:
       - $live_unrelated:/run/ibex:Z
 YAML
   : >"$FAKE/argv.log"
-  if output="$(IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+  if output="$(TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
     fail "live provider ($LIVE_PROVIDER): up was not blocked by a disagreeing render"
   elif [[ "$output" == *'refusing to start'* ]]; then
     pass "live provider ($LIVE_PROVIDER): a disagreeing real render blocks up"
@@ -2051,7 +2156,7 @@ probe_boot="$FAKE/tmp/guardless-boot"
 mkdir -m 0700 "$probe_boot"
 before="$(snapshot_state)"
 : >"$FAKE/argv.log"
-if output="$(DEV_TOOL_SCRIPT="$bypass_tool" IBEX_V1_BOOTSTRAP_DIR="$probe_boot" IBEX_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
+if output="$(DEV_TOOL_SCRIPT="$bypass_tool" IBEX_V1_BOOTSTRAP_DIR="$probe_boot" TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build 2>&1)"; then
   fail 'incapability (sentinel): the guard-disabled start completed instead of failing at the sentinel engine'
 elif [[ "$output" != *'sentinel engine refused'* ]]; then
   fail "incapability (sentinel): the guard-disabled start failed for another reason: $output"

@@ -51,8 +51,11 @@
 # first: v1_bootstrap_dir_plan validates without touching the filesystem, and
 # v1_bootstrap_dir_materialize acts on the planned value alone. Only a start
 # (after its render proof) and the secret generator's deliberate creation call
-# materialise; every inspection, every build and every PAT read plans, validates
-# and creates nothing.
+# materialise; every build and every PAT read plans, validates and creates
+# nothing. Inspection is not uniform: `v1 bootstrap-dir` plans and validates
+# (including an existing override's owner and mode), while
+# `v1 bootstrap-bind-source` only renders the value the provider would mount and
+# validates nothing, so it can print a value a start would refuse.
 
 : "${V1_BOOTSTRAP_LIB_ROOT:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 : "${V1_BOOTSTRAP_ENV_FILE:=$V1_BOOTSTRAP_LIB_ROOT/infra/compose/v1-single-node/.env}"
@@ -71,13 +74,43 @@ v1_bootstrap_dir_reject() {
     "$value" "$origin" "$reason" >&2
 }
 
-# v1_bootstrap_dir_env_file_value prints the env file's value, empty when the
-# file or the key is absent. A parse failure (a broken ${...:?} expression in the
-# file) is a non-zero exit, never an empty value: an empty read would be taken
-# as "not configured" and silently select the default.
+# v1_bootstrap_dir_env_file_value prints the env file's value exactly as the
+# reader emitted it: the value followed by the one terminating newline the reader
+# adds. It must be captured with v1_bootstrap_dir_env_file_capture, never with a
+# bare command substitution, because `$(...)` strips every trailing newline and
+# would delete a newline the env file's quoted value legitimately carries. A
+# parse failure (a broken ${...:?} expression in the file) is a non-zero exit,
+# never an empty value: an empty read would be taken as "not configured" and
+# silently select the default.
 v1_bootstrap_dir_env_file_value() {
   [[ -f "$V1_BOOTSTRAP_ENV_FILE" ]] || return 0
   python3 "$V1_BOOTSTRAP_DOTENV" IBEX_V1_BOOTSTRAP_DIR <"$V1_BOOTSTRAP_ENV_FILE"
+}
+
+# v1_bootstrap_dir_env_file_capture sets V1_BOOTSTRAP_DIR_FILE_VALUE to the env
+# file's value with only the reader's own terminating newline removed, so a value
+# that legitimately ends in a newline (a double-quoted "\n") or in a space keeps
+# every byte Compose would interpolate. A sentinel after the reader's output
+# stops command substitution from trimming, and the reader's status is carried
+# past it so a parse failure is still a failure rather than an empty value.
+# Returns 1 when the reader fails.
+v1_bootstrap_dir_env_file_capture() {
+  local raw rc
+  # `|| rc=$?` keeps the reader's failure from aborting the substitution under
+  # `set -e` before the sentinel is written, so a failed read is still reported
+  # as a failure instead of being mistaken for an empty value.
+  raw="$(
+    rc=0
+    v1_bootstrap_dir_env_file_value || rc=$?
+    printf '\001%s' "$rc"
+  )"
+  rc="${raw##*$'\001'}"
+  raw="${raw%$'\001'*}"
+  if [[ "$rc" != 0 ]]; then
+    return 1
+  fi
+  V1_BOOTSTRAP_DIR_FILE_VALUE="${raw%$'\n'}"
+  return 0
 }
 
 # v1_bootstrap_dir_effective_vars sets, in the caller's shell:
@@ -104,12 +137,11 @@ v1_bootstrap_dir_effective_vars() {
   fi
 
   V1_BOOTSTRAP_DIR_ORIGIN="the profile env file $V1_BOOTSTRAP_ENV_FILE"
-  local from_file
-  if ! from_file="$(v1_bootstrap_dir_env_file_value)"; then
+  if ! v1_bootstrap_dir_env_file_capture; then
     return 1
   fi
-  if [[ -n "$from_file" ]]; then
-    V1_BOOTSTRAP_DIR_VALUE="$from_file"
+  if [[ -n "$V1_BOOTSTRAP_DIR_FILE_VALUE" ]]; then
+    V1_BOOTSTRAP_DIR_VALUE="$V1_BOOTSTRAP_DIR_FILE_VALUE"
     V1_BOOTSTRAP_DIR_IS_DEFAULT=0
   else
     V1_BOOTSTRAP_DIR_ORIGIN="the profile default"
@@ -195,16 +227,30 @@ v1_bootstrap_dir_stat_dir() {
   return 0
 }
 
-# v1_bootstrap_dir_check_default_leaf PATH ORIGIN refuses a symbolic link at the
-# profile default's own leaf. `mkdir -p` succeeds on an existing symlink and
-# `chmod` follows it, so a link there turned the 0700 tightening into a chmod of
-# its target: pointed at the checkout root that reproduced 0775 -> 0700, and as
-# root it would have chmod-ed '/'. The check is read-only, so planning and
-# preparing share it: a command that only plans refuses the value a start would.
+# v1_bootstrap_dir_check_default_leaf PATH ORIGIN refuses a symbolic link or any
+# other non-directory at the profile default's own leaf, and names what it found.
+#
+# `mkdir -p` succeeds on an existing symlink and `chmod` follows it, so a link
+# there turned the 0700 tightening into a chmod of its target: pointed at the
+# checkout root that reproduced 0775 -> 0700, and as root it would have
+# chmod-ed '/'. A regular file (or a fifo, socket or device) at that path is not
+# a directory the mount could use either: `mkdir -p` fails on it and `chmod`
+# changes its mode, so planning reported it as usable and the refusal arrived
+# only later, from a start, after the value had been announced. Both cases are
+# read-only refusals, so planning and preparing share them: a command that only
+# plans refuses the value a start would.
 v1_bootstrap_dir_check_default_leaf() {
-  local path="$1" origin="$2"
+  local path="$1" origin="$2" kind
   if [[ -L "$path" ]]; then
     v1_bootstrap_dir_reject "the profile default itself is a symbolic link, and it is not operated through" "$path" "$origin"
+    return 1
+  fi
+  if [[ -e "$path" && ! -d "$path" ]]; then
+    if kind="$(stat -c %F -- "$path" 2>/dev/null)"; then
+      v1_bootstrap_dir_reject "it exists as a $kind, not a directory, and it is not replaced" "$path" "$origin"
+    else
+      v1_bootstrap_dir_reject "it exists and is not a directory, and it is not replaced" "$path" "$origin"
+    fi
     return 1
   fi
   return 0
@@ -216,9 +262,9 @@ v1_bootstrap_dir_check_default_leaf() {
 # apply to an explicit override: the default lives inside the checkout, and a
 # checkout may be reached through a symlinked ancestor, which stays supported.
 #
-# The leaf itself may not be a symbolic link (v1_bootstrap_dir_check_default_leaf),
-# and the test runs before mkdir and chmod, so a refusal leaves the filesystem
-# untouched.
+# The leaf itself may be neither a symbolic link nor any other non-directory
+# (v1_bootstrap_dir_check_default_leaf), and the test runs before mkdir and
+# chmod, so a refusal leaves the filesystem untouched.
 v1_bootstrap_dir_prepare_default() {
   local path="$1" origin="$2"
   v1_bootstrap_dir_check_default_leaf "$path" "$origin" || return 1
@@ -369,9 +415,10 @@ v1_bootstrap_dir_plan() {
   local canonical=""
   v1_bootstrap_dir_read_effective || return 1
   if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
-    # The default is created when materialised, but a symbolic link at its leaf
-    # is refused here as well: the check is read-only, and a command that only
-    # plans must not report a value a start would refuse to prepare.
+    # The default is created when materialised, but a symbolic link or another
+    # non-directory at its leaf is refused here as well: the check is read-only,
+    # and a command that only plans must not report a value a start would refuse
+    # to prepare.
     v1_bootstrap_dir_check_default_leaf "$V1_BOOTSTRAP_DIR_VALUE" "$V1_BOOTSTRAP_DIR_ORIGIN" || return 1
     printf '%s\n' "$V1_BOOTSTRAP_DIR_VALUE"
     return 0
