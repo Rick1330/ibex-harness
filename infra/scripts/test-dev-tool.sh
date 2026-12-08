@@ -1692,13 +1692,32 @@ else
   fail "engine: resolved '${resolved:-}' for a rootful podman store"
 fi
 
-new_case engine-explicit
+# `IBEX_CONTAINER_CLI` is a test-only override for the platform scripts, never a
+# profile-engine selector. If `v1 engine` honoured it, a documented preflight
+# would inspect one store while Compose and the memory adapter ran in another,
+# and the same-store guarantee would be false. The resolution and the adapter's
+# own engine invocation must therefore agree on the same prefix even when the
+# override names a different engine.
+new_case engine-override-ignored
 PROVIDER=podman
 IBEX_CONTAINER_CLI='podman --remote'
-if resolved="$(dev_tool v1 engine)" && [[ "$resolved" == 'podman --remote' ]]; then
-  pass 'engine: IBEX_CONTAINER_CLI wins verbatim, including its extra word'
+mkdir -p "$FAKE/repo/infra/scripts/probes"
+cp "$ROOT_DIR/infra/scripts/probes/b2_memory_client.py" "$FAKE/repo/infra/scripts/probes/b2_memory_client.py"
+if resolved="$(dev_tool v1 engine)" && [[ "$resolved" == podman ]]; then
+  pass 'engine: IBEX_CONTAINER_CLI does not select the profile engine'
 else
-  fail "engine: resolved '${resolved:-}' with IBEX_CONTAINER_CLI set"
+  fail "engine: resolved '${resolved:-}' with IBEX_CONTAINER_CLI set; the override must not select the profile engine"
+fi
+: >"$FAKE/argv.log"
+set +e
+dev_tool v1 memory-http <<<'{"method":"GET","path":"/v1/memories"}' >/dev/null 2>&1
+adapter_rc=$?
+set -e
+adapter_line="$(grep -m1 -E '^(podman|sudo|docker) ' "$FAKE/argv.log" || true)"
+if [[ -n "${resolved:-}" && -n "$adapter_line" && "$adapter_line" == "$resolved "* && "$adapter_line" != *'--remote'* ]]; then
+  pass "engine: the memory adapter invokes the same engine prefix ('$resolved') as v1 engine with the override set"
+else
+  fail "engine: the memory adapter's first engine call ('${adapter_line:-none}', adapter exit $adapter_rc) does not start with the resolved engine '${resolved:-none}'"
 fi
 
 # --- inspection, start and PAT read agree on the resolver's decision --------
