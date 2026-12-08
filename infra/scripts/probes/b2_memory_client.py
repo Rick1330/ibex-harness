@@ -15,6 +15,7 @@ environment.
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import sys
@@ -78,6 +79,12 @@ _SAFE_OPENER = urllib.request.build_opener(_OriginBoundRedirectHandler())
 
 def _error(kind: str, message: str) -> dict[str, Any]:
     return {"status": 0, "error": {"kind": kind, "message": message}}
+
+
+def _transport_error(exc: BaseException) -> dict[str, Any]:
+    # The exception message can carry a URL, a socket detail, or partial
+    # response bytes; the class name is enough to classify the failure.
+    return _error("transport", type(exc).__name__)
 
 
 def _header_items(headers: Any) -> dict[str, str]:
@@ -203,6 +210,8 @@ def _read_response(response: Any) -> dict[str, Any]:
 def _read_error(error: urllib.error.HTTPError) -> dict[str, Any]:
     try:
         raw = error.read(MAX_RESPONSE_BYTES + 1)
+    except (http.client.HTTPException, TimeoutError, OSError) as exc:
+        return _transport_error(exc)
     finally:
         error.close()
     return _response(error.code, error.headers, raw)
@@ -216,10 +225,13 @@ def _send(request: _Request, opener: Any | None) -> dict[str, Any]:
             return _read_response(response)
     except urllib.error.HTTPError as exc:
         return _read_error(exc)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        # The exception message can carry a URL or a socket detail; the class
-        # name is enough to classify the transport failure.
-        return _error("transport", type(exc).__name__)
+    except (
+        http.client.HTTPException,
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+    ) as exc:
+        return _transport_error(exc)
 
 
 def handle_request(payload: Any, opener: Any | None = None) -> dict[str, Any]:

@@ -10,8 +10,11 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import socket
+import threading
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -48,6 +51,44 @@ class FakeResponse:
 
     def __exit__(self, *exc_info: object) -> bool:
         return False
+
+
+class TruncatedBodyServer:
+    """A loopback server that declares more chunk data than it sends."""
+
+    def __init__(self, status: str = "200 OK") -> None:
+        self._status = status
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.listen(1)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self.base_url = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
+
+    def __enter__(self) -> TruncatedBodyServer:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        self._socket.close()
+        self._thread.join(timeout=5)
+        return False
+
+    def _serve(self) -> None:
+        try:
+            connection, _ = self._socket.accept()
+        except OSError:
+            return
+        with connection:
+            connection.recv(65536)
+            connection.sendall(
+                f"HTTP/1.1 {self._status}\r\n".encode("ascii")
+                + b"Content-Type: application/json\r\n"
+                + b"Transfer-Encoding: chunked\r\n"
+                + b"Connection: close\r\n\r\n"
+                + b"20\r\n"
+                + b'{"data":'
+            )
 
 
 class RecordingOpener:
@@ -175,6 +216,25 @@ class ErrorMappingTests(unittest.TestCase):
         self.assertEqual(envelope["status"], 0)
         self.assertEqual(envelope["error"], {"kind": "transport", "message": "URLError"})
         self.assertNotIn("connection refused", json.dumps(envelope))
+
+    def test_truncated_chunked_body_maps_to_the_sanitized_transport_envelope(self):
+        for status in ("200 OK", "500 Internal Server Error"):
+            with self.subTest(status=status), TruncatedBodyServer(status) as server:
+                with mock.patch.object(memory_client, "MEMORY_BASE_URL", server.base_url), \
+                     mock.patch.object(
+                         memory_client,
+                         "_MEMORY_ORIGIN",
+                         urllib.parse.urlsplit(server.base_url),
+                     ):
+                    envelope = memory_client.handle_request(
+                        {"method": "GET", "path": "/v1/memories/hot", "headers": {}}
+                    )
+                self.assertEqual(envelope["status"], 0)
+                self.assertEqual(
+                    envelope["error"],
+                    {"kind": "transport", "message": "IncompleteRead"},
+                )
+                self.assertNotIn("data", json.dumps(envelope))
 
     def test_non_json_body_is_kept_as_bounded_text(self):
         response = FakeResponse(b"upstream said no", headers={"Content-Type": "text/plain"})

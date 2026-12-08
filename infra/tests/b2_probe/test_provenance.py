@@ -14,7 +14,7 @@ from support_env import b2_probe
 
 class ProvenanceTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="b2-git-", dir="/tmp/opencode"))
+        self.root = Path(tempfile.mkdtemp(prefix="b2-git-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self._git("init")
         self._git("config", "user.email", "probe@example.invalid")
@@ -72,7 +72,7 @@ class ProvenanceTests(unittest.TestCase):
         self.assertTrue(b2_probe.source_identity(self.root)["dirty"])
 
     def test_symlinked_repository_path_is_readable(self):
-        link_root = Path(tempfile.mkdtemp(prefix="b2-gitlink-", dir="/tmp/opencode"))
+        link_root = Path(tempfile.mkdtemp(prefix="b2-gitlink-"))
         self.addCleanup(shutil.rmtree, link_root, ignore_errors=True)
         link = link_root / "repo"
         os.symlink(self.root, link)

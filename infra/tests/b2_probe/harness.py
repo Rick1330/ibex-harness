@@ -38,7 +38,7 @@ class ProbeCase(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop)
-        self.tmp = Path(tempfile.mkdtemp(prefix="b2-probe-", dir="/tmp/opencode"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="b2-probe-"))
         self.ca_file = self.tmp / "ca.crt"
         self.ca_file.write_text("test-ca", encoding="utf-8")
         self.input_path = str(self.tmp / "input.json")
