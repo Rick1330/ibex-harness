@@ -52,14 +52,20 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# The Compose file, dev-tool and this script must resolve the bootstrap bind
+# directory identically; one resolver owns that decision.
+# shellcheck source=lib/v1-bootstrap-dir.sh
+source "$SCRIPT_DIR/lib/v1-bootstrap-dir.sh"
 ENV_FILE="${IBEX_V1_ENV_FILE:-$ROOT_DIR/infra/compose/v1-single-node/.env}"
 SECRETS_DIR="${IBEX_V1_SECRETS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/secrets}"
 CERTS_DIR="${IBEX_V1_CERTS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/certs}"
 # The bootstrap PAT must survive the one-shot container's exit. It is written to
 # a host bind mount (0700) rather than a container tmpfs, so a first install
-# cannot lose its only admin credential. The path is fixed: the Compose mount
-# and `make v1-bootstrap-pat` must resolve the same directory.
-BOOTSTRAP_DIR="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
+# cannot lose its only admin credential. The resolver creates and verifies it,
+# so the Compose mount and `make v1-bootstrap-pat` cannot disagree.
+if ! BOOTSTRAP_DIR="$(v1_bootstrap_dir_resolve)"; then
+  exit 1
+fi
 EXAMPLE_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env.example"
 TLS_SCRIPT="$ROOT_DIR/infra/scripts/gen-v1-tls.sh"
 # The stanza config is generated output, not a secret. The override exists so
@@ -751,8 +757,6 @@ fi
 
 mkdir -p "$SECRETS_DIR"
 chmod 0700 "$SECRETS_DIR"
-mkdir -p "$BOOTSTRAP_DIR"
-chmod 0700 "$BOOTSTRAP_DIR"
 
 if [[ "$SECRETS_DIR" -ef "$CERTS_DIR" ]]; then
   echo "gen-v1-secrets.sh: secrets dir and certs dir are the same; canonical TLS keys will become container copies (0444)" >&2

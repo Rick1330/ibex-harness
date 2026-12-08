@@ -176,7 +176,10 @@ the host-local bridge are recorded limitations, not a public interface.
 model policy and the memory service token in one transaction, then writes the admin PAT to the host bind mount
 `infra/compose/v1-single-node/bootstrap/` (directory `0700`, file `0600`; inside the container `/run/ibex/bootstrap.pat`).
 Retrieve it with `make v1-bootstrap-pat`, store it, then delete the file. It is written once, never to the logs or to
-the process output, stored only as an Argon2id hash, and is not recoverable. `IBEX_BOOTSTRAP_PAT_FILE` is required
+the process output, stored only as an Argon2id hash, and is not recoverable. The bind directory is the profile
+`bootstrap/` directory by default; `IBEX_V1_BOOTSTRAP_DIR` selects another canonical directory under the operator's
+home, state or runtime directory for an isolated run, and the profile directory is refused as an override so a
+separate run cannot write the profile PAT. `IBEX_BOOTSTRAP_PAT_FILE` is required
 for a first install, so the command cannot fall back to printing the credential. The memory token is a separate
 scoped `service_token` (`MemoryRead|MemoryWrite`) used by context and worker; reconciliation binds it to an active
 owner and agent and fails closed when either is missing. The committed `seed_dev.sql` token is **not** used.

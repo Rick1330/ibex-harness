@@ -7,7 +7,8 @@
 # `v1 read-pat`) so the .env, Compose project name, runtime selection and
 # bootstrap-directory guard stay in one place. `v1 exec` and `v1 run` pass
 # arbitrary argv into the project's containers and are NOT read-only; the
-# journey keeps them because the bootstrap needs `compose run -e`.
+# journey keeps them because the bootstrap and the one-shots run in the
+# project's containers.
 #
 # The journey runs in its own Compose project by default (`ibex-b2-journey`).
 # A journey that adopts an existing stack can inherit stale credentials, write
@@ -18,10 +19,12 @@
 # a Postgres volume is refused early unless IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1
 # says so. The default project's own volume is reused on a rerun.
 #
-# The journey's bootstrap PAT lives under bootstrap/journeys/<project>/, so it
-# never replaces the profile-wide bootstrap.pat that the operator's real
-# installation owns; a PAT found at that path without a matching owner marker is
-# refused rather than overwritten.
+# The journey exports its own private bootstrap bind directory under the
+# operator's state directory. The Compose file mounts IBEX_V1_BOOTSTRAP_DIR at
+# /run/ibex, so this run writes its PAT there and never into the profile's
+# infra/compose/v1-single-node/bootstrap directory. The run asserts that the
+# resolved directory and every rendered /run/ibex bind agree before it starts
+# anything.
 #
 # The semantic topic carries a run-unique, letter-only code derived from the run
 # id, so a rerun against the same volume stays deterministic: the paraphrase
@@ -52,12 +55,12 @@
 # Scope of this record: with the profile's default IBEX_LLM_MODE=mock, the run
 # establishes transport and pipeline plumbing — edge TLS/routing, PAT auth and
 # tenant scoping, memory write/search (including embedding retrieval), context
-# assembly and evidence attribution, and the console BFF session/read — and the
-# exercised negatives. It does NOT establish LLM model quality, answer quality,
-# production readiness, capacity, latency SLOs, real-provider behavior/cost, or
-# a genuinely foreign-memory cross-tenant result where only a random UUID was
-# available. The mock provider returns a fixed body; do not read this record as
-# a model or production claim. run.md and run.json carry the scope explicitly.
+# assembly and evidence attribution, the console BFF session/read, and a real
+# cross-tenant boundary against a second organization provisioned through the
+# product's own bootstrap. It does NOT establish LLM model quality, answer
+# quality, production readiness, capacity, latency SLOs, or real-provider
+# behavior/cost. The mock provider returns a fixed body; do not read this record
+# as a model or production claim. run.md and run.json carry the scope explicitly.
 set -euo pipefail
 
 # Every file this run creates is a credential or an artifact; keep the default
@@ -65,8 +68,9 @@ set -euo pipefail
 # a safe default and the cookie jar, curl config and PAT envelope all land here.
 umask 077
 
-# Narrow test hook: stop after chunk A (the bootstrap + PAT reconcile) so the
-# ownership invariant can be proved without starting the application plane.
+# Narrow test hook: stop after chunk A (the private bootstrap bind and the PAT
+# the bootstrap writes there) so the ownership invariant can be proved without
+# starting the application plane.
 THROUGH=""
 RENDER_DIR=""
 while (( $# )); do
@@ -99,10 +103,13 @@ V1_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env"
 CA_FILE="$ROOT_DIR/infra/compose/v1-single-node/secrets/ca.crt"
 DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 
-# Application-plane reserve floor. Derived from the measured application plane
-# (~1.16 GiB with the full profile up) plus margin, not from a policy number:
-# the reference 16 GB host has ample headroom above it. IBEX_JOURNEY_RESERVE_MB
-# exists for constrained hosts and is recorded in the evidence as an override.
+# Application-plane reserve floor. The plan reserved 3 GiB. Measurement of the
+# full profile on this host class put the application plane — every service
+# except TEI, whose footprint is measured separately — at ~1.2-1.4 GiB, and a
+# 2 GiB floor leaves headroom above that plane while the reference 16 GB host
+# keeps several GiB free. 2 GiB is therefore a measured floor for this host
+# class, not the plan's original 3 GiB. IBEX_JOURNEY_RESERVE_MB raises it on a
+# host with a larger plane and is recorded in the evidence as an override.
 RESERVE_MB="${IBEX_JOURNEY_RESERVE_MB:-2048}"
 RESERVE_KB=$((RESERVE_MB * 1024))
 # TEI (bge-m3 CPU) is documented at roughly 8 GB RSS (ADR-0097 and the
@@ -143,26 +150,15 @@ if [[ ! "$JOURNEY_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
   exit 2
 fi
 export COMPOSE_PROJECT_NAME="$JOURNEY_PROJECT"
-# The journey's bootstrap PAT is project-scoped under the same host bind mount
-# the compose file already uses. It never replaces the profile-wide
-# bootstrap.pat that the operator's real installation owns.
-BOOTSTRAP_ROOT="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
-JOURNEY_BOOTSTRAP_REL="journeys/${JOURNEY_PROJECT}/bootstrap.pat"
-JOURNEY_BOOTSTRAP_DIR="$BOOTSTRAP_ROOT/journeys/${JOURNEY_PROJECT}"
-export IBEX_V1_BOOTSTRAP_PAT_REL="$JOURNEY_BOOTSTRAP_REL"
-
-# Profile-PAT safety-net state. profile_pat_backup fills these; the exit path
-# reconciles them even when the run fails before chunk A.
-PROFILE_PAT=""
-PROFILE_PAT_BACKUP=""
-PROFILE_PAT_BACKUP_DIGEST=""
-PROFILE_PAT_PRE_STATE=""
-PROFILE_PAT_RECONCILED=0
-
-# volume_exists NAME reports whether the selected engine has a named volume.
-volume_exists() {
-  "${ENGINE[@]}" volume ls --format '{{.Name}}' 2>/dev/null | grep -Fxq "$1"
-}
+# The profile's own bootstrap directory is never this run's bind source; it is
+# named here only so the rendered-config assertion can prove the mount does not
+# point inside it.
+PROFILE_BOOTSTRAP_DIR="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
+# The journey's private bind directory. It sits under the operator's state
+# directory (inside HOME), which the shared resolver accepts; the project name
+# keeps two journeys from colliding.
+JOURNEY_BOOTSTRAP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ibex/journey-bootstrap/${JOURNEY_PROJECT}"
+export IBEX_V1_BOOTSTRAP_DIR="$JOURNEY_BOOTSTRAP_DIR"
 
 # image_exists REF reports whether the selected engine has the image locally.
 image_exists() {
@@ -244,6 +240,23 @@ else:
 PY
 }
 
+# json_ok FILE -> exit 0 when FILE holds a JSON document. A response that is not
+# JSON (an HTML error page, a proxy page, a truncated body) is not something to
+# parse and hope: the caller reports its status, content type and length and
+# stops, so a decode error never surfaces as a traceback.
+json_ok() {
+  python3 - "$1" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        json.load(handle)
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+}
+
 # header_value FILE NAME -> last matching header value, case-insensitively.
 header_value() {
   python3 - "$1" "$2" <<'PY'
@@ -317,6 +330,7 @@ STATE_FILE=""
 ARTIFACT_FINALIZED=0
 OUT_DIR=""
 LOG_FILE=""
+PASS_LINES=()
 
 artifact_set() {
   python3 - "$STATE_FILE" "$1" "$2" <<'PY'
@@ -434,20 +448,13 @@ if isinstance(build_info, dict):
         f"- images: {build_info.get('mode')} "
         f"({build_info.get('services')} build services{suffix})"
     )
-backup = doc.get("profile_pat_backup")
-if backup:
-    header.append(f"- profile PAT backup: taken={backup.get('taken')} digest={backup.get('digest')}")
-reconcile = doc.get("profile_pat_reconcile")
-if reconcile:
-    header.append(
-        f"- profile PAT reconcile: changed={reconcile.get('changed')} "
-        f"restored={reconcile.get('restored')} removed={reconcile.get('removed')} "
-        f"unchanged={reconcile.get('unchanged')} digest={reconcile.get('digest')}"
-    )
+bootstrap = doc.get("bootstrap", {})
+if bootstrap:
+    header.append(f"- bootstrap bind: `{bootstrap.get('dir')}` (private to this project)")
+    if bootstrap.get("pat_present") is not None:
+        header.append(f"- bootstrap PAT present in private dir: {bootstrap.get('pat_present')}")
 if doc.get("stopped_after"):
     header.append(f"- stopped after: {doc.get('stopped_after')}")
-if doc.get("scoped_pat_present") is not None:
-    header.append(f"- project-scoped PAT present: {doc.get('scoped_pat_present')}")
 posture = doc.get("posture", {})
 header.append(
     f"- posture: {posture.get('environment')}, LLM `{posture.get('llm_mode')}` "
@@ -457,6 +464,21 @@ reserve_line = f"- application-plane reserve: {doc.get('reserve_mb')} MiB"
 if doc.get("reserve_mb_override") is not None:
     reserve_line += f" (override; default {doc.get('reserve_mb_default')} MiB; reason: {doc.get('reserve_override_reason')})"
 header.append(reserve_line)
+reconciliation = doc.get("reserve_reconciliation") or {}
+if reconciliation:
+    plane_text = reconciliation.get("measured_application_plane_bytes")
+    headroom_text = reconciliation.get("headroom_bytes")
+    if plane_text is None:
+        plane_text = "n/a"
+    if headroom_text is None:
+        headroom_text = "n/a"
+    header.append(
+        f"- reserve reconciliation: the plan reserved {reconciliation.get('plan_mb')} MiB; "
+        f"applied {reconciliation.get('applied_mb')} MiB; measured application plane "
+        f"{plane_text} bytes with {headroom_text} bytes headroom at the applied value"
+    )
+    if reconciliation.get("note"):
+        header.append(f"- reserve note: {reconciliation.get('note')}")
 project = doc.get("project", {})
 header.append(
     f"- project pre-existing: {project.get('pre_existing')}; "
@@ -541,9 +563,36 @@ legs_lines.append(row(
 console = legs.get("console", {})
 legs_lines.append(row("console login", console.get("login_status")))
 legs_lines.append(row("console detail", f"{console.get('detail_status')} id={console.get('detail_id_matches')} agent={console.get('detail_agent_matches')} tombstoned={console.get('tombstoned')}"))
-legs_lines.append(row("console no-cookie / random", f"{console.get('negative_no_cookie_status')} / {console.get('negative_random_status')}"))
-legs_lines.append(row("cross-tenant strength", console.get("cross_tenant_strength")))
-legs_lines.append(row("console second org available", console.get("second_org_available")))
+legs_lines.append(row("console no-cookie", console.get("negative_no_cookie_status")))
+# Older records carried a random-UUID negative here; keep rendering it when present.
+if console.get("negative_random_status") is not None:
+    legs_lines.append(row("console random id (control)", console.get("negative_random_status")))
+if console.get("cross_tenant_strength") is not None:
+    legs_lines.append(row("cross-tenant strength (legacy)", console.get("cross_tenant_strength")))
+second = legs.get("second_org", {})
+if second:
+    legs_lines.append(row(
+        "second org (own read)",
+        f"login {second.get('login_status')} own detail {second.get('own_read_status')} "
+        f"id={second.get('own_read_id_matches')} agent={second.get('own_read_agent_matches')} "
+        f"org={second.get('org_id')}",
+    ))
+    legs_lines.append(row(
+        "second org (cross-tenant)",
+        f"org A reads org B {second.get('cross_read_status')} "
+        f"body_has_b_identifier={second.get('cross_body_has_b_identifier')}",
+    ))
+    legs_lines.append(row(
+        "second org (controls)",
+        f"org A login {second.get('a_login_status')} own {second.get('a_positive_control_status')} / "
+        f"org B re-read {second.get('b_recheck_status')}",
+    ))
+    legs_lines.append(row(
+        "chat negatives",
+        f"unauthenticated {second.get('noauth_chat_status')} / "
+        f"cross-org agent {second.get('cross_org_chat_status')} {second.get('cross_org_chat_code')} / "
+        f"own agent {second.get('own_agent_chat_status')}",
+    ))
 sections.append(block(*legs_lines))
 
 provenance = ["## Provenance", ""]
@@ -552,18 +601,46 @@ provenance.append(f"- organizations in profile: {doc.get('ids', {}).get('org_cou
 provenance.append(f"- marker digest (content not stored): `{doc.get('marker_digest')}`")
 images = doc.get("images", {})
 if images:
-    provenance.append("- images:")
+    provenance.append("")
+    provenance.append("Images actually running (reference, image ID, container image ID):")
+    provenance.append("")
+    provenance.append("| service | reference | image id | container image id | matches | image created |")
+    provenance.append("|---|---|---|---|---|---|")
     for name, info in sorted(images.items()):
-        provenance.append(f"  - `{name}`: `{info.get('id')}` ({info.get('digest')})")
+        if "reference" in info or "container_image_id" in info:
+            provenance.append(
+                f"| {name} | `{info.get('reference')}` | `{info.get('image_id')}` | "
+                f"`{info.get('container_image_id')}` | {info.get('matches')} | {info.get('image_created')} |"
+            )
+        else:
+            # Older record shape (reference -> {id, digest}); keep rendering it.
+            provenance.append(f"| {name} | `{name}` | `{info.get('id')}` | - | - | - |")
+prov = doc.get("provenance") or {}
+if prov:
+    provenance.append("")
+    provenance.append(f"- image source binding: **{prov.get('image_source_binding')}**")
+    provenance.append(f"- source commit / dirty: `{prov.get('source_commit')}` / {prov.get('source_dirty')}")
+    if prov.get("note"):
+        provenance.append(f"- provenance note: {prov.get('note')}")
+embedding = doc.get("embedding") or {}
+if embedding:
+    provenance.append("")
+    provenance.append(
+        f"- embedding: TEI `{embedding.get('tei_model_id')}` revision `{embedding.get('tei_revision')}`; "
+        f"embedder profile `{embedding.get('embedder_profile')}` model `{embedding.get('embedder_model')}` dim {embedding.get('embedder_dim')}"
+    )
 sections.append(block(*provenance))
 
 teardown = doc.get("teardown", {})
-sections.append(block(
+teardown_lines = [
     "## Teardown", "",
     f"- performed: {teardown.get('performed')}",
     f"- preserved volumes: {teardown.get('preserved_volumes')}",
     f"- down clean: {teardown.get('down_clean')}",
-))
+]
+if teardown.get("bootstrap_bind") is not None:
+    teardown_lines.append(f"- bootstrap bind: {teardown.get('bootstrap_bind')}")
+sections.append(block(*teardown_lines))
 
 text = "\n\n".join("\n".join(section) for section in sections if section) + "\n"
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
@@ -571,13 +648,16 @@ with open(sys.argv[2], "w", encoding="utf-8") as handle:
 PY
 }
 
+# finalize_artifact writes run.json and run.md. It marks itself finalized only
+# after both writes succeed, so the exit path can retry after recording
+# blocked-evidence (or on an explicit --force).
 finalize_artifact() {
-  if (( ARTIFACT_FINALIZED == 1 )); then
+  local force="${1:-}"
+  if (( ARTIFACT_FINALIZED == 1 )) && [[ "$force" != "--force" ]]; then
     return 0
   fi
-  ARTIFACT_FINALIZED=1
-  [[ -n "$OUT_DIR" ]] || return 0
-  python3 - "$STATE_FILE" "$OUT_DIR/run.json" <<'PY'
+  [[ -n "$OUT_DIR" && -n "$STATE_FILE" && -f "$STATE_FILE" ]] || return 1
+  python3 - "$STATE_FILE" "$OUT_DIR/run.json" <<'PY' || return 1
 import json
 import sys
 
@@ -612,40 +692,99 @@ doc["scope"] = {
         "memory write and search plumbing, including embedding retrieval and the semantic paraphrase",
         "chat transport through the proxy with context assembly, response headers and durable evidence attribution",
         "console BFF session login and operator memory read",
-        "the exercised negative paths (401, 403 ORG_MISMATCH, 404, skip-memory)",
+        "the exercised negative paths (401, 403 cross-org agent, 404, skip-memory)",
     ],
     "does_not_establish": [
         model_bullet,
         "production readiness, capacity, latency SLOs or HA/failover behaviour",
         "real-provider cost, rate limits or vendor behaviour",
-        "cross-tenant isolation against a genuinely foreign memory where only a random UUID was available; the run records that strength",
     ],
+}
+# The second-org leg is the cross-tenant acceptance evidence. Only claim it when
+# the leg actually recorded a real second organization and a denied cross-tenant
+# read; otherwise say so in the record rather than implying it.
+second_org = (doc.get("legs") or {}).get("second_org") or {}
+if second_org.get("org_id") and second_org.get("a_login_status") == 200 \
+        and second_org.get("cross_read_status") == 404 \
+        and second_org.get("cross_body_has_b_identifier") is False:
+    doc["scope"]["establishes"].append(
+        "cross-tenant isolation against a real second organization provisioned "
+        "through the product's bootstrap: the owner reads its own row 200 while "
+        "the other tenant reads it 404"
+    )
+else:
+    doc["scope"]["does_not_establish"].append(
+        "cross-tenant isolation against a real second organization: the "
+        "second-org leg did not complete"
+    )
+
+# Reserve reconciliation. The plan reserved 3 GiB; the measured application
+# plane on this host class is ~1.2-1.4 GiB, so the 2 GiB default is a measured
+# floor. Record the measured plane and the headroom the applied value leaves so
+# the number is justified from this run, not asserted from policy.
+chunks = doc.get("chunks") or []
+plane_bytes = None
+if chunks and chunks[-1].get("name") == "F":
+    services = chunks[-1].get("services_rss_bytes") or {}
+    plane_bytes = sum(int(v) for name, v in services.items() if name != "tei")
+reserve_mb = int(doc.get("reserve_mb") or 0)
+reserve_bytes = reserve_mb * 1024 * 1024
+doc["reserve_reconciliation"] = {
+    "plan_mb": 3072,
+    "default_mb": 2048,
+    "applied_mb": reserve_mb,
+    "measured_application_plane_bytes": plane_bytes,
+    "headroom_bytes": None if plane_bytes is None else max(0, reserve_bytes - plane_bytes),
+    "note": (
+        "The plan reserved 3 GiB. The measured application plane on this host "
+        "class is ~1.2-1.4 GiB, so the 2 GiB default is a measured floor with "
+        "headroom above that plane, not the plan's original 3 GiB. The "
+        "reference 16 GB host keeps several GiB free above it."
+    ),
 }
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump(doc, handle, indent=2, sort_keys=True)
     handle.write("\n")
 PY
-  render_run_md "$OUT_DIR/run.json" "$OUT_DIR/run.md"
+  render_run_md "$OUT_DIR/run.json" "$OUT_DIR/run.md" || return 1
+  ARTIFACT_FINALIZED=1
+}
+
+# read_published_outcome prints run.json's outcome after publication. A missing
+# or malformed record fails: the run cannot claim a result it cannot re-read.
+read_published_outcome() {
+  python3 - "$OUT_DIR/run.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    doc = json.load(handle)
+sys.stdout.write(str(doc.get("outcome", "")))
+PY
 }
 
 finish() {
-  local rc=$? pat_rc=0
+  local rc=$? teardown_failed=0 publish_ok=0 published_outcome=""
   set +e
   trap - EXIT
-  # The PAT safety net runs on every termination, not only after a successful
-  # bootstrap: a failure at build, `up`, `migrate` or `provision` must still
-  # restore the operator's bytes and remove the backup. The explicit
-  # post-bootstrap call sets PROFILE_PAT_RECONCILED, so this is a no-op then.
-  if [[ -n "$STATE_FILE" && -f "$STATE_FILE" && "${PROFILE_PAT_RECONCILED:-0}" != 1 ]]; then
-    profile_pat_reconcile || pat_rc=$?
-  fi
   if [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]]; then
     if [[ "${STARTED_BY_US:-0}" == 1 ]]; then
       artifact_set teardown.performed true
+      # Teardown must not depend on a usable bootstrap bind override. If the
+      # directory became unusable during the run, dev-tool's `v1 down` falls back
+      # to the profile default; record and announce it here as well.
+      if dev_tool v1 bootstrap-dir >/dev/null 2>&1; then
+        artifact_set teardown.bootstrap_bind '"valid"'
+      else
+        artifact_set teardown.bootstrap_bind '"fallback"'
+        log "teardown: the bootstrap bind directory is unusable; v1 down will fall back to the profile default"
+      fi
       if dev_tool v1 down >>"$LOG_FILE" 2>&1; then
         artifact_set teardown.down_clean true
       else
+        teardown_failed=1
         artifact_set teardown.down_clean false
+        artifact_set teardown.failure "$(json_str 'compose down failed; see the journey log')"
       fi
       artifact_set teardown.preserved_volumes true
     else
@@ -654,11 +793,35 @@ finish() {
     fi
     artifact_set finished_at "$(json_str "$(now_utc)")"
   fi
-  if (( pat_rc != 0 )) && (( rc == 0 )); then
+  # Teardown can only turn a success into a non-zero exit. It never rewrites the
+  # primary outcome, and it never turns a failure into a pass.
+  if (( teardown_failed == 1 && rc == 0 )); then
     rc=1
   fi
-  finalize_artifact
-  [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"
+  artifact_set exit_status "$rc" 2>/dev/null || true
+
+  if [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]]; then
+    finalize_artifact && publish_ok=1
+    if (( publish_ok == 1 )); then
+      published_outcome="$(read_published_outcome)" || publish_ok=0
+    fi
+    if (( publish_ok == 0 )); then
+      rc=1
+      artifact_set outcome '"blocked-evidence"' 2>/dev/null || true
+      artifact_set failure_message "$(json_str "the evidence record could not be written and re-read; private state is preserved at ${TMP_DIR:-<none>}")" 2>/dev/null || true
+      finalize_artifact --force 2>/dev/null || true
+      published_outcome="$(read_published_outcome 2>/dev/null || true)"
+      log "BLOCKED [evidence]: the evidence record could not be written and re-read; private state is preserved at ${TMP_DIR:-<none>}"
+    else
+      [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"
+    fi
+  fi
+
+  # PASS is emitted once, only after every leg held, the record was written and
+  # re-read, teardown succeeded (rc stays 0 only then) and the outcome is pass.
+  if (( rc == 0 )) && [[ "$published_outcome" == "pass" ]] && (( ${#PASS_LINES[@]} > 0 )); then
+    printf '%s\n' "${PASS_LINES[@]}"
+  fi
   exit "$rc"
 }
 
@@ -676,6 +839,32 @@ fail() {
   artifact_set failing_step "$(json_str "$step")"
   artifact_set failure_message "$(json_str "$message")"
   exit 1
+}
+
+# block_probe ends the run when a probe itself failed. A failed probe is not an
+# empty result: "ps failed" is not "no containers", "volume ls failed" is not "no
+# volumes", and a failed SQL query is not zero rows. The outcome names the probe
+# (blocked-ps, blocked-volume-ls, blocked-compose-config, ...) so the record says
+# what was unproven instead of claiming a decided result.
+block_probe() {
+  local probe="$1" message="$2"
+  log "BLOCKED [${probe}]: $message"
+  artifact_set outcome "\"blocked-${probe}\""
+  artifact_set failing_step "$(json_str "$probe")"
+  artifact_set failure_message "$(json_str "$message")"
+  exit 1
+}
+
+# v1_probe assigns the stdout of CMD... to VAR. A non-zero exit is a failed probe
+# and blocks; a successful exit with empty output is a decided result (fresh
+# project, no volumes, no containers) and assigns the empty string.
+v1_probe() {
+  local var="$1" probe="$2"; shift 2
+  local value
+  if ! value="$("$@" 2>>"${LOG_FILE:-/dev/null}")"; then
+    block_probe "$probe" "the '${probe}' probe failed; its output is inconclusive, not empty. See the journey log."
+  fi
+  printf -v "$var" '%s' "$value"
 }
 
 block_precondition() {
@@ -715,7 +904,8 @@ print(json.dumps({
 
 # block_reserve is the application-plane reserve gate: TEI fits its documented
 # footprint, but the remaining host memory cannot hold the rest of the stack
-# without crossing the 3 GiB reserve. The outcome is blocked-precondition (the
+# without crossing the 2 GiB floor (a measured floor for this host class, not
+# the plan's original 3 GiB). The outcome is blocked-precondition (the
 # host, not the product, is the limit) and the measured numbers are recorded.
 block_reserve() {
   local step="$1" message="$2" avail="${3:-}"
@@ -732,88 +922,6 @@ print(json.dumps({
   "shortfall_bytes": max(0, (int(sys.argv[2]) - int(sys.argv[1])) * 1024),
 }))' "$avail" "$RESERVE_KB")"
   exit 1
-}
-
-# profile_pat_backup copies the profile-wide bootstrap.pat, byte-for-byte at
-# mode 0600, to a private directory outside the bind mount. It runs before
-# anything starts. The backup exists so the invariant does not depend on
-# compose's `run -e` handling: if the bootstrap writes to the profile-wide path
-# anyway, this run's PAT is moved and the operator's bytes are restored.
-profile_pat_backup() {
-  PROFILE_PAT="$BOOTSTRAP_ROOT/bootstrap.pat"
-  PROFILE_PAT_BACKUP=""
-  PROFILE_PAT_BACKUP_DIGEST=""
-  PROFILE_PAT_PRE_STATE="absent"
-  PROFILE_PAT_RECONCILED=0
-  if [[ ! -f "$PROFILE_PAT" ]]; then
-    artifact_set profile_pat_backup '{"taken": false, "pre_state": "absent"}'
-    return 0
-  fi
-  PROFILE_PAT_PRE_STATE="present"
-  local backup_root="${XDG_STATE_HOME:-$HOME/.local/state}/ibex/journey-pat-backup"
-  mkdir -p "$backup_root"
-  chmod 0700 "$backup_root"
-  PROFILE_PAT_BACKUP="$(mktemp "$backup_root/$(compact_utc)-${JOURNEY_PROJECT}.XXXXXX")"
-  install -m 0600 "$PROFILE_PAT" "$PROFILE_PAT_BACKUP"
-  PROFILE_PAT_BACKUP_DIGEST="$(sha256sum "$PROFILE_PAT_BACKUP" | cut -d' ' -f1)"
-  artifact_set profile_pat_backup "$(python3 -c '
-import json, sys
-print(json.dumps({"taken": True, "pre_state": "present", "digest": sys.argv[1]}))
-' "$PROFILE_PAT_BACKUP_DIGEST")"
-}
-
-# profile_pat_reconcile enforces the ownership invariant after the bootstrap
-# one-shot. If the profile-wide file changed, this run's PAT is moved to the
-# project-scoped path and the operator's bytes are restored; if it did not
-# exist before, the profile-wide path is left absent. The restore is verified
-# byte-for-byte (digest) and the mode is 0600. Only digests are recorded.
-profile_pat_reconcile() {
-  if [[ "${PROFILE_PAT_RECONCILED:-0}" == 1 ]]; then
-    return 0
-  fi
-  PROFILE_PAT_RECONCILED=1
-  if [[ -z "${PROFILE_PAT_PRE_STATE:-}" ]]; then
-    return 0
-  fi
-  local current_digest="" changed=false restored_digest
-  [[ -f "$PROFILE_PAT" ]] && current_digest="$(sha256sum "$PROFILE_PAT" | cut -d' ' -f1)"
-  if [[ "$PROFILE_PAT_PRE_STATE" == "present" ]]; then
-    [[ "$current_digest" != "$PROFILE_PAT_BACKUP_DIGEST" ]] && changed=true
-  else
-    [[ -f "$PROFILE_PAT" ]] && changed=true
-  fi
-  if [[ "$changed" != true ]]; then
-    artifact_set profile_pat_reconcile '{"changed": false, "restored": false, "unchanged": true}'
-    [[ -n "$PROFILE_PAT_BACKUP" ]] && rm -f "$PROFILE_PAT_BACKUP"
-    return 0
-  fi
-  # The bootstrap wrote its PAT over the profile-wide file: that is this run's
-  # credential, so move it to the project-scoped path before restoring the
-  # operator's bytes over the profile-wide path.
-  mkdir -p "$JOURNEY_BOOTSTRAP_DIR"
-  chmod 0700 "$JOURNEY_BOOTSTRAP_DIR"
-  mv -f "$PROFILE_PAT" "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat"
-  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat"
-  if [[ "$PROFILE_PAT_PRE_STATE" == "present" ]]; then
-    install -m 0600 "$PROFILE_PAT_BACKUP" "$PROFILE_PAT"
-    restored_digest="$(sha256sum "$PROFILE_PAT" | cut -d' ' -f1)"
-    if [[ "$restored_digest" != "$PROFILE_PAT_BACKUP_DIGEST" ]]; then
-      artifact_set profile_pat_reconcile '{"changed": true, "restored": false, "error": "digest-mismatch"}'
-      return 1
-    fi
-    artifact_set profile_pat_reconcile "$(python3 -c '
-import json, sys
-print(json.dumps({"changed": True, "restored": True, "digest": sys.argv[1]}))
-' "$restored_digest")"
-    rm -f "$PROFILE_PAT_BACKUP"
-  else
-    if [[ -e "$PROFILE_PAT" ]]; then
-      artifact_set profile_pat_reconcile '{"changed": true, "removed": false, "error": "profile-pat-still-present"}'
-      return 1
-    fi
-    artifact_set profile_pat_reconcile '{"changed": true, "removed": true}'
-  fi
-  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -902,23 +1010,139 @@ snapshot_rss() {
   printf '%s}' "$out"
 }
 
+# record_images records what is actually running, not a local tag listing. An
+# `images` listing can show a discarded tag the containers do not use and cannot
+# show which image a container really runs. For each running compose service it
+# records the image reference, the ID that reference resolves to now, and the
+# container's own image ID; the last two differing is the signal that a tag was
+# retagged under a running container. Only image metadata is read; no container
+# environment or secret is copied.
 record_images() {
-  local json
-  json="$("${ENGINE[@]}" images --format '{{.Repository}}:{{.Tag}}|{{.Digest}}|{{.ID}}' 2>/dev/null \
-    | awk -F'|' '$1 ~ /ibex/ {print}' \
-    | python3 -c '
+  local ids service ref cid image_detail image_id image_created rows=""
+  local -a id_arr=()
+  ids="$(dev_tool v1 ps -q 2>/dev/null | tr '\n' ' ' || true)"
+  if [[ -z "${ids// /}" ]]; then
+    artifact_set images '{}'
+    return 0
+  fi
+  read -r -a id_arr <<<"$ids"
+  while IFS='|' read -r service ref cid; do
+    [[ -n "$service" && -n "$ref" ]] || continue
+    image_detail="$("${ENGINE[@]}" image inspect --format '{{.Id}}|{{.Created}}' "$ref" 2>/dev/null || true)"
+    image_id="${image_detail%%|*}"
+    image_created="${image_detail#*|}"
+    [[ "$image_id" != "$image_detail" ]] || image_id=""
+    [[ "$image_created" != "$image_detail" ]] || image_created=""
+    rows+="${service}"$'\t'"${ref}"$'\t'"${cid}"$'\t'"${image_id}"$'\t'"${image_created}"$'\n'
+  done < <("${ENGINE[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Config.Image}}|{{.Image}}' "${id_arr[@]}" 2>/dev/null || true)
+  artifact_set images "$(printf '%s' "$rows" | python3 -c '
 import json, sys
 out = {}
 for line in sys.stdin:
     line = line.rstrip("\n")
     if not line:
         continue
-    parts = line.split("|")
-    if len(parts) != 3:
+    parts = line.split("\t")
+    if len(parts) != 5:
         continue
-    out[parts[0]] = {"digest": parts[1], "id": parts[2]}
-print(json.dumps(out))' )" || json='{}'
-  artifact_set images "$json"
+    service, ref, cid, image_id, created = parts
+    out[service] = {
+        "reference": ref,
+        "container_image_id": cid,
+        "image_id": image_id,
+        "image_created": created or None,
+        "matches": bool(image_id) and image_id == cid,
+    }
+print(json.dumps(out))
+')"
+}
+
+# record_provenance binds the tested images to the source they came from when
+# that can be proved, and records `unknown` when it cannot. The images carry no
+# revision or created label, so the harness commit alone does not prove they were
+# built from it: only a build performed by this run does. A `built-missing` run
+# that built fewer images than it has build services leaves the reused ones
+# unbound, so the whole set is recorded as unknown rather than over-claimed.
+record_provenance() {
+  artifact_set provenance "$(python3 - "$STATE_FILE" "$SOURCE_COMMIT" "$DIRTY" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    doc = json.load(handle)
+build = doc.get("build") or {}
+mode = build.get("mode") or "unknown"
+services = int(build.get("services") or 0)
+built = build.get("built") or []
+if mode == "forced":
+    binding = "built-this-run"
+elif mode == "built-missing" and services and len(built) == services:
+    binding = "built-this-run"
+else:
+    binding = "unknown"
+print(json.dumps({
+    "source_commit": sys.argv[2],
+    "source_dirty": sys.argv[3] == "1",
+    "build_mode": mode,
+    "built_services": built,
+    "image_source_binding": binding,
+    "note": (
+        "The application images carry no revision label. A build performed by "
+        "this run is bound to the tested commit and dirty state; a reused image "
+        "is recorded as unknown rather than inheriting the harness SHA, which "
+        "does not prove the image is fresh. The image table records each "
+        "running image's build timestamp."
+    ),
+}))
+PY
+)"
+}
+
+# record_embedding reads the TEI geometry from the running TEI command and the
+# embedder profile from the running embedder's own environment. A value that
+# cannot be read is recorded as unknown, never guessed from the compose file.
+record_embedding() {
+  local tei_cid embedder_cid tei_cmd line
+  local profile="" model="" dim=""
+  tei_cid="$(dev_tool v1 ps -q tei 2>/dev/null | head -n1 || true)"
+  tei_cmd=""
+  if [[ -n "$tei_cid" ]]; then
+    tei_cmd="$("${ENGINE[@]}" inspect --format '{{json .Config.Cmd}}' "$tei_cid" 2>/dev/null || true)"
+  fi
+  embedder_cid="$(dev_tool v1 ps -q embedder 2>/dev/null | head -n1 || true)"
+  if [[ -n "$embedder_cid" ]]; then
+    while IFS= read -r line; do
+      case "$line" in
+        IBEX_EMBEDDING_PROFILE=*) profile="${line#*=}" ;;
+        IBEX_EMBEDDING_MODEL=*) model="${line#*=}" ;;
+        IBEX_EMBEDDING_DIM=*) dim="${line#*=}" ;;
+      esac
+    done < <(dev_tool v1 exec embedder python -c 'import os; print("IBEX_EMBEDDING_PROFILE=%s" % os.environ.get("IBEX_EMBEDDING_PROFILE", "")); print("IBEX_EMBEDDING_MODEL=%s" % os.environ.get("IBEX_EMBEDDING_MODEL", "")); print("IBEX_EMBEDDING_DIM=%s" % os.environ.get("IBEX_EMBEDDING_DIM", ""))' 2>/dev/null || true)
+  fi
+  [[ -n "$profile" ]] || profile=unknown
+  [[ -n "$model" ]] || model=unknown
+  [[ -n "$dim" ]] || dim=unknown
+  artifact_set embedding "$(python3 -c '
+import json, sys
+cmd = sys.argv[1]
+model_id = revision = None
+try:
+    argv = json.loads(cmd) if cmd else []
+except ValueError:
+    argv = []
+for arg in argv or []:
+    if isinstance(arg, str) and arg.startswith("--model-id="):
+        model_id = arg.split("=", 1)[1]
+    elif isinstance(arg, str) and arg.startswith("--revision="):
+        revision = arg.split("=", 1)[1]
+print(json.dumps({
+    "tei_model_id": model_id or "unknown",
+    "tei_revision": revision or "unknown",
+    "embedder_profile": sys.argv[2],
+    "embedder_model": sys.argv[3],
+    "embedder_dim": sys.argv[4],
+}))
+' "$tei_cmd" "$profile" "$model" "$dim")"
 }
 
 # load_build_images prints "service<TAB>image" for every service with a build:
@@ -1114,21 +1338,34 @@ for req in env.get("requests", []):
     )
     status = 0
     doc = None
+    content_type = ""
+    body_bytes = None
     try:
         with urllib.request.urlopen(request, timeout=float(req.get("timeout", 120))) as resp:
             status = resp.getcode()
+            content_type = resp.headers.get("Content-Type", "") if resp.headers else ""
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         status = exc.code
+        content_type = (exc.headers.get("Content-Type", "") if exc.headers else "") or ""
         raw = exc.read().decode("utf-8", "replace")
     except Exception as exc:  # noqa: BLE001 - network failure is reported, not raised
         out[req.get("name")] = {"name": req.get("name"), "status": 0, "error": type(exc).__name__}
         continue
+    body_bytes = len(raw.encode("utf-8"))
     try:
         doc = json.loads(raw) if raw else None
     except ValueError:
         doc = None
-    record = {"name": req.get("name"), "status": status, "error_code": error_code(doc)}
+    # Content type and body length let a caller report why a response was not
+    # usable without ever recording the body (which may carry memory content).
+    record = {
+        "name": req.get("name"),
+        "status": status,
+        "error_code": error_code(doc),
+        "content_type": content_type or None,
+        "body_bytes": body_bytes,
+    }
     for path in req.get("extract") or []:
         set_path(record, path, resolve(doc, path))
     if req.get("find_memory_id"):
@@ -1260,13 +1497,13 @@ PY
 )
 
 make_envelope() {
-  local out="$1" mode="$2"; shift 2
+  local pat="$1" out="$2" mode="$3"; shift 3
   case "$mode" in
     write)
       # The PAT and the synthetic memory content travel on stdin, never argv.
-      printf '%s\n' "$PAT" "$mode" "$1" "$2" | envelope_build >"$out" ;;
+      printf '%s\n' "$pat" "$mode" "$1" "$2" | envelope_build >"$out" ;;
     search)
-      printf '%s\n' "$PAT" "$mode" "$1" "$2" "$3" "$4" "$5" | envelope_build >"$out" ;;
+      printf '%s\n' "$pat" "$mode" "$1" "$2" "$3" "$4" "$5" | envelope_build >"$out" ;;
     *)
       printf 'unknown envelope mode: %s\n' "$mode" >&2
       return 2 ;;
@@ -1283,26 +1520,47 @@ mem_exec() {
 # file, so it never appears in an argv; the cookie jar is 0600 and removed with
 # the temp dir.
 # ---------------------------------------------------------------------------
-chat_once() {
-  local skip="$1" prefix="$2"
+# chat_send PAT AGENT PREFIX [SKIP] issues one chat completion and leaves the
+# status in CHAT_STATUS, the body/headers in $TMP_DIR/<prefix>.{body,headers}.
+# An empty PAT sends no Authorization header (the unauthenticated negative). The
+# PAT is written to a 0600 curl config, never argv; each request has its own
+# config so two sessions' credentials never share a file.
+chat_send() {
+  local pat="$1" agent="$2" prefix="$3" skip="${4:-0}" cfg meta
   CHAT_REQID="$(uuid4)"
   CHAT_IDEM="$(uuid4)"
   printf '{"model":"gpt-4o","messages":[{"role":"user","content":"%s"}]}' "$PHRASE" >"$TMP_DIR/chat.req.json"
-  printf 'header = "Authorization: Bearer %s"\n' "$PAT" >"$TMP_DIR/curl.cfg"
-  chmod 0600 "$TMP_DIR/curl.cfg"
   local -a args=(
     --cacert "$CA_FILE" -sS --connect-timeout 5 --max-time 90
-    -o "$TMP_DIR/${prefix}.body" -D "$TMP_DIR/${prefix}.headers" -w '%{http_code}'
-    --config "$TMP_DIR/curl.cfg"
-    -H "X-IBEX-Agent-ID: $AGENT_ID"
+    -o "$TMP_DIR/${prefix}.body" -D "$TMP_DIR/${prefix}.headers"
+    -w '%{http_code}\t%{content_type}\t%{size_download}'
+    -H "X-IBEX-Agent-ID: $agent"
     -H "X-Request-ID: $CHAT_REQID"
     -H "Idempotency-Key: $CHAT_IDEM"
     -H "Content-Type: application/json"
+    -H "Accept: application/json"
     --data-binary "@$TMP_DIR/chat.req.json"
   )
+  if [[ -n "$pat" ]]; then
+    cfg="$TMP_DIR/curl-${prefix}.cfg"
+    printf 'header = "Authorization: Bearer %s"\n' "$pat" >"$cfg"
+    chmod 0600 "$cfg"
+    args+=(--config "$cfg")
+  fi
   [[ "$skip" == 1 ]] && args+=(-H "X-IBEX-Skip-Memory: true")
-  CHAT_STATUS="$(curl "${args[@]}" "$BASE/v1/chat/completions" || true)"
-  rm -f "$TMP_DIR/curl.cfg"
+  meta="$(curl "${args[@]}" "$BASE/v1/chat/completions" || true)"
+  IFS=$'\t' read -r CHAT_STATUS CHAT_CONTENT_TYPE CHAT_BODY_BYTES <<<"$meta" || true
+  [[ -n "${CHAT_STATUS:-}" ]] || CHAT_STATUS=000
+  if [[ -n "$pat" ]]; then
+    rm -f "$cfg"
+  fi
+  return 0
+}
+
+# chat_once is the campaign's authenticated request with the primary PAT/agent.
+chat_once() {
+  local skip="$1" prefix="$2"
+  chat_send "$PAT" "$AGENT_ID" "$prefix" "$skip"
 }
 
 http_get() {
@@ -1312,9 +1570,71 @@ http_get() {
   curl "${args[@]}" "$url" || true
 }
 
+# http_get_meta URL COOKIE BODY -> prints "status<TAB>content_type<TAB>body_bytes".
+# The JSON contract is requested explicitly so the BFF answers an API read with
+# its JSON error envelope rather than a content-negotiated page.
+http_get_meta() {
+  local url="$1" cookie="$2" body="$3"
+  local -a args=(
+    --cacert "$CA_FILE" -sS --connect-timeout 5 --max-time 30
+    -o "$body" -w '%{http_code}\t%{content_type}\t%{size_download}'
+    -H 'Accept: application/json'
+  )
+  [[ -n "$cookie" ]] && args+=(-b "$cookie")
+  curl "${args[@]}" "$url" || true
+}
+
+# parse_http_meta PREFIX META -> sets PREFIX_STATUS, PREFIX_CT, PREFIX_BYTES.
+# A transport failure leaves the fields empty; STATUS falls back to "000" so a
+# later assertion reports "no response" instead of matching an empty string.
+parse_http_meta() {
+  local prefix="$1" meta="${2:-}" status="" ctype="" size=""
+  IFS=$'\t' read -r status ctype size <<<"$meta" || true
+  [[ -n "$status" ]] || status="000"
+  printf -v "${prefix}_STATUS" '%s' "$status"
+  printf -v "${prefix}_CT" '%s' "$ctype"
+  printf -v "${prefix}_BYTES" '%s' "$size"
+}
+
+# http_failure_detail STATUS CONTENT_TYPE BODY_BYTES CODE -> one observable
+# clause for a failure message. Never includes the body.
+http_failure_detail() {
+  local status="${1:-}" ctype="${2:-}" size="${3:-}" code="${4:-}"
+  printf 'status=%s content-type=%s body-bytes=%s error-code=%s' \
+    "${status:-<none>}" "${ctype:-<none>}" "${size:-<none>}" "${code:-<none>}"
+}
+
+# record_second_org_step STEP STATUS [CODE] [CONTENT_TYPE] [BODY_BYTES] appends
+# the observed result of one call to the artifact immediately, so a later failure
+# still leaves the real cause in run.json instead of only the last message.
+record_second_org_step() {
+  local name="$1" status="${2:-}" code="${3:-}" ctype="${4:-}" size="${5:-}"
+  artifact_append legs.second_org_steps "$(python3 -c '
+import json
+import sys
+
+name, status, code, ctype, size = sys.argv[1:6]
+print(json.dumps({
+    "step": name,
+    "status": status or None,
+    "code": code or None,
+    "content_type": ctype or None,
+    "body_bytes": int(size) if size.isdigit() else None,
+}))
+' "$name" "$status" "$code" "$ctype" "$size")"
+}
+
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
+# Test hook: source the script for its functions without running the journey.
+# Everything above this line is a function or an environment-only default, so a
+# test can source with V1_B2_JOURNEY_LIB_ONLY=1 and call fail/block_probe/
+# v1_probe/finish/finalize_artifact directly. Nothing below this line executes.
+if [[ "${V1_B2_JOURNEY_LIB_ONLY:-0}" == 1 ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+
 # `render <evidence-dir>` re-renders run.md from the recorded run.json and
 # exits. It never starts the stack, creates an artifact, or writes run.json.
 if [[ -n "${RENDER_DIR:-}" ]]; then
@@ -1424,7 +1744,7 @@ fi
 # resolve to their database. Refuse before starting anything if any container
 # not belonging to this journey's project is attached. The network name comes
 # from the rendered config so the compose file stays the source of truth.
-NETWORK_PLAN="$(dev_tool v1 network-plan 2>/dev/null || true)"
+v1_probe NETWORK_PLAN network-plan dev_tool v1 network-plan
 NETWORK_NAME="$(printf '%s\n' "$NETWORK_PLAN" | awk -F'\t' '$1 == "internal" {print $2; exit}')"
 if [[ -z "$NETWORK_NAME" ]]; then
   fail "network" "cannot resolve the profile's internal network name from the compose config (v1 network-plan)"
@@ -1432,9 +1752,11 @@ fi
 NETWORK_PRE_EXISTING=0
 NETWORK_ATTACHED_PROJECTS=()
 NETWORK_OTHER_PROJECTS=()
-if "${ENGINE[@]}" network inspect "$NETWORK_NAME" >/dev/null 2>&1; then
+v1_probe NETWORK_LS network-ls "${ENGINE[@]}" network ls --format '{{.Name}}'
+if printf '%s\n' "$NETWORK_LS" | grep -qxF -- "$NETWORK_NAME"; then
   NETWORK_PRE_EXISTING=1
-  NETWORK_ROWS="$("${ENGINE[@]}" ps --filter "network=$NETWORK_NAME" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null || true)"
+  v1_probe NETWORK_INSPECT network-inspect "${ENGINE[@]}" network inspect "$NETWORK_NAME"
+  v1_probe NETWORK_ROWS ps-network "${ENGINE[@]}" ps --filter "network=$NETWORK_NAME" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}'
   while IFS='|' read -r network_container network_project; do
     [[ -n "$network_container" ]] || continue
     network_project="${network_project:-<no-compose-project>}"
@@ -1469,7 +1791,8 @@ fi
 # default project is the journey's own: gen-v1-secrets is idempotent, so a rerun
 # after a failed attempt reuses the credentials it created itself.
 PG_VOLUME="${JOURNEY_PROJECT}_postgres-data"
-if volume_exists "$PG_VOLUME"; then
+v1_probe VOLUME_LS volume-ls "${ENGINE[@]}" volume ls --format '{{.Name}}'
+if printf '%s\n' "$VOLUME_LS" | grep -qxF -- "$PG_VOLUME"; then
   if (( ALLOW_EXISTING_VOLUME == 1 )); then
     artifact_set existing_volume_override true
   elif (( JOURNEY_PROJECT_EXPLICIT == 0 )); then
@@ -1480,12 +1803,35 @@ if volume_exists "$PG_VOLUME"; then
   fi
 fi
 
-# Project-scoped bootstrap PAT. Create the directory and refuse a conflicting
-# PAT now, before anything starts: the path is journeys/<project>/... so it
-# cannot collide with the profile-wide bootstrap.pat the operator's real
-# installation owns, and an unexplained file there is not overwritten.
-mkdir -p "$JOURNEY_BOOTSTRAP_DIR"
-chmod 0700 "$JOURNEY_BOOTSTRAP_DIR"
+# The journey exports its own private bootstrap bind directory. The shared
+# resolver (dev-tool v1 bootstrap-dir) creates it at 0700, and the Compose file
+# mounts it at /run/ibex, so the bootstrap one-shot writes its PAT there and
+# never into the profile's bootstrap directory. Prove the resolver and every
+# rendered /run/ibex bind agree with the exported directory before anything
+# starts; a mismatch is a blocked probe, not a warning.
+v1_probe JOURNEY_RESOLVED_DIR bootstrap-dir dev_tool v1 bootstrap-dir
+if [[ "$JOURNEY_RESOLVED_DIR" != "$JOURNEY_BOOTSTRAP_DIR" ]]; then
+  block_probe "bootstrap-dir" "dev-tool resolved the bootstrap bind to '${JOURNEY_RESOLVED_DIR}', not the journey's private '${JOURNEY_BOOTSTRAP_DIR}'"
+fi
+v1_probe BOOTSTRAP_BINDS bootstrap-binds dev_tool v1 bootstrap-binds
+if [[ -z "${BOOTSTRAP_BINDS//[[:space:]]/}" ]]; then
+  block_probe "bootstrap-binds" "the rendered compose config has no /run/ibex bind; the bootstrap PAT would not reach the container"
+fi
+while IFS=$'\t' read -r bind_target bind_source; do
+  [[ -n "$bind_target" ]] || continue
+  if [[ "$bind_source" != "$JOURNEY_BOOTSTRAP_DIR" ]]; then
+    block_probe "bootstrap-binds" "the /run/ibex bind source is '${bind_source}', not the journey's private '${JOURNEY_BOOTSTRAP_DIR}'"
+  fi
+  case "$bind_source/" in
+    "$PROFILE_BOOTSTRAP_DIR/"*)
+      block_probe "bootstrap-binds" "the /run/ibex bind source is inside the profile bootstrap directory (${PROFILE_BOOTSTRAP_DIR}); a journey must never write a profile PAT"
+      ;;
+  esac
+done <<<"$BOOTSTRAP_BINDS"
+
+# Refuse a bootstrap.pat this project does not own before anything starts, and
+# mark the directory as this project's. The PAT itself is written by the
+# bootstrap one-shot in chunk A.
 if [[ -f "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
   if [[ ! -f "$JOURNEY_BOOTSTRAP_DIR/owner" || "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner" 2>/dev/null)" != "$JOURNEY_PROJECT" ]]; then
     block_precondition "bootstrap-pat-owner" "refusing to write ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat: it exists but is not owned by project '${JOURNEY_PROJECT}' (owner marker missing or different). Use a fresh IBEX_JOURNEY_PROJECT or remove the stale file after verifying it is not a live credential."
@@ -1493,11 +1839,14 @@ if [[ -f "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
 fi
 printf '%s\n' "$JOURNEY_PROJECT" >"$JOURNEY_BOOTSTRAP_DIR/owner"
 chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
-
-# Safety net: preserve the profile-wide PAT before anything starts. The
-# bootstrap override is the primary mechanism; this guarantees the operator's
-# file is restored even if compose ignores the override.
-profile_pat_backup
+BOOTSTRAP_PAT_PRESENT=false
+if [[ -s "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
+  BOOTSTRAP_PAT_PRESENT=true
+fi
+artifact_set bootstrap "$(python3 -c '
+import json, sys
+print(json.dumps({"dir": sys.argv[1], "pat_present": sys.argv[2] == "true"}))
+' "$JOURNEY_BOOTSTRAP_DIR" "$BOOTSTRAP_PAT_PRESENT")"
 
 EDGE_PORT="$(env_val IBEX_EDGE_PORT 443)"
 EDGE_PORT="${IBEX_EDGE_PORT:-$EDGE_PORT}"
@@ -1505,8 +1854,9 @@ BASE="https://localhost:${EDGE_PORT}"
 PG_USER="$(env_val POSTGRES_USER ibex)"
 PG_DB="$(env_val POSTGRES_DB ibex)"
 
+v1_probe PRE_PS_IDS ps dev_tool v1 ps -q
 PRE_EXISTING=0
-if [[ -n "$(dev_tool v1 ps -q 2>/dev/null || true)" ]]; then
+if [[ -n "$PRE_PS_IDS" ]]; then
   PRE_EXISTING=1
 fi
 artifact_set project "$(python3 -c 'import json,sys; print(json.dumps({"pre_existing": sys.argv[1]=="1"}))' "$PRE_EXISTING")"
@@ -1520,8 +1870,6 @@ if (( PRE_EXISTING == 0 )); then
     block_precondition "preflight-port" "edge port ${EDGE_PORT} is already bound by another process"
   fi
 fi
-
-record_images
 
 # ---------------------------------------------------------------------------
 # Bring-up (six gated chunks) when the profile is not already running.
@@ -1543,32 +1891,26 @@ if (( PRE_EXISTING == 0 )); then
   wait_healthy postgres 180
   wait_healthy redis 120
   wait_healthy objectstore 180
-  # Test-only failure injection for the exit-path PAT restore proof. It fails
-  # after the backup has been taken and the first services have started, before
-  # the bootstrap can write a PAT.
-  if [[ "${IBEX_JOURNEY_INJECT_CHUNK_A_FAILURE:-0}" == 1 ]]; then
-    fail "chunk-A" "injected failure before migrate (IBEX_JOURNEY_INJECT_CHUNK_A_FAILURE=1)"
-  fi
   if ! run_v1 run --rm migrate; then
     fail "chunk-A" "migrate one-shot failed"
   fi
   if ! run_v1 run --rm --no-deps provision; then
     fail "chunk-A" "provision one-shot failed"
   fi
-  # Project-scoped PAT: the compose file's bootstrap service writes to
-  # /run/ibex/bootstrap.pat; overriding the path keeps the journey's credential
-  # under journeys/<project>/ and leaves the profile-wide bootstrap.pat alone.
-  # The ownership check ran in preflight, before anything started.
-  if ! run_v1 run --rm --no-deps -e "IBEX_BOOTSTRAP_PAT_FILE=/run/ibex/${JOURNEY_BOOTSTRAP_REL}" bootstrap; then
+  # The compose file's bootstrap service writes /run/ibex/bootstrap.pat. The
+  # bind source is the journey's private directory (proven in preflight), so the
+  # PAT lands there and never in the profile's bootstrap directory. No filename
+  # override is passed: the compose file's own path is the only one used.
+  if ! run_v1 run --rm --no-deps bootstrap; then
     fail "chunk-A" "bootstrap one-shot failed"
   fi
-  profile_pat_reconcile || fail "pat-restore" "profile-wide bootstrap.pat was not restored byte-for-byte; the backup remains under the state directory"
+  if [[ ! -s "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
+    fail "chunk-A" "the bootstrap one-shot did not write ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat"
+  fi
+  artifact_set bootstrap.pat_present true
   record_chunk "A" "postgres,redis,objectstore"
 
   if [[ "$THROUGH" == "chunk-A" ]]; then
-    SCOPED_PAT_PRESENT=false
-    [[ -f "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]] && SCOPED_PAT_PRESENT=true
-    artifact_set scoped_pat_present "$(python3 -c 'import json,sys; print("true" if sys.argv[1] == "true" else "false")' "$SCOPED_PAT_PRESENT")"
     artifact_set stopped_after "$(json_str "chunk-A")"
     artifact_set outcome '"stopped"'
     log "stopping after chunk-A (--through chunk-A)"
@@ -1658,6 +2000,13 @@ print(json.dumps({
   record_chunk "F" "edge,proxy,console"
 fi
 
+# Image and dependency provenance comes from the containers that are actually
+# running after bring-up, not from a local tag listing. A reusable image that
+# predates this run is recorded as `unknown` source binding.
+record_images
+record_provenance
+record_embedding
+
 # The network guard proved no foreign container is attached before start; this
 # assertion proves the hostname the memory client actually uses points at this
 # journey's postgres. If `postgres` resolves to any other address, the client
@@ -1725,9 +2074,16 @@ fi
 # ---------------------------------------------------------------------------
 # Credentials and ids
 # ---------------------------------------------------------------------------
-PAT="$(dev_tool v1 read-pat 2>/dev/null)" || true
+PAT_RC=0
+PAT="$(dev_tool v1 read-pat 2>>"$LOG_FILE")" || PAT_RC=$?
+if (( PAT_RC != 0 )); then
+  if (( PAT_RC == 3 )); then
+    block_precondition "read-pat" "no readable bootstrap PAT at ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat; the one-time PAT is written by the first chunk-A bootstrap for project '${JOURNEY_PROJECT}'. Use a fresh IBEX_JOURNEY_PROJECT if this one predates the private bootstrap directory; the profile-wide bootstrap.pat is deliberately not read."
+  fi
+  block_probe "read-pat" "dev-tool v1 read-pat failed (exit ${PAT_RC}); the bootstrap PAT could not be read, so this is not the same as an absent PAT"
+fi
 if [[ -z "${PAT:-}" ]]; then
-  block_precondition "read-pat" "no readable bootstrap PAT at ${BOOTSTRAP_ROOT}/${JOURNEY_BOOTSTRAP_REL}; the one-time PAT is written by the first chunk-A bootstrap for project '${JOURNEY_PROJECT}'. If this project predates the project-scoped PAT path, use a fresh IBEX_JOURNEY_PROJECT (or restore the project-scoped PAT); the profile-wide bootstrap.pat is deliberately not read."
+  block_probe "read-pat" "dev-tool v1 read-pat exited 0 with empty output; the bootstrap PAT could not be read"
 fi
 # The PAT is written into a curl config and a JSON envelope. Refuse a value that
 # would break either format rather than corrupt the request or the reason.
@@ -1735,15 +2091,17 @@ if [[ "$PAT" == *'"'* || "$PAT" == *'\'* || "$PAT" == *[[:space:]]* ]]; then
   block_precondition "read-pat" "bootstrap PAT contains a character this journey will not embed; refusing"
 fi
 
-IDS_JSON="$(dev_tool v1 ids 2>>"$LOG_FILE" || true)"
+v1_probe IDS_JSON ids dev_tool v1 ids
 ORG_ID="$(printf '%s' "$IDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("org_id",""))' 2>/dev/null || true)"
 AGENT_ID="$(printf '%s' "$IDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("agent_id",""))' 2>/dev/null || true)"
 if [[ -z "$ORG_ID" || -z "$AGENT_ID" ]]; then
   fail "ids" "cannot resolve the bootstrap org/agent ids from the profile database"
 fi
-ORG_COUNT="$(dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
-  "SELECT count(*) FROM ibex_core.organizations WHERE deleted_at IS NULL" 2>/dev/null || true)"
-ORG_COUNT="${ORG_COUNT:-0}"
+v1_probe ORG_COUNT org-count dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+  "SELECT count(*) FROM ibex_core.organizations WHERE deleted_at IS NULL"
+if [[ ! "$ORG_COUNT" =~ ^[0-9]+$ ]]; then
+  block_probe "org-count" "the organization count query returned '${ORG_COUNT}', not a non-negative integer; the tenant inventory cannot be stated"
+fi
 artifact_set ids "$(python3 -c 'import json,sys; print(json.dumps({"org_id":sys.argv[1],"agent_id":sys.argv[2],"org_count":int(sys.argv[3] or 0)}))' "$ORG_ID" "$AGENT_ID" "$ORG_COUNT")"
 
 # Run-scoped marker with nothing PII-shaped: no UUID, email, phone, national-id
@@ -1778,7 +2136,7 @@ artifact_set paraphrase_digest "$(json_str "$PARAPHRASE_DIGEST")"
 # ---------------------------------------------------------------------------
 # Leg 1: Write (inside the memory container; PAT on stdin)
 # ---------------------------------------------------------------------------
-make_envelope "$TMP_DIR/write.env.json" write "$AGENT_ID" "$PHRASE"
+make_envelope "$PAT" "$TMP_DIR/write.env.json" write "$AGENT_ID" "$PHRASE"
 if ! mem_exec "$TMP_DIR/write.env.json" "$TMP_DIR/write.result.json"; then
   fail "write" "the in-container memory HTTP helper failed to run"
 fi
@@ -1827,7 +2185,7 @@ print(json.dumps({
 # Leg 2: Search (inside the memory container)
 # ---------------------------------------------------------------------------
 RANDOM_ORG="$(uuid4)"
-make_envelope "$TMP_DIR/search.env.json" search "$AGENT_ID" "$PHRASE" "$PARAPHRASE" "$MEM_ID" "$RANDOM_ORG"
+make_envelope "$PAT" "$TMP_DIR/search.env.json" search "$AGENT_ID" "$PHRASE" "$PARAPHRASE" "$MEM_ID" "$RANDOM_ORG"
 if ! mem_exec "$TMP_DIR/search.env.json" "$TMP_DIR/search.result.json"; then
   fail "search" "the in-container memory HTTP helper failed to run"
 fi
@@ -1984,12 +2342,12 @@ SKIP_RUN_FOUND=false
 SKIP_CANDIDATES=0
 SKIP_RUN_COUNT=0
 for (( second = 0; second < EVIDENCE_POLL_SECONDS; second++ )); do
-  SKIP_COUNTS="$(dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -At -F '|' -c \
-    "SELECT (SELECT count(*) FROM ibex_core.evidence_runs WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}'), (SELECT count(*) FROM ibex_core.evidence_score_candidates WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}')" \
-    2>/dev/null || true)"
+  v1_probe SKIP_COUNTS skip-evidence dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -At -F '|' -c \
+    "SELECT (SELECT count(*) FROM ibex_core.evidence_runs WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}'), (SELECT count(*) FROM ibex_core.evidence_score_candidates WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}')"
   IFS='|' read -r SKIP_RUN_COUNT SKIP_CANDIDATES <<<"$SKIP_COUNTS"
-  [[ "$SKIP_RUN_COUNT" =~ ^[0-9]+$ ]] || SKIP_RUN_COUNT=0
-  [[ "$SKIP_CANDIDATES" =~ ^[0-9]+$ ]] || SKIP_CANDIDATES=0
+  if [[ ! "$SKIP_RUN_COUNT" =~ ^[0-9]+$ || ! "$SKIP_CANDIDATES" =~ ^[0-9]+$ ]]; then
+    block_probe "skip-evidence" "the skip-memory evidence query returned '${SKIP_COUNTS}', not two non-negative integers; zero candidates is unproven"
+  fi
   if (( SKIP_CANDIDATES > 0 )); then
     break
   fi
@@ -2001,6 +2359,9 @@ for (( second = 0; second < EVIDENCE_POLL_SECONDS; second++ )); do
 done
 if (( SKIP_CANDIDATES > 0 )); then
   fail "chat-skip" "skip-memory request ${SKIP_REQID} produced ${SKIP_CANDIDATES} evidence_score_candidates row(s); headers were absent but assembly evidence was not"
+fi
+if [[ "$SKIP_RUN_FOUND" != "true" ]]; then
+  fail "chat-skip" "no evidence_runs row for skip-memory request ${SKIP_REQID} within ${EVIDENCE_POLL_SECONDS}s; a missing run row is not proof that memory was skipped"
 fi
 
 # Evidence attribution: poll for the (org_id, request_id, memory_id) candidate
@@ -2022,7 +2383,7 @@ WHERE c.org_id = '${ORG_ID}'::uuid
 ORDER BY c.created_at DESC
 LIMIT 1"
 for (( second = 0; second < EVIDENCE_POLL_SECONDS; second++ )); do
-  EVIDENCE_LINE="$(dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -At -F '|' -c "$EVIDENCE_SQL" 2>/dev/null || true)"
+  v1_probe EVIDENCE_LINE evidence-query dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -At -F '|' -c "$EVIDENCE_SQL"
   if [[ -n "$EVIDENCE_LINE" ]]; then
     IFS='|' read -r EV_EXCLUSION EV_FINAL_RANK EV_SIM EV_RUN_ID EV_TRACE_ID <<<"$EVIDENCE_LINE"
     EVIDENCE_FOUND=1
@@ -2083,16 +2444,6 @@ DETAIL_TOMBSTONED="$(json_get "$TMP_DIR/detail.body" tombstoned)"
 
 NO_COOKIE_STATUS="$(http_get "$BASE/api/operator/memories/${MEM_ID}" "" "$TMP_DIR/nocookie.body")"
 [[ "$NO_COOKIE_STATUS" == "401" ]] || fail "console-no-cookie" "GET without a cookie returned ${NO_COOKIE_STATUS:-<none>}, want 401"
-RANDOM_MEMORY="$(uuid4)"
-RANDOM_STATUS="$(http_get "$BASE/api/operator/memories/${RANDOM_MEMORY}" "$TMP_DIR/cookies" "$TMP_DIR/random.body")"
-[[ "$RANDOM_STATUS" == "404" ]] || fail "console-random" "GET a random memory id returned ${RANDOM_STATUS:-<none>}, want 404"
-
-# A second org would let this prove a genuinely foreign memory; no second PAT is
-# bootstrapped by this profile, so the strengths differ and are labelled.
-CROSS_TENANT_STRENGTH="weak-random-uuid"
-if (( ORG_COUNT > 1 )); then
-  CROSS_TENANT_STRENGTH="weak-random-uuid-second-org-present-no-pat"
-fi
 artifact_set legs.console "$(python3 -c '
 import json, sys
 print(json.dumps({
@@ -2102,10 +2453,329 @@ print(json.dumps({
   "detail_agent_matches": True,
   "tombstoned": False,
   "negative_no_cookie_status": int(sys.argv[3]),
-  "negative_random_status": int(sys.argv[4]),
-  "second_org_available": int(sys.argv[6]) > 1,
-  "cross_tenant_strength": sys.argv[5],
-}))' "$LOGIN_STATUS" "$DETAIL_STATUS" "$NO_COOKIE_STATUS" "$RANDOM_STATUS" "$CROSS_TENANT_STRENGTH" "$ORG_COUNT")"
+}))' "$LOGIN_STATUS" "$DETAIL_STATUS" "$NO_COOKIE_STATUS")"
+
+# ---------------------------------------------------------------------------
+# Leg 5: Real second-org tenant proof.
+#
+# The earlier console negative used a random UUID, which proves only that an
+# unknown id is absent, not that another tenant's real object is hidden. This
+# leg provisions a genuine second organization through the product's own
+# bootstrap, writes a real memory as org B, and proves the boundary with two
+# real sessions. Nothing here bypasses RLS or the org filter: every read and
+# write goes through the memory service, the BFF, or the proxy using that org's
+# own credential. The stable slug keeps a rerun against the same project volume
+# from creating a third tenant.
+# ---------------------------------------------------------------------------
+ORG_B_SLUG="ibex-second-org"
+ORG_B_NAME="IBEX Second Org"
+ORG_B_EMAIL="second-owner@ibex.local"
+ORG_B_USER_NAME="Second Owner"
+ORG_B_AGENT_NAME="Second Agent"
+ORG_B_AGENT_SLUG="second"
+ORG_B_PAT_NAME="Second Org PAT"
+# A distinct PAT-shaped service token. Org A's token already owns its prefix, and
+# the bootstrap refuses to rebind a prefix to another organization
+# (`prefix_conflict`). This value is used once by the bootstrap and never
+# printed, logged, or recorded.
+ORG_B_MEMORY_TOKEN="$(python3 -c 'import base64, os, uuid; print("ibex_pat_%s_%s" % (uuid.uuid4(), base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()))')"
+
+# Provision org B through the product's bootstrap, in the journey's private bind
+# directory. The overrides are non-secret. The memory token travels on the
+# environment, never argv, so it cannot reach `ps` or the compose log. The
+# one-shot's own output is captured so a refusal is reported in its own words,
+# not paraphrased.
+ORG_B_BOOTSTRAP_RC=0
+export IBEX_MEMORY_API_TOKEN="$ORG_B_MEMORY_TOKEN"
+dev_tool v1 run --rm --no-deps \
+    -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
+    -e "IBEX_BOOTSTRAP_ORG_NAME=$ORG_B_NAME" \
+    -e "IBEX_BOOTSTRAP_ORG_SLUG=$ORG_B_SLUG" \
+    -e "IBEX_BOOTSTRAP_USER_EMAIL=$ORG_B_EMAIL" \
+    -e "IBEX_BOOTSTRAP_USER_NAME=$ORG_B_USER_NAME" \
+    -e "IBEX_BOOTSTRAP_AGENT_NAME=$ORG_B_AGENT_NAME" \
+    -e "IBEX_BOOTSTRAP_AGENT_SLUG=$ORG_B_AGENT_SLUG" \
+    -e "IBEX_BOOTSTRAP_PAT_NAME=$ORG_B_PAT_NAME" \
+    -e "IBEX_BOOTSTRAP_PAT_FILE=/run/ibex/org-b.pat" \
+    bootstrap >"$TMP_DIR/orgb-bootstrap.out" 2>&1 || ORG_B_BOOTSTRAP_RC=$?
+unset IBEX_MEMORY_API_TOKEN
+cat "$TMP_DIR/orgb-bootstrap.out" >>"$LOG_FILE"
+record_second_org_step "second-org-bootstrap" "$ORG_B_BOOTSTRAP_RC" "" "" ""
+if (( ORG_B_BOOTSTRAP_RC != 0 )); then
+  ORG_B_BOOTSTRAP_MSG="$(tail -n 20 "$TMP_DIR/orgb-bootstrap.out" 2>/dev/null || true)"
+  fail "second-org-bootstrap" "the second-org bootstrap one-shot (IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true) exited ${ORG_B_BOOTSTRAP_RC}; the profile did not legally provision a second organization. Bootstrap reported: ${ORG_B_BOOTSTRAP_MSG:-<no output>}"
+fi
+
+# The one-shot exiting 0 is not proof it created an organization: the idempotent
+# branch exits 0 too. Count the organizations again and stop with the bootstrap's
+# own message if a second one is absent, instead of proceeding on an assumption.
+v1_probe ORG_COUNT_AFTER_BOOTSTRAP second-org-count dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+  "SELECT count(*) FROM ibex_core.organizations WHERE deleted_at IS NULL"
+if [[ ! "$ORG_COUNT_AFTER_BOOTSTRAP" =~ ^[0-9]+$ ]]; then
+  block_probe "second-org-count" "the post-bootstrap organization count returned '${ORG_COUNT_AFTER_BOOTSTRAP}', not a non-negative integer"
+fi
+# Publish the count now. The pre-leg value (1) previously survived a later
+# failure and was misread as "the second org was never created".
+artifact_set ids.org_count "$ORG_COUNT_AFTER_BOOTSTRAP"
+if (( ORG_COUNT_AFTER_BOOTSTRAP < 2 )); then
+  ORG_B_BOOTSTRAP_MSG="$(tail -n 20 "$TMP_DIR/orgb-bootstrap.out" 2>/dev/null || true)"
+  fail "second-org-bootstrap" "the second-org bootstrap one-shot exited 0 but the profile still has ${ORG_COUNT_AFTER_BOOTSTRAP} organization(s); the second organization was not created. Bootstrap reported: ${ORG_B_BOOTSTRAP_MSG:-<no output>}"
+fi
+
+# Resolve org B's ids by slug. This is id discovery for the harness, not the
+# isolation proof; every isolation assertion below goes through the product.
+v1_probe ORG_B_ORG_ID second-org-id dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+  "SELECT id FROM ibex_core.organizations WHERE slug = '${ORG_B_SLUG}' AND deleted_at IS NULL"
+if [[ ! "$ORG_B_ORG_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+  fail "second-org-id" "the second organization '${ORG_B_SLUG}' was not found after bootstrap (got '${ORG_B_ORG_ID}'); the profile did not legally provision it"
+fi
+if [[ "$ORG_B_ORG_ID" == "$ORG_ID" ]]; then
+  fail "second-org-id" "the second organization resolved to the first org id ${ORG_ID}; the tenant boundary is not distinct"
+fi
+v1_probe ORG_B_AGENT_ID second-org-agent dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+  "SELECT id FROM ibex_core.agents WHERE org_id = '${ORG_B_ORG_ID}'::uuid AND slug = '${ORG_B_AGENT_SLUG}' AND deleted_at IS NULL"
+if [[ ! "$ORG_B_AGENT_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+  fail "second-org-agent" "the second organization's '${ORG_B_AGENT_SLUG}' agent was not found after bootstrap (got '${ORG_B_AGENT_ID}')"
+fi
+
+# Read org B's one-time PAT from the private bind directory, in place. It is not
+# copied, moved, or restored; the same file is read for the proof and then left
+# for the operator's teardown policy.
+ORG_B_PAT_RC=0
+ORG_B_PAT="$(dev_tool v1 read-pat org-b.pat 2>>"$LOG_FILE")" || ORG_B_PAT_RC=$?
+if (( ORG_B_PAT_RC != 0 )); then
+  if (( ORG_B_PAT_RC == 3 )); then
+    block_precondition "second-org-pat" "no readable second-org PAT at ${JOURNEY_BOOTSTRAP_DIR}/org-b.pat; the bootstrap writes it once for a new second org and does not rewrite an existing one. Use a fresh IBEX_JOURNEY_PROJECT or restore the file after verifying it is a live credential."
+  fi
+  block_probe "second-org-pat" "dev-tool v1 read-pat org-b.pat failed (exit ${ORG_B_PAT_RC}); the second-org PAT could not be read"
+fi
+[[ -n "$ORG_B_PAT" ]] || block_probe "second-org-pat" "dev-tool v1 read-pat org-b.pat exited 0 with empty output"
+if [[ "$ORG_B_PAT" == *'"'* || "$ORG_B_PAT" == *'\'* || "$ORG_B_PAT" == *[[:space:]]* ]]; then
+  block_precondition "second-org-pat" "second-org PAT contains a character this journey will not embed; refusing"
+fi
+
+# Org B writes a real memory through the memory service and keeps the id. A
+# failed write is reported with status, error code, content type and body length
+# only; the body itself may carry memory content and is never recorded.
+ORG_B_PHRASE="c2b-org-b marker ${MARKER_WORD}-${MARKER_NUMBER}: the second org's spare key is in the green tin"
+make_envelope "$ORG_B_PAT" "$TMP_DIR/orgb-write.env.json" write "$ORG_B_AGENT_ID" "$ORG_B_PHRASE"
+ORG_B_WRITE_RC=0
+mem_exec "$TMP_DIR/orgb-write.env.json" "$TMP_DIR/orgb-write.result.json" || ORG_B_WRITE_RC=$?
+if (( ORG_B_WRITE_RC != 0 )); then
+  fail "second-org-write" "the in-container memory HTTP helper failed to run for org B (exit ${ORG_B_WRITE_RC}); see the journey log"
+fi
+if ! json_ok "$TMP_DIR/orgb-write.result.json"; then
+  fail "second-org-write" "the in-container memory HTTP helper printed no parseable result for org B (exit ${ORG_B_WRITE_RC}); see the journey log"
+fi
+ORG_B_WRITE_STATUS="$(json_get "$TMP_DIR/orgb-write.result.json" write.status)"
+ORG_B_WRITE_CODE="$(json_get "$TMP_DIR/orgb-write.result.json" write.error_code)"
+ORG_B_WRITE_CT="$(json_get "$TMP_DIR/orgb-write.result.json" write.content_type)"
+ORG_B_WRITE_BYTES="$(json_get "$TMP_DIR/orgb-write.result.json" write.body_bytes)"
+record_second_org_step "org-b-write" "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CODE" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES"
+[[ "$ORG_B_WRITE_STATUS" == "201" ]] || fail "second-org-write" "org B POST /v1/memories did not return 201: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
+ORG_B_MEM_ID="$(json_get "$TMP_DIR/orgb-write.result.json" write.data.id)"
+ORG_B_WRITE_ORG="$(json_get "$TMP_DIR/orgb-write.result.json" write.data.org_id)"
+ORG_B_WRITE_AGENT="$(json_get "$TMP_DIR/orgb-write.result.json" write.data.agent_id)"
+[[ -n "$ORG_B_MEM_ID" ]] || fail "second-org-write" "org B 201 response carried no data.id: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
+[[ -n "$ORG_B_WRITE_AGENT" ]] || fail "second-org-write" "org B 201 response carried no data.agent_id: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
+[[ "$ORG_B_WRITE_ORG" == "$ORG_B_ORG_ID" ]] || fail "second-org-write" "org B write response org_id ${ORG_B_WRITE_ORG:-<none>} != ${ORG_B_ORG_ID}"
+[[ "$ORG_B_WRITE_AGENT" == "$ORG_B_AGENT_ID" ]] || fail "second-org-write" "org B write response agent_id ${ORG_B_WRITE_AGENT:-<none>} != ${ORG_B_AGENT_ID}"
+
+# Org B logs into the BFF and reads its own memory. The login body carries the
+# session's org id; the detail body carries the agent id (the metadata projection
+# deliberately omits org_id). `Accept: application/json` keeps both on the JSON
+# contract, and every response is checked for JSON before a field is read.
+ORG_B_LOGIN_META="$(printf '{"pat":"%s"}' "$ORG_B_PAT" | curl --cacert "$CA_FILE" -sS \
+  --connect-timeout 5 --max-time 30 \
+  -o "$TMP_DIR/orgb-login.body" -c "$TMP_DIR/cookies-b" \
+  -w '%{http_code}\t%{content_type}\t%{size_download}' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' --data-binary @- \
+  "$BASE/api/operator/session/login" || true)"
+chmod 0600 "$TMP_DIR/cookies-b"
+parse_http_meta ORG_B_LOGIN "$ORG_B_LOGIN_META"
+record_second_org_step "org-b-login" "$ORG_B_LOGIN_STATUS" "" "$ORG_B_LOGIN_CT" "$ORG_B_LOGIN_BYTES"
+[[ "$ORG_B_LOGIN_STATUS" == "200" ]] || fail "second-org-login" "org B POST /api/operator/session/login did not return 200: $(http_failure_detail "$ORG_B_LOGIN_STATUS" "$ORG_B_LOGIN_CT" "$ORG_B_LOGIN_BYTES")"
+json_ok "$TMP_DIR/orgb-login.body" || fail "second-org-login" "org B login response was not JSON: $(http_failure_detail "$ORG_B_LOGIN_STATUS" "$ORG_B_LOGIN_CT" "$ORG_B_LOGIN_BYTES")"
+ORG_B_LOGIN_ORG="$(json_get "$TMP_DIR/orgb-login.body" org_id)"
+[[ -n "$ORG_B_LOGIN_ORG" ]] || fail "second-org-login" "org B login body carried no org_id: $(http_failure_detail "$ORG_B_LOGIN_STATUS" "$ORG_B_LOGIN_CT" "$ORG_B_LOGIN_BYTES")"
+[[ "$ORG_B_LOGIN_ORG" == "$ORG_B_ORG_ID" ]] || fail "second-org-login" "org B login body org_id ${ORG_B_LOGIN_ORG:-<none>} != ${ORG_B_ORG_ID}"
+
+ORG_B_DETAIL_META="$(http_get_meta "$BASE/api/operator/memories/${ORG_B_MEM_ID}" "$TMP_DIR/cookies-b" "$TMP_DIR/orgb-detail.body")"
+parse_http_meta ORG_B_DETAIL "$ORG_B_DETAIL_META"
+record_second_org_step "org-b-own-read" "$ORG_B_DETAIL_STATUS" "" "$ORG_B_DETAIL_CT" "$ORG_B_DETAIL_BYTES"
+[[ "$ORG_B_DETAIL_STATUS" == "200" ]] || fail "second-org-detail" "org B GET its own memory did not return 200: $(http_failure_detail "$ORG_B_DETAIL_STATUS" "$ORG_B_DETAIL_CT" "$ORG_B_DETAIL_BYTES")"
+json_ok "$TMP_DIR/orgb-detail.body" || fail "second-org-detail" "org B's own-memory response was not JSON: $(http_failure_detail "$ORG_B_DETAIL_STATUS" "$ORG_B_DETAIL_CT" "$ORG_B_DETAIL_BYTES")"
+ORG_B_DETAIL_ID="$(json_get "$TMP_DIR/orgb-detail.body" id)"
+ORG_B_DETAIL_AGENT="$(json_get "$TMP_DIR/orgb-detail.body" agent_id)"
+[[ "$ORG_B_DETAIL_ID" == "$ORG_B_MEM_ID" ]] || fail "second-org-detail" "org B detail id ${ORG_B_DETAIL_ID:-<none>} != ${ORG_B_MEM_ID}"
+[[ "$ORG_B_DETAIL_AGENT" == "$ORG_B_AGENT_ID" ]] || fail "second-org-detail" "org B detail agent ${ORG_B_DETAIL_AGENT:-<none>} != ${ORG_B_AGENT_ID}"
+
+# Org A logs in (its own session) and reads org B's real object: 404, and the
+# JSON body carries no B identifier. This is the negative the random-UUID check
+# could not prove.
+ORG_A_LOGIN_META="$(printf '{"pat":"%s"}' "$PAT" | curl --cacert "$CA_FILE" -sS \
+  --connect-timeout 5 --max-time 30 \
+  -o "$TMP_DIR/orga-login.body" -c "$TMP_DIR/cookies-a" \
+  -w '%{http_code}\t%{content_type}\t%{size_download}' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' --data-binary @- \
+  "$BASE/api/operator/session/login" || true)"
+chmod 0600 "$TMP_DIR/cookies-a"
+parse_http_meta ORG_A_LOGIN "$ORG_A_LOGIN_META"
+record_second_org_step "org-a-login" "$ORG_A_LOGIN_STATUS" "" "$ORG_A_LOGIN_CT" "$ORG_A_LOGIN_BYTES"
+[[ "$ORG_A_LOGIN_STATUS" == "200" ]] || fail "second-org-a-login" "org A POST /api/operator/session/login did not return 200: $(http_failure_detail "$ORG_A_LOGIN_STATUS" "$ORG_A_LOGIN_CT" "$ORG_A_LOGIN_BYTES")"
+json_ok "$TMP_DIR/orga-login.body" || fail "second-org-a-login" "org A login response was not JSON: $(http_failure_detail "$ORG_A_LOGIN_STATUS" "$ORG_A_LOGIN_CT" "$ORG_A_LOGIN_BYTES")"
+ORG_A_LOGIN_ORG="$(json_get "$TMP_DIR/orga-login.body" org_id)"
+[[ -n "$ORG_A_LOGIN_ORG" ]] || fail "second-org-a-login" "org A login body carried no org_id: $(http_failure_detail "$ORG_A_LOGIN_STATUS" "$ORG_A_LOGIN_CT" "$ORG_A_LOGIN_BYTES")"
+[[ "$ORG_A_LOGIN_ORG" == "$ORG_ID" ]] || fail "second-org-a-login" "org A login body org_id ${ORG_A_LOGIN_ORG:-<none>} != ${ORG_ID}"
+
+ORG_B_CROSS_META="$(http_get_meta "$BASE/api/operator/memories/${ORG_B_MEM_ID}" "$TMP_DIR/cookies-a" "$TMP_DIR/orgb-cross.body")"
+parse_http_meta ORG_B_CROSS "$ORG_B_CROSS_META"
+record_second_org_step "org-a-reads-org-b" "$ORG_B_CROSS_STATUS" "" "$ORG_B_CROSS_CT" "$ORG_B_CROSS_BYTES"
+[[ "$ORG_B_CROSS_STATUS" == "404" ]] || fail "second-org-cross" "org A GET org B's memory did not return 404: $(http_failure_detail "$ORG_B_CROSS_STATUS" "$ORG_B_CROSS_CT" "$ORG_B_CROSS_BYTES")"
+json_ok "$TMP_DIR/orgb-cross.body" || fail "second-org-cross" "org A's 404 response for org B's memory was not JSON: $(http_failure_detail "$ORG_B_CROSS_STATUS" "$ORG_B_CROSS_CT" "$ORG_B_CROSS_BYTES")"
+
+# A leak scan must never run with an empty identifier: grep -F for the empty
+# string matches every body and would manufacture a leak. Assert all three
+# values are present first; a missing one is a distinct failure, not a scan.
+org_b_identifiers=("$ORG_B_MEM_ID" "$ORG_B_ORG_ID" "$ORG_B_AGENT_ID")
+org_b_identifier_names=(memory_id org_id agent_id)
+for index in "${!org_b_identifiers[@]}"; do
+  [[ -n "${org_b_identifiers[$index]}" ]] || fail "second-org-cross" "the leak scan was not run because org B's ${org_b_identifier_names[$index]} identifier is empty; an empty identifier matches every body"
+done
+
+# The 404 body is Nitro's JSON error envelope. Its `url` field echoes the request
+# URL org A itself sent, so the memory id there is A's own input, not evidence the
+# object exists. Scan every string for B's org and agent id, and every string
+# except the request-url echo for B's memory id. Nothing is relaxed: a B
+# identifier in the payload still fails.
+ORG_B_CROSS_SCAN="$(python3 - "$TMP_DIR/orgb-cross.body" "$ORG_B_MEM_ID" "$ORG_B_ORG_ID" "$ORG_B_AGENT_ID" <<'PY'
+import json
+import sys
+
+path, memory_id, org_id, agent_id = sys.argv[1:5]
+with open(path, encoding="utf-8") as handle:
+    doc = json.load(handle)
+
+hits = set()
+
+
+def walk(node, in_url):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            walk(value, in_url or key == "url")
+    elif isinstance(node, list):
+        for item in node:
+            walk(item, in_url)
+    elif isinstance(node, str):
+        if org_id and org_id in node:
+            hits.add("org_id")
+        if agent_id and agent_id in node:
+            hits.add("agent_id")
+        if not in_url and memory_id and memory_id in node:
+            hits.add("memory_id")
+
+
+walk(doc, False)
+url_value = doc.get("url") if isinstance(doc, dict) else None
+print(json.dumps({
+    "leak": bool(hits),
+    "hits": sorted(hits),
+    "url_field_present": isinstance(url_value, str),
+    "url_echoes_requested_id": bool(memory_id) and isinstance(url_value, str) and memory_id in url_value,
+}))
+PY
+)"
+artifact_set legs.second_org_cross_scan "$ORG_B_CROSS_SCAN"
+ORG_B_CROSS_LEAK="$(python3 -c 'import json,sys; print("true" if json.loads(sys.argv[1]).get("leak") else "false")' "$ORG_B_CROSS_SCAN")"
+ORG_B_CROSS_HITS="$(python3 -c 'import json,sys; print(",".join(json.loads(sys.argv[1]).get("hits") or []) or "<none>")' "$ORG_B_CROSS_SCAN")"
+[[ "$ORG_B_CROSS_LEAK" == "false" ]] || fail "second-org-cross" "org A's 404 JSON body contains a B identifier outside the request-url echo (${ORG_B_CROSS_HITS}); the not-found response leaks existence: $(http_failure_detail "$ORG_B_CROSS_STATUS" "$ORG_B_CROSS_CT" "$ORG_B_CROSS_BYTES")"
+
+# Positive controls: org A reads its own memory (200), and org B's object is
+# still readable by B afterwards.
+ORG_B_CONTROL_META="$(http_get_meta "$BASE/api/operator/memories/${MEM_ID}" "$TMP_DIR/cookies-a" "$TMP_DIR/orgb-control.body")"
+parse_http_meta ORG_B_CONTROL "$ORG_B_CONTROL_META"
+record_second_org_step "org-a-own-read" "$ORG_B_CONTROL_STATUS" "" "$ORG_B_CONTROL_CT" "$ORG_B_CONTROL_BYTES"
+[[ "$ORG_B_CONTROL_STATUS" == "200" ]] || fail "second-org-control" "org A GET its own memory did not return 200: $(http_failure_detail "$ORG_B_CONTROL_STATUS" "$ORG_B_CONTROL_CT" "$ORG_B_CONTROL_BYTES")"
+json_ok "$TMP_DIR/orgb-control.body" || fail "second-org-control" "org A's own-memory response was not JSON: $(http_failure_detail "$ORG_B_CONTROL_STATUS" "$ORG_B_CONTROL_CT" "$ORG_B_CONTROL_BYTES")"
+
+ORG_B_RECHECK_META="$(http_get_meta "$BASE/api/operator/memories/${ORG_B_MEM_ID}" "$TMP_DIR/cookies-b" "$TMP_DIR/orgb-recheck.body")"
+parse_http_meta ORG_B_RECHECK "$ORG_B_RECHECK_META"
+record_second_org_step "org-b-recheck" "$ORG_B_RECHECK_STATUS" "" "$ORG_B_RECHECK_CT" "$ORG_B_RECHECK_BYTES"
+[[ "$ORG_B_RECHECK_STATUS" == "200" ]] || fail "second-org-recheck" "org B could no longer read its own memory after org A's 404: $(http_failure_detail "$ORG_B_RECHECK_STATUS" "$ORG_B_RECHECK_CT" "$ORG_B_RECHECK_BYTES")"
+json_ok "$TMP_DIR/orgb-recheck.body" || fail "second-org-recheck" "org B's re-read response was not JSON: $(http_failure_detail "$ORG_B_RECHECK_STATUS" "$ORG_B_RECHECK_CT" "$ORG_B_RECHECK_BYTES")"
+
+# Chat negatives through the edge: unauthenticated 401; org A's token naming
+# org B's agent 403; the same request with org A's own agent 200.
+chat_send "" "$AGENT_ID" chat-noauth 0
+CHAT_NOAUTH_STATUS="$CHAT_STATUS"
+record_second_org_step "chat-noauth" "$CHAT_NOAUTH_STATUS" "" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES"
+[[ "$CHAT_NOAUTH_STATUS" == "401" ]] || fail "chat-noauth" "unauthenticated chat through the edge did not return 401: $(http_failure_detail "$CHAT_NOAUTH_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
+json_ok "$TMP_DIR/chat-noauth.body" || fail "chat-noauth" "the unauthenticated chat response was not JSON: $(http_failure_detail "$CHAT_NOAUTH_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
+
+chat_send "$PAT" "$ORG_B_AGENT_ID" chat-crossorg 0
+CHAT_CROSS_STATUS="$CHAT_STATUS"
+record_second_org_step "chat-crossorg" "$CHAT_CROSS_STATUS" "" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES"
+[[ "$CHAT_CROSS_STATUS" == "403" ]] || fail "chat-crossorg" "org A's token naming org B's agent did not return 403: $(http_failure_detail "$CHAT_CROSS_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
+json_ok "$TMP_DIR/chat-crossorg.body" || fail "chat-crossorg" "the cross-org chat response was not JSON: $(http_failure_detail "$CHAT_CROSS_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
+CHAT_CROSS_CODE="$(json_get "$TMP_DIR/chat-crossorg.body" error.code)"
+# The proxy's cross-org agent contract is AGENT_NOT_AUTHORIZED; ORG_MISMATCH is
+# accepted too if the contract changes to name the org directly.
+case "$CHAT_CROSS_CODE" in
+  AGENT_NOT_AUTHORIZED|ORG_MISMATCH) ;;
+  *) fail "chat-crossorg" "org A's token naming org B's agent returned 403 ${CHAT_CROSS_CODE:-<no-code>}; want AGENT_NOT_AUTHORIZED or ORG_MISMATCH" ;;
+esac
+
+chat_send "$PAT" "$AGENT_ID" chat-orgcontrol 0
+CHAT_ORG_CONTROL_STATUS="$CHAT_STATUS"
+record_second_org_step "chat-own-agent" "$CHAT_ORG_CONTROL_STATUS" "" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES"
+[[ "$CHAT_ORG_CONTROL_STATUS" == "200" ]] || fail "chat-orgcontrol" "the same chat with org A's own agent did not return 200: $(http_failure_detail "$CHAT_ORG_CONTROL_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
+json_ok "$TMP_DIR/chat-orgcontrol.body" || fail "chat-orgcontrol" "the own-agent chat response was not JSON: $(http_failure_detail "$CHAT_ORG_CONTROL_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
+
+v1_probe ORG_COUNT_AFTER second-org-count dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+  "SELECT count(*) FROM ibex_core.organizations WHERE deleted_at IS NULL"
+if [[ ! "$ORG_COUNT_AFTER" =~ ^[0-9]+$ ]]; then
+  block_probe "second-org-count" "the post-leg organization count returned '${ORG_COUNT_AFTER}', not a non-negative integer"
+fi
+artifact_set ids.org_count_after_bootstrap "$ORG_COUNT_AFTER_BOOTSTRAP"
+artifact_set ids.org_count "$ORG_COUNT_AFTER"
+
+artifact_set legs.second_org "$(python3 -c '
+import json, sys
+print(json.dumps({
+  "org_id": sys.argv[1],
+  "agent_id": sys.argv[2],
+  "org_count_after_bootstrap": int(sys.argv[18]),
+  "login_status": int(sys.argv[3]),
+  "login_org_id": sys.argv[4],
+  "write_status": int(sys.argv[5]),
+  "write_org_id": sys.argv[20],
+  "write_agent_id": sys.argv[21],
+  "write_error_code": sys.argv[22] or None,
+  "write_content_type": sys.argv[23] or None,
+  "write_body_bytes": int(sys.argv[24]) if sys.argv[24].isdigit() else None,
+  "memory_id": sys.argv[6],
+  "own_read_status": int(sys.argv[7]),
+  "own_read_id_matches": True,
+  "own_read_agent_matches": True,
+  "a_login_status": int(sys.argv[8]),
+  "a_login_org_id": sys.argv[9],
+  "cross_read_status": int(sys.argv[10]),
+  "cross_body_has_b_identifier": sys.argv[11] == "true",
+  "cross_scan": json.loads(sys.argv[19]),
+  "a_positive_control_status": int(sys.argv[12]),
+  "b_recheck_status": int(sys.argv[13]),
+  "noauth_chat_status": int(sys.argv[14]),
+  "cross_org_chat_status": int(sys.argv[15]),
+  "cross_org_chat_code": sys.argv[16],
+  "own_agent_chat_status": int(sys.argv[17]),
+}))' \
+  "$ORG_B_ORG_ID" "$ORG_B_AGENT_ID" "$ORG_B_LOGIN_STATUS" "$ORG_B_LOGIN_ORG" \
+  "$ORG_B_WRITE_STATUS" "$ORG_B_MEM_ID" "$ORG_B_DETAIL_STATUS" \
+  "$ORG_A_LOGIN_STATUS" "$ORG_A_LOGIN_ORG" \
+  "$ORG_B_CROSS_STATUS" "$ORG_B_CROSS_LEAK" "$ORG_B_CONTROL_STATUS" "$ORG_B_RECHECK_STATUS" \
+  "$CHAT_NOAUTH_STATUS" "$CHAT_CROSS_STATUS" "$CHAT_CROSS_CODE" "$CHAT_ORG_CONTROL_STATUS" \
+  "$ORG_COUNT_AFTER_BOOTSTRAP" "$ORG_B_CROSS_SCAN" \
+  "$ORG_B_WRITE_ORG" "$ORG_B_WRITE_AGENT" "$ORG_B_WRITE_CODE" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES")"
 
 artifact_set outcome '"pass"'
 finished_at_now="$(now_utc)"
@@ -2113,13 +2783,15 @@ artifact_set finished_at "$(json_str "$finished_at_now")"
 # The EXIT trap finalizes the artifact after teardown, so the teardown state is
 # part of the same document; do not finalize here.
 
-printf 'PASS: v1 B2 journey\n'
-printf '  memory: %s (org %s, agent %s, %s tokens, duplicate=%s)\n' "$MEM_ID" "$WRITE_ORG" "$WRITE_AGENT" "$WRITE_TOKENS" "$IS_DUP"
-printf '  search paraphrase: rank %s similarity %s (id match)\n' "$SEM_RANK" "$SEM_SIM"
-printf '  search exact content: rank %s similarity %s; org-mismatch %s %s; own-org control %s found\n' \
-  "$EXACT_RANK" "$EXACT_SIM" "$NEG_ORG_STATUS" "$NEG_ORG_CODE" "$CONTROL_STATUS"
-printf '  chat: request %s, fallback %s, memories %s, tokens %s, evidence run %s final_rank %s\n' \
-  "$CHAT_SUCCESS_REQID" "$CHAT_SUCCESS_FALLBACK" "$CHAT_SUCCESS_MEMORIES" "$CHAT_SUCCESS_TOKENS" "$EV_RUN_ID" "$EV_FINAL_RANK"
-printf '  console: login 200, detail 200 (id+agent match, tombstoned=false), no-cookie %s, random %s (%s)\n' \
-  "$NO_COOKIE_STATUS" "$RANDOM_STATUS" "$CROSS_TENANT_STRENGTH"
-printf '  evidence: %s\n' "$OUT_DIR"
+# Collect the PASS report; finish prints it once, only after teardown succeeded
+# and the published record was re-read with outcome pass.
+PASS_LINES=(
+  "PASS: v1 B2 journey"
+  "  memory: ${MEM_ID} (org ${WRITE_ORG}, agent ${WRITE_AGENT}, ${WRITE_TOKENS} tokens, duplicate=${IS_DUP})"
+  "  search paraphrase: rank ${SEM_RANK} similarity ${SEM_SIM} (id match)"
+  "  search exact content: rank ${EXACT_RANK} similarity ${EXACT_SIM}; org-mismatch ${NEG_ORG_STATUS} ${NEG_ORG_CODE}; own-org control ${CONTROL_STATUS} found"
+  "  chat: request ${CHAT_SUCCESS_REQID}, fallback ${CHAT_SUCCESS_FALLBACK}, memories ${CHAT_SUCCESS_MEMORIES}, tokens ${CHAT_SUCCESS_TOKENS}, evidence run ${EV_RUN_ID} final_rank ${EV_FINAL_RANK}"
+  "  console: login 200, detail 200 (id+agent match, tombstoned=false), no-cookie ${NO_COOKIE_STATUS}"
+  "  second org: B own read ${ORG_B_DETAIL_STATUS} (org ${ORG_B_ORG_ID}), A reads B ${ORG_B_CROSS_STATUS} (body_has_b_identifier=${ORG_B_CROSS_LEAK}), A own ${ORG_B_CONTROL_STATUS}, B re-read ${ORG_B_RECHECK_STATUS}; chat unauth ${CHAT_NOAUTH_STATUS}, cross-org agent ${CHAT_CROSS_STATUS} ${CHAT_CROSS_CODE}, own agent ${CHAT_ORG_CONTROL_STATUS}"
+  "  evidence: ${OUT_DIR}"
+)

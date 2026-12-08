@@ -312,9 +312,12 @@ services:
     # image, so the operator does not need sudo.
     user: "0:0"
     volumes:
-      # :Z relabels the directory for container access on an SELinux host; it is
-      # ignored where SELinux is disabled.
-      - ./bootstrap:/run/ibex:Z
+      # The bind source is the directory the resolver (dev-tool v1 bootstrap-dir)
+      # created with mode 0700. The default keeps the ordinary profile exactly as
+      # it was; a journey exports its own IBEX_V1_BOOTSTRAP_DIR so this one-shot
+      # can never write a profile PAT. :Z relabels the directory for container
+      # access on an SELinux host; it is ignored where SELinux is disabled.
+      - ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}:/run/ibex:Z
     depends_on:
       provision:
         condition: service_completed_successfully
