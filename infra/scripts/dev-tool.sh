@@ -254,16 +254,32 @@ container_runtime_bin() {
 }
 
 # v1_bootstrap_use_effective_value sets V1_BOOTSTRAP_DIR_EFFECTIVE from the value
-# Compose would interpolate, without validating it, creating anything or printing
-# anything. It is what a render-only command uses so its render carries the
-# resolver's decision, including the profile default: leaving the variable empty
-# here made an inspection disagree with a start when the process set it to empty
-# and the env file named another directory, because `sudo -n` dropped the empty
-# value and Compose then read the env file.
+# Compose would interpolate, without validating the path, creating anything or
+# printing anything. It is what a render-only command uses so its render carries
+# the resolver's decision, including the profile default: leaving the variable
+# empty here made an inspection disagree with a start when the process set it to
+# empty and the env file named another directory, because `sudo -n` dropped the
+# empty value and Compose then read the env file.
+#
+# One value is refused here rather than forwarded: anything carrying a newline or
+# carriage return. The value reaches the provider through a command substitution
+# (`env "IBEX_V1_BOOTSTRAP_DIR=$(...)"`), which strips every trailing newline, so
+# `$'/tmp/private\n'` arrived as `/tmp/private` -- a different path from the one
+# this command resolved, both directly and after the `sudo -n env` insertion.
+# Every other command already refuses such a value (the override must be ASCII
+# and canonical, and the env-file capture keeps the newline so the same check
+# refuses it), so no usable decision can carry one. Refusing before the provider
+# is invoked keeps the render honest instead of printing a shortened path, and
+# the message names the value with %q so the newline is visible.
 v1_bootstrap_use_effective_value() {
   V1_BOOTSTRAP_DIR_EFFECTIVE=""
   if v1_bootstrap_dir_effective_vars; then
     V1_BOOTSTRAP_DIR_EFFECTIVE="$V1_BOOTSTRAP_DIR_VALUE"
+    if [[ "$V1_BOOTSTRAP_DIR_EFFECTIVE" == *$'\n'* || "$V1_BOOTSTRAP_DIR_EFFECTIVE" == *$'\r'* ]]; then
+      v1_bootstrap_dir_reject "it contains a newline or carriage return, which the provider transport would lose or alter, so it cannot be forwarded unchanged" \
+        "$V1_BOOTSTRAP_DIR_EFFECTIVE" "$V1_BOOTSTRAP_DIR_ORIGIN"
+      return 1
+    fi
   fi
   return 0
 }
@@ -499,9 +515,11 @@ v1_bootstrap_verify_render() {
 # v1_bootstrap_bind_source_command prints only the rendered bind source, for an
 # operator inspecting what a second consumer would mount. It resolves and creates
 # nothing, so it also works while an override is invalid -- and that is exactly
-# its contract: it does not validate the value, so an absolute override whose
+# its contract: it does not validate the path, so an absolute override whose
 # directory exists with a foreign owner or a mode other than 0700 is printed
 # here and refused by a start. `v1 bootstrap-dir` is the validating inspection.
+# The only value it refuses is one the provider transport cannot carry unchanged
+# (a newline or carriage return); see v1_bootstrap_use_effective_value.
 v1_bootstrap_bind_source_command() {
   local -a args=()
   if [[ ! -f "$V1_ENV" ]]; then
@@ -510,8 +528,10 @@ v1_bootstrap_bind_source_command() {
   fi
   while IFS= read -r arg; do args+=("$arg"); done < <(compose_files v1)
   # The render must carry the value a start would use, including across a
-  # rootful boundary, but it must not validate, create or announce anything.
-  v1_bootstrap_use_effective_value
+  # rootful boundary, but it must not validate the path, create or announce
+  # anything. A value the transport cannot carry unchanged is refused, so the
+  # render can never print a shortened path.
+  v1_bootstrap_use_effective_value || return 1
   v1_compose_bootstrap_bind_source "${args[@]}"
 }
 
