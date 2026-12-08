@@ -182,9 +182,14 @@ compose_with_mode() {
   if [[ "$kind" == v1 ]]; then
     # One effective bootstrap bind directory per command: resolved here, then
     # used by the PAT reader, the banner and every v1 Compose invocation.
-    # Creation is the resolver's job and happens only after it has passed every
-    # check, so a bad override cannot leave a directory behind.
-    v1_bootstrap_prepare "$bootstrap_mode" || exit 1
+    # A start only plans it: the directory is created after the render below
+    # proves the provider mounts that same source, so a provider that would
+    # render another source refuses with nothing created. Every other command
+    # prepares it here, after the resolver has passed every check.
+    case "${1:-}" in
+      up | run) v1_bootstrap_prepare_start "$bootstrap_mode" || exit 1 ;;
+      *) v1_bootstrap_prepare "$bootstrap_mode" || exit 1 ;;
+    esac
   fi
   if [[ "${IBEX_NETWORK:-bridge}" == host ]]; then
     local overlay="$ROOT_DIR/infra/compose/overlays/host/${kind}.yml"
@@ -206,8 +211,10 @@ compose_with_mode() {
       up | run)
         # Prove the provider is about to mount the directory this process
         # resolved before anything mutates. The check reads only the bootstrap
-        # bind source out of the render.
+        # bind source out of the render, and the directory is created only once
+        # the render agrees: a mismatch leaves the filesystem untouched.
         v1_bootstrap_verify_render "${args[@]}" || exit 1
+        v1_bootstrap_materialize || exit 1
         ;;
     esac
   fi
@@ -239,6 +246,42 @@ v1_bootstrap_use_effective_value() {
   return 0
 }
 
+# v1_bootstrap_reset_state drops the per-command bootstrap state. A retry
+# re-enters preparation, so the previous decision may not survive.
+v1_bootstrap_reset_state() {
+  V1_BOOTSTRAP_COMPOSE_UNSET=0
+  if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
+    rm -f -- "$V1_BOOTSTRAP_DEFAULT_ENV_FILE"
+    V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+  fi
+}
+
+# v1_bootstrap_prepare_start MODE sets V1_BOOTSTRAP_DIR_EFFECTIVE for `up` and
+# `run` without creating or tightening anything, so the render check in
+# compose_with_mode runs first and a provider that would mount another source
+# refuses before a directory exists. MODE must be strict: relaxed is chosen only
+# for `down` and `stop`, and a start may never use it.
+v1_bootstrap_prepare_start() {
+  local mode="$1"
+  if [[ "$mode" != strict ]]; then
+    printf 'internal error: a starting command requires the strict bootstrap mode (got %q)\n' "$mode" >&2
+    return 2
+  fi
+  v1_bootstrap_reset_state
+  V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_plan)" || return 1
+  return 0
+}
+
+# v1_bootstrap_materialize creates or tightens the directory the start planned,
+# once the render has proven the provider mounts it, and republishes the value so
+# the PAT reader and the banner use the same directory as the mount.
+v1_bootstrap_materialize() {
+  local resolved
+  resolved="$(v1_bootstrap_dir_materialize "$V1_BOOTSTRAP_DIR_EFFECTIVE")" || return 1
+  V1_BOOTSTRAP_DIR_EFFECTIVE="$resolved"
+  return 0
+}
+
 # v1_bootstrap_prepare MODE sets V1_BOOTSTRAP_DIR_EFFECTIVE for one v1 command.
 #
 # MODE is `strict` or `relaxed` and is chosen by this script, never by the
@@ -247,9 +290,11 @@ v1_bootstrap_use_effective_value() {
 #
 # strict resolves the directory through the shared library, which validates an
 # operator override and creates it 0700 only after every check passes: a start
-# may refuse. relaxed is for teardown only. `down` and `stop` must target the
-# project they started, so they pass the effective value through without
-# validating it and say so.
+# may refuse. `up` and `run` split that into plan and materialise (see
+# v1_bootstrap_prepare_start) so their render check runs before creation; every
+# other command creates it here. relaxed is for teardown only. `down` and `stop`
+# must target the project they started, so they pass the effective value through
+# without validating it and say so.
 #
 # Teardown cannot simply forward an unusable value: Compose parses the mount spec
 # for `down` and `stop` too, so `relative/dir` fails as an undefined volume and
@@ -260,12 +305,7 @@ v1_bootstrap_use_effective_value() {
 # teardown still targets the same stack.
 v1_bootstrap_prepare() {
   local mode="$1"
-  # Reset the per-command state: a retry re-enters this function.
-  V1_BOOTSTRAP_COMPOSE_UNSET=0
-  if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
-    rm -f -- "$V1_BOOTSTRAP_DEFAULT_ENV_FILE"
-    V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
-  fi
+  v1_bootstrap_reset_state
   case "$mode" in
     strict)
       V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_resolve)" || return 1
