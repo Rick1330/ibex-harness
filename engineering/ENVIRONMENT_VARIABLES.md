@@ -1017,10 +1017,11 @@ so a parent that is already group- or world-writable is accepted. What is guaran
 ancestor can hold the directory": this code never creates an ancestor with the caller's umask, never chmods one, and
 creates the leaf itself as `0700`.
 
-Before any `up` or `run`, dev-tool resolves and validates the directory without creating it, renders the bootstrap bind
-source through the selected provider and store, and blocks the command unless it equals the resolved value; the
-directory is created only once the render agrees, so a provider that would mount another source refuses with nothing
-created. Only that one path is read out of the render, never the expanded configuration. The render is always performed
+For every command, dev-tool plans and validates the directory without creating it; before `up` or `run` it then
+renders the bootstrap bind source through the selected provider and store, and blocks the command unless it equals the
+resolved value. The directory is created only once the render agrees, so a provider that would mount another source
+refuses with nothing created, and the `build` a start runs first cannot create or tighten it ahead of that check.
+Only that one path is read out of the render, never the expanded configuration. The render is always performed
 with the resolved value passed explicitly, including the profile default,
 so inspection (`bootstrap-bind-source`), a start and the PAT read cannot disagree for any combination of process value
 and env-file value. `down` and `stop` never validate, but they cannot forward an unusable value either: Compose parses
@@ -1044,7 +1045,7 @@ exists, and the next start and PAT read would return to the profile default.
 Inspection commands (no make targets exist for these):
 
 ```bash
-bash infra/scripts/dev-tool.sh v1 bootstrap-dir           # resolved, validated directory
+bash infra/scripts/dev-tool.sh v1 bootstrap-dir           # resolved and validated; creates nothing
 bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # only the bind source the provider renders
 ```
 

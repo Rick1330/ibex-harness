@@ -180,12 +180,14 @@ compose_with_mode() {
     exit 1
   fi
   if [[ "$kind" == v1 ]]; then
-    # One effective bootstrap bind directory per command: resolved here, then
-    # used by the PAT reader, the banner and every v1 Compose invocation.
-    # A start only plans it: the directory is created after the render below
-    # proves the provider mounts that same source, so a provider that would
-    # render another source refuses with nothing created. Every other command
-    # prepares it here, after the resolver has passed every check.
+    # One effective bootstrap bind directory per command: planned here, then used
+    # by the PAT reader, the banner and every v1 Compose invocation. Nothing is
+    # created here. A start plans, proves in the render below that the provider
+    # mounts that same source, and only then materialises it, so a provider that
+    # would render another source refuses with nothing created. Every other
+    # command plans and validates too (an unusable value is refused) and stops
+    # there: `build` runs before a start's own check, so a command that prepared
+    # the directory here would create or tighten it before the render was proven.
     case "${1:-}" in
       up | run) v1_bootstrap_prepare_start "$bootstrap_mode" || exit 1 ;;
       *) v1_bootstrap_prepare "$bootstrap_mode" || exit 1 ;;
@@ -274,7 +276,9 @@ v1_bootstrap_prepare_start() {
 
 # v1_bootstrap_materialize creates or tightens the directory the start planned,
 # once the render has proven the provider mounts it, and republishes the value so
-# the PAT reader and the banner use the same directory as the mount.
+# the PAT reader and the banner use the same directory as the mount. Only the
+# planned value is passed: the library does not re-read the selection, so a value
+# that changed since planning cannot choose another directory or another rule.
 v1_bootstrap_materialize() {
   local resolved
   resolved="$(v1_bootstrap_dir_materialize "$V1_BOOTSTRAP_DIR_EFFECTIVE")" || return 1
@@ -288,13 +292,14 @@ v1_bootstrap_materialize() {
 # environment: no variable can select relaxed mode, so nothing that can export a
 # variable can start an unvalidated bind source.
 #
-# strict resolves the directory through the shared library, which validates an
-# operator override and creates it 0700 only after every check passes: a start
-# may refuse. `up` and `run` split that into plan and materialise (see
-# v1_bootstrap_prepare_start) so their render check runs before creation; every
-# other command creates it here. relaxed is for teardown only. `down` and `stop`
-# must target the project they started, so they pass the effective value through
-# without validating it and say so.
+# strict plans the directory through the shared library, which validates an
+# operator override and refuses an unusable one: a command may refuse, and none
+# creates anything here. `up` and `run` use v1_bootstrap_prepare_start, which
+# plans the same way, and materialise only after their render check; the PAT
+# reader and the secret generator resolve (and so create) for themselves.
+# relaxed is for teardown only. `down` and `stop` must target the project they
+# started, so they pass the effective value through without validating it and say
+# so.
 #
 # Teardown cannot simply forward an unusable value: Compose parses the mount spec
 # for `down` and `stop` too, so `relative/dir` fails as an undefined volume and
@@ -308,7 +313,10 @@ v1_bootstrap_prepare() {
   v1_bootstrap_reset_state
   case "$mode" in
     strict)
-      V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_resolve)" || return 1
+      # Plan only: refuse an unusable value without creating or chmod-ing
+      # anything. A start materialises after its render check; the PAT reader and
+      # the secret generator resolve, and so create, for themselves.
+      V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_plan)" || return 1
       return 0
       ;;
     relaxed) ;;
@@ -2089,7 +2097,7 @@ case "${1:-help}" in
       url) v1_url ;;
       secrets) bash "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" ;;
       bootstrap-pat) v1_bootstrap_pat ;;
-      bootstrap-dir) v1_bootstrap_dir_resolve ;;
+      bootstrap-dir) v1_bootstrap_dir_plan ;;
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
