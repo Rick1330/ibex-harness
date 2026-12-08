@@ -569,8 +569,8 @@ YAML
   write_fake_docker
   write_fake_podman
   write_fake_sudo
-  unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE V1_BOOTSTRAP_MODE \
-    TEST_V1_SKIP_BUILD
+  unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO IBEX_CONTAINER_CLI FAKE_RENDER_SOURCE \
+    V1_BOOTSTRAP_MODE TEST_V1_SKIP_BUILD
   OMIT_HOME=0
   PROVIDER=docker
   DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
@@ -596,7 +596,7 @@ dev_tool() {
   # by the `lib root` case below.
   local -a env_args=(-u COMPOSE_PROJECT_NAME -u DOCKER_HOST -u DOCKER_CONTEXT
     -u CONTAINER_HOST -u CONTAINER_CONNECTION -u PODMAN_HOST -u PODMAN_CONNECTION
-    -u V1_BOOTSTRAP_LIB_ROOT)
+    -u V1_BOOTSTRAP_LIB_ROOT -u IBEX_CONTAINER_CLI)
   local -a assignments=()
   if [[ -z "${IBEX_V1_BOOTSTRAP_DIR+set}" ]]; then
     env_args+=(-u IBEX_V1_BOOTSTRAP_DIR)
@@ -628,6 +628,11 @@ dev_tool() {
   fi
   if [[ -n "${IBEX_PODMAN_SUDO+set}" ]]; then
     assignments+=("IBEX_PODMAN_SUDO=$IBEX_PODMAN_SUDO")
+  fi
+  # The explicit engine override is forwarded the same way, so only a case that
+  # sets it sees it and an ambient export cannot decide another case's engine.
+  if [[ -n "${IBEX_CONTAINER_CLI+set}" ]]; then
+    assignments+=("IBEX_CONTAINER_CLI=$IBEX_CONTAINER_CLI")
   fi
   if [[ -n "${FAKE_RENDER_SOURCE+set}" ]]; then
     assignments+=("FAKE_RENDER_SOURCE=$FAKE_RENDER_SOURCE")
@@ -1654,6 +1659,46 @@ if pat="$(dev_tool v1 bootstrap-pat 2>/dev/null)" && [[ "$pat" == "rootful-token
   pass 'rootful: the PAT reader resolves the same directory the mount uses'
 else
   fail "rootful: the PAT reader did not read $FAKE/tmp/rootful-boot/bootstrap.pat"
+fi
+
+# --- resolved engine --------------------------------------------------------
+#
+# `v1 engine` prints the invocation that owns the containers, so a documented
+# preflight can read the store in the same store as the profile. Under a rootful
+# install a plain `podman inspect` would read the rootless store instead. The
+# value is one word or several, so a caller must word-split it, never quote it.
+
+new_case engine
+if resolved="$(dev_tool v1 engine)" && [[ "$resolved" == docker ]]; then
+  pass 'engine: the resolved docker runtime prints one word'
+else
+  fail "engine: resolved '${resolved:-}' for the docker runtime"
+fi
+
+new_case engine-podman
+PROVIDER=podman
+if resolved="$(dev_tool v1 engine)" && [[ "$resolved" == podman ]]; then
+  pass 'engine: a rootless podman store resolves the bare engine'
+else
+  fail "engine: resolved '${resolved:-}' for a rootless podman store"
+fi
+
+new_case engine-rootful
+PROVIDER=podman
+IBEX_PODMAN_SUDO=1
+if resolved="$(dev_tool v1 engine)" && [[ "$resolved" == 'sudo -n podman' ]]; then
+  pass 'engine: a rootful store resolves the multi-word engine a preflight must not quote'
+else
+  fail "engine: resolved '${resolved:-}' for a rootful podman store"
+fi
+
+new_case engine-explicit
+PROVIDER=podman
+IBEX_CONTAINER_CLI='podman --remote'
+if resolved="$(dev_tool v1 engine)" && [[ "$resolved" == 'podman --remote' ]]; then
+  pass 'engine: IBEX_CONTAINER_CLI wins verbatim, including its extra word'
+else
+  fail "engine: resolved '${resolved:-}' with IBEX_CONTAINER_CLI set"
 fi
 
 # --- inspection, start and PAT read agree on the resolver's decision --------

@@ -17,6 +17,11 @@
 #     holds only this project proceeds, one holding a foreign project is refused
 #     before the exec and names the network and both projects, and a membership
 #     or label that cannot be read is refused;
+#   * a container attached to more than one network, a resolved container missing
+#     from its own network's listing, and a member with no compose project label
+#     are each refused with their own message, exit non-zero, issue no exec or
+#     other mutating verb and leak no credential; each of those guards is proved
+#     load-bearing by removing it from a private copy, which then executes;
 #   * a deliberately forbidden mutation (an `exec -e` environment injection, or
 #     a compose exec) is still intercepted when the guard is regressed;
 #   * a sentinel credential travels only on stdin and never appears in argv, the
@@ -123,6 +128,7 @@ case "${1:-}" in
       printf 'ps -a --filter network=%s --format {{.ID}}\n' "${4#network=}" >>"${ARGV_LOG:?}"
       case "${MEMBERS_MODE:-own}" in
         own) printf '%s\n%s\n' "$(memory_cid)" "$(memory_cid)-postgres" ;;
+        absent) printf '%s\n' "$(memory_cid)-postgres" ;;
         foreign)
           printf '%s\n%s\n%s\n' "$(memory_cid)" "$(memory_cid)-postgres" foreign-memory-container
           ;;
@@ -162,7 +168,7 @@ case "${1:-}" in
     case "$3" in
       '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}')
         case "${NETWORK_MODE:-ok}" in
-          ok) : ;;
+          ok | two) : ;;
           empty)
             printf 'inspect network %s\n' "$4" >>"${ARGV_LOG:?}"
             exit 0
@@ -171,11 +177,22 @@ case "${1:-}" in
           *) reject "$@" ;;
         esac
         printf 'inspect network %s\n' "$4" >>"${ARGV_LOG:?}"
-        printf '%s\n' "${NETWORK:-ibex-v1-single-node-internal}"
+        if [[ "${NETWORK_MODE:-ok}" == two ]]; then
+          # The container carries a second network as well; the adapter resolves
+          # exactly one, so this reaches that refusal.
+          printf '%s\n%s\n' "${NETWORK:-ibex-v1-single-node-internal}" secondary-network
+        else
+          printf '%s\n' "${NETWORK:-ibex-v1-single-node-internal}"
+        fi
         ;;
       '{{index .Config.Labels "com.docker.compose.project"}}')
         case "${LABEL_MODE:-ok}" in
           ok) : ;;
+          empty)
+            # A container with no compose project label in its Config.Labels.
+            printf 'inspect project-label %s\n' "$4" >>"${ARGV_LOG:?}"
+            exit 0
+            ;;
           fail) printf 'Error: no such container\n' >&2; exit 125 ;;
           *) reject "$@" ;;
         esac
@@ -251,6 +268,23 @@ assert_no_exec() {
   fi
 }
 
+# The refusal branches must not mutate anything either: a refusal that already
+# ran a verb would be a different bug than the one each case names.
+assert_no_mutation() {
+  if grep -Eq '^(run|start|stop|rm|kill|create|exec) ' "$ARGV_LOG"; then
+    fail "a refusal issued a mutating verb: $(cat "$ARGV_LOG")"
+  fi
+}
+
+# A mutating verb is rejected by the stub before it can be logged as argv, so it
+# lands in the forbidden log instead. Without this check a refusal that tried one
+# would leave the argv log clean and pass.
+assert_no_forbidden_engine() {
+  if [[ -s "$FORBIDDEN_LOG" ]]; then
+    fail "the adapter reached a forbidden engine, sudo or compose path: $(cat "$FORBIDDEN_LOG")"
+  fi
+}
+
 # The membership is read before anything is executed, so a refusal can never sit
 # behind an exec in the log.
 assert_exec_after_membership() {
@@ -288,6 +322,55 @@ run_adapter() {
     <<<"$REQUEST" >"$STDOUT_LOG" 2>"$STDERR_LOG"
   RC=$?
   set -e
+}
+
+# negative_control NAME BEFORE AFTER [ASSIGNMENT...] runs the same scenario as
+# run_adapter against a private copy of the adapter with one guard replaced. The
+# copy gets a minimal checkout of its own: its own root, the manifest, the
+# bootstrap library and the fixed client, so the copy's ROOT_DIR resolves inside
+# $TMP and every engine is still the stub on PATH. A case that refuses because
+# of something other than the guard under test would still refuse here; a case
+# that executes proves the guard is what stopped it. BEFORE must occur exactly
+# once, so a renamed or duplicated guard fails the control instead of silently
+# removing nothing.
+negative_control() {
+  local name="$1" before="$2" after="$3"
+  shift 3
+  local copy_root="$TMP/negative-$name"
+  local copy="$copy_root/infra/scripts/dev-tool.sh"
+  mkdir -p "$copy_root/infra/scripts/lib" "$copy_root/infra/scripts/probes"
+  python3 - "$ROOT/infra/scripts/dev-tool.sh" "$copy" "$before" "$after" <<'PY'
+import sys
+
+source, target, before, after = sys.argv[1:5]
+with open(source, encoding="utf-8") as handle:
+    text = handle.read()
+found = text.count(before)
+if found != 1:
+    sys.stderr.write(f"expected exactly one occurrence of {before!r}, found {found}\n")
+    sys.exit(1)
+with open(target, "w", encoding="utf-8") as handle:
+    handle.write(text.replace(before, after, 1))
+PY
+  cp "$ROOT/infra/tool-versions.conf" "$copy_root/infra/tool-versions.conf"
+  cp "$ROOT/infra/scripts/lib/v1-bootstrap-dir.sh" "$copy_root/infra/scripts/lib/v1-bootstrap-dir.sh"
+  cp "$ROOT/infra/scripts/probes/b2_memory_client.py" "$copy_root/infra/scripts/probes/b2_memory_client.py"
+  reset_logs
+  set +e
+  env -u COMPOSE_PROJECT_NAME "$@" \
+    PATH="$TMP/bin:$PATH" TMPDIR="$TMP" IBEX_PODMAN_SUDO=0 \
+    IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
+    bash "$copy" v1 memory-http \
+    <<<"$REQUEST" >"$STDOUT_LOG" 2>"$STDERR_LOG"
+  RC=$?
+  set -e
+  (( RC == 0 )) ||
+    fail "the $name negative control still refused with its guard removed: $(cat "$STDERR_LOG")"
+  grep -q '"status":200' "$STDOUT_LOG" ||
+    fail "the $name negative control produced no envelope with its guard removed"
+  assert_line "$ARGV_LOG" 'exec alt-memory python -c <fixed-client>'
+  assert_line "$EXEC_LOG" '<auth-header-on-stdin>'
+  assert_no_secret
 }
 
 # 1. The legitimate path through the tracked client: default project, native
@@ -460,9 +543,7 @@ assert_rejected_message 'network ibex-v1-single-node-internal'
 assert_rejected_message 'other-install-project'
 assert_rejected_message 'refusing to exec in project c2b-alt-project'
 assert_no_exec
-if grep -Eq '^(run|start|stop|rm|kill|create|exec) ' "$ARGV_LOG"; then
-  fail "the foreign-membership refusal issued a mutating verb: $(cat "$ARGV_LOG")"
-fi
+assert_no_mutation
 if [[ -s "$FORBIDDEN_LOG" ]]; then
   fail "the foreign-membership refusal reached a forbidden engine, sudo or compose path: $(cat "$FORBIDDEN_LOG")"
 fi
@@ -502,5 +583,78 @@ run_adapter "unreadable label" \
 assert_rejected_message 'cannot read the project label of container alt-memory on network ibex-v1-single-node-internal: podman inspect failed (exit 125)'
 assert_no_exec
 assert_no_secret
+
+# 13. A container attached to more than one network is not resolvable to the one
+#     shared network, so the adapter refuses instead of picking the first name.
+run_adapter "container on two networks" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single NETWORK_MODE=two
+(( RC != 0 )) || fail "a container attached to two networks was not refused"
+assert_rejected_message 'cannot resolve exactly one network for the memory container alt-memory in project c2b-alt-project (found 2)'
+assert_no_exec
+assert_no_mutation
+assert_no_forbidden_engine
+if grep -q '^ps -a --filter network=' "$ARGV_LOG"; then
+  fail "a container with two networks was inspected by membership: $(cat "$ARGV_LOG")"
+fi
+assert_no_secret
+printf 'refused (two networks): %s\n' "$(cat "$STDERR_LOG")"
+
+# 14. The resolved container is missing from its own network's membership, so the
+#     listing cannot have been read completely; no label is read for a member
+#     that may not be the target, and nothing is executed.
+run_adapter "container absent from its network listing" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single MEMBERS_MODE=absent
+(( RC != 0 )) || fail "a container absent from the network listing was not refused"
+assert_rejected_message 'the memory container alt-memory is not listed on network ibex-v1-single-node-internal: refusing to exec in project c2b-alt-project'
+assert_no_exec
+assert_no_mutation
+assert_no_forbidden_engine
+if grep -q '^inspect project-label ' "$ARGV_LOG"; then
+  fail "the adapter read a label after the target was missing from the listing: $(cat "$ARGV_LOG")"
+fi
+assert_no_secret
+printf 'refused (absent from listing): %s\n' "$(cat "$STDERR_LOG")"
+
+# 15. A member carries no compose project label, so its project is unknown and
+#     cannot be proven to be this one; an unlabelled container is refused rather
+#     than treated as absent.
+run_adapter "member without a project label" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single LABEL_MODE=empty
+(( RC != 0 )) || fail "a member with no project label was not refused"
+assert_rejected_message 'container alt-memory on network ibex-v1-single-node-internal carries no com.docker.compose.project label, so its project is unknown: refusing to exec in project c2b-alt-project'
+assert_no_exec
+assert_no_mutation
+assert_no_forbidden_engine
+assert_no_secret
+printf 'refused (no project label): %s\n' "$(cat "$STDERR_LOG")"
+
+# 16. Each of those refusals is load-bearing: with only that guard replaced in a
+#     private copy, the same scenario proceeds and executes. A guard that never
+#     decided anything would leave the copy refusing and fail here.
+# The guard texts below are literals matched against the adapter source, not
+# expressions to expand, so each call disables SC2016 for that reason.
+# shellcheck disable=SC2016
+negative_control two-networks \
+  'if (( ${#network_list[@]} != 1 )); then' 'if (( 0 )); then' \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single NETWORK_MODE=two
+printf 'negative control (two networks): guard removed, run proceeded and execd\n'
+
+# shellcheck disable=SC2016
+negative_control absent-from-listing \
+  'if ! printf '\''%s\n'\'' "${members_list[@]}" | grep -qxF "${id_list[0]}"; then' 'if false; then' \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single MEMBERS_MODE=absent
+printf 'negative control (absent from listing): guard removed, run proceeded and execd\n'
+
+# shellcheck disable=SC2016
+negative_control no-project-label \
+  'if [[ -z "$label" ]]; then' 'if false; then' \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single LABEL_MODE=empty
+printf 'negative control (no project label): guard removed, run proceeded and execd\n'
 
 echo "b2 probe adapter guard: PASS"
