@@ -224,7 +224,7 @@ async def seed_org_agent_memory(
     *,
     content: str,
 ) -> tuple[UUID, UUID, UUID]:
-    """Insert org/user/agent/memory as service account; return org, agent, memory ids."""
+    """Insert org/user/agent/memory on the owner login; return org, agent, memory ids."""
     org_id = uuid4()
     seed = _SeedIds(
         org_id=org_id,

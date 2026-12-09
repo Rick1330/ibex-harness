@@ -211,8 +211,6 @@ async def test_vector_store_operations_pin_the_tenant_role(
     assert remaining == 1
 
 
-
-
 async def _forget_as_tenant(factory, *, org_id, agent_id, memory_id) -> None:
     """Forget through the tenant-pinned helper, as tenant B would."""
     async with session_with_org(factory, org_id) as session:
