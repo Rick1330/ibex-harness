@@ -10,13 +10,15 @@ import urllib.request
 
 from support_env import b2_memory_client, b2_probe
 
+import b2_transports
+
 
 class RedirectTests(unittest.TestCase):
     def _request(self, url: str):
         return urllib.request.Request(url, headers={"Authorization": "Bearer secret"})
 
     def test_edge_refuses_cross_origin_redirect(self):
-        handler = b2_probe.b2_transports.OriginBoundRedirectHandler("https://edge.example")
+        handler = b2_transports.OriginBoundRedirectHandler("https://edge.example")
         req = self._request("https://edge.example/v1/chat/completions")
         followed = handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://edge.example/next")
         self.assertEqual(followed.full_url, "https://edge.example/next")

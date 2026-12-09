@@ -46,11 +46,10 @@ if _HERE not in sys.path:
 import b2_constants as const
 import b2_evidence
 import b2_legs
-import b2_transports
 from b2_config import OrgConfig, load_config
 from b2_errors import ProbeFailure, TransportError
 from b2_provenance import source_identity
-from b2_transports import EdgeTransport, MemoryTransport, Response, SubprocessExecutor
+from b2_transports import EdgeTransport, MemoryTransport
 
 SCHEMA = const.SCHEMA
 DEFAULT_TIMEOUT_SECONDS = const.DEFAULT_TIMEOUT_SECONDS

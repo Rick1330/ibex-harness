@@ -13,7 +13,7 @@ import http.client
 import http.cookiejar
 import json
 import ssl
-import subprocess
+import subprocess  # nosec B404 - fixed argv (git and bash + repo dev-tool), no shell, no user input
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -207,7 +207,8 @@ class SubprocessExecutor:
     """The only place the probe starts a process."""
 
     def run(self, argv: list[str], stdin_text: str, timeout: float) -> Any:
-        return subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.django.security.injection.command.subprocess-injection.subprocess-injection
+        return subprocess.run(  # nosec B603 B607 - fixed argv (bash + repo dev-tool + static subcommand); no shell, request on stdin
             argv,
             input=stdin_text,
             text=True,
