@@ -8,8 +8,48 @@ import uuid
 from harness import ProbeCase
 from support_env import AGENT_B
 
+import b2_constants as const
+
+
+class _Clock:
+    """A monotonic clock whose sleep advances it and records each delay."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.delays: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.delays.append(seconds)
+        self.now += seconds
+
 
 class PollAndRetryTests(ProbeCase):
+    def _retry_delays(self, jitter: float) -> list[float]:
+        """Run the 503 window on a fake clock and return the delays it slept."""
+        clock = _Clock()
+        self.backend.trace_always_503 = True
+        self.run_probe(
+            poll_seconds=20.0,
+            deps={"sleep": clock.sleep, "monotonic": clock.monotonic, "jitter": lambda: jitter},
+        )
+        return clock.delays
+
+    def test_503_retry_backoff_grows_and_keeps_jitter(self):
+        delays = self._retry_delays(0.5)
+        self.assertGreaterEqual(len(delays), 2)
+        self.assertGreater(delays[1], delays[0])
+        self.assertTrue(all(delay <= const.MAX_BACKOFF_SECONDS for delay in delays))
+
+        low = self._retry_delays(0.0)[0]
+        high = self._retry_delays(0.9)[0]
+        capped = min(const.POLL_INTERVAL_SECONDS, const.MAX_BACKOFF_SECONDS)
+        self.assertNotEqual(low, high)
+        self.assertGreaterEqual(low, 0.5 * capped)
+        self.assertLessEqual(high, capped)
+
     def test_missing_run_times_out_as_a_failure_not_zero(self):
         self.backend.trace_never_found = True
         evidence, _ = self.run_probe()

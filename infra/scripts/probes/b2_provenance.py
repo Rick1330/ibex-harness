@@ -11,7 +11,7 @@ clean claim.
 from __future__ import annotations
 
 import hashlib
-import subprocess
+import subprocess  # nosec B404 - fixed argv (git rev-parse/diff/ls-files), no shell, no user input
 from pathlib import Path
 from typing import Any, Callable
 

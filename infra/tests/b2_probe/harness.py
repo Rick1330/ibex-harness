@@ -64,24 +64,28 @@ class ProbeCase(unittest.TestCase):
         config.update(overrides)
         return config
 
-    def run_probe(self, **overrides: object) -> tuple[dict[str, object], FakeExecutor]:
+    def run_probe(
+        self, *, deps: dict[str, object] | None = None, **overrides: object
+    ) -> tuple[dict[str, object], FakeExecutor]:
         executor = FakeExecutor(self.backend)
+        values: dict[str, object] = {
+            "edge_factory": edge_factory,
+            "executor": executor,
+            "identity": {
+                "commit": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+                "dirty": False,
+                "dirty_path_digest": None,
+                "dirty_basis": "test",
+            },
+            "evidence_root": self.tmp / "evidence",
+            "jitter": lambda: 0.5,
+        }
+        values.update(deps or {})
         probe = b2_probe.Probe(
             self.config(**overrides),
             input_path=self.input_path,
             command="python3 infra/scripts/probes/b2_probe.py input.json",
-            deps=b2_probe.ProbeDeps(
-                edge_factory=edge_factory,
-                executor=executor,
-                identity={
-                    "commit": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-                    "dirty": False,
-                    "dirty_path_digest": None,
-                    "dirty_basis": "test",
-                },
-                evidence_root=self.tmp / "evidence",
-                jitter=lambda: 0.5,
-            ),
+            deps=b2_probe.ProbeDeps(**values),
         )
         evidence = probe.run()
         return evidence, executor

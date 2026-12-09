@@ -283,3 +283,33 @@ Revisit this record if Opengrep's `concat-sqli` source list changes — it curre
 `representative_nonce` stops being the only source of the framing nonce, if `capability_dsn` gains a
 caller that passes a literal password, or if any of the 42 suppressed call sites is edited so that the
 suppression no longer sits next to the flagged expression.
+
+---
+
+## `b2_probe` subprocess executions (2 Opengrep, 2 Bandit — PR #1387)
+
+The v1 B2 probe helper is the only place the probe starts a process. Four findings are suppressed at the call site
+rather than fixed, because no honest code change makes a variable-but-trusted argv static, and Codacy can only exclude
+whole files:
+
+| Rule | Tool | Site | Reason |
+|---|---|---|---|
+| `Bandit_B404` | Bandit | `infra/scripts/probes/b2_provenance.py:14`, `infra/scripts/probes/b2_transports.py:16` | `subprocess` is required to run `git` (source identity) and `dev-tool.sh v1 memory-http` (the adapter). No argv element is user input; neither call uses a shell. |
+| `Bandit_B603` | Bandit | `infra/scripts/probes/b2_transports.py:211` | `SubprocessExecutor.run` is the single execution point. argv is the repository's own dev-tool script plus the static subcommand `v1 memory-http`; the request body travels on stdin. |
+| `dangerous-subprocess-use-audit` | Opengrep | `infra/scripts/probes/b2_transports.py:211` | Fires on any `subprocess.run` whose first argument is not a literal. The argument is built from module constants and the repository's own script path. |
+| `subprocess-injection` | Opengrep | `infra/scripts/probes/b2_transports.py:211` | The taint source is the `argv` parameter itself. No request, environment value, or response body reaches it. |
+
+Codacy reported these at `b2_transports.py:210` on the pre-suppression commit; adding the `nosemgrep` line moved the call to 211.
+
+The Opengrep suppression is the rule id without the tool prefix, on the line immediately above the multi-line call;
+`# nosec B603 B607` sits on the call line itself, so Bandit and Opengrep are each satisfied at the one site.
+
+What would change the answer: any argv element derived from probe input, the environment, or a response body; or a
+second caller of `SubprocessExecutor.run` that passes a different command.
+
+### `b2_probe` unused imports (2 Prospector F401 — same PR)
+
+`infra/scripts/probes/b2_probe.py` imported `b2_transports`, `Response`, and `SubprocessExecutor` without using them.
+All three are **fixed at the cause**: the imports were removed and `infra/tests/b2_probe/test_transports.py` now imports
+`b2_transports` directly. Fixed findings are not recorded as accepted findings, which is why this is a note rather than
+a row in the table above.
