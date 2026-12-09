@@ -221,7 +221,28 @@ case "${1:-}" in
     fi
     printf '{"status":200,"headers":{},"json":{"data":{"ok":true}}}\n'
     ;;
+  network)
+    # The pre-exec existence check for the resolved network. `ok` is a live
+    # network; `absent` is Podman's authoritative not-found diagnostic; `fail`
+    # is any other store failure, which is not absence.
+    [[ "$#" -eq 3 && "$2" == "inspect" ]] || reject "$@"
+    printf 'network inspect %s\n' "$3" >>"${ARGV_LOG:?}"
+    case "${NETWORK_INSPECT_MODE:-ok}" in
+      ok) printf '{"name":"%s"}\n' "$3" ;;
+      absent)
+        printf 'Error: network %s: unable to find network with name or ID %s: network not found\n' "$3" "$3" >&2
+        exit 125 ;;
+      fail) printf 'Error: unable to connect to the Podman store\n' >&2; exit 1 ;;
+      *) reject "$@" ;;
+    esac
+    ;;
   compose)
+    # `runtime()` probes `podman compose version` to pick the front-end. Answer
+    # that one form successfully and silently; any other compose call is a
+    # forbidden path.
+    if [[ "$#" -eq 2 && "$2" == "version" ]]; then
+      exit 0
+    fi
     reject "$@"
     ;;
   *)
@@ -231,14 +252,25 @@ esac
 STUB
 chmod +x "$TMP/bin/podman"
 
-for engine in docker podman-compose; do
-  cat >"$TMP/bin/$engine" <<'STUB'
+cat >"$TMP/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+# `runtime()` may resolve Docker when IBEX_RUNTIME selects it. Only
+# `compose version` is answered, and silently, so the adapter reaches its own
+# refusal. Every other Docker invocation remains a forbidden path.
+if [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then
+  exit 0
+fi
+printf 'REJECTED %s %s\n' "$(basename "$0")" "$*" >>"${FORBIDDEN_LOG:?}"
+exit 64
+STUB
+chmod +x "$TMP/bin/docker"
+
+cat >"$TMP/bin/podman-compose" <<'STUB'
 #!/usr/bin/env bash
 printf 'REJECTED %s %s\n' "$(basename "$0")" "$*" >>"${FORBIDDEN_LOG:?}"
 exit 64
 STUB
-  chmod +x "$TMP/bin/$engine"
-done
+chmod +x "$TMP/bin/podman-compose"
 
 cat >"$TMP/bin/sudo" <<'STUB'
 #!/usr/bin/env bash
@@ -315,7 +347,7 @@ run_adapter() {
   shift
   reset_logs
   set +e
-  env -u COMPOSE_PROJECT_NAME "$@" \
+  env -u COMPOSE_PROJECT_NAME IBEX_RUNTIME=podman "$@" \
     PATH="$TMP/bin:$PATH" TMPDIR="$TMP" IBEX_PODMAN_SUDO=0 \
     IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
     bash "$ROOT/infra/scripts/dev-tool.sh" v1 memory-http \
@@ -357,7 +389,7 @@ PY
   cp "$ROOT/infra/scripts/probes/b2_memory_client.py" "$copy_root/infra/scripts/probes/b2_memory_client.py"
   reset_logs
   set +e
-  env -u COMPOSE_PROJECT_NAME "$@" \
+  env -u COMPOSE_PROJECT_NAME IBEX_RUNTIME=podman "$@" \
     PATH="$TMP/bin:$PATH" TMPDIR="$TMP" IBEX_PODMAN_SUDO=0 \
     IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
     bash "$copy" v1 memory-http \
@@ -383,7 +415,7 @@ env -u COMPOSE_PROJECT_NAME \
   SENTINEL_FILE="$SENTINEL_FILE" DEFAULT_CID="$DEFAULT_CID" \
   FAKE_PROJECT=ibex-v1-single-node FAKE_CID="$DEFAULT_CID" PS_MODE=single \
   PATH="$TMP/bin:$PATH" TMPDIR="$TMP" \
-  IBEX_PODMAN_SUDO=0 IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
+  IBEX_PODMAN_SUDO=0 IBEX_RUNTIME=podman IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP" \
   PYTHONPATH="$ROOT/infra/scripts/probes" \
   python3 - <<'PY'
 import os
@@ -583,6 +615,50 @@ run_adapter "unreadable label" \
 (( RC != 0 )) || fail "an unreadable project label was not refused"
 assert_rejected_message 'cannot read the project label of container alt-memory on network ibex-v1-single-node-internal: podman inspect failed (exit 125)'
 assert_no_exec
+assert_no_secret
+
+# 12a. The resolved network is authoritatively absent: nothing can be attached
+#      to it, so the membership read is skipped and the single exec proceeds.
+run_adapter "absent network" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single NETWORK_INSPECT_MODE=absent
+(( RC == 0 )) || fail "an authoritatively absent network did not proceed: $(cat "$STDERR_LOG")"
+grep -q '"status":200' "$STDOUT_LOG" || fail "the absent-network run produced no envelope"
+assert_line "$ARGV_LOG" 'network inspect ibex-v1-single-node-internal'
+assert_line "$ARGV_LOG" 'exec alt-memory python -c <fixed-client>'
+if grep -q '^ps -a --filter network=' "$ARGV_LOG"; then
+  fail "an absent network still read a membership that cannot exist: $(cat "$ARGV_LOG")"
+fi
+assert_no_secret
+
+# 12b. A network inspect that fails for any other reason is not absence: the
+#      adapter stops, names the network and the failure, and runs no exec.
+run_adapter "network inspect failure" \
+  COMPOSE_PROJECT_NAME=c2b-alt-project FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory \
+  PS_MODE=single NETWORK_INSPECT_MODE=fail
+(( RC != 0 )) || fail "an unrelated network inspect failure was not refused"
+assert_rejected_message 'cannot inspect network ibex-v1-single-node-internal for project c2b-alt-project'
+assert_rejected_message 'podman network inspect failed (exit 1)'
+assert_no_exec
+assert_no_mutation
+if grep -q '^ps -a --filter network=' "$ARGV_LOG"; then
+  fail "an inspection failure still read a membership: $(cat "$ARGV_LOG")"
+fi
+assert_no_secret
+
+# 12c. A Docker-selected runtime is refused before any engine call: this
+#      adapter addresses the podman store, and the refusal names the constraint.
+run_adapter "docker runtime" \
+  IBEX_RUNTIME=docker COMPOSE_PROJECT_NAME=c2b-alt-project \
+  FAKE_PROJECT=c2b-alt-project FAKE_CID=alt-memory PS_MODE=single
+(( RC != 0 )) || fail "a Docker-selected runtime was not refused"
+assert_rejected_message 'Podman-only'
+assert_rejected_message 'docker runtime'
+assert_no_exec
+if grep -Eq '^(ps|inspect|network) ' "$ARGV_LOG"; then
+  fail "a Docker-selected runtime reached an engine read: $(cat "$ARGV_LOG")"
+fi
+assert_no_forbidden_engine
 assert_no_secret
 
 # 13. A container attached to more than one network is not resolvable to the one
