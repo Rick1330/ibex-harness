@@ -28,58 +28,86 @@ package set, and a base refresh is still required for kernel-level or toolchain 
 
 That upgrade has a cache key made of its parent layers and its own instruction text. Debian
 publishing a new point release changes neither, so `cache-from: type=gha,scope=<service>` in
-`docker-publish.yml` restores the layer from cache and it never runs again. The image then
-keeps whatever package revisions were current when the layer was first built — the scan
-measures the cache, not the archive.
+`docker-publish.yml` restores the layer from cache and it does not re-run until a parent layer
+changes — which is why the same commit can scan clean in one build and red in another. The image
+then keeps whatever package revisions were current when the layer was built: the scan measures
+the cache, not the archive. The layer is not old in the sense of age — the upgrade line landed on
+2026-12-01 (`bd8cb554`) — it is stale relative to the archive.
 
-Observed on 2026-12-09. All seven Debian service images failed the blocking scan with ten
-HIGH findings, from exactly two advisories:
+Observed on 2026-12-09 on the **pull-request ref** for #1387 (branch `test/c2b-prepared-probe`;
+its only Dockerfile change is a `COPY` at `runtime 9/9`, downstream of the upgrade at
+`runtime 3/9`, which is why that layer stayed `CACHED`). All seven `scan-image-*` jobs reported
+`Total: 10 (HIGH: 10, CRITICAL: 0)` — ten findings from exactly two advisories, one per affected
+binary package:
 
-| CVE | Package | Installed (cached layer) | Fixed (archive) |
+| CVE | Packages | Installed (cached layer) | Fixed (archive) |
 |---|---|---|---|
-| CVE-2026-53613 | `bsdutils`, `util-linux` | `1:2.38.1-5+deb12u3` | `1:2.38.1-5+deb12u4` |
+| CVE-2026-53613 | `bsdutils`, `libblkid1`, `libmount1`, `libsmartcols1`, `libuuid1`, `mount`, `util-linux`, `util-linux-extra` | `2.38.1-5+deb12u3` (`bsdutils` carries the epoch: `1:2.38.1-5+deb12u3`) | `2.38.1-5+deb12u4` |
 | CVE-2026-136270 | `libc6`, `libc-bin` | `2.36-9+deb12u14` | `2.36-9+deb12u15` |
 
-Rebuilding the same commit with the upgrade layer actually re-executed resolved both from the
-archive the image already trusts (`apt-get update` with default signature verification,
-`--no-install-recommends`, no new repository) and scanned clean. Nothing else changed: the
-`python-pkg` and `node-pkg` counts were zero before and after, and the interpreter versions
-were unchanged (`Python 3.12.16` in `api`, `context`, `embedder`, `memory`, `worker`;
-`Python 3.13.18` in `mcp-memory`, which is a different base digest; `Node v22.23.4` in
-`console`).
+The same commit rebuilt cold, with the layer actually re-executed, resolved both advisories from
+the archive the image already trusts (`apt-get update` with default signature verification,
+`--no-install-recommends`, no new repository) and scanned clean on all seven. The ten findings were
+all Debian packages; no Python or Node package carried one in either scan, and the interpreter
+versions were unchanged (`Python 3.12.16` in `api`, `context`, `embedder`, `memory`, `worker`;
+`Python 3.13.18` in `mcp-memory`, which is a different base digest; `Node v22.23.4` in `console`).
+
+**`main`'s scans were green, but its images were not fixed.** The 2026-12-07 build was 37/37 green
+and also served the upgrade layer as `CACHED`; the `image-sboms` artifact from that run records
+`bsdutils 1:2.38.1-5+deb12u3`, `util-linux 2.38.1-5+deb12u3`, `libmount1 2.38.1-5+deb12u3` and
+`libc6`/`libc-bin 2.36-9+deb12u14` in **all seven** Debian images it pushed to `:latest`. The
+2026-12-08 12:52 run pushed nine more images from the same cached layer before `sbom-images` and
+`publish-gate` failed and `push-console` was cancelled; the 2026-12-08 14:01 and 2026-12-09 runs
+were scheduled-CI triggers, and the change detector is gated to push-triggered CI, so every build,
+scan and push job was skipped and only `notify` ran.
+
+So the green scans of 2026-12-07/08 measure the vulnerability database of that moment, not a fixed
+package set: the advisories surfaced on 2026-12-09. The published `:latest` tags carry the
+vulnerable revisions and need a refresh **and a republish**. This workflow performs the first only.
 
 ### Scheduled cache refresh
 
-`.github/workflows/image-security-refresh.yml` is the invalidation. Weekly (Monday 05:30 UTC)
-and on demand (`workflow_dispatch`), for the seven published Debian service images only, it:
+`.github/workflows/image-security-refresh.yml` refreshes the cache of **the default branch** — a
+scheduled run always executes there, and a `workflow_dispatch` writes whichever ref it is
+dispatched on. Weekly (Monday 05:30 UTC) and on demand, for the seven published Debian service
+images only, it:
 
 1. rebuilds the image **once per published architecture** (`linux/amd64` and `linux/arm64`) with
    `no-cache-filters: runtime`, so the `runtime` stage — the one that carries the upgrade — is
-   built without cache while `uv`, `stubs`, `deps` and `build` keep theirs;
+   built without cache. `uv`, `stubs`, `deps` and `build` keep theirs **where that platform's
+   cache index still holds them**: the second build of a service finds only the first platform's
+   chains and rebuilds its earlier stages;
 2. scans each architecture's archive separately with this file's policy (`--severity
-   CRITICAL,HIGH --ignore-unfixed --exit-code 1`) and prints the Debian version and the five
-   upgraded package versions from each built image;
-3. writes the new layers back to the same GHA cache scope (`scope=<service>`) that
-   `docker-publish.yml` reads and writes.
+   CRITICAL,HIGH --ignore-unfixed --exit-code 1`) and prints, from each built image, the Debian
+   version and the five package versions the inventory step queries (`libc6`, `libc-bin`,
+   `bsdutils`, `libmount1`, `util-linux`);
+3. writes the new layers back to the `scope=<service>` entries that `docker-publish.yml` reads and
+   writes on that branch.
 
 Both architectures are covered because `docker-publish.yml` publishes
 `linux/amd64,linux/arm64` while its blocking `scan-image-*` jobs scan only the amd64 archive; an
-amd64-only refresh would leave arm64 refreshed by nothing and scanned by nothing. Two limits are
-recorded rather than smoothed over: the two platform exports share one scope and the second
+amd64-only refresh would leave arm64 refreshed by nothing and scanned by nothing. Three limits are
+recorded rather than smoothed over. The two platform exports share one scope and the second
 replaces the first's cache index, so amd64 is built last and stays warm while arm64 rebuilds from
-the archive on the next publish; and the concurrency group serialises this workflow against
-itself only, so an overlap with a publish run is possible — the worst case is a cache miss and a
-rebuild, never a stale result.
+the archive on the next publish. The concurrency group serialises this workflow against itself
+only, so an overlap with a publish run is possible — the worst case is a cache miss and a rebuild,
+never a stale result. And a **pull-request ref has its own cache namespace**, which this workflow
+neither invalidates nor rewrites: clearing a specific PR's stale cache is a separate act on that
+ref, not something a default-branch refresh achieves.
 
-Normal PR and publish builds keep full cache reuse; the weekly run is the only thing that
-forces the Debian resolution to happen again. A scan failure or an unreachable vulnerability
-database fails the job — a database download error is never reported as a clean image. The first
-run also builds the arm64 stages under QEMU, so it is the slowest one.
+Normal PR and publish builds keep full cache reuse for the platform the refresh leaves warm
+(amd64); the other leg rebuilds from the archive on the next publish after a refresh. The run
+bounds how stale the default branch's
+Debian resolution can get, but it is not the only thing that re-runs the layer — any change to an
+earlier stage does too — and it does not republish, so a green run is not an attestation of the
+image on GHCR. A scan failure or an unreachable vulnerability database fails the job — a database
+download error is never reported as a clean image. The first run also builds the arm64 stages under
+QEMU, so it is the slowest one.
 
 Verification status: on 2026-12-09 the seven images were rebuilt cold and scanned clean for
-**amd64 only** (`Debian 12.15`, `libc6`/`libc-bin 2.36-9+deb12u15`, `bsdutils`/`util-linux`
-`1:2.38.1-5+deb12u4`, `libmount1 2.38.1-5+deb12u4`). No arm64 result is claimed here until the
-workflow itself produces one.
+**amd64 only** (`Debian 12.15`, `libc6`/`libc-bin 2.36-9+deb12u15`, `bsdutils`
+`1:2.38.1-5+deb12u4`, `libmount1`/`util-linux` `2.38.1-5+deb12u4`). No arm64 result is claimed
+here until the workflow itself produces one.
 
 The refresh does **not** publish. A refreshed image reaches GHCR through the normal publish
 path: the next push to `main`, or `gh workflow run docker-publish.yml -f image_tag=latest`.
@@ -211,7 +239,7 @@ breaker in every file that carried it.
 
 `infra/compose/v1-single-node/postgres` is the exception among the Debian images: it runs no
 upgrade and pins only `pgbackrest`. As of 2026-12-09 it still ships `libc6 2.36-9+deb12u14` and
-`util-linux 1:2.38.1-5+deb12u3` from `pgvector/pgvector:0.8.6-pg16`, i.e. both advisories above,
+`util-linux 2.38.1-5+deb12u3` from `pgvector/pgvector:0.8.6-pg16`, i.e. both advisories above,
 and no job in `docker-publish.yml` scans it. That is a recorded follow-up gap with its own base
 and its own gate, not part of the seven-image refresh.
 

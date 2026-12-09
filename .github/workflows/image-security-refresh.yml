@@ -3,22 +3,38 @@ name: Image Security Refresh
 # Debian security revisions reach these images through the build-time
 # `apt-get upgrade` in each runtime stage, not through the pinned base digest
 # (see engineering/quality/base-images.md). That layer's BuildKit cache key is
-# its instruction text, which does not change when Debian publishes a new point
-# release, so `cache-from: type=gha,scope=<service>` in docker-publish.yml
-# replays a months-old upgrade layer and the image keeps whatever packages were
-# current when the layer was first built.
+# its instruction text plus its parent layers, and neither changes when Debian
+# publishes a new point release, so `cache-from: type=gha,scope=<service>` in
+# docker-publish.yml can replay an upgrade layer whose result predates the fix.
+# The layer is not old in the sense of age — the line has existed since
+# 2026-12-01 (`bd8cb554`) — it is stale relative to the archive.
 #
-# That is how seven images failed the blocking scan on 2026-12-09 with
-# CVE-2026-53613 (util-linux) and CVE-2026-136270 (glibc) while the same commit
-# rebuilt cold was clean: the archive had the fixed revisions, the cached layer
-# predated them.
+# Observed on 2026-12-09, on the pull-request ref for #1387 (branch
+# `test/c2b-prepared-probe`; its only Dockerfile change is a `COPY` at
+# `runtime 9/9`, downstream of the upgrade at `runtime 3/9`, which is why that
+# layer stayed `CACHED`): the seven `scan-image-*` jobs each reported
+# `Total: 10 (HIGH: 10, CRITICAL: 0)` from CVE-2026-53613 (`bsdutils`,
+# `libblkid1`, `libmount1`, `libsmartcols1`, `libuuid1`, `mount`, `util-linux`,
+# `util-linux-extra`) and CVE-2026-136270 (`libc6`, `libc-bin`). The same commit
+# rebuilt cold resolves both from the archive the image already trusts and scans
+# clean.
 #
-# This workflow re-executes only the `runtime` stage of each affected image
-# (`no-cache-filters: runtime`) for BOTH published architectures, scans each
-# architecture separately, then writes the result back to the same cache scope
-# docker-publish.yml reads. Normal PR and publish builds keep full cache reuse;
-# the weekly run is the only thing that forces the Debian resolution to happen
-# again.
+# What this workflow does. It re-executes the `runtime` stage of each affected
+# image (`no-cache-filters: runtime`) for BOTH published architectures, scans
+# each architecture separately, and writes the result back to the
+# `scope=<service>` cache entries that docker-publish.yml reads **on the default
+# branch** — a scheduled run always executes there, and a `workflow_dispatch`
+# writes whichever ref it is dispatched on. The GitHub Actions cache is
+# ref-scoped for writes: a pull-request build has its own namespace, and this
+# workflow neither invalidates nor rewrites it. A green run here therefore says
+# nothing about a red check on some other ref, and nothing about an image
+# already published to GHCR — see "It does not publish". Clearing a specific
+# PR's stale cache is a separate act (rerun that ref cold).
+#
+# What it does not do. It is not the only way the layer ever re-runs: any change
+# to an earlier stage invalidates it naturally, which is why some builds are
+# fresh and others are not. It is a floor under the default branch, not a
+# guarantee for every ref.
 #
 # Architecture coverage. docker-publish.yml builds and publishes
 # `linux/amd64,linux/arm64`, but its blocking `scan-image-*` jobs scan only the
@@ -38,8 +54,12 @@ name: Image Security Refresh
 # by the first (the GHA exporter writes the index from one build's cache chain
 # and overwrites the same key), so only the last build's platform stays warm.
 # amd64 is therefore built last: it is the platform docker-publish.yml's blocking
-# scan consumes, so its cache is the one worth keeping warm. arm64 then rebuilds
-# from the archive on the next publish build, which is slower but never stale.
+# scan consumes, so its cache is the one worth keeping warm. Two consequences are
+# accepted rather than solved: arm64 rebuilds from the archive on the next
+# publish build (slower, never stale), and the amd64 leg here starts from an
+# index that now holds only arm64 chains, so it will rebuild its own earlier
+# stages before re-running `runtime`. The job is bounded by `timeout-minutes`
+# and the scan result is unaffected.
 #
 # It does not publish. Pushing a refreshed image is still the normal publish
 # path: the next push to `main` that matches docker-publish.yml's path filters,
