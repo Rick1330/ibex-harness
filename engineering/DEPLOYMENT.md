@@ -675,9 +675,12 @@ JSON
 python3 infra/scripts/probes/b2_probe.py "$STATE/input.json"
 ```
 
-Evidence is written under the **designated checkout's** `engineering/evidence/c2b/<UTC>-<short-sha>/` as `run.json`
-and `run.md`, alongside `$STATE/inputs.json`, `source-head.txt`, `source-status.txt`, `running-services.json` and
-`running-image-ids.tsv`. It records observed values only: statuses, booleans, counts, ids, ranks, and digests. A
+Evidence is written under the **designated checkout's** `engineering/evidence/c2b/<UTC>-<short-sha>-<run-id>/` as
+`run.json` and `run.md`, alongside `$STATE/inputs.json`, `source-head.txt`, `source-status.txt`,
+`running-services.json` and `running-image-ids.tsv`. The run id is part of the directory name because it is unique
+per run, so two runs that start in the same second cannot collide and overwrite each other's evidence; the
+directory is created with `exist_ok=False` and both files with `O_EXCL` as a second guard. It records observed
+values only: statuses, booleans, counts, ids, ranks, and digests. A
 `complete` run is observation evidence for one disposable install, not a hosted, measured-SLO, or release-acceptance
 claim. Copy the evidence directory into the canonical repository under the same path before you remove the checkout;
 the checkout's uncommitted state is otherwise lost with it.
