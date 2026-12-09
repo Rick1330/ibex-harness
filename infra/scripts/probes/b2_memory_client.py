@@ -48,33 +48,27 @@ class _InvalidRequest(Exception):
     """The stdin request is not a well-formed memory-adapter request."""
 
 
-def _same_origin(url: str) -> bool:
-    target = urllib.parse.urlsplit(url)
-    return (target.scheme, target.hostname, target.port) == (
-        _MEMORY_ORIGIN.scheme,
-        _MEMORY_ORIGIN.hostname,
-        _MEMORY_ORIGIN.port,
-    )
+class _RedirectRefused(urllib.error.URLError):
+    """A 3xx was refused, so no request, body or bearer header is re-sent."""
 
 
-def _require_same_origin(redirect: tuple[Any, ...]) -> None:
-    request, fp, code, _msg, headers, newurl = redirect
-    if not _same_origin(newurl):
-        raise urllib.error.HTTPError(request.full_url, code, "refused a cross-origin redirect", headers, fp)
+class _RedirectRefusingHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: the memory origin never needs to follow one.
 
-
-class _OriginBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse a redirect that would carry the bearer header to another origin."""
+    ``urllib`` would otherwise carry the method, body and ``Authorization``
+    header to the ``Location`` URL, so any 3xx — same-origin or cross-origin —
+    is refused before a follow-up request is made.
+    """
 
     def redirect_request(self, *redirect):
-        # ``urllib`` calls this method with a fixed six-value protocol. Taking
-        # that tuple keeps the override small; the origin decision is the named
-        # helper above.
-        _require_same_origin(redirect)
-        return super().redirect_request(*redirect)
+        # ``urllib`` calls this with a fixed six-value protocol; raising here
+        # stops the chain before it builds or sends the follow-up request. The
+        # error is a ``URLError`` subclass so the caller maps it to the
+        # sanitized transport envelope instead of returning the 3xx as a body.
+        raise _RedirectRefused("refused a redirect")
 
 
-_SAFE_OPENER = urllib.request.build_opener(_OriginBoundRedirectHandler())
+_SAFE_OPENER = urllib.request.build_opener(_RedirectRefusingHandler())
 
 
 def _error(kind: str, message: str) -> dict[str, Any]:

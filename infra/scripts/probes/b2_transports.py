@@ -66,34 +66,18 @@ def _looks_like_json(headers: Any) -> bool:
     return "json" in _lower_headers(headers).get("content-type", "").lower()
 
 
-def _origin_key(parts: urllib.parse.SplitResult) -> tuple[str, str, int]:
-    default_port = 443 if parts.scheme == "https" else 80
-    try:
-        port = parts.port or default_port
-    except ValueError:
-        port = default_port
-    return parts.scheme, (parts.hostname or "").lower(), port
+class RedirectRefusingHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: the edge transport never re-sends a request.
 
-
-def _require_same_origin(redirect: tuple[Any, ...], origin: tuple[str, str, int]) -> None:
-    request, fp, code, _msg, headers, newurl = redirect
-    if _origin_key(urllib.parse.urlsplit(newurl)) != origin:
-        raise urllib.error.HTTPError(request.full_url, code, "refused a cross-origin redirect", headers, fp)
-
-
-class OriginBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow a redirect only within the origin the credentials were scoped to."""
-
-    def __init__(self, origin: str) -> None:
-        super().__init__()
-        self._origin = _origin_key(urllib.parse.urlsplit(origin))
+    ``urllib`` would otherwise carry the method, body and bearer header to the
+    ``Location`` URL. Every 3xx — same-origin or cross-origin — is refused with
+    the transport's sanitized error before a follow-up request is made.
+    """
 
     def redirect_request(self, *redirect):
-        # ``urllib`` calls this method with a fixed six-value protocol. Taking
-        # that tuple keeps the override small; the origin decision is the named
-        # helper above.
-        _require_same_origin(redirect, self._origin)
-        return super().redirect_request(*redirect)
+        # ``urllib`` calls this with a fixed six-value protocol; raising here
+        # stops the chain before it builds or sends the follow-up request.
+        raise TransportError("refused a redirect")
 
 
 def _require_origin(parts: urllib.parse.SplitResult) -> None:
@@ -120,7 +104,7 @@ def _build_opener(origin: str, ca_file, jar, opener_factory):
     return urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=_tls_context(ca_file)),
         urllib.request.HTTPCookieProcessor(jar),
-        OriginBoundRedirectHandler(origin),
+        RedirectRefusingHandler(),
     )
 
 

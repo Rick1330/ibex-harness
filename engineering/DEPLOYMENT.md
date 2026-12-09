@@ -527,8 +527,18 @@ fi
 if [[ -n "$($ENGINE volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
   echo "project $PROJECT already has volumes; refusing" >&2; exit 1
 fi
-if $ENGINE network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
+# Capture the exit status and the diagnostic, so a permission, daemon or
+# transport error is not mistaken for an absent network: only the store's own
+# not-found answer proves absence. Any other failure stops here, before the
+# start.
+net_state_rc=0 net_detail=""
+net_detail="$($ENGINE network inspect "$SHARED_NETWORK" 2>&1 >/dev/null)" || net_state_rc=$?
+if (( net_state_rc == 0 )); then
   echo "the shared network $SHARED_NETWORK already exists; refusing (it is not project-scoped)" >&2; exit 1
+fi
+if ! grep -qiE '(no such network|network .* not found|network .* does not exist)' <<<"$net_detail"; then
+  detail="$(head -c 512 <<<"$net_detail" | tr '\n' ' ' | tr -s ' ')"
+  echo "cannot inspect the shared network $SHARED_NETWORK: the inspect failed (exit $net_state_rc)${detail:+: $detail}; refusing to start" >&2; exit 1
 fi
 for path in "$BOOTSTRAP" "$ENV_FILE"; do
   [[ -e "$path" ]] && { echo "$path already exists; refusing" >&2; exit 1; }
@@ -560,7 +570,16 @@ make v1-secrets
 #    not proof of isolation. When the network does not exist yet nothing is
 #    attached to it and Compose creates it for this project. This check narrows
 #    the window between the preflight and the start; it is a read, not a lock.
-if $ENGINE network inspect "$SHARED_NETWORK" >/dev/null 2>&1; then
+# Capture the exit status and the diagnostic here too. Only the store's own
+# not-found answer proves the network is absent; any other failure is refused
+# before the start, never treated as an empty membership.
+net_state_rc=0 net_detail=""
+net_detail="$($ENGINE network inspect "$SHARED_NETWORK" 2>&1 >/dev/null)" || net_state_rc=$?
+if (( net_state_rc != 0 )) && ! grep -qiE '(no such network|network .* not found|network .* does not exist)' <<<"$net_detail"; then
+  detail="$(head -c 512 <<<"$net_detail" | tr '\n' ' ' | tr -s ' ')"
+  echo "cannot inspect the shared network $SHARED_NETWORK before the start: the inspect failed (exit $net_state_rc)${detail:+: $detail}; refusing to start" >&2; exit 1
+fi
+if (( net_state_rc == 0 )); then
   members="$($ENGINE ps -a --filter "network=$SHARED_NETWORK" --format '{{.ID}}')" \
     || { echo "cannot list the containers attached to $SHARED_NETWORK; refusing to start" >&2; exit 1; }
   foreign=""
