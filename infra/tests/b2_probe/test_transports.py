@@ -7,31 +7,71 @@ import io
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from support_env import b2_memory_client, b2_probe
+from support_http import RedirectServer
 
 import b2_transports
 
 
+def _refusing_opener_factory(cookie_jar):
+    return urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(cookie_jar),
+        b2_transports.RedirectRefusingHandler(),
+    )
+
+
 class RedirectTests(unittest.TestCase):
-    def _request(self, url: str):
-        return urllib.request.Request(url, headers={"Authorization": "Bearer secret"})
+    """A credentialed client refuses every 3xx and never sends a second request."""
 
-    def test_edge_refuses_cross_origin_redirect(self):
-        handler = b2_transports.OriginBoundRedirectHandler("https://edge.example")
-        req = self._request("https://edge.example/v1/chat/completions")
-        followed = handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://edge.example/next")
-        self.assertEqual(followed.full_url, "https://edge.example/next")
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://evil.example/steal")
-        caught.exception.close()
+    def _edge(self, base_url: str) -> b2_probe.EdgeTransport:
+        return b2_probe.EdgeTransport(
+            base_url,
+            None,
+            timeout_seconds=1.0,
+            opener_factory=_refusing_opener_factory,
+        )
 
-    def test_memory_client_refuses_cross_origin_redirect(self):
-        handler = b2_memory_client._OriginBoundRedirectHandler()
-        req = self._request("http://127.0.0.1:8005/v1/memories")
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "http://evil.example/v1/memories")
-        caught.exception.close()
+    def _memory_envelope(self, server: RedirectServer) -> dict:
+        with mock.patch.object(b2_memory_client, "MEMORY_BASE_URL", server.base_url):
+            return b2_memory_client.handle_request(
+                {
+                    "method": "GET",
+                    "path": "/v1/memories/hot",
+                    "headers": {"Authorization": "Bearer secret"},
+                }
+            )
+
+    def test_edge_refuses_a_same_origin_redirect_without_a_follow_up(self):
+        with RedirectServer() as server:
+            server.location = server.base_url + "/next"
+            with self.assertRaises(b2_probe.TransportError):
+                self._edge(server.base_url).call("GET", "/v1/chat/completions")
+            self.assertEqual(server.requests, 1)
+
+    def test_edge_refuses_a_cross_origin_redirect_without_a_follow_up(self):
+        with RedirectServer() as server:
+            server.location = "https://evil.example/steal"
+            with self.assertRaises(b2_probe.TransportError):
+                self._edge(server.base_url).call("GET", "/v1/chat/completions")
+            self.assertEqual(server.requests, 1)
+
+    def test_memory_client_refuses_a_same_origin_redirect_without_a_follow_up(self):
+        with RedirectServer() as server:
+            server.location = server.base_url + "/v1/memories/next"
+            envelope = self._memory_envelope(server)
+            self.assertEqual(envelope["status"], 0)
+            self.assertEqual(envelope["error"]["kind"], "transport")
+            self.assertEqual(server.requests, 1)
+
+    def test_memory_client_refuses_a_cross_origin_redirect_without_a_follow_up(self):
+        with RedirectServer() as server:
+            server.location = "http://evil.example/v1/memories/next"
+            envelope = self._memory_envelope(server)
+            self.assertEqual(envelope["status"], 0)
+            self.assertEqual(envelope["error"]["kind"], "transport")
+            self.assertEqual(server.requests, 1)
 
 
 class _Body:

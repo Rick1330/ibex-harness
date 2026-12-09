@@ -8,6 +8,8 @@ reads the probe's skip header. None of them decides a scenario.
 from __future__ import annotations
 
 import json
+import socket
+import threading
 import urllib.parse
 
 
@@ -53,3 +55,55 @@ class MemoryCall:
 
     def header(self, name: str):
         return self.headers.get(name.lower())
+
+
+class RedirectServer:
+    """A loopback server that answers every request with the same 302.
+
+    ``location`` is set after construction because the redirect target needs the
+    bound port; ``requests`` counts how many requests reached the server, so a
+    test can prove a client refused the redirect instead of following it.
+    """
+
+    def __init__(self) -> None:
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.listen(4)
+        # A short accept timeout lets ``__exit__`` stop the thread promptly;
+        # closing a listening socket does not reliably wake a blocked accept.
+        self._socket.settimeout(0.2)
+        self.base_url = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
+        self.location = ""
+        self.requests = 0
+        self._stopped = False
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self) -> "RedirectServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        self._stopped = True
+        self._thread.join(timeout=5)
+        self._socket.close()
+        return False
+
+    def _serve(self) -> None:
+        while not self._stopped:
+            try:
+                connection, _ = self._socket.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            with connection:
+                if not connection.recv(65536):
+                    continue
+                self.requests += 1
+                connection.sendall(
+                    b"HTTP/1.1 302 Found\r\n"
+                    b"Location: " + self.location.encode("ascii") + b"\r\n"
+                    b"Content-Length: 0\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
