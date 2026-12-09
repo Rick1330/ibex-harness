@@ -176,9 +176,6 @@ func withRolledBackServiceAccount(ctx context.Context, db *sql.DB, fn func(*sql.
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		return err
-	}
 	return fn(tx)
 }
 

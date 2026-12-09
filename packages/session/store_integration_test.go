@@ -457,9 +457,9 @@ func withServiceAccount(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error)
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		return err
-	}
+	// No app.is_service_account here: 000063 stopped every policy reading it, so
+	// the GUC was a no-op. These fixtures seed as the owner login the test DSN
+	// provides, where RLS is not enforced.
 	if err := fn(tx); err != nil {
 		return err
 	}
