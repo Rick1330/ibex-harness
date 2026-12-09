@@ -57,8 +57,10 @@ async def _exec_in_tx(
 ) -> Any:
     """Open a transaction and run ``body``.
 
-    No service-account GUC here: 000063 stopped every policy reading it, and
-    these benchmarks connect on the owner login, so there is nothing to bypass.
+    No service-account GUC here: 000063 replaced that term in every tenant
+    policy, so the write was a no-op. The documented benchmark DSN is the owner
+    login; a capability-login DSN would fail on the seeding paths for its own
+    reasons, not for anything this helper does.
     """
     async with engine.begin() as conn:
         return await body(conn)
