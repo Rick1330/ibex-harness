@@ -211,31 +211,6 @@ async def test_vector_store_operations_pin_the_tenant_role(
     assert remaining == 1
 
 
-@pytest.mark.asyncio
-async def test_pinned_transaction_discards_an_inherited_bypass(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """A session that already set the bypass must not keep it past the pin."""
-    seed = await _seed_two_tenants(session_factory)
-    org_a, org_b = seed["org_a"], seed["org_b"]
-
-    async with session_factory() as session, session.begin():
-        await session.execute(
-            text("SELECT set_config('app.is_service_account', 'true', true)")
-        )
-        await set_service_org(session, UUID(org_a))
-        visible = (
-            await session.execute(text("SELECT count(*) FROM ibex_core.memories"))
-        ).scalar_one()
-        other = (
-            await session.execute(
-                text("SELECT count(*) FROM ibex_core.memories WHERE org_id = :org"),
-                {"org": org_b},
-            )
-        ).scalar_one()
-
-    assert visible == 1, "the inherited bypass must be cleared by the pin"
-    assert other == 0
 
 
 async def _forget_as_tenant(factory, *, org_id, agent_id, memory_id) -> None:

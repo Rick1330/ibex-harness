@@ -26,7 +26,6 @@ EXPECTED_PENDING_CONFLICTS = 40
 async def _org_session(session_factory):
     session = session_factory()
     await session.__aenter__()
-    await session.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
     await session.execute(
         text("SELECT set_config('app.current_org_id', :org, true)"),
         {"org": str(seed.GOLD_ORG_ID)},
