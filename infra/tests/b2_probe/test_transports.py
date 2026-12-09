@@ -10,7 +10,7 @@ import urllib.request
 from unittest import mock
 
 from support_env import b2_memory_client, b2_probe
-from support_http import RedirectServer
+from support_http import RecordingServer, RedirectServer
 
 import b2_transports
 
@@ -51,11 +51,17 @@ class RedirectTests(unittest.TestCase):
             self.assertEqual(server.requests, 1)
 
     def test_edge_refuses_a_cross_origin_redirect_without_a_follow_up(self):
-        with RedirectServer() as server:
-            server.location = "https://evil.example/steal"
+        # The target is a second loopback origin that would answer 200, not an
+        # unresolvable name: a client that followed the redirect would succeed
+        # (and re-send the bearer header), while a refusing client raises.
+        with RedirectServer() as origin, RecordingServer() as target:
+            origin.location = target.base_url + "/steal"
             with self.assertRaises(b2_probe.TransportError):
-                self._edge(server.base_url).call("GET", "/v1/chat/completions")
-            self.assertEqual(server.requests, 1)
+                self._edge(origin.base_url).call(
+                    "GET", "/v1/chat/completions", headers={"Authorization": "Bearer secret"}
+                )
+            self.assertEqual(origin.requests, 1)
+            self.assertEqual(target.requests, 0)
 
     def test_memory_client_refuses_a_same_origin_redirect_without_a_follow_up(self):
         with RedirectServer() as server:
@@ -66,12 +72,16 @@ class RedirectTests(unittest.TestCase):
             self.assertEqual(server.requests, 1)
 
     def test_memory_client_refuses_a_cross_origin_redirect_without_a_follow_up(self):
-        with RedirectServer() as server:
-            server.location = "http://evil.example/v1/memories/next"
-            envelope = self._memory_envelope(server)
+        # Same weakness the edge case had: an unresolvable target fails to
+        # resolve for a follower too. A live second origin makes the follow
+        # observable as a request (and a re-sent bearer header) at the target.
+        with RedirectServer() as origin, RecordingServer() as target:
+            origin.location = target.base_url + "/v1/memories/next"
+            envelope = self._memory_envelope(origin)
             self.assertEqual(envelope["status"], 0)
             self.assertEqual(envelope["error"]["kind"], "transport")
-            self.assertEqual(server.requests, 1)
+            self.assertEqual(origin.requests, 1)
+            self.assertEqual(target.requests, 0)
 
 
 class _Body:

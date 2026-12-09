@@ -463,7 +463,12 @@ store and clear an installation it never looked at. `v1 engine` resolves that st
 the memory adapter use, and it ignores `IBEX_CONTAINER_CLI`: that variable is a test-only override the platform scripts
 read when invoked directly, so an export cannot make the preflight inspect a store the profile never runs in.
 
+The block between the `c2b-preflight:start` and `c2b-preflight:end` comments below is not documentation prose: a test
+extracts exactly those lines and executes them with a stub engine, so a change that makes the preflight fail open turns
+`infra/scripts/test-c2b-preflight.sh` red. Keep the markers where they are.
+
 ```bash
+# c2b-preflight:start (extracted verbatim by infra/scripts/test-c2b-preflight.sh)
 set -euo pipefail
 
 # 1. Designate the separate checkout and the run's identities. Both must be set
@@ -602,6 +607,7 @@ if (( net_state_rc == 0 )); then
   fi
 fi
 make v1-up
+# c2b-preflight:end (everything above this line is what the test executes)
 
 # 3. Capture org A's credential and identity. `v1-bootstrap-pat` reads only the
 #    private bootstrap directory; redirect it straight into a 0600 file so the
