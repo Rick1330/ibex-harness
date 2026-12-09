@@ -102,6 +102,12 @@ jobs:
       - name: C2B probe memory-adapter guard
         run: bash infra/scripts/test-b2-probe-adapter.sh
 
+      # The documented deployment preflight must refuse a shared network and a
+      # failed inspect before the start; this extracts that block and runs it
+      # against stub engine and make shims so a fail-open edit turns it red.
+      - name: C2B deployment-preflight guard
+        run: bash infra/scripts/test-c2b-preflight.sh
+
       - name: PR tracking guard regression tests
         run: bash .github/scripts/test-check-pr-tracking.sh
 
