@@ -36,7 +36,6 @@ async def _insert_org(
     slug: str,
 ) -> None:
     async with factory() as admin, admin.begin():
-        await admin.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         await admin.execute(
             text(
                 "INSERT INTO ibex_core.organizations (id, name, slug) "
@@ -48,7 +47,6 @@ async def _insert_org(
 
 async def _delete_orgs(factory: async_sessionmaker[AsyncSession], *org_ids: UUID) -> None:
     async with factory() as admin, admin.begin():
-        await admin.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         for org_id in org_ids:
             await admin.execute(text(_ORG_DELETE), {"id": str(org_id)})
 
