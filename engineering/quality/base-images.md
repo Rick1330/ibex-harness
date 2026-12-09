@@ -10,7 +10,9 @@ file describes what actually ships and the disagreement is a defect to fix, not 
 
 Every runtime stage that installs Debian or Alpine packages now runs an upgrade of the
 packages the base already carries (`apt-get upgrade --no-install-recommends` /
-`apk upgrade --no-cache`). It installs nothing new and adds no repository.
+`apk upgrade --no-cache`). It installs nothing new and adds no repository. The one Debian
+image that does **not** is `infra/compose/v1-single-node/postgres`, whose gap is recorded
+under "What a build inherits".
 
 This supersedes the earlier note that a digest refresh alone carries the fixes. On
 2026-12-01 the newest published `python:3.12-slim-bookworm` and `node:22-bookworm-slim`
@@ -22,9 +24,75 @@ nothing; the build-time upgrade moved both, and a scan of the rebuilt image with
 Consequence: the image scan no longer measures how fresh the digest is. It measures the
 package set, and a base refresh is still required for kernel-level or toolchain changes.
 
+### The upgrade layer goes stale in the build cache
+
+That upgrade has a cache key made of its parent layers and its own instruction text. Debian
+publishing a new point release changes neither, so `cache-from: type=gha,scope=<service>` in
+`docker-publish.yml` restores the layer from cache and it never runs again. The image then
+keeps whatever package revisions were current when the layer was first built — the scan
+measures the cache, not the archive.
+
+Observed on 2026-12-09. All seven Debian service images failed the blocking scan with ten
+HIGH findings, from exactly two advisories:
+
+| CVE | Package | Installed (cached layer) | Fixed (archive) |
+|---|---|---|---|
+| CVE-2026-53613 | `bsdutils`, `util-linux` | `1:2.38.1-5+deb12u3` | `1:2.38.1-5+deb12u4` |
+| CVE-2026-136270 | `libc6`, `libc-bin` | `2.36-9+deb12u14` | `2.36-9+deb12u15` |
+
+Rebuilding the same commit with the upgrade layer actually re-executed resolved both from the
+archive the image already trusts (`apt-get update` with default signature verification,
+`--no-install-recommends`, no new repository) and scanned clean. Nothing else changed: the
+`python-pkg` and `node-pkg` counts were zero before and after, and the interpreter versions
+were unchanged (`Python 3.12.16` in `api`, `context`, `embedder`, `memory`, `worker`;
+`Python 3.13.18` in `mcp-memory`, which is a different base digest; `Node v22.23.4` in
+`console`).
+
+### Scheduled cache refresh
+
+`.github/workflows/image-security-refresh.yml` is the invalidation. Weekly (Monday 05:30 UTC)
+and on demand (`workflow_dispatch`), for the seven published Debian service images only, it:
+
+1. rebuilds the image **once per published architecture** (`linux/amd64` and `linux/arm64`) with
+   `no-cache-filters: runtime`, so the `runtime` stage — the one that carries the upgrade — is
+   built without cache while `uv`, `stubs`, `deps` and `build` keep theirs;
+2. scans each architecture's archive separately with this file's policy (`--severity
+   CRITICAL,HIGH --ignore-unfixed --exit-code 1`) and prints the Debian version and the five
+   upgraded package versions from each built image;
+3. writes the new layers back to the same GHA cache scope (`scope=<service>`) that
+   `docker-publish.yml` reads and writes.
+
+Both architectures are covered because `docker-publish.yml` publishes
+`linux/amd64,linux/arm64` while its blocking `scan-image-*` jobs scan only the amd64 archive; an
+amd64-only refresh would leave arm64 refreshed by nothing and scanned by nothing. Two limits are
+recorded rather than smoothed over: the two platform exports share one scope and the second
+replaces the first's cache index, so amd64 is built last and stays warm while arm64 rebuilds from
+the archive on the next publish; and the concurrency group serialises this workflow against
+itself only, so an overlap with a publish run is possible — the worst case is a cache miss and a
+rebuild, never a stale result.
+
+Normal PR and publish builds keep full cache reuse; the weekly run is the only thing that
+forces the Debian resolution to happen again. A scan failure or an unreachable vulnerability
+database fails the job — a database download error is never reported as a clean image. The first
+run also builds the arm64 stages under QEMU, so it is the slowest one.
+
+Verification status: on 2026-12-09 the seven images were rebuilt cold and scanned clean for
+**amd64 only** (`Debian 12.15`, `libc6`/`libc-bin 2.36-9+deb12u15`, `bsdutils`/`util-linux`
+`1:2.38.1-5+deb12u4`, `libmount1 2.38.1-5+deb12u4`). No arm64 result is claimed here until the
+workflow itself produces one.
+
+The refresh does **not** publish. A refreshed image reaches GHCR through the normal publish
+path: the next push to `main`, or `gh workflow run docker-publish.yml -f image_tag=latest`.
+Whether a scheduled refresh should publish by itself is a release policy decision and is not
+taken here.
+
+Consequence for local verification: a plain `docker build` after a security refresh may still
+report the old package versions, because it reuses the same cached layer. Verify a security
+fix with `--no-cache-filter runtime` (or a cold cache), never with the cached build.
+
 ## Scope and provenance
 
-- **13 Dockerfiles, 33 `FROM` lines, 8 distinct images**, counted from the tree with the command in
+- **13 Dockerfiles, 33 `FROM` lines, 9 distinct images**, counted from the tree with the command in
   [Regenerating](#regenerating).
 - The Dockerfiles reference images by digest only (`python@sha256:…`), so the **tag** column cannot be read from the
   Dockerfile. It is the digest's `org.opencontainers.image.version` annotation in the registry, which is how the
@@ -107,7 +175,7 @@ does not pin what a package manager installs on top.
 | `infra/migrations` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
 | `services/api` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 | `services/auth` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
-| `services/console` | **none** | — | `corepack prepare pnpm@9.15.9`; `pnpm install --frozen-lockfile` from `pnpm-lock.yaml` | npm registry (pnpm tarball, dependency tarballs) |
+| `services/console` | `apt-get` (runtime) | none — upgrade only | `corepack prepare pnpm@9.15.9`; `pnpm install --frozen-lockfile` from `pnpm-lock.yaml` | Debian; npm registry (pnpm tarball, dependency tarballs) |
 | `services/context` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` (stubs, deps) | Debian; PyPI (lockfile-pinned) |
 | `services/embedder` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 | `services/mcp-memory` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
@@ -117,21 +185,43 @@ does not pin what a package manager installs on top.
 | `services/relay` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
 | `services/worker` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 
-Twelve of the thirteen Dockerfiles run an OS package manager. `services/console` runs none: its stages enable
-`corepack`, install `pnpm@9.15.9`, run a frozen install from `pnpm-lock.yaml`, and delete npm, npx and corepack from the
-runtime stage. Its drift surface is the npm registry, not an apt or apk index.
+All thirteen Dockerfiles run an OS package manager. `services/console` runs `apt-get` only to
+upgrade what the base already carries — it names no package to install — and separately enables
+`corepack`, installs `pnpm@9.15.9`, runs a frozen install from `pnpm-lock.yaml`, and deletes npm,
+npx and corepack from the runtime stage. Its extra drift surface is the npm registry.
 
-**Debian — eight images: `postgres` plus the seven `apt-get` services.** None of them upgrades packages during the
-build. Seven run `apt-get update` only to resolve one exact pin, `libpcre2-8-0=10.42-1+deb12u2`. Security fixes in those
-images therefore come from the base digest, and the way to take more is to refresh the digest — not to add an upgrade
-step, which resolves against a mutable package index and makes the same commit rebuild differently.
+**Debian — nine images: `postgres` plus eight `apt-get` services, seven of which publish.** All
+eight services run `apt-get update && apt-get upgrade -y --no-install-recommends` in the runtime
+stage. Seven of them then install one exact pin, `libpcre2-8-0=10.42-1+deb12u2`:
 
-An exact version pin still resolves only while the index still publishes that version, and that dependency the upgrade
-removal does **not** remove. Bookworm carries `10.42-1+deb12u2` today (verified 2026-11-17), so the pin resolves and the
-base already satisfies it. When a security revision supersedes it, the pin has to move in the same change as the base
-refresh, or `apt-get install` fails with "Version … was not found" instead of silently drifting.
+- upgrade **and** the exact pin: `api`, `context`, `embedder`, `mcp-memory`, `mcp-operator`,
+  `memory`, `worker`
+- upgrade only, no named package: `console`
 
-`infra/compose/v1-single-node/postgres` is the eighth Debian image and the only one that resolves against a **second**
+`services/mcp-operator` is the one that carries the pin without being published
+(`docker-publish.yml` records why), so no job scans it and the refresh below does not cover it.
+The refresh set is therefore the seven published images, not the seven files that carry the pin.
+
+The upgrade is how security revisions enter the published images: it installs nothing new, adds no
+repository, and resolves against the mutable `bookworm-security` index — which is why the cache
+invalidation described above exists. An attempt on 2026-12-09 to replace it with exact pins for the
+two affected packages was withdrawn: the pin layer sat *before* the upgrade, so it was shadowed by
+it and could only ever be redundant or, once Debian supersedes those point releases, a build
+breaker in every file that carried it.
+
+`infra/compose/v1-single-node/postgres` is the exception among the Debian images: it runs no
+upgrade and pins only `pgbackrest`. As of 2026-12-09 it still ships `libc6 2.36-9+deb12u14` and
+`util-linux 1:2.38.1-5+deb12u3` from `pgvector/pgvector:0.8.6-pg16`, i.e. both advisories above,
+and no job in `docker-publish.yml` scans it. That is a recorded follow-up gap with its own base
+and its own gate, not part of the seven-image refresh.
+
+`libpcre2-8-0=10.42-1+deb12u2` resolves only while the index still publishes that version.
+Bookworm carries it today (verified 2026-11-17), and Bookworm still carries it on 2026-12-09.
+Because the upgrade runs first, a superseded pin fails the build with
+`Version '10.42-1+deb12u2' for 'libpcre2-8-0' was not found` rather than silently drifting, so
+the pin has to move whenever the archive does.
+
+`infra/compose/v1-single-node/postgres` is one of the nine Debian images and the only one that resolves against a **second**
 index. It pins `pgbackrest=2.60.0-1.pgdg12+1`, a PGDG build that does not exist in Debian. The upstream `postgres`
 image writes `/etc/apt/sources.list.d/pgdg.list`
 (`deb … http://apt.postgresql.org/pub/repos/apt bookworm-pgdg main 16`), so this image's `apt-get update` reads
@@ -203,9 +293,13 @@ installs `libcrypto3`/`libssl3` at `3.5.7-r0`.
    Trivy prints findings and exits 0, so this step cannot fail:
 
    ```bash
-   docker build -t ibex-api:local -f services/api/Dockerfile .
+   docker build --no-cache-filter runtime -t ibex-api:local -f services/api/Dockerfile .
    trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 ibex-api:local
    ```
+
+   `--no-cache-filter runtime` is what makes this a measurement of the archive rather than of the
+   cached upgrade layer (see "Scheduled cache refresh"). Drop it only when the question is "what
+   does a normal build produce".
 
    `--ignore-unfixed` stays on both sides: a finding with no fixed version is not something this step can act on.
 4. Update the tables here in the same change, including the pin date, and the package-inventory row if a pin moved.
@@ -217,9 +311,9 @@ installs `libcrypto3`/`libssl3` at `3.5.7-r0`.
 # Every FROM, with the stage alias (33 lines today)
 grep -rn '^\s*FROM ' --include='Dockerfile*' .
 
-# The package-manager table: one line per Dockerfile. A file with no package manager
-# in the second column runs none (today: services/console); every other column is read
-# from the Dockerfile by hand from this output plus the pins below.
+# The package-manager table: one line per Dockerfile. The second column is this output;
+# every other column is read from the Dockerfile by hand plus the pins below.
+# Every file prints at least one manager today; services/console prints apt-get only.
 find . -name 'Dockerfile*' -not -path './node_modules/*' -print0 |
   sort -z |
   while IFS= read -r -d '' f; do
@@ -244,7 +338,8 @@ git log -1 --format=%ad --date=short origin/main -S'sha256:<digest>' -- <path>
 
 ## Reproducibility status
 
-Recording these pins and removing the in-build upgrade are **necessary but not sufficient** for the row's acceptance
+Recording these pins, and re-resolving the mutable indexes on a schedule (the build-time upgrade
+plus `image-security-refresh.yml`), is **necessary but not sufficient** for the row's acceptance
 test ("two builds of the same commit produce the same digest"). It remains **unmet**: two builds of the same commit
 still differ, because the image config carries a `created` timestamp and each layer records file mtimes from the build
 clock. The pins make the *inputs* reviewable; they do not make the *output* stable.
