@@ -107,3 +107,80 @@ class RedirectServer:
                     b"Content-Length: 0\r\n"
                     b"Connection: close\r\n\r\n"
                 )
+
+
+class RecordingServer:
+    """A loopback server that answers every request with a 200 and records it.
+
+    A cross-origin redirect test needs a second, live origin. Pointing the
+    ``Location`` at an unresolvable host makes a client that *followed* the
+    redirect fail for exactly the reason a client that refused it does, so the
+    assertion cannot tell the two apart. This server answers instead of failing,
+    and records the request line and headers, so a follow is observable: the
+    request count rises and the credential the client re-sent is visible.
+    """
+
+    body = b'{"ok": true}'
+
+    def __init__(self) -> None:
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.listen(4)
+        # The same short accept timeout RedirectServer uses: closing a listening
+        # socket does not reliably wake a blocked accept.
+        self._socket.settimeout(0.2)
+        self.base_url = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
+        self.requests = 0
+        self.paths: list[str] = []
+        self.headers: list[dict[str, str]] = []
+        self._stopped = False
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self) -> "RecordingServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        self._stopped = True
+        self._thread.join(timeout=5)
+        self._socket.close()
+        return False
+
+    def saw_header(self, name: str) -> bool:
+        """Whether any recorded request carried ``name`` (case-insensitive)."""
+        return any(name.lower() in recorded for recorded in self.headers)
+
+    def _serve(self) -> None:
+        while not self._stopped:
+            try:
+                connection, _ = self._socket.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            with connection:
+                raw = b""
+                while b"\r\n\r\n" not in raw:
+                    chunk = connection.recv(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+                if not raw:
+                    continue
+                head = raw.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+                lines = head.split("\r\n")
+                request_line = lines[0].split(" ")
+                self.requests += 1
+                self.paths.append(request_line[1] if len(request_line) > 1 else "")
+                recorded: dict[str, str] = {}
+                for line in lines[1:]:
+                    name, _, value = line.partition(":")
+                    recorded[name.strip().lower()] = value.strip()
+                self.headers.append(recorded)
+                connection.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: " + str(len(self.body)).encode("ascii") + b"\r\n"
+                    b"Connection: close\r\n\r\n" + self.body
+                )
