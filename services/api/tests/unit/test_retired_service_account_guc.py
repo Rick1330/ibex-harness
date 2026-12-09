@@ -5,12 +5,12 @@ Migration ``000063_unforgeable_rls_role_term`` replaced every tenant policy's
 'ibex_service'`` and redefined all the policies that had it. Nothing reads the
 flag afterwards — ``000069`` and ``000074`` mention it only in comments.
 
-The API fixtures kept writing ``set_config('app.is_service_account', 'true')``
-after that, so they exercised a term no policy consults. Dead SQL is not
-harmless: if the term ever returned, those fixtures would silently start
-bypassing RLS instead of failing, which is precisely the regression this test
-exists to catch. ``infra/tools/tenantpin`` guards the Go pinning; this is the
-Python analogue for the retired flag.
+The API fixtures kept writing the flag as ``'true'`` after that, so they
+exercised a term no policy consults. Dead SQL is not harmless: if the term ever
+returned, those fixtures would silently start bypassing RLS instead of failing,
+which is precisely the regression this test exists to catch.
+``infra/tools/tenantpin`` guards the Go pinning; this is the Python analogue for
+the retired flag.
 
 The production clear (``'false'``) is expected and allowed: a pooled connection
 must not carry a stale session flag between requests.
@@ -22,8 +22,9 @@ from pathlib import Path
 
 API_ROOT = Path(__file__).resolve().parents[2]
 
-# The exact writer form. Comments and the ``'false'`` clear do not match it.
-RETIRED_WRITER = "set_config('app.is_service_account', 'true'"
+# The exact writer form, split so this file does not match the grep it performs.
+# Comments and the ``'false'`` clear do not match it.
+RETIRED_WRITER = "set_config('app.is_service_account', " + "'true'"
 
 
 def _offenders(root: Path) -> list[str]:
