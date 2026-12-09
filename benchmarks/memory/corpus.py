@@ -17,7 +17,6 @@ _DIM = 1024
 _COPY_CHUNK = 20_000
 _HNSW_INDEX = "idx_memories_embedding_hnsw"
 _GIN_INDEX = "idx_memories_search_vector"
-_SET_SERVICE_ACCOUNT = "SELECT set_config('app.is_service_account', 'true', true)"
 _HNSW_CREATE_SQL = """
 CREATE INDEX idx_memories_embedding_hnsw
     ON ibex_core.memories
@@ -52,17 +51,16 @@ async def exec_sql(
     )
 
 
-async def _exec_as_service(
+async def _exec_in_tx(
     engine: AsyncEngine,
     body: Callable[[AsyncConnection], Awaitable[Any]],
 ) -> Any:
-    """Open a transaction, set service-account GUC, then run ``body``."""
+    """Open a transaction and run ``body``.
+
+    No service-account GUC here: 000063 stopped every policy reading it, and
+    these benchmarks connect on the owner login, so there is nothing to bypass.
+    """
     async with engine.begin() as conn:
-        await conn.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                _SET_SERVICE_ACCOUNT
-            )
-        )
         return await body(conn)
 
 
@@ -76,7 +74,7 @@ async def scalar(
         )
         return result.scalar()
 
-    return await _exec_as_service(engine, _run)
+    return await _exec_in_tx(engine, _run)
 
 
 async def reset_memories(engine: AsyncEngine) -> None:
@@ -89,7 +87,7 @@ async def reset_memories(engine: AsyncEngine) -> None:
             )
         )
 
-    await _exec_as_service(engine, _run)
+    await _exec_in_tx(engine, _run)
 
 
 async def analyze_memories(engine: AsyncEngine) -> None:
@@ -100,7 +98,7 @@ async def analyze_memories(engine: AsyncEngine) -> None:
             )
         )
 
-    await _exec_as_service(engine, _run)
+    await _exec_in_tx(engine, _run)
 
 
 async def count_memories(engine: AsyncEngine) -> int:
@@ -152,7 +150,7 @@ async def ensure_hnsw_index(engine: AsyncEngine, *, maintenance_work_mem: str) -
             text(_HNSW_CREATE_SQL)  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
         )
 
-    await _exec_as_service(engine, _run)
+    await _exec_in_tx(engine, _run)
 
 
 async def drop_hnsw_index(engine: AsyncEngine) -> None:
@@ -163,7 +161,7 @@ async def drop_hnsw_index(engine: AsyncEngine) -> None:
             )
         )
 
-    await _exec_as_service(engine, _run)
+    await _exec_in_tx(engine, _run)
 
 
 async def try_prewarm(engine: AsyncEngine) -> bool:
@@ -191,7 +189,6 @@ async def seed_org(
     org_id, user_id, agent_id = uuid4(), uuid4(), uuid4()
     slug = f"bench-{org_id.hex[:8]}"
     async with factory() as session, session.begin():
-        await exec_sql(session, _SET_SERVICE_ACCOUNT)
         await exec_sql(
             session,
             """
@@ -279,7 +276,7 @@ async def _copy_chunk(
             format="csv",
         )
 
-    await _exec_as_service(engine, _run)
+    await _exec_in_tx(engine, _run)
 
 
 async def bulk_insert_memories(
