@@ -185,6 +185,26 @@ def check_secrets(render: dict, args, problems: list[str]) -> None:
     secrets = mapping(render.get("secrets"))
     for name in PROFILE_FILE_NAMES:
         check_secret(name, secrets.get(name), args, problems)
+    for name in secrets:
+        if name not in PROFILE_FILE_NAMES:
+            problems.append(f"secret '{name}' is not part of the profile")
+
+
+def check_configs(render: dict, args, problems: list[str]) -> None:
+    """Every top-level config must come from inside the run.
+
+    The shipped profile declares none. Without a base diff an added config would
+    otherwise mount an arbitrary host file once the stack starts.
+    """
+    for name, config in mapping(render.get("configs")).items():
+        if config.get("external"):
+            problems.append(f"config '{name}' is external; the run must supply its own")
+            continue
+        source = config.get("file") or ""
+        # An empty source must not be resolved: realpath("") is the working
+        # directory, which would make the answer depend on where teardown ran.
+        if not source or not is_absolute(source) or not under(source, args.run_root):
+            problems.append(f"config '{name}' is sourced outside the run directory")
 
 
 def check_volumes(render: dict, project: str, problems: list[str]) -> None:
@@ -253,11 +273,19 @@ FORBIDDEN_BIND_LABELS = (
     "the repository secrets directory",
     "the profile bootstrap directory",
     "the repository pgBackRest directory",
+    "the profile .env file",
+    "the profile TLS certificate directory",
 )
 
 
 def forbidden_bind_roots(args) -> tuple:
-    return (args.repo_secrets_dir, args.repo_bootstrap_dir, args.repo_pgbackrest_dir)
+    return (
+        args.repo_secrets_dir,
+        args.repo_bootstrap_dir,
+        args.repo_pgbackrest_dir,
+        args.repo_env_file,
+        args.repo_certs_dir,
+    )
 
 
 def note_forbidden_bind(mount: tuple, roots: tuple, problems: list[str]) -> None:
@@ -314,11 +342,34 @@ def check_caddy_bind(targets: dict, args, problems: list[str]) -> None:
         )
 
 
+def check_unexpected_binds(render: dict, args, problems: list[str]) -> None:
+    """Every bind must stay inside the run or be the profile's own config.
+
+    Identity checks alone cannot tell an added mount from the shipped ones; this
+    rule refuses a bind to anywhere else (a home directory, /etc, a host socket)
+    even when the overlay was mutated without changing a name.
+    """
+    caddyfile = os.path.realpath(args.repo_caddyfile)
+    for service_name, volume in bind_mounts(render):
+        source = volume.get("source") or ""
+        if not source or not is_absolute(source):
+            problems.append(f"service '{service_name}' binds no absolute source")
+            continue
+        if under(source, args.run_root):
+            continue
+        if os.path.realpath(source) == caddyfile:
+            continue
+        problems.append(
+            f"service '{service_name}' binds a path outside the run directory and the committed Caddyfile: {source}"
+        )
+
+
 def check_binds(render: dict, args, problems: list[str]) -> None:
     targets = collect_bind_targets(render, args, problems)
     for index, expected in enumerate(material_bind_dirs(args)):
         check_material_bind(targets, index, expected, problems)
     check_caddy_bind(targets, args, problems)
+    check_unexpected_binds(render, args, problems)
 
 
 def service_names(render: dict) -> set:
@@ -448,6 +499,9 @@ def derive_paths(args) -> None:
     args.repo_secrets_dir = os.path.join(profile_dir, "secrets")
     args.repo_bootstrap_dir = os.path.join(profile_dir, "bootstrap")
     args.repo_pgbackrest_dir = os.path.join(args.repo_root, "infra", "backup", "pgbackrest")
+    args.repo_env_file = os.path.join(profile_dir, ".env")
+    args.repo_caddyfile = os.path.join(profile_dir, "edge", "Caddyfile")
+    args.repo_certs_dir = os.path.join(profile_dir, "certs")
 
 
 def check_identity(render: dict, args, problems: list[str]) -> None:
@@ -482,6 +536,7 @@ def main(argv: list[str]) -> int:
     check_volumes(render, args.project, problems)
     check_services(render, problems)
     check_binds(render, args, problems)
+    check_configs(render, args, problems)
     if base is not None:
         check_against_base(base, render, args, problems)
 

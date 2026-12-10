@@ -14,18 +14,22 @@
 #   deletes the operator's volumes.
 #
 #   This script therefore owns every Compose invocation. One run id selects one
-#   project name (`ibex-w85-<run-id>`), one network name
-#   (`ibex-w85-<run-id>-internal`) and one directory under a temp base. A
+#   project name (`ibex-w85-<run-id>-<base-key>`), one network name
+#   (`<project>-internal`) and one directory under a temp base. A
 #   generated overlay displaces the network name, the ten file secrets, the
 #   bootstrap credential directory and the pgBackRest configuration directory;
-#   every one of those would otherwise be the operator's own. A run id must be
-#   unique across concurrent runs: the names derive from it alone, not from the
-#   base directory.
+#   every one of those would otherwise be the operator's own. The project and
+#   network names carry a key over the run base and the effective uid, so the
+#   same run id under another base is a different project and cannot be named
+#   from here.
 #
 # What each mode may do
 #
 #   --render-only (default)  generate the run's material and prove the render is
-#                            isolated. It creates only directories inside its own
+#                            isolated. A new run must name its edge port: there
+#                            is no default, because a fixed one collides across
+#                            concurrent runs. It writes only inside the run
+#                            directory and the per-user port registry. It creates only directories inside its own
 #                            run directory; it never creates a container, network
 #                            or volume, and never deletes one. A failed run is
 #                            removed rather than left holding generated keys.
@@ -66,18 +70,39 @@
 #   dev-tool.sh uses applies: docker when its Compose plugin and daemon are
 #   reachable, else podman compose, else a clear failure.
 #
+# Identity and isolation
+#
+#   The project and network names carry a key derived from the run id, the
+#   canonical run base and the effective uid. Two bases that choose the same run
+#   id derive different names, so a teardown driven from one base cannot address
+#   resources created under another. The marker records those names, the edge
+#   port and a digest of the container engine and its connection variables, so a
+#   run cannot be re-rendered or removed through a different engine or daemon.
+#   Neither the key nor the digest is printed as a value: only the engine family
+#   is named in a refusal.
+#
+# Edge port
+#
+#   A new run must choose its edge port (--edge-port or IBEX_W85_EDGE_PORT).
+#   The port is reserved with an exclusive claim in a per-user registry
+#   (W85_PORT_DIR, default ${XDG_RUNTIME_DIR:-$HOME/.cache}/ibex-w85-ports), so
+#   two runs cannot hold one port even across different run bases. A claim is
+#   taken under a mutex, refused when the port is already bound on the host, and
+#   released on teardown. The generated CORS origin is derived from it.
+#
 # Usage:
 #   infra/scripts/w85-tenancy-profile.sh [--render-only] [--run-id ID]
-#                                        [--run-base DIR] [--edge-port PORT]
+#                                        [--run-base DIR] --edge-port PORT
 #   infra/scripts/w85-tenancy-profile.sh --teardown RUN_ID
 #   infra/scripts/w85-tenancy-profile.sh --up            (refused: not implemented)
 #
 # Environment:
 #   IBEX_W85_RUN_BASE     parent of the run directory (default: ${TMPDIR:-/tmp})
-#   IBEX_W85_EDGE_PORT    edge HTTPS port written into the run's .env
-#                         (default: 18443; must be >= 1024 for a rootless engine)
+#   IBEX_W85_EDGE_PORT    edge HTTPS port for a new run (required; 1024..65535)
 #   IBEX_W85_COMPOSE_CLI  Compose front-end override (one command line)
 #   IBEX_RUNTIME          docker | podman | auto (as in dev-tool.sh)
+#   W85_PORT_DIR          per-user port registry (default
+#                         ${XDG_RUNTIME_DIR:-$HOME/.cache}/ibex-w85-ports)
 set -euo pipefail
 # Every file this script creates holds run material, and the teardown path also
 # writes a render that carries credential values. The umask is process-wide so
@@ -112,6 +137,25 @@ SECRET_KEYS=(
   policy_private.pem
   policy_public_keys.json
   redis.conf
+)
+
+# Variables that select *which* container engine and daemon a call reaches. A
+# run records a digest of the ones that are set, so a start on one daemon and a
+# teardown on another is refused. The values themselves are never printed.
+# The per-user port registry. It lives outside any run base so two bases cannot
+# hold one host port, and outside a world-writable directory so another user
+# cannot squat a claim.
+PORT_DIR="${W85_PORT_DIR:-}"
+
+ENGINE_CONNECTION_VARS=(
+  CONTAINER_CONNECTION
+  CONTAINER_HOST
+  DOCKER_CERT_PATH
+  DOCKER_CONFIG
+  DOCKER_CONTEXT
+  DOCKER_HOST
+  DOCKER_TLS_VERIFY
+  PODMAN_CONNECTION
 )
 
 # Every variable infra/compose/v1-single-node/compose.yml interpolates. The test
@@ -193,6 +237,11 @@ EDGE_PORT_EXPLICIT=0
 if [[ -n "${IBEX_W85_EDGE_PORT:-}" ]]; then
   EDGE_PORT_EXPLICIT=1
 fi
+RUN_KEY=""
+ENGINE_KIND=""
+ENGINE_SHA256=""
+PORT_LOCK=""
+PORT_LOCK_HELD=0
 CREATED_HERE=0
 RENDER_OK=0
 COMPOSE_ENV_ARGS=()
@@ -303,6 +352,12 @@ resolve_edge_port() {
   if [[ -f "$MARKER" || -f "$ENV_FILE" ]]; then
     dief "cannot determine the edge port recorded for %q; refusing to invent one" "$RUN_ROOT"
   fi
+  # Teardown has nothing to derive from here; its caller refuses a directory it
+  # did not create before any port matters.
+  [[ "$ACTION" == "render" ]] || return 0
+  # A fixed default collides across concurrent runs, so a new run must choose.
+  ((EDGE_PORT_EXPLICIT)) ||
+    die "a new run requires --edge-port PORT (or IBEX_W85_EDGE_PORT); there is no default"
   validate_edge_port
 }
 
@@ -363,6 +418,77 @@ resolve_compose_cli() {
   esac
 }
 
+# engine_context prints the front-end's selected connection profile. It reads
+# configuration only, never contacts a daemon, and its value is hashed rather
+# than printed.
+engine_context() {
+  local kind="$1"
+  case "$kind" in
+    # The endpoint, not the context name: a context can be re-pointed at another
+    # daemon without its name changing.
+    docker) timeout 5 docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true ;;
+    # Only the selected connection: an unrelated saved connection must not make
+    # every existing run un-teardownable.
+    podman)
+      timeout 5 podman system connection list --format '{{.Name}} {{.URI}} {{.Default}}' 2>/dev/null |
+        awk '$3 == "true" { print $1 " " $2; exit }' || true
+      ;;
+    *) : ;;
+  esac
+}
+
+# engine_identity fingerprints the engine this invocation would reach: the
+# resolved executable, the front-end words, and every connection variable that
+# is set. The digest is recorded in the run marker; no value is printed.
+engine_identity() {
+  local cli_path kind digest var
+  cli_path="$(command -v -- "${COMPOSE_CLI[0]}" 2>/dev/null || printf '%s' "${COMPOSE_CLI[0]}")"
+  case "${COMPOSE_CLI[0]}" in
+    docker) kind="docker" ;;
+    podman) kind="podman" ;;
+    *) kind="custom" ;;
+  esac
+  digest="$(
+    {
+      printf 'cli=%s\n' "$cli_path"
+      printf 'args=%s\n' "${COMPOSE_CLI[*]}"
+      for var in "${ENGINE_CONNECTION_VARS[@]}"; do
+        if [[ -v "$var" ]]; then
+          printf '%s=%s\n' "$var" "${!var}"
+        fi
+      done
+      # A CLI can select another daemon without any variable changing (docker
+      # context, podman connections), so the selected context is hashed too.
+      printf 'context=%s\n' "$(engine_context "$kind")"
+    } | sort | sha256sum | cut -d' ' -f1
+  )"
+  ENGINE_KIND="$kind"
+  ENGINE_SHA256="$digest"
+}
+
+# legacy_run_refusal explains a directory written by an earlier build, before
+# the run was bound to its base, engine and port record. Such a run owns no
+# containers or volumes because --up was never implemented, so the directory is
+# the only thing left to remove.
+legacy_run_refusal() {
+  dief "refusing: %q was created by an earlier build of this harness (before the run was bound to its base, engine and port record); it owns no containers or volumes, so remove its directory to discard it" "$RUN_ROOT"
+}
+
+# assert_engine_matches refuses a re-render or teardown that would reach a
+# different engine or daemon than the run recorded.
+assert_engine_matches() {
+  [[ -f "$MARKER" ]] || return 0
+  local recorded_kind recorded_sha
+  recorded_kind="$(marker_value "$MARKER" engine_kind)"
+  recorded_sha="$(marker_value "$MARKER" engine_sha256)"
+  if [[ -z "$recorded_sha" || -z "$recorded_kind" ]]; then
+    legacy_run_refusal
+  fi
+  if [[ "$recorded_kind" != "$ENGINE_KIND" || "$recorded_sha" != "$ENGINE_SHA256" ]]; then
+    dief "refusing: this run was created with the %q engine and a different connection; re-create the run or use the same engine and connection" "$recorded_kind"
+  fi
+}
+
 # compose_env_args builds the `env` prefix shared by every Compose call: the
 # Compose selection variables, then every interpolated name except the ones the
 # run pins. Built once so no call site can forget one.
@@ -381,6 +507,14 @@ build_compose_env_args() {
 
 # --- run selection ---------------------------------------------------------
 
+# run_key binds a run to its base and its owner. Two bases that choose the same
+# run id derive different project and network names, so resources created under
+# one base cannot be named by a teardown driven from another.
+run_key() {
+  local base="$1" id="$2"
+  printf '%s\n%s\n%s\n' "$base" "$EUID" "$id" | sha256sum | cut -c1-10
+}
+
 # select_run derives every name from one validated run id and refuses a derived
 # name that collides with the shipped profile. It sets PROJECT, NETWORK,
 # RUN_ROOT, ENV_FILE, SECRETS_DIR, CERTS_DIR, PGBACKREST_DIR, BOOTSTRAP_DIR,
@@ -391,8 +525,9 @@ select_run() {
   canonical_run_base
 
   RUN_ID="$run_id"
-  PROJECT="${PROJECT_PREFIX}${run_id}"
-  NETWORK="${PROJECT_PREFIX}${run_id}-internal"
+  RUN_KEY="$(run_key "$RUN_BASE" "$run_id")"
+  PROJECT="${PROJECT_PREFIX}${run_id}-${RUN_KEY}"
+  NETWORK="${PROJECT}-internal"
   RUN_ROOT="$RUN_BASE/${PROJECT_PREFIX}${run_id}"
 
   [[ "$PROJECT" != "$SHIPPED_PROJECT" ]] || die "refusing to run as the shipped project $SHIPPED_PROJECT"
@@ -440,6 +575,164 @@ compose_base() {
     -f "$COMPOSE_FILE" \
     --env-file "$ENV_FILE" \
     "$@"
+}
+
+# --- edge-port reservation -------------------------------------------------
+
+# port_bound succeeds when the edge port cannot be bound on this host. It is a
+# probe, not a reservation: the reservation is the lock file, taken under an
+# atomic link so two launchers cannot both claim the same port.
+port_bound() {
+  python3 - "$EDGE_PORT" <<'PROBE'
+import socket
+import sys
+
+port = int(sys.argv[1])
+probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    probe.bind(("0.0.0.0", port))
+except OSError:
+    sys.exit(0)
+finally:
+    probe.close()
+sys.exit(1)
+PROBE
+}
+
+# claim_port_lock writes a candidate in the run base and links it into place:
+# `ln` fails when the target exists, so the claim is atomic and its content is
+# complete the moment another process can see it.
+claim_port_lock() {
+  local candidate
+  # The candidate must live on the registry's filesystem so the link is atomic.
+  candidate="$(mktemp "$PORT_DIR/.port-$EDGE_PORT.XXXXXX")" || return 1
+  if ! printf 'run_id=%s\nrun_base=%s\n' "$RUN_ID" "$RUN_BASE" >"$candidate"; then
+    rm -f -- "$candidate"
+    return 1
+  fi
+  chmod 0600 -- "$candidate" || {
+    rm -f -- "$candidate"
+    return 1
+  }
+  if ln -- "$candidate" "$PORT_LOCK" 2>/dev/null; then
+    rm -f -- "$candidate"
+    return 0
+  fi
+  rm -f -- "$candidate"
+  return 1
+}
+
+# ensure_port_dir creates the per-user registry with a private mode. It is
+# outside every run base and outside any world-writable directory.
+ensure_port_dir() {
+  local root="" owner mode
+  if [[ -z "$PORT_DIR" ]]; then
+    if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+      root="$XDG_RUNTIME_DIR"
+    elif [[ -n "${HOME:-}" ]]; then
+      root="$HOME/.cache"
+    else
+      printf 'w85-tenancy-profile.sh: neither W85_PORT_DIR, XDG_RUNTIME_DIR nor HOME is set; cannot place the port registry\n' >&2
+      return 1
+    fi
+    PORT_DIR="$root/ibex-w85-ports"
+  fi
+  if [[ ! "$PORT_DIR" == /* ]]; then
+    printf 'w85-tenancy-profile.sh: the port registry must be an absolute path (got %q)\n' "$PORT_DIR" >&2
+    return 1
+  fi
+  if [[ -d "$PORT_DIR" ]]; then
+    # Never tighten or write into a directory this user does not own and that is
+    # not already private: a plausible slip (W85_PORT_DIR=$HOME) must be refused,
+    # not silently chmod-ed.
+    owner="$(stat -c %u -- "$PORT_DIR" 2>/dev/null)" || return 1
+    mode="$(stat -c %a -- "$PORT_DIR" 2>/dev/null)" || return 1
+    if [[ "$owner" != "$EUID" || "$mode" != "700" ]]; then
+      printf 'w85-tenancy-profile.sh: the port registry %s is not a private directory owned by this user (uid %s, mode %s); refusing\n' \
+        "$PORT_DIR" "$owner" "$mode" >&2
+      return 1
+    fi
+    return 0
+  fi
+  mkdir -p -- "$PORT_DIR" || return 1
+  chmod 0700 -- "$PORT_DIR" || return 1
+}
+
+# claim_edge_port reserves the port for this run. A claim naming this run is
+# adopted; a claim naming a live run is refused; a claim whose run directory is
+# gone is stale and is reclaimed once. A port already bound on the host is
+# refused before any claim is written.
+claim_edge_port() {
+  ensure_port_dir || dief "could not prepare the port registry; refusing to claim a port"
+  PORT_LOCK="$PORT_DIR/port-$EDGE_PORT.lock"
+  local attempt=0 owner_id owner_base probe=0
+  # One mutex serialises read, reclaim and claim, so two launchers cannot both
+  # decide a claim is stale and then both install a fresh one.
+  command -v flock >/dev/null 2>&1 ||
+    die "flock (util-linux) is required to serialise edge-port claims; install it or set W85_PORT_DIR on a local filesystem"
+  exec {W85_PORT_FD}>"$PORT_DIR/.mutex"
+  flock -w 10 "$W85_PORT_FD" || dief "could not take the port-allocation mutex in %q" "$PORT_DIR"
+  while ((attempt < 3)); do
+    owner_id=""
+    owner_base=""
+    if [[ -f "$PORT_LOCK" ]]; then
+      owner_id="$(sed -n 's/^run_id=//p' "$PORT_LOCK" | head -n1)"
+      owner_base="$(sed -n 's/^run_base=//p' "$PORT_LOCK" | head -n1)"
+      if [[ "$owner_id" == "$RUN_ID" && "$owner_base" == "$RUN_BASE" ]]; then
+        PORT_LOCK_HELD=1
+        flock -u "$W85_PORT_FD"
+        exec {W85_PORT_FD}>&-
+        return 0
+      fi
+      if [[ -z "$owner_id" || -z "$owner_base" ]]; then
+        dief "edge port %s is reserved by an unreadable claim at %q; remove it once no run owns it" "$EDGE_PORT" "$PORT_LOCK"
+      fi
+      # A claim is live while the run directory it names exists, wherever that
+      # base is. The claim carries the absolute directory, so a claim from
+      # another base is judged on its own terms.
+      if [[ ! -d "$owner_base/${PROJECT_PREFIX}${owner_id}" ]]; then
+        rm -f -- "$PORT_LOCK" ||
+          dief "could not reclaim the stale claim at %q" "$PORT_LOCK"
+        attempt=$((attempt + 1))
+        continue
+      fi
+      dief "edge port %s is reserved by run %q; choose another port or tear that run down" "$EDGE_PORT" "$owner_id"
+    fi
+    if [[ -e "$PORT_LOCK" || -L "$PORT_LOCK" ]]; then
+      dief "edge port %s is reserved by an unreadable claim at %q; remove it once no run owns it" "$EDGE_PORT" "$PORT_LOCK"
+    fi
+    probe=0
+    port_bound || probe=$?
+    case "$probe" in
+      0) dief "edge port %s is already bound on this host; choose another" "$EDGE_PORT" ;;
+      1) : ;;
+      *) dief "could not probe edge port %s on this host; refusing to claim it blindly" "$EDGE_PORT" ;;
+    esac
+    if claim_port_lock; then
+      PORT_LOCK_HELD=1
+      flock -u "$W85_PORT_FD"
+      exec {W85_PORT_FD}>&-
+      return 0
+    fi
+    attempt=$((attempt + 1))
+  done
+  flock -u "$W85_PORT_FD"
+  exec {W85_PORT_FD}>&-
+  dief "could not claim edge port %s after repeated attempts" "$EDGE_PORT"
+}
+
+# release_edge_port drops the claim only when it still names this run, so a run
+# that lost a race cannot release another run's reservation.
+release_edge_port() {
+  [[ -n "$PORT_LOCK" && "$PORT_LOCK_HELD" == 1 ]] || return 0
+  [[ -f "$PORT_LOCK" ]] || return 0
+  local owner_id owner_base
+  owner_id="$(sed -n 's/^run_id=//p' "$PORT_LOCK" | head -n1)"
+  owner_base="$(sed -n 's/^run_base=//p' "$PORT_LOCK" | head -n1)"
+  [[ "$owner_id" == "$RUN_ID" && "$owner_base" == "$RUN_BASE" ]] || return 0
+  rm -f -- "$PORT_LOCK" 2>/dev/null || true
+  PORT_LOCK_HELD=0
 }
 
 # --- material generation ---------------------------------------------------
@@ -508,18 +801,40 @@ make_run_layout() {
   chmod 0700 -- "$RUN_ROOT"
 }
 
+# stage_file writes a file through a securely created temporary in the run
+# directory and installs it with a rename. The temporary is created with mktemp
+# (O_EXCL, mode 0600), so a predictable name cannot be pre-created, and any
+# failure removes it rather than leaking a partial file.
+stage_file() {
+  local dest="$1" body="$2" tmp
+  tmp="$(mktemp "$RUN_ROOT/.stage.XXXXXX")" || dief "could not stage %q" "$dest"
+  if ! "$body" >"$tmp"; then
+    rm -f -- "$tmp"
+    dief "could not write %q; nothing was replaced" "$dest"
+  fi
+  if ! chmod 0600 -- "$tmp"; then
+    rm -f -- "$tmp"
+    dief "could not restrict %q" "$dest"
+  fi
+  if ! mv -f -- "$tmp" "$dest"; then
+    rm -f -- "$tmp"
+    dief "could not install %q" "$dest"
+  fi
+}
+
 write_marker() {
-  local tmp="$MARKER.tmp.$$"
-  {
-    printf 'run_id=%s\n' "$RUN_ID"
-    printf 'project=%s\n' "$PROJECT"
-    printf 'network=%s\n' "$NETWORK"
-    printf 'run_base=%s\n' "$RUN_BASE"
-    printf 'run_root=%s\n' "$RUN_ROOT"
-    printf 'edge_port=%s\n' "$EDGE_PORT"
-  } >"$tmp"
-  chmod 0600 -- "$tmp"
-  mv -f -- "$tmp" "$MARKER"
+  stage_file "$MARKER" write_marker_body
+}
+
+write_marker_body() {
+  printf 'run_id=%s\n' "$RUN_ID"
+  printf 'project=%s\n' "$PROJECT"
+  printf 'network=%s\n' "$NETWORK"
+  printf 'run_base=%s\n' "$RUN_BASE"
+  printf 'run_root=%s\n' "$RUN_ROOT"
+  printf 'edge_port=%s\n' "$EDGE_PORT"
+  printf 'engine_kind=%s\n' "$ENGINE_KIND"
+  printf 'engine_sha256=%s\n' "$ENGINE_SHA256"
 }
 
 generate_material() {
@@ -552,7 +867,10 @@ generate_material() {
 # staged and renamed so an interrupted run cannot leave a partial overlay that
 # omits the network override.
 write_overlay() {
-  local tmp="$OVERLAY.tmp.$$"
+  stage_file "$OVERLAY" write_overlay_body
+}
+
+write_overlay_body() {
   {
     printf '# Generated by w85-tenancy-profile.sh for run %s.\n' "$RUN_ID"
     printf '# Test-only: this file lives in the run directory and is never committed.\n'
@@ -572,9 +890,7 @@ write_overlay() {
     printf 'networks:\n'
     printf '  internal:\n'
     printf '    name: "%s"\n' "$NETWORK"
-  } >"$tmp"
-  chmod 0600 -- "$tmp"
-  mv -f -- "$tmp" "$OVERLAY"
+  }
 }
 
 # --- render ----------------------------------------------------------------
@@ -621,7 +937,13 @@ render_and_check() {
 # and is never touched.
 cleanup_failed_render() {
   local rc=$?
+  if ((rc != 0)) && [[ -n "$RUN_ROOT" ]]; then
+    # Staging files are removed on every failure, including a re-render of a
+    # directory this invocation did not create and must not delete.
+    rm -f -- "$RUN_ROOT"/.stage.* 2>/dev/null || true
+  fi
   if ((rc != 0 && CREATED_HERE == 1 && RENDER_OK == 0)) && [[ -n "$RUN_ROOT" ]]; then
+    release_edge_port
     rm -rf -- "$RUN_ROOT" 2>/dev/null || true
     printf 'w85-tenancy-profile.sh: removed the failed run directory %s\n' "$RUN_ROOT" >&2
   fi
@@ -635,13 +957,23 @@ do_render() {
   resolve_edge_port
   resolve_compose_cli
   build_compose_env_args
+  engine_identity
   trap cleanup_failed_render EXIT
+  # A signal is cleaned up like any other failure: the EXIT trap runs, so a
+  # half-written run directory does not survive an interrupt.
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  assert_engine_matches
 
   make_run_layout
+  # The marker is written before the port is claimed, so a SIGKILL between the
+  # two leaves a directory teardown can prove rather than an unmarked orphan.
   write_marker
   # The overlay is written before generation so a failed generation still leaves
   # a directory `--teardown` can prove and remove.
   write_overlay
+  claim_edge_port
   generate_material
   render_and_check overlay
   RENDER_OK=1
@@ -699,6 +1031,7 @@ do_teardown() {
   resolve_edge_port
   resolve_compose_cli
   build_compose_env_args
+  engine_identity
 
   [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
     die "refusing: the run directory resolves through a symbolic link"
@@ -715,6 +1048,12 @@ do_teardown() {
   m_root="$(marker_value "$MARKER" run_root)"
 
   [[ "$m_run_id" == "$RUN_ID" ]] || dief "marker run_id %q does not match %q" "$m_run_id" "$RUN_ID"
+  # A directory from the build before runs were bound to their base records the
+  # unkeyed project name; name the migration rather than a generic mismatch.
+  if [[ "$m_project" == "${PROJECT_PREFIX}${RUN_ID}" ]]; then
+    legacy_run_refusal
+  fi
+  assert_engine_matches
   [[ "$m_project" == "$PROJECT" ]] || dief "marker project %q does not match %q" "$m_project" "$PROJECT"
   [[ "$m_network" == "$NETWORK" ]] || dief "marker network %q does not match %q" "$m_network" "$NETWORK"
   [[ "$m_root" == "$RUN_ROOT" ]] || dief "marker run_root %q does not match %q" "$m_root" "$RUN_ROOT"
@@ -723,8 +1062,22 @@ do_teardown() {
   [[ "$m_project" != "$SHIPPED_PROJECT" ]] || die "refusing to remove the shipped project"
   [[ "$m_network" != "$SHIPPED_NETWORK" ]] || die "refusing to remove the shipped network"
 
-  validate_overlay
-  compose down -v --remove-orphans
+  # Releasing the claim is secondary: a teardown must not fail because a
+  # registry directory is unavailable, so it is skipped when it cannot be
+  # prepared (release_edge_port still checks that the claim names this run).
+  if ensure_port_dir; then
+    PORT_LOCK="$PORT_DIR/port-$EDGE_PORT.lock"
+    PORT_LOCK_HELD=1
+  fi
+  if [[ -f "$ENV_FILE" ]]; then
+    validate_overlay
+    compose down -v --remove-orphans
+  else
+    # No generated .env means the stack never reached a startable state, so
+    # there is nothing to compose down and the directory is the only artefact.
+    printf 'run %s: no .env was generated, so no stack can exist; removing the directory only\n' "$RUN_ID"
+  fi
+  release_edge_port
 
   # The directory is removed only after the overlay and the marker agreed with
   # every derived name, and only when it is exactly the path this run id names.
