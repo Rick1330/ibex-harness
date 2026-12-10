@@ -21,8 +21,10 @@
 #      are the network name, the ten secret files and the two operator-material
 #      binds. The checker is fed one corrupted field at a time and must refuse
 #      each.
-#   6. Starting the profile is refused, not half-implemented: `--up` exits
-#      non-zero before any Compose call. A failed render removes the run
+#   6. Starting a run is a gate, not a command: `--up` proves the paths, the
+#      marker, the base, the engine and the port, repeats the full base-vs-
+#      overlay comparison and the secret check, and only then calls `up` once.
+#      A failed start releases a claim it took. A failed render removes the run
 #      directory it created instead of leaving generated keys behind.
 #   7. Teardown re-proves the overlay it is about to hand to `down -v`, refuses
 #      anything it did not create or cannot verify, and drives only the run's own
@@ -147,14 +149,15 @@ pass "malformed run ids are refused"
 run_refuses "unknown argument" "unknown argument" --overwrite-everything
 pass "unknown arguments are refused"
 
-# Starting is not implemented. The refusal must arrive before any Compose call,
+# Argument and path refusals for --up must arrive before any Compose call,
 # which the empty stub log proves.
 STUB_LOG="$WORK/up.log"
 export STUB_LOG
 : >"$STUB_LOG"
-run_refuses "--up" "not implemented" --up
+run_refuses "--up without a run id" "--up requires a run id" --up
+run_refuses "--up of a run that does not exist" "no run directory" --up absentrun1
 [[ ! -s "$STUB_LOG" ]] || fail "--up: a Compose command ran before the refusal"
-pass "--up is refused before any Compose call"
+pass "--up requires an existing run and refuses before any Compose call"
 
 # The run directory holds secret material, so a base inside the repository is
 # refused, and a base carrying bytes that would change the meaning of a YAML
@@ -398,6 +401,7 @@ set -uo pipefail
 printf '%s\n' "$*" >>"${STUB_LOG:?}"
 case " $* " in
   *" down "*) exit 0 ;;
+  *" up "*) exit "${STUB_UP_FAIL:-0}" ;;
   *" config "*)
     if [[ -n "${STUB_RENDER_JSON:-}" ]]; then
       cat "$STUB_RENDER_JSON"
@@ -1053,6 +1057,102 @@ grep -q 'not a private directory' "$WORK/loose.log" ||
 [[ "$(stat -c %a "$WORK/loose-registry")" == "755" ]] ||
   fail "the launcher changed the mode of a directory it does not own"
 pass "a non-private port registry is refused, not tightened"
+
+# --up proves the run, claims its port, repeats the full base-vs-overlay
+# comparison, checks every secret file, and only then starts.
+port_up="$(free_port)"
+env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85up000001 --edge-port "$port_up" >"$WORK/up-create.log" 2>&1 ||
+  { cat "$WORK/up-create.log" >&2; fail "the run for --up could not be created"; }
+: >"$WORK/teardown.log"
+STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$RUNS" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --up w85up000001 >"$WORK/up.log" 2>&1 ||
+  { cat "$WORK/up.log" >&2; fail "--up refused a valid run"; }
+[[ "$(wc -l <"$WORK/teardown.log")" == "3" ]] ||
+  { cat "$WORK/teardown.log" >&2; fail "--up did not run exactly base-config, overlay-config, up"; }
+up_overlay="$RUNS/ibex-w85-w85up000001/compose.override.yml"
+grep -q -- ' config --format json' <<<"$(sed -n 1p "$WORK/teardown.log")" ||
+  fail "--up did not render first"
+if grep -q -- "-f $up_overlay " <<<"$(sed -n 1p "$WORK/teardown.log")"; then
+  fail "--up rendered the overlay before the shipped file"
+fi
+grep -q -- "-f $up_overlay " <<<"$(sed -n 2p "$WORK/teardown.log")" ||
+  fail "--up did not render the overlay second"
+grep -qE -- ' up -d --wait$' <<<"$(sed -n 3p "$WORK/teardown.log")" ||
+  fail "--up did not start last: $(sed -n 3p "$WORK/teardown.log")"
+[[ -f "$W85_PORT_DIR/port-$port_up.lock" ]] ||
+  fail "a successful start did not keep its port claim"
+for line in $(seq 1 3); do
+  grep -q -- "-p $(python3 -c "import json;print(json.load(open('$RUNS/ibex-w85-w85up000001/render-overlay.json'))['name'])") " \
+    <<<"$(sed -n "${line}p" "$WORK/teardown.log")" ||
+    fail "--up call $line did not use the run's project"
+done
+# A copy of the run in another base is refused by name, before any Compose call.
+mkdir -p "$WORK/base-two"
+cp -a "$RUNS/ibex-w85-w85up000001" "$WORK/base-two/ibex-w85-w85up000001"
+: >"$WORK/teardown.log"
+if STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$WORK/base-two" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --up w85up000001 >"$WORK/up2.log" 2>&1; then
+  fail "a run copied into another base was started"
+fi
+grep -qE 'does not match|pass --run-base' "$WORK/up2.log" ||
+  { cat "$WORK/up2.log" >&2; fail "the cross-base start was not refused by name"; }
+if grep -qE -- ' (up|down) ' "$WORK/teardown.log"; then
+  fail "a cross-base start reached the engine"
+fi
+
+# A start that fails its own proof releases the claim it took, so the port is
+# not stranded and a corrected overlay can be started or torn down later.
+port_fail="$(free_port)"
+env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85up000002 --edge-port "$port_fail" >"$WORK/upf-create.log" 2>&1 ||
+  { cat "$WORK/upf-create.log" >&2; fail "the failed-start run could not be created"; }
+sed -i "s|^    name: \".*\"$|    name: \"ibex-v1-single-node-internal\"|" \
+  "$RUNS/ibex-w85-w85up000002/compose.override.yml"
+: >"$WORK/teardown.log"
+if STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$RUNS" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --up w85up000002 >"$WORK/upf.log" 2>&1; then
+  fail "a start with a shipped-network overlay succeeded"
+fi
+[[ ! -e "$W85_PORT_DIR/port-$port_fail.lock" ]] ||
+  fail "a failed start left its port claim behind"
+if grep -qE -- ' up ' "$WORK/teardown.log"; then
+  fail "a start that failed its proof still called up"
+fi
+
+# A failed `compose up` keeps its claim: a partial stack may hold the port and
+# only teardown may release it.
+: >"$WORK/teardown.log"
+if STUB_LOG="$WORK/teardown.log" STUB_UP_FAIL=1 IBEX_W85_RUN_BASE="$RUNS" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --up w85up000001 >"$WORK/upfail.log" 2>&1; then
+  fail "a failing compose up was reported as success"
+fi
+[[ -f "$W85_PORT_DIR/port-$port_up.lock" ]] ||
+  fail "a failed compose up released the claim a partial stack may hold"
+[[ -d "$RUNS/ibex-w85-w85up000001" ]] || fail "a failed compose up removed the run directory"
+
+# Path proof precedes the marker read on the start path too.
+make_run linksup001
+mv "$TEARDOWN_BASE/ibex-w85-linksup001/.w85-run" "$TEARDOWN_BASE/ibex-w85-linksup001/marker-target"
+ln -s marker-target "$TEARDOWN_BASE/ibex-w85-linksup001/.w85-run"
+: >"$WORK/teardown.log"
+if STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$TEARDOWN_BASE" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --up linksup001 >"$WORK/upsym.log" 2>&1; then
+  fail "a symlinked marker was accepted by --up"
+fi
+grep -q 'not a regular file' "$WORK/upsym.log" ||
+  { cat "$WORK/upsym.log" >&2; fail "--up did not refuse the symlinked marker by name"; }
+[[ -f "$TEARDOWN_BASE/ibex-w85-linksup001/marker-target" ]] ||
+  fail "the symlinked marker's target was removed"
+if grep -qE -- ' (up|down) ' "$WORK/teardown.log"; then
+  fail "--up reached the engine through a symlinked marker"
+fi
+pass "--up proves identity, claims the port and starts only after the full comparison"
 
 # --- 8. staging and signal cleanup ----------------------------------------
 #
