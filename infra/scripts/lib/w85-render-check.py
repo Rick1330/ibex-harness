@@ -36,10 +36,11 @@ import json
 import os
 import sys
 
-# The ten file secrets the profile declares. Kept here rather than read from the
-# Compose file on purpose: a Compose file that stops declaring one must fail the
-# check, not silently shrink the set it validates.
-SECRET_KEYS = (
+# The ten file names the profile mounts as secrets. They are public names, not
+# values, and they are kept here rather than read from the Compose file on
+# purpose: a Compose file that stops declaring one must fail the check, not
+# silently shrink the set it validates.
+PROFILE_FILE_NAMES = (
     "auth.crt",
     "auth.key",
     "ca.crt",
@@ -149,41 +150,41 @@ def check_networks(render: dict, args, problems: list[str]) -> None:
         check_network(key, network, args, problems)
 
 
-def check_secret_path(key: str, path: str, args, problems: list[str]) -> None:
-    """Validate where one secret is sourced from, naming the key only.
+def check_secret_path(name: str, path: str, args, problems: list[str]) -> None:
+    """Validate where one secret is sourced from, naming the file only.
 
     Echoing the path would put a value derived from the secret map into a log,
     which is what the check exists to keep out.
     """
     if not is_absolute(path):
-        problems.append(f"secret '{key}' source is not an absolute path")
+        problems.append(f"secret '{name}' source is not an absolute path")
     elif not under(path, args.secrets_dir):
-        problems.append(f"secret '{key}' source is outside the run directory")
+        problems.append(f"secret '{name}' source is outside the run directory")
     # Existence only, after the path was proven inside the run's own secrets
-    # directory and named after its key; no content is read.
+    # directory and named after its entry; no content is read.
     elif not args.skip_secret_existence and not os.path.isfile(path):  # NOSONAR(S6549)
-        problems.append(f"secret '{key}' source does not exist")
-    if os.path.basename(path) != key:
-        problems.append(f"secret '{key}' is sourced from a file with a different name")
+        problems.append(f"secret '{name}' source does not exist")
+    if os.path.basename(path) != name:
+        problems.append(f"secret '{name}' is sourced from a file with a different name")
     if under(path, args.repo_secrets_dir):
-        problems.append(f"secret '{key}' still resolves into the repository")
+        problems.append(f"secret '{name}' still resolves into the repository")
 
 
-def check_secret(key: str, entry: dict | None, args, problems: list[str]) -> None:
+def check_secret(name: str, entry: dict | None, args, problems: list[str]) -> None:
     if entry is None:
-        problems.append(f"secret '{key}' is not rendered")
+        problems.append(f"secret '{name}' is not rendered")
         return
     path = entry.get("file")
     if not path:
-        problems.append(f"secret '{key}' has no file source")
+        problems.append(f"secret '{name}' has no file source")
         return
-    check_secret_path(key, path, args, problems)
+    check_secret_path(name, path, args, problems)
 
 
 def check_secrets(render: dict, args, problems: list[str]) -> None:
     secrets = mapping(render.get("secrets"))
-    for key in SECRET_KEYS:
-        check_secret(key, secrets.get(key), args, problems)
+    for name in PROFILE_FILE_NAMES:
+        check_secret(name, secrets.get(name), args, problems)
 
 
 def check_volumes(render: dict, project: str, problems: list[str]) -> None:
@@ -330,10 +331,10 @@ def takes_repository_secret(base: dict, key: str, args) -> bool:
 
 
 def check_base_secrets(base: dict, args, problems: list[str]) -> None:
-    for key in SECRET_KEYS:
-        if not takes_repository_secret(base, key, args):
+    for name in PROFILE_FILE_NAMES:
+        if not takes_repository_secret(base, name, args):
             problems.append(
-                f"the shipped render does not take secret '{key}' from the repository"
+                f"the shipped render does not take secret '{name}' from the repository"
             )
 
 
@@ -397,11 +398,11 @@ def normalise_allowed(base: dict, render: dict, problems: list[str]) -> dict:
         render_networks[NETWORK_TARGET]["name"] = base_networks[NETWORK_TARGET].get("name")
 
     render_secrets = normalised.setdefault("secrets", {})
-    for key in SECRET_KEYS:
-        base_entry = mapping(base.get("secrets")).get(key)
+    for name in PROFILE_FILE_NAMES:
+        base_entry = mapping(base.get("secrets")).get(name)
         if base_entry is None:
             continue
-        render_secrets.setdefault(key, {})["file"] = base_entry.get("file")
+        render_secrets.setdefault(name, {})["file"] = base_entry.get("file")
 
     for service_name, target in MATERIAL_BINDS:
         problems.extend(normalise_binds(base, normalised, service_name, target))
