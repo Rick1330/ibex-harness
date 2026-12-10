@@ -50,6 +50,7 @@ SHIPPED_PROJECT="ibex-v1-single-node"
 SHIPPED_NETWORK="ibex-v1-single-node-internal"
 # One spelling of the launcher's refusal, used by several cases.
 NOT_REGULAR_FILE='not a regular file'
+EXACT_SECRET='not sourced from its exact file'
 
 # compose_front_end prints the Compose command line this host can use, or
 # nothing. The same predicate gates the real-render cases below.
@@ -417,12 +418,12 @@ fixture_case foreign-network "belongs to neither this run nor its project"
 fixture_case secret-outside "outside the run directory"
 fixture_case secret-missing "is not rendered"
 fixture_case secret-into-repo "into the repository"
-fixture_case secret-wrong-file "not sourced from its exact file"
-fixture_case secret-symlink "not sourced from its exact file"
-fixture_case secret-nested "not sourced from its exact file"
-fixture_case secret-alias "not sourced from its exact file"
-fixture_case secret-symlink-expected "not sourced from its exact file"
-fixture_case secret-loop "not sourced from its exact file"
+fixture_case secret-wrong-file "$EXACT_SECRET"
+fixture_case secret-symlink "$EXACT_SECRET"
+fixture_case secret-nested "$EXACT_SECRET"
+fixture_case secret-alias "$EXACT_SECRET"
+fixture_case secret-symlink-expected "$EXACT_SECRET"
+fixture_case secret-loop "$EXACT_SECRET"
 fixture_case volume-unscoped "not scoped to this run's project"
 fixture_case container-name "pins container_name"
 fixture_case service-default-net "implicit default network"
