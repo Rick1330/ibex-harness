@@ -446,14 +446,21 @@ def check_caddy_copy(args, problems: list[str]) -> None:
         problems.append("the run's Caddyfile copy is a symbolic link; it must be a real file")
         return
     if not os.path.isfile(copy):
-        problems.append("the run has no Caddyfile copy of its own; re-render the run")
+        problems.append(
+            "the run has no Caddyfile copy of its own; re-rendering the run "
+            "(--render-only with the same run id) restages it from the committed file"
+        )
         return
     shared = link_finding(copy, args.repo_caddyfile)
     if shared is not None:
         problems.append(shared)
         return
     if not same_bytes(copy, args.repo_caddyfile):
-        problems.append("the run's Caddyfile copy is not byte-identical to the committed file")
+        problems.append(
+            "the run's Caddyfile copy is not byte-identical to the committed file; "
+            "re-rendering the run (--render-only with the same run id) restages it "
+            "from the committed file"
+        )
 
 
 def caddy_source_ok(source: str, expected: str) -> bool:

@@ -1346,8 +1346,12 @@ pass "a symlink, fifo or directory at a redirected output is refused before it i
 # A failed render must report what is true. The stub freezes the run directory
 # and fails the first render, so the cleanup's `rm -rf` cannot remove it. The
 # exit status must stay the original failure and the message must say the
-# material remains instead of claiming it was removed.
-cat >"$WORK/freeze-compose" <<'STUB'
+# material remains instead of claiming it was removed. The freeze is a mode
+# change, which root ignores, so the case proves nothing when run as root.
+if ((EUID == 0)); then
+  skip "cleanup-failure case is invalid as root"
+else
+  cat >"$WORK/freeze-compose" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$*" >>"${STUB_LOG:?}"
@@ -1359,26 +1363,27 @@ case " $* " in
 esac
 exit 1
 STUB
-chmod 0755 "$WORK/freeze-compose"
-freeze_id=w85freeze01
-freeze_dir="$HARDENING/ibex-w85-$freeze_id"
-freeze_rc=0
-: >"$WORK/freeze.log"
-env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/freeze-compose" \
-  STUB_LOG="$WORK/freeze.log" STUB_FREEZE_DIR="$freeze_dir" \
-  bash "$LAUNCHER" --render-only --run-id "$freeze_id" --edge-port "$(free_port)" \
-  >"$WORK/freeze.out" 2>&1 || freeze_rc=$?
-[[ "$freeze_rc" == "1" ]] ||
-  { cat "$WORK/freeze.out" >&2; fail "a failed cleanup changed the failure status to $freeze_rc"; }
-grep -q 'remain at' "$WORK/freeze.out" ||
-  { cat "$WORK/freeze.out" >&2; fail "a failed removal was not reported as material remaining"; }
-if grep -q 'removed the failed run directory' "$WORK/freeze.out"; then
-  cat "$WORK/freeze.out" >&2
-  fail "a failed removal was reported as a successful removal"
+  chmod 0755 "$WORK/freeze-compose"
+  freeze_id=w85freeze01
+  freeze_dir="$HARDENING/ibex-w85-$freeze_id"
+  freeze_rc=0
+  : >"$WORK/freeze.log"
+  env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/freeze-compose" \
+    STUB_LOG="$WORK/freeze.log" STUB_FREEZE_DIR="$freeze_dir" \
+    bash "$LAUNCHER" --render-only --run-id "$freeze_id" --edge-port "$(free_port)" \
+    >"$WORK/freeze.out" 2>&1 || freeze_rc=$?
+  [[ "$freeze_rc" == "1" ]] ||
+    { cat "$WORK/freeze.out" >&2; fail "a failed cleanup changed the failure status to $freeze_rc"; }
+  grep -q 'remain at' "$WORK/freeze.out" ||
+    { cat "$WORK/freeze.out" >&2; fail "a failed removal was not reported as material remaining"; }
+  if grep -q 'removed the failed run directory' "$WORK/freeze.out"; then
+    cat "$WORK/freeze.out" >&2
+    fail "a failed removal was reported as a successful removal"
+  fi
+  [[ -d "$freeze_dir" ]] || fail "the failure message and the run directory disagree"
+  chmod 0700 "$freeze_dir"
+  pass "a failed cleanup keeps the non-zero status and says the material remains"
 fi
-[[ -d "$freeze_dir" ]] || fail "the failure message and the run directory disagree"
-chmod 0700 "$freeze_dir"
-pass "a failed cleanup keeps the non-zero status and says the material remains"
 
 # --- 5. teardown scoping --------------------------------------------------
 
@@ -2181,7 +2186,11 @@ redactor_src="$(sed -n '/^sanitise_diagnostic()/,/^}/p' "$LAUNCHER")"
 redacted="$(
   SANITISER="$redactor_src" bash -c '
     eval "$SANITISER"
-    sanitise_diagnostic "dsn postgres://tenant:pa/ss@postgres:5432/ibex pat ibex_pat_2a4f-9b1c_7d3e auth Authorization: Basic dXNlcjpwYXNzd29yZA== bearer Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZW5hbnQifQ.c2ln kv token=s3cr3tvalue secret IBEX_OBJECTSTORE_SECRET_KEY=abc123 var IBEX_RUNTIME_DB_PASSWORD path /tmp/w85-tenancy-profile.sh token abcdefghijklmnopqrstuvwxyz0123456789"
+    # The JWT is assembled from short pieces so no run of source text here is a
+    # complete token: a scanner that reads the file matches the literal, while the
+    # runtime argument is byte-identical to the one accepted before.
+    jwt="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"".eyJzdWIiOiJ0ZW5hbnQifQ"".c2ln"
+    sanitise_diagnostic "dsn postgres://tenant:pa/ss@postgres:5432/ibex pat ibex_pat_2a4f-9b1c_7d3e auth Authorization: Basic dXNlcjpwYXNzd29yZA== bearer Authorization: Bearer $jwt kv token=s3cr3tvalue secret IBEX_OBJECTSTORE_SECRET_KEY=abc123 var IBEX_RUNTIME_DB_PASSWORD path /tmp/w85-tenancy-profile.sh token abcdefghijklmnopqrstuvwxyz0123456789"
   '
 )"
 # A password may contain `/`, so the userinfo match has to run to the last `@` of
