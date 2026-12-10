@@ -14,24 +14,30 @@
 #   3. No ambient variable can override the run's .env: every name the Compose
 #      file interpolates is cleared before each Compose call.
 #   4. The rendered configuration takes every file secret and every
-#      operator-material bind from the run directory, keeps every service on the
-#      one internal network (or on `edge`'s namespace), scopes every volume to
-#      the run's project and pins no container name.
+#      operator-material bind from the run directory, declares exactly the
+#      profile's four volumes under the run's project, mounts only the run's own
+#      byte-identical Caddyfile copy, keeps every service on the one internal
+#      network (or on `edge`'s namespace) and pins no container name.
 #   5. Comparing the isolated render with the shipped one, the only differences
-#      are the network name, the ten secret files and the two operator-material
-#      binds. The checker is fed one corrupted field at a time and must refuse
-#      each.
+#      are the network name, the ten secret files and the three bind sources
+#      (pgBackRest, bootstrap, Caddyfile). The checker is fed one corrupted field
+#      at a time and must refuse each.
 #   6. Starting a run is a gate, not a command: `--up` proves the paths, the
 #      marker, the base, the engine and the port, repeats the full base-vs-
-#      overlay comparison and the secret check, and only then calls `up` once.
-#      A failed start releases a claim it took. A failed render removes the run
-#      directory it created instead of leaving generated keys behind.
+#      overlay comparison and the secret check, records that it is about to
+#      start, and only then calls `up` once. A failed proof releases a claim this
+#      invocation created and keeps one it adopted; a failed render removes the
+#      run directory it created instead of leaving generated keys behind.
 #   7. Teardown re-proves the overlay it is about to hand to `down -v`, refuses
 #      anything it did not create or cannot verify, and drives only the run's own
-#      project and overlay.
-#   8. No secret value is printed, and the launcher never routes through
-#      `make v1-*` or `infra/scripts/dev-tool.sh`, neither of which can carry the
-#      overlay and the second of which forwards `-v` to `down`.
+#      project and overlay. A run whose .env is gone but which recorded a start
+#      attempt is preserved with its claim and refused, because the stack may
+#      still exist; only a run known never to have tried to start is removed on
+#      the strength of a missing .env.
+#   8. No secret value is printed, a credential-bearing generator diagnostic is
+#      never copied to the launcher's output, and the launcher never routes
+#      through `make v1-*` or `infra/scripts/dev-tool.sh`, neither of which can
+#      carry the overlay and the second of which forwards `-v` to `down`.
 #
 # The Compose-dependent cases are skipped with an explicit message when no
 # Compose front-end is available; every negative case runs hermetically against
@@ -212,13 +218,42 @@ for name in "${interpolated[@]}"; do
 done
 pass "every interpolated variable is cleared before Compose runs"
 
+# The volume contract is a fixed set, not a reading of whatever the profile
+# happens to declare today: `down -v` deletes the volumes the render names, so a
+# profile volume missing from the checker's list would pass while a renamed key
+# removed the wrong data. Both lists must agree exactly.
+python3 - "$COMPOSE_FILE" "$CHECKER" <<'PY' || fail "the checker's volume contract does not match the profile"
+import re
+import sys
+
+compose_path, checker_path = sys.argv[1:]
+with open(compose_path, encoding="utf-8") as handle:
+    compose = handle.read()
+block = compose.split("\nvolumes:\n", 1)[1].split("\nnetworks:\n", 1)[0]
+declared = re.findall(r"^  ([A-Za-z0-9_.-]+):$", block, re.M)
+with open(checker_path, encoding="utf-8") as handle:
+    checker = handle.read()
+match = re.search(r"^PROFILE_VOLUME_KEYS = \((.*?)\)", checker, re.M | re.S)
+if match is None:
+    print("the checker has no PROFILE_VOLUME_KEYS contract", file=sys.stderr)
+    sys.exit(1)
+keys = re.findall(r'"([^"]+)"', match.group(1))
+if sorted(keys) != sorted(declared):
+    print(f"profile declares {declared}, checker contract {keys}", file=sys.stderr)
+    sys.exit(1)
+if len(set(keys)) != len(keys):
+    print("the checker's volume contract repeats a key", file=sys.stderr)
+    sys.exit(1)
+PY
+pass "the checker's volume contract names exactly the profile's volumes"
+
 # --- 2. the render checker against corrupted fixtures ---------------------
 #
 # Each fixture is one field away from a valid pair. The checker must accept the
 # clean pair and refuse every corruption with a message naming the property.
 
 cat >"$WORK/fixture.py" <<'PY'
-import json, os, sys
+import errno, json, os, sys
 
 run_root, repo_root, mutation, outdir = sys.argv[1:5]
 run_id = sys.argv[5] if len(sys.argv) > 5 else "fixture01"
@@ -226,12 +261,14 @@ project = sys.argv[6] if len(sys.argv) > 6 else f"ibex-w85-{run_id}"
 SECRETS = ["auth.crt", "auth.key", "ca.crt", "edge.crt", "edge.key",
            "jwt_private.pem", "jwt_public.pem", "policy_private.pem",
            "policy_public_keys.json", "redis.conf"]
+VOLUMES = ["postgres-data", "redis-data", "tei-cache", "objectstore-data"]
 
 os.makedirs(os.path.join(run_root, "secrets"), exist_ok=True)
 for key in SECRETS:
     open(os.path.join(run_root, "secrets", key), "w").close()
 
 profile = os.path.join(repo_root, "infra", "compose", "v1-single-node")
+committed_caddyfile = os.path.join(profile, "edge", "Caddyfile")
 
 
 def build(isolated):
@@ -239,16 +276,17 @@ def build(isolated):
     secrets_dir = os.path.join(run_root, "secrets") if isolated else os.path.join(profile, "secrets")
     bootstrap = os.path.join(run_root, "bootstrap") if isolated else os.path.join(profile, "bootstrap")
     pgbackrest = os.path.join(run_root, "pgbackrest") if isolated else os.path.join(repo_root, "infra", "backup", "pgbackrest")
+    caddyfile = os.path.join(run_root, "caddy", "Caddyfile") if isolated else committed_caddyfile
     return {
         "name": project,
         "networks": {"internal": {"name": network}},
         "secrets": {key: {"file": os.path.join(secrets_dir, key)} for key in SECRETS},
-        "volumes": {"postgres-data": {"name": f"{project}_postgres-data"}},
+        "volumes": {key: {"name": f"{project}_{key}"} for key in VOLUMES},
         "services": {
             "edge": {
                 "networks": {"internal": None},
                 "volumes": [{"type": "bind",
-                             "source": os.path.join(profile, "edge", "Caddyfile"),
+                             "source": caddyfile,
                              "target": "/etc/caddy/Caddyfile"}],
             },
             "postgres": {
@@ -301,6 +339,17 @@ elif mutation == "secret-loop":
     pass
 elif mutation == "volume-unscoped":
     render["volumes"]["postgres-data"]["name"] = "postgres-data"
+elif mutation == "volume-renamed":
+    # A same-prefix rename passes a prefix test, and `down -v` would then remove
+    # a volume the stack never filled while the filled one survives.
+    render["volumes"]["postgres-data"]["name"] = f"{project}_postgres-data2"
+elif mutation == "volume-extra":
+    render["volumes"]["operator-data"] = {"name": f"{project}_operator-data"}
+elif mutation == "volume-missing":
+    del render["volumes"]["redis-data"]
+elif mutation == "caddy-repo-source":
+    # The overlay still binds the repository's shared file with `:Z`.
+    render["services"]["edge"]["volumes"][0]["source"] = committed_caddyfile
 elif mutation == "container-name":
     render["services"]["edge"]["container_name"] = "ibex-edge"
 elif mutation == "service-default-net":
@@ -357,6 +406,9 @@ elif mutation == "mount-count":
         {"type": "bind", "source": "/tmp/extra", "target": "/extra"})
 elif mutation == "secret-symlink":
     pass
+elif mutation in ("caddy-altered", "caddy-missing", "caddy-symlink", "caddy-hardlink"):
+    # The Caddyfile copy is a file on disk, not a rendered field: mutated below.
+    pass
 elif mutation != "none":
     raise SystemExit(f"unknown mutation: {mutation}")
 
@@ -377,12 +429,44 @@ elif mutation == "secret-loop":
     os.symlink("redis.conf", link)
 
 os.makedirs(os.path.join(run_root, "bootstrap"), exist_ok=True)
+caddy_dir = os.path.join(run_root, "caddy")
+os.makedirs(caddy_dir, exist_ok=True)
+caddy_copy = os.path.join(caddy_dir, "Caddyfile")
+with open(committed_caddyfile, "rb") as source:
+    committed = source.read()
+with open(caddy_copy, "wb") as target:
+    target.write(committed)
+if mutation == "caddy-altered":
+    # One byte away from the committed file, still a regular file.
+    with open(caddy_copy, "r+b") as handle:
+        first = handle.read(1)
+        handle.seek(0)
+        handle.write(b"#" if first != b"#" else b"x")
+elif mutation == "caddy-missing":
+    os.remove(caddy_copy)
+elif mutation == "caddy-symlink":
+    # The link resolves to a byte-identical file, so only the link test refuses it.
+    os.remove(caddy_copy)
+    os.symlink(committed_caddyfile, caddy_copy)
+elif mutation == "caddy-hardlink":
+    # A hard link: a regular file, identical bytes, the run's own path -- but the
+    # committed inode itself, which `:Z` would relabel. Only possible on one
+    # filesystem; the caller skips the case when the link cannot be created.
+    os.remove(caddy_copy)
+    try:
+        os.link(committed_caddyfile, caddy_copy)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        print("EXDEV: cannot hardlink across filesystems", file=sys.stderr)
+        sys.exit(3)
+
 json.dump(base, open(os.path.join(outdir, "base.json"), "w"))
 json.dump(render, open(os.path.join(outdir, "render.json"), "w"))
 PY
 
 check_fixture() {
-  local dir="$1" run_id="${2:-fixture01}"
+  local dir="$1" run_id="${2:-fixture01}" repo_root="${3:-$ROOT_DIR}"
   python3 "$CHECKER" \
     --base "$dir/base.json" --render "$dir/render.json" \
     --project "ibex-w85-$run_id" --network "ibex-w85-$run_id-internal" \
@@ -390,7 +474,7 @@ check_fixture() {
     --secrets-dir "$dir/run/secrets" \
     --bootstrap-dir "$dir/run/bootstrap" \
     --pgbackrest-dir "$dir/run/pgbackrest" \
-    --repo-root "$ROOT_DIR" \
+    --repo-root "$repo_root" \
     --shipped-project "$SHIPPED_PROJECT" \
     --shipped-network "$SHIPPED_NETWORK"
 }
@@ -428,16 +512,23 @@ fixture_case secret-nested "$EXACT_SECRET"
 fixture_case secret-alias "$EXACT_SECRET"
 fixture_case secret-symlink-expected "$EXACT_SECRET"
 fixture_case secret-loop "$EXACT_SECRET"
-fixture_case volume-unscoped "not scoped to this run's project"
+fixture_case volume-unscoped "not this run's own"
+fixture_case volume-renamed "not this run's own"
+fixture_case volume-extra "not part of the profile"
+fixture_case volume-missing "does not declare the profile volume 'redis-data'"
 fixture_case container-name "pins container_name"
 fixture_case service-default-net "implicit default network"
 fixture_case bootstrap-in-repo "bootstrap directory"
 fixture_case pgbackrest-in-repo "pgBackRest directory"
 fixture_case pgbackrest-shadow "expected this run's own directory"
 fixture_case pgbackrest-moved "does not bind-mount the pgBackRest configuration directory"
-fixture_case caddy-second-service "not the repository's committed file"
-fixture_case bind-outside "outside the run directory and the committed Caddyfile"
-fixture_case bind-profile "outside the run directory and the committed Caddyfile"
+fixture_case caddy-second-service "not the run's own copy"
+fixture_case caddy-repo-source "not the run's own copy"
+fixture_case caddy-altered "not byte-identical"
+fixture_case caddy-missing "no Caddyfile copy"
+fixture_case caddy-symlink "symbolic link"
+fixture_case bind-outside "outside the run directory"
+fixture_case bind-profile "outside the run directory"
 fixture_case extra-secret "is not part of the profile"
 fixture_case config-outside "sourced outside the run directory"
 fixture_case config-external "is external"
@@ -450,7 +541,7 @@ pass "every single-field corruption is refused with a specific finding"
 # skips secret existence by default, matching teardown; pass "render" to keep
 # the render shape's file check.
 check_fixture_no_base() {
-  local dir="$1" mode="${2:-teardown}"
+  local dir="$1" mode="${2:-teardown}" repo_root="${3:-$ROOT_DIR}"
   local -a extra=()
   [[ "$mode" == "render" ]] || extra=(--skip-secret-existence)
   python3 "$CHECKER" \
@@ -460,7 +551,7 @@ check_fixture_no_base() {
     --secrets-dir "$dir/run/secrets" \
     --bootstrap-dir "$dir/run/bootstrap" \
     --pgbackrest-dir "$dir/run/pgbackrest" \
-    --repo-root "$ROOT_DIR" \
+    --repo-root "$repo_root" \
     --shipped-project "$SHIPPED_PROJECT" \
     --shipped-network "$SHIPPED_NETWORK" \
     "${extra[@]}"
@@ -492,7 +583,7 @@ if check_fixture_no_base "$WORK/fixture-caddy-second-service" \
   >"$WORK/fixture-caddy-second-service/nobase.log" 2>&1; then
   fail "the teardown-shaped check accepted a foreign Caddyfile on another service"
 fi
-grep -q "service 'helper' binds a Caddyfile that is not the repository's committed file" \
+grep -q "service 'helper' binds a Caddyfile that is not the run's own copy" \
   "$WORK/fixture-caddy-second-service/nobase.log" ||
   { cat "$WORK/fixture-caddy-second-service/nobase.log" >&2; fail "the foreign Caddyfile was not refused on its service"; }
 pass "a material bind on another service never satisfies postgres or edge"
@@ -514,12 +605,66 @@ pass "a missing secret file is refused in render mode and allowed in teardown mo
 if check_fixture_no_base "$WORK/fixture-bind-outside" >"$WORK/fixture-bind-outside/nobase.log" 2>&1; then
   fail "teardown mode accepted a bind outside the run and the profile"
 fi
-grep -q 'outside the run directory and the committed Caddyfile' "$WORK/fixture-bind-outside/nobase.log" ||
+grep -q 'outside the run directory' "$WORK/fixture-bind-outside/nobase.log" ||
   { cat "$WORK/fixture-bind-outside/nobase.log" >&2; fail "teardown mode did not name the foreign bind"; }
 if check_fixture_no_base "$WORK/fixture-extra-secret" >"$WORK/fixture-extra-secret/nobase.log" 2>&1; then
   fail "teardown mode accepted an undeclared secret"
 fi
 pass "teardown mode refuses a foreign bind and an undeclared secret without a base diff"
+
+# The volume set and the Caddyfile provenance are enforced without a base too:
+# `down -v` deletes the volumes this render names, and the overlay mounts the
+# Caddyfile this render names.
+for mutation in volume-renamed volume-extra volume-missing \
+  caddy-altered caddy-missing caddy-symlink caddy-repo-source; do
+  dir="$WORK/fixture-$mutation"
+  if check_fixture_no_base "$dir" >"$dir/nobase.log" 2>&1; then
+    fail "the teardown-shaped check accepted '$mutation'"
+  fi
+done
+pass "the volume set and the Caddyfile copy are proved without a base diff"
+
+# A hard link is a regular file with identical bytes at the run's own path, so a
+# content-only or realpath-only proof accepts it -- yet it is the operator's
+# inode, and `:Z` would relabel the shared file. The fixture builds its own
+# "repository" inside the test tree, because a link across filesystems is
+# impossible (EXDEV) and this case must actually run on a host whose run base and
+# checkout are on different filesystems, as they are here.
+HARDLINK_REPO="$WORK/hardlink-repo"
+mkdir -p "$HARDLINK_REPO/infra/compose/v1-single-node/edge" \
+  "$HARDLINK_REPO/infra/compose/v1-single-node/secrets" \
+  "$HARDLINK_REPO/infra/backup/pgbackrest"
+cp "$ROOT_DIR/infra/compose/v1-single-node/edge/Caddyfile" \
+  "$HARDLINK_REPO/infra/compose/v1-single-node/edge/Caddyfile"
+hardlink_dir="$WORK/fixture-caddy-hardlink"
+mkdir -p "$hardlink_dir/run"
+hardlink_rc=0
+python3 "$WORK/fixture.py" "$hardlink_dir/run" "$HARDLINK_REPO" caddy-hardlink \
+  "$hardlink_dir" 2>"$hardlink_dir/fixture.log" || hardlink_rc=$?
+if [[ "$hardlink_rc" == "3" ]]; then
+  skip "cannot hardlink the committed Caddyfile on this filesystem (EXDEV); the hardlink case did not run"
+elif [[ "$hardlink_rc" != "0" ]]; then
+  cat "$hardlink_dir/fixture.log" >&2
+  fail "the hardlink fixture could not be built"
+else
+  if check_fixture "$hardlink_dir" fixture01 "$HARDLINK_REPO" \
+    >"$hardlink_dir/render.log" 2>&1; then
+    fail "the render check accepted a hard link to the committed Caddyfile"
+  fi
+  grep -q 'hard link' "$hardlink_dir/render.log" || {
+    cat "$hardlink_dir/render.log" >&2
+    fail "the hard link was not refused by name in render mode"
+  }
+  if check_fixture_no_base "$hardlink_dir" teardown "$HARDLINK_REPO" \
+    >"$hardlink_dir/nobase.log" 2>&1; then
+    fail "the teardown-shaped check accepted a hard link to the committed Caddyfile"
+  fi
+  grep -q 'hard link' "$hardlink_dir/nobase.log" || {
+    cat "$hardlink_dir/nobase.log" >&2
+    fail "the hard link was not refused by name in teardown mode"
+  }
+  pass "a hard link to the committed Caddyfile is refused in render and teardown modes"
+fi
 
 mkdir -p "$WORK/fixture-nullbase/run"
 python3 "$WORK/fixture.py" "$WORK/fixture-nullbase/run" "$ROOT_DIR" none "$WORK/fixture-nullbase"
@@ -544,17 +689,57 @@ pass "a null base and an added secret are refused without leaking the secret key
 # --- 3. a real render, when a Compose front-end exists ---------------------
 
 # The stub records every call. `down` is answered locally so no test can remove
-# anything; `config` answers with STUB_RENDER_JSON when a fixture is set and
-# otherwise delegates to the real engine, so renders are real and the engine
-# identity is stable across creation and teardown.
+# anything; `up` can fail on purpose and can emit engine output, which the
+# launcher must not print; `config` answers with STUB_RENDER_JSON when a fixture is
+# set (STUB_BASE_JSON answers the shipped-file render separately, so a render can
+# be proved with no engine at all) and otherwise delegates to the real engine, so
+# renders are real and the engine identity is stable across creation and teardown.
 cat >"$WORK/render-compose" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$*" >>"${STUB_LOG:?}"
-case " $* " in
-  *" down "*) exit 0 ;;
-  *" up "*) exit "${STUB_UP_FAIL:-0}" ;;
-  *" config "*)
+# Compose global options take a value, so the subcommand is the first argument
+# after them. Matching the flattened "$*" would let a path that contains
+# ' down ' decide the branch; each argument keeps its boundary here.
+args=("$@")
+sub=""
+files=()
+i=0
+while ((i < ${#args[@]})); do
+  case "${args[i]}" in
+    -p|--project-name|--env-file|--profile|--project-directory) i=$((i + 2)) ;;
+    -f|--file)
+      files+=("${args[i + 1]:-}")
+      i=$((i + 2))
+      ;;
+    --*=*|-*) i=$((i + 1)) ;;
+    *)
+      sub="${args[i]}"
+      break
+      ;;
+  esac
+done
+case "$sub" in
+  down) exit 0 ;;
+  up)
+    if [[ -n "${STUB_UP_LOG:-}" ]]; then
+      printf '%s\n' "$STUB_UP_LOG"
+    fi
+    exit "${STUB_UP_FAIL:-0}"
+    ;;
+  config)
+    if [[ -n "${STUB_BASE_JSON:-}" ]]; then
+      for candidate in "${files[@]}"; do
+        case "$candidate" in
+          *compose.override.yml)
+            cat "$STUB_RENDER_JSON"
+            exit 0
+            ;;
+        esac
+      done
+      cat "$STUB_BASE_JSON"
+      exit 0
+    fi
     if [[ -n "${STUB_RENDER_JSON:-}" ]]; then
       cat "$STUB_RENDER_JSON"
       exit 0
@@ -569,6 +754,57 @@ read -r -a real <<<"${STUB_REAL_COMPOSE}"
 exec "${real[@]}" "$@"
 STUB
 chmod 0755 "$WORK/render-compose"
+
+# --- 3a. the Compose stub matches a subcommand, not a flattened string ------
+#
+# A checkout path can contain a word such as ' down '. The stub is called with
+# the same argument shape the launcher uses, so a path stays one argument and the
+# subcommand is decided by position: `config` must render and `up` must start,
+# whatever the path around them says.
+HWA_DIR="$WORK/check out/my down dir"
+mkdir -p "$HWA_DIR"
+printf '{"name":"hwa-base"}\n' >"$WORK/hwa-base.json"
+printf '{"name":"hwa-render"}\n' >"$WORK/hwa-render.json"
+if ! STUB_LOG="$WORK/hwa.log" STUB_BASE_JSON="$WORK/hwa-base.json" \
+  STUB_RENDER_JSON="$WORK/hwa-render.json" \
+  "$WORK/render-compose" -p hwa -f "$HWA_DIR/compose.yml" \
+  --env-file "$HWA_DIR/.env" config --format json >"$WORK/hwa-base.out" 2>"$WORK/hwa-base.err"; then
+  cat "$WORK/hwa-base.err" >&2
+  fail "the stub failed a config call whose path contains ' down '"
+fi
+cmp -s "$WORK/hwa-base.out" "$WORK/hwa-base.json" || {
+  cat "$WORK/hwa-base.out" >&2
+  fail "the stub did not treat a path containing ' down ' as one argument"
+}
+STUB_LOG="$WORK/hwa.log" STUB_BASE_JSON="$WORK/hwa-base.json" \
+  STUB_RENDER_JSON="$WORK/hwa-render.json" \
+  "$WORK/render-compose" -p hwa -f "$HWA_DIR/compose.yml" \
+  -f "$HWA_DIR/compose.override.yml" config --format json \
+  >"$WORK/hwa-overlay.out" 2>"$WORK/hwa-overlay.err" || {
+  cat "$WORK/hwa-overlay.err" >&2
+  fail "the stub failed an overlay render whose path contains ' down '"
+}
+cmp -s "$WORK/hwa-overlay.out" "$WORK/hwa-render.json" || {
+  cat "$WORK/hwa-overlay.out" >&2
+  fail "the stub did not select the overlay by its file argument"
+}
+# `up` must reach the up branch: its own non-zero status is what proves it.
+hwa_rc=0
+env STUB_LOG="$WORK/hwa.log" STUB_UP_FAIL=42 \
+  "$WORK/render-compose" --project-name=hwa -f "$HWA_DIR/compose.yml" \
+  up -d --wait >"$WORK/hwa-up.out" 2>&1 || hwa_rc=$?
+[[ "$hwa_rc" == 42 ]] || {
+  cat "$WORK/hwa-up.out" >&2
+  fail "the stub treated 'up' as another subcommand (exit $hwa_rc)"
+}
+pass "the Compose stub reads the subcommand as one argument, not a flattened string"
+
+# The committed Caddyfile is never a mount source once the overlay mounts the
+# run's own copy, so no render may rewrite or relabel it. Captured before the
+# first render and compared after the last one.
+REPO_CADDYFILE="$ROOT_DIR/infra/compose/v1-single-node/edge/Caddyfile"
+caddy_repo_hash="$(sha256sum "$REPO_CADDYFILE" | cut -d' ' -f1)"
+caddy_repo_mode="$(stat -c %a "$REPO_CADDYFILE")"
 
 compose_available=0
 if [[ -n "$(compose_front_end)" ]]; then
@@ -623,6 +859,11 @@ else
     [[ "$(stat -c %a "$dir/bootstrap")" == "700" ]] || fail "$dir/bootstrap is not mode 700"
     [[ -f "$dir/.w85-run" ]] || fail "$dir has no marker"
     [[ -f "$dir/pgbackrest/pgbackrest.conf" ]] || fail "$dir has no pgBackRest configuration"
+    [[ "$(stat -c %a "$dir/caddy")" == "700" ]] || fail "$dir/caddy is not mode 700"
+    [[ "$(stat -c %a "$dir/caddy/Caddyfile")" == "600" ]] ||
+      fail "$dir/caddy/Caddyfile is not mode 600"
+    cmp -s "$dir/caddy/Caddyfile" "$REPO_CADDYFILE" ||
+      fail "$dir/caddy/Caddyfile is not a copy of the committed Caddyfile"
     for key in auth.crt auth.key ca.crt edge.crt edge.key jwt_private.pem \
       jwt_public.pem policy_private.pem policy_public_keys.json redis.conf; do
       [[ -f "$dir/secrets/$key" ]] || fail "$dir/secrets/$key was not generated"
@@ -751,7 +992,319 @@ PY
   grep -q 'removed the failed run directory' "$WORK/failgen.log" ||
     { cat "$WORK/failgen.log" >&2; fail "a removed failed run was not reported as removed"; }
   pass "a failed generation removes the run directory it created"
+
+  # A generation failure must not print the generator's diagnostics. The value it
+  # refuses is an endpoint, and an endpoint is routinely a DSN with `user:pass@`
+  # in it: the run's own .env is the only input a re-render reads, so the
+  # sentinel is placed there exactly as a hand edit would. It is not a real
+  # credential, and this case fails if either the launcher or the generator
+  # repeats it.
+  sentinel_id=w85sentinl1
+  sentinel_port="$(free_port)"
+  render_run "$sentinel_id" "$WORK/sentinel-create.log" "$sentinel_port" ||
+    { cat "$WORK/sentinel-create.log" >&2; fail "the sentinel run could not be rendered"; }
+  sentinel_dir="$RUNS/ibex-w85-$sentinel_id"
+  sed -i 's|^IBEX_OBJECTSTORE_ENDPOINT=.*|IBEX_OBJECTSTORE_ENDPOINT=https://sentinel-user:sentinel-pass@sentinel-host/%40|' \
+    "$sentinel_dir/.env"
+  if env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+    bash "$LAUNCHER" --render-only --run-id "$sentinel_id" >"$WORK/sentinel.log" 2>&1; then
+    fail "a credential-bearing endpoint was accepted into the pgBackRest config"
+  fi
+  grep -q 'secret generation failed' "$WORK/sentinel.log" ||
+    { cat "$WORK/sentinel.log" >&2; fail "the generation failure was not reported"; }
+  for leaked in sentinel-user sentinel-pass; do
+    if grep -q -- "$leaked" "$WORK/sentinel.log"; then
+      cat "$WORK/sentinel.log" >&2
+      fail "the launcher printed the generator's credential-bearing diagnostic ($leaked)"
+    fi
+    if grep -q -- "$leaked" "$sentinel_dir/generate.log" 2>/dev/null; then
+      fail "the generator wrote the credential-bearing endpoint into its log ($leaked)"
+    fi
+  done
+  grep -q 'generate.log' "$WORK/sentinel.log" ||
+    { cat "$WORK/sentinel.log" >&2; fail "the failure did not name the log to read instead"; }
+  [[ -d "$sentinel_dir" ]] ||
+    fail "a failed re-render removed the run directory it did not create"
+  pass "a generation failure names the log instead of printing credential-bearing diagnostics"
 fi
+
+# --- 3b. properties the launcher owns, proved with no engine ----------------
+#
+# The mode the container needs and the refusal to print a credential-bearing
+# diagnostic are decided by the launcher and the generator, not by the engine, so
+# they are proved here against the JSON stub. Skipping them when no Compose
+# front-end is installed would leave the one directory the container must reach
+# untested on exactly the host a fresh clone most likely is.
+
+# stub_fixture writes the shipped-file and isolated render pair for one run id,
+# then removes the run directory it had to create for the paths to be real, so the
+# launcher creates a fresh one.
+stub_fixture() {
+  local id="$1" base="$WORK/stub-$1"
+  mkdir -p "$base"
+  python3 "$WORK/fixture.py" "$base/ibex-w85-$id" "$ROOT_DIR" none "$base" "$id" \
+    "ibex-w85-$id-$(run_key "$base" "$id")"
+  rm -rf "$base/ibex-w85-$id"
+}
+
+# stub_render runs one render-only invocation whose two Compose renders come from
+# the fixture pair. The port is supplied only for a run that does not exist yet:
+# a re-render adopts the recorded one.
+stub_render() {
+  local id="$1" base="$WORK/stub-$1"
+  local -a args=(--render-only --run-id "$id")
+  if [[ ! -d "$base/ibex-w85-$id" ]]; then
+    args+=(--edge-port "$(free_port)")
+  fi
+  env IBEX_W85_RUN_BASE="$base" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+    STUB_LOG="$base/compose.log" STUB_BASE_JSON="$base/base.json" \
+    STUB_RENDER_JSON="$base/render.json" \
+    bash "$LAUNCHER" "${args[@]}" >"$base/render.log" 2>&1
+}
+
+stub_fixture pgmode0001
+stub_render pgmode0001 || {
+  cat "$WORK/stub-pgmode0001/render.log" >&2
+  fail "a stub-backed render failed"
+}
+pgmode_dir="$WORK/stub-pgmode0001/ibex-w85-pgmode0001"
+# The one directory the postgres container must traverse: the host uid that the
+# image's uid 999 maps to is not this user, so search is granted on this directory
+# alone. Every other directory stays private.
+[[ "$(stat -c %a "$pgmode_dir/pgbackrest")" == "711" ]] ||
+  fail "the pgBackRest directory is not mode 711, so the postgres container cannot reach pgbackrest.conf"
+[[ "$(stat -c %a "$pgmode_dir")" == "700" ]] ||
+  fail "granting container traversal widened the run directory"
+[[ "$(stat -c %a "$pgmode_dir/secrets")" == "700" ]] ||
+  fail "granting container traversal widened the secrets directory"
+pass "the pgBackRest directory is traversable while the run and secrets stay private (no engine)"
+
+# The run keeps its own Caddyfile copy, and the overlay mounts that copy: the
+# operator's committed file must be untouched, with the same bytes and mode.
+[[ "$(stat -c %a "$pgmode_dir/caddy")" == "700" ]] ||
+  fail "the run's Caddyfile directory is not mode 700"
+[[ "$(stat -c %a "$pgmode_dir/caddy/Caddyfile")" == "600" ]] ||
+  fail "the run's Caddyfile copy is not mode 600"
+cmp -s "$pgmode_dir/caddy/Caddyfile" "$REPO_CADDYFILE" ||
+  fail "the run's Caddyfile copy is not byte-identical to the committed file"
+grep -qF -- "$pgmode_dir/caddy/Caddyfile:/etc/caddy/Caddyfile:ro,Z" \
+  "$pgmode_dir/compose.override.yml" ||
+  fail "the overlay does not mount the run's own Caddyfile copy"
+[[ "$(sha256sum "$REPO_CADDYFILE" | cut -d' ' -f1)" == "$caddy_repo_hash" ]] ||
+  fail "a render rewrote the committed Caddyfile"
+[[ "$(stat -c %a "$REPO_CADDYFILE")" == "$caddy_repo_mode" ]] ||
+  fail "a render changed the mode of the committed Caddyfile"
+pass "a render stages a private byte-identical Caddyfile copy and leaves the committed file untouched"
+
+# The printed teardown command must be pasteable: the absolute script path and
+# the base this run used, so the operator's shell selects the same run from any
+# directory. Evaluated as shell, it must resolve to exactly those words.
+teardown_cmd="$(sed -n 's/^  teardown  //p' "$WORK/stub-pgmode0001/render.log" | head -n1)"
+[[ -n "$teardown_cmd" ]] || fail "a render did not print a teardown command"
+printf '%s\n' "$teardown_cmd" >"$WORK/teardown-line.sh"
+bash -n "$WORK/teardown-line.sh" || fail "the printed teardown command is not valid shell"
+teardown_argv=()
+eval "teardown_argv=( $teardown_cmd )"
+[[ "${teardown_argv[0]}" == /* ]] ||
+  fail "the teardown command uses a bare script name: ${teardown_argv[0]}"
+[[ "$(realpath -m -- "${teardown_argv[0]}")" == "$(realpath -m -- "$LAUNCHER")" ]] ||
+  fail "the teardown command names another script: ${teardown_argv[0]}"
+[[ "$(printf '%s\n' "${teardown_argv[@]:1}")" == "$(printf '%s\n' --teardown pgmode0001 --run-base "$WORK/stub-pgmode0001")" ]] ||
+  fail "the teardown command does not select the same run and base: $teardown_cmd"
+pass "the printed teardown command names the absolute script and the run's own base"
+
+# An endpoint that carries userinfo would be written into the 0644 stanza config,
+# which is the premise 0711 rests on. The generator must refuse it without
+# printing it, and the value must reach no log the launcher prints, and must never
+# be written into the 0644 stanza config that 0711 depends on.
+#
+# Three shapes carry a credential: with a scheme, with a `/` inside the password
+# (which a userinfo-shaped pattern stops before), and with no scheme at all.
+endpoint_case() {
+  local id="$1" value="$2" shape="$3" dir log leaked
+  stub_fixture "$id"
+  stub_render "$id" || {
+    cat "$WORK/stub-$id/render.log" >&2
+    fail "the endpoint run '$id' could not be rendered"
+  }
+  dir="$WORK/stub-$id/ibex-w85-$id"
+  sed -i "s|^IBEX_OBJECTSTORE_ENDPOINT=.*|IBEX_OBJECTSTORE_ENDPOINT=$value|" "$dir/.env"
+  if stub_render "$id"; then
+    fail "an endpoint carrying a credential was accepted into the pgBackRest config ($id)"
+  fi
+  log="$WORK/stub-$id/render.log"
+  grep -q 'secret generation failed' "$log" ||
+    { cat "$log" >&2; fail "the endpoint refusal did not fail the run ($id)"; }
+  grep -q 'IBEX_OBJECTSTORE_ENDPOINT' "$dir/generate.log" ||
+    fail "the refusal did not name the variable ($id)"
+  for leaked in sentinel-user sentinel-pass; do
+    if grep -q -- "$leaked" "$log"; then
+      cat "$log" >&2
+      fail "the launcher printed the credential-bearing endpoint ($id, $leaked)"
+    fi
+    if grep -q -- "$leaked" "$dir/generate.log" 2>/dev/null; then
+      fail "the generator wrote the credential-bearing endpoint into its log ($id, $leaked)"
+    fi
+    if grep -q -- "$leaked" "$dir/pgbackrest/pgbackrest.conf" 2>/dev/null; then
+      fail "the credential-bearing endpoint reached the world-readable stanza config ($id, $leaked)"
+    fi
+  done
+  pass "an object-store endpoint $shape is refused without being printed"
+}
+
+endpoint_case endpoint01 's3://sentinel-user:sentinel-pass@objectstore:9000' "with credentials in its userinfo"
+endpoint_case endpoint02 's3://sentinel-user:pa/ss@objectstore:9000' "whose password contains a slash"
+endpoint_case endpoint03 'sentinel-user:sentinel-pass@objectstore:9000' "with credentials and no scheme"
+
+# --- 3d. provider selection is a capability proof, not a banner ------------
+#
+# `podman compose version` answers even when the front-end delegates to
+# standalone podman-compose, which then rejects `config --format json`. These
+# cases install fake providers on PATH and leave IBEX_W85_COMPOSE_CLI unset, so
+# selection runs for real; no engine, daemon or container is involved.
+
+PROVIDERS="$WORK/providers"
+mkdir -p "$PROVIDERS"
+cat >"$PROVIDERS/fake-podman" <<'STUB'
+#!/usr/bin/env bash
+printf 'podman %s\n' "$*" >>"${FAKE_LOG:-/dev/null}"
+[[ "${1:-}" == compose ]] || exit 1
+shift
+# Global options take values, so the subcommand is the first remaining word.
+args=("$@")
+sub=""
+i=0
+while ((i < ${#args[@]})); do
+  case "${args[i]}" in
+    -p|--project-name|-f|--file|--env-file|--profile|--project-directory) i=$((i + 2)) ;;
+    --*=*|-*) i=$((i + 1)) ;;
+    *)
+      sub="${args[i]}"
+      break
+      ;;
+  esac
+done
+case "$sub" in
+  version)
+    printf '%s\n' "${FAKE_VERSION_TEXT:-compose version 9.9.9}"
+    exit "${FAKE_VERSION_RC:-0}"
+    ;;
+  up|down) exit 0 ;;
+  config)
+    if [[ "${FAKE_CONFIG:-ok}" == "ok" ]]; then
+      printf '{"services":{}}\n'
+      exit 0
+    fi
+    printf 'fake podman: unrecognized arguments: --format\n' >&2
+    exit 2
+    ;;
+esac
+exit 1
+STUB
+cat >"$PROVIDERS/fake-docker" <<'STUB'
+#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >>"${FAKE_LOG:-/dev/null}"
+case "${1:-}" in
+  info) exit "${FAKE_DOCKER_INFO_RC:-1}" ;;
+  compose) exit "${FAKE_DOCKER_VERSION_RC:-1}" ;;
+esac
+exit 1
+STUB
+chmod 0755 "$PROVIDERS/fake-podman" "$PROVIDERS/fake-docker"
+
+# provider_stubs installs one case's fake front-ends on their own PATH dir, with
+# a private run base beside it, so a case cannot reach another's stubs or state.
+provider_stubs() {
+  local name="$1"
+  mkdir -p "$PROVIDERS/$name" "$PROVIDERS/base-$name"
+  cp "$PROVIDERS/fake-podman" "$PROVIDERS/$name/podman"
+  cp "$PROVIDERS/fake-docker" "$PROVIDERS/$name/docker"
+  chmod 0755 "$PROVIDERS/$name/podman" "$PROVIDERS/$name/docker"
+}
+
+# provider_run runs the launcher with one case's stubs ahead of the real tools.
+# The fake providers shadow any installed docker/podman, so the engine a case
+# names is the only one selection can reach.
+provider_run() {
+  local name="$1" runtime="$2"
+  shift 2
+  env -u IBEX_W85_COMPOSE_CLI PATH="$PROVIDERS/$name:/usr/bin:/bin" \
+    IBEX_RUNTIME="$runtime" IBEX_W85_RUN_BASE="$PROVIDERS/base-$name" \
+    "$@" bash "$LAUNCHER" --render-only --run-id "prov$name" \
+    --edge-port "$(free_port)" >"$PROVIDERS/$name.out" 2>&1
+}
+
+# (a) A standalone podman-compose front-end answers `version` with its own
+# banner and implements up/down, but its parser rejects `config --format json`.
+# Auto mode must refuse it with the capability and the override, not with a
+# parse error raised after the run directory exists.
+provider_stubs standalone
+standalone_rc=0
+provider_run standalone auto \
+  FAKE_LOG="$PROVIDERS/standalone.log" FAKE_CONFIG=fail \
+  FAKE_VERSION_TEXT='podman-compose version 1.6.0' || standalone_rc=$?
+[[ "$standalone_rc" != 0 ]] || fail "a standalone podman-compose front-end was accepted"
+grep -qF "'config --format json'" "$PROVIDERS/standalone.out" ||
+  { cat "$PROVIDERS/standalone.out" >&2; fail "the refusal did not name the missing JSON render"; }
+grep -qF 'IBEX_W85_COMPOSE_CLI' "$PROVIDERS/standalone.out" ||
+  fail "the refusal did not name the override as the escape hatch"
+grep -qF 'podman compose --env-file /dev/null -p ibex-w85-probe -f - config --format json' \
+  "$PROVIDERS/standalone.log" ||
+  fail "the provider was not probed for a JSON render"
+pass "a standalone podman-compose provider is refused by capability, not by its banner"
+
+# (b) The same refusal under explicit IBEX_RUNTIME=podman: version and both
+# lifecycle probes answer, and only the JSON render is missing.
+provider_stubs noconfig
+noconfig_rc=0
+provider_run noconfig podman \
+  FAKE_LOG="$PROVIDERS/noconfig.log" FAKE_CONFIG=fail || noconfig_rc=$?
+[[ "$noconfig_rc" != 0 ]] ||
+  fail "a provider that cannot render JSON was accepted under IBEX_RUNTIME=podman"
+grep -qF "'config --format json'" "$PROVIDERS/noconfig.out" ||
+  { cat "$PROVIDERS/noconfig.out" >&2; fail "the explicit-podman refusal did not name the missing render"; }
+grep -qF 'podman compose up --help' "$PROVIDERS/noconfig.log" ||
+  fail "the 'up' capability was not probed"
+grep -qF 'podman compose down --help' "$PROVIDERS/noconfig.log" ||
+  fail "the 'down' capability was not probed"
+pass "a podman provider with version and up/down but no JSON render is refused"
+
+# (c1) Auto mode falls back to podman when the docker daemon is unreachable,
+# and the run proceeds past selection only through the podman front-end. The
+# stub's JSON is not a real render, so the run fails at the render check; the
+# call log is what proves selection. The probe runs from a directory whose .env
+# is malformed: it must not read the caller's .env, or an unrelated file would
+# be reported as a provider limitation.
+provider_stubs autofallback
+mkdir -p "$WORK/bad-env"
+printf 'this is not a valid env line\n' >"$WORK/bad-env/.env"
+auto_rc=0
+(
+  cd "$WORK/bad-env"
+  provider_run autofallback auto \
+    FAKE_LOG="$PROVIDERS/autofallback.log" FAKE_CONFIG=ok \
+    FAKE_DOCKER_VERSION_RC=0 FAKE_DOCKER_INFO_RC=1
+) || auto_rc=$?
+grep -qF 'docker info' "$PROVIDERS/autofallback.log" ||
+  fail "auto mode did not probe the docker daemon before falling back"
+grep -qF 'podman compose -p ' "$PROVIDERS/autofallback.log" ||
+  { cat "$PROVIDERS/autofallback.out" >&2; fail "auto mode did not fall back to a working podman front-end"; }
+if grep -qF 'docker compose -p ' "$PROVIDERS/autofallback.log"; then
+  fail "auto mode drove the docker front-end whose daemon was unreachable"
+fi
+[[ "$auto_rc" != 0 ]] || fail "a stub render was reported as a passing run"
+pass "auto mode falls back to a working podman provider when docker is unreachable"
+
+# (c2) Neither front-end works: docker's plugin/daemon is missing and podman
+# compose does not answer `version`. Selection must refuse, not invent one.
+provider_stubs nonework
+none_rc=0
+provider_run nonework auto \
+  FAKE_LOG="$PROVIDERS/nonework.log" FAKE_VERSION_RC=1 || none_rc=$?
+[[ "$none_rc" != 0 ]] || fail "selection succeeded with no working front-end"
+grep -qF 'no supported Compose front-end found' "$PROVIDERS/nonework.out" ||
+  { cat "$PROVIDERS/nonework.out" >&2; fail "the refusal did not name the missing front-end"; }
+pass "auto mode refuses when neither docker nor podman provides a usable front-end"
 
 # --- 4. output-path hardening on a reused run directory --------------------
 #
@@ -888,6 +1441,10 @@ if env IBEX_W85_RUN_BASE="$TEARDOWN_BASE" IBEX_W85_COMPOSE_CLI="$WORK/never-comp
 fi
 grep -q 'did not create it' "$WORK/adoptnml.log" ||
   { cat "$WORK/adoptnml.log" >&2; fail "the unmarked directory refusal did not say it was not created here"; }
+# A directory can also be the wreck of a creation interrupted between mkdir and
+# the marker write, so the refusal names the exact removal that resolves it.
+grep -q 'rm -rf' "$WORK/adoptnml.log" ||
+  { cat "$WORK/adoptnml.log" >&2; fail "the unmarked directory refusal did not name the manual removal"; }
 [[ "$(stat -c %a "$TEARDOWN_BASE/ibex-w85-adoptnml01")" == "700" ]] ||
   fail "the unmarked run directory's mode changed"
 [[ ! -e "$TEARDOWN_BASE/ibex-w85-adoptnml01/.w85-run" ]] ||
@@ -900,13 +1457,27 @@ if env IBEX_W85_RUN_BASE="$TEARDOWN_BASE" IBEX_W85_COMPOSE_CLI="$WORK/render-com
   bash "$LAUNCHER" --render-only --run-id adoptmode1 >"$WORK/adoptmode.log" 2>&1; then
   fail "a marked run directory that is not private was adopted"
 fi
-grep -q 'not private' "$WORK/adoptmode.log" ||
+grep -q 'expected 0700' "$WORK/adoptmode.log" ||
   { cat "$WORK/adoptmode.log" >&2; fail "the non-private marked directory was not refused by name"; }
 [[ "$(stat -c %a "$TEARDOWN_BASE/ibex-w85-adoptmode1")" == "755" ]] ||
   fail "the launcher tightened a directory it did not create"
 [[ "$marker_before" == "$(sha256sum "$TEARDOWN_BASE/ibex-w85-adoptmode1/.w85-run" | cut -d' ' -f1)" ]] ||
   fail "the launcher rewrote the marker of a directory it did not create"
 pass "a reused run directory is adopted only when it is private and marked for this run"
+
+# The owner/mode proof precedes the marker read on the render path. This marker
+# would fail the port parse if it were read, so a 'expected 0700' refusal proves
+# the directory was judged before its contents were.
+make_run ordermode1
+chmod 0755 "$TEARDOWN_BASE/ibex-w85-ordermode1"
+sed -i 's/^edge_port=.*/edge_port=08/' "$TEARDOWN_BASE/ibex-w85-ordermode1/.w85-run"
+if env IBEX_W85_RUN_BASE="$TEARDOWN_BASE" IBEX_W85_COMPOSE_CLI="$WORK/never-compose" \
+  bash "$LAUNCHER" --render-only --run-id ordermode1 >"$WORK/ordermode.log" 2>&1; then
+  fail "a non-private run directory was read and adopted"
+fi
+grep -q 'expected 0700' "$WORK/ordermode.log" ||
+  { cat "$WORK/ordermode.log" >&2; fail "the directory's owner/mode was not proved before its marker was read"; }
+pass "an existing run directory is proved private before its marker or .env is read"
 
 make_run teardown1
 TEARDOWN_KEY="$(run_key "$TEARDOWN_BASE" teardown1)"
@@ -975,6 +1546,31 @@ teardown_refuses "an overlay naming the shipped network" "not the isolated one" 
 [[ "$(stat -c %a "$TEARDOWN_BASE/ibex-w85-badoverlay1/render.log")" == "600" ]] ||
   fail "teardown wrote its render log with a permissive mode"
 
+# The Caddyfile copy is part of what `down -v` obeys. A copy that was edited,
+# removed, replaced by a link or left out of the overlay is refused, exactly as
+# in the render mode: teardown never repairs the material it is about to obey.
+caddy_teardown_cases=(
+  "caddy-altered|not byte-identical"
+  "caddy-missing|no Caddyfile copy"
+  # The launcher's own path proof refuses a link before the render check runs;
+  # the checker's link rule is proved against the fixture, without a base.
+  "caddy-symlink|not a regular file"
+  "caddy-repo-source|not the run's own copy"
+)
+caddy_index=0
+for caddy_case in "${caddy_teardown_cases[@]}"; do
+  caddy_index=$((caddy_index + 1))
+  caddy_mutation="${caddy_case%%|*}"
+  caddy_expected="${caddy_case#*|}"
+  caddy_id="caddycase0$caddy_index"
+  make_run "$caddy_id" "$caddy_mutation"
+  teardown_refuses "a $caddy_mutation run" "$caddy_expected" \
+    "$WORK/render.json" --teardown "$caddy_id"
+  [[ -d "$TEARDOWN_BASE/ibex-w85-$caddy_id" ]] ||
+    fail "a refused teardown still removed the $caddy_mutation run"
+done
+pass "teardown refuses a tampered Caddyfile copy instead of obeying it"
+
 # The teardown path writes the same credential-bearing render, so it proves the
 # directory is private before opening anything in it.
 make_run publicmode1
@@ -998,8 +1594,8 @@ STUB_LOG="$WORK/teardown.log" STUB_RENDER_JSON="$WORK/render.json" \
 [[ ! -e "$TEARDOWN_BASE/ibex-w85-ambientport1" ]] ||
   fail "teardown left the ambient-port run behind"
 
-# A run that never generated its .env cannot have started; teardown removes the
-# directory without contacting the engine.
+# A run that never generated its .env and recorded no start attempt cannot have
+# started; teardown removes the directory without contacting the engine.
 make_run noenv0001
 rm -f "$TEARDOWN_BASE/ibex-w85-noenv0001/.env"
 : >"$WORK/teardown.log"
@@ -1011,6 +1607,39 @@ STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$TEARDOWN_BASE" \
 if grep -q ' down ' "$WORK/teardown.log"; then
   fail "teardown contacted the engine for a run that never started"
 fi
+grep -q 'no start was recorded' "$WORK/noenv.log" ||
+  { cat "$WORK/noenv.log" >&2; fail "the never-started run was not reported as never started"; }
+pass "a run with no .env and no start record is removed as never started"
+
+# The durable start-attempt marker is what separates "never started" from "may
+# have started". Without .env this script can no longer render the project it
+# would have to remove, so teardown refuses: the directory and the claim stay,
+# and the refusal names the exact manual removal.
+make_run stopattm1
+rm -f "$TEARDOWN_BASE/ibex-w85-stopattm1/.env"
+printf 'run_id=stopattm1\nedge_port=18443\n' >"$TEARDOWN_BASE/ibex-w85-stopattm1/.w85-start-attempt"
+chmod 0600 "$TEARDOWN_BASE/ibex-w85-stopattm1/.w85-start-attempt"
+install -d -m 0700 "$W85_PORT_DIR"
+printf 'run_id=stopattm1\nrun_base=%s\n' "$TEARDOWN_BASE" >"$W85_PORT_DIR/port-18443.lock"
+: >"$WORK/teardown.log"
+if env STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$TEARDOWN_BASE" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --teardown stopattm1 >"$WORK/stopattm.log" 2>&1; then
+  fail "a run that recorded a start attempt was torn down without its .env"
+fi
+grep -q -- '.w85-start-attempt' "$WORK/stopattm.log" ||
+  { cat "$WORK/stopattm.log" >&2; fail "the attempt-marker refusal did not name the marker"; }
+grep -q 'rm -rf' "$WORK/stopattm.log" ||
+  { cat "$WORK/stopattm.log" >&2; fail "the refusal did not name the manual removal"; }
+[[ -d "$TEARDOWN_BASE/ibex-w85-stopattm1" ]] ||
+  fail "a run that may have started was removed anyway"
+[[ -f "$W85_PORT_DIR/port-18443.lock" ]] ||
+  fail "a refused teardown released the claim the run may still need"
+if grep -q ' down ' "$WORK/teardown.log"; then
+  fail "a teardown with no .env reached the engine"
+fi
+rm -f "$W85_PORT_DIR/port-18443.lock"
+pass "a run that recorded a start attempt is preserved, with its claim, until removed by hand"
 
 # A marker written before the port was recorded derives it from the run's own
 # .env, so the run is not stranded: teardown still removes exactly that run.
@@ -1323,6 +1952,25 @@ grep -q 'not a private directory' "$WORK/loose.log" ||
   fail "the launcher changed the mode of a directory it does not own"
 pass "a non-private port registry is refused, not tightened"
 
+# mkdir and chmod both follow a symbolic link, so a lock (or registry) directory
+# that merely *resolves* to a directory is not one this invocation created. The
+# target is deliberately not private: a launcher that tightened it through the
+# link would leave 0700 behind, so asserting 755 is a real assertion.
+mkdir -p "$WORK/lock-target"
+chmod 0755 "$WORK/lock-target"
+ln -s "$WORK/lock-target" "$WORK/lock-link"
+if env W85_LOCK_DIR="$WORK/lock-link" IBEX_W85_RUN_BASE="$RUNS" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85locklnk1 --edge-port "$(free_port)" \
+  >"$WORK/locklink.log" 2>&1; then
+  fail "a symlinked lock directory was accepted"
+fi
+grep -q 'not a private directory' "$WORK/locklink.log" ||
+  { cat "$WORK/locklink.log" >&2; fail "the symlinked lock directory was not refused by name"; }
+[[ "$(stat -c %a "$WORK/lock-target")" == "755" ]] ||
+  fail "the launcher changed the mode of the target of a symlinked lock directory"
+pass "a lock directory reached through a symlink is refused, not followed"
+
 # --up proves the run, claims its port, repeats the full base-vs-overlay
 # comparison, checks every secret file, and only then starts.
 port_up="$(free_port)"
@@ -1336,6 +1984,14 @@ STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$RUNS" \
   { cat "$WORK/up.log" >&2; fail "--up refused a valid run"; }
 [[ "$(wc -l <"$WORK/teardown.log")" == "3" ]] ||
   { cat "$WORK/teardown.log" >&2; fail "--up did not run exactly base-config, overlay-config, up"; }
+# The start is durably recorded before Compose runs, so a later lost .env cannot
+# make this run look like one that never started.
+[[ "$(stat -c %a "$RUNS/ibex-w85-w85up000001/.w85-start-attempt")" == "600" ]] ||
+  fail "the start-attempt record is not mode 0600"
+grep -qx 'run_id=w85up000001' "$RUNS/ibex-w85-w85up000001/.w85-start-attempt" ||
+  fail "the start-attempt record does not name the run"
+grep -q '^start_attempted=20' "$RUNS/ibex-w85-w85up000001/.w85-start-attempt" ||
+  fail "the start-attempt record does not record the attempt"
 up_overlay="$RUNS/ibex-w85-w85up000001/compose.override.yml"
 grep -q -- ' config --format json' <<<"$(sed -n 1p "$WORK/teardown.log")" ||
   fail "--up did not render first"
@@ -1348,6 +2004,11 @@ grep -qE -- ' up -d --wait$' <<<"$(sed -n 3p "$WORK/teardown.log")" ||
   fail "--up did not start last: $(sed -n 3p "$WORK/teardown.log")"
 [[ -f "$W85_PORT_DIR/port-$port_up.lock" ]] ||
   fail "a successful start did not keep its port claim"
+# The engine's own output goes to a private log, not to the terminal.
+[[ -f "$RUNS/ibex-w85-w85up000001/start.log" ]] ||
+  fail "a successful start wrote no start log"
+[[ "$(stat -c %a "$RUNS/ibex-w85-w85up000001/start.log")" == "600" ]] ||
+  fail "the start log is not mode 0600"
 for line in $(seq 1 3); do
   grep -q -- "-p $(python3 -c "import json;print(json.load(open('$RUNS/ibex-w85-w85up000001/render-overlay.json'))['name'])") " \
     <<<"$(sed -n "${line}p" "$WORK/teardown.log")" ||
@@ -1368,37 +2029,89 @@ if grep -qE -- ' (up|down) ' "$WORK/teardown.log"; then
   fail "a cross-base start reached the engine"
 fi
 
-# A start that fails its own proof releases the claim it took, so the port is
-# not stranded and a corrected overlay can be started or torn down later.
+# A start that fails its own proof releases only a claim this invocation created.
+# This run was rendered earlier, so the retry adopts the claim: a partial stack
+# from an earlier attempt may hold the port, so the reservation survives the
+# failed proof and only teardown releases it.
 port_fail="$(free_port)"
 env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
   bash "$LAUNCHER" --render-only --run-id w85up000002 --edge-port "$port_fail" >"$WORK/upf-create.log" 2>&1 ||
   { cat "$WORK/upf-create.log" >&2; fail "the failed-start run could not be created"; }
-sed -i "s|^    name: \".*\"$|    name: \"ibex-v1-single-node-internal\"|" \
-  "$RUNS/ibex-w85-w85up000002/compose.override.yml"
+fail_dir="$RUNS/ibex-w85-w85up000002"
+cp "$fail_dir/compose.override.yml" "$WORK/upf-good.yml"
+sed -i "s|^    name: \".*\"$|    name: \"$SHIPPED_NETWORK\"|" "$fail_dir/compose.override.yml"
 : >"$WORK/teardown.log"
 if STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$RUNS" \
   IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
   bash "$LAUNCHER" --up w85up000002 >"$WORK/upf.log" 2>&1; then
   fail "a start with a shipped-network overlay succeeded"
 fi
-[[ ! -e "$W85_PORT_DIR/port-$port_fail.lock" ]] ||
-  fail "a failed start left its port claim behind"
+[[ -f "$W85_PORT_DIR/port-$port_fail.lock" ]] ||
+  fail "a failed proof released a claim the start adopted"
 if grep -qE -- ' up ' "$WORK/teardown.log"; then
   fail "a start that failed its proof still called up"
 fi
+# The attempt marker is written only on the path that reaches `compose up`.
+[[ ! -e "$fail_dir/.w85-start-attempt" ]] ||
+  fail "a start that failed its proof recorded a start attempt"
+
+# A claim this invocation created is still released: the registry was cleared, so
+# the retry's own claim is the only thing holding the port.
+port_new="$(free_port)"
+env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85up000003 --edge-port "$port_new" >"$WORK/upn-create.log" 2>&1 ||
+  { cat "$WORK/upn-create.log" >&2; fail "the second failed-start run could not be created"; }
+new_dir="$RUNS/ibex-w85-w85up000003"
+rm -f "$W85_PORT_DIR/port-$port_new.lock"
+sed -i "s|^    name: \".*\"$|    name: \"$SHIPPED_NETWORK\"|" "$new_dir/compose.override.yml"
+: >"$WORK/teardown.log"
+if STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$RUNS" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --up w85up000003 >"$WORK/upn.log" 2>&1; then
+  fail "a start with a shipped-network overlay succeeded without a prior claim"
+fi
+[[ ! -e "$W85_PORT_DIR/port-$port_new.lock" ]] ||
+  fail "a failed proof left behind the claim this invocation created"
+
+# The reservation the retry adopted is released by teardown once the overlay is
+# fixed, not by any failed start. The stale render from the failed attempt is
+# discarded, so the teardown's own proof runs against the repaired overlay.
+cp "$WORK/upf-good.yml" "$fail_dir/compose.override.yml"
+rm -f "$fail_dir/render-overlay.json"
+: >"$WORK/teardown.log"
+STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$RUNS" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --teardown w85up000002 >"$WORK/upf-teardown.log" 2>&1 ||
+  { cat "$WORK/upf-teardown.log" >&2; fail "the retained run could not be torn down"; }
+[[ ! -e "$fail_dir" ]] || fail "teardown left the retained run behind"
+[[ ! -e "$W85_PORT_DIR/port-$port_fail.lock" ]] ||
+  fail "teardown did not release the claim a failed proof retained"
+pass "a failed proof releases only a claim it created; an adopted claim survives until teardown"
 
 # A failed `compose up` keeps its claim: a partial stack may hold the port and
-# only teardown may release it.
+# only teardown may release it. The engine's output is what `--wait` prints the
+# failing services' logs from, and those quote interpolated values, so it must
+# reach the 0600 log and never the terminal.
+start_dsn='postgres://tenant:pa/ss@postgres:5432/ibex'
 : >"$WORK/teardown.log"
-if STUB_LOG="$WORK/teardown.log" STUB_UP_FAIL=1 IBEX_W85_RUN_BASE="$RUNS" \
-  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+if STUB_LOG="$WORK/teardown.log" STUB_UP_FAIL=1 STUB_UP_LOG="wait failed for $start_dsn" \
+  IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
   bash "$LAUNCHER" --up w85up000001 >"$WORK/upfail.log" 2>&1; then
   fail "a failing compose up was reported as success"
 fi
 [[ -f "$W85_PORT_DIR/port-$port_up.lock" ]] ||
   fail "a failed compose up released the claim a partial stack may hold"
 [[ -d "$RUNS/ibex-w85-w85up000001" ]] || fail "a failed compose up removed the run directory"
+[[ "$(stat -c %a "$RUNS/ibex-w85-w85up000001/start.log")" == "600" ]] ||
+  fail "the failing start log is not mode 0600"
+grep -qF -- "$start_dsn" "$RUNS/ibex-w85-w85up000001/start.log" ||
+  fail "the failing start log did not keep the engine's output"
+if grep -qF -- 'pa/ss' "$WORK/upfail.log"; then
+  cat "$WORK/upfail.log" >&2
+  fail "the launcher printed the engine's credential-bearing output"
+fi
+grep -q 'start.log' "$WORK/upfail.log" ||
+  { cat "$WORK/upfail.log" >&2; fail "the failed start did not name the log to read"; }
 
 # Path proof precedes the marker read on the start path too.
 make_run linksup001
@@ -1455,7 +2168,75 @@ pass "a terminated run removes its directory and its port claim"
 
 fi
 
-# --- 9. the launcher never routes through the shipped wrappers -------------
+# --- 9. diagnostics redaction ---------------------------------------------
+#
+# The end-to-end case above proves the generator no longer prints a
+# credential-bearing value. This one proves the launcher's own redactor, which is
+# the layer that protects the output if any future generator message carries a
+# value again: URL userinfo, PATs, Basic and Bearer credentials, `name=value`
+# credentials and long token-shaped runs are removed.
+
+redactor_src="$(sed -n '/^sanitise_diagnostic()/,/^}/p' "$LAUNCHER")"
+[[ -n "$redactor_src" ]] || fail "the launcher has no diagnostic redactor"
+redacted="$(
+  SANITISER="$redactor_src" bash -c '
+    eval "$SANITISER"
+    sanitise_diagnostic "dsn postgres://tenant:pa/ss@postgres:5432/ibex pat ibex_pat_2a4f-9b1c_7d3e auth Authorization: Basic dXNlcjpwYXNzd29yZA== bearer Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZW5hbnQifQ.c2ln kv token=s3cr3tvalue secret IBEX_OBJECTSTORE_SECRET_KEY=abc123 var IBEX_RUNTIME_DB_PASSWORD path /tmp/w85-tenancy-profile.sh token abcdefghijklmnopqrstuvwxyz0123456789"
+  '
+)"
+# A password may contain `/`, so the userinfo match has to run to the last `@` of
+# the non-space run; stopping at the first `/` left `pa/ss` in place.
+if [[ "$redacted" == *"tenant"* || "$redacted" == *"pa/ss"* ]]; then
+  fail "the redactor kept URL userinfo with a slash in the password: $redacted"
+fi
+[[ "$redacted" == *"postgres://redacted@postgres:5432/ibex"* ]] ||
+  fail "the redactor did not keep the DSN shape: $redacted"
+# A PAT carries `-` and `_` after its prefix, which the generic token rule cannot
+# see, so the prefix is matched explicitly.
+if [[ "$redacted" == *"2a4f-9b1c_7d3e"* ]]; then
+  fail "the redactor kept a PAT payload: $redacted"
+fi
+[[ "$redacted" == *"ibex_pat_[redacted]"* ]] ||
+  fail "the redactor did not keep the PAT shape: $redacted"
+# A Basic credential is base64 and short enough to escape the long-token rule.
+if [[ "$redacted" == *"dXNlcjpwYXNzd29yZA=="* ]]; then
+  fail "the redactor kept an HTTP Basic credential: $redacted"
+fi
+[[ "$redacted" == *"Basic [redacted]"* ]] ||
+  fail "the redactor did not keep the Basic shape: $redacted"
+# A Bearer credential is a JWT: the dotted payload must not survive whole or in
+# parts, and the scheme must remain readable.
+for leaked in eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 .eyJzdWIiOiJ0ZW5hbnQifQ. c2ln; do
+  if [[ "$redacted" == *"$leaked"* ]]; then
+    fail "the redactor kept a Bearer token: $redacted"
+  fi
+done
+[[ "$redacted" == *"Bearer [redacted]"* ]] ||
+  fail "the redactor did not keep the Bearer shape: $redacted"
+# A `name=value` credential loses the value and keeps the name the operator has
+# to read; a bare variable name carries no value and is untouched.
+for leaked in s3cr3tvalue abc123; do
+  if [[ "$redacted" == *"$leaked"* ]]; then
+    fail "the redactor kept a name=value credential ($leaked): $redacted"
+  fi
+done
+[[ "$redacted" == *"token=[redacted]"* ]] ||
+  fail "the redactor did not keep the name=value shape: $redacted"
+[[ "$redacted" == *"IBEX_OBJECTSTORE_SECRET_KEY=[redacted]"* ]] ||
+  fail "the redactor removed a variable name instead of only its value: $redacted"
+if [[ "$redacted" == *"abcdefghijklmnopqrstuvwxyz0123456789"* ]]; then
+  fail "the redactor kept a long token: $redacted"
+fi
+# The words the operator has to read must survive: a long variable name and a
+# normal path are not secrets, and redacting them would turn every useful Compose
+# diagnostic to noise.
+[[ "$redacted" == *"IBEX_RUNTIME_DB_PASSWORD"* ]] ||
+  fail "the redactor removed a variable name: $redacted"
+[[ "$redacted" == *"/tmp/w85-tenancy-profile.sh"* ]] ||
+  fail "the redactor removed a normal path: $redacted"
+pass "the diagnostic redactor strips userinfo, PATs, Basic/Bearer and name=value credentials and long tokens"
+
+# --- 10. the launcher never routes through the shipped wrappers ------------
 
 if grep -vE '^[[:space:]]*#' "$LAUNCHER" | grep -qE '(^|[^[:alnum:]_-])(make|dev-tool)([^[:alnum:]_-]|$)'; then
   fail "the launcher references make or dev-tool outside a comment"

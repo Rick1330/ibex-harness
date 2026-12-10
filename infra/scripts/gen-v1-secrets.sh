@@ -480,6 +480,25 @@ write_pgbackrest_conf() {
   local endpoint bucket user tmp
   endpoint="$(env_value IBEX_OBJECTSTORE_ENDPOINT)"
   endpoint="${endpoint:-http://objectstore:9000}"
+
+  # The stanza config ends up 0644 inside a container that mounts it read-only,
+  # so it must carry no credential. An endpoint can: `s3://key:secret@host` and a
+  # bare `user:pass@host` both pass the character class below and both name a
+  # credential. An S3 endpoint is a scheme, host and port — no part of a real one
+  # needs `@`, not even a path segment (`bucket@region` is never how a bucket is
+  # spelled; the bucket has its own fixed value here) — so any `@` at all is
+  # refused. The credentials belong in IBEX_OBJECTSTORE_ACCESS_KEY/_SECRET_KEY,
+  # which Compose supplies as environment variables. The value is never printed:
+  # it is the thing that may carry the credential.
+  #
+  # Matching on `@` alone, rather than `://…@`, closes the two shapes a userinfo
+  # pattern misses: a password containing `/` (`s3://user:pa/ss@host`) and a
+  # credential with no scheme at all (`user:pass@host`).
+  if [[ "$endpoint" == *"@"* ]]; then
+    echo "gen-v1-secrets.sh: refusing IBEX_OBJECTSTORE_ENDPOINT containing '@': the endpoint must be a bare host (scheme, host and port) with no credentials, because the pgBackRest stanza config is world-readable and must carry none. Move the credentials to IBEX_OBJECTSTORE_ACCESS_KEY and IBEX_OBJECTSTORE_SECRET_KEY; the value is not printed." >&2
+    exit 1
+  fi
+
   # The bucket is a fixed name, not an override. objectstore-init creates
   # exactly `store/ibex-pgbackrest` (infra/compose/v1-single-node/compose.yml)
   # and pgBackRest never creates a bucket, so any other value here would point
@@ -494,11 +513,14 @@ write_pgbackrest_conf() {
 
   # Values land in an INI file unquoted. Refuse anything that could open a new
   # section or a new key instead of writing a config that silently redirects
-  # the repository.
-  local value
-  for value in "$endpoint" "$bucket" "$user"; do
+  # the repository. The value is never printed: an endpoint is routinely a DSN
+  # with `user:pass@` in it, and this is the failure a run reaches on a re-render
+  # of an .env an operator edited, so the log it lands in would carry a credential.
+  local value name
+  for name in endpoint bucket user; do
+    value="${!name}"
     if ! [[ "$value" =~ ^[A-Za-z0-9._:/@-]+$ ]]; then
-      echo "gen-v1-secrets.sh: refusing unsafe pgBackRest config value: $value" >&2
+      echo "gen-v1-secrets.sh: refusing unsafe pgBackRest config value for '$name': only letters, digits and '._:/@-' are allowed; the value is not printed because it can carry credentials" >&2
       exit 1
     fi
   done
