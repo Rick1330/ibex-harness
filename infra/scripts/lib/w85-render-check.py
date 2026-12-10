@@ -11,14 +11,19 @@ only, that:
     a name that belongs to another project;
   * every file secret is sourced from exactly its own file in the run's
     secrets directory, and exists (teardown mode checks the path only);
-  * every declared volume carries the run's project prefix (a Compose volume is
-    project-scoped; a global one would be shared with the operator's profile);
+  * the declared volumes are exactly the profile's four, each named
+    `<project>_<volume>`: `down -v` deletes the volumes this render names, so a
+    renamed key would remove the wrong data or none;
+  * the Caddyfile mounted at its container path is the run's own copy, and that
+    copy is a private inode holding exactly the committed bytes (so `:Z`
+    relabels run-owned material, never the operator's shared file);
   * no service pins a fixed container name, and every service either joins the
     one `internal` network or shares `edge`'s namespace, which is on it;
   * no bind source or secret file resolves into the repository's own secret,
     bootstrap or pgBackRest directories; and
   * comparing the two renders, the *only* differences are the network name, the
-    ten secret files and the two operator-material bind sources.
+    ten secret files and the three bind sources (pgBackRest, bootstrap,
+    Caddyfile).
 
 It never prints a path derived from the secret map, and never prints file
 contents: a finding names the secret key, not where an unexpected source points.
@@ -56,6 +61,17 @@ PROFILE_FILE_NAMES = (
 NETWORK_TARGET = "internal"
 ROOT_LABEL = "<root>"
 
+# The four named volumes the profile declares. The set is a contract, not a
+# reading of the Compose file: `down -v` deletes the volumes this render names,
+# so a key that was renamed (even to another name with the same project prefix)
+# leaves the volume the stack filled behind and removes another.
+PROFILE_VOLUME_KEYS = (
+    "postgres-data",
+    "redis-data",
+    "tei-cache",
+    "objectstore-data",
+)
+
 # The two mounts that would take operator material if the overlay did not
 # replace them, keyed by service and container path. The pair matters: the
 # check below requires the mount on this service, so another service binding
@@ -69,6 +85,17 @@ MATERIAL_BIND_LABELS = {
     PG_BACKREST_TARGET: "pgBackRest configuration directory",
     BOOTSTRAP_TARGET: "bootstrap credential directory",
 }
+
+# The edge service's Caddyfile. The shipped file mounts the repository's own copy
+# with `:Z`, which relabels it on an enforcing SELinux host; the overlay mounts a
+# run-local byte-identical copy instead. The pair is an allowed difference from
+# the base render, like the two material binds.
+CADDY_SERVICE = "edge"
+CADDY_TARGET = "/etc/caddy/Caddyfile"
+CADDY_DIR = "caddy"
+CADDY_FILE = "Caddyfile"
+
+ALLOWED_BINDS = MATERIAL_BINDS + ((CADDY_SERVICE, CADDY_TARGET),)
 
 
 def material_bind_dir(target: str, args) -> str:
@@ -247,17 +274,29 @@ def check_configs(render: dict, args, problems: list[str]) -> None:
             problems.append(f"config '{name}' is sourced outside the run directory")
 
 
+
+def check_volume(key: str, volume: dict, project: str, problems: list[str]) -> None:
+    """Validate one declared volume against the profile contract."""
+    if key not in PROFILE_VOLUME_KEYS:
+        problems.append("the render declares a volume that is not part of the profile")
+        return
+    if volume.get("external"):
+        problems.append(f"volume '{key}' is external; the run must own its volumes")
+        return
+    expected = f"{project}_{key}"
+    name = volume.get("name") or key
+    if name != expected:
+        problems.append(f"volume '{key}' resolves to '{name}', not this run's own '{expected}'")
+
+
 def check_volumes(render: dict, project: str, problems: list[str]) -> None:
-    volume_prefix = project + "_"
-    for key, volume in mapping(render.get("volumes")).items():
-        if volume.get("external"):
-            problems.append(f"volume '{key}' is external; the run must own its volumes")
-            continue
-        name = volume.get("name") or key
-        if not name.startswith(volume_prefix):
-            problems.append(
-                f"volume '{key}' resolves to '{name}', which is not scoped to this run's project"
-            )
+    volumes = mapping(render.get("volumes"))
+    for key in PROFILE_VOLUME_KEYS:
+        if key not in volumes:
+            problems.append(f"the render does not declare the profile volume '{key}'")
+    for key, volume in volumes.items():
+        check_volume(key, volume, project, problems)
+
 
 
 def check_service(name: str, service: dict, problems: list[str]) -> None:
@@ -366,33 +405,91 @@ def check_material_bind(targets: dict, spec: tuple, problems: list[str]) -> None
         )
 
 
+def same_bytes(left: str, right: str) -> bool:
+    """True when both files hold identical bytes. Nothing read is ever printed."""
+    try:
+        with open(left, "rb") as first, open(right, "rb") as second:  # NOSONAR(S8707)
+            return first.read() == second.read()
+    except OSError:
+        return False
+
+
+def link_finding(copy: str, committed: str) -> str | None:
+    """Return a finding when COPY is not a private inode of its own.
+
+    A hard link is a regular file with identical bytes whose realpath is the
+    run's own path, so the content and path checks accept it — yet it is the
+    operator's inode, and `:Z` would relabel it. A copy with a second link is
+    refused for the same reason: this run cannot prove it owns the inode.
+    """
+    try:
+        copied = os.stat(copy)  # NOSONAR(S8707)
+        source = os.stat(committed)  # NOSONAR(S8707)
+    except OSError:
+        return "the run's Caddyfile copy cannot be inspected"
+    if (copied.st_dev, copied.st_ino) == (source.st_dev, source.st_ino):
+        return "the run's Caddyfile copy is the committed file itself (a hard link)"
+    if copied.st_nlink != 1:
+        return "the run's Caddyfile copy has more than one hard link"
+    return None
+
+
+def check_caddy_copy(args, problems: list[str]) -> None:
+    """Prove the run's Caddyfile is a byte-identical copy of the committed one.
+
+    The overlay mounts a run-local copy so that `:Z` relabels material the run
+    owns instead of the operator's shared file. A copy that is missing, a link or
+    edited would mount something the committed file does not say.
+    """
+    copy = os.path.join(args.run_root, CADDY_DIR, CADDY_FILE)
+    if os.path.islink(copy):
+        problems.append("the run's Caddyfile copy is a symbolic link; it must be a real file")
+        return
+    if not os.path.isfile(copy):
+        problems.append("the run has no Caddyfile copy of its own; re-render the run")
+        return
+    shared = link_finding(copy, args.repo_caddyfile)
+    if shared is not None:
+        problems.append(shared)
+        return
+    if not same_bytes(copy, args.repo_caddyfile):
+        problems.append("the run's Caddyfile copy is not byte-identical to the committed file")
+
+
+def caddy_source_ok(source: str, expected: str) -> bool:
+    """True when SOURCE is an absolute path that resolves to EXPECTED."""
+    if not has_absolute_source(source):
+        return False
+    return os.path.realpath(source) == expected
+
+
 def check_caddy_bind(targets: dict, args, problems: list[str]) -> None:
-    """Every bind at the Caddyfile target must be the committed file.
+    """Every bind at the Caddyfile target must be the run's own copy.
 
     All of them are checked, not just the first: a second service that binds a
     foreign source at the same target would otherwise be accepted.
     """
-    expected = os.path.realpath(args.repo_caddyfile)
+    expected = os.path.realpath(os.path.join(args.run_root, CADDY_DIR, CADDY_FILE))
     binds = [(service, source) for (service, target), source in targets.items()
-             if target == "/etc/caddy/Caddyfile"]
+             if target == CADDY_TARGET]
     if not binds:
         problems.append("the Caddyfile bind is missing from the render")
         return
     for service_name, source in binds:
-        if not has_absolute_source(source) or os.path.realpath(source) != expected:
+        if not caddy_source_ok(source, expected):
             problems.append(
-                f"service '{service_name}' binds a Caddyfile that is not the repository's committed file"
+                f"service '{service_name}' binds a Caddyfile that is not the run's own copy"
             )
 
 
 def check_unexpected_binds(render: dict, args, problems: list[str]) -> None:
-    """Every bind must stay inside the run or be the profile's own config.
+    """Every bind must stay inside the run.
 
-    Identity checks alone cannot tell an added mount from the shipped ones; this
-    rule refuses a bind to anywhere else (a home directory, /etc, a host socket)
-    even when the overlay was mutated without changing a name.
+    The overlay replaces both shipped binds, so nothing legitimate points outside
+    the run directory. Identity checks alone cannot tell an added mount from the
+    shipped ones; this rule refuses a bind to anywhere else (a home directory,
+    /etc, a host socket) even when the overlay was mutated without changing a name.
     """
-    caddyfile = os.path.realpath(args.repo_caddyfile)
     for service_name, volume in bind_mounts(render):
         source = volume.get("source") or ""
         if not has_absolute_source(source):
@@ -400,10 +497,8 @@ def check_unexpected_binds(render: dict, args, problems: list[str]) -> None:
             continue
         if under(source, args.run_root):
             continue
-        if os.path.realpath(source) == caddyfile:
-            continue
         problems.append(
-            f"service '{service_name}' binds a path outside the run directory and the committed Caddyfile: {source}"
+            f"service '{service_name}' binds a path outside the run directory: {source}"
         )
 
 
@@ -413,6 +508,7 @@ def check_binds(render: dict, args, problems: list[str]) -> None:
         spec = (service_name, target, material_bind_dir(target, args))
         check_material_bind(targets, spec, problems)
     check_caddy_bind(targets, args, problems)
+    check_caddy_copy(args, problems)
     check_unexpected_binds(render, args, problems)
 
 
@@ -499,7 +595,7 @@ def normalise_allowed(base: dict, render: dict, problems: list[str]) -> dict:
             continue
         render_secrets.setdefault(name, {})["file"] = base_entry.get("file")
 
-    for service_name, target in MATERIAL_BINDS:
+    for service_name, target in ALLOWED_BINDS:
         problems.extend(normalise_binds(base, normalised, service_name, target))
     return normalised
 

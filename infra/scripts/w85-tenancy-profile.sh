@@ -17,11 +17,11 @@
 #   project name (`ibex-w85-<run-id>-<base-key>`), one network name
 #   (`<project>-internal`) and one directory under a temp base. A
 #   generated overlay displaces the network name, the ten file secrets, the
-#   bootstrap credential directory and the pgBackRest configuration directory;
-#   every one of those would otherwise be the operator's own. The project and
-#   network names carry a key over the run base and the effective uid, so the
-#   same run id under another base is a different project and cannot be named
-#   from here.
+#   bootstrap credential directory, the pgBackRest configuration directory and
+#   the Caddyfile (mounted from a run-local copy, see below); every one of those
+#   would otherwise be the operator's own. The project and network names carry a
+#   key over the run base and the effective uid, so the same run id under another
+#   base is a different project and cannot be named from here.
 #
 # What each mode may do
 #
@@ -46,16 +46,40 @@
 #                            directory. It refuses anything it did not create and
 #                            anything whose names do not match the run id. The
 #                            edge port is always derived from the run, never from
-#                            the caller's flag or environment.
+#                            the caller's flag or environment. A run that lost
+#                            its .env after a start was attempted is preserved,
+#                            with its claim, and refused with the manual removal:
+#                            without the .env the project cannot be re-rendered,
+#                            so nothing here can prove what `down -v` would hit.
 #
 # Secrets
 #
 #   Every value comes from infra/scripts/gen-v1-secrets.sh, redirected with the
 #   supported IBEX_V1_* overrides into the run directory. The generator refuses
 #   unsafe directories, stages every write atomically and never prints a value.
-#   This script never reads, prints or uploads a secret; it reports paths only.
-#   The operator's .env, secrets/, certs/, bootstrap/ and pgBackRest directory
-#   are never read, written or rotated.
+#   This script never reads, prints or uploads a secret; it reports paths, and a
+#   sanitised tail of a failure log with the path to read instead. The operator's
+#   .env, secrets/, certs/, bootstrap/ and pgBackRest directory are never read,
+#   written or rotated.
+#
+#   The one directory the container itself must reach is pgbackrest/: it is bind
+#   mounted at /etc/pgbackrest for a Postgres that runs as the image's uid 999,
+#   which on a rootless engine is a subordinate host uid (see `podman info`:
+#   container 1..65536 maps to 100000..165535). That directory alone is therefore
+#   mode 0711 — traverse, not list — while the run directory and the secrets
+#   directory stay 0700. It holds only pgbackrest.conf, which the generator
+#   writes 0644 and which carries no credential: the repository keys travel as
+#   container environment variables.
+#
+# Caddyfile
+#
+#   The shipped edge service bind-mounts infra/compose/v1-single-node/edge/
+#   Caddyfile with `:Z`, which relabels the source on an enforcing SELinux host.
+#   The run stages a byte-identical copy at <run>/caddy/Caddyfile (0700 directory,
+#   0600 file, installed by rename) and the overlay mounts that copy instead. The
+#   render check requires the copy to be the only Caddyfile source and to remain
+#   byte-identical to the committed file, so a refused run cannot leave the
+#   operator's shared file relabelled.
 #
 # Environments
 #
@@ -72,7 +96,10 @@
 #   test seam: the value is word-split and executed, never evaluated by a shell,
 #   so it must only ever come from a trusted caller. Otherwise the same detection
 #   dev-tool.sh uses applies: docker when its Compose plugin and daemon are
-#   reachable, else podman compose, else a clear failure.
+#   reachable, else podman compose, else a clear failure. A podman front-end is
+#   also proved able to render `config --format json` and to run `up` and `down`
+#   before it is selected: a `version` answer alone does not, because a front-end
+#   can delegate to standalone podman-compose, which rejects that render.
 #
 # Identity and isolation
 #
@@ -117,17 +144,26 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# The command printed for teardown must be pasteable from any directory, so it
+# names this script by its canonical path rather than a bare basename.
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 
 COMPOSE_FILE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 GEN_SECRETS="$ROOT_DIR/infra/scripts/gen-v1-secrets.sh"
 DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 RENDER_CHECK="$ROOT_DIR/infra/scripts/lib/w85-render-check.py"
+# The committed Caddyfile the run copies. It is only ever read here: the shipped
+# file mounts it with `:Z`, which relabels it on an enforcing SELinux host.
+REPO_CADDYFILE="$ROOT_DIR/infra/compose/v1-single-node/edge/Caddyfile"
 
 SHIPPED_PROJECT="ibex-v1-single-node"
 SHIPPED_NETWORK="ibex-v1-single-node-internal"
 PROJECT_PREFIX="ibex-w85-"
 RUN_ID_RE='^[a-z0-9]{8,32}$'
 MARKER_NAME=".w85-run"
+# Written immediately before the first `compose up`, so a run whose .env is lost
+# afterwards cannot be mistaken for one that never started.
+ATTEMPT_NAME=".w85-start-attempt"
 OVERLAY_NAME="compose.override.yml"
 
 # The ten file secrets the profile mounts. Their order is irrelevant; the set is
@@ -254,6 +290,9 @@ ENGINE_KIND=""
 ENGINE_SHA256=""
 PORT_LOCK=""
 PORT_LOCK_HELD=0
+# 1 only when this invocation installed the claim. An adopted claim is evidence
+# that an earlier invocation may already have started a stack for the run.
+PORT_LOCK_NEW=0
 LOCK_FILE=""
 RUN_LOCK_HELD=0
 START_ATTEMPTED=0
@@ -409,13 +448,50 @@ canonical_run_base() {
 
 # --- engine selection ------------------------------------------------------
 
-# refuse_standalone_podman_compose rejects the Python podman-compose provider:
-# it accepts `version` but its parser rejects `config --format json`, which the
-# render proof requires. Failing here names the cause instead of a JSON parse
-# error later.
-refuse_standalone_podman_compose() {
-  if podman compose version 2>/dev/null | grep -qi 'podman-compose'; then
-    die "the podman compose front-end is standalone podman-compose, which cannot render 'config --format json'; install the Docker Compose provider or set IBEX_W85_COMPOSE_CLI"
+# compose_renders_json proves the selected front-end can render the minimal
+# document to JSON. `config` reads only what it is given (here, stdin), so the
+# probe contacts no daemon and creates nothing. The explicit project name and
+# empty env file are both part of every launcher call; without them `config`
+# would take a name from the working directory and read an `.env` this probe did
+# not choose, so an unrelated `.env` could be reported as a provider limitation.
+compose_renders_json() {
+  local rendered
+  rendered="$(
+    printf '%s\n' 'services:' '  probe:' '    image: scratch' |
+      "${COMPOSE_CLI[@]}" --env-file /dev/null -p ibex-w85-probe \
+        -f - config --format json 2>/dev/null
+  )" || return 1
+  [[ "$rendered" == "{"* ]]
+}
+
+# podman_provider_missing prints the first launcher capability the selected
+# podman compose front-end lacks, or nothing when it has them all. `version`
+# alone proves nothing: a front-end that delegates to standalone podman-compose
+# answers it and then rejects `config --format json`, which would otherwise fail
+# only after the run directory existed.
+podman_provider_missing() {
+  if ! "${COMPOSE_CLI[@]}" up --help >/dev/null 2>&1; then
+    printf '%s' "'up'"
+    return 0
+  fi
+  if ! "${COMPOSE_CLI[@]}" down --help >/dev/null 2>&1; then
+    printf '%s' "'down'"
+    return 0
+  fi
+  if ! compose_renders_json; then
+    printf '%s' "'config --format json'"
+  fi
+  return 0
+}
+
+# require_podman_provider refuses a podman compose front-end that cannot run the
+# calls this launcher makes. IBEX_W85_COMPOSE_CLI is the trusted escape hatch: it
+# skips selection entirely, so the diagnostic names it.
+require_podman_provider() {
+  local missing
+  missing="$(podman_provider_missing)"
+  if [[ -n "$missing" ]]; then
+    dief "the selected podman compose front-end does not support %s, which this launcher needs; install Docker Compose v2 or another provider that supports it, or set IBEX_W85_COMPOSE_CLI to a working front-end" "$missing"
   fi
 }
 
@@ -434,15 +510,15 @@ resolve_compose_cli() {
     podman)
       command -v podman >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but the podman CLI is missing"
       podman compose version >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but podman compose is missing"
-      refuse_standalone_podman_compose
       COMPOSE_CLI=(podman compose)
+      require_podman_provider
       ;;
     auto)
       if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         COMPOSE_CLI=(docker compose)
       elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
-        refuse_standalone_podman_compose
         COMPOSE_CLI=(podman compose)
+        require_podman_provider
       else
         die "no supported Compose front-end found; set IBEX_W85_COMPOSE_CLI or install Docker Compose v2 / podman compose"
       fi
@@ -562,7 +638,7 @@ run_key() {
 # select_run derives every name from one validated run id and refuses a derived
 # name that collides with the shipped profile. It sets PROJECT, NETWORK,
 # RUN_ROOT, ENV_FILE, SECRETS_DIR, CERTS_DIR, PGBACKREST_DIR, BOOTSTRAP_DIR,
-# OVERLAY and MARKER.
+# CADDY_DIR, CADDYFILE, OVERLAY and MARKER.
 select_run() {
   local run_id="$1" why="$2"
   validate_run_id "$run_id" "$why"
@@ -582,8 +658,11 @@ select_run() {
   CERTS_DIR="$RUN_ROOT/certs"
   PGBACKREST_DIR="$RUN_ROOT/pgbackrest"
   BOOTSTRAP_DIR="$RUN_ROOT/bootstrap"
+  CADDY_DIR="$RUN_ROOT/caddy"
+  CADDYFILE="$CADDY_DIR/Caddyfile"
   OVERLAY="$RUN_ROOT/$OVERLAY_NAME"
   MARKER="$RUN_ROOT/$MARKER_NAME"
+  ATTEMPT_MARKER="$RUN_ROOT/$ATTEMPT_NAME"
 }
 
 # --- compose ---------------------------------------------------------------
@@ -667,6 +746,26 @@ claim_port_lock() {
   return 1
 }
 
+# private_dir_ok succeeds only for a real directory (not a link), owned by this
+# user and already mode 0700. A registry or lock directory that fails is refused
+# rather than tightened, and the same proof runs again after creation: `mkdir` and
+# `chmod` both follow a symbolic link, so the directory that appears is not
+# necessarily the one this invocation meant to create.
+private_dir_ok() {
+  local path="$1" owner mode
+  if [[ ! -d "$path" ]]; then
+    return 1
+  fi
+  if [[ -L "$path" ]]; then
+    return 1
+  fi
+  owner="$(stat -c %u -- "$path" 2>/dev/null)" || return 1
+  mode="$(stat -c %a -- "$path" 2>/dev/null)" || return 1
+  [[ "$owner" == "$EUID" ]] || return 1
+  [[ "$mode" == "700" ]] || return 1
+  return 0
+}
+
 # ensure_port_dir creates the per-user registry with a private mode. It is
 # outside every run base and outside any world-writable directory.
 ensure_port_dir() {
@@ -690,9 +789,9 @@ ensure_port_dir() {
     # Never tighten or write into a directory this user does not own and that is
     # not already private: a plausible slip (W85_PORT_DIR=$HOME) must be refused,
     # not silently chmod-ed.
-    owner="$(stat -c %u -- "$PORT_DIR" 2>/dev/null)" || return 1
-    mode="$(stat -c %a -- "$PORT_DIR" 2>/dev/null)" || return 1
-    if [[ "$owner" != "$EUID" || "$mode" != "700" ]]; then
+    if ! private_dir_ok "$PORT_DIR"; then
+      owner="$(stat -c %u -- "$PORT_DIR" 2>/dev/null || printf '?')"
+      mode="$(stat -c %a -- "$PORT_DIR" 2>/dev/null || printf '?')"
       printf 'w85-tenancy-profile.sh: the port registry %s is not a private directory owned by this user (uid %s, mode %s); refusing\n' \
         "$PORT_DIR" "$owner" "$mode" >&2
       return 1
@@ -701,6 +800,11 @@ ensure_port_dir() {
   fi
   mkdir -p -- "$PORT_DIR" || return 1
   chmod 0700 -- "$PORT_DIR" || return 1
+  private_dir_ok "$PORT_DIR" || {
+    printf 'w85-tenancy-profile.sh: the port registry %s was created but is not a private directory owned by this user; refusing\n' \
+      "$PORT_DIR" >&2
+    return 1
+  }
 }
 
 # claim_edge_port reserves the port for this run. A claim naming this run is
@@ -724,6 +828,8 @@ claim_edge_port() {
       owner_id="$(sed -n 's/^run_id=//p' "$PORT_LOCK" | head -n1)"
       owner_base="$(sed -n 's/^run_base=//p' "$PORT_LOCK" | head -n1)"
       if [[ "$owner_id" == "$RUN_ID" && "$owner_base" == "$RUN_BASE" ]]; then
+        # Adopted, not created: PORT_LOCK_NEW stays 0 so a failed start keeps the
+        # reservation an earlier invocation took.
         PORT_LOCK_HELD=1
         flock -u "$W85_PORT_FD"
         exec {W85_PORT_FD}>&-
@@ -755,6 +861,7 @@ claim_edge_port() {
     esac
     if claim_port_lock; then
       PORT_LOCK_HELD=1
+      PORT_LOCK_NEW=1
       flock -u "$W85_PORT_FD"
       exec {W85_PORT_FD}>&-
       return 0
@@ -777,6 +884,7 @@ release_edge_port() {
   [[ "$owner_id" == "$RUN_ID" && "$owner_base" == "$RUN_BASE" ]] || return 0
   rm -f -- "$PORT_LOCK" 2>/dev/null || true
   PORT_LOCK_HELD=0
+  PORT_LOCK_NEW=0
 }
 
 # --- per-run serialization -------------------------------------------------
@@ -802,9 +910,9 @@ ensure_lock_dir() {
     return 1
   fi
   if [[ -d "$LOCK_DIR" ]]; then
-    owner="$(stat -c %u -- "$LOCK_DIR" 2>/dev/null)" || return 1
-    mode="$(stat -c %a -- "$LOCK_DIR" 2>/dev/null)" || return 1
-    if [[ "$owner" != "$EUID" || "$mode" != "700" ]]; then
+    if ! private_dir_ok "$LOCK_DIR"; then
+      owner="$(stat -c %u -- "$LOCK_DIR" 2>/dev/null || printf '?')"
+      mode="$(stat -c %a -- "$LOCK_DIR" 2>/dev/null || printf '?')"
       printf 'w85-tenancy-profile.sh: the run lock directory %s is not a private directory owned by this user (uid %s, mode %s); refusing\n' \
         "$LOCK_DIR" "$owner" "$mode" >&2
       return 1
@@ -813,6 +921,13 @@ ensure_lock_dir() {
   fi
   mkdir -p -- "$LOCK_DIR" || return 1
   chmod 0700 -- "$LOCK_DIR" || return 1
+  # Same proof as the pre-existing case: mkdir and chmod follow a link, so the
+  # directory every invocation's lock lives in is verified, not assumed.
+  private_dir_ok "$LOCK_DIR" || {
+    printf 'w85-tenancy-profile.sh: the run lock directory %s was created but is not a private directory owned by this user; refusing\n' \
+      "$LOCK_DIR" >&2
+    return 1
+  }
 }
 
 # take_run_lock serialises every invocation for one run id, outside the run
@@ -870,12 +985,12 @@ assert_plain_file_or_absent() {
 }
 
 # assert_run_paths covers every path this script later writes: the directories,
-# the three hand-written files and the five redirected outputs. Both the render
-# and the teardown path call it before their first write.
+# the hand-written files and the redirected outputs. Both the render and the
+# teardown path call it before their first write.
 assert_run_paths() {
-  assert_not_symlink "$RUN_ROOT" "$SECRETS_DIR" "$CERTS_DIR" "$PGBACKREST_DIR" "$BOOTSTRAP_DIR"
-  assert_plain_file_or_absent "$ENV_FILE" "$OVERLAY" "$MARKER" \
-    "$RUN_ROOT/generate.log" "$RUN_ROOT/render.log" \
+  assert_not_symlink "$RUN_ROOT" "$SECRETS_DIR" "$CERTS_DIR" "$PGBACKREST_DIR" "$BOOTSTRAP_DIR" "$CADDY_DIR"
+  assert_plain_file_or_absent "$ENV_FILE" "$OVERLAY" "$MARKER" "$ATTEMPT_MARKER" "$CADDYFILE" \
+    "$RUN_ROOT/generate.log" "$RUN_ROOT/render.log" "$RUN_ROOT/start.log" \
     "$RUN_ROOT/render-base.json" "$RUN_ROOT/render-overlay.json" \
     "$RUN_ROOT/render-teardown.json"
 }
@@ -901,22 +1016,18 @@ assert_private_dir() {
 # chmod: tightening a directory or adopting one on a guess would let this
 # invocation vouch for material it did not create.
 adopt_run_layout() {
-  local owner mode value
+  local value
   [[ -d "$RUN_ROOT" && ! -L "$RUN_ROOT" ]] ||
     dief "refusing: %q exists and is not a real directory; this launcher did not create it" "$RUN_ROOT"
   [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
     die "the run directory resolves through a symbolic link: $RUN_ROOT"
-  owner="$(stat -c %u -- "$RUN_ROOT")" || dief "cannot inspect the run directory %q" "$RUN_ROOT"
-  mode="$(stat -c %a -- "$RUN_ROOT")" || dief "cannot inspect the run directory %q" "$RUN_ROOT"
-  [[ "$owner" == "$EUID" ]] ||
-    dief "refusing: %q exists and is owned by uid %s, not the effective uid %s; this launcher did not create it" \
-      "$RUN_ROOT" "$owner" "$EUID"
-  [[ "$mode" == "700" ]] ||
-    dief "refusing: %q exists and is not private (mode %s, expected 0700); this launcher did not create it and will not tighten it" \
-      "$RUN_ROOT" "$mode"
+  assert_private_dir "$RUN_ROOT"
   [[ -f "$MARKER" ]] ||
-    dief "refusing: %q exists without a %s marker for this run; this launcher did not create it" \
-      "$RUN_ROOT" "$MARKER_NAME"
+    # The directory can also be the wreck of an interrupted creation, between the
+    # mkdir and the marker write, so the refusal names the removal that resolves
+    # it instead of leaving the operator with a directory nothing will touch.
+    dief "refusing: %q exists without a %s marker for this run; this launcher did not create it. If an interrupted run left it behind, remove it by hand: rm -rf %q" \
+      "$RUN_ROOT" "$MARKER_NAME" "$RUN_ROOT"
   value="$(marker_value "$MARKER" run_id)"
   [[ "$value" == "$RUN_ID" ]] ||
     dief "refusing: %q exists with a marker for run %q; this launcher did not create it for %q" \
@@ -937,6 +1048,20 @@ adopt_run_layout() {
   [[ "$value" == "$RUN_ROOT" ]] ||
     dief "refusing: %q exists with a marker naming %q; this launcher did not create it" \
       "$RUN_ROOT" "$value"
+}
+
+# assert_reused_run_root_private proves an existing run directory is this user's
+# private directory before anything reads its marker or .env. The render path
+# resolves the recorded edge port from both files before it decides whether to
+# adopt the directory, so the proof cannot wait for that decision: an owner or
+# mode that is not ours is refused here, not after its contents were parsed.
+assert_reused_run_root_private() {
+  [[ -e "$RUN_ROOT" || -L "$RUN_ROOT" ]] || return 0
+  [[ -d "$RUN_ROOT" && ! -L "$RUN_ROOT" ]] ||
+    dief "refusing: %q exists and is not a real directory; this launcher did not create it" "$RUN_ROOT"
+  assert_private_dir "$RUN_ROOT"
+  [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
+    die "the run directory resolves through a symbolic link: $RUN_ROOT"
 }
 
 # make_run_layout creates the run directory exclusively and proves it is the
@@ -995,6 +1120,82 @@ write_marker_body() {
   printf 'engine_sha256=%s\n' "$ENGINE_SHA256"
 }
 
+# sanitise_diagnostic strips anything a diagnostic could carry a credential in:
+#
+#   * the userinfo of an URL or DSN — `scheme://user:pass@host` becomes
+#     `scheme://redacted@host`. The match runs to the *last* `@` of the same
+#     non-space run, because a password may contain `/` (`//tenant:pa/ss@host`);
+#     stopping at the first `/` left the password in place;
+#   * a PAT (`ibex_pat_…`, whose payload carries `-` and `_`);
+#   * an HTTP Basic credential (`Authorization: Basic <base64>`);
+#   * an HTTP Bearer credential (`Authorization: Bearer <jwt>`), whose payload is
+#     dotted and so splits before the long-token rule can see it whole;
+#   * a `name=value` credential whose name ends in password, secret, token or
+#     key. Only the value goes: `IBEX_OBJECTSTORE_SECRET_KEY=[redacted]` keeps
+#     the variable name an operator has to read, and a bare name such as
+#     `IBEX_RUNTIME_DB_PASSWORD` (no `=`) is untouched;
+#   * any long token-shaped run.
+#
+# Underscore and hyphen are deliberately outside the long-token alphabet:
+# `IBEX_RUNTIME_DB_PASSWORD` and `w85-tenancy-profile.sh` are the words an
+# operator needs to read, and no secret this script or the generator creates
+# survives that split intact enough to matter.
+sanitise_diagnostic() {
+  printf '%s\n' "$1" | sed -E \
+    -e 's#(://)[^[:space:]]*@#\1redacted@#g' \
+    -e 's#ibex_pat_[A-Za-z0-9_-]+#ibex_pat_[redacted]#g' \
+    -e 's#Basic [A-Za-z0-9+/=]+#Basic [redacted]#g' \
+    -e 's#Bearer [A-Za-z0-9._-]+#Bearer [redacted]#g' \
+    -e 's#(password|secret|token|key)=[^[:space:]]+#\1=[redacted]#gI' \
+    -e 's#[A-Za-z0-9+/=]{24,}#[redacted]#g'
+}
+
+# print_diagnostics prints a bounded, sanitised tail of one log file. A generator
+# or Compose failure can quote an interpolated value — an object-store endpoint or
+# a DSN with `user:pass@` — so the raw file is never copied to stderr. It reaches
+# the operator through the path named here, at mode 0600, and nowhere else.
+print_diagnostics() {
+  local log="$1" line
+  # shellcheck disable=SC2312 # a missing or unreadable log must not change the failure being reported
+  while IFS= read -r line; do
+    printf 'w85-tenancy-profile.sh: %s\n' "$(sanitise_diagnostic "$line")" >&2
+  done < <(grep -v '^[[:space:]]*$' -- "$log" 2>/dev/null | tail -n 5 || true)
+}
+
+# grant_pgbackrest_search gives the postgres container search permission on the
+# pgBackRest configuration directory, and on nothing else.
+#
+# The container runs as the image's postgres uid 999, which a rootless engine
+# maps to a subordinate host uid (verified with `podman info`: container 1..65536
+# -> host 100000..165535, so 999 -> 100998). The generator creates the directory
+# under `umask 077`, so it is 0700 and owned by the invoking user; that uid can
+# neither traverse it nor read pgbackrest.conf inside it, and nothing fails until
+# archive-push runs. Mode 0711 grants traversal only: the container can open the
+# one 0644 file it is given and cannot list the directory. The run directory and
+# secrets/ stay 0700 — the mount resolves inside the container from the mount
+# point, so no ancestor of the bind source needs to be reachable by that uid, and
+# the operator profile's own infra/backup/pgbackrest is 0775 for the same reason.
+grant_pgbackrest_search() {
+  [[ -d "$PGBACKREST_DIR" ]] || return 0
+  chmod 0711 -- "$PGBACKREST_DIR" ||
+    dief "could not grant the postgres container traversal on %q" "$PGBACKREST_DIR"
+  [[ "$(stat -c %a -- "$PGBACKREST_DIR")" == "711" ]] ||
+    dief "refusing: %q is not mode 0711 after chmod" "$PGBACKREST_DIR"
+}
+
+# record_start_attempt writes the durable "Compose may have been invoked" marker
+# before `compose up` runs. A start can fail after containers exist, so the run
+# directory must not become removable on the strength of a missing .env alone.
+record_start_attempt() {
+  stage_file "$ATTEMPT_MARKER" write_start_attempt_body
+}
+
+write_start_attempt_body() {
+  printf 'run_id=%s\n' "$RUN_ID"
+  printf 'edge_port=%s\n' "$EDGE_PORT"
+  printf 'start_attempted=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+
 generate_material() {
   local log="$RUN_ROOT/generate.log"
   rm -f -- "$log"
@@ -1011,19 +1212,45 @@ generate_material() {
     IBEX_EDGE_PORT="$EDGE_PORT" \
     TMPDIR="$RUN_BASE" \
     bash "$GEN_SECRETS" >"$log" 2>&1; then
-    cat "$log" >&2
-    die "secret generation failed; the log is $log"
+    print_diagnostics "$log"
+    dief "secret generation failed; the full log is at %q and is not printed" "$log"
   fi
+}
+
+# make_caddy_dir creates the run's private directory for its Caddyfile copy. A
+# directory that already exists is accepted only when it is already private:
+# tightening one would let this invocation vouch for material it did not write.
+make_caddy_dir() {
+  if mkdir -- "$CADDY_DIR" 2>/dev/null; then
+    chmod 0700 -- "$CADDY_DIR" || dief "could not restrict %q" "$CADDY_DIR"
+    return 0
+  fi
+  private_dir_ok "$CADDY_DIR" ||
+    dief "refusing: %q exists and is not this run's private Caddyfile directory" "$CADDY_DIR"
+}
+
+# write_caddyfile stages the run's own copy of the committed Caddyfile, so the
+# overlay can mount a file the run owns: `:Z` then relabels only run material and
+# the operator's shared file is never a mount source. stage_file installs it
+# atomically at 0600 inside the 0700 directory; the render check proves the copy
+# is byte-identical to the committed file.
+write_caddyfile() {
+  make_caddy_dir
+  stage_file "$CADDYFILE" write_caddyfile_body
+}
+
+write_caddyfile_body() {
+  cat -- "$REPO_CADDYFILE"
 }
 
 # write_overlay renders the one file that makes the run isolated. Each entry
 # overrides exactly one shipped field: the network name (a hardcoded global name
-# that `-p` does not scope), the ten secret files, and the two bind sources that
-# would otherwise mount operator material. Compose merges `volumes` and `secrets`
-# entries by target, so re-declaring one replaces its source and leaves every
-# other mount untouched; the render check proves nothing else moved. The write is
-# staged and renamed so an interrupted run cannot leave a partial overlay that
-# omits the network override.
+# that `-p` does not scope), the ten secret files, and the three bind sources
+# that would otherwise mount or relabel operator material. Compose merges
+# `volumes` and `secrets` entries by target, so re-declaring one replaces its
+# source and leaves every other mount untouched; the render check proves nothing
+# else moved. The write is staged and renamed so an interrupted run cannot leave
+# a partial overlay that omits the network override.
 write_overlay() {
   stage_file "$OVERLAY" write_overlay_body
 }
@@ -1039,6 +1266,9 @@ write_overlay_body() {
     printf '  bootstrap:\n'
     printf '    volumes:\n'
     printf '      - "%s:/run/ibex:Z"\n' "$BOOTSTRAP_DIR"
+    printf '  edge:\n'
+    printf '    volumes:\n'
+    printf '      - "%s:/etc/caddy/Caddyfile:ro,Z"\n' "$CADDYFILE"
     printf 'secrets:\n'
     local key
     for key in "${SECRET_KEYS[@]}"; do
@@ -1065,11 +1295,11 @@ render_and_check() {
   rm -f -- "$base_json" "$render_json" "$log"
 
   if ! compose_base config --format json >"$base_json" 2>"$log"; then
-    cat "$log" >&2
+    print_diagnostics "$log"
     die "the shipped render failed; the log is $log"
   fi
   if ! compose config --format json >"$render_json" 2>"$log"; then
-    cat "$log" >&2
+    print_diagnostics "$log"
     die "the isolated render failed; the log is $log"
   fi
 
@@ -1087,6 +1317,23 @@ render_and_check() {
     --shipped-network "$SHIPPED_NETWORK"
 }
 
+# failed_render_owns_directory succeeds when this invocation must remove the run
+# directory it created: it failed, the render was never proven, the directory is
+# this invocation's, and there is a directory to remove.
+failed_render_owns_directory() {
+  local rc="$1"
+  if ((rc == 0)); then
+    return 1
+  fi
+  if ((RENDER_OK == 1)); then
+    return 1
+  fi
+  if ((CREATED_HERE == 0)); then
+    return 1
+  fi
+  [[ -n "$RUN_ROOT" ]]
+}
+
 # cleanup_failed_render removes a run directory this invocation created when the
 # run did not reach a proven state, so generated keys are not left behind with no
 # supported removal path. A directory that already existed belongs to its owner
@@ -1099,20 +1346,20 @@ cleanup_failed_render() {
     # directory this invocation did not create and must not delete.
     rm -f -- "$RUN_ROOT"/.stage.* 2>/dev/null || true
   fi
-  if ((rc != 0 && RENDER_OK == 0)) && [[ -n "$RUN_ROOT" ]]; then
-    if ((CREATED_HERE == 1)); then
-      # Only a directory this invocation created is removed, and only then is
-      # its claim released: nothing can have started from it. A failed
-      # re-render of an adopted run keeps its claim, because the run's stack
-      # may already hold the port.
-      release_edge_port
-      rm -rf -- "$RUN_ROOT" 2>/dev/null || true
-      if [[ ! -e "$RUN_ROOT" ]]; then
-        printf 'w85-tenancy-profile.sh: removed the failed run directory %s\n' "$RUN_ROOT" >&2
-      else
-        printf 'w85-tenancy-profile.sh: the failed run directory and its generated material remain at %s; remove it once the cause is fixed\n' \
-          "$RUN_ROOT" >&2
-      fi
+  if failed_render_owns_directory "$rc"; then
+    # Only a directory this invocation created is removed, and only then is its
+    # claim released: nothing can have started from it, and a directory created
+    # here cannot carry a claim adopted from an earlier invocation (a claim whose
+    # run directory is absent is reclaimed, then installed anew). A failed
+    # re-render of an adopted run keeps its claim, because the run's stack may
+    # already hold the port.
+    release_edge_port
+    rm -rf -- "$RUN_ROOT" 2>/dev/null || true
+    if [[ ! -e "$RUN_ROOT" ]]; then
+      printf 'w85-tenancy-profile.sh: removed the failed run directory %s\n' "$RUN_ROOT" >&2
+    else
+      printf 'w85-tenancy-profile.sh: the failed run directory and its generated material remain at %s; remove it once the cause is fixed\n' \
+        "$RUN_ROOT" >&2
     fi
   fi
   release_run_lock
@@ -1131,7 +1378,12 @@ do_render() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+  # A pre-existing directory is proved to be this user's private one before the
+  # edge port is resolved from its marker or .env. The type-only proof that ran
+  # here before (`assert_not_symlink`) did not cover owner or mode, so a foreign
+  # or non-private directory had its marker read before it was refused.
   assert_run_paths
+  assert_reused_run_root_private
   resolve_edge_port
   resolve_compose_cli
   build_compose_env_args
@@ -1147,10 +1399,15 @@ do_render() {
     write_marker
   fi
   # The overlay is written before generation so a failed generation still leaves
-  # a directory `--teardown` can prove and remove.
+  # a directory `--teardown` can prove and remove. The Caddyfile copy comes first:
+  # the overlay names it and the proof reads it.
+  write_caddyfile
   write_overlay
   claim_edge_port
   generate_material
+  # The directory the postgres container must reach is widened only after the
+  # generator has created it, and only that directory.
+  grant_pgbackrest_search
   render_and_check overlay
   RENDER_OK=1
 
@@ -1158,11 +1415,25 @@ do_render() {
   printf '  project   %s\n' "$PROJECT"
   printf '  network   %s\n' "$NETWORK"
   printf '  directory %s\n' "$RUN_ROOT"
-  printf '  teardown  %s --teardown %s\n' "${BASH_SOURCE[0]##*/}" "$RUN_ID"
+  printf '  teardown  %q --teardown %q --run-base %q\n' "$SCRIPT_PATH" "$RUN_ID" "$RUN_BASE"
   printf 'no container, network or volume was created\n'
 }
 
 # --- start -----------------------------------------------------------------
+
+# start_stack runs the one `compose up` and keeps the engine's output out of the
+# terminal. `-d --wait` prints the failing services' logs when the wait fails, and
+# those logs quote interpolated values (a DSN, a token), so the output goes to a
+# 0600 file in the run directory: on failure the launcher prints the sanitised
+# tail and names the log, and on success it prints nothing the engine said.
+start_stack() {
+  local log="$RUN_ROOT/start.log"
+  rm -f -- "$log"
+  if ! compose up -d --wait >"$log" 2>&1; then
+    print_diagnostics "$log"
+    dief "the start failed; the full log is at %q and is not printed" "$log"
+  fi
+}
 
 # do_up starts an existing run. The order is the gate: prove the identity, take
 # (or adopt) the port claim, then repeat the *full* render comparison and the
@@ -1190,23 +1461,45 @@ do_up() {
   # misplaced secret, a foreign network or volume, and a pinned container name.
   render_and_check overlay
   assert_all_secrets_present
+  # A run rendered by an earlier build still has a 0700 pgBackRest directory;
+  # widen exactly that before the container has to read through it.
+  grant_pgbackrest_search
 
+  # Durable before the first start: from here on, a lost .env must not make this
+  # run look like one that never started.
+  record_start_attempt
   START_ATTEMPTED=1
-  compose up -d --wait
+  start_stack
   printf 'run %s: started (project %s, network %s)\n' "$RUN_ID" "$PROJECT" "$NETWORK"
   printf '  https://localhost:%s (accept the per-install CA)\n' "$EDGE_PORT"
-  printf '  teardown  %s --teardown %s\n' "${BASH_SOURCE[0]##*/}" "$RUN_ID"
+  printf '  teardown  %q --teardown %q --run-base %q\n' "$SCRIPT_PATH" "$RUN_ID" "$RUN_BASE"
 }
 
-# cleanup_failed_start releases the port claim when the proof failed *before*
-# anything was started: nothing holds the port, and the claim would otherwise
-# strand both the port and a teardown that the same tampered overlay refuses.
-# A failed `compose up` keeps its claim, because a partial stack may hold it and
-# teardown must release it after the overlay is fixed. The directory is never
-# removed here: the run still owns its material.
+# pre_start_failure_owns_claim succeeds when this invocation may release the port
+# claim it holds: it failed, nothing was started, and the claim is one this
+# invocation installed rather than adopted.
+pre_start_failure_owns_claim() {
+  local rc="$1"
+  if ((rc == 0)); then
+    return 1
+  fi
+  if ((START_ATTEMPTED == 1)); then
+    return 1
+  fi
+  ((PORT_LOCK_NEW == 1))
+}
+
+# cleanup_failed_start releases the port claim when this invocation created it and
+# the proof failed *before* anything was started: nothing holds the port, and the
+# claim would otherwise strand both the port and a teardown that the same tampered
+# overlay refuses. A claim adopted from an earlier invocation is retained even on
+# such a failure — that run may already have started a stack that holds the port,
+# and only its teardown may release it. A failed `compose up` also keeps its claim,
+# because a partial stack may hold it. The directory is never removed here: the
+# run still owns its material.
 cleanup_failed_start() {
   local rc=$?
-  if ((rc != 0 && START_ATTEMPTED == 0)); then
+  if pre_start_failure_owns_claim "$rc"; then
     release_edge_port
   fi
   release_run_lock
@@ -1285,7 +1578,7 @@ validate_overlay() {
   local log="$RUN_ROOT/render.log"
   rm -f -- "$render_json" "$log"
   if ! compose config --format json >"$render_json" 2>"$log"; then
-    cat "$log" >&2
+    print_diagnostics "$log"
     die "refusing: the run's overlay does not render; nothing was removed"
   fi
   python3 "$RENDER_CHECK" \
@@ -1301,6 +1594,16 @@ validate_overlay() {
     --shipped-network "$SHIPPED_NETWORK" \
     --skip-secret-existence ||
     die "refusing: the run's overlay is not the isolated one it must be; nothing was removed"
+}
+
+# refuse_unproven_teardown stops a teardown that cannot prove what to remove. The
+# attempt marker says Compose may have been invoked; the missing .env means this
+# script can no longer render the project it would delete. Both the directory and
+# the claim stay, and the message says what to check and the exact removal that
+# resolves it, because nothing else here will do it.
+refuse_unproven_teardown() {
+  dief "refusing to remove %q: it has no .env but carries %s, so containers or volumes may still exist and this run cannot prove what to remove. The run directory and its edge-port claim are preserved. Check for a running stack with '%s -p %s ps'; if anything is listed, remove it with this run's own overlay, and once nothing is running remove the directory by hand: rm -rf %q" \
+    "$RUN_ROOT" "$ATTEMPT_NAME" "${COMPOSE_CLI[*]}" "$PROJECT" "$RUN_ROOT"
 }
 
 do_teardown() {
@@ -1325,10 +1628,14 @@ do_teardown() {
   if [[ -f "$ENV_FILE" ]]; then
     validate_overlay
     compose down -v --remove-orphans
+  elif [[ -f "$ATTEMPT_MARKER" ]]; then
+    # The stack may exist but the file that names it cannot be rendered. Nothing
+    # is released or removed: a claim that is still needed must survive.
+    refuse_unproven_teardown
   else
-    # No generated .env means the stack never reached a startable state, so
-    # there is nothing to compose down and the directory is the only artefact.
-    printf 'run %s: no .env was generated, so no stack can exist; removing the directory only\n' "$RUN_ID"
+    # No generated .env and no recorded start attempt: the stack cannot exist, so
+    # the directory is the only artefact.
+    printf 'run %s: no .env was generated and no start was recorded, so no stack can exist; removing the directory only\n' "$RUN_ID"
   fi
   release_edge_port
 
