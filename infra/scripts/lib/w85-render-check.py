@@ -175,7 +175,7 @@ def check_secret_path(name: str, path: str, args, problems: list[str]) -> None:
     # directory and named after its entry; no content is read.
     elif not args.skip_secret_existence and not os.path.isfile(path):  # NOSONAR(S6549)
         problems.append(f"secret '{name}' source does not exist")
-    if os.path.basename(path) != name:
+    if os.path.basename(os.path.realpath(path)) != name:
         problems.append(f"secret '{name}' is sourced from a file with a different name")
     if under(path, args.repo_secrets_dir):
         problems.append(f"secret '{name}' still resolves into the repository")
@@ -483,9 +483,14 @@ def check_against_base(base: dict, render: dict, args, problems: list[str]) -> N
     normalised = normalise_allowed(base, render, problems)
     difference = first_difference(base, normalised)
     if difference is not None:
-        problems.append(
-            f"the overlay changes '{difference}', which is not a run-isolation field"
-        )
+        if difference.startswith("secrets."):
+            # The field path carries a key from the render's secret map; report
+            # the fact without repeating the name.
+            problems.append("the overlay changes a secret entry, which is not a run-isolation field")
+        else:
+            problems.append(
+                f"the overlay changes '{difference}', which is not a run-isolation field"
+            )
 
 
 def parse_args(argv):
@@ -545,6 +550,14 @@ def main(argv: list[str]) -> int:
         base = load(args.base) if args.base else None
     except (OSError, json.JSONDecodeError):
         print("render check: FAILED: cannot read a render", file=sys.stderr)
+        return 1
+    if not isinstance(render, dict):
+        print("render check: FAILED: the render is not a JSON object", file=sys.stderr)
+        return 1
+    if args.base is not None and not isinstance(base, dict):
+        # A file containing `null` parses to None, which is the same value an
+        # omitted --base would have: the requested comparison must not be skipped.
+        print("render check: FAILED: --base is not a JSON object", file=sys.stderr)
         return 1
 
     problems: list[str] = []

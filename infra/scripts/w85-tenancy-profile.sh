@@ -399,6 +399,16 @@ canonical_run_base() {
 
 # --- engine selection ------------------------------------------------------
 
+# refuse_standalone_podman_compose rejects the Python podman-compose provider:
+# it accepts `version` but its parser rejects `config --format json`, which the
+# render proof requires. Failing here names the cause instead of a JSON parse
+# error later.
+refuse_standalone_podman_compose() {
+  if podman compose version 2>/dev/null | grep -qi 'podman-compose'; then
+    die "the podman compose front-end is standalone podman-compose, which cannot render 'config --format json'; install the Docker Compose provider or set IBEX_W85_COMPOSE_CLI"
+  fi
+}
+
 resolve_compose_cli() {
   if [[ -n "${IBEX_W85_COMPOSE_CLI:-}" ]]; then
     read -r -a COMPOSE_CLI <<<"$IBEX_W85_COMPOSE_CLI"
@@ -414,12 +424,14 @@ resolve_compose_cli() {
     podman)
       command -v podman >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but the podman CLI is missing"
       podman compose version >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but podman compose is missing"
+      refuse_standalone_podman_compose
       COMPOSE_CLI=(podman compose)
       ;;
     auto)
       if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         COMPOSE_CLI=(docker compose)
       elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
+        refuse_standalone_podman_compose
         COMPOSE_CLI=(podman compose)
       else
         die "no supported Compose front-end found; set IBEX_W85_COMPOSE_CLI or install Docker Compose v2 / podman compose"
