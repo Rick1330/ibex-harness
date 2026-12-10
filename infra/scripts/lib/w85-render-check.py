@@ -203,6 +203,14 @@ def check_secrets(render: dict, args, problems: list[str]) -> None:
             problems.append("the render declares a secret that is not part of the profile")
 
 
+def config_source_ok(config: dict, args) -> bool:
+    """True when the config's file is an absolute path inside the run."""
+    source = config.get("file") or ""
+    if not has_absolute_source(source):
+        return False
+    return under(source, args.run_root)
+
+
 def check_configs(render: dict, args, problems: list[str]) -> None:
     """Every top-level config must come from inside the run.
 
@@ -213,10 +221,7 @@ def check_configs(render: dict, args, problems: list[str]) -> None:
         if config.get("external"):
             problems.append(f"config '{name}' is external; the run must supply its own")
             continue
-        source = config.get("file") or ""
-        if not has_absolute_source(source):
-            problems.append(f"config '{name}' is sourced outside the run directory")
-        elif not under(source, args.run_root):
+        if not config_source_ok(config, args):
             problems.append(f"config '{name}' is sourced outside the run directory")
 
 

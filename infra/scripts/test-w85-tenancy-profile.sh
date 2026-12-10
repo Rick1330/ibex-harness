@@ -48,6 +48,8 @@ DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 COMPOSE_FILE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 SHIPPED_PROJECT="ibex-v1-single-node"
 SHIPPED_NETWORK="ibex-v1-single-node-internal"
+# One spelling of the launcher's refusal, used by several cases.
+NOT_REGULAR_FILE='not a regular file'
 
 # compose_front_end prints the Compose command line this host can use, or
 # nothing. The same predicate gates the real-render cases below.
@@ -63,7 +65,8 @@ compose_front_end() {
 # needed to fabricate a run directory the launcher will accept; the assertions
 # below still test behaviour, not the formula.
 run_key() {
-  printf '%s\n%s\n%s\n' "$1" "$EUID" "$2" | sha256sum | cut -c1-10
+  local base="$1" id="$2"
+  printf '%s\n%s\n%s\n' "$base" "$EUID" "$id" | sha256sum | cut -c1-10
 }
 
 # free_port asks the kernel for an unused loopback port, so no test depends on a
@@ -615,7 +618,7 @@ if timeout 20 env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/nev
   bash "$LAUNCHER" --render-only --run-id w85link01 --edge-port "$(free_port)" >"$WORK/link.log" 2>&1; then
   fail "a symlinked render output was accepted"
 fi
-grep -q 'not a regular file' "$WORK/link.log" ||
+grep -q "$NOT_REGULAR_FILE" "$WORK/link.log" ||
   { cat "$WORK/link.log" >&2; fail "the symlinked output was not refused by name"; }
 [[ "$(cat "$WORK/victim.txt")" == "keep" ]] || fail "the symlink target was truncated"
 
@@ -625,14 +628,14 @@ if timeout 20 env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/nev
   bash "$LAUNCHER" --render-only --run-id w85fifo01 --edge-port "$(free_port)" >"$WORK/fifo.log" 2>&1; then
   fail "a fifo at a redirected output was accepted"
 fi
-grep -q 'not a regular file' "$WORK/fifo.log" ||
+grep -q "$NOT_REGULAR_FILE" "$WORK/fifo.log" ||
   { cat "$WORK/fifo.log" >&2; fail "the fifo was not refused by name"; }
 mkdir -p "$HARDENING/ibex-w85-w85dir01/render-base.json"
 if timeout 20 env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/never-compose" \
   bash "$LAUNCHER" --render-only --run-id w85dir01 --edge-port "$(free_port)" >"$WORK/dirout.log" 2>&1; then
   fail "a directory at a redirected output was accepted"
 fi
-grep -q 'not a regular file' "$WORK/dirout.log" ||
+grep -q "$NOT_REGULAR_FILE" "$WORK/dirout.log" ||
   { cat "$WORK/dirout.log" >&2; fail "the directory at an output was not refused by name"; }
 pass "a symlink, fifo or directory at a redirected output is refused before it is opened"
 
@@ -815,7 +818,7 @@ teardown_refuses "a marker recording a non-canonical port" "invalid edge port" \
 make_run linkmarker1
 mv "$TEARDOWN_BASE/ibex-w85-linkmarker1/.w85-run" "$TEARDOWN_BASE/ibex-w85-linkmarker1/marker-target"
 ln -s marker-target "$TEARDOWN_BASE/ibex-w85-linkmarker1/.w85-run"
-teardown_refuses "a symlinked marker" "not a regular file" \
+teardown_refuses "a symlinked marker" "$NOT_REGULAR_FILE" \
   "$WORK/render.json" --teardown linkmarker1
 [[ -f "$TEARDOWN_BASE/ibex-w85-linkmarker1/marker-target" ]] ||
   fail "the symlinked marker's target was removed"
@@ -1145,7 +1148,7 @@ if STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$TEARDOWN_BASE" \
   bash "$LAUNCHER" --up linksup001 >"$WORK/upsym.log" 2>&1; then
   fail "a symlinked marker was accepted by --up"
 fi
-grep -q 'not a regular file' "$WORK/upsym.log" ||
+grep -q "$NOT_REGULAR_FILE" "$WORK/upsym.log" ||
   { cat "$WORK/upsym.log" >&2; fail "--up did not refuse the symlinked marker by name"; }
 [[ -f "$TEARDOWN_BASE/ibex-w85-linksup001/marker-target" ]] ||
   fail "the symlinked marker's target was removed"
