@@ -58,12 +58,9 @@ NETWORK_TARGET = "internal"
 # replace them, keyed by service and container path.
 MATERIAL_BINDS = (("postgres", "/etc/pgbackrest"), ("bootstrap", "/run/ibex"))
 
-# Each material mount, the argument naming the run's own directory, and a label
-# for the finding. A tuple keeps the argument count of the checker low.
-MATERIAL_BIND_SPECS = (
-    ("/run/ibex", "bootstrap_dir", "bootstrap credential directory"),
-    ("/etc/pgbackrest", "pgbackrest_dir", "pgBackRest configuration directory"),
-)
+# Each material mount, the run directory it must resolve to, and a label for
+# the finding. The directory is passed as a value rather than looked up by name
+# so the check never reads an attribute it did not mean to read.
 
 
 def under(path: str, root: str) -> bool:
@@ -274,14 +271,20 @@ def collect_bind_targets(render: dict, args, problems: list[str]) -> dict:
     return targets
 
 
-def check_material_bind(targets: dict, spec: tuple, args, problems: list[str]) -> None:
-    target, attribute, label = spec
+def material_bind_specs(args) -> tuple:
+    return (
+        ("/run/ibex", args.bootstrap_dir, "bootstrap credential directory"),
+        ("/etc/pgbackrest", args.pgbackrest_dir, "pgBackRest configuration directory"),
+    )
+
+
+def check_material_bind(targets: dict, spec: tuple, problems: list[str]) -> None:
+    target, expected, label = spec
     found = targets.get(target)
     if found is None:
         problems.append(f"no service bind-mounts the {label} at {target}")
         return
     service_name, source = found
-    expected = getattr(args, attribute)
     if os.path.realpath(source) != os.path.realpath(expected):
         problems.append(
             f"service '{service_name}' mounts {source} at {target}, expected the run's {expected}"
@@ -300,8 +303,8 @@ def check_caddy_bind(targets: dict, args, problems: list[str]) -> None:
 
 def check_binds(render: dict, args, problems: list[str]) -> None:
     targets = collect_bind_targets(render, args, problems)
-    for spec in MATERIAL_BIND_SPECS:
-        check_material_bind(targets, spec, args, problems)
+    for spec in material_bind_specs(args):
+        check_material_bind(targets, spec, problems)
     check_caddy_bind(targets, args, problems)
 
 
