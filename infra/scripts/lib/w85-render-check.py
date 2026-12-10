@@ -471,7 +471,7 @@ def main(argv: list[str]) -> int:
     try:
         render = load(args.render)
         base = load(args.base) if args.base else None
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, json.JSONDecodeError):
         print("render check: FAILED: cannot read a render", file=sys.stderr)
         return 1
 
