@@ -33,9 +33,13 @@
 #                            run directory; it never creates a container, network
 #                            or volume, and never deletes one. A failed run is
 #                            removed rather than left holding generated keys.
-#   --up                     not implemented in this slice. It fails closed rather
-#                            than starting a profile the harness cannot yet drive
-#                            through provisioning and teardown unverified.
+#   --up RUN_ID              start an existing, already-rendered run. Before
+#                            anything starts it repeats the full render proof
+#                            (shipped file vs overlay, forbidden paths, secrets,
+#                            network, volumes), re-checks the run's base, engine
+#                            identity and port claim, and only then runs
+#                            `compose up -d --wait`. It never creates a project,
+#                            network or volume that the proof did not cover.
 #   --teardown RUN_ID        remove exactly one run: re-prove the overlay on
 #                            disk is the isolated one, drive `down -v` on the
 #                            run's own project and overlay, then remove the run
@@ -94,7 +98,7 @@
 #   infra/scripts/w85-tenancy-profile.sh [--render-only] [--run-id ID]
 #                                        [--run-base DIR] --edge-port PORT
 #   infra/scripts/w85-tenancy-profile.sh --teardown RUN_ID
-#   infra/scripts/w85-tenancy-profile.sh --up            (refused: not implemented)
+#   infra/scripts/w85-tenancy-profile.sh --up RUN_ID
 #
 # Environment:
 #   IBEX_W85_RUN_BASE     parent of the run directory (default: ${TMPDIR:-/tmp})
@@ -242,6 +246,7 @@ ENGINE_KIND=""
 ENGINE_SHA256=""
 PORT_LOCK=""
 PORT_LOCK_HELD=0
+START_ATTEMPTED=0
 CREATED_HERE=0
 RENDER_OK=0
 COMPOSE_ENV_ARGS=()
@@ -252,7 +257,13 @@ parse_args() {
     arg="$1"
     case "$arg" in
       --render-only) ACTION="render" ;;
-      --up) ACTION="up" ;;
+      --up)
+        ACTION="up"
+        shift
+        local value="${1:-}"
+        [[ -n "$value" ]] || die "--up requires a run id"
+        TEARDOWN_ID="$value"
+        ;;
       --teardown)
         ACTION="teardown"
         shift
@@ -909,11 +920,10 @@ write_overlay_body() {
 # render_and_check renders the shipped profile and the isolated one under the
 # same project name and proves the difference is exactly the run-isolation set.
 render_and_check() {
-  local suffix="$1" check_extra=()
+  local suffix="$1"
   local base_json="$RUN_ROOT/render-base.json"
   local render_json="$RUN_ROOT/render-$suffix.json"
   local log="$RUN_ROOT/render.log"
-  [[ "$suffix" != "overlay" ]] && check_extra=(--skip-secret-existence)
   # A redirect truncates in place and keeps the existing mode, so a stale file
   # written under a wider umask would stay readable. Each output is recreated.
   rm -f -- "$base_json" "$render_json" "$log"
@@ -938,8 +948,7 @@ render_and_check() {
     --pgbackrest-dir "$PGBACKREST_DIR" \
     --repo-root "$ROOT_DIR" \
     --shipped-project "$SHIPPED_PROJECT" \
-    --shipped-network "$SHIPPED_NETWORK" \
-    "${check_extra[@]}"
+    --shipped-network "$SHIPPED_NETWORK"
 }
 
 # cleanup_failed_render removes a run directory this invocation created when the
@@ -997,6 +1006,66 @@ do_render() {
   printf 'no container, network or volume was created\n'
 }
 
+# --- start -----------------------------------------------------------------
+
+# do_up starts an existing run. The order is the gate: prove the identity, take
+# (or adopt) the port claim, then repeat the *full* render comparison and the
+# forbidden-path checks immediately before the first start, and only then run
+# `compose up`. A render-only proof from an earlier invocation is never trusted
+# on its own: the overlay and the env file can change in between.
+do_up() {
+  local run_id="$1"
+  select_run "$run_id" "--up"
+  verify_run_paths
+  resolve_edge_port
+  resolve_compose_cli
+  build_compose_env_args
+  engine_identity
+  verify_run_identity
+  trap cleanup_failed_start EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  claim_edge_port
+
+  # Re-run the same proof render-only uses, with the base comparison, at the
+  # point of use. It refuses a changed overlay, a foreign bind, a missing or
+  # misplaced secret, a foreign network or volume, and a pinned container name.
+  render_and_check overlay
+  assert_all_secrets_present
+
+  START_ATTEMPTED=1
+  compose up -d --wait
+  printf 'run %s: started (project %s, network %s)\n' "$RUN_ID" "$PROJECT" "$NETWORK"
+  printf '  https://localhost:%s (accept the per-install CA)\n' "$EDGE_PORT"
+  printf '  teardown  %s --teardown %s\n' "${BASH_SOURCE[0]##*/}" "$RUN_ID"
+}
+
+# cleanup_failed_start releases the port claim when the proof failed *before*
+# anything was started: nothing holds the port, and the claim would otherwise
+# strand both the port and a teardown that the same tampered overlay refuses.
+# A failed `compose up` keeps its claim, because a partial stack may hold it and
+# teardown must release it after the overlay is fixed. The directory is never
+# removed here: the run still owns its material.
+cleanup_failed_start() {
+  local rc=$?
+  if ((rc != 0 && START_ATTEMPTED == 0)); then
+    release_edge_port
+  fi
+  return "$rc"
+}
+
+# assert_all_secrets_present refuses a start when any profile file secret is
+# missing from the run. The render check proves the *declared* paths; this
+# proves the files exist before the engine reads them.
+assert_all_secrets_present() {
+  local name
+  for name in "${SECRET_KEYS[@]}"; do
+    [[ -f "$SECRETS_DIR/$name" ]] ||
+      dief "refusing to start: the run has no %q; re-render the run first" "$SECRETS_DIR/$name"
+  done
+}
+
 # --- teardown --------------------------------------------------------------
 
 # marker_value prints one value from the run's marker under a strict pattern, so
@@ -1004,6 +1073,46 @@ do_render() {
 marker_value() {
   local file="$1" key="$2"
   sed -n "s/^${key}=//p" "$file" | head -n1
+}
+
+# verify_run_identity proves the directory, marker, base, engine and port all
+# describe one run this invocation may act on. Shared by --up and --teardown so
+# a start cannot be held to a weaker standard than a removal.
+verify_run_paths() {
+  # Runs before anything reads the marker or .env: a symlinked or non-regular
+  # file must be refused before it is opened, and the directory must be proven
+  # private before its contents are parsed.
+  assert_run_paths
+  assert_private_dir "$RUN_ROOT"
+  [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
+    die "refusing: the run directory resolves through a symbolic link"
+}
+
+verify_run_identity() {
+  [[ -f "$MARKER" ]] ||
+    die "refusing to act on $RUN_ROOT: it has no $MARKER_NAME marker, so this launcher did not create it"
+  [[ -f "$OVERLAY" ]] ||
+    die "refusing to act on $RUN_ROOT: its overlay $OVERLAY is missing, so the project cannot be proven"
+
+  local m_run_id m_project m_network m_base m_root
+  m_run_id="$(marker_value "$MARKER" run_id)"
+  m_project="$(marker_value "$MARKER" project)"
+  m_network="$(marker_value "$MARKER" network)"
+  m_base="$(marker_value "$MARKER" run_base)"
+  m_root="$(marker_value "$MARKER" run_root)"
+
+  [[ "$m_run_id" == "$RUN_ID" ]] || dief "marker run_id %q does not match %q" "$m_run_id" "$RUN_ID"
+  if [[ "$m_project" == "${PROJECT_PREFIX}${RUN_ID}" ]]; then
+    legacy_run_refusal
+  fi
+  assert_engine_matches
+  [[ "$m_project" == "$PROJECT" ]] || dief "marker project %q does not match %q" "$m_project" "$PROJECT"
+  [[ "$m_network" == "$NETWORK" ]] || dief "marker network %q does not match %q" "$m_network" "$NETWORK"
+  [[ "$m_root" == "$RUN_ROOT" ]] || dief "marker run_root %q does not match %q" "$m_root" "$RUN_ROOT"
+  [[ "$m_base" == "$RUN_BASE" ]] ||
+    dief "run was created under %q; pass --run-base %q to act on it" "$m_base" "$m_base"
+  [[ "$m_project" != "$SHIPPED_PROJECT" ]] || die "refusing to act on the shipped project"
+  [[ "$m_network" != "$SHIPPED_NETWORK" ]] || die "refusing to act on the shipped network"
 }
 
 # validate_overlay re-renders the overlay that is about to be handed to
@@ -1037,41 +1146,12 @@ validate_overlay() {
 do_teardown() {
   local run_id="$1"
   select_run "$run_id" "--teardown"
-  assert_run_paths
-  assert_private_dir "$RUN_ROOT"
+  verify_run_paths
   resolve_edge_port
   resolve_compose_cli
   build_compose_env_args
   engine_identity
-
-  [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
-    die "refusing: the run directory resolves through a symbolic link"
-  [[ -f "$MARKER" ]] ||
-    die "refusing to remove $RUN_ROOT: it has no $MARKER_NAME marker, so this launcher did not create it"
-  [[ -f "$OVERLAY" ]] ||
-    die "refusing to remove $RUN_ROOT: its overlay $OVERLAY is missing, so the project cannot be proven"
-
-  local m_run_id m_project m_network m_base m_root
-  m_run_id="$(marker_value "$MARKER" run_id)"
-  m_project="$(marker_value "$MARKER" project)"
-  m_network="$(marker_value "$MARKER" network)"
-  m_base="$(marker_value "$MARKER" run_base)"
-  m_root="$(marker_value "$MARKER" run_root)"
-
-  [[ "$m_run_id" == "$RUN_ID" ]] || dief "marker run_id %q does not match %q" "$m_run_id" "$RUN_ID"
-  # A directory from the build before runs were bound to their base records the
-  # unkeyed project name; name the migration rather than a generic mismatch.
-  if [[ "$m_project" == "${PROJECT_PREFIX}${RUN_ID}" ]]; then
-    legacy_run_refusal
-  fi
-  assert_engine_matches
-  [[ "$m_project" == "$PROJECT" ]] || dief "marker project %q does not match %q" "$m_project" "$PROJECT"
-  [[ "$m_network" == "$NETWORK" ]] || dief "marker network %q does not match %q" "$m_network" "$NETWORK"
-  [[ "$m_root" == "$RUN_ROOT" ]] || dief "marker run_root %q does not match %q" "$m_root" "$RUN_ROOT"
-  [[ "$m_base" == "$RUN_BASE" ]] ||
-    dief "run was created under %q; pass --run-base %q to remove it" "$m_base" "$m_base"
-  [[ "$m_project" != "$SHIPPED_PROJECT" ]] || die "refusing to remove the shipped project"
-  [[ "$m_network" != "$SHIPPED_NETWORK" ]] || die "refusing to remove the shipped network"
+  verify_run_identity
 
   # Releasing the claim is secondary: a teardown must not fail because a
   # registry directory is unavailable, so it is skipped when it cannot be
@@ -1104,7 +1184,7 @@ main() {
   parse_args "$@"
   case "$ACTION" in
     up)
-      die "--up is not implemented: this slice proves the isolated render only, and a start would need tenant provisioning and teardown verified first; use --render-only"
+      do_up "$TEARDOWN_ID"
       ;;
     teardown)
       do_teardown "$TEARDOWN_ID"
