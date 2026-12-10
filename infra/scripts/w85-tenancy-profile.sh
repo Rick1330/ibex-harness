@@ -795,19 +795,88 @@ stable_home() {
   printf '%s' "$home"
 }
 
-# home_is_private succeeds only for an absolute, real (not linked) directory that
-# no other user can write to. The coordination root is only as private as its
-# parent: in a group- or world-writable home another user could plant `.local`,
-# and every check on the leaf would still pass because the leaf would be this
-# user's own 0700 directory inside an attacker-owned ancestor. Group write is
-# therefore refused along with other write.
-home_is_private() {
-  local home="$1" mode
-  [[ "$home" == /* ]] || return 1
-  [[ -d "$home" && ! -L "$home" ]] || return 1
-  mode="$(stat -c %a -- "$home" 2>/dev/null)" || return 1
-  [[ "$(stat -c %u -- "$home" 2>/dev/null)" == "$EUID" ]] || return 1
+# component_is_private succeeds for a real directory this user owns that no other
+# account can write to. Mode 0755 is acceptable: the property that matters is
+# that nobody else can rename, replace or add to it, not that it is unreadable.
+component_is_private() {
+  local path="$1" owner mode
+  [[ "$path" == /* ]] || return 1
+  [[ -d "$path" && ! -L "$path" ]] || return 1
+  owner="$(stat -c %u -- "$path" 2>/dev/null)" || return 1
+  mode="$(stat -c %a -- "$path" 2>/dev/null)" || return 1
+  [[ "$owner" == "$EUID" ]] || return 1
   (((8#$mode & 022) == 0))
+}
+
+# ancestor_is_safe succeeds when no other account can rename or remove an entry in
+# the directory. Renaming a directory needs write permission on its *parent*, so
+# this is the property that matters above the home. The sticky bit is enough on
+# its own: with it, only the owner of an entry may rename or delete that entry,
+# which is why `/tmp` (1777) is a safe ancestor and a plain 0775 `/home` is not.
+ancestor_is_safe() {
+  local path="$1" owner mode perm
+  [[ "$path" == /* ]] || return 1
+  [[ -d "$path" && ! -L "$path" ]] || return 1
+  owner="$(stat -c %u -- "$path" 2>/dev/null)" || return 1
+  mode="$(stat -c %a -- "$path" 2>/dev/null)" || return 1
+  # The owner of a directory may rename or remove any entry in it, whatever the
+  # mode and even when the sticky bit is set. Only root (outside this threat
+  # model) and this user are acceptable owners.
+  [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+  perm=$((8#$mode))
+  if (((perm & 01000) != 0)); then
+    return 0
+  fi
+  (((perm & 0022) == 0))
+}
+
+# ancestors_are_safe proves every directory above the home, up to the filesystem
+# root. Without it the chain below the home is proved but the home itself could
+# still be renamed by another account and replaced, which would put the lock file
+# and the port claim in an attacker-controlled tree.
+ancestors_are_safe() {
+  local current="$1"
+  while [[ "$current" != "/" ]]; do
+    if [[ "$current" == */* ]]; then
+      current="${current%/*}"
+      [[ -n "$current" ]] || current="/"
+    else
+      current="/"
+    fi
+    ancestor_is_safe "$current" || return 1
+  done
+  return 0
+}
+
+# coord_path_proof proves every component that already exists between the account
+# home and the coordination root. A component another account cannot write to
+# cannot be renamed or replaced by that account, so a chain of such components is
+# still the same chain when it is used: that is the property `realpath` equality
+# alone cannot state, and it is what keeps two invocations locking one file. The
+# walk stops at the first missing component, because nothing below it can exist
+# yet.
+coord_path_proof() {
+  local home="$1" target="$2" current part rest
+  [[ -n "$home" && "$target" == "$home"/* ]] || return 1
+  component_is_private "$home" || return 1
+  ancestors_are_safe "$home" || return 1
+  current="$home"
+  rest="${target#"$home"/}"
+  while [[ -n "$rest" ]]; do
+    if [[ "$rest" == */* ]]; then
+      part="${rest%%/*}"
+      rest="${rest#*/}"
+    else
+      part="$rest"
+      rest=""
+    fi
+    current="$current/$part"
+    if [[ ! -e "$current" && ! -L "$current" ]]; then
+      return 0
+    fi
+    component_is_private "$current" || return 1
+  done
+  return 0
 }
 
 # coord_root prints the per-user coordination root that holds the port registry
@@ -817,26 +886,36 @@ home_is_private() {
 coord_root() {
   local home
   home="$(stable_home)"
-  home_is_private "$home" || return 1
+  # The home is proved as given, never resolved first: `realpath` would discard
+  # the logical components, so a home reached through a symlink could be
+  # repointed by whoever owns that link's parent and two sessions would resolve
+  # different roots. A home that is a symlink, relative or not this user's is
+  # refused here; W85_LOCK_DIR and W85_PORT_DIR are the escape hatch for a layout
+  # such as ostree's `/var/home`, and `getent` already reports the physical path
+  # there.
+  component_is_private "$home" || return 1
   printf '%s/.local/state/ibex-w85' "$home"
 }
 
-# make_coord_root creates the derived coordination root privately before either
-# leaf exists, so another user cannot even list which registries this user has.
-# An explicit W85_PORT_DIR or W85_LOCK_DIR is never tightened here: it is
-# validated in place and refused when it is not already private.
+# make_coord_root creates the coordination root, deriving the home it must sit
+# under from the root itself: the proof is then run against the same home
+# coord_root resolved, with no second account lookup that could disagree. mkdir -p
+# follows a link, so a linked or other-user-writable ancestor is refused before
+# anything exists; otherwise `state/ibex-w85` would be created inside the link
+# target and only refused afterwards. An explicit W85_PORT_DIR or W85_LOCK_DIR
+# never reaches this function: it is validated in place and refused when it is not
+# private.
 make_coord_root() {
   local root="$1"
-  # mkdir -p and chmod both follow a link, so a leaf that is one is refused
-  # before either can act on a directory this invocation did not create.
-  [[ -L "$root" ]] && return 1
+  local home="${root%/.local/state/ibex-w85}"
+  [[ "$home" != "$root" ]] || return 1
+  coord_path_proof "$home" "$root" || return 1
   mkdir -p -- "$root" || return 1
+  # Refuse before the mode change as well: chmod follows a link, so the leaf is
+  # proved again after creation and before it is tightened.
   [[ -L "$root" ]] && return 1
-  # realpath equality covers every ancestor: mkdir -p follows a symlinked
-  # component, so a linked `.local` or `.local/state` would put the locks and the
-  # port claims under a directory this invocation does not own.
-  [[ "$(realpath -m -- "$root")" == "$root" ]] || return 1
   chmod 0700 -- "$root" || return 1
+  coord_path_proof "$home" "$root" || return 1
   private_dir_ok "$root"
 }
 
@@ -848,7 +927,7 @@ ensure_port_dir() {
   local root="" owner mode
   if [[ -z "$PORT_DIR" ]]; then
     root="$(coord_root)" || {
-      printf 'w85-tenancy-profile.sh: could not resolve a private coordination directory for this user (home missing, linked or group/world-writable); set W85_PORT_DIR to a private absolute path in every session that acts on this run\n' >&2
+      printf 'w85-tenancy-profile.sh: could not resolve a private coordination directory for this user (home missing, linked, not owned by this user, or group/world-writable); set W85_PORT_DIR to a private absolute path in every session that acts on this run\n' >&2
       return 1
     }
     make_coord_root "$root" || {
@@ -972,7 +1051,7 @@ ensure_lock_dir() {
   local root="" owner mode
   if [[ -z "$LOCK_DIR" ]]; then
     root="$(coord_root)" || {
-      printf 'w85-tenancy-profile.sh: could not resolve a private coordination directory for this user (home missing, linked or group/world-writable); set W85_LOCK_DIR to a private absolute path in every session that acts on this run\n' >&2
+      printf 'w85-tenancy-profile.sh: could not resolve a private coordination directory for this user (home missing, linked, not owned by this user, or group/world-writable); set W85_LOCK_DIR to a private absolute path in every session that acts on this run\n' >&2
       return 1
     }
     make_coord_root "$root" || {
@@ -1716,19 +1795,22 @@ validate_overlay() {
 # can no longer render. Nothing broader than this project's label is suggested,
 # and the directory is removed only after all three lists are empty.
 refuse_unproven_teardown() {
-  local word label="com.docker.compose.project=$PROJECT"
-  local -a engine=()
-  # The front-end may be wrapped (`sudo -n podman compose`, `podman --remote
-  # compose`), so the engine is every word up to and including the one that names
-  # it: the wrapper is part of the connection, and dropping it would query the
-  # rootless store while the containers live in the rootful one.
-  for word in "${COMPOSE_CLI[@]}"; do
-    engine+=("$word")
-    case "$(basename -- "$word")" in
-      docker|podman) break ;;
-    esac
+  local label="com.docker.compose.project=$PROJECT" i cut=-1
+  local -a engine=("${COMPOSE_CLI[@]}")
+  # The recovery commands are engine commands. Everything before the `compose`
+  # word is the engine invocation and is kept: the wrapper (`sudo -n`) is part of
+  # the connection, and so are the engine's global options (`--context`,
+  # `--remote`). The `compose` word and anything after it (`--ansi`, `--profile`)
+  # are Compose's, and a query must not carry them to reach the recorded daemon.
+  for i in "${!engine[@]}"; do
+    if [[ "$(basename -- "${engine[i]}")" == "compose" ]]; then
+      cut=$i
+      break
+    fi
   done
-  ((${#engine[@]})) || engine=("${COMPOSE_CLI[0]}")
+  if ((cut > 0)); then
+    engine=("${engine[@]:0:cut}")
+  fi
   {
     printf 'w85-tenancy-profile.sh: refusing to remove %q: it has no .env but carries %s,\n' "$RUN_ROOT" "$ATTEMPT_NAME"
     printf 'so containers or volumes may still exist and this run cannot prove what to remove.\n'

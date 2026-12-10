@@ -1662,6 +1662,38 @@ fi
 rm -f "$W85_PORT_DIR/port-18443.lock"
 pass "a run that recorded a start attempt is preserved, with its claim, until removed by hand"
 
+# The recovery commands must reach the daemon the run recorded, so the wrapper
+# and the engine's global options are kept and only the trailing `compose` word is
+# dropped. A command that fell back to the default connection could print an empty
+# list and send the operator to remove the directory while resources remain.
+refuse_src="$(sed -n '/^refuse_unproven_teardown()/,/^}/p' "$LAUNCHER")"
+[[ -n "$refuse_src" ]] || fail "the launcher has no unproven-teardown refusal"
+recovery_for() {
+  PROJECT=ibex-w85-probe-abc RUN_ROOT=/nonexistent ATTEMPT_NAME=.w85-start-attempt \
+    bash -c "$refuse_src"$'\n''COMPOSE_CLI=("$@")'$'\n''refuse_unproven_teardown' _ "$@" 2>&1 || true
+}
+for spec in 'docker|--context|test|compose' 'podman|--remote|compose' \
+  'sudo|-n|podman|compose' 'docker|compose|--ansi|never'; do
+  IFS='|' read -r -a cli <<<"$spec"
+  out="$(recovery_for "${cli[@]}")"
+  # The engine invocation is everything before the first `compose` word, so a
+  # Compose option after it is dropped with the subcommand.
+  exp=()
+  for word in "${cli[@]}"; do
+    [[ "$(basename -- "$word")" == "compose" ]] && break
+    exp+=("$word")
+  done
+  prefix="${exp[*]}"
+  [[ -n "$prefix" ]] || fail "the recovery fixture produced an empty engine prefix: $spec"
+  grep -qF -- "$prefix ps -a --filter label=com.docker.compose.project=ibex-w85-probe-abc" <<<"$out" ||
+    { printf '%s\n' "$out" >&2; fail "the recovery command dropped the engine connection: $spec"; }
+  if grep -qF -- 'compose ps' <<<"$out"; then
+    printf '%s\n' "$out" >&2
+    fail "the recovery command kept the compose subcommand: $spec"
+  fi
+done
+pass "the recovery commands keep the engine prefix and its global options"
+
 # A marker written before the port was recorded derives it from the run's own
 # .env, so the run is not stranded: teardown still removes exactly that run.
 make_run legacy01
@@ -2016,17 +2048,29 @@ pass "a filesystem that accepts flock but does not enforce it is refused"
 # may have a different HOME, so a path derived from either would let an `--up` and
 # a `--teardown` for one run take two different locks and act at the same time.
 # The resolver reads the account's home from the password database instead.
-coord_src="$(sed -n '/^stable_home()/,/^}/p;/^home_is_private()/,/^}/p;/^coord_root()/,/^}/p' "$LAUNCHER")"
+coord_src="$(sed -n '/^stable_home()/,/^}/p;/^component_is_private()/,/^}/p;/^ancestor_is_safe()/,/^}/p;/^ancestors_are_safe()/,/^}/p;/^coord_path_proof()/,/^}/p;/^coord_root()/,/^}/p' "$LAUNCHER")"
 [[ -n "$coord_src" ]] || fail "the launcher has no coordination-path resolver"
 coord_probe="$(printf '%s\ncoord_root\n' "$coord_src")"
-# A uid with no password-database entry (a container running as a bare number)
-# has no account home, so the property cannot be proved there; skip rather than
-# fail, and name the reason.
-if command -v getent >/dev/null 2>&1 && [[ -n "$(getent passwd "$EUID" 2>/dev/null | cut -d: -f6)" ]]; then
-  coord_a="$(env -u XDG_RUNTIME_DIR HOME=/nonexistent bash -c "$coord_probe")"
-  coord_b="$(env -u XDG_RUNTIME_DIR -u HOME bash -c "$coord_probe")"
-  coord_c="$(env XDG_RUNTIME_DIR="$WORK/xdg-runtime" HOME=/nonexistent bash -c "$coord_probe")"
-  [[ -n "$coord_a" ]] || fail "the coordination path could not be resolved"
+
+# The comparison needs an account home the resolver itself accepts. When the host
+# has none (a bare uid, or a home that is linked or writable by another account)
+# the property cannot be observed here, so the case skips and names the failed
+# precondition instead of letting `coord_root` abort the suite under `set -e`.
+coord_home=""
+if command -v getent >/dev/null 2>&1; then
+  coord_home="$(getent passwd "$EUID" 2>/dev/null | cut -d: -f6)" || coord_home=""
+fi
+if [[ -z "$coord_home" ]]; then
+  skip "no password-database home for this uid; the coordination path cannot be proved environment-independent"
+elif ! bash -c "$coord_src"$'\n'"component_is_private '$coord_home'"; then
+  skip "the account home is not a private directory; the coordination path cannot be proved here"
+else
+  coord_a="$(env -u XDG_RUNTIME_DIR HOME=/nonexistent bash -c "$coord_probe")" ||
+    fail "the coordination path could not be resolved for a home that passed its own predicate"
+  coord_b="$(env -u XDG_RUNTIME_DIR -u HOME bash -c "$coord_probe")" ||
+    fail "the coordination path could not be resolved with HOME unset"
+  coord_c="$(env XDG_RUNTIME_DIR="$WORK/xdg-runtime" HOME=/nonexistent bash -c "$coord_probe")" ||
+    fail "the coordination path could not be resolved with XDG_RUNTIME_DIR set"
   [[ "$coord_a" == "$coord_b" ]] ||
     fail "the coordination path depends on HOME ($coord_a vs $coord_b)"
   [[ "$coord_a" == "$coord_c" ]] ||
@@ -2034,54 +2078,199 @@ if command -v getent >/dev/null 2>&1 && [[ -n "$(getent passwd "$EUID" 2>/dev/nu
   [[ "$coord_a" == */.local/state/ibex-w85 ]] ||
     fail "the coordination path is not the per-user state directory: $coord_a"
   pass "the lock and registry root ignores HOME and XDG_RUNTIME_DIR"
-else
-  skip "no password-database entry for this uid; the coordination path cannot be proved environment-independent"
+
+# A relative home is refused rather than resolved against the caller's directory:
+# resolving it would make the coordination root depend on where the command was
+# started, which is the per-session split this root exists to remove.
+if bash -c "$coord_src"$'\n''stable_home() { printf relative/home; }; coord_root' 2>/dev/null; then
+  fail "a relative home was accepted"
+fi
+pass "a relative home is refused, not resolved against the working directory"
 fi
 
-# The coordination root is only as private as the home it sits in: a
-# world-writable or linked home would let another user plant a lock or a claim.
+# Every component of the chain is proved, not only the home: a directory another
+# account can write to could be renamed, taking the lock file with it.
 mkdir -p "$WORK/home-private" "$WORK/home-group" "$WORK/home-world"
 chmod 0700 "$WORK/home-private"
 chmod 0770 "$WORK/home-group"
 chmod 0777 "$WORK/home-world"
 ln -s "$WORK/home-private" "$WORK/home-link"
-home_src="$(sed -n '/^home_is_private()/,/^}/p' "$LAUNCHER")"
-[[ -n "$home_src" ]] || fail "the launcher has no home privacy predicate"
-if ! bash -c "$home_src"$'\n'"home_is_private '$WORK/home-private'"; then
-  fail "a private home directory was refused"
+component_src="$(sed -n '/^component_is_private()/,/^}/p' "$LAUNCHER")"
+[[ -n "$component_src" ]] || fail "the launcher has no component privacy predicate"
+if ! bash -c "$component_src"$'\n'"component_is_private '$WORK/home-private'"; then
+  fail "a private directory was refused"
 fi
-if bash -c "$home_src"$'\n'"home_is_private '$WORK/home-group'"; then
-  fail "a group-writable home directory was accepted"
+if bash -c "$component_src"$'\n'"component_is_private '$WORK/home-group'"; then
+  fail "a group-writable directory was accepted"
 fi
-if bash -c "$home_src"$'\n'"home_is_private '$WORK/home-world'"; then
-  fail "a world-writable home directory was accepted"
+if bash -c "$component_src"$'\n'"component_is_private '$WORK/home-world'"; then
+  fail "a world-writable directory was accepted"
 fi
-if bash -c "$home_src"$'\n'"home_is_private '$WORK/home-link'"; then
-  fail "a symlinked home directory was accepted"
+if bash -c "$component_src"$'\n'"component_is_private '$WORK/home-link'"; then
+  fail "a symlinked directory was accepted"
 fi
-if bash -c "$home_src"$'\n'"home_is_private relative/path"; then
-  fail "a relative home directory was accepted"
+if bash -c "$component_src"$'\n'"component_is_private relative/path"; then
+  fail "a relative path was accepted"
 fi
-pass "the coordination root refuses a group/world-writable, linked or relative home"
+pass "the coordination chain refuses a group/world-writable, linked or relative component"
 
-# Creating the coordination root must not tighten a directory it reached through
-# a link: chmod follows one, so a linked leaf is refused before the mode change.
-make_src="$(sed -n '/^private_dir_ok()/,/^}/p;/^make_coord_root()/,/^}/p' "$LAUNCHER")"
+# The chain is proved BEFORE anything is created: mkdir -p follows a link, so a
+# linked `.local` would otherwise have `state/ibex-w85` created inside its target
+# and only be refused afterwards.
+make_src="$(sed -n '/^private_dir_ok()/,/^}/p;/^component_is_private()/,/^}/p;/^ancestor_is_safe()/,/^}/p;/^ancestors_are_safe()/,/^}/p;/^coord_path_proof()/,/^}/p;/^make_coord_root()/,/^}/p' "$LAUNCHER")"
 [[ -n "$make_src" ]] || fail "the launcher has no coordination-root creator"
-mkdir -p "$WORK/coord-parent" "$WORK/coord-target"
-chmod 0700 "$WORK/coord-parent"
-chmod 0755 "$WORK/coord-target"
-bash -c "$make_src"$'\n'"make_coord_root '$WORK/coord-parent/ibex-w85'" ||
-  fail "the coordination root could not be created"
-[[ "$(stat -c %a "$WORK/coord-parent/ibex-w85")" == "700" ]] ||
+
+mkdir -p "$WORK/fake-home" "$WORK/link-target"
+chmod 0700 "$WORK/fake-home"
+chmod 0700 "$WORK/link-target"
+ln -s "$WORK/link-target" "$WORK/fake-home/.local"
+if bash -c "$make_src"$'\n'"make_coord_root '$WORK/fake-home/.local/state/ibex-w85'"; then
+  fail "a coordination root below a linked .local was accepted"
+fi
+[[ -z "$(find "$WORK/link-target" -mindepth 1 -print -quit)" ]] ||
+  fail "the launcher created directories inside a symlink target"
+pass "a linked ancestor is refused before anything is created"
+
+rm -f "$WORK/fake-home/.local"
+mkdir -p "$WORK/fake-home/.local"
+chmod 0775 "$WORK/fake-home/.local"
+if bash -c "$make_src"$'\n'"make_coord_root '$WORK/fake-home/.local/state/ibex-w85'"; then
+  fail "a coordination root below a group-writable .local was accepted"
+fi
+[[ ! -e "$WORK/fake-home/.local/state" ]] ||
+  fail "the launcher created state below an ancestor another account can write"
+pass "a group-writable ancestor is refused before anything is created"
+
+# Renaming a directory needs write on its *parent*, so an ancestor above the home
+# matters as much as the home itself.
+mkdir -p "$WORK/bad-parent/inner-home"
+chmod 0775 "$WORK/bad-parent"
+chmod 0700 "$WORK/bad-parent/inner-home"
+if bash -c "$make_src"$'\n'"make_coord_root '$WORK/bad-parent/inner-home/.local/state/ibex-w85'"; then
+  fail "a home below a group-writable ancestor was accepted"
+fi
+[[ ! -e "$WORK/bad-parent/inner-home/.local" ]] ||
+  fail "the launcher created state below an ancestor another account can write"
+pass "an ancestor another account can write is refused"
+
+# The walk stops at the first missing component, so it is only sound because it
+# runs again after creation: a component that appears in between is proved, not
+# assumed. This runs the walk twice around a component that appears as a link.
+proof_src="$(sed -n '/^component_is_private()/,/^}/p;/^ancestor_is_safe()/,/^}/p;/^ancestors_are_safe()/,/^}/p;/^coord_path_proof()/,/^}/p' "$LAUNCHER")"
+[[ -n "$proof_src" ]] || fail "the launcher has no coordination-path proof"
+mkdir -p "$WORK/walk-home"
+chmod 0700 "$WORK/walk-home"
+bash -c "$proof_src"$'\n'"coord_path_proof '$WORK/walk-home' '$WORK/walk-home/.local/state/ibex-w85'" ||
+  fail "the walk refused a chain whose components do not exist yet"
+mkdir -p "$WORK/walk-home/.local"
+ln -s "$WORK/link-target" "$WORK/walk-home/.local/state"
+if bash -c "$proof_src"$'\n'"coord_path_proof '$WORK/walk-home' '$WORK/walk-home/.local/state/ibex-w85'"; then
+  fail "the second walk accepted a component that appeared as a link"
+fi
+pass "the walk refuses a component that appears between proofs"
+
+# A directory owned by another unprivileged account can be renamed by that
+# account whatever its mode, even with the sticky bit: the owner check is what
+# closes that, and a fake `stat` lets it be proved without a second account.
+mkdir -p "$WORK/owner-bin" "$WORK/foreign-dir"
+chmod 0755 "$WORK/foreign-dir"
+cat >"$WORK/owner-bin/stat" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *%u*) printf '4242\n' ;;
+  *%a*) printf '755\n' ;;
+  *) exec "$(command -p -v stat)" "$@" ;;
+esac
+STUB
+chmod 0755 "$WORK/owner-bin/stat"
+if env PATH="$WORK/owner-bin:$PATH" bash -c "$proof_src"$'\n'"ancestor_is_safe '$WORK/foreign-dir'"; then
+  fail "an ancestor owned by another account was accepted"
+fi
+pass "an ancestor owned by another account is refused"
+
+# A component that is a symlink is refused wherever it sits in the chain, and the
+# refusal happens before anything is created inside the target.
+chmod 0755 "$WORK/fake-home/.local"
+mkdir -p "$WORK/state-target"
+chmod 0700 "$WORK/state-target"
+mkdir -p "$WORK/fake-home/.local/state"
+chmod 0755 "$WORK/fake-home/.local/state"
+mv "$WORK/fake-home/.local/state" "$WORK/fake-home/.local/state-moved"
+ln -s "$WORK/state-target" "$WORK/fake-home/.local/state"
+if bash -c "$make_src"$'\n'"make_coord_root '$WORK/fake-home/.local/state/ibex-w85'"; then
+  fail "a replaced coordination ancestor was accepted"
+fi
+[[ -z "$(find "$WORK/state-target" -mindepth 1 -print -quit)" ]] ||
+  fail "the launcher created directories inside a replaced ancestor"
+rm -f "$WORK/fake-home/.local/state"
+mv "$WORK/fake-home/.local/state-moved" "$WORK/fake-home/.local/state"
+pass "a replaced ancestor is refused, not followed"
+
+bash -c "$make_src"$'\n'"make_coord_root '$WORK/fake-home/.local/state/ibex-w85'" ||
+  fail "a coordination root under a proved chain could not be created"
+[[ "$(stat -c %a "$WORK/fake-home/.local/state/ibex-w85")" == "700" ]] ||
   fail "the coordination root was not created private"
-ln -s "$WORK/coord-target" "$WORK/coord-parent/link-root"
-if bash -c "$make_src"$'\n'"make_coord_root '$WORK/coord-parent/link-root'"; then
+pass "the coordination root is created private under a proved chain"
+
+# A leaf that is itself a link is refused before the mode change, so the target's
+# mode is untouched.
+mkdir -p "$WORK/link-target2"
+chmod 0755 "$WORK/link-target2"
+ln -s "$WORK/link-target2" "$WORK/fake-home/.local/state/ibex-w85/link-root"
+if bash -c "$make_src"$'\n'"make_coord_root '$WORK/fake-home/.local/state/ibex-w85/link-root'"; then
   fail "a symlinked coordination root was accepted"
 fi
-[[ "$(stat -c %a "$WORK/coord-target")" == "755" ]] ||
+[[ "$(stat -c %a "$WORK/link-target2")" == "755" ]] ||
   fail "the launcher changed the mode of the target of a symlinked coordination root"
-pass "the coordination root is created private and a linked one is refused, not tightened"
+pass "a symlinked coordination root is refused, not tightened"
+
+# The leaf is proved again after creation and before the mode change: a mkdir
+# that leaves a symlink at the leaf is refused there, so chmod never follows it.
+mkdir -p "$WORK/stub-bin" "$WORK/swap-home" "$WORK/swap-target"
+chmod 0700 "$WORK/swap-home"
+# The target is deliberately 0755: a chmod that followed the injected link would
+# tighten it, so the assertion is a real one.
+chmod 0755 "$WORK/swap-target"
+cat >"$WORK/stub-bin/mkdir" <<'STUB'
+#!/usr/bin/env bash
+command -p mkdir "$@" || exit 1
+last="${!#}"
+rmdir "$last" 2>/dev/null || true
+ln -s "${STUB_SWAP_TARGET:?}" "$last"
+STUB
+chmod 0755 "$WORK/stub-bin/mkdir"
+if env PATH="$WORK/stub-bin:$PATH" STUB_SWAP_TARGET="$WORK/swap-target" \
+  bash -c "$make_src"$'\n'"make_coord_root '$WORK/swap-home/.local/state/ibex-w85'" 2>/dev/null; then
+  fail "a leaf replaced by a link after mkdir was accepted"
+fi
+[[ "$(stat -c %a "$WORK/swap-target")" == "755" ]] ||
+  fail "the mode change followed a link created after mkdir"
+pass "a leaf replaced by a link after mkdir is refused before the mode change"
+
+# The post-creation walk is what catches a component swapped while the
+# directories are being made. A chmod that repoints `.local` at a prepared tree
+# leaves a path that `private_dir_ok` alone would accept, so only the second walk
+# refuses it.
+mkdir -p "$WORK/swap2-home" "$WORK/swap2-target/state/ibex-w85"
+chmod 0700 "$WORK/swap2-home"
+chmod 0700 "$WORK/swap2-target/state/ibex-w85"
+# A stub directory of its own: the mkdir stub above would otherwise turn the leaf
+# into a link and the `-L` check would decide the case instead of the second walk.
+mkdir -p "$WORK/stub-bin2"
+cat >"$WORK/stub-bin2/chmod" <<'STUB'
+#!/usr/bin/env bash
+home="${STUB_SWAP_HOME:?}"
+rm -rf "${home:?}/.local" 2>/dev/null || true
+ln -s "${STUB_SWAP_TARGET:?}" "$home/.local"
+exec "$(command -p -v chmod)" "$@"
+STUB
+chmod 0755 "$WORK/stub-bin2/chmod"
+if env PATH="$WORK/stub-bin2:$PATH" STUB_SWAP_HOME="$WORK/swap2-home" \
+  STUB_SWAP_TARGET="$WORK/swap2-target" \
+  bash -c "$make_src"$'\n'"make_coord_root '$WORK/swap2-home/.local/state/ibex-w85'" 2>/dev/null; then
+  fail "a component swapped during creation was accepted"
+fi
+pass "a component swapped during creation is refused by the second walk"
 
 # --up proves the run, claims its port, repeats the full base-vs-overlay
 # comparison, checks every secret file, and only then starts.
