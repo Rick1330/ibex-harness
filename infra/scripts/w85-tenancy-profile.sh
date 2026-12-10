@@ -254,11 +254,9 @@ canonical_run_base() {
     dief "--run-base resolves to a path outside the permitted character set (%q)" "$RUN_BASE"
   local repo_real
   repo_real="$(realpath -m -- "$ROOT_DIR")"
-  case "$RUN_BASE/" in
-    "$repo_real"/*)
-      dief "--run-base resolves inside the repository (%q); the run owns secret material and must live outside it" "$RUN_BASE"
-      ;;
-  esac
+  if [[ "$RUN_BASE/" == "$repo_real"/* ]]; then
+    dief "--run-base resolves inside the repository (%q); the run owns secret material and must live outside it" "$RUN_BASE"
+  fi
 }
 
 # --- engine selection ------------------------------------------------------
