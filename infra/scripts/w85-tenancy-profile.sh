@@ -187,8 +187,10 @@ RENDER_OK=0
 COMPOSE_ENV_ARGS=()
 
 parse_args() {
+  local arg
   while (($#)); do
-    case "$1" in
+    arg="$1"
+    case "$arg" in
       --render-only) ACTION="render" ;;
       --up) ACTION="up" ;;
       --teardown)
@@ -220,7 +222,7 @@ parse_args() {
         usage
         exit 0
         ;;
-      *) dief "unknown argument: %q (see --help)" "$1" ;;
+      *) dief "unknown argument: %q (see --help)" "$arg" ;;
     esac
     shift
   done

@@ -283,14 +283,14 @@ check_fixture "$WORK/fixture-none" >"$WORK/fixture-none/check.log" 2>&1 ||
   { cat "$WORK/fixture-none/check.log" >&2; fail "the checker refused a valid pair"; }
 pass "the render checker accepts a valid isolated pair"
 
-fixture_case shipped-network "shipped name"
+fixture_case shipped-network "shipped network name"
 fixture_case external-network "is external"
 fixture_case foreign-network "belongs to neither this run nor its project"
 fixture_case secret-outside "outside the run directory"
 fixture_case secret-missing "is not rendered"
 fixture_case secret-into-repo "into the repository"
 fixture_case secret-wrong-file "sourced from a file with a different name"
-fixture_case volume-unscoped "is not scoped to project"
+fixture_case volume-unscoped "not scoped to this run's project"
 fixture_case container-name "pins container_name"
 fixture_case service-default-net "implicit default network"
 fixture_case bootstrap-in-repo "bootstrap directory"
