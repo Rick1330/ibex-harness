@@ -102,6 +102,11 @@ skip() {
   echo "SKIP: $*"
 }
 
+# The Compose subcommand token the teardown assertions look for. Naming it once
+# keeps the checks in step and stops the same literal being repeated in five
+# places (SonarCloud shell:S1192).
+DOWN_TOKEN=' down '
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/w85-launcher-tests.XXXXXX")"
 WORK="$(realpath -m -- "$WORK")"
 chmod 0700 "$WORK"
@@ -1376,6 +1381,9 @@ STUB
     { cat "$WORK/freeze.out" >&2; fail "a failed cleanup changed the failure status to $freeze_rc"; }
   grep -q 'remain at' "$WORK/freeze.out" ||
     { cat "$WORK/freeze.out" >&2; fail "a failed removal was not reported as material remaining"; }
+  # The failure hint must not promise a removal the trap could not complete.
+  grep -q 'unless that removal itself fails' "$WORK/freeze.out" ||
+    { cat "$WORK/freeze.out" >&2; fail "the failure hint did not qualify the removal it could not complete"; }
   if grep -q 'removed the failed run directory' "$WORK/freeze.out"; then
     cat "$WORK/freeze.out" >&2
     fail "a failed removal was reported as a successful removal"
@@ -1528,7 +1536,7 @@ teardown_refuses() {
     cat "$log" >&2
     fail "$description: expected the message '$expected'"
   }
-  if grep -q -- ' down ' "$WORK/teardown.log"; then
+  if grep -q -- "$DOWN_TOKEN" "$WORK/teardown.log"; then
     fail "$description: teardown ran the removal before the refusal"
   fi
 }
@@ -1609,7 +1617,7 @@ STUB_LOG="$WORK/teardown.log" IBEX_W85_RUN_BASE="$TEARDOWN_BASE" \
   bash "$LAUNCHER" --teardown noenv0001 >"$WORK/noenv.log" 2>&1 ||
   { cat "$WORK/noenv.log" >&2; fail "a run without a .env could not be removed"; }
 [[ ! -e "$TEARDOWN_BASE/ibex-w85-noenv0001" ]] || fail "the .env-less run was left behind"
-if grep -q ' down ' "$WORK/teardown.log"; then
+if grep -q -- "$DOWN_TOKEN" "$WORK/teardown.log"; then
   fail "teardown contacted the engine for a run that never started"
 fi
 grep -q 'no start was recorded' "$WORK/noenv.log" ||
@@ -1636,11 +1644,19 @@ grep -q -- '.w85-start-attempt' "$WORK/stopattm.log" ||
   { cat "$WORK/stopattm.log" >&2; fail "the attempt-marker refusal did not name the marker"; }
 grep -q 'rm -rf' "$WORK/stopattm.log" ||
   { cat "$WORK/stopattm.log" >&2; fail "the refusal did not name the manual removal"; }
+# The recovery must list every resource kind by label and need no Compose file:
+# `ps` without `-a` hides stopped containers, and volumes outlive `rm -rf`.
+for needle in 'ps -a --filter label=com.docker.compose.project=' \
+  'volume ls --filter label=com.docker.compose.project=' \
+  'network ls --filter label=com.docker.compose.project='; do
+  grep -qF -- "$needle" "$WORK/stopattm.log" ||
+    { cat "$WORK/stopattm.log" >&2; fail "the recovery message omits '$needle'"; }
+done
 [[ -d "$TEARDOWN_BASE/ibex-w85-stopattm1" ]] ||
   fail "a run that may have started was removed anyway"
 [[ -f "$W85_PORT_DIR/port-18443.lock" ]] ||
   fail "a refused teardown released the claim the run may still need"
-if grep -q ' down ' "$WORK/teardown.log"; then
+if grep -q -- "$DOWN_TOKEN" "$WORK/teardown.log"; then
   fail "a teardown with no .env reached the engine"
 fi
 rm -f "$W85_PORT_DIR/port-18443.lock"
@@ -1761,7 +1777,7 @@ if env STUB_LOG="$WORK/teardown.log" \
 fi
 grep -q 'does not match' "$WORK/crossbase.log" ||
   { cat "$WORK/crossbase.log" >&2; fail "the cross-base copy was not refused by name"; }
-if grep -q ' down ' "$WORK/teardown.log"; then
+if grep -q -- "$DOWN_TOKEN" "$WORK/teardown.log"; then
   fail "a cross-base teardown reached down"
 fi
 [[ -d "$TEARDOWN_BASE/ibex-w85-crossbase1" ]] ||
@@ -1781,7 +1797,7 @@ if env STUB_LOG="$WORK/teardown.log" STUB_RENDER_JSON="$WORK/render.json" \
 fi
 grep -q 'different connection' "$WORK/engine.log" ||
   { cat "$WORK/engine.log" >&2; fail "the engine mismatch was not refused by name"; }
-if grep -q ' down ' "$WORK/teardown.log"; then
+if grep -q -- "$DOWN_TOKEN" "$WORK/teardown.log"; then
   fail "a teardown reached down through a different engine"
 fi
 
@@ -1976,6 +1992,97 @@ grep -q 'not a private directory' "$WORK/locklink.log" ||
   fail "the launcher changed the mode of the target of a symlinked lock directory"
 pass "a lock directory reached through a symlink is refused, not followed"
 
+# A filesystem that accepts flock and ignores it would let two launchers act on
+# one run at the same time. The launcher proves exclusion with a second
+# descriptor, so a flock that always succeeds is refused rather than trusted.
+mkdir -p "$WORK/noop-bin"
+cat >"$WORK/noop-bin/flock" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod 0755 "$WORK/noop-bin/flock"
+if env PATH="$WORK/noop-bin:$PATH" IBEX_W85_RUN_BASE="$RUNS" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85noopflk1 --edge-port "$(free_port)" \
+  >"$WORK/noopflock.log" 2>&1; then
+  fail "a flock that does not exclude was accepted"
+fi
+grep -q 'did not exclude a second process' "$WORK/noopflock.log" ||
+  { cat "$WORK/noopflock.log" >&2; fail "a non-excluding flock was not refused by name"; }
+pass "a filesystem that accepts flock but does not enforce it is refused"
+
+# The lock and the port registry must resolve to one path per user, whatever
+# session runs the launcher. A cron job or `su` session has no XDG_RUNTIME_DIR and
+# may have a different HOME, so a path derived from either would let an `--up` and
+# a `--teardown` for one run take two different locks and act at the same time.
+# The resolver reads the account's home from the password database instead.
+coord_src="$(sed -n '/^stable_home()/,/^}/p;/^home_is_private()/,/^}/p;/^coord_root()/,/^}/p' "$LAUNCHER")"
+[[ -n "$coord_src" ]] || fail "the launcher has no coordination-path resolver"
+coord_probe="$(printf '%s\ncoord_root\n' "$coord_src")"
+# A uid with no password-database entry (a container running as a bare number)
+# has no account home, so the property cannot be proved there; skip rather than
+# fail, and name the reason.
+if command -v getent >/dev/null 2>&1 && [[ -n "$(getent passwd "$EUID" 2>/dev/null | cut -d: -f6)" ]]; then
+  coord_a="$(env -u XDG_RUNTIME_DIR HOME=/nonexistent bash -c "$coord_probe")"
+  coord_b="$(env -u XDG_RUNTIME_DIR -u HOME bash -c "$coord_probe")"
+  coord_c="$(env XDG_RUNTIME_DIR="$WORK/xdg-runtime" HOME=/nonexistent bash -c "$coord_probe")"
+  [[ -n "$coord_a" ]] || fail "the coordination path could not be resolved"
+  [[ "$coord_a" == "$coord_b" ]] ||
+    fail "the coordination path depends on HOME ($coord_a vs $coord_b)"
+  [[ "$coord_a" == "$coord_c" ]] ||
+    fail "the coordination path depends on XDG_RUNTIME_DIR ($coord_a vs $coord_c)"
+  [[ "$coord_a" == */.local/state/ibex-w85 ]] ||
+    fail "the coordination path is not the per-user state directory: $coord_a"
+  pass "the lock and registry root ignores HOME and XDG_RUNTIME_DIR"
+else
+  skip "no password-database entry for this uid; the coordination path cannot be proved environment-independent"
+fi
+
+# The coordination root is only as private as the home it sits in: a
+# world-writable or linked home would let another user plant a lock or a claim.
+mkdir -p "$WORK/home-private" "$WORK/home-group" "$WORK/home-world"
+chmod 0700 "$WORK/home-private"
+chmod 0770 "$WORK/home-group"
+chmod 0777 "$WORK/home-world"
+ln -s "$WORK/home-private" "$WORK/home-link"
+home_src="$(sed -n '/^home_is_private()/,/^}/p' "$LAUNCHER")"
+[[ -n "$home_src" ]] || fail "the launcher has no home privacy predicate"
+if ! bash -c "$home_src"$'\n'"home_is_private '$WORK/home-private'"; then
+  fail "a private home directory was refused"
+fi
+if bash -c "$home_src"$'\n'"home_is_private '$WORK/home-group'"; then
+  fail "a group-writable home directory was accepted"
+fi
+if bash -c "$home_src"$'\n'"home_is_private '$WORK/home-world'"; then
+  fail "a world-writable home directory was accepted"
+fi
+if bash -c "$home_src"$'\n'"home_is_private '$WORK/home-link'"; then
+  fail "a symlinked home directory was accepted"
+fi
+if bash -c "$home_src"$'\n'"home_is_private relative/path"; then
+  fail "a relative home directory was accepted"
+fi
+pass "the coordination root refuses a group/world-writable, linked or relative home"
+
+# Creating the coordination root must not tighten a directory it reached through
+# a link: chmod follows one, so a linked leaf is refused before the mode change.
+make_src="$(sed -n '/^private_dir_ok()/,/^}/p;/^make_coord_root()/,/^}/p' "$LAUNCHER")"
+[[ -n "$make_src" ]] || fail "the launcher has no coordination-root creator"
+mkdir -p "$WORK/coord-parent" "$WORK/coord-target"
+chmod 0700 "$WORK/coord-parent"
+chmod 0755 "$WORK/coord-target"
+bash -c "$make_src"$'\n'"make_coord_root '$WORK/coord-parent/ibex-w85'" ||
+  fail "the coordination root could not be created"
+[[ "$(stat -c %a "$WORK/coord-parent/ibex-w85")" == "700" ]] ||
+  fail "the coordination root was not created private"
+ln -s "$WORK/coord-target" "$WORK/coord-parent/link-root"
+if bash -c "$make_src"$'\n'"make_coord_root '$WORK/coord-parent/link-root'"; then
+  fail "a symlinked coordination root was accepted"
+fi
+[[ "$(stat -c %a "$WORK/coord-target")" == "755" ]] ||
+  fail "the launcher changed the mode of the target of a symlinked coordination root"
+pass "the coordination root is created private and a linked one is refused, not tightened"
+
 # --up proves the run, claims its port, repeats the full base-vs-overlay
 # comparison, checks every secret file, and only then starts.
 port_up="$(free_port)"
@@ -2146,6 +2253,60 @@ pass "--up proves identity, claims the port and starts only after the full compa
   fail "a staging file survived a successful render"
 [[ -z "$(find "$a" -name '*.tmp.*' -print -quit)" ]] ||
   fail "a predictable temporary file survived a successful render"
+
+# A run directory that is a symbolic link is refused before anything is staged,
+# and cleanup must not follow the link: a `.stage.*` file in the target belongs to
+# whoever put it there. The glob that ran here before deleted it.
+mkdir -p "$WORK/foreign-target"
+chmod 0700 "$WORK/foreign-target"
+printf 'sentinel\n' >"$WORK/foreign-target/.stage.keep"
+ln -s "$WORK/foreign-target" "$RUNS/ibex-w85-w85stagelink"
+if env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85stagelink --edge-port "$(free_port)" \
+  >"$WORK/stagelink.log" 2>&1; then
+  fail "a symlinked run directory was accepted"
+fi
+[[ -f "$WORK/foreign-target/.stage.keep" ]] ||
+  { cat "$WORK/stagelink.log" >&2; fail "cleanup deleted a .stage.* file in a directory it refused"; }
+rm -f "$RUNS/ibex-w85-w85stagelink"
+pass "cleanup removes only the stage files this invocation created"
+
+# A failure message must not send the operator to a log the exit trap deletes. A
+# run created here is removed when it cannot be proven, so its log goes with it
+# and the sanitised tail is the diagnostic; an adopted run keeps its directory,
+# so naming the log there is correct.
+created_id=w85logcreat1
+# STUB_REAL_COMPOSE is exported when a real front-end exists; emptying it keeps
+# this failure deterministic instead of delegating to that front-end.
+if env STUB_REAL_COMPOSE= IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id "$created_id" --edge-port "$(free_port)" \
+  >"$WORK/logcreated.log" 2>&1; then
+  fail "a render with no stub JSON was accepted"
+fi
+grep -q 'the shipped render failed' "$WORK/logcreated.log" ||
+  { cat "$WORK/logcreated.log" >&2; fail "the render failure was not reported"; }
+grep -q 'removed with the failed run directory' "$WORK/logcreated.log" ||
+  { cat "$WORK/logcreated.log" >&2; fail "the failure did not say the log is removed with the run directory"; }
+if grep -q 'render\.log' "$WORK/logcreated.log"; then
+  cat "$WORK/logcreated.log" >&2
+  fail "the failure named a log inside the directory it removed"
+fi
+[[ ! -e "$RUNS/ibex-w85-$created_id" ]] ||
+  fail "the failed run directory was left behind"
+pass "a failure for a run created here does not name a log it removes"
+
+adopted_id=w85logadopt1
+render_run "$adopted_id" "$WORK/logadopt-create.log" "$(free_port)" ||
+  { cat "$WORK/logadopt-create.log" >&2; fail "the adopted run could not be created"; }
+if env STUB_REAL_COMPOSE= IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id "$adopted_id" >"$WORK/logadopted.log" 2>&1; then
+  fail "a render with no stub JSON was accepted for an adopted run"
+fi
+grep -q 'the full log is at' "$WORK/logadopted.log" ||
+  { cat "$WORK/logadopted.log" >&2; fail "an adopted run's failure did not name the log it keeps"; }
+[[ -d "$RUNS/ibex-w85-$adopted_id" ]] ||
+  fail "a failed re-render removed a directory it did not create"
+pass "a failure for an adopted run still names the log it keeps"
 
 cat >"$WORK/slow-compose" <<'STUB'
 #!/usr/bin/env bash
