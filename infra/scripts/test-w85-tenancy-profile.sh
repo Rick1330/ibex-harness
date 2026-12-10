@@ -135,9 +135,15 @@ run_refuses "run base with a quote" "ASCII letters" \
   --render-only --run-id w85refuse01 --run-base "$WORK/quote\"dir"
 pass "an unsafe run base is refused"
 
-run_refuses "edge port below the rootless floor" "1024..65535" \
+run_refuses "edge port below the rootless floor" "between 1024 and 65535" \
   --render-only --run-id w85refuse01 --run-base "$WORK/runs" --edge-port 443
-pass "a privileged edge port is refused"
+# Bash reads a leading zero as octal, so `08` made the range comparison itself
+# fail and the guard was skipped. Only a canonical decimal may reach arithmetic.
+for bad in 08 080 01024 0 +1024 65536; do
+  run_refuses "edge port '$bad'" "1024 and 65535" \
+    --render-only --run-id w85refuse01 --run-base "$WORK/runs" --edge-port "$bad"
+done
+pass "a privileged, malformed or leading-zero edge port is refused"
 
 # Every interpolated name the Compose file uses must be cleared before Compose,
 # or an exported value (a real operator password) would win over the run's .env.
@@ -369,6 +375,38 @@ else
   [[ "$before" == "$after" ]] || fail "re-running the same id rotated the run's .env"
   pass "re-running a run id keeps its material"
 
+  # A run created with a custom port must keep it: a re-render without the flag
+  # adopts the recorded port instead of rewriting .env and its CORS origin, and
+  # an explicit conflicting port is refused rather than applied.
+  env IBEX_W85_RUN_BASE="$RUNS" bash "$LAUNCHER" --render-only \
+    --run-id w85port01 --edge-port 19443 >"$WORK/port-a.log" 2>&1 ||
+    { cat "$WORK/port-a.log" >&2; fail "the custom-port render failed"; }
+  p="$RUNS/ibex-w85-w85port01"
+  grep -qx 'IBEX_EDGE_PORT=19443' "$p/.env" || fail "the custom port was not written to .env"
+  grep -qx 'IBEX_ALLOWED_ORIGINS=https://localhost:19443' "$p/.env" ||
+    fail "the CORS origin was not derived from the custom port"
+  grep -qx 'edge_port=19443' "$p/.w85-run" || fail "the marker does not record the edge port"
+  port_before="$(sha256sum "$p/.env" | cut -d' ' -f1)"
+  env IBEX_W85_RUN_BASE="$RUNS" bash "$LAUNCHER" --render-only \
+    --run-id w85port01 >"$WORK/port-b.log" 2>&1 ||
+    { cat "$WORK/port-b.log" >&2; fail "a re-render without --edge-port failed"; }
+  [[ "$port_before" == "$(sha256sum "$p/.env" | cut -d' ' -f1)" ]] ||
+    fail "a re-render without --edge-port rewrote the run's .env"
+  if env IBEX_W85_RUN_BASE="$RUNS" bash "$LAUNCHER" --render-only \
+    --run-id w85port01 --edge-port 18443 >"$WORK/port-c.log" 2>&1; then
+    fail "an explicit port that disagrees with the run's marker was accepted"
+  fi
+  grep -q 'refusing to change the edge port' "$WORK/port-c.log" ||
+    { cat "$WORK/port-c.log" >&2; fail "the conflicting port was not refused by name"; }
+  [[ "$port_before" == "$(sha256sum "$p/.env" | cut -d' ' -f1)" ]] ||
+    fail "the refused re-render still rewrote the run's .env"
+  env IBEX_W85_RUN_BASE="$RUNS" bash "$LAUNCHER" --render-only \
+    --run-id w85port01 --edge-port 19443 >"$WORK/port-d.log" 2>&1 ||
+    { cat "$WORK/port-d.log" >&2; fail "an explicit port equal to the record was refused"; }
+  [[ "$port_before" == "$(sha256sum "$p/.env" | cut -d' ' -f1)" ]] ||
+    fail "an explicit port equal to the record rewrote the run's .env"
+  pass "a run keeps its edge port across re-renders and refuses a conflicting one"
+
   # An exported profile variable must not reach the render: the run's own .env
   # is the only source of its credentials.
   render_run w85ambient1 "$WORK/render-ambient.log" POSTGRES_PASSWORD=ambientoverride ||
@@ -445,7 +483,44 @@ PY
   pass "a failed generation removes the run directory it created"
 fi
 
-# --- 4. teardown scoping --------------------------------------------------
+# --- 4. output-path hardening on a reused run directory --------------------
+#
+# Every redirected output is opened for truncation, so a link is followed and a
+# fifo blocks. Both must be refused before the open, on a directory this
+# invocation did not create (the reuse case the marker exists for).
+
+HARDENING="$WORK/hardening"
+mkdir -p "$HARDENING"
+
+mkdir -p "$HARDENING/ibex-w85-w85link01"
+printf 'keep\n' >"$WORK/victim.txt"
+ln -s "$WORK/victim.txt" "$HARDENING/ibex-w85-w85link01/render-overlay.json"
+if timeout 20 env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/never-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85link01 >"$WORK/link.log" 2>&1; then
+  fail "a symlinked render output was accepted"
+fi
+grep -q 'not a regular file' "$WORK/link.log" ||
+  { cat "$WORK/link.log" >&2; fail "the symlinked output was not refused by name"; }
+[[ "$(cat "$WORK/victim.txt")" == "keep" ]] || fail "the symlink target was truncated"
+
+mkdir -p "$HARDENING/ibex-w85-w85fifo01"
+mkfifo "$HARDENING/ibex-w85-w85fifo01/render.log"
+if timeout 20 env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/never-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85fifo01 >"$WORK/fifo.log" 2>&1; then
+  fail "a fifo at a redirected output was accepted"
+fi
+grep -q 'not a regular file' "$WORK/fifo.log" ||
+  { cat "$WORK/fifo.log" >&2; fail "the fifo was not refused by name"; }
+mkdir -p "$HARDENING/ibex-w85-w85dir01/render-base.json"
+if timeout 20 env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/never-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85dir01 >"$WORK/dirout.log" 2>&1; then
+  fail "a directory at a redirected output was accepted"
+fi
+grep -q 'not a regular file' "$WORK/dirout.log" ||
+  { cat "$WORK/dirout.log" >&2; fail "the directory at an output was not refused by name"; }
+pass "a symlink, fifo or directory at a redirected output is refused before it is opened"
+
+# --- 5. teardown scoping --------------------------------------------------
 
 # The stub answers a render with a fixture, and records every call, so teardown
 # can be exercised without an engine.
@@ -472,13 +547,14 @@ make_run() {
   chmod 0700 "$dir"
   python3 "$WORK/fixture.py" "$dir" "$ROOT_DIR" "$mutation" "$WORK" "$id"
   cp "$WORK/render.json" "$dir/compose.override.yml"
-  : >"$dir/.env"
+  printf 'IBEX_EDGE_PORT=18443\n' >"$dir/.env"
   {
     printf 'run_id=%s\n' "$id"
     printf 'project=ibex-w85-%s\n' "$id"
     printf 'network=ibex-w85-%s-internal\n' "$id"
     printf 'run_base=%s\n' "$TEARDOWN_BASE"
     printf 'run_root=%s\n' "$dir"
+    printf 'edge_port=18443\n'
   } >"$dir/.w85-run"
   chmod 0600 "$dir/.w85-run"
 }
@@ -545,6 +621,81 @@ python3 "$WORK/fixture.py" "$TEARDOWN_BASE/ibex-w85-badoverlay1" "$ROOT_DIR" shi
 teardown_refuses "an overlay naming the shipped network" "not the isolated one" \
   "$WORK/bad/render.json" --teardown badoverlay1
 [[ -d "$TEARDOWN_BASE/ibex-w85-badoverlay1" ]] || fail "an unproven overlay still removed the directory"
+[[ "$(stat -c %a "$TEARDOWN_BASE/ibex-w85-badoverlay1/render-teardown.json")" == "600" ]] ||
+  fail "teardown wrote its credential-bearing render with a permissive mode"
+[[ "$(stat -c %a "$TEARDOWN_BASE/ibex-w85-badoverlay1/render.log")" == "600" ]] ||
+  fail "teardown wrote its render log with a permissive mode"
+
+# The teardown path writes the same credential-bearing render, so it proves the
+# directory is private before opening anything in it.
+make_run publicmode1
+chmod 0755 "$TEARDOWN_BASE/ibex-w85-publicmode1"
+teardown_refuses "a run directory that is not private" "expected 0700" \
+  "$WORK/render.json" --teardown publicmode1
+[[ -d "$TEARDOWN_BASE/ibex-w85-publicmode1" ]] ||
+  fail "a non-private run directory was removed"
+[[ ! -e "$TEARDOWN_BASE/ibex-w85-publicmode1/render-teardown.json" ]] ||
+  fail "teardown wrote into a run directory it had not proven private"
+
+# Teardown derives the port from the marker, so an ambient value that disagrees
+# cannot block removing a run that was created with another port.
+make_run ambientport1
+: >"$WORK/teardown.log"
+STUB_LOG="$WORK/teardown.log" STUB_RENDER_JSON="$WORK/render.json" \
+  IBEX_W85_EDGE_PORT=80 IBEX_W85_RUN_BASE="$TEARDOWN_BASE" \
+  IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --teardown ambientport1 >"$WORK/ambientport.log" 2>&1 ||
+  { cat "$WORK/ambientport.log" >&2; fail "an ambient edge port blocked a teardown"; }
+[[ ! -e "$TEARDOWN_BASE/ibex-w85-ambientport1" ]] ||
+  fail "teardown left the ambient-port run behind"
+
+# A marker written before the port was recorded derives it from the run's own
+# .env, so the run is not stranded: teardown still removes exactly that run.
+make_run legacy01
+sed -i '/^edge_port=/d' "$TEARDOWN_BASE/ibex-w85-legacy01/.w85-run"
+: >"$WORK/teardown.log"
+STUB_LOG="$WORK/teardown.log" STUB_RENDER_JSON="$WORK/render.json" \
+  IBEX_W85_RUN_BASE="$TEARDOWN_BASE" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --teardown legacy01 >"$WORK/legacy.log" 2>&1 ||
+  { cat "$WORK/legacy.log" >&2; fail "a run without a recorded port could not be torn down"; }
+[[ ! -e "$TEARDOWN_BASE/ibex-w85-legacy01" ]] ||
+  fail "the legacy run was left behind"
+
+# With no port in the marker and none in .env there is nothing to derive from.
+make_run noport001
+sed -i '/^edge_port=/d' "$TEARDOWN_BASE/ibex-w85-noport001/.w85-run"
+: >"$TEARDOWN_BASE/ibex-w85-noport001/.env"
+teardown_refuses "a run with no recorded port anywhere" "cannot determine" \
+  "$WORK/render.json" --teardown noport001
+
+# A recorded port that is not a canonical decimal is refused, not adopted.
+make_run badport01
+sed -i 's/^edge_port=.*/edge_port=08/' "$TEARDOWN_BASE/ibex-w85-badport01/.w85-run"
+teardown_refuses "a marker recording a non-canonical port" "invalid edge port" \
+  "$WORK/render.json" --teardown badport01
+
+# A symlinked marker is refused before the port is read through it.
+make_run linkmarker1
+mv "$TEARDOWN_BASE/ibex-w85-linkmarker1/.w85-run" "$TEARDOWN_BASE/ibex-w85-linkmarker1/marker-target"
+ln -s marker-target "$TEARDOWN_BASE/ibex-w85-linkmarker1/.w85-run"
+teardown_refuses "a symlinked marker" "not a regular file" \
+  "$WORK/render.json" --teardown linkmarker1
+[[ -f "$TEARDOWN_BASE/ibex-w85-linkmarker1/marker-target" ]] ||
+  fail "the symlinked marker's target was removed"
+
+# Both ends of the permitted range are accepted when the run records them.
+for boundary in 1024 65535; do
+  id="bound$boundary"
+  make_run "$id"
+  sed -i "s/^edge_port=.*/edge_port=$boundary/" "$TEARDOWN_BASE/ibex-w85-$id/.w85-run"
+  sed -i "s/^IBEX_EDGE_PORT=.*/IBEX_EDGE_PORT=$boundary/" "$TEARDOWN_BASE/ibex-w85-$id/.env"
+  : >"$WORK/teardown.log"
+  STUB_LOG="$WORK/teardown.log" STUB_RENDER_JSON="$WORK/render.json" \
+    IBEX_W85_RUN_BASE="$TEARDOWN_BASE" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+    bash "$LAUNCHER" --teardown "$id" >"$WORK/bound.log" 2>&1 ||
+    { cat "$WORK/bound.log" >&2; fail "the boundary port $boundary was refused"; }
+  [[ ! -e "$TEARDOWN_BASE/ibex-w85-$id" ]] || fail "the boundary run $boundary was left behind"
+done
 
 # A marker naming another project, another tree, or the shipped profile is
 # refused, and nothing is deleted.
@@ -585,7 +736,7 @@ teardown_refuses "an invalid run id" "run id must match" "$WORK/render.json" --t
 teardown_refuses "a run that does not exist" "no run directory" "$WORK/render.json" --teardown absentrun1
 pass "teardown refuses anything it did not create or cannot verify"
 
-# --- 5. the launcher never routes through the shipped wrappers -------------
+# --- 6. the launcher never routes through the shipped wrappers -------------
 
 if grep -vE '^[[:space:]]*#' "$LAUNCHER" | grep -qE '(^|[^[:alnum:]_-])(make|dev-tool)([^[:alnum:]_-]|$)'; then
   fail "the launcher references make or dev-tool outside a comment"

@@ -36,7 +36,9 @@
 #                            disk is the isolated one, drive `down -v` on the
 #                            run's own project and overlay, then remove the run
 #                            directory. It refuses anything it did not create and
-#                            anything whose names do not match the run id.
+#                            anything whose names do not match the run id. The
+#                            edge port is always derived from the run, never from
+#                            the caller's flag or environment.
 #
 # Secrets
 #
@@ -77,12 +79,17 @@
 #   IBEX_W85_COMPOSE_CLI  Compose front-end override (one command line)
 #   IBEX_RUNTIME          docker | podman | auto (as in dev-tool.sh)
 set -euo pipefail
+# Every file this script creates holds run material, and the teardown path also
+# writes a render that carries credential values. The umask is process-wide so
+# no code path can be missed.
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 COMPOSE_FILE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 GEN_SECRETS="$ROOT_DIR/infra/scripts/gen-v1-secrets.sh"
+DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 RENDER_CHECK="$ROOT_DIR/infra/scripts/lib/w85-render-check.py"
 
 SHIPPED_PROJECT="ibex-v1-single-node"
@@ -182,6 +189,10 @@ NETWORK=""
 RUN_ROOT=""
 RUN_BASE="${IBEX_W85_RUN_BASE:-${TMPDIR:-/tmp}}"
 EDGE_PORT="${IBEX_W85_EDGE_PORT:-18443}"
+EDGE_PORT_EXPLICIT=0
+if [[ -n "${IBEX_W85_EDGE_PORT:-}" ]]; then
+  EDGE_PORT_EXPLICIT=1
+fi
 CREATED_HERE=0
 RENDER_OK=0
 COMPOSE_ENV_ARGS=()
@@ -217,6 +228,7 @@ parse_args() {
         local value="${1:-}"
         [[ -n "$value" ]] || die "--edge-port requires a value"
         EDGE_PORT="$value"
+        EDGE_PORT_EXPLICIT=1
         ;;
       -h | --help)
         usage
@@ -234,10 +246,64 @@ validate_run_id() {
 }
 
 validate_edge_port() {
-  [[ "$EDGE_PORT" =~ ^[0-9]+$ ]] || dief "--edge-port must be numeric (got: %q)" "$EDGE_PORT"
-  if ((EDGE_PORT < 1024 || EDGE_PORT > 65535)); then
-    dief "--edge-port must be 1024..65535 (got: %q); a rootless engine cannot bind below 1024" "$EDGE_PORT"
+  # A canonical decimal is required before any arithmetic runs: bash reads a
+  # leading zero as octal, so `08` failed the comparison itself, the `if` saw a
+  # non-zero status, and the range guard was skipped.
+  [[ "$EDGE_PORT" =~ ^[1-9][0-9]{3,4}$ ]] ||
+    dief "--edge-port must be a canonical decimal port between 1024 and 65535 (got: %q)" "$EDGE_PORT"
+  if ((10#$EDGE_PORT < 1024 || 10#$EDGE_PORT > 65535)); then
+    dief "--edge-port must be between 1024 and 65535 (got: %q); a rootless engine cannot bind below 1024" "$EDGE_PORT"
   fi
+}
+
+# resolve_edge_port binds one run id to one edge port. The marker records the
+# port the run was created with, so a re-render that omits --edge-port adopts it
+# instead of silently rewriting the generated .env and the CORS origin derived
+# from it. An explicit port that disagrees is refused, never applied.
+# recorded_edge_port prints the port the run was created with: the marker's
+# record, or — for a run created before the marker carried it — the value the
+# generator wrote into the run's own .env. It prints nothing when neither
+# records one, so the caller can refuse instead of inventing a default.
+recorded_edge_port() {
+  local from_marker=""
+  if [[ -f "$MARKER" ]]; then
+    from_marker="$(marker_value "$MARKER" edge_port)"
+  fi
+  if [[ -n "$from_marker" ]]; then
+    printf '%s\n' "$from_marker"
+    return 0
+  fi
+  if [[ -f "$ENV_FILE" ]]; then
+    python3 "$DOTENV" IBEX_EDGE_PORT <"$ENV_FILE" 2>/dev/null || true
+  fi
+}
+
+resolve_edge_port() {
+  local recorded
+  recorded="$(recorded_edge_port)"
+  if [[ -n "$recorded" ]]; then
+    [[ "$recorded" =~ ^[1-9][0-9]{3,4}$ ]] ||
+      # The recorded value is not echoed: a hand-edited .env can interpolate a
+      # secret into it, and this message must never be the thing that prints one.
+      dief "the run records an invalid edge port in %q; refusing to continue" "$RUN_ROOT"
+  fi
+  if [[ -n "$recorded" ]]; then
+    # A run keeps the port it was created with. A render that names a different
+    # one is refused; teardown never consults the flag, because it needs the
+    # run's recorded port only to keep the Compose environment consistent.
+    if [[ "$ACTION" == "render" ]] && ((EDGE_PORT_EXPLICIT)) && [[ "$EDGE_PORT" != "$recorded" ]]; then
+      validate_edge_port
+      dief "refusing to change the edge port of run %q: it was created with %q; pass --edge-port %q or omit the flag" \
+        "$RUN_ID" "$recorded" "$recorded"
+    fi
+    EDGE_PORT="$recorded"
+    validate_edge_port
+    return 0
+  fi
+  if [[ -f "$MARKER" || -f "$ENV_FILE" ]]; then
+    dief "cannot determine the edge port recorded for %q; refusing to invent one" "$RUN_ROOT"
+  fi
+  validate_edge_port
 }
 
 # canonical_run_base resolves the parent directory of the run and refuses one
@@ -322,7 +388,6 @@ build_compose_env_args() {
 select_run() {
   local run_id="$1" why="$2"
   validate_run_id "$run_id" "$why"
-  validate_edge_port
   canonical_run_base
 
   RUN_ID="$run_id"
@@ -387,6 +452,44 @@ assert_not_symlink() {
   return 0
 }
 
+# assert_plain_file_or_absent refuses a path a later redirect would follow or
+# block on. Only an absent path or a regular file is acceptable for an output
+# this script truncates: a link truncates its target, and a fifo blocks forever.
+assert_plain_file_or_absent() {
+  local path
+  for path in "$@"; do
+    if [[ -L "$path" ]] || { [[ -e "$path" ]] && [[ ! -f "$path" ]]; }; then
+      dief "refusing: %q exists and is not a regular file; it would be followed or blocked on" "$path"
+    fi
+  done
+  return 0
+}
+
+# assert_run_paths covers every path this script later writes: the directories,
+# the three hand-written files and the five redirected outputs. Both the render
+# and the teardown path call it before their first write.
+assert_run_paths() {
+  assert_not_symlink "$RUN_ROOT" "$SECRETS_DIR" "$CERTS_DIR" "$PGBACKREST_DIR" "$BOOTSTRAP_DIR"
+  assert_plain_file_or_absent "$ENV_FILE" "$OVERLAY" "$MARKER" \
+    "$RUN_ROOT/generate.log" "$RUN_ROOT/render.log" \
+    "$RUN_ROOT/render-base.json" "$RUN_ROOT/render-overlay.json" \
+    "$RUN_ROOT/render-teardown.json"
+}
+
+# assert_private_dir proves the run directory itself is real, owned by this user
+# and mode 0700. The teardown path writes the same credential-bearing render the
+# render path does, so it must not write into a directory it cannot vouch for.
+assert_private_dir() {
+  local path="$1" owner mode
+  [[ -d "$path" ]] || dief "no run directory at %q" "$path"
+  owner="$(stat -c %u -- "$path")" || dief "cannot inspect the run directory %q" "$path"
+  mode="$(stat -c %a -- "$path")" || dief "cannot inspect the run directory %q" "$path"
+  [[ "$owner" == "$EUID" ]] ||
+    dief "refusing: run directory %q is owned by uid %s, not the effective uid %s" "$path" "$owner" "$EUID"
+  [[ "$mode" == "700" ]] ||
+    dief "refusing: run directory %q has mode %s, expected 0700" "$path" "$mode"
+}
+
 # make_run_layout creates the run directory and proves it is the real one. The
 # leaf is checked for a symbolic link BEFORE mkdir and chmod: chmod follows a
 # link, so tightening one would change a directory outside the run. Canonicality
@@ -397,10 +500,8 @@ make_run_layout() {
   else
     CREATED_HERE=1
   fi
-  assert_not_symlink "$RUN_ROOT" "$ENV_FILE" "$OVERLAY" "$MARKER" \
-    "$SECRETS_DIR" "$CERTS_DIR" "$PGBACKREST_DIR" "$BOOTSTRAP_DIR"
+  assert_run_paths
 
-  umask 077
   mkdir -p -- "$RUN_ROOT"
   [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
     die "the run directory resolves through a symbolic link: $RUN_ROOT"
@@ -415,6 +516,7 @@ write_marker() {
     printf 'network=%s\n' "$NETWORK"
     printf 'run_base=%s\n' "$RUN_BASE"
     printf 'run_root=%s\n' "$RUN_ROOT"
+    printf 'edge_port=%s\n' "$EDGE_PORT"
   } >"$tmp"
   chmod 0600 -- "$tmp"
   mv -f -- "$tmp" "$MARKER"
@@ -422,6 +524,7 @@ write_marker() {
 
 generate_material() {
   local log="$RUN_ROOT/generate.log"
+  rm -f -- "$log"
   # TMPDIR is pinned to the base that contains the run: the bootstrap-directory
   # validator accepts an override only inside HOME, XDG_STATE_HOME,
   # XDG_RUNTIME_DIR or TMPDIR, and an unset TMPDIR would leave the run outside
@@ -484,6 +587,9 @@ render_and_check() {
   local render_json="$RUN_ROOT/render-$suffix.json"
   local log="$RUN_ROOT/render.log"
   [[ "$suffix" != "overlay" ]] && check_extra=(--skip-secret-existence)
+  # A redirect truncates in place and keeps the existing mode, so a stale file
+  # written under a wider umask would stay readable. Each output is recreated.
+  rm -f -- "$base_json" "$render_json" "$log"
 
   if ! compose_base config --format json >"$base_json" 2>"$log"; then
     cat "$log" >&2
@@ -525,6 +631,8 @@ cleanup_failed_render() {
 do_render() {
   [[ -z "$RUN_ID" ]] && RUN_ID="$(date -u +%Y%m%d%H%M%S)$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   select_run "$RUN_ID" "--run-id"
+  assert_run_paths
+  resolve_edge_port
   resolve_compose_cli
   build_compose_env_args
   trap cleanup_failed_render EXIT
@@ -563,6 +671,7 @@ marker_value() {
 validate_overlay() {
   local render_json="$RUN_ROOT/render-teardown.json"
   local log="$RUN_ROOT/render.log"
+  rm -f -- "$render_json" "$log"
   if ! compose config --format json >"$render_json" 2>"$log"; then
     cat "$log" >&2
     die "refusing: the run's overlay does not render; nothing was removed"
@@ -585,11 +694,12 @@ validate_overlay() {
 do_teardown() {
   local run_id="$1"
   select_run "$run_id" "--teardown"
+  assert_run_paths
+  assert_private_dir "$RUN_ROOT"
+  resolve_edge_port
   resolve_compose_cli
   build_compose_env_args
 
-  assert_not_symlink "$RUN_ROOT"
-  [[ -d "$RUN_ROOT" ]] || die "no run directory at $RUN_ROOT"
   [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
     die "refusing: the run directory resolves through a symbolic link"
   [[ -f "$MARKER" ]] ||
