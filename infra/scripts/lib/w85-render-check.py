@@ -88,7 +88,7 @@ def is_absolute(path: str) -> bool:
 def load(path: str) -> dict:
     # The path is the operator's own command-line argument, to a local analysis
     # tool that reads only the two files it was told to read.
-    with open(path, "r", encoding="utf-8") as handle:  # NOSONAR(S8707): operator-supplied input, local tool, no service boundary
+    with open(path, "r", encoding="utf-8") as handle:  # NOSONAR(S8707)
         return json.load(handle)
 
 
@@ -133,7 +133,7 @@ def check_network(key: str, network: dict, args, problems: list[str]) -> None:
     name = network.get("name") or key
     if name == args.shipped_network:
         problems.append(
-            f"network '{key}' renders the shipped name '{args.shipped_network}'; "
+            f"network '{key}' renders the shipped network name; "
             "a second project on that bridge can resolve the operator's services"
         )
     elif not own_network(name, args):
@@ -161,7 +161,7 @@ def check_secret_path(key: str, path: str, args, problems: list[str]) -> None:
         problems.append(f"secret '{key}' source is outside the run directory")
     # Existence only, after the path was proven inside the run's own secrets
     # directory and named after its key; no content is read.
-    elif not args.skip_secret_existence and not os.path.isfile(path):  # NOSONAR(S6549): one bit, no file content
+    elif not args.skip_secret_existence and not os.path.isfile(path):  # NOSONAR(S6549)
         problems.append(f"secret '{key}' source does not exist")
     if os.path.basename(path) != key:
         problems.append(f"secret '{key}' is sourced from a file with a different name")
@@ -195,7 +195,7 @@ def check_volumes(render: dict, project: str, problems: list[str]) -> None:
         name = volume.get("name") or key
         if not name.startswith(volume_prefix):
             problems.append(
-                f"volume '{key}' resolves to '{name}', which is not scoped to project '{project}'"
+                f"volume '{key}' resolves to '{name}', which is not scoped to this run's project"
             )
 
 
@@ -299,7 +299,7 @@ def check_material_bind(targets: dict, index: int, expected: str,
     service_name, source = found
     if os.path.realpath(source) != os.path.realpath(expected):
         problems.append(
-            f"service '{service_name}' mounts {source} at {target}, expected the run's {expected}"
+            f"service '{service_name}' mounts {source} at {target}, expected this run's own directory"
         )
 
 
@@ -346,7 +346,7 @@ def check_base_premise(base: dict, render: dict, args, problems: list[str]) -> N
     base_network = mapping(mapping(base.get("networks")).get("internal")).get("name")
     if base_network != args.shipped_network:
         problems.append(
-            f"the shipped render does not use '{args.shipped_network}'; "
+            "the shipped render does not use the shipped network name; "
             "the overlay's premise no longer holds"
         )
     check_base_secrets(base, args, problems)
@@ -452,14 +452,14 @@ def derive_paths(args) -> None:
 def check_identity(render: dict, args, problems: list[str]) -> None:
     if render.get("name") != args.project:
         problems.append(
-            f"project name is {render.get('name')!r}, expected {args.project!r}"
+            f"the render's project name {render.get('name')!r} is not this run's project"
         )
     if args.project == args.shipped_project:
         problems.append("the run must not reuse the shipped project name")
     internal = mapping(mapping(render.get("networks")).get(NETWORK_TARGET))
     if internal.get("name") != args.network:
         problems.append(
-            f"network 'internal' is {internal.get('name')!r}, expected {args.network!r}"
+            f"network 'internal' is {internal.get('name')!r}, not this run's network"
         )
 
 
@@ -471,7 +471,7 @@ def main(argv: list[str]) -> int:
         render = load(args.render)
         base = load(args.base) if args.base else None
     except (OSError, json.JSONDecodeError) as error:
-        print(f"render check: FAILED: cannot read a render: {error}", file=sys.stderr)
+        print("render check: FAILED: cannot read a render", file=sys.stderr)
         return 1
 
     problems: list[str] = []
@@ -489,9 +489,7 @@ def main(argv: list[str]) -> int:
             print(f"render check: FAILED: {problem}", file=sys.stderr)
         return 1
     checked = 1 if base is None else 2
-    print(
-        f"render check: OK ({checked} render(s), project {args.project}, network {args.network})"
-    )
+    print(f"render check: OK ({checked} render(s))")
     return 0
 
 
