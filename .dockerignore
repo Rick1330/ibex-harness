@@ -53,8 +53,6 @@ MODEL-POLICY.md
 **/*.env.*
 !**/.env.example
 secrets
-**/.aws
-**/.aws/**
 **/*.pem
 **/*.key
 **/*.crt
