@@ -175,8 +175,15 @@ run_refuses "run base with a quote" "ASCII letters" \
   --render-only --run-id w85refuse01 --run-base "$WORK/quote\"dir"
 pass "an unsafe run base is refused"
 
-run_refuses "a new run without an edge port" "requires --edge-port" \
-  --render-only --run-id w85noport1
+# `env -u`: an exported IBEX_W85_EDGE_PORT would satisfy the requirement and the
+# case would prove nothing.
+if env -u IBEX_W85_EDGE_PORT IBEX_W85_RUN_BASE="$WORK/runs" \
+  IBEX_W85_COMPOSE_CLI="$WORK/never-compose" \
+  bash "$LAUNCHER" --render-only --run-id w85noport1 >"$WORK/noport.log" 2>&1; then
+  fail "a new run without an edge port was accepted"
+fi
+grep -q 'requires --edge-port' "$WORK/noport.log" ||
+  { cat "$WORK/noport.log" >&2; fail "the missing-port refusal did not name the flag"; }
 run_refuses "edge port below the rootless floor" "between 1024 and 65535" \
   --render-only --run-id w85refuse01 --run-base "$WORK/runs" --edge-port 443
 # Bash reads a leading zero as octal, so `08` made the range comparison itself
@@ -302,8 +309,15 @@ elif mutation == "bind-no-source":
 elif mutation == "mount-count":
     render["services"]["postgres"]["volumes"].append(
         {"type": "bind", "source": "/tmp/extra", "target": "/extra"})
+elif mutation == "secret-symlink":
+    pass
 elif mutation != "none":
     raise SystemExit(f"unknown mutation: {mutation}")
+
+if mutation == "secret-symlink":
+    link = os.path.join(run_root, "secrets", "auth.key")
+    os.remove(link)
+    os.symlink(os.path.join(run_root, "secrets", "edge.key"), link)
 
 os.makedirs(os.path.join(run_root, "bootstrap"), exist_ok=True)
 json.dump(base, open(os.path.join(outdir, "base.json"), "w"))
@@ -352,6 +366,7 @@ fixture_case secret-outside "outside the run directory"
 fixture_case secret-missing "is not rendered"
 fixture_case secret-into-repo "into the repository"
 fixture_case secret-wrong-file "sourced from a file with a different name"
+fixture_case secret-symlink "sourced from a file with a different name"
 fixture_case volume-unscoped "not scoped to this run's project"
 fixture_case container-name "pins container_name"
 fixture_case service-default-net "implicit default network"
@@ -391,6 +406,26 @@ if check_fixture_no_base "$WORK/fixture-extra-secret" >"$WORK/fixture-extra-secr
   fail "teardown mode accepted an undeclared secret"
 fi
 pass "teardown mode refuses a foreign bind and an undeclared secret without a base diff"
+
+mkdir -p "$WORK/fixture-nullbase/run"
+python3 "$WORK/fixture.py" "$WORK/fixture-nullbase/run" "$ROOT_DIR" none "$WORK/fixture-nullbase"
+printf 'null\n' >"$WORK/fixture-nullbase/base-null.json"
+if python3 "$CHECKER" \
+  --base "$WORK/fixture-nullbase/base-null.json" --render "$WORK/fixture-nullbase/render.json" \
+  --project ibex-w85-fixture01 --network ibex-w85-fixture01-internal \
+  --run-root "$WORK/fixture-nullbase/run" --secrets-dir "$WORK/fixture-nullbase/run/secrets" \
+  --bootstrap-dir "$WORK/fixture-nullbase/run/bootstrap" \
+  --pgbackrest-dir "$WORK/fixture-nullbase/run/pgbackrest" \
+  --repo-root "$ROOT_DIR" --shipped-project "$SHIPPED_PROJECT" --shipped-network "$SHIPPED_NETWORK" \
+  >"$WORK/fixture-nullbase/log" 2>&1; then
+  fail "a null --base skipped the comparison"
+fi
+grep -q 'not a JSON object' "$WORK/fixture-nullbase/log" ||
+  { cat "$WORK/fixture-nullbase/log" >&2; fail "a null --base was not refused by name"; }
+if grep -q 'operator_ssh_key' "$WORK/fixture-extra-secret/check.log"; then
+  fail "the base diff printed a key taken from the secret map"
+fi
+pass "a null base and an added secret are refused without leaking the secret key"
 
 # --- 3. a real render, when a Compose front-end exists ---------------------
 
