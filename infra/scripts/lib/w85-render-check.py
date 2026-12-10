@@ -351,8 +351,8 @@ def collect_bind_targets(render: dict, args, problems: list[str]) -> dict:
     return targets
 
 
-def check_material_bind(targets: dict, service_name: str, target: str, expected: str,
-                        problems: list[str]) -> None:
+def check_material_bind(targets: dict, spec: tuple, problems: list[str]) -> None:
+    service_name, target, expected = spec
     label = MATERIAL_BIND_LABELS[target]
     source = targets.get((service_name, target))
     if source is None:
@@ -410,9 +410,8 @@ def check_unexpected_binds(render: dict, args, problems: list[str]) -> None:
 def check_binds(render: dict, args, problems: list[str]) -> None:
     targets = collect_bind_targets(render, args, problems)
     for service_name, target in MATERIAL_BINDS:
-        check_material_bind(
-            targets, service_name, target, material_bind_dir(target, args), problems
-        )
+        spec = (service_name, target, material_bind_dir(target, args))
+        check_material_bind(targets, spec, problems)
     check_caddy_bind(targets, args, problems)
     check_unexpected_binds(render, args, problems)
 

@@ -107,6 +107,8 @@
 #   IBEX_RUNTIME          docker | podman | auto (as in dev-tool.sh)
 #   W85_PORT_DIR          per-user port registry (default
 #                         ${XDG_RUNTIME_DIR:-$HOME/.cache}/ibex-w85-ports)
+#   W85_LOCK_DIR          per-run lock directory (default
+#                         ${XDG_RUNTIME_DIR:-$HOME/.cache}/ibex-w85-locks)
 set -euo pipefail
 # Every file this script creates holds run material, and the teardown path also
 # writes a render that carries credential values. The umask is process-wide so
@@ -150,6 +152,12 @@ SECRET_KEYS=(
 # hold one host port, and outside a world-writable directory so another user
 # cannot squat a claim.
 PORT_DIR="${W85_PORT_DIR:-}"
+
+# The per-run lock lives outside the run directory, so two invocations that both
+# intend to create the same run serialise before either decides its port or
+# layout. The lock file is named after the derived project, which already carries
+# the run base and the effective uid.
+LOCK_DIR="${W85_LOCK_DIR:-}"
 
 ENGINE_CONNECTION_VARS=(
   CONTAINER_CONNECTION
@@ -246,6 +254,8 @@ ENGINE_KIND=""
 ENGINE_SHA256=""
 PORT_LOCK=""
 PORT_LOCK_HELD=0
+LOCK_FILE=""
+RUN_LOCK_HELD=0
 START_ATTEMPTED=0
 CREATED_HERE=0
 RENDER_OK=0
@@ -769,6 +779,73 @@ release_edge_port() {
   PORT_LOCK_HELD=0
 }
 
+# --- per-run serialization -------------------------------------------------
+
+# ensure_lock_dir creates the per-user lock directory with a private mode, under
+# the same checks as the port registry: a directory this user does not own, or
+# one that is not already private, is refused rather than tightened.
+ensure_lock_dir() {
+  local root="" owner mode
+  if [[ -z "$LOCK_DIR" ]]; then
+    if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+      root="$XDG_RUNTIME_DIR"
+    elif [[ -n "${HOME:-}" ]]; then
+      root="$HOME/.cache"
+    else
+      printf 'w85-tenancy-profile.sh: neither W85_LOCK_DIR, XDG_RUNTIME_DIR nor HOME is set; cannot place the run lock\n' >&2
+      return 1
+    fi
+    LOCK_DIR="$root/ibex-w85-locks"
+  fi
+  if [[ ! "$LOCK_DIR" == /* ]]; then
+    printf 'w85-tenancy-profile.sh: the run lock directory must be an absolute path (got %q)\n' "$LOCK_DIR" >&2
+    return 1
+  fi
+  if [[ -d "$LOCK_DIR" ]]; then
+    owner="$(stat -c %u -- "$LOCK_DIR" 2>/dev/null)" || return 1
+    mode="$(stat -c %a -- "$LOCK_DIR" 2>/dev/null)" || return 1
+    if [[ "$owner" != "$EUID" || "$mode" != "700" ]]; then
+      printf 'w85-tenancy-profile.sh: the run lock directory %s is not a private directory owned by this user (uid %s, mode %s); refusing\n' \
+        "$LOCK_DIR" "$owner" "$mode" >&2
+      return 1
+    fi
+    return 0
+  fi
+  mkdir -p -- "$LOCK_DIR" || return 1
+  chmod 0700 -- "$LOCK_DIR" || return 1
+}
+
+# take_run_lock serialises every invocation for one run id, outside the run
+# directory, before any port or layout decision. The lock is held for the whole
+# invocation, so two launchers that both intend to create the same run cannot
+# both choose its port, its layout or its marker. The file name is the derived
+# project, which already carries the base key and the effective uid.
+take_run_lock() {
+  ensure_lock_dir ||
+    die "could not prepare the run lock directory; refusing to act on a run without serialising it"
+  command -v flock >/dev/null 2>&1 ||
+    die "flock (util-linux) is required to serialise invocations for one run; install it or set W85_LOCK_DIR on a local filesystem"
+  LOCK_FILE="$LOCK_DIR/$PROJECT.lock"
+  if ! exec {W85_RUN_FD}>"$LOCK_FILE"; then
+    dief "could not open the run lock at %q" "$LOCK_FILE"
+  fi
+  if ! flock -w 30 "$W85_RUN_FD"; then
+    exec {W85_RUN_FD}>&-
+    dief "could not take the run lock for %q within 30s; another launcher is acting on this run" "$RUN_ID"
+  fi
+  RUN_LOCK_HELD=1
+}
+
+# release_run_lock drops the lock this invocation holds. The fd stays open for
+# the whole invocation, so the kernel still releases the lock on a signal; the
+# EXIT trap calls this after its own cleanup has run.
+release_run_lock() {
+  [[ "$RUN_LOCK_HELD" == 1 ]] || return 0
+  flock -u "$W85_RUN_FD" 2>/dev/null || true
+  exec {W85_RUN_FD}>&-
+  RUN_LOCK_HELD=0
+}
+
 # --- material generation ---------------------------------------------------
 
 assert_not_symlink() {
@@ -817,22 +894,69 @@ assert_private_dir() {
     dief "refusing: run directory %q has mode %s, expected 0700" "$path" "$mode"
 }
 
-# make_run_layout creates the run directory and proves it is the real one. The
-# leaf is checked for a symbolic link BEFORE mkdir and chmod: chmod follows a
-# link, so tightening one would change a directory outside the run. Canonicality
-# is proved before the mode change for the same reason.
-make_run_layout() {
-  if [[ -e "$RUN_ROOT" ]]; then
-    CREATED_HERE=0
-  else
-    CREATED_HERE=1
-  fi
-  assert_run_paths
-
-  mkdir -p -- "$RUN_ROOT"
+# adopt_run_layout accepts an existing run directory only when it is provably
+# the one this run id and base derive: a real directory (not a link), owned by
+# this user, already mode 0700, carrying a marker whose run id, project, network,
+# base and root all match the derived values. A failure is never repaired with
+# chmod: tightening a directory or adopting one on a guess would let this
+# invocation vouch for material it did not create.
+adopt_run_layout() {
+  local owner mode value
+  [[ -d "$RUN_ROOT" && ! -L "$RUN_ROOT" ]] ||
+    dief "refusing: %q exists and is not a real directory; this launcher did not create it" "$RUN_ROOT"
   [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
     die "the run directory resolves through a symbolic link: $RUN_ROOT"
-  chmod 0700 -- "$RUN_ROOT"
+  owner="$(stat -c %u -- "$RUN_ROOT")" || dief "cannot inspect the run directory %q" "$RUN_ROOT"
+  mode="$(stat -c %a -- "$RUN_ROOT")" || dief "cannot inspect the run directory %q" "$RUN_ROOT"
+  [[ "$owner" == "$EUID" ]] ||
+    dief "refusing: %q exists and is owned by uid %s, not the effective uid %s; this launcher did not create it" \
+      "$RUN_ROOT" "$owner" "$EUID"
+  [[ "$mode" == "700" ]] ||
+    dief "refusing: %q exists and is not private (mode %s, expected 0700); this launcher did not create it and will not tighten it" \
+      "$RUN_ROOT" "$mode"
+  [[ -f "$MARKER" ]] ||
+    dief "refusing: %q exists without a %s marker for this run; this launcher did not create it" \
+      "$RUN_ROOT" "$MARKER_NAME"
+  value="$(marker_value "$MARKER" run_id)"
+  [[ "$value" == "$RUN_ID" ]] ||
+    dief "refusing: %q exists with a marker for run %q; this launcher did not create it for %q" \
+      "$RUN_ROOT" "$value" "$RUN_ID"
+  value="$(marker_value "$MARKER" project)"
+  [[ "$value" == "$PROJECT" ]] ||
+    dief "refusing: %q exists with a marker for project %q, not the project derived from this run id under this base; this launcher did not create it" \
+      "$RUN_ROOT" "$value"
+  value="$(marker_value "$MARKER" network)"
+  [[ "$value" == "$NETWORK" ]] ||
+    dief "refusing: %q exists with a marker for network %q, not the network derived from this run id under this base; this launcher did not create it" \
+      "$RUN_ROOT" "$value"
+  value="$(marker_value "$MARKER" run_base)"
+  [[ "$value" == "$RUN_BASE" ]] ||
+    dief "refusing: %q exists with a marker for base %q; this launcher did not create it under %q" \
+      "$RUN_ROOT" "$value" "$RUN_BASE"
+  value="$(marker_value "$MARKER" run_root)"
+  [[ "$value" == "$RUN_ROOT" ]] ||
+    dief "refusing: %q exists with a marker naming %q; this launcher did not create it" \
+      "$RUN_ROOT" "$value"
+}
+
+# make_run_layout creates the run directory exclusively and proves it is the
+# real one. The leaf is checked for a symbolic link BEFORE the creation and the
+# mode change: chmod follows a link, so tightening one would change a directory
+# outside the run. Canonicality is proved before the mode change for the same
+# reason.
+make_run_layout() {
+  assert_run_paths
+  if mkdir -- "$RUN_ROOT" 2>/dev/null; then
+    CREATED_HERE=1
+    [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
+      die "the run directory resolves through a symbolic link: $RUN_ROOT"
+    chmod 0700 -- "$RUN_ROOT"
+    return 0
+  fi
+  [[ -e "$RUN_ROOT" || -L "$RUN_ROOT" ]] ||
+    dief "could not create the run directory %q" "$RUN_ROOT"
+  CREATED_HERE=0
+  adopt_run_layout
 }
 
 # stage_file writes a file through a securely created temporary in the run
@@ -966,7 +1090,8 @@ render_and_check() {
 # cleanup_failed_render removes a run directory this invocation created when the
 # run did not reach a proven state, so generated keys are not left behind with no
 # supported removal path. A directory that already existed belongs to its owner
-# and is never touched.
+# and is never touched. The message states what actually happened: a removal that
+# failed leaves the material in place and must not be reported as success.
 cleanup_failed_render() {
   local rc=$?
   if ((rc != 0)) && [[ -n "$RUN_ROOT" ]]; then
@@ -974,34 +1099,53 @@ cleanup_failed_render() {
     # directory this invocation did not create and must not delete.
     rm -f -- "$RUN_ROOT"/.stage.* 2>/dev/null || true
   fi
-  if ((rc != 0 && CREATED_HERE == 1 && RENDER_OK == 0)) && [[ -n "$RUN_ROOT" ]]; then
-    release_edge_port
-    rm -rf -- "$RUN_ROOT" 2>/dev/null || true
-    printf 'w85-tenancy-profile.sh: removed the failed run directory %s\n' "$RUN_ROOT" >&2
+  if ((rc != 0 && RENDER_OK == 0)) && [[ -n "$RUN_ROOT" ]]; then
+    if ((CREATED_HERE == 1)); then
+      # Only a directory this invocation created is removed, and only then is
+      # its claim released: nothing can have started from it. A failed
+      # re-render of an adopted run keeps its claim, because the run's stack
+      # may already hold the port.
+      release_edge_port
+      rm -rf -- "$RUN_ROOT" 2>/dev/null || true
+      if [[ ! -e "$RUN_ROOT" ]]; then
+        printf 'w85-tenancy-profile.sh: removed the failed run directory %s\n' "$RUN_ROOT" >&2
+      else
+        printf 'w85-tenancy-profile.sh: the failed run directory and its generated material remain at %s; remove it once the cause is fixed\n' \
+          "$RUN_ROOT" >&2
+      fi
+    fi
   fi
+  release_run_lock
   return "$rc"
 }
 
 do_render() {
   [[ -z "$RUN_ID" ]] && RUN_ID="$(date -u +%Y%m%d%H%M%S)$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   select_run "$RUN_ID" "--run-id"
-  assert_run_paths
-  resolve_edge_port
-  resolve_compose_cli
-  build_compose_env_args
-  engine_identity
+  # Serialised before any port or layout decision, so two launchers for one run
+  # cannot both decide what that run is.
+  take_run_lock
   trap cleanup_failed_render EXIT
   # A signal is cleaned up like any other failure: the EXIT trap runs, so a
   # half-written run directory does not survive an interrupt.
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+  assert_run_paths
+  resolve_edge_port
+  resolve_compose_cli
+  build_compose_env_args
+  engine_identity
   assert_engine_matches
 
   make_run_layout
-  # The marker is written before the port is claimed, so a SIGKILL between the
-  # two leaves a directory teardown can prove rather than an unmarked orphan.
-  write_marker
+  if ((CREATED_HERE == 1)); then
+    # The marker is written before the port is claimed, so a SIGKILL between the
+    # two leaves a directory teardown can prove rather than an unmarked orphan.
+    # An adopted directory keeps the marker it was proved with: rewriting it
+    # would let this invocation vouch for a run it did not create.
+    write_marker
+  fi
   # The overlay is written before generation so a failed generation still leaves
   # a directory `--teardown` can prove and remove.
   write_overlay
@@ -1028,16 +1172,17 @@ do_render() {
 do_up() {
   local run_id="$1"
   select_run "$run_id" "--up"
+  take_run_lock
+  trap cleanup_failed_start EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   verify_run_paths
   resolve_edge_port
   resolve_compose_cli
   build_compose_env_args
   engine_identity
   verify_run_identity
-  trap cleanup_failed_start EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
   claim_edge_port
 
   # Re-run the same proof render-only uses, with the base comparison, at the
@@ -1064,6 +1209,7 @@ cleanup_failed_start() {
   if ((rc != 0 && START_ATTEMPTED == 0)); then
     release_edge_port
   fi
+  release_run_lock
   return "$rc"
 }
 
@@ -1160,6 +1306,8 @@ validate_overlay() {
 do_teardown() {
   local run_id="$1"
   select_run "$run_id" "--teardown"
+  take_run_lock
+  trap release_run_lock EXIT
   verify_run_paths
   resolve_edge_port
   resolve_compose_cli
