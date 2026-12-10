@@ -53,6 +53,7 @@ SECRET_KEYS = (
 )
 
 NETWORK_TARGET = "internal"
+ROOT_LABEL = "<root>"
 
 # The two mounts that would take operator material if the overlay did not
 # replace them, keyed by service and container path.
@@ -85,19 +86,21 @@ def is_absolute(path: str) -> bool:
 
 
 def load(path: str) -> dict:
-    with open(path, "r", encoding="utf-8") as handle:
+    # The path is the operator's own command-line argument, to a local analysis
+    # tool that reads only the two files it was told to read.
+    with open(path, "r", encoding="utf-8") as handle:  # NOSONAR(S8707): operator-supplied input, local tool, no service boundary
         return json.load(handle)
 
 
 def first_difference(left, right, path: str = "") -> str | None:
     """Return the path of the first difference between two JSON values."""
     if type(left) is not type(right):
-        return path or "<root>"
+        return path or ROOT_LABEL
     if isinstance(left, dict):
         return first_dict_difference(left, right, path)
     if isinstance(left, list):
         return first_list_difference(left, right, path)
-    return None if left == right else (path or "<root>")
+    return None if left == right else (path or ROOT_LABEL)
 
 
 def first_dict_difference(left: dict, right: dict, path: str) -> str | None:
@@ -113,7 +116,7 @@ def first_dict_difference(left: dict, right: dict, path: str) -> str | None:
 
 def first_list_difference(left: list, right: list, path: str) -> str | None:
     if len(left) != len(right):
-        return path or "<root>"
+        return path or ROOT_LABEL
     for index, (left_item, right_item) in enumerate(zip(left, right)):
         found = first_difference(left_item, right_item, f"{path}[{index}]")
         if found is not None:
@@ -156,7 +159,9 @@ def check_secret_path(key: str, path: str, args, problems: list[str]) -> None:
         problems.append(f"secret '{key}' source is not an absolute path")
     elif not under(path, args.secrets_dir):
         problems.append(f"secret '{key}' source is outside the run directory")
-    elif not args.skip_secret_existence and not os.path.isfile(path):
+    # Existence only, after the path was proven inside the run's own secrets
+    # directory and named after its key; no content is read.
+    elif not args.skip_secret_existence and not os.path.isfile(path):  # NOSONAR(S6549): one bit, no file content
         problems.append(f"secret '{key}' source does not exist")
     if os.path.basename(path) != key:
         problems.append(f"secret '{key}' is sourced from a file with a different name")
@@ -243,18 +248,22 @@ def bind_mounts(render: dict):
                 yield service_name, volume
 
 
+FORBIDDEN_BIND_LABELS = (
+    "the repository secrets directory",
+    "the profile bootstrap directory",
+    "the repository pgBackRest directory",
+)
+
+
 def forbidden_bind_roots(args) -> tuple:
-    return (
-        ("the repository secrets directory", args.repo_secrets_dir),
-        ("the profile bootstrap directory", args.repo_bootstrap_dir),
-        ("the repository pgBackRest directory", args.repo_pgbackrest_dir),
-    )
+    return (args.repo_secrets_dir, args.repo_bootstrap_dir, args.repo_pgbackrest_dir)
 
 
 def note_forbidden_bind(mount: tuple, roots: tuple, problems: list[str]) -> None:
     service_name, source, target = mount
-    for label, root in roots:
+    for index, root in enumerate(roots):
         if under(source, root):
+            label = FORBIDDEN_BIND_LABELS[index]
             problems.append(
                 f"service '{service_name}' bind-mounts {label}: {source} -> {target}"
             )
@@ -271,15 +280,18 @@ def collect_bind_targets(render: dict, args, problems: list[str]) -> dict:
     return targets
 
 
-def material_bind_specs(args) -> tuple:
-    return (
-        ("/run/ibex", args.bootstrap_dir, "bootstrap credential directory"),
-        ("/etc/pgbackrest", args.pgbackrest_dir, "pgBackRest configuration directory"),
-    )
+MATERIAL_BIND_TARGETS = ("/run/ibex", "/etc/pgbackrest")
+MATERIAL_BIND_LABELS = ("bootstrap credential directory", "pgBackRest configuration directory")
 
 
-def check_material_bind(targets: dict, spec: tuple, problems: list[str]) -> None:
-    target, expected, label = spec
+def material_bind_dirs(args) -> tuple:
+    return (args.bootstrap_dir, args.pgbackrest_dir)
+
+
+def check_material_bind(targets: dict, index: int, expected: str,
+                        problems: list[str]) -> None:
+    target = MATERIAL_BIND_TARGETS[index]
+    label = MATERIAL_BIND_LABELS[index]
     found = targets.get(target)
     if found is None:
         problems.append(f"no service bind-mounts the {label} at {target}")
@@ -303,8 +315,8 @@ def check_caddy_bind(targets: dict, args, problems: list[str]) -> None:
 
 def check_binds(render: dict, args, problems: list[str]) -> None:
     targets = collect_bind_targets(render, args, problems)
-    for spec in material_bind_specs(args):
-        check_material_bind(targets, spec, problems)
+    for index, expected in enumerate(material_bind_dirs(args)):
+        check_material_bind(targets, index, expected, problems)
     check_caddy_bind(targets, args, problems)
 
 

@@ -194,23 +194,27 @@ parse_args() {
       --teardown)
         ACTION="teardown"
         shift
-        TEARDOWN_ID="${1:-}"
-        [[ -n "$TEARDOWN_ID" ]] || die "--teardown requires a run id"
+        local value="${1:-}"
+        [[ -n "$value" ]] || die "--teardown requires a run id"
+        TEARDOWN_ID="$value"
         ;;
       --run-id)
         shift
-        RUN_ID="${1:-}"
-        [[ -n "$RUN_ID" ]] || die "--run-id requires a value"
+        local value="${1:-}"
+        [[ -n "$value" ]] || die "--run-id requires a value"
+        RUN_ID="$value"
         ;;
       --run-base)
         shift
-        RUN_BASE="${1:-}"
-        [[ -n "$RUN_BASE" ]] || die "--run-base requires a value"
+        local value="${1:-}"
+        [[ -n "$value" ]] || die "--run-base requires a value"
+        RUN_BASE="$value"
         ;;
       --edge-port)
         shift
-        EDGE_PORT="${1:-}"
-        [[ -n "$EDGE_PORT" ]] || die "--edge-port requires a value"
+        local value="${1:-}"
+        [[ -n "$value" ]] || die "--edge-port requires a value"
+        EDGE_PORT="$value"
         ;;
       -h | --help)
         usage
