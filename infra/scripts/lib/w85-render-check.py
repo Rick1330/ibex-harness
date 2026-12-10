@@ -9,8 +9,8 @@ only, that:
 
   * the project name is the run's own, and no network keeps the shipped name or
     a name that belongs to another project;
-  * every file secret resolves inside the run's directory, from a file named
-    after its key, and exists;
+  * every file secret is sourced from exactly its own file in the run's
+    secrets directory, and exists (teardown mode checks the path only);
   * every declared volume carries the run's project prefix (a Compose volume is
     project-scoped; a global one would be shared with the operator's profile);
   * no service pins a fixed container name, and every service either joins the
@@ -57,12 +57,22 @@ NETWORK_TARGET = "internal"
 ROOT_LABEL = "<root>"
 
 # The two mounts that would take operator material if the overlay did not
-# replace them, keyed by service and container path.
+# replace them, keyed by service and container path. The pair matters: the
+# check below requires the mount on this service, so another service binding
+# the expected directory elsewhere cannot stand in for it.
 MATERIAL_BINDS = (("postgres", "/etc/pgbackrest"), ("bootstrap", "/run/ibex"))
 
-# Each material mount, the run directory it must resolve to, and a label for
-# the finding. The directory is passed as a value rather than looked up by name
-# so the check never reads an attribute it did not mean to read.
+MATERIAL_BIND_LABELS = {
+    "/etc/pgbackrest": "pgBackRest configuration directory",
+    "/run/ibex": "bootstrap credential directory",
+}
+
+
+def material_bind_dir(target: str, args) -> str:
+    """Return the run directory the material mount at TARGET must resolve to."""
+    if target == "/etc/pgbackrest":
+        return args.pgbackrest_dir
+    return args.bootstrap_dir
 
 
 def under(path: str, root: str) -> bool:
@@ -175,8 +185,15 @@ def check_secret_path(name: str, path: str, args, problems: list[str]) -> None:
     # directory and named after its entry; no content is read.
     elif not args.skip_secret_existence and not os.path.isfile(path):  # NOSONAR(S6549)
         problems.append(f"secret '{name}' source does not exist")
-    if os.path.basename(os.path.realpath(path)) != name:
-        problems.append(f"secret '{name}' is sourced from a file with a different name")
+    # One exact source: <secrets-dir>/<name>. A nested path, a same-basename
+    # alias elsewhere in the tree and a symbolic link all resolve to another
+    # file. A link is tested explicitly because a loop resolves to its own
+    # path, which the realpath comparison alone would accept.
+    expected = os.path.join(args.secrets_dir, name)
+    if os.path.islink(path) or os.path.realpath(path) != os.path.realpath(expected):
+        problems.append(
+            f"secret '{name}' is not sourced from its exact file in the run's secrets directory"
+        )
     if under(path, args.repo_secrets_dir):
         problems.append(f"secret '{name}' still resolves into the repository")
 
@@ -322,28 +339,22 @@ def collect_bind_targets(render: dict, args, problems: list[str]) -> dict:
     for service_name, volume in bind_mounts(render):
         source = volume.get("source") or ""
         target = volume.get("target") or ""
-        targets[target] = (service_name, source)
+        # Keyed by the pair: a mount only proves anything for the service that
+        # is supposed to carry it.
+        targets[(service_name, target)] = source
         note_forbidden_bind((service_name, source, target), roots, problems)
     return targets
 
 
-MATERIAL_BIND_TARGETS = ("/run/ibex", "/etc/pgbackrest")
-MATERIAL_BIND_LABELS = ("bootstrap credential directory", "pgBackRest configuration directory")
-
-
-def material_bind_dirs(args) -> tuple:
-    return (args.bootstrap_dir, args.pgbackrest_dir)
-
-
-def check_material_bind(targets: dict, index: int, expected: str,
+def check_material_bind(targets: dict, service_name: str, target: str, expected: str,
                         problems: list[str]) -> None:
-    target = MATERIAL_BIND_TARGETS[index]
-    label = MATERIAL_BIND_LABELS[index]
-    found = targets.get(target)
-    if found is None:
-        problems.append(f"no service bind-mounts the {label} at {target}")
+    label = MATERIAL_BIND_LABELS[target]
+    source = targets.get((service_name, target))
+    if source is None:
+        problems.append(
+            f"service '{service_name}' does not bind-mount the {label} at {target}"
+        )
         return
-    service_name, source = found
     if os.path.realpath(source) != os.path.realpath(expected):
         problems.append(
             f"service '{service_name}' mounts {source} at {target}, expected this run's own directory"
@@ -351,13 +362,22 @@ def check_material_bind(targets: dict, index: int, expected: str,
 
 
 def check_caddy_bind(targets: dict, args, problems: list[str]) -> None:
-    caddy = targets.get("/etc/caddy/Caddyfile")
-    if caddy is None:
+    """Every bind at the Caddyfile target must be the committed file.
+
+    All of them are checked, not just the first: a second service that binds a
+    foreign source at the same target would otherwise be accepted.
+    """
+    expected = os.path.realpath(args.repo_caddyfile)
+    binds = [(service, source) for (service, target), source in targets.items()
+             if target == "/etc/caddy/Caddyfile"]
+    if not binds:
         problems.append("the Caddyfile bind is missing from the render")
-    elif not under(caddy[1], args.repo_profile_dir):
-        problems.append(
-            f"the Caddyfile bind source {caddy[1]} is not the repository's committed file"
-        )
+        return
+    for service_name, source in binds:
+        if not has_absolute_source(source) or os.path.realpath(source) != expected:
+            problems.append(
+                f"service '{service_name}' binds a Caddyfile that is not the repository's committed file"
+            )
 
 
 def check_unexpected_binds(render: dict, args, problems: list[str]) -> None:
@@ -384,8 +404,10 @@ def check_unexpected_binds(render: dict, args, problems: list[str]) -> None:
 
 def check_binds(render: dict, args, problems: list[str]) -> None:
     targets = collect_bind_targets(render, args, problems)
-    for index, expected in enumerate(material_bind_dirs(args)):
-        check_material_bind(targets, index, expected, problems)
+    for service_name, target in MATERIAL_BINDS:
+        check_material_bind(
+            targets, service_name, target, material_bind_dir(target, args), problems
+        )
     check_caddy_bind(targets, args, problems)
     check_unexpected_binds(render, args, problems)
 
@@ -518,7 +540,6 @@ def parse_args(argv):
 
 def derive_paths(args) -> None:
     profile_dir = os.path.join(args.repo_root, "infra", "compose", "v1-single-node")
-    args.repo_profile_dir = profile_dir
     args.repo_secrets_dir = os.path.join(profile_dir, "secrets")
     args.repo_bootstrap_dir = os.path.join(profile_dir, "bootstrap")
     args.repo_pgbackrest_dir = os.path.join(args.repo_root, "infra", "backup", "pgbackrest")
