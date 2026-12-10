@@ -60,17 +60,20 @@ ROOT_LABEL = "<root>"
 # replace them, keyed by service and container path. The pair matters: the
 # check below requires the mount on this service, so another service binding
 # the expected directory elsewhere cannot stand in for it.
-MATERIAL_BINDS = (("postgres", "/etc/pgbackrest"), ("bootstrap", "/run/ibex"))
+PG_BACKREST_TARGET = "/etc/pgbackrest"
+BOOTSTRAP_TARGET = "/run/ibex"
+
+MATERIAL_BINDS = (("postgres", PG_BACKREST_TARGET), ("bootstrap", BOOTSTRAP_TARGET))
 
 MATERIAL_BIND_LABELS = {
-    "/etc/pgbackrest": "pgBackRest configuration directory",
-    "/run/ibex": "bootstrap credential directory",
+    PG_BACKREST_TARGET: "pgBackRest configuration directory",
+    BOOTSTRAP_TARGET: "bootstrap credential directory",
 }
 
 
 def material_bind_dir(target: str, args) -> str:
     """Return the run directory the material mount at TARGET must resolve to."""
-    if target == "/etc/pgbackrest":
+    if target == PG_BACKREST_TARGET:
         return args.pgbackrest_dir
     return args.bootstrap_dir
 
@@ -190,7 +193,9 @@ def check_secret_path(name: str, path: str, args, problems: list[str]) -> None:
     # file. A link is tested explicitly because a loop resolves to its own
     # path, which the realpath comparison alone would accept.
     expected = os.path.join(args.secrets_dir, name)
-    if os.path.islink(path) or os.path.realpath(path) != os.path.realpath(expected):
+    # Path identity only, after the source was proven under the run's secrets
+    # directory; the one-bit answer reads no file content.
+    if os.path.islink(path) or os.path.realpath(path) != os.path.realpath(expected):  # NOSONAR(S6549)
         problems.append(
             f"secret '{name}' is not sourced from its exact file in the run's secrets directory"
         )
