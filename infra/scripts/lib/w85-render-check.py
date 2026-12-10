@@ -86,6 +86,17 @@ def is_absolute(path: str) -> bool:
     return bool(path) and path.startswith("/")
 
 
+def has_absolute_source(source: str) -> bool:
+    """True when SOURCE is a non-empty absolute path.
+
+    An empty source must not reach `under()`: realpath("") is the working
+    directory, which would make the answer depend on where teardown ran.
+    """
+    if not source:
+        return False
+    return is_absolute(source)
+
+
 def load(path: str) -> dict:
     # The path is the operator's own command-line argument, to a local analysis
     # tool that reads only the two files it was told to read.
@@ -185,9 +196,11 @@ def check_secrets(render: dict, args, problems: list[str]) -> None:
     secrets = mapping(render.get("secrets"))
     for name in PROFILE_FILE_NAMES:
         check_secret(name, secrets.get(name), args, problems)
+    # The key is not echoed: it comes from the render, and a message must never
+    # be the place a name taken from the secret map is printed.
     for name in secrets:
         if name not in PROFILE_FILE_NAMES:
-            problems.append(f"secret '{name}' is not part of the profile")
+            problems.append("the render declares a secret that is not part of the profile")
 
 
 def check_configs(render: dict, args, problems: list[str]) -> None:
@@ -201,9 +214,9 @@ def check_configs(render: dict, args, problems: list[str]) -> None:
             problems.append(f"config '{name}' is external; the run must supply its own")
             continue
         source = config.get("file") or ""
-        # An empty source must not be resolved: realpath("") is the working
-        # directory, which would make the answer depend on where teardown ran.
-        if not source or not is_absolute(source) or not under(source, args.run_root):
+        if not has_absolute_source(source):
+            problems.append(f"config '{name}' is sourced outside the run directory")
+        elif not under(source, args.run_root):
             problems.append(f"config '{name}' is sourced outside the run directory")
 
 
@@ -352,7 +365,7 @@ def check_unexpected_binds(render: dict, args, problems: list[str]) -> None:
     caddyfile = os.path.realpath(args.repo_caddyfile)
     for service_name, volume in bind_mounts(render):
         source = volume.get("source") or ""
-        if not source or not is_absolute(source):
+        if not has_absolute_source(source):
             problems.append(f"service '{service_name}' binds no absolute source")
             continue
         if under(source, args.run_root):
