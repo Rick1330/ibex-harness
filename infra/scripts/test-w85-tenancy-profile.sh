@@ -2163,6 +2163,7 @@ chmod 0700 "$WORK/walk-home"
 bash -c "$proof_src"$'\n'"coord_path_proof '$WORK/walk-home' '$WORK/walk-home/.local/state/ibex-w85'" ||
   fail "the walk refused a chain whose components do not exist yet"
 mkdir -p "$WORK/walk-home/.local"
+chmod 0755 "$WORK/walk-home/.local"
 ln -s "$WORK/link-target" "$WORK/walk-home/.local/state"
 if bash -c "$proof_src"$'\n'"coord_path_proof '$WORK/walk-home' '$WORK/walk-home/.local/state/ibex-w85'"; then
   fail "the second walk accepted a component that appeared as a link"
@@ -2212,17 +2213,25 @@ bash -c "$make_src"$'\n'"make_coord_root '$WORK/fake-home/.local/state/ibex-w85'
   fail "the coordination root was not created private"
 pass "the coordination root is created private under a proved chain"
 
-# A leaf that is itself a link is refused before the mode change, so the target's
-# mode is untouched.
-mkdir -p "$WORK/link-target2"
+# A leaf that is itself a link is refused by the proof, and the target keeps both
+# its mode and its content. The root carries the exact suffix the resolver
+# produces, so the suffix guard cannot decide the case.
+mkdir -p "$WORK/leaf-home/.local/state" "$WORK/link-target2"
+chmod 0700 "$WORK/leaf-home"
+# Pinned explicitly: the ambient umask may make `mkdir -p` group-writable, and
+# then the walk would refuse the fixture for the wrong reason.
+chmod 0755 "$WORK/leaf-home/.local" "$WORK/leaf-home/.local/state"
 chmod 0755 "$WORK/link-target2"
-ln -s "$WORK/link-target2" "$WORK/fake-home/.local/state/ibex-w85/link-root"
-if bash -c "$make_src"$'\n'"make_coord_root '$WORK/fake-home/.local/state/ibex-w85/link-root'"; then
+printf 'sentinel\n' >"$WORK/link-target2/marker"
+ln -s "$WORK/link-target2" "$WORK/leaf-home/.local/state/ibex-w85"
+if bash -c "$make_src"$'\n'"make_coord_root '$WORK/leaf-home/.local/state/ibex-w85'"; then
   fail "a symlinked coordination root was accepted"
 fi
 [[ "$(stat -c %a "$WORK/link-target2")" == "755" ]] ||
   fail "the launcher changed the mode of the target of a symlinked coordination root"
-pass "a symlinked coordination root is refused, not tightened"
+[[ -f "$WORK/link-target2/marker" ]] ||
+  fail "the launcher removed the content of the target of a symlinked coordination root"
+pass "a symlinked coordination root is refused, and its target is untouched"
 
 # The leaf is proved again after creation and before the mode change: a mkdir
 # that leaves a symlink at the leaf is refused there, so chmod never follows it.
