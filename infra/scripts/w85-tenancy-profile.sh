@@ -116,10 +116,16 @@
 #
 #   A new run must choose its edge port (--edge-port or IBEX_W85_EDGE_PORT).
 #   The port is reserved with an exclusive claim in a per-user registry
-#   (W85_PORT_DIR, default ${XDG_RUNTIME_DIR:-$HOME/.cache}/ibex-w85-ports), so
+#   (W85_PORT_DIR, default <account home>/.local/state/ibex-w85/ports), so
 #   two runs cannot hold one port even across different run bases. A claim is
 #   taken under a mutex, refused when the port is already bound on the host, and
 #   released on teardown. The generated CORS origin is derived from it.
+#
+#   The lock and the registry live under one coordination root derived from the
+#   account's home directory in the password database (or $HOME when the account
+#   has no entry there), not from XDG_RUNTIME_DIR: a cron job or `su` session can
+#   run without it, and two sessions that disagreed would take different locks
+#   for one run.
 #
 # Usage:
 #   infra/scripts/w85-tenancy-profile.sh [--render-only] [--run-id ID]
@@ -131,11 +137,13 @@
 #   IBEX_W85_RUN_BASE     parent of the run directory (default: ${TMPDIR:-/tmp})
 #   IBEX_W85_EDGE_PORT    edge HTTPS port for a new run (required; 1024..65535)
 #   IBEX_W85_COMPOSE_CLI  Compose front-end override (one command line)
-#   IBEX_RUNTIME          docker | podman | auto (as in dev-tool.sh)
 #   W85_PORT_DIR          per-user port registry (default
-#                         ${XDG_RUNTIME_DIR:-$HOME/.cache}/ibex-w85-ports)
+#                         <account home>/.local/state/ibex-w85/ports); set it in
+#                         every session, or one session uses a different registry
 #   W85_LOCK_DIR          per-run lock directory (default
-#                         ${XDG_RUNTIME_DIR:-$HOME/.cache}/ibex-w85-locks)
+#                         <account home>/.local/state/ibex-w85/locks); set it in
+#                         every session, or two sessions do not serialise a run
+#   IBEX_RUNTIME          docker | podman | auto (as in dev-tool.sh)
 set -euo pipefail
 # Every file this script creates holds run material, and the teardown path also
 # writes a render that carries credential values. The umask is process-wide so
@@ -297,6 +305,10 @@ LOCK_FILE=""
 RUN_LOCK_HELD=0
 START_ATTEMPTED=0
 CREATED_HERE=0
+# Every temporary path stage_file created. Cleanup removes these and only these:
+# a glob under RUN_ROOT follows a symbolic link, so on a refused directory it
+# would delete `.stage.*` files this launcher never wrote.
+STAGE_TEMPS=()
 RENDER_OK=0
 COMPOSE_ENV_ARGS=()
 
@@ -766,20 +778,84 @@ private_dir_ok() {
   return 0
 }
 
+# stable_home prints the account's home directory from the password database.
+# It is deliberately not $HOME: a cron job, a systemd unit or an `su` session can
+# run with HOME unset or pointing elsewhere, and two sessions that disagree on
+# HOME would resolve different lock and registry paths for one run. An `--up` and
+# a `--teardown` for that run would then not serialise, and teardown could remove
+# the directory while the other command was still starting the stack.
+stable_home() {
+  local home=""
+  if command -v getent >/dev/null 2>&1; then
+    home="$(getent passwd "$EUID" 2>/dev/null | cut -d: -f6)" || home=""
+  fi
+  if [[ -z "$home" ]]; then
+    home="${HOME:-}"
+  fi
+  printf '%s' "$home"
+}
+
+# home_is_private succeeds only for an absolute, real (not linked) directory that
+# no other user can write to. The coordination root is only as private as its
+# parent: in a group- or world-writable home another user could plant `.local`,
+# and every check on the leaf would still pass because the leaf would be this
+# user's own 0700 directory inside an attacker-owned ancestor. Group write is
+# therefore refused along with other write.
+home_is_private() {
+  local home="$1" mode
+  [[ "$home" == /* ]] || return 1
+  [[ -d "$home" && ! -L "$home" ]] || return 1
+  mode="$(stat -c %a -- "$home" 2>/dev/null)" || return 1
+  [[ "$(stat -c %u -- "$home" 2>/dev/null)" == "$EUID" ]] || return 1
+  (((8#$mode & 022) == 0))
+}
+
+# coord_root prints the per-user coordination root that holds the port registry
+# and the run locks. It is outside every run base, so two bases cannot hold one
+# host port, and it is derived from the account rather than the session
+# environment, so every invocation for one user resolves the same path.
+coord_root() {
+  local home
+  home="$(stable_home)"
+  home_is_private "$home" || return 1
+  printf '%s/.local/state/ibex-w85' "$home"
+}
+
+# make_coord_root creates the derived coordination root privately before either
+# leaf exists, so another user cannot even list which registries this user has.
+# An explicit W85_PORT_DIR or W85_LOCK_DIR is never tightened here: it is
+# validated in place and refused when it is not already private.
+make_coord_root() {
+  local root="$1"
+  # mkdir -p and chmod both follow a link, so a leaf that is one is refused
+  # before either can act on a directory this invocation did not create.
+  [[ -L "$root" ]] && return 1
+  mkdir -p -- "$root" || return 1
+  [[ -L "$root" ]] && return 1
+  # realpath equality covers every ancestor: mkdir -p follows a symlinked
+  # component, so a linked `.local` or `.local/state` would put the locks and the
+  # port claims under a directory this invocation does not own.
+  [[ "$(realpath -m -- "$root")" == "$root" ]] || return 1
+  chmod 0700 -- "$root" || return 1
+  private_dir_ok "$root"
+}
+
 # ensure_port_dir creates the per-user registry with a private mode. It is
-# outside every run base and outside any world-writable directory.
+# outside every run base and outside any world-writable directory, and its
+# default location comes from coord_root rather than from XDG_RUNTIME_DIR or
+# HOME, so two sessions of one user cannot end up holding two registries.
 ensure_port_dir() {
   local root="" owner mode
   if [[ -z "$PORT_DIR" ]]; then
-    if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-      root="$XDG_RUNTIME_DIR"
-    elif [[ -n "${HOME:-}" ]]; then
-      root="$HOME/.cache"
-    else
-      printf 'w85-tenancy-profile.sh: neither W85_PORT_DIR, XDG_RUNTIME_DIR nor HOME is set; cannot place the port registry\n' >&2
+    root="$(coord_root)" || {
+      printf 'w85-tenancy-profile.sh: could not resolve a private coordination directory for this user (home missing, linked or group/world-writable); set W85_PORT_DIR to a private absolute path in every session that acts on this run\n' >&2
       return 1
-    fi
-    PORT_DIR="$root/ibex-w85-ports"
+    }
+    make_coord_root "$root" || {
+      printf 'w85-tenancy-profile.sh: could not create a private coordination directory at %s; set W85_PORT_DIR to a private absolute path in every session that acts on this run\n' "$root" >&2
+      return 1
+    }
+    PORT_DIR="$root/ports"
   fi
   if [[ ! "$PORT_DIR" == /* ]]; then
     printf 'w85-tenancy-profile.sh: the port registry must be an absolute path (got %q)\n' "$PORT_DIR" >&2
@@ -895,15 +971,15 @@ release_edge_port() {
 ensure_lock_dir() {
   local root="" owner mode
   if [[ -z "$LOCK_DIR" ]]; then
-    if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-      root="$XDG_RUNTIME_DIR"
-    elif [[ -n "${HOME:-}" ]]; then
-      root="$HOME/.cache"
-    else
-      printf 'w85-tenancy-profile.sh: neither W85_LOCK_DIR, XDG_RUNTIME_DIR nor HOME is set; cannot place the run lock\n' >&2
+    root="$(coord_root)" || {
+      printf 'w85-tenancy-profile.sh: could not resolve a private coordination directory for this user (home missing, linked or group/world-writable); set W85_LOCK_DIR to a private absolute path in every session that acts on this run\n' >&2
       return 1
-    fi
-    LOCK_DIR="$root/ibex-w85-locks"
+    }
+    make_coord_root "$root" || {
+      printf 'w85-tenancy-profile.sh: could not create a private coordination directory at %s; set W85_LOCK_DIR to a private absolute path in every session that acts on this run\n' "$root" >&2
+      return 1
+    }
+    LOCK_DIR="$root/locks"
   fi
   if [[ ! "$LOCK_DIR" == /* ]]; then
     printf 'w85-tenancy-profile.sh: the run lock directory must be an absolute path (got %q)\n' "$LOCK_DIR" >&2
@@ -930,6 +1006,17 @@ ensure_lock_dir() {
   }
 }
 
+# prove_exclusive_lock proves the filesystem enforces flock instead of accepting
+# the call and ignoring it, which some network filesystems do. A child process
+# opens the same file on its own descriptor and asks for a non-blocking lock:
+# while this invocation holds the lock, that request must be refused. Re-opening
+# inside this process would not prove anything — the kernel converts an existing
+# lock rather than refusing it — so the probe runs as a separate process.
+prove_exclusive_lock() {
+  local file="$1"
+  ! flock -n "$file" true 2>/dev/null
+}
+
 # take_run_lock serialises every invocation for one run id, outside the run
 # directory, before any port or layout decision. The lock is held for the whole
 # invocation, so two launchers that both intend to create the same run cannot
@@ -949,6 +1036,8 @@ take_run_lock() {
     dief "could not take the run lock for %q within 30s; another launcher is acting on this run" "$RUN_ID"
   fi
   RUN_LOCK_HELD=1
+  prove_exclusive_lock "$LOCK_FILE" ||
+    dief "flock did not exclude a second process on a file in %q, so this run cannot be serialised; set W85_LOCK_DIR to a local filesystem in every session" "$LOCK_DIR"
 }
 
 # release_run_lock drops the lock this invocation holds. The fd stays open for
@@ -1091,6 +1180,9 @@ make_run_layout() {
 stage_file() {
   local dest="$1" body="$2" tmp
   tmp="$(mktemp "$RUN_ROOT/.stage.XXXXXX")" || dief "could not stage %q" "$dest"
+  # Recorded before anything can fail, so cleanup can remove exactly the files
+  # this invocation created and never a glob under a directory it refused.
+  STAGE_TEMPS+=("$tmp")
   if ! "$body" >"$tmp"; then
     rm -f -- "$tmp"
     dief "could not write %q; nothing was replaced" "$dest"
@@ -1141,7 +1233,8 @@ write_marker_body() {
 # operator needs to read, and no secret this script or the generator creates
 # survives that split intact enough to matter.
 sanitise_diagnostic() {
-  printf '%s\n' "$1" | sed -E \
+  local input="$1"
+  printf '%s\n' "$input" | sed -E \
     -e 's#(://)[^[:space:]]*@#\1redacted@#g' \
     -e 's#ibex_pat_[A-Za-z0-9_-]+#ibex_pat_[redacted]#g' \
     -e 's#Basic [A-Za-z0-9+/=]+#Basic [redacted]#g' \
@@ -1196,6 +1289,22 @@ write_start_attempt_body() {
   printf 'start_attempted=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
+# failure_log_hint says what will happen to the log a failure message names. A
+# run this invocation created is removed by the exit trap, so pointing the
+# operator at <run>/generate.log would send them to a file that no longer exists.
+# The raw log is deliberately not moved outside the run: it is the generator's
+# unfiltered output, which can carry the values the redactor strips, and a second
+# copy would be a new place for them to persist. The sanitised tail is already on
+# stderr, so that is what the message points at.
+failure_log_hint() {
+  local log="$1"
+  if ((CREATED_HERE == 1)); then
+    printf 'the sanitised tail above is the diagnostic; the full log is removed with the failed run directory unless that removal itself fails, which is reported next'
+  else
+    printf 'the full log is at %q and is not printed' "$log"
+  fi
+}
+
 generate_material() {
   local log="$RUN_ROOT/generate.log"
   rm -f -- "$log"
@@ -1213,7 +1322,7 @@ generate_material() {
     TMPDIR="$RUN_BASE" \
     bash "$GEN_SECRETS" >"$log" 2>&1; then
     print_diagnostics "$log"
-    dief "secret generation failed; the full log is at %q and is not printed" "$log"
+    dief "secret generation failed; %s" "$(failure_log_hint "$log")"
   fi
 }
 
@@ -1296,11 +1405,11 @@ render_and_check() {
 
   if ! compose_base config --format json >"$base_json" 2>"$log"; then
     print_diagnostics "$log"
-    die "the shipped render failed; the log is $log"
+    die "the shipped render failed; $(failure_log_hint "$log")"
   fi
   if ! compose config --format json >"$render_json" 2>"$log"; then
     print_diagnostics "$log"
-    die "the isolated render failed; the log is $log"
+    die "the isolated render failed; $(failure_log_hint "$log")"
   fi
 
   python3 "$RENDER_CHECK" \
@@ -1341,10 +1450,11 @@ failed_render_owns_directory() {
 # failed leaves the material in place and must not be reported as success.
 cleanup_failed_render() {
   local rc=$?
-  if ((rc != 0)) && [[ -n "$RUN_ROOT" ]]; then
-    # Staging files are removed on every failure, including a re-render of a
-    # directory this invocation did not create and must not delete.
-    rm -f -- "$RUN_ROOT"/.stage.* 2>/dev/null || true
+  if ((rc != 0)) && ((${#STAGE_TEMPS[@]} > 0)); then
+    # Only the temporaries this invocation created are removed. A glob under
+    # RUN_ROOT followed a symbolic link and, on a directory this launcher
+    # refused, deleted `.stage.*` files it never wrote.
+    rm -f -- "${STAGE_TEMPS[@]}" 2>/dev/null || true
   fi
   if failed_render_owns_directory "$rc"; then
     # Only a directory this invocation created is removed, and only then is its
@@ -1599,11 +1709,39 @@ validate_overlay() {
 # refuse_unproven_teardown stops a teardown that cannot prove what to remove. The
 # attempt marker says Compose may have been invoked; the missing .env means this
 # script can no longer render the project it would delete. Both the directory and
-# the claim stay, and the message says what to check and the exact removal that
-# resolves it, because nothing else here will do it.
+# the claim stay, and the message names the recovery. The commands are
+# label-filtered and need no Compose file: `ps` without `-a` hides stopped
+# containers that still hold the project network, `volume ls` names the volumes
+# that outlive `rm -rf`, and a Compose call would need the very overlay this run
+# can no longer render. Nothing broader than this project's label is suggested,
+# and the directory is removed only after all three lists are empty.
 refuse_unproven_teardown() {
-  dief "refusing to remove %q: it has no .env but carries %s, so containers or volumes may still exist and this run cannot prove what to remove. The run directory and its edge-port claim are preserved. Check for a running stack with '%s -p %s ps'; if anything is listed, remove it with this run's own overlay, and once nothing is running remove the directory by hand: rm -rf %q" \
-    "$RUN_ROOT" "$ATTEMPT_NAME" "${COMPOSE_CLI[*]}" "$PROJECT" "$RUN_ROOT"
+  local word label="com.docker.compose.project=$PROJECT"
+  local -a engine=()
+  # The front-end may be wrapped (`sudo -n podman compose`, `podman --remote
+  # compose`), so the engine is every word up to and including the one that names
+  # it: the wrapper is part of the connection, and dropping it would query the
+  # rootless store while the containers live in the rootful one.
+  for word in "${COMPOSE_CLI[@]}"; do
+    engine+=("$word")
+    case "$(basename -- "$word")" in
+      docker|podman) break ;;
+    esac
+  done
+  ((${#engine[@]})) || engine=("${COMPOSE_CLI[0]}")
+  {
+    printf 'w85-tenancy-profile.sh: refusing to remove %q: it has no .env but carries %s,\n' "$RUN_ROOT" "$ATTEMPT_NAME"
+    printf 'so containers or volumes may still exist and this run cannot prove what to remove.\n'
+    printf 'The run directory and its edge-port claim are preserved. Check, with no Compose file\n'
+    printf 'and with the engine connection this run recorded (DOCKER_HOST, --context or\n'
+    printf 'PODMAN_CONNECTION), so the query reaches the same daemon:\n'
+    printf '  %s ps -a --filter label=%s\n' "${engine[*]}" "$label"
+    printf '  %s volume ls --filter label=%s\n' "${engine[*]}" "$label"
+    printf '  %s network ls --filter label=%s\n' "${engine[*]}" "$label"
+    printf 'Remove each listed container, volume and network by its own name, and remove the\n'
+    printf 'directory by hand only after all three lists are empty: rm -rf %q\n' "$RUN_ROOT"
+  } >&2
+  exit 1
 }
 
 do_teardown() {
