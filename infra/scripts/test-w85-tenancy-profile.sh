@@ -280,6 +280,20 @@ elif mutation == "secret-into-repo":
     render["secrets"]["ca.crt"]["file"] = os.path.join(profile, "secrets", "ca.crt")
 elif mutation == "secret-wrong-file":
     render["secrets"]["edge.key"]["file"] = os.path.join(run_root, "secrets", "auth.key")
+elif mutation == "secret-nested":
+    nested = os.path.join(run_root, "secrets", "nested")
+    os.makedirs(nested, exist_ok=True)
+    open(os.path.join(nested, "auth.crt"), "w").close()
+    render["secrets"]["auth.crt"]["file"] = os.path.join(nested, "auth.crt")
+elif mutation == "secret-alias":
+    sub = os.path.join(run_root, "secrets", "sub")
+    os.makedirs(sub, exist_ok=True)
+    open(os.path.join(sub, "auth.crt"), "w").close()
+    render["secrets"]["auth.crt"]["file"] = os.path.join(sub, "auth.crt")
+elif mutation == "secret-symlink-expected":
+    pass
+elif mutation == "secret-loop":
+    pass
 elif mutation == "volume-unscoped":
     render["volumes"]["postgres-data"]["name"] = "postgres-data"
 elif mutation == "container-name":
@@ -290,6 +304,33 @@ elif mutation == "bootstrap-in-repo":
     render["services"]["bootstrap"]["volumes"][0]["source"] = os.path.join(profile, "bootstrap")
 elif mutation == "pgbackrest-in-repo":
     render["services"]["postgres"]["volumes"][1]["source"] = os.path.join(repo_root, "infra", "backup", "pgbackrest")
+elif mutation == "pgbackrest-shadow":
+    # Another service binds the expected run directory at the same target while
+    # postgres binds a different run-local one.
+    render["services"]["postgres"]["volumes"][1]["source"] = os.path.join(
+        run_root, "pgbackrest-elsewhere")
+    render["services"]["api"]["volumes"] = [
+        {"type": "bind", "source": os.path.join(run_root, "pgbackrest"),
+         "target": "/etc/pgbackrest"}]
+elif mutation == "pgbackrest-moved":
+    # postgres loses its bind; another service re-adds the expected source at
+    # the same target.
+    del render["services"]["postgres"]["volumes"][1]
+    render["services"]["api"]["volumes"] = [
+        {"type": "bind", "source": os.path.join(run_root, "pgbackrest"),
+         "target": "/etc/pgbackrest"}]
+elif mutation == "caddy-second-service":
+    # A second service binds a foreign source at the Caddyfile target. It is
+    # inserted before `edge`, so a target-only lookup keeps edge's correct
+    # source and accepts the render.
+    render["services"] = {
+        "helper": {
+            "network_mode": "service:edge",
+            "volumes": [{"type": "bind", "source": os.path.join(run_root, "Caddyfile"),
+                         "target": "/etc/caddy/Caddyfile"}],
+        },
+        **render["services"],
+    }
 elif mutation == "unrelated-change":
     render["services"]["edge"]["restart"] = "always"
 elif mutation == "bind-outside":
@@ -318,6 +359,17 @@ if mutation == "secret-symlink":
     link = os.path.join(run_root, "secrets", "auth.key")
     os.remove(link)
     os.symlink(os.path.join(run_root, "secrets", "edge.key"), link)
+elif mutation == "secret-symlink-expected":
+    real = os.path.join(run_root, "secrets", "ca.real")
+    open(real, "w").close()
+    link = os.path.join(run_root, "secrets", "ca.crt")
+    os.remove(link)
+    os.symlink(real, link)
+elif mutation == "secret-loop":
+    # A self-loop resolves to its own path, so only the link test refuses it.
+    link = os.path.join(run_root, "secrets", "redis.conf")
+    os.remove(link)
+    os.symlink("redis.conf", link)
 
 os.makedirs(os.path.join(run_root, "bootstrap"), exist_ok=True)
 json.dump(base, open(os.path.join(outdir, "base.json"), "w"))
@@ -365,13 +417,20 @@ fixture_case foreign-network "belongs to neither this run nor its project"
 fixture_case secret-outside "outside the run directory"
 fixture_case secret-missing "is not rendered"
 fixture_case secret-into-repo "into the repository"
-fixture_case secret-wrong-file "sourced from a file with a different name"
-fixture_case secret-symlink "sourced from a file with a different name"
+fixture_case secret-wrong-file "not sourced from its exact file"
+fixture_case secret-symlink "not sourced from its exact file"
+fixture_case secret-nested "not sourced from its exact file"
+fixture_case secret-alias "not sourced from its exact file"
+fixture_case secret-symlink-expected "not sourced from its exact file"
+fixture_case secret-loop "not sourced from its exact file"
 fixture_case volume-unscoped "not scoped to this run's project"
 fixture_case container-name "pins container_name"
 fixture_case service-default-net "implicit default network"
 fixture_case bootstrap-in-repo "bootstrap directory"
 fixture_case pgbackrest-in-repo "pgBackRest directory"
+fixture_case pgbackrest-shadow "expected this run's own directory"
+fixture_case pgbackrest-moved "does not bind-mount the pgBackRest configuration directory"
+fixture_case caddy-second-service "not the repository's committed file"
 fixture_case bind-outside "outside the run directory and the committed Caddyfile"
 fixture_case bind-profile "outside the run directory and the committed Caddyfile"
 fixture_case extra-secret "is not part of the profile"
@@ -382,8 +441,13 @@ fixture_case unrelated-change "not a run-isolation field"
 fixture_case mount-count "mount count"
 pass "every single-field corruption is refused with a specific finding"
 
+# check_fixture_no_base runs the teardown shape: one render, no --base. It
+# skips secret existence by default, matching teardown; pass "render" to keep
+# the render shape's file check.
 check_fixture_no_base() {
-  local dir="$1"
+  local dir="$1" mode="${2:-teardown}"
+  local -a extra=()
+  [[ "$mode" == "render" ]] || extra=(--skip-secret-existence)
   python3 "$CHECKER" \
     --render "$dir/render.json" \
     --project "ibex-w85-fixture01" --network "ibex-w85-fixture01-internal" \
@@ -394,8 +458,53 @@ check_fixture_no_base() {
     --repo-root "$ROOT_DIR" \
     --shipped-project "$SHIPPED_PROJECT" \
     --shipped-network "$SHIPPED_NETWORK" \
-    --skip-secret-existence
+    "${extra[@]}"
 }
+
+if ! check_fixture_no_base "$WORK/fixture-none" >"$WORK/fixture-none/nobase.log" 2>&1; then
+  cat "$WORK/fixture-none/nobase.log" >&2
+  fail "the teardown-shaped check refused a valid render"
+fi
+pass "the checker accepts a valid render without a base (teardown shape)"
+
+# With no base to compare against, these two renders would otherwise pass
+# everything: the only defect is that the material mount is not on postgres. A
+# target-only lookup would find the expected source re-added on `api` and accept
+# both.
+for mutation in pgbackrest-shadow pgbackrest-moved; do
+  dir="$WORK/fixture-$mutation"
+  if check_fixture_no_base "$dir" >"$dir/nobase.log" 2>&1; then
+    fail "the teardown-shaped check accepted '$mutation'"
+  fi
+done
+grep -q "service 'postgres' mounts" "$WORK/fixture-pgbackrest-shadow/nobase.log" ||
+  { cat "$WORK/fixture-pgbackrest-shadow/nobase.log" >&2; fail "the shadowing bind was not refused on postgres"; }
+grep -q "service 'postgres' does not bind-mount" "$WORK/fixture-pgbackrest-moved/nobase.log" ||
+  { cat "$WORK/fixture-pgbackrest-moved/nobase.log" >&2; fail "the moved bind was not refused on postgres"; }
+# The foreign Caddyfile is on a service that renders *before* edge: a lookup
+# that keeps the last bind at the target would accept it.
+if check_fixture_no_base "$WORK/fixture-caddy-second-service" \
+  >"$WORK/fixture-caddy-second-service/nobase.log" 2>&1; then
+  fail "the teardown-shaped check accepted a foreign Caddyfile on another service"
+fi
+grep -q "service 'helper' binds a Caddyfile that is not the repository's committed file" \
+  "$WORK/fixture-caddy-second-service/nobase.log" ||
+  { cat "$WORK/fixture-caddy-second-service/nobase.log" >&2; fail "the foreign Caddyfile was not refused on its service"; }
+pass "a material bind on another service never satisfies postgres or edge"
+
+# The teardown shape may not require the files: they are about to be removed.
+# The same render still fails the file check when the flag is not given.
+mkdir -p "$WORK/fixture-noexist/run"
+python3 "$WORK/fixture.py" "$WORK/fixture-noexist/run" "$ROOT_DIR" none "$WORK/fixture-noexist"
+rm -f "$WORK/fixture-noexist/run/secrets/redis.conf"
+check_fixture_no_base "$WORK/fixture-noexist" teardown >"$WORK/fixture-noexist/teardown.log" 2>&1 ||
+  { cat "$WORK/fixture-noexist/teardown.log" >&2; fail "teardown mode refused a missing expected secret file"; }
+if check_fixture_no_base "$WORK/fixture-noexist" render >"$WORK/fixture-noexist/render.log" 2>&1; then
+  fail "a render-shaped check accepted a missing secret file"
+fi
+grep -q "secret 'redis.conf' source does not exist" "$WORK/fixture-noexist/render.log" ||
+  { cat "$WORK/fixture-noexist/render.log" >&2; fail "the missing secret was not refused by name"; }
+pass "a missing secret file is refused in render mode and allowed in teardown mode"
 
 if check_fixture_no_base "$WORK/fixture-bind-outside" >"$WORK/fixture-bind-outside/nobase.log" 2>&1; then
   fail "teardown mode accepted a bind outside the run and the profile"

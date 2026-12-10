@@ -1069,12 +1069,14 @@ cleanup_failed_start() {
 
 # assert_all_secrets_present refuses a start when any profile file secret is
 # missing from the run. The render check proves the *declared* paths; this
-# proves the files exist before the engine reads them.
+# proves each file exists at exactly `$SECRETS_DIR/<name>` and is a real file,
+# not a link, before the engine reads it.
 assert_all_secrets_present() {
-  local name
+  local name path
   for name in "${SECRET_KEYS[@]}"; do
-    [[ -f "$SECRETS_DIR/$name" ]] ||
-      dief "refusing to start: the run has no %q; re-render the run first" "$SECRETS_DIR/$name"
+    path="$SECRETS_DIR/$name"
+    [[ -f "$path" && ! -L "$path" ]] ||
+      dief "refusing to start: %q is missing or is not a regular file; re-render the run first" "$path"
   done
 }
 
