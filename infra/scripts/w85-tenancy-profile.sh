@@ -28,8 +28,8 @@
 #   --render-only (default)  generate the run's material and prove the render is
 #                            isolated. A new run must name its edge port: there
 #                            is no default, because a fixed one collides across
-#                            concurrent runs. It writes only inside the run
-#                            directory and the per-user port registry. It creates only directories inside its own
+#                            concurrent runs. It creates the run directory and,
+#                            outside it, one claim in the per-user port registry. It creates only directories inside its own
 #                            run directory; it never creates a container, network
 #                            or volume, and never deletes one. A failed run is
 #                            removed rather than left holding generated keys.
@@ -418,6 +418,17 @@ resolve_compose_cli() {
   esac
 }
 
+# with_timeout bounds a configuration read so a stuck CLI cannot hang the
+# launcher, and runs it directly when `timeout` is not installed rather than
+# silently dropping the value.
+with_timeout() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 5 "$@"
+  else
+    "$@"
+  fi
+}
+
 # engine_context prints the front-end's selected connection profile. It reads
 # configuration only, never contacts a daemon, and its value is hashed rather
 # than printed.
@@ -426,11 +437,11 @@ engine_context() {
   case "$kind" in
     # The endpoint, not the context name: a context can be re-pointed at another
     # daemon without its name changing.
-    docker) timeout 5 docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true ;;
+    docker) with_timeout docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true ;;
     # Only the selected connection: an unrelated saved connection must not make
     # every existing run un-teardownable.
     podman)
-      timeout 5 podman system connection list --format '{{.Name}} {{.URI}} {{.Default}}' 2>/dev/null |
+      with_timeout podman system connection list --format '{{.Name}} {{.URI}} {{.Default}}' 2>/dev/null |
         awk '$3 == "true" { print $1 " " $2; exit }' || true
       ;;
     *) : ;;
@@ -443,7 +454,7 @@ engine_context() {
 engine_identity() {
   local cli_path kind digest var
   cli_path="$(command -v -- "${COMPOSE_CLI[0]}" 2>/dev/null || printf '%s' "${COMPOSE_CLI[0]}")"
-  case "${COMPOSE_CLI[0]}" in
+  case "$(basename -- "${COMPOSE_CLI[0]}")" in
     docker) kind="docker" ;;
     podman) kind="podman" ;;
     *) kind="custom" ;;
