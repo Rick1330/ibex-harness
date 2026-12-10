@@ -103,6 +103,10 @@ chmod 0700 "$WORK"
 # operator's real registry, and every claim is then removed with the tree.
 W85_PORT_DIR="$WORK/ports"
 export W85_PORT_DIR
+# The per-run lock is per-user and outside the run base, so it is pinned into the
+# test tree for the same reason.
+W85_LOCK_DIR="$WORK/locks"
+export W85_LOCK_DIR
 cleanup() {
   chmod -R u+rwX "$WORK" 2>/dev/null || true
   rm -rf -- "$WORK"
@@ -744,6 +748,8 @@ PY
   fi
   [[ ! -e "$RUNS/ibex-w85-w85failgen1" ]] ||
     fail "a failed generation left its run directory behind"
+  grep -q 'removed the failed run directory' "$WORK/failgen.log" ||
+    { cat "$WORK/failgen.log" >&2; fail "a removed failed run was not reported as removed"; }
   pass "a failed generation removes the run directory it created"
 fi
 
@@ -783,6 +789,43 @@ fi
 grep -q "$NOT_REGULAR_FILE" "$WORK/dirout.log" ||
   { cat "$WORK/dirout.log" >&2; fail "the directory at an output was not refused by name"; }
 pass "a symlink, fifo or directory at a redirected output is refused before it is opened"
+
+# A failed render must report what is true. The stub freezes the run directory
+# and fails the first render, so the cleanup's `rm -rf` cannot remove it. The
+# exit status must stay the original failure and the message must say the
+# material remains instead of claiming it was removed.
+cat >"$WORK/freeze-compose" <<'STUB'
+#!/usr/bin/env bash
+set -uo pipefail
+printf '%s\n' "$*" >>"${STUB_LOG:?}"
+case " $* " in
+  *" config "*)
+    chmod 0500 "${STUB_FREEZE_DIR:?}"
+    exit 1
+    ;;
+esac
+exit 1
+STUB
+chmod 0755 "$WORK/freeze-compose"
+freeze_id=w85freeze01
+freeze_dir="$HARDENING/ibex-w85-$freeze_id"
+freeze_rc=0
+: >"$WORK/freeze.log"
+env IBEX_W85_RUN_BASE="$HARDENING" IBEX_W85_COMPOSE_CLI="$WORK/freeze-compose" \
+  STUB_LOG="$WORK/freeze.log" STUB_FREEZE_DIR="$freeze_dir" \
+  bash "$LAUNCHER" --render-only --run-id "$freeze_id" --edge-port "$(free_port)" \
+  >"$WORK/freeze.out" 2>&1 || freeze_rc=$?
+[[ "$freeze_rc" == "1" ]] ||
+  { cat "$WORK/freeze.out" >&2; fail "a failed cleanup changed the failure status to $freeze_rc"; }
+grep -q 'remain at' "$WORK/freeze.out" ||
+  { cat "$WORK/freeze.out" >&2; fail "a failed removal was not reported as material remaining"; }
+if grep -q 'removed the failed run directory' "$WORK/freeze.out"; then
+  cat "$WORK/freeze.out" >&2
+  fail "a failed removal was reported as a successful removal"
+fi
+[[ -d "$freeze_dir" ]] || fail "the failure message and the run directory disagree"
+chmod 0700 "$freeze_dir"
+pass "a failed cleanup keeps the non-zero status and says the material remains"
 
 # --- 5. teardown scoping --------------------------------------------------
 
@@ -829,6 +872,41 @@ make_run() {
   } >"$dir/.w85-run"
   chmod 0600 "$dir/.w85-run"
 }
+
+# --- 5b. reusing an existing run directory is a proof, not a guess ----------
+#
+# A directory this invocation did not create is adopted only when it is already
+# private and its marker carries exactly the derived run. Anything else is
+# refused without a chmod and without a marker write.
+
+mkdir -p "$TEARDOWN_BASE/ibex-w85-adoptnml01"
+chmod 0700 "$TEARDOWN_BASE/ibex-w85-adoptnml01"
+if env IBEX_W85_RUN_BASE="$TEARDOWN_BASE" IBEX_W85_COMPOSE_CLI="$WORK/never-compose" \
+  bash "$LAUNCHER" --render-only --run-id adoptnml01 --edge-port "$(free_port)" \
+  >"$WORK/adoptnml.log" 2>&1; then
+  fail "an unmarked pre-existing run directory was adopted"
+fi
+grep -q 'did not create it' "$WORK/adoptnml.log" ||
+  { cat "$WORK/adoptnml.log" >&2; fail "the unmarked directory refusal did not say it was not created here"; }
+[[ "$(stat -c %a "$TEARDOWN_BASE/ibex-w85-adoptnml01")" == "700" ]] ||
+  fail "the unmarked run directory's mode changed"
+[[ ! -e "$TEARDOWN_BASE/ibex-w85-adoptnml01/.w85-run" ]] ||
+  fail "a marker was written into a directory this invocation did not create"
+
+make_run adoptmode1
+chmod 0755 "$TEARDOWN_BASE/ibex-w85-adoptmode1"
+marker_before="$(sha256sum "$TEARDOWN_BASE/ibex-w85-adoptmode1/.w85-run" | cut -d' ' -f1)"
+if env IBEX_W85_RUN_BASE="$TEARDOWN_BASE" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id adoptmode1 >"$WORK/adoptmode.log" 2>&1; then
+  fail "a marked run directory that is not private was adopted"
+fi
+grep -q 'not private' "$WORK/adoptmode.log" ||
+  { cat "$WORK/adoptmode.log" >&2; fail "the non-private marked directory was not refused by name"; }
+[[ "$(stat -c %a "$TEARDOWN_BASE/ibex-w85-adoptmode1")" == "755" ]] ||
+  fail "the launcher tightened a directory it did not create"
+[[ "$marker_before" == "$(sha256sum "$TEARDOWN_BASE/ibex-w85-adoptmode1/.w85-run" | cut -d' ' -f1)" ]] ||
+  fail "the launcher rewrote the marker of a directory it did not create"
+pass "a reused run directory is adopted only when it is private and marked for this run"
 
 make_run teardown1
 TEARDOWN_KEY="$(run_key "$TEARDOWN_BASE" teardown1)"
@@ -1174,6 +1252,45 @@ wins=0
 [[ "$wins" == "1" ]] ||
   { cat "$WORK/race-a.log" "$WORK/race-b.log" >&2; fail "two concurrent runs both claimed one port"; }
 pass "two concurrent runs cannot claim the same port"
+
+# Two launchers for the *same* run id, each with its own port, started together:
+# the per-run lock serialises them, so the first decides the run and the second
+# is refused instead of re-deciding the port for a directory it did not create.
+port_same_a="$(free_port)"
+port_same_b="$(free_port)"
+while [[ "$port_same_b" == "$port_same_a" ]]; do
+  port_same_b="$(free_port)"
+done
+same_id=w85sameid01
+s1=0
+s2=0
+env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id "$same_id" --edge-port "$port_same_a" >"$WORK/same-a.log" 2>&1 &
+same_pid1=$!
+env IBEX_W85_RUN_BASE="$RUNS" IBEX_W85_COMPOSE_CLI="$WORK/render-compose" \
+  bash "$LAUNCHER" --render-only --run-id "$same_id" --edge-port "$port_same_b" >"$WORK/same-b.log" 2>&1 &
+same_pid2=$!
+wait "$same_pid1" || s1=$?
+wait "$same_pid2" || s2=$?
+same_wins=0
+((s1 == 0)) && same_wins=$((same_wins + 1))
+((s2 == 0)) && same_wins=$((same_wins + 1))
+[[ "$same_wins" == "1" ]] ||
+  { cat "$WORK/same-a.log" "$WORK/same-b.log" >&2; fail "two launchers for one run id exited $s1/$s2"; }
+same_dir="$RUNS/ibex-w85-$same_id"
+[[ -f "$same_dir/.w85-run" ]] || fail "the winning launcher's run directory was removed by the other"
+[[ -f "$same_dir/.env" ]] || fail "the winning launcher's generated .env was removed by the other"
+same_recorded="$(sed -n 's/^edge_port=//p' "$same_dir/.w85-run" | head -n1)"
+[[ "$same_recorded" == "$port_same_a" || "$same_recorded" == "$port_same_b" ]] ||
+  fail "the surviving run recorded a port neither launcher asked for"
+if [[ "$s1" == "0" ]]; then
+  grep -q 'refusing to change the edge port' "$WORK/same-b.log" ||
+    { cat "$WORK/same-b.log" >&2; fail "the losing launcher did not refuse the run's recorded port"; }
+else
+  grep -q 'refusing to change the edge port' "$WORK/same-a.log" ||
+    { cat "$WORK/same-a.log" >&2; fail "the losing launcher did not refuse the run's recorded port"; }
+fi
+pass "two concurrent launchers for one run id cannot both decide its layout"
 
 # The registry is per-user and private, and a claim in it is host-global: two
 # bases cannot hold the same port.
