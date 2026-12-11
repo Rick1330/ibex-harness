@@ -115,7 +115,7 @@
         "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
         "corpus_hash_algo": "sha256",
         "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
-        "corpus_status": "current",
+        "corpus_status": "stale",
         "dirty": false
       }
     },
