@@ -151,7 +151,6 @@ class SeedIds:
 
 async def _seed_fixture(session_factory: async_sessionmaker[AsyncSession], ids: SeedIds) -> None:
     async with session_factory() as admin, admin.begin():
-        await admin.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         await _seed_org(admin, ids.org_a, "Evidence RLS A")
         await _seed_org(admin, ids.org_b, "Evidence RLS B")
 
