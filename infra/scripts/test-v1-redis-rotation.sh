@@ -113,6 +113,11 @@ digest() {
   sha256sum "$SECRETS/redis.conf" | awk '{print $1}'
 }
 
+# redis_pass_file VALUE writes the directive gen-v1-secrets would emit.
+redis_pass_file() {
+  printf 'requirepass %s\n' "$1"
+}
+
 applied_digest() {
   cat "$ENVDIR/.redis-conf-applied" 2>/dev/null || true
 }
@@ -130,7 +135,7 @@ run_or_dump() {
 }
 
 # 1. First start: no applied digest, no recreate, digest recorded.
-printf 'requirepass %s\n' aaaa >"$NEXT"
+redis_pass_file aaaa >"$NEXT"
 : >"$LOG"
 run_or_dump v1-up "$WORK/up-first.log"
 [[ -f "$ENVDIR/.redis-conf-applied" ]] || fail "first start did not record the applied digest"
@@ -142,7 +147,7 @@ fi
 pass "first start records the applied digest without recreating redis"
 
 # 2. A->B via make v1-secrets, then make v1-up: exactly one recreate.
-printf 'requirepass %s\n' bbbb >"$NEXT"
+redis_pass_file bbbb >"$NEXT"
 run_or_dump v1-secrets "$WORK/secrets-rotate.log"
 : >"$LOG"
 run_or_dump v1-up "$WORK/up-rotate.log"
@@ -164,7 +169,7 @@ fi
 pass "two successive successful starts rewrite the marker over a 0444 file"
 
 # 4. Direct generator B->C, then make v1-up: the durable digest catches it.
-printf 'requirepass %s\n' cccc >"$NEXT"
+redis_pass_file cccc >"$NEXT"
 FAKE_NEXT_CONF="$NEXT" IBEX_V1_SECRETS_DIR="$SECRETS" IBEX_V1_ENV_FILE="$ENVFILE" \
   "$WORK/fake-bash" "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" >/dev/null 2>&1 \
   || fail "direct generator failed"
@@ -184,7 +189,7 @@ pass "same digest after a direct generator does not recreate redis"
 
 # 6. A failed start must not advance the applied digest; the next run retries.
 c_digest="$(digest)"
-printf 'requirepass %s\n' dddd >"$NEXT"
+redis_pass_file dddd >"$NEXT"
 : >"$LOG"
 if FAKE_FAIL_MATCH='v1 wait' run_make v1-up >"$WORK/up-fail.log" 2>&1; then
   fail "v1-up unexpectedly succeeded with the wait failure"
@@ -219,8 +224,8 @@ pass "a failing generator aborts before recreate and digest write"
 
 # 9. A rotation that lands during startup must not be recorded as applied.
 # redis loaded the pre-start file, so the next start has to recreate.
-printf 'requirepass %s\n' eeee >"$NEXT"
-printf 'requirepass %s\n' ffff >"$WORK/rotated.conf"
+redis_pass_file eeee >"$NEXT"
+redis_pass_file ffff >"$WORK/rotated.conf"
 cp "$NEXT" "$WORK/pre-start.conf"
 e_digest="$(sha256sum "$WORK/pre-start.conf" | awk '{print $1}')"
 f_digest="$(sha256sum "$WORK/rotated.conf" | awk '{print $1}')"
