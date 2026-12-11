@@ -1035,13 +1035,25 @@ snapshot_rss() {
 # environment or secret is copied.
 record_images() {
   local ids service ref cid image_detail image_id image_created rows=""
+  local inspect_out
   local -a id_arr=()
-  ids="$(dev_tool v1 ps -q 2>/dev/null | tr '\n' ' ' || true)"
+  # A failed `ps` is not "no containers": recording an empty table would publish
+  # evidence that cannot say which images ran.
+  if ! ids="$(dev_tool v1 ps -q 2>/dev/null)"; then
+    fail "images" "cannot list the project's containers; refusing to publish evidence without the image table"
+  fi
+  ids="${ids//$'\n'/ }"
   if [[ -z "${ids// /}" ]]; then
     artifact_set images '{}'
     return 0
   fi
   read -r -a id_arr <<<"$ids"
+  if ! inspect_out="$("${ENGINE[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Config.Image}}|{{.Image}}' "${id_arr[@]}" 2>/dev/null)"; then
+    fail "images" "cannot inspect the running containers; refusing to publish evidence without the image table"
+  fi
+  if [[ -z "${inspect_out//[[:space:]]/}" ]]; then
+    fail "images" "the container inspection returned no rows; refusing to publish evidence without the image table"
+  fi
   while IFS='|' read -r service ref cid; do
     [[ -n "$service" && -n "$ref" ]] || continue
     image_detail="$("${ENGINE[@]}" image inspect --format '{{.Id}}|{{.Created}}' "$ref" 2>/dev/null || true)"
@@ -1050,7 +1062,7 @@ record_images() {
     [[ "$image_id" != "$image_detail" ]] || image_id=""
     [[ "$image_created" != "$image_detail" ]] || image_created=""
     rows+="${service}"$'\t'"${ref}"$'\t'"${cid}"$'\t'"${image_id}"$'\t'"${image_created}"$'\n'
-  done < <("${ENGINE[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Config.Image}}|{{.Image}}' "${id_arr[@]}" 2>/dev/null || true)
+  done <<<"$inspect_out"
   artifact_set images "$(printf '%s' "$rows" | python3 -c '
 import json, sys
 out = {}
@@ -1233,12 +1245,15 @@ print(json.dumps({"mode": "reused", "services": len(sys.argv[1:]), "seconds": 0}
     image_exists "$image_ref" || fail "build" "image ${image_ref} is still missing after the build"
   done
 
+  # `services` is the whole build plan, `built` only what this run built. A
+  # partial build then cannot make len(built) == services true, which is what
+  # record_provenance uses to decide whether the set is bound to this run.
   artifact_set build "$(python3 -c '
 import json, sys
-mode, seconds = sys.argv[1], int(sys.argv[2])
-names = sys.argv[3:]
-print(json.dumps({"mode": mode, "services": len(names), "built": names, "seconds": seconds}))
-' "$mode" "$elapsed" "${missing_names[@]}")"
+mode, seconds, total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+names = sys.argv[4:]
+print(json.dumps({"mode": mode, "services": total, "built": names, "seconds": seconds}))
+' "$mode" "$elapsed" "${#build_names[@]}" "${missing_names[@]}")"
 }
 
 record_chunk() {
