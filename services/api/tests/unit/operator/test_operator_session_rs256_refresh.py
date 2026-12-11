@@ -138,6 +138,11 @@ def test_rs256_refresh_success_sets_cookies() -> None:
     assert body["csrf_token"]
     assert body["status"] == "ok"
     refresh_fn.assert_awaited_once()
+    rpc = refresh_fn.await_args.args[0]
+    assert isinstance(rpc.lifecycle_token, str)
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    assert isinstance(rpc.issue_token, str)
+    assert rpc.issue_token == "test-auth-issue-token"
 
 
 def test_rs256_refresh_auth_failed_maps_401() -> None:
@@ -248,6 +253,30 @@ def _post_logout(client, *, access: str | None = None, refresh: str | None = Non
     )
 
 
+def _expired_access_pair(key) -> tuple[str, str]:
+    access = _signed_session_token(
+        key,
+        _SignedTokenSpec(
+            kind="access",
+            session_id="sid-expired",
+            family_id="fid-expired",
+            jti="jti-expired",
+            expires_in=-1,
+        ),
+    )
+    refresh = _signed_session_token(
+        key,
+        _SignedTokenSpec(
+            kind="refresh",
+            session_id="sid-expired",
+            family_id="fid-expired",
+            jti="rjti-valid",
+            expires_in=3600,
+        ),
+    )
+    return access, refresh
+
+
 @pytest.mark.parametrize(
     ("case",),
     [
@@ -260,26 +289,7 @@ def test_logout_cookie_proof_matrix(case: str) -> None:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     settings = _logout_settings(_rsa_pub_pem(key))
     if case == "expired_access":
-        access = _signed_session_token(
-            key,
-            _SignedTokenSpec(
-                kind="access",
-                session_id="sid-expired",
-                family_id="fid-expired",
-                jti="jti-expired",
-                expires_in=-1,
-            ),
-        )
-        refresh = _signed_session_token(
-            key,
-            _SignedTokenSpec(
-                kind="refresh",
-                session_id="sid-expired",
-                family_id="fid-expired",
-                jti="rjti-valid",
-                expires_in=3600,
-            ),
-        )
+        access, refresh = _expired_access_pair(key)
         revoke = AsyncMock()
         with (
             create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (
@@ -292,6 +302,9 @@ def test_logout_cookie_proof_matrix(case: str) -> None:
         assert response.status_code == 200
         assert response.json() == {"status": "ok"}
         revoke.assert_awaited_once()
+        rpc = revoke.await_args.args[0]
+        assert isinstance(rpc.lifecycle_token, str)
+        assert rpc.lifecycle_token == "test-auth-lifecycle-token"
         params = revoke.await_args.args[1]
         assert params.session_id == "sid-expired"
         assert params.family_id == "fid-expired"
@@ -398,6 +411,9 @@ def test_production_me_delegates_cookie_validation_to_authservice(
         response = client.get("/v1/operator/session/me")
     assert response.status_code == expected_status
     validate.assert_awaited_once()
+    rpc = validate.await_args.args[0]
+    assert isinstance(rpc.lifecycle_token, str)
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
     assert validate.await_args.kwargs["access_token"] == "opaque-auth-owned-token"
     if expected_status == 200:
         assert response.json() == {
@@ -481,6 +497,9 @@ def test_production_login_uses_authservice_and_sets_opaque_session_cookies() -> 
         response = client.post("/v1/operator/session/login", json={"pat": "ibex_pat_test_secret"})
     assert response.status_code == 200
     assert response.json()["provisional"] is False
+    rpc = issue.await_args.args[0]
+    assert isinstance(rpc.lifecycle_token, str)
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
     assert issue.await_args.kwargs["pat"] == "ibex_pat_test_secret"
     cookies = response.headers.get_list("set-cookie")
     assert any(value.startswith("ibex_session=opaque-access") for value in cookies)
@@ -600,6 +619,11 @@ def test_non_development_refresh_dispatches_to_authservice_before_jwt_parsing() 
     assert response.status_code == 200
     assert response.json()["provisional"] is False
     refresh_fn.assert_awaited_once()
+    rpc = refresh_fn.await_args.args[0]
+    assert isinstance(rpc.lifecycle_token, str)
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    assert isinstance(rpc.issue_token, str)
+    assert rpc.issue_token == "test-auth-issue-token"
     assert refresh_fn.await_args.kwargs["refresh_token"] == "malformed-but-cookie-present"
 
 

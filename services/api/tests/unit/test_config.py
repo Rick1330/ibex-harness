@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings, get_settings
+from app.auth.session_refresh import AuthRPC
+from app.config import Settings, get_settings, secret_or_none
 
 
 def test_config_empty_and_nonempty_database_url() -> None:
@@ -60,8 +61,89 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
     configured = Settings(
         auth_lifecycle_token="lifecycle-token", auth_issue_token="issue-token", **kwargs
     )
-    assert configured.auth_lifecycle_token == "lifecycle-token"
-    assert configured.auth_issue_token == "issue-token"
+    assert configured.auth_lifecycle_token is not None
+    assert configured.auth_lifecycle_token.get_secret_value() == "lifecycle-token"
+    assert configured.auth_issue_token is not None
+    assert configured.auth_issue_token.get_secret_value() == "issue-token"
+    rendered = repr(configured)
+    assert "lifecycle-token" not in rendered
+    assert "issue-token" not in rendered
+    assert "lifecycle-token" not in str(configured)
+    assert "issue-token" not in str(configured)
+
+    # The wire boundary receives the exact plaintext, not the SecretStr object.
+    rpc = AuthRPC(
+        "auth:9091",
+        secret_or_none(configured.auth_lifecycle_token) or "",
+        issue_token=secret_or_none(configured.auth_issue_token) or "",
+    )
+    assert isinstance(rpc.lifecycle_token, str)
+    assert rpc.lifecycle_token == "lifecycle-token"
+    assert isinstance(rpc.issue_token, str)
+    assert rpc.issue_token == "issue-token"
+    assert "lifecycle-token" not in repr(rpc)
+    assert "issue-token" not in repr(rpc)
+
+    # Whitespace is a configured value, exactly as it was for the old str field.
+    whitespace = Settings(auth_lifecycle_token="   ", auth_issue_token="   ", **kwargs)
+    assert whitespace.auth_lifecycle_token is not None
+    assert whitespace.auth_lifecycle_token.get_secret_value() == "   "
+    assert whitespace.auth_issue_token is not None
+    assert whitespace.auth_issue_token.get_secret_value() == "   "
+
+    # An empty value is still "unset" for the operator-session requirement.
+    for field, message in (
+        (
+            "auth_lifecycle_token",
+            "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled",
+        ),
+        (
+            "auth_issue_token",
+            "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled",
+        ),
+    ):
+        values = {
+            **kwargs,
+            "auth_lifecycle_token": "lifecycle-token",
+            "auth_issue_token": "issue-token",
+            field: "",
+        }
+        with pytest.raises(ValidationError, match=message):
+            Settings(**values)
+
+
+def test_auth_tokens_accept_each_documented_env_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = (
+        "IBEX_AUTH_LIFECYCLE_TOKEN",
+        "IBEX_API_AUTH_LIFECYCLE_TOKEN",
+        "IBEX_AUTH_ISSUE_TOKEN",
+        "IBEX_API_AUTH_ISSUE_TOKEN",
+    )
+    for life_env, issue_env in (
+        ("IBEX_AUTH_LIFECYCLE_TOKEN", "IBEX_AUTH_ISSUE_TOKEN"),
+        ("IBEX_API_AUTH_LIFECYCLE_TOKEN", "IBEX_API_AUTH_ISSUE_TOKEN"),
+    ):
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(life_env, "alias-lifecycle")
+        monkeypatch.setenv(issue_env, "alias-issue")
+        settings = Settings()
+        assert settings.auth_lifecycle_token is not None
+        assert settings.auth_lifecycle_token.get_secret_value() == "alias-lifecycle"
+        assert settings.auth_issue_token is not None
+        assert settings.auth_issue_token.get_secret_value() == "alias-issue"
+
+    # The first documented alias wins when both names are present.
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("IBEX_AUTH_LIFECYCLE_TOKEN", "primary")
+    monkeypatch.setenv("IBEX_API_AUTH_LIFECYCLE_TOKEN", "secondary")
+    monkeypatch.setenv("IBEX_AUTH_ISSUE_TOKEN", "issue")
+    settings = Settings()
+    assert settings.auth_lifecycle_token is not None
+    assert settings.auth_lifecycle_token.get_secret_value() == "primary"
 
 
 def test_cors_origin_list_trims_and_skips_empty() -> None:

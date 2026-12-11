@@ -56,7 +56,7 @@ class Settings(BaseSettings):
         "unset keeps the trust-gated plaintext dial",
     )
     auth_timeout_ms: int = Field(default=50, ge=1)
-    auth_lifecycle_token: str | None = Field(
+    auth_lifecycle_token: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices(
             "IBEX_AUTH_LIFECYCLE_TOKEN", "IBEX_API_AUTH_LIFECYCLE_TOKEN"
@@ -64,7 +64,7 @@ class Settings(BaseSettings):
         description="Dedicated API-to-AuthService credential for validate, revoke and "
         "consume-step-up. It cannot issue sessions (finding S04).",
     )
-    auth_issue_token: str | None = Field(
+    auth_issue_token: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("IBEX_AUTH_ISSUE_TOKEN", "IBEX_API_AUTH_ISSUE_TOKEN"),
         description="Dedicated API-to-AuthService credential for IssueOperatorSession. "
@@ -414,11 +414,11 @@ def _reject_hmac_outside_development(settings: Settings) -> None:
 def _require_non_dev_operator_material(settings: Settings) -> None:
     required = (
         (
-            settings.auth_lifecycle_token,
+            secret_or_none(settings.auth_lifecycle_token),
             "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled",
         ),
         (
-            settings.auth_issue_token,
+            secret_or_none(settings.auth_issue_token),
             "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled",
         ),
         (
