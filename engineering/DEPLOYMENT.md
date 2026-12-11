@@ -98,7 +98,10 @@ differs from the digest recorded at the last successful start, so rotating `REDI
 `make v1-secrets` then `make v1-up` (or `make v1-up` alone) does not leave the healthcheck reading a file the running
 server has not loaded. The applied digest lives next to the generated `.env`
 (`infra/compose/v1-single-node/.redis-conf-applied`, mode 0600, gitignored); it is a state digest, not a container
-secret or a backup input. `make v1-secrets` alone rewrites the file but does not restart a running redis; the running
+secret or a backup input. `make v1-up` records the digest it captured **before** starting the containers
+(`.redis-conf-applied.pending`, same directory and mode, removed once the marker is written), not a re-hash taken after
+startup: a `make v1-secrets` that lands while the profile is still coming up therefore leaves the digests different, and
+the next `make v1-up` recreates `redis` instead of trusting a configuration the running server never loaded. `make v1-secrets` alone rewrites the file but does not restart a running redis; the running
 server keeps the previous password until `make v1-up` applies the digest. If the engine bind-mounts the file secret
 (a live view), a rotation before `make v1-up` can mark `redis` unhealthy until the recreate; if it copies the secret at
 create time, the container keeps the old copy. The `.env` also carries the

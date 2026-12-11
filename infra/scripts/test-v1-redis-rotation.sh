@@ -18,6 +18,8 @@
 #   - failed start: digest unchanged; retry recreates
 #   - missing digest with a running redis: one recreate, digest rewritten
 #   - failing generator: abort before recreate and digest write
+#   - a rotation during startup: the pre-start digest is recorded, so the next
+#     start recreates instead of trusting the unloaded configuration
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -55,6 +57,14 @@ cat >"$WORK/fake-dev-tool.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_DEV_LOG"
+# FAKE_ROTATE_ON_UP models a `make v1-secrets` that lands after redis started
+# but before the Makefile records the applied digest.
+if [[ "$*" == "v1 up -d" && -n "${FAKE_ROTATE_ON_UP:-}" ]]; then
+  tmp="$(mktemp "$IBEX_V1_SECRETS_DIR/.redis.conf.XXXXXX")"
+  cp "$FAKE_ROTATE_ON_UP" "$tmp"
+  chmod 0444 "$tmp"
+  mv -f "$tmp" "$IBEX_V1_SECRETS_DIR/redis.conf"
+fi
 if [[ "$*" == *"v1 ps -q redis"* ]]; then
   if [[ "${FAKE_REDIS_RUNNING:-0}" == 1 ]]; then echo fake-redis-id; fi
   exit 0
@@ -206,5 +216,26 @@ fi
 [[ "$(recreates)" == "0" ]] || fail "recreated redis after a failed generator"
 [[ "$(applied_digest)" == "$before" ]] || fail "advanced the digest after a failed generator"
 pass "a failing generator aborts before recreate and digest write"
+
+# 9. A rotation that lands during startup must not be recorded as applied.
+# redis loaded the pre-start file, so the next start has to recreate.
+printf 'requirepass %s\n' eeee >"$NEXT"
+printf 'requirepass %s\n' ffff >"$WORK/rotated.conf"
+cp "$NEXT" "$WORK/pre-start.conf"
+e_digest="$(sha256sum "$WORK/pre-start.conf" | awk '{print $1}')"
+f_digest="$(sha256sum "$WORK/rotated.conf" | awk '{print $1}')"
+: >"$LOG"
+FAKE_ROTATE_ON_UP="$WORK/rotated.conf" run_or_dump v1-up "$WORK/up-race.log"
+[[ "$(applied_digest)" == "$e_digest" ]] || fail "a startup rotation recorded a configuration redis did not load"
+[[ "$(applied_digest)" != "$f_digest" ]] || fail "a startup rotation recorded a later re-hash of redis.conf"
+[[ "$(digest)" == "$f_digest" ]] || fail "the startup rotation did not reach redis.conf"
+pass "a rotation during startup is not recorded as applied"
+
+cp "$WORK/rotated.conf" "$NEXT"
+: >"$LOG"
+run_or_dump v1-up "$WORK/up-race-next.log"
+[[ "$(recreates)" == "1" ]] || fail "the start after a startup rotation did not recreate redis (got $(recreates))"
+[[ "$(applied_digest)" == "$f_digest" ]] || fail "the start after a startup rotation did not record the new digest"
+pass "the start after a startup rotation recreates redis exactly once"
 
 printf 'redis rotation tests: %d passed\n' "$PASSED"

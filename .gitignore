@@ -18,6 +18,7 @@ infra/compose/v1-single-node/bootstrap/
 infra/compose/v1-single-node/.env
 # Applied redis.conf digest written by `make v1-up` (state, not a secret).
 infra/compose/v1-single-node/.redis-conf-applied
+infra/compose/v1-single-node/.redis-conf-applied.pending
 
 # --- Local go build artifacts (build entrypoints with -o instead) ---
 /bootstrap
