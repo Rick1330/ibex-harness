@@ -98,6 +98,7 @@ fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEV_TOOL="$ROOT_DIR/infra/scripts/dev-tool.sh"
+export DEV_TOOL
 COMPOSE_FILE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 V1_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env"
 CA_FILE="$ROOT_DIR/infra/compose/v1-single-node/secrets/ca.crt"
@@ -120,6 +121,10 @@ RESERVE_KB=$((RESERVE_MB * 1024))
 TEI_CAP_MIB="${IBEX_V1_JOURNEY_TEI_MAX_MB:-8900}"
 TEI_CAP_BYTES=$((TEI_CAP_MIB * 1024 * 1024))
 TEI_TIMEOUT="${IBEX_JOURNEY_TEI_TIMEOUT:-7200}"
+# A single readiness attempt and the one forced embed are bounded; the overall
+# TEI readiness deadline remains TEI_TIMEOUT, checked between bounded attempts.
+PROBE_TIMEOUT="${IBEX_JOURNEY_PROBE_TIMEOUT:-15}"
+TEI_WARMUP_TIMEOUT="${IBEX_JOURNEY_TEI_WARMUP_TIMEOUT:-300}"
 CHAT_MAX_ATTEMPTS="${IBEX_JOURNEY_CHAT_ATTEMPTS:-5}"
 EVIDENCE_POLL_SECONDS="${IBEX_JOURNEY_EVIDENCE_POLL:-20}"
 
@@ -517,6 +522,9 @@ memory = ["## Memory timeline", "", "| chunk | MemAvailable (kB) | services RSS 
 for chunk in doc.get("chunks", []):
     rss = chunk.get("services_rss_bytes", {})
     rss_text = ", ".join(f"{k}={v}" for k, v in sorted(rss.items())) or "n/a"
+    if chunk.get("services_rss_complete") is False:
+        missing = chunk.get("services_rss_missing") or []
+        rss_text += " (incomplete" + (": missing " + ", ".join(missing) if missing else "") + ")"
     memory.append(f"| {chunk.get('name')} | {chunk.get('mem_available_kb')} | {rss_text} |")
 tei = doc.get("tei", {})
 memory += [
@@ -677,7 +685,11 @@ finalize_artifact() {
   [[ -n "$OUT_DIR" && -n "$STATE_FILE" && -f "$STATE_FILE" ]] || return 1
   python3 - "$STATE_FILE" "$OUT_DIR/run.json" <<'PY' || return 1
 import json
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.environ["JOURNEY_RULES"]))
+from journey_rules import application_plane_bytes
 
 with open(sys.argv[1], encoding="utf-8") as handle:
     doc = json.load(handle)
@@ -743,9 +755,12 @@ else:
 # the number is justified from this run, not asserted from policy.
 chunks = doc.get("chunks") or []
 plane_bytes = None
+plane_complete = False
 if chunks and chunks[-1].get("name") == "F":
-    services = chunks[-1].get("services_rss_bytes") or {}
-    plane_bytes = sum(int(v) for name, v in services.items() if name != "tei")
+    chunk = chunks[-1]
+    services = chunk.get("services_rss_bytes") or {}
+    plane_complete = chunk.get("services_rss_complete") is True
+    plane_bytes = application_plane_bytes(services, plane_complete)
 reserve_mb = int(doc.get("reserve_mb") or 0)
 reserve_bytes = reserve_mb * 1024 * 1024
 doc["reserve_reconciliation"] = {
@@ -753,6 +768,7 @@ doc["reserve_reconciliation"] = {
     "default_mb": 2048,
     "applied_mb": reserve_mb,
     "measured_application_plane_bytes": plane_bytes,
+    "sample_complete": plane_complete,
     "headroom_bytes": None if plane_bytes is None else max(0, reserve_bytes - plane_bytes),
     "note": (
         "The plan reserved 3 GiB. The measured application plane on this host "
@@ -957,21 +973,45 @@ print(json.dumps({
 # ---------------------------------------------------------------------------
 run_v1() { dev_tool v1 "$@" >>"$LOG_FILE" 2>&1; }
 
+# bounded_exec SECONDS CMD... runs CMD with a hard deadline. `timeout` runs the
+# command (or the exported function) in its own process group and reaps the
+# whole tree, so no watchdog `sleep` survives to hold the journey lock or the
+# caller's capture pipe. A timed-out command returns non-zero (124), so the
+# caller fails the gate instead of blocking past its own deadline.
+bounded_exec() {
+  local seconds="$1"; shift
+  if [[ ! "$seconds" =~ ^[0-9]+$ ]] || (( seconds <= 0 )); then
+    echo "bounded_exec: invalid deadline '${seconds}'" >&2
+    return 2
+  fi
+  command -v timeout >/dev/null 2>&1 || {
+    echo 'bounded_exec: timeout (coreutils) is required for bounded probes' >&2
+    return 125
+  }
+  if declare -F "$1" >/dev/null 2>&1; then
+    # shellcheck disable=SC2163  # export the function named by $1, not a variable named 1
+    export -f "$1"
+    timeout --signal=TERM --kill-after=2 "$seconds" bash -c '"$@"' _ "$@"
+  else
+    timeout --signal=TERM --kill-after=2 "$seconds" "$@"
+  fi
+}
+
 service_ready() {
   local svc="$1"
   case "$svc" in
     postgres) dev_tool v1 exec postgres pg_isready -q >/dev/null 2>&1 ;;
     redis) [[ "$(dev_tool v1 exec redis redis-cli ping 2>/dev/null || true)" == *PONG* ]] ;;
     objectstore) dev_tool v1 exec objectstore mc ready local >/dev/null 2>&1 ;;
-    tei) dev_tool v1 exec tei curl -fsS http://127.0.0.1:80/health >/dev/null 2>&1 ;;
-    auth) dev_tool v1 exec auth wget -qO- http://127.0.0.1:8081/ready >/dev/null 2>&1 ;;
+    tei) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec tei curl -fsS --connect-timeout 3 --max-time "$PROBE_TIMEOUT" http://127.0.0.1:80/health >/dev/null 2>&1 ;;
+    auth) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec auth wget -qO- --timeout="$PROBE_TIMEOUT" http://127.0.0.1:8081/ready >/dev/null 2>&1 ;;
     embedder) dev_tool v1 exec embedder python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/ready', timeout=3)" >/dev/null 2>&1 ;;
     memory) dev_tool v1 exec memory python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/ready', timeout=3)" >/dev/null 2>&1 ;;
     api) dev_tool v1 exec api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/ready', timeout=3)" >/dev/null 2>&1 ;;
     worker) dev_tool v1 exec worker python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8007/ready', timeout=3)" >/dev/null 2>&1 ;;
-    proxy) dev_tool v1 exec proxy wget -qO- http://127.0.0.1:8080/ready >/dev/null 2>&1 ;;
+    proxy) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec proxy wget -qO- --timeout="$PROBE_TIMEOUT" http://127.0.0.1:8080/ready >/dev/null 2>&1 ;;
     console) dev_tool v1 exec console node -e "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1 ;;
-    edge) dev_tool v1 exec edge curl -fsS --cacert /run/secrets/ca.crt https://127.0.0.1:8443/_edge/health >/dev/null 2>&1 ;;
+    edge) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec edge curl -fsS --max-time "$PROBE_TIMEOUT" --cacert /run/secrets/ca.crt https://127.0.0.1:8443/_edge/health >/dev/null 2>&1 ;;
     context) dev_tool v1 exec context python -c "import grpc,sys; from grpc_health.v1 import health_pb2, health_pb2_grpc; c=grpc.insecure_channel('127.0.0.1:9092'); r=health_pb2_grpc.HealthStub(c).Check(health_pb2.HealthCheckRequest(), timeout=3); sys.exit(0 if r.status==health_pb2.HealthCheckResponse.SERVING else 1)" >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
@@ -1019,24 +1059,64 @@ cgroup_read() {
 # snapshot_rss prints a JSON object {service: memory.current bytes} for every
 # running project container. It reads each container's cgroup on the host, so a
 # distroless image needs no shell of its own.
+#
+# SNAPSHOT_RSS_COMPLETE is 0 when the inspect failed or any service's cgroup
+# read failed; SNAPSHOT_RSS_MISSING names the services the sample could not
+# measure. A partial map must never be summed as if it were the full plane.
+SNAPSHOT_RSS_COMPLETE=1
+SNAPSHOT_RSS_MISSING=()
+
 snapshot_rss() {
-  local ids out="{" first=1 svc pid rel bytes
+  local ids out="{" first=1 svc pid rel bytes inspect_out rows
   local -a id_arr=()
-  ids="$(dev_tool v1 ps -q 2>/dev/null | tr '\n' ' ' || true)"
+  SNAPSHOT_RSS_COMPLETE=1
+  SNAPSHOT_RSS_MISSING=()
+  if ! ids="$(dev_tool v1 ps -q 2>/dev/null)"; then
+    SNAPSHOT_RSS_COMPLETE=0
+    SNAPSHOT_RSS_MISSING=("<ps-failed>")
+    printf '{}'
+    return 0
+  fi
+  ids="${ids//$'\n'/ }"
   [[ -n "${ids// /}" ]] || { printf '{}'; return 0; }
   read -r -a id_arr <<<"$ids"
+  if ! inspect_out="$("${ENGINE[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Pid}}' "${id_arr[@]}" 2>/dev/null)"; then
+    SNAPSHOT_RSS_COMPLETE=0
+    SNAPSHOT_RSS_MISSING=("<inspect-failed>")
+    printf '{}'
+    return 0
+  fi
   while IFS='|' read -r svc pid; do
-    [[ -n "$svc" ]] || continue
+    if [[ -z "$svc" ]]; then
+      SNAPSHOT_RSS_COMPLETE=0
+      SNAPSHOT_RSS_MISSING+=("<unlabeled>")
+      continue
+    fi
     if [[ ! "$pid" =~ ^[0-9]+$ ]] || (( pid <= 0 )); then
+      SNAPSHOT_RSS_COMPLETE=0
+      SNAPSHOT_RSS_MISSING+=("$svc")
       continue
     fi
     rel="$(awk -F: '$1=="0"{print $3}' "/proc/$pid/cgroup" 2>/dev/null || true)"
-    [[ -n "$rel" ]] || continue
+    if [[ -z "$rel" ]]; then
+      SNAPSHOT_RSS_COMPLETE=0
+      SNAPSHOT_RSS_MISSING+=("$svc")
+      continue
+    fi
     bytes="$(cat "/sys/fs/cgroup${rel}/memory.current" 2>/dev/null || true)"
-    [[ -n "$bytes" ]] || continue
+    if [[ -z "$bytes" ]]; then
+      SNAPSHOT_RSS_COMPLETE=0
+      SNAPSHOT_RSS_MISSING+=("$svc")
+      continue
+    fi
     (( first )) && first=0 || out+=","
     out+=$(printf '"%s":%s' "$svc" "$bytes")
-  done < <("${ENGINE[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Pid}}' "${id_arr[@]}" 2>/dev/null || true)
+  done <<<"$inspect_out"
+  rows="$(printf '%s\n' "$inspect_out" | awk 'NF' | wc -l)"
+  if (( rows < ${#id_arr[@]} )); then
+    SNAPSHOT_RSS_COMPLETE=0
+    SNAPSHOT_RSS_MISSING+=("<unreported>")
+  fi
   printf '%s}' "$out"
 }
 
@@ -1269,9 +1349,16 @@ print(json.dumps({"mode": mode, "services": total, "built": names, "seconds": se
 }
 
 record_chunk() {
-  local name="$1" services="$2" gate="${3:-1}" avail rss
+  local name="$1" services="$2" gate="${3:-1}" avail rss rss_complete rss_missing rss_file
   avail="$(mem_available_kb)"
-  rss="$(snapshot_rss)"
+  # snapshot_rss sets SNAPSHOT_RSS_COMPLETE/SNAPSHOT_RSS_MISSING, so it must run
+  # in this shell; a command substitution would lose the completeness state.
+  rss_file="$(mktemp "${TMP_DIR:-${TMPDIR:-/tmp}}/ibex-rss.XXXXXX")" || fail "chunk-$name" "cannot create the cgroup sample file under ${TMP_DIR:-${TMPDIR:-/tmp}}"
+  snapshot_rss >"$rss_file"
+  rss="$(cat -- "$rss_file")"
+  rm -f -- "$rss_file"
+  rss_complete="$SNAPSHOT_RSS_COMPLETE"
+  rss_missing="$(printf '%s\n' "${SNAPSHOT_RSS_MISSING[@]}" | awk 'NF' | python3 -c 'import json,sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()]))')"
   artifact_append chunks "$(python3 -c '
 import json, sys
 print(json.dumps({
@@ -1279,7 +1366,9 @@ print(json.dumps({
   "services": [s for s in sys.argv[2].split(",") if s],
   "mem_available_kb": int(sys.argv[3]),
   "services_rss_bytes": json.loads(sys.argv[4]),
-}))' "$name" "$services" "$avail" "$rss")"
+  "services_rss_complete": sys.argv[5] == "1",
+  "services_rss_missing": json.loads(sys.argv[6]),
+}))' "$name" "$services" "$avail" "$rss" "$rss_complete" "$rss_missing")"
   if (( gate )) && (( avail < RESERVE_KB )); then
     block_reserve "chunk-$name" "MemAvailable ${avail} kB fell below the ${RESERVE_KB} kB reserve after chunk $name; the application plane cannot start" "$avail"
   fi
@@ -1849,6 +1938,53 @@ journey_bootstrap_own() {
   chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
 }
 
+# journey_effective_port ENV_VALUE PROCESS_VALUE FALLBACK returns the value
+# Compose and the probes use: a non-empty process value wins over the env-file
+# value, which wins over the fallback.
+journey_effective_port() {
+  local env_port="$1" process_port="$2" fallback="${3:-443}"
+  if [[ -n "$process_port" ]]; then printf '%s\n' "$process_port"; return 0; fi
+  if [[ -n "$env_port" ]]; then printf '%s\n' "$env_port"; return 0; fi
+  printf '%s\n' "$fallback"
+}
+
+# journey_reserve_evidence_dir ROOT BASE prints a newly reserved directory.
+# mktemp's exclusive create makes concurrent invocations at the same commit and
+# second take distinct paths, so neither can overwrite the other's record.
+journey_reserve_evidence_dir() {
+  local root="$1" base="$2"
+  mkdir -p -- "$root" 2>/dev/null || return 1
+  mktemp -d "${root}/${base}-XXXXXX"
+}
+
+# journey_dirty_digest ROOT hashes the tracked diff, status and untracked files.
+# A symlink is hashed as its link text, never followed: an untracked link to
+# /dev/zero would otherwise block the digest forever.
+journey_dirty_digest() {
+  local root="$1" file
+  {
+    git -C "$root" diff HEAD --binary
+    git -C "$root" status --porcelain=v1
+    git -C "$root" ls-files -o --exclude-standard -z | while IFS= read -r -d '' file; do
+      printf '\0%s\0' "$file"
+      if [[ -L "$root/$file" ]]; then
+        printf 'symlink:%s' "$(readlink -- "$root/$file" 2>/dev/null || true)"
+      elif [[ -f "$root/$file" ]]; then
+        cat -- "$root/$file" 2>/dev/null || true
+      fi
+    done
+  } | sha256sum | cut -d' ' -f1
+}
+
+# journey_mark_started records ownership at the moment the journey starts the
+# stack, which is after the port preflight and before the first `up`. A blocked
+# preflight therefore leaves started_by_run false; a failed `up` that may have
+# created containers leaves it true so teardown remains eligible.
+journey_mark_started() {
+  STARTED_BY_US=1
+  artifact_set teardown.started_by_run true
+}
+
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
@@ -1880,19 +2016,17 @@ trap finish EXIT
 
 SOURCE_COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 SHORT_SHA="${SOURCE_COMMIT:0:12}"
-OUT_DIR="$ROOT_DIR/engineering/evidence/c2b/$(compact_utc)-${SHORT_SHA}"
-mkdir -p "$OUT_DIR"
+EVIDENCE_ROOT="$ROOT_DIR/engineering/evidence/c2b"
+OUT_DIR="$(journey_reserve_evidence_dir "$EVIDENCE_ROOT" "$(compact_utc)-${SHORT_SHA}")" || {
+  echo 'cannot reserve a distinct evidence directory' >&2
+  exit 1
+}
 
 DIRTY=0
 DIRTY_DIGEST=""
 if [[ -n "$(git -C "$ROOT_DIR" status --porcelain=v1 2>/dev/null)" ]]; then
   DIRTY=1
-  DIRTY_DIGEST="$({ git -C "$ROOT_DIR" diff HEAD --binary
-    git -C "$ROOT_DIR" status --porcelain=v1
-    git -C "$ROOT_DIR" ls-files -o --exclude-standard -z | while IFS= read -r -d '' file; do
-      printf '\0%s\0' "$file"
-      cat "$ROOT_DIR/$file" 2>/dev/null || true
-    done; } | sha256sum | cut -d' ' -f1)"
+  DIRTY_DIGEST="$(journey_dirty_digest "$ROOT_DIR")"
 fi
 
 artifact_set started_at "$(json_str "$(now_utc)")"
@@ -1943,6 +2077,11 @@ if [[ "${IBEX_JOURNEY_ALLOW_EXISTING_VOLUME:-0}" == 1 ]]; then
   ALLOW_EXISTING_VOLUME=1
 fi
 
+# Resolve the effective edge port once. The process value wins over the env
+# file, matching Compose and the HTTPS probes; the evidence, port probe and
+# request URL all use this value.
+EDGE_PORT="$(journey_effective_port "$(env_val IBEX_EDGE_PORT 443)" "${IBEX_EDGE_PORT:-}" 443)"
+
 artifact_set inputs "$(python3 -c '
 import hashlib, json, sys
 def digest(path):
@@ -1957,7 +2096,7 @@ print(json.dumps({
     "journey_project_explicit": sys.argv[6] == "1",
     "allow_existing_volume": sys.argv[7] == "1",
 }))
-' "$COMPOSE_FILE" "$V1_ENV" "$(env_val IBEX_EDGE_PORT 443)" \
+' "$COMPOSE_FILE" "$V1_ENV" "$EDGE_PORT" \
   "$JOURNEY_PROJECT" "$JOURNEY_PROJECT_DEFAULT" "$JOURNEY_PROJECT_EXPLICIT" "$ALLOW_EXISTING_VOLUME")"
 
 if (( ${#ENGINE[@]} == 0 )); then
@@ -2051,8 +2190,6 @@ import json, sys
 print(json.dumps({"dir": sys.argv[1], "pat_present": sys.argv[2] == "true"}))
 ' "$JOURNEY_BOOTSTRAP_DIR" "$BOOTSTRAP_PAT_PRESENT")"
 
-EDGE_PORT="$(env_val IBEX_EDGE_PORT 443)"
-EDGE_PORT="${IBEX_EDGE_PORT:-$EDGE_PORT}"
 BASE="https://localhost:${EDGE_PORT}"
 
 # Serialise the whole journey for one project before anything inspects it. The
@@ -2071,7 +2208,7 @@ log "journey lock held at ${JOURNEY_LOCK_PATH}"
 # A preserved volume with no containers is unaffected.
 journey_probe_ownership
 artifact_set project "$(python3 -c 'import json,sys; print(json.dumps({"pre_existing": sys.argv[1]=="1"}))' "$PRE_EXISTING")"
-artifact_set teardown "$(python3 -c 'import json,sys; print(json.dumps({"started_by_run": sys.argv[1] == "0", "performed": False, "preserved_volumes": True}))' "$PRE_EXISTING")"
+artifact_set teardown '{"started_by_run": false, "performed": false, "preserved_volumes": true}'
 
 if (( PRE_EXISTING == 0 )); then
   if (( EDGE_PORT < 1024 )) && (( EUID != 0 )); then
@@ -2093,7 +2230,7 @@ fi
 # ---------------------------------------------------------------------------
 if (( PRE_EXISTING == 0 )); then
   ensure_images
-  STARTED_BY_US=1
+  journey_mark_started
 
   # Chunk A: stateful dependencies and their one-shots.
   if ! run_v1 up -d postgres redis objectstore; then
@@ -2144,7 +2281,7 @@ if (( PRE_EXISTING == 0 )); then
   # failure.
   record_chunk "B" "tei" 0
 
-  TEI_EMBED_STATUS="$(dev_tool v1 exec tei curl -sS -o /dev/null -w '%{http_code}' \
+  TEI_EMBED_STATUS="$(bounded_exec "$TEI_WARMUP_TIMEOUT" dev_tool v1 exec tei curl -sS --max-time "$TEI_WARMUP_TIMEOUT" -o /dev/null -w '%{http_code}' \
     -X POST -H 'Content-Type: application/json' \
     --data-binary '{"inputs":"c2b-b2 embed warmup"}' \
     http://127.0.0.1:80/embed 2>>"$LOG_FILE" || true)"

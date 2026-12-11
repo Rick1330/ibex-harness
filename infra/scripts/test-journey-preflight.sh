@@ -16,6 +16,7 @@ set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 JOURNEY="$ROOT_DIR/infra/scripts/v1-b2-journey.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-journey-preflight.XXXXXX")"
+export WORK
 trap 'rm -rf "$WORK"' EXIT
 
 PASSED=0
@@ -61,6 +62,7 @@ CALL_LOG="$WORK/calls.log"
 RUN_LOG="$WORK/runs.log"
 : >"$CALL_LOG"
 : >"$RUN_LOG"
+export CALL_LOG
 
 # fake_engine answers the two direct engine reads the journey makes: the network
 # attachment rows and one container inspect.
@@ -72,7 +74,16 @@ fake_engine() {
       fi
       printf '%s\n' "${FAKE_NETWORK_ROWS:-}"
       ;;
-    inspect) printf '%s\n' "${FAKE_INSPECT_IP:-internal=10.0.0.5}" ;;
+    inspect)
+      if [[ "${FAKE_SNAPSHOT_FAIL:-0}" == 1 ]]; then
+        return 1
+      fi
+      if [[ -n "${FAKE_SNAPSHOT_ROWS:-}" ]]; then
+        printf '%s\n' "$FAKE_SNAPSHOT_ROWS"
+        return 0
+      fi
+      printf '%s\n' "${FAKE_INSPECT_IP:-internal=10.0.0.5}"
+      ;;
     *) return 1 ;;
   esac
 }
@@ -90,8 +101,20 @@ dev_tool() {
       fi
       printf '%s\n' "${FAKE_ALL_IDS:-}"
       ;;
-    "v1 ps -q") printf '%s\n' "${FAKE_RUNNING_IDS:-}" ;;
+    "v1 ps -q")
+      if [[ "${FAKE_PS_FAIL:-0}" == 1 ]]; then
+        return 1
+      fi
+      printf '%s\n' "${FAKE_RUNNING_IDS:-}"
+      ;;
     "v1 ps -q postgres") printf '%s\n' "${FAKE_PG_CID:-cid-1}" ;;
+    v1\ exec\ tei\ curl*)
+      if [[ "${FAKE_TEI_SLEEP:-0}" == 1 ]]; then
+        sleep 30
+        return 0
+      fi
+      return "${FAKE_TEI_STATUS:-0}"
+      ;;
     v1\ exec\ postgres\ sh\ -c*)
       if [[ "${FAKE_PG_RESOLVE_FAIL:-0}" == 1 ]]; then
         return 1
@@ -304,16 +327,329 @@ fi
 finish_secret="$WORK/finish-secret.env"
 journey_secret_env_file "$finish_secret" IBEX_V1_BOOTSTRAP_DIR "$WORK/boot" \
   IBEX_MEMORY_API_TOKEN tok
+saved_state="$STATE_FILE"
+STATE_FILE=""
 ( # shellcheck disable=SC2034  # read by finish
   SECRET_ENV_FILE="$finish_secret"
-  STATE_FILE=""
   false
   finish ) >/dev/null 2>&1
 rc=$?
+STATE_FILE="$saved_state"
 if (( rc == 1 )) && [[ ! -e "$finish_secret" ]]; then
   pass '#8: finish removes the token env file on a failure exit'
 else
   failing "#8: finish left the token env file behind (rc=$rc)"
+fi
+
+
+# --- #24: hung/slow probes are bounded; a timely 200 still passes -----------
+
+start=$SECONDS
+timeout 20 bash -c 'journey=$1; shift; source "$journey"; bounded_exec 1 sleep 30' _ "$JOURNEY" >/dev/null 2>&1
+rc=$?
+elapsed=$((SECONDS - start))
+if (( rc != 0 && elapsed < 10 )); then
+  pass '#24: bounded_exec kills a hung command at the deadline'
+else
+  failing "#24: bounded_exec returned rc=$rc after ${elapsed}s for a hung command"
+fi
+if bounded_exec 5 true; then
+  pass '#24: bounded_exec lets a timely command through'
+else
+  failing '#24: bounded_exec rejected a timely command'
+fi
+
+export FAKE_TEI_SLEEP FAKE_TEI_STATUS
+export -f dev_tool
+FAKE_TEI_SLEEP=1
+PROBE_TIMEOUT=1
+start=$SECONDS
+( service_ready tei )
+rc=$?
+elapsed=$((SECONDS - start))
+FAKE_TEI_SLEEP=0
+# shellcheck disable=SC2034  # read by service_ready
+PROBE_TIMEOUT=15
+if (( rc != 0 && elapsed < 10 )); then
+  pass '#24: a stalled TEI readiness probe fails within the probe deadline'
+else
+  failing "#24: the TEI probe returned rc=$rc after ${elapsed}s"
+fi
+FAKE_TEI_STATUS=0
+if ( service_ready tei ); then
+  pass '#24: a timely TEI 200 still passes the readiness probe'
+else
+  failing '#24: a timely TEI 200 failed the readiness probe'
+fi
+
+start=$SECONDS
+captured="$(timeout 20 bash -c 'journey=$1; shift; source "$journey"; bounded_exec 3 printf 200' _ "$JOURNEY")"
+rc=$?
+elapsed=$((SECONDS - start))
+if (( rc == 0 )) && [[ "$captured" == 200 ]] && (( elapsed <= 2 )); then
+  pass '#24: a captured bounded_exec returns promptly on success'
+else
+  failing "#24: captured bounded_exec rc=$rc out='$captured' elapsed=${elapsed}s"
+fi
+
+slow_child() { ( sleep 2; touch "$WORK/orphan-sentinel" ) & wait; }
+bounded_exec 1 slow_child
+sleep 3
+if [[ ! -e "$WORK/orphan-sentinel" ]]; then
+  pass '#24: a timed-out command has its child process killed'
+else
+  failing '#24: a timed-out command left a child running'
+fi
+
+# The bounded probe must not leak a timer that holds the project lock.
+lock_root="$WORK/lock-root"
+mkdir -m 0700 "$lock_root"
+if journey_lock_acquire "$lock_root" "test-project" >/dev/null 2>&1; then
+  bounded_exec 1 true
+  exec {JOURNEY_LOCK_FD}>&-
+  if flock -n "$JOURNEY_LOCK_PATH" true; then
+    pass '#24: a bounded probe leaves no child holding the journey lock'
+  else
+    failing '#24: the journey lock is still held after a successful bounded probe'
+  fi
+else
+  failing '#24: could not acquire the journey lock for the leak test'
+fi
+
+# --- #25: an incomplete cgroup sample cannot look complete ------------------
+
+FAKE_RUNNING_IDS="cid1 cid2"
+FAKE_SNAPSHOT_ROWS="good|$$"$'\n'"bad|9999999"
+rss_file="$WORK/rss.json"
+snapshot_rss >"$rss_file"
+rss="$(cat -- "$rss_file")"
+if [[ "$SNAPSHOT_RSS_COMPLETE" == 0 ]] \
+  && printf '%s\n' "${SNAPSHOT_RSS_MISSING[@]}" | grep -qx bad \
+  && printf '%s' "$rss" | grep -q '"good"'; then
+  pass '#25: a service whose cgroup read fails marks the sample incomplete and names it'
+else
+  failing "#25: the partial sample was reported complete (complete=$SNAPSHOT_RSS_COMPLETE, missing=${SNAPSHOT_RSS_MISSING[*]:-}, rss=$rss)"
+fi
+
+FAKE_SNAPSHOT_FAIL=1
+snapshot_rss >/dev/null
+if [[ "$SNAPSHOT_RSS_COMPLETE" == 0 ]] \
+  && printf '%s\n' "${SNAPSHOT_RSS_MISSING[@]}" | grep -qx '<inspect-failed>'; then
+  pass '#25: a failed container inspect marks the sample incomplete'
+else
+  failing "#25: a failed inspect was reported as complete (complete=$SNAPSHOT_RSS_COMPLETE)"
+fi
+FAKE_SNAPSHOT_FAIL=0
+
+FAKE_PS_FAIL=1
+snapshot_rss >/dev/null
+if [[ "$SNAPSHOT_RSS_COMPLETE" == 0 ]] \
+  && printf '%s\n' "${SNAPSHOT_RSS_MISSING[@]}" | grep -qx '<ps-failed>'; then
+  pass '#25: a failed v1 ps -q probe marks the sample incomplete'
+else
+  failing "#25: a failed ps probe read as complete (complete=$SNAPSHOT_RSS_COMPLETE)"
+fi
+FAKE_PS_FAIL=0
+
+FAKE_RUNNING_IDS="cid1 cid2"
+FAKE_SNAPSHOT_ROWS="|$$"$'\n'"svc2|$$"
+snapshot_rss >/dev/null
+if [[ "$SNAPSHOT_RSS_COMPLETE" == 0 ]] \
+  && printf '%s\n' "${SNAPSHOT_RSS_MISSING[@]}" | grep -qx '<unlabeled>'; then
+  pass '#25: an empty compose-service label marks the sample incomplete'
+else
+  failing "#25: an unlabelled container was silently dropped (complete=$SNAPSHOT_RSS_COMPLETE)"
+fi
+FAKE_SNAPSHOT_ROWS="good|$$"$'\n'"bad|9999999"
+
+chunk_state="$WORK/chunk-state.json"
+printf '{"chunks":[]}' >"$chunk_state"
+saved_state="$STATE_FILE"
+STATE_FILE="$chunk_state"
+record_chunk "F" "good,bad" 0
+STATE_FILE="$saved_state"
+if python3 - "$chunk_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+c = d["chunks"][0]
+assert c["services_rss_complete"] is False, c
+assert "bad" in c["services_rss_missing"], c
+PY
+then
+  pass '#25: record_chunk persists services_rss_complete=false and the missing service'
+else
+  failing '#25: record_chunk did not persist the incomplete marker'
+fi
+FAKE_SNAPSHOT_ROWS=""
+FAKE_RUNNING_IDS=""
+
+final_state="$WORK/final-state.json"
+printf '{"posture":{"llm_mode":"mock"},"reserve_mb":2048,"legs":{},"chunks":[{"name":"F","services_rss_bytes":{"proxy":1000},"services_rss_complete":false,"services_rss_missing":["console"]}]}' >"$final_state"
+saved_state="$STATE_FILE"
+saved_out="$OUT_DIR"
+saved_final="$ARTIFACT_FINALIZED"
+STATE_FILE="$final_state"
+OUT_DIR="$WORK/final-out"
+mkdir -p "$OUT_DIR"
+ARTIFACT_FINALIZED=0
+finalize_artifact
+rc=$?
+ARTIFACT_FINALIZED="$saved_final"
+STATE_FILE="$saved_state"
+OUT_DIR="$saved_out"
+if (( rc == 0 )) && python3 - "$WORK/final-out/run.json" "$WORK/final-out/run.md" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1], encoding="utf-8"))["reserve_reconciliation"]
+assert r["measured_application_plane_bytes"] is None, r
+assert r["sample_complete"] is False, r
+assert r["headroom_bytes"] is None, r
+md = open(sys.argv[2], encoding="utf-8").read()
+assert "incomplete" in md and "console" in md, md
+PY
+then
+  pass '#25: finalization publishes an unknown plane total and the render marks the sample incomplete'
+else
+  failing "#25: finalization/render did not leave the plane unknown (rc=$rc)"
+fi
+FAKE_SNAPSHOT_ROWS=""
+FAKE_RUNNING_IDS=""
+
+mkfail_state="$WORK/mkfail-state.json"
+printf '{"chunks":[]}' >"$mkfail_state"
+saved_state="$STATE_FILE"
+saved_tmp="${TMP_DIR:-}"
+STATE_FILE="$mkfail_state"
+TMP_DIR="/nonexistent/ibex"
+( record_chunk "F" "a" 0 ) >/dev/null 2>&1
+rc=$?
+STATE_FILE="$saved_state"
+TMP_DIR="$saved_tmp"
+if (( rc != 0 )) && python3 - "$mkfail_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "chunk-F", d
+assert d.get("outcome") == "fail", d
+PY
+then
+  pass '#25: a failed temp-file creation records failing_step=chunk-F'
+else
+  failing "#25: a failed temp-file creation aborted without naming the step (rc=$rc)"
+fi
+
+# --- #27: concurrent invocations reserve distinct evidence directories ------
+
+evidence_root="$WORK/evidence-root"
+d1="$(journey_reserve_evidence_dir "$evidence_root" "20261211T000000Z-deadbeef")"
+d2="$(journey_reserve_evidence_dir "$evidence_root" "20261211T000000Z-deadbeef")"
+printf 'first\n' >"$d1/run.json"
+d3="$(journey_reserve_evidence_dir "$evidence_root" "20261211T000000Z-deadbeef")"
+if [[ -n "$d1" && -n "$d2" && -n "$d3" && "$d1" != "$d2" && "$d2" != "$d3" ]] \
+  && [[ "$(cat "$d1/run.json")" == first ]] && [[ -z "$(ls -A "$d2")" ]]; then
+  pass '#27: the same base reserves distinct empty directories and cannot overwrite a prior record'
+else
+  failing "#27: evidence directories collided or the prior record changed (d1=$d1 d2=$d2 d3=$d3)"
+fi
+
+rm -f "$WORK"/par-*
+for i in $(seq 8); do
+  journey_reserve_evidence_dir "$evidence_root" "20261211T000000Z-cafebabe" >"$WORK/par-$i" &
+done
+wait
+if [[ "$(cat "$WORK"/par-* | sort -u | wc -l)" -eq 8 ]]; then
+  pass '#27: eight concurrent reservations at the same base produce eight distinct directories'
+else
+  failing '#27: concurrent reservations produced a duplicate directory'
+fi
+
+# --- #28: the dirty digest hashes symlink text, never its target -------------
+
+repo="$WORK/digest-repo"
+mkdir -p "$repo"
+git -C "$repo" init -q
+git -C "$repo" config user.email test@example.invalid
+git -C "$repo" config user.name test
+printf 'tracked\n' >"$repo/tracked"
+git -C "$repo" add tracked
+git -C "$repo" commit -qm init
+printf 'regular\n' >"$repo/untracked.txt"
+ln -s /dev/zero "$repo/zero-link"
+d1="$(timeout 15 bash -c 'journey=$1; repo=$2; shift 2; source "$journey"; journey_dirty_digest "$repo"' _ "$JOURNEY" "$repo")"
+rc=$?
+ln -sfn /dev/null "$repo/zero-link"
+d2="$(journey_dirty_digest "$repo")"
+printf 'changed\n' >"$repo/untracked.txt"
+d3="$(journey_dirty_digest "$repo")"
+if (( rc == 0 )) && [[ "$d1" =~ ^[0-9a-f]{64}$ && "$d2" =~ ^[0-9a-f]{64}$ && "$d3" =~ ^[0-9a-f]{64}$ ]] \
+  && [[ "$d1" != "$d2" && "$d2" != "$d3" ]]; then
+  pass '#28: the dirty digest completes with a /dev/zero symlink and changes with the link text and file bytes'
+else
+  failing "#28: the dirty digest hung or did not track the symlink/file (rc=$rc d1=$d1 d2=$d2 d3=$d3)"
+fi
+printf 'target-A\n' >"$WORK/digest-target"
+ln -sfn "$WORK/digest-target" "$repo/regular-link"
+d4="$(journey_dirty_digest "$repo")"
+printf 'target-B\n' >"$WORK/digest-target"
+d5="$(journey_dirty_digest "$repo")"
+if [[ "$d4" == "$d5" ]]; then
+  pass '#28: a symlink to a regular file is hashed as link text, not followed'
+else
+  failing '#28: the digest followed a symlink to a regular file'
+fi
+
+# --- #29: one effective port for evidence, probe and URL --------------------
+
+if [[ "$(journey_effective_port "" "" 443)" == 443 ]] \
+  && [[ "$(journey_effective_port "8443" "" 443)" == 8443 ]] \
+  && [[ "$(journey_effective_port "8443" "9443" 443)" == 9443 ]] \
+  && [[ "$(journey_effective_port "" "9443" 443)" == 9443 ]]; then
+  pass '#29: the effective port prefers the process value, then .env, then the fallback'
+else
+  failing "#29: journey_effective_port did not follow Compose precedence"
+fi
+
+# --- #33: startup ownership is recorded only after the port preflight -------
+
+mark_state="$WORK/mark-state.json"
+printf '{"teardown":{"started_by_run":false,"performed":false,"preserved_volumes":true}}' >"$mark_state"
+saved_state="$STATE_FILE"
+STATE_FILE="$mark_state"
+STARTED_BY_US=0
+journey_mark_started
+STATE_FILE="$saved_state"
+if [[ "$STARTED_BY_US" == 1 ]] && python3 - "$mark_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["teardown"]["started_by_run"] is True, d
+PY
+then
+  pass '#33: journey_mark_started records ownership in the teardown artifact'
+else
+  failing "#33: journey_mark_started did not record ownership (STARTED_BY_US=$STARTED_BY_US)"
+fi
+
+blocked_state="$WORK/blocked-state.json"
+printf '{"teardown":{"started_by_run":false,"performed":false,"preserved_volumes":true}}' >"$blocked_state"
+( STATE_FILE="$blocked_state"; STARTED_BY_US=0; block_precondition "preflight-port" "port busy" ) >/dev/null 2>&1
+if python3 - "$blocked_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["teardown"]["started_by_run"] is False, d
+PY
+then
+  pass '#33: a blocked port preflight leaves started_by_run=false'
+else
+  failing '#33: a blocked port preflight changed started_by_run'
+fi
+( STATE_FILE="$blocked_state"; STARTED_BY_US=0; journey_mark_started )
+if python3 - "$blocked_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["teardown"]["started_by_run"] is True, d
+PY
+then
+  pass '#33: a started run leaves started_by_run=true for teardown'
+else
+  failing '#33: a started run did not leave started_by_run=true'
 fi
 
 echo "journey preflight tests: $PASSED passed, $FAILED failed"

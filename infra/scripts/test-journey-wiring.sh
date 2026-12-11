@@ -71,7 +71,7 @@ pass "the journey creates its own bootstrap parent before the plan"
 
 own_line="$(grep -n '^journey_bootstrap_own$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 probe_line="$(grep -n '^journey_probe_ownership$' "$JOURNEY" | head -n1 | cut -d: -f1)"
-started_line="$(grep -n 'STARTED_BY_US=1' "$JOURNEY" | head -n1 | cut -d: -f1)"
+started_line="$(grep -n '^  journey_mark_started$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 [[ -n "$own_line" && -n "$probe_line" && -n "$started_line" && "$own_line" -lt "$started_line" && "$probe_line" -lt "$started_line" ]] ||
   fail "bootstrap ownership or the existing-project probe can run after startup"
 pass "bootstrap ownership and the stopped-container probe run before startup"
@@ -86,5 +86,60 @@ if grep -q 'env_val POSTGRES_USER' "$JOURNEY" || grep -q 'psql -U' "$JOURNEY"; t
   fail "the journey still reads PG settings from .env or invokes psql directly"
 fi
 pass "the journey has no direct .env PG settings or psql calls"
+
+
+# --- #24/#25/#27/#28/#29/#33 call-site wiring --------------------------------
+grep -qF 'tei) bounded_exec "$PROBE_TIMEOUT"' "$JOURNEY" ||
+  fail "#24: the TEI readiness probe is not bounded"
+grep -qF 'bounded_exec "$TEI_WARMUP_TIMEOUT"' "$JOURNEY" ||
+  fail "#24: the TEI warm-up is not bounded"
+for svc in auth proxy edge; do
+  grep -qF "${svc}) bounded_exec" "$JOURNEY" ||
+    fail "#24: the ${svc} readiness probe is not bounded"
+done
+pass "#24: the TEI, auth, proxy and edge readiness probes are bounded"
+
+grep -qF '"services_rss_complete"' "$JOURNEY" ||
+  fail "#25: chunks do not carry the completeness marker"
+grep -qF 'application_plane_bytes' "$JOURNEY" ||
+  fail "#25: finalization does not use the completeness-gated plane total"
+pass "#25: the plane total is gated on the recorded cgroup completeness"
+
+grep -qF 'journey_reserve_evidence_dir "$EVIDENCE_ROOT"' "$JOURNEY" ||
+  fail "#27: the evidence directory is not reserved uniquely"
+if grep -qF 'mkdir -p "$OUT_DIR"' "$JOURNEY"; then
+  fail "#27: the evidence directory is still created non-atomically"
+fi
+pass "#27: each invocation reserves its evidence directory atomically"
+
+grep -qF 'journey_dirty_digest "$ROOT_DIR"' "$JOURNEY" ||
+  fail "#28: the dirty digest does not use the symlink-safe helper"
+if grep -qF 'cat "$ROOT_DIR/$file"' "$JOURNEY"; then
+  fail "#28: the dirty digest still follows untracked symlinks"
+fi
+pass "#28: the dirty digest hashes symlinks as link text"
+
+grep -qF '"$COMPOSE_FILE" "$V1_ENV" "$EDGE_PORT"' "$JOURNEY" ||
+  fail "#29: the inputs artifact does not record the effective port"
+inputs_block="$(sed -n '/artifact_set inputs/,/ALLOW_EXISTING_VOLUME")/p' "$JOURNEY")"
+if printf '%s\n' "$inputs_block" | grep -q 'env_val IBEX_EDGE_PORT'; then
+  fail "#29: the inputs artifact still reads the port from .env only"
+fi
+grep -qF 'BASE="https://localhost:${EDGE_PORT}"' "$JOURNEY" ||
+  fail "#29: the request URL does not use the effective port"
+grep -qF 'port_free "$EDGE_PORT"' "$JOURNEY" ||
+  fail "#29: the port probe does not use the effective port"
+[[ "$(grep -c 'env_val IBEX_EDGE_PORT' "$JOURNEY")" -eq 1 ]] ||
+  fail "#29: the .env edge port is read at more than one site"
+pass "#29: evidence, probe and URL share one effective port"
+
+grep -qF '{"started_by_run": false' "$JOURNEY" ||
+  fail "#33: the teardown artifact does not start with started_by_run=false"
+mark_line="$(grep -n '^  journey_mark_started$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+port_line="$(grep -n 'block_precondition "preflight-port"' "$JOURNEY" | tail -n1 | cut -d: -f1)"
+up_line="$(grep -n 'run_v1 up -d postgres redis objectstore' "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ -n "$mark_line" && -n "$port_line" && -n "$up_line" && "$port_line" -lt "$mark_line" && "$mark_line" -lt "$up_line" ]] ||
+  fail "#33: startup ownership is not marked between the port preflight and the first up"
+pass "#33: startup ownership is marked only after the port preflight, before the first up"
 
 echo "journey wiring tests: PASS ($PASSED cases)"

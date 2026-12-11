@@ -129,6 +129,19 @@ def leak_scan(
     }
 
 
+def application_plane_bytes(services: dict[str, Any], complete: bool) -> int | None:
+    """Return the measured application-plane total, or None for an incomplete sample.
+
+    ``complete`` is false when any running service's cgroup read (or the
+    container inspect that names the services) failed. A partial sum would
+    understate the footprint and overstate the headroom, so the caller must
+    publish "unknown" instead.
+    """
+    if not complete:
+        return None
+    return sum(int(v) for name, v in (services or {}).items() if name != "tei")
+
+
 def _main(argv: list[str]) -> int:
     """Tiny CLI so the shell calls the same implementation the tests exercise."""
     import json

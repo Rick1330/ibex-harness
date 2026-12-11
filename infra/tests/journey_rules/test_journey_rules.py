@@ -132,5 +132,20 @@ class LeakScanTest(unittest.TestCase):
         self.assertFalse(rules.leak_scan({}, self.MEM, self.ORG, self.AGENT)["leak"])
 
 
+class ApplicationPlaneBytesTest(unittest.TestCase):
+    """#25: a partial cgroup sample must not be summed as the full plane."""
+
+    def test_complete_sample_excludes_tei(self) -> None:
+        self.assertEqual(
+            rules.application_plane_bytes({"a": 10, "b": 20, "tei": 100}, True), 30
+        )
+
+    def test_incomplete_sample_is_unknown(self) -> None:
+        self.assertIsNone(rules.application_plane_bytes({"a": 10}, False))
+
+    def test_complete_empty_sample_is_zero(self) -> None:
+        self.assertEqual(rules.application_plane_bytes({}, True), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
