@@ -255,7 +255,8 @@ render_config() {
 # for functional clients; moving those is a separate profile-wide migration and
 # is documented in the PR rather than silently allowed here.
 guard_redis_env() {
-  python3 - "$1" "$2" <<'PY'
+  local config_path="$1" password_file="$2"
+  python3 - "$config_path" "$password_file" <<'PY'
 import json
 import sys
 from urllib.parse import unquote
