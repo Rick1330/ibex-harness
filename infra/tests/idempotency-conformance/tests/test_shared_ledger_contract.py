@@ -194,11 +194,6 @@ async def test_unknown_agent_fails_closed(ledger, principal) -> None:
 async def test_agent_scope_is_part_of_key(ledger, session_factory, principal) -> None:
     org_id, agent_id = principal
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
         other_agent: UUID = (
             await session.execute(
                 text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
