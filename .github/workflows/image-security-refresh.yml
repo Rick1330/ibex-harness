@@ -43,12 +43,17 @@ name: Image Security Refresh
 #
 # Cache-race avoidance. Each matrix entry owns exactly one cache scope
 # (`scope=<service>`) and its two platform builds run sequentially inside that
-# job, so no scope is written by two steps of this workflow at once. The
-# concurrency group serialises this workflow against itself; it cannot serialise
-# it against docker-publish.yml, which writes the same scopes on a push to main,
-# so an overlap between a publish run and a refresh run is possible. The worst
-# case there is a cache miss and a rebuild from the archive, never a stale
-# result.
+# job, so no scope is written by two steps of this workflow at once. Against
+# docker-publish.yml, which writes the same scopes for the same ref, this
+# workflow shares one concurrency group (`image-cache-write-<ref>`) with
+# `queue: max`. The two are therefore serialised: a publish that started before
+# a refresh cannot export its stale runtime layer after it, which a shared
+# group alone would not fix. Nothing is cancelled — `queue: max` holds up to 100
+# pending runs in FIFO order rather than replacing the pending one — but the lock
+# costs throughput: on a given ref a publish waits for a running refresh (bounded
+# by this job's `timeout-minutes`) and a refresh waits for a running publish.
+# Pull-request refs have their own group and their own cache namespace, so they
+# are not serialised against `main`.
 #
 # Cache retention. The second platform export replaces the shared index written
 # by the first (the GHA exporter writes the index from one build's cache chain
@@ -84,7 +89,12 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: image-security-refresh-${{ github.ref }}
+  # Shared with docker-publish.yml so the two never write the same per-service
+  # cache scope for one ref at the same time. `queue: max` keeps up to 100
+  # pending runs in FIFO order instead of replacing the pending one, so neither
+  # workflow is silently cancelled. See the header for the throughput cost.
+  group: image-cache-write-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 permissions: {}
