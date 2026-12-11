@@ -14,7 +14,10 @@ OBS_ENV="$ROOT_DIR/infra/compose/observability/.env.example"
 V1_COMPOSE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 # The supported profile uses its own operator-owned .env (0600) under
 # infra/compose/v1-single-node so development credentials cannot leak in.
-V1_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env"
+# IBEX_V1_ENV_FILE is the same test/tooling override gen-v1-secrets.sh uses, so a
+# caller can point both at one file without writing repository state.
+V1_ENV="${IBEX_V1_ENV_FILE:-$ROOT_DIR/infra/compose/v1-single-node/.env}"
+V1_BOOTSTRAP_LIB="$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
 MANIFEST="$ROOT_DIR/infra/tool-versions.conf"
 # benchmarks/scripts/check_reproducibility.py fails closed when jsonschema is
 # absent, so the gate must not inherit whatever the system interpreter happens to
@@ -25,6 +28,8 @@ REPRO_REQUIREMENTS="$ROOT_DIR/.github/requirements/jsonschema.txt"
 PROTO_BREAKING_AGAINST="${PROTO_BREAKING_AGAINST:-https://github.com/Rick1330/ibex-harness.git#branch=main,subdir=packages/proto}"
 
 source "$MANIFEST"
+# shellcheck source=lib/v1-bootstrap-dir.sh
+source "$V1_BOOTSTRAP_LIB"
 
 # One library resolves the bootstrap bind directory, so this script's Compose
 # wrapper, its PAT reader, gen-v1-secrets.sh and any second consumer use the same
@@ -595,13 +600,39 @@ PY
 # exists but is not operator-only: a world-readable credential is a refusal, not
 # a warning. The banner belongs to v1_bootstrap_pat, so the smoke path can read
 # the value without printing it.
+#
+# The directory is resolved by v1-bootstrap-dir.sh, the same resolver the Compose
+# mount and gen-v1-secrets use. The name defaults to bootstrap.pat; a caller may
+# pass one simple file name (the journey's second-org proof reads org-b.pat from
+# the same private directory) but never a path.
 v1_bootstrap_pat_read() {
   # The PAT is written by the one-shot into a host bind mount, so it outlives
   # the container. Reading the host file avoids `cp` (which streams a tar
   # archive) and any rootful/rootless container-store mismatch.
+  #
+  # The credential basename is optional and defaults to bootstrap.pat, so every
+  # existing caller and the documented one-time PAT keep working. A name is
+  # accepted only when it is a plain file name in the approved directory: no
+  # separators, no traversal, no absolute path, and nothing that resolves
+  # outside that directory.
   local dir="${1:-${V1_BOOTSTRAP_DIR_EFFECTIVE:-}}"
-  local path mode
+  local name="${2:-bootstrap.pat}"
+  local path mode resolved real_dir
   local -a engine
+  if [[ -z "$name" || "$name" == "." || "$name" == ".." ]]; then
+    echo "refusing to read a PAT with name '$name': pass a plain file name" >&2
+    return 1
+  fi
+  case "$name" in
+    */* | *\\*)
+      echo "refusing to read PAT '$name': a credential name is a plain file name, not a path" >&2
+      return 1
+      ;;
+  esac
+  if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "refusing to read PAT '$name': only letters, digits, '.', '_' and '-' are allowed" >&2
+    return 1
+  fi
   if [[ -z "$dir" ]]; then
     # A read plans only: an absent credential returns the missing-file result
     # without creating or chmod-ing the directory the reader would look in.
@@ -610,18 +641,26 @@ v1_bootstrap_pat_read() {
       return 1
     fi
   fi
-  path="$dir/bootstrap.pat"
+  path="$dir/$name"
   if [[ ! -f "$path" ]]; then
     echo "no bootstrap PAT at $path; a first install writes it once during make v1-up" >&2
     return 3
   fi
-  mode="$(stat -c %a "$path")"
+  # A symlink inside the approved directory can point anywhere; the resolved
+  # path must stay the plain file the name promises.
+  real_dir="$(realpath -m -- "$dir")" || return 1
+  resolved="$(realpath -m -- "$path")" || return 1
+  if [[ "$resolved" != "$real_dir/$name" ]]; then
+    echo "refusing to read $path: it resolves outside the bootstrap directory" >&2
+    return 1
+  fi
+  mode="$(stat -c %a -- "$path")"
   if [[ "$mode" != "600" ]]; then
     echo "refusing to read $path: mode $mode, expected 600" >&2
     return 1
   fi
   if [[ -r "$path" ]]; then
-    cat "$path"
+    cat -- "$path"
     return 0
   fi
   # A rootful runtime writes the file as root, so the operator cannot read it
@@ -632,7 +671,7 @@ v1_bootstrap_pat_read() {
   read -r -a engine <<<"$(container_runtime_bin)"
   run_args=("${engine[@]}" run --rm --user 0:0 --entrypoint cat)
   run_args+=(--security-opt label=disable)
-  run_args+=(-v "$dir:/run/ibex:ro" ibex-v1-auth:local /run/ibex/bootstrap.pat)
+  run_args+=(-v "$dir:/run/ibex:ro" ibex-v1-auth:local "/run/ibex/$name")
   "${run_args[@]}"
 }
 
@@ -653,6 +692,13 @@ v1_bootstrap_pat() {
   fi
   echo "bootstrap PAT (store it in your secret manager, then delete $dir/bootstrap.pat):" >&2
   printf '%s\n' "$pat"
+}
+
+# v1_bootstrap_dir prints the resolved bootstrap bind directory, creating it at
+# mode 0700 when absent. The integrated journey compares this with its own
+# exported IBEX_V1_BOOTSTRAP_DIR before it starts anything.
+v1_bootstrap_dir() {
+  v1_bootstrap_dir_resolve
 }
 
 # v1_pg_exec runs one SQL statement against the profile's Postgres through
@@ -1920,6 +1966,202 @@ v1_provision() {
   compose_with_mode v1 run --rm provision "$@"
 }
 
+# v1_exec runs a command inside a running profile service, with stdin attached
+# and TTY disabled. It is a thin pass-through to `compose ... exec -T` so the
+# journey orchestration reuses this file's runtime selection, project name,
+# environment file and bootstrap-directory guard instead of re-implementing
+# them. The `-T` is added here, so callers must not pass it. This is NOT a
+# read-only helper: it executes the caller's argv in the container.
+v1_exec() {
+  compose_with_mode v1 exec -T "$@"
+}
+
+# v1_run runs a one-off service container. It is a thin pass-through to
+# `compose ... run`; callers choose `--rm`, `--no-deps` and the service name.
+# This is NOT a read-only helper: it executes the caller's argv.
+v1_run() {
+  compose_with_mode v1 run "$@"
+}
+
+# v1_yaml_python prints an interpreter that can import PyYAML. Standalone
+# podman-compose has no `config --format json` in any release (checked v1.0.6
+# through v1.6.0) and prints YAML instead; podman-compose itself imports PyYAML,
+# so this uses the interpreter behind its shebang when the script is Python.
+v1_yaml_python() {
+  local bin first interp
+  local -a parts
+  bin="$(command -v podman-compose 2>/dev/null || true)"
+  if [[ -n "$bin" && -r "$bin" ]]; then
+    IFS= read -r first <"$bin" || true
+    if [[ "$first" == '#!'*python* ]]; then
+      interp="${first#\#\!}"
+      interp="${interp# }"
+      IFS=' ' read -r -a parts <<<"$interp"
+      if [[ "${parts[0]:-}" == */env && ${#parts[@]} -ge 2 ]]; then
+        interp="${parts[1]}"
+      else
+        interp="${parts[0]}"
+      fi
+      if [[ -n "$interp" ]] && "$interp" -c 'import yaml' >/dev/null 2>&1; then
+        printf '%s\n' "$interp"
+        return 0
+      fi
+    fi
+  fi
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    printf 'python3\n'
+    return 0
+  fi
+  echo 'cannot convert podman-compose YAML to JSON: no interpreter with PyYAML was found (podman-compose already depends on PyYAML; run dev-tool with the interpreter that provides it)' >&2
+  return 1
+}
+
+v1_yaml_to_json() {
+  local py
+  py="$(v1_yaml_python)" || return 1
+  "$py" -c 'import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout, sort_keys=True)'
+}
+
+# v1_is_json accepts stdin only when it is a JSON document. `config --format
+# json` is not universal: a provider that ignores the flag and prints YAML must
+# fall through to the YAML conversion instead of being parsed as JSON.
+v1_is_json() {
+  python3 -c 'import json, sys; json.load(sys.stdin)' 2>/dev/null
+}
+
+# v1_compose_config_json renders the selected provider's effective config as
+# JSON on stdout. Docker Compose and podman's Docker-Compose provider support
+# `config --format json`; standalone podman-compose prints YAML, which is
+# converted with the PyYAML it already requires. Provider capability, not the
+# runtime name, decides: `podman compose` may itself delegate to either provider.
+v1_compose_config_json() {
+  local cfg
+  if cfg="$(compose_with_mode v1 config --format json 2>/dev/null)" && [[ -n "$cfg" ]] \
+    && printf '%s' "$cfg" | v1_is_json; then
+    printf '%s' "$cfg"
+    return 0
+  fi
+  cfg="$(compose_with_mode v1 config 2>/dev/null)" || return 1
+  printf '%s' "$cfg" | v1_yaml_to_json
+}
+
+# v1_image_plan prints one line per compose service:
+#   service<TAB>image-reference<TAB>1-if-the-service-defines-a-build
+# It renders the config inside this process and emits only those three fields,
+# so no environment value or secret is ever printed. Callers that need to know
+# which project-prefixed images must exist use this instead of `v1 config`.
+#
+# Docker Compose names a build-only service's image <project>-<service>;
+# standalone podman-compose uses its own separator (default '_', overridden by
+# x-podman.name_separator_compat). The JSON fallback succeeds only for a
+# Docker-Compose provider, so it also selects the naming convention.
+v1_image_plan() {
+  local cfg native=1
+  if ! cfg="$(compose_with_mode v1 config --format json 2>/dev/null)" || [[ -z "$cfg" ]] \
+    || ! printf '%s' "$cfg" | v1_is_json; then
+    native=0
+    cfg="$(compose_with_mode v1 config 2>/dev/null)" || return 1
+    cfg="$(printf '%s' "$cfg" | v1_yaml_to_json)" || return 1
+  fi
+  printf '%s' "$cfg" | python3 -c '
+import json
+import os
+import sys
+
+doc = json.load(sys.stdin)
+native = sys.argv[1] == "1"
+project = os.environ.get("COMPOSE_PROJECT_NAME") or doc.get("name") or ""
+sep = "-"
+if not native:
+    compat = (doc.get("x-podman") or {}).get("name_separator_compat")
+    if compat is None:
+        compat = os.environ.get("PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT")
+    sep = "-" if str(compat).lower() in ("1", "true", "yes", "on") else "_"
+for name, svc in sorted(doc.get("services", {}).items()):
+    build = 1 if "build" in svc else 0
+    image = svc.get("image") or (f"{project}{sep}{name}" if build else "")
+    print(f"{name}\t{image}\t{build}")
+' "$native"
+}
+
+# v1_network_plan prints the compose network key and its effective name:
+#   key<TAB>name
+# It renders the config inside this process and prints no environment or secret
+# values. The journey uses it to name the profile's fixed network for the
+# isolation guard.
+v1_network_plan() {
+  local cfg
+  cfg="$(v1_compose_config_json)" || return 1
+  printf '%s' "$cfg" | python3 -c '
+import json
+import sys
+
+doc = json.load(sys.stdin)
+for key, net in sorted(doc.get("networks", {}).items()):
+    name = (net or {}).get("name") or key
+    print(f"{key}\t{name}")
+'
+}
+
+# v1_bootstrap_binds prints every bind mount whose target is /run/ibex:
+#   target<TAB>source
+# The journey asserts that the source is its own exported directory and never
+# the profile bootstrap/ directory. Docker renders volumes as objects; standalone
+# podman-compose keeps the short "source:target[:opts]" form, so both are read.
+v1_bootstrap_binds() {
+  local cfg
+  cfg="$(v1_compose_config_json)" || return 1
+  printf '%s' "$cfg" | python3 -c '
+import json
+import sys
+
+doc = json.load(sys.stdin)
+for name, svc in sorted((doc.get("services") or {}).items()):
+    for mount in svc.get("volumes") or []:
+        source = target = None
+        if isinstance(mount, str):
+            parts = mount.split(":")
+            if len(parts) < 2:
+                continue
+            source, target = parts[0], parts[1]
+        elif isinstance(mount, dict):
+            source, target = mount.get("source"), mount.get("target")
+        if target == "/run/ibex":
+            print(f"{target}\t{source}")
+'
+}
+
+# v1_ids prints the bootstrap organization and agent ids as one JSON object:
+# {"org_id":"...","agent_id":"..."}. It reuses the smoke's resolvers so the
+# slug lookup, the IBEX_V1_ORG_ID override and the tenant scoping stay in one
+# place, and emits one document instead of a positional pair callers would have
+# to keep in order.
+v1_ids() {
+  local org agent
+  org="$(v1_smoke_org_id)" || return $?
+  if ! v1_is_uuid "$org"; then
+    echo "cannot resolve the bootstrap org id (got '${org:-<empty>}'); run make v1-ps and make v1-logs" >&2
+    return 1
+  fi
+  agent="$(v1_smoke_agent_id "$org")" || return $?
+  if ! v1_is_uuid "$agent"; then
+    echo "cannot resolve the bootstrap agent id (got '${agent:-<empty>}'); run make v1-ps and make v1-logs" >&2
+    return 1
+  fi
+  printf '{"org_id":"%s","agent_id":"%s"}\n' "$org" "$agent"
+}
+
+# v1_read_pat prints only the one-time bootstrap PAT on stdout, with no banner
+# or other text. The banner belongs to v1_bootstrap_pat; a caller that needs the
+# value (the journey hands it to a container on stdin) must be able to capture
+# exactly the credential. Absence (3) and a non-0600 mode (1) are preserved.
+v1_read_pat() {
+  # CLI contract: `v1 read-pat [NAME]` reads a named credential from the
+  # approved bootstrap directory. The directory is never a CLI argument, so a
+  # caller cannot point the reader at another tree.
+  v1_bootstrap_pat_read "" "${1:-bootstrap.pat}"
+}
+
 v1_down() {
   # A stop may not refuse: the override is passed through unvalidated so this
   # targets exactly the project it started. The relaxed mode is selected here, in
@@ -2050,6 +2292,11 @@ case "${1:-help}" in
       '  compose-test-up/down   Manage test stack' '  observability-up/down/smoke  Manage observability' '  alert-delivery-test   Prove alerts reach a real webhook receiver' \
       '  v1-secrets             Generate the v1-single-node .env and file secrets' \
       '  v1-up/down/migrate/provision/logs/ps  Manage the v1-single-node profile (use --no-build for rollback image reuse)' \
+      '  v1 exec/run            Pass arbitrary argv to compose exec -T / compose run (not read-only)' \
+      '  v1 ids/read-pat [NAME] Print the bootstrap org+agent ids (JSON) / a PAT file (default bootstrap.pat) from the bootstrap dir' \
+      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (created 0700 if absent)' \
+      '  v1 bootstrap-binds     Print the rendered /run/ibex bind target+source from the compose config' \
+      '  v1-journey             Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
       '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR)' \
       '  v1 bootstrap-bind-source  Print only the bind source Compose renders for the bootstrap mount' \
@@ -2150,6 +2397,18 @@ case "${1:-help}" in
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
+      exec) v1_exec "$@" ;;
+      run) v1_run "$@" ;;
+      image-plan) v1_image_plan ;;
+      network-plan) v1_network_plan ;;
+      bootstrap-dir) v1_bootstrap_dir ;;
+      bootstrap-binds) v1_bootstrap_binds ;;
+      # The journey inspects volumes/images with this engine, so it must be the
+      # same rootful/rootless store Compose uses. The backup scripts keep their
+      # separate IBEX_CONTAINER_CLI override (v1_container_cli) for recovery.
+      engine) container_runtime_bin ;;
+      ids) v1_ids ;;
+      read-pat) v1_read_pat "$@" ;;
       logs) compose_with_mode v1 logs -f "$@" ;;
       ps) compose_with_mode v1 ps "$@" ;;
       smoke) v1_smoke "$@" ;;

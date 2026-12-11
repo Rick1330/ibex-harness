@@ -1094,6 +1094,55 @@ else
   fail "pat read: protected rootful fallback returned '${pat:-}' or changed the tree"
 fi
 
+# --- named credential basename ---------------------------------------------
+# The reader takes an optional basename after the shared resolver adoption, so a
+# second-org PAT can be read from the same approved directory. The default stays
+# bootstrap.pat, and every rejection keeps the reader on a plain file name in
+# that one directory.
+
+new_case pat-named
+named_dir="$FAKE/tmp/pat-named"
+mkdir -m 0700 "$named_dir"
+printf 'default-token\n' >"$named_dir/bootstrap.pat"
+printf 'org-b-token\n' >"$named_dir/org-b.pat"
+chmod 0600 "$named_dir/bootstrap.pat" "$named_dir/org-b.pat"
+if pat="$(IBEX_V1_BOOTSTRAP_DIR="$named_dir" dev_tool v1 read-pat 2>/dev/null)" \
+  && [[ "$pat" == 'default-token' ]]; then
+  pass 'read-pat: no argument still reads bootstrap.pat'
+else
+  fail "read-pat: default returned '${pat:-}'"
+fi
+if pat="$(IBEX_V1_BOOTSTRAP_DIR="$named_dir" dev_tool v1 read-pat org-b.pat 2>/dev/null)" \
+  && [[ "$pat" == 'org-b-token' ]]; then
+  pass 'read-pat: a named credential in the approved directory is returned'
+else
+  fail "read-pat: named returned '${pat:-}'"
+fi
+
+for bad in '../escape.pat' '/etc/passwd' 'a/b.pat' 'a\\b.pat' '.' '..'; do
+  if IBEX_V1_BOOTSTRAP_DIR="$named_dir" dev_tool v1 read-pat "$bad" >/dev/null 2>&1; then
+    fail "read-pat accepted a path-like name: $bad"
+  fi
+done
+pass 'read-pat: traversal, absolute and separator names are refused'
+
+printf 'outside-token\n' >"$FAKE/tmp/outside.pat"
+chmod 0600 "$FAKE/tmp/outside.pat"
+ln -s "$FAKE/tmp/outside.pat" "$named_dir/link.pat"
+if output="$(IBEX_V1_BOOTSTRAP_DIR="$named_dir" dev_tool v1 read-pat link.pat 2>&1)"; then
+  fail 'read-pat followed a symlink out of the approved directory'
+fi
+case "$output" in
+  *'resolves outside the bootstrap directory'*) pass 'read-pat: a symlink escape is refused' ;;
+  *) fail "read-pat: symlink escape refused without the expected message: $output" ;;
+esac
+
+chmod 0644 "$named_dir/org-b.pat"
+if IBEX_V1_BOOTSTRAP_DIR="$named_dir" dev_tool v1 read-pat org-b.pat >/dev/null 2>&1; then
+  fail 'read-pat accepted a named credential that is not 0600'
+fi
+pass 'read-pat: a named credential must be mode 0600'
+
 # --- env-file selection -----------------------------------------------------
 
 new_case env-file
