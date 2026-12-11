@@ -31,6 +31,30 @@ source "$MANIFEST"
 # shellcheck source=lib/v1-bootstrap-dir.sh
 source "$V1_BOOTSTRAP_LIB"
 
+# One library resolves the bootstrap bind directory, so this script's Compose
+# wrapper, its PAT reader, gen-v1-secrets.sh and any second consumer use the same
+# value. The library root is overridable so a test can point it at a temporary
+# checkout; it defaults to this repository.
+V1_BOOTSTRAP_LIB_ROOT="${V1_BOOTSTRAP_LIB_ROOT:-$ROOT_DIR}"
+V1_BOOTSTRAP_ENV_FILE="${V1_BOOTSTRAP_ENV_FILE:-$V1_ENV}"
+# shellcheck source=infra/scripts/lib/v1-bootstrap-dir.sh
+source "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
+
+# Per-command bootstrap state. One v1 command runs per process, and
+# v1_bootstrap_prepare resets these before choosing the value, so a teardown
+# cannot inherit a decision from an earlier call in the same process.
+V1_BOOTSTRAP_DIR_EFFECTIVE=""
+V1_BOOTSTRAP_COMPOSE_UNSET=0
+V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+
+# v1_bootstrap_default_env_file_cleanup removes the one-line interpolation file
+# an omitted teardown value may need. It is registered only on that path.
+v1_bootstrap_default_env_file_cleanup() {
+  local file="${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}"
+  [[ -n "$file" ]] && rm -f -- "$file"
+  return 0
+}
+
 if command -v cygpath >/dev/null 2>&1 && [[ -n "${LOCALAPPDATA:-}" ]]; then
   export PATH="$(cygpath -u "$LOCALAPPDATA")/Microsoft/WinGet/Links:$PATH"
 fi
@@ -76,13 +100,65 @@ podman_engine() {
   fi
 }
 
+# v1_bootstrap_compose_value VALUE prints the value exported to the provider
+# for one resolved decision. The profile default is exported as the empty
+# string, not as its absolute path: Compose's `:-` then selects the compose
+# file's own `./bootstrap`, which Compose resolves relative to the file after it
+# has parsed the mount spec. Passing the absolute default instead put the whole
+# checkout path into the spec, so a checkout under a directory containing ':'
+# failed as "too many colons" where the compose file's own `./bootstrap` had
+# worked. An override is exported unchanged: it is the value the resolver
+# validated.
+v1_bootstrap_compose_value() {
+  local value="${1:-}"
+  if [[ "$value" == "$(v1_bootstrap_dir_profile_default)" ]]; then
+    return 0
+  fi
+  printf '%s\n' "$value"
+}
+
+# compose_engine fills PODMAN_ENGINE with the podman invocation that owns the
+# containers. When that invocation is a rootful `sudo -n podman` and a bootstrap
+# directory is resolved for this command, it inserts one explicit
+# `env IBEX_V1_BOOTSTRAP_DIR=<value>` argument: `sudo -n` resets the environment,
+# so an exported variable would not arrive, and preserving the whole environment
+# to carry one value is not an option. The value is the one resolved for this
+# command, so `up`, `run` and `config` all render the bind source the resolver
+# validated; the profile default crosses as an empty assignment so Compose still
+# uses its own `./bootstrap`.
+compose_engine() {
+  PODMAN_ENGINE=()
+  read -r -a PODMAN_ENGINE <<<"$(podman_engine)"
+  local last=$(( ${#PODMAN_ENGINE[@]} - 1 ))
+  if (( last >= 1 )) && [[ -n "${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" ]]; then
+    PODMAN_ENGINE=(
+      "${PODMAN_ENGINE[@]:0:last}"
+      env "IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")"
+      "${PODMAN_ENGINE[last]}"
+    )
+  fi
+}
+
 compose() {
+  # The resolved value (or its omission) is applied to every transport, so the
+  # provider renders the decision this command made rather than inheriting a raw
+  # process value. Under a rootful sudo the outer `env` is dropped and
+  # compose_engine adds the same value after sudo instead. The profile default
+  # is applied as an empty value, so Compose interpolates the compose file's own
+  # `./bootstrap` and a checkout path containing ':' never enters the mount spec.
+  local -a env_prefix=()
+  if (( V1_BOOTSTRAP_COMPOSE_UNSET )); then
+    env_prefix=(env -u IBEX_V1_BOOTSTRAP_DIR)
+  elif [[ -n "${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" ]]; then
+    env_prefix=(env "IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")")
+  fi
   case "$(runtime)" in
-    docker) docker compose "$@" ;;
+    docker) "${env_prefix[@]+"${env_prefix[@]}"}" docker compose "$@" ;;
     podman)
       local -a podman_bin
-      read -r -a podman_bin <<<"$(podman_engine)"
-      "${podman_bin[@]}" compose "$@" ;;
+      compose_engine
+      podman_bin=("${PODMAN_ENGINE[@]}")
+      "${env_prefix[@]+"${env_prefix[@]}"}" "${podman_bin[@]}" compose "$@" ;;
     podman-compose)
       # podman-compose selects its engine with --podman-path, a single
       # executable; it has no lever for `sudo -n podman`. Refuse the rootful
@@ -94,7 +170,7 @@ compose() {
         echo 'podman-compose cannot target the rootful podman store; install the podman compose provider or run as the store owner' >&2
         return 2
       fi
-      podman-compose "$@" ;;
+      "${env_prefix[@]+"${env_prefix[@]}"}" podman-compose "$@" ;;
     *) echo "unsupported container runtime: $(runtime)" >&2; return 2 ;;
   esac
 }
@@ -112,6 +188,13 @@ compose_files() {
 
 compose_with_mode() {
   local kind="$1"; shift
+  local bootstrap_mode=strict
+  # --relaxed-bootstrap is an internal option chosen by the teardown call sites,
+  # never by the environment: nothing that can export a variable can select it.
+  if [[ "$kind" == v1 && "${1:-}" == "--relaxed-bootstrap" ]]; then
+    bootstrap_mode=relaxed
+    shift
+  fi
   local args=()
   if [[ "$kind" == v1 && "${IBEX_NETWORK:-bridge}" == host ]]; then
     echo 'IBEX_NETWORK=host is not supported for v1-single-node: the profile publishes only the edge HTTPS port' >&2
@@ -122,26 +205,17 @@ compose_with_mode() {
     exit 1
   fi
   if [[ "$kind" == v1 ]]; then
-    # The bootstrap PAT bind mount must exist and be operator-owned before a
-    # stack is started or a one-shot runs. One resolver owns the path, so
-    # `compose up`, the PAT reader and gen-v1-secrets cannot disagree about
-    # which directory is mounted.
-    #
-    # Teardown is the exception. `down` and `stop` must never depend on a valid
-    # override: one bad IBEX_V1_BOOTSTRAP_DIR would otherwise refuse the stop
-    # and strand a running stack. Resolve best-effort there, fall back to the
-    # profile default and say so. Starting may refuse; stopping may not.
-    local bootstrap_error=""
+    # One effective bootstrap bind directory per command: planned here, then used
+    # by the PAT reader, the banner and every v1 Compose invocation. Nothing is
+    # created here. A start plans, proves in the render below that the provider
+    # mounts that same source, and only then materialises it, so a provider that
+    # would render another source refuses with nothing created. Every other
+    # command plans and validates too (an unusable value is refused) and stops
+    # there: `build` runs before a start's own check, so a command that prepared
+    # the directory here would create or tighten it before the render was proven.
     case "${1:-}" in
-      down|stop)
-        if ! bootstrap_error="$(v1_bootstrap_dir_resolve 2>&1 >/dev/null)"; then
-          echo "v1 ${1}: proceeding with teardown although the bootstrap bind directory is unusable: ${bootstrap_error:-unknown error}. Falling back to the profile default." >&2
-          unset IBEX_V1_BOOTSTRAP_DIR
-        fi
-        ;;
-      *)
-        v1_bootstrap_dir_resolve >/dev/null || exit 1
-        ;;
+      up | run) v1_bootstrap_prepare_start "$bootstrap_mode" || exit 1 ;;
+      *) v1_bootstrap_prepare "$bootstrap_mode" || exit 1 ;;
     esac
   fi
   if [[ "${IBEX_NETWORK:-bridge}" == host ]]; then
@@ -152,6 +226,24 @@ compose_with_mode() {
     echo 'IBEX_NETWORK must be bridge or host' >&2; exit 2
   else
     while IFS= read -r arg; do args+=("$arg"); done < <(compose_files "$kind")
+  fi
+  if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
+    # Appended after the profile env file so its empty value wins: Compose then
+    # interpolates ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap} as the profile default.
+    # The file holds one line and never carries a secret.
+    args+=( --env-file "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" )
+  fi
+  if [[ "$kind" == v1 ]]; then
+    case "${1:-}" in
+      up | run)
+        # Prove the provider is about to mount the directory this process
+        # resolved before anything mutates. The check reads only the bootstrap
+        # bind source out of the render, and the directory is created only once
+        # the render agrees: a mismatch leaves the filesystem untouched.
+        v1_bootstrap_verify_render "${args[@]}" || exit 1
+        v1_bootstrap_materialize || exit 1
+        ;;
+    esac
   fi
   compose "${args[@]}" "$@"
 }
@@ -164,6 +256,288 @@ container_runtime_bin() {
     docker) echo docker ;;
     *) podman_engine ;;
   esac
+}
+
+# v1_bootstrap_use_effective_value sets V1_BOOTSTRAP_DIR_EFFECTIVE from the value
+# Compose would interpolate, without validating the path, creating anything or
+# printing anything. It is what a render-only command uses so its render carries
+# the resolver's decision, including the profile default: leaving the variable
+# empty here made an inspection disagree with a start when the process set it to
+# empty and the env file named another directory, because `sudo -n` dropped the
+# empty value and Compose then read the env file.
+#
+# One value is refused here rather than forwarded: anything carrying a newline or
+# carriage return. The value reaches the provider through a command substitution
+# (`env "IBEX_V1_BOOTSTRAP_DIR=$(...)"`), which strips every trailing newline, so
+# `$'/tmp/private\n'` arrived as `/tmp/private` -- a different path from the one
+# this command resolved, both directly and after the `sudo -n env` insertion.
+# Every other command already refuses such a value (the override must be ASCII
+# and canonical, and the env-file capture keeps the newline so the same check
+# refuses it), so no usable decision can carry one. Refusing before the provider
+# is invoked keeps the render honest instead of printing a shortened path, and
+# the message names the value with %q so the newline is visible.
+v1_bootstrap_use_effective_value() {
+  V1_BOOTSTRAP_DIR_EFFECTIVE=""
+  if v1_bootstrap_dir_effective_vars; then
+    V1_BOOTSTRAP_DIR_EFFECTIVE="$V1_BOOTSTRAP_DIR_VALUE"
+    if [[ "$V1_BOOTSTRAP_DIR_EFFECTIVE" == *$'\n'* || "$V1_BOOTSTRAP_DIR_EFFECTIVE" == *$'\r'* ]]; then
+      v1_bootstrap_dir_reject "it contains a newline or carriage return, which the provider transport would lose or alter, so it cannot be forwarded unchanged" \
+        "$V1_BOOTSTRAP_DIR_EFFECTIVE" "$V1_BOOTSTRAP_DIR_ORIGIN"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# v1_bootstrap_reset_state drops the per-command bootstrap state. A retry
+# re-enters preparation, so the previous decision may not survive.
+v1_bootstrap_reset_state() {
+  V1_BOOTSTRAP_COMPOSE_UNSET=0
+  if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
+    rm -f -- "$V1_BOOTSTRAP_DEFAULT_ENV_FILE"
+    V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+  fi
+}
+
+# v1_bootstrap_prepare_start MODE sets V1_BOOTSTRAP_DIR_EFFECTIVE for `up` and
+# `run` without creating or tightening anything, so the render check in
+# compose_with_mode runs first and a provider that would mount another source
+# refuses before a directory exists. MODE must be strict: relaxed is chosen only
+# for `down` and `stop`, and a start may never use it.
+v1_bootstrap_prepare_start() {
+  local mode="$1"
+  if [[ "$mode" != strict ]]; then
+    printf 'internal error: a starting command requires the strict bootstrap mode (got %q)\n' "$mode" >&2
+    return 2
+  fi
+  v1_bootstrap_reset_state
+  V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_plan)" || return 1
+  return 0
+}
+
+# v1_bootstrap_materialize creates or tightens the directory the start planned,
+# once the render has proven the provider mounts it, and republishes the value so
+# the PAT reader and the banner use the same directory as the mount. Only the
+# planned value is passed: the library does not re-read the selection, so a value
+# that changed since planning cannot choose another directory or another rule.
+v1_bootstrap_materialize() {
+  local resolved
+  resolved="$(v1_bootstrap_dir_materialize "$V1_BOOTSTRAP_DIR_EFFECTIVE")" || return 1
+  V1_BOOTSTRAP_DIR_EFFECTIVE="$resolved"
+  return 0
+}
+
+# v1_bootstrap_prepare MODE sets V1_BOOTSTRAP_DIR_EFFECTIVE for one v1 command.
+#
+# MODE is `strict` or `relaxed` and is chosen by this script, never by the
+# environment: no variable can select relaxed mode, so nothing that can export a
+# variable can start an unvalidated bind source.
+#
+# strict plans the directory through the shared library, which validates an
+# operator override and refuses an unusable one: a command may refuse, and none
+# creates anything here. `up` and `run` use v1_bootstrap_prepare_start, which
+# plans the same way, and materialise only after their render check; the secret
+# generator resolves and creates for itself, and the PAT reader only plans.
+# relaxed is for teardown only. `down` and `stop` must target the project they
+# started, so they pass the effective value through without validating it and say
+# so.
+#
+# Teardown cannot simply forward an unusable value: Compose parses the mount spec
+# for `down` and `stop` too, so `relative/dir` fails as an undefined volume and
+# `a:b:c:d` fails with too many colons, leaving the stack stranded. When the
+# effective value would not parse, the variable is omitted instead, and Compose
+# interpolates the profile default mount spec. Only the mount spec is affected:
+# the project name is fixed by `name: ibex-v1-single-node` in the profile, so
+# teardown still targets the same stack.
+v1_bootstrap_prepare() {
+  local mode="$1"
+  v1_bootstrap_reset_state
+  case "$mode" in
+    strict)
+      # Plan only: refuse an unusable value without creating or chmod-ing
+      # anything. A start materialises after its render check; the secret
+      # generator resolves and creates for itself; the PAT reader only plans, so
+      # an absent credential returns its missing result without preparing a
+      # directory.
+      V1_BOOTSTRAP_DIR_EFFECTIVE="$(v1_bootstrap_dir_plan)" || return 1
+      return 0
+      ;;
+    relaxed) ;;
+    *)
+      printf 'internal error: v1_bootstrap_prepare got mode %q, expected strict or relaxed\n' "$mode" >&2
+      return 2
+      ;;
+  esac
+  if ! v1_bootstrap_dir_effective_vars; then
+    printf 'v1 teardown: IBEX_V1_BOOTSTRAP_DIR could not be read from %s; omitting it so Compose uses the profile default mount spec; nothing was created\n' "$V1_BOOTSTRAP_ENV_FILE" >&2
+    V1_BOOTSTRAP_DIR_EFFECTIVE=""
+    V1_BOOTSTRAP_COMPOSE_UNSET=1
+    return 0
+  fi
+  local value="$V1_BOOTSTRAP_DIR_VALUE" origin="$V1_BOOTSTRAP_DIR_ORIGIN"
+  if ! v1_bootstrap_dir_is_mount_source "$value"; then
+    printf 'v1 teardown: IBEX_V1_BOOTSTRAP_DIR=%q (from %s) does not parse as a mount source in %q; omitting it so Compose uses the profile default mount spec (the value used is the profile default); the project ibex-v1-single-node is targeted by name; nothing was created\n' \
+      "$value" "$origin" "${value}:/run/ibex:Z" >&2
+    V1_BOOTSTRAP_DIR_EFFECTIVE=""
+    V1_BOOTSTRAP_COMPOSE_UNSET=1
+    # The profile env file is passed with --env-file. If it carries the unusable
+    # value, unsetting the process variable would expose it again, so a later
+    # one-line env file supplies an empty value; `:-` then takes the default.
+    local override
+    if override="$(mktemp "${TMPDIR:-/tmp}/ibex-bootstrap-default.XXXXXX" 2>/dev/null)"; then
+      if printf 'IBEX_V1_BOOTSTRAP_DIR=\n' >"$override"; then
+        chmod 0600 -- "$override" 2>/dev/null || true
+        V1_BOOTSTRAP_DEFAULT_ENV_FILE="$override"
+        trap v1_bootstrap_default_env_file_cleanup EXIT
+      else
+        rm -f -- "$override"
+      fi
+    else
+      printf 'v1 teardown: could not stage an empty interpolation value; a value the profile env file carries may still be read by Compose\n' >&2
+    fi
+    return 0
+  fi
+  V1_BOOTSTRAP_DIR_EFFECTIVE="$value"
+  if (( V1_BOOTSTRAP_DIR_IS_DEFAULT )); then
+    printf 'v1 teardown: no override is selected; leaving the profile default %q to the compose file and its own ./bootstrap so teardown uses the same decision as a start; nothing was created\n' "$value" >&2
+  else
+    printf 'v1 teardown: skipping IBEX_V1_BOOTSTRAP_DIR validation (a stop must not be blocked by the override); passing %q through unchanged; nothing was created\n' "$value" >&2
+  fi
+  return 0
+}
+
+# v1_bootstrap_bind_source_filter FORMAT SERVICE TARGET reads a rendered Compose
+# configuration on stdin and prints the source of the single mount in SERVICE
+# whose target is TARGET. Anything other than exactly one match fails, so a
+# render this filter does not understand blocks the command instead of being read
+# as agreement.
+v1_bootstrap_bind_source_filter() {
+  local program
+  # The program is passed with -c, not through a stdin heredoc: the rendered
+  # configuration arrives on stdin, and a heredoc would consume it before the
+  # program could read it.
+  program="$(cat <<'PY'
+import json
+import sys
+
+fmt, service, target = sys.argv[1], sys.argv[2], sys.argv[3]
+text = sys.stdin.read()
+
+
+def from_json(document):
+    volumes = document["services"][service]["volumes"]
+    return [mount.get("source") for mount in volumes if mount.get("target") == target]
+
+
+def from_yaml(document):
+    """Read the long form compose config renders, and the short form older providers emit."""
+    matches = []
+    in_service = False
+    item_source = None
+    for line in document.splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if stripped == service + ":" and indent == 2:
+            in_service = True
+            item_source = None
+            continue
+        if in_service and stripped and indent <= 2:
+            in_service = False
+            item_source = None
+        if not in_service:
+            continue
+        if stripped.startswith("- "):
+            item_source = None
+            parts = stripped[2:].strip().strip('"').split(":")
+            for index, part in enumerate(parts):
+                if part == target and index > 0:
+                    matches.append(parts[index - 1])
+            continue
+        key, separator, value = stripped.partition(":")
+        if not separator:
+            continue
+        value = value.strip().strip('"')
+        if key == "source" and value:
+            item_source = value
+        elif key == "target" and value == target and item_source:
+            matches.append(item_source)
+    return matches
+
+
+try:
+    found = from_json(json.loads(text)) if fmt == "json" else from_yaml(text)
+except (KeyError, TypeError, ValueError, AttributeError):
+    found = []
+if len(found) != 1 or not found[0]:
+    sys.stderr.write(
+        f"expected exactly one {fmt} mount with target {target} in service {service}, found {len(found)}\n"
+    )
+    sys.exit(1)
+sys.stdout.write(found[0] + "\n")
+PY
+)"
+  python3 -c "$program" "$@"
+}
+
+# v1_compose_bootstrap_bind_source prints the bind source the selected provider
+# and store render for the bootstrap service's /run/ibex mount, and nothing else.
+# The expanded configuration is piped straight into the filter: `compose config`
+# resolves every interpolated secret, so it must never reach the terminal, a log
+# or a file.
+v1_compose_bootstrap_bind_source() {
+  local rendered
+  if rendered="$(compose "$@" config --format json 2>/dev/null)"; then
+    printf '%s' "$rendered" | v1_bootstrap_bind_source_filter json bootstrap /run/ibex
+    return
+  fi
+  if rendered="$(compose "$@" config 2>/dev/null)"; then
+    printf '%s' "$rendered" | v1_bootstrap_bind_source_filter yaml bootstrap /run/ibex
+    return
+  fi
+  echo 'could not render the v1 profile to read the bootstrap bind source: the provider does not support "compose config" or the profile is not configurable (run make v1-secrets and retry)' >&2
+  return 1
+}
+
+# v1_bootstrap_verify_render blocks up/run unless the provider renders the exact
+# directory this command resolved.
+v1_bootstrap_verify_render() {
+  local expected="${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" rendered
+  if [[ -z "$expected" ]]; then
+    echo 'refusing to start: no bootstrap directory was resolved for this command' >&2
+    return 1
+  fi
+  if ! rendered="$(v1_compose_bootstrap_bind_source "$@")"; then
+    printf 'refusing to start: the bootstrap bind source could not be rendered, so it cannot be proven that Compose would mount %q\n' "$expected" >&2
+    return 1
+  fi
+  if [[ "$rendered" != "$expected" ]]; then
+    printf 'refusing to start: Compose would mount %q at /run/ibex, but the resolved bootstrap directory is %q\n' "$rendered" "$expected" >&2
+    return 1
+  fi
+  return 0
+}
+
+# v1_bootstrap_bind_source_command prints only the rendered bind source, for an
+# operator inspecting what a second consumer would mount. It resolves and creates
+# nothing, so it also works while an override is invalid -- and that is exactly
+# its contract: it does not validate the path, so an absolute override whose
+# directory exists with a foreign owner or a mode other than 0700 is printed
+# here and refused by a start. `v1 bootstrap-dir` is the validating inspection.
+# The only value it refuses is one the provider transport cannot carry unchanged
+# (a newline or carriage return); see v1_bootstrap_use_effective_value.
+v1_bootstrap_bind_source_command() {
+  local -a args=()
+  if [[ ! -f "$V1_ENV" ]]; then
+    echo "missing $V1_ENV; run: make v1-secrets" >&2
+    return 1
+  fi
+  while IFS= read -r arg; do args+=("$arg"); done < <(compose_files v1)
+  # The render must carry the value a start would use, including across a
+  # rootful boundary, but it must not validate the path, create or announce
+  # anything. A value the transport cannot carry unchanged is refused, so the
+  # render can never print a shortened path.
+  v1_bootstrap_use_effective_value || return 1
+  v1_compose_bootstrap_bind_source "${args[@]}"
 }
 
 v1_wait_healthy() {
@@ -232,25 +606,61 @@ PY
 # pass one simple file name (the journey's second-org proof reads org-b.pat from
 # the same private directory) but never a path.
 v1_bootstrap_pat_read() {
-  local name="${1:-bootstrap.pat}" dir path mode
+  # The PAT is written by the one-shot into a host bind mount, so it outlives
+  # the container. Reading the host file avoids `cp` (which streams a tar
+  # archive) and any rootful/rootless container-store mismatch.
+  #
+  # The credential basename is optional and defaults to bootstrap.pat, so every
+  # existing caller and the documented one-time PAT keep working. A name is
+  # accepted only when it is a plain file name in the approved directory: no
+  # separators, no traversal, no absolute path, and nothing that resolves
+  # outside that directory.
+  local dir="${1:-${V1_BOOTSTRAP_DIR_EFFECTIVE:-}}"
+  local name="${2:-bootstrap.pat}"
+  local path mode resolved real_dir
   local -a engine
-  if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
-    echo "refusing PAT file name '$name': pass a simple file name under the bootstrap directory" >&2
+  if [[ -z "$name" || "$name" == "." || "$name" == ".." ]]; then
+    echo "refusing to read a PAT with name '$name': pass a plain file name" >&2
     return 1
   fi
-  dir="$(v1_bootstrap_dir_resolve)" || return 1
+  case "$name" in
+    */* | *\\*)
+      echo "refusing to read PAT '$name': a credential name is a plain file name, not a path" >&2
+      return 1
+      ;;
+  esac
+  if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "refusing to read PAT '$name': only letters, digits, '.', '_' and '-' are allowed" >&2
+    return 1
+  fi
+  if [[ -z "$dir" ]]; then
+    # A read plans only: an absent credential returns the missing-file result
+    # without creating or chmod-ing the directory the reader would look in.
+    if ! dir="$(v1_bootstrap_dir_plan)"; then
+      echo 'cannot read the bootstrap PAT: the bootstrap directory did not resolve' >&2
+      return 1
+    fi
+  fi
   path="$dir/$name"
   if [[ ! -f "$path" ]]; then
     echo "no bootstrap PAT at $path; a first install writes it once during make v1-up" >&2
     return 3
   fi
-  mode="$(stat -c %a "$path")"
+  # A symlink inside the approved directory can point anywhere; the resolved
+  # path must stay the plain file the name promises.
+  real_dir="$(realpath -m -- "$dir")" || return 1
+  resolved="$(realpath -m -- "$path")" || return 1
+  if [[ "$resolved" != "$real_dir/$name" ]]; then
+    echo "refusing to read $path: it resolves outside the bootstrap directory" >&2
+    return 1
+  fi
+  mode="$(stat -c %a -- "$path")"
   if [[ "$mode" != "600" ]]; then
     echo "refusing to read $path: mode $mode, expected 600" >&2
     return 1
   fi
   if [[ -r "$path" ]]; then
-    cat "$path"
+    cat -- "$path"
     return 0
   fi
   # A rootful runtime writes the file as root, so the operator cannot read it
@@ -266,16 +676,21 @@ v1_bootstrap_pat_read() {
 }
 
 v1_bootstrap_pat() {
-  local name="${1:-bootstrap.pat}" pat rc dir
+  local pat rc dir
+  # Reading is plan-only: a missing PAT is reported, never manufactured, so this
+  # command creates and chmods nothing.
+  if ! dir="$(v1_bootstrap_dir_plan)"; then
+    echo 'cannot read the bootstrap PAT: the bootstrap directory did not resolve' >&2
+    return 1
+  fi
   # `! cmd` reports the inverted status, so capture the function's real exit
   # code before testing it. A missing file is exit 3, not a success with no
   # output.
-  pat="$(v1_bootstrap_pat_read "$name")" && rc=0 || rc=$?
+  pat="$(v1_bootstrap_pat_read "$dir")" && rc=0 || rc=$?
   if (( rc != 0 )); then
     return "$rc"
   fi
-  dir="$(v1_bootstrap_dir_resolve)" || return 1
-  echo "bootstrap PAT (store it in your secret manager, then delete ${dir}/${name}):" >&2
+  echo "bootstrap PAT (store it in your secret manager, then delete $dir/bootstrap.pat):" >&2
   printf '%s\n' "$pat"
 }
 
@@ -762,7 +1177,7 @@ v1_smoke() {
     from_up=1
     shift
   fi
-  local attempts="${IBEX_V1_SMOKE_ATTEMPTS:-15}" i rc=3 pat="" org="" agent="" port base
+  local attempts="${IBEX_V1_SMOKE_ATTEMPTS:-15}" i rc=3 pat="" org="" agent="" port base bootstrap_dir
   # Validate the budget before either retry loop runs. With a zero budget
   # `for ((i = 1; i <= 0; i++))` never executes, rc keeps its 3 ("PAT absent")
   # initial value, and the function returned the skip code 4 even when a
@@ -793,7 +1208,8 @@ v1_smoke() {
     if (( from_up )); then
       echo "SKIP: bootstrap PAT absent (the one-time credential was already consumed); authenticated v1 liveness is unproven on this run. Run 'make v1-smoke' with the PAT restored to prove it." >&2
     else
-      echo "SKIP: cannot prove v1 liveness: no readable bootstrap PAT. Restore the one-time PAT under infra/compose/v1-single-node/bootstrap/ (or re-provision it with 'make v1-provision') and re-run 'make v1-smoke'." >&2
+      bootstrap_dir="$(v1_bootstrap_dir_effective_value 2>/dev/null || v1_bootstrap_dir_profile_default)"
+      echo "SKIP: cannot prove v1 liveness: no readable bootstrap PAT. Restore the one-time PAT under $bootstrap_dir/ (or re-provision it with 'make v1-provision') and re-run 'make v1-smoke'." >&2
     fi
     return 4
   fi
@@ -1740,13 +2156,19 @@ v1_ids() {
 # value (the journey hands it to a container on stdin) must be able to capture
 # exactly the credential. Absence (3) and a non-0600 mode (1) are preserved.
 v1_read_pat() {
-  v1_bootstrap_pat_read "$@"
+  # CLI contract: `v1 read-pat [NAME]` reads a named credential from the
+  # approved bootstrap directory. The directory is never a CLI argument, so a
+  # caller cannot point the reader at another tree.
+  v1_bootstrap_pat_read "" "${1:-bootstrap.pat}"
 }
 
 v1_down() {
-  compose_with_mode v1 down "$@" || {
+  # A stop may not refuse: the override is passed through unvalidated so this
+  # targets exactly the project it started. The relaxed mode is selected here, in
+  # code, and cannot be reached from the environment.
+  compose_with_mode v1 --relaxed-bootstrap down "$@" || {
     echo 'v1 down reported a runtime cleanup error; retrying' >&2
-    compose_with_mode v1 down "$@"
+    compose_with_mode v1 --relaxed-bootstrap down "$@"
   }
 }
 
@@ -1876,6 +2298,8 @@ case "${1:-help}" in
       '  v1 bootstrap-binds     Print the rendered /run/ibex bind target+source from the compose config' \
       '  v1-journey             Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
+      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR)' \
+      '  v1 bootstrap-bind-source  Print only the bind source Compose renders for the bootstrap mount' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
       '  db-migrate/down/version/seed  Manage Postgres migrations' \
       '  clickhouse-migrate/down/version  Manage ClickHouse migrations' \
@@ -1961,11 +2385,16 @@ case "${1:-help}" in
       build) compose_with_mode v1 build "$@" ;;
       up) v1_up "$@" ;;
       down) v1_down "$@" ;;
-      stop) compose_with_mode v1 stop "$@" ;;
+      stop)
+        # Same rule as `down`: a stop must never be blocked by an override.
+        compose_with_mode v1 --relaxed-bootstrap stop "$@"
+        ;;
       wait) v1_wait_healthy ;;
       url) v1_url ;;
       secrets) bash "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" ;;
-      bootstrap-pat) v1_bootstrap_pat "$@" ;;
+      bootstrap-pat) v1_bootstrap_pat ;;
+      bootstrap-dir) v1_bootstrap_dir_plan ;;
+      bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
       exec) v1_exec "$@" ;;
@@ -1988,7 +2417,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-binds|migrate|provision|image-plan|network-plan|engine|exec|run|ids|read-pat|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac

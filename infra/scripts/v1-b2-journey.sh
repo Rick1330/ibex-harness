@@ -157,7 +157,13 @@ PROFILE_BOOTSTRAP_DIR="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
 # The journey's private bind directory. It sits under the operator's state
 # directory (inside HOME), which the shared resolver accepts; the project name
 # keeps two journeys from colliding.
-JOURNEY_BOOTSTRAP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ibex/journey-bootstrap/${JOURNEY_PROJECT}"
+# A trailing separator in XDG_STATE_HOME would build "//ibex/..." and the shared
+# resolver rejects that path; strip it here and keep the resolver's own checks.
+journey_state_root="${XDG_STATE_HOME:-$HOME/.local/state}"
+while [[ "$journey_state_root" == */ && "$journey_state_root" != "/" ]]; do
+  journey_state_root="${journey_state_root%/}"
+done
+JOURNEY_BOOTSTRAP_DIR="${journey_state_root}/ibex/journey-bootstrap/${JOURNEY_PROJECT}"
 export IBEX_V1_BOOTSTRAP_DIR="$JOURNEY_BOOTSTRAP_DIR"
 
 # image_exists REF reports whether the selected engine has the image locally.
@@ -807,11 +813,19 @@ finish() {
     fi
     if (( publish_ok == 0 )); then
       rc=1
+      # exit_status was written before this branch lowered rc; rewrite it so the
+      # record cannot report blocked-evidence alongside a successful exit status.
+      artifact_set exit_status "$rc" 2>/dev/null || true
       artifact_set outcome '"blocked-evidence"' 2>/dev/null || true
       artifact_set failure_message "$(json_str "the evidence record could not be written and re-read; private state is preserved at ${TMP_DIR:-<none>}")" 2>/dev/null || true
       finalize_artifact --force 2>/dev/null || true
       published_outcome="$(read_published_outcome 2>/dev/null || true)"
       log "BLOCKED [evidence]: the evidence record could not be written and re-read; private state is preserved at ${TMP_DIR:-<none>}"
+    elif (( teardown_failed == 1 )) && [[ -n "$TMP_DIR" ]]; then
+      # The teardown failure message tells the operator to read the journey log.
+      # Removing the temporary directory here would delete the only copy, so it
+      # is preserved and its private path is named instead.
+      log "teardown diagnostics preserved at ${LOG_FILE}"
     else
       [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"
     fi
@@ -999,7 +1013,9 @@ snapshot_rss() {
   read -r -a id_arr <<<"$ids"
   while IFS='|' read -r svc pid; do
     [[ -n "$svc" ]] || continue
-    [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 0 )) || continue
+    if [[ ! "$pid" =~ ^[0-9]+$ ]] || (( pid <= 0 )); then
+      continue
+    fi
     rel="$(awk -F: '$1=="0"{print $3}' "/proc/$pid/cgroup" 2>/dev/null || true)"
     [[ -n "$rel" ]] || continue
     bytes="$(cat "/sys/fs/cgroup${rel}/memory.current" 2>/dev/null || true)"

@@ -1,0 +1,250 @@
+name: Image Security Refresh
+
+# Debian security revisions reach these images through the build-time
+# `apt-get upgrade` in each runtime stage, not through the pinned base digest
+# (see engineering/quality/base-images.md). That layer's BuildKit cache key is
+# its instruction text plus its parent layers, and neither changes when Debian
+# publishes a new point release, so `cache-from: type=gha,scope=<service>` in
+# docker-publish.yml can replay an upgrade layer whose result predates the fix.
+# The layer is not old in the sense of age — the line has existed since
+# 2026-12-01 (`bd8cb554`) — it is stale relative to the archive.
+#
+# Observed on 2026-12-09, on the pull-request ref for #1387 (branch
+# `test/c2b-prepared-probe`; its only Dockerfile change is a `COPY` at
+# `runtime 9/9`, downstream of the upgrade at `runtime 3/9`, which is why that
+# layer stayed `CACHED`): the seven `scan-image-*` jobs each reported
+# `Total: 10 (HIGH: 10, CRITICAL: 0)` from CVE-2026-53613 (`bsdutils`,
+# `libblkid1`, `libmount1`, `libsmartcols1`, `libuuid1`, `mount`, `util-linux`,
+# `util-linux-extra`) and CVE-2026-136270 (`libc6`, `libc-bin`). The same commit
+# rebuilt cold resolves both from the archive the image already trusts and scans
+# clean.
+#
+# What this workflow does. It re-executes the `runtime` stage of each affected
+# image (`no-cache-filters: runtime`) for BOTH published architectures, scans
+# each architecture separately, and writes the result back to the
+# `scope=<service>` cache entries that docker-publish.yml reads **on the default
+# branch** — a scheduled run always executes there, and a `workflow_dispatch`
+# writes whichever ref it is dispatched on. The GitHub Actions cache is
+# ref-scoped for writes: a pull-request build has its own namespace, and this
+# workflow neither invalidates nor rewrites it. A green run here therefore says
+# nothing about a red check on some other ref, and nothing about an image
+# already published to GHCR — see "It does not publish". Clearing a specific
+# PR's stale cache is a separate act (rerun that ref cold).
+#
+# What it does not do. It is not the only way the layer ever re-runs: any change
+# to an earlier stage invalidates it naturally, which is why some builds are
+# fresh and others are not. It is a floor under the default branch, not a
+# guarantee for every ref.
+#
+# Architecture coverage. docker-publish.yml builds and publishes
+# `linux/amd64,linux/arm64`, but its blocking `scan-image-*` jobs scan only the
+# amd64 archive, so arm64 would otherwise be refreshed by nothing and scanned by
+# nothing. Both platforms are therefore built and scanned here, per service.
+#
+# Cache-race avoidance. Each matrix entry owns exactly one cache scope
+# (`scope=<service>`) and its two platform builds run sequentially inside that
+# job, so no scope is written by two steps of this workflow at once. Against
+# docker-publish.yml, which writes the same scopes for the same ref, this
+# workflow shares one concurrency group (`image-cache-write-<ref>`) with
+# `queue: max`. The two are therefore serialised: a publish that started before
+# a refresh cannot export its stale runtime layer after it, which a shared
+# group alone would not fix. `queue: max` queues up to 100 pending runs in FIFO
+# order, so a single overlapping run is not replaced by a newer one; it is not an
+# unbounded durable queue. Once the group already holds 100 pending runs, GitHub
+# cancels any further run and it is not preserved, so an operator must watch the
+# workflow outcomes and re-run a refresh or publish that was cancelled that way.
+# The lock also costs throughput: on a given ref a publish waits for a running
+# refresh (bounded by this job's `timeout-minutes`) and a refresh waits for a
+# running publish.
+# Pull-request refs have their own group and their own cache namespace, so they
+# are not serialised against `main`.
+#
+# Cache retention. The second platform export replaces the shared index written
+# by the first (the GHA exporter writes the index from one build's cache chain
+# and overwrites the same key), so only the last build's platform stays warm.
+# amd64 is therefore built last: it is the platform docker-publish.yml's blocking
+# scan consumes, so its cache is the one worth keeping warm. Two consequences are
+# accepted rather than solved: arm64 rebuilds from the archive on the next
+# publish build (slower, never stale), and the amd64 leg here starts from an
+# index that now holds only arm64 chains, so it will rebuild its own earlier
+# stages before re-running `runtime`. The job is bounded by `timeout-minutes`
+# and the scan result is unaffected.
+#
+# It does not publish. Pushing a refreshed image is still the normal publish
+# path: the next push to `main` that matches docker-publish.yml's path filters,
+# or `gh workflow run docker-publish.yml -f image_tag=latest`. Whether a refresh
+# should publish on its own is a release policy decision and is not taken here.
+#
+# Scope: the seven Debian service images docker-publish.yml scans. auth, proxy
+# and relay are Alpine and patch through `apk upgrade`; the postgres image
+# (infra/compose/v1-single-node/postgres) ships the same packages with no scan
+# gate at all and is a separate follow-up gap.
+
+env:
+  # Primary GHCR DB + mirror fallback, matching docker-publish.yml.
+  TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2
+
+on:
+  schedule:
+    # Weekly, Monday 05:30 UTC. Debian publishes point releases on its own
+    # cadence; a week bounds the window in which a rebuilt image can ship a
+    # superseded package revision.
+    - cron: '30 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  # Shared with docker-publish.yml so the two never write the same per-service
+  # cache scope for one ref at the same time. `queue: max` queues up to 100
+  # pending runs in FIFO order instead of replacing the pending one; beyond that
+  # GitHub cancels the additional run, so a run can be lost and must be re-run.
+  # See the header for the throughput cost and the 100-run limit.
+  group: image-cache-write-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  refresh-image:
+    name: refresh-${{ matrix.service }}
+    runs-on: ubuntu-latest
+    # Two platform builds per service, the arm64 leg under QEMU. The first cold
+    # arm64 `console` build is the expensive one and is not benchmarked; the
+    # ceiling matches what the publish path already tolerates rather than a
+    # measured duration.
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    strategy:
+      # Every image is its own evidence: a failure in one must not cancel the
+      # other six, and one image's result is never read across to another.
+      fail-fast: false
+      matrix:
+        service:
+          - api
+          - console
+          - context
+          - embedder
+          - mcp-memory
+          - memory
+          - worker
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: linux/arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # arm64 is built FIRST and amd64 LAST. Both exports share one cache scope
+      # and the second replaces the first's index, so the last export is the one
+      # that stays warm. amd64 is the platform docker-publish.yml's blocking scan
+      # reads, so it gets that slot. The two builds are serial by construction.
+      - name: Rebuild ${{ matrix.service }} runtime stage for linux/arm64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: services/${{ matrix.service }}/Dockerfile
+          platforms: linux/arm64
+          push: false
+          tags: refresh-${{ matrix.service }}:arm64
+          outputs: type=docker,dest=/tmp/${{ matrix.service }}-arm64.tar
+          # The point of this workflow: build `runtime` fresh so the
+          # `apt-get upgrade` in it resolves against today's archive. Earlier
+          # stages (uv, stubs, deps, build) keep their cache.
+          no-cache-filters: runtime
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Rebuild ${{ matrix.service }} runtime stage for linux/amd64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: services/${{ matrix.service }}/Dockerfile
+          platforms: linux/amd64
+          push: false
+          tags: refresh-${{ matrix.service }}:amd64
+          outputs: type=docker,dest=/tmp/${{ matrix.service }}-amd64.tar
+          no-cache-filters: runtime
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - uses: ./.github/actions/setup-trivy
+        with:
+          version: v0.70.0
+
+      - name: Record ${{ matrix.service }} Debian package inventory
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            echo "--- ${arch} ---"
+            docker load -i "/tmp/${{ matrix.service }}-${arch}.tar"
+            # Assert which architecture this archive actually is. Printing it is
+            # not enough: a platform regression in the build step above would
+            # otherwise be recorded as evidence instead of failing the job.
+            got_os=$(docker image inspect "refresh-${{ matrix.service }}:${arch}" --format '{{.Os}}')
+            got_arch=$(docker image inspect "refresh-${{ matrix.service }}:${arch}" --format '{{.Architecture}}')
+            echo "os=${got_os} arch=${got_arch}"
+            if [ "${got_os}" != "linux" ] || [ "${got_arch}" != "${arch}" ]; then
+              echo "expected linux/${arch}, got ${got_os}/${got_arch}" >&2
+              exit 1
+            fi
+            # The package query is only trustworthy if the image can run; on a
+            # runner without binfmt that is not possible for arm64, so the
+            # query is best-effort and the Trivy scan below remains the gate.
+            if docker run --rm --platform "linux/${arch}" \
+                 --entrypoint /bin/sh "refresh-${{ matrix.service }}:${arch}" -c '
+                   cat /etc/debian_version
+                   dpkg-query -W libc6 libc-bin bsdutils libmount1 util-linux
+                   if command -v node >/dev/null 2>&1; then node --version; fi
+                 '; then
+              :
+            else
+              echo "inventory unavailable for ${arch} (emulation or entrypoint); scan below is authoritative" >&2
+            fi
+          done
+
+      - name: Scan ${{ matrix.service }} (amd64 and arm64) with Trivy
+        env:
+          service: ${{ matrix.service }}
+        run: |
+          set +e
+          status=0
+          for arch in amd64 arm64; do
+            echo "--- ${arch} ---"
+            trivy image --input "/tmp/${service}-${arch}.tar" \
+              --severity CRITICAL,HIGH \
+              --ignore-unfixed \
+              --format table \
+              --exit-code 1 2>&1 | tee "/tmp/trivy-${service}-${arch}.log"
+            rc=${PIPESTATUS[0]}
+            if [ "${rc}" -ne 0 ]; then
+              # Distinguish "findings" from "the scanner could not run". A DB
+              # download failure must never be reported as a clean image.
+              if ! grep -qE '^Total: ' "/tmp/trivy-${service}-${arch}.log"; then
+                echo "Trivy produced no findings table for ${arch}; treating as a scanner failure, not a result" >&2
+              fi
+              status=1
+            fi
+          done
+          set -e
+          exit "${status}"
+
+      - name: Upload ${{ matrix.service }} scan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-security-refresh-${{ matrix.service }}
+          path: /tmp/trivy-${{ matrix.service }}-*.log
+          retention-days: 14
+          if-no-files-found: warn
