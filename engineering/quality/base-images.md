@@ -92,12 +92,21 @@ replaces the first's cache index, so amd64 is built last and stays warm while ar
 the archive on the next publish. The refresh and `docker-publish.yml` share one concurrency group
 per ref (`image-cache-write-<ref>`) with `queue: max`, so the two cannot export to the same cache
 scope at the same time: a publish that began before a refresh cannot write its stale runtime layer
-after it. Nothing is cancelled — up to 100 pending runs wait in FIFO order instead of replacing the
-pending one — but the lock does serialise them, so on `main` a publish waits for a running refresh
-(bounded by its `timeout-minutes: 300`) and a refresh waits for a running publish. And a
+after it. `queue: max` queues up to 100 pending runs in FIFO order instead of replacing the pending
+one, but it is not an unbounded durable queue: once the group holds 100 pending runs, GitHub cancels
+any further run and it is not preserved, so a refresh or publish lost that way has to be re-run by
+hand. The lock also serialises them, so on `main` a publish waits for a running refresh (bounded by
+its `timeout-minutes: 300`) and a refresh waits for a running publish. And a
 **pull-request ref has its own cache namespace**, which this workflow
 neither invalidates nor rewrites: clearing a specific PR's stale cache is a separate act on that
 ref, not something a default-branch refresh achieves.
+
+Both queue facts are from GitHub's own references: the
+[concurrency guide](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+states that `queue: max` allows up to 100 pending runs and that "when the queue is full, any
+additional jobs or workflow runs are canceled", and the
+[Actions limits](https://docs.github.com/en/actions/reference/limits) caps the concurrency group
+queue at 100 workflow runs.
 
 Normal PR and publish builds keep full cache reuse for the platform the refresh leaves warm
 (amd64); the other leg rebuilds from the archive on the next publish after a refresh. The run
