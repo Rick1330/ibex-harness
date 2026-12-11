@@ -48,4 +48,37 @@ out="$(bash -c "$meta_src"$'\n''parse_http_meta T "204||42"; printf "%s|%s|%s" "
 [[ "$out" == "204||42" ]] || fail "the journey function collapsed an empty content type: '$out'"
 pass "the journey's parse_http_meta runs the module and keeps the empty field"
 
+
+# --- #30/#19/#31 call-site wiring -------------------------------------------
+# The behaviour tests exercise the functions; these checks stop a call site
+# from being reverted to the unguarded path between them.
+for svc in 'run --rm migrate' 'run --rm --no-deps provision' 'run --rm --no-deps bootstrap'; do
+  grep -qF "journey_one_shot $svc" "$JOURNEY" ||
+    fail "a one-shot bypasses journey_one_shot: $svc"
+done
+pass "all three chunk-A one-shots go through journey_one_shot"
+
+if grep -qE '^[[:space:]]*run_v1 +run +--rm' "$JOURNEY"; then
+  fail "a one-shot calls run_v1 directly, bypassing the identity guard"
+fi
+pass "no chunk-A one-shot calls run_v1 directly"
+
+own_line="$(grep -n '^journey_bootstrap_own$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+probe_line="$(grep -n '^journey_probe_ownership$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+started_line="$(grep -n 'STARTED_BY_US=1' "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ -n "$own_line" && -n "$probe_line" && -n "$started_line" && "$own_line" -lt "$started_line" && "$probe_line" -lt "$started_line" ]] ||
+  fail "bootstrap ownership or the existing-project probe can run after startup"
+pass "bootstrap ownership and the stopped-container probe run before startup"
+
+guard_line="$(grep -nF 'journey_assert_network_identity "$NETWORK_NAME" "$JOURNEY_PROJECT"' "$JOURNEY" | tail -n1 | cut -d: -f1)"
+orgb_line="$(grep -nF 'dev_tool v1 run --rm --no-deps' "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ -n "$guard_line" && -n "$orgb_line" && "$guard_line" -lt "$orgb_line" ]] ||
+  fail "the late second-org bootstrap has no network/identity guard before it"
+pass "the late second-org bootstrap is guarded before it runs"
+
+if grep -q 'env_val POSTGRES_USER' "$JOURNEY" || grep -q 'psql -U' "$JOURNEY"; then
+  fail "the journey still reads PG settings from .env or invokes psql directly"
+fi
+pass "the journey has no direct .env PG settings or psql calls"
+
 echo "journey wiring tests: PASS ($PASSED cases)"

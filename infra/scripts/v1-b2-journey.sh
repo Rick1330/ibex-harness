@@ -345,6 +345,7 @@ PY
 STATE_FILE=""
 ARTIFACT_FINALIZED=0
 OUT_DIR=""
+SECRET_ENV_FILE=""
 LOG_FILE=""
 PASS_LINES=()
 
@@ -785,6 +786,7 @@ finish() {
   local rc=$? teardown_failed=0 publish_ok=0 published_outcome=""
   set +e
   trap - EXIT
+  journey_discard_secrets
   if [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]]; then
     if [[ "${STARTED_BY_US:-0}" == 1 ]]; then
       artifact_set teardown.performed true
@@ -1672,6 +1674,174 @@ print(json.dumps({
 }
 
 # ---------------------------------------------------------------------------
+# Preflight decisions (testable through V1_B2_JOURNEY_LIB_ONLY)
+# ---------------------------------------------------------------------------
+
+# journey_secret_env_file PATH KEY VALUE [KEY VALUE ...] writes one private env
+# file for values that must cross a `sudo -n` boundary. The file is created and
+# kept 0600; the caller removes it. Values never appear in argv.
+journey_secret_env_file() {
+  local path="$1" key value
+  shift
+  ( umask 077; : >"$path" ) || return 1
+  chmod 0600 -- "$path" || return 1
+  while (( $# >= 2 )); do
+    key="$1"; value="$2"; shift 2
+    printf '%s=%s\n' "$key" "$value" >>"$path" || return 1
+  done
+  return 0
+}
+
+# journey_discard_secrets removes the private env file on every exit path and
+# unsets the variable that would make dev-tool read it again.
+journey_discard_secrets() {
+  if [[ -n "${SECRET_ENV_FILE:-}" ]]; then
+    rm -f -- "$SECRET_ENV_FILE" 2>/dev/null || true
+  fi
+  SECRET_ENV_FILE=""
+  unset IBEX_COMPOSE_EXTRA_ENV_FILE
+}
+
+# journey_network_rows NETWORK prints "container|project" for every container
+# attached to NETWORK. A failed engine call is returned, never read as empty.
+journey_network_rows() {
+  "${ENGINE[@]}" ps --filter "network=$1" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}'
+}
+
+# journey_network_projects reads rows and prints each distinct project label,
+# naming an unlabelled container `<no-compose-project>`.
+journey_network_projects() {
+  local container project
+  while IFS='|' read -r container project; do
+    [[ -n "$container" ]] || continue
+    printf '%s\n' "${project:-<no-compose-project>}"
+  done | awk 'NF' | awk '!seen[$0]++'
+}
+
+# journey_foreign_network_projects OWN reads rows and prints every project that
+# is not OWN.
+journey_foreign_network_projects() {
+  local own="$1"
+  journey_network_projects | awk -v own="$own" '$0 != own'
+}
+
+# journey_postgres_ip CID NETWORK prints CID's address on NETWORK, falling back
+# to its first address when the rendered network key differs.
+journey_postgres_ip() {
+  local cid="$1" network="$2" ip
+  ip="$("${ENGINE[@]}" inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{if $net.IPAddress}}{{$name}}={{$net.IPAddress}}{{"\n"}}{{end}}{{end}}' "$cid" 2>/dev/null \
+    | awk -F= -v n="$network" -v k="internal" '$1 == n || $1 == k {print $2; exit}')"
+  if [[ -z "$ip" ]]; then
+    ip="$("${ENGINE[@]}" inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{if $net.IPAddress}}{{$net.IPAddress}}{{"\n"}}{{end}}{{end}}' "$cid" 2>/dev/null | head -n1)"
+  fi
+  printf '%s\n' "$ip"
+}
+
+# journey_postgres_resolved prints the addresses `postgres` resolves to from the
+# journey's own postgres container. More than one address is a possible alias
+# collision; the caller compares all of them with the container's own address.
+journey_postgres_resolved() {
+  dev_tool v1 exec postgres sh -c 'getent ahostsv4 postgres 2>/dev/null || getent hosts postgres 2>/dev/null' 2>/dev/null \
+    | awk '{print $1}' | awk 'NF' | sort -u
+}
+
+# journey_assert_postgres_identity NETWORK proves the hostname `postgres`
+# resolves only to this journey's own postgres container.
+journey_assert_postgres_identity() {
+  local network="$1" cid ip resolved bad
+  cid="$(dev_tool v1 ps -q postgres 2>/dev/null | head -n1 || true)"
+  if [[ -z "$cid" ]]; then
+    fail "db-identity" "the journey's postgres container is not running; cannot prove the database hostname identity"
+  fi
+  ip="$(journey_postgres_ip "$cid" "$network")"
+  if [[ -z "$ip" ]]; then
+    fail "db-identity" "cannot read the journey's postgres container address on network ${network}"
+  fi
+  resolved="$(journey_postgres_resolved)"
+  if [[ -z "$resolved" ]]; then
+    fail "db-identity" "the postgres container could not resolve 'postgres'; the database hostname identity is unproven"
+  fi
+  bad="$(printf '%s\n' "$resolved" | grep -vxF "$ip" || true)"
+  if [[ -n "$bad" ]]; then
+    fail "db-identity" "postgres resolves to $(printf '%s' "$bad" | tr '\n' ' '); the journey's postgres is ${ip}. A mis-resolved hostname could reach another project's database."
+  fi
+}
+
+# journey_assert_network_identity NETWORK PROJECT is the pre-one-shot guard: no
+# other project may be attached to the fixed network, and `postgres` must
+# resolve to this journey's container before migrate/provision/bootstrap run.
+journey_assert_network_identity() {
+  local network="$1" project="$2" rows foreign
+  rows="$(journey_network_rows "$network")" || block_probe "ps-network" "the network attachment probe failed; its output is inconclusive, not empty. See the journey log."
+  foreign="$(printf '%s\n' "$rows" | journey_foreign_network_projects "$project")"
+  if [[ -n "$foreign" ]]; then
+    block_precondition "network-isolation" "profile network '${network}' has containers from project(s): $(printf '%s' "$foreign" | tr '\n' ' '). The compose file pins a fixed network name, so 'postgres' could resolve to another project's database. Stop those stacks (or use a compose file that scopes the network name) and rerun; this journey's project is '${project}'."
+  fi
+  journey_assert_postgres_identity "$network"
+}
+
+# journey_one_shot runs a one-shot service only after proving the network and
+# the postgres identity are still this journey's. The check is inside the same
+# function as the run, so a caller cannot run the one-shot without it.
+journey_one_shot() {
+  journey_assert_network_identity "$NETWORK_NAME" "$JOURNEY_PROJECT" || return $?
+  run_v1 "$@"
+}
+
+# journey_probe_ownership refuses a project that already has any container,
+# running or stopped. `ps -q` alone lists only running containers, so a stopped
+# objectstore looked like a fresh project and was later removed by `down`.
+journey_probe_ownership() {
+  v1_probe PRE_PS_IDS ps dev_tool v1 ps --all -q
+  PRE_EXISTING=0
+  if [[ -n "$PRE_PS_IDS" ]]; then
+    PRE_EXISTING=1
+    block_precondition "project-running" "project '${JOURNEY_PROJECT}' already has containers (running or stopped); this journey will not observe, adopt or stop a stack it did not start. Use a fresh IBEX_JOURNEY_PROJECT, or remove that stack yourself first."
+  fi
+}
+
+# journey_bootstrap_plan validates the private bind directory through the
+# shared read-only resolver. It creates nothing, so the caller can prove the
+# rendered bind first.
+journey_bootstrap_plan() {
+  v1_probe JOURNEY_RESOLVED_DIR bootstrap-dir dev_tool v1 bootstrap-dir
+  if [[ "$JOURNEY_RESOLVED_DIR" != "$JOURNEY_BOOTSTRAP_DIR" ]]; then
+    block_probe "bootstrap-dir" "dev-tool resolved the bootstrap bind to '${JOURNEY_RESOLVED_DIR}', not the journey's private '${JOURNEY_BOOTSTRAP_DIR}'"
+  fi
+}
+
+# journey_bootstrap_own creates/tightens the planned leaf through the deliberate
+# materialiser, refuses a stale unowned PAT, and only then writes the owner
+# marker. Keeping the create and the owner write in one function means a caller
+# cannot claim the directory without materialising it. The journey owns its own
+# state root: it creates the `journey-bootstrap` parent at 0700 when absent,
+# while the shared library still refuses a missing parent for an operator
+# override (that is the override path's contract).
+journey_bootstrap_own() {
+  local parent cred
+  parent="$(dirname -- "$JOURNEY_BOOTSTRAP_DIR")"
+  if [[ ! -d "$parent" ]]; then
+    mkdir -p -- "$parent" 2>/dev/null || block_probe "bootstrap-dir" "cannot create the journey bootstrap parent ${parent}"
+    chmod 0700 -- "$parent" 2>/dev/null || block_probe "bootstrap-dir" "cannot restrict ${parent} to 0700"
+  fi
+  v1_probe JOURNEY_CREATED_DIR bootstrap-dir-create dev_tool v1 bootstrap-dir-create
+  if [[ "$JOURNEY_CREATED_DIR" != "$JOURNEY_BOOTSTRAP_DIR" ]]; then
+    block_probe "bootstrap-dir-create" "dev-tool created the bootstrap bind at '${JOURNEY_CREATED_DIR}', not the journey's private '${JOURNEY_BOOTSTRAP_DIR}'"
+  fi
+  # Both credential destinations are checked before the marker is written: the
+  # second-org bootstrap replaces org-b.pat by rename, so an unowned org-b.pat is
+  # as dangerous as an unowned bootstrap.pat.
+  for cred in bootstrap.pat org-b.pat; do
+    [[ -f "$JOURNEY_BOOTSTRAP_DIR/$cred" ]] || continue
+    if [[ ! -f "$JOURNEY_BOOTSTRAP_DIR/owner" || "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner" 2>/dev/null)" != "$JOURNEY_PROJECT" ]]; then
+      block_precondition "bootstrap-pat-owner" "refusing to write ${JOURNEY_BOOTSTRAP_DIR}/${cred}: it exists but is not owned by project '${JOURNEY_PROJECT}' (owner marker missing or different). Use a fresh IBEX_JOURNEY_PROJECT or remove the stale file after verifying it is not a live credential."
+    fi
+  done
+  printf '%s\n' "$JOURNEY_PROJECT" >"$JOURNEY_BOOTSTRAP_DIR/owner"
+  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
+}
+
+# ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
 # Test hook: source the script for its functions without running the journey.
@@ -1803,19 +1973,9 @@ v1_probe NETWORK_LS network-ls "${ENGINE[@]}" network ls --format '{{.Name}}'
 if printf '%s\n' "$NETWORK_LS" | grep -qxF -- "$NETWORK_NAME"; then
   NETWORK_PRE_EXISTING=1
   v1_probe NETWORK_INSPECT network-inspect "${ENGINE[@]}" network inspect "$NETWORK_NAME"
-  v1_probe NETWORK_ROWS ps-network "${ENGINE[@]}" ps --filter "network=$NETWORK_NAME" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}'
-  while IFS='|' read -r network_container network_project; do
-    [[ -n "$network_container" ]] || continue
-    network_project="${network_project:-<no-compose-project>}"
-    NETWORK_ATTACHED_PROJECTS+=("$network_project")
-    [[ "$network_project" == "$JOURNEY_PROJECT" ]] || NETWORK_OTHER_PROJECTS+=("$network_project")
-  done <<<"$NETWORK_ROWS"
-  if (( ${#NETWORK_ATTACHED_PROJECTS[@]} )); then
-    mapfile -t NETWORK_ATTACHED_PROJECTS < <(printf '%s\n' "${NETWORK_ATTACHED_PROJECTS[@]}" | awk '!seen[$0]++')
-  fi
-  if (( ${#NETWORK_OTHER_PROJECTS[@]} )); then
-    mapfile -t NETWORK_OTHER_PROJECTS < <(printf '%s\n' "${NETWORK_OTHER_PROJECTS[@]}" | awk '!seen[$0]++')
-  fi
+  v1_probe NETWORK_ROWS ps-network journey_network_rows "$NETWORK_NAME"
+  mapfile -t NETWORK_ATTACHED_PROJECTS < <(printf '%s\n' "$NETWORK_ROWS" | journey_network_projects)
+  mapfile -t NETWORK_OTHER_PROJECTS < <(printf '%s\n' "$NETWORK_ROWS" | journey_foreign_network_projects "$JOURNEY_PROJECT")
 fi
 NETWORK_ATTACHED_JSON="$(printf '%s\n' "${NETWORK_ATTACHED_PROJECTS[@]}" | awk 'NF' | python3 -c 'import json, sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()]))')"
 NETWORK_OTHER_JSON="$(printf '%s\n' "${NETWORK_OTHER_PROJECTS[@]}" | awk 'NF' | python3 -c 'import json, sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()]))')"
@@ -1850,16 +2010,13 @@ if printf '%s\n' "$VOLUME_LS" | grep -qxF -- "$PG_VOLUME"; then
   fi
 fi
 
-# The journey exports its own private bootstrap bind directory. The shared
-# resolver (dev-tool v1 bootstrap-dir) creates it at 0700, and the Compose file
-# mounts it at /run/ibex, so the bootstrap one-shot writes its PAT there and
-# never into the profile's bootstrap directory. Prove the resolver and every
-# rendered /run/ibex bind agree with the exported directory before anything
-# starts; a mismatch is a blocked probe, not a warning.
-v1_probe JOURNEY_RESOLVED_DIR bootstrap-dir dev_tool v1 bootstrap-dir
-if [[ "$JOURNEY_RESOLVED_DIR" != "$JOURNEY_BOOTSTRAP_DIR" ]]; then
-  block_probe "bootstrap-dir" "dev-tool resolved the bootstrap bind to '${JOURNEY_RESOLVED_DIR}', not the journey's private '${JOURNEY_BOOTSTRAP_DIR}'"
-fi
+# The journey exports its own private bootstrap bind directory. It is planned
+# through the read-only resolver, proven against every rendered /run/ibex bind,
+# and only then created/tightened at 0700 through the deliberate materialiser
+# before the owner marker is written; the Compose file mounts it at /run/ibex,
+# so the bootstrap one-shot writes its PAT there and never into the profile's
+# bootstrap directory. A mismatch is a blocked probe, not a warning.
+journey_bootstrap_plan
 v1_probe BOOTSTRAP_BINDS bootstrap-binds dev_tool v1 bootstrap-binds
 if [[ -z "${BOOTSTRAP_BINDS//[[:space:]]/}" ]]; then
   block_probe "bootstrap-binds" "the rendered compose config has no /run/ibex bind; the bootstrap PAT would not reach the container"
@@ -1875,21 +2032,7 @@ while IFS=$'\t' read -r bind_target bind_source; do
       ;;
   esac
 done <<<"$BOOTSTRAP_BINDS"
-
-# Refuse a bootstrap.pat this project does not own before anything starts, and
-# mark the directory as this project's. The PAT itself is written by the
-# bootstrap one-shot in chunk A.
-# Both credential destinations are checked: the second-org bootstrap replaces
-# org-b.pat by rename, so an unowned org-b.pat is as dangerous as an unowned
-# bootstrap.pat.
-for cred in bootstrap.pat org-b.pat; do
-  [[ -f "$JOURNEY_BOOTSTRAP_DIR/$cred" ]] || continue
-  if [[ ! -f "$JOURNEY_BOOTSTRAP_DIR/owner" || "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner" 2>/dev/null)" != "$JOURNEY_PROJECT" ]]; then
-    block_precondition "bootstrap-pat-owner" "refusing to write ${JOURNEY_BOOTSTRAP_DIR}/${cred}: it exists but is not owned by project '${JOURNEY_PROJECT}' (owner marker missing or different). Use a fresh IBEX_JOURNEY_PROJECT or remove the stale file after verifying it is not a live credential."
-  fi
-done
-printf '%s\n' "$JOURNEY_PROJECT" >"$JOURNEY_BOOTSTRAP_DIR/owner"
-chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
+journey_bootstrap_own
 BOOTSTRAP_PAT_PRESENT=false
 if [[ -s "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
   BOOTSTRAP_PAT_PRESENT=true
@@ -1902,8 +2045,6 @@ print(json.dumps({"dir": sys.argv[1], "pat_present": sys.argv[2] == "true"}))
 EDGE_PORT="$(env_val IBEX_EDGE_PORT 443)"
 EDGE_PORT="${IBEX_EDGE_PORT:-$EDGE_PORT}"
 BASE="https://localhost:${EDGE_PORT}"
-PG_USER="$(env_val POSTGRES_USER ibex)"
-PG_DB="$(env_val POSTGRES_DB ibex)"
 
 # Serialise the whole journey for one project before anything inspects it. The
 # lock is held by the open descriptor until this process exits, so it covers the
@@ -1914,16 +2055,12 @@ journey_lock_acquire "$journey_state_root" "$JOURNEY_PROJECT" \
   || fail "journey-lock" "another v1-journey run holds the lock for project ${JOURNEY_PROJECT}; refusing to touch the stack"
 log "journey lock held at ${JOURNEY_LOCK_PATH}"
 
-v1_probe PRE_PS_IDS ps dev_tool v1 ps -q
-PRE_EXISTING=0
-if [[ -n "$PRE_PS_IDS" ]]; then
-  PRE_EXISTING=1
-  # A running project would skip every startup gate below, including the
-  # --through chunk-A exit, and could then be reported PASS without this run
-  # owning what it observed. Refuse it without touching it. A preserved volume
-  # with no running stack is unaffected: `ps -q` lists containers only.
-  block_precondition "project-running" "project '${JOURNEY_PROJECT}' already has running containers; this journey will not observe or stop a stack it did not start. Use a fresh IBEX_JOURNEY_PROJECT, or stop that stack yourself first."
-fi
+# A project with any container would skip every startup gate below, including
+# the --through chunk-A exit, and could then be reported PASS without this run
+# owning what it observed. A stopped container is still a stack this run did not
+# create and `down` would remove it, so the probe includes stopped containers.
+# A preserved volume with no containers is unaffected.
+journey_probe_ownership
 artifact_set project "$(python3 -c 'import json,sys; print(json.dumps({"pre_existing": sys.argv[1]=="1"}))' "$PRE_EXISTING")"
 artifact_set teardown "$(python3 -c 'import json,sys; print(json.dumps({"started_by_run": sys.argv[1] == "0", "performed": False, "preserved_volumes": True}))' "$PRE_EXISTING")"
 
@@ -1956,17 +2093,22 @@ if (( PRE_EXISTING == 0 )); then
   wait_healthy postgres 180
   wait_healthy redis 120
   wait_healthy objectstore 180
-  if ! run_v1 run --rm migrate; then
+  # A foreign project can attach to the fixed network after the pre-start check
+  # and before these one-shots. Revalidate the network and the postgres identity
+  # immediately before each service that can write data, so a migration or
+  # bootstrap cannot reach another project's database before the mismatch is
+  # detected.
+  if ! journey_one_shot run --rm migrate; then
     fail "chunk-A" "migrate one-shot failed"
   fi
-  if ! run_v1 run --rm --no-deps provision; then
+  if ! journey_one_shot run --rm --no-deps provision; then
     fail "chunk-A" "provision one-shot failed"
   fi
   # The compose file's bootstrap service writes /run/ibex/bootstrap.pat. The
   # bind source is the journey's private directory (proven in preflight), so the
   # PAT lands there and never in the profile's bootstrap directory. No filename
   # override is passed: the compose file's own path is the only one used.
-  if ! run_v1 run --rm --no-deps bootstrap; then
+  if ! journey_one_shot run --rm --no-deps bootstrap; then
     fail "chunk-A" "bootstrap one-shot failed"
   fi
   if [[ ! -s "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
@@ -2080,11 +2222,7 @@ PG_CID="$(dev_tool v1 ps -q postgres 2>/dev/null | head -n1 || true)"
 if [[ -z "$PG_CID" ]]; then
   fail "db-identity" "the journey's postgres container is not running; cannot prove the database hostname identity"
 fi
-PG_IP="$("${ENGINE[@]}" inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{if $net.IPAddress}}{{$name}}={{$net.IPAddress}}{{"\n"}}{{end}}{{end}}' "$PG_CID" 2>/dev/null \
-  | awk -F= -v n="$NETWORK_NAME" -v k="internal" '$1 == n || $1 == k {print $2; exit}')"
-if [[ -z "$PG_IP" ]]; then
-  PG_IP="$("${ENGINE[@]}" inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{if $net.IPAddress}}{{$net.IPAddress}}{{"\n"}}{{end}}{{end}}' "$PG_CID" 2>/dev/null | head -n1)"
-fi
+PG_IP="$(journey_postgres_ip "$PG_CID" "$NETWORK_NAME")"
 if [[ -z "$PG_IP" ]]; then
   fail "db-identity" "cannot read the journey's postgres container address on network ${NETWORK_NAME}"
 fi
@@ -2162,7 +2300,7 @@ AGENT_ID="$(printf '%s' "$IDS_JSON" | python3 -c 'import json,sys; print(json.lo
 if [[ -z "$ORG_ID" || -z "$AGENT_ID" ]]; then
   fail "ids" "cannot resolve the bootstrap org/agent ids from the profile database"
 fi
-v1_probe ORG_COUNT org-count dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+v1_probe ORG_COUNT org-count dev_tool v1 pg-exec \
   "SELECT count(*) FROM ibex_core.organizations WHERE deleted_at IS NULL"
 if [[ ! "$ORG_COUNT" =~ ^[0-9]+$ ]]; then
   block_probe "org-count" "the organization count query returned '${ORG_COUNT}', not a non-negative integer; the tenant inventory cannot be stated"
@@ -2407,7 +2545,7 @@ SKIP_RUN_FOUND=false
 SKIP_CANDIDATES=0
 SKIP_RUN_COUNT=0
 for (( second = 0; second < EVIDENCE_POLL_SECONDS; second++ )); do
-  v1_probe SKIP_COUNTS skip-evidence dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -At -F '|' -c \
+  v1_probe SKIP_COUNTS skip-evidence dev_tool v1 pg-exec-rows '|' \
     "SELECT (SELECT count(*) FROM ibex_core.evidence_runs WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}'), (SELECT count(*) FROM ibex_core.evidence_score_candidates WHERE org_id='${ORG_ID}'::uuid AND request_id='${SKIP_REQID}')"
   IFS='|' read -r SKIP_RUN_COUNT SKIP_CANDIDATES <<<"$SKIP_COUNTS"
   if [[ ! "$SKIP_RUN_COUNT" =~ ^[0-9]+$ || ! "$SKIP_CANDIDATES" =~ ^[0-9]+$ ]]; then
@@ -2448,7 +2586,7 @@ WHERE c.org_id = '${ORG_ID}'::uuid
 ORDER BY c.created_at DESC
 LIMIT 1"
 for (( second = 0; second < EVIDENCE_POLL_SECONDS; second++ )); do
-  v1_probe EVIDENCE_LINE evidence-query dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -At -F '|' -c "$EVIDENCE_SQL"
+  v1_probe EVIDENCE_LINE evidence-query dev_tool v1 pg-exec-rows '|' "$EVIDENCE_SQL"
   if [[ -n "$EVIDENCE_LINE" ]]; then
     IFS='|' read -r EV_EXCLUSION EV_FINAL_RANK EV_SIM EV_RUN_ID EV_TRACE_ID <<<"$EVIDENCE_LINE"
     EVIDENCE_FOUND=1
@@ -2546,12 +2684,21 @@ ORG_B_PAT_NAME="Second Org PAT"
 ORG_B_MEMORY_TOKEN="$(python3 -c 'import base64, os, uuid; print("ibex_pat_%s_%s" % (uuid.uuid4(), base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()))')"
 
 # Provision org B through the product's bootstrap, in the journey's private bind
-# directory. The overrides are non-secret. The memory token travels on the
-# environment, never argv, so it cannot reach `ps` or the compose log. The
-# one-shot's own output is captured so a refusal is reported in its own words,
-# not paraphrased.
+# directory. This is a data-writing one-shot that runs minutes after preflight,
+# so revalidate the network and postgres identity immediately before it too.
+journey_assert_network_identity "$NETWORK_NAME" "$JOURNEY_PROJECT"
+# The overrides are non-secret. The memory token is delivered through
+# a private 0600 env file, never an export or argv: the exported value would be
+# dropped by `sudo -n` on the rootful path and a literal `-e` value would reach
+# `ps`. The file is removed on this path and by finish on every failure path.
 ORG_B_BOOTSTRAP_RC=0
-export IBEX_MEMORY_API_TOKEN="$ORG_B_MEMORY_TOKEN"
+SECRET_ENV_FILE="$TMP_DIR/org-b-bootstrap.env"
+if ! journey_secret_env_file "$SECRET_ENV_FILE" \
+  IBEX_V1_BOOTSTRAP_DIR "$JOURNEY_BOOTSTRAP_DIR" \
+  IBEX_MEMORY_API_TOKEN "$ORG_B_MEMORY_TOKEN"; then
+  fail "second-org-bootstrap" "cannot write the private env file for the second-org bootstrap"
+fi
+export IBEX_COMPOSE_EXTRA_ENV_FILE="$SECRET_ENV_FILE"
 dev_tool v1 run --rm --no-deps \
     -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
     -e "IBEX_BOOTSTRAP_ORG_NAME=$ORG_B_NAME" \
@@ -2563,7 +2710,7 @@ dev_tool v1 run --rm --no-deps \
     -e "IBEX_BOOTSTRAP_PAT_NAME=$ORG_B_PAT_NAME" \
     -e "IBEX_BOOTSTRAP_PAT_FILE=/run/ibex/org-b.pat" \
     bootstrap >"$TMP_DIR/orgb-bootstrap.out" 2>&1 || ORG_B_BOOTSTRAP_RC=$?
-unset IBEX_MEMORY_API_TOKEN
+journey_discard_secrets
 cat "$TMP_DIR/orgb-bootstrap.out" >>"$LOG_FILE"
 record_second_org_step "second-org-bootstrap" "$ORG_B_BOOTSTRAP_RC" "" "" ""
 if (( ORG_B_BOOTSTRAP_RC != 0 )); then
@@ -2574,7 +2721,7 @@ fi
 # The one-shot exiting 0 is not proof it created an organization: the idempotent
 # branch exits 0 too. Count the organizations again and stop with the bootstrap's
 # own message if a second one is absent, instead of proceeding on an assumption.
-v1_probe ORG_COUNT_AFTER_BOOTSTRAP second-org-count dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+v1_probe ORG_COUNT_AFTER_BOOTSTRAP second-org-count dev_tool v1 pg-exec \
   "SELECT count(*) FROM ibex_core.organizations WHERE deleted_at IS NULL"
 if [[ ! "$ORG_COUNT_AFTER_BOOTSTRAP" =~ ^[0-9]+$ ]]; then
   block_probe "second-org-count" "the post-bootstrap organization count returned '${ORG_COUNT_AFTER_BOOTSTRAP}', not a non-negative integer"
@@ -2589,7 +2736,7 @@ fi
 
 # Resolve org B's ids by slug. This is id discovery for the harness, not the
 # isolation proof; every isolation assertion below goes through the product.
-v1_probe ORG_B_ORG_ID second-org-id dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+v1_probe ORG_B_ORG_ID second-org-id dev_tool v1 pg-exec \
   "SELECT id FROM ibex_core.organizations WHERE slug = '${ORG_B_SLUG}' AND deleted_at IS NULL"
 if [[ ! "$ORG_B_ORG_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
   fail "second-org-id" "the second organization '${ORG_B_SLUG}' was not found after bootstrap (got '${ORG_B_ORG_ID}'); the profile did not legally provision it"
@@ -2597,7 +2744,7 @@ fi
 if [[ "$ORG_B_ORG_ID" == "$ORG_ID" ]]; then
   fail "second-org-id" "the second organization resolved to the first org id ${ORG_ID}; the tenant boundary is not distinct"
 fi
-v1_probe ORG_B_AGENT_ID second-org-agent dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+v1_probe ORG_B_AGENT_ID second-org-agent dev_tool v1 pg-exec \
   "SELECT id FROM ibex_core.agents WHERE org_id = '${ORG_B_ORG_ID}'::uuid AND slug = '${ORG_B_AGENT_SLUG}' AND deleted_at IS NULL"
 if [[ ! "$ORG_B_AGENT_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
   fail "second-org-agent" "the second organization's '${ORG_B_AGENT_SLUG}' agent was not found after bootstrap (got '${ORG_B_AGENT_ID}')"
@@ -2774,7 +2921,7 @@ record_second_org_step "chat-own-agent" "$CHAT_ORG_CONTROL_STATUS" "" "$CHAT_CON
 [[ "$CHAT_ORG_CONTROL_STATUS" == "200" ]] || fail "chat-orgcontrol" "the same chat with org A's own agent did not return 200: $(http_failure_detail "$CHAT_ORG_CONTROL_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
 json_ok "$TMP_DIR/chat-orgcontrol.body" || fail "chat-orgcontrol" "the own-agent chat response was not JSON: $(http_failure_detail "$CHAT_ORG_CONTROL_STATUS" "$CHAT_CONTENT_TYPE" "$CHAT_BODY_BYTES")"
 
-v1_probe ORG_COUNT_AFTER second-org-count dev_tool v1 exec postgres psql -U "$PG_USER" -d "$PG_DB" -Atc \
+v1_probe ORG_COUNT_AFTER second-org-count dev_tool v1 pg-exec \
   "SELECT count(*) FROM ibex_core.organizations WHERE deleted_at IS NULL"
 if [[ ! "$ORG_COUNT_AFTER" =~ ^[0-9]+$ ]]; then
   block_probe "second-org-count" "the post-leg organization count returned '${ORG_COUNT_AFTER}', not a non-negative integer"

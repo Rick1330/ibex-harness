@@ -227,11 +227,36 @@ compose_with_mode() {
   else
     while IFS= read -r arg; do args+=("$arg"); done < <(compose_files "$kind")
   fi
+  if [[ "$kind" == v1 && -n "${COMPOSE_PROJECT_NAME:-}" ]]; then
+    # Compose reads COMPOSE_PROJECT_NAME from the process environment, but
+    # `sudo -n` resets it on the rootful path. Pass the validated value as an
+    # explicit argument so inspection, start and teardown target one project on
+    # every transport. An unset variable keeps the compose file's own name.
+    if [[ ! "$COMPOSE_PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+      printf 'invalid COMPOSE_PROJECT_NAME %q: Compose project names must match [a-z0-9][a-z0-9_-]*\n' "$COMPOSE_PROJECT_NAME" >&2
+      exit 2
+    fi
+    args+=( -p "$COMPOSE_PROJECT_NAME" )
+  fi
   if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
     # Appended after the profile env file so its empty value wins: Compose then
     # interpolates ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap} as the profile default.
     # The file holds one line and never carries a secret.
     args+=( --env-file "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" )
+  fi
+  if [[ "$kind" == v1 && -n "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}" ]]; then
+    # One private, 0600 env file for values that must cross a `sudo -n`
+    # boundary (the org-B memory token) and must never appear in argv. Validate
+    # the path and mode here: a world-readable file would disclose the value.
+    if [[ "$IBEX_COMPOSE_EXTRA_ENV_FILE" != /* || ! -f "$IBEX_COMPOSE_EXTRA_ENV_FILE" ]]; then
+      echo 'IBEX_COMPOSE_EXTRA_ENV_FILE must be an absolute path to a regular file' >&2
+      exit 2
+    fi
+    if [[ "$(stat -c %a -- "$IBEX_COMPOSE_EXTRA_ENV_FILE" 2>/dev/null || true)" != "600" ]]; then
+      echo 'IBEX_COMPOSE_EXTRA_ENV_FILE must be mode 0600' >&2
+      exit 2
+    fi
+    args+=( --env-file "$IBEX_COMPOSE_EXTRA_ENV_FILE" )
   fi
   if [[ "$kind" == v1 ]]; then
     case "${1:-}" in
@@ -701,15 +726,53 @@ v1_bootstrap_dir() {
   v1_bootstrap_dir_resolve
 }
 
-# v1_pg_exec runs one SQL statement against the profile's Postgres through
-# Compose, using the profile's own POSTGRES_USER/POSTGRES_DB. It is the only
-# way the smoke can resolve the bootstrap org and agent ids without guessing:
-# the bootstrap command generates them with uuid.New().
+# v1_pg_env prints the effective POSTGRES_USER/POSTGRES_DB from the running
+# postgres container, falling back to .env only when the container is not
+# running. v1_pg_exec and v1_pg_exec_rows run SQL through Compose with those
+# settings; the bootstrap command generates the ids with uuid.New(), so the
+# smoke must query the database the container actually created.
+v1_pg_env() {
+  # The effective user and database are the ones the running container was
+  # initialised with. Compose interpolates POSTGRES_USER/POSTGRES_DB from the
+  # process environment before .env, so reading .env alone can name a database
+  # the container never created. Fall back to .env only when no container is
+  # running; a failed read from a running container is returned, never turned
+  # into a decided `.env` answer.
+  local out="" user db
+  if ! out="$(compose_with_mode v1 ps -q postgres 2>/dev/null)"; then
+    echo 'cannot determine whether the postgres container is running' >&2
+    return 1
+  fi
+  if [[ -z "${out//[[:space:]]/}" ]]; then
+    user="$(v1_env_value POSTGRES_USER)"; user="${user:-ibex}"
+    db="$(v1_env_value POSTGRES_DB)"; db="${db:-ibex}"
+    printf '%s\t%s\n' "$user" "$db"
+    return 0
+  fi
+  if ! out="$(compose_with_mode v1 exec -T postgres sh -c 'printf "%s\t%s\n" "${POSTGRES_USER:-ibex}" "${POSTGRES_DB:-ibex}"' 2>/dev/null)"; then
+    echo 'cannot read POSTGRES_USER/POSTGRES_DB from the running postgres container' >&2
+    return 1
+  fi
+  IFS=$'\t' read -r user db <<<"$out"
+  if [[ -z "$user" || -z "$db" ]]; then
+    echo 'the running postgres container returned an empty POSTGRES_USER/POSTGRES_DB' >&2
+    return 1
+  fi
+  printf '%s\t%s\n' "$user" "$db"
+}
+
 v1_pg_exec() {
-  local sql="$1" user db
-  user="$(v1_env_value POSTGRES_USER)"; user="${user:-ibex}"
-  db="$(v1_env_value POSTGRES_DB)"; db="${db:-ibex}"
+  local sql="$1" user db env_out
+  env_out="$(v1_pg_env)" || return $?
+  IFS=$'\t' read -r user db <<<"$env_out"
   compose_with_mode v1 exec -T postgres psql -U "$user" -d "$db" -Atc "$sql"
+}
+
+v1_pg_exec_rows() {
+  local sep="$1" sql="$2" user db env_out
+  env_out="$(v1_pg_env)" || return $?
+  IFS=$'\t' read -r user db <<<"$env_out"
+  compose_with_mode v1 exec -T postgres psql -U "$user" -d "$db" -At -F "$sep" -c "$sql"
 }
 
 v1_is_uuid() {
@@ -2299,11 +2362,13 @@ case "${1:-help}" in
       '  v1-up/down/migrate/provision/logs/ps  Manage the v1-single-node profile (use --no-build for rollback image reuse)' \
       '  v1 exec/run            Pass arbitrary argv to compose exec -T / compose run (not read-only)' \
       '  v1 ids/read-pat [NAME] Print the bootstrap org+agent ids (JSON) / a PAT file (default bootstrap.pat) from the bootstrap dir' \
-      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (created 0700 if absent)' \
+      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (read-only; creates nothing)' \
+      '  v1 bootstrap-dir-create  Create or tighten the resolved bootstrap bind directory at 0700 (an operator override refuses a missing parent; the profile default is created)' \
       '  v1 bootstrap-binds     Print the rendered /run/ibex bind target+source from the compose config' \
       '  v1-journey             Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
-      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR)' \
+      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR; read-only)' \
+      '  v1 bootstrap-dir-create  Create the resolved bootstrap bind directory at 0700 (an operator override refuses a missing parent; the profile default is created)' \
       '  v1 bootstrap-bind-source  Print only the bind source Compose renders for the bootstrap mount' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
       '  db-migrate/down/version/seed  Manage Postgres migrations' \
@@ -2399,6 +2464,7 @@ case "${1:-help}" in
       secrets) bash "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" ;;
       bootstrap-pat) v1_bootstrap_pat ;;
       bootstrap-dir) v1_bootstrap_dir_plan ;;
+      bootstrap-dir-create) v1_bootstrap_dir ;;
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
@@ -2412,6 +2478,9 @@ case "${1:-help}" in
       # separate IBEX_CONTAINER_CLI override (v1_container_cli) for recovery.
       engine) container_runtime_bin ;;
       ids) v1_ids ;;
+      pg-env) v1_pg_env ;;
+      pg-exec) v1_pg_exec "$@" ;;
+      pg-exec-rows) v1_pg_exec_rows "$@" ;;
       read-pat) v1_read_pat "$@" ;;
       logs) compose_with_mode v1 logs -f "$@" ;;
       ps) compose_with_mode v1 ps "$@" ;;
@@ -2421,7 +2490,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-dir-create|bootstrap-bind-source|migrate|provision|logs|ps|pg-env|pg-exec|pg-exec-rows|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac

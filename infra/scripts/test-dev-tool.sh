@@ -358,7 +358,7 @@ if [[ "${1:-}" != "compose" ]]; then
   exit 1
 fi
 shift
-file="" envfile="" command=""
+file="" envfile="" command="" token=""
 while (( $# )); do
   case "$1" in
     -f) file="$2"; shift 2 ;;
@@ -370,6 +370,10 @@ while (( $# )); do
       # so an exact whole-line match is also a one-line assertion.
       if [[ -f "$2" ]]; then
         printf 'docker-envfile %s\n' "$(cat -- "$2")" >>"${IBEX_TEST_ARGV_LOG:?}"
+        # Compose gives the last --env-file precedence. Track the effective
+        # token so a test can prove the extra file overrides the profile .env.
+        tok="$(python3 "$IBEX_TEST_DOTENV" IBEX_MEMORY_API_TOKEN <"$2" 2>/dev/null || true)"
+        if [[ -n "$tok" ]]; then token="$tok"; fi
       fi
       shift 2
       ;;
@@ -377,6 +381,8 @@ while (( $# )); do
     *) command="$1"; shift; break ;;
   esac
 done
+
+printf 'docker-envfile-token %s\n' "${token:-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
 
 # mount_literal prints the value Compose interpolates before it parses the short
 # syntax: a set process value wins even when empty (empty means the compose
@@ -472,7 +478,28 @@ YAML
     fi
     exit 0
     ;;
-  build | up | run | logs | ps | exec)
+  build | up | run | logs)
+    exit 0
+    ;;
+  ps)
+    if [[ "$*" == *--all* || "$*" == *" -a "* || "$*" == *" -aq"* ]]; then
+      printf '%s\n' "${FAKE_PS_ALL:-}"
+    else
+      printf '%s\n' "${FAKE_PS_RUNNING:-}"
+    fi
+    exit 0
+    ;;
+  exec)
+    # The journey and dev-tool read the container's effective PG settings. A
+    # harness value proves the query path does not trust .env. The two id
+    # lookups answer with UUIDs so `v1 ids` can be tested end to end.
+    if [[ "$*" == *POSTGRES_USER* && "$*" == *printf* ]]; then
+      printf '%s\t%s\n' "${FAKE_PG_USER:-ibex}" "${FAKE_PG_DB:-ibex}"
+    elif [[ "$*" == *"FROM ibex_core.organizations"* ]]; then
+      printf '%s\n' "${FAKE_ORG_ID:-11111111-1111-4111-8111-111111111111}"
+    elif [[ "$*" == *"FROM ibex_core.agents"* ]]; then
+      printf '%s\n' "${FAKE_AGENT_ID:-22222222-2222-4222-8222-222222222222}"
+    fi
     exit 0
     ;;
   down | stop)
@@ -570,7 +597,8 @@ YAML
   write_fake_podman
   write_fake_sudo
   unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO FAKE_RENDER_SOURCE V1_BOOTSTRAP_MODE \
-    TEST_V1_SKIP_BUILD
+    TEST_V1_SKIP_BUILD IBEX_COMPOSE_EXTRA_ENV_FILE FAKE_PG_USER FAKE_PG_DB \
+    FAKE_PS_ALL FAKE_PS_RUNNING
   OMIT_HOME=0
   PROVIDER=docker
   DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
@@ -634,6 +662,21 @@ dev_tool() {
   fi
   if [[ -n "${V1_BOOTSTRAP_MODE+set}" ]]; then
     assignments+=("V1_BOOTSTRAP_MODE=$V1_BOOTSTRAP_MODE")
+  fi
+  if [[ -n "${IBEX_COMPOSE_EXTRA_ENV_FILE+set}" ]]; then
+    assignments+=("IBEX_COMPOSE_EXTRA_ENV_FILE=$IBEX_COMPOSE_EXTRA_ENV_FILE")
+  fi
+  if [[ -n "${FAKE_PG_USER+set}" ]]; then
+    assignments+=("FAKE_PG_USER=$FAKE_PG_USER")
+  fi
+  if [[ -n "${FAKE_PG_DB+set}" ]]; then
+    assignments+=("FAKE_PG_DB=$FAKE_PG_DB")
+  fi
+  if [[ -n "${FAKE_PS_ALL+set}" ]]; then
+    assignments+=("FAKE_PS_ALL=$FAKE_PS_ALL")
+  fi
+  if [[ -n "${FAKE_PS_RUNNING+set}" ]]; then
+    assignments+=("FAKE_PS_RUNNING=$FAKE_PS_RUNNING")
   fi
   env "${env_args[@]}" "${assignments[@]}" bash "${DEV_TOOL_SCRIPT:-$DEV_TOOL_PATH}" "$@"
 }
@@ -2286,6 +2329,205 @@ case "$verdict" in
   FAIL\|*) fail "${verdict#FAIL|}" ;;
   *) fail "isolation: unexpected verdict: $verdict" ;;
 esac
+
+# --- finding #20: the project name crosses sudo as an explicit argument ------
+
+new_case project-across-sudo
+IBEX_PODMAN_SUDO=1
+PROVIDER=podman
+: >"$FAKE/argv.log"
+if TEST_V1_SKIP_BUILD=1 dev_tool v1 ps >/dev/null 2>&1; then
+  if log_line_matches 'sudo -n env' 'podman compose' "-p $IBEX_TEST_COMPOSE_PROJECT" ' ps'; then
+    pass 'finding #20: the project name is passed explicitly through the rootful sudo boundary'
+  else
+    fail "finding #20: the project argument did not cross the sudo boundary: $(cat "$FAKE/argv.log")"
+  fi
+else
+  fail 'finding #20: v1 ps failed under the rootful transport'
+fi
+
+# --- finding #8: a private 0600 env file carries the token, never argv --------
+
+new_case extra-env-file
+mkdir -m 0700 "$FAKE/tmp/secret-boot"
+secret_env="$FAKE/tmp/org-b-secret.env"
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\nIBEX_MEMORY_API_TOKEN=secret-token-value\n' "$FAKE/tmp/secret-boot" >"$secret_env"
+chmod 0600 "$secret_env"
+IBEX_V1_BOOTSTRAP_DIR="$FAKE/tmp/secret-boot"
+IBEX_COMPOSE_EXTRA_ENV_FILE="$secret_env"
+: >"$FAKE/argv.log"
+if TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap >/dev/null 2>&1; then
+  if log_line_matches 'docker' '--env-file' "$secret_env" 'run --rm bootstrap'; then
+    pass 'finding #8: the private env file is passed to Compose on the run'
+  else
+    fail "finding #8: the private env file did not reach Compose: $(cat "$FAKE/argv.log")"
+  fi
+  if log_line_matches 'IBEX_MEMORY_API_TOKEN=secret-token-value'; then
+    pass 'finding #8: the provider reads the token from the private env file'
+  else
+    fail 'finding #8: the provider never read the token from the env file'
+  fi
+  if grep -Eq '^docker .*secret-token-value|^podman .*secret-token-value|^sudo .*secret-token-value' "$FAKE/argv.log"; then
+    fail 'finding #8: the token appeared in a provider or sudo argv'
+  else
+    pass 'finding #8: the token never appears in an argv or sudo line'
+  fi
+else
+  fail 'finding #8: a run with a private env file failed'
+fi
+chmod 0644 "$secret_env"
+if output="$(TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap 2>&1)"; then
+  fail 'finding #8: a world-readable env file was accepted'
+elif [[ "$output" != *'must be mode 0600'* ]]; then
+  fail "finding #8: a world-readable env file failed for another reason: $output"
+else
+  pass 'finding #8: a private env file that is not 0600 is refused'
+fi
+
+# --- finding #19: bootstrap-dir stays read-only; create is its own command ---
+
+new_case bootstrap-materialize
+parent="$FAKE/tmp/journey-bootstrap-parent"
+mkdir -m 0700 "$parent"
+leaf="$parent/journey-leaf"
+IBEX_V1_BOOTSTRAP_DIR="$leaf"
+if dir="$(dev_tool v1 bootstrap-dir-create)" && [[ "$dir" == "$leaf" ]] && expect_mode "$leaf"; then
+  pass 'finding #19: bootstrap-dir-create creates an absent leaf at 0700 under an existing parent'
+else
+  fail "finding #19: bootstrap-dir-create returned '${dir:-}' or did not create $leaf at 0700 ($("$REAL_STAT" -c %a -- "$leaf" 2>/dev/null))"
+fi
+readonly_leaf="$parent/readonly-leaf"
+IBEX_V1_BOOTSTRAP_DIR="$readonly_leaf"
+if dir="$(dev_tool v1 bootstrap-dir)" && [[ "$dir" == "$readonly_leaf" ]] && [[ ! -e "$readonly_leaf" ]]; then
+  pass 'finding #19: bootstrap-dir still plans without creating the leaf'
+else
+  fail 'finding #19: bootstrap-dir created the leaf or failed to plan it'
+fi
+missing_leaf="$FAKE/tmp/absent-parent/leaf"
+IBEX_V1_BOOTSTRAP_DIR="$missing_leaf"
+if output="$(dev_tool v1 bootstrap-dir-create 2>&1)"; then
+  fail 'finding #19: bootstrap-dir-create created a leaf under a missing parent'
+elif [[ "$output" != *'parent must already exist'* ]]; then
+  fail "finding #19: the missing-parent refusal did not name the parent rule: $output"
+elif [[ -e "$missing_leaf" ]]; then
+  fail 'finding #19: the missing-parent refusal created the leaf anyway'
+else
+  pass 'finding #19: bootstrap-dir-create refuses a missing parent and creates nothing'
+fi
+
+# --- finding #31: the running container's PG settings beat .env --------------
+
+new_case pg-env-container
+printf 'IBEX_EDGE_PORT=8443\nPOSTGRES_USER=envuser\nPOSTGRES_DB=envdb\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+FAKE_PG_USER=journeyuser
+FAKE_PG_DB=journeydb
+FAKE_PS_RUNNING="cid-1"
+if out="$(dev_tool v1 pg-env)" && [[ "$out" == $'journeyuser\tjourneydb' ]]; then
+  pass 'finding #31: pg-env reads the running container, not .env'
+else
+  fail "finding #31: pg-env returned '${out:-}' instead of the container's journeyuser/journeydb"
+fi
+: >"$FAKE/argv.log"
+if dev_tool v1 pg-exec "SELECT 1" >/dev/null 2>&1; then
+  if log_line_matches 'docker' 'psql' '-U journeyuser' '-d journeydb' 'SELECT 1'; then
+    pass 'finding #31: pg-exec queries with the container user/database'
+  else
+    fail "finding #31: pg-exec did not use the container settings: $(cat "$FAKE/argv.log")"
+  fi
+else
+  fail 'finding #31: pg-exec failed'
+fi
+: >"$FAKE/argv.log"
+if ids="$(dev_tool v1 ids)" \
+  && [[ "$ids" == *'"org_id":"11111111-1111-4111-8111-111111111111"'* ]] \
+  && [[ "$ids" == *'"agent_id":"22222222-2222-4222-8222-222222222222"'* ]] \
+  && log_line_matches 'docker' 'psql' '-U journeyuser' '-d journeydb'; then
+  pass 'finding #31: v1 ids resolves its queries with the container settings, not .env'
+else
+  fail "finding #31: v1 ids did not use the container settings: ${ids:-<empty>} / $(cat "$FAKE/argv.log")"
+fi
+: >"$FAKE/argv.log"
+if dev_tool v1 pg-exec-rows '|' "SELECT 1" >/dev/null 2>&1; then
+  if log_line_matches 'docker' 'psql' '-U journeyuser' '-d journeydb' '-F |' 'SELECT 1'; then
+    pass 'finding #31: pg-exec-rows uses the container settings and the requested separator'
+  else
+    fail "finding #31: pg-exec-rows did not use the container settings: $(cat "$FAKE/argv.log")"
+  fi
+else
+  fail 'finding #31: pg-exec-rows failed'
+fi
+FAKE_PS_RUNNING=""
+if out="$(dev_tool v1 pg-env)" && [[ "$out" == $'envuser\tenvdb' ]]; then
+  pass 'finding #31: pg-env falls back to .env only when no postgres container is running'
+else
+  fail "finding #31: the absent-container fallback returned '${out:-}' instead of the .env values"
+fi
+
+# --- finding #8: the token also crosses rootful sudo, last --env-file wins ----
+
+new_case extra-env-file-rootful
+mkdir -m 0700 "$FAKE/tmp/secret-boot"
+secret_env="$FAKE/tmp/org-b-secret.env"
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\nIBEX_MEMORY_API_TOKEN=secret-token-value\n' "$FAKE/tmp/secret-boot" >"$secret_env"
+chmod 0600 "$secret_env"
+printf 'IBEX_EDGE_PORT=8443\nIBEX_MEMORY_API_TOKEN=profile-token\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+IBEX_V1_BOOTSTRAP_DIR="$FAKE/tmp/secret-boot"
+IBEX_COMPOSE_EXTRA_ENV_FILE="$secret_env"
+IBEX_PODMAN_SUDO=1
+PROVIDER=podman
+: >"$FAKE/argv.log"
+if TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap >/dev/null 2>&1; then
+  if log_line_matches 'sudo -n env' 'podman compose' '--env-file' "$secret_env" 'run --rm bootstrap'; then
+    pass 'finding #8 (rootful): the private env file reaches Compose through sudo'
+  else
+    fail "finding #8 (rootful): the private env file did not reach Compose: $(cat "$FAKE/argv.log")"
+  fi
+  if log_line_matches 'docker-envfile-token secret-token-value' \
+    && ! grep -q 'docker-envfile-token profile-token' "$FAKE/argv.log"; then
+    pass 'finding #8 (rootful): the extra env file overrides the profile token (last --env-file wins)'
+  else
+    fail "finding #8 (rootful): the profile token won or the token was unset: $(grep 'docker-envfile-token' "$FAKE/argv.log" | tail -3)"
+  fi
+  if grep -Eq '^sudo .*secret-token-value|^podman .*secret-token-value|^docker .*secret-token-value' "$FAKE/argv.log"; then
+    fail 'finding #8 (rootful): the token appeared in an argv or sudo line'
+  else
+    pass 'finding #8 (rootful): the token never appears in an argv or sudo line'
+  fi
+else
+  fail 'finding #8 (rootful): the run with a private env file failed'
+fi
+
+# --- finding #20: down and exec also carry the explicit project -------------
+
+new_case project-across-sudo-teardown
+IBEX_PODMAN_SUDO=1
+PROVIDER=podman
+: >"$FAKE/argv.log"
+if TEST_V1_SKIP_BUILD=1 dev_tool v1 down >/dev/null 2>&1 \
+  && log_line_matches 'sudo -n env' 'podman compose' "-p $IBEX_TEST_COMPOSE_PROJECT" ' down'; then
+  pass 'finding #20: teardown carries the explicit project across sudo'
+else
+  fail "finding #20: v1 down did not carry the project: $(cat "$FAKE/argv.log")"
+fi
+: >"$FAKE/argv.log"
+if dev_tool v1 exec -T postgres true >/dev/null 2>&1 \
+  && log_line_matches 'sudo -n env' 'podman compose' "-p $IBEX_TEST_COMPOSE_PROJECT" ' exec'; then
+  pass 'finding #20: exec carries the explicit project across sudo'
+else
+  fail "finding #20: v1 exec did not carry the project: $(cat "$FAKE/argv.log")"
+fi
+
+new_case invalid-project
+saved_project="$IBEX_TEST_COMPOSE_PROJECT"
+IBEX_TEST_COMPOSE_PROJECT='Bad/Name'
+if output="$(dev_tool v1 ps 2>&1)"; then
+  fail 'finding #20: an invalid project name was accepted'
+elif [[ "$output" != *'invalid COMPOSE_PROJECT_NAME'* ]]; then
+  fail "finding #20: an invalid project name failed for another reason: $output"
+else
+  pass 'finding #20: an invalid project name is refused before Compose runs'
+fi
+IBEX_TEST_COMPOSE_PROJECT="$saved_project"
 
 if (( FAILURES > 0 )); then
   echo "dev-tool tests: $FAILURES FAILED" >&2
