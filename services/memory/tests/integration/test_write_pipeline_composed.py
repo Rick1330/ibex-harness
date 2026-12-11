@@ -76,11 +76,6 @@ async def _set_content_hash(
     async with factory() as session, session.begin():
         await session.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 "SELECT set_config('app.current_org_id', :org_id, true)"
             ),
             {"org_id": str(org_id)},
