@@ -6,7 +6,7 @@ endif
 
 DEV_TOOL := infra/scripts/dev-tool.sh
 
-.PHONY: help setup setup-check check check-tools env-doctor stack-init readiness lint-docs lint-go security-scan repo-guards check-schema-doc reproducibility-check slo-rules-check proto-lint proto-breaking api-breaking proto-gen proto-test proto-test-integration test-integration test-integration-auth test-embedder test-authclient test-mcp-memory test-memory test-memory-integration test-worker test-worker-integration test-clickhouse-migrate test-clickhouse-migrate-integration coverage-embedder-gate coverage-mcp-memory-gate coverage-memory-gate coverage-worker-gate memory-bench memory-bench-smoke coverage-report coverage-gate coverage-responsepipeline-gate compose-dev-up compose-dev-down compose-dev-reset compose-dev-logs compose-dev-ps compose-test-up compose-test-down observability-up observability-down observability-smoke observability-traffic observability-live-verify alert-delivery-test db-migrate db-migrate-down db-version db-seed db-repair-token-fks clickhouse-migrate clickhouse-migrate-down clickhouse-version dev-smoke dev-smoke-live e2e-wave2b-token-fks e2e-phase25 e2e-smoke-p3-memory e2e-smoke-p3.5 verify-phase15 verify-phase25 mcp-conformance worker-dev worker-beat-dev worker-ping v1-secrets v1-up v1-down v1-migrate v1-provision v1-logs v1-ps v1-bootstrap-pat v1-smoke v1-backup v1-restore v1-pitr
+.PHONY: help setup setup-check check check-tools env-doctor stack-init readiness lint-docs lint-go security-scan repo-guards check-schema-doc reproducibility-check slo-rules-check proto-lint proto-breaking api-breaking proto-gen proto-test proto-test-integration test-integration test-integration-auth test-embedder test-authclient test-mcp-memory test-memory test-memory-integration test-worker test-worker-integration test-clickhouse-migrate test-clickhouse-migrate-integration coverage-embedder-gate coverage-mcp-memory-gate coverage-memory-gate coverage-worker-gate memory-bench memory-bench-smoke coverage-report coverage-gate coverage-responsepipeline-gate compose-dev-up compose-dev-down compose-dev-reset compose-dev-logs compose-dev-ps compose-test-up compose-test-down observability-up observability-down observability-smoke observability-traffic observability-live-verify alert-delivery-test db-migrate db-migrate-down db-version db-seed db-repair-token-fks clickhouse-migrate clickhouse-migrate-down clickhouse-version dev-smoke dev-smoke-live e2e-wave2b-token-fks e2e-phase25 e2e-smoke-p3-memory e2e-smoke-p3.5 verify-phase15 verify-phase25 mcp-conformance worker-dev worker-beat-dev worker-ping v1-secrets v1-up v1-down v1-migrate v1-provision v1-logs v1-ps v1-bootstrap-pat v1-smoke v1-backup v1-restore v1-pitr test-v1-redis-rotation
 
 help: ## Show available commands
 	@"$(BASH)" "$(DEV_TOOL)" help
@@ -169,7 +169,20 @@ compose-test-down: ## Stop minimal test dependencies
 	@"$(BASH)" "$(DEV_TOOL)" compose-test-down
 
 v1-secrets: ## Generate the v1-single-node .env and file secrets (never prints values)
-	@"$(BASH)" infra/scripts/gen-v1-secrets.sh
+	@set -e; \
+		redis_conf="$${IBEX_V1_SECRETS_DIR:-infra/compose/v1-single-node/secrets}/redis.conf"; \
+		env_file="$${IBEX_V1_ENV_FILE:-infra/compose/v1-single-node/.env}"; \
+		applied="$$(dirname "$$env_file")/.redis-conf-applied"; \
+		"$(BASH)" infra/scripts/gen-v1-secrets.sh; \
+		if [ ! -s "$$redis_conf" ]; then echo 'redis.conf missing after generation' >&2; exit 1; fi; \
+		active=$$(sha256sum "$$redis_conf" | awk '{print $$1}'); \
+		recorded=$$(cat "$$applied" 2>/dev/null || true); \
+		if [ -n "$$active" ] && [ -n "$$recorded" ] && [ "$$active" != "$$recorded" ]; then \
+			echo 'redis.conf changed; a running redis keeps the previous password until make v1-up applies it'; \
+		fi
+
+test-v1-redis-rotation: ## Test the redis.conf rotation recreate logic with fake hooks
+	@"$(BASH)" infra/scripts/test-v1-redis-rotation.sh
 
 v1-up: ## Start the v1-single-node supported profile and wait for every service
 	@# Idempotent: creates .env when absent, fills missing secrets, and never
@@ -178,22 +191,46 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 	@# IBEX_V1_SKIP_BUILD=1 skips that rebuild: the rollback path retags recorded
 	@# image IDs and a rebuild would replace the images being recovered. The
 	@# flag is honoured here and by `v1 up`, so a documented skip actually skips.
-	@"$(BASH)" infra/scripts/gen-v1-secrets.sh
-	@# The marker lives under the configured certificate directory, and a failed
-	@# teardown must stop the recipe: otherwise the marker is cleared while the
-	@# old certificate is still served and no later run retries the restart.
+	@# The redis.conf rotation state is durable across the two supported
+	@# invocations (`make v1-secrets` then `make v1-up`, or `make v1-up` alone).
+	@# The applied digest lives next to the generated `.env`, outside the secrets
+	@# directory the generator sweeps to 0444, so the next start can rewrite it.
+	@# A changed active digest forces one recreate; a running redis with no
+	@# digest is treated as changed rather than trusted. The build runs before
+	@# the recreate so a missing image cannot fail the targeted start.
 	@set -e; \
+		redis_conf="$${IBEX_V1_SECRETS_DIR:-infra/compose/v1-single-node/secrets}/redis.conf"; \
+		env_file="$${IBEX_V1_ENV_FILE:-infra/compose/v1-single-node/.env}"; \
+		applied="$$(dirname "$$env_file")/.redis-conf-applied"; \
+		case "$$applied" in "$$(dirname "$$redis_conf")"/*) \
+			echo 'applied digest must not live in the secrets directory' >&2; exit 1 ;; esac; \
+		"$(BASH)" infra/scripts/gen-v1-secrets.sh; \
+		if [ ! -s "$$redis_conf" ]; then echo 'redis.conf missing after generation; refusing to start' >&2; exit 1; fi; \
+		active=$$(sha256sum "$$redis_conf" | awk '{print $$1}'); \
+		recorded=$$(cat "$$applied" 2>/dev/null || true); \
 		certs="$${IBEX_V1_CERTS_DIR:-infra/compose/v1-single-node/certs}"; \
 		if [ -f "$$certs/.certificates-changed" ]; then \
 			echo 'certificate material changed; restarting the profile'; \
 			"$(BASH)" "$(DEV_TOOL)" v1 down; \
 			rm -f "$$certs/.certificates-changed"; \
+		fi; \
+		if [ "$${IBEX_V1_SKIP_BUILD:-0}" = "1" ]; then \
+			echo 'IBEX_V1_SKIP_BUILD=1: reusing existing images (no build)'; \
+		else \
+			"$(BASH)" "$(DEV_TOOL)" v1 build; \
+		fi; \
+		recreate=0; \
+		if [ -n "$$active" ] && [ -n "$$recorded" ] && [ "$$active" != "$$recorded" ]; then \
+			recreate=1; \
+		elif [ -n "$$active" ] && [ -z "$$recorded" ] \
+			&& "$(BASH)" "$(DEV_TOOL)" v1 ps -q redis 2>/dev/null | grep -q .; then \
+			echo 'redis is running without an applied digest; recreating redis'; \
+			recreate=1; \
+		fi; \
+		if [ "$$recreate" = 1 ]; then \
+			echo 'redis configuration changed; recreating redis'; \
+			"$(BASH)" "$(DEV_TOOL)" v1 up --no-build -d --force-recreate redis; \
 		fi
-	@if [ "$${IBEX_V1_SKIP_BUILD:-0}" = "1" ]; then \
-		echo 'IBEX_V1_SKIP_BUILD=1: reusing existing images (no build)'; \
-	else \
-		"$(BASH)" "$(DEV_TOOL)" v1 build; \
-	fi
 	@"$(BASH)" "$(DEV_TOOL)" v1 up -d
 	@"$(BASH)" "$(DEV_TOOL)" v1 wait
 	@# Arm WAL archiving. Idempotent, and soft on purpose: a repository outage
@@ -213,6 +250,22 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 	   exit 0; \
 	 fi; \
 	 exit $$rc
+	@# Record the applied digest next to the `.env` only after redis started (or
+	@# was recreated) without an error. Temp+rename replaces a 0444 file; the
+	@# state file is 0600 and outside the secrets directory the generator sweeps.
+	@set -e; \
+		redis_conf="$${IBEX_V1_SECRETS_DIR:-infra/compose/v1-single-node/secrets}/redis.conf"; \
+		env_file="$${IBEX_V1_ENV_FILE:-infra/compose/v1-single-node/.env}"; \
+		applied="$$(dirname "$$env_file")/.redis-conf-applied"; \
+		if [ ! -s "$$redis_conf" ]; then echo 'redis.conf missing; refusing to record a digest' >&2; exit 1; fi; \
+		active=$$(sha256sum "$$redis_conf" | awk '{print $$1}'); \
+		if [ -n "$$active" ]; then \
+			tmp="$$(mktemp "$$(dirname "$$applied")/.redis-conf-applied.XXXXXX")"; \
+			trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+			printf '%s\n' "$$active" > "$$tmp"; \
+			chmod 0600 "$$tmp"; \
+			mv -f "$$tmp" "$$applied"; \
+		fi
 
 v1-bootstrap-pat: ## Print the one-time bootstrap PAT from the host bind mount
 	@"$(BASH)" "$(DEV_TOOL)" v1 bootstrap-pat
