@@ -144,9 +144,6 @@ func openServiceTx(t *testing.T, db *sql.DB) (context.Context, *sql.Tx) {
 		t.Fatalf("begin service transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback() })
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		t.Fatalf("set service-account session: %v", err)
-	}
 	return ctx, tx
 }
 
@@ -354,10 +351,6 @@ func cleanupBootstrapOrg(t *testing.T, db *sql.DB, slug string) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		t.Logf("cleanup: set service-account session: %v", err)
-		return
-	}
 
 	var orgID uuid.UUID
 	// The statement is a constant and the slug is a bound parameter.

@@ -54,9 +54,6 @@ func seedPrincipal(t *testing.T, db *sql.DB) (Principal, Principal) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		t.Fatalf("set service account: %v", err)
-	}
 	seed := func() Principal {
 		suffix := uuid.NewString()
 		var orgID, agentID uuid.UUID

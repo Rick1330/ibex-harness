@@ -67,9 +67,6 @@ func withServiceAccount(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error)
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		return err
-	}
 	if err := fn(tx); err != nil {
 		return err
 	}
