@@ -128,6 +128,10 @@ dev_tool() {
       fi
       printf '%s\n' "$JOURNEY_BOOTSTRAP_DIR"
       ;;
+    "v1 down")
+      printf 'down\n' >>"$WORK/down-calls.log"
+      return "${FAKE_DOWN_STATUS:-0}"
+      ;;
     "v1 bootstrap-dir-create")
       if [[ "${FAKE_CREATE_FAIL:-0}" == 1 ]]; then
         return 1
@@ -650,6 +654,196 @@ then
   pass '#33: a started run leaves started_by_run=true for teardown'
 else
   failing '#33: a started run did not leave started_by_run=true'
+fi
+
+
+# --- #21/#22/#23: teardown is ownership-driven; credentials never survive ----
+
+finish_fixture() {
+  local dir="$1"
+  mkdir -p "$dir"
+  printf 'secret\n' >"$dir/write.env.json"
+  printf 'secret\n' >"$dir/search.env.json"
+  printf 'secret\n' >"$dir/orgb-write.env.json"
+  printf 'csrf\n' >"$dir/login.body"
+  printf 'csrf\n' >"$dir/orga-login.body"
+  printf 'csrf\n' >"$dir/orgb-login.body"
+  printf 'cookie\n' >"$dir/cookies"
+  printf 'cookie\n' >"$dir/cookies-a"
+  printf 'cookie\n' >"$dir/cookies-b"
+  printf 'cookie\n' >"$dir/curl-chat.cfg"
+  printf 'diag\n' >"$dir/journey.log"
+  printf 'keep\n' >"$dir/keep.txt"
+  printf 'token\n' >"$dir/org-b-bootstrap.env"
+}
+assert_scrubbed() {
+  local dir="$1" f
+  [[ -d "$dir" ]] || return 1
+  for f in write.env.json search.env.json orgb-write.env.json org-b-bootstrap.env cookies cookies-a cookies-b login.body orga-login.body orgb-login.body curl-chat.cfg; do
+    [[ ! -e "$dir/$f" ]] || return 1
+  done
+  [[ -e "$dir/journey.log" && -e "$dir/keep.txt" ]]
+}
+
+# A: missing state file, ownership says teardown must still run exactly once.
+missing_dir="$WORK/finish-missing"
+finish_fixture "$missing_dir"
+: >"$WORK/down-calls.log"
+(
+  STATE_FILE="$WORK/does-not-exist.json"
+  TMP_DIR="$missing_dir"
+  LOG_FILE="$missing_dir/journey.log"
+  OUT_DIR="$WORK/finish-missing-out"
+  # shellcheck disable=SC2034  # read by finish/journey_discard_secrets
+  SECRET_ENV_FILE="$missing_dir/org-b-bootstrap.env"
+  STARTED_BY_US=1
+  false
+  finish
+) >/dev/null 2>&1
+rc=$?
+down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+if (( rc == 1 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$missing_dir" \
+  && [[ ! -e "$WORK/finish-missing-out/run.json" ]]; then
+  pass '#21/#23: a missing state file still tears down once, scrubs credentials and skips publication'
+else
+  failing "#21/#23: missing-state teardown failed (rc=$rc down=$down_calls)"
+fi
+
+# B: an unwritable log must not suppress the teardown.
+logdir_case="$WORK/finish-log"
+finish_fixture "$logdir_case"
+printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-state.json"
+mkdir -p "$WORK/finish-out" "$WORK/log-dir"
+: >"$WORK/down-calls.log"
+(
+  STATE_FILE="$WORK/finish-state.json"
+  TMP_DIR="$logdir_case"
+  LOG_FILE="$WORK/log-dir"
+  OUT_DIR="$WORK/finish-out"
+  ARTIFACT_FINALIZED=0
+  STARTED_BY_US=1
+  FAKE_DOWN_STATUS=1
+  true
+  finish
+) >/dev/null 2>&1
+rc=$?
+down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+if (( rc == 1 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$logdir_case" \
+  && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert "unwritable" in d["teardown"]["failure"], d' "$WORK/finish-state.json" \
+  && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["down_clean"] is False and d["teardown"]["failure"] and d["exit_status"] == 1, d' "$WORK/finish-out/run.json"
+then
+  pass '#22/#23: an unwritable log cannot suppress teardown, names stderr, and scrubs credentials'
+else
+  failing "#22: log-open failure suppressed teardown or hid the fallback (rc=$rc down=$down_calls)"
+fi
+
+# C: a failed teardown preserves the sanitized diagnostics, not the credentials.
+failed_dir="$WORK/finish-failed"
+finish_fixture "$failed_dir"
+printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-failed-state.json"
+mkdir -p "$WORK/finish-failed-out"
+: >"$WORK/down-calls.log"
+(
+  STATE_FILE="$WORK/finish-failed-state.json"
+  TMP_DIR="$failed_dir"
+  # shellcheck disable=SC2034  # read by finish/journey_down_with_log
+  LOG_FILE="$failed_dir/journey.log"
+  OUT_DIR="$WORK/finish-failed-out"
+  ARTIFACT_FINALIZED=0
+  STARTED_BY_US=1
+  FAKE_DOWN_STATUS=1
+  true
+  finish
+) >/dev/null 2>&1
+rc=$?
+down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+if (( rc == 1 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$failed_dir" \
+  && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["down_clean"] is False and d["teardown"]["failure"] and d["exit_status"] == 1, d' "$WORK/finish-failed-out/run.json"
+then
+  pass '#22/#23: a failed teardown keeps sanitized diagnostics, scrubs credentials and exits non-zero'
+else
+  failing "#22/#23: failed-teardown preservation was wrong (rc=$rc down=$down_calls)"
+fi
+
+
+# D: a successful teardown removes the temp tree and records the clean result.
+success_dir="$WORK/finish-success"
+finish_fixture "$success_dir"
+printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-success-state.json"
+mkdir -p "$WORK/finish-success-out"
+: >"$WORK/down-calls.log"
+(
+  STATE_FILE="$WORK/finish-success-state.json"
+  TMP_DIR="$success_dir"
+  LOG_FILE="$success_dir/journey.log"
+  OUT_DIR="$WORK/finish-success-out"
+  ARTIFACT_FINALIZED=0
+  STARTED_BY_US=1
+  true
+  finish
+) >/dev/null 2>&1
+rc=$?
+down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+if (( rc == 0 )) && [[ "$down_calls" == 1 ]] && [[ ! -e "$success_dir" ]] \
+  && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["performed"] is True and d["teardown"]["down_clean"] is True and d["exit_status"] == 0 and d.get("finished_at"), d' "$WORK/finish-success-out/run.json"
+then
+  pass '#21/#23: a successful teardown removes the temp tree and records a clean result'
+else
+  failing "#21/#23: successful teardown/finalization was wrong (rc=$rc down=$down_calls)"
+fi
+
+# E: STARTED_BY_US=0 must not tear anything down.
+noown_dir="$WORK/finish-noown"
+finish_fixture "$noown_dir"
+printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-noown-state.json"
+mkdir -p "$WORK/finish-noown-out"
+: >"$WORK/down-calls.log"
+(
+  STATE_FILE="$WORK/finish-noown-state.json"
+  TMP_DIR="$noown_dir"
+  LOG_FILE="$noown_dir/journey.log"
+  OUT_DIR="$WORK/finish-noown-out"
+  ARTIFACT_FINALIZED=0
+  STARTED_BY_US=0
+  true
+  finish
+) >/dev/null 2>&1
+rc=$?
+down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+if (( rc == 0 )) && [[ "$down_calls" == 0 ]] \
+  && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["performed"] is False and d["teardown"]["preserved_volumes"] is True and d["exit_status"] == 0, d' "$WORK/finish-noown-out/run.json"
+then
+  pass '#21/#26: a run that did not start the stack records no teardown and calls down zero times'
+else
+  failing "#21/#26: no-ownership finish torn down anyway (rc=$rc down=$down_calls)"
+fi
+
+# F: an early failure with no credentials still tears down once.
+early_dir="$WORK/finish-early"
+mkdir -p "$early_dir"
+printf 'diag\n' >"$early_dir/journey.log"
+printf 'keep\n' >"$early_dir/keep.txt"
+printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-early-state.json"
+mkdir -p "$WORK/finish-early-out"
+: >"$WORK/down-calls.log"
+(
+  STATE_FILE="$WORK/finish-early-state.json"
+  TMP_DIR="$early_dir"
+  # shellcheck disable=SC2034  # read by finish/journey_down_with_log
+  LOG_FILE="$early_dir/journey.log"
+  OUT_DIR="$WORK/finish-early-out"
+  ARTIFACT_FINALIZED=0
+  STARTED_BY_US=1
+  false
+  finish
+) >/dev/null 2>&1
+rc=$?
+down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+if (( rc == 1 )) && [[ "$down_calls" == 1 ]] \
+  && { [[ ! -e "$early_dir" ]] || { [[ ! -e "$early_dir/write.env.json" && ! -e "$early_dir/orgb-write.env.json" ]]; }; }; then
+  pass '#21/#26: an early failure with no credentials still tears down once and leaves no credential file'
+else
+  failing "#21/#26: early-failure finish was wrong (rc=$rc down=$down_calls)"
 fi
 
 echo "journey preflight tests: $PASSED passed, $FAILED failed"

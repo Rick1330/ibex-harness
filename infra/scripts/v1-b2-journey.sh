@@ -798,45 +798,64 @@ sys.stdout.write(str(doc.get("outcome", "")))
 PY
 }
 
+# journey_down_with_log invokes the one teardown, using the journey log when it
+# can be opened and stderr otherwise. Opening the log must never suppress the
+# teardown.
+journey_down_with_log() {
+  if [[ -n "${LOG_FILE:-}" ]] && : >>"$LOG_FILE" 2>/dev/null; then
+    JOURNEY_DOWN_LOG_USABLE=1
+    dev_tool v1 down >>"$LOG_FILE" 2>&1
+  else
+    JOURNEY_DOWN_LOG_USABLE=0
+    dev_tool v1 down
+  fi
+}
+
 finish() {
-  local rc=$? teardown_failed=0 publish_ok=0 published_outcome=""
+  local rc=$? teardown_failed=0 publish_ok=0 published_outcome="" state_ok=0
   set +e
   trap - EXIT
+  [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]] && state_ok=1
   journey_discard_secrets
-  if [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]]; then
-    if [[ "${STARTED_BY_US:-0}" == 1 ]]; then
-      artifact_set teardown.performed true
-      # Teardown must not depend on a usable bootstrap bind override. If the
-      # directory became unusable during the run, dev-tool's `v1 down` falls back
-      # to the profile default; record and announce it here as well.
-      if dev_tool v1 bootstrap-dir >/dev/null 2>&1; then
-        artifact_set teardown.bootstrap_bind '"valid"'
-      else
-        artifact_set teardown.bootstrap_bind '"fallback"'
-        log "teardown: the bootstrap bind directory is unusable; v1 down will fall back to the profile default"
-      fi
-      if dev_tool v1 down >>"$LOG_FILE" 2>&1; then
-        artifact_set teardown.down_clean true
-      else
-        teardown_failed=1
-        artifact_set teardown.down_clean false
-        artifact_set teardown.failure "$(json_str 'compose down failed; see the journey log')"
-      fi
-      artifact_set teardown.preserved_volumes true
+  # Teardown is driven by ownership, not by state metadata. A missing
+  # state.json must not leave a stack this run started running.
+  if [[ "${STARTED_BY_US:-0}" == 1 ]]; then
+    (( state_ok )) && artifact_set teardown.performed true
+    # Teardown must not depend on a usable bootstrap bind override. If the
+    # directory became unusable during the run, dev-tool's `v1 down` falls back
+    # to the profile default; record and announce it here as well.
+    if dev_tool v1 bootstrap-dir >/dev/null 2>&1; then
+      (( state_ok )) && artifact_set teardown.bootstrap_bind '"valid"'
     else
-      artifact_set teardown.performed false
-      artifact_set teardown.preserved_volumes true
+      (( state_ok )) && artifact_set teardown.bootstrap_bind '"fallback"'
+      log "teardown: the bootstrap bind directory is unusable; v1 down will fall back to the profile default"
     fi
-    artifact_set finished_at "$(json_str "$(now_utc)")"
+    if journey_down_with_log; then
+      (( state_ok )) && artifact_set teardown.down_clean true
+    else
+      teardown_failed=1
+      (( state_ok )) && artifact_set teardown.down_clean false
+      if (( ${JOURNEY_DOWN_LOG_USABLE:-1} )); then
+        (( state_ok )) && artifact_set teardown.failure "$(json_str 'compose down failed; see the journey log')"
+      else
+        (( state_ok )) && artifact_set teardown.failure "$(json_str 'compose down failed; the journey log was unwritable, so teardown output went to stderr')"
+      fi
+    fi
+    (( state_ok )) && artifact_set teardown.preserved_volumes true
+  else
+    (( state_ok )) && artifact_set teardown.performed false
+    (( state_ok )) && artifact_set teardown.preserved_volumes true
   fi
+  (( state_ok )) && artifact_set finished_at "$(json_str "$(now_utc)")"
+
   # Teardown can only turn a success into a non-zero exit. It never rewrites the
   # primary outcome, and it never turns a failure into a pass.
   if (( teardown_failed == 1 && rc == 0 )); then
     rc=1
   fi
-  artifact_set exit_status "$rc" 2>/dev/null || true
+  (( state_ok )) && artifact_set exit_status "$rc" 2>/dev/null || true
 
-  if [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]]; then
+  if (( state_ok )); then
     finalize_artifact && publish_ok=1
     if (( publish_ok == 1 )); then
       published_outcome="$(read_published_outcome)" || publish_ok=0
@@ -851,13 +870,29 @@ finish() {
       finalize_artifact --force 2>/dev/null || true
       published_outcome="$(read_published_outcome 2>/dev/null || true)"
       log "BLOCKED [evidence]: the evidence record could not be written and re-read; private state is preserved at ${TMP_DIR:-<none>}"
-    elif (( teardown_failed == 1 )) && [[ -n "$TMP_DIR" ]]; then
+    elif (( teardown_failed == 1 )) && [[ -n "${TMP_DIR:-}" ]]; then
       # The teardown failure message tells the operator to read the journey log.
       # Removing the temporary directory here would delete the only copy, so it
       # is preserved and its private path is named instead.
-      log "teardown diagnostics preserved at ${LOG_FILE}"
+      if (( ${JOURNEY_DOWN_LOG_USABLE:-1} )); then
+        log "teardown diagnostics preserved at ${LOG_FILE:-${TMP_DIR:-<none>}}"
+      else
+        log "teardown diagnostics preserved at ${TMP_DIR:-<none>}; teardown output went to stderr"
+      fi
     else
-      [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"
+      [[ -n "${TMP_DIR:-}" ]] && rm -rf "$TMP_DIR"
+    fi
+  fi
+
+  # Transient credentials never survive an exit, even when the diagnostics are
+  # preserved. The state, logs and result files remain for the operator.
+  journey_scrub_credentials
+
+  if (( state_ok == 0 )); then
+    if (( rc == 0 && teardown_failed == 0 )); then
+      [[ -n "${TMP_DIR:-}" ]] && rm -rf "$TMP_DIR"
+    else
+      log "diagnostics preserved at ${TMP_DIR:-<none>} (state metadata missing)"
     fi
   fi
 
@@ -1789,6 +1824,24 @@ journey_discard_secrets() {
   fi
   SECRET_ENV_FILE=""
   unset IBEX_COMPOSE_EXTRA_ENV_FILE
+}
+
+# journey_scrub_credentials removes transient credentials and cookie jars from
+# TMP_DIR while leaving the state, logs and other diagnostics in place. It runs
+# on every exit path, including the failure-preservation branches, so a
+# preserved temp tree never retains a PAT envelope or a console session.
+journey_scrub_credentials() {
+  local file
+  if [[ -n "${TMP_DIR:-}" ]]; then
+    for file in write.env.json search.env.json orgb-write.env.json org-b-bootstrap.env \
+    cookies cookies-a cookies-b login.body orga-login.body orgb-login.body; do
+      rm -f -- "$TMP_DIR/$file" 2>/dev/null || true
+    done
+    # An interrupted chat can leave its 0600 curl config behind; it holds the
+    # Authorization header.
+    rm -f -- "$TMP_DIR"/curl-*.cfg 2>/dev/null || true
+  fi
+  journey_discard_secrets
 }
 
 # journey_network_rows NETWORK prints "container|project" for every container
