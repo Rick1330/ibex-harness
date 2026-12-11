@@ -47,6 +47,12 @@
 #  11. --rotate-master-key rotates it, warns that every affected org must
 #      re-submit its provider key, and prints neither the old nor the new value.
 #
+# The render guard runs on every supported provider. Compose v2 renders JSON;
+# standalone podman-compose renders YAML only, so its output is converted with
+# the interpreter named in that provider's own entrypoint (PyYAML is its hard
+# dependency). No project dependency is added, and a provider that cannot supply
+# a parser or a clean conversion fails closed rather than skipping the guard.
+#
 # Every path is redirected: IBEX_V1_ENV_FILE, IBEX_V1_SECRETS_DIR,
 # IBEX_V1_CERTS_DIR and IBEX_V1_PGBACKREST_CONF keep the generator out of the
 # profile's real files, and a stub container engine stands in for docker/podman.
@@ -230,6 +236,35 @@ quoted_line="$(printf '%s\n' 'requirepass "a b"' | sed -n 's/^requirepass /AUTH 
 [[ "$quoted_line" == 'AUTH "a b"' ]] \
   || fail "redis config: the healthcheck does not preserve a quoted requirepass value"
 
+# podman_compose_python prints a Python interpreter that can import PyYAML for
+# the installed standalone podman-compose, or fails. podman-compose declares
+# PyYAML as a hard dependency and its console script names the interpreter that
+# owns the package in its shebang, so that interpreter always has it. Wrapper
+# scripts fall back to python3 on PATH. Nothing is installed or vendored: the
+# provider's own environment is reused instead of adding a project dependency.
+podman_compose_python() {
+  local entry="" first="" candidate=""
+  local -a candidates=()
+  entry="$(command -v podman-compose 2>/dev/null || true)"
+  if [[ -n "$entry" ]] && IFS= read -r first <"$entry" && [[ "$first" == '#!'* ]]; then
+    candidate="${first#\#!}"
+    candidate="${candidate%% *}"
+    if [[ "$candidate" == */env ]]; then
+      candidate="$(command -v "${first#*env }" 2>/dev/null || true)"
+    fi
+    [[ -n "$candidate" ]] && candidates+=("$candidate")
+  fi
+  candidate="$(command -v python3 2>/dev/null || true)"
+  [[ -n "$candidate" ]] && candidates+=("$candidate")
+  for candidate in "${candidates[@]}"; do
+    if "$candidate" -c 'import yaml' >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # render_config OUT [extra -f overlay...] renders the profile with the fixture
 # .env. `compose config` reads no daemon, so it runs in the static guard job; it
 # does need the Compose CLI and plugin.
@@ -246,24 +281,38 @@ render_config() {
     fail "redis render: neither 'docker compose', 'podman compose' nor 'podman-compose' is available"
   fi
   local err="$out.err"
+  local yaml="$out.yaml"
   if "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config --format json >"$out" 2>"$err"; then
     rm -f "$err"
     return 0
   fi
   rm -f "$out"
-  # Standalone podman-compose prints YAML and has no --format flag, so a
-  # provider that renders the profile but not as JSON is unsupported rather
-  # than broken. Report 2 so the caller skips with an explicit message; parsing
-  # YAML would need a dependency this repository does not carry for shell tests.
-  if "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config >/dev/null 2>&1; then
-    rm -f "$err"
-    return 2
+  # Compose v2 renders JSON; standalone podman-compose renders YAML and has no
+  # --format flag. Convert that YAML with the provider's own interpreter, which
+  # already ships PyYAML, so the guard still runs instead of being skipped.
+  if ! "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config >"$yaml" 2>"$err"; then
+    cat "$err" >&2 2>/dev/null || true
+    rm -f "$err" "$yaml"
+    fail "redis render: compose config failed for $out"
   fi
-  # Neither mode rendered: this is a broken profile, so keep the provider's
-  # own diagnostic instead of a generic message.
-  cat "$err" >&2 2>/dev/null || true
-  rm -f "$err"
-  fail "redis render: compose config failed for $out"
+  local python=""
+  if ! python="$(podman_compose_python)"; then
+    rm -f "$err" "$yaml"
+    fail "redis render: ${provider[0]} renders YAML but no interpreter with PyYAML was found; the rendered-profile guard cannot run"
+  fi
+  if ! "$python" - "$yaml" >"$out" 2>"$err" <<'PY'; then
+import json
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    json.dump(yaml.safe_load(handle), sys.stdout)
+PY
+    cat "$err" >&2 2>/dev/null || true
+    rm -f "$err" "$yaml" "$out"
+    fail "redis render: YAML to JSON conversion failed for $yaml"
+  fi
+  rm -f "$err" "$yaml"
 }
 
 # guard_redis_env CONFIG PASSWORD_FILE enforces the S06 guard:
@@ -328,11 +377,7 @@ chmod 0600 "$password_file"
   || fail "redis render: the password file is not mode 0600"
 
 # The corrected render must pass the guard.
-render_rc=0
-render_config "$dir/config.json" || render_rc=$?
-if [[ "$render_rc" != 0 ]]; then
-  echo "SKIP: the compose provider cannot render JSON (standalone podman-compose prints YAML); the rendered-profile guard is unproven on this host"
-else
+render_config "$dir/config.json"
 [[ "$(stat -c %a "$dir/config.json")" == "600" ]] \
   || fail "redis render: the rendered config is not mode 0600"
 guard_redis_env "$dir/config.json" "$password_file" \
@@ -513,25 +558,82 @@ grep -q "neither 'docker compose', 'podman compose' nor 'podman-compose' is avai
   || fail "redis render: the no-provider failure was not labelled"
 
 pass "the Redis password is a mounted config directive; env, argv and the corrected render are clean"
-fi
 
-# A provider that renders the profile but cannot emit JSON must be reported as
-# unsupported (2), not as a failure: make repo-guards must not break on a
-# documented standalone podman-compose host.
+# A provider that renders only YAML (standalone podman-compose) must still run
+# the credential guard: the render is converted with the provider's own
+# interpreter, never skipped.
 mkdir -p "$dir/yaml-only"
 cat >"$dir/yaml-only/podman-compose" <<'SH'
 #!/bin/sh
 case "$*" in *"--format json"*) exit 2 ;; esac
-exit 0
+printf 'services:\n  redis:\n    image: redis:7.4.2\n'
+SH
+cat >"$dir/yaml-only/python3" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "-c" ]; then exit 0; fi
+cat "$FAKE_CONVERTED_JSON"
 SH
 printf '#!/bin/sh\nexit 1\n' >"$dir/yaml-only/docker"
 printf '#!/bin/sh\nexit 1\n' >"$dir/yaml-only/podman"
-chmod +x "$dir/yaml-only/podman-compose" "$dir/yaml-only/docker" "$dir/yaml-only/podman"
+chmod +x "$dir/yaml-only/podman-compose" "$dir/yaml-only/python3" \
+  "$dir/yaml-only/docker" "$dir/yaml-only/podman"
+printf '%s\n' '{"services":{"redis":{"image":"redis:7.4.2"}}}' >"$dir/converted.json"
 yaml_rc=0
-( PATH="$dir/yaml-only:$PATH" render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 || yaml_rc=$?
-[[ "$yaml_rc" == 2 ]] || fail "a YAML-only provider was not reported as unsupported (render_config returned $yaml_rc)"
-[[ ! -e "$dir/yaml-only.json" ]] || fail "a YAML-only render left a partial JSON file"
-pass "a YAML-only compose provider is reported as unsupported, not as a failure"
+( PATH="$dir/yaml-only:$PATH" FAKE_CONVERTED_JSON="$dir/converted.json" \
+    render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 || yaml_rc=$?
+[[ "$yaml_rc" == 0 ]] || { cat "$dir/yaml-only.out" >&2; fail "a YAML-only provider did not render through its interpreter"; }
+guard_redis_env "$dir/yaml-only.json" "$password_file" \
+  || fail "the guard rejected a clean converted YAML render"
+pass "a YAML-only provider renders through its own interpreter, not a skip"
+
+# The same guard must reject a violation in a converted render.
+printf '%s\n' '{"services":{"redis":{"environment":{"REDISCLI_AUTH":"x"}}}}' >"$dir/converted.json"
+( PATH="$dir/yaml-only:$PATH" FAKE_CONVERTED_JSON="$dir/converted.json" \
+    render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 \
+  || fail "the second YAML-only render failed"
+if guard_redis_env "$dir/yaml-only.json" "$password_file" >"$dir/yaml-guard.out" 2>&1; then
+  fail "the guard accepted a Redis credential key in a converted YAML render"
+fi
+grep -qxF 'redis.environment.REDISCLI_AUTH is a Redis credential key' "$dir/yaml-guard.out" \
+  || fail "the converted-render guard did not report the credential key"
+pass "the credential guard executes on a YAML provider render"
+
+# A supported provider that cannot supply PyYAML must fail closed, not skip.
+mkdir -p "$dir/no-yaml"
+cp "$dir/yaml-only/podman-compose" "$dir/no-yaml/podman-compose"
+printf '#!/bin/sh\nexit 1\n' >"$dir/no-yaml/python3"
+printf '#!/bin/sh\nexit 1\n' >"$dir/no-yaml/docker"
+printf '#!/bin/sh\nexit 1\n' >"$dir/no-yaml/podman"
+chmod +x "$dir/no-yaml/podman-compose" "$dir/no-yaml/python3" \
+  "$dir/no-yaml/docker" "$dir/no-yaml/podman"
+noparser_rc=0
+( PATH="$dir/no-yaml:$PATH" render_config "$dir/no-yaml.json" ) >"$dir/no-yaml.out" 2>&1 \
+  || noparser_rc=$?
+[[ "$noparser_rc" != 0 ]] || fail "a YAML-only provider without PyYAML did not fail closed"
+grep -q 'no interpreter with PyYAML was found' "$dir/no-yaml.out" \
+  || fail "the missing-parser failure was not labelled"
+pass "a YAML-only provider without PyYAML fails closed with a labelled error"
+
+# A failed conversion (malformed YAML) must fail closed, not skip.
+mkdir -p "$dir/bad-yaml"
+cp "$dir/yaml-only/podman-compose" "$dir/bad-yaml/podman-compose"
+cat >"$dir/bad-yaml/python3" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "-c" ]; then exit 0; fi
+printf 'yaml: parse error\n' >&2
+exit 1
+SH
+printf '#!/bin/sh\nexit 1\n' >"$dir/bad-yaml/docker"
+printf '#!/bin/sh\nexit 1\n' >"$dir/bad-yaml/podman"
+chmod +x "$dir/bad-yaml/podman-compose" "$dir/bad-yaml/python3" \
+  "$dir/bad-yaml/docker" "$dir/bad-yaml/podman"
+bad_rc=0
+( PATH="$dir/bad-yaml:$PATH" render_config "$dir/bad-yaml.json" ) >"$dir/bad-yaml.out" 2>&1 \
+  || bad_rc=$?
+[[ "$bad_rc" != 0 ]] || fail "a failed YAML conversion did not fail closed"
+grep -q 'YAML to JSON conversion failed' "$dir/bad-yaml.out" \
+  || fail "the conversion failure was not labelled"
+pass "a failed YAML conversion fails closed with a labelled error"
 
 # --- case 2d: the mount-backed healthcheck authenticates and rejects a wrong password ---
 #
