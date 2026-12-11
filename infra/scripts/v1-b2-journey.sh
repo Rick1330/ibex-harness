@@ -689,17 +689,44 @@ else:
         "regardless of the configured provider."
     )
     model_bullet = "LLM model quality or answer quality"
+legs = doc.get("legs") or {}
+write_leg = legs.get("write") or {}
+search_leg = legs.get("search") or {}
+chat_leg = legs.get("chat") or {}
+console_leg = legs.get("console") or {}
+establishes = [
+    "edge TLS termination and path routing",
+    "PAT authentication and tenant scoping on the exercised routes",
+]
+if write_leg.get("status") == 201 and (search_leg.get("exact") or {}).get("found"):
+    establishes.append(
+        "memory write and search plumbing, including embedding retrieval and the semantic paraphrase"
+    )
+if chat_leg.get("status") == 200:
+    establishes.append(
+        "chat transport through the proxy with context assembly, response headers and durable evidence attribution"
+    )
+if console_leg.get("login_status") == 200 and console_leg.get("detail_status") == 200:
+    establishes.append("console BFF session login and operator memory read")
+negatives = []
+if write_leg.get("negative_no_token_status") == 401:
+    negatives.append("401")
+if search_leg.get("negative_org_status") == 403:
+    negatives.append("403 cross-org agent")
+if console_leg.get("negative_no_cookie_status") == 401:
+    negatives.append("no-cookie 401")
+if chat_leg.get("negative_skip_status") == 200:
+    negatives.append("skip-memory")
+if negatives:
+    establishes.append("the exercised negative paths (" + ", ".join(negatives) + ")")
+
 doc["scope"] = {
     "llm_mode": scope_llm,
     "statement": scope_statement,
-    "establishes": [
-        "edge TLS termination and path routing",
-        "PAT authentication and tenant scoping on the exercised routes",
-        "memory write and search plumbing, including embedding retrieval and the semantic paraphrase",
-        "chat transport through the proxy with context assembly, response headers and durable evidence attribution",
-        "console BFF session login and operator memory read",
-        "the exercised negative paths (401, 403 cross-org agent, 404, skip-memory)",
-    ],
+    # Only what this run actually reached. A run stopped before chunk B (a
+    # missing .env, --through chunk-A, a failed leg) leaves the later legs absent
+    # from doc["legs"], and the record must not claim them.
+    "establishes": establishes,
     "does_not_establish": [
         model_bullet,
         "production readiness, capacity, latency SLOs or HA/failover behaviour",
@@ -1564,7 +1591,7 @@ chat_send() {
   local -a args=(
     --cacert "$CA_FILE" -sS --connect-timeout 5 --max-time 90
     -o "$TMP_DIR/${prefix}.body" -D "$TMP_DIR/${prefix}.headers"
-    -w '%{http_code}\t%{content_type}\t%{size_download}'
+    -w '%{http_code}|%{content_type}|%{size_download}'
     -H "X-IBEX-Agent-ID: $agent"
     -H "X-Request-ID: $CHAT_REQID"
     -H "Idempotency-Key: $CHAT_IDEM"
@@ -1580,7 +1607,9 @@ chat_send() {
   fi
   [[ "$skip" == 1 ]] && args+=(-H "X-IBEX-Skip-Memory: true")
   meta="$(curl "${args[@]}" "$BASE/v1/chat/completions" || true)"
-  IFS=$'\t' read -r CHAT_STATUS CHAT_CONTENT_TYPE CHAT_BODY_BYTES <<<"$meta" || true
+  # '|' is not an IFS whitespace character, so an empty content type keeps the
+  # field and the byte count cannot slide into it.
+  IFS='|' read -r CHAT_STATUS CHAT_CONTENT_TYPE CHAT_BODY_BYTES <<<"$meta" || true
   [[ -n "${CHAT_STATUS:-}" ]] || CHAT_STATUS=000
   if [[ -n "$pat" ]]; then
     rm -f "$cfg"
@@ -1863,11 +1892,15 @@ done <<<"$BOOTSTRAP_BINDS"
 # Refuse a bootstrap.pat this project does not own before anything starts, and
 # mark the directory as this project's. The PAT itself is written by the
 # bootstrap one-shot in chunk A.
-if [[ -f "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
+# Both credential destinations are checked: the second-org bootstrap replaces
+# org-b.pat by rename, so an unowned org-b.pat is as dangerous as an unowned
+# bootstrap.pat.
+for cred in bootstrap.pat org-b.pat; do
+  [[ -f "$JOURNEY_BOOTSTRAP_DIR/$cred" ]] || continue
   if [[ ! -f "$JOURNEY_BOOTSTRAP_DIR/owner" || "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner" 2>/dev/null)" != "$JOURNEY_PROJECT" ]]; then
-    block_precondition "bootstrap-pat-owner" "refusing to write ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat: it exists but is not owned by project '${JOURNEY_PROJECT}' (owner marker missing or different). Use a fresh IBEX_JOURNEY_PROJECT or remove the stale file after verifying it is not a live credential."
+    block_precondition "bootstrap-pat-owner" "refusing to write ${JOURNEY_BOOTSTRAP_DIR}/${cred}: it exists but is not owned by project '${JOURNEY_PROJECT}' (owner marker missing or different). Use a fresh IBEX_JOURNEY_PROJECT or remove the stale file after verifying it is not a live credential."
   fi
-fi
+done
 printf '%s\n' "$JOURNEY_PROJECT" >"$JOURNEY_BOOTSTRAP_DIR/owner"
 chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
 BOOTSTRAP_PAT_PRESENT=false
@@ -1889,6 +1922,11 @@ v1_probe PRE_PS_IDS ps dev_tool v1 ps -q
 PRE_EXISTING=0
 if [[ -n "$PRE_PS_IDS" ]]; then
   PRE_EXISTING=1
+  # A running project would skip every startup gate below, including the
+  # --through chunk-A exit, and could then be reported PASS without this run
+  # owning what it observed. Refuse it without touching it. A preserved volume
+  # with no running stack is unaffected: `ps -q` lists containers only.
+  block_precondition "project-running" "project '${JOURNEY_PROJECT}' already has running containers; this journey will not observe or stop a stack it did not start. Use a fresh IBEX_JOURNEY_PROJECT, or stop that stack yourself first."
 fi
 artifact_set project "$(python3 -c 'import json,sys; print(json.dumps({"pre_existing": sys.argv[1]=="1"}))' "$PRE_EXISTING")"
 artifact_set teardown "$(python3 -c 'import json,sys; print(json.dumps({"started_by_run": sys.argv[1] == "0", "performed": False, "preserved_volumes": True}))' "$PRE_EXISTING")"
@@ -2690,13 +2728,16 @@ with open(path, encoding="utf-8") as handle:
 hits = set()
 
 
-def walk(node, in_url):
+def walk(node, in_url, depth=0):
+    # Only the top-level `url` is the request echo the caller itself sent. A
+    # nested `url` (data.url, error.url, ...) is not that echo, so B's memory id
+    # appearing there is a real disclosure and must still fail the scan.
     if isinstance(node, dict):
         for key, value in node.items():
-            walk(value, in_url or key == "url")
+            walk(value, in_url or (depth == 0 and key == "url"), depth + 1)
     elif isinstance(node, list):
         for item in node:
-            walk(item, in_url)
+            walk(item, in_url, depth + 1)
     elif isinstance(node, str):
         if org_id and org_id in node:
             hits.add("org_id")

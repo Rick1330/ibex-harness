@@ -2076,6 +2076,11 @@ if not native:
     compat = (doc.get("x-podman") or {}).get("name_separator_compat")
     if compat is None:
         compat = os.environ.get("PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT")
+    if compat is None:
+        # The standalone provider aggregate switch selects the docker-style
+        # separator as well; reading only the narrower variable would plan a
+        # different image name than the build produces.
+        compat = os.environ.get("PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT")
     sep = "-" if str(compat).lower() in ("1", "true", "yes", "on") else "_"
 for name, svc in sorted(doc.get("services", {}).items()):
     build = 1 if "build" in svc else 0
@@ -2401,7 +2406,6 @@ case "${1:-help}" in
       run) v1_run "$@" ;;
       image-plan) v1_image_plan ;;
       network-plan) v1_network_plan ;;
-      bootstrap-dir) v1_bootstrap_dir ;;
       bootstrap-binds) v1_bootstrap_binds ;;
       # The journey inspects volumes/images with this engine, so it must be the
       # same rootful/rootless store Compose uses. The backup scripts keep their
