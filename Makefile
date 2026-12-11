@@ -198,9 +198,10 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 	@# A changed active digest forces one recreate; a running redis with no
 	@# digest is treated as changed rather than trusted. The build runs before
 	@# the recreate so a missing image cannot fail the targeted start.
-	@# Hold the digest of the file redis is about to load, before any container
-	@# starts. The marker is written from this value, never from a later re-hash:
-	@# a rotation that lands after redis starts must make the next start recreate.
+	@# Capture the digest after the build and immediately before the containers
+	@# start: that is the file redis loads. The marker is written only from this
+	@# value, and only when the file is unchanged after startup, so a rotation
+	@# during the build is recorded and one during startup forces a recreate.
 	@set -e; \
 		redis_conf="$${IBEX_V1_SECRETS_DIR:-infra/compose/v1-single-node/secrets}/redis.conf"; \
 		env_file="$${IBEX_V1_ENV_FILE:-infra/compose/v1-single-node/.env}"; \
@@ -209,9 +210,6 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 			echo 'applied digest must not live in the secrets directory' >&2; exit 1 ;; esac; \
 		"$(BASH)" infra/scripts/gen-v1-secrets.sh; \
 		if [ ! -s "$$redis_conf" ]; then echo 'redis.conf missing after generation; refusing to start' >&2; exit 1; fi; \
-		active=$$(sha256sum "$$redis_conf" | awk '{print $$1}'); \
-		pending="$$applied.pending"; \
-		( umask 077; printf '%s\n' "$$active" > "$$pending" ); \
 		recorded=$$(cat "$$applied" 2>/dev/null || true); \
 		certs="$${IBEX_V1_CERTS_DIR:-infra/compose/v1-single-node/certs}"; \
 		if [ -f "$$certs/.certificates-changed" ]; then \
@@ -224,6 +222,10 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 		else \
 			"$(BASH)" "$(DEV_TOOL)" v1 build; \
 		fi; \
+		active=$$(sha256sum "$$redis_conf" | awk '{print $$1}'); \
+		pending="$$applied.pending.$$PPID"; \
+		find "$$(dirname "$$applied")" -maxdepth 1 -name '.redis-conf-applied.pending.*' -mtime +0 -delete 2>/dev/null || true; \
+		( umask 077; printf '%s\n' "$$active" > "$$pending" ); \
 		recreate=0; \
 		if [ -n "$$active" ] && [ -n "$$recorded" ] && [ "$$active" != "$$recorded" ]; then \
 			recreate=1; \
@@ -255,16 +257,24 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 	   exit 0; \
 	 fi; \
 	 exit $$rc
-	@# Record the digest of the redis.conf this start loaded, not a later re-hash:
-	@# a `make v1-secrets` that lands after redis started would otherwise be
-	@# recorded as applied, and the next start would skip the recreate redis needs.
-	@# The digest was captured before any container started (the pending file
-	@# above). Temp+rename replaces a 0444 marker; the state file stays 0600.
+	@# Promote the captured digest only when redis.conf is byte-identical after
+	@# startup. If it changed, the loaded configuration is unknown, so the marker
+	@# is removed and the next start recreates redis. Temp+rename replaces a 0444
+	@# marker; the state file stays 0600. The snapshot is per invocation (PPID), so
+	@# overlapping starts cannot remove each other's file.
 	@set -e; \
 		env_file="$${IBEX_V1_ENV_FILE:-infra/compose/v1-single-node/.env}"; \
 		applied="$$(dirname "$$env_file")/.redis-conf-applied"; \
-		pending="$$applied.pending"; \
+		pending="$$applied.pending.$$PPID"; \
+		redis_conf="$${IBEX_V1_SECRETS_DIR:-infra/compose/v1-single-node/secrets}/redis.conf"; \
 		if [ ! -s "$$pending" ]; then echo 'the pre-start redis.conf digest is missing; refusing to record one' >&2; exit 1; fi; \
+		pre=$$(cat "$$pending"); \
+		post=$$(sha256sum "$$redis_conf" 2>/dev/null | awk '{print $$1}'); \
+		if [ -z "$$pre" ] || [ "$$pre" != "$$post" ]; then \
+			echo 'redis.conf changed while the profile was starting; the loaded configuration is unknown, so the next start recreates redis'; \
+			rm -f "$$applied" "$$pending"; \
+			exit 0; \
+		fi; \
 		tmp="$$(mktemp "$$(dirname "$$applied")/.redis-conf-applied.XXXXXX")"; \
 		trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
 		cp "$$pending" "$$tmp"; \
