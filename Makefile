@@ -198,6 +198,9 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 	@# A changed active digest forces one recreate; a running redis with no
 	@# digest is treated as changed rather than trusted. The build runs before
 	@# the recreate so a missing image cannot fail the targeted start.
+	@# Hold the digest of the file redis is about to load, before any container
+	@# starts. The marker is written from this value, never from a later re-hash:
+	@# a rotation that lands after redis starts must make the next start recreate.
 	@set -e; \
 		redis_conf="$${IBEX_V1_SECRETS_DIR:-infra/compose/v1-single-node/secrets}/redis.conf"; \
 		env_file="$${IBEX_V1_ENV_FILE:-infra/compose/v1-single-node/.env}"; \
@@ -207,6 +210,8 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 		"$(BASH)" infra/scripts/gen-v1-secrets.sh; \
 		if [ ! -s "$$redis_conf" ]; then echo 'redis.conf missing after generation; refusing to start' >&2; exit 1; fi; \
 		active=$$(sha256sum "$$redis_conf" | awk '{print $$1}'); \
+		pending="$$applied.pending"; \
+		( umask 077; printf '%s\n' "$$active" > "$$pending" ); \
 		recorded=$$(cat "$$applied" 2>/dev/null || true); \
 		certs="$${IBEX_V1_CERTS_DIR:-infra/compose/v1-single-node/certs}"; \
 		if [ -f "$$certs/.certificates-changed" ]; then \
@@ -250,22 +255,22 @@ v1-up: ## Start the v1-single-node supported profile and wait for every service
 	   exit 0; \
 	 fi; \
 	 exit $$rc
-	@# Record the applied digest next to the `.env` only after redis started (or
-	@# was recreated) without an error. Temp+rename replaces a 0444 file; the
-	@# state file is 0600 and outside the secrets directory the generator sweeps.
+	@# Record the digest of the redis.conf this start loaded, not a later re-hash:
+	@# a `make v1-secrets` that lands after redis started would otherwise be
+	@# recorded as applied, and the next start would skip the recreate redis needs.
+	@# The digest was captured before any container started (the pending file
+	@# above). Temp+rename replaces a 0444 marker; the state file stays 0600.
 	@set -e; \
-		redis_conf="$${IBEX_V1_SECRETS_DIR:-infra/compose/v1-single-node/secrets}/redis.conf"; \
 		env_file="$${IBEX_V1_ENV_FILE:-infra/compose/v1-single-node/.env}"; \
 		applied="$$(dirname "$$env_file")/.redis-conf-applied"; \
-		if [ ! -s "$$redis_conf" ]; then echo 'redis.conf missing; refusing to record a digest' >&2; exit 1; fi; \
-		active=$$(sha256sum "$$redis_conf" | awk '{print $$1}'); \
-		if [ -n "$$active" ]; then \
-			tmp="$$(mktemp "$$(dirname "$$applied")/.redis-conf-applied.XXXXXX")"; \
-			trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
-			printf '%s\n' "$$active" > "$$tmp"; \
-			chmod 0600 "$$tmp"; \
-			mv -f "$$tmp" "$$applied"; \
-		fi
+		pending="$$applied.pending"; \
+		if [ ! -s "$$pending" ]; then echo 'the pre-start redis.conf digest is missing; refusing to record one' >&2; exit 1; fi; \
+		tmp="$$(mktemp "$$(dirname "$$applied")/.redis-conf-applied.XXXXXX")"; \
+		trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+		cp "$$pending" "$$tmp"; \
+		chmod 0600 "$$tmp"; \
+		mv -f "$$tmp" "$$applied"; \
+		rm -f "$$pending"
 
 v1-bootstrap-pat: ## Print the one-time bootstrap PAT from the host bind mount
 	@"$(BASH)" "$(DEV_TOOL)" v1 bootstrap-pat

@@ -240,11 +240,30 @@ render_config() {
     provider=(docker compose)
   elif podman compose version >/dev/null 2>&1; then
     provider=(podman compose)
+  elif command -v podman-compose >/dev/null 2>&1; then
+    provider=(podman-compose)
   else
-    fail "redis render: neither 'docker compose' nor 'podman compose' is available"
+    fail "redis render: neither 'docker compose', 'podman compose' nor 'podman-compose' is available"
   fi
-  "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config --format json >"$out" \
-    || fail "redis render: compose config failed for $out"
+  local err="$out.err"
+  if "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config --format json >"$out" 2>"$err"; then
+    rm -f "$err"
+    return 0
+  fi
+  rm -f "$out"
+  # Standalone podman-compose prints YAML and has no --format flag, so a
+  # provider that renders the profile but not as JSON is unsupported rather
+  # than broken. Report 2 so the caller skips with an explicit message; parsing
+  # YAML would need a dependency this repository does not carry for shell tests.
+  if "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config >/dev/null 2>&1; then
+    rm -f "$err"
+    return 2
+  fi
+  # Neither mode rendered: this is a broken profile, so keep the provider's
+  # own diagnostic instead of a generic message.
+  cat "$err" >&2 2>/dev/null || true
+  rm -f "$err"
+  fail "redis render: compose config failed for $out"
 }
 
 # guard_redis_env CONFIG PASSWORD_FILE enforces the S06 guard:
@@ -309,7 +328,11 @@ chmod 0600 "$password_file"
   || fail "redis render: the password file is not mode 0600"
 
 # The corrected render must pass the guard.
-render_config "$dir/config.json"
+render_rc=0
+render_config "$dir/config.json" || render_rc=$?
+if [[ "$render_rc" != 0 ]]; then
+  echo "SKIP: the compose provider cannot render JSON (standalone podman-compose prints YAML); the rendered-profile guard is unproven on this host"
+else
 [[ "$(stat -c %a "$dir/config.json")" == "600" ]] \
   || fail "redis render: the rendered config is not mode 0600"
 guard_redis_env "$dir/config.json" "$password_file" \
@@ -486,10 +509,29 @@ chmod +x "$dir/no-provider/docker" "$dir/no-provider/podman"
 if ( PATH="$dir/no-provider" render_config "$dir/no-provider.json" ) >"$dir/no-provider.out" 2>&1; then
   fail "redis render: render_config succeeded without a compose provider"
 fi
-grep -q "neither 'docker compose' nor 'podman compose' is available" "$dir/no-provider.out" \
+grep -q "neither 'docker compose', 'podman compose' nor 'podman-compose' is available" "$dir/no-provider.out" \
   || fail "redis render: the no-provider failure was not labelled"
 
 pass "the Redis password is a mounted config directive; env, argv and the corrected render are clean"
+fi
+
+# A provider that renders the profile but cannot emit JSON must be reported as
+# unsupported (2), not as a failure: make repo-guards must not break on a
+# documented standalone podman-compose host.
+mkdir -p "$dir/yaml-only"
+cat >"$dir/yaml-only/podman-compose" <<'SH'
+#!/bin/sh
+case "$*" in *"--format json"*) exit 2 ;; esac
+exit 0
+SH
+printf '#!/bin/sh\nexit 1\n' >"$dir/yaml-only/docker"
+printf '#!/bin/sh\nexit 1\n' >"$dir/yaml-only/podman"
+chmod +x "$dir/yaml-only/podman-compose" "$dir/yaml-only/docker" "$dir/yaml-only/podman"
+yaml_rc=0
+( PATH="$dir/yaml-only:$PATH" render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 || yaml_rc=$?
+[[ "$yaml_rc" == 2 ]] || fail "a YAML-only provider was not reported as unsupported (render_config returned $yaml_rc)"
+[[ ! -e "$dir/yaml-only.json" ]] || fail "a YAML-only render left a partial JSON file"
+pass "a YAML-only compose provider is reported as unsupported, not as a failure"
 
 # --- case 2d: the mount-backed healthcheck authenticates and rejects a wrong password ---
 #
