@@ -153,6 +153,11 @@ export COMPOSE_PROJECT_NAME="$JOURNEY_PROJECT"
 # The profile's own bootstrap directory is never this run's bind source; it is
 # named here only so the rendered-config assertion can prove the mount does not
 # point inside it.
+# The project-scoped journey lock lives in its own sourced library so the
+# exclusion, ownership and symlink rules are unit-testable without a stack.
+# shellcheck source=lib/journey-lock.sh
+source "$ROOT_DIR/infra/scripts/lib/journey-lock.sh"
+
 PROFILE_BOOTSTRAP_DIR="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
 # The journey's private bind directory. It sits under the operator's state
 # directory (inside HOME), which the shared resolver accepts; the project name
@@ -1917,6 +1922,15 @@ EDGE_PORT="${IBEX_EDGE_PORT:-$EDGE_PORT}"
 BASE="https://localhost:${EDGE_PORT}"
 PG_USER="$(env_val POSTGRES_USER ibex)"
 PG_DB="$(env_val POSTGRES_DB ibex)"
+
+# Serialise the whole journey for one project before anything inspects it. The
+# lock is held by the open descriptor until this process exits, so it covers the
+# start, the legs, teardown and the evidence write. A second run for the same
+# project fails here without touching the stack; a different project is
+# unaffected because the name is a digest of the project.
+journey_lock_acquire "$journey_state_root" "$JOURNEY_PROJECT" \
+  || fail "journey-lock" "another v1-journey run holds the lock for project ${JOURNEY_PROJECT}; refusing to touch the stack"
+log "journey lock held at ${JOURNEY_LOCK_PATH}"
 
 v1_probe PRE_PS_IDS ps dev_tool v1 ps -q
 PRE_EXISTING=0
