@@ -85,14 +85,23 @@ one-time admin PAT. That directory also carries
 `secrets/redis.conf`: the Redis server configuration, regenerated on every run from `REDIS_PASSWORD`, mounted
 read-only at `/run/secrets/redis.conf`. The password is a `requirepass` directive there rather than a `--requirepass` argument, so it does not appear in the
 container's command line: `podman inspect` shows only the mount path, and `/proc/*/cmdline` shows `redis-server
-/run/secrets/redis.conf`. It does still reach the containers through the environment — the Redis healthcheck sets
-`REDISCLI_AUTH`, and every service that talks to Redis carries the password inside `REDIS_URL` (the API also sets it in
-`IBEX_API_CELERY_BROKER_URL`). `docker compose config` resolves those `${REDIS_PASSWORD}` references, so **its output
-contains the password in clear text**: never paste it, in whole or in part, into an issue, a pull request, or a chat,
-and redact `REDISCLI_AUTH` and every `REDIS_URL` before sharing an excerpt. `secrets/redis.conf` is therefore a
-required input to
+/run/secrets/redis.conf`. The Redis service environment carries no password, and the healthcheck does not use
+`REDISCLI_AUTH`: it reads the `requirepass` directive from the mounted file and sends `AUTH` over stdin. The runtime
+clients that talk to Redis still carry the password inside `REDIS_URL` (the API also sets it in
+`IBEX_API_CELERY_BROKER_URL`); those are the remaining environment surface and a separate profile-wide migration.
+`docker compose config` resolves those `${REDIS_PASSWORD}` references, so **its output contains the password in clear
+text**: never paste it, in whole or in part, into an issue, a pull request, or a chat, and redact every `REDIS_URL` and
+`IBEX_API_CELERY_BROKER_URL` before sharing an excerpt. `secrets/redis.conf` is therefore a required input to
 `docker compose up` — an install created before it existed must rerun `make v1-secrets` (or the whole profile, via
-`make v1-up`, which runs the generator first). The `.env` also carries the
+`make v1-up`, which runs the generator first). `make v1-up` recreates only `redis` when the active `redis.conf` digest
+differs from the digest recorded at the last successful start, so rotating `REDIS_PASSWORD` and running
+`make v1-secrets` then `make v1-up` (or `make v1-up` alone) does not leave the healthcheck reading a file the running
+server has not loaded. The applied digest lives next to the generated `.env`
+(`infra/compose/v1-single-node/.redis-conf-applied`, mode 0600, gitignored); it is a state digest, not a container
+secret or a backup input. `make v1-secrets` alone rewrites the file but does not restart a running redis; the running
+server keeps the previous password until `make v1-up` applies the digest. If the engine bind-mounts the file secret
+(a live view), a rotation before `make v1-up` can mark `redis` unhealthy until the recreate; if it copies the secret at
+create time, the container keeps the old copy. The `.env` also carries the
 four capability-login passwords `IBEX_RUNTIME_DB_PASSWORD`, `IBEX_AUTH_DB_PASSWORD`, `IBEX_WORKER_DB_PASSWORD` and
 `IBEX_BOOTSTRAP_DB_PASSWORD`; `migrate provision` is their only writer. `make v1-up` rebuilds the
 application images, starts the profile, waits until every required service reports healthy (up to TEI's two-hour

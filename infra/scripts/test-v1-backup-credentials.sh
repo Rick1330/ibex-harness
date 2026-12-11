@@ -29,9 +29,14 @@
 #      rewrite, including the carriage return that would otherwise split the
 #      retained passphrase across two lines.
 #   8. The Redis password is the directive of a generated config file the
-#      profile mounts, and the compose file carries neither `--requirepass` nor
-#      a healthcheck `-a <value>`: the secret must never be a container
-#      command-line argument that `podman inspect` and /proc print.
+#      profile mounts. The compose file carries neither `--requirepass`,
+#      `REDISCLI_AUTH`, nor a healthcheck `-a <value>`; the healthcheck reads the
+#      mounted directive and sends `AUTH <value>` over stdin. A rendered-config
+#      guard rejects any service environment key named REDISCLI_AUTH or
+#      REDIS_PASSWORD, and any Redis-process env/command/healthcheck that
+#      carries the password. Functional REDIS_URL and broker URLs that still
+#      embed the password are a separate profile-wide migration, deliberately
+#      excluded here.
 #   9. An exported REDIS_PASSWORD that disagrees with the .env value is refused
 #      before the config is written. Compose interpolates the environment value
 #      first, so the two would give the server and its clients different
@@ -73,7 +78,16 @@ fail() {
 SHA256_HEX_AWK='{print $1}'
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-v1-cred-tests.XXXXXX")"
+# Every file this harness writes may carry a fixture secret (the .env, the
+# password file, the rendered configs). Create them private from the start.
+umask 077
+redis_sock=""
+redis_pw=""
 cleanup() {
+  if [[ -n "$redis_sock" ]]; then
+    { printf 'AUTH %s\nSHUTDOWN NOSAVE\n' "$redis_pw"; } | redis-cli -s "$redis_sock" >/dev/null 2>&1 || true
+    rm -f "$redis_sock"
+  fi
   chmod -R u+rwX "$WORK" 2>/dev/null || true
   rm -rf "$WORK"
 }
@@ -158,10 +172,11 @@ pass "--force keeps the existing repository passphrase"
 # --- case 2b: the Redis password is a config directive, not an argv flag ---
 #
 # `command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]` put the
-# password in Config.Cmd: `podman inspect` printed it and /proc/1/cmdline
-# exposed it to every process in the container. The password is now the
-# `requirepass` directive of a generated file the profile mounts, and the
-# healthcheck authenticates through REDISCLI_AUTH instead of `-a <value>`.
+# password in Config.Cmd, and `REDISCLI_AUTH` put it in Config.Env:
+# `podman inspect` printed both. The password is now the `requirepass` directive
+# of a generated file the profile mounts, and the healthcheck reads that file and
+# sends `AUTH <value>` over stdin instead of using an environment variable or a
+# command-line argument.
 
 dir="$WORK/redis"
 gen_env "$dir"
@@ -182,19 +197,346 @@ redis_password="$(env_read REDIS_PASSWORD)"
 if grep -qF -- "$redis_password" "$dir/out.log"; then
   fail "redis config: the generator printed the password"
 fi
+redis_digest="$(sha256sum "$redis_conf" | awk '{print $1}')"
+if ! bash "$GEN" >"$dir/out2.log" 2>&1; then
+  cat "$dir/out2.log" >&2
+  fail "redis config: the second generator run failed"
+fi
+[[ "$(sha256sum "$redis_conf" | awk '{print $1}')" == "$redis_digest" ]] \
+  || fail "redis config: redis.conf is not byte-identical across generator runs"
 # Comment lines are excluded: this file's own explanation names the flags it
 # forbids, and the check is about the directives Compose executes.
 if grep -v '^[[:space:]]*#' "$COMPOSE" | grep -q -- '--requirepass'; then
   fail "redis config: the compose command line still carries --requirepass"
 fi
-grep -q 'REDISCLI_AUTH' "$COMPOSE" \
-  || fail "redis config: the healthcheck has no REDISCLI_AUTH environment"
+if grep -v '^[[:space:]]*#' "$COMPOSE" | grep -q 'REDISCLI_AUTH'; then
+  fail "redis config: the compose file still carries REDISCLI_AUTH"
+fi
 if grep -v '^[[:space:]]*#' "$COMPOSE" | grep -q -- 'redis-cli --no-auth-warning -a'; then
   fail "redis config: the healthcheck still passes the password with -a"
 fi
 grep -q 'redis.conf:' "$COMPOSE" \
   || fail "redis config: compose does not declare the redis.conf secret"
-pass "the Redis password is a mounted config directive and never an argv flag"
+grep -q '/run/secrets/redis.conf' "$COMPOSE" \
+  || fail "redis config: the healthcheck mount path changed"
+grep -q 's/^requirepass /AUTH /p' "$COMPOSE" \
+  || fail "redis config: the healthcheck does not read the mounted requirepass directive"
+grep -q 'echo PING' "$COMPOSE" \
+  || fail "redis config: the healthcheck does not send PING"
+# The healthcheck passes the raw config value to redis-cli, so a quoted
+# requirepass survives the sed transformation and redis-cli's own parser decodes
+# it. This is the path a future non-hex password would take.
+quoted_line="$(printf '%s\n' 'requirepass "a b"' | sed -n 's/^requirepass /AUTH /p')"
+[[ "$quoted_line" == 'AUTH "a b"' ]] \
+  || fail "redis config: the healthcheck does not preserve a quoted requirepass value"
+
+# render_config OUT [extra -f overlay...] renders the profile with the fixture
+# .env. `compose config` reads no daemon, so it runs in the static guard job; it
+# does need the Compose CLI and plugin.
+render_config() {
+  local out="$1"; shift
+  local -a provider
+  if docker compose version >/dev/null 2>&1; then
+    provider=(docker compose)
+  elif podman compose version >/dev/null 2>&1; then
+    provider=(podman compose)
+  else
+    fail "redis render: neither 'docker compose' nor 'podman compose' is available"
+  fi
+  "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config --format json >"$out" \
+    || fail "redis render: compose config failed for $out"
+}
+
+# guard_redis_env CONFIG PASSWORD_FILE enforces the S06 guard:
+#   1. no exact REDISCLI_AUTH or REDIS_PASSWORD key under any service environment;
+#   2. the generated password value is absent from the redis service's
+#      environment, command and healthcheck.test.
+# REDIS_URL and IBEX_API_CELERY_BROKER_URL deliberately still carry the password
+# for functional clients; moving those is a separate profile-wide migration and
+# is documented in the PR rather than silently allowed here.
+guard_redis_env() {
+  python3 - "$1" "$2" <<'PY'
+import json
+import sys
+from urllib.parse import unquote
+
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+password = open(sys.argv[2], encoding="utf-8").read().rstrip("\n")
+errors = []
+allowed_carriers = {"REDIS_URL", "IBEX_API_CELERY_BROKER_URL"}
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+        yield unquote(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from strings(item)
+
+
+for service, body in sorted((doc.get("services") or {}).items()):
+    env = (body or {}).get("environment") or {}
+    pairs = [item.partition("=")[::2] for item in env] if isinstance(env, list) else list(env.items())
+    for key, value in pairs:
+        if key in {"REDISCLI_AUTH", "REDIS_PASSWORD"}:
+            errors.append(f"{service}.environment.{key} is a Redis credential key")
+        elif service != "redis" and key not in allowed_carriers:
+            if password and any(password in text for text in strings(value)):
+                errors.append(f"{service}.environment.{key} carries the Redis password")
+
+redis = (doc.get("services") or {}).get("redis") or {}
+for field in ("environment", "command", "entrypoint"):
+    if password and any(password in text for text in strings(redis.get(field))):
+        errors.append(f"redis.{field} contains the Redis password")
+if password and any(password in text for text in strings((redis.get("healthcheck") or {}).get("test"))):
+    errors.append("redis.healthcheck.test contains the Redis password")
+
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+PY
+}
+
+password_file="$dir/redis-password"
+printf '%s\n' "$redis_password" >"$password_file"
+chmod 0600 "$password_file"
+[[ "$(stat -c %a "$password_file")" == "600" ]] \
+  || fail "redis render: the password file is not mode 0600"
+
+# The corrected render must pass the guard.
+render_config "$dir/config.json"
+[[ "$(stat -c %a "$dir/config.json")" == "600" ]] \
+  || fail "redis render: the rendered config is not mode 0600"
+guard_redis_env "$dir/config.json" "$password_file" \
+  || fail "redis render: the corrected profile violates the Redis environment guard"
+
+# The healthcheck must read the mounted directive and send AUTH/PING; it must
+# not use an argv flag, including a runtime-substituted one that the rendered
+# JSON cannot show as a literal password.
+python3 - "$dir/config.json" <<'PY'
+import json
+import re
+import sys
+
+redis = json.load(open(sys.argv[1], encoding="utf-8"))["services"]["redis"]
+test = (redis.get("healthcheck") or {}).get("test")
+text = "\n".join(test) if isinstance(test, list) else str(test)
+if re.search(r"(^|\s)(-a|--pass)(\s|=|$)", text):
+    raise SystemExit(f"redis healthcheck puts a password in argv: {text}")
+if "s/^requirepass /AUTH /p" not in text or "redis-cli" not in text or "echo PING" not in text:
+    raise SystemExit(f"redis healthcheck does not read the mounted directive and send AUTH/PING: {text}")
+PY
+
+# The functional client URLs still carry the password. The guard must not flag
+# them; moving those is a separate profile-wide migration. Assert the exact
+# carrier set and reject any other non-redis value that carries the password, so
+# a future non-URL leak cannot pass as an "allowed" URL.
+python3 - "$dir/config.json" "$password_file" <<'PY'
+import json
+import sys
+from urllib.parse import unquote
+
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+password = open(sys.argv[2], encoding="utf-8").read().rstrip("\n")
+expected = {
+    "api.IBEX_API_CELERY_BROKER_URL",
+    "api.REDIS_URL",
+    "auth.REDIS_URL",
+    "context.REDIS_URL",
+    "memory.REDIS_URL",
+    "proxy.REDIS_URL",
+    "worker.REDIS_URL",
+}
+actual = set()
+for service, body in sorted((doc.get("services") or {}).items()):
+    env = (body or {}).get("environment") or {}
+    pairs = [item.partition("=")[::2] for item in env] if isinstance(env, list) else list(env.items())
+    for key, value in pairs:
+        if isinstance(value, str) and password and (password in value or password in unquote(value)):
+            actual.add(f"{service}.{key}")
+if actual != expected:
+    raise SystemExit(f"unexpected password carriers: extra={sorted(actual - expected)} missing={sorted(expected - actual)}")
+print("allowed URL carriers:", ", ".join(sorted(actual)))
+PY
+
+# assert_guard_rejects NAME OVERLAY EXPECTED renders OVERLAY and asserts the
+# guard fails with the exact EXPECTED line.
+assert_guard_rejects() {
+  local name="$1" overlay="$2" expected="$3"
+  render_config "$dir/baseline-$name.json" -f "$overlay"
+  if guard_redis_env "$dir/baseline-$name.json" "$password_file" >"$dir/guard-$name.out" 2>&1; then
+    fail "redis render: the guard accepted the $name baseline"
+  fi
+  grep -qxF "$expected" "$dir/guard-$name.out" \
+    || fail "redis render: the guard did not report '$expected' for the $name baseline"
+}
+
+# Baseline: an exact credential key on the redis service.
+cat >"$dir/overlay-key.yml" <<'YAML'
+services:
+  redis:
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required; run make v1-secrets}
+YAML
+assert_guard_rejects key "$dir/overlay-key.yml" \
+  'redis.environment.REDISCLI_AUTH is a Redis credential key'
+
+# Baseline: the password in the redis environment body under a neutral key.
+cat >"$dir/overlay-env.yml" <<'YAML'
+services:
+  redis:
+    environment:
+      SOME_NEUTRAL_KEY: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects env "$dir/overlay-env.yml" \
+  'redis.environment contains the Redis password'
+
+# Baseline: the password in the redis command.
+cat >"$dir/overlay-command.yml" <<'YAML'
+services:
+  redis:
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
+YAML
+assert_guard_rejects command "$dir/overlay-command.yml" \
+  'redis.command contains the Redis password'
+
+# Baseline: the password in the redis healthcheck body.
+python3 - "$dir/overlay-health.yml" "$password_file" <<'PY'
+import sys
+
+out, password_file = sys.argv[1], sys.argv[2]
+password = open(password_file, encoding="utf-8").read().rstrip("\n")
+with open(out, "w", encoding="utf-8") as handle:
+    handle.write("services:\n  redis:\n    healthcheck:\n      test:\n")
+    handle.write('        - "CMD-SHELL"\n')
+    handle.write(f"        - |\n          redis-cli -a '{password}' ping | grep -q PONG\n")
+PY
+chmod 0600 "$dir/overlay-health.yml"
+assert_guard_rejects health "$dir/overlay-health.yml" \
+  'redis.healthcheck.test contains the Redis password'
+
+# Baseline: the key-name guard is not redis-specific and covers both names.
+cat >"$dir/overlay-api-key.yml" <<'YAML'
+services:
+  api:
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects api-key "$dir/overlay-api-key.yml" \
+  'api.environment.REDIS_PASSWORD is a Redis credential key'
+
+cat >"$dir/overlay-auth-key.yml" <<'YAML'
+services:
+  auth:
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects auth-key "$dir/overlay-auth-key.yml" \
+  'auth.environment.REDISCLI_AUTH is a Redis credential key'
+
+# Baseline: a non-redis, non-URL carrier is rejected by value.
+cat >"$dir/overlay-api-value.yml" <<'YAML'
+services:
+  api:
+    environment:
+      SOME_OTHER_KEY: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects api-value "$dir/overlay-api-value.yml" \
+  'api.environment.SOME_OTHER_KEY carries the Redis password'
+
+# Baseline: entrypoint is argv too.
+cat >"$dir/overlay-entrypoint.yml" <<'YAML'
+services:
+  redis:
+    entrypoint: ["/bin/sh", "-c", "exec redis-server --requirepass ${REDIS_PASSWORD}"]
+YAML
+assert_guard_rejects entrypoint "$dir/overlay-entrypoint.yml" \
+  'redis.entrypoint contains the Redis password'
+
+# Baseline: a percent-encoded non-URL carrier still carries the password.
+encoded_json="$dir/encoded.json"
+encoded_password="$dir/encoded-password"
+printf '%s\n' 'p@ss:w/rd' >"$encoded_password"
+chmod 0600 "$encoded_password"
+python3 - "$encoded_json" <<'PY'
+import json
+import sys
+
+json.dump(
+    {"services": {"api": {"environment": {"SOME_KEY": "redis://:p%40ss%3Aw%2Frd@redis:6379/0"}}}},
+    open(sys.argv[1], "w", encoding="utf-8"),
+)
+PY
+if guard_redis_env "$encoded_json" "$encoded_password" >"$dir/guard-encoded.out" 2>&1; then
+  fail "redis render: the guard accepted a percent-encoded carrier"
+fi
+grep -qx 'api.environment.SOME_KEY carries the Redis password' "$dir/guard-encoded.out" \
+  || fail "redis render: the guard did not name the percent-encoded carrier"
+
+# The render helper must fail loudly, not skip, when no provider is present.
+mkdir -p "$dir/no-provider"
+printf '#!/bin/sh\nexit 1\n' >"$dir/no-provider/docker"
+cp "$dir/no-provider/docker" "$dir/no-provider/podman"
+chmod +x "$dir/no-provider/docker" "$dir/no-provider/podman"
+if ( PATH="$dir/no-provider" render_config "$dir/no-provider.json" ) >"$dir/no-provider.out" 2>&1; then
+  fail "redis render: render_config succeeded without a compose provider"
+fi
+grep -q "neither 'docker compose' nor 'podman compose' is available" "$dir/no-provider.out" \
+  || fail "redis render: the no-provider failure was not labelled"
+
+pass "the Redis password is a mounted config directive; env, argv and the corrected render are clean"
+
+# --- case 2d: the mount-backed healthcheck authenticates and rejects a wrong password ---
+#
+# The case is skipped when redis-server/redis-cli are absent. When present it
+# uses a unix socket only: no network, no container and no persistent files.
+if command -v redis-server >/dev/null 2>&1 && command -v redis-cli >/dev/null 2>&1; then
+  redis_sock="$WORK/redis-health.sock"
+  redis_pw="$(openssl rand -hex 16)"
+  server_conf="$WORK/redis-server.conf"
+  {
+    printf 'port 0\n'
+    printf 'unixsocket %s\n' "$redis_sock"
+    printf 'unixsocketperm 700\n'
+    printf 'requirepass %s\n' "$redis_pw"
+    printf 'daemonize yes\n'
+    printf 'pidfile %s\n' "$WORK/redis.pid"
+    printf 'logfile %s\n' "$WORK/redis.log"
+    printf 'dir %s\n' "$WORK"
+    printf 'save ""\n'
+    printf 'appendonly no\n'
+  } >"$server_conf"
+  chmod 0600 "$server_conf"
+  if ! redis-server "$server_conf" >/dev/null 2>&1; then
+    fail "redis health: could not start the disposable redis-server"
+  fi
+  for _ in $(seq 1 20); do
+    [[ -S "$redis_sock" ]] && break
+    sleep 0.1
+  done
+  good_conf="$WORK/redis-good.conf"
+  bad_conf="$WORK/redis-bad.conf"
+  printf 'requirepass %s\n' "$redis_pw" >"$good_conf"
+  printf 'requirepass %s\n' 'definitely-wrong' >"$bad_conf"
+  health_probe() {
+    local conf="$1"
+    { sed -n 's/^requirepass /AUTH /p' "$conf"; echo PING; } | redis-cli -s "$redis_sock" | grep -qx PONG
+  }
+  health_probe "$good_conf" || fail "redis health: the correct password did not authenticate"
+  if health_probe "$bad_conf"; then
+    fail "redis health: a wrong password authenticated"
+  fi
+  { printf 'AUTH %s\nSHUTDOWN NOSAVE\n' "$redis_pw"; } | redis-cli -s "$redis_sock" >/dev/null 2>&1 || true
+  rm -f "$redis_sock"
+  redis_sock=""
+  pass "the healthcheck authenticates with the mounted directive and rejects a wrong password"
+else
+  echo 'SKIP: redis health runtime proof (redis-server/redis-cli unavailable)'
+fi
 
 # --- case 2c: an exported REDIS_PASSWORD that disagrees is refused ----------
 #
