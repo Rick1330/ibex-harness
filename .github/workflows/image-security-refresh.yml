@@ -48,10 +48,14 @@ name: Image Security Refresh
 # workflow shares one concurrency group (`image-cache-write-<ref>`) with
 # `queue: max`. The two are therefore serialised: a publish that started before
 # a refresh cannot export its stale runtime layer after it, which a shared
-# group alone would not fix. Nothing is cancelled — `queue: max` holds up to 100
-# pending runs in FIFO order rather than replacing the pending one — but the lock
-# costs throughput: on a given ref a publish waits for a running refresh (bounded
-# by this job's `timeout-minutes`) and a refresh waits for a running publish.
+# group alone would not fix. `queue: max` queues up to 100 pending runs in FIFO
+# order, so a single overlapping run is not replaced by a newer one; it is not an
+# unbounded durable queue. Once the group already holds 100 pending runs, GitHub
+# cancels any further run and it is not preserved, so an operator must watch the
+# workflow outcomes and re-run a refresh or publish that was cancelled that way.
+# The lock also costs throughput: on a given ref a publish waits for a running
+# refresh (bounded by this job's `timeout-minutes`) and a refresh waits for a
+# running publish.
 # Pull-request refs have their own group and their own cache namespace, so they
 # are not serialised against `main`.
 #
@@ -90,9 +94,10 @@ on:
 
 concurrency:
   # Shared with docker-publish.yml so the two never write the same per-service
-  # cache scope for one ref at the same time. `queue: max` keeps up to 100
-  # pending runs in FIFO order instead of replacing the pending one, so neither
-  # workflow is silently cancelled. See the header for the throughput cost.
+  # cache scope for one ref at the same time. `queue: max` queues up to 100
+  # pending runs in FIFO order instead of replacing the pending one; beyond that
+  # GitHub cancels the additional run, so a run can be lost and must be re-run.
+  # See the header for the throughput cost and the 100-run limit.
   group: image-cache-write-${{ github.ref }}
   queue: max
   cancel-in-progress: false
