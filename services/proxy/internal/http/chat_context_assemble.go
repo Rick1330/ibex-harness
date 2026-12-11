@@ -20,9 +20,10 @@ import (
 
 // Header names for context-assembly outcome (3.5.D.2). Embedded ibex JSON is 3.5.D.3.
 const (
-	headerMemoriesInjected = "X-IBEX-Memories-Injected"
-	headerContextTokens    = "X-IBEX-Context-Tokens"
-	headerContextFallback  = "X-IBEX-Context-Fallback"
+	headerMemoriesInjected      = "X-IBEX-Memories-Injected"
+	headerContextTokens         = "X-IBEX-Context-Tokens"
+	headerContextFallback       = "X-IBEX-Context-Fallback"
+	headerContextFallbackReason = "X-IBEX-Context-Fallback-Reason"
 )
 
 // contextAssembler is satisfied by *contextclient.Client; tests supply fakes.
@@ -53,6 +54,7 @@ type contextAssembleMeta struct {
 	MemoriesInjected int32
 	ContextTokens    int32
 	Fallback         bool
+	FallbackReason   string
 	AssemblyMs       int64
 	ScoreSchema      string
 	EvidenceExtras   httpsession.EvidenceExtras
@@ -141,6 +143,7 @@ func (h chatCompletionHandler) injectAssembledOrDirective(
 		MemoriesInjected: result.MemoriesIncluded,
 		ContextTokens:    result.TokensUsed,
 		Fallback:         result.Fallback,
+		FallbackReason:   result.FallbackReason,
 		AssemblyMs:       assembleElapsed.Milliseconds(),
 		ScoreSchema:      result.ScoreSchema,
 		EvidenceExtras:   extras,
@@ -150,6 +153,9 @@ func (h chatCompletionHandler) injectAssembledOrDirective(
 		if !meta.Fallback {
 			meta.Fallback = true
 			h.recordAssembleFallback(emptyAssembleFallbackReason)
+		}
+		if meta.FallbackReason == "" {
+			meta.FallbackReason = emptyAssembleFallbackReason
 		}
 		return messageInjectionOutcome{
 			Messages: applyDirectiveInjection(ctx, messages),
@@ -364,6 +370,9 @@ func setContextAssembleResponseHeaders(w http.ResponseWriter, ctx context.Contex
 	w.Header().Set(headerMemoriesInjected, strconv.FormatInt(int64(meta.MemoriesInjected), 10))
 	w.Header().Set(headerContextTokens, strconv.FormatInt(int64(meta.ContextTokens), 10))
 	if meta.Fallback {
+		if meta.FallbackReason != "" {
+			w.Header().Set(headerContextFallbackReason, meta.FallbackReason)
+		}
 		w.Header().Set(headerContextFallback, "true")
 		return
 	}

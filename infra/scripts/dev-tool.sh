@@ -2134,22 +2134,15 @@ import sys
 doc = json.load(sys.stdin)
 native = sys.argv[1] == "1"
 project = os.environ.get("COMPOSE_PROJECT_NAME") or doc.get("name") or ""
-sep = "-"
-if not native:
-    compat = (doc.get("x-podman") or {}).get("name_separator_compat")
-    if compat is None:
-        compat = os.environ.get("PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT")
-    if compat is None:
-        # The standalone provider aggregate switch selects the docker-style
-        # separator as well; reading only the narrower variable would plan a
-        # different image name than the build produces.
-        compat = os.environ.get("PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT")
-    sep = "-" if str(compat).lower() in ("1", "true", "yes", "on") else "_"
-for name, svc in sorted(doc.get("services", {}).items()):
-    build = 1 if "build" in svc else 0
-    image = svc.get("image") or (f"{project}{sep}{name}" if build else "")
+sys.path.insert(0, os.path.dirname(sys.argv[2]))
+from compose_image_plan import plan
+
+for row in plan(doc, project, native, os.environ):
+    name = row["name"]
+    image = row["image"]
+    build = 1 if row["build"] else 0
     print(f"{name}\t{image}\t{build}")
-' "$native"
+' "$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py"
 }
 
 # v1_network_plan prints the compose network key and its effective name:

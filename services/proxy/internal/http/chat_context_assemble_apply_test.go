@@ -264,6 +264,60 @@ func TestUnit_SetContextAssembleResponseHeaders_OmitWhenNotAttempted(t *testing.
 	assertNoContextHeaders(t, rec.Header())
 }
 
+func TestUnit_SetContextAssembleResponseHeaders_FallbackReason(t *testing.T) {
+	t.Parallel()
+	rec := httptest.NewRecorder()
+	ctx := withContextAssembleMeta(context.Background(), contextAssembleMeta{
+		Attempted:      true,
+		Fallback:       true,
+		FallbackReason: "DeadlineExceeded",
+	})
+	setContextAssembleResponseHeaders(rec, ctx)
+	if got := rec.Header().Get(headerContextFallback); got != "true" {
+		t.Fatalf("%s=%q want true", headerContextFallback, got)
+	}
+	if got := rec.Header().Get(headerContextFallbackReason); got != "DeadlineExceeded" {
+		t.Fatalf("%s=%q want DeadlineExceeded", headerContextFallbackReason, got)
+	}
+}
+
+func TestUnit_SetContextAssembleResponseHeaders_NoReasonWhenAssembled(t *testing.T) {
+	t.Parallel()
+	rec := httptest.NewRecorder()
+	ctx := withContextAssembleMeta(context.Background(), contextAssembleMeta{Attempted: true})
+	setContextAssembleResponseHeaders(rec, ctx)
+	if got := rec.Header().Get(headerContextFallbackReason); got != "" {
+		t.Fatalf("%s=%q want omitted", headerContextFallbackReason, got)
+	}
+}
+
+func TestUnit_ApplyContextOrDirective_EmptyAssembledReason(t *testing.T) {
+	t.Parallel()
+	fake := &fakeContextAssembler{result: contextclient.AssembleResult{
+		AssembledContext: "   ", TokensUsed: 1,
+	}}
+	h := contextHandler(true, fake)
+	out := runApplyInjection(t, h, []provider.Message{{Role: "user", Content: "hi"}})
+	if !out.Meta.Fallback {
+		t.Fatalf("empty AssembledContext must set Fallback=true, meta=%+v", out.Meta)
+	}
+	if out.Meta.FallbackReason != emptyAssembleFallbackReason {
+		t.Fatalf("FallbackReason=%q want %q", out.Meta.FallbackReason, emptyAssembleFallbackReason)
+	}
+}
+
+func TestUnit_ApplyContextOrDirective_FallbackReasonPropagates(t *testing.T) {
+	t.Parallel()
+	fake := &fakeContextAssembler{result: contextclient.AssembleResult{
+		Fallback: true, FallbackReason: "Unavailable", TokensUsed: 1,
+	}}
+	h := contextHandler(true, fake)
+	out := runApplyInjection(t, h, []provider.Message{{Role: "user", Content: "hi"}})
+	if out.Meta.FallbackReason != "Unavailable" {
+		t.Fatalf("FallbackReason=%q want Unavailable", out.Meta.FallbackReason)
+	}
+}
+
 func TestUnit_AssembleParamsFromRequest_MissingTenant(t *testing.T) {
 	t.Parallel()
 	_, ok := assembleParamsFromRequest(context.Background(), "gpt-4o", nil)

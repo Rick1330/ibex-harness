@@ -509,6 +509,9 @@ assert r["sample_complete"] is False, r
 assert r["headroom_bytes"] is None, r
 md = open(sys.argv[2], encoding="utf-8").read()
 assert "incomplete" in md and "console" in md, md
+assert "| chunk | MemAvailable (kB) | services memory.current (bytes) |" in md, md
+assert "services RSS" not in md, md
+assert "| F |" in md and "proxy=1000 (incomplete: missing console)" in md, md
 PY
 then
   pass '#25: finalization publishes an unknown plane total and the render marks the sample incomplete'
@@ -844,6 +847,139 @@ if (( rc == 1 )) && [[ "$down_calls" == 1 ]] \
   pass '#21/#26: an early failure with no credentials still tears down once and leaves no credential file'
 else
   failing "#21/#26: early-failure finish was wrong (rc=$rc down=$down_calls)"
+fi
+
+
+# --- #35: memory control identity, not just JSON -----------------------------
+control_body="$WORK/mem-control.json"
+printf '{"id":"m1","agent_id":"a1"}' >"$control_body"
+if journey_memory_body_matches "$control_body" m1 a1; then
+  pass '#35: a memory body with the intended id and agent matches'
+else
+  failing '#35: a matching memory body did not match'
+fi
+printf '{"id":"m2","agent_id":"a1"}' >"$control_body"
+if ! journey_memory_body_matches "$control_body" m1 a1; then
+  pass '#35: a wrong memory id is rejected'
+else
+  failing '#35: a wrong memory id was accepted'
+fi
+printf '{"id":"m1","agent_id":"a2"}' >"$control_body"
+if ! journey_memory_body_matches "$control_body" m1 a1; then
+  pass '#35: a wrong agent id is rejected'
+else
+  failing '#35: a wrong agent id was accepted'
+fi
+printf 'not json' >"$control_body"
+if ! journey_memory_body_matches "$control_body" m1 a1; then
+  pass '#35: a non-JSON control body is rejected'
+else
+  failing '#35: a non-JSON control body was accepted'
+fi
+printf '{"id":"m1","agent_id":"a1"}' >"$control_body"
+if ! journey_memory_body_matches "$control_body" "" a1; then
+  pass '#35: an empty expected memory id fails closed'
+else
+  failing '#35: an empty expected memory id matched'
+fi
+if ! journey_memory_body_matches "$control_body" m1 ""; then
+  pass '#35: an empty expected agent id fails closed'
+else
+  failing '#35: an empty expected agent id matched'
+fi
+
+# --- #36: the own-agent chat control requires an assistant completion --------
+assistant_body="$WORK/chat-assistant.json"
+printf '{"choices":[{"message":{"role":"assistant","content":"ok"}}]}' >"$assistant_body"
+if chat_body_ok "$assistant_body"; then
+  pass '#36: an assistant completion passes the chat-body check'
+else
+  failing '#36: an assistant completion failed the chat-body check'
+fi
+error_body="$WORK/chat-error.json"
+printf '{"error":{"code":"provider_error"}}' >"$error_body"
+if ! chat_body_ok "$error_body"; then
+  pass '#36: an HTTP-200 error object is rejected by the chat-body check'
+else
+  failing '#36: an error object was accepted as a completion'
+fi
+user_body="$WORK/chat-user.json"
+printf '{"choices":[{"message":{"role":"user","content":"ok"}}]}' >"$user_body"
+if ! chat_body_ok "$user_body"; then
+  pass '#36: a non-assistant message is rejected by the chat-body check'
+else
+  failing '#36: a non-assistant message was accepted'
+fi
+empty_body="$WORK/chat-empty.json"
+printf '{"choices":[{"message":{"role":"assistant","content":""}}]}' >"$empty_body"
+if ! chat_body_ok "$empty_body"; then
+  pass '#36: an assistant message with empty content is rejected'
+else
+  failing '#36: an empty assistant message was accepted as a completion'
+fi
+nochoice_body="$WORK/chat-nochoice.json"
+printf '{"choices":[]}' >"$nochoice_body"
+if ! chat_body_ok "$nochoice_body"; then
+  pass '#36: an empty choices array is rejected without a traceback'
+else
+  failing '#36: an empty choices array was accepted'
+fi
+
+# --- #34: only a stable transient fallback reason is retryable --------------
+failures_before=$FAILED
+for reason in DeadlineExceeded Unavailable Canceled; do
+  journey_fallback_retryable "$reason" || failing "#34: transient reason '$reason' was not retryable"
+done
+for reason in PermissionDenied Unauthenticated principal_missing empty nil_response Unknown ""; do
+  if journey_fallback_retryable "$reason"; then
+    failing "#34: permanent/unclassified reason '$reason' was retryable"
+  fi
+done
+journey_chat_should_retry 1 5 true DeadlineExceeded ||
+  failing '#34: a transient fallback with budget left should retry'
+if journey_chat_should_retry 5 5 true DeadlineExceeded; then
+  failing '#34: the last permitted attempt must not retry'
+fi
+if journey_chat_should_retry 1 5 false DeadlineExceeded; then
+  failing '#34: a non-fallback response must not retry'
+fi
+if journey_chat_should_retry 1 5 true ""; then
+  failing '#34: an unclassified fallback must not retry'
+fi
+if journey_chat_should_retry 1 5 true PermissionDenied; then
+  failing '#34: a permanent fallback must not retry'
+fi
+if (( FAILED == failures_before )); then
+  pass '#34: only a transient fallback with budget left is retryable'
+fi
+
+# --- #18: render refuses to dirty an existing artifact ----------------------
+render_dir="$WORK/render"
+mkdir -p "$render_dir"
+printf '{"schema":"ibex.c2b.b2-journey.v1","chunks":[]}' >"$render_dir/run.json"
+printf 'stale bytes\n' >"$render_dir/run.md"
+if ! render_evidence_dir "$render_dir" >/dev/null 2>&1; then
+  pass '#18: render refuses to overwrite a differing committed artifact'
+else
+  failing '#18: render overwrote a differing artifact without consent'
+fi
+if [[ "$(cat "$render_dir/run.md")" == "stale bytes" ]]; then
+  pass '#18: a refused render leaves the artifact byte-identical'
+else
+  failing '#18: a refused render modified the artifact'
+fi
+if IBEX_EVIDENCE_REWRITE=1 render_evidence_dir "$render_dir" >/dev/null 2>&1 \
+  && grep -qF 'services memory.current (bytes)' "$render_dir/run.md"; then
+  pass '#18: the explicit override regenerates the artifact with the new label'
+else
+  failing '#18: the explicit override did not regenerate the artifact'
+fi
+render_bytes="$(sha256sum "$render_dir/run.json" | cut -d' ' -f1)"
+render_evidence_dir "$render_dir" >/dev/null 2>&1 || true
+if [[ "$(sha256sum "$render_dir/run.json" | cut -d' ' -f1)" == "$render_bytes" ]]; then
+  pass '#18: rendering never rewrites run.json'
+else
+  failing '#18: rendering modified run.json'
 fi
 
 echo "journey preflight tests: $PASSED passed, $FAILED failed"

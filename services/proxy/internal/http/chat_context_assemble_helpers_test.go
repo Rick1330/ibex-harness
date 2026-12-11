@@ -101,7 +101,7 @@ func contextHandler(enabled bool, client contextAssembler) chatCompletionHandler
 
 func assertNoContextHeaders(t *testing.T, h http.Header) {
 	t.Helper()
-	for _, name := range []string{headerMemoriesInjected, headerContextTokens, headerContextFallback} {
+	for _, name := range []string{headerMemoriesInjected, headerContextTokens, headerContextFallback, headerContextFallbackReason} {
 		if got := h.Get(name); got != "" {
 			t.Fatalf("%s=%q want omitted", name, got)
 		}

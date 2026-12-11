@@ -142,4 +142,31 @@ up_line="$(grep -n 'run_v1 up -d postgres redis objectstore' "$JOURNEY" | head -
   fail "#33: startup ownership is not marked between the port preflight and the first up"
 pass "#33: startup ownership is marked only after the port preflight, before the first up"
 
+
+# --- remaining findings #6/#34/#35/#36 call-site wiring ----------------------
+grep -qF 'from compose_image_plan import plan' "$ROOT_DIR/infra/scripts/dev-tool.sh" ||
+  fail "#6: the image plan does not use the provider separator decision"
+pass "#6: the image plan uses the shared provider separator decision"
+
+grep -qF 'X-IBEX-Context-Fallback-Reason' "$JOURNEY" ||
+  fail "#34: the chat retry does not read a fallback reason"
+grep -qF 'journey_chat_should_retry' "$JOURNEY" ||
+  fail "#34: the chat retry does not gate on the retryable reason decision"
+grep -qF 'headerContextFallbackReason' "$ROOT_DIR/services/proxy/internal/http/chat_context_assemble.go" ||
+  fail "#34: the proxy does not emit the fallback reason header the journey reads"
+pass "#34: the proxy emits the reason and the chat retry gates on it"
+
+grep -qF 'journey_memory_body_matches "$TMP_DIR/orgb-detail.body" "$ORG_B_MEM_ID" "$ORG_B_AGENT_ID"' "$JOURNEY" ||
+  fail '#35: the org-B detail does not verify its own id and agent'
+grep -qF 'journey_memory_body_matches "$TMP_DIR/orgb-control.body" "$MEM_ID" "$AGENT_ID"' "$JOURNEY" ||
+  fail '#35: the org-A control does not verify its own id and agent'
+grep -qF 'journey_memory_body_matches "$TMP_DIR/orgb-recheck.body" "$ORG_B_MEM_ID" "$ORG_B_AGENT_ID"' "$JOURNEY" ||
+  fail '#35: the org-B re-read does not verify its own id and agent'
+pass '#35: the org-B detail and both Console controls verify the intended id and agent'
+
+
+grep -qF 'chat_body_ok "$TMP_DIR/chat-orgcontrol.body"' "$JOURNEY" ||
+  fail "#36: the own-agent chat control does not require an assistant completion"
+pass "#36: the own-agent chat control requires an assistant completion"
+
 echo "journey wiring tests: PASS ($PASSED cases)"

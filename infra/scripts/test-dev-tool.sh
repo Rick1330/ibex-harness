@@ -582,6 +582,7 @@ new_case() {
   cp "$ROOT_DIR/infra/scripts/dev-tool.sh" "$FAKE/repo/infra/scripts/dev-tool.sh"
   cp "$ROOT_DIR/infra/scripts/lib/dotenv.py" "$FAKE/repo/infra/scripts/lib/dotenv.py"
   cp "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh" "$FAKE/repo/infra/scripts/lib/v1-bootstrap-dir.sh"
+  cp "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$FAKE/repo/infra/scripts/lib/compose_image_plan.py"
   cp "$ROOT_DIR/infra/tool-versions.conf" "$FAKE/repo/infra/tool-versions.conf"
   printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
   # The same interpolation the profile uses, small enough for the real provider to
