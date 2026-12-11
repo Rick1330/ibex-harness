@@ -530,7 +530,6 @@ memory_seed redis-cache-check --org-id "$DEV_ORG" --agent-id "$DEV_AGENT" \
 pass "step 5: Redis object cache + hot ZSET populated after HTTP create"
 run_psql <<SQL
 BEGIN;
-SELECT set_config('app.is_service_account', 'true', true);
 SELECT set_config('app.current_org_id', '${DEV_ORG}', true);
 DELETE FROM ibex_core.memories WHERE id = '${PII_MEMORY_ID}' AND org_id = '${DEV_ORG}';
 COMMIT;

@@ -11,7 +11,6 @@
 
 BEGIN;
 
-SELECT set_config('app.is_service_account', 'true', true);
 
 INSERT INTO ibex_core.organizations (id, name, slug, tier, status)
 VALUES (

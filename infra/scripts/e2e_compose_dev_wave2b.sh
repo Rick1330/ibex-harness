@@ -72,7 +72,6 @@ pass "users_id_org_unique present"
 
 # ── 2. Seed second org for cross-org cases ──────────────────────────────────
 run_psql <<'SQL'
-SELECT set_config('app.is_service_account', 'true', true);
 
 INSERT INTO ibex_core.organizations (id, name, slug, tier, status)
 VALUES (
@@ -104,7 +103,6 @@ assert_sql_fail() {
   local label="$1"
   local sql="$2"
   if run_psql <<SQL >/dev/null 2>&1
-SELECT set_config('app.is_service_account', 'true', true);
 $sql
 SQL
   then
@@ -117,7 +115,6 @@ assert_sql_ok() {
   local label="$1"
   local sql="$2"
   run_psql <<SQL >/dev/null
-SELECT set_config('app.is_service_account', 'true', true);
 $sql
 SQL
   pass "SQL allow: $label"
