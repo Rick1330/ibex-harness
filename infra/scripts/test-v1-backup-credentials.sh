@@ -81,8 +81,9 @@ fail() {
 # failer_stub PATH writes an executable that always exits 1, used to stand in
 # for an absent or unsuitable provider/interpreter.
 failer_stub() {
-  printf '#!/bin/sh\nexit 1\n' >"$1"
-  chmod +x "$1"
+  local path="$1"
+  printf '#!/bin/sh\nexit 1\n' >"$path"
+  chmod +x "$path"
 }
 
 # SHA256_HEX_AWK reduces `sha256sum` output to its digest column. Comparisons
