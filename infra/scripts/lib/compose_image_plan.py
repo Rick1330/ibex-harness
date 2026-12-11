@@ -23,21 +23,22 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 def _parse_bool(value: Any) -> bool:
-    """Mirror podman-compose's try_parse_bool: only true/1 and false/0 parse.
+    """Mirror podman-compose v1.6.0 ``try_parse_bool`` exactly.
 
-    A value the provider cannot parse is treated as false, which selects the
-    underscore separator, exactly as podman-compose's truthiness check does.
+    Only ``true``/``1`` and ``false``/``0`` parse; the string is lowercased but
+    not stripped, and an int counts only when it is exactly 1 or 0. Anything the
+    provider cannot parse is falsy, which selects the underscore separator.
     """
     if isinstance(value, bool):
         return value
-    if isinstance(value, int):
-        return value != 0
     if isinstance(value, str):
-        low = value.strip().lower()
+        low = value.lower()
         if low in ("true", "1"):
             return True
         if low in ("false", "0"):
             return False
+    if isinstance(value, int):
+        return value == 1
     return False
 
 
@@ -46,17 +47,17 @@ def separator(native: bool, doc: Mapping[str, Any], environ: Mapping[str, str]) 
     if native:
         return "-"
     podman = doc.get("x-podman") or {}
-    env_explicit = environ.get("PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT")
-    if env_explicit is not None:
-        return "-" if _parse_bool(env_explicit) else "_"
-    file_explicit = podman.get("name_separator_compat")
-    if file_explicit is not None:
-        return "-" if _parse_bool(file_explicit) else "_"
-    env_aggregate = environ.get("PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT")
-    if env_aggregate is not None:
+    # Presence, not non-null: podman-compose records an explicit null and then
+    # refuses to fill it from the aggregate switch, so a present null selects
+    # the underscore separator instead of falling through.
+    if "PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT" in environ:
+        return "-" if _parse_bool(environ["PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT"]) else "_"
+    if "name_separator_compat" in podman:
+        return "-" if _parse_bool(podman["name_separator_compat"]) else "_"
+    if "PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT" in environ:
         # podman-compose applies a raw truthiness test to the aggregate switch;
         # any non-empty string (including "false" or "0") enables compatibility.
-        return "-" if env_aggregate else "_"
+        return "-" if environ["PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT"] else "_"
     return "-" if podman.get("docker_compose_compat") else "_"
 
 

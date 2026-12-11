@@ -982,5 +982,47 @@ else
   failing '#18: rendering modified run.json'
 fi
 
+# --- #18: the committed legacy C2b evidence is never rewritten ----------------
+# Work on a byte-identical copy so a guard regression can never corrupt the
+# committed artifact; the source is compared with HEAD separately.
+legacy_src="$ROOT_DIR/engineering/evidence/c2b/20261208T033335Z-8acb84d5f870"
+legacy_dir="$WORK/legacy-evidence"
+mkdir -p "$legacy_dir"
+cp "$legacy_src/run.json" "$legacy_src/run.md" "$legacy_dir/"
+if [[ -f "$legacy_dir/run.json" && -f "$legacy_dir/run.md" ]] \
+  && cmp -s "$legacy_src/run.json" "$legacy_dir/run.json" \
+  && cmp -s "$legacy_src/run.md" "$legacy_dir/run.md"; then
+  pass '#18: the legacy evidence copy is byte-identical to the committed artifact'
+else
+  failing '#18: the legacy evidence copy is missing or differs from the source'
+fi
+legacy_json_before="$(sha256sum "$legacy_dir/run.json" | cut -d' ' -f1)"
+legacy_md_before="$(sha256sum "$legacy_dir/run.md" | cut -d' ' -f1)"
+legacy_err="$(render_evidence_dir "$legacy_dir" 2>&1)"; legacy_rc=$?
+expected_refusal="render: $legacy_dir/run.md differs from the current renderer; refusing to overwrite committed evidence (set IBEX_EVIDENCE_REWRITE=1 to rewrite)"
+if (( legacy_rc == 3 )) && [[ "$legacy_err" == "$expected_refusal" ]]; then
+  pass '#18: rendering the committed legacy evidence refuses explicitly'
+else
+  failing "#18: rendering the committed legacy evidence did not refuse as expected (rc=$legacy_rc, stderr=$legacy_err)"
+fi
+if [[ "$(sha256sum "$legacy_dir/run.json" | cut -d' ' -f1)" == "$legacy_json_before" \
+  && "$(sha256sum "$legacy_dir/run.md" | cut -d' ' -f1)" == "$legacy_md_before" ]]; then
+  pass '#18: a refused legacy render leaves both files byte-identical'
+else
+  failing '#18: a refused legacy render modified the legacy bytes'
+fi
+if grep -qF 'services RSS (bytes)' "$legacy_dir/run.md" \
+  && ! grep -qF 'services memory.current (bytes)' "$legacy_dir/run.md"; then
+  pass '#18: the historical artifact keeps its original label'
+else
+  failing '#18: the historical artifact label changed'
+fi
+if cmp -s "$legacy_src/run.md" <(git -C "$ROOT_DIR" show HEAD:engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/run.md) \
+  && cmp -s "$legacy_src/run.json" <(git -C "$ROOT_DIR" show HEAD:engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/run.json); then
+  pass '#18: the committed evidence is byte-identical to HEAD'
+else
+  failing '#18: the committed evidence differs from HEAD'
+fi
+
 echo "journey preflight tests: $PASSED passed, $FAILED failed"
 (( FAILED == 0 ))
