@@ -158,6 +158,11 @@ export COMPOSE_PROJECT_NAME="$JOURNEY_PROJECT"
 # shellcheck source=lib/journey-lock.sh
 source "$ROOT_DIR/infra/scripts/lib/journey-lock.sh"
 
+# The pure decisions (provenance, HTTP metadata, scope, leak scan) live in one
+# module; the shell calls this path so there is exactly one implementation.
+JOURNEY_RULES="$ROOT_DIR/infra/scripts/lib/journey_rules.py"
+export JOURNEY_RULES
+
 PROFILE_BOOTSTRAP_DIR="$ROOT_DIR/infra/compose/v1-single-node/bootstrap"
 # The journey's private bind directory. It sits under the operator's state
 # directory (inside HOME), which the shared resolver accepts; the project name
@@ -368,6 +373,7 @@ PY
 artifact_append() {
   python3 - "$STATE_FILE" "$1" "$2" <<'PY'
 import json
+import os
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as handle:
@@ -695,35 +701,9 @@ else:
     )
     model_bullet = "LLM model quality or answer quality"
 legs = doc.get("legs") or {}
-write_leg = legs.get("write") or {}
-search_leg = legs.get("search") or {}
-chat_leg = legs.get("chat") or {}
-console_leg = legs.get("console") or {}
-establishes = [
-    "edge TLS termination and path routing",
-    "PAT authentication and tenant scoping on the exercised routes",
-]
-if write_leg.get("status") == 201 and (search_leg.get("exact") or {}).get("found"):
-    establishes.append(
-        "memory write and search plumbing, including embedding retrieval and the semantic paraphrase"
-    )
-if chat_leg.get("status") == 200:
-    establishes.append(
-        "chat transport through the proxy with context assembly, response headers and durable evidence attribution"
-    )
-if console_leg.get("login_status") == 200 and console_leg.get("detail_status") == 200:
-    establishes.append("console BFF session login and operator memory read")
-negatives = []
-if write_leg.get("negative_no_token_status") == 401:
-    negatives.append("401")
-if search_leg.get("negative_org_status") == 403:
-    negatives.append("403 cross-org agent")
-if console_leg.get("negative_no_cookie_status") == 401:
-    negatives.append("no-cookie 401")
-if chat_leg.get("negative_skip_status") == 200:
-    negatives.append("skip-memory")
-if negatives:
-    establishes.append("the exercised negative paths (" + ", ".join(negatives) + ")")
+sys.path.insert(0, os.path.dirname(os.environ["JOURNEY_RULES"]))
+from journey_rules import scope_establishes
+establishes = scope_establishes(legs)
 
 doc["scope"] = {
     "llm_mode": scope_llm,
@@ -1126,6 +1106,7 @@ print(json.dumps(out))
 record_provenance() {
   artifact_set provenance "$(python3 - "$STATE_FILE" "$SOURCE_COMMIT" "$DIRTY" <<'PY'
 import json
+import os
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as handle:
@@ -1134,12 +1115,9 @@ build = doc.get("build") or {}
 mode = build.get("mode") or "unknown"
 services = int(build.get("services") or 0)
 built = build.get("built") or []
-if mode == "forced":
-    binding = "built-this-run"
-elif mode == "built-missing" and services and len(built) == services:
-    binding = "built-this-run"
-else:
-    binding = "unknown"
+sys.path.insert(0, os.path.dirname(os.environ["JOURNEY_RULES"]))
+from journey_rules import classify_provenance
+binding = classify_provenance(mode, services, built)
 print(json.dumps({
     "source_commit": sys.argv[2],
     "source_dirty": sys.argv[3] == "1",
@@ -1653,8 +1631,12 @@ http_get_meta() {
 # A transport failure leaves the fields empty; STATUS falls back to "000" so a
 # later assertion reports "no response" instead of matching an empty string.
 parse_http_meta() {
-  local prefix="$1" meta="${2:-}" status="" ctype="" size=""
-  IFS=$'\t' read -r status ctype size <<<"$meta" || true
+  local prefix="$1" meta="${2:-}" out="" status="" ctype="" size=""
+  # One implementation of the split, in journey_rules.parse_http_meta: '|' is not
+  # IFS whitespace, so an empty content type keeps the byte count in its field.
+  out="$(python3 "$JOURNEY_RULES" parse-http-meta "$meta" 2>/dev/null)" || out=""
+  [[ -n "$out" ]] || out="000||"
+  IFS='|' read -r status ctype size <<<"$out" || true
   [[ -n "$status" ]] || status="000"
   printf -v "${prefix}_STATUS" '%s' "$status"
   printf -v "${prefix}_CT" '%s' "$ctype"
@@ -2733,42 +2715,17 @@ done
 # identifier in the payload still fails.
 ORG_B_CROSS_SCAN="$(python3 - "$TMP_DIR/orgb-cross.body" "$ORG_B_MEM_ID" "$ORG_B_ORG_ID" "$ORG_B_AGENT_ID" <<'PY'
 import json
+import os
 import sys
 
 path, memory_id, org_id, agent_id = sys.argv[1:5]
 with open(path, encoding="utf-8") as handle:
     doc = json.load(handle)
 
-hits = set()
+sys.path.insert(0, os.path.dirname(os.environ["JOURNEY_RULES"]))
+from journey_rules import leak_scan
+print(json.dumps(leak_scan(doc, memory_id, org_id, agent_id)))
 
-
-def walk(node, in_url, depth=0):
-    # Only the top-level `url` is the request echo the caller itself sent. A
-    # nested `url` (data.url, error.url, ...) is not that echo, so B's memory id
-    # appearing there is a real disclosure and must still fail the scan.
-    if isinstance(node, dict):
-        for key, value in node.items():
-            walk(value, in_url or (depth == 0 and key == "url"), depth + 1)
-    elif isinstance(node, list):
-        for item in node:
-            walk(item, in_url, depth + 1)
-    elif isinstance(node, str):
-        if org_id and org_id in node:
-            hits.add("org_id")
-        if agent_id and agent_id in node:
-            hits.add("agent_id")
-        if not in_url and memory_id and memory_id in node:
-            hits.add("memory_id")
-
-
-walk(doc, False)
-url_value = doc.get("url") if isinstance(doc, dict) else None
-print(json.dumps({
-    "leak": bool(hits),
-    "hits": sorted(hits),
-    "url_field_present": isinstance(url_value, str),
-    "url_echoes_requested_id": bool(memory_id) and isinstance(url_value, str) and memory_id in url_value,
-}))
 PY
 )"
 artifact_set legs.second_org_cross_scan "$ORG_B_CROSS_SCAN"

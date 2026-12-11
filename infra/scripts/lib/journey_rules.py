@@ -127,3 +127,40 @@ def leak_scan(
         and isinstance(url_value, str)
         and memory_id in url_value,
     }
+
+
+def _main(argv: list[str]) -> int:
+    """Tiny CLI so the shell calls the same implementation the tests exercise."""
+    import json
+    import sys
+
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "parse-http-meta":
+        got = parse_http_meta(argv[2] if len(argv) > 2 else "")
+        print(f"{got['status']}|{got['content_type']}|{got['bytes']}")
+        return 0
+    if cmd == "classify-provenance":
+        mode = argv[2] if len(argv) > 2 else ""
+        services = int(argv[3]) if len(argv) > 3 else 0
+        print(classify_provenance(mode, services, argv[4:]))
+        return 0
+    if cmd == "scope-establishes":
+        # The CLI reads the evidence document and hands the function its `legs`
+        # object, which is the shape the journey and the unit tests both pass.
+        doc = json.load(sys.stdin)
+        print(json.dumps(scope_establishes((doc or {}).get("legs") or {})))
+        return 0
+    if cmd == "leak-scan":
+        memory_id = argv[2] if len(argv) > 2 else ""
+        org_id = argv[3] if len(argv) > 3 else ""
+        agent_id = argv[4] if len(argv) > 4 else ""
+        print(json.dumps(leak_scan(json.load(sys.stdin), memory_id, org_id, agent_id)))
+        return 0
+    print(f"unknown command: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    import sys as _sys
+
+    raise SystemExit(_main(_sys.argv))
