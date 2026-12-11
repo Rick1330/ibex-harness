@@ -1753,11 +1753,11 @@ journey_assert_postgres_identity() {
   if [[ -z "$cid" ]]; then
     fail "db-identity" "the journey's postgres container is not running; cannot prove the database hostname identity"
   fi
-  ip="$(journey_postgres_ip "$cid" "$network")"
+  ip="$(journey_postgres_ip "$cid" "$network")" || fail "db-identity" "cannot read the journey's postgres container address on network ${network}"
   if [[ -z "$ip" ]]; then
     fail "db-identity" "cannot read the journey's postgres container address on network ${network}"
   fi
-  resolved="$(journey_postgres_resolved)"
+  resolved="$(journey_postgres_resolved)" || fail "db-identity" "the postgres container could not resolve 'postgres'; the database hostname identity is unproven"
   if [[ -z "$resolved" ]]; then
     fail "db-identity" "the postgres container could not resolve 'postgres'; the database hostname identity is unproven"
   fi
@@ -1800,6 +1800,20 @@ journey_probe_ownership() {
   fi
 }
 
+# journey_bootstrap_parent creates the journey's own `journey-bootstrap`
+# parent at 0700 before the resolver plans the leaf. The parent is the journey's
+# private state directory, not an operator-supplied override, so the journey
+# creates it here; the shared library still refuses a missing parent for an
+# override the operator supplied.
+journey_bootstrap_parent() {
+  local parent
+  parent="$(dirname -- "$JOURNEY_BOOTSTRAP_DIR")"
+  if [[ ! -d "$parent" ]]; then
+    mkdir -p -- "$parent" 2>/dev/null || block_probe "bootstrap-dir" "cannot create the journey bootstrap parent ${parent}"
+    chmod 0700 -- "$parent" 2>/dev/null || block_probe "bootstrap-dir" "cannot restrict ${parent} to 0700"
+  fi
+}
+
 # journey_bootstrap_plan validates the private bind directory through the
 # shared read-only resolver. It creates nothing, so the caller can prove the
 # rendered bind first.
@@ -1813,17 +1827,11 @@ journey_bootstrap_plan() {
 # journey_bootstrap_own creates/tightens the planned leaf through the deliberate
 # materialiser, refuses a stale unowned PAT, and only then writes the owner
 # marker. Keeping the create and the owner write in one function means a caller
-# cannot claim the directory without materialising it. The journey owns its own
-# state root: it creates the `journey-bootstrap` parent at 0700 when absent,
-# while the shared library still refuses a missing parent for an operator
-# override (that is the override path's contract).
+# cannot claim the directory without materialising it. The parent was created by
+# journey_bootstrap_parent before the plan, because the resolver refuses a
+# missing parent.
 journey_bootstrap_own() {
-  local parent cred
-  parent="$(dirname -- "$JOURNEY_BOOTSTRAP_DIR")"
-  if [[ ! -d "$parent" ]]; then
-    mkdir -p -- "$parent" 2>/dev/null || block_probe "bootstrap-dir" "cannot create the journey bootstrap parent ${parent}"
-    chmod 0700 -- "$parent" 2>/dev/null || block_probe "bootstrap-dir" "cannot restrict ${parent} to 0700"
-  fi
+  local cred
   v1_probe JOURNEY_CREATED_DIR bootstrap-dir-create dev_tool v1 bootstrap-dir-create
   if [[ "$JOURNEY_CREATED_DIR" != "$JOURNEY_BOOTSTRAP_DIR" ]]; then
     block_probe "bootstrap-dir-create" "dev-tool created the bootstrap bind at '${JOURNEY_CREATED_DIR}', not the journey's private '${JOURNEY_BOOTSTRAP_DIR}'"
@@ -2016,6 +2024,7 @@ fi
 # before the owner marker is written; the Compose file mounts it at /run/ibex,
 # so the bootstrap one-shot writes its PAT there and never into the profile's
 # bootstrap directory. A mismatch is a blocked probe, not a warning.
+journey_bootstrap_parent
 journey_bootstrap_plan
 v1_probe BOOTSTRAP_BINDS bootstrap-binds dev_tool v1 bootstrap-binds
 if [[ -z "${BOOTSTRAP_BINDS//[[:space:]]/}" ]]; then

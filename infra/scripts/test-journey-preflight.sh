@@ -92,8 +92,19 @@ dev_tool() {
       ;;
     "v1 ps -q") printf '%s\n' "${FAKE_RUNNING_IDS:-}" ;;
     "v1 ps -q postgres") printf '%s\n' "${FAKE_PG_CID:-cid-1}" ;;
-    v1\ exec\ postgres\ sh\ -c*) printf '%s\n' "${FAKE_PG_RESOLVED:-10.0.0.5}" ;;
-    "v1 bootstrap-dir") printf '%s\n' "$JOURNEY_BOOTSTRAP_DIR" ;;
+    v1\ exec\ postgres\ sh\ -c*)
+      if [[ "${FAKE_PG_RESOLVE_FAIL:-0}" == 1 ]]; then
+        return 1
+      fi
+      printf '%s\n' "${FAKE_PG_RESOLVED:-10.0.0.5}"
+      ;;
+    "v1 bootstrap-dir")
+      if [[ ! -d "$(dirname "$JOURNEY_BOOTSTRAP_DIR")" ]]; then
+        echo 'bootstrap-dir planned before the parent existed' >&2
+        return 1
+      fi
+      printf '%s\n' "$JOURNEY_BOOTSTRAP_DIR"
+      ;;
     "v1 bootstrap-dir-create")
       if [[ "${FAKE_CREATE_FAIL:-0}" == 1 ]]; then
         return 1
@@ -208,6 +219,18 @@ else
   failing "#30: an unlabelled container was ignored (rc=$rc): $(cat "$WORK/err")"
 fi
 
+# A failing resolver under `set -e` must still print the db-identity failure and
+# exit non-zero, rather than aborting silently before the message.
+FAKE_PG_RESOLVE_FAIL=1
+( set -e; journey_assert_postgres_identity "$NETWORK_NAME" ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_PG_RESOLVE_FAIL=0
+if (( rc != 0 )) && grep -q 'could not resolve' "$WORK/err"; then
+  pass '#30: a failed postgres resolver under set -e reports db-identity and exits non-zero'
+else
+  failing "#30: a failed postgres resolver exited without the db-identity message (rc=$rc): $(cat "$WORK/err")"
+fi
+
 FAKE_ENGINE_FAIL=1
 : >"$RUN_LOG"
 ( journey_one_shot run --rm migrate ) >/dev/null 2>"$WORK/err"
@@ -223,6 +246,7 @@ fi
 
 rm -rf "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
 : >"$CALL_LOG"
+journey_bootstrap_parent
 journey_bootstrap_plan
 journey_bootstrap_own
 rc=$?
@@ -241,7 +265,7 @@ fi
 
 rm -rf "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
 FAKE_CREATE_FAIL=1
-( journey_bootstrap_plan; journey_bootstrap_own ) >/dev/null 2>"$WORK/err"
+( journey_bootstrap_parent; journey_bootstrap_plan; journey_bootstrap_own ) >/dev/null 2>"$WORK/err"
 rc=$?
 FAKE_CREATE_FAIL=0
 if (( rc != 0 )) && grep -q 'bootstrap-dir-create' "$WORK/err" \

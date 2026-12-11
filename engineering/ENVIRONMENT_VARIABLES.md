@@ -1031,7 +1031,10 @@ created only once the render agrees, so a provider that would mount another sour
 `build` a start runs first cannot create or tighten it ahead of that check.
 A PAT read is plan-only: `bootstrap-pat` (and the smoke's internal read) resolves the same directory but creates and
 chmods nothing, so an absent credential returns the existing missing-PAT result; only `up`/`run` after their render
-proof and `gen-v1-secrets.sh` create the directory.
+proof, `gen-v1-secrets.sh`, and the explicit `bootstrap-dir-create` command create the directory. `bootstrap-dir-create`
+is the deliberate materialiser (an operator override still refuses a missing parent; the journey creates its own
+state-root parent first). `pg-env` prints the running postgres container's effective `POSTGRES_USER`/`POSTGRES_DB`, and
+`pg-exec`/`pg-exec-rows` run queries with those settings instead of trusting `.env`.
 
 Only that one path is read out of the render, never the expanded configuration. The render is always performed with
 the resolved decision passed explicitly: an override is exported unchanged, and the profile default is exported as an

@@ -63,6 +63,12 @@ if grep -qE '^[[:space:]]*run_v1 +run +--rm' "$JOURNEY"; then
 fi
 pass "no chunk-A one-shot calls run_v1 directly"
 
+parent_line="$(grep -n '^journey_bootstrap_parent$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+plan_line="$(grep -n '^journey_bootstrap_plan$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ -n "$parent_line" && -n "$plan_line" && "$parent_line" -lt "$plan_line" ]] ||
+  fail "the journey plans the bootstrap directory before creating its own parent"
+pass "the journey creates its own bootstrap parent before the plan"
+
 own_line="$(grep -n '^journey_bootstrap_own$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 probe_line="$(grep -n '^journey_probe_ownership$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 started_line="$(grep -n 'STARTED_BY_US=1' "$JOURNEY" | head -n1 | cut -d: -f1)"

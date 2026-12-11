@@ -203,13 +203,18 @@ blocks `up`/`run` unless the provider agrees with the resolved value; the direct
 agrees, so the `build` a start runs first cannot create or tighten it ahead of that check. A PAT read is plan-only:
 `make v1-bootstrap-pat` and the smoke's internal read resolve the same directory but create and chmod nothing, so an
 absent credential returns the existing missing-PAT result instead of manufacturing a directory. Only `up`/`run` after
-their render proof and `gen-v1-secrets.sh` create the directory. The render is always
+their render proof, `gen-v1-secrets.sh`, and the explicit `v1 bootstrap-dir-create` command create the directory; the
+journey calls that command after its own rendered-bind proof and creates its private state-root parent first. The render is always
 performed with the resolved value passed explicitly, including the profile default, so a start and the PAT read agree
 for any combination.
 
 The two inspection commands are not the same check. `v1 bootstrap-dir` plans **and validates**: it applies the
 precedence, every override rule and the default leaf's refusals, so it applies every refusal a start applies before it
-creates anything; a start can still fail later, at creation or at its render proof.
+creates anything; a start can still fail later, at creation or at its render proof. `v1 bootstrap-dir-create` is the
+deliberate materialiser: it plans, then creates or tightens the leaf at `0700` (an operator override still refuses a
+missing parent; the journey creates its own state-root parent first). `v1 pg-env` prints the running postgres
+container's effective `POSTGRES_USER`/`POSTGRES_DB`, and `v1 pg-exec`/`v1 pg-exec-rows` run queries with those settings
+instead of trusting `.env`.
 `v1 bootstrap-bind-source` **only renders**: it prints the bind source the provider produces for the effective value
 without validating it, so an absolute override that exists with a foreign owner or a mode other than `0700` is printed
 there and refused by a start. It answers "what would be mounted", not "is this usable".
