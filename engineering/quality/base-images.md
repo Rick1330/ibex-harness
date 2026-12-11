@@ -89,9 +89,13 @@ Both architectures are covered because `docker-publish.yml` publishes
 amd64-only refresh would leave arm64 refreshed by nothing and scanned by nothing. Three limits are
 recorded rather than smoothed over. The two platform exports share one scope and the second
 replaces the first's cache index, so amd64 is built last and stays warm while arm64 rebuilds from
-the archive on the next publish. The concurrency group serialises this workflow against itself
-only, so an overlap with a publish run is possible — the worst case is a cache miss and a rebuild,
-never a stale result. And a **pull-request ref has its own cache namespace**, which this workflow
+the archive on the next publish. The refresh and `docker-publish.yml` share one concurrency group
+per ref (`image-cache-write-<ref>`) with `queue: max`, so the two cannot export to the same cache
+scope at the same time: a publish that began before a refresh cannot write its stale runtime layer
+after it. Nothing is cancelled — up to 100 pending runs wait in FIFO order instead of replacing the
+pending one — but the lock does serialise them, so on `main` a publish waits for a running refresh
+(bounded by its `timeout-minutes: 300`) and a refresh waits for a running publish. And a
+**pull-request ref has its own cache namespace**, which this workflow
 neither invalidates nor rewrites: clearing a specific PR's stale cache is a separate act on that
 ref, not something a default-branch refresh achieves.
 
@@ -109,14 +113,19 @@ Verification status: on 2026-12-09 the seven images were rebuilt cold and scanne
 `1:2.38.1-5+deb12u4`, `libmount1`/`util-linux` `2.38.1-5+deb12u4`). No arm64 result is claimed
 here until the workflow itself produces one.
 
-The refresh does **not** publish. A refreshed image reaches GHCR through the normal publish
-path: the next push to `main`, or `gh workflow run docker-publish.yml -f image_tag=latest`.
-Whether a scheduled refresh should publish by itself is a release policy decision and is not
-taken here.
+The refresh does **not** publish. `docker-publish.yml` has no `push:` trigger: it runs from
+`workflow_run` after a CI run on `main`, and only when that push set `run_docker` or `run_go` —
+that is, when it matched the publish path filters or changed Go — or from `workflow_dispatch`. A
+refreshed image therefore reaches GHCR on the next `main` push that matches those filters, or with
+`gh workflow run docker-publish.yml -f image_tag=latest`. A docs-only or workflow-only push sets
+neither flag, so `resolve-tag` is skipped and `:latest` keeps the image it had. Whether a scheduled
+refresh should publish by itself is a release policy decision and is not taken here.
 
 Consequence for local verification: a plain `docker build` after a security refresh may still
-report the old package versions, because it reuses the same cached layer. Verify a security
-fix with `--no-cache-filter runtime` (or a cold cache), never with the cached build.
+report the old package versions, because it reuses the same cached layer. Verify a security fix
+with `--no-cache-filter runtime` (or a cold cache), never with the cached build — and note that the
+filter selects a stage by name, so it applies only to the seven Debian images, whose final stage is
+`AS runtime`; the Alpine images have no named final stage (see the verification note below).
 
 ## Scope and provenance
 
@@ -326,8 +335,12 @@ installs `libcrypto3`/`libssl3` at `3.5.7-r0`.
    ```
 
    `--no-cache-filter runtime` is what makes this a measurement of the archive rather than of the
-   cached upgrade layer (see "Scheduled cache refresh"). Drop it only when the question is "what
-   does a normal build produce".
+   cached upgrade layer (see "Scheduled cache refresh"). It selects a stage by name, so it applies
+   only to the seven Debian images, whose final stage is `AS runtime`. The Alpine images (`auth`,
+   `proxy`, `relay`) have no named final stage — `services/auth/Dockerfile` ends with a bare
+   `FROM alpine@…` — so the filter matches nothing there and the build can reuse the cached
+   `apk upgrade` layer; use `--no-cache` for those, or name the stage first. Drop the flag only
+   when the question is "what does a normal build produce".
 
    `--ignore-unfixed` stays on both sides: a finding with no fixed version is not something this step can act on.
 4. Update the tables here in the same change, including the pin date, and the package-inventory row if a pin moved.
