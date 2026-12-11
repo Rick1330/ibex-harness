@@ -78,6 +78,13 @@ fail() {
   exit 1
 }
 
+# failer_stub PATH writes an executable that always exits 1, used to stand in
+# for an absent or unsuitable provider/interpreter.
+failer_stub() {
+  printf '#!/bin/sh\nexit 1\n' >"$1"
+  chmod +x "$1"
+}
+
 # SHA256_HEX_AWK reduces `sha256sum` output to its digest column. Comparisons
 # below are byte-exact on that column only, so the filename is never part of one.
 # shellcheck disable=SC2016 # single quotes are deliberate: $1 is awk's field, not this shell's.
@@ -548,7 +555,7 @@ grep -qx 'api.environment.SOME_KEY carries the Redis password' "$dir/guard-encod
 
 # The render helper must fail loudly, not skip, when no provider is present.
 mkdir -p "$dir/no-provider"
-printf '#!/bin/sh\nexit 1\n' >"$dir/no-provider/docker"
+failer_stub "$dir/no-provider/docker"
 cp "$dir/no-provider/docker" "$dir/no-provider/podman"
 chmod +x "$dir/no-provider/docker" "$dir/no-provider/podman"
 if ( PATH="$dir/no-provider" render_config "$dir/no-provider.json" ) >"$dir/no-provider.out" 2>&1; then
@@ -573,8 +580,8 @@ cat >"$dir/yaml-only/python3" <<'SH'
 if [ "${1:-}" = "-c" ]; then exit 0; fi
 cat "$FAKE_CONVERTED_JSON"
 SH
-printf '#!/bin/sh\nexit 1\n' >"$dir/yaml-only/docker"
-printf '#!/bin/sh\nexit 1\n' >"$dir/yaml-only/podman"
+failer_stub "$dir/yaml-only/docker"
+failer_stub "$dir/yaml-only/podman"
 chmod +x "$dir/yaml-only/podman-compose" "$dir/yaml-only/python3" \
   "$dir/yaml-only/docker" "$dir/yaml-only/podman"
 printf '%s\n' '{"services":{"redis":{"image":"redis:7.4.2"}}}' >"$dir/converted.json"
@@ -601,9 +608,9 @@ pass "the credential guard executes on a YAML provider render"
 # A supported provider that cannot supply PyYAML must fail closed, not skip.
 mkdir -p "$dir/no-yaml"
 cp "$dir/yaml-only/podman-compose" "$dir/no-yaml/podman-compose"
-printf '#!/bin/sh\nexit 1\n' >"$dir/no-yaml/python3"
-printf '#!/bin/sh\nexit 1\n' >"$dir/no-yaml/docker"
-printf '#!/bin/sh\nexit 1\n' >"$dir/no-yaml/podman"
+failer_stub "$dir/no-yaml/python3"
+failer_stub "$dir/no-yaml/docker"
+failer_stub "$dir/no-yaml/podman"
 chmod +x "$dir/no-yaml/podman-compose" "$dir/no-yaml/python3" \
   "$dir/no-yaml/docker" "$dir/no-yaml/podman"
 noparser_rc=0
@@ -623,8 +630,8 @@ if [ "${1:-}" = "-c" ]; then exit 0; fi
 printf 'yaml: parse error\n' >&2
 exit 1
 SH
-printf '#!/bin/sh\nexit 1\n' >"$dir/bad-yaml/docker"
-printf '#!/bin/sh\nexit 1\n' >"$dir/bad-yaml/podman"
+failer_stub "$dir/bad-yaml/docker"
+failer_stub "$dir/bad-yaml/podman"
 chmod +x "$dir/bad-yaml/podman-compose" "$dir/bad-yaml/python3" \
   "$dir/bad-yaml/docker" "$dir/bad-yaml/podman"
 bad_rc=0
