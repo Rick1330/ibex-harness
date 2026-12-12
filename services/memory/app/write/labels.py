@@ -32,8 +32,11 @@ class LabelInsert:
 def _validate_label_taxonomy(label: str, *, index: int | None = None) -> None:
     if label not in VALID_LABELS:
         field = "labels" if index is None else f"labels[{index}].label"
+        # No label value here: this message can reach the ASGI traceback, and a
+        # value is request content. ``field`` names the location; the client
+        # already has the value it sent.
         raise ValidationError(
-            f"Invalid label: {label}",
+            "Invalid label",
             field=field,
             field_code="invalid_label",
         )
