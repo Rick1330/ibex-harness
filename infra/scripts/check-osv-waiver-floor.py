@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when the lock resolves a package below the fix that justifies its OSV waiver.
+"""Fail when the lock resolves a package below the fix that keeps its advisory away.
 
 osv-scanner's ``IgnoredVulns`` is advisory-scoped only: an entry suppresses every
 version OSV matches for that advisory, not just the version the waiver was
@@ -10,17 +10,21 @@ honest only while the installed version is past that fix. On a 3.x resolution
 the same entry would hide unpatched code until its expiry date, and nothing
 would say so.
 
-The Nuxt case is not special: any waiver whose justification is "the installed
-version is already past the fix" rests on a version floor, so the same drift is
-possible for a package on a different line (``vue-i18n`` cites 11.4.14) and is
-guarded the same way.
+The same version floor matters after a waiver is gone. ``vue-i18n`` carries no
+``IgnoredVulns`` entry, but GHSA-mp7h-j8pr-w35w still matches any resolution at
+or above 7.0.0 because OSV dropped the upper bound, so it still reports the
+lock's 11.4.22; the advisory remains reported and tracked in #1359. The floor
+does not clear that match. What it does is keep the lock from resolving
+*vulnerable* code for the advisory: 11.4.14 is the fix boundary, so a drop back
+to 11.4.13 would reintroduce the vulnerable code. The floor is a resolution
+guard, not a waiver.
 
-This guard is the mechanical half of that reasoning: every package a waiver
-relies on must resolve *at or above* the fixed version the waiver cites. It
-reads ``pnpm-lock.yaml`` without a YAML parser and takes versions only from the
+This guard is the mechanical half of that reasoning: every package named here
+must resolve *at or above* the fix its advisory cites. It reads
+``pnpm-lock.yaml`` without a YAML parser and takes versions only from the
 record keys in the ``packages:`` and ``snapshots:`` sections, so a dependency
 *range* (``nuxt: ^4.6.4``) can never be mistaken for a resolution. A package
-that is absent from the lock has nothing to waive and passes with a note.
+that is absent from the lock has nothing to check and passes with a note.
 
 The floors are not in the TOML because OSV's schema has no version constraint;
 they live here, next to the advisories they protect.
@@ -67,18 +71,22 @@ VERSION_RE = re.compile(
 
 @dataclass(frozen=True)
 class Waiver:
-    """One package a waiver relies on, the fix it cites, and the entries at stake."""
+    """One guarded package, the fix it cites, and the advisories at stake."""
 
     package: str
     floor: str
     advisories: tuple[str, ...]
 
 
-# Each floor is the `fixed` version the matching osv-scanner.toml `IgnoredVulns`
-# entry names: 4.6.4 for the Nuxt 4.x line, 11.4.14 for the vue-i18n 9.x line.
-# The advisories are the entries that would otherwise suppress the advisory for
-# a version range this repository does not use. The packages are checked
-# independently: one passing must not mask another failing.
+# Each floor is the `fixed` version that separates patched from vulnerable
+# code: 4.6.4 for the Nuxt 4.x line, 11.4.14 for the vue-i18n 9.x line. The
+# floor keeps the lock from resolving vulnerable code for these advisories; it
+# does not make OSV stop matching them, because the ranges it matches have no
+# upper bound. For the Nuxt entries an `IgnoredVulns` waiver suppresses the
+# advisory for a version range this repository does not use, so the floor keeps
+# that waiver honest. vue-i18n carries no waiver; its floor only stops the lock
+# regressing below the fix. The packages are checked independently: one passing
+# must not mask another failing.
 WAIVERS = (
     Waiver(
         package="nuxt",
@@ -246,7 +254,7 @@ def check(resolutions: dict[str, set[str]]) -> tuple[list[str], list[str]]:
             advisories = ", ".join(waiver.advisories)
             problems.append(
                 f"{waiver.package} {', '.join(below)} is below the {waiver.floor} "
-                f"floor that protects waiver {advisories}"
+                f"floor that separates patched from vulnerable code for {advisories}"
             )
             continue
         notes.append(
@@ -258,7 +266,7 @@ def check(resolutions: dict[str, set[str]]) -> tuple[list[str], list[str]]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Fail when a waived package resolves below its fixed version.",
+        description="Fail when a guarded package resolves below its fixed version.",
     )
     parser.add_argument(
         "--lockfile",
@@ -299,8 +307,8 @@ def main(argv: list[str] | None = None) -> int:
     notes, problems = check(resolutions)
     if problems:
         print(
-            "check-osv-waiver-floor: a waived package resolves below the fixed "
-            "version its waiver cites:",
+            "check-osv-waiver-floor: a guarded package resolves below the fixed "
+            "version it must stay above:",
             file=sys.stderr,
         )
         for problem in problems:
@@ -308,16 +316,16 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "\nIgnoredVulns is advisory-scoped, so it suppresses every version "
             "that advisory matches, not just the one the waiver was written "
-            "for. Upgrade the package to the floor, or remove that waiver from "
-            "osv-scanner.toml and let osv-scan fail on the version actually "
-            "resolved.",
+            "for. Upgrade the package to the floor. If a waiver is what hides "
+            "the advisory, remove it from osv-scanner.toml and let osv-scan "
+            "fail on the version actually resolved.",
             file=sys.stderr,
         )
         return 1
 
     for note in notes:
         print(f"check-osv-waiver-floor: {note}")
-    print("check-osv-waiver-floor: every waived package resolves at or above its fixed version")
+    print("check-osv-waiver-floor: every guarded package resolves at or above its fixed version")
     return 0
 
 

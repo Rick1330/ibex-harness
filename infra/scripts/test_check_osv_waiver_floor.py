@@ -159,7 +159,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(len(notes), len(check_osv_waiver_floor.WAIVERS))
 
-    def test_a_version_below_the_floor_names_the_package_version_floor_and_waiver(
+    def test_a_version_below_the_floor_names_the_package_version_floor_and_advisory(
         self,
     ) -> None:
         lock = LOCK_AT_FLOOR.replace("nuxt@4.6.4:", "nuxt@3.25.0:")
@@ -168,12 +168,12 @@ class CheckTests(unittest.TestCase):
         for fragment in ("nuxt", "3.25.0", "4.6.4", "GHSA-f3x9-2chm-73c8"):
             self.assertIn(fragment, problems[0])
 
-    def test_a_vue_i18n_below_the_floor_names_the_package_version_floor_and_waiver(
+    def test_a_vue_i18n_below_the_floor_names_the_package_version_floor_and_advisory(
         self,
     ) -> None:
-        # Regression: the vue-i18n waiver cites 11.4.14, so a lock back on the
-        # vulnerable line (11.4.13) must fail here instead of staying green
-        # because the advisory is suppressed by id alone.
+        # Regression: the vue-i18n floor is 11.4.14, so a lock back on the
+        # vulnerable line (11.4.13) must fail here; without the floor guard the
+        # resolution would only be caught by osv-scanner, not by this gate.
         lock = LOCK_AT_FLOOR.replace("vue-i18n@11.4.22", "vue-i18n@11.4.13")
         _, problems = check_osv_waiver_floor.check(resolutions(lock))
         self.assertEqual(len(problems), 1)
@@ -274,7 +274,7 @@ class MainTests(unittest.TestCase):
         self.path.write_text(textwrap.dedent(LOCK_AT_FLOOR), encoding="utf-8")
         code, out, err = self._run()
         self.assertEqual(code, 0, err)
-        self.assertIn("every waived package resolves at or above", out)
+        self.assertIn("every guarded package resolves at or above", out)
 
     def test_the_gate_exits_one_below_the_floor(self) -> None:
         self.path.write_text(
