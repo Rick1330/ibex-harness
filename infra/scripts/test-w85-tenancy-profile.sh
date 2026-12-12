@@ -1195,6 +1195,7 @@ while ((i < ${#args[@]})); do
 done
 case "$sub" in
   version)
+    if [[ "${FAKE_VERSION_SLEEP:-0}" == "1" ]]; then sleep 30; fi
     printf '%s\n' "${FAKE_VERSION_TEXT:-compose version 9.9.9}"
     exit "${FAKE_VERSION_RC:-0}"
     ;;
@@ -1215,7 +1216,9 @@ cat >"$PROVIDERS/fake-docker" <<'STUB'
 #!/usr/bin/env bash
 printf 'docker %s\n' "$*" >>"${FAKE_LOG:-/dev/null}"
 case "${1:-}" in
-  info) exit "${FAKE_DOCKER_INFO_RC:-1}" ;;
+  info)
+    if [[ "${FAKE_DOCKER_INFO_SLEEP:-0}" == "1" ]]; then sleep 30; fi
+    exit "${FAKE_DOCKER_INFO_RC:-1}" ;;
   compose)
     shift
     case "${1:-}" in
@@ -1335,6 +1338,10 @@ if grep -qF 'docker compose -p ' "$PROVIDERS/autofallback.log"; then
   fail "auto mode drove the docker front-end whose daemon was unreachable"
 fi
 [[ "$auto_rc" != 0 ]] || fail "a stub render was reported as a passing run"
+if grep -qF 'does not support' "$PROVIDERS/autofallback.out"; then
+  cat "$PROVIDERS/autofallback.out" >&2
+  fail "auto mode refused a capable podman provider at the capability gate"
+fi
 pass "auto mode falls back to a working podman provider when docker is unreachable"
 
 # (c2) Neither front-end works: docker's plugin/daemon is missing and podman
@@ -1382,6 +1389,82 @@ grep -qF 'docker compose --env-file /dev/null -p ibex-w85-probe -f - config --fo
   fail "the docker front-end was not probed for a JSON render"
 assert_refused_before_layout dockerprobe "$PROVIDERS/dockerprobe.out"
 pass "a docker front-end that answers version but not the JSON render is refused"
+
+# (h) A capable provider selected explicitly must pass the gate and proceed to the
+# real render path. The stub's JSON is not a real render, so the run stops at the
+# checker; the proof is that no capability refusal fired and a render was called.
+provider_stubs capable
+capable_rc=0
+provider_run capable podman \
+  FAKE_LOG="$PROVIDERS/capable.log" FAKE_CONFIG=ok || capable_rc=$?
+[[ "$capable_rc" != 0 ]] || fail "a stub render was reported as a passing run"
+if grep -qF 'does not support' "$PROVIDERS/capable.out"; then
+  cat "$PROVIDERS/capable.out" >&2
+  fail "a capable provider was refused by the capability gate"
+fi
+grep -qF 'podman compose --env-file /dev/null -p ibex-w85-probe -f - config --format json' \
+  "$PROVIDERS/capable.log" ||
+  fail "the capable provider was not probed"
+grep -qF 'podman compose -p ' "$PROVIDERS/capable.log" ||
+  { cat "$PROVIDERS/capable.log" >&2; fail "selection did not proceed to a render call"; }
+pass "an explicitly selected capable podman provider passes the gate and reaches the render"
+
+# (i) A front-end that hangs on `version` is bounded and refused with a hang
+# diagnostic, not left to block the launcher.
+provider_stubs hangversion
+hv_rc=0
+timeout 20 env -u IBEX_W85_COMPOSE_CLI PATH="$PROVIDERS/hangversion:/usr/bin:/bin" \
+  IBEX_RUNTIME=podman IBEX_W85_RUN_BASE="$PROVIDERS/base-hangversion" \
+  W85_PORT_DIR="$PROVIDERS/ports-hangversion" \
+  FAKE_LOG="$PROVIDERS/hangversion.log" FAKE_VERSION_SLEEP=1 \
+  bash "$LAUNCHER" --render-only --run-id "provhangv" --edge-port "$(free_port)" \
+  >"$PROVIDERS/hangversion.out" 2>&1 || hv_rc=$?
+[[ "$hv_rc" != 0 ]] || fail "a front-end that hangs on version was accepted"
+[[ "$hv_rc" != 124 ]] || fail "the launcher hung on compose version instead of timing it out"
+grep -qF 'did not answer within 5s' "$PROVIDERS/hangversion.out" ||
+  { cat "$PROVIDERS/hangversion.out" >&2; fail "the hanging version probe was not reported as a timeout"; }
+assert_refused_before_layout hangversion "$PROVIDERS/hangversion.out"
+pass "a front-end that hangs on compose version is bounded and refused"
+
+# (j) A hung `docker info` is bounded and auto mode falls through to podman,
+# rather than blocking on the docker daemon.
+provider_stubs hanginfo
+hi_rc=0
+timeout 25 env -u IBEX_W85_COMPOSE_CLI PATH="$PROVIDERS/hanginfo:/usr/bin:/bin" \
+  IBEX_RUNTIME=auto IBEX_W85_RUN_BASE="$PROVIDERS/base-hanginfo" \
+  W85_PORT_DIR="$PROVIDERS/ports-hanginfo" \
+  FAKE_LOG="$PROVIDERS/hanginfo.log" FAKE_CONFIG=ok \
+  FAKE_DOCKER_VERSION_RC=0 FAKE_DOCKER_INFO_SLEEP=1 \
+  bash "$LAUNCHER" --render-only --run-id "provhangi" --edge-port "$(free_port)" \
+  >"$PROVIDERS/hanginfo.out" 2>&1 || hi_rc=$?
+[[ "$hi_rc" != 124 ]] || fail "the launcher hung on docker info instead of timing it out"
+grep -qF 'docker info' "$PROVIDERS/hanginfo.log" ||
+  fail "the docker daemon probe was not attempted"
+grep -qF 'podman compose -p ' "$PROVIDERS/hanginfo.log" ||
+  { cat "$PROVIDERS/hanginfo.out" >&2; fail "auto mode did not fall through to podman after the bounded docker info"; }
+pass "a hung docker info is bounded and auto mode falls through to podman"
+
+# (k) A host without `timeout` must fail closed with the diagnostic visible to
+# the operator. The probe call sites redirect stderr, so the check lives before
+# them; this drives the real launcher on a PATH that has every needed tool
+# except `timeout`.
+nt_bin="$WORK/notimeout-bin"
+mkdir -p "$nt_bin"
+for tool in /usr/bin/* /bin/*; do
+  [[ -e "$tool" ]] || continue
+  name="$(basename -- "$tool")"
+  [[ "$name" == "timeout" ]] && continue
+  ln -sf -- "$tool" "$nt_bin/$name" 2>/dev/null || true
+done
+notimeout_rc=0
+env -u IBEX_W85_EDGE_PORT PATH="$nt_bin" IBEX_W85_COMPOSE_CLI=/bin/true \
+  IBEX_W85_RUN_BASE="$WORK/runs" /bin/bash "$LAUNCHER" --render-only \
+  --run-id notimeout1 --edge-port "$(free_port)" \
+  >"$WORK/notimeout.out" 2>&1 || notimeout_rc=$?
+[[ "$notimeout_rc" != 0 ]] || fail "the launcher ran without the timeout utility"
+grep -qF "the 'timeout' utility is required" "$WORK/notimeout.out" ||
+  { cat "$WORK/notimeout.out" >&2; fail "the missing-timeout refusal was not visible"; }
+pass "the launcher refuses to run when the timeout utility is unavailable"
 
 # (e) A value outside the INI-safe class must be refused by the class check (not
 # by the '@' check) and must not be echoed into any log or the stanza config.

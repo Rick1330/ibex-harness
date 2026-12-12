@@ -91,6 +91,9 @@
 #
 # Engine selection
 #
+#   `timeout` (coreutils or busybox) is required: every Compose capability probe
+#   is bounded to 5s, and the launcher refuses to start without it.
+#
 #   IBEX_W85_COMPOSE_CLI overrides the Compose front-end as one command line
 #   (`podman compose`, `docker compose`, or a stub in the test suite). It is a
 #   test seam: the value is word-split and executed, never evaluated by a shell,
@@ -516,7 +519,27 @@ require_compose_provider() {
   fi
 }
 
+# require_frontend_version proves `<frontend> compose version` answers inside the
+# bound. A missing plugin and a hung one get different diagnostics: both are
+# refusals, and neither is allowed to block the launcher.
+require_frontend_version() {
+  local frontend="$1" rc=0
+  command -v "$frontend" >/dev/null 2>&1 ||
+    die "IBEX_RUNTIME=${frontend} but the ${frontend} CLI is missing"
+  with_timeout "$frontend" compose version >/dev/null 2>&1 || rc=$?
+  if ((rc == 124)); then
+    die "${frontend} compose version did not answer within 5s; the front-end is hung and cannot be used by this launcher"
+  fi
+  ((rc == 0)) || die "IBEX_RUNTIME=${frontend} but the Compose plugin is missing (compose version exited ${rc})"
+}
+
 resolve_compose_cli() {
+  # The bound is a requirement for every probe, and the probe call sites
+  # redirect stderr; a check inside with_timeout would be swallowed and the
+  # launcher would exit with no explanation. Refuse here, before any of them,
+  # including the IBEX_W85_COMPOSE_CLI path (engine_context is bounded too).
+  command -v timeout >/dev/null 2>&1 ||
+    die "the 'timeout' utility is required to bound front-end probes (5s each); install coreutils (or busybox) and retry"
   if [[ -n "${IBEX_W85_COMPOSE_CLI:-}" ]]; then
     read -r -a COMPOSE_CLI <<<"$IBEX_W85_COMPOSE_CLI"
     ((${#COMPOSE_CLI[@]})) || die "IBEX_W85_COMPOSE_CLI is empty"
@@ -524,22 +547,21 @@ resolve_compose_cli() {
   fi
   case "${IBEX_RUNTIME:-auto}" in
     docker)
-      command -v docker >/dev/null 2>&1 || die "IBEX_RUNTIME=docker but the docker CLI is missing"
-      docker compose version >/dev/null 2>&1 || die "IBEX_RUNTIME=docker but the Compose plugin is missing"
+      require_frontend_version docker
       COMPOSE_CLI=(docker compose)
       require_compose_provider docker
       ;;
     podman)
-      command -v podman >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but the podman CLI is missing"
-      podman compose version >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but podman compose is missing"
+      require_frontend_version podman
       COMPOSE_CLI=(podman compose)
       require_compose_provider podman
       ;;
     auto)
-      if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+      if command -v docker >/dev/null 2>&1 && with_timeout docker compose version >/dev/null 2>&1 \
+        && with_timeout docker info >/dev/null 2>&1; then
         COMPOSE_CLI=(docker compose)
         require_compose_provider docker
-      elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
+      elif command -v podman >/dev/null 2>&1 && with_timeout podman compose version >/dev/null 2>&1; then
         COMPOSE_CLI=(podman compose)
         require_compose_provider podman
       else
@@ -550,15 +572,14 @@ resolve_compose_cli() {
   esac
 }
 
-# with_timeout bounds a configuration read so a stuck CLI cannot hang the
-# launcher, and runs it directly when `timeout` is not installed rather than
-# silently dropping the value.
+# with_timeout bounds every capability probe to five seconds. A probe that runs
+# unbounded turns a hung CLI into a hung launcher, so the utility is a
+# requirement. The real render and the `up`/`down` lifecycle calls are
+# deliberately not bounded here: a legitimate render or start may exceed 5s.
 with_timeout() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 5 "$@"
-  else
-    "$@"
-  fi
+  command -v timeout >/dev/null 2>&1 ||
+    die "the 'timeout' utility is required to bound front-end probes (5s each); install coreutils (or busybox) and retry"
+  timeout 5 "$@"
 }
 
 # engine_context prints the front-end's selected connection profile. It reads
