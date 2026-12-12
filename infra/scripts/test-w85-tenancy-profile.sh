@@ -46,6 +46,10 @@
 #
 # Run directly: bash infra/scripts/test-w85-tenancy-profile.sh
 set -euo pipefail
+# The launcher refuses a run base another account can write to, so the harness
+# pins its own umask: an ambient 0002 would make `mkdir -p` group-writable and
+# every case would fail for the fixture's reason, not the launcher's.
+umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LAUNCHER="$ROOT_DIR/infra/scripts/w85-tenancy-profile.sh"
@@ -1196,6 +1200,7 @@ case "$sub" in
     ;;
   up|down) exit 0 ;;
   config)
+    if [[ "${FAKE_CONFIG:-ok}" == "sleep" ]]; then sleep 30; exit 0; fi
     if [[ "${FAKE_CONFIG:-ok}" == "ok" ]]; then
       printf '{"services":{}}\n'
       exit 0
@@ -1211,7 +1216,21 @@ cat >"$PROVIDERS/fake-docker" <<'STUB'
 printf 'docker %s\n' "$*" >>"${FAKE_LOG:-/dev/null}"
 case "${1:-}" in
   info) exit "${FAKE_DOCKER_INFO_RC:-1}" ;;
-  compose) exit "${FAKE_DOCKER_VERSION_RC:-1}" ;;
+  compose)
+    shift
+    case "${1:-}" in
+      version) exit "${FAKE_DOCKER_VERSION_RC:-1}" ;;
+      up|down) exit 0 ;;
+      config)
+        if [[ "${FAKE_DOCKER_CONFIG:-ok}" == "ok" ]]; then
+          printf '{"services":{}}\n'
+          exit 0
+        fi
+        printf 'fake docker: unrecognized arguments: --format\n' >&2
+        exit 2
+        ;;
+    esac
+    ;;
 esac
 exit 1
 STUB
@@ -1235,8 +1254,24 @@ provider_run() {
   shift 2
   env -u IBEX_W85_COMPOSE_CLI PATH="$PROVIDERS/$name:/usr/bin:/bin" \
     IBEX_RUNTIME="$runtime" IBEX_W85_RUN_BASE="$PROVIDERS/base-$name" \
+    W85_PORT_DIR="$PROVIDERS/ports-$name" \
     "$@" bash "$LAUNCHER" --render-only --run-id "prov$name" \
     --edge-port "$(free_port)" >"$PROVIDERS/$name.out" 2>&1
+}
+
+# A refusal that happens after the layout exists has already created a directory
+# the run owns and claimed a port; the capability proof is meant to run before
+# any of that. Asserted for both refusal paths, not just inferred from the code.
+assert_refused_before_layout() {
+  local name="$1" out="$2"
+  [[ -z "$(ls -A "$PROVIDERS/base-$name")" ]] ||
+    fail "the provider refusal created a run directory ($name)"
+  [[ ! -e "$PROVIDERS/ports-$name" ]] ||
+    fail "the provider refusal created a port registry ($name)"
+  if grep -qF 'removed the failed run directory' "$out"; then
+    cat "$out" >&2
+    fail "the provider refusal ran after the layout existed ($name)"
+  fi
 }
 
 # (a) A standalone podman-compose front-end answers `version` with its own
@@ -1251,11 +1286,12 @@ provider_run standalone auto \
 [[ "$standalone_rc" != 0 ]] || fail "a standalone podman-compose front-end was accepted"
 grep -qF "'config --format json'" "$PROVIDERS/standalone.out" ||
   { cat "$PROVIDERS/standalone.out" >&2; fail "the refusal did not name the missing JSON render"; }
-grep -qF 'IBEX_W85_COMPOSE_CLI' "$PROVIDERS/standalone.out" ||
+grep -qF 'set IBEX_W85_COMPOSE_CLI to a working front-end' "$PROVIDERS/standalone.out" ||
   fail "the refusal did not name the override as the escape hatch"
 grep -qF 'podman compose --env-file /dev/null -p ibex-w85-probe -f - config --format json' \
   "$PROVIDERS/standalone.log" ||
   fail "the provider was not probed for a JSON render"
+assert_refused_before_layout standalone "$PROVIDERS/standalone.out"
 pass "a standalone podman-compose provider is refused by capability, not by its banner"
 
 # (b) The same refusal under explicit IBEX_RUNTIME=podman: version and both
@@ -1272,6 +1308,7 @@ grep -qF 'podman compose up --help' "$PROVIDERS/noconfig.log" ||
   fail "the 'up' capability was not probed"
 grep -qF 'podman compose down --help' "$PROVIDERS/noconfig.log" ||
   fail "the 'down' capability was not probed"
+assert_refused_before_layout noconfig "$PROVIDERS/noconfig.out"
 pass "a podman provider with version and up/down but no JSON render is refused"
 
 # (c1) Auto mode falls back to podman when the docker daemon is unreachable,
@@ -1310,6 +1347,79 @@ provider_run nonework auto \
 grep -qF 'no supported Compose front-end found' "$PROVIDERS/nonework.out" ||
   { cat "$PROVIDERS/nonework.out" >&2; fail "the refusal did not name the missing front-end"; }
 pass "auto mode refuses when neither docker nor podman provides a usable front-end"
+
+# (d) A provider that blocks on the render probe is bounded: the probe times out
+# and the launcher refuses, instead of hanging with no diagnostic. The harness's
+# own 20s bound is the alarm: rc 124 means the launcher never returned.
+provider_stubs hang
+hang_rc=0
+timeout 20 env -u IBEX_W85_COMPOSE_CLI PATH="$PROVIDERS/hang:/usr/bin:/bin" \
+  IBEX_RUNTIME=podman IBEX_W85_RUN_BASE="$PROVIDERS/base-hang" \
+  W85_PORT_DIR="$PROVIDERS/ports-hang" \
+  FAKE_LOG="$PROVIDERS/hang.log" FAKE_CONFIG=sleep \
+  bash "$LAUNCHER" --render-only --run-id "provhang" --edge-port "$(free_port)" \
+  >"$PROVIDERS/hang.out" 2>&1 || hang_rc=$?
+[[ "$hang_rc" != 0 ]] || fail "a provider that hangs on the render probe was accepted"
+[[ "$hang_rc" != 124 ]] || fail "the launcher hung on the provider probe instead of timing it out"
+grep -qF "'config --format json'" "$PROVIDERS/hang.out" ||
+  { cat "$PROVIDERS/hang.out" >&2; fail "the timed-out probe was not reported as the missing render"; }
+assert_refused_before_layout hang "$PROVIDERS/hang.out"
+pass "a provider that hangs on the render probe is bounded and refused"
+
+# (g) The docker front-end gets the same proof: one that answers version/info
+# but rejects the JSON render must be refused by capability, before the layout.
+provider_stubs dockerprobe
+docker_rc=0
+provider_run dockerprobe docker \
+  FAKE_LOG="$PROVIDERS/dockerprobe.log" \
+  FAKE_DOCKER_VERSION_RC=0 FAKE_DOCKER_INFO_RC=0 FAKE_DOCKER_CONFIG=fail || docker_rc=$?
+[[ "$docker_rc" != 0 ]] ||
+  fail "a docker front-end that cannot render JSON was accepted under IBEX_RUNTIME=docker"
+grep -qF "'config --format json'" "$PROVIDERS/dockerprobe.out" ||
+  { cat "$PROVIDERS/dockerprobe.out" >&2; fail "the docker refusal did not name the missing JSON render"; }
+grep -qF 'docker compose --env-file /dev/null -p ibex-w85-probe -f - config --format json' \
+  "$PROVIDERS/dockerprobe.log" ||
+  fail "the docker front-end was not probed for a JSON render"
+assert_refused_before_layout dockerprobe "$PROVIDERS/dockerprobe.out"
+pass "a docker front-end that answers version but not the JSON render is refused"
+
+# (e) A value outside the INI-safe class must be refused by the class check (not
+# by the '@' check) and must not be echoed into any log or the stanza config.
+stub_fixture endpoint04
+stub_render endpoint04 || {
+  cat "$WORK/stub-endpoint04/render.log" >&2
+  fail "the unsafe-value run could not be rendered"
+}
+dir="$WORK/stub-endpoint04/ibex-w85-endpoint04"
+sed -i 's|^IBEX_OBJECTSTORE_ENDPOINT=.*|IBEX_OBJECTSTORE_ENDPOINT=object store:9000|' "$dir/.env"
+if stub_render endpoint04; then
+  fail "an unsafe pgBackRest value was accepted"
+fi
+grep -q "refusing unsafe pgBackRest config value for 'endpoint'" "$WORK/stub-endpoint04/render.log" ||
+  { cat "$WORK/stub-endpoint04/render.log" >&2; fail "the class refusal did not name the field"; }
+if grep -qF 'object store' "$WORK/stub-endpoint04/render.log" "$dir/generate.log" 2>/dev/null; then
+  fail "the unsafe value was printed"
+fi
+if grep -qF 'object store' "$dir/pgbackrest/pgbackrest.conf" 2>/dev/null; then
+  fail "the unsafe value reached the world-readable stanza config"
+fi
+pass "a pgBackRest value outside the INI-safe class is refused without being printed"
+
+# (f) The run base is the one directory the run inherits. A base another account
+# can write to lets it rename the run directory and redirect generated secret
+# material, so a 0777 non-sticky base must be refused before any layout exists.
+shared="$WORK/shared-base"
+mkdir -p "$shared"
+chmod 0777 "$shared"
+shared_rc=0
+env -u IBEX_W85_COMPOSE_CLI IBEX_W85_RUN_BASE="$shared" \
+  bash "$LAUNCHER" --render-only --run-id sharedbase1 --edge-port "$(free_port)" \
+  >"$WORK/shared-base.out" 2>&1 || shared_rc=$?
+[[ "$shared_rc" != 0 ]] || fail "a world-writable run base was accepted"
+grep -qF 'writable by another account' "$WORK/shared-base.out" ||
+  { cat "$WORK/shared-base.out" >&2; fail "the run-base refusal did not explain the privacy requirement"; }
+[[ -z "$(ls -A "$shared")" ]] || fail "the refused run base was written to"
+pass "a world-writable run base is refused before any layout exists"
 
 # --- 4. output-path hardening on a reused run directory --------------------
 #
@@ -1666,7 +1776,9 @@ pass "a run that recorded a start attempt is preserved, with its claim, until re
 # and the engine's global options are kept and only the trailing `compose` word is
 # dropped. A command that fell back to the default connection could print an empty
 # list and send the operator to remove the directory while resources remain.
-refuse_src="$(sed -n '/^refuse_unproven_teardown()/,/^}/p' "$LAUNCHER")"
+# The refusal now sanitises the engine command before printing it, so the
+# extracted snippet must carry the sanitiser too.
+refuse_src="$(sed -n '/^sanitise_diagnostic()/,/^}/p' "$LAUNCHER")"$'\n'"$(sed -n '/^refuse_unproven_teardown()/,/^}/p' "$LAUNCHER")"
 [[ -n "$refuse_src" ]] || fail "the launcher has no unproven-teardown refusal"
 recovery_for() {
   PROJECT=ibex-w85-probe-abc RUN_ROOT=/nonexistent ATTEMPT_NAME=.w85-start-attempt \

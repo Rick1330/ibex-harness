@@ -77,6 +77,10 @@ CERTS_DIR="${IBEX_V1_CERTS_DIR:-$ROOT_DIR/infra/compose/v1-single-node/certs}"
 # profile default keeps the previous create-and-tighten-to-0700 behaviour.
 V1_BOOTSTRAP_LIB_ROOT="$ROOT_DIR"
 V1_BOOTSTRAP_ENV_FILE="$ENV_FILE"
+# Both are read by the sourced library below (lines 60-62 and 86-87 of
+# v1-bootstrap-dir.sh). Referenced here so a checker that cannot follow
+# `source` still sees the use; this is the same `:` idiom the library uses.
+: "$V1_BOOTSTRAP_LIB_ROOT" "$V1_BOOTSTRAP_ENV_FILE"
 # shellcheck source=infra/scripts/lib/v1-bootstrap-dir.sh
 source "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
 BOOTSTRAP_DIR=""
@@ -520,7 +524,7 @@ write_pgbackrest_conf() {
   for name in endpoint bucket user; do
     value="${!name}"
     if ! [[ "$value" =~ ^[A-Za-z0-9._:/@-]+$ ]]; then
-      echo "gen-v1-secrets.sh: refusing unsafe pgBackRest config value for '$name': only letters, digits and '._:/@-' are allowed; the value is not printed because it can carry credentials" >&2
+      echo "gen-v1-secrets.sh: refusing unsafe pgBackRest config value for '$name': only letters, digits and '._:/@-' are allowed; the value is not printed because it can carry credentials; if an older file exists at $dest, remove it before regenerating" >&2
       exit 1
     fi
   done

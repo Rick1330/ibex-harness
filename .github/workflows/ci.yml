@@ -229,6 +229,14 @@ jobs:
           bash infra/scripts/test-v1-backup-credentials.sh
           bash infra/scripts/test-v1-redis-rotation.sh
 
+      - name: W8.5 launcher guards
+        # Enumerated by hand, so an unlisted guard is invisible: the 80-case
+        # launcher suite must run here or a reverted provider proof ships green.
+        # No daemon is needed — the suite stubs the engine and binds loopback.
+        run: |
+          set -euo pipefail
+          bash infra/scripts/test-w85-tenancy-profile.sh
+
       - name: Reproducibility check on published benchmark artifacts
         run: .cache/ci-jsonschema/bin/python benchmarks/scripts/check_reproducibility.py
 
