@@ -188,3 +188,14 @@ def test_create_app_keeps_dns_rebinding_protection_on_in_staging(
     with TestClient(application) as client:
         assert client.get("/health").status_code == 200
     assert captured["allow_test_hosts"] is False
+
+
+def test_http_entrypoint_refuses_a_stdio_declaration() -> None:
+    # S11: declaring stdio does not remove this module's HTTP bind; only the
+    # stdio entrypoint avoids a socket. A process routed here must fail closed
+    # rather than serve the development posture on the bound host.
+    with pytest.raises(ValueError, match="app.stdio_main"):
+        create_app(
+            settings=_settings(transport="stdio", allow_stdio=True),
+            deps=_deps(),
+        )
