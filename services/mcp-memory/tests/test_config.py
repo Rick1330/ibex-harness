@@ -337,13 +337,16 @@ def test_stdio_ignores_the_http_bind_host() -> None:
     settings.validate_transport_policy()
 
 
-def test_dockerfile_requires_the_bind_host_to_be_set() -> None:
-    # Unset must fail in the CMD: an empty --host expands to a wildcard bind,
-    # which would bypass the posture rule the settings object enforces.
-    dockerfile = pathlib.Path(__file__).resolve().parents[1] / "Dockerfile"
-    text = dockerfile.read_text(encoding="utf-8")
-    assert "${IBEX_MCP_HOST:?" in text
-    assert "IBEX_MCP_HOST=0.0.0.0" in text
+def test_image_entrypoint_requires_the_bind_host_to_be_set() -> None:
+    # Unset must fail in the launcher: an empty --host expands to a wildcard
+    # bind, which would bypass the posture rule the settings object enforces.
+    service = pathlib.Path(__file__).resolve().parents[1]
+    entrypoint = (service / "docker-entrypoint.sh").read_text(encoding="utf-8")
+    assert "${IBEX_MCP_HOST:?" in entrypoint
+    assert "exec uvicorn" in entrypoint
+    dockerfile = (service / "Dockerfile").read_text(encoding="utf-8")
+    assert "IBEX_MCP_HOST=0.0.0.0" in dockerfile
+    assert 'CMD ["/usr/local/bin/mcp-memory-entrypoint"]' in dockerfile
 
 
 def test_startup_refuses_wildcard_without_env(monkeypatch: pytest.MonkeyPatch) -> None:

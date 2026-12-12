@@ -194,8 +194,7 @@ def test_http_entrypoint_refuses_a_stdio_declaration() -> None:
     # S11: declaring stdio does not remove this module's HTTP bind; only the
     # stdio entrypoint avoids a socket. A process routed here must fail closed
     # rather than serve the development posture on the bound host.
+    settings = _settings(transport="stdio", allow_stdio=True)
+    deps = _deps()
     with pytest.raises(ValueError, match="app.stdio_main"):
-        create_app(
-            settings=_settings(transport="stdio", allow_stdio=True),
-            deps=_deps(),
-        )
+        create_app(settings=settings, deps=deps)
