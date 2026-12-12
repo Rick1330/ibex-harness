@@ -25,6 +25,11 @@ Audit emission is asynchronous and fire-and-forget. When `IBEX_MCP_CLICKHOUSE_UR
 | `IBEX_MCP_CLICKHOUSE_URL` | Optional durable audit sink |
 | `IBEX_MCP_TRANSPORT` / `IBEX_MCP_ALLOW_STDIO` | Local transport selection; never enable stdio in production |
 
+`IBEX_ENV=development` is refused for `streamable_http` when `IBEX_MCP_HOST` is not loopback: the image
+defaults that host to `0.0.0.0`, so a container must set `IBEX_ENV=staging` (or `production`, which also
+requires `IBEX_MCP_REDIS_URL` and `IBEX_AUTH_GRPC_CA_FILE`). Bind `127.0.0.1`, `::1` or `localhost` for a
+local development run; `stdio` has no HTTP bind and is unaffected.
+
 Production discovery/resource URLs must be public HTTPS, non-loopback, and bound to an approved origin. Do not infer OAuth authorization-server support from the discovery document.
 
 ## Local run and tests

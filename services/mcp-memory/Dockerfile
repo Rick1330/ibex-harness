@@ -94,4 +94,4 @@ EXPOSE 8090
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
 
-CMD ["sh", "-c", "uvicorn app.main:app --host \"${IBEX_MCP_HOST}\" --port \"${IBEX_MCP_PORT}\""]
+CMD ["sh", "-c", "uvicorn app.main:app --host \"${IBEX_MCP_HOST:?IBEX_MCP_HOST must be set}\" --port \"${IBEX_MCP_PORT}\""]
