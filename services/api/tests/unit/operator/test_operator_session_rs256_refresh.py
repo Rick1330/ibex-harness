@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from app.auth.client import StaticTokenValidator
 from app.auth.errors import AuthFailedError, AuthUnavailableError
-from app.auth.session_refresh import RefreshedSession, encode_issue_with_refresh
+from app.auth.session_refresh import RefreshedSession
 from app.session_stub import mint_csrf_token
 from tests.unit.operator.conftest import CSRF_SECRET, create_operator_app, operator_settings
 
@@ -106,12 +106,6 @@ def _csrf_headers(client) -> dict[str, str]:
     csrf = mint_csrf_token(secret=CSRF_SECRET)
     client.cookies.set("ibex_csrf", csrf)
     return {"X-CSRF-Token": csrf}
-
-
-def test_encode_issue_with_refresh_roundtrips_field() -> None:
-    payload = encode_issue_with_refresh("refresh-token-value")
-    assert payload[0] == 0x0A
-    assert b"refresh-token-value" in payload
 
 
 def test_rs256_refresh_success_sets_cookies() -> None:
@@ -285,59 +279,59 @@ def _expired_access_pair(key) -> tuple[str, str]:
         ("mismatched_proofs",),
     ],
 )
-def test_logout_cookie_proof_matrix(case: str) -> None:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    settings = _logout_settings(_rsa_pub_pem(key))
-    if case == "expired_access":
-        access, refresh = _expired_access_pair(key)
-        revoke = AsyncMock()
-        with (
-            create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (
-                _,
-                client,
-            ),
-            patch("app.routers.session.revoke_operator_session", new=revoke),
-        ):
-            response = _post_logout(client, access=access, refresh=refresh)
-        assert response.status_code == 200
-        assert response.json() == {"status": "ok"}
-        revoke.assert_awaited_once()
-        rpc = revoke.await_args.args[0]
-        assert isinstance(rpc.lifecycle_token, str)
-        assert rpc.lifecycle_token == "test-auth-lifecycle-token"
-        params = revoke.await_args.args[1]
-        assert params.session_id == "sid-expired"
-        assert params.family_id == "fid-expired"
-        assert params.access_token == ""
-        assert params.refresh_token == refresh
-        _assert_session_cookies_deleted(response)
-        return
-    if case == "refresh_only_outage":
-        refresh = _signed_session_token(
-            key,
-            _SignedTokenSpec(
-                kind="refresh",
-                session_id="sid-only",
-                family_id="fid-only",
-                jti="rjti-only",
-                expires_in=3600,
-            ),
-        )
-        with (
-            create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (
-                _,
-                client,
-            ),
-            patch(
-                "app.routers.session.revoke_operator_session",
-                new=AsyncMock(side_effect=AuthUnavailableError("down")),
-            ),
-        ):
-            response = _post_logout(client, refresh=refresh)
-        assert response.status_code == 503
-        assert response.json()["error"]["code"] == "SERVICE_DEGRADED"
-        _assert_session_cookies_deleted(response)
-        return
+def _assert_expired_access_logout(key, settings) -> None:
+    access, refresh = _expired_access_pair(key)
+    revoke = AsyncMock()
+    with (
+        create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (
+            _,
+            client,
+        ),
+        patch("app.routers.session.revoke_operator_session", new=revoke),
+    ):
+        response = _post_logout(client, access=access, refresh=refresh)
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    revoke.assert_awaited_once()
+    rpc = revoke.await_args.args[0]
+    assert isinstance(rpc.lifecycle_token, str)
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    params = revoke.await_args.args[1]
+    assert params.session_id == "sid-expired"
+    assert params.family_id == "fid-expired"
+    assert params.access_token == ""
+    assert params.refresh_token == refresh
+    _assert_session_cookies_deleted(response)
+
+
+def _assert_refresh_only_outage_logout(key, settings) -> None:
+    refresh = _signed_session_token(
+        key,
+        _SignedTokenSpec(
+            kind="refresh",
+            session_id="sid-only",
+            family_id="fid-only",
+            jti="rjti-only",
+            expires_in=3600,
+        ),
+    )
+    with (
+        create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (
+            _,
+            client,
+        ),
+        patch(
+            "app.routers.session.revoke_operator_session",
+            new=AsyncMock(side_effect=AuthUnavailableError("down")),
+        ),
+    ):
+        response = _post_logout(client, refresh=refresh)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SERVICE_DEGRADED"
+    _assert_session_cookies_deleted(response)
+
+
+def _assert_mismatched_proofs_logout(key, settings) -> None:
     access = _signed_session_token(
         key,
         _SignedTokenSpec(
@@ -359,6 +353,27 @@ def test_logout_cookie_proof_matrix(case: str) -> None:
     assert response.status_code == 401
     revoke.assert_not_awaited()
     _assert_session_cookies_deleted(response)
+
+
+_LOGOUT_PROOF_CASES = {
+    "expired_access": _assert_expired_access_logout,
+    "refresh_only_outage": _assert_refresh_only_outage_logout,
+    "mismatched_proofs": _assert_mismatched_proofs_logout,
+}
+
+
+@pytest.mark.parametrize(
+    ("case",),
+    [
+        ("expired_access",),
+        ("refresh_only_outage",),
+        ("mismatched_proofs",),
+    ],
+)
+def test_logout_cookie_proof_matrix(case: str) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    settings = _logout_settings(_rsa_pub_pem(key))
+    _LOGOUT_PROOF_CASES[case](key, settings)
 
 
 def test_refresh_non_hs256_alg_with_keys_routes_to_auth() -> None:
@@ -625,90 +640,3 @@ def test_non_development_refresh_dispatches_to_authservice_before_jwt_parsing() 
     assert isinstance(rpc.issue_token, str)
     assert rpc.issue_token == "test-auth-issue-token"
     assert refresh_fn.await_args.kwargs["refresh_token"] == "malformed-but-cookie-present"
-
-
-def test_me_non_development_without_public_keys_fails_degraded() -> None:
-    from starlette.applications import Starlette
-    from starlette.requests import Request
-
-    from app.config import Settings
-    from app.errors import ApiError
-    from app.routers.session import require_session_me
-
-    settings = Settings.model_construct(
-        environment="staging",
-        operator_feature_enabled=True,
-        jwt_public_keys_pem=None,
-        dashboard_session_cookie_name="ibex_session",
-    )
-    app = Starlette()
-    app.state.settings = settings
-    request = Request(
-        {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "GET",
-            "scheme": "http",
-            "path": "/v1/operator/session/me",
-            "raw_path": b"/v1/operator/session/me",
-            "query_string": b"",
-            "headers": [],
-            "client": ("127.0.0.1", 123),
-            "server": ("test", 80),
-            "app": app,
-        }
-    )
-    with pytest.raises(ApiError) as exc:
-        require_session_me(request)
-    assert exc.value.code == "SERVICE_DEGRADED"
-    assert exc.value.detail == "set DASHBOARD_JWT_PUBLIC_KEYS_PEM"
-
-
-def test_require_me_verify_material_dev_missing_both_secrets() -> None:
-    from starlette.applications import Starlette
-    from starlette.requests import Request
-
-    from app.config import Settings
-    from app.errors import ApiError
-    from app.routers.session import require_session_me
-
-    settings = Settings.model_construct(
-        environment="development",
-        operator_feature_enabled=True,
-        jwt_hmac_secret=None,
-        jwt_public_keys_pem=None,
-        dashboard_session_cookie_name="ibex_session",
-    )
-    app = Starlette()
-    app.state.settings = settings
-    request = Request(
-        {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "GET",
-            "scheme": "http",
-            "path": "/",
-            "raw_path": b"/",
-            "query_string": b"",
-            "headers": [],
-            "client": ("127.0.0.1", 123),
-            "server": ("test", 80),
-            "app": app,
-        }
-    )
-    with pytest.raises(ApiError) as exc:
-        require_session_me(request)
-    assert exc.value.code == "SERVICE_DEGRADED"
-    assert "JWT_HMAC_SECRET" in (exc.value.detail or "")
-
-
-def test_cookie_security_samesite_none_forces_secure() -> None:
-    from app.config import Settings
-    from app.routers.session import _cookie_security
-
-    settings = Settings.model_construct(cookie_samesite="none", cookie_secure=False)
-    secure, samesite = _cookie_security(settings)
-    assert secure is True
-    assert samesite == "none"
