@@ -456,6 +456,14 @@ canonical_run_base() {
   if [[ "$RUN_BASE/" == "$repo_real"/* ]]; then
     dief "--run-base resolves inside the repository (%q); the run owns secret material and must live outside it" "$RUN_BASE"
   fi
+  # The run inherits this directory. A base another account can write to would
+  # let it rename the run directory and redirect generated secret material, so
+  # accept only a base this user owns with no group/world write, or a sticky
+  # base (e.g. /tmp) owned by root or this user. The default TMPDIR path
+  # qualifies; a shared 0775 build tree does not.
+  if ! component_is_private "$RUN_BASE" && ! ancestor_is_safe "$RUN_BASE"; then
+    dief "--run-base %q is writable by another account (neither private nor sticky); the run owns secret material and needs a private or sticky base" "$RUN_BASE"
+  fi
 }
 
 # --- engine selection ------------------------------------------------------
@@ -470,23 +478,24 @@ compose_renders_json() {
   local rendered
   rendered="$(
     printf '%s\n' 'services:' '  probe:' '    image: scratch' |
-      "${COMPOSE_CLI[@]}" --env-file /dev/null -p ibex-w85-probe \
+      with_timeout "${COMPOSE_CLI[@]}" --env-file /dev/null -p ibex-w85-probe \
         -f - config --format json 2>/dev/null
   )" || return 1
   [[ "$rendered" == "{"* ]]
 }
 
-# podman_provider_missing prints the first launcher capability the selected
-# podman compose front-end lacks, or nothing when it has them all. `version`
-# alone proves nothing: a front-end that delegates to standalone podman-compose
+# compose_provider_missing prints the first launcher capability the selected
+# Compose front-end lacks, or nothing when it has them all. `version` alone
+# proves nothing: a front-end that delegates to standalone podman-compose
 # answers it and then rejects `config --format json`, which would otherwise fail
-# only after the run directory existed.
-podman_provider_missing() {
-  if ! "${COMPOSE_CLI[@]}" up --help >/dev/null 2>&1; then
+# only after the run directory existed. The same shape exists for docker (a v1
+# `docker-compose` shim installed as the plugin), so both front-ends are proved.
+compose_provider_missing() {
+  if ! with_timeout "${COMPOSE_CLI[@]}" up --help >/dev/null 2>&1; then
     printf '%s' "'up'"
     return 0
   fi
-  if ! "${COMPOSE_CLI[@]}" down --help >/dev/null 2>&1; then
+  if ! with_timeout "${COMPOSE_CLI[@]}" down --help >/dev/null 2>&1; then
     printf '%s' "'down'"
     return 0
   fi
@@ -496,14 +505,14 @@ podman_provider_missing() {
   return 0
 }
 
-# require_podman_provider refuses a podman compose front-end that cannot run the
-# calls this launcher makes. IBEX_W85_COMPOSE_CLI is the trusted escape hatch: it
-# skips selection entirely, so the diagnostic names it.
-require_podman_provider() {
-  local missing
-  missing="$(podman_provider_missing)"
+# require_compose_provider refuses a Compose front-end that cannot run the calls
+# this launcher makes. IBEX_W85_COMPOSE_CLI is the trusted escape hatch: it skips
+# selection entirely, so the diagnostic names it.
+require_compose_provider() {
+  local frontend="$1" missing
+  missing="$(compose_provider_missing)"
   if [[ -n "$missing" ]]; then
-    dief "the selected podman compose front-end does not support %s, which this launcher needs; install Docker Compose v2 or another provider that supports it, or set IBEX_W85_COMPOSE_CLI to a working front-end" "$missing"
+    dief "the selected %s compose front-end does not support %s, which this launcher needs; install Docker Compose v2 or another provider that supports it, or set IBEX_W85_COMPOSE_CLI to a working front-end" "$frontend" "$missing"
   fi
 }
 
@@ -518,19 +527,21 @@ resolve_compose_cli() {
       command -v docker >/dev/null 2>&1 || die "IBEX_RUNTIME=docker but the docker CLI is missing"
       docker compose version >/dev/null 2>&1 || die "IBEX_RUNTIME=docker but the Compose plugin is missing"
       COMPOSE_CLI=(docker compose)
+      require_compose_provider docker
       ;;
     podman)
       command -v podman >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but the podman CLI is missing"
       podman compose version >/dev/null 2>&1 || die "IBEX_RUNTIME=podman but podman compose is missing"
       COMPOSE_CLI=(podman compose)
-      require_podman_provider
+      require_compose_provider podman
       ;;
     auto)
       if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         COMPOSE_CLI=(docker compose)
+        require_compose_provider docker
       elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
         COMPOSE_CLI=(podman compose)
-        require_podman_provider
+        require_compose_provider podman
       else
         die "no supported Compose front-end found; set IBEX_W85_COMPOSE_CLI or install Docker Compose v2 / podman compose"
       fi
@@ -1239,6 +1250,11 @@ assert_reused_run_root_private() {
 # reason.
 make_run_layout() {
   assert_run_paths
+  # Re-proved after the pre-layout work: a base whose ownership or mode changed
+  # in between must not receive the run directory.
+  if ! component_is_private "$RUN_BASE" && ! ancestor_is_safe "$RUN_BASE"; then
+    dief "--run-base %q changed ownership or mode after validation; refusing" "$RUN_BASE"
+  fi
   if mkdir -- "$RUN_ROOT" 2>/dev/null; then
     CREATED_HERE=1
     [[ "$(realpath -m -- "$RUN_ROOT")" == "$RUN_ROOT" ]] ||
@@ -1817,9 +1833,9 @@ refuse_unproven_teardown() {
     printf 'The run directory and its edge-port claim are preserved. Check, with no Compose file\n'
     printf 'and with the engine connection this run recorded (DOCKER_HOST, --context or\n'
     printf 'PODMAN_CONNECTION), so the query reaches the same daemon:\n'
-    printf '  %s ps -a --filter label=%s\n' "${engine[*]}" "$label"
-    printf '  %s volume ls --filter label=%s\n' "${engine[*]}" "$label"
-    printf '  %s network ls --filter label=%s\n' "${engine[*]}" "$label"
+    printf '  %s ps -a --filter label=%s\n' "$(sanitise_diagnostic "${engine[*]}")" "$label"
+    printf '  %s volume ls --filter label=%s\n' "$(sanitise_diagnostic "${engine[*]}")" "$label"
+    printf '  %s network ls --filter label=%s\n' "$(sanitise_diagnostic "${engine[*]}")" "$label"
     printf 'Remove each listed container, volume and network by its own name, and remove the\n'
     printf 'directory by hand only after all three lists are empty: rm -rf %q\n' "$RUN_ROOT"
   } >&2
