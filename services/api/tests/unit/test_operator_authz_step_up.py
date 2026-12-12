@@ -29,6 +29,8 @@ def _settings(**overrides: object) -> Settings:
         "operator_allow_raw_read": True,
         "operator_allow_secret_use": True,
         "jwt_hmac_secret": SecretStr("h" * 32),
+        "auth_lifecycle_token": SecretStr("test-auth-lifecycle-token"),
+        "auth_issue_token": SecretStr("test-auth-issue-token"),
         "jwt_issuer": "ibex-harness",
         "jwt_audience": "ibex-dashboard",
     }
@@ -371,6 +373,8 @@ def test_enforce_step_up_uses_authservice_in_non_development(
             assert exc.value.code == expected_code
     assert consume.await_count == 1
     _rpc, params = consume.await_args.args
+    assert isinstance(_rpc.lifecycle_token, str)
+    assert _rpc.lifecycle_token == "test-auth-lifecycle-token"
     assert params.subject == "user-1"
     assert params.session_id == "sid-1"
     assert params.action == f"operator.permission.{SECRET_USE}"

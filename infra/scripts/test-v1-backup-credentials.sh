@@ -29,9 +29,14 @@
 #      rewrite, including the carriage return that would otherwise split the
 #      retained passphrase across two lines.
 #   8. The Redis password is the directive of a generated config file the
-#      profile mounts, and the compose file carries neither `--requirepass` nor
-#      a healthcheck `-a <value>`: the secret must never be a container
-#      command-line argument that `podman inspect` and /proc print.
+#      profile mounts. The compose file carries neither `--requirepass`,
+#      `REDISCLI_AUTH`, nor a healthcheck `-a <value>`; the healthcheck reads the
+#      mounted directive and sends `AUTH <value>` over stdin. A rendered-config
+#      guard rejects any service environment key named REDISCLI_AUTH or
+#      REDIS_PASSWORD, and any Redis-process env/command/healthcheck that
+#      carries the password. Functional REDIS_URL and broker URLs that still
+#      embed the password are a separate profile-wide migration, deliberately
+#      excluded here.
 #   9. An exported REDIS_PASSWORD that disagrees with the .env value is refused
 #      before the config is written. Compose interpolates the environment value
 #      first, so the two would give the server and its clients different
@@ -41,6 +46,12 @@
 #      data loss the operator discovers when a provider call fails.
 #  11. --rotate-master-key rotates it, warns that every affected org must
 #      re-submit its provider key, and prints neither the old nor the new value.
+#
+# The render guard runs on every supported provider. Compose v2 renders JSON;
+# standalone podman-compose renders YAML only, so its output is converted with
+# the interpreter named in that provider's own entrypoint (PyYAML is its hard
+# dependency). No project dependency is added, and a provider that cannot supply
+# a parser or a clean conversion fails closed rather than skipping the guard.
 #
 # Every path is redirected: IBEX_V1_ENV_FILE, IBEX_V1_SECRETS_DIR,
 # IBEX_V1_CERTS_DIR and IBEX_V1_PGBACKREST_CONF keep the generator out of the
@@ -57,6 +68,36 @@ RESTORE="$ROOT_DIR/infra/scripts/platform/pgbackrest-restore.sh"
 DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 COMPOSE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 
+CARRIER_VALUE_MSG='api.environment.SOME_OTHER_KEY carries the Redis password'
+
+# YAML_TO_JSON is the converter render_config pipes to the provider's own
+# interpreter. The regression test runs this same program, so a converter that
+# stops parsing cannot pass by echoing a fixture.
+YAML_TO_JSON='import json
+import sys
+
+import yaml
+
+
+class ComposeLoader(yaml.SafeLoader):
+    # Compose treats values as text; keep scalars exactly as written so an
+    # unquoted number or boolean is not compared as a different value than the
+    # JSON provider emits for the same file.
+    pass
+
+
+ComposeLoader.yaml_implicit_resolvers = {
+    first: [
+        (tag, regexp)
+        for tag, regexp in resolvers
+        if tag in {"tag:yaml.org,2002:str", "tag:yaml.org,2002:merge"}
+    ]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    json.dump(yaml.load(handle, Loader=ComposeLoader), sys.stdout)'
+
 PASSED=0
 pass() {
   PASSED=$((PASSED + 1))
@@ -67,13 +108,30 @@ fail() {
   exit 1
 }
 
+# failer_stub PATH writes an executable that always exits 1, used to stand in
+# for an absent or unsuitable provider/interpreter.
+failer_stub() {
+  local path="$1"
+  printf '#!/bin/sh\nexit 1\n' >"$path"
+  chmod +x "$path"
+}
+
 # SHA256_HEX_AWK reduces `sha256sum` output to its digest column. Comparisons
 # below are byte-exact on that column only, so the filename is never part of one.
 # shellcheck disable=SC2016 # single quotes are deliberate: $1 is awk's field, not this shell's.
 SHA256_HEX_AWK='{print $1}'
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-v1-cred-tests.XXXXXX")"
+# Every file this harness writes may carry a fixture secret (the .env, the
+# password file, the rendered configs). Create them private from the start.
+umask 077
+redis_sock=""
+redis_pw=""
 cleanup() {
+  if [[ -n "$redis_sock" ]]; then
+    { printf 'AUTH %s\nSHUTDOWN NOSAVE\n' "$redis_pw"; } | redis-cli -s "$redis_sock" >/dev/null 2>&1 || true
+    rm -f "$redis_sock"
+  fi
   chmod -R u+rwX "$WORK" 2>/dev/null || true
   rm -rf "$WORK"
 }
@@ -158,10 +216,11 @@ pass "--force keeps the existing repository passphrase"
 # --- case 2b: the Redis password is a config directive, not an argv flag ---
 #
 # `command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]` put the
-# password in Config.Cmd: `podman inspect` printed it and /proc/1/cmdline
-# exposed it to every process in the container. The password is now the
-# `requirepass` directive of a generated file the profile mounts, and the
-# healthcheck authenticates through REDISCLI_AUTH instead of `-a <value>`.
+# password in Config.Cmd, and `REDISCLI_AUTH` put it in Config.Env:
+# `podman inspect` printed both. The password is now the `requirepass` directive
+# of a generated file the profile mounts, and the healthcheck reads that file and
+# sends `AUTH <value>` over stdin instead of using an environment variable or a
+# command-line argument.
 
 dir="$WORK/redis"
 gen_env "$dir"
@@ -182,19 +241,690 @@ redis_password="$(env_read REDIS_PASSWORD)"
 if grep -qF -- "$redis_password" "$dir/out.log"; then
   fail "redis config: the generator printed the password"
 fi
+redis_digest="$(sha256sum "$redis_conf" | awk '{print $1}')"
+if ! bash "$GEN" >"$dir/out2.log" 2>&1; then
+  cat "$dir/out2.log" >&2
+  fail "redis config: the second generator run failed"
+fi
+[[ "$(sha256sum "$redis_conf" | awk '{print $1}')" == "$redis_digest" ]] \
+  || fail "redis config: redis.conf is not byte-identical across generator runs"
 # Comment lines are excluded: this file's own explanation names the flags it
 # forbids, and the check is about the directives Compose executes.
 if grep -v '^[[:space:]]*#' "$COMPOSE" | grep -q -- '--requirepass'; then
   fail "redis config: the compose command line still carries --requirepass"
 fi
-grep -q 'REDISCLI_AUTH' "$COMPOSE" \
-  || fail "redis config: the healthcheck has no REDISCLI_AUTH environment"
+if grep -v '^[[:space:]]*#' "$COMPOSE" | grep -q 'REDISCLI_AUTH'; then
+  fail "redis config: the compose file still carries REDISCLI_AUTH"
+fi
 if grep -v '^[[:space:]]*#' "$COMPOSE" | grep -q -- 'redis-cli --no-auth-warning -a'; then
   fail "redis config: the healthcheck still passes the password with -a"
 fi
 grep -q 'redis.conf:' "$COMPOSE" \
   || fail "redis config: compose does not declare the redis.conf secret"
-pass "the Redis password is a mounted config directive and never an argv flag"
+grep -q '/run/secrets/redis.conf' "$COMPOSE" \
+  || fail "redis config: the healthcheck mount path changed"
+grep -q 's/^requirepass /AUTH /p' "$COMPOSE" \
+  || fail "redis config: the healthcheck does not read the mounted requirepass directive"
+grep -q 'echo PING' "$COMPOSE" \
+  || fail "redis config: the healthcheck does not send PING"
+# The healthcheck passes the raw config value to redis-cli, so a quoted
+# requirepass survives the sed transformation and redis-cli's own parser decodes
+# it. This is the path a future non-hex password would take.
+quoted_line="$(printf '%s\n' 'requirepass "a b"' | sed -n 's/^requirepass /AUTH /p')"
+[[ "$quoted_line" == 'AUTH "a b"' ]] \
+  || fail "redis config: the healthcheck does not preserve a quoted requirepass value"
+
+# podman_compose_python prints a Python interpreter that can import PyYAML for
+# the installed standalone podman-compose, or fails. podman-compose declares
+# PyYAML as a hard dependency and its console script names the interpreter that
+# owns the package in its shebang, so that interpreter always has it. Wrapper
+# scripts fall back to python3 on PATH. Nothing is installed or vendored: the
+# provider's own environment is reused instead of adding a project dependency.
+podman_compose_python() {
+  local entry="" first="" candidate=""
+  local -a candidates=()
+  entry="$(command -v podman-compose 2>/dev/null || true)"
+  if [[ -n "$entry" ]] && IFS= read -r first <"$entry" && [[ "$first" == '#!'* ]]; then
+    candidate="${first#\#!}"
+    candidate="${candidate%% *}"
+    if [[ "$candidate" == */env ]]; then
+      candidate="$(command -v "${first#*env }" 2>/dev/null || true)"
+    fi
+    [[ -n "$candidate" ]] && candidates+=("$candidate")
+  fi
+  candidate="$(command -v python3 2>/dev/null || true)"
+  [[ -n "$candidate" ]] && candidates+=("$candidate")
+  for candidate in "${candidates[@]}"; do
+    if "$candidate" -c 'import yaml' >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# render_config OUT [extra -f overlay...] renders the profile with the fixture
+# .env. `compose config` reads no daemon, so it runs in the static guard job; it
+# does need the Compose CLI and plugin.
+render_config() {
+  local out="$1"; shift
+  local -a provider
+  if docker compose version >/dev/null 2>&1; then
+    provider=(docker compose)
+  elif podman compose version >/dev/null 2>&1; then
+    provider=(podman compose)
+  elif command -v podman-compose >/dev/null 2>&1; then
+    provider=(podman-compose)
+  else
+    fail "redis render: neither 'docker compose', 'podman compose' nor 'podman-compose' is available"
+  fi
+  local err="$out.err"
+  local yaml="$out.yaml"
+  if "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config --format json >"$out" 2>"$err"; then
+    rm -f "$err"
+    return 0
+  fi
+  rm -f "$out"
+  # Compose v2 renders JSON; standalone podman-compose renders YAML and has no
+  # --format flag. Convert that YAML with the provider's own interpreter, which
+  # already ships PyYAML, so the guard still runs instead of being skipped.
+  local rc=0
+  "${provider[@]}" -f "$COMPOSE" "$@" --env-file "$IBEX_V1_ENV_FILE" config >"$yaml" 2>"$err" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    rm -f "$err" "$yaml"
+    fail "redis render: compose config failed for $out (stage: provider-yaml, exit $rc)"
+  fi
+  local python=""
+  if ! python="$(podman_compose_python)"; then
+    rm -f "$err" "$yaml"
+    fail "redis render: ${provider[0]} renders YAML but no interpreter with PyYAML was found; the rendered-profile guard cannot run"
+  fi
+  rc=0
+  printf '%s\n' "$YAML_TO_JSON" | "$python" - "$yaml" >"$out" 2>"$err" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    rm -f "$err" "$yaml" "$out"
+    fail "redis render: YAML to JSON conversion failed (stage: convert, exit $rc)"
+  fi
+  rm -f "$err" "$yaml"
+}
+
+# guard_redis_env CONFIG PASSWORD_FILE enforces the S06 guard:
+#   1. no exact REDISCLI_AUTH or REDIS_PASSWORD key under any service environment;
+#   2. the generated password value is absent from the redis service's
+#      environment, command and healthcheck.test.
+# REDIS_URL and IBEX_API_CELERY_BROKER_URL deliberately still carry the password
+# for functional clients; moving those is a separate profile-wide migration and
+# is documented in the PR rather than silently allowed here.
+guard_redis_env() {
+  local config_path="$1" password_file="$2"
+  python3 - "$config_path" "$password_file" <<'PY'
+import json
+import sys
+from urllib.parse import unquote
+
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+password = open(sys.argv[2], encoding="utf-8").read().rstrip("\n")
+errors = []
+allowed_carriers = {"REDIS_URL", "IBEX_API_CELERY_BROKER_URL"}
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+        yield unquote(value)
+    elif isinstance(value, (bool, int, float)) or value is None:
+        # YAML coercion can hand us a non-string scalar; compare its text so a
+        # password that looks numeric or boolean is still found.
+        yield str(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from strings(item)
+
+
+for service, body in sorted((doc.get("services") or {}).items()):
+    env = (body or {}).get("environment") or {}
+    pairs = [item.partition("=")[::2] for item in env] if isinstance(env, list) else list(env.items())
+    for key, value in pairs:
+        if key in {"REDISCLI_AUTH", "REDIS_PASSWORD"}:
+            errors.append(f"{service}.environment.{key} is a Redis credential key")
+        elif service != "redis" and key not in allowed_carriers:
+            if password and any(password in text for text in strings(value)):
+                errors.append(f"{service}.environment.{key} carries the Redis password")
+
+redis = (doc.get("services") or {}).get("redis") or {}
+for field in ("environment", "command", "entrypoint"):
+    if password and any(password in text for text in strings(redis.get(field))):
+        errors.append(f"redis.{field} contains the Redis password")
+if password and any(password in text for text in strings((redis.get("healthcheck") or {}).get("test"))):
+    errors.append("redis.healthcheck.test contains the Redis password")
+
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+PY
+}
+
+password_file="$dir/redis-password"
+printf '%s\n' "$redis_password" >"$password_file"
+chmod 0600 "$password_file"
+[[ "$(stat -c %a "$password_file")" == "600" ]] \
+  || fail "redis render: the password file is not mode 0600"
+
+# The corrected render must pass the guard.
+render_config "$dir/config.json"
+[[ "$(stat -c %a "$dir/config.json")" == "600" ]] \
+  || fail "redis render: the rendered config is not mode 0600"
+guard_redis_env "$dir/config.json" "$password_file" \
+  || fail "redis render: the corrected profile violates the Redis environment guard"
+
+# The healthcheck must read the mounted directive and send AUTH/PING; it must
+# not use an argv flag, including a runtime-substituted one that the rendered
+# JSON cannot show as a literal password.
+python3 - "$dir/config.json" <<'PY'
+import json
+import re
+import sys
+
+redis = json.load(open(sys.argv[1], encoding="utf-8"))["services"]["redis"]
+test = (redis.get("healthcheck") or {}).get("test")
+text = "\n".join(test) if isinstance(test, list) else str(test)
+if re.search(r"(^|\s)(-a|--pass)(\s|=|$)", text):
+    raise SystemExit(f"redis healthcheck puts a password in argv: {text}")
+if "s/^requirepass /AUTH /p" not in text or "redis-cli" not in text or "echo PING" not in text:
+    raise SystemExit(f"redis healthcheck does not read the mounted directive and send AUTH/PING: {text}")
+PY
+
+# The functional client URLs still carry the password. The guard must not flag
+# them; moving those is a separate profile-wide migration. Assert the exact
+# carrier set and reject any other non-redis value that carries the password, so
+# a future non-URL leak cannot pass as an "allowed" URL.
+python3 - "$dir/config.json" "$password_file" <<'PY'
+import json
+import sys
+from urllib.parse import unquote
+
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+password = open(sys.argv[2], encoding="utf-8").read().rstrip("\n")
+expected = {
+    "api.IBEX_API_CELERY_BROKER_URL",
+    "api.REDIS_URL",
+    "auth.REDIS_URL",
+    "context.REDIS_URL",
+    "memory.REDIS_URL",
+    "proxy.REDIS_URL",
+    "worker.REDIS_URL",
+}
+actual = set()
+for service, body in sorted((doc.get("services") or {}).items()):
+    env = (body or {}).get("environment") or {}
+    pairs = [item.partition("=")[::2] for item in env] if isinstance(env, list) else list(env.items())
+    for key, value in pairs:
+        if isinstance(value, str) and password and (password in value or password in unquote(value)):
+            actual.add(f"{service}.{key}")
+if actual != expected:
+    raise SystemExit(f"unexpected password carriers: extra={sorted(actual - expected)} missing={sorted(expected - actual)}")
+print("allowed URL carriers:", ", ".join(sorted(actual)))
+PY
+
+# assert_guard_rejects NAME OVERLAY EXPECTED renders OVERLAY and asserts the
+# guard fails with the exact EXPECTED line.
+assert_guard_rejects() {
+  local name="$1" overlay="$2" expected="$3"
+  render_config "$dir/baseline-$name.json" -f "$overlay"
+  if guard_redis_env "$dir/baseline-$name.json" "$password_file" >"$dir/guard-$name.out" 2>&1; then
+    fail "redis render: the guard accepted the $name baseline"
+  fi
+  grep -qxF "$expected" "$dir/guard-$name.out" \
+    || fail "redis render: the guard did not report '$expected' for the $name baseline"
+}
+
+# Baseline: an exact credential key on the redis service.
+cat >"$dir/overlay-key.yml" <<'YAML'
+services:
+  redis:
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required; run make v1-secrets}
+YAML
+assert_guard_rejects key "$dir/overlay-key.yml" \
+  'redis.environment.REDISCLI_AUTH is a Redis credential key'
+
+# Baseline: the password in the redis environment body under a neutral key.
+cat >"$dir/overlay-env.yml" <<'YAML'
+services:
+  redis:
+    environment:
+      SOME_NEUTRAL_KEY: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects env "$dir/overlay-env.yml" \
+  'redis.environment contains the Redis password'
+
+# Baseline: the password in the redis command.
+cat >"$dir/overlay-command.yml" <<'YAML'
+services:
+  redis:
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
+YAML
+assert_guard_rejects command "$dir/overlay-command.yml" \
+  'redis.command contains the Redis password'
+
+# Baseline: the password in the redis healthcheck body.
+python3 - "$dir/overlay-health.yml" "$password_file" <<'PY'
+import sys
+
+out, password_file = sys.argv[1], sys.argv[2]
+password = open(password_file, encoding="utf-8").read().rstrip("\n")
+with open(out, "w", encoding="utf-8") as handle:
+    handle.write("services:\n  redis:\n    healthcheck:\n      test:\n")
+    handle.write('        - "CMD-SHELL"\n')
+    handle.write(f"        - |\n          redis-cli -a '{password}' ping | grep -q PONG\n")
+PY
+chmod 0600 "$dir/overlay-health.yml"
+assert_guard_rejects health "$dir/overlay-health.yml" \
+  'redis.healthcheck.test contains the Redis password'
+
+# Baseline: the key-name guard is not redis-specific and covers both names.
+cat >"$dir/overlay-api-key.yml" <<'YAML'
+services:
+  api:
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects api-key "$dir/overlay-api-key.yml" \
+  'api.environment.REDIS_PASSWORD is a Redis credential key'
+
+cat >"$dir/overlay-auth-key.yml" <<'YAML'
+services:
+  auth:
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects auth-key "$dir/overlay-auth-key.yml" \
+  'auth.environment.REDISCLI_AUTH is a Redis credential key'
+
+# Baseline: a non-redis, non-URL carrier is rejected by value.
+cat >"$dir/overlay-api-value.yml" <<'YAML'
+services:
+  api:
+    environment:
+      SOME_OTHER_KEY: ${REDIS_PASSWORD}
+YAML
+assert_guard_rejects api-value "$dir/overlay-api-value.yml" \
+  "$CARRIER_VALUE_MSG"
+
+# Baseline: entrypoint is argv too.
+cat >"$dir/overlay-entrypoint.yml" <<'YAML'
+services:
+  redis:
+    entrypoint: ["/bin/sh", "-c", "exec redis-server --requirepass ${REDIS_PASSWORD}"]
+YAML
+assert_guard_rejects entrypoint "$dir/overlay-entrypoint.yml" \
+  'redis.entrypoint contains the Redis password'
+
+# Baseline: a percent-encoded non-URL carrier still carries the password.
+encoded_json="$dir/encoded.json"
+encoded_password="$dir/encoded-password"
+printf '%s\n' 'p@ss:w/rd' >"$encoded_password"
+chmod 0600 "$encoded_password"
+python3 - "$encoded_json" <<'PY'
+import json
+import sys
+
+json.dump(
+    {"services": {"api": {"environment": {"SOME_KEY": "redis://:p%40ss%3Aw%2Frd@redis:6379/0"}}}},
+    open(sys.argv[1], "w", encoding="utf-8"),
+)
+PY
+if guard_redis_env "$encoded_json" "$encoded_password" >"$dir/guard-encoded.out" 2>&1; then
+  fail "redis render: the guard accepted a percent-encoded carrier"
+fi
+grep -qx 'api.environment.SOME_KEY carries the Redis password' "$dir/guard-encoded.out" \
+  || fail "redis render: the guard did not name the percent-encoded carrier"
+
+# The render helper must fail loudly, not skip, when no provider is present.
+mkdir -p "$dir/no-provider"
+failer_stub "$dir/no-provider/docker"
+cp "$dir/no-provider/docker" "$dir/no-provider/podman"
+chmod +x "$dir/no-provider/docker" "$dir/no-provider/podman"
+if ( PATH="$dir/no-provider" render_config "$dir/no-provider.json" ) >"$dir/no-provider.out" 2>&1; then
+  fail "redis render: render_config succeeded without a compose provider"
+fi
+grep -q "neither 'docker compose', 'podman compose' nor 'podman-compose' is available" "$dir/no-provider.out" \
+  || fail "redis render: the no-provider failure was not labelled"
+
+pass "the Redis password is a mounted config directive; env, argv and the corrected render are clean"
+
+# A provider that renders only YAML (standalone podman-compose) must still run
+# the credential guard: the render is converted with the provider's own
+# interpreter, never skipped.
+mkdir -p "$dir/yaml-only"
+cat >"$dir/yaml-only/podman-compose" <<'SH'
+#!/bin/sh
+case "$*" in *"--format json"*) exit 2 ;; esac
+printf 'services:\n  redis:\n    image: redis:7.4.2\n'
+SH
+cat >"$dir/yaml-only/python3" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "-c" ]; then exit 0; fi
+cat >"$FAKE_CONVERT_PROGRAM"
+cat "$FAKE_CONVERTED_JSON"
+SH
+failer_stub "$dir/yaml-only/docker"
+failer_stub "$dir/yaml-only/podman"
+chmod +x "$dir/yaml-only/podman-compose" "$dir/yaml-only/python3" \
+  "$dir/yaml-only/docker" "$dir/yaml-only/podman"
+printf '%s\n' '{"services":{"redis":{"image":"redis:7.4.2"}}}' >"$dir/converted.json"
+yaml_rc=0
+( PATH="$dir/yaml-only:$PATH" FAKE_CONVERTED_JSON="$dir/converted.json" \
+    FAKE_CONVERT_PROGRAM="$dir/convert-program.py" \
+    render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 || yaml_rc=$?
+[[ "$yaml_rc" == 0 ]] || { cat "$dir/yaml-only.out" >&2; fail "a YAML-only provider did not render through its interpreter"; }
+guard_redis_env "$dir/yaml-only.json" "$password_file" \
+  || fail "the guard rejected a clean converted YAML render"
+grep -q 'ComposeLoader' "$dir/convert-program.py" \
+  || fail "the converter handed to the provider interpreter does not load YAML"
+grep -q 'json.dump' "$dir/convert-program.py" \
+  || fail "the converter handed to the provider interpreter does not emit JSON"
+[[ ! -e "$dir/yaml-only.json.yaml" && ! -e "$dir/yaml-only.json.err" ]] \
+  || fail "a successful render left its temporary YAML or stderr file"
+pass "a YAML-only provider renders through its own interpreter, not a skip"
+
+# The same guard must reject a credential key in a converted render.
+printf '%s\n' '{"services":{"redis":{"environment":{"REDISCLI_AUTH":"x"}}}}' >"$dir/converted.json"
+( PATH="$dir/yaml-only:$PATH" FAKE_CONVERTED_JSON="$dir/converted.json" \
+    render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 \
+  || fail "the second YAML-only render failed"
+if guard_redis_env "$dir/yaml-only.json" "$password_file" >"$dir/yaml-guard.out" 2>&1; then
+  fail "the guard accepted a Redis credential key in a converted YAML render"
+fi
+grep -qxF 'redis.environment.REDISCLI_AUTH is a Redis credential key' "$dir/yaml-guard.out" \
+  || fail "the converted-render guard did not report the credential key"
+pass "the credential guard executes on a YAML provider render"
+
+# ... and the password value under a neutral key, not just the key name.
+printf '%s\n' "{\"services\":{\"api\":{\"environment\":{\"SOME_OTHER_KEY\":\"$redis_password\"}}}}" >"$dir/converted.json"
+( PATH="$dir/yaml-only:$PATH" FAKE_CONVERTED_JSON="$dir/converted.json" \
+    render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 \
+  || fail "the value-carrier YAML-only render failed"
+if guard_redis_env "$dir/yaml-only.json" "$password_file" >"$dir/yaml-value.out" 2>&1; then
+  fail "the guard accepted the Redis password under a neutral key in a converted render"
+fi
+grep -qxF "$CARRIER_VALUE_MSG" "$dir/yaml-value.out" \
+  || fail "the converted-render guard did not report the password value"
+pass "the converted render is scanned for the password value, not only key names"
+
+# A converter (or any caller) can hand the guard a non-string scalar. The value
+# scan must still see it, or a numeric password would pass.
+printf '12345\n' >"$dir/int-password"
+printf '%s\n' '{"services":{"api":{"environment":{"SOME_OTHER_KEY":12345}}}}' >"$dir/int-scalar.json"
+if guard_redis_env "$dir/int-scalar.json" "$dir/int-password" >"$dir/int-scalar.out" 2>&1; then
+  fail "the guard skipped a non-string scalar carrying the password"
+fi
+grep -qxF "$CARRIER_VALUE_MSG" "$dir/int-scalar.out" \
+  || fail "the guard did not report the non-string scalar carrier"
+pass "the guard scans non-string scalars for the password value"
+
+# The provider's entrypoint shebang must be used before the python3 fallback.
+mkdir -p "$dir/shebang-only"
+printf '#!/bin/sh\nexit 0\n' >"$dir/shebang-only/parse-yaml"
+printf '#!%s\n' "$dir/shebang-only/parse-yaml" >"$dir/shebang-only/podman-compose"
+chmod +x "$dir/shebang-only/parse-yaml" "$dir/shebang-only/podman-compose"
+discovered=""
+discovered="$( PATH="$dir/shebang-only" podman_compose_python )" \
+  || fail "interpreter discovery failed for an entrypoint shebang"
+[[ "$discovered" == "$dir/shebang-only/parse-yaml" ]] \
+  || fail "interpreter discovery ignored the entrypoint shebang (got $discovered)"
+pass "interpreter discovery prefers the provider entrypoint shebang"
+
+# The real converter must run in CI, not only where a host happens to have
+# PyYAML. The CI job installs a pinned PyYAML and sets this flag.
+yaml_py=""
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+  yaml_py="$(command -v python3)"
+fi
+if [[ -z "$yaml_py" && "${IBEX_TEST_REQUIRE_YAML:-0}" == "1" ]]; then
+  fail "IBEX_TEST_REQUIRE_YAML=1 but no interpreter with PyYAML was found (install PyYAML for python3)"
+fi
+
+if [[ -n "$yaml_py" ]]; then
+  cat >"$dir/real-clean.yaml" <<'YAML'
+services:
+  redis:
+    environment:
+      REDIS_APPENDONLY: "yes"
+YAML
+  cat >"$dir/real-key.yaml" <<'YAML'
+services:
+  redis:
+    environment:
+      REDISCLI_AUTH: "s3cret"
+YAML
+  cat >"$dir/real-coerced.yaml" <<'YAML'
+services:
+  api:
+    environment:
+      SOME_OTHER_KEY: 12345
+YAML
+  printf '%s\n' "$YAML_TO_JSON" | "$yaml_py" - "$dir/real-clean.yaml" >"$dir/real-clean.json" \
+    || fail "the real converter failed on clean YAML"
+  "$yaml_py" - "$dir/real-clean.json" <<'PY' || fail "the real converter did not preserve the value"
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["services"]["redis"]["environment"]["REDIS_APPENDONLY"] == "yes", doc
+PY
+  printf '%s\n' "$YAML_TO_JSON" | "$yaml_py" - "$dir/real-key.yaml" >"$dir/real-key.json" \
+    || fail "the real converter failed on credential-bearing YAML"
+  if guard_redis_env "$dir/real-key.json" "$password_file" >"$dir/real-key.out" 2>&1; then
+    fail "the guard accepted a credential key parsed by the real converter"
+  fi
+  grep -qxF 'redis.environment.REDISCLI_AUTH is a Redis credential key' "$dir/real-key.out" \
+    || fail "the real converter dropped the credential key before the guard"
+
+  # A bare numeric scalar must stay the text Compose emits, or a numeric
+  # password would slip past the value scan.
+  printf '12345\n' >"$dir/numeric-password"
+  printf '%s\n' "$YAML_TO_JSON" | "$yaml_py" - "$dir/real-coerced.yaml" >"$dir/real-coerced.json" \
+    || fail "the real converter failed on a coerced scalar"
+  "$yaml_py" - "$dir/real-coerced.json" <<'PY' || fail "the converter coerced a scalar instead of preserving its text"
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["services"]["api"]["environment"]["SOME_OTHER_KEY"] == "12345", doc
+PY
+  if guard_redis_env "$dir/real-coerced.json" "$dir/numeric-password" >"$dir/real-coerced.out" 2>&1; then
+    fail "a numeric YAML scalar evaded the password scan"
+  fi
+  grep -qxF "$CARRIER_VALUE_MSG" "$dir/real-coerced.out" \
+    || fail "the coerced-scalar guard did not report the carrier"
+  pass "the real converter preserves scalar text and the guard sees it"
+
+  # Anchors and merge keys must be flattened, or a merged credential key would
+  # escape the key-name rule.
+  cat >"$dir/real-merge.yaml" <<'YAML'
+base: &base
+  SOME_OTHER_KEY: "12345"
+services:
+  api:
+    environment:
+      <<: *base
+YAML
+  printf '%s\n' "$YAML_TO_JSON" | "$yaml_py" - "$dir/real-merge.yaml" >"$dir/real-merge.json" \
+    || fail "the real converter failed on a merge key"
+  "$yaml_py" - "$dir/real-merge.json" <<'PY' || fail "the converter did not flatten a merge key"
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["services"]["api"]["environment"] == {"SOME_OTHER_KEY": "12345"}, doc
+PY
+  pass "the real converter flattens YAML merge keys"
+
+  # Malformed YAML must fail through the real parser, not only a stub.
+  printf 'services: [\n' >"$dir/real-malformed.yaml"
+  malformed_rc=0
+  printf '%s\n' "$YAML_TO_JSON" | "$yaml_py" - "$dir/real-malformed.yaml" \
+    >/dev/null 2>"$dir/real-malformed.err" || malformed_rc=$?
+  [[ "$malformed_rc" != 0 ]] || fail "the real converter accepted malformed YAML"
+  grep -q 'ParserError\|while parsing' "$dir/real-malformed.err" \
+    || fail "the malformed YAML failure was not a parse error"
+  pass "the real converter rejects malformed YAML"
+
+  # Same malicious render through both provider shapes: identical verdicts.
+  if docker compose version >/dev/null 2>&1; then
+    docker compose -f "$COMPOSE" -f "$dir/overlay-api-value.yml" \
+      --env-file "$IBEX_V1_ENV_FILE" config --format json >"$dir/parity.json" 2>"$dir/parity-json.err" \
+      || { rm -f "$dir/parity-json.err"; fail "parity: the JSON render failed (stage: json)"; }
+    docker compose -f "$COMPOSE" -f "$dir/overlay-api-value.yml" \
+      --env-file "$IBEX_V1_ENV_FILE" config >"$dir/parity.yaml" 2>"$dir/parity-yaml.err" \
+      || { rm -f "$dir/parity-yaml.err"; fail "parity: the YAML render failed (stage: yaml)"; }
+    printf '%s\n' "$YAML_TO_JSON" | "$yaml_py" - "$dir/parity.yaml" >"$dir/parity-converted.json" \
+      2>"$dir/parity-convert.err" \
+      || { rm -f "$dir/parity-convert.err"; fail "parity: the YAML conversion failed (stage: convert)"; }
+    rc_json=0
+    guard_redis_env "$dir/parity.json" "$password_file" >"$dir/parity-json.out" 2>&1 || rc_json=$?
+    rc_yaml=0
+    guard_redis_env "$dir/parity-converted.json" "$password_file" >"$dir/parity-yaml.out" 2>&1 || rc_yaml=$?
+    [[ "$rc_json" != 0 && "$rc_yaml" != 0 ]] \
+      || fail "parity: one provider accepted the credential-bearing render"
+    grep -qxF "$CARRIER_VALUE_MSG" "$dir/parity-json.out" \
+      || fail "parity: the JSON render did not report the expected verdict"
+    grep -qxF "$CARRIER_VALUE_MSG" "$dir/parity-yaml.out" \
+      || fail "parity: the converted render did not report the expected verdict"
+    diff -u <(sort "$dir/parity-json.out") <(sort "$dir/parity-yaml.out") >/dev/null \
+      || fail "parity: the JSON and converted-YAML verdicts differ"
+    rm -f "$dir/parity-json.err" "$dir/parity-yaml.err" "$dir/parity-convert.err"
+    pass "JSON and converted-YAML renders produce identical guard verdicts"
+  fi
+else
+  echo "SKIP: no interpreter with PyYAML on this host; the real-converter cases did not run"
+fi
+
+# A supported provider that cannot supply PyYAML must fail closed, not skip.
+mkdir -p "$dir/no-yaml"
+cp "$dir/yaml-only/podman-compose" "$dir/no-yaml/podman-compose"
+failer_stub "$dir/no-yaml/python3"
+failer_stub "$dir/no-yaml/docker"
+failer_stub "$dir/no-yaml/podman"
+chmod +x "$dir/no-yaml/podman-compose" "$dir/no-yaml/python3" \
+  "$dir/no-yaml/docker" "$dir/no-yaml/podman"
+noparser_rc=0
+( PATH="$dir/no-yaml:$PATH" render_config "$dir/no-yaml.json" ) >"$dir/no-yaml.out" 2>&1 \
+  || noparser_rc=$?
+[[ "$noparser_rc" != 0 ]] || fail "a YAML-only provider without PyYAML did not fail closed"
+grep -q 'no interpreter with PyYAML was found' "$dir/no-yaml.out" \
+  || fail "the missing-parser failure was not labelled"
+pass "a YAML-only provider without PyYAML fails closed with a labelled error"
+
+leak_bad_raw='y@ml parse/2'
+leak_bad_encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$leak_bad_raw")"
+
+# A failed conversion (malformed YAML) must fail closed, not skip.
+mkdir -p "$dir/bad-yaml"
+cp "$dir/yaml-only/podman-compose" "$dir/bad-yaml/podman-compose"
+cat >"$dir/bad-yaml/python3" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "-c" ]; then exit 0; fi
+printf 'yaml: parse error near "%s" (%s)\n' "$BAD_YAML_SECRET" "$BAD_YAML_ENCODED" >&2
+exit 1
+SH
+failer_stub "$dir/bad-yaml/docker"
+failer_stub "$dir/bad-yaml/podman"
+chmod +x "$dir/bad-yaml/podman-compose" "$dir/bad-yaml/python3" \
+  "$dir/bad-yaml/docker" "$dir/bad-yaml/podman"
+bad_rc=0
+( PATH="$dir/bad-yaml:$PATH" BAD_YAML_SECRET="$leak_bad_raw" BAD_YAML_ENCODED="$leak_bad_encoded" \
+    render_config "$dir/bad-yaml.json" ) >"$dir/bad-yaml.out" 2>&1 \
+  || bad_rc=$?
+[[ "$bad_rc" != 0 ]] || fail "a failed YAML conversion did not fail closed"
+grep -q 'YAML to JSON conversion failed' "$dir/bad-yaml.out" \
+  || fail "the conversion failure was not labelled"
+if grep -qF -- "$leak_bad_raw" "$dir/bad-yaml.out"; then
+  fail "the conversion failure printed the raw converter error containing the secret"
+fi
+if grep -qF -- "$leak_bad_encoded" "$dir/bad-yaml.out"; then
+  fail "the conversion failure printed the URL-encoded converter secret"
+fi
+[[ ! -e "$dir/bad-yaml.json.yaml" && ! -e "$dir/bad-yaml.json.err" ]] \
+  || fail "a failed conversion left its temporary YAML or stderr file"
+pass "a failed YAML conversion fails closed with a labelled error"
+
+# A provider that echoes the password on stderr must not leak it: render
+# failures report a fixed stage/status line, never the captured stderr.
+mkdir -p "$dir/leaky"
+cat >"$dir/leaky/docker" <<'SH'
+#!/bin/sh
+case "$*" in *"compose version"*) exit 0 ;; esac
+printf 'failed to read env file: unterminated quoted value "%s"\n' "$LEAK_VALUE" >&2
+printf 'url form: %s\n' "$LEAK_ENCODED" >&2
+exit 1
+SH
+cp "$dir/leaky/docker" "$dir/leaky/podman"
+chmod +x "$dir/leaky/docker" "$dir/leaky/podman"
+leak_raw='p@ss word/1'
+leak_encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$leak_raw")"
+leak_rc=0
+( PATH="$dir/leaky:$PATH" LEAK_VALUE="$leak_raw" LEAK_ENCODED="$leak_encoded" \
+    render_config "$dir/leaky.json" ) \
+  >"$dir/leaky.out" 2>&1 || leak_rc=$?
+[[ "$leak_rc" != 0 ]] || fail "a provider that failed did not fail the render"
+if grep -qF -- "$leak_raw" "$dir/leaky.out"; then
+  fail "the render printed the raw provider error containing the secret"
+fi
+if grep -qF -- "$leak_encoded" "$dir/leaky.out"; then
+  fail "the render printed the URL-encoded provider secret"
+fi
+grep -q 'compose config failed for' "$dir/leaky.out" \
+  || fail "the render failure was not labelled"
+[[ ! -e "$dir/leaky.json.err" && ! -e "$dir/leaky.json.yaml" ]] \
+  || fail "a failed render left its temporary YAML or stderr file"
+pass "provider stderr that echoes the password cannot reach the output"
+
+# --- case 2d: the mount-backed healthcheck authenticates and rejects a wrong password ---
+#
+# The case is skipped when redis-server/redis-cli are absent. When present it
+# uses a unix socket only: no network, no container and no persistent files.
+if command -v redis-server >/dev/null 2>&1 && command -v redis-cli >/dev/null 2>&1; then
+  redis_sock="$WORK/redis-health.sock"
+  redis_pw="$(openssl rand -hex 16)"
+  server_conf="$WORK/redis-server.conf"
+  {
+    printf 'port 0\n'
+    printf 'unixsocket %s\n' "$redis_sock"
+    printf 'unixsocketperm 700\n'
+    printf 'requirepass %s\n' "$redis_pw"
+    printf 'daemonize yes\n'
+    printf 'pidfile %s\n' "$WORK/redis.pid"
+    printf 'logfile %s\n' "$WORK/redis.log"
+    printf 'dir %s\n' "$WORK"
+    printf 'save ""\n'
+    printf 'appendonly no\n'
+  } >"$server_conf"
+  chmod 0600 "$server_conf"
+  if ! redis-server "$server_conf" >/dev/null 2>&1; then
+    fail "redis health: could not start the disposable redis-server"
+  fi
+  for _ in $(seq 1 20); do
+    [[ -S "$redis_sock" ]] && break
+    sleep 0.1
+  done
+  good_conf="$WORK/redis-good.conf"
+  bad_conf="$WORK/redis-bad.conf"
+  printf 'requirepass %s\n' "$redis_pw" >"$good_conf"
+  printf 'requirepass %s\n' 'definitely-wrong' >"$bad_conf"
+  health_probe() {
+    local conf="$1"
+    { sed -n 's/^requirepass /AUTH /p' "$conf"; echo PING; } | redis-cli -s "$redis_sock" | grep -qx PONG
+  }
+  health_probe "$good_conf" || fail "redis health: the correct password did not authenticate"
+  if health_probe "$bad_conf"; then
+    fail "redis health: a wrong password authenticated"
+  fi
+  { printf 'AUTH %s\nSHUTDOWN NOSAVE\n' "$redis_pw"; } | redis-cli -s "$redis_sock" >/dev/null 2>&1 || true
+  rm -f "$redis_sock"
+  redis_sock=""
+  pass "the healthcheck authenticates with the mounted directive and rejects a wrong password"
+else
+  echo 'SKIP: redis health runtime proof (redis-server/redis-cli unavailable)'
+fi
 
 # --- case 2c: an exported REDIS_PASSWORD that disagrees is refused ----------
 #

@@ -19,7 +19,7 @@ from app.auth_breaker import (
     BreakingTokenValidator,
 )
 from app.clients.memory import MemoryHttpClient, build_memory_client
-from app.config import Settings, get_settings
+from app.config import TRANSPORT_HTTP, Settings, get_settings
 from app.http_metrics import HTTPMetricsMiddleware
 from app.middleware import BearerAuthConfig, BearerAuthMiddleware
 from app.probes import probe_router
@@ -62,6 +62,15 @@ def create_app(
     deps: CreateAppDeps | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
+    # A stdio declaration does not remove this entrypoint's HTTP bind: uvicorn
+    # serves this module and it always mounts the streamable HTTP app, so a
+    # stdio process pointed here would expose the development posture the bind
+    # rule refuses. Stdio has its own entrypoint (app.stdio_main).
+    if cfg.transport != TRANSPORT_HTTP:
+        raise ValueError(
+            "app.main:app serves the streamable HTTP transport; "
+            f"IBEX_MCP_TRANSPORT={cfg.transport!r} must run app.stdio_main instead"
+        )
     cfg.warn_if_env_defaulted(logger)
     injected = deps or CreateAppDeps()
     state = AppState()
