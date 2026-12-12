@@ -22,29 +22,16 @@ Audit emission is asynchronous and fire-and-forget. When `IBEX_MCP_CLICKHOUSE_UR
 | `IBEX_AUTH_GRPC_ADDR` | AuthService target |
 | `IBEX_MEMORY_HTTP_URL` | Memory service origin |
 | `IBEX_MCP_REDIS_URL` / `IBEX_MCP_RATE_LIMIT_RPM` | Org rate limiting; Redis is required in staging/production |
+| `IBEX_AUTH_GRPC_CA_FILE` | AuthService gRPC CA bundle; required in staging/production (ADR-0097 §4) |
 | `IBEX_MCP_CLICKHOUSE_URL` | Optional durable audit sink |
 | `IBEX_MCP_TRANSPORT` / `IBEX_MCP_ALLOW_STDIO` | Local transport selection; never enable stdio in production |
 
 `IBEX_ENV=development` is refused for `streamable_http` when `IBEX_MCP_HOST` is not loopback: the image
-defaults that host to `0.0.0.0`, so a container must set `IBEX_ENV=staging` (or `production`, which also
-requires `IBEX_MCP_REDIS_URL` and `IBEX_AUTH_GRPC_CA_FILE`). Bind `127.0.0.1`, `::1` or `localhost` for a
-local development run; `stdio` has no HTTP bind and is unaffected. The check validates
-`IBEX_MCP_HOST`; the image entrypoint binds exactly that value. A manual `uvicorn --host`
-argument is outside the check and must stay loopback for a development run.
-
-Production discovery/resource URLs must be public HTTPS, non-loopback, and bound to an approved origin. Do not infer OAuth authorization-server support from the discovery document.
-
-## Local run and tests
-
-```bash
-cd services/mcp-memory
-uv sync --frozen --extra dev
-IBEX_AUTH_GRPC_ADDR=127.0.0.1:9091 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8090
-
-# from repository root
-make test-mcp-memory
-bash infra/scripts/mcp-memory-test-ci.sh
-make test-clickhouse-migrate
-```
+defaults that host to `0.0.0.0`, so a container must set `IBEX_ENV=staging` or `production`. **Both**
+protected profiles also require `IBEX_MCP_REDIS_URL` and `IBEX_AUTH_GRPC_CA_FILE`; neither is optional
+for staging. Bind `127.0.0.1`, `::1` or `localhost` for a local development run; `stdio` has no HTTP
+bind and is unaffected. The check validates `IBEX_MCP_HOST`; the image entrypoint binds exactly that
+value. A manual `uvicorn --host` argument is outside the check and must stay loopback for a
+development run.
 
 See [ADR-0050](../../engineering/adr/0050-mcp-server-skeleton.md). The service is not an OAuth authorization server and does not provide per-agent rate limits.
