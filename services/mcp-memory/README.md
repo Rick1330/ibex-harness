@@ -34,4 +34,19 @@ bind and is unaffected. The check validates `IBEX_MCP_HOST`; the image entrypoin
 value. A manual `uvicorn --host` argument is outside the check and must stay loopback for a
 development run.
 
+Production discovery/resource URLs must be public HTTPS, non-loopback, and bound to an approved origin. Do not infer OAuth authorization-server support from the discovery document.
+
+## Local run and tests
+
+```bash
+cd services/mcp-memory
+uv sync --frozen --extra dev
+IBEX_AUTH_GRPC_ADDR=127.0.0.1:9091 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8090
+
+# from repository root
+make test-mcp-memory
+bash infra/scripts/mcp-memory-test-ci.sh
+make test-clickhouse-migrate
+```
+
 See [ADR-0050](../../engineering/adr/0050-mcp-server-skeleton.md). The service is not an OAuth authorization server and does not provide per-agent rate limits.
