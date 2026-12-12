@@ -68,6 +68,17 @@ RESTORE="$ROOT_DIR/infra/scripts/platform/pgbackrest-restore.sh"
 DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 COMPOSE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 
+# YAML_TO_JSON is the converter render_config pipes to the provider's own
+# interpreter. The regression test runs this same program, so a converter that
+# stops parsing cannot pass by echoing a fixture.
+YAML_TO_JSON='import json
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    json.dump(yaml.safe_load(handle), sys.stdout)'
+
 PASSED=0
 pass() {
   PASSED=$((PASSED + 1))
@@ -308,14 +319,7 @@ render_config() {
     rm -f "$err" "$yaml"
     fail "redis render: ${provider[0]} renders YAML but no interpreter with PyYAML was found; the rendered-profile guard cannot run"
   fi
-  if ! "$python" - "$yaml" >"$out" 2>"$err" <<'PY'; then
-import json
-import sys
-import yaml
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    json.dump(yaml.safe_load(handle), sys.stdout)
-PY
+  if ! printf '%s\n' "$YAML_TO_JSON" | "$python" - "$yaml" >"$out" 2>"$err"; then
     cat "$err" >&2 2>/dev/null || true
     rm -f "$err" "$yaml" "$out"
     fail "redis render: YAML to JSON conversion failed for $yaml"
@@ -579,6 +583,7 @@ SH
 cat >"$dir/yaml-only/python3" <<'SH'
 #!/bin/sh
 if [ "${1:-}" = "-c" ]; then exit 0; fi
+cat >"$FAKE_CONVERT_PROGRAM"
 cat "$FAKE_CONVERTED_JSON"
 SH
 failer_stub "$dir/yaml-only/docker"
@@ -588,10 +593,15 @@ chmod +x "$dir/yaml-only/podman-compose" "$dir/yaml-only/python3" \
 printf '%s\n' '{"services":{"redis":{"image":"redis:7.4.2"}}}' >"$dir/converted.json"
 yaml_rc=0
 ( PATH="$dir/yaml-only:$PATH" FAKE_CONVERTED_JSON="$dir/converted.json" \
+    FAKE_CONVERT_PROGRAM="$dir/convert-program.py" \
     render_config "$dir/yaml-only.json" ) >"$dir/yaml-only.out" 2>&1 || yaml_rc=$?
 [[ "$yaml_rc" == 0 ]] || { cat "$dir/yaml-only.out" >&2; fail "a YAML-only provider did not render through its interpreter"; }
 guard_redis_env "$dir/yaml-only.json" "$password_file" \
   || fail "the guard rejected a clean converted YAML render"
+grep -q 'yaml.safe_load' "$dir/convert-program.py" \
+  || fail "the converter handed to the provider interpreter does not parse YAML"
+grep -q 'json.dump' "$dir/convert-program.py" \
+  || fail "the converter handed to the provider interpreter does not emit JSON"
 pass "a YAML-only provider renders through its own interpreter, not a skip"
 
 # The same guard must reject a violation in a converted render.
@@ -605,6 +615,53 @@ fi
 grep -qxF 'redis.environment.REDISCLI_AUTH is a Redis credential key' "$dir/yaml-guard.out" \
   || fail "the converted-render guard did not report the credential key"
 pass "the credential guard executes on a YAML provider render"
+
+# The provider's entrypoint shebang must be used before the python3 fallback.
+mkdir -p "$dir/shebang-only"
+printf '#!/bin/sh\nexit 0\n' >"$dir/shebang-only/parse-yaml"
+printf '#!%s\n' "$dir/shebang-only/parse-yaml" >"$dir/shebang-only/podman-compose"
+chmod +x "$dir/shebang-only/parse-yaml" "$dir/shebang-only/podman-compose"
+discovered=""
+discovered="$( PATH="$dir/shebang-only" podman_compose_python )" \
+  || fail "interpreter discovery failed for an entrypoint shebang"
+[[ "$discovered" == "$dir/shebang-only/parse-yaml" ]] \
+  || fail "interpreter discovery ignored the entrypoint shebang (got $discovered)"
+pass "interpreter discovery prefers the provider entrypoint shebang"
+
+# Run the shared converter for real when an interpreter with PyYAML exists:
+# clean YAML must preserve its value and a credential key must be rejected.
+real_py="$(command -v python3 2>/dev/null || true)"
+if [[ -n "$real_py" ]] && "$real_py" -c 'import yaml' >/dev/null 2>&1; then
+  cat >"$dir/real-clean.yaml" <<'YAML'
+services:
+  redis:
+    environment:
+      REDIS_APPENDONLY: "yes"
+YAML
+  cat >"$dir/real-key.yaml" <<'YAML'
+services:
+  redis:
+    environment:
+      REDISCLI_AUTH: "s3cret"
+YAML
+  printf '%s\n' "$YAML_TO_JSON" | "$real_py" - "$dir/real-clean.yaml" >"$dir/real-clean.json" \
+    || fail "the real converter failed on clean YAML"
+  "$real_py" - "$dir/real-clean.json" <<'PY' || fail "the real converter did not preserve the value"
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["services"]["redis"]["environment"]["REDIS_APPENDONLY"] == "yes", doc
+PY
+  printf '%s\n' "$YAML_TO_JSON" | "$real_py" - "$dir/real-key.yaml" >"$dir/real-key.json" \
+    || fail "the real converter failed on credential-bearing YAML"
+  if guard_redis_env "$dir/real-key.json" "$password_file" >"$dir/real-key.out" 2>&1; then
+    fail "the guard accepted a credential key parsed by the real converter"
+  fi
+  grep -qxF 'redis.environment.REDISCLI_AUTH is a Redis credential key' "$dir/real-key.out" \
+    || fail "the real converter dropped the credential key before the guard"
+  pass "the real YAML converter preserves values and the guard rejects a credential key"
+else
+  echo "SKIP: no interpreter with PyYAML on this host; the real-converter case did not run"
+fi
 
 # A supported provider that cannot supply PyYAML must fail closed, not skip.
 mkdir -p "$dir/no-yaml"
