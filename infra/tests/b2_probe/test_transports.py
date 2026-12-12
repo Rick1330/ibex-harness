@@ -1,0 +1,155 @@
+"""A credentialed HTTP client must not follow a redirect to another origin."""
+
+from __future__ import annotations
+
+import http.client
+import io
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+from support_env import b2_memory_client, b2_probe
+from support_http import RecordingServer, RedirectServer
+
+import b2_transports
+
+
+def _refusing_opener_factory(cookie_jar):
+    return urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(cookie_jar),
+        b2_transports.RedirectRefusingHandler(),
+    )
+
+
+class RedirectTests(unittest.TestCase):
+    """A credentialed client refuses every 3xx and never sends a second request."""
+
+    def _edge(self, base_url: str) -> b2_probe.EdgeTransport:
+        return b2_probe.EdgeTransport(
+            base_url,
+            None,
+            timeout_seconds=1.0,
+            opener_factory=_refusing_opener_factory,
+        )
+
+    def _memory_envelope(self, server: RedirectServer) -> dict:
+        with mock.patch.object(b2_memory_client, "MEMORY_BASE_URL", server.base_url):
+            return b2_memory_client.handle_request(
+                {
+                    "method": "GET",
+                    "path": "/v1/memories/hot",
+                    "headers": {"Authorization": "Bearer secret"},
+                }
+            )
+
+    def test_edge_refuses_a_same_origin_redirect_without_a_follow_up(self):
+        with RedirectServer() as server:
+            server.location = server.base_url + "/next"
+            with self.assertRaises(b2_probe.TransportError):
+                self._edge(server.base_url).call("GET", "/v1/chat/completions")
+            self.assertEqual(server.requests, 1)
+
+    def test_edge_refuses_a_cross_origin_redirect_without_a_follow_up(self):
+        # The target is a second loopback origin that would answer 200, not an
+        # unresolvable name: a client that followed the redirect would succeed
+        # (and re-send the bearer header), while a refusing client raises.
+        with RedirectServer() as origin, RecordingServer() as target:
+            origin.location = target.base_url + "/steal"
+            with self.assertRaises(b2_probe.TransportError):
+                self._edge(origin.base_url).call(
+                    "GET", "/v1/chat/completions", headers={"Authorization": "Bearer secret"}
+                )
+            self.assertEqual(origin.requests, 1)
+            self.assertEqual(target.requests, 0)
+
+    def test_memory_client_refuses_a_same_origin_redirect_without_a_follow_up(self):
+        with RedirectServer() as server:
+            server.location = server.base_url + "/v1/memories/next"
+            envelope = self._memory_envelope(server)
+            self.assertEqual(envelope["status"], 0)
+            self.assertEqual(envelope["error"]["kind"], "transport")
+            self.assertEqual(server.requests, 1)
+
+    def test_memory_client_refuses_a_cross_origin_redirect_without_a_follow_up(self):
+        # Same weakness the edge case had: an unresolvable target fails to
+        # resolve for a follower too. A live second origin makes the follow
+        # observable as a request (and a re-sent bearer header) at the target.
+        with RedirectServer() as origin, RecordingServer() as target:
+            origin.location = target.base_url + "/v1/memories/next"
+            envelope = self._memory_envelope(origin)
+            self.assertEqual(envelope["status"], 0)
+            self.assertEqual(envelope["error"]["kind"], "transport")
+            self.assertEqual(origin.requests, 1)
+            self.assertEqual(target.requests, 0)
+
+
+class _Body:
+    """A response body whose read fails the way a socket can."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+        self.headers = {"Content-Type": "application/json"}
+
+    def read(self, limit: int = -1) -> bytes:
+        raise self.error
+
+    def close(self) -> None:
+        return None
+
+
+class _Opener:
+    def __init__(self, result):
+        self.result = result
+
+    def open(self, request, timeout=None):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def _edge(result):
+    return b2_probe.EdgeTransport(
+        "https://edge.example",
+        None,
+        timeout_seconds=1.0,
+        opener_factory=lambda jar: _Opener(result),
+    )
+
+
+class TransportBodyTests(unittest.TestCase):
+    def test_body_timeout_is_a_sanitized_transport_error(self):
+        with self.assertRaises(b2_probe.TransportError) as caught:
+            _edge(_Body(TimeoutError("timed out after 1s"))).call("GET", "/x")
+        self.assertIn("TimeoutError", str(caught.exception))
+        self.assertNotIn("timed out after 1s", str(caught.exception))
+
+    def test_truncated_body_is_a_sanitized_transport_error(self):
+        with self.assertRaises(b2_probe.TransportError) as caught:
+            _edge(_Body(http.client.IncompleteRead(b"partial"))).call("GET", "/x")
+        self.assertIn("IncompleteRead", str(caught.exception))
+
+    def test_readable_http_error_body_survives_as_a_response(self):
+        error = urllib.error.HTTPError(
+            "https://edge.example/x",
+            403,
+            "Forbidden",
+            {"Content-Type": "application/json"},
+            io.BytesIO(b'{"detail": {"code": "ORG_MISMATCH"}}'),
+        )
+        response = _edge(error).call("GET", "/x")
+        self.assertEqual(response.status, 403)
+        self.assertEqual(response.json["detail"]["code"], "ORG_MISMATCH")
+
+    def test_http_error_body_read_failure_is_a_transport_error(self):
+        class _Error(urllib.error.HTTPError):
+            def read(self, limit: int = -1) -> bytes:
+                raise TimeoutError("late")
+
+        error = _Error("https://edge.example/x", 503, "Unavailable", {"Content-Type": "text/plain"}, io.BytesIO(b""))
+        with self.assertRaises(b2_probe.TransportError):
+            _edge(error).call("GET", "/x")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,6 +12,14 @@ TEST_ENV="$ROOT_DIR/infra/compose/test/.env.example"
 OBS_COMPOSE="$ROOT_DIR/infra/compose/observability/docker-compose.yml"
 OBS_ENV="$ROOT_DIR/infra/compose/observability/.env.example"
 V1_COMPOSE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
+# The Compose project is one explicit input: every v1 Compose command honours
+# COMPOSE_PROJECT_NAME, and the profile's own name is the compatible default.
+# The memory adapter resolves the container by this project and the memory
+# service label, so preparation, the native memory exec and the inventory all
+# bind to the same project. It never guesses a name or falls back to Docker or
+# to the default project.
+V1_DEFAULT_PROJECT="ibex-v1-single-node"
+V1_MEMORY_SERVICE="memory"
 # The supported profile uses its own operator-owned .env (0600) under
 # infra/compose/v1-single-node so development credentials cannot leak in.
 V1_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env"
@@ -733,6 +741,207 @@ v1_edge_port() {
 
 v1_edge_ca() {
   printf '%s\n' "$ROOT_DIR/infra/compose/v1-single-node/secrets/ca.crt"
+}
+
+# v1_memory_http runs the tracked C2B probe client inside the memory container.
+# It is memory-only by construction: there is no service or file argument, the
+# client's base URL is fixed to the memory loopback address, and the request
+# JSON (including any bearer header) travels on stdin. No credential appears in
+# argv, the container environment, or a log.
+#
+# The container is resolved with native podman, by the explicitly selected
+# project (COMPOSE_PROJECT_NAME) and the memory service label, and executed with
+# native `podman exec -i`. `compose exec` is deliberately not used: it can copy
+# service environment into the argv of the process it starts, which would expose
+# install credentials. The adapter fails closed when `podman ps` fails or when it
+# cannot resolve exactly one container in exactly that project and store, and it
+# never falls back to another engine, another project or the default project.
+#
+# The profile's internal network is pinned to one fixed name, so every
+# installation started from this compose file shares it: a second project's
+# container joined to that network can answer for `postgres` and `memory`, and an
+# exec here would then read or write another installation's data while this
+# command believed it addressed its own. Before any exec the adapter therefore
+# reads the resolved container's network and every container attached to it,
+# requires each to carry the selected project's
+# `com.docker.compose.project` label, and refuses when a foreign project is
+# attached or when that membership cannot be read.
+#
+# That check and the exec are two separate store operations, and Podman has no
+# lock that spans them. A container can join the network, or a label can change,
+# after the last read and before the exec, so the check narrows that window; it
+# does not close it, and this command does not claim atomicity it cannot
+# establish. Re-reading the membership immediately before the exec would move the
+# remaining gap rather than remove it, and add a second read whose own failure
+# must refuse. The operator therefore holds exclusive access to the install for
+# the duration of a run: no other project is created on or attached to that
+# network while the probe runs. engineering/DEPLOYMENT.md states the same window
+# and the same obligation.
+v1_memory_http() {
+  local client="$ROOT_DIR/infra/scripts/probes/b2_memory_client.py"
+  if [[ ! -f "$client" ]]; then
+    echo "missing $client" >&2
+    return 1
+  fi
+  # This adapter addresses the podman store directly, so a Docker selection is
+  # not a variation it can serve: `docker exec` would be a different engine and
+  # store, and the command would be addressing something other than the
+  # profile's memory container. Refuse, naming both the adapter's constraint and
+  # the runtime `runtime()` selected. `v1 engine` still reports the actual
+  # selection, because it is a read-only report rather than this exec.
+  local selected_runtime
+  selected_runtime="$(runtime)" || return $?
+  if [[ "$selected_runtime" == docker ]]; then
+    echo "the C2B memory adapter is Podman-only; IBEX_RUNTIME resolved the docker runtime, which this adapter cannot address; refusing to exec" >&2
+    return 1
+  fi
+  require_tool podman 'Podman is missing; the C2B memory adapter uses native podman exec.'
+  local -a engine
+  read -r -a engine <<<"$(podman_engine)"
+  local project="${COMPOSE_PROJECT_NAME:-$V1_DEFAULT_PROJECT}"
+  local err_file
+  if ! err_file="$(mktemp "${TMPDIR:-/tmp}/ibex-memory-http.XXXXXX" 2>/dev/null)"; then
+    echo "cannot resolve the $V1_MEMORY_SERVICE container: no temporary file for podman diagnostics; refusing to guess" >&2
+    return 1
+  fi
+  local ids rc=0
+  ids="$("${engine[@]}" ps \
+    --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.service=$V1_MEMORY_SERVICE" \
+    --format '{{.ID}}' 2>"$err_file")" || rc=$?
+  if (( rc != 0 )); then
+    # A real ps failure is an inspection failure even when it already wrote
+    # partial stdout, so the captured ids are never read on this path.
+    local detail
+    detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$err_file"
+    echo "cannot resolve the $V1_MEMORY_SERVICE container in project $project: podman ps failed (exit $rc)${detail:+: $detail}; refusing to guess" >&2
+    return 1
+  fi
+  rm -f "$err_file"
+  local -a id_list=()
+  local line
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || id_list+=("$line")
+  done <<<"$ids"
+  if (( ${#id_list[@]} != 1 )); then
+    echo "cannot resolve exactly one $V1_MEMORY_SERVICE container in project $project (found ${#id_list[@]}); refusing to guess" >&2
+    return 1
+  fi
+  # A shared network is not proof of a shared project. Read this container's
+  # network, list every container attached to it, and require each one to carry
+  # this project's `com.docker.compose.project` label. Membership that cannot be
+  # read is not proof of isolation, so an unreadable read refuses exactly like a
+  # foreign project does. The whole check is read-only and bounded: `podman
+  # inspect` and `podman ps`, a 512-byte diagnostic cap, and a container cap
+  # above which the network cannot be one installation.
+  if ! err_file="$(mktemp "${TMPDIR:-/tmp}/ibex-memory-http.XXXXXX" 2>/dev/null)"; then
+    echo "cannot read the network membership for project $project: no temporary file for podman diagnostics; refusing to guess" >&2
+    return 1
+  fi
+  local detail="" network="" members=""
+  local net_rc=0 ps_rc=0
+  network="$("${engine[@]}" inspect \
+    --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' \
+    "${id_list[0]}" 2>"$err_file")" || net_rc=$?
+  if (( net_rc != 0 )); then
+    detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$err_file"
+    echo "cannot read the network of the $V1_MEMORY_SERVICE container ${id_list[0]} in project $project: podman inspect failed (exit $net_rc)${detail:+: $detail}; refusing to guess" >&2
+    return 1
+  fi
+  local -a network_list=()
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || network_list+=("$line")
+  done <<<"$network"
+  if (( ${#network_list[@]} != 1 )); then
+    rm -f "$err_file"
+    echo "cannot resolve exactly one network for the $V1_MEMORY_SERVICE container ${id_list[0]} in project $project (found ${#network_list[@]}); refusing to guess" >&2
+    return 1
+  fi
+  local network_name="${network_list[0]}"
+  # A container's network name is not proof the network still exists, and an
+  # absent network is authoritative evidence that nothing can be attached to
+  # it: the membership read has nothing to prove, so the exec proceeds without
+  # it. Only the store's own not-found diagnostic counts as absence. Any other
+  # failure is an inspection failure, and skipping the isolation proof on it
+  # would silently disable the check that protects a shared network.
+  local absent_net=0 net_state_rc=0
+  "${engine[@]}" network inspect "$network_name" >/dev/null 2>"$err_file" || net_state_rc=$?
+  if (( net_state_rc != 0 )); then
+    detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$err_file"
+    if grep -qiE '(no such network|network .* not found|network .* does not exist)' <<<"$detail"; then
+      absent_net=1
+    else
+      echo "cannot inspect network $network_name for project $project: podman network inspect failed (exit $net_state_rc)${detail:+: $detail}; refusing to exec" >&2
+      return 1
+    fi
+  fi
+  if (( absent_net == 0 )); then
+    members="$("${engine[@]}" ps -a \
+      --filter "network=$network_name" \
+      --format '{{.ID}}' 2>"$err_file")" || ps_rc=$?
+    if (( ps_rc != 0 )); then
+      detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+      rm -f "$err_file"
+      echo "cannot list the containers attached to network $network_name for project $project: podman ps failed (exit $ps_rc)${detail:+: $detail}; refusing to guess" >&2
+      return 1
+    fi
+    local -a members_list=()
+    while IFS= read -r line; do
+      [[ -z "$line" ]] || members_list+=("$line")
+    done <<<"$members"
+    if (( ${#members_list[@]} == 0 )); then
+      rm -f "$err_file"
+      echo "no container is listed on network $network_name, so the membership of the $V1_MEMORY_SERVICE container ${id_list[0]} could not be read: refusing to exec in project $project" >&2
+      return 1
+    fi
+    if (( ${#members_list[@]} > 256 )); then
+      rm -f "$err_file"
+      echo "network $network_name carries ${#members_list[@]} containers, more than one installation; refusing to inspect it for project $project" >&2
+      return 1
+    fi
+    if ! printf '%s\n' "${members_list[@]}" | grep -qxF "${id_list[0]}"; then
+      rm -f "$err_file"
+      echo "the $V1_MEMORY_SERVICE container ${id_list[0]} is not listed on network $network_name: refusing to exec in project $project" >&2
+      return 1
+    fi
+    local cid="" label="" foreign="" label_rc=0
+    for cid in "${members_list[@]}"; do
+      label_rc=0
+      label="$("${engine[@]}" inspect \
+        --format '{{index .Config.Labels "com.docker.compose.project"}}' \
+        "$cid" 2>"$err_file")" || label_rc=$?
+      if (( label_rc != 0 )); then
+        detail="$(head -c 512 "$err_file" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+        rm -f "$err_file"
+        echo "cannot read the project label of container $cid on network $network_name: podman inspect failed (exit $label_rc)${detail:+: $detail}; refusing to guess" >&2
+        return 1
+      fi
+      if [[ -z "$label" ]]; then
+        rm -f "$err_file"
+        echo "container $cid on network $network_name carries no com.docker.compose.project label, so its project is unknown: refusing to exec in project $project" >&2
+        return 1
+      fi
+      if [[ "$label" != "$project" ]]; then
+        case " $foreign " in
+          *" $label "*) ;;
+          *) foreign="${foreign:+$foreign, }$label" ;;
+        esac
+      fi
+    done
+    rm -f "$err_file"
+    if [[ -n "$foreign" ]]; then
+      echo "network $network_name is shared with project(s) $foreign; refusing to exec in project $project" >&2
+      return 1
+    fi
+  fi
+  # `python`, not `python3`: the memory image's own healthcheck proves that name
+  # resolves, and the script is version-agnostic standard library. The fixed
+  # client travels with -c; the request, including its bearer header, arrives on
+  # stdin. No `--env`/`-e` flag is ever passed.
+  "${engine[@]}" exec -i "${id_list[0]}" python -c "$(cat "$client")"
 }
 
 # v1_smoke_http is the one curl call the assertion uses. Keeping it separate
@@ -1656,17 +1865,29 @@ EOF
   printf '%s\n' "$conf"
 }
 
-# v1_container_cli prints the engine invocation the platform scripts can exec.
-# IBEX_CONTAINER_CLI wins when set; otherwise the selected engine is returned as
-# given, including the multi-word `sudo -n podman` a rootful store needs. The
-# platform scripts split the value into an argv array, so a multi-word engine is
-# passed through consistently instead of being rejected here (that rejection made
-# a rootful profile unable to arm archiving at all).
+# v1_container_cli prints the engine invocation that owns the profile's
+# containers, for the platform scripts and for `dev-tool.sh v1 engine`.
+#
+# It is resolved through the same path Compose uses: runtime() selects the
+# front-end and podman_engine() owns the podman store, including the multi-word
+# `sudo -n podman` a rootful install needs. The memory adapter's native exec
+# resolves its engine the same way, so a documented preflight that reads the
+# store with this value reads the store the profile runs in. A caller that runs
+# plain `podman inspect`/`podman ps` under a rootful install reads the rootless
+# store instead.
+#
+# IBEX_CONTAINER_CLI is deliberately not consulted here. It is a test-only
+# override read by the platform scripts themselves (pgbackrest-backup.sh,
+# pgbackrest-restore.sh) when they are invoked directly; it is not a
+# profile-engine selector. Honouring it here would let
+# `IBEX_CONTAINER_CLI='podman --remote'` make the preflight inspect one store
+# while Compose and the memory adapter used another, and the same-store
+# guarantee in engineering/DEPLOYMENT.md would be false.
+#
+# The platform scripts split the value into an argv array, so a multi-word
+# engine is passed through consistently instead of being rejected here (that
+# rejection made a rootful profile unable to arm archiving at all).
 v1_container_cli() {
-  if [[ -n "${IBEX_CONTAINER_CLI:-}" ]]; then
-    printf '%s\n' "$IBEX_CONTAINER_CLI"
-    return 0
-  fi
   case "$(runtime)" in
     docker)
       printf 'docker\n'
@@ -2072,6 +2293,7 @@ case "${1:-help}" in
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
       '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR)' \
       '  v1 bootstrap-bind-source  Print only the bind source Compose renders for the bootstrap mount' \
+      '  v1 memory-http         Run the tracked C2B probe memory client inside the memory container (stdin JSON in, stdout JSON out)' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
       '  db-migrate/down/version/seed  Manage Postgres migrations' \
       '  clickhouse-migrate/down/version  Manage ClickHouse migrations' \
@@ -2165,8 +2387,13 @@ case "${1:-help}" in
       url) v1_url ;;
       secrets) bash "$ROOT_DIR/infra/scripts/gen-v1-secrets.sh" ;;
       bootstrap-pat) v1_bootstrap_pat ;;
+      memory-http) v1_memory_http ;;
       bootstrap-dir) v1_bootstrap_dir_plan ;;
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
+      # The store the profile runs in, resolved through the same path Compose
+      # and the memory adapter use. IBEX_CONTAINER_CLI is a test-only override
+      # for the platform scripts and does not select the profile engine here.
+      engine) v1_container_cli ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
       logs) compose_with_mode v1 logs -f "$@" ;;
@@ -2177,7 +2404,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|engine|memory-http|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac

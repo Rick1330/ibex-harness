@@ -428,6 +428,321 @@ first start, and alert on it increasing *after* the profile reports up.
 claim a measured RPO/RTO SLO, an off-site replica, or that the drill has run in a hosted environment; the drill evidence
 is local and must be repeated per install.
 
+#### Two-tenant C2B observation on a disposable install
+
+`infra/scripts/probes/b2_probe.py` is a standard-library observer for a prepared `v1-single-node` profile. It has no
+lifecycle capability: it does not build, start, stop, restart, tear down, back up, reconcile credentials, infer
+ownership, recover a service, or arbitrate a launcher, and there is no code path for one. Preparation and teardown are
+the operator's. The probe also **mutates** the install (it writes memories and chat runs for both tenants), so it must
+run only against a disposable install with disposable volumes: never a shared, developer, staging, or production
+profile, and never an install whose volumes will be reused. One run per install.
+
+**Run against a separate checkout, never the canonical checkout.** Create a dedicated clone or Git worktree and run
+every command below from it. The profile resolves its `.env`, its file secrets, its `bootstrap/` directory and its
+compose file relative to the checkout, so the checkout is what keeps the run away from the canonical install. Give the
+run a unique fixed `COMPOSE_PROJECT_NAME`; the profile's volume names are project-relative, so a unique project name
+keeps the volumes disjoint. The same exported `COMPOSE_PROJECT_NAME` is the one explicit project input the probe's
+memory adapter reads: it resolves the memory container by that project and the `memory` service through native
+`podman`, refuses when `podman ps` fails or when it does not find exactly one container, and never falls back to Docker,
+another project or the default project. The internal network is **not** project-relative — it is pinned to
+`ibex-v1-single-node-internal` — so a run inside a dedicated checkout still must refuse to start if that network already
+exists, and the adapter reads that network's membership immediately before every exec: it lists every container attached
+to it and refuses when any of them carries another project's `com.docker.compose.project` label, and it refuses when the
+network, the membership or a label cannot be read, because an unreadable membership is not proof of isolation. The
+membership read and the exec are two separate store operations and Podman holds no lock across them, so that check
+narrows the window rather than closing it: a container that joins the network, or changes its label, after the last read
+and before the exec is not seen. No command here can close that window, and none claims to. The operator provides the
+guarantee by holding **exclusive access to the install for the whole run**: no other project is created on, or attached
+to, that network while the probe runs. The procedure below repeats the membership check immediately before the start,
+which narrows the earlier window the same way. Everything the run writes is recorded and removed with the checkout.
+
+The probe takes one JSON file on argv:
+
+- `edge_origin` — the profile edge origin, e.g. `https://localhost:443` (printed by `make v1-up`)
+- `ca_file` — `<checkout>/infra/compose/v1-single-node/secrets/ca.crt`
+- `orgs.a`, `orgs.b` — each `{ "pat_file", "org_id", "agent_id" }`; the PAT is read only from the file
+- `inventory_file` — optional declared image inventory; only its file digest and item count are recorded (`declared`,
+  not observed), never a value from its contents
+- `timeout_seconds`, `poll_seconds` — optional request timeout and trace-poll deadline
+
+Credentials are read only from the PAT files. They are never taken from argv, the environment, or a log, and the
+evidence is scrubbed of tokens, cookies, keys, DSNs, and memory content. Before observing any leg the probe verifies
+each credential's organization and agent identity through authenticated reads.
+
+The whole procedure, from the designated checkout. It refuses to proceed if the project, its volumes, the shared
+network, or any credential path already exists, rather than assuming ownership of an existing install. Every store read
+in the preflight goes through the engine `dev-tool` resolves (`v1 engine`), never through plain `podman`, so the
+preflight inspects the same store the profile runs in: under a rootful install a plain `podman` would read the rootless
+store and clear an installation it never looked at. `v1 engine` resolves that store through the same path Compose and
+the memory adapter use, and it ignores `IBEX_CONTAINER_CLI`: that variable is a test-only override the platform scripts
+read when invoked directly, so an export cannot make the preflight inspect a store the profile never runs in.
+
+The block between the `c2b-preflight:start` and `c2b-preflight:end` comments below is not documentation prose: a test
+extracts exactly those lines and executes them with a stub engine, so a change that makes the preflight fail open turns
+`infra/scripts/test-c2b-preflight.sh` red. Keep the markers where they are.
+
+```bash
+# c2b-preflight:start (extracted verbatim by infra/scripts/test-c2b-preflight.sh)
+set -euo pipefail
+
+# 1. Designate the separate checkout and the run's identities. Both must be set
+#    explicitly; nothing below falls back to the canonical checkout or the
+#    default project name. The checkout must live under $HOME (or under
+#    $XDG_STATE_HOME / $TMPDIR with that variable exported) because the supported
+#    bootstrap-directory override is validated to lie inside one of those roots.
+CHECKOUT="${CHECKOUT:?set CHECKOUT to a dedicated clone or worktree under \$HOME}"
+PROJECT="${PROJECT:?set PROJECT to a unique fixed project name, e.g. c2b-$(date -u +%Y%m%dT%H%M%SZ)}"
+BOOTSTRAP="$CHECKOUT/.c2b-bootstrap"
+STATE="$CHECKOUT/.c2b-state"
+COMPOSE_FILE="$CHECKOUT/infra/compose/v1-single-node/compose.yml"
+ENV_FILE="$CHECKOUT/infra/compose/v1-single-node/.env"
+CA="$CHECKOUT/infra/compose/v1-single-node/secrets/ca.crt"
+SHARED_NETWORK="ibex-v1-single-node-internal"
+[[ "$PWD" == "$CHECKOUT" ]] || { echo "run this from the designated checkout: $CHECKOUT" >&2; exit 1; }
+
+# Resolve the engine that owns the containers once, through the same path Compose
+# and the memory adapter use: dev-tool selects the runtime (IBEX_RUNTIME) and the
+# podman store (IBEX_PODMAN_SUDO and a rootful install). It deliberately ignores
+# IBEX_CONTAINER_CLI, a test-only override the platform scripts read, so that
+# export cannot point this preflight at a store the profile never runs in.
+# Every store read in the preflight below must use this value — plainly
+# invoking `podman` would inspect the rootless store while a rootful profile runs
+# in the rootful one, so the preflight would clear an install it never looked at.
+# The value is one word (`podman`, `docker`) or several (`sudo -n podman`), so use
+# it unquoted (the shell splits it) or as an array, and never quote it.
+# IBEX_RUNTIME=podman pins this run to the same runtime dev-tool resolved, so
+# preparation and every later Compose command stay on Podman and never switch to
+# Docker.
+export IBEX_RUNTIME=podman
+# For a rootful store, export IBEX_PODMAN_SUDO=1 before this line, and for every
+# later command in the procedure: it is the store choice the memory adapter reads,
+# and this resolution then answers `sudo -n podman`. The preflight and the
+# re-check below read the store through it; the `podman compose` invocations in
+# the later steps must be run in that same store too.
+ENGINE="$(bash infra/scripts/dev-tool.sh v1 engine)"
+
+# Record the inputs before any mutation. STATE is a private directory inside the
+# checkout; creating it does not touch the install.
+install -d -m 700 "$STATE"
+umask 077
+cat > "$STATE/inputs.json" <<JSON
+{
+  "checkout": "$CHECKOUT",
+  "project": "$PROJECT",
+  "bootstrap_dir": "$BOOTSTRAP",
+  "compose_file": "$COMPOSE_FILE",
+  "env_file": "$ENV_FILE",
+  "source_commit": "$(git -C "$CHECKOUT" rev-parse HEAD)",
+  "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+JSON
+
+# Refuse to infer ownership of anything that already exists. This covers the
+# project's containers, its project-relative volumes, the pinned shared network,
+# the private bootstrap directory, and this checkout's own credentials.
+if [[ -n "$($ENGINE ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+  echo "project $PROJECT already has containers; refusing" >&2; exit 1
+fi
+if [[ -n "$($ENGINE volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+  echo "project $PROJECT already has volumes; refusing" >&2; exit 1
+fi
+# Capture the exit status and the diagnostic, so a permission, daemon or
+# transport error is not mistaken for an absent network: only the store's own
+# not-found answer proves absence. Any other failure stops here, before the
+# start.
+net_state_rc=0 net_detail=""
+net_detail="$($ENGINE network inspect "$SHARED_NETWORK" 2>&1 >/dev/null)" || net_state_rc=$?
+if (( net_state_rc == 0 )); then
+  echo "the shared network $SHARED_NETWORK already exists; refusing (it is not project-scoped)" >&2; exit 1
+fi
+if ! grep -qiE '(no such network|network .* not found|network .* does not exist)' <<<"$net_detail"; then
+  detail="$(head -c 512 <<<"$net_detail" | tr '\n' ' ' | tr -s ' ')"
+  echo "cannot inspect the shared network $SHARED_NETWORK: the inspect failed (exit $net_state_rc)${detail:+: $detail}; refusing to start" >&2; exit 1
+fi
+for path in "$BOOTSTRAP" "$ENV_FILE"; do
+  [[ -e "$path" ]] && { echo "$path already exists; refusing" >&2; exit 1; }
+done
+for dir in "$CHECKOUT/infra/compose/v1-single-node/secrets" "$CHECKOUT/infra/compose/v1-single-node/certs"; do
+  if [[ -d "$dir" && -n "$(ls -A "$dir" 2>/dev/null)" ]]; then
+    echo "$dir already holds credentials; refusing to reuse or delete them" >&2; exit 1
+  fi
+done
+
+# Every command — Compose, the probe's native memory exec and the inventory —
+# names this one explicit project and this checkout through these exports. The
+# preflight above and the re-check below read the store through the engine
+# resolved in step 1, so both inspect the same store as the profile.
+export COMPOSE_PROJECT_NAME="$PROJECT"
+export IBEX_V1_BOOTSTRAP_DIR="$BOOTSTRAP"
+
+# 2. Generate the checkout's own secrets and start the disposable profile with
+#    its private bootstrap directory. `v1-up` builds, starts, and waits for
+#    health, then prints the edge URL.
+make v1-secrets
+
+#    Re-check network ownership immediately before the start, in the same store
+#    ($ENGINE) as the profile. The preflight above ran once, and the pinned
+#    network is shared, so anything created in between can attach to it first.
+#    Refuse when the network exists and carries a container whose
+#    `com.docker.compose.project` label is not $PROJECT, and refuse when the
+#    membership or one of its labels cannot be read: an unreadable membership is
+#    not proof of isolation. When the network does not exist yet nothing is
+#    attached to it and Compose creates it for this project. This check narrows
+#    the window between the preflight and the start; it is a read, not a lock.
+# Capture the exit status and the diagnostic here too. Only the store's own
+# not-found answer proves the network is absent; any other failure is refused
+# before the start, never treated as an empty membership.
+net_state_rc=0 net_detail=""
+net_detail="$($ENGINE network inspect "$SHARED_NETWORK" 2>&1 >/dev/null)" || net_state_rc=$?
+if (( net_state_rc != 0 )) && ! grep -qiE '(no such network|network .* not found|network .* does not exist)' <<<"$net_detail"; then
+  detail="$(head -c 512 <<<"$net_detail" | tr '\n' ' ' | tr -s ' ')"
+  echo "cannot inspect the shared network $SHARED_NETWORK before the start: the inspect failed (exit $net_state_rc)${detail:+: $detail}; refusing to start" >&2; exit 1
+fi
+if (( net_state_rc == 0 )); then
+  members="$($ENGINE ps -a --filter "network=$SHARED_NETWORK" --format '{{.ID}}')" \
+    || { echo "cannot list the containers attached to $SHARED_NETWORK; refusing to start" >&2; exit 1; }
+  foreign=""
+  while IFS= read -r cid; do
+    [[ -n "$cid" ]] || continue
+    label="$($ENGINE inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" \
+      || { echo "cannot read the project label of container $cid on $SHARED_NETWORK; refusing to start" >&2; exit 1; }
+    [[ -n "$label" ]] \
+      || { echo "container $cid on $SHARED_NETWORK carries no com.docker.compose.project label; refusing to start" >&2; exit 1; }
+    if [[ "$label" != "$PROJECT" ]]; then
+      case " $foreign " in
+        *" $label "*) ;;
+        *) foreign="${foreign:+$foreign, }$label" ;;
+      esac
+    fi
+  done <<<"$members"
+  if [[ -n "$foreign" ]]; then
+    echo "network $SHARED_NETWORK is shared with project(s) $foreign; refusing to start project $PROJECT" >&2
+    exit 1
+  fi
+fi
+make v1-up
+# c2b-preflight:end (everything above this line is what the test executes)
+
+# 3. Capture org A's credential and identity. `v1-bootstrap-pat` reads only the
+#    private bootstrap directory; redirect it straight into a 0600 file so the
+#    PAT never lands on a terminal, then delete that one-time file. It is this
+#    checkout's private credential, not a canonical or shared one.
+make v1-bootstrap-pat > "$STATE/a.pat"
+chmod 600 "$STATE/a.pat"
+rm -f "$BOOTSTRAP/bootstrap.pat"
+#    The bootstrap one-shot printed org A's Organization and Agent UUIDs. Read
+#    them from its logs; they are ids, not credentials. The project is named
+#    explicitly so this never inspects another project.
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  logs --no-log-prefix bootstrap
+
+# 4. Bootstrap a second tenant into a private PAT directory inside this checkout.
+#    Run the same one-shot with the second-org guard asserted and a private PAT
+#    directory, so org A's credential is not touched. IBEX_MEMORY_API_TOKEN is
+#    cleared for this run on purpose: the installation has one memory service
+#    token, already bound to org A, and the bootstrap refuses to bind one prefix
+#    to a second organization. Org B needs no memory credential for this probe.
+install -d -m 700 "$STATE/org-b-bootstrap"
+IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
+  podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  run --rm --no-deps \
+    -e IBEX_MEMORY_API_TOKEN= \
+    -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
+    -e IBEX_BOOTSTRAP_ORG_SLUG=c2b-probe-b \
+    -e IBEX_BOOTSTRAP_ORG_NAME="C2B Probe B" \
+    -e IBEX_BOOTSTRAP_USER_EMAIL=c2b-probe-b@example.invalid \
+    -e IBEX_BOOTSTRAP_USER_NAME="C2B Probe B Owner" \
+    -e IBEX_BOOTSTRAP_AGENT_NAME="C2B Probe B Agent" \
+    -e IBEX_BOOTSTRAP_AGENT_SLUG=c2b-probe-b-agent \
+    -e IBEX_BOOTSTRAP_PAT_NAME="C2B Probe B PAT" \
+    bootstrap
+#    This prints org B's Organization and Agent UUIDs and writes its PAT to
+#    $STATE/org-b-bootstrap/bootstrap.pat. Every command in this procedure uses
+#    `podman`/`podman compose`; there is no Docker fallback.
+#
+#    A rootful Podman store writes that file as root, so the copy below fails
+#    with EACCES; run it as
+#      sudo install -m 600 -o "$(id -u)" -g "$(id -g)" \
+#        "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
+#    in that case. A rootless runtime writes the file as the operator.
+install -m 600 "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
+
+# 5. Record the OBSERVED running per-service image ids and the source/build
+#    record. This is required and is distinct from the declared inventory the
+#    probe accepts: it is what the runtime is actually serving now.
+git -C "$CHECKOUT" rev-parse HEAD > "$STATE/source-head.txt"
+git -C "$CHECKOUT" status --porcelain > "$STATE/source-status.txt"
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  ps --format json > "$STATE/running-services.json"
+: > "$STATE/running-image-ids.tsv"
+while IFS= read -r container; do
+  podman inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
+    >> "$STATE/running-image-ids.tsv"
+done < <(podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)
+cat "$STATE/source-head.txt" "$STATE/source-status.txt" \
+  "$STATE/running-services.json" "$STATE/running-image-ids.tsv"
+
+# 6. Declare an inventory file too if a manifest should accompany the evidence.
+#    The evidence records only this file's digest and item count, never a value
+#    from its contents: the observed runtime image ids above are the record of
+#    what is actually running, and they stay in $STATE, not in the evidence.
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+  images --format json > "$STATE/images.json"
+
+# 7. Write the input file 0600. Substitute the four UUIDs noted above and the
+#    edge origin printed by `make v1-up`.
+umask 077
+cat > "$STATE/input.json" <<JSON
+{
+  "edge_origin": "https://localhost:443",
+  "ca_file": "$CA",
+  "orgs": {
+    "a": {"pat_file": "$STATE/a.pat", "org_id": "<org A id>", "agent_id": "<agent A id>"},
+    "b": {"pat_file": "$STATE/b.pat", "org_id": "<org B id>", "agent_id": "<agent B id>"}
+  },
+  "inventory_file": "$STATE/images.json"
+}
+JSON
+
+# 8. Observe. Run the probe from the designated checkout so its fixed
+#    `dev-tool.sh v1 memory-http` adapter resolves the memory container by the
+#    exported COMPOSE_PROJECT_NAME and the `memory` service through native
+#    `podman`, never by Docker or the default project. The probe verifies both
+#    credentials before any leg, then runs the write, search, chat, console,
+#    skip, and auth legs. Exit 0 means all six passed; 1 means partial or
+#    aborted (read the evidence); 2 is an input error.
+python3 infra/scripts/probes/b2_probe.py "$STATE/input.json"
+```
+
+Evidence is written under the **designated checkout's** `engineering/evidence/c2b/<UTC>-<short-sha>-<run-id>/` as
+`run.json` and `run.md`, alongside `$STATE/inputs.json`, `source-head.txt`, `source-status.txt`,
+`running-services.json` and `running-image-ids.tsv`. The run id is part of the directory name because it is unique
+per run, so two runs that start in the same second cannot collide and overwrite each other's evidence; the
+directory is created with `exist_ok=False` and both files with `O_EXCL` as a second guard. It records observed
+values only: statuses, booleans, counts, ids, ranks, and digests. A
+`complete` run is observation evidence for one disposable install, not a hosted, measured-SLO, or release-acceptance
+claim. Copy the evidence directory into the canonical repository under the same path before you remove the checkout;
+the checkout's uncommitted state is otherwise lost with it.
+
+Teardown is explicit; the probe never stops anything. Stop and **delete only the designated project**, then remove the
+designated checkout. Never run this against a project, volume, network, or credential path you did not create for this
+run:
+
+```bash
+podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v
+rm -rf "$STATE" "$BOOTSTRAP"
+```
+
+The preflight above refused to start if the shared network already existed, and the membership check immediately before
+the start refused if it had appeared with another project attached, so Compose created the network for this project and
+the project-scoped `down -v` removes it with the containers and volumes. Those checks are ordinary store reads, not
+locks: they reduce, and do not eliminate, the chance that another project attaches to the network between the last check
+and the start or the exec. The run depends on the operator's exclusive access to the install, as stated above. Then
+remove the designated checkout with the same tool that created it — delete the dedicated clone's directory, or
+`git worktree remove "$CHECKOUT"`.
+
+Do not reuse the install or its volumes for another run or for any other purpose.
+
 ---
 
 ## 4) Source Control → Artifact → Deployment Flow (High-Level)
