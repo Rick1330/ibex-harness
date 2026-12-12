@@ -16,11 +16,11 @@ _MIN_HMAC_SECRET_BYTES = 32
 def secret_or_none(value: SecretStr | None) -> str | None:
     """Return an optional secret field's plaintext, or None when unset.
 
-    A `SecretStr` is an object, so `if not settings.jwt_hmac_secret` is always
-    false once the field is set, even when the environment supplied an empty
-    string. Every call site that used to test the `str | None` for truthiness
-    goes through this function instead, which keeps the "unset or empty means
-    unconfigured" behaviour the pre-`SecretStr` code had.
+    `SecretStr` implements `__len__`, so an empty secret is falsy while a
+    whitespace-only one is truthy. That matches the pre-`SecretStr` `str` field,
+    where "" meant unconfigured. This helper unwraps the plaintext and maps an
+    empty value to None so "unset or empty means unconfigured" is explicit at
+    every call site instead of depending on object truthiness.
     """
     if value is None:
         return None
