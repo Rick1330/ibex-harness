@@ -44,8 +44,9 @@ def test_me_non_development_without_public_keys_fails_degraded() -> None:
         jwt_public_keys_pem=None,
         dashboard_session_cookie_name="ibex_session",
     )
+    request = _require_me_request(settings, "/v1/operator/session/me")
     with pytest.raises(ApiError) as exc:
-        require_session_me(_require_me_request(settings, "/v1/operator/session/me"))
+        require_session_me(request)
     assert exc.value.code == "SERVICE_DEGRADED"
     assert exc.value.detail == "set DASHBOARD_JWT_PUBLIC_KEYS_PEM"
 
@@ -58,8 +59,9 @@ def test_require_me_verify_material_dev_missing_both_secrets() -> None:
         jwt_public_keys_pem=None,
         dashboard_session_cookie_name="ibex_session",
     )
+    request = _require_me_request(settings)
     with pytest.raises(ApiError) as exc:
-        require_session_me(_require_me_request(settings))
+        require_session_me(request)
     assert exc.value.code == "SERVICE_DEGRADED"
     assert "JWT_HMAC_SECRET" in (exc.value.detail or "")
 
