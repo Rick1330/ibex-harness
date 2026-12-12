@@ -326,8 +326,16 @@ def test_staging_binds_externally_with_its_dependencies() -> None:
 
 
 def test_staging_external_bind_still_requires_its_dependencies() -> None:
+    # Pin the dependency empty: the check reads redis_url, so an ambient
+    # IBEX_MCP_REDIS_URL in the environment (as CI exports) would satisfy it and
+    # the test would pass for the wrong reason.
     with pytest.raises(ValueError, match="IBEX_MCP_REDIS_URL"):
-        Settings(env="staging", host="0.0.0.0", auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem")
+        Settings(
+            env="staging",
+            host="0.0.0.0",
+            redis_url="",
+            auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+        )
 
 
 def test_stdio_ignores_the_http_bind_host() -> None:
