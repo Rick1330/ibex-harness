@@ -205,6 +205,30 @@ jobs:
             --no-cache-dir --only-binary :all: --require-hashes \
             -r .github/requirements/jsonschema.txt
 
+      # The v1 credential and Redis rotation guards were reachable only through
+      # `make repo-guards`, which this job does not call: it enumerates its steps
+      # by hand, so a broken guard stayed green. They need the Compose CLI (no
+      # daemon) and, for the YAML provider path, PyYAML. That parser is a
+      # test-only, hash-locked dependency in its own venv; the interpreter it
+      # installs is the one the guard converts with, and IBEX_TEST_REQUIRE_YAML
+      # turns a missing parser into a failure instead of a skip. Job and check
+      # names are unchanged.
+      - name: Provision hash-locked PyYAML for the v1 guard tests
+        run: |
+          set -euo pipefail
+          python -m venv .cache/ci-pyyaml
+          .cache/ci-pyyaml/bin/python -m pip install --disable-pip-version-check \
+            --no-cache-dir --only-binary :all: --require-hashes \
+            -r .github/requirements/pyyaml.txt
+
+      - name: v1 credential and Redis rotation guards
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.cache/ci-pyyaml/bin:$PATH"
+          export IBEX_TEST_REQUIRE_YAML=1
+          bash infra/scripts/test-v1-backup-credentials.sh
+          bash infra/scripts/test-v1-redis-rotation.sh
+
       - name: Reproducibility check on published benchmark artifacts
         run: .cache/ci-jsonschema/bin/python benchmarks/scripts/check_reproducibility.py
 

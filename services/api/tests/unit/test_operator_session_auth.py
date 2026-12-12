@@ -49,6 +49,8 @@ def _settings(**overrides: object) -> Settings:
         # model_construct skips validation, so the fixture supplies the field's
         # declared type: a plain str would reach secret_or_none un-wrapped.
         "jwt_hmac_secret": SecretStr("h" * 32),
+        "auth_lifecycle_token": SecretStr("test-auth-lifecycle-token"),
+        "auth_issue_token": SecretStr("test-auth-issue-token"),
         "jwt_public_keys_pem": None,
         "jwt_issuer": "ibex-harness",
         "jwt_audience": "ibex-dashboard",
@@ -85,7 +87,7 @@ def test_authservice_operator_session_rejects_incomplete_verified_claims() -> No
     )
     pending = require_operator_session(_request(settings))
     patched = patch("app.operator_session_auth.validate_operator_session", return_value=incomplete)
-    patched.start()
+    validate = patched.start()
     try:
         with pytest.raises(ApiError) as exc:
             asyncio.run(pending)
@@ -93,6 +95,9 @@ def test_authservice_operator_session_rejects_incomplete_verified_claims() -> No
         patched.stop()
     assert exc.value.code == INVALID_TOKEN
     assert exc.value.message == "incomplete session claims"
+    rpc = validate.await_args.args[0]
+    assert isinstance(rpc.lifecycle_token, str)
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
 
 
 def test_local_operator_session_binds_verified_identity_to_request_state() -> None:
@@ -162,10 +167,11 @@ def test_local_operator_session_rejects_token_verification_error() -> None:
         "app.operator_session_auth.verify_token_opts",
         side_effect=SessionStubError("expired"),
     )
+    settings = _settings()
     patched.start()
     try:
         with pytest.raises(ApiError, match="expired"):
-            _verified_local_session("token", _settings())
+            _verified_local_session("token", settings)
     finally:
         patched.stop()
 
@@ -173,10 +179,11 @@ def test_local_operator_session_rejects_token_verification_error() -> None:
 def test_local_operator_session_rejects_missing_org_claim() -> None:
     claims = SimpleNamespace(org_id=None, permissions=0, session_id="sid", sub="user")
     patched = patch("app.operator_session_auth.verify_token_opts", return_value=claims)
+    settings = _settings()
     patched.start()
     try:
         with pytest.raises(ApiError, match="missing org context"):
-            _verified_local_session("token", _settings())
+            _verified_local_session("token", settings)
     finally:
         patched.stop()
 

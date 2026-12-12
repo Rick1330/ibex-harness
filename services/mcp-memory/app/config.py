@@ -177,6 +177,7 @@ class Settings(BaseSettings):
     def _check_discovery_urls(self) -> Settings:
         """Production must advertise non-loopback HTTPS discovery URLs."""
         self._check_protected_dependencies()
+        self._reject_development_on_external_bind()
         if self.env != "production":
             return self
         self._require_public_https("IBEX_MCP_RESOURCE_URL", self.resource_url)
@@ -199,6 +200,26 @@ class Settings(BaseSettings):
             raise ValueError(f"{name} must use https in production")
         if not host or _is_loopback_host(host):
             raise ValueError(f"{name} must not use a loopback host in production")
+
+    def _reject_development_on_external_bind(self) -> None:
+        """Refuse a development posture on a bind another host can reach (S11).
+
+        The default IBEX_ENV keeps local runs and the unit suite working, but the
+        HTTP bind is the one setting that decides whether the relaxed controls
+        are reachable from off-host: test hosts, loopback discovery URLs and an
+        unverified AuthService channel. Loopback stays allowed in development;
+        anything else must name a protected profile.
+        """
+        if self.transport != TRANSPORT_HTTP or self.env != "development":
+            return
+        if _is_loopback_host(self.host):
+            return
+        raise ValueError(
+            f"IBEX_MCP_HOST={self.host!r} is reachable beyond loopback, so "
+            "streamable HTTP cannot run with IBEX_ENV=development; set "
+            "IBEX_ENV=staging or production (with IBEX_MCP_REDIS_URL and "
+            "IBEX_AUTH_GRPC_CA_FILE), or bind 127.0.0.1, ::1 or localhost"
+        )
 
     def validate_transport_policy(self) -> None:
         """Refuse stdio unless explicitly enabled and not production."""
