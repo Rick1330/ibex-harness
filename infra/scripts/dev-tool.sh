@@ -59,6 +59,25 @@ require_tool() {
   command -v "$tool" >/dev/null 2>&1 || { echo "$message" >&2; exit 1; }
 }
 
+# v1_yaml_python prints the interpreter the v1 credential guard must use: the
+# PATH python3 when it has PyYAML, otherwise a venv provisioned from the same
+# hash-locked requirement file CI installs. That keeps `make repo-guards` usable
+# on a host without PyYAML while the real converter cases stay mandatory.
+v1_yaml_python() {
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    command -v python3
+    return 0
+  fi
+  local venv="$ROOT_DIR/.cache/v1-pyyaml"
+  if [[ ! -x "$venv/bin/python" ]] || ! "$venv/bin/python" -c 'import yaml' >/dev/null 2>&1; then
+    python3 -m venv "$venv" >/dev/null 2>&1 || return 1
+    "$venv/bin/python" -m pip install --quiet --disable-pip-version-check \
+      --no-cache-dir --only-binary :all: --require-hashes \
+      -r "$ROOT_DIR/.github/requirements/pyyaml.txt" >/dev/null 2>&1 || return 1
+  fi
+  printf '%s\n' "$venv/bin/python"
+}
+
 runtime() {
   local requested="${IBEX_RUNTIME:-auto}"
   case "$requested" in
@@ -2079,7 +2098,7 @@ case "${1:-help}" in
   # osv-scanner's IgnoredVulns is advisory-scoped, so the Nuxt waivers would also
   # suppress the 3.x range. The floor guard and its self-test run with the other
   # static guards: the guard is only worth having if it is proven to bite.
-  repo-guards) cd "$ROOT_DIR"; bash .github/scripts/check-repo-layout.sh; bash .github/scripts/check-landing-assets.sh; bash .github/scripts/validate-action-pins.sh; python3 infra/scripts/check-alert-routing.py; python3 infra/scripts/check-schema-doc.py; python3 services/api/scripts/check_contract_registry.py; python3 services/api/scripts/check_deprecations.py; bash infra/scripts/slo-rules-check.sh; IBEX_TEST_REQUIRE_YAML=1 bash infra/scripts/test-v1-backup-credentials.sh; bash infra/scripts/test-v1-redis-rotation.sh; bash infra/scripts/test-db-seed-refusals.sh; python3 infra/scripts/check-tenant-pin.py; python3 infra/scripts/check-status-vocabulary.py; python3 infra/scripts/test_check_status_vocabulary.py; python3 infra/scripts/check-osv-waiver-floor.py; python3 infra/scripts/test_check_osv_waiver_floor.py; python3 infra/scripts/check-osv-waivers.py; python3 infra/scripts/test_check_osv_waivers.py; python3 infra/scripts/test_redact_container_logs.py; python3 infra/scripts/test_check_tenant_pin.py; reproducibility_check ;;
+  repo-guards) cd "$ROOT_DIR"; bash .github/scripts/check-repo-layout.sh; bash .github/scripts/check-landing-assets.sh; bash .github/scripts/validate-action-pins.sh; python3 infra/scripts/check-alert-routing.py; python3 infra/scripts/check-schema-doc.py; python3 services/api/scripts/check_contract_registry.py; python3 services/api/scripts/check_deprecations.py; bash infra/scripts/slo-rules-check.sh; V1_PY="$(v1_yaml_python)" || { echo 'v1 guard: PyYAML is required; install it for python3 or allow one network install' >&2; exit 1; }; PATH="$(dirname "$V1_PY"):$PATH" IBEX_TEST_REQUIRE_YAML=1 bash infra/scripts/test-v1-backup-credentials.sh; bash infra/scripts/test-v1-redis-rotation.sh; bash infra/scripts/test-db-seed-refusals.sh; python3 infra/scripts/check-tenant-pin.py; python3 infra/scripts/check-status-vocabulary.py; python3 infra/scripts/test_check_status_vocabulary.py; python3 infra/scripts/check-osv-waiver-floor.py; python3 infra/scripts/test_check_osv_waiver_floor.py; python3 infra/scripts/check-osv-waivers.py; python3 infra/scripts/test_check_osv_waivers.py; python3 infra/scripts/test_redact_container_logs.py; python3 infra/scripts/test_check_tenant_pin.py; reproducibility_check ;;
   reproducibility-check) reproducibility_check ;;
   slo-rules-check) cd "$ROOT_DIR"; bash infra/scripts/slo-rules-check.sh ;;
   proto-lint) require_tool buf 'buf is required'; cd "$PROTO_DIR"; buf lint ;;
