@@ -31,8 +31,9 @@ def test_rate_limit_default_rpm_reads_the_documented_env_name(
     assert Settings().rate_limit_default_rpm == 240
 
 
-def test_non_development_operator_sessions_require_auth_service_token() -> None:
-    kwargs = {
+def _non_dev_kwargs() -> dict[str, object]:
+    """Settings that satisfy every non-development requirement but the tokens."""
+    return {
         "environment": "staging",
         "operator_feature_enabled": True,
         "jwt_public_keys_pem": "configured",
@@ -42,22 +43,21 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
         "cookie_secure": True,
         "auth_grpc_ca_file": "/etc/ibex/auth-grpc-ca.pem",
     }
-    try:
+
+
+def test_non_development_operator_sessions_require_auth_service_token() -> None:
+    kwargs = _non_dev_kwargs()
+    with pytest.raises(ValidationError, match="IBEX_AUTH_LIFECYCLE_TOKEN"):
         Settings(**kwargs)
-    except ValueError as exc:
-        assert "IBEX_AUTH_LIFECYCLE_TOKEN" in str(exc)
-    else:
-        raise AssertionError("missing AuthService lifecycle token must fail closed")
 
     # One credential cannot hold both authorities (finding S04): the issue
     # token is a separate requirement, not a fallback.
-    try:
+    with pytest.raises(ValidationError, match="IBEX_AUTH_ISSUE_TOKEN"):
         Settings(auth_lifecycle_token="lifecycle-token", **kwargs)
-    except ValueError as exc:
-        assert "IBEX_AUTH_ISSUE_TOKEN" in str(exc)
-    else:
-        raise AssertionError("missing AuthService issue token must fail closed")
 
+
+def test_auth_tokens_are_masked_and_cross_the_wire_exactly() -> None:
+    kwargs = _non_dev_kwargs()
     configured = Settings(
         auth_lifecycle_token="lifecycle-token", auth_issue_token="issue-token", **kwargs
     )
@@ -65,6 +65,7 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
     assert configured.auth_lifecycle_token.get_secret_value() == "lifecycle-token"
     assert configured.auth_issue_token is not None
     assert configured.auth_issue_token.get_secret_value() == "issue-token"
+
     rendered = repr(configured)
     assert "lifecycle-token" not in rendered
     assert "issue-token" not in rendered
@@ -108,7 +109,9 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
     assert precise_rpc.lifecycle_token == exact
     assert precise_rpc.issue_token == exact
 
-    # An empty value is still "unset" for the operator-session requirement.
+
+def test_empty_auth_tokens_are_unconfigured_outside_development() -> None:
+    kwargs = _non_dev_kwargs()
     # Evaluate both fields even when the first regresses, so the diagnostic
     # names every empty credential that stopped failing closed.
     empty_failures: list[str] = []
