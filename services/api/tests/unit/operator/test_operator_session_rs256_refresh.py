@@ -271,14 +271,6 @@ def _expired_access_pair(key) -> tuple[str, str]:
     return access, refresh
 
 
-@pytest.mark.parametrize(
-    ("case",),
-    [
-        ("expired_access",),
-        ("refresh_only_outage",),
-        ("mismatched_proofs",),
-    ],
-)
 def _assert_expired_access_logout(key, settings) -> None:
     access, refresh = _expired_access_pair(key)
     revoke = AsyncMock()
