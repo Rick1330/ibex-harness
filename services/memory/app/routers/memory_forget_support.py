@@ -17,7 +17,7 @@ so the erasure ledger answers "is anything still cached for this memory?" from
 the database and the worker's sweep retries the eviction from the artifact refs
 the forget transaction recorded. Only a transient failure is retried: a Redis
 authentication, permission, or wrong-type error cannot succeed on the next
-attempt, so it is recorded immediately with its reason.
+attempt, so it is recorded immediately with its exception type as the reason.
 
 Who may write what is deliberate. 000075 revoked receipt writes from the tenant
 identity: a request path that can write a receipt can forge ``verified`` for a
@@ -346,15 +346,16 @@ def _cache_backoff_seconds(attempt: int, retry: CacheRetryPolicy) -> float:
 
 
 def _error_reason(exc: BaseException | None) -> str | None:
-    """Content-free reason: an exception type and text, never memory content.
+    """Bounded classification of a cache failure: the exception type only.
 
-    The text is truncated and the writer's message is fixed, but the truncation
-    is the guard: this value is stored in the outbox and read by operators, and
-    no exception message may become an unbounded field.
+    The value is stored in the outbox and read by operators, so it must not
+    carry exception text: a pydantic or driver message can echo request or row
+    content, and truncation is not sanitization. The type name is stable and
+    bounded, and the caller already has the attempt state and revision.
     """
     if exc is None:
         return None
-    return f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_CHARS]
+    return type(exc).__name__[:_ERROR_MAX_CHARS]
 
 
 async def _record_cache_eviction(
