@@ -70,6 +70,9 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
     assert "issue-token" not in rendered
     assert "lifecycle-token" not in str(configured)
     assert "issue-token" not in str(configured)
+    dumped = configured.model_dump_json()
+    assert "lifecycle-token" not in dumped
+    assert "issue-token" not in dumped
 
     # The wire boundary receives the exact plaintext, not the SecretStr object.
     rpc = AuthRPC(
@@ -91,7 +94,24 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
     assert whitespace.auth_issue_token is not None
     assert whitespace.auth_issue_token.get_secret_value() == "   "
 
+    # The plaintext crosses the boundary byte for byte: surrounding whitespace
+    # and punctuation a shell or file reader can leave in place are not trimmed.
+    exact = " tok/+=:with space\n\t "
+    precise = Settings(auth_lifecycle_token=exact, auth_issue_token=exact, **kwargs)
+    assert secret_or_none(precise.auth_lifecycle_token) == exact
+    assert secret_or_none(precise.auth_issue_token) == exact
+    precise_rpc = AuthRPC(
+        "auth:9091",
+        secret_or_none(precise.auth_lifecycle_token) or "",
+        issue_token=secret_or_none(precise.auth_issue_token) or "",
+    )
+    assert precise_rpc.lifecycle_token == exact
+    assert precise_rpc.issue_token == exact
+
     # An empty value is still "unset" for the operator-session requirement.
+    # Evaluate both fields even when the first regresses, so the diagnostic
+    # names every empty credential that stopped failing closed.
+    empty_failures: list[str] = []
     for field, message in (
         (
             "auth_lifecycle_token",
@@ -108,8 +128,14 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
             "auth_issue_token": "issue-token",
             field: "",
         }
-        with pytest.raises(ValidationError, match=message):
+        try:
             Settings(**values)
+        except ValidationError as exc:
+            if message not in str(exc):
+                empty_failures.append(f"{field}: wrong message: {exc}")
+        else:
+            empty_failures.append(f"{field}: accepted an empty value")
+    assert not empty_failures, empty_failures
 
 
 def test_auth_tokens_accept_each_documented_env_alias(
