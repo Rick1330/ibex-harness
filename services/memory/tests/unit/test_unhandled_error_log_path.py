@@ -81,6 +81,10 @@ def test_unhandled_error_log_path_keeps_the_handler_record_content_free() -> Non
                 "X-Ibex-Org-Id": ORG_ID,
             },
             timeout=10.0,
+            # The probe is on loopback: never route it through an ambient
+            # HTTP_PROXY. httpx enables environment proxies by default, and the
+            # child-env filter above does not apply to this parent request.
+            trust_env=False,
         )
     finally:
         proc.terminate()

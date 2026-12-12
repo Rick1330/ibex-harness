@@ -22,12 +22,11 @@ def test_invalid_label_message_does_not_echo_the_value() -> None:
     # S14: the message can reach the ASGI traceback, so it must not carry the
     # request value. The field/field_code still say where and why.
     sentinel = "S14-TENANT-LABEL-VALUE"
+    # Constructed outside the block so exactly one invocation can raise inside
+    # it (Sonar python:S5778).
+    label = MemoryLabelInput(label=sentinel, confidence=0.5)
     with pytest.raises(ValidationError) as exc:
-        resolve_write_labels(
-            category="factual",
-            confidence=0.5,
-            labels=(MemoryLabelInput(label=sentinel, confidence=0.5),),
-        )
+        resolve_write_labels(category="factual", confidence=0.5, labels=(label,))
     assert str(exc.value) == "Invalid label"
     assert sentinel not in str(exc.value)
     assert exc.value.field == "labels[0].label"
