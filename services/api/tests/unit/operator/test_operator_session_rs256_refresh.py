@@ -183,7 +183,7 @@ def test_mixed_hmac_still_routes_rs256_cookie_to_auth() -> None:
 
 
 def test_me_cookie_rs256_is_not_provisional() -> None:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     pub_pem = (
         key.public_key()
         .public_bytes(
@@ -363,7 +363,7 @@ _LOGOUT_PROOF_CASES = {
     ],
 )
 def test_logout_cookie_proof_matrix(case: str) -> None:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     settings = _logout_settings(_rsa_pub_pem(key))
     _LOGOUT_PROOF_CASES[case](key, settings)
 
@@ -448,7 +448,7 @@ def test_production_logout_without_any_valid_proof_clears_all_cookies() -> None:
 
 
 def test_production_logout_authservice_rejection_clears_all_cookies() -> None:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     pub_pem = (
         key.public_key()
         .public_bytes(
