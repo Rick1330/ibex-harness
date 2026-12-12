@@ -68,6 +68,8 @@ RESTORE="$ROOT_DIR/infra/scripts/platform/pgbackrest-restore.sh"
 DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 COMPOSE="$ROOT_DIR/infra/compose/v1-single-node/compose.yml"
 
+CARRIER_VALUE_MSG='api.environment.SOME_OTHER_KEY carries the Redis password'
+
 # YAML_TO_JSON is the converter render_config pipes to the provider's own
 # interpreter. The regression test runs this same program, so a converter that
 # stops parsing cannot pass by echoing a fixture.
@@ -550,7 +552,7 @@ services:
       SOME_OTHER_KEY: ${REDIS_PASSWORD}
 YAML
 assert_guard_rejects api-value "$dir/overlay-api-value.yml" \
-  'api.environment.SOME_OTHER_KEY carries the Redis password'
+  "$CARRIER_VALUE_MSG"
 
 # Baseline: entrypoint is argv too.
 cat >"$dir/overlay-entrypoint.yml" <<'YAML'
@@ -649,7 +651,7 @@ printf '%s\n' "{\"services\":{\"api\":{\"environment\":{\"SOME_OTHER_KEY\":\"$re
 if guard_redis_env "$dir/yaml-only.json" "$password_file" >"$dir/yaml-value.out" 2>&1; then
   fail "the guard accepted the Redis password under a neutral key in a converted render"
 fi
-grep -qxF 'api.environment.SOME_OTHER_KEY carries the Redis password' "$dir/yaml-value.out" \
+grep -qxF "$CARRIER_VALUE_MSG" "$dir/yaml-value.out" \
   || fail "the converted-render guard did not report the password value"
 pass "the converted render is scanned for the password value, not only key names"
 
@@ -660,7 +662,7 @@ printf '%s\n' '{"services":{"api":{"environment":{"SOME_OTHER_KEY":12345}}}}' >"
 if guard_redis_env "$dir/int-scalar.json" "$dir/int-password" >"$dir/int-scalar.out" 2>&1; then
   fail "the guard skipped a non-string scalar carrying the password"
 fi
-grep -qxF 'api.environment.SOME_OTHER_KEY carries the Redis password' "$dir/int-scalar.out" \
+grep -qxF "$CARRIER_VALUE_MSG" "$dir/int-scalar.out" \
   || fail "the guard did not report the non-string scalar carrier"
 pass "the guard scans non-string scalars for the password value"
 
@@ -733,7 +735,7 @@ PY
   if guard_redis_env "$dir/real-coerced.json" "$dir/numeric-password" >"$dir/real-coerced.out" 2>&1; then
     fail "a numeric YAML scalar evaded the password scan"
   fi
-  grep -qxF 'api.environment.SOME_OTHER_KEY carries the Redis password' "$dir/real-coerced.out" \
+  grep -qxF "$CARRIER_VALUE_MSG" "$dir/real-coerced.out" \
     || fail "the coerced-scalar guard did not report the carrier"
   pass "the real converter preserves scalar text and the guard sees it"
 
@@ -783,9 +785,9 @@ PY
     guard_redis_env "$dir/parity-converted.json" "$password_file" >"$dir/parity-yaml.out" 2>&1 || rc_yaml=$?
     [[ "$rc_json" != 0 && "$rc_yaml" != 0 ]] \
       || fail "parity: one provider accepted the credential-bearing render"
-    grep -qxF 'api.environment.SOME_OTHER_KEY carries the Redis password' "$dir/parity-json.out" \
+    grep -qxF "$CARRIER_VALUE_MSG" "$dir/parity-json.out" \
       || fail "parity: the JSON render did not report the expected verdict"
-    grep -qxF 'api.environment.SOME_OTHER_KEY carries the Redis password' "$dir/parity-yaml.out" \
+    grep -qxF "$CARRIER_VALUE_MSG" "$dir/parity-yaml.out" \
       || fail "parity: the converted render did not report the expected verdict"
     diff -u <(sort "$dir/parity-json.out") <(sort "$dir/parity-yaml.out") >/dev/null \
       || fail "parity: the JSON and converted-YAML verdicts differ"
