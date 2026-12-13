@@ -669,6 +669,11 @@ jobs:
       - name: Generate stubs (ephemeral; not committed)
         working-directory: packages/proto
         run: buf generate
+      # The shared fixture transaction contract needs the generated stubs this job
+      # produces: sqlmock records every statement, so restoring the retired
+      # app.is_service_account write turns these tests red. No database is needed.
+      - name: Fixture transaction contract tests
+        run: go test -tags=integration -count=1 -run '^TestWithServiceAccount' ./infra/testing/testutil/
       - uses: ./.github/actions/setup-pnpm-node
       - name: Type-check generated TypeScript stubs
         run: pnpm exec tsc -p packages/proto/tsconfig.json
@@ -821,11 +826,6 @@ jobs:
         run: |
           bash infra/scripts/go-test-gotestsum.sh test-results/junit/db-migrate-integration.xml -- \
             -tags=integration -count=1 ./infra/migrations/postgres/...
-      # The shared fixture transaction contract: sqlmock records every statement, so
-      # restoring the retired app.is_service_account write turns these tests red. No
-      # database is needed.
-      - name: Integration tests (fixture transaction contract)
-        run: go test -tags=integration -count=1 -run '^TestWithServiceAccount' ./infra/testing/testutil/
       - name: Upload test results to Trunk (db-migrate-integration)
         if: ${{ !cancelled() }}
         continue-on-error: true
