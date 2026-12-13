@@ -136,6 +136,18 @@ def _edge(result):
     )
 
 
+def _count_reads(response, sink: list[bytes]) -> None:
+    """Record what the reader actually consumed, not what the writer sent."""
+    original = response.read1
+
+    def counting(limit: int = -1) -> bytes:
+        data = original(limit)
+        sink.append(data)
+        return data
+
+    response.read1 = counting
+
+
 class TransportDeadlineTests(unittest.TestCase):
     def test_protocol_error_while_opening_is_a_transport_error(self):
         edge = _edge(http.client.BadStatusLine("bad status"))
@@ -144,39 +156,88 @@ class TransportDeadlineTests(unittest.TestCase):
         self.assertIn("BadStatusLine", str(caught.exception))
 
     def test_a_real_http_response_body_cannot_outlast_the_deadline(self):
-        # A buffered read(65536) drains several socket receives in one call, so a
-        # peer that drips a byte inside each per-receive timeout keeps a single
-        # call alive past the deadline; read1 stops after one receive. The
-        # byte-at-a-time double above cannot expose this: it returns per read.
+        # The writer delivers one byte immediately and the rest only after the
+        # window has closed, so the second read is what expires. Asserting the
+        # first byte landed keeps a zero-byte timeout from passing as success.
         left, right = socket.socketpair()
+        stop = threading.Event()
+        first_byte = threading.Event()
+
+        def drip() -> None:
+            try:
+                right.sendall(b"x")
+                first_byte.set()
+                if stop.wait(0.30):
+                    return
+                right.sendall(b"xxx")
+            except OSError:
+                return
+
         try:
             right.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
             response = http.client.HTTPResponse(left)
             response.begin()
-            stop = threading.Event()
-
-            def drip() -> None:
-                for _ in range(4):
-                    if stop.wait(0.08):
-                        return
-                    try:
-                        right.sendall(b"x")
-                    except OSError:
-                        return
-
+            read_chunks: list[bytes] = []
+            _count_reads(response, read_chunks)
             writer = threading.Thread(target=drip, daemon=True)
             writer.start()
             started = time.monotonic()
             with self.assertRaises(b2_probe.TransportError) as caught:
                 b2_transports._read_body(response, "edge response", started + 0.15)
             elapsed = time.monotonic() - started
-            stop.set()
-            writer.join(timeout=1.0)
         finally:
+            stop.set()
             left.close()
             right.close()
-        self.assertLess(elapsed, 0.62, elapsed)
-        self.assertIn("read failed", str(caught.exception))
+        self.assertTrue(first_byte.is_set(), "the writer never delivered a byte")
+        self.assertTrue(any(read_chunks), "the reader consumed nothing: the case would pass vacuously")
+        self.assertIn("exceeded the request deadline", str(caught.exception))
+        self.assertGreaterEqual(elapsed, 0.10, elapsed)
+        # The deadline is 0.15 s; the bound is loose because a starved runner
+        # delays the observing thread, which is not the property under test.
+        self.assertLess(elapsed, 0.60, elapsed)
+
+    def test_a_dripped_chunk_size_line_cannot_outlast_the_deadline(self):
+        # read1 on a chunked body reads the chunk-size line with readline, which
+        # keeps receiving while each byte arrives inside the per-receive timeout:
+        # the framing, not the body, is what outlives the window. Nineteen bytes
+        # at 0.05 s took 0.955 s against a 0.15 s deadline before the watchdog.
+        body = b"0000000000000004\r\n" + b"xxxx\r\n0\r\n\r\n"
+        left, right = socket.socketpair()
+        stop = threading.Event()
+        sent: list[int] = []
+
+        def drip() -> None:
+            for byte in body:
+                if stop.wait(0.05):
+                    return
+                try:
+                    right.sendall(bytes([byte]))
+                except OSError:
+                    return
+                sent.append(byte)
+
+        try:
+            right.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            response = http.client.HTTPResponse(left)
+            response.begin()
+            read_chunks: list[bytes] = []
+            _count_reads(response, read_chunks)
+            writer = threading.Thread(target=drip, daemon=True)
+            writer.start()
+            started = time.monotonic()
+            with self.assertRaises(b2_probe.TransportError) as caught:
+                b2_transports._read_body(response, "edge response", started + 0.15)
+            elapsed = time.monotonic() - started
+        finally:
+            stop.set()
+            left.close()
+            right.close()
+        self.assertGreaterEqual(len(sent), 2, "the drip did not get underway")
+        self.assertGreaterEqual(len(read_chunks), 1, "the reader never read: the case would pass vacuously")
+        self.assertIn("exceeded the request deadline", str(caught.exception))
+        # Unbounded, this read returned at 0.955 s; 0.60 s still separates it.
+        self.assertLess(elapsed, 0.60, elapsed)
 
     def test_a_close_failure_does_not_mask_the_deadline_error(self):
         class _Source:

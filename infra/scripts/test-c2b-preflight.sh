@@ -67,6 +67,7 @@ MAKE_LOG="$TMP/make.log"
 STDOUT_LOG="$TMP/stdout.log"
 STDERR_LOG="$TMP/stderr.log"
 PY_LOG="$TMP/python.log"
+PROBE_MARKER="$TMP/probe.started"
 RECORD_BLOCK="$TMP/record.sh"
 PROJECT="c2b-preflight-fixture"
 ENGINE_NAME="stub-engine"
@@ -437,7 +438,10 @@ case "${PROBE_MODE:?}" in
     exit 2
     ;;
   hang)
-    # An interrupted run: block long enough for the test to signal the group.
+    # An interrupted run: mark that the probe is running, then block. The test
+    # waits for the marker instead of sleeping a fixed time, so the signal
+    # always lands mid-run however slow the machine is.
+    : >"${PROBE_MARKER:?}"
     sleep 10
     exit 0
     ;;
@@ -562,8 +566,28 @@ printf 'input error (exit 2): nothing archived, teardown still reachable\n'
 
 # 14. A scripted interrupt (a Ctrl-C in a wrapper, or `timeout`) does not fire the
 #     ERR trap. The signal trap must still tear down and remove both PATs.
+#
+#     The trap runs in the block's own shell, and `wait` can return once that
+#     shell is reaped, just before the teardown's side effects are visible, so
+#     wait for the observable result (the down call and the removed state)
+#     instead of racing it.
+await_teardown() {
+  local expected="compose -p $PROJECT -f $RUN/compose.yml --env-file $RUN/.env down -v"
+  local waited=0
+  while [[ "$waited" -lt 50 ]]; do
+    if grep -qxF "$expected" "$ENGINE_LOG" 2>/dev/null && [[ ! -e "$RUN/.c2b-state" ]]; then
+      return 0
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  return 0
+}
+
 run_record_interrupted() {
+  local signal="$1"
   reset_logs
+  rm -f "$PROBE_MARKER"
   rm -rf "$RUN/.c2b-state" "$RUN/.c2b-bootstrap" "$RUN/engineering/evidence"
   install -d -m 700 "$RUN/.c2b-state" "$RUN/.c2b-bootstrap"
   printf 'pat-a-secret\n' >"$RUN/.c2b-state/a.pat"
@@ -583,23 +607,48 @@ run_record_interrupted() {
       STATE="$RUN/.c2b-state" BOOTSTRAP="$RUN/.c2b-bootstrap" \
       COMPOSE_FILE="$RUN/compose.yml" ENV_FILE="$RUN/.env" CA="$RUN/ca.crt" \
       ENGINE="record-engine" ENGINE_LOG="$ENGINE_LOG" PY_LOG="$PY_LOG" \
+      PROBE_MARKER="$PROBE_MARKER" \
       INVENTORY_MODE="ok" PROBE_MODE="hang" DOWN_MODE="ok" \
       bash "$RECORD_BLOCK" >"$STDOUT_LOG" 2>"$STDERR_LOG"
   ) &
   local pid=$!
-  sleep 2
-  kill -INT "-$pid" 2>/dev/null
+  local waited=0
+  while [[ ! -e "$PROBE_MARKER" && "$waited" -lt 100 ]]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  [[ -e "$PROBE_MARKER" ]] || fail "the probe never started; the interrupt case proved nothing"
+  kill -"$signal" "-$pid" 2>/dev/null
   wait "$pid"
   RC=$?
   set +m
   set -e
+  await_teardown
 }
 
-run_record_interrupted
-(( RC != 0 )) || fail "an interrupted record did not fail"
+# Both traps must tear down. The block runs under this harness's own shell in
+# the same process group, so a group signal also kills that outer shell: `wait`
+# reports 128+signal whatever the inner trap exits with (measured: an inner
+# `exit 130` still yields 143, while the same trap at top level yields its own
+# code). The numeric mapping is therefore pinned on the documented text and the
+# behaviour asserted here.
+grep -qF "trap 'teardown_project; exit 130' INT" "$RECORD_BLOCK" ||
+  fail "the record block no longer maps SIGINT to 130"
+grep -qF "trap 'teardown_project; exit 143' TERM" "$RECORD_BLOCK" ||
+  fail "the record block no longer maps SIGTERM to 143"
+
+run_record_interrupted INT
+(( RC != 0 )) || fail "SIGINT did not end the record"
 assert_line "$ENGINE_LOG" "compose -p $PROJECT -f $RUN/compose.yml --env-file $RUN/.env down -v"
-[[ ! -e "$RUN/.c2b-state" ]] || fail "an interrupted record left the PAT state behind"
-[[ ! -e "$RUN/.c2b-bootstrap" ]] || fail "an interrupted record left the bootstrap directory behind"
-printf 'interrupted (SIGINT): teardown ran, PAT state removed\n'
+[[ ! -e "$RUN/.c2b-state" ]] || fail "SIGINT left the PAT state behind"
+[[ ! -e "$RUN/.c2b-bootstrap" ]] || fail "SIGINT left the bootstrap directory behind"
+printf 'interrupted (SIGINT): ended with %s, teardown ran, PAT state removed\n' "$RC"
+
+run_record_interrupted TERM
+(( RC != 0 )) || fail "SIGTERM did not end the record"
+assert_line "$ENGINE_LOG" "compose -p $PROJECT -f $RUN/compose.yml --env-file $RUN/.env down -v"
+[[ ! -e "$RUN/.c2b-state" ]] || fail "SIGTERM left the PAT state behind"
+[[ ! -e "$RUN/.c2b-bootstrap" ]] || fail "SIGTERM left the bootstrap directory behind"
+printf 'interrupted (SIGTERM): ended with %s, teardown ran, PAT state removed\n' "$RC"
 
 echo "c2b preflight guard: PASS"
