@@ -31,7 +31,12 @@ class ProductionOpenerTests(unittest.TestCase):
         tls.assert_called_once_with("/tmp/ca.pem")
         installed = [type(handler) for handler in build.call_args.args]
         self.assertIn(b2_transports.RedirectRefusingHandler, installed)
-        self.assertIn(urllib.request.HTTPSHandler, installed)
+        # The armed handler is an HTTPSHandler subclass: the opener must still
+        # install TLS handling, and the deadline is armed through it.
+        self.assertTrue(
+            any(issubclass(handler, urllib.request.HTTPSHandler) for handler in installed),
+            installed,
+        )
 
 
 def _refusing_opener_factory(cookie_jar):
@@ -341,6 +346,176 @@ class TransportBodyTests(unittest.TestCase):
         edge = _edge(error)
         with self.assertRaises(b2_probe.TransportError):
             edge.call("GET", "/x")
+
+
+_BODY = b"{}"
+_RESPONSE = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n" + _BODY
+_ERROR_BODY = b'{"detail":"unavailable"}'
+_ERROR_RESPONSE = (
+    b"HTTP/1.1 503 Unavailable\r\nContent-Length: "
+    + str(len(_ERROR_BODY)).encode()
+    + b"\r\nContent-Type: application/json\r\n\r\n"
+    + _ERROR_BODY
+)
+_STATUS_LINE_END = len(b"HTTP/1.1 200 OK\r\n")
+_REDIRECT_RESPONSE = b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"
+_ERROR_BODY_START = _ERROR_RESPONSE.index(b"\r\n\r\n") + 4
+
+
+class _DripServer:
+    """A loopback HTTP server that writes a scripted response byte by byte.
+
+    Bytes before ``drip_from`` go out immediately; every byte from there on is
+    separated by ``delay``, which is how a peer keeps a receive loop alive
+    without ever stalling long enough for a per-receive timeout to fire.
+    """
+
+    def __init__(self, response: bytes, *, drip_from: int, delay: float = 0.05) -> None:
+        self._response = response
+        self._drip_from = drip_from
+        self._delay = delay
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(1)
+        self.origin = f"http://127.0.0.1:{self._sock.getsockname()[1]}"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self) -> "_DripServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        self._sock.close()
+        return False
+
+    def _serve(self) -> None:
+        conn = self._accept()
+        if conn is None:
+            return
+        with conn:
+            conn.settimeout(5.0)
+            if self._read_request(conn) and self._write_response(conn):
+                self._hold_open(conn)
+
+    def _accept(self):
+        try:
+            return self._sock.accept()[0]
+        except OSError:
+            return None
+
+    @staticmethod
+    def _read_request(conn) -> bool:
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return False
+            head += chunk
+        return True
+
+    def _write_response(self, conn) -> bool:
+        for index, byte in enumerate(self._response):
+            try:
+                conn.sendall(bytes([byte]))
+            except OSError:
+                return False
+            if index >= self._drip_from:
+                time.sleep(self._delay)
+        return True
+
+    @staticmethod
+    def _hold_open(conn) -> None:
+        try:
+            conn.recv(1)
+        except OSError:
+            return
+
+
+def _watchdog_threads() -> list[str]:
+    return [thread.name for thread in threading.enumerate() if "_count_down" in thread.name]
+
+
+class HeaderDeadlineTests(unittest.TestCase):
+    """One deadline covers the status line and the headers, not only the body."""
+
+    def _client(self, origin: str):
+        return b2_transports.EdgeTransport(
+            origin,
+            None,
+            2.0,
+            opener_factory=lambda jar: urllib.request.build_opener(
+                b2_transports._ArmedHTTPHandler(),
+                urllib.request.HTTPCookieProcessor(jar),
+            ),
+        )
+
+    def _assert_deadline(self, response: bytes, drip_from: int) -> None:
+        with _DripServer(response, drip_from=drip_from) as server:
+            client = self._client(server.origin)
+            started = time.monotonic()
+            with self.assertRaises(b2_probe.TransportError) as caught:
+                client.call_bounded("GET", "/x", 0.3)
+            elapsed = time.monotonic() - started
+        self.assertIn("exceeded the request deadline", str(caught.exception))
+        self.assertLess(elapsed, 0.60, elapsed)
+        self.assertEqual(_watchdog_threads(), [], "a watchdog thread outlived the call")
+
+    def test_a_dripped_status_line_cannot_outlast_the_request_deadline(self):
+        # Before the arming fix this returned after 3.466 s against 0.3 s.
+        self._assert_deadline(_RESPONSE, 0)
+
+    def test_a_dripped_header_cannot_outlast_the_request_deadline(self):
+        self._assert_deadline(_RESPONSE, _STATUS_LINE_END)
+
+    def test_a_dripped_error_status_line_cannot_outlast_the_request_deadline(self):
+        # A 503 whose status line drips: this needs the connection-level arming
+        # as well as the error-body read, so it is red without it.
+        self._assert_deadline(_ERROR_RESPONSE, 0)
+
+    def test_a_refused_redirect_does_not_leak_the_watchdog(self):
+        # TransportError from the redirect refusal is neither OSError nor an
+        # HTTPException; without a close on every exit the countdown outlives
+        # the call and holds the socket until the deadline.
+        with _DripServer(_REDIRECT_RESPONSE, drip_from=len(_REDIRECT_RESPONSE)) as server:
+            client = b2_transports.EdgeTransport(
+                server.origin,
+                None,
+                2.0,
+                opener_factory=lambda jar: urllib.request.build_opener(
+                    b2_transports._ArmedHTTPHandler(),
+                    urllib.request.HTTPCookieProcessor(jar),
+                    b2_transports.RedirectRefusingHandler(),
+                ),
+            )
+            with self.assertRaises(b2_probe.TransportError) as caught:
+                client.call_bounded("GET", "/x", 5.0)
+        self.assertIn("refused a redirect", str(caught.exception))
+        self.assertEqual(_watchdog_threads(), [], "a refused redirect leaked the countdown")
+
+    def test_the_https_handler_opens_the_armed_connection(self):
+        # Nothing else exercises the production wiring: pointing https_open at
+        # the plain connection class leaves the suite green.
+        handler = b2_transports._ArmedHTTPSHandler(context=mock.Mock())
+        with mock.patch.object(handler, "do_open", return_value="sentinel") as do_open:
+            self.assertEqual(handler.https_open(mock.Mock()), "sentinel")
+        self.assertIs(do_open.call_args.args[0], b2_transports._ArmedHTTPSConnection)
+
+        plain = b2_transports._ArmedHTTPHandler()
+        with mock.patch.object(plain, "do_open", return_value="sentinel") as do_open:
+            self.assertEqual(plain.http_open(mock.Mock()), "sentinel")
+        self.assertIs(do_open.call_args.args[0], b2_transports._ArmedHTTPConnection)
+
+    def test_an_immediate_response_is_not_delayed(self):
+        with _DripServer(_RESPONSE, drip_from=len(_RESPONSE)) as server:
+            client = self._client(server.origin)
+            started = time.monotonic()
+            response = client.call_bounded("GET", "/x", 0.3)
+            elapsed = time.monotonic() - started
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.json, {})
+        self.assertLess(elapsed, 0.30, elapsed)
+        self.assertEqual(_watchdog_threads(), [], "a watchdog thread outlived the call")
 
 
 if __name__ == "__main__":
