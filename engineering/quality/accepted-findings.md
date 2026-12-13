@@ -294,12 +294,12 @@ whole files:
 
 | Rule | Tool | Site | Reason |
 |---|---|---|---|
-| `Bandit_B404` | Bandit | `infra/scripts/probes/b2_provenance.py:14`, `infra/scripts/probes/b2_transports.py:16` | `subprocess` is required to run `git` (source identity) and `dev-tool.sh v1 memory-http` (the adapter). No argv element is user input; neither call uses a shell. |
-| `Bandit_B603` | Bandit | `infra/scripts/probes/b2_transports.py:211` | `SubprocessExecutor.run` is the single execution point. argv is the repository's own dev-tool script plus the static subcommand `v1 memory-http`; the request body travels on stdin. |
-| `dangerous-subprocess-use-audit` | Opengrep | `infra/scripts/probes/b2_transports.py:211` | Fires on any `subprocess.run` whose first argument is not a literal. The argument is built from module constants and the repository's own script path. |
-| `subprocess-injection` | Opengrep | `infra/scripts/probes/b2_transports.py:211` | The taint source is the `argv` parameter itself. No request, environment value, or response body reaches it. |
+| `Bandit_B404` | Bandit | `infra/scripts/probes/b2_provenance.py:14`, `infra/scripts/probes/b2_transports.py:20` | `subprocess` is required to run `git` (source identity) and `dev-tool.sh v1 memory-http` (the adapter). No argv element is user input; neither call uses a shell. |
+| `Bandit_B603` | Bandit | `infra/scripts/probes/b2_transports.py:465` | `SubprocessExecutor.run` is the single execution point. argv is the repository's own dev-tool script plus the static subcommand `v1 memory-http`; the request body travels on stdin. |
+| `dangerous-subprocess-use-audit` | Opengrep | `infra/scripts/probes/b2_transports.py:464-465` | Fires on any `subprocess.run` whose first argument is not a literal. The argument is built from module constants and the repository's own script path. |
+| `subprocess-injection` | Opengrep | `infra/scripts/probes/b2_transports.py:465` | The taint source is the `argv` parameter itself. No request, environment value, or response body reaches it. |
 
-Codacy reported these at `b2_transports.py:210` on the pre-suppression commit; adding the `nosemgrep` line moved the call to 211.
+The call is at `b2_transports.py:465`, with the `nosemgrep` comment on the line above it at 464 and the `nosec` on the call line itself.
 
 The Opengrep suppression is the rule id without the tool prefix, on the line immediately above the multi-line call;
 `# nosec B603 B607` sits on the call line itself, so Bandit and Opengrep are each satisfied at the one site.
