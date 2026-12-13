@@ -99,32 +99,37 @@ def _read_chunk(source: Any, limit: int) -> bytes:
 
 
 class _DeadlineWatchdog:
-    """End a read that is still going when the deadline passes.
+    """Shut a socket down when the deadline passes, whenever it is armed.
 
     A per-receive timeout cannot bound a read that performs several receives.
-    ``HTTPResponse.read1`` on a chunked body reads the chunk-size line with
-    ``readline``, which keeps receiving as long as each byte arrives inside the
-    timeout, so a dripping peer holds one call far past the deadline. Shutting
-    the socket down at the deadline ends that loop from outside; the surface
-    read then fails, and ``_read_body`` reports a deadline overrun rather than a
-    generic read failure. The watchdog is cancelled and joined before a read
-    returns, so a successful response never leaves a thread behind.
+    This ends such a loop from outside. The socket does not exist when the
+    request starts — ``urllib`` connects inside ``open`` and then reads the
+    status line and headers — so the connection arms the countdown the moment
+    the socket exists and before any of that is read, and the body read reuses
+    the same countdown. Cancelling is done by the caller that created it.
     """
 
-    def __init__(self, sock: Any, deadline: float) -> None:
-        self._sock = sock
+    def __init__(self, deadline: float) -> None:
         self._deadline = deadline
         self._done = threading.Event()
+        self._lock = threading.Lock()
+        self._sock: Any = None
         self._thread: threading.Thread | None = None
         self.fired = False
 
-    def __enter__(self) -> "_DeadlineWatchdog":
-        if self._sock is not None:
-            self._thread = threading.Thread(target=self._arm, daemon=True)
+    def arm(self, sock: Any) -> None:
+        """Bind the socket and start the countdown. Idempotent, and a no-op
+        without a socket: a source that has none is bounded between reads."""
+        if sock is None:
+            return
+        with self._lock:
+            if self._thread is not None:
+                return
+            self._sock = sock
+            self._thread = threading.Thread(target=self._count_down, daemon=True)
             self._thread.start()
-        return self
 
-    def _arm(self) -> None:
+    def _count_down(self) -> None:
         remaining = self._deadline - time.monotonic()
         if remaining > 0 and self._done.wait(remaining):
             return
@@ -134,10 +139,18 @@ class _DeadlineWatchdog:
         with contextlib.suppress(OSError):
             self._sock.shutdown(socket.SHUT_RDWR)
 
-    def __exit__(self, *_exc: object) -> bool:
+    def close(self) -> None:
+        """Stop the countdown and wait for it to leave."""
         self._done.set()
-        if self._thread is not None:
-            self._thread.join(timeout=0.5)
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=0.5)
+
+    def __enter__(self) -> "_DeadlineWatchdog":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        self.close()
         return False
 
 
@@ -156,18 +169,23 @@ class _BodyReader:
     shutdown EOF is an overrun, not a complete body.
     """
 
-    def __init__(self, source: Any, label: str, deadline: float) -> None:
+    def __init__(
+        self, source: Any, label: str, deadline: float, watchdog: _DeadlineWatchdog | None = None
+    ) -> None:
         self.source = source
         self.label = label
         self.deadline = deadline
-        self.watchdog = _DeadlineWatchdog(_socket_of(source), deadline)
+        self._owns_watchdog = watchdog is None
+        self.watchdog = watchdog if watchdog is not None else _DeadlineWatchdog(deadline)
+        self.watchdog.arm(_socket_of(source))
 
     def __enter__(self) -> "_BodyReader":
-        self.watchdog.__enter__()
         return self
 
     def __exit__(self, *_exc: object) -> bool:
-        return self.watchdog.__exit__(*_exc)
+        if self._owns_watchdog:
+            self.watchdog.close()
+        return False
 
     def _expire(self, cause: BaseException | None = None) -> None:
         _close_quietly(self.source)
@@ -195,15 +213,18 @@ class _BodyReader:
         return chunk
 
 
-def _read_body(source: Any, label: str, deadline: float) -> bytes:
+def _read_body(
+    source: Any, label: str, deadline: float, watchdog: _DeadlineWatchdog | None = None
+) -> bytes:
     """Read a body until EOF, the size cap, or the monotonic deadline.
 
-    The body cap and the close on expiry are unchanged; the bound itself is in
-    ``_BodyReader``.
+    ``watchdog`` is the countdown the caller armed when the connection was
+    made; without one, the read arms its own. The body cap and the close on
+    expiry are unchanged.
     """
     chunks: list[bytes] = []
     remaining = const.MAX_RESPONSE_BYTES + 1
-    with _BodyReader(source, label, deadline) as reader:
+    with _BodyReader(source, label, deadline, watchdog) as reader:
         while remaining > 0:
             chunk = reader.next_chunk(remaining)
             if not chunk:
@@ -264,13 +285,51 @@ def _tls_context(ca_file: str | None) -> ssl.SSLContext:
     return context
 
 
+_ACTIVE = threading.local()
+
+
+class _ArmedConnection:
+    """A connection that arms the request's deadline before reading the status line.
+
+    ``urllib`` connects inside ``open`` and only then reads the status line and
+    the headers, so arming here — the first point at which the socket exists —
+    puts the whole response, not just the body, under the one deadline.
+    """
+
+    def getresponse(self, *args: Any, **kwargs: Any) -> Any:
+        watchdog = getattr(_ACTIVE, "watchdog", None)
+        if watchdog is not None:
+            watchdog.arm(getattr(self, "sock", None))
+        return super().getresponse(*args, **kwargs)
+
+
+class _ArmedHTTPSConnection(_ArmedConnection, http.client.HTTPSConnection):
+    pass
+
+
+class _ArmedHTTPConnection(_ArmedConnection, http.client.HTTPConnection):
+    pass
+
+
+class _ArmedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_ArmedHTTPSConnection, req, context=self._context)
+
+
+class _ArmedHTTPHandler(urllib.request.HTTPHandler):
+    """The plain-HTTP counterpart the unit tests point at a loopback server."""
+
+    def http_open(self, req):
+        return self.do_open(_ArmedHTTPConnection, req)
+
+
 def _build_opener(origin: str, ca_file, jar, opener_factory):
     if opener_factory is not None:
         return opener_factory(jar)
     if urllib.parse.urlsplit(origin).scheme != "https":
         raise ValueError("edge_origin must use HTTPS")
     return urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=_tls_context(ca_file)),
+        _ArmedHTTPSHandler(context=_tls_context(ca_file)),
         urllib.request.HTTPCookieProcessor(jar),
         RedirectRefusingHandler(),
     )
@@ -312,45 +371,75 @@ class EdgeTransport:
         return self._send(_EdgeRequest(method, path, None, None, timeout))
 
     def _send(self, call: _EdgeRequest) -> Response:
+        request = self._build_request(call)
+        budget = self._timeout if call.timeout is None else max(min(call.timeout, self._timeout), 0.001)
+        deadline = time.monotonic() + budget
+        # One close for every exit, including a TransportError raised from inside
+        # opener.open by the redirect refusal: that one is neither OSError nor an
+        # HTTPException, so a per-clause close would leak the countdown thread.
+        watchdog = _DeadlineWatchdog(deadline)
+        try:
+            try:
+                raw_response = self._open(request, budget, watchdog)
+            except urllib.error.HTTPError as exc:
+                return self._error_response(exc, deadline, watchdog)
+            except (OSError, http.client.HTTPException) as exc:
+                self._open_error(exc, watchdog, deadline)
+            status, response_headers, raw = self._consume(raw_response, deadline, watchdog)
+            return self._response(status, response_headers, raw)
+        finally:
+            watchdog.close()
+
+    def _build_request(self, call: _EdgeRequest) -> urllib.request.Request:
         request_headers = {"Accept": "application/json"}
         request_headers.update(call.headers or {})
         data: bytes | None = None
         if call.body is not None:
             data = json.dumps(call.body).encode("utf-8")
             request_headers.setdefault("Content-Type", "application/json")
-        request = urllib.request.Request(
+        return urllib.request.Request(
             self._origin + call.path,
             data=data,
             headers=request_headers,
             method=call.method.upper(),
         )
-        budget = self._timeout if call.timeout is None else max(min(call.timeout, self._timeout), 0.001)
-        deadline = time.monotonic() + budget
+
+    def _open(self, request: urllib.request.Request, budget: float, watchdog: _DeadlineWatchdog):
+        """Open the response, exposing the request's countdown to the connection."""
         try:
-            raw_response = self._opener.open(request, timeout=budget)
-        except urllib.error.HTTPError as exc:
-            return self._error_response(exc, deadline)
-        # TimeoutError and urllib.error.URLError are OSError subclasses; listing
-        # them again is redundant, not wider.
-        except (OSError, http.client.HTTPException) as exc:
-            # BadStatusLine and other protocol errors are not OSError and would
-            # otherwise escape Probe.run before the evidence is written.
-            raise TransportError(f"edge request failed: {type(exc).__name__}") from exc
-        try:
-            raw = _read_body(raw_response, "edge response", deadline)
-            status = int(getattr(raw_response, "status", raw_response.getcode()))
-            response_headers = raw_response.headers
+            _ACTIVE.watchdog = watchdog
+            return self._opener.open(request, timeout=budget)
         finally:
-            raw_response.close()
-        return self._response(status, response_headers, raw)
+            _ACTIVE.watchdog = None
 
     @staticmethod
-    def _error_response(exc: urllib.error.HTTPError, deadline: float) -> Response:
+    def _consume(raw_response: Any, deadline: float, watchdog: _DeadlineWatchdog):
+        try:
+            raw = _read_body(raw_response, "edge response", deadline, watchdog)
+            status = int(getattr(raw_response, "status", raw_response.getcode()))
+            return status, raw_response.headers, raw
+        finally:
+            raw_response.close()
+
+    @staticmethod
+    def _open_error(exc: Exception, watchdog: _DeadlineWatchdog, deadline: float) -> None:
+        if watchdog.fired or time.monotonic() >= deadline:
+            # The watchdog shut the socket down mid-status-line, which
+            # http.client reports as BadStatusLine: that is the deadline.
+            raise TransportError("edge request exceeded the request deadline") from exc
+        # BadStatusLine and other protocol errors are not OSError and would
+        # otherwise escape Probe.run before the evidence is written.
+        raise TransportError(f"edge request failed: {type(exc).__name__}") from exc
+
+    @staticmethod
+    def _error_response(
+        exc: urllib.error.HTTPError, deadline: float, watchdog: _DeadlineWatchdog
+    ) -> Response:
         # A readable error body is evidence and must survive: it is returned as a
         # normal response. A read that fails mid-body (timeout, truncation) is a
         # transport failure, never an empty body.
         try:
-            raw = _read_body(exc, "edge error response", deadline)
+            raw = _read_body(exc, "edge error response", deadline, watchdog)
         finally:
             exc.close()
         return EdgeTransport._response(exc.code, exc.headers, raw)

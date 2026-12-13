@@ -19,14 +19,19 @@ from support_env import AGENT_A, AGENT_B, ORG_A, ORG_B, PAT_A, PAT_B, b2_probe
 from support_executor import FakeExecutor
 from support_server import FakeHTTPServer
 
+import b2_transports
+
 
 def edge_factory(origin: str, ca_file: str | None, timeout: float):
+    # The armed handler is the production deadline path over plain HTTP, so the
+    # suite exercises the same arming the HTTPS handler uses.
     return b2_probe.EdgeTransport(
         origin,
         ca_file,
         timeout,
         opener_factory=lambda jar: urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(jar)
+            b2_transports._ArmedHTTPHandler(),
+            urllib.request.HTTPCookieProcessor(jar),
         ),
     )
 
