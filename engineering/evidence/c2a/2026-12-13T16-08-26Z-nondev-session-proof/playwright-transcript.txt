@@ -1,0 +1,15 @@
+[WebServer] (node:2078489) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 6 tests using 1 worker
+
+(node:2081965) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 e2e/real-auth-session.spec.ts:161:1 › S1 login mints an Auth-owned RS256 session with Secure cookies (25.3s)
+  ✓  2 e2e/real-auth-session.spec.ts:242:1 › S2 rotation returns a new pair and the new access reads (4.0s)
+  ✓  3 e2e/real-auth-session.spec.ts:280:1 › S3 replaying a consumed refresh revokes the family; the control survives (10.7s)
+  ✓  4 e2e/real-auth-session.spec.ts:365:1 › S4 logout revokes the family; the earlier access, rotated access and refresh are refused (9.4s)
+  ✓  5 e2e/real-auth-session.spec.ts:464:1 › S5 two organisations read their own records and the lifecycle org fence refuses a mismatch (9.2s)
+  ✓  6 e2e/real-auth-session.spec.ts:593:1 › S6 a frozen AuthService fails closed with SERVICE_DEGRADED and recovers (8.1s)
+
+  6 passed (2.1m)
