@@ -34,6 +34,15 @@ class ProvenanceTests(unittest.TestCase):
         )
         return completed.stdout.strip()
 
+    def test_undecodable_git_output_is_unknown_not_a_crash(self):
+        def runner(*args, **kwargs):
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+        import b2_provenance
+
+        with self.assertRaises(b2_provenance._GitError):
+            b2_provenance._run_git(self.root, ["status"], git_binary="git", runner=runner)
+
     def test_clean_worktree(self):
         identity = b2_probe.source_identity(self.root)
         self.assertEqual(identity["commit"], self._git("rev-parse", "HEAD"))

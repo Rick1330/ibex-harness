@@ -1713,7 +1713,10 @@ set +e
 dev_tool v1 memory-http <<<'{"method":"GET","path":"/v1/memories"}' >/dev/null 2>&1
 adapter_rc=$?
 set -e
-adapter_line="$(grep -m1 -E '^(podman|sudo|docker) ' "$FAKE/argv.log" || true)"
+# The adapter's store-access call is its container-resolution `ps`; the first
+# engine line in the log is discovery (`podman info`/`compose version`), which a
+# regression could leave correct while the resolution call switches stores.
+adapter_line="$(grep -E '^(podman|sudo|docker).* ps ' "$FAKE/argv.log" | head -1 || true)"
 if [[ -n "${resolved:-}" && -n "$adapter_line" && "$adapter_line" == "$resolved "* && "$adapter_line" != *'--remote'* ]]; then
   pass "engine: the memory adapter invokes the same engine prefix ('$resolved') as v1 engine with the override set"
 else

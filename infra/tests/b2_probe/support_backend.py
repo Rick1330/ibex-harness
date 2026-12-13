@@ -42,6 +42,7 @@ class Backend:
         self.trace_list_calls = 0
         # None means a fresh UUID per write; a test may set a malformed value.
         self.write_id: str | None = None
+        self.exact_similarity = 0.95
         self.detail_calls = 0
         # Scenario switches.
         self.write_without_token_status = 401
@@ -219,7 +220,7 @@ class Backend:
         if not memory_id:
             return []
         memory = self.memories[memory_id]
-        similarity = 0.95 if payload["query"] == memory["content"] else 0.82
+        similarity = self.exact_similarity if payload["query"] == memory["content"] else 0.82
         return [memory_result(memory, similarity)]
 
     # -- edge / BFF -----------------------------------------------------

@@ -540,10 +540,21 @@ JSON
 # Refuse to infer ownership of anything that already exists. This covers the
 # project's containers, its project-relative volumes, the pinned shared network,
 # the private bootstrap directory, and this checkout's own credentials.
-if [[ -n "$($ENGINE ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+# Capture each listing, check the command's status, then check emptiness. A
+# failing listing has empty stdout, and `set -e` does not stop a `[[ -n ... ]]`
+# condition, so an unchecked failure would read as "nothing exists".
+project_containers=""
+if ! project_containers="$($ENGINE ps -aq --filter "label=com.docker.compose.project=$PROJECT")"; then
+  echo "cannot list project $PROJECT containers; refusing to start without proving none exist" >&2; exit 1
+fi
+if [[ -n "$project_containers" ]]; then
   echo "project $PROJECT already has containers; refusing" >&2; exit 1
 fi
-if [[ -n "$($ENGINE volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]]; then
+project_volumes=""
+if ! project_volumes="$($ENGINE volume ls -q --filter "label=com.docker.compose.project=$PROJECT")"; then
+  echo "cannot list project $PROJECT volumes; refusing to start without proving none exist" >&2; exit 1
+fi
+if [[ -n "$project_volumes" ]]; then
   echo "project $PROJECT already has volumes; refusing" >&2; exit 1
 fi
 # Capture the exit status and the diagnostic, so a permission, daemon or
@@ -633,7 +644,7 @@ rm -f "$BOOTSTRAP/bootstrap.pat"
 #    The bootstrap one-shot printed org A's Organization and Agent UUIDs. Read
 #    them from its logs; they are ids, not credentials. The project is named
 #    explicitly so this never inspects another project.
-podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+$ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   logs --no-log-prefix bootstrap
 
 # 4. Bootstrap a second tenant into a private PAT directory inside this checkout.
@@ -643,8 +654,16 @@ podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
 #    token, already bound to org A, and the bootstrap refuses to bind one prefix
 #    to a second organization. Org B needs no memory credential for this probe.
 install -d -m 700 "$STATE/org-b-bootstrap"
-IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
-  podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+# A rootful engine (`sudo -n podman`) resets the environment at the sudo
+# boundary, so the bootstrap override goes through the command sudo runs; the
+# rootless form sets it directly. Both then run the same resolved-engine Compose
+# invocation, so this bootstrap writes into the store the profile runs in.
+if [[ "$ENGINE" == "sudo "* ]]; then
+  tenant_b=(sudo -n env IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" podman compose)
+else
+  tenant_b=(env IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" $ENGINE compose)
+fi
+"${tenant_b[@]}" -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   run --rm --no-deps \
     -e IBEX_MEMORY_API_TOKEN= \
     -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
@@ -658,7 +677,8 @@ IBEX_V1_BOOTSTRAP_DIR="$STATE/org-b-bootstrap" \
     bootstrap
 #    This prints org B's Organization and Agent UUIDs and writes its PAT to
 #    $STATE/org-b-bootstrap/bootstrap.pat. Every command in this procedure uses
-#    `podman`/`podman compose`; there is no Docker fallback.
+#    the resolved `$ENGINE` (`podman`, or `sudo -n podman` for a rootful store);
+#    there is no Docker fallback.
 #
 #    A rootful Podman store writes that file as root, so the copy below fails
 #    with EACCES; run it as
@@ -672,13 +692,13 @@ install -m 600 "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
 #    probe accepts: it is what the runtime is actually serving now.
 git -C "$CHECKOUT" rev-parse HEAD > "$STATE/source-head.txt"
 git -C "$CHECKOUT" status --porcelain > "$STATE/source-status.txt"
-podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+$ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   ps --format json > "$STATE/running-services.json"
 : > "$STATE/running-image-ids.tsv"
 while IFS= read -r container; do
-  podman inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
+  $ENGINE inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
     >> "$STATE/running-image-ids.tsv"
-done < <(podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)
+done < <($ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)
 cat "$STATE/source-head.txt" "$STATE/source-status.txt" \
   "$STATE/running-services.json" "$STATE/running-image-ids.tsv"
 
@@ -686,7 +706,7 @@ cat "$STATE/source-head.txt" "$STATE/source-status.txt" \
 #    The evidence records only this file's digest and item count, never a value
 #    from its contents: the observed runtime image ids above are the record of
 #    what is actually running, and they stay in $STATE, not in the evidence.
-podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+$ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   images --format json > "$STATE/images.json"
 
 # 7. Write the input file 0600. Substitute the four UUIDs noted above and the
@@ -711,7 +731,22 @@ JSON
 #    credentials before any leg, then runs the write, search, chat, console,
 #    skip, and auth legs. Exit 0 means all six passed; 1 means partial or
 #    aborted (read the evidence); 2 is an input error.
-python3 infra/scripts/probes/b2_probe.py "$STATE/input.json"
+set +e
+python3 infra/scripts/probes/b2_probe.py "$STATE/input.json" 2>"$STATE/probe.err"
+probe_rc=$?
+set -e
+cat "$STATE/probe.err" >&2
+(( probe_rc == 0 )) || echo "probe did not report a complete run (exit $probe_rc); read the evidence" >&2
+
+# 8. Archive the non-secret preparation record beside the evidence, before
+#    teardown deletes $STATE. Never copy $STATE itself: it holds a.pat and b.pat.
+#    The observed runtime image ids are what the runtime actually served and
+#    cannot be reconstructed from the declared inventory digest.
+EVIDENCE="$(sed -n 's/^c2b probe: .*evidence=//p' "$STATE/probe.err" | tail -1)"
+[[ -n "$EVIDENCE" ]] || { echo "probe did not report an evidence directory; refusing to archive" >&2; exit 1; }
+for record in inputs.json source-head.txt source-status.txt running-services.json running-image-ids.tsv images.json; do
+  install -m 600 "$STATE/$record" "$EVIDENCE/$record"
+done
 ```
 
 Evidence is written under the **designated checkout's** `engineering/evidence/c2b/<UTC>-<short-sha>-<run-id>/` as
@@ -729,7 +764,7 @@ designated checkout. Never run this against a project, volume, network, or crede
 run:
 
 ```bash
-podman compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v
+$ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v
 rm -rf "$STATE" "$BOOTSTRAP"
 ```
 
@@ -737,9 +772,15 @@ The preflight above refused to start if the shared network already existed, and 
 the start refused if it had appeared with another project attached, so Compose created the network for this project and
 the project-scoped `down -v` removes it with the containers and volumes. Those checks are ordinary store reads, not
 locks: they reduce, and do not eliminate, the chance that another project attaches to the network between the last check
-and the start or the exec. The run depends on the operator's exclusive access to the install, as stated above. Then
-remove the designated checkout with the same tool that created it — delete the dedicated clone's directory, or
-`git worktree remove "$CHECKOUT"`.
+and the start or the exec. The run depends on the operator's exclusive access to the install, as stated above. After
+you have verified the evidence copy in the canonical repository, remove the source evidence directory from the
+designated checkout — it is untracked, and `git worktree remove` refuses a dirty worktree. Then remove the checkout
+with the same tool that created it — delete the dedicated clone's directory, or `git worktree remove "$CHECKOUT"`:
+
+```bash
+rm -rf "$CHECKOUT/engineering/evidence/c2b/<run-id>"
+git worktree remove "$CHECKOUT"
+```
 
 Do not reuse the install or its volumes for another run or for any other purpose.
 

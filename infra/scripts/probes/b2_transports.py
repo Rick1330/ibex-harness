@@ -13,6 +13,7 @@ import http.client
 import http.cookiejar
 import json
 import ssl
+import time
 import subprocess  # nosec B404 - fixed argv (git and bash + repo dev-tool), no shell, no user input
 import urllib.error
 import urllib.parse
@@ -26,6 +27,15 @@ from b2_errors import TransportError
 
 
 @dataclass(frozen=True)
+class _EdgeRequest:
+    method: str
+    path: str
+    headers: dict[str, str] | None
+    body: Any
+    timeout: float | None
+
+
+@dataclass(frozen=True)
 class Response:
     status: int
     headers: dict[str, str]
@@ -36,13 +46,33 @@ class Response:
         return self.headers.get(name.lower())
 
 
-def _read_body(source: Any, label: str) -> bytes:
-    try:
-        return source.read(const.MAX_RESPONSE_BYTES + 1)
-    except (TimeoutError, OSError, http.client.HTTPException) as exc:
-        # Normalise every read failure into one sanitized type so a leg records
-        # that the transport failed rather than losing the observation.
-        raise TransportError(f"{label} read failed: {type(exc).__name__}") from exc
+_READ_CHUNK = 65536
+
+
+def _read_body(source: Any, label: str, deadline: float) -> bytes:
+    """Read a body in bounded chunks until EOF, the size cap, or the deadline.
+
+    A per-socket timeout does not bound the total: a peer that sends one byte
+    before each timeout expires can keep a single ``read`` alive indefinitely.
+    The monotonic deadline is checked between chunks, so the total wait is the
+    deadline plus at most one chunk's socket timeout.
+    """
+    chunks: list[bytes] = []
+    remaining = const.MAX_RESPONSE_BYTES + 1
+    while remaining > 0:
+        if time.monotonic() >= deadline:
+            raise TransportError(f"{label} exceeded the request deadline")
+        try:
+            chunk = source.read(min(_READ_CHUNK, remaining))
+        except (TimeoutError, OSError, http.client.HTTPException) as exc:
+            # Normalise every read failure into one sanitized type so a leg
+            # records that the transport failed rather than losing the observation.
+            raise TransportError(f"{label} read failed: {type(exc).__name__}") from exc
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def _parse_json(text: str) -> Any:
@@ -137,26 +167,37 @@ class EdgeTransport:
         headers: dict[str, str] | None = None,
         body: Any = None,
     ) -> Response:
+        return self._send(_EdgeRequest(method, path, headers, body, None))
+
+    def call_bounded(self, method: str, path: str, timeout: float) -> Response:
+        """A bodiless call with a caller-supplied budget, used by the poll loops."""
+        return self._send(_EdgeRequest(method, path, None, None, timeout))
+
+    def _send(self, call: _EdgeRequest) -> Response:
         request_headers = {"Accept": "application/json"}
-        request_headers.update(headers or {})
+        request_headers.update(call.headers or {})
         data: bytes | None = None
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
+        if call.body is not None:
+            data = json.dumps(call.body).encode("utf-8")
             request_headers.setdefault("Content-Type", "application/json")
         request = urllib.request.Request(
-            self._origin + path,
+            self._origin + call.path,
             data=data,
             headers=request_headers,
-            method=method.upper(),
+            method=call.method.upper(),
         )
+        budget = self._timeout if call.timeout is None else max(min(call.timeout, self._timeout), 0.001)
+        deadline = time.monotonic() + budget
         try:
-            raw_response = self._opener.open(request, timeout=self._timeout)
+            raw_response = self._opener.open(request, timeout=budget)
         except urllib.error.HTTPError as exc:
-            return self._error_response(exc)
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return self._error_response(exc, deadline)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            # BadStatusLine and other protocol errors are not OSError and would
+            # otherwise escape Probe.run before the evidence is written.
             raise TransportError(f"edge request failed: {type(exc).__name__}") from exc
         try:
-            raw = _read_body(raw_response, "edge response")
+            raw = _read_body(raw_response, "edge response", deadline)
             status = int(getattr(raw_response, "status", raw_response.getcode()))
             response_headers = raw_response.headers
         finally:
@@ -164,12 +205,12 @@ class EdgeTransport:
         return self._response(status, response_headers, raw)
 
     @staticmethod
-    def _error_response(exc: urllib.error.HTTPError) -> Response:
+    def _error_response(exc: urllib.error.HTTPError, deadline: float) -> Response:
         # A readable error body is evidence and must survive: it is returned as a
         # normal response. A read that fails mid-body (timeout, truncation) is a
         # transport failure, never an empty body.
         try:
-            raw = _read_body(exc, "edge error response")
+            raw = _read_body(exc, "edge error response", deadline)
         finally:
             exc.close()
         return EdgeTransport._response(exc.code, exc.headers, raw)

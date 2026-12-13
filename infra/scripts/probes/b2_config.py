@@ -101,7 +101,12 @@ def _required_string(entry: dict[str, Any], key: str, message: str) -> str:
 
 def _validate_edge_origin(raw: Any) -> str:
     origin = _required_string({"edge_origin": raw}, "edge_origin", "edge_origin is required")
-    parts = urllib.parse.urlsplit(origin)
+    try:
+        parts = urllib.parse.urlsplit(origin)
+    except ValueError as exc:
+        # A malformed authority (for example ``https://[``) raises here, before
+        # the scheme/host guards; report it as input, not as a traceback.
+        raise ProbeFailure("input", "edge_origin must be an absolute https URL") from exc
     _require_https(parts)
     _require_no_user_information(parts)
     return origin
@@ -149,11 +154,19 @@ def _resolve_seconds(raw: dict[str, Any], rule: _SecondsRule) -> float:
     return value
 
 
-def _as_seconds(raw: dict[str, Any], rule: _SecondsRule) -> float:
-    value = raw.get(rule.name, rule.default)
+def _numeric_seconds(value: Any, rule: _SecondsRule) -> float:
     if isinstance(value, bool) or not isinstance(value, _NUMBER_TYPES):
         raise ProbeFailure("input", f"{rule.name} must be a number")
-    number = float(value)
+    try:
+        return float(value)
+    except (OverflowError, ValueError) as exc:
+        # A JSON integer larger than a float can represent (10**400 fits the
+        # input cap) must fail as input, not escape the CLI's error handler.
+        raise ProbeFailure("input", f"{rule.name} must be a finite number") from exc
+
+
+def _as_seconds(raw: dict[str, Any], rule: _SecondsRule) -> float:
+    number = _numeric_seconds(raw.get(rule.name, rule.default), rule)
     if not math.isfinite(number):
         raise ProbeFailure("input", f"{rule.name} must be finite")
     if number > rule.maximum:

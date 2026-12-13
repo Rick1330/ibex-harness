@@ -41,7 +41,7 @@ def _run_git(
             timeout=GIT_TIMEOUT_SECONDS,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         raise _GitError(type(exc).__name__) from exc
     if completed.returncode != 0:
         raise _GitError(f"exit {completed.returncode}")

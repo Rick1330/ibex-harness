@@ -132,6 +132,25 @@ def _edge(result):
     )
 
 
+class TransportDeadlineTests(unittest.TestCase):
+    def test_protocol_error_while_opening_is_a_transport_error(self):
+        edge = _edge(http.client.BadStatusLine("bad status"))
+        with self.assertRaises(b2_probe.TransportError) as caught:
+            edge.call("GET", "/x")
+        self.assertIn("BadStatusLine", str(caught.exception))
+
+    def test_a_slow_body_cannot_exceed_the_request_deadline(self):
+        class _Drip:
+            def read(self, limit: int) -> bytes:
+                return b"x"
+
+        drip = _Drip()
+        with mock.patch.object(b2_transports.time, "monotonic", side_effect=[0.0, 2.0]):
+            with self.assertRaises(b2_probe.TransportError) as caught:
+                b2_transports._read_body(drip, "edge response", 1.0)
+        self.assertIn("deadline", str(caught.exception))
+
+
 class TransportBodyTests(unittest.TestCase):
     def test_body_timeout_is_a_sanitized_transport_error(self):
         with self.assertRaises(b2_probe.TransportError) as caught:

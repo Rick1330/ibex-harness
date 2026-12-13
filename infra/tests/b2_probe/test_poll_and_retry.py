@@ -58,9 +58,30 @@ class PollAndRetryTests(ProbeCase):
         self.assertIn("poll window", evidence["legs"]["chat"]["message"])
         self.assertGreaterEqual(self.backend.trace_list_calls, 1)
 
+    def test_no_request_starts_after_the_poll_deadline(self):
+        clock = _Clock()
+        self.backend.trace_always_503 = True
+        original = self.backend.trace_list
+        starts: list[float] = []
+
+        def recorded(query):
+            starts.append(clock.now)
+            return original(query)
+
+        self.backend.trace_list = recorded
+        self.run_probe(
+            poll_seconds=4.0,
+            deps={"sleep": clock.sleep, "monotonic": clock.monotonic, "jitter": lambda: 0.5},
+        )
+        self.assertGreaterEqual(len(starts), 2)
+        self.assertTrue(all(start < 4.0 for start in starts), starts)
+        self.assertGreaterEqual(clock.now, 4.0)
+
     def test_trace_list_503_retries_then_fails_not_zero(self):
         self.backend.trace_always_503 = True
-        evidence, _ = self.run_probe()
+        # A window wide enough for a retry: the deadline now refuses a request
+        # that would start after it elapsed.
+        evidence, _ = self.run_probe(poll_seconds=2.0)
         self.assertEqual(evidence["runStatus"], "partial")
         self.assertEqual(evidence["legs"]["chat"]["status"], "fail")
         self.assertIn("503", evidence["legs"]["chat"]["message"])
@@ -153,7 +174,7 @@ class PollAndRetryTests(ProbeCase):
 
     def test_trace_list_503_once_then_succeeds(self):
         self.backend.trace_503_once = True
-        evidence, _ = self.run_probe()
+        evidence, _ = self.run_probe(poll_seconds=2.0)
         self.assertEqual(evidence["runStatus"], "complete", evidence.get("failure"))
         self.assertEqual(evidence["legs"]["chat"]["status"], "pass")
         self.assertGreaterEqual(evidence["legs"]["chat"]["trace_retries_503"], 1)

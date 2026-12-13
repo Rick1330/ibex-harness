@@ -123,6 +123,18 @@ class ConfigTests(unittest.TestCase):
             b2_probe.load_config(self.write_input(edge_origin="http://localhost:443"))
         self.assertIn("https", caught.exception.message)
 
+    def test_malformed_edge_origin_is_an_input_error(self):
+        path = self.write_input(edge_origin="https://[")
+        with self.assertRaises(b2_probe.ProbeFailure) as caught:
+            b2_probe.load_config(path)
+        self.assertIn("https", caught.exception.message)
+
+    def test_an_overflowing_timeout_is_an_input_error(self):
+        path = self.write_input(timeout_seconds=10**400)
+        with self.assertRaises(b2_probe.ProbeFailure) as caught:
+            b2_probe.load_config(path)
+        self.assertIn("finite", caught.exception.message)
+
     def test_edge_origin_with_user_information_is_refused(self):
         with self.assertRaises(b2_probe.ProbeFailure):
             b2_probe.load_config(self.write_input(edge_origin="https://user:pw@localhost:443"))
