@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import http.cookiejar
 import io
 import unittest
 import urllib.error
@@ -13,6 +14,20 @@ from support_env import b2_memory_client, b2_probe
 from support_http import RecordingServer, RedirectServer
 
 import b2_transports
+
+
+class ProductionOpenerTests(unittest.TestCase):
+    """The production constructor must install the refusal, not only the test seam."""
+
+    def test_the_production_opener_installs_the_redirect_refusal(self):
+        jar = http.cookiejar.CookieJar()
+        with mock.patch.object(b2_transports, "_tls_context", return_value=mock.Mock()) as tls, \
+                mock.patch.object(b2_transports.urllib.request, "build_opener", return_value=mock.Mock()) as build:
+            b2_transports._build_opener("https://edge.example", "/tmp/ca.pem", jar, None)
+        tls.assert_called_once_with("/tmp/ca.pem")
+        installed = [type(handler) for handler in build.call_args.args]
+        self.assertIn(b2_transports.RedirectRefusingHandler, installed)
+        self.assertIn(urllib.request.HTTPSHandler, installed)
 
 
 def _refusing_opener_factory(cookie_jar):
