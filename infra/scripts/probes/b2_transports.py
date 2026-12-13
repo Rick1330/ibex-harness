@@ -13,7 +13,9 @@ import contextlib
 import http.client
 import http.cookiejar
 import json
+import socket
 import ssl
+import threading
 import time
 import subprocess  # nosec B404 - fixed argv (git and bash + repo dev-tool), no shell, no user input
 import urllib.error
@@ -50,9 +52,25 @@ class Response:
 _READ_CHUNK = 65536
 
 
-def _set_read_timeout(source: Any, seconds: float) -> None:
-    """Bound the next socket read by the remaining total budget."""
+def _socket_of(source: Any) -> Any:
+    """The socket behind a body, when the body has one.
+
+    ``HTTPResponse.fp`` is the buffered reader; a ``urllib.error.HTTPError``
+    wraps the response itself in ``.fp``, so an error body needs one more hop
+    before the watchdog can reach the socket.
+    """
     sock = getattr(getattr(getattr(source, "fp", None), "raw", None), "_sock", None)
+    if sock is not None:
+        return sock
+    inner = getattr(source, "fp", None)
+    if inner is None or inner is source:
+        return None
+    return getattr(getattr(getattr(inner, "fp", None), "raw", None), "_sock", None)
+
+
+def _set_read_timeout(source: Any, seconds: float) -> None:
+    """Bound the next socket receive by the remaining total budget."""
+    sock = _socket_of(source)
     if sock is None:
         return
     # A socket already closed by the peer raises here; that is not the failure
@@ -80,39 +98,118 @@ def _read_chunk(source: Any, limit: int) -> bytes:
         return source.read(limit)
 
 
+class _DeadlineWatchdog:
+    """End a read that is still going when the deadline passes.
+
+    A per-receive timeout cannot bound a read that performs several receives.
+    ``HTTPResponse.read1`` on a chunked body reads the chunk-size line with
+    ``readline``, which keeps receiving as long as each byte arrives inside the
+    timeout, so a dripping peer holds one call far past the deadline. Shutting
+    the socket down at the deadline ends that loop from outside; the surface
+    read then fails, and ``_read_body`` reports a deadline overrun rather than a
+    generic read failure. The watchdog is cancelled and joined before a read
+    returns, so a successful response never leaves a thread behind.
+    """
+
+    def __init__(self, sock: Any, deadline: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._done = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.fired = False
+
+    def __enter__(self) -> "_DeadlineWatchdog":
+        if self._sock is not None:
+            self._thread = threading.Thread(target=self._arm, daemon=True)
+            self._thread.start()
+        return self
+
+    def _arm(self) -> None:
+        remaining = self._deadline - time.monotonic()
+        if remaining > 0 and self._done.wait(remaining):
+            return
+        if self._done.is_set():
+            return
+        self.fired = True
+        with contextlib.suppress(OSError):
+            self._sock.shutdown(socket.SHUT_RDWR)
+
+    def __exit__(self, *_exc: object) -> bool:
+        self._done.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.5)
+        return False
+
+
 def _close_quietly(source: Any) -> None:
     """Close the response; a close failure must not replace the deadline error."""
     with contextlib.suppress(Exception):
         source.close()
 
 
+class _BodyReader:
+    """One response body, read inside the request's monotonic deadline.
+
+    Every receive gets only the time left, and the watchdog ends an internal
+    receive loop at the deadline. A failure is attributed to the deadline when
+    the watchdog fired or the clock passed it, and to the read otherwise; a
+    shutdown EOF is an overrun, not a complete body.
+    """
+
+    def __init__(self, source: Any, label: str, deadline: float) -> None:
+        self.source = source
+        self.label = label
+        self.deadline = deadline
+        self.watchdog = _DeadlineWatchdog(_socket_of(source), deadline)
+
+    def __enter__(self) -> "_BodyReader":
+        self.watchdog.__enter__()
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return self.watchdog.__exit__(*_exc)
+
+    def _expire(self, cause: BaseException | None = None) -> None:
+        _close_quietly(self.source)
+        error = TransportError(f"{self.label} exceeded the request deadline")
+        if cause is None:
+            raise error
+        raise error from cause
+
+    def next_chunk(self, remaining: int) -> bytes:
+        """The next bounded piece of the body, or a normalised failure."""
+        budget = self.deadline - time.monotonic()
+        if budget <= 0:
+            self._expire()
+        _set_read_timeout(self.source, budget)
+        try:
+            chunk = _read_chunk(self.source, min(_READ_CHUNK, remaining))
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            # ValueError covers a chunk-size line cut off by a shutdown:
+            # http.client parses it with int(line, 16).
+            if self.watchdog.fired or time.monotonic() >= self.deadline:
+                self._expire(exc)
+            raise TransportError(f"{self.label} read failed: {type(exc).__name__}") from exc
+        if not chunk and self.watchdog.fired:
+            self._expire()
+        return chunk
+
+
 def _read_body(source: Any, label: str, deadline: float) -> bytes:
     """Read a body until EOF, the size cap, or the monotonic deadline.
 
-    A per-socket timeout does not bound the total: a peer that sends one byte
-    before each timeout expires can keep a single ``read`` alive indefinitely.
-    Every read is given only the time left in the request, so the total wait is
-    the deadline plus at most one small read, and the response is closed when
-    the deadline expires.
+    The body cap and the close on expiry are unchanged; the bound itself is in
+    ``_BodyReader``.
     """
     chunks: list[bytes] = []
     remaining = const.MAX_RESPONSE_BYTES + 1
-    while remaining > 0:
-        budget = deadline - time.monotonic()
-        if budget <= 0:
-            _close_quietly(source)
-            raise TransportError(f"{label} exceeded the request deadline")
-        _set_read_timeout(source, budget)
-        try:
-            chunk = _read_chunk(source, min(_READ_CHUNK, remaining))
-        except (OSError, http.client.HTTPException) as exc:
-            # Normalise every read failure into one sanitized type so a leg
-            # records that the transport failed rather than losing the observation.
-            raise TransportError(f"{label} read failed: {type(exc).__name__}") from exc
-        if not chunk:
-            break
-        chunks.append(chunk)
-        remaining -= len(chunk)
+    with _BodyReader(source, label, deadline) as reader:
+        while remaining > 0:
+            chunk = reader.next_chunk(remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
     return b"".join(chunks)
 
 

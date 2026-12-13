@@ -58,7 +58,11 @@ class ProbeCase(unittest.TestCase):
                 "b": b2_probe.OrgConfig("b", PAT_B, ORG_B, AGENT_B),
             },
             "timeout_seconds": 2.0,
-            "poll_seconds": 0.05,
+            # A poll window the size of a scheduler tick loses its whole budget to
+            # setup work before the first detail request, so the chat leg failed on
+            # a TimeoutError instead of exercising the leg. One second keeps the
+            # fixture fast while leaving real headroom.
+            "poll_seconds": 1.0,
             "inventory_file": None,
         }
         config.update(overrides)
