@@ -821,6 +821,11 @@ jobs:
         run: |
           bash infra/scripts/go-test-gotestsum.sh test-results/junit/db-migrate-integration.xml -- \
             -tags=integration -count=1 ./infra/migrations/postgres/...
+      # The shared fixture transaction contract: sqlmock records every statement, so
+      # restoring the retired app.is_service_account write turns these tests red. No
+      # database is needed.
+      - name: Integration tests (fixture transaction contract)
+        run: go test -tags=integration -count=1 -run '^TestWithServiceAccount' ./infra/testing/testutil/
       - name: Upload test results to Trunk (db-migrate-integration)
         if: ${{ !cancelled() }}
         continue-on-error: true
