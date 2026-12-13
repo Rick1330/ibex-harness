@@ -33,6 +33,21 @@
 # inspect refusals removed, the copy starts. That proves those refusals, and not
 # a later accident, are what stop the run — the same red-on-mutation signal a
 # reviewer checks by hand.
+#
+# The second half guards the record block between the documented
+# `c2b-record:start` and `c2b-record:end` markers: the observed-image inventory,
+# the probe run, and the archive beside the reported run.json. It is executed as
+# written, with a stub $ENGINE and a stub probe, for the three outcomes that
+# matter to an operator:
+#
+#   * inventory listing fails → refuse, run the project-scoped `down -v`, and
+#     remove $STATE (both PATs) and $BOOTSTRAP: a refusal after both tenants
+#     exist must not strand an install or a credential. A failing `down -v` must
+#     still reach the credential removal and print the command to finish by hand;
+#   * complete → the six preparation records land beside the reported run.json
+#     (never one directory up), mode 600, one inventory row per container;
+#   * probe exit 2 → an input error reports no evidence path, nothing is
+#     archived, and the block still returns 0 so the operator reaches teardown.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -51,6 +66,8 @@ ENGINE_LOG="$TMP/engine.log"
 MAKE_LOG="$TMP/make.log"
 STDOUT_LOG="$TMP/stdout.log"
 STDERR_LOG="$TMP/stderr.log"
+PY_LOG="$TMP/python.log"
+RECORD_BLOCK="$TMP/record.sh"
 PROJECT="c2b-preflight-fixture"
 ENGINE_NAME="stub-engine"
 
@@ -66,6 +83,7 @@ reset_logs() {
   : >"$MAKE_LOG"
   : >"$STDOUT_LOG"
   : >"$STDERR_LOG"
+  : >"$PY_LOG"
 }
 
 assert_line() {
@@ -306,5 +324,234 @@ run_block error "$TMP/fail-open-error.sh"
 (( RC == 0 )) || fail "the fail-open copy still refused with both inspect guards removed: $(cat "$STDERR_LOG")"
 assert_line "$MAKE_LOG" 'v1-up'
 printf 'negative control (inspect error): both inspect guards removed, run reached the start\n'
+
+
+# 7. Extract the documented record block. Same rule as the preflight: exactly one
+#    marker pair, and the boundaries are pinned so a moved marker cannot hand the
+#    test a different set of lines.
+rstart="$(grep -c '^# c2b-record:start' "$DOC" || true)"
+rend="$(grep -c '^# c2b-record:end' "$DOC" || true)"
+(( rstart == 1 )) || fail "expected exactly one '# c2b-record:start' marker in $DOC, found $rstart"
+(( rend == 1 )) || fail "expected exactly one '# c2b-record:end' marker in $DOC, found $rend"
+{
+  printf 'set -euo pipefail\n'
+  awk '
+    /^# c2b-record:start/ { inside = 1; next }
+    /^# c2b-record:end/ { inside = 0; next }
+    inside { print }
+  ' "$DOC"
+} >"$RECORD_BLOCK"
+grep -qxF 'teardown_project() {' "$RECORD_BLOCK" ||
+  fail "the extracted record block no longer defines the shared teardown"
+grep -qxF 'trap teardown_project ERR' "$RECORD_BLOCK" ||
+  fail "the extracted record block no longer tears down on an unexpected abort"
+[[ "$(tail -n1 "$RECORD_BLOCK")" == ')' ]] ||
+  fail "the extracted record block no longer ends at the record subshell: $(tail -n1 "$RECORD_BLOCK")"
+# shellcheck disable=SC2016
+grep -q 'EVIDENCE_FILE="$(sed -n' "$RECORD_BLOCK" ||
+  fail "the extracted record block no longer parses the reported evidence path"
+printf 'extracted %s lines of record block from engineering/DEPLOYMENT.md\n' "$(( $(wc -l <"$RECORD_BLOCK") - 1 ))"
+
+cat >"$TMP/bin/record-engine" <<'STUB'
+#!/usr/bin/env bash
+# The engine the record block uses. Record argv, answer the four subcommands it
+# needs, and answer `ps -q` by INVENTORY_MODE and `down` by DOWN_MODE so both
+# refusal branches can be driven.
+set -uo pipefail
+printf '%s\n' "$*" >>"${ENGINE_LOG:?}"
+sub=""
+for arg in "$@"; do
+  case "$arg" in
+    ps | images | down | inspect) sub="$arg"; break ;;
+  esac
+done
+case "$sub" in
+  ps)
+    if [[ " $* " != *" -q "* && "${INVENTORY_MODE:?}" == "json-fail" ]]; then
+      printf 'Error: cannot connect to the Podman store\n' >&2
+      exit 125
+    fi
+    if [[ " $* " == *" -q "* ]]; then
+      case "${INVENTORY_MODE:?}" in
+        fail)
+          printf 'Error: read unix /run/podman/podman.sock: connect: connection refused\n' >&2
+          exit 125
+          ;;
+        ok)
+          printf 'fixture-container-a\nfixture-container-b\n'
+          exit 0
+          ;;
+        *) printf 'REJECTED inventory mode %s\n' "$INVENTORY_MODE" >&2; exit 64 ;;
+      esac
+    fi
+    printf '[]\n'
+    exit 0
+    ;;
+  images)
+    printf '[]\n'
+    exit 0
+    ;;
+  inspect)
+    printf '/fixture\tibex/fixture:1\tsha256:fixture\n'
+    exit 0
+    ;;
+  down)
+    case "${DOWN_MODE:?}" in
+      fail)
+        printf 'Error: cannot stop the fixture containers\n' >&2
+        exit 125
+        ;;
+      ok) exit 0 ;;
+      *) printf 'REJECTED down mode %s\n' "$DOWN_MODE" >&2; exit 64 ;;
+    esac
+    ;;
+  *) printf 'REJECTED record-engine %s\n' "$*" >&2; exit 64 ;;
+esac
+STUB
+chmod +x "$TMP/bin/record-engine"
+
+cat >"$TMP/bin/python3" <<'STUB'
+#!/usr/bin/env bash
+# The probe, as the record block invokes it. It refuses anything that is not
+# `python3 <...>/b2_probe.py <input.json>`, checks the input file the block just
+# wrote, then reports the way the real probe does: one `c2b probe:` line on
+# stderr (which the block redirects into $STATE/probe.err), exit 0 or 2.
+set -uo pipefail
+printf '%s\n' "$*" >>"${PY_LOG:?}"
+case "${1:-}" in
+  *infra/scripts/probes/b2_probe.py) ;;
+  *) printf 'REJECTED python3 %s\n' "$*" >&2; exit 64 ;;
+esac
+[[ -f "${2:-}" ]] || { printf 'REJECTED python3: no input file in %s\n' "$*" >&2; exit 64; }
+grep -q '"edge_origin"' "${2}" || { printf 'REJECTED python3: %s is not the documented JSON\n' "${2}" >&2; exit 64; }
+case "${PROBE_MODE:?}" in
+  complete)
+    dir="$CHECKOUT/engineering/evidence/c2b/fixture-run"
+    mkdir -p "$dir"
+    printf '{}\n' >"$dir/run.json"
+    printf 'c2b probe: complete evidence=%s/run.json\n' "$dir" >&2
+    exit 0
+    ;;
+  input-error)
+    printf 'c2b probe input error: ca_file is not readable\n' >&2
+    exit 2
+    ;;
+  *) printf 'REJECTED probe mode %s\n' "$PROBE_MODE" >&2; exit 64 ;;
+esac
+STUB
+chmod +x "$TMP/bin/python3"
+
+# run_record INVENTORY_MODE PROBE_MODE DOWN_MODE executes the extracted block in a
+# clean environment over a fresh $STATE holding two fake PATs, so "the PATs are
+# gone" is an observation about the block, not about the fixture.
+run_record() {
+  local inventory="$1" probe="$2" down="$3"
+  reset_logs
+  rm -rf "$RUN/.c2b-state" "$RUN/.c2b-bootstrap" "$RUN/engineering/evidence"
+  install -d -m 700 "$RUN/.c2b-state" "$RUN/.c2b-bootstrap"
+  printf 'pat-a-secret\n' >"$RUN/.c2b-state/a.pat"
+  printf 'pat-b-secret\n' >"$RUN/.c2b-state/b.pat"
+  chmod 600 "$RUN/.c2b-state/a.pat" "$RUN/.c2b-state/b.pat"
+  # The documented procedure writes this preparation record before the preflight
+  # (step 0); the archive copies it, so the fixture supplies it as the procedure
+  # does. It is not a secret.
+  printf '{"checkout":"%s","project":"%s"}\n' "$RUN" "$PROJECT" >"$RUN/.c2b-state/inputs.json"
+  chmod 600 "$RUN/.c2b-state/inputs.json"
+  set +e
+  (
+    cd "$RUN" || exit 99
+    exec env -i \
+      HOME="$TMP/home" PATH="$TMP/bin:$PATH" TMPDIR="$TMP" LC_ALL=C LANG=C \
+      CHECKOUT="$RUN" PROJECT="$PROJECT" \
+      STATE="$RUN/.c2b-state" BOOTSTRAP="$RUN/.c2b-bootstrap" \
+      COMPOSE_FILE="$RUN/compose.yml" ENV_FILE="$RUN/.env" CA="$RUN/ca.crt" \
+      ENGINE="record-engine" ENGINE_LOG="$ENGINE_LOG" PY_LOG="$PY_LOG" \
+      INVENTORY_MODE="$inventory" PROBE_MODE="$probe" DOWN_MODE="$down" \
+      bash "$RECORD_BLOCK" >"$STDOUT_LOG" 2>"$STDERR_LOG"
+  )
+  RC=$?
+  set -e
+}
+
+EVIDENCE_DIR="$RUN/engineering/evidence/c2b/fixture-run"
+
+# 8. The listing fails after both tenants exist. The record must be refused, the
+#    project torn down, and the PATs removed: otherwise the refusal is an install
+#    and a credential left on the host.
+run_record fail complete ok
+(( RC != 0 )) || fail "a failed container listing did not refuse"
+grep -Fq 'refusing to record a partial image inventory' "$STDERR_LOG" ||
+  fail "the inventory refusal did not name itself: $(cat "$STDERR_LOG")"
+assert_line "$ENGINE_LOG" "compose -p $PROJECT -f $RUN/compose.yml --env-file $RUN/.env down -v"
+[[ ! -e "$RUN/.c2b-state" ]] || fail "the inventory refusal left the PAT state behind"
+[[ ! -e "$RUN/.c2b-bootstrap" ]] || fail "the inventory refusal left the bootstrap directory behind"
+[[ ! -e "$EVIDENCE_DIR" ]] || fail "the inventory refusal produced evidence"
+assert_empty "$PY_LOG"
+printf 'refused inventory: down -v ran, PAT state removed\n'
+
+# 9. The services listing aborts before the guarded listing is reached: the ERR
+#    trap must still tear the project down and remove the PATs, or the guard has
+#    only protected the second of two identical store reads.
+run_record json-fail complete ok
+(( RC != 0 )) || fail "an unreachable engine on the services listing did not abort"
+assert_line "$ENGINE_LOG" "compose -p $PROJECT -f $RUN/compose.yml --env-file $RUN/.env down -v"
+[[ ! -e "$RUN/.c2b-state" ]] || fail "an abort in the record step left the PAT state behind"
+[[ ! -e "$RUN/.c2b-bootstrap" ]] || fail "an abort in the record step left the bootstrap directory behind"
+assert_empty "$PY_LOG"
+printf 'aborted (services listing): ERR trap tore down, PAT state removed\n'
+
+# 10. The teardown itself fails. The refusal must still remove the credentials and
+#    print the exact command to finish by hand, or the operator is left with a
+#    secret and no instruction.
+run_record fail complete fail
+(( RC != 0 )) || fail "a failed container listing did not refuse"
+assert_message 'teardown failed; run this by hand before leaving the host:'
+# The hand-run command must carry the designated project, quoted as printed.
+assert_message "  record-engine compose -p \"$PROJECT\" -f \"$RUN/compose.yml\" --env-file \"$RUN/.env\" down -v"
+[[ ! -e "$RUN/.c2b-state" ]] || fail "a failed teardown skipped the PAT removal"
+printf 'refused inventory (teardown failed): PAT state still removed, command printed\n'
+
+# 11. A complete run archives beside the reported run.json, not one directory up,
+#     with the documented mode and one inventory row per running container.
+run_record ok complete ok
+(( RC == 0 )) || fail "a complete run did not archive: $(cat "$STDERR_LOG")"
+# The parent-of-the-parent check comes first: if the block archived beside the
+# wrong directory, name that, not the missing file it implies.
+[[ ! -e "$RUN/engineering/evidence/c2b/inputs.json" ]] ||
+  fail "a preparation record was written one directory above the reported run.json"
+for record in inputs.json source-head.txt source-status.txt running-services.json running-image-ids.tsv images.json; do
+  [[ -f "$EVIDENCE_DIR/$record" ]] || fail "the complete run did not archive $record beside the reported run.json"
+  [[ "$(stat -c %a "$EVIDENCE_DIR/$record")" == 600 ]] ||
+    fail "$record was archived with mode $(stat -c %a "$EVIDENCE_DIR/$record"), not 600"
+done
+grep -q '"checkout"' "$EVIDENCE_DIR/inputs.json" ||
+  fail "the archived inputs.json is not the preparation record"
+# Existence alone would pass if the copy list gained a credential: pin the whole
+# file set, and refuse any PAT whatever else is archived.
+archived="$(find "$EVIDENCE_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')"
+[[ "$archived" == "images.json inputs.json run.json running-image-ids.tsv running-services.json source-head.txt source-status.txt " ]] ||
+  fail "the evidence directory holds an unexpected file set: $archived"
+if ls "$EVIDENCE_DIR"/*.pat >/dev/null 2>&1; then
+  fail "a PAT was archived into the evidence directory"
+fi
+[[ "$(grep -c '^inspect ' "$ENGINE_LOG")" -eq 2 ]] ||
+  fail "the inventory did not inspect each running container: $(cat "$ENGINE_LOG")"
+[[ "$(grep -c '^' "$EVIDENCE_DIR/running-image-ids.tsv")" -eq 2 ]] ||
+  fail "the archived inventory does not hold one row per container"
+[[ -f "$RUN/.c2b-state/a.pat" ]] || fail "the archive deleted the PAT state before teardown"
+printf 'archived (complete): six records beside run.json, mode 600\n'
+
+# 12. An input error reports no evidence path. Nothing is archived, and the block
+#     must not exit: the teardown below it is the only thing that removes the
+#     installation and the PATs.
+rm -rf "$EVIDENCE_DIR"
+run_record ok input-error ok
+(( RC == 0 )) || fail "an input error exited before teardown: $(cat "$STDERR_LOG")"
+grep -Fq 'no evidence path' "$STDERR_LOG" ||
+  fail "the input-error branch did not record that nothing was archived: $(cat "$STDERR_LOG")"
+[[ ! -e "$EVIDENCE_DIR" ]] || fail "an input error produced evidence"
+[[ -f "$RUN/.c2b-state/a.pat" ]] || fail "the block removed the PAT state before the teardown step"
+[[ "$(grep -c '^' "$PY_LOG")" -eq 1 ]] || fail "the probe did not run in the input-error case"
+printf 'input error (exit 2): nothing archived, teardown still reachable\n'
 
 echo "c2b preflight guard: PASS"

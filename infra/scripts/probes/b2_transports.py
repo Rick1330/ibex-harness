@@ -9,6 +9,7 @@ origin.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import http.cookiejar
 import json
@@ -54,17 +55,16 @@ def _set_read_timeout(source: Any, seconds: float) -> None:
     sock = getattr(getattr(getattr(source, "fp", None), "raw", None), "_sock", None)
     if sock is None:
         return
-    try:
+    # A socket already closed by the peer raises here; that is not the failure
+    # this read reports, and the read itself then fails on its own.
+    with contextlib.suppress(OSError):
         sock.settimeout(max(seconds, 0.001))
-    except OSError:
-        pass
 
 
 def _close_quietly(source: Any) -> None:
-    try:
+    """Close the response; a close failure must not replace the deadline error."""
+    with contextlib.suppress(Exception):
         source.close()
-    except Exception:  # noqa: BLE001 - a close failure must not replace the deadline error
-        pass
 
 
 def _read_body(source: Any, label: str, deadline: float) -> bytes:
@@ -86,7 +86,7 @@ def _read_body(source: Any, label: str, deadline: float) -> bytes:
         _set_read_timeout(source, budget)
         try:
             chunk = source.read(min(_READ_CHUNK, remaining))
-        except (TimeoutError, OSError, http.client.HTTPException) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             # Normalise every read failure into one sanitized type so a leg
             # records that the transport failed rather than losing the observation.
             raise TransportError(f"{label} read failed: {type(exc).__name__}") from exc
@@ -214,7 +214,9 @@ class EdgeTransport:
             raw_response = self._opener.open(request, timeout=budget)
         except urllib.error.HTTPError as exc:
             return self._error_response(exc, deadline)
-        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        # TimeoutError and urllib.error.URLError are OSError subclasses; listing
+        # them again is redundant, not wider.
+        except (OSError, http.client.HTTPException) as exc:
             # BadStatusLine and other protocol errors are not OSError and would
             # otherwise escape Probe.run before the evidence is written.
             raise TransportError(f"edge request failed: {type(exc).__name__}") from exc

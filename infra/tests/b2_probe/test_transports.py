@@ -62,8 +62,9 @@ class RedirectTests(unittest.TestCase):
     def test_edge_refuses_a_same_origin_redirect_without_a_follow_up(self):
         with RedirectServer() as server:
             server.location = server.base_url + "/next"
+            edge = self._edge(server.base_url)
             with self.assertRaises(b2_probe.TransportError):
-                self._edge(server.base_url).call("GET", "/v1/chat/completions")
+                edge.call("GET", "/v1/chat/completions")
             self.assertEqual(server.requests, 1)
 
     def test_edge_refuses_a_cross_origin_redirect_without_a_follow_up(self):
@@ -72,10 +73,9 @@ class RedirectTests(unittest.TestCase):
         # (and re-send the bearer header), while a refusing client raises.
         with RedirectServer() as origin, RecordingServer() as target:
             origin.location = target.base_url + "/steal"
+            edge = self._edge(origin.base_url)
             with self.assertRaises(b2_probe.TransportError):
-                self._edge(origin.base_url).call(
-                    "GET", "/v1/chat/completions", headers={"Authorization": "Bearer secret"}
-                )
+                edge.call("GET", "/v1/chat/completions", headers={"Authorization": "Bearer secret"})
             self.assertEqual(origin.requests, 1)
             self.assertEqual(target.requests, 0)
 
@@ -140,6 +140,22 @@ class TransportDeadlineTests(unittest.TestCase):
             edge.call("GET", "/x")
         self.assertIn("BadStatusLine", str(caught.exception))
 
+    def test_a_close_failure_does_not_mask_the_deadline_error(self):
+        class _Source:
+            fp = None
+
+            def read(self, limit):
+                raise AssertionError("no read may happen after the deadline")
+
+            def close(self):
+                raise OSError("transport already closed")
+
+        source = _Source()
+        with mock.patch.object(b2_transports.time, "monotonic", return_value=5.0):
+            with self.assertRaises(b2_probe.TransportError) as caught:
+                b2_transports._read_body(source, "edge response", 1.0)
+        self.assertIn("exceeded the request deadline", str(caught.exception))
+
     def test_a_dripping_peer_cannot_outlast_the_request_deadline(self):
         class _Sock:
             def __init__(self) -> None:
@@ -187,14 +203,16 @@ class TransportDeadlineTests(unittest.TestCase):
 
 class TransportBodyTests(unittest.TestCase):
     def test_body_timeout_is_a_sanitized_transport_error(self):
+        edge = _edge(_Body(TimeoutError("timed out after 1s")))
         with self.assertRaises(b2_probe.TransportError) as caught:
-            _edge(_Body(TimeoutError("timed out after 1s"))).call("GET", "/x")
+            edge.call("GET", "/x")
         self.assertIn("TimeoutError", str(caught.exception))
         self.assertNotIn("timed out after 1s", str(caught.exception))
 
     def test_truncated_body_is_a_sanitized_transport_error(self):
+        edge = _edge(_Body(http.client.IncompleteRead(b"partial")))
         with self.assertRaises(b2_probe.TransportError) as caught:
-            _edge(_Body(http.client.IncompleteRead(b"partial"))).call("GET", "/x")
+            edge.call("GET", "/x")
         self.assertIn("IncompleteRead", str(caught.exception))
 
     def test_readable_http_error_body_survives_as_a_response(self):
@@ -215,8 +233,9 @@ class TransportBodyTests(unittest.TestCase):
                 raise TimeoutError("late")
 
         error = _Error("https://edge.example/x", 503, "Unavailable", {"Content-Type": "text/plain"}, io.BytesIO(b""))
+        edge = _edge(error)
         with self.assertRaises(b2_probe.TransportError):
-            _edge(error).call("GET", "/x")
+            edge.call("GET", "/x")
 
 
 if __name__ == "__main__":
