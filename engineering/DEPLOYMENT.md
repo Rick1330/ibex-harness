@@ -694,11 +694,18 @@ git -C "$CHECKOUT" rev-parse HEAD > "$STATE/source-head.txt"
 git -C "$CHECKOUT" status --porcelain > "$STATE/source-status.txt"
 $ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   ps --format json > "$STATE/running-services.json"
+# Capture the container listing before the loop. Process substitution would hide
+# a `ps` failure, and the loop would then record an empty or partial inventory as
+# if it were the observed runtime.
+running_ids=""
+if ! running_ids="$($ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)"; then
+  echo "cannot list the running project containers; refusing to record a partial image inventory" >&2; exit 1
+fi
 : > "$STATE/running-image-ids.tsv"
 while IFS= read -r container; do
-  $ENGINE inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
+  [[ -z "$container" ]] || $ENGINE inspect --format '{{.Name}}	{{.Config.Image}}	{{.Image}}' "$container" \
     >> "$STATE/running-image-ids.tsv"
-done < <($ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)
+done <<<"$running_ids"
 cat "$STATE/source-head.txt" "$STATE/source-status.txt" \
   "$STATE/running-services.json" "$STATE/running-image-ids.tsv"
 
@@ -742,11 +749,18 @@ cat "$STATE/probe.err" >&2
 #    teardown deletes $STATE. Never copy $STATE itself: it holds a.pat and b.pat.
 #    The observed runtime image ids are what the runtime actually served and
 #    cannot be reconstructed from the declared inventory digest.
-EVIDENCE="$(sed -n 's/^c2b probe: .*evidence=//p' "$STATE/probe.err" | tail -1)"
-[[ -n "$EVIDENCE" ]] || { echo "probe did not report an evidence directory; refusing to archive" >&2; exit 1; }
-for record in inputs.json source-head.txt source-status.txt running-services.json running-image-ids.tsv images.json; do
-  install -m 600 "$STATE/$record" "$EVIDENCE/$record"
-done
+# The probe reports the run.json path; the records belong beside it.
+EVIDENCE_FILE="$(sed -n 's/^c2b probe: .*evidence=//p' "$STATE/probe.err" | tail -1)"
+if [[ -n "$EVIDENCE_FILE" ]]; then
+  EVIDENCE="$(dirname "$EVIDENCE_FILE")"
+  for record in inputs.json source-head.txt source-status.txt running-services.json running-image-ids.tsv images.json; do
+    install -m 600 "$STATE/$record" "$EVIDENCE/$record"
+  done
+else
+  # An input error (exit 2) writes no evidence and reports no path. Do not exit
+  # here: the teardown below must still remove the project and the PAT state.
+  echo "probe reported no evidence path (exit $probe_rc); no preparation record archived" >&2
+fi
 ```
 
 Evidence is written under the **designated checkout's** `engineering/evidence/c2b/<UTC>-<short-sha>-<run-id>/` as
@@ -759,7 +773,9 @@ values only: statuses, booleans, counts, ids, ranks, and digests. A
 claim. Copy the evidence directory into the canonical repository under the same path before you remove the checkout;
 the checkout's uncommitted state is otherwise lost with it.
 
-Teardown is explicit; the probe never stops anything. Stop and **delete only the designated project**, then remove the
+Teardown is explicit; the probe never stops anything, and it runs on both outcomes. On a complete run the preparation
+records are archived beside the evidence first; on an input error (exit 2) there is no evidence directory, so skip the
+archive and go straight to teardown. Either way, stop and **delete only the designated project**, then remove the
 designated checkout. Never run this against a project, volume, network, or credential path you did not create for this
 run:
 

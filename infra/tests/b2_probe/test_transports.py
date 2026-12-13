@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import http.cookiejar
 import io
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -138,6 +139,39 @@ class TransportDeadlineTests(unittest.TestCase):
         with self.assertRaises(b2_probe.TransportError) as caught:
             edge.call("GET", "/x")
         self.assertIn("BadStatusLine", str(caught.exception))
+
+    def test_a_dripping_peer_cannot_outlast_the_request_deadline(self):
+        class _Sock:
+            def __init__(self) -> None:
+                self.timeouts: list[float] = []
+
+            def settimeout(self, seconds: float) -> None:
+                self.timeouts.append(seconds)
+
+        class _Drip:
+            def __init__(self) -> None:
+                self.sock = _Sock()
+                self.fp = types.SimpleNamespace(raw=types.SimpleNamespace(_sock=self.sock))
+                self.now = 0.0
+                self.closed = False
+
+            def read(self, limit: int) -> bytes:
+                # Each read returns within its own timeout, but the peer drips
+                # slowly enough to exhaust the total budget.
+                self.now += 0.08
+                return b"x"
+
+            def close(self) -> None:
+                self.closed = True
+
+        drip = _Drip()
+        with mock.patch.object(b2_transports.time, "monotonic", side_effect=lambda: drip.now):
+            with self.assertRaises(b2_probe.TransportError) as caught:
+                b2_transports._read_body(drip, "edge response", 0.15)
+        self.assertIn("deadline", str(caught.exception))
+        self.assertTrue(drip.closed)
+        self.assertGreaterEqual(len(drip.sock.timeouts), 2)
+        self.assertLess(drip.sock.timeouts[-1], drip.sock.timeouts[0])
 
     def test_a_slow_body_cannot_exceed_the_request_deadline(self):
         class _Drip:
