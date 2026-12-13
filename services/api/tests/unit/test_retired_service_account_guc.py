@@ -18,13 +18,27 @@ must not carry a stale session flag between requests.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 API_ROOT = Path(__file__).resolve().parents[2]
 
-# The exact writer form, split so this file does not match the grep it performs.
-# Comments and the ``'false'`` clear do not match it.
-RETIRED_WRITER = "set_config('app.is_service_account', " + "'true'"
+# The writer form the issue names: ``set_config('app.is_service_account', 'true')``.
+# The pattern is lexical, in the same shape as ``infra/tools/tenantpin``'s
+# ``gucWritePattern``: SQL keywords are case-insensitive, whitespace inside the
+# call is irrelevant, and an optional leading ``SELECT`` is allowed, so
+# ``SELECT set_config ( 'app.is_service_account' , 'true' )`` is caught too.
+#
+# It does not parse SQL. A raw ``SET app.is_service_account = 'true'``, a
+# different quoting, or a statement assembled at runtime from fragments would
+# not match; an inventory of ``services/api`` when this guard landed found no
+# such form — the only remaining mentions are the production ``'false'`` clear
+# in ``app/db.py``, one explanatory comment in ``tests/integration/conftest.py``
+# and this file. ``tenantpin`` scopes itself the same way.
+RETIRED_WRITER = re.compile(
+    r"\bset_config\s*\(\s*'app\.is_service_account'\s*,\s*'true'",
+    re.IGNORECASE,
+)
 
 
 def _offenders(root: Path) -> list[str]:
@@ -34,7 +48,7 @@ def _offenders(root: Path) -> list[str]:
         for path in root.rglob("*.py")
         if path.resolve() != this_file
         for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1)
-        if RETIRED_WRITER in line
+        if RETIRED_WRITER.search(line)
     )
 
 
@@ -44,6 +58,22 @@ def test_no_api_source_writes_the_retired_service_account_guc() -> None:
         "the retired app.is_service_account GUC is written again; migration 000063 "
         f"removed every policy term that read it: {offenders}"
     )
+
+
+def test_the_matcher_catches_the_spellings_that_mean_the_same_writer() -> None:
+    """The forms a fixture author actually writes, not only the exact literal."""
+    for variant in (
+        "set_config('app.is_service_account', 'true')",
+        "SELECT set_config('app.is_service_account', 'true')",
+        "  SET_CONFIG ( 'app.is_service_account' , 'true' )",
+        "select set_config('app.is_service_account','true', true)",
+    ):
+        assert RETIRED_WRITER.search(variant), variant
+
+
+def test_the_matcher_does_not_fire_on_the_production_clear() -> None:
+    """The clear must not satisfy or trip the guard."""
+    assert RETIRED_WRITER.search("SELECT set_config('app.is_service_account', 'false', true)") is None
 
 
 def test_the_production_clear_is_still_present() -> None:
