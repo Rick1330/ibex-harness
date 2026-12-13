@@ -436,6 +436,11 @@ case "${PROBE_MODE:?}" in
     printf 'c2b probe input error: ca_file is not readable\n' >&2
     exit 2
     ;;
+  hang)
+    # An interrupted run: block long enough for the test to signal the group.
+    sleep 10
+    exit 0
+    ;;
   *) printf 'REJECTED probe mode %s\n' "$PROBE_MODE" >&2; exit 64 ;;
 esac
 STUB
@@ -553,5 +558,48 @@ grep -Fq 'no evidence path' "$STDERR_LOG" ||
 [[ -f "$RUN/.c2b-state/a.pat" ]] || fail "the block removed the PAT state before the teardown step"
 [[ "$(grep -c '^' "$PY_LOG")" -eq 1 ]] || fail "the probe did not run in the input-error case"
 printf 'input error (exit 2): nothing archived, teardown still reachable\n'
+
+
+# 14. A scripted interrupt (a Ctrl-C in a wrapper, or `timeout`) does not fire the
+#     ERR trap. The signal trap must still tear down and remove both PATs.
+run_record_interrupted() {
+  reset_logs
+  rm -rf "$RUN/.c2b-state" "$RUN/.c2b-bootstrap" "$RUN/engineering/evidence"
+  install -d -m 700 "$RUN/.c2b-state" "$RUN/.c2b-bootstrap"
+  printf 'pat-a-secret\n' >"$RUN/.c2b-state/a.pat"
+  printf 'pat-b-secret\n' >"$RUN/.c2b-state/b.pat"
+  chmod 600 "$RUN/.c2b-state/a.pat" "$RUN/.c2b-state/b.pat"
+  printf '{"checkout":"%s","project":"%s"}\n' "$RUN" "$PROJECT" >"$RUN/.c2b-state/inputs.json"
+  chmod 600 "$RUN/.c2b-state/inputs.json"
+  set +e
+  # Job control gives the block its own process group, so SIGINT reaches the
+  # blocking probe as a terminal interrupt would.
+  set -m
+  (
+    cd "$RUN" || exit 99
+    exec env -i \
+      HOME="$TMP/home" PATH="$TMP/bin:$PATH" TMPDIR="$TMP" LC_ALL=C LANG=C \
+      CHECKOUT="$RUN" PROJECT="$PROJECT" \
+      STATE="$RUN/.c2b-state" BOOTSTRAP="$RUN/.c2b-bootstrap" \
+      COMPOSE_FILE="$RUN/compose.yml" ENV_FILE="$RUN/.env" CA="$RUN/ca.crt" \
+      ENGINE="record-engine" ENGINE_LOG="$ENGINE_LOG" PY_LOG="$PY_LOG" \
+      INVENTORY_MODE="ok" PROBE_MODE="hang" DOWN_MODE="ok" \
+      bash "$RECORD_BLOCK" >"$STDOUT_LOG" 2>"$STDERR_LOG"
+  ) &
+  local pid=$!
+  sleep 2
+  kill -INT "-$pid" 2>/dev/null
+  wait "$pid"
+  RC=$?
+  set +m
+  set -e
+}
+
+run_record_interrupted
+(( RC != 0 )) || fail "an interrupted record did not fail"
+assert_line "$ENGINE_LOG" "compose -p $PROJECT -f $RUN/compose.yml --env-file $RUN/.env down -v"
+[[ ! -e "$RUN/.c2b-state" ]] || fail "an interrupted record left the PAT state behind"
+[[ ! -e "$RUN/.c2b-bootstrap" ]] || fail "an interrupted record left the bootstrap directory behind"
+printf 'interrupted (SIGINT): teardown ran, PAT state removed\n'
 
 echo "c2b preflight guard: PASS"

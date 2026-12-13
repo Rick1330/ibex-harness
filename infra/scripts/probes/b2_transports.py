@@ -61,6 +61,25 @@ def _set_read_timeout(source: Any, seconds: float) -> None:
         sock.settimeout(max(seconds, 0.001))
 
 
+def _read_chunk(source: Any, limit: int) -> bytes:
+    """One incremental read: at most a single socket receive.
+
+    A buffered ``read(n)`` on a real ``HTTPResponse`` performs several receives
+    before it returns, so a peer that drips a byte inside each per-receive
+    timeout keeps one call alive past the deadline. ``read1`` stops after a
+    single receive, so the loop can recheck the remaining budget between them.
+    A body reader that cannot do that (no ``read1``, or a chunked body on an
+    interpreter without ``_read1_chunked``) keeps the plain bounded read.
+    """
+    reader = getattr(source, "read1", None)
+    if reader is None:
+        return source.read(limit)
+    try:
+        return reader(limit)
+    except NotImplementedError:
+        return source.read(limit)
+
+
 def _close_quietly(source: Any) -> None:
     """Close the response; a close failure must not replace the deadline error."""
     with contextlib.suppress(Exception):
@@ -85,7 +104,7 @@ def _read_body(source: Any, label: str, deadline: float) -> bytes:
             raise TransportError(f"{label} exceeded the request deadline")
         _set_read_timeout(source, budget)
         try:
-            chunk = source.read(min(_READ_CHUNK, remaining))
+            chunk = _read_chunk(source, min(_READ_CHUNK, remaining))
         except (OSError, http.client.HTTPException) as exc:
             # Normalise every read failure into one sanitized type so a leg
             # records that the transport failed rather than losing the observation.

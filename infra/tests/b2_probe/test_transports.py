@@ -5,6 +5,9 @@ from __future__ import annotations
 import http.client
 import http.cookiejar
 import io
+import socket
+import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -140,6 +143,41 @@ class TransportDeadlineTests(unittest.TestCase):
             edge.call("GET", "/x")
         self.assertIn("BadStatusLine", str(caught.exception))
 
+    def test_a_real_http_response_body_cannot_outlast_the_deadline(self):
+        # A buffered read(65536) drains several socket receives in one call, so a
+        # peer that drips a byte inside each per-receive timeout keeps a single
+        # call alive past the deadline; read1 stops after one receive. The
+        # byte-at-a-time double above cannot expose this: it returns per read.
+        left, right = socket.socketpair()
+        try:
+            right.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+            response = http.client.HTTPResponse(left)
+            response.begin()
+            stop = threading.Event()
+
+            def drip() -> None:
+                for _ in range(4):
+                    if stop.wait(0.08):
+                        return
+                    try:
+                        right.sendall(b"x")
+                    except OSError:
+                        return
+
+            writer = threading.Thread(target=drip, daemon=True)
+            writer.start()
+            started = time.monotonic()
+            with self.assertRaises(b2_probe.TransportError) as caught:
+                b2_transports._read_body(response, "edge response", started + 0.15)
+            elapsed = time.monotonic() - started
+            stop.set()
+            writer.join(timeout=1.0)
+        finally:
+            left.close()
+            right.close()
+        self.assertLess(elapsed, 0.62, elapsed)
+        self.assertIn("read failed", str(caught.exception))
+
     def test_a_close_failure_does_not_mask_the_deadline_error(self):
         class _Source:
             fp = None
@@ -229,7 +267,13 @@ class TransportBodyTests(unittest.TestCase):
 
     def test_http_error_body_read_failure_is_a_transport_error(self):
         class _Error(urllib.error.HTTPError):
+            # The body is read incrementally, so the double must fail on the
+            # primitive the reader actually uses; HTTPError.read1 delegates to
+            # its fp and would otherwise bypass this override and return EOF.
             def read(self, limit: int = -1) -> bytes:
+                raise TimeoutError("late")
+
+            def read1(self, limit: int = -1) -> bytes:
                 raise TimeoutError("late")
 
         error = _Error("https://edge.example/x", 503, "Unavailable", {"Content-Type": "text/plain"}, io.BytesIO(b""))
