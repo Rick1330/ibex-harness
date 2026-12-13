@@ -35,12 +35,12 @@ def _with_cursor(query: dict[str, str], cursor: str | None) -> dict[str, str]:
     return {**query, "cursor": cursor}
 
 
-def _list_page(probe, step: str, query: dict[str, str], timeout: float | None):
+def _list_page(probe, step: str, query: dict[str, str], deadline: float):
     url = f"/api/operator/traces?{urllib.parse.urlencode(query)}"
-    if timeout is None:
-        response = probe.edge("a").call("GET", url)
-    else:
-        response = probe.edge("a").call_bounded("GET", url, timeout)
+    # Every page, including the first, is bounded by what remains of the poll
+    # window. A zero-window poll still issues one best-effort attempt at the
+    # transport's floor rather than the full socket timeout.
+    response = probe.edge("a").call_bounded("GET", url, _remaining_timeout(probe, deadline))
     if response.status == 503:
         raise trace.TraceListUnavailable()
     if response.status != 200:
@@ -48,10 +48,10 @@ def _list_page(probe, step: str, query: dict[str, str], timeout: float | None):
     return response.json
 
 
-def _poll_trace(probe, step: str, query: dict[str, str], timeout: float | None):
+def _poll_trace(probe, step: str, query: dict[str, str], deadline: float):
     try:
         item = trace.scan_pages(
-            lambda cursor: _list_page(probe, step, _with_cursor(query, cursor), timeout),
+            lambda cursor: _list_page(probe, step, _with_cursor(query, cursor), deadline),
             query["request_id"],
             probe.org("a").agent_id,
             step,
@@ -68,16 +68,16 @@ def _backoff_delay(probe, retries: int) -> float:
     return capped * (0.5 + 0.5 * probe.jitter())
 
 
-def _poll_expired(step: str, retries_503: int) -> None:
-    if retries_503:
+def _poll_expired(step: str, last_503: bool) -> None:
+    if last_503:
         raise ProbeFailure(step, "trace list kept returning 503 until the poll window elapsed")
     raise ProbeFailure(step, "the trace was not observable before the poll window elapsed")
 
 
-def _wait_for_next_attempt(probe, step: str, deadline: float, retries_503: int) -> None:
+def _wait_for_next_attempt(probe, step: str, deadline: float, retries_503: int, last_503: bool) -> None:
     remaining = deadline - probe.monotonic()
     if remaining <= 0:
-        _poll_expired(step, retries_503)
+        _poll_expired(step, last_503)
     delay = _backoff_delay(probe, retries_503) if retries_503 else const.POLL_INTERVAL_SECONDS
     probe.sleep(min(delay, remaining))
 
@@ -88,20 +88,21 @@ def wait_for_trace(probe, step: str, request_id: str) -> dict[str, Any]:
     deadline = probe.monotonic() + float(probe.config["poll_seconds"])
     attempts = 0
     retries_503 = 0
+    last_503 = False
     while True:
         if attempts and probe.monotonic() >= deadline:
             # The sleep below may consume the rest of the window; never start a
             # request after it has elapsed.
-            _poll_expired(step, retries_503)
-        timeout = None if attempts == 0 else _remaining_timeout(probe, deadline)
+            _poll_expired(step, last_503)
         attempts += 1
-        item, retried = _poll_trace(probe, step, query, timeout)
+        item, retried = _poll_trace(probe, step, query, deadline)
         retries_503 += retried
+        last_503 = bool(retried)
         if item is not None:
             return {"item": item, "attempts": attempts, "retries_503": retries_503}
-        _wait_for_next_attempt(probe, step, deadline, retries_503)
+        _wait_for_next_attempt(probe, step, deadline, retries_503, last_503)
         if probe.monotonic() >= deadline:
-            _poll_expired(step, retries_503)
+            _poll_expired(step, last_503)
 
 
 def _remaining_timeout(probe, deadline: float) -> float:

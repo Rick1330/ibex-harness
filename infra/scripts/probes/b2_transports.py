@@ -49,19 +49,41 @@ class Response:
 _READ_CHUNK = 65536
 
 
+def _set_read_timeout(source: Any, seconds: float) -> None:
+    """Bound the next socket read by the remaining total budget."""
+    sock = getattr(getattr(getattr(source, "fp", None), "raw", None), "_sock", None)
+    if sock is None:
+        return
+    try:
+        sock.settimeout(max(seconds, 0.001))
+    except OSError:
+        pass
+
+
+def _close_quietly(source: Any) -> None:
+    try:
+        source.close()
+    except Exception:  # noqa: BLE001 - a close failure must not replace the deadline error
+        pass
+
+
 def _read_body(source: Any, label: str, deadline: float) -> bytes:
-    """Read a body in bounded chunks until EOF, the size cap, or the deadline.
+    """Read a body until EOF, the size cap, or the monotonic deadline.
 
     A per-socket timeout does not bound the total: a peer that sends one byte
     before each timeout expires can keep a single ``read`` alive indefinitely.
-    The monotonic deadline is checked between chunks, so the total wait is the
-    deadline plus at most one chunk's socket timeout.
+    Every read is given only the time left in the request, so the total wait is
+    the deadline plus at most one small read, and the response is closed when
+    the deadline expires.
     """
     chunks: list[bytes] = []
     remaining = const.MAX_RESPONSE_BYTES + 1
     while remaining > 0:
-        if time.monotonic() >= deadline:
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            _close_quietly(source)
             raise TransportError(f"{label} exceeded the request deadline")
+        _set_read_timeout(source, budget)
         try:
             chunk = source.read(min(_READ_CHUNK, remaining))
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
