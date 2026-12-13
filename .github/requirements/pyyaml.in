@@ -1,0 +1,4 @@
+# Test-only: infra/scripts/test-v1-backup-credentials.sh converts a standalone
+# podman-compose YAML render with PyYAML, and the CI job runs that conversion
+# mandatorily (IBEX_TEST_REQUIRE_YAML=1). It is not a runtime dependency.
+pyyaml==6.0.4
