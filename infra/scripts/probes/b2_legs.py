@@ -132,10 +132,8 @@ def _identity_for_org(probe, key: str) -> dict[str, Any]:
     return {"org_id_matches": org_matches, "context_status": context.status, "agent_id_matches": agent_matches}
 
 
-def _detail_request(probe, run_id: str, timeout: float | None):
+def _detail_request(probe, run_id: str, timeout: float):
     url = f"/api/operator/traces/runs/{run_id}"
-    if timeout is None:
-        return probe.edge("a").call("GET", url)
     return probe.edge("a").call_bounded("GET", url, timeout)
 
 
@@ -160,8 +158,10 @@ def _trace_detail(probe, step: str, run_id: str) -> Any:
     deadline = probe.monotonic() + float(probe.config["poll_seconds"])
     retries = 0
     while True:
-        timeout = None if retries == 0 else _remaining_timeout(probe, deadline)
-        response = _detail_request(probe, run_id, timeout)
+        # Every attempt, including the first, is bounded by what is left of the
+        # poll window: with poll_seconds=0 that is the transport's 0.001 s floor,
+        # never the 20 s request timeout. The same rule as the list poll.
+        response = _detail_request(probe, run_id, _remaining_timeout(probe, deadline))
         if response.status == 503:
             retries = _retry_detail(probe, step, deadline, retries)
             continue
