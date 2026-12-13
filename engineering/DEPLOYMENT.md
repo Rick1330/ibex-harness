@@ -708,6 +708,10 @@ teardown_project() {
 (
 set -e
 trap teardown_project ERR
+# An interrupted run does not fire the ERR trap: a scripted Ctrl-C or a
+# `timeout` would leave the install and both PATs behind. 130 is the shell's
+# SIGINT status; the signal trap stays installed while ERR is suspended below.
+trap 'teardown_project; exit 130' INT TERM
 git -C "$CHECKOUT" rev-parse HEAD > "$STATE/source-head.txt"
 git -C "$CHECKOUT" status --porcelain > "$STATE/source-status.txt"
 $ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
@@ -762,7 +766,7 @@ JSON
 #    aborted (read the evidence); 2 is an input error.
 # The probe's exit status is handled below, not an abort: suspend the ERR trap
 # for this one command, or a documented exit 1/2 would tear the install down
-# before the evidence is read.
+# before the evidence is read. The INT/TERM trap above stays installed.
 trap - ERR
 set +e
 python3 infra/scripts/probes/b2_probe.py "$STATE/input.json" 2>"$STATE/probe.err"
