@@ -2000,6 +2000,14 @@ jobs:
       - name: Check API mounted-route inventory freshness
         run: services/api/.venv/bin/python services/api/scripts/route_inventory.py --check
 
+      # app/schemas/model_pattern_normalize.py reads the shared golden corpus from
+      # /app/packages/... inside the image, so only a run inside the built image
+      # proves the file is there and readable by the account the server runs as.
+      - name: Build the API runtime image for the fixture check
+        run: docker build -f services/api/Dockerfile -t ibex-api-fixture-check:ci .
+      - name: Check the model-pattern golden is packaged
+        run: IBEX_CONTAINER_CLI=docker bash infra/scripts/check-api-image-fixture.sh --image ibex-api-fixture-check:ci
+
       - name: Release manifest tests
         run: uv run --no-project --no-build --with-requirements infra/scripts/release-manifest-test-requirements.txt python3 infra/scripts/test_release_manifest.py
 
