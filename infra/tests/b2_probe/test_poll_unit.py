@@ -81,7 +81,7 @@ class ExpiryMessageTests(unittest.TestCase):
         probe = _Probe()
         advances = iter([0.4, 2.0])
 
-        def wait(probe, step, deadline, retries, last):
+        def wait(probe, step, deadline, state):
             probe.now += next(advances)
 
         with mock.patch.object(b2_poll, "_trace_query", return_value={}), mock.patch.object(

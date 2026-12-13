@@ -74,7 +74,8 @@ def _poll_expired(step: str, last_503: bool) -> None:
     raise ProbeFailure(step, "the trace was not observable before the poll window elapsed")
 
 
-def _wait_for_next_attempt(probe, step: str, deadline: float, retries_503: int, last_503: bool) -> None:
+def _wait_for_next_attempt(probe, step: str, deadline: float, state: tuple[int, bool]) -> None:
+    retries_503, last_503 = state
     remaining = deadline - probe.monotonic()
     if remaining <= 0:
         _poll_expired(step, last_503)
@@ -100,7 +101,7 @@ def wait_for_trace(probe, step: str, request_id: str) -> dict[str, Any]:
         last_503 = bool(retried)
         if item is not None:
             return {"item": item, "attempts": attempts, "retries_503": retries_503}
-        _wait_for_next_attempt(probe, step, deadline, retries_503, last_503)
+        _wait_for_next_attempt(probe, step, deadline, (retries_503, last_503))
         if probe.monotonic() >= deadline:
             _poll_expired(step, last_503)
 
