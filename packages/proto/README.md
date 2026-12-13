@@ -26,7 +26,7 @@ buf lint
 # Breaking changes vs the repository main contract
 buf breaking --against "https://github.com/Rick1330/ibex-harness.git#branch=main,subdir=packages/proto"
 
-# Generate stubs (local only; output under gen/)
+# Generate stubs (writes under gen/; CI runs the same step for Python)
 buf generate
 
 # Or from repository root:
@@ -40,6 +40,11 @@ make proto-gen
 | `gen/go/` | `protocolbuffers/go` + `grpc/go` |
 | `gen/python/` | `protocolbuffers/python` |
 | `gen/typescript/` | `bufbuild/es` (needs `@bufbuild/protobuf` from this workspace package for IDE/tsc) |
+
+The Python plugin is pinned to `v36.2`, which emits gencode `7.36.2` — the protobuf version
+`services/context/uv.lock` pins. A Python runtime refuses gencode newer than itself, so the two move
+together; `services/context/tests/test_proto_codegen_pin.py` fails when they drift. The Go and
+TypeScript plugins are still unpinned.
 
 Generated files are **not committed** — see [ADR-0004](../../engineering/adr/0004-protobuf-and-codegen-policy.md).
 

@@ -5,13 +5,24 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROTO_DIR="$ROOT/packages/proto"
+TEMPLATE="$PROTO_DIR/buf.gen.yaml"
 GEN_PY="$PROTO_DIR/gen/python"
 MARKER="$GEN_PY/ibex/context/v1/context_pb2.py"
+STAMP="$GEN_PY/.buf-gen.sha256"
 
-if [[ -f "$MARKER" ]]; then
-  echo "context protobuf stubs already present"
-  exit 0
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  echo "neither sha256sum nor shasum found" >&2
+  exit 1
 fi
+
+_sha256_of() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print $1}'
+  else
+    shasum -a 256 "$file" | awk '{print $1}'
+  fi
+}
 
 _verify_sha256() {
   local expected="$1"
@@ -25,6 +36,21 @@ _verify_sha256() {
     exit 1
   fi
 }
+
+# The template digest says which buf.gen.yaml produced the tree. A pin change
+# has to invalidate the stubs: keeping them would leave generated code from an
+# older plugin in place, and a Python stub newer than the runtime fails at
+# import with VersionError rather than a clear generator error.
+TEMPLATE_SHA="$(_sha256_of "$TEMPLATE")"
+
+if [[ -f "$MARKER" ]]; then
+  if [[ -f "$STAMP" && "$(cat "$STAMP")" == "$TEMPLATE_SHA" ]]; then
+    echo "context protobuf stubs already present"
+    exit 0
+  fi
+  echo "context protobuf stubs predate buf.gen.yaml — regenerating"
+  rm -rf "$GEN_PY"
+fi
 
 if ! command -v buf >/dev/null 2>&1; then
   # Auto-install only the pinned version; checksums come from that release's sha256.txt.
@@ -61,4 +87,5 @@ if [[ ! -f "$MARKER" ]]; then
   echo "expected generated stub missing: $MARKER" >&2
   exit 1
 fi
+printf '%s\n' "$TEMPLATE_SHA" > "$STAMP"
 echo "generated $MARKER"
