@@ -690,6 +690,24 @@ install -m 600 "$STATE/org-b-bootstrap/bootstrap.pat" "$STATE/b.pat"
 # 5. Record the OBSERVED running per-service image ids and the source/build
 #    record. This is required and is distinct from the declared inventory the
 #    probe accepts: it is what the runtime is actually serving now.
+# c2b-record:start
+
+# Every step below runs after both tenants exist. From here on an abort must not
+# leave the installation, its volumes, or the two PATs behind: a command that
+# fails on its own (an unreachable engine, a full disk) must tear down too, not
+# only the refusals that check a result explicitly. The ERR trap covers every
+# command in the subshell; the refusals call the same function before exiting.
+teardown_project() {
+  if ! $ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v; then
+    echo "teardown failed; run this by hand before leaving the host:" >&2
+    echo "  $ENGINE compose -p \"$PROJECT\" -f \"$COMPOSE_FILE\" --env-file \"$ENV_FILE\" down -v" >&2
+  fi
+  rm -rf "$STATE" "$BOOTSTRAP"
+}
+
+(
+set -e
+trap teardown_project ERR
 git -C "$CHECKOUT" rev-parse HEAD > "$STATE/source-head.txt"
 git -C "$CHECKOUT" status --porcelain > "$STATE/source-status.txt"
 $ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
@@ -699,7 +717,11 @@ $ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
 # if it were the observed runtime.
 running_ids=""
 if ! running_ids="$($ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -q)"; then
-  echo "cannot list the running project containers; refusing to record a partial image inventory" >&2; exit 1
+  echo "cannot list the running project containers; refusing to record a partial image inventory" >&2
+  # Refuse the record rather than record a partial inventory. This is a
+  # refusal, not an abort: tear down before exiting.
+  teardown_project
+  exit 1
 fi
 : > "$STATE/running-image-ids.tsv"
 while IFS= read -r container; do
@@ -738,14 +760,19 @@ JSON
 #    credentials before any leg, then runs the write, search, chat, console,
 #    skip, and auth legs. Exit 0 means all six passed; 1 means partial or
 #    aborted (read the evidence); 2 is an input error.
+# The probe's exit status is handled below, not an abort: suspend the ERR trap
+# for this one command, or a documented exit 1/2 would tear the install down
+# before the evidence is read.
+trap - ERR
 set +e
 python3 infra/scripts/probes/b2_probe.py "$STATE/input.json" 2>"$STATE/probe.err"
 probe_rc=$?
 set -e
+trap teardown_project ERR
 cat "$STATE/probe.err" >&2
 (( probe_rc == 0 )) || echo "probe did not report a complete run (exit $probe_rc); read the evidence" >&2
 
-# 8. Archive the non-secret preparation record beside the evidence, before
+# 9. Archive the non-secret preparation record beside the evidence, before
 #    teardown deletes $STATE. Never copy $STATE itself: it holds a.pat and b.pat.
 #    The observed runtime image ids are what the runtime actually served and
 #    cannot be reconstructed from the declared inventory digest.
@@ -761,6 +788,8 @@ else
   # here: the teardown below must still remove the project and the PAT state.
   echo "probe reported no evidence path (exit $probe_rc); no preparation record archived" >&2
 fi
+)
+# c2b-record:end
 ```
 
 Evidence is written under the **designated checkout's** `engineering/evidence/c2b/<UTC>-<short-sha>-<run-id>/` as
@@ -775,8 +804,10 @@ the checkout's uncommitted state is otherwise lost with it.
 
 Teardown is explicit; the probe never stops anything, and it runs on both outcomes. On a complete run the preparation
 records are archived beside the evidence first; on an input error (exit 2) there is no evidence directory, so skip the
-archive and go straight to teardown. Either way, stop and **delete only the designated project**, then remove the
-designated checkout. Never run this against a project, volume, network, or credential path you did not create for this
+archive and go straight to teardown. From step 5 onward every abort runs that same project-scoped teardown itself — the
+inventory refusal calls it before exiting, and an `ERR` trap covers any command that fails on its own — so neither the
+install nor the two PATs are left on the host. Either way, stop and **delete only the designated project**, then remove
+the designated checkout. Never run this against a project, volume, network, or credential path you did not create for this
 run:
 
 ```bash

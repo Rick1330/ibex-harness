@@ -5,8 +5,9 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
+from support_env import b2_probe
+
 import b2_poll
-import b2_probe
 
 
 class _Response:
