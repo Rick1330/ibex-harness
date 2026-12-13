@@ -11,6 +11,7 @@ it validates.
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime
 from typing import Any
@@ -98,6 +99,14 @@ def _require_text(value: Any, step: str, label: str) -> None:
 def _require_number(value: Any, step: str, label: str) -> None:
     if not _is_number(value):
         raise ProbeFailure(step, f"search result {label} is missing or not a number")
+    try:
+        number = float(value)
+    except (OverflowError, ValueError) as exc:
+        # A JSON integer beyond the float range passes the type check but would
+        # raise later in the leg, after the write exists and before evidence.
+        raise ProbeFailure(step, f"search result {label} is not a finite number") from exc
+    if not math.isfinite(number):
+        raise ProbeFailure(step, f"search result {label} is not a finite number")
 
 
 def _require_index(value: Any, step: str, label: str) -> None:

@@ -9,6 +9,13 @@ from support_env import PAT_A, PAT_B, b2_probe
 
 
 class JourneyTests(ProbeCase):
+    def test_a_control_hit_that_does_not_outrank_the_paraphrase_fails(self):
+        self.backend.exact_similarity = 0.70
+        evidence, _ = self.run_probe()
+        self.assertEqual(evidence["runStatus"], "partial")
+        self.assertEqual(evidence["legs"]["search"]["status"], "fail")
+        self.assertIn("did not exceed", evidence["legs"]["search"]["message"])
+
     def test_a_non_uuid_write_id_aborts_before_it_becomes_an_edge_path(self):
         self.backend.write_id = "../../admin"
         evidence, _ = self.run_probe()

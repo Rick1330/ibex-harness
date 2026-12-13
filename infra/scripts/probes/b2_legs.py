@@ -9,14 +9,13 @@ trace evidence the platform produced for those requests.
 from __future__ import annotations
 
 import json
-import urllib.parse
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta, timezone
 from typing import Any
 
 import b2_constants as const
 import b2_search
+from b2_poll import _backoff_delay, _remaining_timeout, wait_for_trace
 import b2_trace as trace
 from b2_errors import ProbeFailure
 
@@ -39,10 +38,6 @@ SKIP_ABSENT_HEADERS = (
     ("X-IBEX-Context-Tokens", "x-ibex-context-tokens"),
     ("X-IBEX-Context-Fallback", "x-ibex-context-fallback"),
 )
-
-
-def _iso(moment) -> str:
-    return moment.astimezone(timezone.utc).isoformat()
 
 
 def _write_memory(probe, org_key: str, content: str):
@@ -137,90 +132,40 @@ def _identity_for_org(probe, key: str) -> dict[str, Any]:
     return {"org_id_matches": org_matches, "context_status": context.status, "agent_id_matches": agent_matches}
 
 
-def _trace_query(probe, request_id: str) -> dict[str, str]:
-    return {
-        "request_id": request_id,
-        "started_after": _iso(probe.started_at - timedelta(seconds=60)),
-        "started_before": _iso(probe.utcnow() + timedelta(seconds=60)),
-        "limit": "100",
-    }
+def _detail_request(probe, run_id: str, timeout: float | None):
+    url = f"/api/operator/traces/runs/{run_id}"
+    if timeout is None:
+        return probe.edge("a").call("GET", url)
+    return probe.edge("a").call_bounded("GET", url, timeout)
 
 
-def _with_cursor(query: dict[str, str], cursor: str | None) -> dict[str, str]:
-    if cursor is None:
-        return query
-    return {**query, "cursor": cursor}
-
-
-def _list_page(probe, step: str, query: dict[str, str]):
-    response = probe.edge("a").call("GET", f"/api/operator/traces?{urllib.parse.urlencode(query)}")
-    if response.status == 503:
-        raise trace.TraceListUnavailable()
-    if response.status != 200:
-        raise ProbeFailure(step, f"trace list returned {response.status}")
-    return response.json
-
-
-def _poll_trace(probe, step: str, query: dict[str, str]):
-    try:
-        item = trace.scan_pages(
-            lambda cursor: _list_page(probe, step, _with_cursor(query, cursor)),
-            query["request_id"],
-            probe.org("a").agent_id,
-            step,
-        )
-    except trace.TraceListUnavailable:
-        return None, 1
-    return item, 0
-
-
-def _backoff_delay(probe, retries: int) -> float:
-    """Bounded exponential backoff with jitter for a 503 retry."""
-    exponent = min(max(retries - 1, 0), 5)
-    capped = min(const.POLL_INTERVAL_SECONDS * (2 ** exponent), const.MAX_BACKOFF_SECONDS)
-    return capped * (0.5 + 0.5 * probe.jitter())
-
-
-def _wait_for_next_attempt(probe, step: str, deadline: float, retries_503: int) -> None:
+def _retry_detail(probe, step: str, deadline: float, retries: int) -> int:
+    """Sleep before the next 503 retry, or refuse when the window is spent."""
+    retries += 1
     remaining = deadline - probe.monotonic()
-    if remaining <= 0:
-        if retries_503:
-            raise ProbeFailure(step, "trace list kept returning 503 until the poll window elapsed")
-        raise ProbeFailure(step, "the trace was not observable before the poll window elapsed")
-    delay = _backoff_delay(probe, retries_503) if retries_503 else const.POLL_INTERVAL_SECONDS
-    probe.sleep(min(delay, remaining))
+    if remaining > 0:
+        probe.sleep(min(_backoff_delay(probe, retries), remaining))
+    if remaining <= 0 or probe.monotonic() >= deadline:
+        raise ProbeFailure(step, "trace detail kept returning 503 until the poll window elapsed")
+    return retries
 
 
-def wait_for_trace(probe, step: str, request_id: str) -> dict[str, Any]:
-    """Poll the bounded trace list until exactly one matching item appears."""
-    query = _trace_query(probe, request_id)
-    deadline = probe.monotonic() + float(probe.config["poll_seconds"])
-    attempts = 0
-    retries_503 = 0
-    while True:
-        attempts += 1
-        item, retried = _poll_trace(probe, step, query)
-        retries_503 += retried
-        if item is not None:
-            return {"item": item, "attempts": attempts, "retries_503": retries_503}
-        _wait_for_next_attempt(probe, step, deadline, retries_503)
+def _detail_body(response, step: str) -> Any:
+    if response.status != 200:
+        raise ProbeFailure(step, f"trace detail returned {response.status}")
+    return response.json
 
 
 def _trace_detail(probe, step: str, run_id: str) -> Any:
     deadline = probe.monotonic() + float(probe.config["poll_seconds"])
     retries = 0
     while True:
-        response = probe.edge("a").call("GET", f"/api/operator/traces/runs/{run_id}")
+        timeout = None if retries == 0 else _remaining_timeout(probe, deadline)
+        response = _detail_request(probe, run_id, timeout)
         if response.status == 503:
-            retries += 1
-            remaining = deadline - probe.monotonic()
-            if remaining <= 0:
-                raise ProbeFailure(step, "trace detail kept returning 503 until the poll window elapsed")
-            probe.sleep(min(_backoff_delay(probe, retries), remaining))
+            retries = _retry_detail(probe, step, deadline, retries)
             continue
-        if response.status != 200:
-            raise ProbeFailure(step, f"trace detail returned {response.status}")
-        return response.json
+        return _detail_body(response, step)
 
 
 def _expected_trace(probe, item: dict[str, Any]) -> trace.ExpectedTrace:
@@ -290,6 +235,15 @@ def leg_search(probe) -> dict[str, Any]:
     control = _search(probe, "a", probe.marker)
     probe.require(control.status == 200, "search", f"control search returned {control.status}")
     control_hit = b2_search.find_hit(control, memory_id, "search")
+    probe.require(control_hit is not None, "search", "the exact-match control did not return the written memory")
+    control_similarity = control_hit.get("similarity")
+    probe.require(isinstance(control_similarity, (int, float)), "search", "control hit has no similarity")
+    control_similarity = float(control_similarity)
+    probe.require(
+        control_similarity > similarity,
+        "search",
+        f"control similarity {control_similarity} did not exceed paraphrase similarity {similarity}",
+    )
     control_record = {
         "found": control_hit is not None,
         "rank": control_hit.get("rank") if control_hit else None,

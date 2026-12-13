@@ -5,10 +5,16 @@ from __future__ import annotations
 import unittest
 
 from harness import ProbeCase
-from support_env import AGENT_B, ORG_B, PAT_A, PAT_B
+from support_env import AGENT_B, ORG_B, PAT_A, PAT_B, b2_probe
+
+import b2_search
 
 
 class NegativeTests(ProbeCase):
+    def test_an_unrepresentable_similarity_is_rejected(self):
+        with self.assertRaises(b2_probe.ProbeFailure):
+            b2_search._require_number(10**400, "search", "similarity")
+
     def test_unauthenticated_write_must_be_401(self):
         self.backend.write_without_token_status = 200
         evidence, _ = self.run_probe()

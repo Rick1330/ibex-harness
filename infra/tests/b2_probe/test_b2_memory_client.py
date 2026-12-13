@@ -180,6 +180,13 @@ class FramingTests(unittest.TestCase):
                 self.assertEqual(envelope["error"]["kind"], "request")
                 self.assertEqual(opener.requests, [])
 
+    def test_an_overflowing_timeout_integer_keeps_the_json_envelope(self):
+        opener = RecordingOpener(FakeResponse(b"{}"))
+        envelope = memory_client.handle_request(self._payload(timeout_seconds=10**400), opener=opener)
+        self.assertEqual(envelope["status"], 0)
+        self.assertEqual(envelope["error"]["kind"], "request")
+        self.assertEqual(opener.requests, [])
+
     def test_header_names_and_values_must_be_strings(self):
         opener = RecordingOpener(FakeResponse(b"{}"))
         envelope = memory_client.handle_request(

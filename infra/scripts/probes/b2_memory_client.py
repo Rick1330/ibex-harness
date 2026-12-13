@@ -156,7 +156,10 @@ def _validated_timeout(payload: dict[str, Any]) -> float:
 def _numeric_timeout(value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _InvalidRequest("timeout_seconds must be a number")
-    timeout = float(value)
+    try:
+        timeout = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise _InvalidRequest("timeout_seconds must be a finite number") from exc
     if not math.isfinite(timeout):
         raise _InvalidRequest("timeout_seconds must be finite")
     return timeout
