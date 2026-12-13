@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from harness import ProbeCase
 from support_env import ORG_B, b2_probe
@@ -20,6 +22,11 @@ class EvidenceTests(ProbeCase):
         self.assertEqual(evidence["legs"], {})
         self.assertEqual(executor.calls, [])
         self.assertEqual(self.backend.trace_list_calls, 0)
+
+    def test_evidence_names_the_compose_project_the_adapter_selected(self):
+        with mock.patch.dict(os.environ, {"COMPOSE_PROJECT_NAME": "ibex-probe-e2e"}, clear=False):
+            evidence, _ = self.run_probe()
+        self.assertEqual(evidence["input"]["compose_project_env"], "ibex-probe-e2e")
 
     def test_evidence_records_run_md_and_elapsed(self):
         evidence, _ = self.run_probe()

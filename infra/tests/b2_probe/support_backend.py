@@ -40,6 +40,8 @@ class Backend:
         self.skip_runs: set[str] = set()
         self.detail_reads: dict[str, int] = {}
         self.trace_list_calls = 0
+        # None means a fresh UUID per write; a test may set a malformed value.
+        self.write_id: str | None = None
         self.detail_calls = 0
         # Scenario switches.
         self.write_without_token_status = 401
@@ -125,7 +127,7 @@ class Backend:
             return self._unauthenticated_write()
         if call.payload["agent_id"] != principal["agent"]:
             return self._json(403, {"detail": {"code": "AGENT_SCOPE_REQUIRED"}})
-        memory_id = str(uuid.uuid4())
+        memory_id = self.write_id if self.write_id is not None else str(uuid.uuid4())
         self.memories[memory_id] = {
             "id": memory_id,
             "org": principal["org"],
