@@ -105,7 +105,14 @@ on:
     branches: [main]
 
 concurrency:
-  group: docker-publish-${{ github.workflow }}-${{ github.sha }}
+  # Shared with image-security-refresh.yml: both write the same per-service
+  # BuildKit cache scopes for a ref, so a publish that began before a refresh
+  # must not export after it. `queue: max` queues up to 100 pending runs instead
+  # of replacing the pending one; beyond that GitHub cancels the additional run,
+  # so a publish can be lost and must be re-run. The cost is that publishes on
+  # one ref serialise with a running refresh.
+  group: image-cache-write-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 # Jobs declare permissions explicitly (SonarQube S8264: no workflow-level read).
