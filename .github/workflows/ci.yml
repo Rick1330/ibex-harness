@@ -669,6 +669,11 @@ jobs:
       - name: Generate stubs (ephemeral; not committed)
         working-directory: packages/proto
         run: buf generate
+      # The shared fixture transaction contract needs the generated stubs this job
+      # produces: sqlmock records every statement, so restoring the retired
+      # app.is_service_account write turns these tests red. No database is needed.
+      - name: Fixture transaction contract tests
+        run: go test -tags=integration -count=1 -run '^TestWithServiceAccount' ./infra/testing/testutil/
       - uses: ./.github/actions/setup-pnpm-node
       - name: Type-check generated TypeScript stubs
         run: pnpm exec tsc -p packages/proto/tsconfig.json
