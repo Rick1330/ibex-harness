@@ -95,6 +95,10 @@ def assemble_evidence(probe, *, identity: dict[str, Any], run_status: str, elaps
                 key: {"org_id": org.org_id, "agent_id": org.agent_id} for key, org in probe.orgs.items()
             },
             "inventory_file": probe.config.get("inventory_file"),
+            # The memory adapter selects its Compose project from this ambient
+            # variable. Recording it binds the observation to the install it was
+            # actually pointed at, rather than to whatever the reader assumes.
+            "compose_project_env": os.environ.get("COMPOSE_PROJECT_NAME"),
         },
         "identity": probe.identity_record,
         "legs": probe.legs,

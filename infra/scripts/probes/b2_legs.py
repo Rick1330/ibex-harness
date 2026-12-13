@@ -20,6 +20,20 @@ import b2_search
 import b2_trace as trace
 from b2_errors import ProbeFailure
 
+def _require_uuid(value: str, step: str, field: str) -> None:
+    """Refuse an identifier before it is interpolated into an edge path.
+
+    The write path feeds ``data.id`` into ``/api/operator/memories/{id}``; the
+    search path already requires a UUID for the same field. A non-UUID value
+    would either address a different same-origin path or raise an uncaught URL
+    error after the observation exists.
+    """
+    try:
+        uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ProbeFailure(step, f"{field} is not a UUID") from exc
+
+
 SKIP_ABSENT_HEADERS = (
     ("X-IBEX-Memories-Injected", "x-ibex-memories-injected"),
     ("X-IBEX-Context-Tokens", "x-ibex-context-tokens"),
@@ -233,6 +247,7 @@ def leg_write(probe) -> dict[str, Any]:
         raise ProbeFailure("write", "write response has no data object")
     memory_id = data.get("id")
     probe.require(isinstance(memory_id, str) and bool(memory_id), "write", "write returned no data.id")
+    _require_uuid(memory_id, "write", "data.id")
     org_matches = str(data.get("org_id", "")).lower() == org.org_id
     agent_matches = str(data.get("agent_id", "")).lower() == org.agent_id
     probe.require(org_matches, "write", "write echoed an unexpected org_id")
@@ -471,6 +486,7 @@ def _fixture_echo(probe, b_fixture, b_org) -> str:
         raise ProbeFailure("console", "tenant B fixture response has no data object")
     b_id = fixture_data.get("id")
     probe.require(isinstance(b_id, str) and bool(b_id), "console", "tenant B fixture has no id")
+    _require_uuid(b_id, "console", "tenant B fixture id")
     probe.require(
         str(fixture_data.get("org_id", "")).lower() == b_org.org_id,
         "console",

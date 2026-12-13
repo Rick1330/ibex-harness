@@ -9,6 +9,14 @@ from support_env import PAT_A, PAT_B, b2_probe
 
 
 class JourneyTests(ProbeCase):
+    def test_a_non_uuid_write_id_aborts_before_it_becomes_an_edge_path(self):
+        self.backend.write_id = "../../admin"
+        evidence, _ = self.run_probe()
+        self.assertEqual(evidence["runStatus"], "aborted")
+        self.assertEqual(evidence["failure"]["step"], "write")
+        self.assertEqual(self.backend.detail_calls, 0)
+        self.assertNotIn("legs", evidence.get("failure", {}))
+
     def test_complete_two_tenant_journey(self):
         evidence, executor = self.run_probe()
         self.assertEqual(evidence["runStatus"], "complete", evidence.get("failure"))
