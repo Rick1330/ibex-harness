@@ -214,9 +214,6 @@ async def seed_org_agent(
         slug=slug,
     )
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text("SELECT set_config('app.is_service_account', 'true', true)"),
-        )
         await with_service_org(session, org_id)
         await _insert_org_fixture(session, fixture, content=content)
     return OrgSeed(

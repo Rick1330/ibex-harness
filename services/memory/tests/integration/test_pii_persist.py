@@ -41,11 +41,6 @@ async def test_pii_flags_persist_after_pipeline(
     )
 
     async with session_factory() as session:
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
         row = (
             await session.execute(
                 text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
@@ -63,7 +58,6 @@ async def test_pii_flags_persist_after_pipeline(
     assert row.lifecycle_revision == 2
     assert row.status in {"active", "quarantined"}
     async with session_factory() as session, session.begin():
-        await session.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         event = (
             await session.execute(
                 text(
@@ -100,7 +94,6 @@ async def test_content_update_emits_content_updated_lifecycle_event(
         ),
     )
     async with session_factory() as session, session.begin():
-        await session.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         event = (
             await session.execute(
                 text(
@@ -133,11 +126,6 @@ async def test_cross_tenant_update_does_not_touch_other_org(
         await update_memory_pii_flags(session_factory, update)
 
     async with session_factory() as session:
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
         content = (
             await session.execute(
                 text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
