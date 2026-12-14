@@ -28,16 +28,19 @@ func OpenDB(t testing.TB, dsn string) *sql.DB {
 	return db
 }
 
-// WithServiceAccount runs fn in a transaction with app.is_service_account=true.
+// WithServiceAccount runs fn in one transaction on the fixture connection.
+//
+// It no longer sets app.is_service_account: migration 000063 stopped every
+// tenant policy reading that GUC, so setting it was a no-op that kept a
+// forgeable term alive in the tests. Fixtures that need cross-tenant seeding
+// run on the owner login the test DSN already provides, where RLS is not
+// enforced; a fixture that must prove isolation uses WithAppRole instead.
 func WithServiceAccount(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		return fmt.Errorf("set service account: %w", err)
-	}
 	if err := fn(tx); err != nil {
 		return err
 	}

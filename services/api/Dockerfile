@@ -82,6 +82,15 @@ COPY engineering/architecture-v2/contracts/deprecations.json \
 COPY engineering/architecture-v2/contracts/rest-route-registry.json \
      /app/engineering/architecture-v2/contracts/rest-route-registry.json
 
+# The management API validates model patterns against the shared golden corpus.
+# app/schemas/model_pattern_normalize.py resolves it from the repository root,
+# four parents above app/schemas: /app/services/api/app/schemas -> /app, so the
+# image needs /app/packages/modelpolicy/testdata/model_pattern_golden.json.
+# Copy that one file: the rest of the Go package is never imported here, and a
+# missing copy fails model-policy creation at runtime, not at build time.
+COPY packages/modelpolicy/testdata/model_pattern_golden.json \
+     /app/packages/modelpolicy/testdata/model_pattern_golden.json
+
 USER 10001:10001
 
 EXPOSE 8010

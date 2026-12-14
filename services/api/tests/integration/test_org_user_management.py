@@ -23,7 +23,6 @@ pytestmark = pytest.mark.integration
 
 async def _sa(factory: async_sessionmaker[AsyncSession], sql: str, params: dict) -> None:
     async with factory() as session, session.begin():
-        await session.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         await session.execute(text(sql), params)
 
 
