@@ -28,6 +28,8 @@ API_ROOT = Path(__file__).resolve().parents[2]
 # ``gucWritePattern``: SQL keywords are case-insensitive, whitespace inside the
 # call is irrelevant, and an optional leading ``SELECT`` is allowed, so
 # ``SELECT set_config ( 'app.is_service_account' , 'true' )`` is caught too.
+# ``\s`` spans newlines, so a triple-quoted literal that splits the call across
+# lines is caught as well — which is why the scan below reads whole files.
 #
 # It does not parse SQL. A raw ``SET app.is_service_account = 'true'``, a
 # different quoting, or a statement assembled at runtime from fragments would
@@ -43,13 +45,18 @@ RETIRED_WRITER = re.compile(
 
 def _offenders(root: Path) -> list[str]:
     this_file = Path(__file__).resolve()
-    return sorted(
-        f"{path.relative_to(root)}:{number}"
-        for path in root.rglob("*.py")
-        if path.resolve() != this_file
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1)
-        if RETIRED_WRITER.search(line)
-    )
+    offenders: list[str] = []
+    for path in root.rglob("*.py"):
+        if path.resolve() == this_file:
+            continue
+        text = path.read_text(encoding="utf-8")
+        # Search the whole text and derive the line from the match offset. A
+        # per-line scan would miss a literal that splits the call across lines,
+        # even though the pattern claims that whitespace is irrelevant.
+        for match in RETIRED_WRITER.finditer(text):
+            number = text.count("\n", 0, match.start()) + 1
+            offenders.append(f"{path.relative_to(root)}:{number}")
+    return sorted(offenders)
 
 
 def test_no_api_source_writes_the_retired_service_account_guc() -> None:
@@ -74,6 +81,18 @@ def test_the_matcher_catches_the_spellings_that_mean_the_same_writer() -> None:
 def test_the_matcher_does_not_fire_on_the_production_clear() -> None:
     """The clear must not satisfy or trip the guard."""
     assert RETIRED_WRITER.search("SELECT set_config('app.is_service_account', 'false', true)") is None
+
+
+def test_the_scan_finds_a_writer_split_across_lines(tmp_path: Path) -> None:
+    """A triple-quoted literal can split the call; a per-line scan would miss it."""
+    writer = (
+        "SQL = '''\n"
+        "SELECT set_config(\n"
+        "  'app.is_service_account', 'true', true)\n"
+        "'''\n"
+    )
+    (tmp_path / "fixture_writer.py").write_text(writer, encoding="utf-8")
+    assert _offenders(tmp_path) == ["fixture_writer.py:2"]
 
 
 def test_the_production_clear_is_still_present() -> None:
