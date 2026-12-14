@@ -1,0 +1,13 @@
+#
+# Test-only interpreter dependency for the v1 credential guard's YAML
+# conversion. Hash-locked for the CI runtime: CPython 3.12 on ubuntu-latest
+# (manylinux_2_28_x86_64). Regenerate when the runner image or Python version
+# changes:
+#
+#    pip download --only-binary :all: --python-version 3.12 \
+#      --platform manylinux_2_28_x86_64 --implementation cp --abi cp312 \
+#      --no-deps pyyaml==6.0.4 -d /tmp/pyyaml && sha256sum /tmp/pyyaml/*.whl
+#
+pyyaml==6.0.4 \
+    --hash=sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0
+    # via -r .github/requirements/pyyaml.in

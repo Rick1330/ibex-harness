@@ -89,6 +89,25 @@ jobs:
       - name: Dotenv parser unit tests
         run: python3 -m unittest discover -s infra/tests/dotenv -t infra/tests/dotenv -q
 
+      # The C2B probe decides whether a tenant observed an injected candidate or
+      # a proven skip from the operator trace contract. These tests pin that
+      # contract, the leak scan, the Git provenance and the fixed memory adapter
+      # without Docker. Stdlib-only, offline.
+      - name: C2B probe unit tests
+        run: python3 -m unittest discover -s infra/tests/b2_probe -t infra/tests/b2_probe -q
+
+      # A static scan cannot prove which container-cli verbs the shell adapter
+      # reaches; this stubs the CLI on PATH and rejects anything but the fixed
+      # read-only setup and the single exec.
+      - name: C2B probe memory-adapter guard
+        run: bash infra/scripts/test-b2-probe-adapter.sh
+
+      # The documented deployment preflight must refuse a shared network and a
+      # failed inspect before the start; this extracts that block and runs it
+      # against stub engine and make shims so a fail-open edit turns it red.
+      - name: C2B deployment-preflight guard
+        run: bash infra/scripts/test-c2b-preflight.sh
+
       - name: PR tracking guard regression tests
         run: bash .github/scripts/test-check-pr-tracking.sh
 
@@ -204,6 +223,38 @@ jobs:
           .cache/ci-jsonschema/bin/python -m pip install --disable-pip-version-check \
             --no-cache-dir --only-binary :all: --require-hashes \
             -r .github/requirements/jsonschema.txt
+
+      # The v1 credential and Redis rotation guards were reachable only through
+      # `make repo-guards`, which this job does not call: it enumerates its steps
+      # by hand, so a broken guard stayed green. They need the Compose CLI (no
+      # daemon) and, for the YAML provider path, PyYAML. That parser is a
+      # test-only, hash-locked dependency in its own venv; the interpreter it
+      # installs is the one the guard converts with, and IBEX_TEST_REQUIRE_YAML
+      # turns a missing parser into a failure instead of a skip. Job and check
+      # names are unchanged.
+      - name: Provision hash-locked PyYAML for the v1 guard tests
+        run: |
+          set -euo pipefail
+          python -m venv .cache/ci-pyyaml
+          .cache/ci-pyyaml/bin/python -m pip install --disable-pip-version-check \
+            --no-cache-dir --only-binary :all: --require-hashes \
+            -r .github/requirements/pyyaml.txt
+
+      - name: v1 credential and Redis rotation guards
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.cache/ci-pyyaml/bin:$PATH"
+          export IBEX_TEST_REQUIRE_YAML=1
+          bash infra/scripts/test-v1-backup-credentials.sh
+          bash infra/scripts/test-v1-redis-rotation.sh
+
+      - name: W8.5 launcher guards
+        # Enumerated by hand, so an unlisted guard is invisible: the 80-case
+        # launcher suite must run here or a reverted provider proof ships green.
+        # No daemon is needed — the suite stubs the engine and binds loopback.
+        run: |
+          set -euo pipefail
+          bash infra/scripts/test-w85-tenancy-profile.sh
 
       - name: Reproducibility check on published benchmark artifacts
         run: .cache/ci-jsonschema/bin/python benchmarks/scripts/check_reproducibility.py
@@ -618,6 +669,11 @@ jobs:
       - name: Generate stubs (ephemeral; not committed)
         working-directory: packages/proto
         run: buf generate
+      # The shared fixture transaction contract needs the generated stubs this job
+      # produces: sqlmock records every statement, so restoring the retired
+      # app.is_service_account write turns these tests red. No database is needed.
+      - name: Fixture transaction contract tests
+        run: go test -tags=integration -count=1 -run '^TestWithServiceAccount' ./infra/testing/testutil/
       - uses: ./.github/actions/setup-pnpm-node
       - name: Type-check generated TypeScript stubs
         run: pnpm exec tsc -p packages/proto/tsconfig.json
@@ -1948,6 +2004,14 @@ jobs:
         run: bash infra/scripts/api-test-ci.sh
       - name: Check API mounted-route inventory freshness
         run: services/api/.venv/bin/python services/api/scripts/route_inventory.py --check
+
+      # app/schemas/model_pattern_normalize.py reads the shared golden corpus from
+      # /app/packages/... inside the image, so only a run inside the built image
+      # proves the file is there and readable by the account the server runs as.
+      - name: Build the API runtime image for the fixture check
+        run: docker build -f services/api/Dockerfile -t ibex-api-fixture-check:ci .
+      - name: Check the model-pattern golden is packaged
+        run: IBEX_CONTAINER_CLI=docker bash infra/scripts/check-api-image-fixture.sh --image ibex-api-fixture-check:ci
 
       - name: Release manifest tests
         run: uv run --no-project --no-build --with-requirements infra/scripts/release-manifest-test-requirements.txt python3 infra/scripts/test_release_manifest.py

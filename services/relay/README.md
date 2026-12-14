@@ -71,11 +71,11 @@ bounded; unknown values collapse to `error`.
 
 ```sh
 # Unit
-GOTOOLCHAIN=go1.26.9 go test ./services/relay/...
+GOTOOLCHAIN=go1.26.12 go test ./services/relay/...
 
 # Integration (requires PostgreSQL; use -p 1 so migration locks do not collide)
 POSTGRES_TEST_DSN=postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable \
-  GOTOOLCHAIN=go1.26.9 go test -tags=integration -p 1 ./services/relay/...
+  GOTOOLCHAIN=go1.26.12 go test -tags=integration -p 1 ./services/relay/...
 ```
 
 CI wiring: `go-services` (unit + build), `relay-integration` (PostgreSQL integration),

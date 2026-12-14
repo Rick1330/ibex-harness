@@ -1,0 +1,48 @@
+{
+  "schema": "c2b.attempt.v1",
+  "kind": "attempt",
+  "reconstruction": true,
+  "outcome": "blocked-capacity",
+  "is_evidence_for_legs": false,
+  "attempt_time": {
+    "local": "2026-12-08T18:37:24+03:00",
+    "utc": "2026-12-08T15:37:24Z",
+    "offset": "+03:00",
+    "basis": "host clock reading; UTC derived by applying the +03:00 offset",
+    "notes": "The earlier record printed the local clock reading with a Z suffix. That was wrong; the Z did not denote a UTC observation."
+  },
+  "directory_label": {
+    "current": "2026-12-08T18-37-24+0300-attempt-tei-oom",
+    "previous": "2026-12-08T18-37-24Z-attempt-tei-oom",
+    "correction": "Renamed to state the offset and remove the false Z."
+  },
+  "observed_failure": {
+    "summary": "The host ran out of memory during profile bring-up and the kernel OOM killer terminated a text-embeddings process under a global OOM before any probe leg ran.",
+    "kernel_event": "oom-kill",
+    "oom_scope": "global_oom",
+    "killed_process": "text-embeddings",
+    "killed_process_anon_rss_kb": 5897124,
+    "host_memory": {
+      "total": "14 GB",
+      "available": "~6 GB",
+      "swap_used": "4095/4095 MB"
+    },
+    "attribution": "unverified",
+    "attribution_notes": "The OOM log used libpod/cgroup terms while the profile logs show Docker-style container names. Which manager owned the killed cgroup, and whether it belonged to this attempt, was not established."
+  },
+  "command": "make v1-up",
+  "attempted_journey": "make v1-up, then python3 infra/scripts/probes/b2_probe.py <input.json> (the probe was never reached)",
+  "source": {
+    "commit": null,
+    "commit_status": "unknown_not_established",
+    "branch": null,
+    "notes": "The previously named commit 7d6be2d09cff43aa96e7d35988f4b17b98cb6f9b was authored after the attempt instant and is not tied to it by any record. It is not established as the running tree."
+  },
+  "teardown": "Docker Desktop became unresponsive and the partial project was torn down; no run evidence was produced.",
+  "notes": [
+    "This is an attempt record, not a pass.",
+    "It is not evidence for any probe leg and must not be cited as such.",
+    "The image inventory and source/build record for this attempt are not a measured result; bring-up never completed.",
+    "Container-to-attempt attribution is unverified."
+  ]
+}
