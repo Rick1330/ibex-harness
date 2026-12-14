@@ -135,7 +135,6 @@ check_migrations() {
 seed_second_tenant() {
   psql_scalar "
     BEGIN;
-    SELECT set_config('app.is_service_account', 'true', true);
     INSERT INTO ibex_core.organizations (id, name, slug, tier, status)
     VALUES ('$ORG_B', 'Bundle Smoke Org B', 'bundle-smoke-org-b', 'free', 'active')
     ON CONFLICT (id) DO NOTHING;
