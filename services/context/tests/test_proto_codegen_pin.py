@@ -33,25 +33,46 @@ BUF_GEN = REPO_ROOT / "packages/proto/buf.gen.yaml"
 GEN_PY = REPO_ROOT / "packages/proto/gen/python"
 STUB = GEN_PY / "ibex/context/v1/context_pb2.py"
 
-# The plugin line, with an optional ``:v<major>.<minor>`` tag. The BSR tags
-# protoc plugins by the protoc release they wrap.
-PYTHON_PLUGIN = re.compile(
-    r"^\s*-\s*remote:\s*buf\.build/protocolbuffers/python(?::(?P<tag>\S+))?\s*$",
+PYTHON_PLUGIN = "buf.build/protocolbuffers/python"
+
+# One ``- remote: <ref>`` entry. Quotes and a trailing comment are legal YAML and
+# must not hide the entry from the pin check.
+REMOTE_LINE = re.compile(
+    r"^[ \t]*-[ \t]*remote:[ \t]*(?P<ref>\"[^\"]*\"|'[^']*'|[^#\s]+)",
     re.MULTILINE,
 )
+# A remote reference is ``name`` or ``name:tag``; the name has no colon.
+PLUGIN_REF = re.compile(r"^(?P<name>[^:]+)(?::(?P<tag>.+))?$")
+# The BSR tags protoc plugins by the protoc release they wrap.
 PLUGIN_TAG = re.compile(r"v(?P<major>\d+)\.(?P<minor>\d+)")
 # The stub states the gencode it needs on its fifth line.
 GENCODE_HEADER = re.compile(
     r"^# Protobuf Python Version: (?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$",
     re.MULTILINE,
 )
-# The declared floor, as a PEP 508 dependency string.
-FLOOR = re.compile(r"protobuf>=(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
+# A ``protobuf>=X.Y.Z`` requirement, tolerating spaces and extra specifiers.
+FLOOR = re.compile(
+    r"^protobuf\s*>=\s*(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)",
+)
 
 
-def _python_plugin_tags() -> list[str | None]:
-    """Every ``protocolbuffers/python`` plugin line and its tag, if any."""
-    return [match["tag"] for match in PYTHON_PLUGIN.finditer(BUF_GEN.read_text(encoding="utf-8"))]
+def _plugin_tags(text: str) -> list[str | None]:
+    """Every ``protocolbuffers/python`` remote in ``text``, with its tag, if any."""
+    tags: list[str | None] = []
+    for line in REMOTE_LINE.finditer(text):
+        ref = PLUGIN_REF.fullmatch(line["ref"].strip("\"'"))
+        if ref is not None and ref["name"] == PYTHON_PLUGIN:
+            tags.append(ref["tag"])
+    return tags
+
+
+def _floor_of(dependencies: list[str]) -> tuple[int, int, int]:
+    """The ``protobuf>=X.Y.Z`` floor among ``dependencies``."""
+    for dependency in dependencies:
+        match = FLOOR.match(dependency.strip().strip("\"'"))
+        if match is not None:
+            return int(match["major"]), int(match["minor"]), int(match["patch"])
+    pytest.fail("services/context declares no protobuf>=X.Y.Z floor")
 
 
 def _stub_gencode() -> tuple[int, int, int]:
@@ -70,11 +91,7 @@ def _declared_floor() -> tuple[int, int, int]:
     """The protobuf floor ``services/context`` declares for a fresh install."""
     with (CONTEXT_DIR / "pyproject.toml").open("rb") as handle:
         dependencies = tomllib.load(handle)["project"]["dependencies"]
-    for dependency in dependencies:
-        match = FLOOR.fullmatch(dependency.strip())
-        if match is not None:
-            return int(match["major"]), int(match["minor"]), int(match["patch"])
-    pytest.fail("services/context/pyproject.toml declares no protobuf>=X.Y.Z floor")
+    return _floor_of(dependencies)
 
 
 def _parse_version(text: str) -> tuple[int, int, int]:
@@ -98,7 +115,7 @@ def _load_stub():  # type: ignore[no-untyped-def]
 
 def test_python_plugin_is_pinned_once() -> None:
     """An unpinned plugin follows the BSR and breaks the runtime without warning."""
-    tags = _python_plugin_tags()
+    tags = _plugin_tags(BUF_GEN.read_text(encoding="utf-8"))
     assert len(tags) == 1, f"expected exactly one protocolbuffers/python plugin, found {len(tags)}"
     tag = tags[0]
     assert tag is not None, (
@@ -108,9 +125,21 @@ def test_python_plugin_is_pinned_once() -> None:
     assert PLUGIN_TAG.fullmatch(tag), f"unexpected plugin tag {tag!r}"
 
 
-def test_generated_stub_matches_the_pinned_plugin() -> None:
+def test_the_plugin_reader_sees_every_yaml_spelling() -> None:
+    """Quotes and a trailing comment are legal YAML and must stay visible."""
+    text = (
+        "plugins:\n"
+        "  - remote: buf.build/protocolbuffers/python:v36.2  # keep in step with uv.lock\n"
+        '  - remote: "buf.build/protocolbuffers/python"\n'
+        "  - remote: 'buf.build/protocolbuffers/go'\n"
+        "  - remote: buf.build/bufbuild/es\n"
+    )
+    assert _plugin_tags(text) == ["v36.2", None]
+
+
+def test_pinned_plugin_matches_the_generated_stub() -> None:
     """A stub left behind by an older run must not outlive a pin change."""
-    tag = _python_plugin_tags()[0]
+    tag = _plugin_tags(BUF_GEN.read_text(encoding="utf-8"))[0]
     assert tag is not None
     pinned = PLUGIN_TAG.fullmatch(tag)
     assert pinned is not None
@@ -136,6 +165,11 @@ def test_declared_floor_and_runtime_cover_the_generated_stub() -> None:
         f"installed protobuf {'.'.join(map(str, runtime))} is older than the generated gencode "
         f"{'.'.join(map(str, gencode))}; google.protobuf will refuse to load the stub"
     )
+
+
+def test_the_floor_reader_tolerates_a_specifier_set() -> None:
+    """``>=7.36.2,<8`` is the natural guard here and must still parse."""
+    assert _floor_of(["something>=1.0", "protobuf >= 7.36.2,<8"]) == (7, 36, 2)
 
 
 def test_generated_stub_loads_in_the_locked_runtime() -> None:

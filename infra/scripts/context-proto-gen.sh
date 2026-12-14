@@ -8,7 +8,7 @@ PROTO_DIR="$ROOT/packages/proto"
 TEMPLATE="$PROTO_DIR/buf.gen.yaml"
 GEN_PY="$PROTO_DIR/gen/python"
 MARKER="$GEN_PY/ibex/context/v1/context_pb2.py"
-STAMP="$GEN_PY/.buf-gen.sha256"
+STAMP="$GEN_PY/.buf-gen-template.sha256"
 
 if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
   echo "neither sha256sum nor shasum found" >&2
@@ -37,19 +37,20 @@ _verify_sha256() {
   fi
 }
 
-# The template digest says which buf.gen.yaml produced the tree. A pin change
-# has to invalidate the stubs: keeping them would leave generated code from an
-# older plugin in place, and a Python stub newer than the runtime fails at
-# import with VersionError rather than a clear generator error.
+# The template digest says which buf.gen.yaml produced the tree, so a pin change
+# invalidates the stubs: keeping them would leave generated code from an older
+# plugin in place, and a Python stub newer than the runtime fails at import with
+# VersionError rather than a clear generator error. It covers the template only;
+# editing a .proto still needs a manual regeneration.
 TEMPLATE_SHA="$(_sha256_of "$TEMPLATE")"
+STALE=0
 
 if [[ -f "$MARKER" ]]; then
   if [[ -f "$STAMP" && "$(cat "$STAMP")" == "$TEMPLATE_SHA" ]]; then
     echo "context protobuf stubs already present"
     exit 0
   fi
-  echo "context protobuf stubs predate buf.gen.yaml — regenerating"
-  rm -rf "$GEN_PY"
+  STALE=1
 fi
 
 if ! command -v buf >/dev/null 2>&1; then
@@ -79,6 +80,20 @@ if ! command -v buf >/dev/null 2>&1; then
   install -m 0755 "$TMP" "$HOME/.local/bin/buf"
   rm -f "$TMP" "$SUMS"
   export PATH="$HOME/.local/bin:$PATH"
+fi
+
+# Remove the stale tree only once buf is known to be present. Deleting first
+# would turn a failed install (offline, proxy, checksum mismatch) into "working
+# stubs gone" for a run that could not have succeeded anyway.
+if [[ "$STALE" == 1 ]]; then
+  # gen/ is gitignored, so nothing in git stops it being a symlink; rm follows
+  # an intermediate symlink and would delete its target's child.
+  if [[ -L "$PROTO_DIR/gen" || -L "$GEN_PY" ]]; then
+    echo "refusing to remove a symlinked $GEN_PY; unlink it and re-run" >&2
+    exit 1
+  fi
+  echo "context protobuf stubs predate buf.gen.yaml — regenerating"
+  rm -rf -- "$GEN_PY"
 fi
 
 cd "$PROTO_DIR"
