@@ -1578,6 +1578,17 @@ jobs:
           set -euo pipefail
           go test ./benchmarks/go/...
           python benchmarks/scripts/test_pipeline.py
+      # benchmarks/memory has no test job of its own. This is the job that runs on
+      # a benchmarks-only change, and the file is named directly because the tree
+      # has a duplicate test_regression_gate.py basename that aborts collection.
+      - name: Provision benchmark corpus test dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            --only-binary :all: --require-hashes \
+            -r .github/requirements/bench-corpus-test.txt
+      - name: Run benchmark corpus transaction tests
+        run: python -m pytest -q benchmarks/memory/test_corpus_transaction.py
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Set up context artifact test runtime
