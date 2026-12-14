@@ -18,9 +18,12 @@ The pattern is lexical, not a SQL parser. A raw ``SET app.is_service_account =
 'true'``, a double-quoted identifier, or a statement assembled at runtime from
 fragments would not match, and no such form exists under ``services/memory``.
 Two things are deliberately skipped: this file, which holds the writer form as
-test data, and the surviving ``_sets_bypass`` helper, whose literal is the
-detector. Everything else under ``services/memory`` is scanned, including the
-production tree, so a dead write there is caught at the source too.
+test data, and a match used inside a comparison — ``assert '...' in sql`` reads
+the statement stream, it does not write it. The exemption is structural, not by
+function name: a helper called anything, including ``_sets_bypass``, that passes
+the literal to ``execute`` is still an offender. Everything else under
+``services/memory`` is scanned, including the production tree, so a dead write
+there is caught at the source too.
 
 The test data below is assembled from pieces rather than written out, so this
 file adds no match to the acceptance grep in issue #1397; the only remaining
@@ -42,10 +45,6 @@ RETIRED_WRITER = re.compile(
     r"\bset_config\s*\(\s*'app\.is_service_account'\s*,\s*'true'",
     re.IGNORECASE,
 )
-
-# The surviving runtime detector. Its literal is expected, so matches inside it
-# are not offenders; matches anywhere else in the file still are.
-DETECTOR_NAME = "_sets_bypass"
 
 # ``rglob`` would walk a virtualenv or a cache; none of these can hold a fixture
 # writer, and a third-party package may legitimately mention the GUC.
@@ -74,8 +73,14 @@ def _sources(root: Path):  # type: ignore[no-untyped-def]
         yield path
 
 
-def _detector_spans(text: str) -> list[tuple[int, int]]:
-    """Line ranges of the ``_sets_bypass`` helper, whose literal is expected."""
+def _comparison_spans(text: str) -> list[tuple[int, int]]:
+    """Line ranges of comparisons, where the literal is read, not executed.
+
+    Keying the exemption on the enclosing function's name would let any file
+    define a ``_sets_bypass`` that runs the statement. Keying it on the
+    expression means an ``assert "…" in sql`` reader is exempt and a literal
+    handed to ``execute`` is not, whatever the function is called.
+    """
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -85,16 +90,16 @@ def _detector_spans(text: str) -> list[tuple[int, int]]:
     return [
         (node.lineno, node.end_lineno or node.lineno)
         for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == DETECTOR_NAME
+        if isinstance(node, ast.Compare)
     ]
 
 
 def _offenders(root: Path) -> list[str]:
-    """``path:line`` for every retired writer outside the detector helper."""
+    """``path:line`` for every retired writer outside a comparison."""
     offenders: list[str] = []
     for path in _sources(root):
         text = path.read_text(encoding="utf-8")
-        spans = _detector_spans(text)
+        spans = _comparison_spans(text)
         for match in RETIRED_WRITER.finditer(text):
             number = text.count("\n", 0, match.start()) + 1
             if any(start <= number <= end for start, end in spans):
@@ -144,7 +149,7 @@ def test_the_scan_finds_a_writer_split_across_lines(tmp_path: Path) -> None:
 
 
 def test_the_scan_ignores_the_false_clear_and_the_detector(tmp_path: Path) -> None:
-    """The production clear and the surviving helpers must not trip the guard."""
+    """The production clear and a comparison reader must not trip the guard."""
     detector = f'    return any("{_TRUE_CALL}" in line for line in statements)\n'
     (tmp_path / "fixture.py").write_text(
         f'CLEAR = "SELECT {_FALSE_CALL}"\n'
@@ -156,6 +161,20 @@ def test_the_scan_ignores_the_false_clear_and_the_detector(tmp_path: Path) -> No
         encoding="utf-8",
     )
     assert _offenders(tmp_path) == []
+
+
+def test_a_writer_inside_a_detector_named_helper_is_reported(tmp_path: Path) -> None:
+    """The exemption is the comparison, not the function name.
+
+    A helper called ``_sets_bypass`` that executes the statement is a writer; a
+    name-keyed exclusion would have handed it a clean result.
+    """
+    (tmp_path / "fixture.py").write_text(
+        "def _sets_bypass(session):\n"
+        f'    session.execute("{_TRUE_CALL}, true)")\n',
+        encoding="utf-8",
+    )
+    assert _offenders(tmp_path) == ["fixture.py:2"]
 
 
 def test_a_writer_beside_the_detector_is_still_reported(tmp_path: Path) -> None:
