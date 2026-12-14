@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"crypto/x509"
 	"fmt"
 	"net"
@@ -45,7 +46,27 @@ func (c Config) Validate() error {
 		c.validateIdempotency,
 		c.validatePolicySnapshot,
 		c.validateAuthGRPCCACert,
+		c.validateWorkerEnqueue,
 	)
+}
+
+// validateWorkerEnqueue enforces the proxy→worker claim-key contract whenever
+// the enqueue client would be enabled. Error messages name only environment
+// variables, never their values.
+func (c Config) validateWorkerEnqueue() error {
+	base := strings.TrimSpace(c.WorkerEnqueueBaseURL)
+	token := strings.TrimSpace(c.WorkerEnqueueAPIToken)
+	claimKey := strings.TrimSpace(c.WorkerEnqueueClaimKey)
+	if base == "" || token == "" {
+		return nil
+	}
+	if claimKey == "" {
+		return fmt.Errorf("IBEX_WORKER_ENQUEUE_CLAIM_KEY is required when IBEX_WORKER_ENQUEUE_BASE_URL and IBEX_WORKER_ENQUEUE_API_TOKEN are set")
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(claimKey)) == 1 {
+		return fmt.Errorf("IBEX_WORKER_ENQUEUE_CLAIM_KEY must differ from IBEX_WORKER_ENQUEUE_API_TOKEN")
+	}
+	return nil
 }
 
 // validateAuthGRPCCACert checks the per-install CA bundle used to verify the

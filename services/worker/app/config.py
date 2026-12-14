@@ -219,6 +219,11 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("IBEX_WORKER_ENQUEUE_API_TOKEN"),
         description="Static Bearer token for proxy→worker extraction enqueue",
     )
+    enqueue_claim_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_WORKER_ENQUEUE_CLAIM_KEY"),
+        description="HMAC key for proxy→worker x-ibex-claim; must differ from bearer",
+    )
     extraction_provider: str = Field(
         default="openai",
         validation_alias=AliasChoices(

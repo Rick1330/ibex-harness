@@ -121,9 +121,15 @@ func TestUnit_SessionTerminate_PeekFailSkips(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
+	enqueue := extractionenqueue.New(extractionenqueue.Config{
+		BaseURL: srv.URL, Token: "tok", ClaimKey: "claim-tok",
+	})
+	if !enqueue.Enabled() {
+		t.Fatal("enqueue client must be enabled to exercise peek failure")
+	}
 	h := sessionTerminateHandler{
 		store: store, buffer: buf,
-		enqueue: extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "tok"}),
+		enqueue: enqueue,
 		log:     logger.Discard("t"), metrics: metrics.NewProxy("proxy-test-peekfail"),
 	}
 	assertTerminateCode(t, h, terminateAuthedRequest(t, terminateReqParams{

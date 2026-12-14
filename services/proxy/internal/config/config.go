@@ -189,6 +189,7 @@ type Config struct {
 	ExtractionTurnsTTL     time.Duration
 	WorkerEnqueueBaseURL   string
 	WorkerEnqueueAPIToken  string
+	WorkerEnqueueClaimKey  string
 }
 
 // ApplyDefaults fills zero-valued fields so httptest and partial Config literals behave like Load().

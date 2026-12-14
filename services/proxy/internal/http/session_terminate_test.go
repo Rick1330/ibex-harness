@@ -161,7 +161,7 @@ func TestUnit_SessionTerminate_ConcurrentExactlyOneEnqueue(t *testing.T) {
 	done.Add(n)
 	h := sessionTerminateHandler{
 		store: store, buffer: buf,
-		enqueue: extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "tok"}),
+		enqueue: extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "tok", ClaimKey: "claim-tok"}),
 		log:     logger.Discard("t"), metrics: metrics.NewProxy("proxy-test-" + ext),
 		enqueueFlight: newTerminateEnqueueFlight(),
 		enqueueDone:   done.Done,

@@ -91,4 +91,19 @@ var invalidProxyConfigCases = []struct {
 	{name: "budget lease above maximum", mutate: func(c *Config) {
 		c.BudgetReservationLease = 25 * time.Hour
 	}},
+	{name: "worker enqueue missing claim key", mutate: func(c *Config) {
+		c.WorkerEnqueueBaseURL = "http://worker:8007"
+		c.WorkerEnqueueAPIToken = "tok"
+		c.WorkerEnqueueClaimKey = ""
+	}},
+	{name: "worker enqueue claim key equals token", mutate: func(c *Config) {
+		c.WorkerEnqueueBaseURL = "http://worker:8007"
+		c.WorkerEnqueueAPIToken = "tok"
+		c.WorkerEnqueueClaimKey = "tok"
+	}},
+	{name: "worker enqueue claim key whitespace equals token", mutate: func(c *Config) {
+		c.WorkerEnqueueBaseURL = "http://worker:8007"
+		c.WorkerEnqueueAPIToken = "tok"
+		c.WorkerEnqueueClaimKey = "  tok  "
+	}},
 }
