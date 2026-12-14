@@ -133,16 +133,32 @@ fi
 
 # 8. A stale tree survives a run that cannot get buf, so a failed install does
 # not cost a developer their working stubs. Older buf is refused before any
-# download, which keeps this test offline.
+# download, which keeps this test offline. PATH holds symlinks to the few
+# utilities the script reaches and no buf at all: relying on a system PATH to
+# lack buf would silently run a real generation on a machine that has one.
 UNREACHABLE="$TMP/unreachable"
 _new_tree "$UNREACHABLE"
 _run "$UNREACHABLE" >/dev/null || _fail "initial generation should succeed"
 printf '# template moved again\n' >>"$(_template "$UNREACHABLE")"
-mkdir -p "$TMP/no-buf"
-if PATH="$TMP/no-buf:/usr/bin:/bin" BUF_VERSION=1.0.0 \
-  bash "$UNREACHABLE/infra/scripts/context-proto-gen.sh" >/dev/null 2>&1; then
+
+NO_BUF="$TMP/no-buf"
+mkdir -p "$NO_BUF"
+for tool in awk cat dirname sha256sum shasum; do
+  if resolved="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$resolved" "$NO_BUF/$tool"
+  fi
+done
+
+NO_BUF_LOG="$TMP/no-buf.log"
+if PATH="$NO_BUF" BUF_VERSION=1.0.0 "$BASH" \
+  "$UNREACHABLE/infra/scripts/context-proto-gen.sh" >"$NO_BUF_LOG" 2>&1; then
   _fail "an unsupported buf version must exit non-zero"
 fi
+# Assert the reason as well as the exit code: failing earlier (a missing
+# utility, a broken template) would leave the marker in place and pass the
+# survival check for the wrong reason.
+grep -q 'auto-install supports Buf 1.47.2 only' "$NO_BUF_LOG" ||
+  _fail "the run must stop at the buf check, not earlier: $(cat "$NO_BUF_LOG")"
 [[ -f "$(_marker "$UNREACHABLE")" ]] || _fail "a failed buf install must not delete the existing stubs"
 
 echo "context-proto-gen tests passed"
