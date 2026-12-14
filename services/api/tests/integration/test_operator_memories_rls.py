@@ -201,9 +201,6 @@ async def _seed_fixture(
     session_factory: async_sessionmaker[AsyncSession], ids: SeedIds
 ) -> None:
     async with session_factory() as admin, admin.begin():
-        await admin.execute(
-            text("SELECT set_config('app.is_service_account', 'true', true)")
-        )
         await _seed_org(admin, ids.org_a, "Memory RLS A")
         await _seed_org(admin, ids.org_b, "Memory RLS B")
         await _seed_agent(admin, ids.org_a, ids.agent_a, "Agent A")
@@ -244,9 +241,6 @@ async def _seed_lifecycle_rows(
 ) -> None:
     """Seed the lifecycle outbox rows the history assertions read."""
     async with session_factory() as admin, admin.begin():
-        await admin.execute(
-            text("SELECT set_config('app.is_service_account', 'true', true)")
-        )
         # Org A's memory A1 has three named transitions; org B's memory has a single,
         # distinct event so a cross-tenant leak is visible by event type as well as id.
         for revision, event_type in enumerate(
@@ -533,7 +527,6 @@ async def test_memory_lineage_is_tenant_scoped_and_resolves_the_tip(
     try:
         await _seed_fixture(session_factory, ids)
         async with session_factory() as admin, admin.begin():
-            await admin.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
             # A supersedes A1 -> A2, and B supersedes nothing in org A.
             # The newer memory is the `source` of `supersedes`; the older one is the target.
             await _supersede(admin, ids.org_a, ids.memory_a1, ids.memory_a2)
