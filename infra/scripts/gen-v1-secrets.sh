@@ -824,6 +824,7 @@ set_secret IBEX_CONTEXT_GRPC_SERVICE_TOKEN "$(gen_hex)"
 set_secret IBEX_MEMORY_API_TOKEN "$(gen_pat)"
 set_secret IBEX_EMBEDDING_API_TOKEN "$(gen_hex)"
 set_secret IBEX_WORKER_ENQUEUE_API_TOKEN "$(gen_hex)"
+set_secret IBEX_WORKER_ENQUEUE_CLAIM_KEY "$(gen_hex)"
 set_secret DASHBOARD_CSRF_SECRET "$(gen_hex)"
 set_secret IBEX_OPERATOR_CURSOR_SECRET "$(gen_hex)"
 # Backup repository identity. One credential pair is shared by the object
