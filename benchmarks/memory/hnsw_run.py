@@ -129,11 +129,6 @@ async def _explain_search(engine: AsyncEngine, params: ExplainParams) -> dict[st
     async with engine.begin() as conn:
         await conn.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
-        await conn.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 "SELECT set_config('app.current_org_id', :org_id, true)"
             ),
             {"org_id": str(params.org_id)},
@@ -394,11 +389,6 @@ async def _measure_corpus(
     )
     memory_id = memory_id_for(org_id, 0)
     async with engine.begin() as conn:
-        await conn.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
         await conn.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 "SELECT set_config('app.current_org_id', :org_id, true)"

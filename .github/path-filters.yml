@@ -169,6 +169,10 @@ benchmarks:
   - 'site/public/benchmarks/**'
   - '.github/workflows/benchmark.yml'
   - '.github/workflows/memory-benchmark.yml'
+  # benchmark-gate installs this lock and runs the corpus transaction test, so a
+  # PR that edits the lock alone must still run the job that consumes it.
+  - '.github/requirements/bench-corpus-test.in'
+  - '.github/requirements/bench-corpus-test.txt'
   - 'services/auth/**'
   - 'services/proxy/**'
   - 'services/memory/**'
