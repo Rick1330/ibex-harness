@@ -42,11 +42,6 @@ async def _set_content_hash(
     async with factory() as session, session.begin():
         await session.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 "SELECT set_config('app.current_org_id', :org_id, true)"
             ),
             {"org_id": str(org_id)},
@@ -97,11 +92,6 @@ async def test_exact_hit_increments_retrieval_count(
     assert ctx.stop is True
 
     async with session_factory() as session:
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
         await session.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 "SELECT set_config('app.current_org_id', :org_id, true)"

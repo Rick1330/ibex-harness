@@ -129,7 +129,6 @@ async def _exec_bound(session: AsyncSession, sql: str, params: dict[str, object]
 
 
 async def with_service_org(session: AsyncSession, org_id: UUID) -> None:
-    await _exec_bound(session, "SELECT set_config('app.is_service_account', 'true', true)", {})
     await _exec_bound(
         session,
         "SELECT set_config('app.current_org_id', :org_id, true)",
@@ -225,7 +224,7 @@ async def seed_org_agent_memory(
     *,
     content: str,
 ) -> tuple[UUID, UUID, UUID]:
-    """Insert org/user/agent/memory as service account; return org, agent, memory ids."""
+    """Insert org/user/agent/memory on the owner login; return org, agent, memory ids."""
     org_id = uuid4()
     seed = _SeedIds(
         org_id=org_id,
@@ -236,11 +235,6 @@ async def seed_org_agent_memory(
         content=content,
     )
     async with factory() as session, session.begin():
-        await _exec_bound(
-            session,
-            "SELECT set_config('app.is_service_account', 'true', true)",
-            {},
-        )
         await _insert_seed_rows(session, seed)
     return seed.org_id, seed.agent_id, seed.memory_id
 
