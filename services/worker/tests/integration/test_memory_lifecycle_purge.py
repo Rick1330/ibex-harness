@@ -64,7 +64,10 @@ async def _tenant_scope(session: AsyncSession, org_id: str) -> None:
     """Pin the org selector for this transaction.
 
     No app.is_service_account here: 000063 stopped every policy reading it, and
-    this fixture seeds on the owner login, so there was nothing to bypass.
+    the documented worker integration DSN is the migration owner
+    (``infra/scripts/worker-integration-test-ci.sh``), so this fixture had
+    nothing to bypass. A capability login would skip these tests earlier, at the
+    ``failed_tasks`` probe, rather than seed them.
     """
     await session.execute(
         text("SELECT set_config('app.current_org_id', :org, true)"), {"org": org_id}
