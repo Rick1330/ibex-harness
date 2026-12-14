@@ -14,6 +14,7 @@ fi
 cd "$CONTEXT_DIR"
 bash "$ROOT/infra/scripts/context-uv-sync.sh"
 bash "$ROOT/infra/scripts/context-proto-gen.sh"
+bash "$ROOT/infra/scripts/context-proto-gen_test.sh"
 export PYTHONPATH="${PROTO_PY}${PYTHONPATH:+:$PYTHONPATH}"
 .venv/bin/ruff check app tests
 .venv/bin/pytest -q \

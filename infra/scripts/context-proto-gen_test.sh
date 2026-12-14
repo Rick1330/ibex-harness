@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Regression tests for context-proto-gen.sh's reuse decision (offline).
+#
+# The generator is copied into a temporary tree and `buf` is stubbed on PATH, so
+# these tests never touch the real generated stubs, the network, or a global
+# Buf install. They cover the branch that decides whether to reuse the stubs:
+# a matching stamp skips generation, a missing or changed stamp regenerates, and
+# a failed generation leaves nothing behind that claims to be current.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SRC="$ROOT/infra/scripts/context-proto-gen.sh"
+
+_fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+[[ -f "$SRC" ]] || _fail "missing $SRC"
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+TREE="$TMP/tree"
+STUB_BIN="$TMP/bin"
+CALLS="$TMP/calls"
+FAIL_FLAG="$TMP/fail"
+
+mkdir -p "$TREE/infra/scripts" "$TREE/packages/proto/proto/ibex/context/v1" "$STUB_BIN"
+cp "$SRC" "$TREE/infra/scripts/context-proto-gen.sh"
+cp "$ROOT/packages/proto/buf.gen.yaml" "$TREE/packages/proto/buf.gen.yaml"
+: > "$TREE/packages/proto/proto/ibex/context/v1/context.proto"
+
+MARKER="$TREE/packages/proto/gen/python/ibex/context/v1/context_pb2.py"
+STAMP="$TREE/packages/proto/gen/python/.buf-gen.sha256"
+TEMPLATE="$TREE/packages/proto/buf.gen.yaml"
+
+# stub buf: record the call, emit the marker path the script looks for (it runs
+# from packages/proto), and fail on demand.
+cat >"$STUB_BIN/buf" <<'SH'
+#!/usr/bin/env bash
+echo call >>"$STUB_CALLS"
+[[ -f "$STUB_FAIL" ]] && exit 1
+mkdir -p gen/python/ibex/context/v1
+: >gen/python/ibex/context/v1/context_pb2.py
+SH
+chmod +x "$STUB_BIN/buf"
+
+_run() {
+  PATH="$STUB_BIN:$PATH" STUB_CALLS="$CALLS" STUB_FAIL="$FAIL_FLAG" \
+    bash "$TREE/infra/scripts/context-proto-gen.sh"
+}
+
+_calls() {
+  if [[ -f "$CALLS" ]]; then
+    wc -l <"$CALLS" | tr -d ' '
+  else
+    echo 0
+  fi
+}
+
+# 1. An empty tree generates once and records the stamp.
+_run >/dev/null || _fail "generation from an empty tree should succeed"
+[[ "$(_calls)" == "1" ]] || _fail "expected one buf call, saw $(_calls)"
+[[ -f "$MARKER" ]] || _fail "marker missing after generation"
+[[ -f "$STAMP" ]] || _fail "stamp missing after generation"
+
+# 2. The same template must reuse the tree, not regenerate it.
+before="$(_calls)"
+_run >/dev/null || _fail "a second run should succeed"
+[[ "$(_calls)" == "$before" ]] || _fail "a matching stamp must skip buf, but it ran again"
+[[ -f "$MARKER" ]] || _fail "reuse must keep the marker"
+
+# 3. A changed template must invalidate the tree.
+stamp_before="$(cat "$STAMP")"
+printf '# template changed\n' >>"$TEMPLATE"
+before="$(_calls)"
+_run >/dev/null || _fail "regeneration after a template change should succeed"
+[[ "$(_calls)" -gt "$before" ]] || _fail "a changed template must regenerate"
+[[ "$(cat "$STAMP")" != "$stamp_before" ]] || _fail "stamp was not updated"
+[[ -f "$MARKER" ]] || _fail "marker missing after regeneration"
+
+# 4. A missing stamp must invalidate the tree too, even when the marker survives.
+rm -f "$STAMP"
+before="$(_calls)"
+_run >/dev/null || _fail "regeneration without a stamp should succeed"
+[[ "$(_calls)" -gt "$before" ]] || _fail "a missing stamp must regenerate"
+[[ -f "$STAMP" ]] || _fail "stamp missing after regeneration"
+
+# 5. A failed generation must exit non-zero and leave no marker or stamp that
+# would make the next run believe the tree is current. The template has to move
+# first, or the reuse shortcut exits before buf is reached.
+printf '# template changed again\n' >>"$TEMPLATE"
+: >"$FAIL_FLAG"
+before="$(_calls)"
+if _run >/dev/null 2>&1; then
+  _fail "a failed generation must exit non-zero"
+fi
+[[ "$(_calls)" -gt "$before" ]] || _fail "buf should have been attempted"
+[[ ! -f "$MARKER" ]] || _fail "a failed regeneration must not leave the old marker"
+[[ ! -f "$STAMP" ]] || _fail "a failed generation must not leave a stamp"
+rm -f "$FAIL_FLAG"
+
+# 6. And the tree recovers on the next run.
+_run >/dev/null || _fail "generation after a failure should succeed"
+[[ -f "$MARKER" && -f "$STAMP" ]] || _fail "recovery must produce marker and stamp"
+
+echo "context-proto-gen tests passed"
