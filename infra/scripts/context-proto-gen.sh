@@ -87,11 +87,15 @@ fi
 # stubs gone" for a run that could not have succeeded anyway.
 if [[ "$STALE" == 1 ]]; then
   # gen/ is gitignored, so nothing in git stops it being a symlink; rm follows
-  # an intermediate symlink and would delete its target's child.
-  if [[ -L "$PROTO_DIR/gen" || -L "$GEN_PY" ]]; then
-    echo "refusing to remove a symlinked $GEN_PY; unlink it and re-run" >&2
-    exit 1
-  fi
+  # an intermediate symlink and would delete its target's child. Name whichever
+  # path is the link: suggesting `unlink gen/python` for a link at `gen` tells
+  # the reader to remove a directory.
+  for linked in "$PROTO_DIR/gen" "$GEN_PY"; do
+    if [[ -L "$linked" ]]; then
+      echo "refusing to remove a symlinked $linked; unlink it and re-run" >&2
+      exit 1
+    fi
+  done
   echo "context protobuf stubs predate buf.gen.yaml — regenerating"
   rm -rf -- "$GEN_PY"
 fi

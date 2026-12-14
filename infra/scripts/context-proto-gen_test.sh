@@ -125,9 +125,14 @@ mkdir -p "$TMP/outside/python/ibex/context/v1"
 : >"$TMP/outside/python/sentinel"
 ln -s "$TMP/outside" "$LINKED/packages/proto/gen"
 before="$(_calls)"
-if _run "$LINKED" >/dev/null 2>&1; then
+LINK_LOG="$TMP/linked.log"
+if _run "$LINKED" >"$LINK_LOG" 2>&1; then
   _fail "a symlinked gen/ must be refused"
 fi
+# The message must name the link it found: telling the reader to unlink
+# gen/python points at a directory and leaves them stuck.
+grep -q "refusing to remove a symlinked $LINKED/packages/proto/gen;" "$LINK_LOG" ||
+  _fail "the refusal must name the symlink it found: $(cat "$LINK_LOG")"
 [[ -f "$TMP/outside/python/sentinel" ]] || _fail "a symlinked gen/ must not be followed"
 [[ "$(_calls)" == "$before" ]] || _fail "a refused run must not reach buf"
 

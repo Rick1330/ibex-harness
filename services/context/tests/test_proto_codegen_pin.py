@@ -1,7 +1,7 @@
 """Guard the protobuf plugin pin against the context runtime (ADR-0004).
 
-``buf.gen.yaml`` declares a remote plugin without a version by letting it follow
-the BSR's latest release. For Python that is fatal rather than cosmetic:
+A remote plugin declared without a version follows the BSR's latest release.
+For Python that is fatal rather than cosmetic:
 generated stubs embed their gencode version, and ``google.protobuf`` refuses to
 load a module whose gencode is newer than the installed runtime::
 

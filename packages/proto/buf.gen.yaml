@@ -1,6 +1,7 @@
 version: v2
 # Generation runs in CI through infra/scripts/context-proto-gen.sh (context-test,
-# context-benchmark, e2e-phase35). See README.md and ADR-0004.
+# context-benchmark, e2e-phase35). ADR-0004 predates that and still describes
+# generation as local-only; the script is the current behaviour. See README.md.
 #
 # A remote plugin without a version follows the BSR's latest release, so every
 # pin here is deliberate. Only the Python plugin is pinned: its output is loaded

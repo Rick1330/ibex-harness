@@ -8,7 +8,7 @@ Protobuf source of truth for IBEX Harness internal gRPC contracts.
 proto/ibex/<domain>/v1/*.proto
 ```
 
-Generated output (when run locally) goes to `gen/` and is **not committed** — see [ADR-0004](../../engineering/adr/0004-protobuf-and-codegen-policy.md).
+Generated output goes to `gen/` and is **not committed** — see [ADR-0004](../../engineering/adr/0004-protobuf-and-codegen-policy.md).
 
 ## Prerequisites
 
