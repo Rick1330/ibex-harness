@@ -114,13 +114,8 @@ async def _seed_org_agent(session: AsyncSession) -> tuple[UUID, UUID]:
 
 
 async def _seed_principal(session_factory: async_sessionmaker[AsyncSession]) -> tuple[UUID, UUID]:
-    """Seed and return one (org_id, agent_id) under the service-account scope."""
+    """Seed and return one (org_id, agent_id) on the fixture connection."""
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
         return await _seed_org_agent(session)
 
 

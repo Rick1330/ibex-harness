@@ -327,7 +327,9 @@ async def test_a_non_retryable_eviction_is_recorded_without_a_retry(
     assert denied.calls == 1, "a non-retryable refusal is not retried"
     state, error = await _attempt(session_factory, target)
     assert state == "failed"
-    assert "AuthenticationError" in (error or ""), error
+    # S14: the stored reason is the bounded type classification, never the
+    # exception text (the writer message can carry driver detail).
+    assert error == "CacheInvalidationError", error
 
 
 async def test_the_request_path_eviction_has_a_total_budget(

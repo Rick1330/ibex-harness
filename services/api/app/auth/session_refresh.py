@@ -66,10 +66,10 @@ class AuthRPC:
     """
 
     auth_grpc_addr: str
-    lifecycle_token: str = ""
+    lifecycle_token: str = field(default="", repr=False)
     timeout_seconds: float = 5.0
     ca_file: str = ""
-    issue_token: str = field(default="", kw_only=True)
+    issue_token: str = field(default="", kw_only=True, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

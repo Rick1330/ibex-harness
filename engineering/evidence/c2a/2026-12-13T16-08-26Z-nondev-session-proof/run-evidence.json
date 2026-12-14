@@ -1,0 +1,29 @@
+{
+  "commit": "32a9e7e91204326aa6a3a24d89b80f96aabfef37",
+  "completedScenarios": [
+    "s1_login",
+    "s2_rotation",
+    "s3_replay",
+    "s4_logout",
+    "s5_two_orgs",
+    "s6_auth_unavailable"
+  ],
+  "environment": "staging",
+  "expectedScenarios": [
+    "s1_login",
+    "s2_rotation",
+    "s3_replay",
+    "s4_logout",
+    "s5_two_orgs",
+    "s6_auth_unavailable"
+  ],
+  "failedTests": [],
+  "generatedAt": "2026-12-13T16:07:03.697Z",
+  "missingScenarios": [],
+  "organizations": [
+    "alpha",
+    "beta"
+  ],
+  "permissionMask": 35455006347011,
+  "profile": "nondev"
+}
