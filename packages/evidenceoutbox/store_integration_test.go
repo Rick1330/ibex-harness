@@ -82,9 +82,9 @@ func seedSession(t *testing.T, db *sql.DB, orgID uuid.UUID) uuid.UUID {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	// users/agents/sessions still use platform rls_org_visible (GUC), not evidence role.
-	const setRLS = `SELECT set_config('app.is_service_account', 'true', true)`
-	_, _ = tx.ExecContext(ctx, setRLS)
+	// No app.is_service_account here: 000063 stopped every policy reading it.
+	// These rows are seeded as the owner login the test DSN provides, where RLS
+	// is not enforced.
 
 	var userID, agentID, sessionID uuid.UUID
 	const insertUser = `

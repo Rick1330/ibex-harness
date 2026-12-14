@@ -1,6 +1,13 @@
 version: v2
-# Code generation is not run in CI. See README.md and ADR-0004.
-# Run locally after installing buf: buf generate
+# Generation runs in CI through infra/scripts/context-proto-gen.sh (context-test,
+# context-benchmark, e2e-phase35). ADR-0004 predates that and still describes
+# generation as local-only; the script is the current behaviour. See README.md.
+#
+# A remote plugin without a version follows the BSR's latest release, so every
+# pin here is deliberate. Only the Python plugin is pinned: its output is loaded
+# by a Python runtime that rejects gencode newer than itself, which makes the
+# plugin version part of services/context's runtime contract. The Go and
+# TypeScript plugins are unpinned and no such check covers them.
 managed:
   enabled: true
 plugins:
@@ -10,7 +17,11 @@ plugins:
   - remote: buf.build/grpc/go
     out: gen/go
     opt: paths=source_relative
-  - remote: buf.build/protocolbuffers/python
+  # :v36.2 emits gencode 7.36.2, the protobuf version services/context/uv.lock
+  # pins. Move this pin and the services/context floor together; a newer plugin
+  # needs a newer runtime, not only a newer declaration.
+  # Guarded by services/context/tests/test_proto_codegen_pin.py.
+  - remote: buf.build/protocolbuffers/python:v36.2
     out: gen/python
   - remote: buf.build/bufbuild/es
     out: gen/typescript
