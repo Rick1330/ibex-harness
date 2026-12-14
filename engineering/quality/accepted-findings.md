@@ -47,7 +47,7 @@ not exist in the language context or would require rewriting an artefact that mu
 ### 1. Declarative DDL/DML has no constant mechanism
 
 `infra/migrations/postgres/000004_rls.up.sql:7` repeats `'app.current_org_id'` across `CREATE POLICY` statements, and
-`infra/scripts/seed_dev.sql:18,22,27` repeats values across `INSERT … VALUES`. Outside a `BEGIN … END` block there is
+`infra/scripts/seed_dev.sql:17,21,26` repeats values across `INSERT … VALUES`. Outside a `BEGIN … END` block there is
 no `DECLARE`, no variable, no constant: the literal is the only way to write it. The rule's remedy does not exist in
 this language context.
 
@@ -97,9 +97,9 @@ reports; "Seen" is the occurrence count measured in the file.
 | 9 | `000043_idempotency_ledger.up.sql:8` | `'finalized'` | 3x | 3 | 1 | `CHECK (state IN (…))` in a top-level `CREATE TABLE` |
 | 10 | `000020_memory_conflict_escalation_status_enum.up.sql:9` | `'pending'` | 3x | 3 | 1 | enum label in `CREATE TYPE` inside a `DO` block; DDL cannot take a variable |
 | 11 | `000019_create_memory_conflict_escalations.up.sql:13` | `'pending'` | 3x | 3 | 1 | `DEFAULT` in a top-level `CREATE TABLE` |
-| 12 | `infra/scripts/seed_dev.sql:18` | `'00000000-0000-0000-0000-000000000001'` | 6x | 6 | 1 | dev org UUID in `INSERT … VALUES` |
-| 13 | `infra/scripts/seed_dev.sql:22` | `'active'` | 3x | 3 | 1 | `INSERT … VALUES` |
-| 14 | `infra/scripts/seed_dev.sql:27` | `'00000000-0000-0000-0000-000000000002'` | 3x | 3 | 1 | dev user UUID in `INSERT … VALUES` |
+| 12 | `infra/scripts/seed_dev.sql:17` | `'00000000-0000-0000-0000-000000000001'` | 6x | 6 | 1 | dev org UUID in `INSERT … VALUES` |
+| 13 | `infra/scripts/seed_dev.sql:21` | `'active'` | 3x | 3 | 1 | `INSERT … VALUES` |
+| 14 | `infra/scripts/seed_dev.sql:26` | `'00000000-0000-0000-0000-000000000002'` | 3x | 3 | 1 | dev user UUID in `INSERT … VALUES` |
 | 15 | `000004_rls.up.sql:7` | `'app.current_org_id'` | 4x | 4 | 1 | `current_setting(…)` inside `CREATE POLICY … USING` |
 
 Notes on the list:
