@@ -64,8 +64,8 @@ _FALSE_CALL = f"set_config('{_APP_GUC}', 'false', true)"
 # Rendered sources for the two comparisons that can contain a writer; both put
 # the statement on line 3 of the fixture, so one expectation covers both.
 _NESTED_WRITER_BODIES = (
-    '    return await session.execute(\n        text("SELECT {call}, true)"))\n    ) is not None\n',
-    '    return (\n        await session.execute(text("SELECT {call}, true)")))\n    ) in ("ok",)\n',
+    '    return await session.execute(\n        text("SELECT {call}, true)")\n    ) is not None\n',
+    '    return (\n        await session.execute(text("SELECT {call}, true)"))\n    ) in ("ok",)\n',
 )
 
 
@@ -169,11 +169,22 @@ def _offenders(root: Path) -> list[str]:
     )
 
 
-def _write_reader_file(root: Path, source: str) -> None:
-    """Write ``source`` to the one path allowed a containment reader."""
-    path = root / READER_RELATIVE
+def _write_python(root: Path, relative: str, source: str) -> Path:
+    """Write ``source`` under ``root``, refusing a fixture that does not parse.
+
+    A malformed fixture would exercise the ``SyntaxError`` fallback instead of
+    the rule under test and pass for the wrong reason.
+    """
+    ast.parse(source)
+    path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
+    return path
+
+
+def _write_reader_file(root: Path, source: str) -> None:
+    """Write ``source`` to the one path allowed a containment reader."""
+    _write_python(root, READER_RELATIVE, source)
 
 
 def test_no_memory_source_writes_the_retired_service_account_guc() -> None:
@@ -196,24 +207,26 @@ def test_no_memory_source_writes_the_retired_service_account_guc() -> None:
 
 def test_the_scan_catches_the_spellings_that_mean_the_same_writer(tmp_path: Path) -> None:
     """The forms a fixture author actually writes, not only the exact literal."""
-    (tmp_path / "writers.py").write_text(
+    _write_python(
+        tmp_path,
+        "writers.py",
         f'a = "{_TRUE_CALL})"\n'
         f'b = "SELECT {_TRUE_CALL}, true)"\n'
         "c = \"  SET_CONFIG ( 'app.is_service_account' , 'true' )\"\n"
         "d = \"select set_config('app.is_service_account','true', true)\"\n",
-        encoding="utf-8",
     )
     assert _offenders(tmp_path) == ["writers.py:1", "writers.py:2", "writers.py:3", "writers.py:4"]
 
 
 def test_the_scan_finds_a_writer_split_across_lines(tmp_path: Path) -> None:
     """A triple-quoted literal can split the call; a per-line scan would miss it."""
-    (tmp_path / "fixture_writer.py").write_text(
+    _write_python(
+        tmp_path,
+        "fixture_writer.py",
         "SQL = '''\n"
         "SELECT set_config(\n"
         f"  '{_APP_GUC}', 'true', true)\n"
         "'''\n",
-        encoding="utf-8",
     )
     assert _offenders(tmp_path) == ["fixture_writer.py:2"]
 
@@ -264,19 +277,21 @@ def test_a_writer_inside_a_detector_named_helper_is_reported(tmp_path: Path) -> 
     A helper called ``_sets_bypass`` that runs the write is a writer; a
     name-keyed exclusion would have handed it a clean result.
     """
-    (tmp_path / "fixture.py").write_text(
+    _write_python(
+        tmp_path,
+        "fixture.py",
         "def _sets_bypass(session):\n"
         f'    session.execute("{_TRUE_CALL}, true)")\n',
-        encoding="utf-8",
     )
     assert _offenders(tmp_path) == ["fixture.py:2"]
 
 
 def test_a_reader_outside_the_detector_file_is_reported(tmp_path: Path) -> None:
     """The reader exemption is file-scoped, so it cannot be borrowed."""
-    (tmp_path / "fixture.py").write_text(
+    _write_python(
+        tmp_path,
+        "fixture.py",
         f'def check(statements):\n    return any("{_TRUE_CALL}" in line for line in statements)\n',
-        encoding="utf-8",
     )
     assert _offenders(tmp_path) == ["fixture.py:2"]
 
@@ -297,7 +312,5 @@ def test_a_writer_beside_the_reader_is_still_reported(tmp_path: Path) -> None:
 def test_the_scan_skips_environment_and_hidden_trees(tmp_path: Path) -> None:
     """A virtualenv or a cache must not be scanned, and must not hide a real file."""
     for relative in (".venv/lib/site.py", "pkg/site-packages/dep.py", "real.py"):
-        path = tmp_path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f'SQL = "SELECT {_TRUE_CALL}, true)"\n', encoding="utf-8")
+        _write_python(tmp_path, relative, f'SQL = "SELECT {_TRUE_CALL}, true)"\n')
     assert _offenders(tmp_path) == ["real.py:1"]
