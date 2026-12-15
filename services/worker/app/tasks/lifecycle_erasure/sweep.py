@@ -425,7 +425,7 @@ async def _stage_store(
             error="store_timeout",
             invalidates_proof=invalidated,
         )
-    except Exception as exc:  # noqa: BLE001 — persist any store failure without sensitive traceback
+    except Exception as exc:  # noqa: BLE001 — persist any store failure, no traceback
         logger.warning(
             "memory erasure store failed store=%s org_id=%s memory_id=%s revision=%s "
             "error_type=%s",
