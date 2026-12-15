@@ -579,7 +579,8 @@ async def test_store_stage_that_raises_is_failed_never_verified(
     )
     outcome = await _erase(_StoreTarget("objectstore", ("s3://bucket/one.json",)), {})
     assert outcome.status == "failed"
-    assert "503" in (outcome.error or "")
+    assert outcome.error == "RuntimeError"
+    assert outcome.permanent is False
 
 
 @pytest.mark.asyncio

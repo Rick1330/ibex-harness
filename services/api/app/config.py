@@ -74,7 +74,11 @@ class Settings(BaseSettings):
     redis_url: str | None = Field(
         default=None,
         validation_alias=AliasChoices("IBEX_API_REDIS_URL", "REDIS_URL"),
-        description="Redis URL for org_suspend + rate-limit config pub/sub (optional; best-effort). "
+        description="Redis URL for org_suspend + rate-limit config pub/sub, operator SSE "
+        "fan-in, and shared login/management rate limiting. Required outside development "
+        "for login and management rate limiting (requests fail closed with 503 when the "
+        "store is absent or unavailable; readiness fails). Development uses a per-process "
+        "in-memory limiter when unset. The URL may contain a password and is never logged. "
         "IBEX_API_REDIS_URL is the API-specific name; REDIS_URL is the shared alias.",
     )
     rate_limit_default_rpm: int = Field(
@@ -82,6 +86,24 @@ class Settings(BaseSettings):
         ge=1,
         le=1_000_000,
         description="Platform default org/agent RPM when no override row exists",
+    )
+    rate_limit_login_per_minute: int = Field(
+        default=30,
+        ge=1,
+        le=1_000_000,
+        description="Per-peer login attempts per fixed 60-second window (POST /v1/operator/session/login)",
+    )
+    rate_limit_management_per_minute: int = Field(
+        default=600,
+        ge=1,
+        le=1_000_000,
+        description="Per-organization authenticated management requests per fixed 60-second window",
+    )
+    rate_limit_redis_timeout_ms: int = Field(
+        default=250,
+        ge=10,
+        le=5000,
+        description="Deadline in milliseconds for each Redis rate-limit script call",
     )
     celery_broker_url: str | None = Field(
         default=None,

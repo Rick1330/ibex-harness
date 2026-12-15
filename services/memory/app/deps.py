@@ -72,7 +72,7 @@ async def require_token(
     except AuthFailedError as exc:
         raise HTTPException(
             status_code=401,
-            detail={"code": "MISSING_TOKEN", "message": str(exc)},
+            detail={"code": "MISSING_TOKEN", "message": "Authentication required"},
         ) from exc
     except AuthUnavailableError as exc:
         raise HTTPException(

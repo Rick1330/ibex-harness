@@ -435,8 +435,10 @@ services:
     # only. The edge dials 127.0.0.1:8010.
     network_mode: "service:edge"
     # The image CMD binds 0.0.0.0; bind loopback so only the edge namespace
-    # (the edge and console) can reach the API.
-    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8010"]
+    # (the edge and console) can reach the API. Proxy-header parsing is disabled
+    # because trusted loopback forwarding would rewrite scope["client"] from
+    # caller-supplied headers and collapse/share the login rate-limit peer bucket.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8010", "--no-proxy-headers"]
     environment:
       IBEX_ENV: ${IBEX_ENV:-staging}
       IBEX_API_HOST: 127.0.0.1
@@ -447,6 +449,9 @@ services:
       IBEX_AUTH_LIFECYCLE_TOKEN: ${IBEX_AUTH_LIFECYCLE_TOKEN:?IBEX_AUTH_LIFECYCLE_TOKEN is required; run make v1-secrets}
       IBEX_AUTH_ISSUE_TOKEN: ${IBEX_AUTH_ISSUE_TOKEN:?IBEX_AUTH_ISSUE_TOKEN is required; run make v1-secrets}
       IBEX_API_AUTH_TIMEOUT_MS: "2000"
+      IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE: "${IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE:-30}"
+      IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE: "${IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE:-600}"
+      IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS: "${IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS:-250}"
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
       # Organization deletion is enqueued through the worker's broker DB.
       IBEX_API_CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/1

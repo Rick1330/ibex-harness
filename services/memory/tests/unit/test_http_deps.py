@@ -78,6 +78,32 @@ async def test_require_token_auth_failed() -> None:
     with pytest.raises(HTTPException) as exc:
         await require_token("Bearer bad", validator)
     assert exc.value.status_code == 401
+    assert exc.value.detail == {"code": "MISSING_TOKEN", "message": "Authentication required"}
+
+
+@pytest.mark.asyncio
+async def test_require_token_missing_header_is_fixed_401() -> None:
+    validator = StaticTokenValidator({})
+    with pytest.raises(HTTPException) as exc:
+        await require_token(None, validator)
+    assert exc.value.status_code == 401
+    assert exc.value.detail == {"code": "MISSING_TOKEN", "message": "Authentication required"}
+
+
+@pytest.mark.asyncio
+async def test_require_token_rejects_sentinel_auth_exception_text() -> None:
+    sentinel = "S14-SENTINEL-AUTH"
+
+    class _SentinelValidator:
+        async def validate(self, _token: str) -> ValidateResult:
+            raise AuthFailedError(sentinel)
+
+    validator = _SentinelValidator()
+    with pytest.raises(HTTPException) as exc:
+        await require_token("Bearer tok", validator)  # type: ignore[arg-type]
+    assert exc.value.status_code == 401
+    assert exc.value.detail == {"code": "MISSING_TOKEN", "message": "Authentication required"}
+    assert sentinel not in str(exc.value.detail)
 
 
 @pytest.mark.asyncio

@@ -384,14 +384,15 @@ async def _object_returned(erasure: _Erasure, target: _StoreTarget) -> bool | No
         return False
     try:
         return await _object_reappeared(erasure, target.locators)
-    except Exception:
+    # Retain an unanswered proof without logging a sensitive traceback.
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
             "memory erasure object-store proof re-check failed org_id=%s "
-            "memory_id=%s revision=%s",
+            "memory_id=%s revision=%s error_type=%s",
             erasure.row.org_id,
             erasure.row.memory_id,
             erasure.row.revision,
-            exc_info=True,
+            _error_reason(exc),
         )
         return None
 
@@ -425,14 +426,16 @@ async def _stage_store(
             error="store_timeout",
             invalidates_proof=invalidated,
         )
-    except Exception as exc:
+    # Persist any store failure as a bounded type without a sensitive traceback.
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "memory erasure store failed store=%s org_id=%s memory_id=%s revision=%s",
+            "memory erasure store failed store=%s org_id=%s memory_id=%s revision=%s "
+            "error_type=%s",
             target.store,
             erasure.row.org_id,
             erasure.row.memory_id,
             erasure.row.revision,
-            exc_info=True,
+            _error_reason(exc),
         )
         return _StoreOutcome(
             store=target.store,
@@ -562,13 +565,15 @@ async def _recheck_outcome(
         return outcome
     try:
         reappeared = await _object_reappeared(erasure, staged_locators)
-    except Exception:
+    # Fail the proof closed without logging a sensitive traceback.
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "memory erasure object-store re-check failed org_id=%s memory_id=%s revision=%s",
+            "memory erasure object-store re-check failed org_id=%s memory_id=%s revision=%s "
+            "error_type=%s",
             erasure.row.org_id,
             erasure.row.memory_id,
             erasure.row.revision,
-            exc_info=True,
+            _error_reason(exc),
         )
         return _StoreOutcome(
             store=outcome.store, status="failed", error="object-store re-check failed"

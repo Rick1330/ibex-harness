@@ -424,11 +424,55 @@ Auth stores ciphertext only. Management API validate-before-store then calls `Cr
 | `IBEX_AUTH_GRPC_ADDR` / `IBEX_API_AUTH_GRPC_ADDR` | Yes | `127.0.0.1:9091` | Auth ValidateToken gRPC target | Internal; port 9091 is Auth gRPC (8081 is Auth HTTP) |
 | `IBEX_API_AUTH_TIMEOUT_MS` | No | `50` | Auth call deadline (ms); the token validator used for bearer-authenticated requests floors at 200 ms because a real Argon2id verify exceeds 50 ms | Fails closed (HTTP 503) when the auth call times out |
 | `IBEX_AUTH_GRPC_CA_FILE` | Outside development | (empty) | PEM CA bundle used to verify the AuthService gRPC certificate | Required outside development; every API AuthService channel uses TLS 1.2+ with that CA. Development may omit it for the trust-gated plaintext path |
-| `IBEX_API_REDIS_URL` | No | (empty) | Org suspend + `ratelimit_config_updates:{org_id}` + `model_policy_updates:{org_id}` publish; live RPM counter GET | Secret if password present. Alias: `REDIS_URL`; `IBEX_API_REDIS_URL` wins when both are set |
+| `IBEX_API_REDIS_URL` | Yes outside development for operator sessions and login/management rate limiting | (empty) | Org suspend + `ratelimit_config_updates:{org_id}` + `model_policy_updates:{org_id}` publish; live RPM counter GET; operator SSE fan-in; shared login/management rate-limit store. Development without it uses a per-process in-memory limiter (development only, not shared across instances). | Secret if password present; the URL is never logged or returned. Alias: `REDIS_URL`; `IBEX_API_REDIS_URL` wins when both are set. Missing or unavailable store outside development fails closed (503 `SERVICE_DEGRADED`; `/ready` returns 503) |
 | `IBEX_API_RATE_LIMIT_DEFAULT_RPM` | No | `60` | Platform default when no `rate_limit_overrides` row | Matches proxy default |
+| `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE` | No | `30` | Per-peer login attempts per fixed calendar-minute window (60 s) on `POST /v1/operator/session/login`; range 1–1,000,000 | Peer bucket derives from the ASGI client host only and is pseudonymized with an unkeyed, truncated SHA-256 (pseudonymization, not non-reversible secrecy: host addresses are enumerable); source port and `X-Forwarded-For`/`Forwarded`/`X-Real-IP` are ignored. Key namespace `ratelimit:api:login:{peer_digest}:{window}` is a documented pre-auth global bucket with no tenant identity. Behind a shared loopback/BFF/edge transport peer all callers share one login bucket, not per-end-user IP. Over limit: 429 `RATE_LIMITED` with `Retry-After`; no body parse, validator call, or cookie issuance |
+| `IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE` | No | `600` | Per-organization authenticated management requests per fixed calendar-minute window (60 s); range 1–1,000,000 | Charged once per request against the verified org UUID (`ratelimit:{org_uuid}:api_management:{window}`, org UUID second segment per the repository `ratelimit:` convention). Ordinary bearer/operator routes return 401 before the limiter and CSRF returns 403 before route logic; `/me` validates then charges; every `/refresh` requires local token verification before org admission (unverifiable/malformed/issuer/audience/signature failures return 401 without charging; key-id mismatch 503; valid over-limit 429 before AuthService rotation); `/logout` charges locally verified claims before AuthService revocation (see note below). Malformed management JSON on a route that declares a JSON body returns 400 `VALIDATION_ERROR` before auth/limiter and is not charged; `/refresh` and `/logout` declare no request body, ignore a malformed JSON body, and charge locally verified tokens per their route ordering. Over limit: 429 `RATE_LIMITED` with `Retry-After` |
+| `IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS` | No | `250` | Per-call deadline (ms) for the Redis rate-limit Lua script; range 10–5000 | Redis errors/timeouts fail closed outside development with 503 `SERVICE_DEGRADED` (no `Retry-After`). Fixed-window Lua `INCR` + `EXPIRE` on first increment mirrors `packages/ratelimit/window.go`; key TTL is 90 s (window + 30 s) |
 | `IBEX_API_CELERY_BROKER_URL` | for org DELETE | (none) | Celery broker for org deletion enqueue | |
 | `IBEX_API_HOST` / `IBEX_API_PORT` | No | `127.0.0.1` / `8010` | Bind address | |
 | `IBEX_API_DOCS_BASE_URL` | No | `https://docs.ibexharness.com` | Error `docs_url` prefix | |
+
+Login and management rate limiting share one fixed 60-second calendar window implementation (Lua `INCR` plus
+`EXPIRE` on the first increment; 90-second key TTL, mirroring `packages/ratelimit/window.go`). Login keys are
+`ratelimit:api:login:{peer_digest}:{window}` and management keys are
+`ratelimit:{org_uuid}:api_management:{window}`; keys never contain raw peer addresses, PATs, cookies, emails, or
+headers. Tenant-bearing management keys keep the verified org UUID as the second key segment under the repository
+`ratelimit:` namespace, matching `packages/ratelimit`, `packages/mcp_runtime` (`ratelimit:{org_id}:{scope}:{minute}`),
+and `rate_limit_publish.py` (`ratelimit:{org_id}:rpm:{minute}`); no existing proxy/MCP key layout is migrated. The
+login bucket has no verified tenant before authentication and is a documented pre-auth global key (no tenant payload);
+the peer host is pseudonymized with an unkeyed, truncated SHA-256, which is pseudonymization rather than
+non-reversible secrecy because host addresses are a small predictable space. Outside development, when `IBEX_API_REDIS_URL` (or the `REDIS_URL` alias) is unset, startup logs
+`rate_limit_redis_not_configured` without the URL and login/authenticated management requests fail closed with 503
+`SERVICE_DEGRADED` (no `Retry-After`, and `/ready` returns 503). A configured-but-unreachable Redis does not emit
+that startup log; requests fail closed at request time with the same 503 and `/ready` checks the store and returns
+503. Development without `IBEX_API_REDIS_URL` uses a per-process, bucket-capped in-memory limiter for login and
+management requests (not shared across instances). Login rejection returns 429 `RATE_LIMITED` with `Retry-After`
+before request body parsing, validation, or cookie issuance; malformed login requests are still charged by the
+middleware before body parse and may receive 429 when the bucket is full. Management rejection returns 429 with
+`Retry-After` after authentication and before route side effects; on routes that declare a JSON body, FastAPI parses
+the body before request dependencies, so malformed management JSON returns the API validation error (400
+`VALIDATION_ERROR`; FastAPI's default 422 is mapped by the shared envelope) before authentication or the limiter and
+is not charged, while parseable or empty-body requests follow auth → limiter → route ordering with the session
+exceptions below. `/refresh` and `/logout` declare no request body: they ignore a malformed JSON body and follow
+their route ordering (refresh verifies and charges the org bucket before rotation; logout charges locally verified
+claims before revocation).
+Every `/refresh` must pass local refresh-token verification (signature, header, key id, issuer, audience, kind, and
+temporal claims) before the org bucket is charged and before AuthService rotation or any cookie mutation; a locally
+verified token over quota receives 429 before AuthService rejects or rotates it. Malformed, unsupported-alg,
+bad-signature, wrong-issuer/audience, expired, or wrong-kind refresh tokens fail closed with 401 `INVALID_TOKEN` before
+the limiter or AuthService without charging, so same-kid key-set drift cannot bypass admission; a detected RS256 key-id
+mismatch fails closed with 503 `SERVICE_DEGRADED` (`session verification key mismatch`) before rotation and sends no
+`Set-Cookie`; missing verification material uses the existing 503 configuration semantics. If admitted, AuthService
+remains authoritative for revocation, family/one-use state, and the actual rotation (dev uses local HMAC issuance).
+`/logout` charges locally verified claims before non-dev revocation, so over-quota can return 429 before AuthService
+revocation rejection; dev missing/invalid cookies still clear. When Redis is configured,
+`/ready` checks status plus a bounded read/write probe (`SET ibex:api:ready:{hex} 1 PX 1000`, isolated from
+rate-limit buckets). Because the login bucket uses only the ASGI client host and ignores forwarding headers (API
+launch commands pass `--no-proxy-headers` so uvicorn cannot rewrite `scope["client"]` from caller-supplied headers),
+a shared loopback/BFF/edge transport peer is one bucket covering all of its callers rather than per-end-user IPs;
+tune `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE` accordingly. Trusted-loopback `X-Forwarded-Proto` is used only to set URL
+scheme for slash redirects and never changes peer/bucket identity or login response cookie attributes.
 
 ### JWT signing and verification
 

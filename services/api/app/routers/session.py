@@ -29,6 +29,7 @@ from app.auth.session_refresh import (
 from app.config import Settings, secret_or_none
 from app.deps import get_validator
 from app.errors import ApiError, ResponseOpts, envelope_response
+from app.rate_limit_enforcement import enforce_management_rate_limit
 from app.reqid import require_current
 from app.session_stub import (
     SESSION_KIND_ACCESS,
@@ -423,23 +424,9 @@ def _maybe_mint_csrf(response: Response, settings: Settings) -> str:
 
 
 def _refresh_via_hmac(
-    *, response: Response, settings: Settings, refresh_token: str
+    *, response: Response, settings: Settings, claims: SessionClaims
 ) -> dict[str, object]:
     secret = _require_hmac(settings)
-    try:
-        claims = verify_token_opts(
-            refresh_token,
-            TokenVerifyOpts(
-                secret=secret,
-                issuer=settings.jwt_issuer,
-                audience=settings.jwt_audience,
-                expect_kind=SESSION_KIND_REFRESH,
-                public_keys_pem=settings.jwt_public_keys_pem,
-                key_id=settings.jwt_key_id,
-            ),
-        )
-    except SessionStubError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=str(exc)) from exc
     access = _mint_access(
         _SessionPrincipal(
             secret=secret,
@@ -459,6 +446,119 @@ def _refresh_via_hmac(
     }
 
 
+def _session_org_uuid(raw: object) -> UUID:
+    try:
+        return UUID(str(raw))
+    except (TypeError, ValueError) as exc:
+        raise ApiError(code=INVALID_TOKEN, message="missing org context in session") from exc
+
+
+class _SessionKeyMismatch(Exception):
+    """A locally verified RS256 token named a different key id than configured."""
+
+
+def _verified_cookie_org(
+    raw: str, settings: Settings, kind: str, *, allow_hmac: bool
+) -> UUID | None:
+    """Return the verified org UUID for a cookie token, or None when unverifiable."""
+    opts = TokenVerifyOpts(
+        secret=secret_or_none(settings.jwt_hmac_secret) if allow_hmac else None,
+        issuer=settings.jwt_issuer,
+        audience=settings.jwt_audience,
+        expect_kind=kind,
+        public_keys_pem=settings.jwt_public_keys_pem,
+        key_id=settings.jwt_key_id,
+    )
+    try:
+        claims = verify_token_opts(raw, opts)
+    except SessionStubError as exc:
+        if str(exc) == "key id mismatch":
+            raise _SessionKeyMismatch from exc
+        return None
+    except ValueError:
+        return None
+    if not isinstance(claims.org_id, UUID):
+        return None
+    return claims.org_id
+
+
+def _require_refresh_verify_material(alg: str, settings: Settings) -> None:
+    if alg == _ALG_RS256:
+        if not settings.jwt_public_keys_pem:
+            raise ApiError(code=SERVICE_DEGRADED, message="session public keys not configured")
+        return
+    if alg == "HS256" and settings.environment == "development":
+        _require_hmac(settings)
+        return
+    raise ApiError(code=INVALID_TOKEN, message="invalid refresh token")
+
+
+def _refresh_verify_opts(settings: Settings) -> TokenVerifyOpts:
+    return TokenVerifyOpts(
+        secret=(
+            secret_or_none(settings.jwt_hmac_secret)
+            if settings.environment == "development"
+            else None
+        ),
+        issuer=settings.jwt_issuer,
+        audience=settings.jwt_audience,
+        expect_kind=SESSION_KIND_REFRESH,
+        public_keys_pem=settings.jwt_public_keys_pem,
+        key_id=settings.jwt_key_id,
+    )
+
+
+def _refresh_verify_error(exc: SessionStubError) -> ApiError:
+    detail = str(exc)
+    if detail == "key id mismatch":
+        return ApiError(code=SERVICE_DEGRADED, message="session verification key mismatch")
+    if detail in {"no public keys", "bad public key"}:
+        return ApiError(code=SERVICE_DEGRADED, message="session public keys not configured")
+    return ApiError(code=INVALID_TOKEN, message="invalid refresh token")
+
+
+def _verified_refresh_claims(raw: str, settings: Settings) -> SessionClaims:
+    try:
+        return verify_token_opts(raw, _refresh_verify_opts(settings))
+    except SessionStubError as exc:
+        raise _refresh_verify_error(exc) from exc
+    except ValueError as exc:
+        raise ApiError(code=INVALID_TOKEN, message="invalid refresh token") from exc
+
+
+def _locally_verified_refresh(raw: str, settings: Settings) -> tuple[str, SessionClaims]:
+    """Require local refresh verification before admission or rotation.
+
+    Every successful refresh must prove a locally verified organization so the
+    management bucket is charged before AuthService rotation or any cookie
+    mutation. AuthService remains authoritative for revocation, family/one-use
+    state, and the actual rotation.
+    """
+    try:
+        alg = peek_token_alg(raw)
+    except (SessionStubError, ValueError) as exc:
+        raise ApiError(code=INVALID_TOKEN, message="invalid refresh token") from exc
+    _require_refresh_verify_material(alg, settings)
+    return alg, _verified_refresh_claims(raw, settings)
+
+
+def _dev_logout_org(request: Request, settings: Settings) -> UUID | None:
+    for name, kind in (
+        (settings.dashboard_session_cookie_name, SESSION_KIND_ACCESS),
+        (settings.dashboard_refresh_cookie_name, SESSION_KIND_REFRESH),
+    ):
+        raw = request.cookies.get(name)
+        if not raw:
+            continue
+        try:
+            org = _verified_cookie_org(raw, settings, kind, allow_hmac=True)
+        except _SessionKeyMismatch:
+            continue
+        if org is not None:
+            return org
+    return None
+
+
 @router.post("/refresh")
 async def refresh_session(
     request: Request,
@@ -467,15 +567,24 @@ async def refresh_session(
 ) -> dict[str, object]:
     settings = gate.settings
     raw = gate.refresh_token
+    alg, claims = _locally_verified_refresh(raw, settings)
+    await enforce_management_rate_limit(request, claims.org_id)
     if settings.environment != "development":
         return await _refresh_via_auth(response=response, settings=settings, refresh_token=raw)
-    try:
-        alg = peek_token_alg(raw)
-    except SessionStubError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=str(exc)) from exc
     if _auth_owned_refresh(alg, settings):
         return await _refresh_via_auth(response=response, settings=settings, refresh_token=raw)
-    return _refresh_via_hmac(response=response, settings=settings, refresh_token=raw)
+    return _refresh_via_hmac(response=response, settings=settings, claims=claims)
+
+
+async def _logout_rate_limit_guard(
+    request: Request, settings: Settings
+) -> Response | None:
+    if settings.environment != "development":
+        return await _logout_via_auth(request, settings)
+    dev_org = _dev_logout_org(request, settings)
+    if dev_org is not None:
+        await enforce_management_rate_limit(request, dev_org)
+    return None
 
 
 @router.post("/logout")
@@ -484,10 +593,9 @@ async def logout(
     gate: Annotated[SessionLogoutGate, Depends(require_session_logout)],
 ) -> Response:
     settings = gate.settings
-    if settings.environment != "development":
-        auth_error = await _logout_via_auth(request, settings)
-        if auth_error is not None:
-            return auth_error
+    error = await _logout_rate_limit_guard(request, settings)
+    if error is not None:
+        return error
     success = JSONResponse(
         {"status": "ok"},
         headers={"X-Request-ID": require_current()},
@@ -513,6 +621,7 @@ async def _logout_via_auth(request: Request, settings: Settings) -> Response | N
     claims = _select_logout_claims(access_claims, refresh_claims, settings)
     if isinstance(claims, Response):
         return claims
+    await enforce_management_rate_limit(request, claims.org_id)
     return await _revoke_logout_session(
         settings,
         _LogoutProofs(claims, access_claims, refresh_claims, raw_access, raw_refresh),
@@ -593,7 +702,7 @@ def _logout_claims(raw: str | None, *, settings: Settings, kind: str) -> Session
                 key_id=settings.jwt_key_id,
             ),
         )
-    except SessionStubError:
+    except (SessionStubError, ValueError):
         return None
 
 
@@ -626,14 +735,14 @@ async def me(
     if not raw:
         return await _me_bearer(request)
     if settings.environment != "development":
-        return await _me_auth(raw, settings)
+        return await _me_auth(request, raw, settings)
     secret = (
         secret_or_none(settings.jwt_hmac_secret) if settings.environment == "development" else None
     )
-    return _me_cookie(raw, settings=settings, secret=secret)
+    return await _me_cookie(request, raw, settings=settings, secret=secret)
 
 
-async def _me_auth(raw: str, settings: Settings) -> dict[str, object]:
+async def _me_auth(request: Request, raw: str, settings: Settings) -> dict[str, object]:
     try:
         claims = await validate_operator_session(
             AuthRPC(
@@ -648,10 +757,19 @@ async def _me_auth(raw: str, settings: Settings) -> dict[str, object]:
         raise ApiError(code=INVALID_TOKEN, message="invalid session") from exc
     except AuthUnavailableError as exc:
         raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
-    return {"auth": "cookie", "org_id": claims.org_id, "sub": claims.subject, "provisional": False}
+    org = _session_org_uuid(claims.org_id)
+    await enforce_management_rate_limit(request, org)
+    return {
+        "auth": "cookie",
+        "org_id": str(org),
+        "sub": claims.subject,
+        "provisional": False,
+    }
 
 
-def _me_cookie(raw: str, *, settings: Settings, secret: str | None) -> dict[str, object]:
+async def _me_cookie(
+    request: Request, raw: str, *, settings: Settings, secret: str | None
+) -> dict[str, object]:
     try:
         claims = verify_token_opts(
             raw,
@@ -664,11 +782,13 @@ def _me_cookie(raw: str, *, settings: Settings, secret: str | None) -> dict[str,
                 key_id=settings.jwt_key_id,
             ),
         )
-    except SessionStubError as exc:
+    except (SessionStubError, ValueError) as exc:
         raise ApiError(code=INVALID_TOKEN, message=str(exc)) from exc
+    org = _session_org_uuid(claims.org_id)
+    await enforce_management_rate_limit(request, org)
     return {
         "auth": "cookie",
-        "org_id": str(claims.org_id),
+        "org_id": str(org),
         "sub": claims.sub,
         "provisional": claims.verify_method != "RS256",
     }
@@ -692,8 +812,10 @@ async def _me_bearer(request: Request) -> dict[str, object]:
     if validator is None:
         raise ApiError(code=SERVICE_DEGRADED, message="validator unavailable")
     result = await _validate_bearer(validator, bearer)
+    org = _session_org_uuid(result.org_id)
+    await enforce_management_rate_limit(request, org)
     return {
         "auth": "bearer",
-        "org_id": str(result.org_id),
+        "org_id": str(org),
         "provisional": False,
     }

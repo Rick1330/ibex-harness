@@ -21,6 +21,7 @@ from app.auth.errors import AuthFailedError, AuthUnavailableError, OrgSuspendedE
 from app.db import session_with_org
 from app.errors import ApiError
 from app.operator_session_auth import OperatorSessionAuthorization, require_operator_session
+from app.rate_limit_enforcement import enforce_management_rate_limit
 
 
 def _require_api_component(request: Request, attr: str, *, message: str):
@@ -41,12 +42,13 @@ def get_session_factory(request: Request) -> async_sessionmaker[AsyncSession]:
 
 
 async def require_token(
+    request: Request,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     validator: Annotated[TokenValidator, Depends(get_validator)] = None,  # type: ignore[assignment]
 ) -> ValidateResult:
     try:
         token_value = parse_authorization_header(authorization)
-        return await validator.validate(token_value)
+        result = await validator.validate(token_value)
     except OrgSuspendedError as exc:
         raise ApiError(code=ORG_SUSPENDED, message=str(exc)) from exc
     except AuthFailedError as exc:
@@ -57,6 +59,8 @@ async def require_token(
             code=AUTH_UNAVAILABLE,
             message="Authentication unavailable",
         ) from exc
+    await enforce_management_rate_limit(request, result.org_id)
+    return result
 
 
 async def org_session(

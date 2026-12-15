@@ -12,6 +12,7 @@ from app.auth.client import AuthFailedError, AuthUnavailableError
 from app.auth.session_refresh import AuthRPC, ValidatedSession, validate_operator_session
 from app.config import Settings, secret_or_none
 from app.errors import ApiError
+from app.rate_limit_enforcement import enforce_management_rate_limit
 from app.session_stub import (
     SESSION_KIND_ACCESS,
     SessionStubError,
@@ -90,6 +91,7 @@ async def require_operator_session(request: Request) -> OperatorSessionAuthoriza
         authorization = _authorization_from_validated(claims)
     if not authorization.subject:
         raise ApiError(code=INVALID_TOKEN, message="missing session subject")
+    await enforce_management_rate_limit(request, authorization.org_id)
     request.state.ibex_session_org_id = str(authorization.org_id)
     request.state.ibex_session_sub = authorization.subject
     request.state.ibex_session_id = authorization.session_id

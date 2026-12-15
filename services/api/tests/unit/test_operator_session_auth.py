@@ -20,11 +20,13 @@ from app.operator_session_auth import (
     _verified_local_session,
     require_operator_session,
 )
+from app.rate_limit import InMemoryRateLimiter
 
 
 def _request(settings: Settings, token: str | None = "opaque") -> Request:
     app = Starlette()
     app.state.settings = settings
+    app.state.api = SimpleNamespace(rate_limiter=InMemoryRateLimiter())
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},

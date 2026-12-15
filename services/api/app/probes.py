@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
+from uuid import uuid4
 
 from apierror_py import SERVICE_DEGRADED
 from fastapi import APIRouter, Request
@@ -115,16 +117,43 @@ async def _check_postgres(state: object) -> bool:
 
 
 async def _check_redis(settings: object) -> bool:
-    """Redis is optional; when configured it backs operator SSE fan-in."""
+    """Redis backs SSE fan-in and rate limiting; required outside development."""
     redis_url = getattr(settings, "redis_url", None)
     if not redis_url:
-        return True
+        return getattr(settings, "environment", None) == "development"
     try:
         async with asyncio.timeout(_READY_CHECK_TIMEOUT_S):
-            return (await _redis_status(redis_url)) == "ok"
+            if (await _redis_status(redis_url)) != "ok":
+                return False
+            return await _redis_write_probe(redis_url)
     except Exception:  # a probe fails closed on any error, it must never 500
         # TimeoutError is an OSError subclass; a malformed URL raises ValueError.
         return False
+
+
+async def _redis_write_probe(redis_url: str) -> bool:
+    """Write a short-lived isolated key to prove Redis accepts writes."""
+    try:
+        from redis.asyncio import Redis
+    except ImportError:
+        return False
+    client = None
+    try:
+        client = Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=_READY_CHECK_TIMEOUT_S,
+            socket_timeout=_READY_CHECK_TIMEOUT_S,
+            retry_on_timeout=False,
+        )
+        key = f"ibex:api:ready:{uuid4().hex}"
+        return bool(await client.set(key, "1", px=1000))
+    except Exception:
+        return False
+    finally:
+        if client is not None:
+            with suppress(Exception):
+                await client.aclose()
 
 
 @probe_router.get("/metrics")

@@ -348,7 +348,7 @@ def _require_index(value: object, *, expected: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise RerankInvalidResponseError("reranker entry missing integer index")
     if value < 0 or value >= expected:
-        raise RerankInvalidResponseError(f"reranker index {value} is out of range")
+        raise RerankInvalidResponseError(f"reranker index out of range [0, {expected})")
     return value
 
 

@@ -2056,6 +2056,16 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        # redis 7.4.2 — immutable pin (mutable :7 must not be used in CI).
+        image: redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -2080,6 +2090,9 @@ jobs:
           POSTGRES_TEST_DSN: postgres://ibex:ibex@127.0.0.1:5432/ibex?sslmode=disable
           POSTGRES_MIGRATE_DSN: postgres://ibex:ibex@127.0.0.1:5432/ibex?sslmode=disable
           IBEX_API_DATABASE_URL: postgres://ibex:ibex@127.0.0.1:5432/ibex?sslmode=disable
+          # Dedicated real-Redis rate-limit suite URL; the fixture fails closed
+          # when it is configured but unreachable, and refuses to skip in CI.
+          IBEX_API_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: bash infra/scripts/api-integration-test-ci.sh
 
   worker-test:
