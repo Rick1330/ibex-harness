@@ -128,6 +128,28 @@ def _session_proof_inputs(
     return rsa_signed_token(key, org=org, kind=kind), staging_operator_settings(pub_pem), _STAGING_ORIGIN
 
 
+def test_management_refresh_nondev_key_id_mismatch_fails_closed_503() -> None:
+    key, pub_pem = rsa_keypair()
+    org = uuid4()
+    settings = staging_operator_settings(pub_pem)
+    with (
+        app_client(settings=settings, limiter=manage_limiter(limit=10)) as (_app, client),
+        patch("app.routers.session.refresh_operator_session", new=AsyncMock()) as refresh_fn,
+    ):
+        headers = set_session_proof(
+            client,
+            cookie_name="ibex_refresh",
+            token=rsa_signed_token(key, org=org, kind="refresh", kid="other-kid"),
+            origin=_STAGING_ORIGIN,
+        )
+        response = client.post("/v1/operator/session/refresh", headers=headers)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SERVICE_DEGRADED"
+    assert response.json()["error"]["message"] == "session verification key mismatch"
+    assert "set-cookie" not in response.headers
+    refresh_fn.assert_not_awaited()
+
+
 def test_management_refresh_malformed_passes_through_without_bucket_charge() -> None:
     rs256_pem = (
         "-----BEGIN PUBLIC KEY-----\n"

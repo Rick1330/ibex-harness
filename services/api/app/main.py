@@ -41,6 +41,7 @@ from app.middleware.deprecations import (
     DeprecationHeadersMiddleware,
     load_deprecation_headers,
 )
+from app.middleware.forwarded_scheme import ForwardedSchemeMiddleware
 from app.middleware.login_rate_limit import LoginRateLimitMiddleware
 from app.middleware.request_id import RequestIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
@@ -243,6 +244,7 @@ def _mount_middleware(
     application.add_middleware(HTTPMetricsMiddleware)
     application.add_middleware(CSRFMiddleware, settings=cfg)
     application.add_middleware(RequestIdMiddleware)
+    application.add_middleware(ForwardedSchemeMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origin_list(),

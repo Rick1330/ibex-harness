@@ -467,6 +467,10 @@ def _session_org_uuid(raw: object) -> UUID:
         raise ApiError(code=INVALID_TOKEN, message="missing org context in session") from exc
 
 
+class _SessionKeyMismatch(Exception):
+    """A locally verified RS256 token named a different key id than configured."""
+
+
 def _verified_cookie_org(
     raw: str, settings: Settings, kind: str, *, allow_hmac: bool
 ) -> UUID | None:
@@ -481,7 +485,11 @@ def _verified_cookie_org(
     )
     try:
         claims = verify_token_opts(raw, opts)
-    except (SessionStubError, ValueError):
+    except SessionStubError as exc:
+        if str(exc) == "key id mismatch":
+            raise _SessionKeyMismatch from exc
+        return None
+    except ValueError:
         return None
     if not isinstance(claims.org_id, UUID):
         return None
@@ -493,14 +501,21 @@ def _refresh_rate_limit_org(raw: str, settings: Settings) -> UUID | None:
 
     A malformed/unverifiable refresh cookie must not be rejected here: the
     existing environment-specific handler/AuthService path remains the
-    authority. Only a locally verifiable refresh token charges an org bucket.
+    authority. A detected RS256 key-id mismatch is configuration drift and
+    fails closed instead of falling through to rotation.
     """
-    return _verified_cookie_org(
-        raw,
-        settings,
-        SESSION_KIND_REFRESH,
-        allow_hmac=settings.environment == "development",
-    )
+    try:
+        return _verified_cookie_org(
+            raw,
+            settings,
+            SESSION_KIND_REFRESH,
+            allow_hmac=settings.environment == "development",
+        )
+    except _SessionKeyMismatch as exc:
+        raise ApiError(
+            code=SERVICE_DEGRADED,
+            message="session verification key mismatch",
+        ) from exc
 
 
 def _dev_logout_org(request: Request, settings: Settings) -> UUID | None:
@@ -511,7 +526,10 @@ def _dev_logout_org(request: Request, settings: Settings) -> UUID | None:
         raw = request.cookies.get(name)
         if not raw:
             continue
-        org = _verified_cookie_org(raw, settings, kind, allow_hmac=True)
+        try:
+            org = _verified_cookie_org(raw, settings, kind, allow_hmac=True)
+        except _SessionKeyMismatch:
+            continue
         if org is not None:
             return org
     return None

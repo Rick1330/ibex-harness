@@ -27,6 +27,19 @@ from app.rate_limit import (
 )
 
 _BASE_MINUTE = 1_699_999_980  # aligned to a 60-second boundary
+_RATE_LIMIT_ENV_VARS = (
+    "REDIS_URL",
+    "IBEX_API_REDIS_URL",
+    "IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE",
+    "IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE",
+    "IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_rate_limit_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _RATE_LIMIT_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
 
 
 class _FakeScript:

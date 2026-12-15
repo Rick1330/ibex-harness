@@ -190,12 +190,14 @@ def rsa_keypair() -> tuple[rsa.RSAPrivateKey, str]:
     return key, pub_pem
 
 
-def rsa_signed_token(key: rsa.RSAPrivateKey, *, org: UUID, kind: str) -> str:
+def rsa_signed_token(
+    key: rsa.RSAPrivateKey, *, org: UUID, kind: str, kid: str = "v1"
+) -> str:
     def b64(data: bytes) -> str:
         return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
     now = int(time.time())
-    header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "v1"}).encode())
+    header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": kid}).encode())
     payload = b64(
         json.dumps(
             {

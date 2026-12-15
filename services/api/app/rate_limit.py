@@ -108,6 +108,11 @@ def record_rate_limit_decision(scope: str, outcome: str) -> None:
     RATE_LIMIT_DECISIONS.labels(scope=scope, outcome=outcome).inc()
 
 
+def canonical_peer_host(client: object | None) -> str:
+    """Return the canonical host portion of an ASGI client tuple."""
+    return _canonical_peer_host(_client_host(client))
+
+
 def peer_bucket_from_client(client: object | None) -> str:
     """Derive a deterministic, non-reversible peer bucket from ASGI ``client``.
 
@@ -118,8 +123,7 @@ def peer_bucket_from_client(client: object | None) -> str:
     hashed with an unkeyed SHA-256 truncated to 32 hex characters so the raw
     peer never appears in a Redis key.
     """
-    host = _client_host(client)
-    canonical = _canonical_peer_host(host)
+    canonical = canonical_peer_host(client)
     digest = hashlib.sha256(f"ibex-api-peer:{canonical}".encode()).hexdigest()
     return digest[:32]
 

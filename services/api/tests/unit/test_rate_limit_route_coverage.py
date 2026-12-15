@@ -31,6 +31,11 @@ SESSION_EXCEPTIONS = frozenset(
         ("POST", "/v1/operator/session/logout"),
     }
 )
+_COMPOSE_RATE_LIMIT_ENV = (
+    ("IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE", "30"),
+    ("IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE", "600"),
+    ("IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS", "250"),
+)
 _LAUNCH_CHECKS = (
     ("services/api/Dockerfile", "CMD ", ("uvicorn", "app.main:app")),
     (
@@ -147,3 +152,13 @@ def _assert_launch_disables_proxy_headers(
 def test_api_launch_commands_disable_uvicorn_proxy_headers() -> None:
     for path, prefix, contains in _LAUNCH_CHECKS:
         _assert_launch_disables_proxy_headers(path, prefix, contains)
+
+
+def test_single_node_compose_passes_rate_limit_env_defaults() -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    compose = (
+        repo_root / "infra/compose/v1-single-node/compose.yml"
+    ).read_text(encoding="utf-8")
+    for name, default in _COMPOSE_RATE_LIMIT_ENV:
+        expected = f'{name}: "${{{name}:-{default}}}"'
+        assert expected in compose

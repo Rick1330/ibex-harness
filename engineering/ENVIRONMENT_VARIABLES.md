@@ -427,7 +427,7 @@ Auth stores ciphertext only. Management API validate-before-store then calls `Cr
 | `IBEX_API_REDIS_URL` | Yes outside development for operator sessions and login/management rate limiting | (empty) | Org suspend + `ratelimit_config_updates:{org_id}` + `model_policy_updates:{org_id}` publish; live RPM counter GET; operator SSE fan-in; shared login/management rate-limit store. Development without it uses a per-process in-memory limiter (development only, not shared across instances). | Secret if password present; the URL is never logged or returned. Alias: `REDIS_URL`; `IBEX_API_REDIS_URL` wins when both are set. Missing or unavailable store outside development fails closed (503 `SERVICE_DEGRADED`; `/ready` returns 503) |
 | `IBEX_API_RATE_LIMIT_DEFAULT_RPM` | No | `60` | Platform default when no `rate_limit_overrides` row | Matches proxy default |
 | `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE` | No | `30` | Per-peer login attempts per fixed calendar-minute window (60 s) on `POST /v1/operator/session/login`; range 1–1,000,000 | Peer bucket derives from the ASGI client host only and is SHA-256 hashed/truncated; source port and `X-Forwarded-For`/`Forwarded`/`X-Real-IP` are ignored. Behind a shared loopback/BFF/edge transport peer all callers share one login bucket, not per-end-user IP. Over limit: 429 `RATE_LIMITED` with `Retry-After`; no body parse, validator call, or cookie issuance |
-| `IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE` | No | `600` | Per-organization authenticated management requests per fixed calendar-minute window (60 s); range 1–1,000,000 | Charged once per request after authentication against the verified org UUID (`ratelimit:api:management:{org_uuid}:{window}`). Invalid credentials still return 401 before the limiter; CSRF still returns 403 before route logic. Over limit: 429 `RATE_LIMITED` with `Retry-After` |
+| `IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE` | No | `600` | Per-organization authenticated management requests per fixed calendar-minute window (60 s); range 1–1,000,000 | Charged once per request against the verified org UUID (`ratelimit:api:management:{org_uuid}:{window}`). Ordinary bearer/operator routes return 401 before the limiter and CSRF returns 403 before route logic; `/me` validates then charges; `/refresh` and `/logout` charge locally verified claims before AuthService authority (see note below). Malformed management JSON returns 400 `VALIDATION_ERROR` before auth/limiter and is not charged. Over limit: 429 `RATE_LIMITED` with `Retry-After` |
 | `IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS` | No | `250` | Per-call deadline (ms) for the Redis rate-limit Lua script; range 10–5000 | Redis errors/timeouts fail closed outside development with 503 `SERVICE_DEGRADED` (no `Retry-After`). Fixed-window Lua `INCR` + `EXPIRE` on first increment mirrors `packages/ratelimit/window.go`; key TTL is 90 s (window + 30 s) |
 | `IBEX_API_CELERY_BROKER_URL` | for org DELETE | (none) | Celery broker for org deletion enqueue | |
 | `IBEX_API_HOST` / `IBEX_API_PORT` | No | `127.0.0.1` / `8010` | Bind address | |
@@ -443,14 +443,24 @@ headers. Outside development, when `IBEX_API_REDIS_URL` (or the `REDIS_URL` alia
 that startup log; requests fail closed at request time with the same 503 and `/ready` checks the store and returns
 503. Development without `IBEX_API_REDIS_URL` uses a per-process, bucket-capped in-memory limiter for login and
 management requests (not shared across instances). Login rejection returns 429 `RATE_LIMITED` with `Retry-After`
-before request body parsing, validation, or cookie issuance. Management rejection returns 429 with `Retry-After`
-after authentication and before route side effects; FastAPI parses JSON bodies before request dependencies, so a
-malformed JSON body returns the API validation error (400 `VALIDATION_ERROR`; FastAPI's default 422 is mapped by the
-shared envelope) before authentication or the limiter and is not charged, while parseable or empty-body requests
-follow auth → limiter → route ordering. Because the login bucket uses only the ASGI client
-host and ignores forwarding headers (API launch commands pass `--no-proxy-headers` so uvicorn cannot rewrite
-`scope["client"]` from caller-supplied headers), a shared loopback/BFF/edge transport peer is one bucket covering all
-of its callers rather than per-end-user IPs; tune `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE` accordingly.
+before request body parsing, validation, or cookie issuance; malformed login requests are still charged by the
+middleware before body parse and may receive 429 when the bucket is full. Management rejection returns 429 with
+`Retry-After` after authentication and before route side effects; FastAPI parses JSON bodies before request
+dependencies, so malformed management JSON returns the API validation error (400 `VALIDATION_ERROR`; FastAPI's
+default 422 is mapped by the shared envelope) before authentication or the limiter and is not charged, while
+parseable or empty-body requests follow auth → limiter → route ordering with the session exceptions below.
+`/refresh` locally verifies signed refresh claims and charges the org bucket before AuthService rotation (or dev HMAC
+issuance), so a locally verifiable token over quota can receive 429 before AuthService rejects or rotates it; a
+detected RS256 key-id mismatch fails closed with 503 `SERVICE_DEGRADED` (`session verification key mismatch`) before
+rotation and sends no `Set-Cookie`; malformed, alg-mismatched, or otherwise unverifiable tokens fall through uncharged
+to existing authority. `/logout` charges locally verified claims before non-dev revocation, so over-quota can return
+429 before AuthService revocation rejection; dev missing/invalid cookies still clear. When Redis is configured,
+`/ready` checks status plus a bounded read/write probe (`SET ibex:api:ready:{hex} 1 PX 1000`, isolated from
+rate-limit buckets). Because the login bucket uses only the ASGI client host and ignores forwarding headers (API
+launch commands pass `--no-proxy-headers` so uvicorn cannot rewrite `scope["client"]` from caller-supplied headers),
+a shared loopback/BFF/edge transport peer is one bucket covering all of its callers rather than per-end-user IPs;
+tune `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE` accordingly. Trusted-loopback `X-Forwarded-Proto` is used only to set URL
+scheme for slash redirects and never changes peer/bucket identity or login response cookie attributes.
 
 ### JWT signing and verification
 

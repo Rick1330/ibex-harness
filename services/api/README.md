@@ -53,25 +53,37 @@ See [ENVIRONMENT_VARIABLES.md](../../engineering/ENVIRONMENT_VARIABLES.md) for t
   `ratelimit:api:login:{peer_digest}:{window}` and `ratelimit:api:management:{org_uuid}:{window}`.
 - **Login.** Pure ASGI middleware checks `POST /v1/operator/session/login` before body parsing or PAT validation. A
   rejected request returns the canonical 429 `RATE_LIMITED` envelope with integer `Retry-After` and no `Set-Cookie`;
-  the validator and issuance paths do not run.
+  the validator and issuance paths do not run. Malformed login requests are still charged by the middleware before
+  body parsing and may receive 429 if the peer bucket is full, unlike malformed management JSON.
 - **Management.** Authenticated bearer and operator-session requests are charged once per request to the verified
-  organization bucket before route work. FastAPI parses JSON bodies before request dependencies, so a malformed-body
-  management request returns the API validation error (400 `VALIDATION_ERROR`; FastAPI's default 422 is mapped by
+  organization bucket before route work. FastAPI parses JSON bodies before request dependencies, so a malformed
+  management JSON body returns the API validation error (400 `VALIDATION_ERROR`; FastAPI's default 422 is mapped by
   the shared envelope) before authentication or the limiter and is not charged; parseable or empty-body requests
-  follow auth → limiter → route ordering. Invalid credentials still return 401 before the limiter and
-  cookie-mutation CSRF failures still return 403 before route logic. `/me`, `/refresh`, and `/logout` enforce the
-  verified or locally derived org bucket; a valid token over quota returns 429 with `Retry-After` and no rotation or
-  cookie clearing.
+  follow auth → limiter → route ordering. For ordinary bearer/operator routes, invalid credentials still return 401
+  before the limiter and cookie-mutation CSRF failures still return 403 before route logic; `/me` validates its
+  credential before charging. `/me`, `/refresh`, and `/logout` enforce the verified or locally derived org bucket.
+- **Refresh/logout ordering.** `/refresh` locally verifies signed refresh claims, charges the org bucket, and then
+  delegates to AuthService rotation (outside development) or local HMAC issuance (development). A locally verifiable
+  token over quota can receive 429 before AuthService rejects or rotates it; a detected RS256 key-id mismatch fails
+  closed with 503 `SERVICE_DEGRADED` (`session verification key mismatch`) before rotation and sends no `Set-Cookie`.
+  Malformed, alg-mismatched, or otherwise unverifiable tokens fall through uncharged to the existing handler or
+  AuthService authority. `/logout` charges locally verified claims before non-dev AuthService revocation, so an
+  over-quota request can return 429 before AuthService revocation rejection; dev missing/invalid cookies still clear
+  cookies.
 - **Shared peer caveat.** The login peer bucket is derived from the ASGI client host only (source port, `X-Forwarded-For`,
   `Forwarded`, and `X-Real-IP` are ignored) and hashed with SHA-256. The API launch commands pass
   `--no-proxy-headers` so uvicorn's default loopback proxy-header handling cannot rewrite `scope["client"]` from
-  caller-supplied forwarding headers. Behind a shared loopback BFF/edge transport peer, all callers share one login
-  bucket; it is not a per-end-user IP limit. Tune the login limit for that topology.
+  caller-supplied forwarding headers. A small middleware adopts `X-Forwarded-Proto` only when the immediate transport
+  peer is loopback and the value is exactly `http` or `https`; it sets URL scheme for slash redirects only and never
+  changes peer/bucket identity or login response cookie attributes. Behind a shared loopback BFF/edge transport peer,
+  all callers share one login bucket; it is not a per-end-user IP limit. Tune the login limit for that topology.
 - **Fail-closed outage.** Redis errors, timeouts, and unexpected limiter failures map to 503 `SERVICE_DEGRADED` without
   `Retry-After`, and a missing limiter on authenticated routes fails closed the same way. Outside development, missing
-  Redis also makes `/ready` return 503. Development without Redis uses a per-process, bucket-capped in-memory limiter
-  that is not shared across instances. Metrics use only fixed scope/outcome labels
-  (`ibex_api_rate_limit_decisions_total`); logs omit Redis URLs, credentials, PATs, cookies, bodies, and headers.
+  Redis also makes `/ready` return 503. When Redis is configured, `/ready` checks status plus a bounded read/write
+  probe (`SET ibex:api:ready:{hex} 1 PX 1000`; isolated from rate-limit buckets). Development without Redis uses a
+  per-process, bucket-capped in-memory limiter that is not shared across instances. Metrics use only fixed
+  scope/outcome labels (`ibex_api_rate_limit_decisions_total`); logs omit Redis URLs, credentials, PATs, cookies,
+  bodies, and headers.
 
 ## Local run and verification
 

@@ -131,8 +131,11 @@ the key value into an issue, a pull request, or a chat.
 `IBEX_API_REDIS_URL` is required outside development; without it or when it is unreachable, rate-limited requests
 fail closed with 503 `SERVICE_DEGRADED` and `/ready` returns 503 (development falls back to a per-process in-memory
 limiter). Forwarding headers and source ports are ignored, so behind the shared edge/BFF loopback transport peer all
-browser logins share one bucket rather than per-end-user IPs; tune the login limit for this profile. Over-limit
-responses are 429 `RATE_LIMITED` with `Retry-After`.
+browser logins share one bucket rather than per-end-user IPs; tune the login limit for this profile. The Compose
+profile passes all three rate-limit variables from `.env` with defaults 30, 600, and 250 ms. The API launch keeps
+uvicorn `--no-proxy-headers`; trusted-loopback `X-Forwarded-Proto` is adopted only for URL scheme/slash redirects,
+never peer/bucket identity, and `/ready` checks Redis status plus a bounded read/write probe when configured.
+Over-limit responses are 429 `RATE_LIMITED` with `Retry-After`.
 
 **Three one-shots, in start order: `migrate`, `provision`, `bootstrap`.** `provision` runs `migrate provision` from the
 same `infra/migrations/Dockerfile` and the same owner DSN as `migrate`. In one transaction it writes one SCRAM verifier
