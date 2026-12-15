@@ -29,6 +29,7 @@ from app.clients._http import (
     jittered_backoff,
     retry_after_seconds,
 )
+from app.error_metadata import int_metadata_label
 
 logger = logging.getLogger(__name__)
 
@@ -262,9 +263,9 @@ def _validate_documents(documents: Sequence[str]) -> None:
 
 def _validate_document(index: int, document: str) -> None:
     if not isinstance(document, str) or not document:
-        raise RerankRejectedError(f"documents[{index}] must be a non-empty string")
+        raise RerankRejectedError(f"documents[{int_metadata_label(index)}] must be a non-empty string")
     if len(document.encode("utf-8")) > _MAX_DOCUMENT_BYTES:
-        raise RerankRejectedError(f"documents[{index}] exceeds {_MAX_DOCUMENT_BYTES} bytes")
+        raise RerankRejectedError(f"documents[{int_metadata_label(index)}] exceeds {_MAX_DOCUMENT_BYTES} bytes")
 
 
 def _load_json_list(resp: httpx.Response) -> list[Any]:
@@ -290,7 +291,7 @@ def _as_finite_score(value: object, *, index: int) -> float:
 def _require_number(value: object, *, index: int) -> None:
     # bool is a subclass of int — reject explicitly.
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise RerankInvalidResponseError(f"score for index {index} must be a number")
+        raise RerankInvalidResponseError(f"score for index {int_metadata_label(index)} must be a number")
 
 
 def _to_float(value: object, *, index: int) -> float:
@@ -298,19 +299,19 @@ def _to_float(value: object, *, index: int) -> float:
         return float(value)  # type: ignore[arg-type]
     except OverflowError as exc:  # an integer literal too large for a float
         raise RerankInvalidResponseError(
-            f"score for index {index} is not a representable number"
+            f"score for index {int_metadata_label(index)} is not a representable number"
         ) from exc
 
 
 def _require_finite(score: float, *, index: int) -> None:
     if not math.isfinite(score):
-        raise RerankInvalidResponseError(f"score for index {index} must be finite")
+        raise RerankInvalidResponseError(f"score for index {int_metadata_label(index)} must be finite")
 
 
 def _require_normalized(score: float, *, index: int) -> None:
     if score < 0.0 or score > 1.0:
         raise RerankInvalidResponseError(
-            f"score for index {index} is outside the normalized range [0, 1]"
+            f"score for index {int_metadata_label(index)} is outside the normalized range [0, 1]"
         )
 
 
@@ -324,14 +325,14 @@ def _parse_scores(resp: httpx.Response, *, expected: int) -> list[float]:
     body = _load_json_list(resp)
     if len(body) != expected:
         raise RerankInvalidResponseError(
-            f"reranker returned {len(body)} scores for {expected} documents"
+            f"reranker returned {len(body)} scores for {int_metadata_label(expected)} documents"
         )
     scores = [0.0] * expected
     seen: set[int] = set()
     for entry in body:
         index, score = _parse_entry(entry, expected=expected)
         if index in seen:
-            raise RerankInvalidResponseError(f"reranker index {index} is duplicated")
+            raise RerankInvalidResponseError(f"reranker index {int_metadata_label(index)} is duplicated")
         seen.add(index)
         scores[index] = score
     return scores
@@ -348,18 +349,18 @@ def _require_index(value: object, *, expected: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise RerankInvalidResponseError("reranker entry missing integer index")
     if value < 0 or value >= expected:
-        raise RerankInvalidResponseError(f"reranker index out of range [0, {expected})")
+        raise RerankInvalidResponseError(f"reranker index out of range [0, {int_metadata_label(expected)})")
     return value
 
 
 def _raise_http_error(resp: httpx.Response) -> NoReturn:
     status = resp.status_code
     if status in (400, 413, 422):
-        raise RerankRejectedError(f"reranker validation error ({status})")
+        raise RerankRejectedError(f"reranker validation error ({int_metadata_label(status)})")
     if status in (401, 403):
-        raise RerankUnavailableError(f"reranker auth rejected ({status})", retryable=False)
+        raise RerankUnavailableError(f"reranker auth rejected ({int_metadata_label(status)})", retryable=False)
     raise RerankUnavailableError(
-        f"reranker unavailable ({status})",
+        f"reranker unavailable ({int_metadata_label(status)})",
         retryable=status in _RETRYABLE_STATUS,
         retry_after_seconds=retry_after_seconds(
             resp.headers.get("Retry-After"), max_seconds=_BACKOFF_MAX_SECONDS

@@ -1,0 +1,357 @@
+"""Small AST inspection helpers for the S14 guard."""
+
+from __future__ import annotations
+
+import ast
+from collections import defaultdict
+from collections.abc import Iterator
+
+from .models import (
+    EXCEPTION_ATTRS,
+    UNSAFE_NODE_TYPES,
+    Binding,
+)
+
+LITERAL_TYPES = (str, int, float, bool, type(None))
+
+
+def unparse(node: ast.AST) -> str:
+    return ast.unparse(node)
+
+
+def _is_literal_constant(node: ast.Constant) -> bool:
+    return isinstance(node.value, LITERAL_TYPES)
+
+
+def _is_tuple_literal(node: ast.Tuple) -> bool:
+    return all(is_immutable_literal(elt) for elt in node.elts)
+
+
+def _is_joined_constant(node: ast.JoinedStr) -> bool:
+    return all(isinstance(value, ast.Constant) for value in node.values)
+
+
+def _is_binop_literal(node: ast.BinOp) -> bool:
+    return is_immutable_literal(node.left) and is_immutable_literal(node.right)
+
+
+def _is_unary_literal(node: ast.UnaryOp) -> bool:
+    return is_immutable_literal(node.operand)
+
+
+def _is_immutable_collection_call(node: ast.Call) -> bool:
+    if not isinstance(node.func, ast.Name):
+        return False
+    if node.func.id not in {"frozenset", "tuple"}:
+        return False
+    return all(_is_collection_element(arg) for arg in node.args)
+
+
+def _is_collection_element(node: ast.AST) -> bool:
+    if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+        return all(_is_collection_element(item) for item in node.elts)
+    return is_immutable_literal(node)
+
+
+def is_immutable_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return _is_literal_constant(node)
+    if isinstance(node, ast.Tuple):
+        return _is_tuple_literal(node)
+    if isinstance(node, ast.JoinedStr):
+        return _is_joined_constant(node)
+    if isinstance(node, ast.BinOp):
+        return _is_binop_literal(node)
+    if isinstance(node, ast.UnaryOp):
+        return _is_unary_literal(node)
+    if isinstance(node, ast.Call):
+        return _is_immutable_collection_call(node)
+    return False
+
+
+def iter_scope_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """Yield nodes in one lexical scope; nested definitions are excluded."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, UNSAFE_NODE_TYPES):
+            continue
+        yield child
+        yield from iter_scope_nodes(child)
+
+
+def function_params(fn: ast.AST) -> list[str]:
+    args = fn.args  # type: ignore[attr-defined]
+    names = [a.arg for a in args.posonlyargs + args.args + args.kwonlyargs]
+    names = [name for name in names if name != "self"]
+    if args.vararg is not None:
+        names.append(args.vararg.arg)
+    if args.kwarg is not None:
+        names.append(args.kwarg.arg)
+    return names
+
+
+def _add_binding(
+    bindings: dict[str, list[Binding]],
+    name: str,
+    rhs: ast.AST | None,
+    kind: str,
+) -> None:
+    bindings[name].append((rhs, kind))
+
+
+def _record_unpack_target(
+    bindings: dict[str, list[Binding]], target: ast.AST
+) -> None:
+    if isinstance(target, ast.Name):
+        _add_binding(bindings, target.id, None, "unpack")
+        return
+    if isinstance(target, ast.Starred):
+        _record_unpack_target(bindings, target.value)
+        return
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            _record_unpack_target(bindings, element)
+
+
+def _record_assign_target(
+    bindings: dict[str, list[Binding]], target: ast.AST, value: ast.AST
+) -> None:
+    if isinstance(target, ast.Name):
+        _add_binding(bindings, target.id, value, "assign")
+        return
+    if isinstance(target, (ast.Tuple, ast.List)):
+        _record_unpack_target(bindings, target)
+
+
+def _record_assign(bindings: dict[str, list[Binding]], node: ast.Assign) -> None:
+    for target in node.targets:
+        _record_assign_target(bindings, target, node.value)
+
+
+def _record_ann_assign(bindings: dict[str, list[Binding]], node: ast.AnnAssign) -> None:
+    if isinstance(node.target, ast.Name):
+        _add_binding(bindings, node.target.id, node.value, "ann")
+
+
+def _record_aug_assign(bindings: dict[str, list[Binding]], node: ast.AugAssign) -> None:
+    if isinstance(node.target, ast.Name):
+        _add_binding(bindings, node.target.id, None, "aug")
+
+
+def _record_target_names(
+    bindings: dict[str, list[Binding]],
+    target: ast.AST | None,
+    kind: str,
+) -> None:
+    if target is None:
+        return
+    for element in ast.walk(target):
+        if isinstance(element, ast.Name):
+            _add_binding(bindings, element.id, None, kind)
+
+
+def _record_loop(bindings: dict[str, list[Binding]], node: ast.AST) -> None:
+    _record_target_names(bindings, node.target, "loop")  # type: ignore[attr-defined]
+
+
+def _record_with(bindings: dict[str, list[Binding]], node: ast.AST) -> None:
+    for item in node.items:  # type: ignore[attr-defined]
+        _record_target_names(bindings, item.optional_vars, "with")
+
+
+def _record_except(bindings: dict[str, list[Binding]], node: ast.ExceptHandler) -> None:
+    if node.name:
+        _add_binding(bindings, node.name, None, "except")
+
+
+def _record_walrus(bindings: dict[str, list[Binding]], node: ast.NamedExpr) -> None:
+    if isinstance(node.target, ast.Name):
+        _add_binding(bindings, node.target.id, node.value, "walrus")
+
+
+def _record_match(bindings: dict[str, list[Binding]], node: ast.AST) -> None:
+    if node.name:  # type: ignore[attr-defined]
+        _add_binding(bindings, node.name, None, "match")  # type: ignore[attr-defined]
+
+
+def _record_match_mapping(
+    bindings: dict[str, list[Binding]], node: ast.MatchMapping
+) -> None:
+    if node.rest:
+        _add_binding(bindings, node.rest, None, "match")
+
+
+def _record_decl(bindings: dict[str, list[Binding]], node: ast.AST) -> None:
+    kind = type(node).__name__.lower()
+    for name in node.names:  # type: ignore[attr-defined]
+        _add_binding(bindings, name, None, kind)
+
+
+def _record_comprehension(
+    bindings: dict[str, list[Binding]], node: ast.comprehension
+) -> None:
+    _record_target_names(bindings, node.target, "comprehension")
+
+
+def _record_local_import(
+    bindings: dict[str, list[Binding]], node: ast.Import
+) -> None:
+    for alias in node.names:
+        if alias.asname:
+            local, full = alias.asname, alias.name
+        else:
+            local = alias.name.split(".")[0]
+            full = local
+        _add_binding(bindings, local, None, f"local_module:{full}")
+
+
+def _record_local_import_from(
+    bindings: dict[str, list[Binding]], node: ast.ImportFrom
+) -> None:
+    module = "." * node.level + (node.module or "")
+    for alias in node.names:
+        if alias.name == "*":
+            continue
+        local = alias.asname or alias.name
+        kind = f"local_import:{module}:{alias.name}"
+        _add_binding(bindings, local, None, kind)
+
+
+BINDING_HANDLERS = {
+    ast.Assign: _record_assign,
+    ast.AnnAssign: _record_ann_assign,
+    ast.AugAssign: _record_aug_assign,
+    ast.For: _record_loop,
+    ast.AsyncFor: _record_loop,
+    ast.With: _record_with,
+    ast.AsyncWith: _record_with,
+    ast.ExceptHandler: _record_except,
+    ast.NamedExpr: _record_walrus,
+    ast.MatchAs: _record_match,
+    ast.MatchStar: _record_match,
+    ast.MatchMapping: _record_match_mapping,
+    ast.Global: _record_decl,
+    ast.Nonlocal: _record_decl,
+    ast.comprehension: _record_comprehension,
+    ast.Import: _record_local_import,
+    ast.ImportFrom: _record_local_import_from,
+}
+
+
+def _record_scope_node(
+    bindings: dict[str, list[Binding]], node: ast.AST
+) -> None:
+    handler = BINDING_HANDLERS.get(type(node))
+    if handler is not None:
+        handler(bindings, node)
+
+
+def _record_nested_definitions(
+    bindings: dict[str, list[Binding]], node: ast.AST
+) -> None:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            _add_binding(bindings, child.name, None, "definition")
+            continue
+        if isinstance(child, ast.Lambda):
+            continue
+        _record_nested_definitions(bindings, child)
+
+
+def bindings_map(fn: ast.AST) -> dict[str, list[Binding]]:
+    bindings: dict[str, list[Binding]] = defaultdict(list)
+    for node in iter_scope_nodes(fn):
+        _record_scope_node(bindings, node)
+    _record_nested_definitions(bindings, fn)
+    return bindings
+
+
+def detail_leaves(node: ast.AST) -> list[ast.AST]:
+    if isinstance(node, ast.Dict):
+        return _dict_leaves(node)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return _sequence_leaves(node)
+    return [node]
+
+
+def _dict_leaves(node: ast.Dict) -> list[ast.AST]:
+    leaves: list[ast.AST] = []
+    for key, value in zip(node.keys, node.values):
+        if key is not None:
+            leaves.extend(detail_leaves(key))
+        if value is not None:
+            leaves.extend(detail_leaves(value))
+    return leaves
+
+
+def _sequence_leaves(node: ast.List | ast.Tuple | ast.Set) -> list[ast.AST]:
+    leaves: list[ast.AST] = []
+    for element in node.elts:
+        leaves.extend(detail_leaves(element))
+    return leaves
+
+
+def is_import_builtins_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    if not isinstance(node.func, ast.Name) or node.func.id != "__import__":
+        return False
+    if not node.args or node.keywords:
+        return False
+    first = node.args[0]
+    return isinstance(first, ast.Constant) and first.value == "builtins"
+
+
+def getattr_call_attr(node: ast.AST) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    if not isinstance(node.func, ast.Name) or node.func.id != "getattr":
+        return None
+    if len(node.args) != 2 or node.keywords:
+        return None
+    attr = node.args[1]
+    if not isinstance(attr, ast.Constant) or not isinstance(attr.value, str):
+        return None
+    return attr.value
+
+
+def is_vars_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    if not isinstance(node.func, ast.Name) or node.func.id != "vars":
+        return False
+    return len(node.args) == 1 and not node.keywords
+
+
+def _constant_mutation_key(node: ast.AST) -> str | None:
+    if not isinstance(node, ast.Constant):
+        return None
+    if not isinstance(node.value, str):
+        return None
+    if node.value not in EXCEPTION_ATTRS:
+        return None
+    return node.value
+
+
+def _base_subscript_mutation_attr(base: ast.AST) -> str | None:
+    if is_vars_call(base):
+        return "vars"
+    if not isinstance(base, ast.Attribute):
+        return None
+    if base.attr in EXCEPTION_ATTRS:
+        return base.attr
+    return None
+
+
+def _subscript_mutation_attr(target: ast.Subscript) -> str | None:
+    key = _constant_mutation_key(target.slice)
+    if key is not None:
+        return key
+    return _base_subscript_mutation_attr(target.value)
+
+
+def mutation_attr(target: ast.AST) -> str | None:
+    if isinstance(target, ast.Attribute):
+        return target.attr if target.attr in EXCEPTION_ATTRS else None
+    if isinstance(target, ast.Subscript):
+        return _subscript_mutation_attr(target)
+    return None

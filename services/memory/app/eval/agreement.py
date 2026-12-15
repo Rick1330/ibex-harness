@@ -132,7 +132,7 @@ def _require_known_labels(
 ) -> None:
     unknown = sorted((set(labels_a) | set(labels_b)) - set(universe))
     if unknown:
-        msg = f"labels outside the declared categories: {unknown}"
+        msg = "labels outside the declared categories"
         raise ValueError(msg)
 
 

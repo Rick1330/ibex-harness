@@ -8,6 +8,7 @@ from enum import StrEnum
 from uuid import UUID
 
 from app.conflict.intervals import ValidityInterval
+from app.error_metadata import field_metadata_label
 
 
 class ConflictOutcome(StrEnum):
@@ -46,7 +47,7 @@ class IncomingMemory:
 
 def _require_unit_interval(value: float, name: str) -> None:
     if not 0.0 <= value <= 1.0:
-        msg = f"{name} must be in [0, 1], got {value}"
+        msg = f"{field_metadata_label(name)} must be in [0, 1]"
         raise ValueError(msg)
 
 

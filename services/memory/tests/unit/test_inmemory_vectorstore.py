@@ -14,7 +14,7 @@ from app.vectorstore import (
     UpsertRequest,
     VectorStore,
 )
-from app.vectorstore.memory import _cosine_similarity
+from app.vectorstore.memory import LifecycleState, _cosine_similarity
 
 _ZERO = [0.0] * 1024
 _UNIT = [1.0] + [0.0] * 1023
@@ -384,10 +384,12 @@ async def test_inmemory_delete_rejects_stale_or_tombstoned_lifecycle() -> None:
     )
     store.set_lifecycle(
         mem,
-        status="deleted",
-        deleted_at=datetime.now(tz=UTC),
-        lifecycle_revision=2,
-        tombstoned=True,
+        LifecycleState(
+            status="deleted",
+            deleted_at=datetime.now(tz=UTC),
+            lifecycle_revision=2,
+            tombstoned=True,
+        ),
     )
 
     with pytest.raises(LookupError):
@@ -419,9 +421,19 @@ async def test_inmemory_historical_mode_includes_out_of_window_active_rows(
     store.bind_agent(mem, agent, lifecycle_revision=1)
     now = datetime.now(tz=UTC)
     if validity == "future":
-        store.set_lifecycle(mem, valid_from=now + timedelta(days=1), lifecycle_revision=1)
+        store.set_lifecycle(
+            mem,
+            LifecycleState(
+                valid_from=now + timedelta(days=1), lifecycle_revision=1
+            ),
+        )
     else:
-        store.set_lifecycle(mem, valid_until=now - timedelta(days=1), lifecycle_revision=1)
+        store.set_lifecycle(
+            mem,
+            LifecycleState(
+                valid_until=now - timedelta(days=1), lifecycle_revision=1
+            ),
+        )
     await store.upsert(
         UpsertRequest(
             memory_id=mem,
@@ -472,7 +484,7 @@ def test_bind_agent_rejects_non_positive_revision() -> None:
 def test_set_lifecycle_rejects_non_positive_revision() -> None:
     store = InMemoryVectorStore()
     with pytest.raises(ValueError, match="lifecycle_revision must be positive"):
-        store.set_lifecycle(uuid4(), lifecycle_revision=0)
+        store.set_lifecycle(uuid4(), LifecycleState(lifecycle_revision=0))
 
 
 @pytest.mark.asyncio
@@ -498,8 +510,10 @@ async def test_inmemory_search_skips_expired_rows() -> None:
     store.bind_agent(mem, agent, lifecycle_revision=1)
     store.set_lifecycle(
         mem,
-        expires_at=datetime.now(tz=UTC) - timedelta(days=1),
-        lifecycle_revision=1,
+        LifecycleState(
+            expires_at=datetime.now(tz=UTC) - timedelta(days=1),
+            lifecycle_revision=1,
+        ),
     )
     await store.upsert(
         UpsertRequest(
