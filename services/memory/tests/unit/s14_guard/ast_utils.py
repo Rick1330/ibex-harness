@@ -122,7 +122,7 @@ def import_module_name(
     if level == 0:
         return target or ""
     parts = module.name.split(".") if module.name else []
-    if module.relative.endswith("__init__.py"):
+    if module.relative.rsplit("/", 1)[-1] == "__init__.py":
         package = parts
     else:
         package = parts[:-1]
@@ -157,6 +157,24 @@ def _record_unpack_target(
             _record_unpack_target(bindings, element)
 
 
+def has_starred_element(node: ast.AST) -> bool:
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return False
+    return any(isinstance(element, ast.Starred) for element in node.elts)
+
+
+def _can_pair_unpack(
+    target: ast.AST, value: ast.AST
+) -> bool:
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        return False
+    if not isinstance(value, (ast.Tuple, ast.List)):
+        return False
+    if has_starred_element(target) or has_starred_element(value):
+        return False
+    return len(target.elts) == len(value.elts)
+
+
 def _record_unpack_pair(
     bindings: dict[str, list[Binding]],
     target: ast.AST,
@@ -169,12 +187,9 @@ def _record_unpack_pair(
         _add_binding(bindings, target.id, value, "unpack_assign")
         return
     if isinstance(target, (ast.Tuple, ast.List)):
-        if (
-            isinstance(value, (ast.Tuple, ast.List))
-            and len(target.elts) == len(value.elts)
-        ):
+        if _can_pair_unpack(target, value):
             for item_target, item_value in zip(
-                target.elts, value.elts, strict=True
+                target.elts, value.elts, strict=True  # type: ignore[arg-type]
             ):
                 _record_unpack_pair(bindings, item_target, item_value)
             return
@@ -188,10 +203,7 @@ def _record_assign_target(
         _add_binding(bindings, target.id, value, "assign")
         return
     if isinstance(target, (ast.Tuple, ast.List)):
-        if (
-            isinstance(value, (ast.Tuple, ast.List))
-            and len(target.elts) == len(value.elts)
-        ):
+        if _can_pair_unpack(target, value):
             _record_unpack_pair(bindings, target, value)
             return
         _record_unpack_target(bindings, target)

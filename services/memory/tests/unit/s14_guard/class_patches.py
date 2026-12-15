@@ -20,6 +20,7 @@ from .scopes import (
     Frame,
     merge_frames,
     parents_map,
+    scope_cache_key,
     visible_frames,
 )
 
@@ -336,29 +337,40 @@ class _ClassResolver:
             return None
         return func.args[0], full
 
-    def mark_partial_patch(self, node: ast.Call, scope: Scope) -> bool:
+    def _direct_partial_args(
+        self, node: ast.Call, scope: Scope
+    ) -> tuple[ast.AST, list[ast.AST]] | None:
         if is_partial_call_expression(self.state, scope, node):
-            self._mark_partial_args(
-                node.args[0], list(node.args[1:]), scope
-            )
-            return True
+            return node.args[0], list(node.args[1:])
         func = node.func
         if isinstance(func, ast.Call) and is_partial_call_expression(
             self.state, scope, func
         ):
-            self._mark_partial_args(
-                func.args[0], [*func.args[1:], *node.args], scope
-            )
-            return True
-        shape = self._partial_shape_args(node, scope)
-        if shape is not None:
-            self._mark_partial_args(shape[0], shape[1], scope)
-            return True
-        bound = self._bound_partial_shape(node, scope)
-        if bound is not None:
-            self._mark_partial_args(bound[0], bound[1], scope)
-            return True
-        return False
+            return func.args[0], [*func.args[1:], *node.args]
+        return None
+
+    def _shape_partial_args(
+        self, node: ast.Call, scope: Scope
+    ) -> tuple[ast.AST, list[ast.AST]] | None:
+        func = node.func
+        if not _known_ordinary_callee(self, scope, func):
+            shape = self._partial_shape_args(node, scope)
+            if shape is not None:
+                return shape
+        if not isinstance(func, ast.Call):
+            return None
+        if _known_ordinary_callee(self, scope, func.func):
+            return None
+        return self._bound_partial_shape(node, scope)
+
+    def mark_partial_patch(self, node: ast.Call, scope: Scope) -> bool:
+        found = self._direct_partial_args(node, scope)
+        if found is None:
+            found = self._shape_partial_args(node, scope)
+        if found is None:
+            return False
+        self._mark_partial_args(found[0], found[1], scope)
+        return True
 
 
 def _leaf_name(reference: ast.AST) -> str | None:
@@ -403,6 +415,62 @@ def _is_initializer_name(value: ast.AST) -> bool:
     return value.value in _INITIALIZER_NAMES
 
 
+def _symbol_is_ordinary_callee(value: Symbol | None) -> bool:
+    if value is None:
+        return False
+    if value.kind in {"function", "class"}:
+        return True
+    if value.kind != "external":
+        return False
+    if value.external_module not in {"builtins", "operator", "functools"}:
+        return False
+    return value.name not in _MUTATION_NAMES and value.name != "partial"
+
+
+def _local_import_ordinary(
+    resolver: _ClassResolver, kind: str
+) -> bool:
+    payload = kind.split(":", 1)[1]
+    raw, separator, original = payload.partition(":")
+    if not separator:
+        return False
+    return _symbol_is_ordinary_callee(
+        resolver._local_import_symbol(raw, original)
+    )
+
+
+def _binding_is_ordinary(
+    resolver: _ClassResolver, rhs: ast.AST | None, kind: str
+) -> bool:
+    if kind == "definition":
+        return True
+    if kind in {"assign", "ann"} and isinstance(rhs, ast.Lambda):
+        return True
+    if kind.startswith("local_import:"):
+        return _local_import_ordinary(resolver, kind)
+    return False
+
+
+def _known_ordinary_callee(
+    resolver: _ClassResolver, scope: Scope, func: ast.AST
+) -> bool:
+    if isinstance(func, ast.Name):
+        entries = scope.bindings.get(func.id, [])
+        if any(
+            _binding_is_ordinary(resolver, rhs, kind)
+            for rhs, kind in entries
+        ):
+            return True
+        return _symbol_is_ordinary_callee(
+            symbol(resolver.state, resolver.module, func.id)
+        )
+    if isinstance(func, ast.Attribute):
+        return _symbol_is_ordinary_callee(
+            callee_symbol(resolver.state, scope, func)
+        )
+    return False
+
+
 def _is_patch_callable(
     resolver: _ClassResolver, node: ast.Call, scope: Scope
 ) -> bool:
@@ -414,6 +482,8 @@ def _is_patch_callable(
         and node.func.attr == "__setattr__"
     ):
         return True
+    if _known_ordinary_callee(resolver, scope, node.func):
+        return False
     if isinstance(node.args[0], ast.Starred):
         return False
     return callee_symbol(resolver.state, scope, node.func) is None
@@ -465,25 +535,6 @@ def _mark_class_patch_node(
                 resolver.mark_patched(attribute.value, scope)
 
 
-def _scope_cache_key(
-    node: ast.AST, parents: dict[ast.AST, ast.AST], module: Module
-) -> ast.AST:
-    current: ast.AST | None = node
-    while current is not None:
-        if isinstance(
-            current,
-            (
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.Lambda,
-                ast.ClassDef,
-            ),
-        ):
-            return current
-        current = parents.get(current)
-    return module.tree
-
-
 def collect_class_patches(state: ScanState) -> None:
     for module in state.by_relative.values():
         resolver = _ClassResolver(state, module)
@@ -491,7 +542,7 @@ def collect_class_patches(state: ScanState) -> None:
         cache: dict[ast.AST, Bindings] = {}
         scope_cache: dict[ast.AST, Scope] = {}
         for node in ast.walk(module.tree):
-            key = _scope_cache_key(node, parents, module)
+            key = scope_cache_key(module, node, parents)
             scope = scope_cache.get(key)
             if scope is None:
                 scope = _scope_for(module, node, parents, cache)

@@ -76,7 +76,8 @@ def _report_unresolved_local_call(
 def _check_partial_name_call(
     state: ScanState, scope: Scope, node: ast.Call, name: str
 ) -> bool:
-    partials, complete = _name_partial_mutations(state, scope, name, set())
+    resolver = _PartialMutationResolver(state)
+    partials, complete = resolver.name_mutations(scope, name, set())
     if not partials:
         return False
     for partial in partials:
@@ -457,44 +458,77 @@ def _check_partial_invocation(
         _check_delattr_arg(state, scope, node, args[1])
 
 
-def _partial_from_entry(
-    state: ScanState,
-    scope: Scope,
-    entry: tuple[ast.AST | None, str],
-    active: set[str],
-) -> tuple[list[tuple[str, list[ast.AST]]], bool]:
-    rhs, kind = entry
-    if kind not in {"assign", "ann"} or rhs is None:
-        return [], False
-    if isinstance(rhs, ast.Call):
-        parsed = _partial_mutation_call(state, scope, rhs)
-        return ([parsed], True) if parsed is not None else ([], False)
-    if isinstance(rhs, ast.Name):
-        return _name_partial_mutations(state, scope, rhs.id, active)
-    return [], False
+def _merge_partial_results(
+    results: list[
+        tuple[tuple[tuple[str, list[ast.AST]], ...], bool]
+    ],
+) -> tuple[tuple[tuple[str, list[ast.AST]], ...], bool]:
+    parsed: dict[tuple[str, tuple[int, ...]], tuple[str, list[ast.AST]]] = {}
+    complete = True
+    for entry_parsed, entry_complete in results:
+        for item in entry_parsed:
+            item_key = (item[0], tuple(id(arg) for arg in item[1]))
+            parsed.setdefault(item_key, item)
+        complete = complete and entry_complete
+    return tuple(parsed.values()), complete
+
+
+class _PartialMutationResolver:
+    def __init__(self, state: ScanState) -> None:
+        self.state = state
+        self._cache: dict[
+            tuple[int, str], tuple[tuple[tuple[str, list[ast.AST]], ...], bool]
+        ] = {}
+
+    def _partial_from_entry(
+        self,
+        scope: Scope,
+        entry: tuple[ast.AST | None, str],
+        active: set[str],
+    ) -> tuple[tuple[tuple[str, list[ast.AST]], ...], bool]:
+        rhs, kind = entry
+        if kind not in {"assign", "ann"} or rhs is None:
+            return (), False
+        if isinstance(rhs, ast.Call):
+            parsed = _partial_mutation_call(self.state, scope, rhs)
+            return ((parsed,), True) if parsed is not None else ((), False)
+        if isinstance(rhs, ast.Name):
+            return self.name_mutations(scope, rhs.id, active)
+        return (), False
+
+    def name_mutations(
+        self, scope: Scope, name: str, active: set[str]
+    ) -> tuple[tuple[tuple[str, list[ast.AST]], ...], bool]:
+        if name in active:
+            return (), False
+        key = (id(scope.bindings), name)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        entries = scope.bindings.get(name, [])
+        if not entries:
+            return (), False
+        next_active = active | {name}
+        results = [
+            self._partial_from_entry(scope, entry, next_active)
+            for entry in entries
+        ]
+        result = _merge_partial_results(results)
+        self._cache[key] = result
+        return result
 
 
 def _name_partial_mutations(
     state: ScanState,
     scope: Scope,
     name: str,
-    active: set[str],
+    active: set[str] | None = None,
 ) -> tuple[list[tuple[str, list[ast.AST]]], bool]:
-    if name in active:
-        return [], False
-    entries = scope.bindings.get(name, [])
-    if not entries:
-        return [], False
-    next_active = active | {name}
-    parsed: list[tuple[str, list[ast.AST]]] = []
-    complete = True
-    for entry in entries:
-        entry_parsed, entry_complete = _partial_from_entry(
-            state, scope, entry, next_active
-        )
-        parsed.extend(entry_parsed)
-        complete = complete and entry_complete
-    return parsed, complete
+    del active
+    parsed, complete = _PartialMutationResolver(state).name_mutations(
+        scope, name, set()
+    )
+    return list(parsed), complete
 
 
 def _check_partial_call(state: ScanState, scope: Scope, node: ast.Call) -> bool:

@@ -33,6 +33,7 @@ class _ReturnValidator:
 
     def __init__(self, state: ScanState) -> None:
         self.state = state
+        self._name_cache: dict[tuple[int, str], bool] = {}
 
     def returns_exceptions(
         self, symbol_value: Symbol, seen: set[str] | None = None
@@ -110,14 +111,20 @@ class _ReturnValidator:
     ) -> bool:
         if expr.id in active:
             return False
+        key = (id(scope.fn), expr.id)
+        cached = self._name_cache.get(key)
+        if cached is not None:
+            return cached
         entries = scope.bindings.get(expr.id, [])
         if not entries:
             return False
         next_active = active | {expr.id}
-        return all(
+        result = all(
             self._entry_safe(scope, entry, seen, next_active)
             for entry in entries
         )
+        self._name_cache[key] = result
+        return result
 
 
 def _helper_returns_exceptions(state: ScanState, symbol_value: Symbol) -> bool:

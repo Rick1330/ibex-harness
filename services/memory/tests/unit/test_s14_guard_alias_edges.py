@@ -170,9 +170,6 @@ CASES: dict[str, dict[str, str]] = {
     's14-final-probes__nested_def_if_shadow_len': {
         'case.py': 'MESSAGE = "safe"\ndef f(request, value):\n    if True:\n        def len(x):\n            return request.query\n    raise ValueError(f"bad {len(value)}")\n',
     },
-    's14-final-probes__nested_unpack_const': {
-        'case.py': 'MESSAGE = "safe"\ndef f(request):\n    a, (MESSAGE, b) = (1, ("x", request.query))\n    raise ValueError(MESSAGE)\n',
-    },
     's14-final-probes__setattr_message_attr': {
         'case.py': 'def f(request):\n    err = ValueError("safe")\n    setattr(err, "message", request.query)\n    raise err\n',
     },
@@ -237,10 +234,25 @@ CASES: dict[str, dict[str, str]] = {
 }
 
 
+
+
+SAFE_CASES: dict[str, dict[str, str]] = {
+    's14-final-probes__nested_unpack_const': {
+        'case.py': 'MESSAGE = "safe"\ndef f(request):\n    a, (MESSAGE, b) = (1, ("x", request.query))\n    raise ValueError(MESSAGE)\n',
+    },
+}
+
+
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_alias_edge_probe_is_flagged(tmp_path: Path, name: str) -> None:
     root = _write_case(tmp_path / name, CASES[name])
     assert scan(root).violations, f"{name} unexpectedly passed clean"
+
+
+@pytest.mark.parametrize("name", sorted(SAFE_CASES))
+def test_alias_edge_safe_probe_stays_clean(tmp_path: Path, name: str) -> None:
+    root = _write_case(tmp_path / name, SAFE_CASES[name])
+    assert scan(root).violations == []
 
 
 def test_verified_docstring_init_and_explicit_self_init_are_allowed(tmp_path: Path) -> None:

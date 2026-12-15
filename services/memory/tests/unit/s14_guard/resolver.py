@@ -340,7 +340,9 @@ def _local_import_module_path(
         return True, candidate
     if lookup_module(state, candidate) is not None:
         return True, candidate
-    return True, None
+    if lookup_module(state, module) is not None:
+        return True, None
+    return True, candidate
 
 
 def _module_name_path(
