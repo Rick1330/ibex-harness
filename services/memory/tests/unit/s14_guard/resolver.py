@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import ast
 
-from .ast_utils import function_params, is_immutable_literal, is_import_builtins_call
+from .ast_utils import (
+    function_params,
+    import_module_name,
+    is_immutable_literal,
+    is_import_builtins_call,
+)
 from .models import (
     APPROVED_HELPER_MODULE,
     APPROVED_HELPERS,
@@ -155,16 +160,16 @@ def _export_attribute_value_alias(
         return Symbol(
             "external", "builtins", value.attr, external_module="builtins"
         )
-    if not isinstance(value.value, ast.Name):
-        return None
-    path = _alias_import_path(module, value.value.id)
+    if isinstance(value.value, ast.Name):
+        path = _alias_import_path(module, value.value.id)
+    else:
+        scope = Scope(module=module, fn=None, bindings={})
+        path = module_path(state, scope, value.value)
     if path is None:
         return None
     target = lookup_module(state, path)
     if target is not None:
-        resolved = resolve_export(state, target, value.attr, depth + 1)
-        if resolved is not None:
-            return resolved
+        return resolve_export(state, target, value.attr, depth + 1)
     return Symbol("external", path, value.attr, external_module=path)
 
 
@@ -249,6 +254,12 @@ def local_module_alias(scope: Scope, name: str) -> str | None:
     return _local_kind(scope, name, "local_module:")
 
 
+def _normalize_local_module(scope: Scope, raw: str) -> str | None:
+    level = len(raw) - len(raw.lstrip("."))
+    target = raw[level:] or None
+    return import_module_name(scope.module, target, level)
+
+
 def local_from_import(scope: Scope, name: str) -> tuple[str, str] | None:
     payload = _local_kind(scope, name, "local_import:")
     if payload is None:
@@ -256,7 +267,10 @@ def local_from_import(scope: Scope, name: str) -> tuple[str, str] | None:
     module, separator, original = payload.partition(":")
     if not separator:
         return None
-    return module, original
+    normalized = _normalize_local_module(scope, module)
+    if normalized is None:
+        return f"<invalid_relative:{module}>", original
+    return normalized, original
 
 
 def builtin_available(scope: Scope, name: str) -> bool:
@@ -314,12 +328,30 @@ def _assigned_module_path(
     return _assigned_module_path(state, scope, rhs.id, seen)
 
 
+def _local_import_module_path(
+    state: ScanState, scope: Scope, name: str
+) -> tuple[bool, str | None]:
+    local = local_from_import(scope, name)
+    if local is None:
+        return False, None
+    module, original = local
+    candidate = f"{module}.{original}" if module else original
+    if module.startswith("<invalid_relative:"):
+        return True, candidate
+    if lookup_module(state, candidate) is not None:
+        return True, candidate
+    return True, None
+
+
 def _module_name_path(
     state: ScanState, scope: Scope, expr: ast.Name
 ) -> str | None:
     local_module = local_module_alias(scope, expr.id)
     if local_module is not None:
         return local_module
+    found, imported = _local_import_module_path(state, scope, expr.id)
+    if found:
+        return imported
     assigned = _assigned_module_path(state, scope, expr.id, set())
     if assigned is not None:
         return assigned
@@ -334,7 +366,12 @@ def _attribute_module_path(
     base = module_path(state, scope, expr.value)
     if base is None:
         return None
-    return f"{base}.{expr.attr}"
+    candidate = f"{base}.{expr.attr}"
+    if lookup_module(state, candidate) is not None:
+        return candidate
+    if base.rsplit(".", 1)[-1] == expr.attr and lookup_module(state, base) is not None:
+        return base
+    return candidate
 
 
 def module_path(

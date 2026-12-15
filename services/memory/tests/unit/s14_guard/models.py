@@ -50,20 +50,61 @@ BUILTIN_EXCEPTIONS = frozenset(
     {
         "BaseException",
         "BaseExceptionGroup",
+        "GeneratorExit",
+        "KeyboardInterrupt",
+        "SystemExit",
         "Exception",
         "ExceptionGroup",
-        "ValueError",
-        "TypeError",
-        "RuntimeError",
-        "KeyError",
-        "LookupError",
-        "IndexError",
+        "StopAsyncIteration",
+        "StopIteration",
+        "ArithmeticError",
+        "FloatingPointError",
+        "OverflowError",
+        "ZeroDivisionError",
         "AssertionError",
         "AttributeError",
+        "BufferError",
+        "EOFError",
+        "EnvironmentError",
+        "IOError",
+        "ImportError",
+        "ModuleNotFoundError",
+        "LookupError",
+        "IndexError",
+        "KeyError",
+        "MemoryError",
+        "NameError",
+        "UnboundLocalError",
         "OSError",
+        "BlockingIOError",
+        "ChildProcessError",
+        "ConnectionError",
+        "BrokenPipeError",
+        "ConnectionAbortedError",
+        "ConnectionRefusedError",
+        "ConnectionResetError",
+        "FileExistsError",
+        "FileNotFoundError",
+        "InterruptedError",
+        "IsADirectoryError",
+        "NotADirectoryError",
+        "PermissionError",
+        "ProcessLookupError",
         "TimeoutError",
-        "SystemExit",
-        "KeyboardInterrupt",
+        "ReferenceError",
+        "RuntimeError",
+        "NotImplementedError",
+        "RecursionError",
+        "SyntaxError",
+        "IndentationError",
+        "TabError",
+        "SystemError",
+        "TypeError",
+        "ValueError",
+        "UnicodeError",
+        "UnicodeDecodeError",
+        "UnicodeEncodeError",
+        "UnicodeTranslateError",
         "Warning",
         "UserWarning",
         "DeprecationWarning",
@@ -116,6 +157,10 @@ class Module:
     star_imports: bool = False
     ambiguous: set[str] = field(default_factory=set)
     unsupported_classes: set[str] = field(default_factory=set)
+    global_bindings: dict[str, list[tuple[ast.AST | None, str]]] = field(
+        default_factory=dict
+    )
+    dynamic_globals: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +169,7 @@ class ExceptionContract:
 
     kind: str
     param_order: tuple[str, ...] = ()
+    keyword_params: frozenset[str] = frozenset()
     message_params: frozenset[str] = frozenset()
     class_message: bool = False
 

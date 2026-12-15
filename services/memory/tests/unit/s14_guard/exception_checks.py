@@ -32,13 +32,28 @@ def _report_unresolved_contract(
     state.report(site.violation(expr, (f"unresolved_contract:{name}",)))
 
 
+_HTTP_EXCEPTION_MODULES = ("fastapi", "starlette")
+
+
+def _is_framework_http_exception(symbol_value: Symbol) -> bool:
+    if symbol_value.kind != "external":
+        return False
+    if symbol_value.name != "HTTPException":
+        return False
+    module = symbol_value.external_module or ""
+    return any(
+        module == prefix or module.startswith(prefix + ".")
+        for prefix in _HTTP_EXCEPTION_MODULES
+    )
+
+
 def _check_external_exception(
     state: ScanState,
     scope: Scope,
     node: ast.Call,
     symbol_value: Symbol,
 ) -> None:
-    if symbol_value.name == "HTTPException":
+    if _is_framework_http_exception(symbol_value):
         check_http_exception(state, scope, node)
         return
     site = _site(scope, node, "exception_call")
@@ -73,7 +88,8 @@ def _check_keyword_args(
         if kw.arg is None:
             check_message_expr(state, scope, kw.value, site)
             continue
-        if kw.arg in contract.message_params or kw.arg not in contract.param_order:
+        known = kw.arg in contract.param_order or kw.arg in contract.keyword_params
+        if kw.arg in contract.message_params or not known:
             check_message_expr(state, scope, kw.value, site)
 
 

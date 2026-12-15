@@ -10,6 +10,7 @@ from .models import (
     EXCEPTION_ATTRS,
     UNSAFE_NODE_TYPES,
     Binding,
+    Module,
 )
 
 LITERAL_TYPES = (str, int, float, bool, type(None))
@@ -89,6 +90,50 @@ def function_params(fn: ast.AST) -> list[str]:
     return names
 
 
+def positional_param_names(fn: ast.AST) -> list[str]:
+    args = fn.args  # type: ignore[attr-defined]
+    return [arg.arg for arg in args.posonlyargs + args.args]
+
+
+def keyword_only_param_names(fn: ast.AST) -> list[str]:
+    args = fn.args  # type: ignore[attr-defined]
+    return [arg.arg for arg in args.kwonlyargs]
+
+
+def parameter_defaults(fn: ast.AST) -> dict[str, ast.AST]:
+    args = fn.args  # type: ignore[attr-defined]
+    positional = args.posonlyargs + args.args
+    defaults: dict[str, ast.AST] = {}
+    if args.defaults:
+        aligned = positional[-len(args.defaults) :]
+        defaults.update(
+            (param.arg, default)
+            for param, default in zip(aligned, args.defaults, strict=True)
+        )
+    for param, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+        if default is not None:
+            defaults[param.arg] = default
+    return defaults
+
+
+def import_module_name(
+    module: Module, target: str | None, level: int
+) -> str | None:
+    if level == 0:
+        return target or ""
+    parts = module.name.split(".") if module.name else []
+    if module.relative.endswith("__init__.py"):
+        package = parts
+    else:
+        package = parts[:-1]
+    if level > len(package) + 1:
+        return None
+    base = package[: len(package) - level + 1]
+    if target:
+        base.extend(target.split("."))
+    return ".".join(base)
+
+
 def _add_binding(
     bindings: dict[str, list[Binding]],
     name: str,
@@ -112,6 +157,30 @@ def _record_unpack_target(
             _record_unpack_target(bindings, element)
 
 
+def _record_unpack_pair(
+    bindings: dict[str, list[Binding]],
+    target: ast.AST,
+    value: ast.AST,
+) -> None:
+    if isinstance(target, ast.Starred):
+        _record_unpack_target(bindings, target)
+        return
+    if isinstance(target, ast.Name):
+        _add_binding(bindings, target.id, value, "unpack_assign")
+        return
+    if isinstance(target, (ast.Tuple, ast.List)):
+        if (
+            isinstance(value, (ast.Tuple, ast.List))
+            and len(target.elts) == len(value.elts)
+        ):
+            for item_target, item_value in zip(
+                target.elts, value.elts, strict=True
+            ):
+                _record_unpack_pair(bindings, item_target, item_value)
+            return
+        _record_unpack_target(bindings, target)
+
+
 def _record_assign_target(
     bindings: dict[str, list[Binding]], target: ast.AST, value: ast.AST
 ) -> None:
@@ -119,6 +188,12 @@ def _record_assign_target(
         _add_binding(bindings, target.id, value, "assign")
         return
     if isinstance(target, (ast.Tuple, ast.List)):
+        if (
+            isinstance(value, (ast.Tuple, ast.List))
+            and len(target.elts) == len(value.elts)
+        ):
+            _record_unpack_pair(bindings, target, value)
+            return
         _record_unpack_target(bindings, target)
 
 

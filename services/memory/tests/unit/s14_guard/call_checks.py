@@ -7,6 +7,7 @@ import ast
 from .ast_utils import (
     getattr_call_attr,
     is_import_builtins_call,
+    positional_param_names,
     unparse,
 )
 from .contracts import (
@@ -20,6 +21,7 @@ from .core_checks import (
 )
 from .exception_checks import check_exception_call
 from .models import (
+    BUILTIN_EXCEPTIONS,
     BUILTIN_MODULE,
     MUTATING_METHODS,
     ScanState,
@@ -41,9 +43,11 @@ from .mutation_checks import (
     check_mutation_call,
     check_setattr,
 )
+from .partials import is_partial_expression
 from .resolver import (
     builtin_available,
     callee_symbol,
+    module_has_name,
     module_path,
 )
 
@@ -69,22 +73,60 @@ def _report_unresolved_local_call(
     )
 
 
-def _check_unresolved_name_call(
+def _check_partial_name_call(
     state: ScanState, scope: Scope, node: ast.Call, name: str
-) -> None:
-    partial = _name_partial_mutation(state, scope, name, set())
-    if partial is not None:
+) -> bool:
+    partials, complete = _name_partial_mutations(state, scope, name, set())
+    if not partials:
+        return False
+    for partial in partials:
         _check_partial_invocation(state, scope, node, partial)
-        return
+    if not complete:
+        _report_unresolved_local_call(state, scope, node, name)
+    return True
+
+
+def _check_mutation_name_call(
+    state: ScanState, scope: Scope, node: ast.Call, name: str
+) -> bool:
     mutation_name = _name_is_mutation_builtin(state, scope, name, set())
     if mutation_name is not None:
         check_attribute_mutation_builtin(state, scope, node, mutation_name)
-        return
+        return True
     if _name_is_mutation_method_alias(state, scope, name, set()):
         check_mutation_call(state, scope, node)
+        return True
+    return False
+
+
+def _check_unresolved_name_call(
+    state: ScanState, scope: Scope, node: ast.Call, name: str
+) -> None:
+    if _check_partial_name_call(state, scope, node, name):
         return
-    if scope.bindings.get(name):
+    if _check_mutation_name_call(state, scope, node, name):
+        return
+    entries = scope.bindings.get(name, [])
+    local_binding = any(kind != "parameter" for _, kind in entries)
+    if local_binding or module_has_name(scope.module, name):
         _report_unresolved_local_call(state, scope, node, name)
+
+
+def _check_shadowed_builtin_exception(
+    state: ScanState, scope: Scope, node: ast.Call, name: str
+) -> bool:
+    if name not in BUILTIN_EXCEPTIONS:
+        return False
+    if not module_has_name(scope.module, name):
+        return False
+    site = _site(scope, node, "exception_call")
+    state.report(
+        site.violation(unparse(node)[:200], (f"call-shadowed:{name}",))
+    )
+    _check_expr_list(
+        state, scope, _all_constructor_args(node), site
+    )
+    return True
 
 
 def _check_name_symbol_call(
@@ -95,6 +137,10 @@ def _check_name_symbol_call(
 ) -> None:
     if symbol_value is None:
         assert isinstance(node.func, ast.Name)
+        if _check_shadowed_builtin_exception(
+            state, scope, node, node.func.id
+        ):
+            return
         _check_unresolved_name_call(state, scope, node, node.func.id)
         return
     if _is_builtin_mutation_symbol(symbol_value):
@@ -160,12 +206,19 @@ def _fn_is_init(fn: ast.AST | None) -> bool:
     return getattr(fn, "name", None) == "__init__"
 
 
-def _first_arg_is_self(node: ast.Call) -> bool:
+def _receiver_name(fn: ast.AST | None) -> str:
+    if fn is None:
+        return "self"
+    names = positional_param_names(fn)
+    return names[0] if names else "self"
+
+
+def _first_arg_is_receiver(node: ast.Call, receiver: str) -> bool:
     if not node.args:
         return False
     if not isinstance(node.args[0], ast.Name):
         return False
-    return node.args[0].id == "self"
+    return node.args[0].id == receiver
 
 
 def _is_verified_init_self_base_call(
@@ -173,7 +226,7 @@ def _is_verified_init_self_base_call(
 ) -> bool:
     if not _fn_is_init(scope.fn):
         return False
-    if not _first_arg_is_self(node):
+    if not _first_arg_is_receiver(node, _receiver_name(scope.fn)):
         return False
     if not is_exception_symbol(state, receiver_symbol):
         return False
@@ -196,7 +249,10 @@ def _check_class_reinit(
 ) -> None:
     if _is_verified_init_self_base_call(state, scope, node, receiver_symbol):
         return
-    values = [*node.args[1:], *(kw.value for kw in node.keywords)]
+    args = list(node.args)
+    if _first_arg_is_receiver(node, _receiver_name(scope.fn)):
+        args = args[1:]
+    values = [*args, *(kw.value for kw in node.keywords)]
     site = _site(scope, node, "exception_call")
     _check_expr_list(state, scope, values, site)
 
@@ -348,21 +404,36 @@ def _check_getattr_call(state: ScanState, scope: Scope, node: ast.Call) -> bool:
     return True
 
 
-def _is_partial_callee(func: ast.AST) -> bool:
-    if isinstance(func, ast.Attribute):
-        return func.attr == "partial"
-    return isinstance(func, ast.Name) and func.id == "partial"
+def _is_partial_callee(
+    state: ScanState, scope: Scope, func: ast.AST
+) -> bool:
+    return is_partial_expression(state, scope, func)
+
+
+def _is_unresolved_partial_like(
+    state: ScanState, scope: Scope, func: ast.AST
+) -> bool:
+    value = callee_symbol(state, scope, func)
+    if value is None:
+        return True
+    if value.kind != "external":
+        return False
+    return not (
+        value.external_module == "functools" and value.name == "partial"
+    )
 
 
 def _partial_mutation_call(
     state: ScanState, scope: Scope, inner: ast.Call
 ) -> tuple[str, list[ast.AST]] | None:
-    if not _is_partial_callee(inner.func):
-        return None
     if not inner.args or isinstance(inner.args[0], ast.Starred):
         return None
     mutation = _expr_is_mutation_builtin(state, scope, inner.args[0], set())
     if mutation is None:
+        return None
+    if not _is_partial_callee(
+        state, scope, inner.func
+    ) and not _is_unresolved_partial_like(state, scope, inner.func):
         return None
     return mutation, list(inner.args[1:])
 
@@ -390,31 +461,40 @@ def _partial_from_entry(
     state: ScanState,
     scope: Scope,
     entry: tuple[ast.AST | None, str],
-    seen: set[str],
-) -> tuple[str, list[ast.AST]] | None:
+    active: set[str],
+) -> tuple[list[tuple[str, list[ast.AST]]], bool]:
     rhs, kind = entry
     if kind not in {"assign", "ann"} or rhs is None:
-        return None
+        return [], False
     if isinstance(rhs, ast.Call):
-        return _partial_mutation_call(state, scope, rhs)
+        parsed = _partial_mutation_call(state, scope, rhs)
+        return ([parsed], True) if parsed is not None else ([], False)
     if isinstance(rhs, ast.Name):
-        return _name_partial_mutation(state, scope, rhs.id, seen)
-    return None
+        return _name_partial_mutations(state, scope, rhs.id, active)
+    return [], False
 
 
-def _name_partial_mutation(
-    state: ScanState, scope: Scope, name: str, seen: set[str] | None = None
-) -> tuple[str, list[ast.AST]] | None:
-    if seen is None:
-        seen = set()
-    if name in seen:
-        return None
-    seen.add(name)
-    for entry in scope.bindings.get(name, []):
-        parsed = _partial_from_entry(state, scope, entry, seen)
-        if parsed is not None:
-            return parsed
-    return None
+def _name_partial_mutations(
+    state: ScanState,
+    scope: Scope,
+    name: str,
+    active: set[str],
+) -> tuple[list[tuple[str, list[ast.AST]]], bool]:
+    if name in active:
+        return [], False
+    entries = scope.bindings.get(name, [])
+    if not entries:
+        return [], False
+    next_active = active | {name}
+    parsed: list[tuple[str, list[ast.AST]]] = []
+    complete = True
+    for entry in entries:
+        entry_parsed, entry_complete = _partial_from_entry(
+            state, scope, entry, next_active
+        )
+        parsed.extend(entry_parsed)
+        complete = complete and entry_complete
+    return parsed, complete
 
 
 def _check_partial_call(state: ScanState, scope: Scope, node: ast.Call) -> bool:

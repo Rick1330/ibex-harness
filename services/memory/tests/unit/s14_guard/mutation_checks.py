@@ -415,6 +415,75 @@ def check_attribute_mutation_builtin(
     _check_delattr_arg(state, scope, node, node.args[1])
 
 
+def _is_sensitive_leaf(
+    state: ScanState, scope: Scope, target: ast.AST
+) -> bool:
+    if mutation_attr(target) is not None:
+        return True
+    if not isinstance(target, ast.Name):
+        return False
+    return _name_is_sensitive_alias(state, scope, target.id, set())
+
+
+def _target_contains_sensitive(
+    state: ScanState, scope: Scope, target: ast.AST
+) -> bool:
+    if isinstance(target, ast.Starred):
+        return _target_contains_sensitive(state, scope, target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(
+            _target_contains_sensitive(state, scope, element)
+            for element in target.elts
+        )
+    return _is_sensitive_leaf(state, scope, target)
+
+
+class _TargetValueChecker:
+    def __init__(self, state: ScanState, scope: Scope, node: ast.AST) -> None:
+        self.state = state
+        self.scope = scope
+        self.node = node
+
+    def check(self, target: ast.AST, value: ast.AST) -> bool:
+        if isinstance(target, ast.Starred):
+            return self.check(target.value, value)
+        if isinstance(target, (ast.Tuple, ast.List)):
+            return self._check_sequence(target, value)
+        return self._check_leaf(target, value)
+
+    def _can_pair(self, target: ast.Tuple | ast.List, value: ast.AST) -> bool:
+        if not isinstance(value, (ast.Tuple, ast.List)):
+            return False
+        return len(target.elts) == len(value.elts)
+
+    def _check_sequence(
+        self, target: ast.Tuple | ast.List, value: ast.AST
+    ) -> bool:
+        if not self._can_pair(target, value):
+            return self._check_unpaired(target, value)
+        handles = [
+            self.check(item_target, item_value)
+            for item_target, item_value in zip(
+                target.elts, value.elts, strict=True  # type: ignore[arg-type]
+            )
+        ]
+        return any(handles)
+
+    def _check_unpaired(
+        self, target: ast.Tuple | ast.List, value: ast.AST
+    ) -> bool:
+        if not _target_contains_sensitive(self.state, self.scope, target):
+            return False
+        _check_mutation_value(self.state, self.scope, self.node, value)
+        return True
+
+    def _check_leaf(self, target: ast.AST, value: ast.AST) -> bool:
+        if not _is_sensitive_leaf(self.state, self.scope, target):
+            return False
+        _check_mutation_value(self.state, self.scope, self.node, value)
+        return True
+
+
 def check_mutation_assignment(
     state: ScanState,
     scope: Scope,
@@ -424,15 +493,55 @@ def check_mutation_assignment(
     if value is None:
         return
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    checker = _TargetValueChecker(state, scope, node)
     for target in targets:
-        if mutation_attr(target) is not None:
-            _check_mutation_value(state, scope, node, value)
+        if checker.check(target, value):
             return
-        if isinstance(target, ast.Name) and _name_is_sensitive_alias(
-            state, scope, target.id, set()
-        ):
-            _check_mutation_value(state, scope, node, value)
-            return
+
+
+def _check_iter_values(
+    state: ScanState,
+    scope: Scope,
+    node: ast.AST,
+    iterable: ast.AST,
+) -> None:
+    if isinstance(iterable, (ast.List, ast.Tuple)) and not any(
+        isinstance(element, ast.Starred) for element in iterable.elts
+    ):
+        for element in iterable.elts:
+            _check_mutation_value(state, scope, node, element)
+        return
+    _check_mutation_value(state, scope, node, iterable)
+
+
+def check_mutation_for(
+    state: ScanState,
+    scope: Scope,
+    node: ast.For | ast.AsyncFor,
+) -> None:
+    if not _target_contains_sensitive(state, scope, node.target):
+        return
+    _check_iter_values(state, scope, node, node.iter)
+
+
+def check_mutation_with(
+    state: ScanState,
+    scope: Scope,
+    node: ast.With | ast.AsyncWith,
+) -> None:
+    for item in node.items:
+        if item.optional_vars is None:
+            continue
+        if _target_contains_sensitive(state, scope, item.optional_vars):
+            _check_mutation_value(state, scope, item.optional_vars, item.context_expr)
+
+
+def check_mutation_comprehension(
+    state: ScanState, scope: Scope, node: ast.comprehension
+) -> None:
+    if not _target_contains_sensitive(state, scope, node.target):
+        return
+    _check_iter_values(state, scope, node.target, node.iter)
 
 
 _SETATTR_TARGET_ATTRS = EXCEPTION_ATTRS | {"message"}
