@@ -27,6 +27,7 @@ from app.authz import load_caller_role
 from app.config import Settings
 from app.deps import org_session
 from app.main import ApiRuntimeOverrides, create_app
+from app.rate_limit import InMemoryRateLimiter
 from app.revocation_publish import RecordingOrgSuspendPublisher
 
 
@@ -164,6 +165,7 @@ def api_client(
             ),
             org_suspend_publisher=pub,
             enqueue_org_deletion=_enqueue,
+            rate_limiter=InMemoryRateLimiter(),
         ),
     )
     with TestClient(app) as client:

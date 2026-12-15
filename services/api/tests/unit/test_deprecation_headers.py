@@ -286,7 +286,7 @@ def test_cors_exposes_the_deprecation_headers() -> None:
     with _app(None) as client:
         response = client.get("/health", headers={"Origin": "http://localhost:3100"})
     assert response.headers["access-control-expose-headers"] == (
-        "X-Request-ID, X-IBEX-Drain, Deprecation, Sunset"
+        "X-Request-ID, X-IBEX-Drain, Deprecation, Sunset, Retry-After"
     )
 
 

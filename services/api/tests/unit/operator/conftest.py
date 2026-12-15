@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 
 from app.auth.client import StaticTokenValidator, ValidateResult
 from app.config import Settings
-from app.main import create_app
+from app.main import ApiRuntimeOverrides, create_app
+from app.rate_limit import InMemoryRateLimiter
 
 HMAC_SECRET = "test-hmac-secret-for-4p0-32b-min!!"
 CSRF_SECRET = "test-csrf-secret-for-4p0-32b-min!!"
@@ -92,7 +93,11 @@ def app_client(settings: Settings, validator: StaticTokenValidator):
             inst = MagicMock()
             inst.aclose = AsyncMock()
             cls.return_value = inst
-        app = create_app(settings=settings, validator=validator)
+        app = create_app(
+            settings=settings,
+            validator=validator,
+            runtime=ApiRuntimeOverrides(rate_limiter=InMemoryRateLimiter()),
+        )
         client = TestClient(app)
         client.__enter__()
         try:
@@ -136,7 +141,11 @@ def create_operator_app(
                 return_value=MagicMock(aclose=AsyncMock()),
             ),
         ):
-            app = create_app(settings=s, validator=v)
+            app = create_app(
+                settings=s,
+                validator=v,
+                runtime=ApiRuntimeOverrides(rate_limiter=InMemoryRateLimiter()),
+            )
             with TestClient(app) as client:
                 yield app, client
 

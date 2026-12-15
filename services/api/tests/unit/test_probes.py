@@ -109,6 +109,34 @@ def test_ready_ignores_an_unconfigured_redis() -> None:
         redis_status.assert_not_awaited()
 
 
+def test_ready_non_dev_without_redis_fails_closed() -> None:
+    from unittest.mock import MagicMock
+
+    settings = Settings(
+        database_url=None,
+        environment="staging",
+        operator_feature_enabled=False,
+        auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+        cookie_secure=True,
+    )
+    validator = StaticTokenValidator({}, available=True)
+    fake_auth = MagicMock()
+    fake_auth.aclose = AsyncMock()
+    with (
+        patch("authclient.revoke.GRPCTokenRevoker", return_value=fake_auth),
+        patch("authclient.tokens.GRPCTokenManager", return_value=fake_auth),
+        patch(
+            "authclient.provider_credentials.GRPCProviderCredentialManager",
+            return_value=fake_auth,
+        ),
+        TestClient(create_app(settings=settings, validator=validator)) as client,
+    ):
+        client.app.state.api.engine = _FakeEngine()  # type: ignore[attr-defined]
+        response = client.get("/ready")
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == "redis not reachable"
+
+
 def test_ready_redis_check_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     from app import probes
 

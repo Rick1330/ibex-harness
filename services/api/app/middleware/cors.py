@@ -28,6 +28,6 @@ def build_cors_middleware(
             "Last-Event-ID",
             "Accept",
         ],
-        expose_headers=["X-Request-ID", "X-IBEX-Drain"],
+        expose_headers=["X-Request-ID", "X-IBEX-Drain", "Retry-After"],
         max_age=600,
     )

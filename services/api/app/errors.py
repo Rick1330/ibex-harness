@@ -15,6 +15,7 @@ from apierror_py import (
     INVALID_TOKEN,
     MISSING_TOKEN,
     NOT_FOUND,
+    RATE_LIMITED,
     SERVICE_DEGRADED,
     VALIDATION_ERROR,
     EnvelopeOpts,
@@ -53,6 +54,14 @@ class ApiError(Exception):
         self.field_errors = field_errors
 
 
+class RateLimitError(ApiError):
+    """Canonical 429 RATE_LIMITED error with a bounded Retry-After hint."""
+
+    def __init__(self, *, message: str, retry_after_seconds: int) -> None:
+        super().__init__(code=RATE_LIMITED, message=message)
+        self.retry_after_seconds = max(1, int(retry_after_seconds))
+
+
 @dataclass(frozen=True, slots=True)
 class ResponseOpts:
     """Optional fields for envelope_response (keeps CodeScene arity ≤ 4)."""
@@ -61,6 +70,7 @@ class ResponseOpts:
     field_errors: list[FieldError] | None = None
     settings: Settings | None = None
     status_code: int | None = None
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 def _docs_url(settings: Settings | None, code: str) -> str | None:
@@ -83,10 +93,15 @@ def envelope_response(*, code: str, message: str, opts: ResponseOpts | None = No
             field_errors=options.field_errors,
         ),
     )
+    headers: dict[str, str] = {"X-Request-ID": request_id}
+    for name, value in options.headers:
+        if name.lower() == "x-request-id":
+            continue
+        headers[name] = value
     return JSONResponse(
         status_code=options.status_code or http_status_for_code(code),
         content=payload,
-        headers={"X-Request-ID": request_id},
+        headers=headers,
     )
 
 
@@ -95,6 +110,9 @@ def _settings_from(request: Request) -> Settings | None:
 
 
 def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
+    headers: tuple[tuple[str, str], ...] = ()
+    if isinstance(exc, RateLimitError):
+        headers = (("Retry-After", str(exc.retry_after_seconds)),)
     return envelope_response(
         code=exc.code,
         message=exc.message,
@@ -102,6 +120,7 @@ def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
             detail=exc.detail,
             field_errors=exc.field_errors,
             settings=_settings_from(request),
+            headers=headers,
         ),
     )
 

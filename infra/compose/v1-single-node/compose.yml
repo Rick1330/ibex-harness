@@ -434,8 +434,10 @@ services:
     # only. The edge dials 127.0.0.1:8010.
     network_mode: "service:edge"
     # The image CMD binds 0.0.0.0; bind loopback so only the edge namespace
-    # (the edge and console) can reach the API.
-    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8010"]
+    # (the edge and console) can reach the API. Proxy-header parsing is disabled
+    # because trusted loopback forwarding would rewrite scope["client"] from
+    # caller-supplied headers and collapse/share the login rate-limit peer bucket.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8010", "--no-proxy-headers"]
     environment:
       IBEX_ENV: ${IBEX_ENV:-staging}
       IBEX_API_HOST: 127.0.0.1

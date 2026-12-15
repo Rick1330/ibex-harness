@@ -423,11 +423,33 @@ Auth stores ciphertext only. Management API validate-before-store then calls `Cr
 | `IBEX_AUTH_GRPC_ADDR` / `IBEX_API_AUTH_GRPC_ADDR` | Yes | `127.0.0.1:9091` | Auth ValidateToken gRPC target | Internal; port 9091 is Auth gRPC (8081 is Auth HTTP) |
 | `IBEX_API_AUTH_TIMEOUT_MS` | No | `50` | Auth call deadline (ms); the token validator used for bearer-authenticated requests floors at 200 ms because a real Argon2id verify exceeds 50 ms | Fails closed (HTTP 503) when the auth call times out |
 | `IBEX_AUTH_GRPC_CA_FILE` | Outside development | (empty) | PEM CA bundle used to verify the AuthService gRPC certificate | Required outside development; every API AuthService channel uses TLS 1.2+ with that CA. Development may omit it for the trust-gated plaintext path |
-| `IBEX_API_REDIS_URL` | No | (empty) | Org suspend + `ratelimit_config_updates:{org_id}` + `model_policy_updates:{org_id}` publish; live RPM counter GET | Secret if password present. Alias: `REDIS_URL`; `IBEX_API_REDIS_URL` wins when both are set |
+| `IBEX_API_REDIS_URL` | Yes outside development for operator sessions and login/management rate limiting | (empty) | Org suspend + `ratelimit_config_updates:{org_id}` + `model_policy_updates:{org_id}` publish; live RPM counter GET; operator SSE fan-in; shared login/management rate-limit store. Development without it uses a per-process in-memory limiter (development only, not shared across instances). | Secret if password present; the URL is never logged or returned. Alias: `REDIS_URL`; `IBEX_API_REDIS_URL` wins when both are set. Missing or unavailable store outside development fails closed (503 `SERVICE_DEGRADED`; `/ready` returns 503) |
 | `IBEX_API_RATE_LIMIT_DEFAULT_RPM` | No | `60` | Platform default when no `rate_limit_overrides` row | Matches proxy default |
+| `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE` | No | `30` | Per-peer login attempts per fixed calendar-minute window (60 s) on `POST /v1/operator/session/login`; range 1–1,000,000 | Peer bucket derives from the ASGI client host only and is SHA-256 hashed/truncated; source port and `X-Forwarded-For`/`Forwarded`/`X-Real-IP` are ignored. Behind a shared loopback/BFF/edge transport peer all callers share one login bucket, not per-end-user IP. Over limit: 429 `RATE_LIMITED` with `Retry-After`; no body parse, validator call, or cookie issuance |
+| `IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE` | No | `600` | Per-organization authenticated management requests per fixed calendar-minute window (60 s); range 1–1,000,000 | Charged once per request after authentication against the verified org UUID (`ratelimit:api:management:{org_uuid}:{window}`). Invalid credentials still return 401 before the limiter; CSRF still returns 403 before route logic. Over limit: 429 `RATE_LIMITED` with `Retry-After` |
+| `IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS` | No | `250` | Per-call deadline (ms) for the Redis rate-limit Lua script; range 10–5000 | Redis errors/timeouts fail closed outside development with 503 `SERVICE_DEGRADED` (no `Retry-After`). Fixed-window Lua `INCR` + `EXPIRE` on first increment mirrors `packages/ratelimit/window.go`; key TTL is 90 s (window + 30 s) |
 | `IBEX_API_CELERY_BROKER_URL` | for org DELETE | (none) | Celery broker for org deletion enqueue | |
 | `IBEX_API_HOST` / `IBEX_API_PORT` | No | `127.0.0.1` / `8010` | Bind address | |
 | `IBEX_API_DOCS_BASE_URL` | No | `https://docs.ibexharness.com` | Error `docs_url` prefix | |
+
+Login and management rate limiting share one fixed 60-second calendar window implementation (Lua `INCR` plus
+`EXPIRE` on the first increment; 90-second key TTL, mirroring `packages/ratelimit/window.go`). Login keys are
+`ratelimit:api:login:{peer_digest}:{window}` and management keys are
+`ratelimit:api:management:{org_uuid}:{window}`; keys never contain raw peer addresses, PATs, cookies, emails, or
+headers. Outside development, when `IBEX_API_REDIS_URL` (or the `REDIS_URL` alias) is unset, startup logs
+`rate_limit_redis_not_configured` without the URL and login/authenticated management requests fail closed with 503
+`SERVICE_DEGRADED` (no `Retry-After`, and `/ready` returns 503). A configured-but-unreachable Redis does not emit
+that startup log; requests fail closed at request time with the same 503 and `/ready` checks the store and returns
+503. Development without `IBEX_API_REDIS_URL` uses a per-process, bucket-capped in-memory limiter for login and
+management requests (not shared across instances). Login rejection returns 429 `RATE_LIMITED` with `Retry-After`
+before request body parsing, validation, or cookie issuance. Management rejection returns 429 with `Retry-After`
+after authentication and before route side effects; FastAPI parses JSON bodies before request dependencies, so a
+malformed JSON body returns the API validation error (400 `VALIDATION_ERROR`; FastAPI's default 422 is mapped by the
+shared envelope) before authentication or the limiter and is not charged, while parseable or empty-body requests
+follow auth → limiter → route ordering. Because the login bucket uses only the ASGI client
+host and ignores forwarding headers (API launch commands pass `--no-proxy-headers` so uvicorn cannot rewrite
+`scope["client"]` from caller-supplied headers), a shared loopback/BFF/edge transport peer is one bucket covering all
+of its callers rather than per-end-user IPs; tune `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE` accordingly.
 
 ### JWT signing and verification
 

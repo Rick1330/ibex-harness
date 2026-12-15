@@ -114,6 +114,15 @@ first-start window; override with `IBEX_V1_HEALTH_ATTEMPTS`), and prints the URL
 service and `make v1-provision` re-runs the one-shot capability-login provisioning service; `make v1-logs` and
 `make v1-ps` are the operator inspection commands.
 
+**Management API rate limiting.** Login is limited per ASGI peer (default
+`IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE=30`) and authenticated management traffic per verified organization (default
+`IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE=600`), both in a fixed 60-second window with a 90-second Redis key TTL.
+`IBEX_API_REDIS_URL` is required outside development; without it or when it is unreachable, rate-limited requests
+fail closed with 503 `SERVICE_DEGRADED` and `/ready` returns 503 (development falls back to a per-process in-memory
+limiter). Forwarding headers and source ports are ignored, so behind the shared edge/BFF loopback transport peer all
+browser logins share one bucket rather than per-end-user IPs; tune the login limit for this profile. Over-limit
+responses are 429 `RATE_LIMITED` with `Retry-After`.
+
 **Three one-shots, in start order: `migrate`, `provision`, `bootstrap`.** `provision` runs `migrate provision` from the
 same `infra/migrations/Dockerfile` and the same owner DSN as `migrate`. In one transaction it writes one SCRAM verifier
 per capability login — `ibex_runtime`, `ibex_auth`, `ibex_worker` and `ibex_bootstrap`, which the migrations create

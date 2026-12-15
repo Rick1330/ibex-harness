@@ -115,10 +115,10 @@ async def _check_postgres(state: object) -> bool:
 
 
 async def _check_redis(settings: object) -> bool:
-    """Redis is optional; when configured it backs operator SSE fan-in."""
+    """Redis backs SSE fan-in and rate limiting; required outside development."""
     redis_url = getattr(settings, "redis_url", None)
     if not redis_url:
-        return True
+        return getattr(settings, "environment", None) == "development"
     try:
         async with asyncio.timeout(_READY_CHECK_TIMEOUT_S):
             return (await _redis_status(redis_url)) == "ok"
