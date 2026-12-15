@@ -92,7 +92,7 @@ class SearchRequest:
 
     def validate(self, *, embedding_dim: int = _DEFAULT_EMBEDDING_DIM) -> None:
         if not isinstance(self.mode, SearchMode):
-            msg = f"mode must be a SearchMode, got {self.mode!r}"
+            msg = "mode must be a SearchMode"
             raise TypeError(msg)
         _require_embedding_length(self.query_embedding, embedding_dim, "query_embedding")
         _require_at_least_one(self.limit, "limit")
@@ -101,10 +101,7 @@ class SearchRequest:
             _require_at_least_one(self.ef_search, "ef_search")
         _require_optional_embedding_model(self.embedding_model)
         if self.iterative_scan is not None and self.iterative_scan not in _ITERATIVE_SCAN_VALUES:
-            msg = (
-                "iterative_scan must be one of "
-                f"{sorted(_ITERATIVE_SCAN_VALUES)}, got {self.iterative_scan!r}"
-            )
+            msg = f"iterative_scan must be one of {sorted(_ITERATIVE_SCAN_VALUES)}"
             raise ValueError(msg)
 
 

@@ -40,10 +40,14 @@ def _ok_body(*, n: int = 1) -> dict[str, object]:
     }
 
 
-def _body_with_bad_dimensions() -> dict[str, object]:
+def _body_with_dimensions(value: object) -> dict[str, object]:
     body = _ok_body()
-    body["dimensions"] = 768
+    body["dimensions"] = value
     return body
+
+
+def _body_with_bad_dimensions() -> dict[str, object]:
+    return _body_with_dimensions(768)
 
 
 def _body_with_bad_component(bad: object) -> dict[str, object]:
@@ -174,6 +178,116 @@ async def test_embed_rejects_invalid_response_body(
             await client.embed(["x"], org_id=_ORG)
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("S14-SENTINEL-DIMENSIONS", id="string-marker"),
+        pytest.param(["S14-SENTINEL-DIMENSIONS"], id="container-marker"),
+        pytest.param(123456789, id="wrong-int"),
+    ],
+)
+async def test_dimensions_error_omits_raw_upstream_value(value: object) -> None:
+    respx.post(f"{_BASE}/v1/embed").mock(
+        return_value=Response(200, json=_body_with_dimensions(value))
+    )
+    client = _client()
+    try:
+        with pytest.raises(EmbeddingInvalidResponseError) as excinfo:
+            await client.embed(["x"], org_id=_ORG)
+    finally:
+        await client.aclose()
+    err = excinfo.value
+    assert err.code == "embedding_invalid_response"
+    text = f"{err} {err.message}"
+    assert "1024" in text
+    assert "S14-SENTINEL-DIMENSIONS" not in text
+    if isinstance(value, int):
+        assert str(value) not in text
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    ("header", "expected_retry_after"),
+    [
+        pytest.param("S14-SENTINEL-RETRY-AFTER", None, id="malformed-marker"),
+        pytest.param("1", 1.0, id="numeric-one"),
+        pytest.param("999999", 8.0, id="oversized-capped"),
+    ],
+)
+async def test_rate_limit_message_omits_header_and_preserves_parsed_retry_after(
+    header: str,
+    expected_retry_after: float | None,
+) -> None:
+    route = respx.post(f"{_BASE}/v1/embed").mock(
+        return_value=Response(429, headers={"Retry-After": header})
+    )
+    client = _client(max_retries=0)
+    try:
+        with pytest.raises(EmbeddingUnavailableError) as excinfo:
+            await client.embed(["x"], org_id=_ORG)
+    finally:
+        await client.aclose()
+    err = excinfo.value
+    assert err.code == "embedding_unavailable"
+    assert err.retryable is True
+    assert err.retry_after_seconds == expected_retry_after
+    assert route.call_count == 1
+    text = f"{err} {err.message}"
+    assert "429" in text
+    assert "Retry-After" not in text
+    assert header not in text
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            ("S14-SENTINEL-RETRY-AFTER", None, (0.0, 0.25)), id="malformed-marker"
+        ),
+        pytest.param(("1", 1.0, None), id="numeric-one"),
+        pytest.param(("999999", 8.0, None), id="oversized-capped"),
+    ],
+)
+async def test_rate_limit_retry_backoff_is_bounded_and_logs_omit_header(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[str, float | None, tuple[float, float] | None],
+) -> None:
+    header, expected_delay, delay_bounds = case
+    delays: list[float] = []
+
+    async def _record_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr("app.clients.embedding.asyncio.sleep", _record_sleep)
+    route = respx.post(f"{_BASE}/v1/embed").mock(
+        side_effect=[Response(429, headers={"Retry-After": header}), Response(200, json=_ok_body())]
+    )
+    client = _client(max_retries=1)
+    with caplog.at_level("WARNING"):
+        try:
+            await client.embed(["x"], org_id=_ORG)
+        finally:
+            await client.aclose()
+    assert route.call_count == 2
+    assert len(delays) == 1
+    if expected_delay is None:
+        assert delay_bounds is not None
+        assert delay_bounds[0] <= delays[0] <= delay_bounds[1]
+    else:
+        assert delays[0] == pytest.approx(expected_delay)
+    assert any(record.levelname == "WARNING" for record in caplog.records)
+    joined = " ".join(record.getMessage() for record in caplog.records)
+    assert "Retry-After" not in joined
+    if header.startswith("S14-"):
+        assert header not in joined
 
 
 @pytest.mark.asyncio

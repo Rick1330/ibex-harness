@@ -8,11 +8,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+import respx
 from fastapi import HTTPException
+from httpx import Response
 from sqlalchemy.exc import DBAPIError
 
 from app.auth.client import ValidateResult
-from app.clients.embedding import EmbeddingClientError
+from app.clients.embedding import EmbeddingClient, EmbeddingClientConfig, EmbeddingClientError
 from app.exceptions import EmbeddingServiceError
 from app.read.models import FindSimilarQuery, MemorySearchResult
 from app.routers.memory_search_support import (
@@ -61,8 +63,11 @@ def test_http_error_for_search_embedding() -> None:
 
 
 def test_http_error_for_search_validation() -> None:
-    exc = http_error_for_search(ValueError("bad limit"))
+    sentinel = "S14-SENTINEL-VALIDATION"
+    exc = http_error_for_search(ValueError(sentinel))
     assert exc.status_code == 400
+    assert exc.detail == {"code": "VALIDATION_ERROR", "message": "Invalid request"}
+    assert sentinel not in exc.detail["message"]
 
 
 def test_http_error_for_search_database() -> None:
@@ -183,6 +188,42 @@ async def test_embed_query_text_maps_client_error() -> None:
     client.embed = AsyncMock(side_effect=EmbeddingClientError("down"))
     with pytest.raises(EmbeddingServiceError):
         await embed_query_text(client, org_id=uuid4(), query="hello")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_actual_dimensions_parser_error_maps_to_clean_503_detail() -> None:
+    sentinel = "S14-SENTINEL-DIMS"
+    respx.post("https://embedder.test/v1/embed").mock(
+        return_value=Response(
+            200,
+            json={
+                "vectors": [[]],
+                "model_id": "m",
+                "dimensions": sentinel,
+                "backend": "tei",
+            },
+        )
+    )
+    client = EmbeddingClient(
+        "https://embedder.test",
+        "test-token",
+        config=EmbeddingClientConfig(connect_timeout=1.0, read_timeout=1.0, max_retries=0),
+    )
+    try:
+        with pytest.raises(EmbeddingServiceError) as excinfo:
+            await embed_query_text(client, org_id=uuid4(), query="hello")
+    finally:
+        await client.aclose()
+    err = excinfo.value
+    assert err.code == "EMBEDDING_FAILED"
+    assert "dimensions" in err.message
+    assert sentinel not in err.message
+    http_exc = http_error_for_search(err)
+    assert http_exc.status_code == 503
+    assert http_exc.detail["code"] == "EMBEDDING_FAILED"
+    assert "dimensions" in http_exc.detail["message"]
+    assert sentinel not in http_exc.detail["message"]
 
 
 @pytest.mark.asyncio
