@@ -3,8 +3,15 @@
 The limiter deliberately mirrors ``packages/ratelimit/window.go`` and the MCP
 runtime's calendar-minute Lua script: INCR the window key and set the TTL on
 the first increment so a counter can never exist without an expiry. Keys carry
-only a scope, a derived bucket (hashed peer or canonical org UUID), and the
-window index — never raw IPs, PATs, cookies, org names, or headers.
+only a scope, a derived bucket (pseudonymized peer or canonical org UUID), and
+the window index — never raw IPs, PATs, cookies, org names, or headers.
+
+Key naming keeps tenant-bearing management keys aligned with the repository
+rate-limit convention (``ratelimit:{org_id}:{scope}:{window}``, org_id second
+segment per ADR-0015 and ``packages/mcp_runtime``): the management key is
+``ratelimit:{org_uuid}:api_management:{window}``. The login bucket has no
+verified tenant before authentication, so it uses the explicitly documented
+pre-auth global namespace ``ratelimit:api:login:{peer_digest}:{window}``.
 """
 
 from __future__ import annotations
@@ -36,7 +43,7 @@ return n
 
 DEFAULT_WINDOW_SECONDS = 60
 DEFAULT_KEY_TTL_SECONDS = DEFAULT_WINDOW_SECONDS + 30
-DEFAULT_KEY_PREFIX = "ratelimit:api"
+DEFAULT_KEY_PREFIX = "ratelimit"
 LOGIN_SCOPE = "login"
 MANAGEMENT_SCOPE = "management"
 _VALID_SCOPES = frozenset({LOGIN_SCOPE, MANAGEMENT_SCOPE})
@@ -114,14 +121,18 @@ def canonical_peer_host(client: object | None) -> str:
 
 
 def peer_bucket_from_client(client: object | None) -> str:
-    """Derive a deterministic, non-reversible peer bucket from ASGI ``client``.
+    """Derive a deterministic pseudonymous peer bucket from ASGI ``client``.
 
     Only the host portion is used; the source port is ignored. Forwarding
     headers are never consulted because they are caller-controlled. IP
     addresses are canonicalized (zone stripped, IPv4-mapped IPv6 folded to
     IPv4, IPv6 compressed) and opaque hosts are used as-is; the result is
     hashed with an unkeyed SHA-256 truncated to 32 hex characters so the raw
-    peer never appears in a Redis key.
+    peer never appears in a Redis key. This is pseudonymization, not
+    non-reversible secrecy: host addresses are a small, predictable space, so
+    anyone holding the key can enumerate candidates. It exists to keep raw
+    addresses out of keys/logs, not to protect against a party that can read
+    the Redis keyspace.
     """
     canonical = canonical_peer_host(client)
     digest = hashlib.sha256(f"ibex-api-peer:{canonical}".encode()).hexdigest()
@@ -257,7 +268,12 @@ class RedisRateLimiter:
         return self._client
 
     def _key_for(self, scope: str, bucket: str, window_id: int) -> str:
-        return f"{self._key_prefix}:{scope}:{bucket}:{window_id}"
+        if scope == MANAGEMENT_SCOPE:
+            # Repository convention: tenant org_id is the second key segment
+            # (ADR-0015, packages/ratelimit, packages/mcp_runtime).
+            return f"{self._key_prefix}:{bucket}:api_management:{window_id}"
+        # Pre-auth global bucket: explicitly documented, no tenant identity yet.
+        return f"{self._key_prefix}:api:login:{bucket}:{window_id}"
 
     async def check(self, scope: str, bucket: str) -> RateLimitDecision:
         limit = self._limits.limit_for(scope)

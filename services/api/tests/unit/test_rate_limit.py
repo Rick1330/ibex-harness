@@ -264,6 +264,12 @@ async def test_redis_limiter_decision_keys_ttl_and_retry_after() -> None:
     assert third.allowed is False and third.remaining == 0
     assert third.retry_after_seconds == 10
 
+    default_org = management_bucket(uuid4())
+    await limiter.check("management", default_org)
+    assert script.calls[-1][0] == [
+        f"ratelimit:{default_org}:api_management:{_BASE_MINUTE // 60}"
+    ]
+
     custom = RedisRateLimiter(
         "redis://localhost:6379/0",
         options=RedisRateLimiterOptions(
@@ -276,10 +282,12 @@ async def test_redis_limiter_decision_keys_ttl_and_retry_after() -> None:
             timeout_seconds=5.0,
         ),
     )
-    await custom.check("management", management_bucket(uuid4()))
+    custom_bucket = management_bucket(uuid4())
+    await custom.check("management", custom_bucket)
     keys, args = script.calls[-1]
-    assert keys[0].startswith("ratelimit:api:management:")
-    assert keys[0].endswith(f":{_BASE_MINUTE // 60}")
+    assert keys == [
+        f"ratelimit:api:{custom_bucket}:api_management:{_BASE_MINUTE // 60}"
+    ]
     assert args == [7]
     # Unowned injected client is never closed by aclose.
     await limiter.aclose()

@@ -46,7 +46,13 @@ def _redis_connect_timeout() -> float:
 
 @pytest.fixture
 def redis_url() -> str:
-    explicit = os.environ.get("IBEX_API_TEST_REDIS_URL") or os.environ.get("REDIS_URL")
+    dedicated = os.environ.get("IBEX_API_TEST_REDIS_URL")
+    if not dedicated and os.environ.get("CI"):
+        pytest.fail(
+            "IBEX_API_TEST_REDIS_URL is required in CI so the real-Redis "
+            "rate-limit suite cannot silently skip"
+        )
+    explicit = dedicated or os.environ.get("REDIS_URL")
     url = explicit or _DEFAULT_REDIS_URL
     client = redis.Redis.from_url(
         url,
@@ -206,7 +212,7 @@ async def test_real_redis_lua_boundary_and_ttl(redis_url: str, prefix: str) -> N
         assert second.allowed is True and second.remaining == 0
         assert third.allowed is False and third.remaining == 0
         assert third.retry_after_seconds == 60
-        key = f"{prefix}:login:peer-lua:{_BASE_MINUTE // 60}"
+        key = f"{prefix}:api:login:peer-lua:{_BASE_MINUTE // 60}"
         assert await client.get(key) == "3"
         ttl = await client.ttl(key)
         assert 0 < ttl <= 90
@@ -233,7 +239,7 @@ async def test_real_redis_key_expiry_and_window_reset_without_waiting(
         )
         first = await limiter.check("login", "peer-exp")
         assert first.allowed and first.remaining == 4
-        key = f"{prefix}:login:peer-exp:{_BASE_MINUTE // 60}"
+        key = f"{prefix}:api:login:peer-exp:{_BASE_MINUTE // 60}"
         assert 0 < await client.ttl(key) <= 1
         await asyncio.sleep(1.2)
         assert await client.get(key) is None
@@ -245,7 +251,7 @@ async def test_real_redis_key_expiry_and_window_reset_without_waiting(
         clock[0] = float(_BASE_MINUTE + 60)
         after_reset = await limiter.check("login", "peer-window")
         assert after_reset.allowed and after_reset.remaining == 4
-        next_key = f"{prefix}:login:peer-window:{(_BASE_MINUTE // 60) + 1}"
+        next_key = f"{prefix}:api:login:peer-window:{(_BASE_MINUTE // 60) + 1}"
         assert await client.get(next_key) == "1"
     finally:
         await client.aclose()
@@ -280,7 +286,7 @@ async def test_real_redis_concurrent_checks_are_atomic_across_limiters(
         rejected = sum(1 for decision in decisions if not decision.allowed)
         assert allowed == limit
         assert rejected == total - limit
-        key = f"{prefix}:management:{bucket}:{_BASE_MINUTE // 60}"
+        key = f"{prefix}:{bucket}:api_management:{_BASE_MINUTE // 60}"
         assert int(await clients[0].get(key)) == total
         assert await clients[0].ttl(key) > 0
     finally:
@@ -340,7 +346,7 @@ def test_http_login_over_threshold_shared_between_two_apps(
     ]
     keys = _assert_keys_clean(redis_url, prefix, forbidden=forbidden)
     peer = peer_bucket_from_client(("198.51.100.10", 41000))
-    expected = f"{prefix}:login:{peer}:{_BASE_MINUTE // 60}"
+    expected = f"{prefix}:api:login:{peer}:{_BASE_MINUTE // 60}"
     assert expected in keys
     assert not any("198.51.100.10" in key for key in keys)
 
@@ -436,13 +442,16 @@ def _assert_management_keys(
         "secret-cookie-value",
         "owner@example.test",
         "203.0.113.50",
+        "203.0.113.51",
         "x-forwarded-for",
+        "x-real-ip",
         "authorization",
+        "cookie",
     ]
     keys = _assert_keys_clean(redis_url, prefix, forbidden=forbidden)
     bucket_a = management_bucket(org_a)
-    assert f"{prefix}:management:{bucket_a}:{_BASE_MINUTE // 60}" in keys
-    assert f"{prefix}:management:{management_bucket(org_b)}:{_BASE_MINUTE // 60}" in keys
+    assert f"{prefix}:{bucket_a}:api_management:{_BASE_MINUTE // 60}" in keys
+    assert f"{prefix}:{management_bucket(org_b)}:api_management:{_BASE_MINUTE // 60}" in keys
 
 
 def test_http_management_threshold_isolation_and_spoofed_headers(
@@ -539,14 +548,22 @@ def test_http_unreachable_and_timeout_redis_fail_closed(
 
 def test_cleanup_only_removes_owned_prefix_and_leaves_sentinel(redis_url: str) -> None:
     sentinel = f"ibex:test:sentinel:{uuid.uuid4().hex}"
+    # Siblings under ratelimit:* catch an over-broad namespace/management delete.
+    rate_limit_sentinel = f"ratelimit:api:test:{uuid.uuid4().hex}:sentinel"
+    management_sentinel = f"ratelimit:{uuid.uuid4()}:api_management:1"
     own_prefix = f"ratelimit:api:test:{uuid.uuid4().hex}"
     client = redis.Redis.from_url(redis_url, decode_responses=True)
     try:
         client.set(sentinel, "keep-me")
-        client.set(f"{own_prefix}:login:example:1", "1")
+        client.set(rate_limit_sentinel, "keep-me-too")
+        client.set(management_sentinel, "keep-me-three")
+        client.set(f"{own_prefix}:api:login:example:1", "1")
+        client.set(f"{own_prefix}:{uuid.uuid4()}:api_management:1", "1")
         _cleanup_prefix(redis_url, own_prefix)
         assert client.get(sentinel) == "keep-me"
+        assert client.get(rate_limit_sentinel) == "keep-me-too"
+        assert client.get(management_sentinel) == "keep-me-three"
         assert list(client.scan_iter(match=f"{own_prefix}:*")) == []
     finally:
-        client.delete(sentinel)
+        client.delete(sentinel, rate_limit_sentinel, management_sentinel)
         client.close()

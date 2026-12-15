@@ -50,7 +50,13 @@ See [ENVIRONMENT_VARIABLES.md](../../engineering/ENVIRONMENT_VARIABLES.md) for t
 
 - **Fixed window.** Login and management limits use a fixed 60-second calendar window backed by a Lua `INCR` plus
   `EXPIRE` on the first increment (90-second key TTL), mirroring `packages/ratelimit/window.go`. Keys are
-  `ratelimit:api:login:{peer_digest}:{window}` and `ratelimit:api:management:{org_uuid}:{window}`.
+  `ratelimit:api:login:{peer_digest}:{window}` (global pre-auth bucket) and
+  `ratelimit:{org_uuid}:api_management:{window}` (management).
+- **Key convention.** Tenant-bearing management keys keep the verified org UUID as the second segment under the
+  repository `ratelimit:` namespace, matching `packages/ratelimit`, `packages/mcp_runtime`
+  (`ratelimit:{org_id}:{scope}:{minute}`), and `rate_limit_publish.py` (`ratelimit:{org_id}:rpm:{minute}`); this scope
+  is `api_management` and no existing proxy/MCP key layout is migrated. The login key has no verified tenant before
+  authentication and is a documented pre-auth global bucket; it never stores tenant payload.
 - **Login.** Pure ASGI middleware checks `POST /v1/operator/session/login` before body parsing or PAT validation. A
   rejected request returns the canonical 429 `RATE_LIMITED` envelope with integer `Retry-After` and no `Set-Cookie`;
   the validator and issuance paths do not run. Malformed login requests are still charged by the middleware before
@@ -61,17 +67,22 @@ See [ENVIRONMENT_VARIABLES.md](../../engineering/ENVIRONMENT_VARIABLES.md) for t
   the shared envelope) before authentication or the limiter and is not charged; parseable or empty-body requests
   follow auth → limiter → route ordering. For ordinary bearer/operator routes, invalid credentials still return 401
   before the limiter and cookie-mutation CSRF failures still return 403 before route logic; `/me` validates its
-  credential before charging. `/me`, `/refresh`, and `/logout` enforce the verified or locally derived org bucket.
-- **Refresh/logout ordering.** `/refresh` locally verifies signed refresh claims, charges the org bucket, and then
-  delegates to AuthService rotation (outside development) or local HMAC issuance (development). A locally verifiable
-  token over quota can receive 429 before AuthService rejects or rotates it; a detected RS256 key-id mismatch fails
-  closed with 503 `SERVICE_DEGRADED` (`session verification key mismatch`) before rotation and sends no `Set-Cookie`.
-  Malformed, alg-mismatched, or otherwise unverifiable tokens fall through uncharged to the existing handler or
-  AuthService authority. `/logout` charges locally verified claims before non-dev AuthService revocation, so an
-  over-quota request can return 429 before AuthService revocation rejection; dev missing/invalid cookies still clear
-  cookies.
+  credential before charging. `/me`, `/refresh`, and `/logout` enforce the verified org bucket.
+- **Refresh/logout ordering.** Every `/refresh` request must pass local refresh-token verification (signature, header,
+  key id, issuer, audience, kind, and temporal claims) before the org bucket is charged and before AuthService
+  rotation or any cookie mutation. A locally verified token over quota gets 429 without rotation or `Set-Cookie`; if
+  admitted, the handler delegates to AuthService rotation (outside development) or local HMAC issuance (development),
+  leaving AuthService authoritative for revocation, family/one-use state, and the actual rotation. Malformed,
+  unsupported-alg, bad-signature, wrong-issuer/audience, expired, or wrong-kind refresh cookies fail closed with
+  `401 INVALID_TOKEN` before the limiter or AuthService and are not charged, so same-kid key-set drift cannot bypass
+  admission. A detected RS256 key-id mismatch fails closed with 503 `SERVICE_DEGRADED` (`session verification key
+  mismatch`) before rotation, and missing verification material uses the existing 503 configuration semantics.
+  `/logout` charges locally verified claims before non-dev AuthService revocation, so an over-quota request can return
+  429 before AuthService revocation rejection; dev missing/invalid cookies still clear cookies.
 - **Shared peer caveat.** The login peer bucket is derived from the ASGI client host only (source port, `X-Forwarded-For`,
-  `Forwarded`, and `X-Real-IP` are ignored) and hashed with SHA-256. The API launch commands pass
+  `Forwarded`, and `X-Real-IP` are ignored) and pseudonymized with an unkeyed, truncated SHA-256. Because host addresses
+  are a small predictable space, this is pseudonymization (keeps raw addresses out of keys/logs), not non-reversible
+  secrecy against someone who can read the Redis keyspace. The API launch commands pass
   `--no-proxy-headers` so uvicorn's default loopback proxy-header handling cannot rewrite `scope["client"]` from
   caller-supplied forwarding headers. A small middleware adopts `X-Forwarded-Proto` only when the immediate transport
   peer is loopback and the value is exactly `http` or `https`; it sets URL scheme for slash redirects only and never
@@ -97,6 +108,11 @@ services/api/.venv/bin/pytest -q services/api/tests
 services/api/.venv/bin/python services/api/scripts/route_inventory.py --check
 services/api/.venv/bin/python services/api/scripts/check_contract_registry.py
 bash .github/scripts/check-openapi-snapshot.sh
+
+# real-Redis rate-limit integration (CI sets IBEX_API_TEST_REDIS_URL; a configured
+# but unreachable store fails the suite, and the suite refuses to skip when CI is set)
+IBEX_API_TEST_REDIS_URL=redis://127.0.0.1:6379/0 \
+  services/api/.venv/bin/pytest -q -m integration services/api/tests/integration/test_rate_limit_redis.py
 ```
 
 ## Readiness boundary

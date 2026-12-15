@@ -424,23 +424,9 @@ def _maybe_mint_csrf(response: Response, settings: Settings) -> str:
 
 
 def _refresh_via_hmac(
-    *, response: Response, settings: Settings, refresh_token: str
+    *, response: Response, settings: Settings, claims: SessionClaims
 ) -> dict[str, object]:
     secret = _require_hmac(settings)
-    try:
-        claims = verify_token_opts(
-            refresh_token,
-            TokenVerifyOpts(
-                secret=secret,
-                issuer=settings.jwt_issuer,
-                audience=settings.jwt_audience,
-                expect_kind=SESSION_KIND_REFRESH,
-                public_keys_pem=settings.jwt_public_keys_pem,
-                key_id=settings.jwt_key_id,
-            ),
-        )
-    except SessionStubError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=str(exc)) from exc
     access = _mint_access(
         _SessionPrincipal(
             secret=secret,
@@ -496,26 +482,64 @@ def _verified_cookie_org(
     return claims.org_id
 
 
-def _refresh_rate_limit_org(raw: str, settings: Settings) -> UUID | None:
-    """Best-effort local org derivation for rate limiting only.
+def _require_refresh_verify_material(alg: str, settings: Settings) -> None:
+    if alg == _ALG_RS256:
+        if not settings.jwt_public_keys_pem:
+            raise ApiError(code=SERVICE_DEGRADED, message="session public keys not configured")
+        return
+    if alg == "HS256" and settings.environment == "development":
+        _require_hmac(settings)
+        return
+    raise ApiError(code=INVALID_TOKEN, message="invalid refresh token")
 
-    A malformed/unverifiable refresh cookie must not be rejected here: the
-    existing environment-specific handler/AuthService path remains the
-    authority. A detected RS256 key-id mismatch is configuration drift and
-    fails closed instead of falling through to rotation.
+
+def _refresh_verify_opts(settings: Settings) -> TokenVerifyOpts:
+    return TokenVerifyOpts(
+        secret=(
+            secret_or_none(settings.jwt_hmac_secret)
+            if settings.environment == "development"
+            else None
+        ),
+        issuer=settings.jwt_issuer,
+        audience=settings.jwt_audience,
+        expect_kind=SESSION_KIND_REFRESH,
+        public_keys_pem=settings.jwt_public_keys_pem,
+        key_id=settings.jwt_key_id,
+    )
+
+
+def _refresh_verify_error(exc: SessionStubError) -> ApiError:
+    detail = str(exc)
+    if detail == "key id mismatch":
+        return ApiError(code=SERVICE_DEGRADED, message="session verification key mismatch")
+    if detail in {"no public keys", "bad public key"}:
+        return ApiError(code=SERVICE_DEGRADED, message="session public keys not configured")
+    return ApiError(code=INVALID_TOKEN, message="invalid refresh token")
+
+
+def _verified_refresh_claims(raw: str, settings: Settings) -> SessionClaims:
+    try:
+        return verify_token_opts(raw, _refresh_verify_opts(settings))
+    except SessionStubError as exc:
+        raise _refresh_verify_error(exc) from exc
+    except ValueError as exc:
+        raise ApiError(code=INVALID_TOKEN, message="invalid refresh token") from exc
+
+
+def _locally_verified_refresh(raw: str, settings: Settings) -> tuple[str, SessionClaims]:
+    """Require local refresh verification before admission or rotation.
+
+    Every successful refresh must prove a locally verified organization so the
+    management bucket is charged before AuthService rotation or any cookie
+    mutation. AuthService remains authoritative for revocation, family/one-use
+    state, and the actual rotation.
     """
     try:
-        return _verified_cookie_org(
-            raw,
-            settings,
-            SESSION_KIND_REFRESH,
-            allow_hmac=settings.environment == "development",
-        )
-    except _SessionKeyMismatch as exc:
-        raise ApiError(
-            code=SERVICE_DEGRADED,
-            message="session verification key mismatch",
-        ) from exc
+        alg = peek_token_alg(raw)
+    except (SessionStubError, ValueError) as exc:
+        raise ApiError(code=INVALID_TOKEN, message="invalid refresh token") from exc
+    _require_refresh_verify_material(alg, settings)
+    return alg, _verified_refresh_claims(raw, settings)
 
 
 def _dev_logout_org(request: Request, settings: Settings) -> UUID | None:
@@ -543,18 +567,13 @@ async def refresh_session(
 ) -> dict[str, object]:
     settings = gate.settings
     raw = gate.refresh_token
-    rate_limit_org = _refresh_rate_limit_org(raw, settings)
-    if rate_limit_org is not None:
-        await enforce_management_rate_limit(request, rate_limit_org)
+    alg, claims = _locally_verified_refresh(raw, settings)
+    await enforce_management_rate_limit(request, claims.org_id)
     if settings.environment != "development":
         return await _refresh_via_auth(response=response, settings=settings, refresh_token=raw)
-    try:
-        alg = peek_token_alg(raw)
-    except SessionStubError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=str(exc)) from exc
     if _auth_owned_refresh(alg, settings):
         return await _refresh_via_auth(response=response, settings=settings, refresh_token=raw)
-    return _refresh_via_hmac(response=response, settings=settings, refresh_token=raw)
+    return _refresh_via_hmac(response=response, settings=settings, claims=claims)
 
 
 async def _logout_rate_limit_guard(
@@ -683,7 +702,7 @@ def _logout_claims(raw: str | None, *, settings: Settings, kind: str) -> Session
                 key_id=settings.jwt_key_id,
             ),
         )
-    except SessionStubError:
+    except (SessionStubError, ValueError):
         return None
 
 
@@ -763,7 +782,7 @@ async def _me_cookie(
                 key_id=settings.jwt_key_id,
             ),
         )
-    except SessionStubError as exc:
+    except (SessionStubError, ValueError) as exc:
         raise ApiError(code=INVALID_TOKEN, message=str(exc)) from exc
     org = _session_org_uuid(claims.org_id)
     await enforce_management_rate_limit(request, org)

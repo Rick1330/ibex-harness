@@ -190,25 +190,33 @@ def rsa_keypair() -> tuple[rsa.RSAPrivateKey, str]:
     return key, pub_pem
 
 
-def rsa_signed_token(
-    key: rsa.RSAPrivateKey, *, org: UUID, kind: str, kid: str = "v1"
-) -> str:
+@dataclass(frozen=True, slots=True)
+class RsaTokenSpec:
+    org: UUID
+    kind: str
+    kid: str = "v1"
+    issuer: str = "ibex-harness"
+    audience: str = "ibex-dashboard"
+    expires_in: int = 300
+
+
+def rsa_signed_token(key: rsa.RSAPrivateKey, spec: RsaTokenSpec) -> str:
     def b64(data: bytes) -> str:
         return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
     now = int(time.time())
-    header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": kid}).encode())
+    header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": spec.kid}).encode())
     payload = b64(
         json.dumps(
             {
-                "iss": "ibex-harness",
-                "aud": "ibex-dashboard",
+                "iss": spec.issuer,
+                "aud": spec.audience,
                 "sub": "user-1",
-                "org_id": str(org),
+                "org_id": str(spec.org),
                 "permissions": OPERATOR_METADATA_READ,
-                "session_kind": kind,
+                "session_kind": spec.kind,
                 "iat": now - 1,
-                "exp": now + 300,
+                "exp": now + spec.expires_in,
                 "jti": "jti-test",
                 "sid": "sid-test",
                 "fid": "fid-test",
