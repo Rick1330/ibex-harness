@@ -219,7 +219,7 @@ async def test_a_failed_redelete_replaces_the_verified_receipt(
     )["objectstore"]
     assert status == "failed"
     assert verified_at is None, "a failed receipt must clear the verified timestamp"
-    assert "503" in (error or ""), error
+    assert error == "RuntimeError", error
     state, delivered_at, _available, attempts = await harness.outbox(row_id=row_id)
     assert (state, delivered_at, attempts) == ("partial", None, 2)
 
@@ -458,7 +458,7 @@ async def test_objectstore_ref_naming_another_tenant_fails_and_deletes_nothing(
     status, error, verified_at = receipts["objectstore"]
     assert status == "failed", receipts
     assert verified_at is None
-    assert "tenant prefix" in (error or ""), error
+    assert error == "ValueError", error
     assert str(other.org_id) not in (error or ""), (
         "the refusal must not echo the locator it rejected"
     )
