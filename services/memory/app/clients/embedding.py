@@ -233,13 +233,9 @@ def _require_nonempty_str(value: object, *, field: str) -> str:
 
 def _require_dimensions(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise EmbeddingInvalidResponseError(
-            f"embedder dimensions must be {_EXPECTED_DIM}, got {value!r}"
-        )
+        raise EmbeddingInvalidResponseError(f"embedder dimensions must be {_EXPECTED_DIM}")
     if value != _EXPECTED_DIM:
-        raise EmbeddingInvalidResponseError(
-            f"embedder dimensions must be {_EXPECTED_DIM}, got {value!r}"
-        )
+        raise EmbeddingInvalidResponseError(f"embedder dimensions must be {_EXPECTED_DIM}")
     return value
 
 
@@ -309,7 +305,7 @@ def _raise_http_error(resp: httpx.Response) -> NoReturn:
         )
     retry_after = resp.headers.get("Retry-After")
     raise EmbeddingUnavailableError(
-        _unavailable_message(status, retry_after or "unknown"),
+        _unavailable_message(status),
         retryable=status in _RETRYABLE_STATUS,
         retry_after_seconds=_retry_after_for_status(status, retry_after),
     )
@@ -321,9 +317,9 @@ def _retry_after_for_status(status: int, retry_after: str | None) -> float | Non
     return retry_after_seconds(retry_after)
 
 
-def _unavailable_message(status: int, retry_after: str) -> str:
+def _unavailable_message(status: int) -> str:
     if status == 429:
-        return f"embedder rate limited (429); Retry-After={retry_after!r}"
+        return "embedder rate limited (429)"
     if status in (502, 503):
         return f"embedder gateway/service unavailable ({status})"
     return f"embedder unexpected status {status}"

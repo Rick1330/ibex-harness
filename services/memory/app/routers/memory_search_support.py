@@ -46,7 +46,7 @@ def http_error_for_search(exc: BaseException) -> HTTPException:
     if isinstance(exc, ValueError):
         return HTTPException(
             status_code=400,
-            detail={"code": "VALIDATION_ERROR", "message": str(exc)},
+            detail={"code": "VALIDATION_ERROR", "message": "Invalid request"},
         )
     if isinstance(exc, SQLAlchemyError):
         return HTTPException(

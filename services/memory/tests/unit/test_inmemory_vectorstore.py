@@ -285,6 +285,45 @@ def test_search_request_rejects_invalid_bounds_and_options(
         request.validate()
 
 
+@pytest.mark.parametrize(
+    ("overrides", "exc_type", "expected_diagnostic"),
+    [
+        pytest.param(
+            {"mode": "S14-SENTINEL-MODE"},
+            TypeError,
+            "mode must be a SearchMode",
+            id="mode-sentinel",
+        ),
+        pytest.param(
+            {"iterative_scan": "S14-SENTINEL-ITERATIVE-SCAN"},
+            ValueError,
+            "iterative_scan must be one of",
+            id="iterative-scan-sentinel",
+        ),
+    ],
+)
+def test_search_request_invalid_option_omits_raw_supplied_value(
+    overrides: dict[str, object],
+    exc_type: type[Exception],
+    expected_diagnostic: str,
+) -> None:
+    sentinel = next(value for value in overrides.values() if isinstance(value, str))
+    assert isinstance(sentinel, str)
+    request_args: dict[str, object] = {
+        "org_id": uuid4(),
+        "agent_id": uuid4(),
+        "query_embedding": _UNIT,
+        "limit": 5,
+    }
+    request_args.update(overrides)
+    request = SearchRequest(**request_args)  # type: ignore[arg-type]
+    with pytest.raises(exc_type) as excinfo:
+        request.validate()
+    message = str(excinfo.value)
+    assert expected_diagnostic in message
+    assert sentinel not in message
+
+
 @pytest.mark.asyncio
 async def test_inmemory_upsert_requires_registered_lifecycle_snapshot() -> None:
     store = InMemoryVectorStore()
