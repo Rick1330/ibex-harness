@@ -17,6 +17,14 @@ current implementation is mixed rather than a skeleton:
 Queue names and beat registration do not imply that every task is production-ready; use the
 capability table and the tests/source links above when enabling a task.
 
+Handled per-memory erasure store failures retain a bounded exception type in receipt
+errors (timeout and deadline branches keep their fixed sentinels). The store-stage and
+object-store proof-check warnings retain IDs and the exception type, without exception
+messages, traceback chains, or notes. Failure, retry, permanent-error, and
+proof-invalidation decisions are unchanged. This bounded boundary does not close the
+broader S14/C3c requirement or certify all worker diagnostics, and it does not rewrite
+existing receipts. Regression coverage: `tests/unit/test_lifecycle_erasure_diagnostics.py`.
+
 ## Redis layout (shared instance)
 
 | Logical role | DB index | Env knob |

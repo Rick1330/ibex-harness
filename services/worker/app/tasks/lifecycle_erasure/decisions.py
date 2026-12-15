@@ -174,8 +174,8 @@ def _backoff_seconds(attempts: int, rng: Any = random.random) -> int:
 
 
 def _error_reason(exc: BaseException) -> str:
-    """Short, content-free reason: a locator is an address, never memory text."""
-    return f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_CHARS]
+    """Bounded exception type only; never format content, chains, or notes."""
+    return type(exc).__name__[:_ERROR_MAX_CHARS]
 
 
 def _session_event_id(locator: str) -> int:
@@ -183,8 +183,9 @@ def _session_event_id(locator: str) -> int:
 
     ``locator`` is caller-written text (``ibex_app`` holds INSERT on
     ``memory_artifact_refs``), so ``int(locator)`` would put the raw value into a
-    ``ValueError`` message, and that message is written to the receipt's ``error``
-    column and to the log. The failure is fixed text for the same reason.
+    ``ValueError`` message. The failure is fixed text for the same reason; the
+    receipt and log now retain only the bounded exception type, so that message
+    is defense-in-depth rather than the only guard.
     """
     if not (locator.isascii() and locator.isdigit()):
         raise PermanentErasureFailure("session_event locator is not a row id")
