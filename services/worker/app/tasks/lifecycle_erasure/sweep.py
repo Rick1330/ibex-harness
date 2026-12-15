@@ -384,7 +384,8 @@ async def _object_returned(erasure: _Erasure, target: _StoreTarget) -> bool | No
         return False
     try:
         return await _object_reappeared(erasure, target.locators)
-    except Exception as exc:  # noqa: BLE001 — retain unanswered proof without sensitive traceback
+    # Retain an unanswered proof without logging a sensitive traceback.
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
             "memory erasure object-store proof re-check failed org_id=%s "
             "memory_id=%s revision=%s error_type=%s",
@@ -425,7 +426,8 @@ async def _stage_store(
             error="store_timeout",
             invalidates_proof=invalidated,
         )
-    except Exception as exc:  # noqa: BLE001 — persist any store failure, no traceback
+    # Persist any store failure as a bounded type without a sensitive traceback.
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
             "memory erasure store failed store=%s org_id=%s memory_id=%s revision=%s "
             "error_type=%s",
@@ -563,7 +565,8 @@ async def _recheck_outcome(
         return outcome
     try:
         reappeared = await _object_reappeared(erasure, staged_locators)
-    except Exception as exc:  # noqa: BLE001 — fail proof closed without sensitive traceback
+    # Fail the proof closed without logging a sensitive traceback.
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
             "memory erasure object-store re-check failed org_id=%s memory_id=%s revision=%s "
             "error_type=%s",
