@@ -591,3 +591,79 @@ async def test_search_model_fence_matches_the_sql_store_contract() -> None:
     assert await ids(None) == {mem_old, mem_new}
     assert await ids("bge-m3") == {mem_new}
     assert await ids("absent-generation") == set()
+
+
+async def _seeded_store() -> tuple[InMemoryVectorStore, UUID, UUID, UUID]:
+    store = InMemoryVectorStore()
+    org, agent, mem = uuid4(), uuid4(), uuid4()
+    store.bind_agent(mem, agent, lifecycle_revision=1)
+    await store.upsert(
+        UpsertRequest(
+            memory_id=mem,
+            org_id=org,
+            embedding=_UNIT,
+            embedding_model="bge-m3",
+            expected_revision=1,
+        )
+    )
+    return store, org, agent, mem
+
+
+async def _assert_delete_rejected(
+    store: InMemoryVectorStore, *, org: UUID, mem: UUID
+) -> None:
+    with pytest.raises(LookupError):
+        await store.delete(memory_id=mem, org_id=org, expected_revision=1)
+    assert mem in store._rows
+
+
+@pytest.mark.asyncio
+async def test_inmemory_repeat_upsert_same_org_succeeds() -> None:
+    store, org, agent, mem = await _seeded_store()
+    await store.upsert(
+        UpsertRequest(
+            memory_id=mem,
+            org_id=org,
+            embedding=[0.5] + [0.0] * 1023,
+            embedding_model="bge-m3-next",
+            expected_revision=1,
+        )
+    )
+    hits = await store.search(
+        SearchRequest(
+            org_id=org, agent_id=agent, query_embedding=_UNIT, limit=5, min_similarity=0.0
+        )
+    )
+    assert [hit.memory_id for hit in hits] == [mem]
+    assert store._rows[mem].embedding_model == "bge-m3-next"
+
+
+@pytest.mark.asyncio
+async def test_inmemory_delete_unknown_memory_fails_closed() -> None:
+    store = InMemoryVectorStore()
+    mem, org = uuid4(), uuid4()
+    with pytest.raises(LookupError):
+        await store.delete(memory_id=mem, org_id=org, expected_revision=1)
+    assert store._rows == {}
+
+
+@pytest.mark.asyncio
+async def test_inmemory_delete_rejects_inconsistent_lifecycle_revision() -> None:
+    store, org, _, mem = await _seeded_store()
+    store._lifecycle[mem] = ("active", None, None, None, 2, False, None)
+    await _assert_delete_rejected(store, org=org, mem=mem)
+
+
+@pytest.mark.asyncio
+async def test_inmemory_delete_rejects_deleted_at_without_tombstone() -> None:
+    store, org, _, mem = await _seeded_store()
+    store.set_lifecycle(
+        mem,
+        LifecycleState(
+            status="active",
+            deleted_at=datetime.now(tz=UTC),
+            lifecycle_revision=1,
+            tombstoned=False,
+        ),
+    )
+    await _assert_delete_rejected(store, org=org, mem=mem)
