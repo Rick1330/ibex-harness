@@ -52,7 +52,7 @@ async def _require_unreachable_clickhouse_is_failed(
     clickhouse = receipts["clickhouse"]
     assert clickhouse[0] == "failed", clickhouse
     assert clickhouse[2] is None, "a failed receipt must not carry a verified timestamp"
-    assert "clickhouse" in (clickhouse[1] or "").lower(), clickhouse
+    assert clickhouse[1] == "RuntimeError", clickhouse
     assert receipts["objectstore"][0] == "verified"
     assert receipts["session_event"][0] == "verified"
 
