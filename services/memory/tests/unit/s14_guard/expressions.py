@@ -144,7 +144,7 @@ def _binding_entries(
         if kind == "parameter":
             out.add(name)
             continue
-        simple = kind in {"assign", "ann"} and rhs is not None
+        simple = kind in {"assign", "ann", "unpack_assign"} and rhs is not None
         if not simple or name in state.nonlocal_mutated:
             out.add(f"{name}({kind})")
             continue

@@ -6,6 +6,7 @@ import ast
 
 from .ast_utils import (
     getattr_call_attr,
+    has_starred_element,
     is_import_builtins_call,
     is_vars_call,
     mutation_attr,
@@ -454,7 +455,18 @@ class _TargetValueChecker:
     def _can_pair(self, target: ast.Tuple | ast.List, value: ast.AST) -> bool:
         if not isinstance(value, (ast.Tuple, ast.List)):
             return False
+        if has_starred_element(target) or has_starred_element(value):
+            return False
         return len(target.elts) == len(value.elts)
+
+    def check_iterable(self, target: ast.AST, iterable: ast.AST) -> None:
+        if isinstance(iterable, (ast.List, ast.Tuple)) and not has_starred_element(
+            iterable
+        ):
+            for element in iterable.elts:
+                self.check(target, element)
+            return
+        _check_mutation_value(self.state, self.scope, self.node, iterable)
 
     def _check_sequence(
         self, target: ast.Tuple | ast.List, value: ast.AST
@@ -484,6 +496,24 @@ class _TargetValueChecker:
         return True
 
 
+def _dedupe_violations(state: ScanState, start: int) -> None:
+    added = state.violations[start:]
+    del state.violations[start:]
+    seen: set[tuple] = set()
+    for violation in added:
+        key = (
+            violation.file,
+            violation.line,
+            violation.kind,
+            violation.function,
+            violation.message_expr,
+            violation.unresolved,
+        )
+        if key not in seen:
+            seen.add(key)
+            state.violations.append(violation)
+
+
 def check_mutation_assignment(
     state: ScanState,
     scope: Scope,
@@ -494,24 +524,10 @@ def check_mutation_assignment(
         return
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
     checker = _TargetValueChecker(state, scope, node)
+    start = len(state.violations)
     for target in targets:
-        if checker.check(target, value):
-            return
-
-
-def _check_iter_values(
-    state: ScanState,
-    scope: Scope,
-    node: ast.AST,
-    iterable: ast.AST,
-) -> None:
-    if isinstance(iterable, (ast.List, ast.Tuple)) and not any(
-        isinstance(element, ast.Starred) for element in iterable.elts
-    ):
-        for element in iterable.elts:
-            _check_mutation_value(state, scope, node, element)
-        return
-    _check_mutation_value(state, scope, node, iterable)
+        checker.check(target, value)
+    _dedupe_violations(state, start)
 
 
 def check_mutation_for(
@@ -521,7 +537,8 @@ def check_mutation_for(
 ) -> None:
     if not _target_contains_sensitive(state, scope, node.target):
         return
-    _check_iter_values(state, scope, node, node.iter)
+    checker = _TargetValueChecker(state, scope, node)
+    checker.check_iterable(node.target, node.iter)
 
 
 def check_mutation_with(
@@ -541,7 +558,8 @@ def check_mutation_comprehension(
 ) -> None:
     if not _target_contains_sensitive(state, scope, node.target):
         return
-    _check_iter_values(state, scope, node.target, node.iter)
+    checker = _TargetValueChecker(state, scope, node)
+    checker.check_iterable(node.target, node.iter)
 
 
 _SETATTR_TARGET_ATTRS = EXCEPTION_ATTRS | {"message"}

@@ -32,7 +32,7 @@ from .resolver import (
     module_has_name,
     symbol,
 )
-from .scopes import Bindings, parents_map, visible_frames
+from .scopes import Bindings, Frame, merge_frames, parents_map, visible_frames
 
 _BUILTIN_BASE_NAMES = BUILTIN_EXCEPTIONS | {
     "Exception",
@@ -456,19 +456,34 @@ class _OwnInitContractBuilder:
         detail = f"{arg.id}: non-message parameter"
         self._report(site, unparse(arg), (detail,))
 
+    def _class_prefix_bindings(self) -> Bindings:
+        own_init = self.own_init
+        prefix: list[ast.stmt] = []
+        for statement in self.cls.body:
+            if statement is own_init:
+                break
+            prefix.append(statement)
+        if not prefix:
+            return {}
+        synthetic = ast.Module(body=prefix, type_ignores=[])
+        raw = bindings_map(synthetic)
+        return {name: list(entries) for name, entries in raw.items()}
+
     def _default_bindings(self) -> Bindings:
         parents = parents_map(self.module.tree)
         cache: dict[ast.AST, Bindings] = {}
         frames = visible_frames(self.module, self.cls, parents, cache)
-        merged: Bindings = {}
-        for boundary, bindings in reversed(frames):
-            merged.update(bindings)
-            if isinstance(
-                boundary, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-            ):
-                for param in function_params(boundary):
-                    merged[param] = [(None, "parameter")]
-        return merged
+        selected: list[Frame] = []
+        for boundary, bindings in frames:
+            if boundary is None:
+                continue
+            if boundary is self.cls:
+                selected.append(
+                    (boundary, self._class_prefix_bindings())
+                )
+            else:
+                selected.append((boundary, bindings))
+        return merge_frames(selected, include_parameters=True)
 
     def _check_message_default(self, name: str) -> None:
         default = self.defaults.get(name)
