@@ -30,11 +30,14 @@ from app.deps import (
 )
 from app.erased_response import ERASED_MARKER_BODY
 from app.exceptions import (
+    ConflictError,
     DuplicateMemoryError,
     EmbeddingServiceError,
+    LegalHoldActiveError,
     MemoryNotFoundError,
     MemoryOrganizationUnavailableError,
     StaleLifecycleError,
+    StaleMemoryRevisionError,
     ValidationError,
 )
 from app.main import create_app
@@ -650,6 +653,82 @@ def test_forget_requires_agent_scoped_token(client) -> None:
     assert response.json()["detail"]["code"] == "AGENT_SCOPE_REQUIRED"
 
 
+@pytest.mark.parametrize(
+    ("error", "code", "message"),
+    [
+        (
+            StaleLifecycleError("session revision supplied without session_id"),
+            "STALE_LIFECYCLE_REVISION",
+            "session revision supplied without session_id",
+        ),
+        (
+            StaleLifecycleError("expected session lifecycle revision is required"),
+            "STALE_LIFECYCLE_REVISION",
+            "expected session lifecycle revision is required",
+        ),
+        (
+            StaleLifecycleError("source session lifecycle revision is stale or ineligible"),
+            "STALE_LIFECYCLE_REVISION",
+            "source session lifecycle revision is stale or ineligible",
+        ),
+        (
+            StaleLifecycleError("expected memory lifecycle revision must be positive"),
+            "STALE_LIFECYCLE_REVISION",
+            "expected memory lifecycle revision must be positive",
+        ),
+        (
+            StaleLifecycleError("memory lifecycle revision is stale"),
+            "STALE_LIFECYCLE_REVISION",
+            "memory lifecycle revision is stale",
+        ),
+        (
+            StaleLifecycleError("memory lifecycle revision changed during forget"),
+            "STALE_LIFECYCLE_REVISION",
+            "memory lifecycle revision changed during forget",
+        ),
+        (
+            StaleMemoryRevisionError(
+                "Supersession target is missing, tombstoned, or no longer at the expected lifecycle revision"
+            ),
+            "STALE_MEMORY_REVISION",
+            "Supersession target is missing, tombstoned, or no longer at the expected lifecycle revision",
+        ),
+        (
+            StaleMemoryRevisionError(
+                "Memory is missing, tombstoned, or no longer at the expected lifecycle revision"
+            ),
+            "STALE_MEMORY_REVISION",
+            "Memory is missing, tombstoned, or no longer at the expected lifecycle revision",
+        ),
+        (
+            StaleMemoryRevisionError(
+                "Missing observed lifecycle revision for a supersession target"
+            ),
+            "STALE_MEMORY_REVISION",
+            "Missing observed lifecycle revision for a supersession target",
+        ),
+        (
+            StaleLifecycleError("raw sentinel"),
+            "STALE_LIFECYCLE_REVISION",
+            "Lifecycle revision is stale",
+        ),
+        (
+            StaleMemoryRevisionError("raw sentinel"),
+            "STALE_MEMORY_REVISION",
+            "Lifecycle revision is stale",
+        ),
+    ],
+)
+def test_forget_stale_messages_preserve_closed_diagnostics(
+    error: BaseException, code: str, message: str
+) -> None:
+    from app.routers.memory_forget_support import _forget_conflict_error
+
+    mapped = _forget_conflict_error(error)
+    assert mapped.detail == {"code": code, "message": message}
+    assert "raw sentinel" not in str(mapped.detail)
+
+
 def test_forget_requires_memory_write_permission(client) -> None:
     http, _mock_orch = client
     # A read-only token may read memories, but forgetting is a mutation.
@@ -699,16 +778,49 @@ def test_forget_succeeds_with_write_permission(client, monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("side_effect", "expected"),
     [
-        (MemoryNotFoundError(), (404, "NOT_FOUND")),
-        (StaleLifecycleError("stale"), (409, "STALE_LIFECYCLE_REVISION")),
-        (MemoryOrganizationUnavailableError(), (409, "ORG_UNAVAILABLE")),
-        (SQLAlchemyError("down"), (503, "DATABASE_UNAVAILABLE")),
+        (MemoryNotFoundError(), (404, "NOT_FOUND", "Memory not found")),
+        (
+            StaleLifecycleError("raw sentinel"),
+            (409, "STALE_LIFECYCLE_REVISION", "Lifecycle revision is stale"),
+        ),
+        (
+            StaleMemoryRevisionError("raw sentinel"),
+            (409, "STALE_MEMORY_REVISION", "Lifecycle revision is stale"),
+        ),
+        (
+            MemoryOrganizationUnavailableError(),
+            (409, "ORG_UNAVAILABLE", "Organization no longer accepts memory writes"),
+        ),
+        (
+            LegalHoldActiveError(),
+            (409, "LEGAL_HOLD_ACTIVE", "A legal hold is active for this organization"),
+        ),
+        (
+            DuplicateMemoryError(uuid4()),
+            (409, "DUPLICATE_CONTENT", "Memory with identical content exists"),
+        ),
+        (ConflictError("raw sentinel"), (409, "CONFLICT", "Memory conflict")),
+        (
+            SQLAlchemyError("raw sentinel"),
+            (503, "DATABASE_UNAVAILABLE", "Database unavailable"),
+        ),
     ],
-    ids=["not_found", "stale_lifecycle", "org_unavailable", "database_unavailable"],
+    ids=[
+        "not_found",
+        "stale_lifecycle",
+        "stale_memory_revision",
+        "org_unavailable",
+        "legal_hold",
+        "duplicate",
+        "conflict",
+        "database_unavailable",
+    ],
 )
-def test_forget_maps_domain_errors(client, monkeypatch, side_effect, expected) -> None:
+def test_forget_maps_domain_errors(
+    client, monkeypatch, side_effect, expected
+) -> None:
     http, _mock_orch = client
-    expected_status, expected_code = expected
+    expected_status, expected_code, expected_message = expected
 
     async def _forget(_session, _request, *, cache_scope=None):
         raise side_effect
@@ -723,4 +835,8 @@ def test_forget_maps_domain_errors(client, monkeypatch, side_effect, expected) -
             json={"expected_revision": 1},
         )
     assert response.status_code == expected_status
-    assert response.json()["detail"]["code"] == expected_code
+    assert response.json()["detail"] == {
+        "code": expected_code,
+        "message": expected_message,
+    }
+    assert "raw sentinel" not in response.text

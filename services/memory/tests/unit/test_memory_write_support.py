@@ -26,7 +26,13 @@ from ibex_idempotency import (
 from app.auth.client import ValidateResult
 from app.clients.embedding import EmbeddingClient, EmbeddingClientConfig
 from app.erased_response import ERASED_MARKER_BODY, is_erased_marker
-from app.exceptions import DuplicateMemoryError, StaleLifecycleError, ValidationError
+from app.exceptions import (
+    DuplicateMemoryError,
+    MemoryOrganizationUnavailableError,
+    StaleLifecycleError,
+    StaleMemoryRevisionError,
+    ValidationError,
+)
 from app.pipeline import EmbedStage, WritePipeline
 from app.routers.memory_write_authz import ensure_write_agent_authorized
 from app.routers.memory_write_errors import (
@@ -302,6 +308,58 @@ def test_http_error_for_write_maps_stale_lifecycle() -> None:
     exc = http_error_for_write(StaleLifecycleError("stale"))
     assert exc.status_code == 409
     assert exc.detail["code"] == "STALE_LIFECYCLE_REVISION"
+    assert exc.detail["message"] == "Lifecycle revision is stale"
+
+
+def test_http_error_for_write_maps_stale_memory_revision() -> None:
+    exc = http_error_for_write(StaleMemoryRevisionError("stale"))
+    assert exc.status_code == 409
+    assert exc.detail["code"] == "STALE_MEMORY_REVISION"
+    assert exc.detail["message"] == "Lifecycle revision is stale"
+
+
+def test_http_error_for_write_maps_org_unavailable() -> None:
+    exc = http_error_for_write(MemoryOrganizationUnavailableError())
+    assert exc.status_code == 409
+    assert exc.detail["code"] == "ORG_UNAVAILABLE"
+    assert exc.detail["message"] == "Organization no longer accepts memory writes"
+
+
+def test_http_error_for_write_duplicate_id_is_runtime_checked() -> None:
+    memory_id = uuid4()
+    mapped = http_error_for_write(DuplicateMemoryError(memory_id))
+    assert mapped.detail["existing_memory_id"] == str(memory_id)
+    sentinel = "S14-SENTINEL-DUPLICATE-ID"
+    mapped_bad = http_error_for_write(DuplicateMemoryError(sentinel))
+    assert mapped_bad.detail["existing_memory_id"] == "unknown"
+    assert sentinel not in str(mapped_bad.detail)
+
+
+@pytest.mark.parametrize(
+    ("field_code", "expected_message"),
+    [
+        ("content_empty", "Content must not be empty"),
+        ("content_too_long", "Content exceeds maximum length"),
+        ("agent_id_required", "agent_id is required"),
+        ("embedding_required", "Embedding is required"),
+        ("invalid_label", "Invalid label"),
+        ("confidence_out_of_range", "Confidence must be between 0.0 and 1.0"),
+        ("labels_required", "At least one label is required"),
+        ("too_many_labels", "At most 5 labels allowed"),
+        ("duplicate_label", "Duplicate label in request"),
+        (None, "Invalid memory request"),
+        ("unexpected_code", "Invalid memory request"),
+    ],
+)
+def test_http_error_for_write_maps_validation_messages(
+    field_code: str | None, expected_message: str
+) -> None:
+    sentinel = "S14-SENTINEL-VALIDATION-TEXT"
+    exc = http_error_for_write(ValidationError(sentinel, field_code=field_code))
+    assert exc.status_code == 400
+    assert exc.detail["code"] == "VALIDATION_ERROR"
+    assert exc.detail["message"] == expected_message
+    assert sentinel not in str(exc.detail)
 
 
 def test_parse_idempotency_key_rejects_too_long() -> None:

@@ -62,6 +62,49 @@ def test_http_error_for_search_embedding() -> None:
     assert exc.detail["code"] == "EMBEDDING_FAILED"
 
 
+@pytest.mark.parametrize(
+    ("reason", "status_code", "expected"),
+    [
+        ("validation_error", 400, "embedder validation error (400)"),
+        ("auth_rejected", 401, "embedder auth rejected (401)"),
+        ("rate_limited", 429, "embedder rate limited (429)"),
+        (
+            "gateway_unavailable",
+            503,
+            "embedder gateway/service unavailable (503)",
+        ),
+        ("unexpected_status", 418, "embedder unexpected status 418"),
+        ("timeout", None, "embedder /v1/embed timed out"),
+        ("connection_error", None, "embedder /v1/embed connection error"),
+        ("other", None, "Embedding service unavailable"),
+    ],
+)
+def test_http_error_for_search_preserves_fixed_embedding_reasons(
+    reason: str, status_code: int | None, expected: str
+) -> None:
+    exc = http_error_for_search(
+        EmbeddingServiceError(
+            "raw upstream sentinel",
+            reason=reason,
+            status_code=status_code,
+        )
+    )
+    assert exc.status_code == 503
+    assert exc.detail == {"code": "EMBEDDING_FAILED", "message": expected}
+    assert "raw upstream sentinel" not in str(exc.detail)
+
+
+def test_http_error_for_search_status_metadata_is_runtime_checked() -> None:
+    sentinel = "S14-SENTINEL-STATUS"
+    exc = http_error_for_search(
+        EmbeddingServiceError(
+            "down", reason="auth_rejected", status_code=sentinel  # type: ignore[arg-type]
+        )
+    )
+    assert exc.detail["message"] == "embedder auth rejected (unknown)"
+    assert sentinel not in str(exc.detail)
+
+
 def test_http_error_for_search_validation() -> None:
     sentinel = "S14-SENTINEL-VALIDATION"
     exc = http_error_for_search(ValueError(sentinel))
