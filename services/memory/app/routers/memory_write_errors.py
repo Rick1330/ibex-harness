@@ -32,7 +32,7 @@ _FOREIGN_KEY_VIOLATION = "23503"
 _LEDGER_AGENT_CONSTRAINT = "idempotency_ledger_agent_id_fkey"
 
 
-def _validation_content_message(field_code: str | None) -> str | None:
+def _validation_content_message(field_code: str | None) -> str:
     if field_code == "content_empty":
         return "Content must not be empty"
     if field_code == "content_too_long":
@@ -41,17 +41,17 @@ def _validation_content_message(field_code: str | None) -> str | None:
         return "agent_id is required"
     if field_code == "embedding_required":
         return "Embedding is required"
-    return None
+    return _validation_schema_message(field_code)
 
 
-def _validation_schema_message(field_code: str | None) -> str | None:
+def _validation_schema_message(field_code: str | None) -> str:
     if field_code == "invalid_label":
         return "Invalid label"
     if field_code == "confidence_out_of_range":
         return "Confidence must be between 0.0 and 1.0"
     if field_code == "labels_required":
         return "At least one label is required"
-    return None
+    return _validation_labels_message(field_code)
 
 
 def _validation_labels_message(field_code: str | None) -> str:
@@ -63,13 +63,7 @@ def _validation_labels_message(field_code: str | None) -> str:
 
 
 def _validation_message(field_code: str | None) -> str:
-    content_message = _validation_content_message(field_code)
-    if content_message is not None:
-        return content_message
-    schema_message = _validation_schema_message(field_code)
-    if schema_message is not None:
-        return schema_message
-    return _validation_labels_message(field_code)
+    return _validation_content_message(field_code)
 
 
 def _is_foreign_key_violation(orig: object) -> bool:
