@@ -23,9 +23,16 @@ export POSTGRES_TEST_DSN="${CANONICAL_DSN}"
 export IBEX_API_DATABASE_URL="${CANONICAL_DSN}"
 export IBEX_MEMORY_DATABASE_URL="${CANONICAL_DSN}"
 
+# The real-Redis rate-limit suite must run in CI rather than silently skip.
+# Any non-empty CI value requires the dedicated test Redis URL.
+if [[ -n "${CI:-}" && -z "${IBEX_API_TEST_REDIS_URL:-}" ]]; then
+  echo "IBEX_API_TEST_REDIS_URL is required in CI for the real-Redis rate-limit integration suite" >&2
+  exit 1
+fi
+
 cd "$ROOT"
 bash "$ROOT/infra/scripts/db-migrate.sh" up
 
 cd "$API_DIR"
 bash "$ROOT/infra/scripts/api-uv-sync.sh"
-.venv/bin/pytest -q -m integration
+.venv/bin/pytest -v -m integration

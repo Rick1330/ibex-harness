@@ -108,9 +108,29 @@ def _csrf_headers(client) -> dict[str, str]:
     return {"X-CSRF-Token": csrf}
 
 
+def _refresh_token_pair() -> tuple[object, str, str]:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    pub_pem = _rsa_pub_pem(key)
+    token = _signed_session_token(
+        key,
+        _SignedTokenSpec(
+            kind="refresh",
+            session_id="sid-r",
+            family_id="fid-r",
+            jti="rjti-r",
+            expires_in=300,
+        ),
+    )
+    return key, pub_pem, token
+
+
 def test_rs256_refresh_success_sets_cookies() -> None:
+    _, pub_pem, token = _refresh_token_pair()
     with (
-        create_operator_app(settings=_rs256_settings(), validator=StaticTokenValidator({})) as (
+        create_operator_app(
+            settings=_rs256_settings(jwt_public_keys_pem=pub_pem),
+            validator=StaticTokenValidator({}),
+        ) as (
             _,
             client,
         ),
@@ -124,14 +144,19 @@ def test_rs256_refresh_success_sets_cookies() -> None:
             ),
         ) as refresh_fn,
     ):
-        client.cookies.set("ibex_refresh", _rs256_shaped_refresh())
+        client.cookies.set("ibex_refresh", token)
         resp = client.post("/v1/operator/session/refresh", headers=_csrf_headers(client))
     assert resp.status_code == 200
     body = resp.json()
     assert body["provisional"] is False
     assert body["csrf_token"]
     assert body["status"] == "ok"
+    cookies = resp.headers.get_list("set-cookie")
+    assert any(value.startswith("ibex_session=access-rs256") for value in cookies)
+    assert any(value.startswith("ibex_refresh=refresh-rs256") for value in cookies)
+    assert any(value.startswith("ibex_csrf=") for value in cookies)
     refresh_fn.assert_awaited_once()
+    assert refresh_fn.await_args.kwargs["refresh_token"] == token
     rpc = refresh_fn.await_args.args[0]
     assert isinstance(rpc.lifecycle_token, str)
     assert rpc.lifecycle_token == "test-auth-lifecycle-token"
@@ -148,8 +173,12 @@ def test_rs256_refresh_unavailable_maps_503() -> None:
 
 
 def _assert_rs256_refresh_maps_error(exc: Exception, status: int) -> None:
+    _, pub_pem, token = _refresh_token_pair()
     with (
-        create_operator_app(settings=_rs256_settings(), validator=StaticTokenValidator({})) as (
+        create_operator_app(
+            settings=_rs256_settings(jwt_public_keys_pem=pub_pem),
+            validator=StaticTokenValidator({}),
+        ) as (
             _,
             client,
         ),
@@ -158,14 +187,15 @@ def _assert_rs256_refresh_maps_error(exc: Exception, status: int) -> None:
             new=AsyncMock(side_effect=exc),
         ),
     ):
-        client.cookies.set("ibex_refresh", _rs256_shaped_refresh())
+        client.cookies.set("ibex_refresh", token)
         resp = client.post("/v1/operator/session/refresh", headers=_csrf_headers(client))
     assert resp.status_code == status
 
 
 def test_mixed_hmac_still_routes_rs256_cookie_to_auth() -> None:
     """HMAC configured must not mint HS256 access for an RS256 refresh cookie."""
-    settings = _rs256_settings(jwt_hmac_secret="h" * 32)
+    _, pub_pem, token = _refresh_token_pair()
+    settings = _rs256_settings(jwt_hmac_secret="h" * 32, jwt_public_keys_pem=pub_pem)
     with (
         create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (_, client),
         patch(
@@ -175,7 +205,7 @@ def test_mixed_hmac_still_routes_rs256_cookie_to_auth() -> None:
             ),
         ) as refresh_fn,
     ):
-        client.cookies.set("ibex_refresh", _rs256_shaped_refresh())
+        client.cookies.set("ibex_refresh", token)
         resp = client.post("/v1/operator/session/refresh", headers=_csrf_headers(client))
     assert resp.status_code == 200
     assert resp.json()["provisional"] is False
@@ -368,8 +398,8 @@ def test_logout_cookie_proof_matrix(case: str) -> None:
     _LOGOUT_PROOF_CASES[case](key, settings)
 
 
-def test_refresh_non_hs256_alg_with_keys_routes_to_auth() -> None:
-    """Missing/odd alg with public keys must not require HMAC (Auth-owned path)."""
+def test_refresh_non_hs256_alg_with_keys_rejected_before_auth() -> None:
+    """Missing/odd alg cannot be locally verified and must fail closed before Auth."""
     header = _b64url(json.dumps({"alg": "none", "typ": "JWT"}).encode())
     payload = _b64url(json.dumps({"session_kind": "refresh"}).encode())
     odd = f"{header}.{payload}.sig"
@@ -385,9 +415,10 @@ def test_refresh_non_hs256_alg_with_keys_routes_to_auth() -> None:
     ):
         client.cookies.set("ibex_refresh", odd)
         resp = client.post("/v1/operator/session/refresh", headers=_csrf_headers(client))
-    assert resp.status_code == 200
-    assert resp.json()["provisional"] is False
-    refresh_fn.assert_awaited_once()
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "INVALID_TOKEN"
+    assert "set-cookie" not in resp.headers
+    refresh_fn.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -604,7 +635,7 @@ def test_provisional_hmac_issuer_is_rejected_outside_development() -> None:
     assert exc.value.code == "SERVICE_DEGRADED"
 
 
-def test_non_development_refresh_dispatches_to_authservice_before_jwt_parsing() -> None:
+def test_non_development_refresh_rejects_malformed_cookie_before_authservice() -> None:
     settings = _logout_settings(_RS256_PEM)
     with (
         create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (_, client),
@@ -623,12 +654,31 @@ def test_non_development_refresh_dispatches_to_authservice_before_jwt_parsing() 
             "/v1/operator/session/refresh",
             headers={**csrf, "Origin": "https://operator.ibexharness.com"},
         )
-    assert response.status_code == 200
-    assert response.json()["provisional"] is False
-    refresh_fn.assert_awaited_once()
-    rpc = refresh_fn.await_args.args[0]
-    assert isinstance(rpc.lifecycle_token, str)
-    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
-    assert isinstance(rpc.issue_token, str)
-    assert rpc.issue_token == "test-auth-issue-token"
-    assert refresh_fn.await_args.kwargs["refresh_token"] == "malformed-but-cookie-present"
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_TOKEN"
+    assert "set-cookie" not in response.headers
+    refresh_fn.assert_not_awaited()
+
+
+def test_refresh_with_rs256_token_but_no_public_keys_fails_503_before_auth() -> None:
+    settings = _rs256_settings(jwt_public_keys_pem=None)
+    with (
+        create_operator_app(settings=settings, validator=StaticTokenValidator({})) as (_, client),
+        patch(
+            "app.routers.session.refresh_operator_session",
+            new=AsyncMock(
+                return_value=RefreshedSession(
+                    access_token="new-access", refresh_token="new-refresh"
+                )
+            ),
+        ) as refresh_fn,
+    ):
+        client.cookies.set("ibex_refresh", _rs256_shaped_refresh())
+        response = client.post(
+            "/v1/operator/session/refresh", headers=_csrf_headers(client)
+        )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SERVICE_DEGRADED"
+    assert response.json()["error"]["message"] == "session public keys not configured"
+    assert "set-cookie" not in response.headers
+    refresh_fn.assert_not_awaited()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from app.deps import (
 )
 from app.errors import ApiError
 from app.operator_session_auth import OperatorSessionAuthorization
+from app.rate_limit import InMemoryRateLimiter
 
 
 @pytest.mark.asyncio
@@ -40,20 +42,23 @@ async def test_deps_require_token_and_org_session() -> None:
         get_session_factory(request)
 
     validator = StaticTokenValidator({"t": token})
-    result = await require_token(authorization="Bearer t", validator=validator)
+    request = MagicMock()
+    request.state = SimpleNamespace()
+    request.app.state.api.rate_limiter = InMemoryRateLimiter()
+    result = await require_token(request, authorization="Bearer t", validator=validator)
     assert result.org_id == org
 
     with pytest.raises(ApiError) as exc:
-        await require_token(authorization=None, validator=validator)
+        await require_token(request, authorization=None, validator=validator)
     assert exc.value.code == "MISSING_TOKEN"
 
     with pytest.raises(ApiError) as exc:
-        await require_token(authorization="Bearer unknown", validator=validator)
+        await require_token(request, authorization="Bearer unknown", validator=validator)
     assert exc.value.code == "INVALID_TOKEN"
 
     down = StaticTokenValidator({}, available=False)
     with pytest.raises(ApiError) as exc:
-        await require_token(authorization="Bearer t", validator=down)
+        await require_token(request, authorization="Bearer t", validator=down)
     assert exc.value.code == "AUTH_UNAVAILABLE"
 
     session = MagicMock()
