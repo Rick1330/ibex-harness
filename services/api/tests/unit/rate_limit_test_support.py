@@ -178,7 +178,7 @@ def staging_operator_settings(public_keys_pem: str) -> Settings:
 
 
 def rsa_keypair() -> tuple[rsa.RSAPrivateKey, str]:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     pub_pem = (
         key.public_key()
         .public_bytes(
