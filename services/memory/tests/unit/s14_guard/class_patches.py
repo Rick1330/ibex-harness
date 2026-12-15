@@ -4,85 +4,395 @@ from __future__ import annotations
 
 import ast
 
-from .models import Module, ScanState
-from .resolver import lookup_module
+from .ast_utils import import_module_name, unparse
+from .models import Module, ScanState, Scope, Site, Symbol
+from .mutation_checks import _expr_is_mutation_builtin
+from .partials import is_partial_call_expression
+from .resolver import (
+    callee_symbol,
+    lookup_module,
+    module_path,
+    resolve_from_binding,
+    symbol,
+)
+from .scopes import (
+    Bindings,
+    Frame,
+    merge_frames,
+    parents_map,
+    visible_frames,
+)
 
 _INITIALIZER_NAMES = {"__init__", "__new__"}
+_ClassRef = tuple[str, str]
+_MUTATION_NAMES = {"setattr", "delattr"}
 
 
-def _imported_class(
-    state: ScanState, module: Module, name: str
-) -> tuple[Module, str] | None:
-    binding = module.import_bindings.get(name)
-    if binding is None:
-        return None
-    _, imported_module, original, _ = binding
-    candidate = f"{imported_module}.{original}" if imported_module else original
-    target = lookup_module(state, candidate)
-    if target is None or original not in target.classes:
-        return None
-    return target, original
+class _ClassResolver:
+    def __init__(self, state: ScanState, module: Module) -> None:
+        self.state = state
+        self.module = module
+        self._candidate_cache: dict[
+            tuple[int, str], set[_ClassRef]
+        ] = {}
+        self._mutation_cache: dict[
+            tuple[int, str], frozenset[str]
+        ] = {}
+
+    def _symbol_class(self, value: Symbol | None) -> set[_ClassRef]:
+        if value is None or value.kind != "class":
+            return set()
+        module = self.state.by_relative.get(value.module)
+        if module is None or value.name not in module.classes:
+            return set()
+        return {(value.module, value.name)}
+
+    def _module_class_named(
+        self, module: Module, name: str
+    ) -> set[_ClassRef]:
+        if name in module.classes:
+            return {(module.relative, name)}
+        return set()
+
+    def _local_import_symbol(
+        self, raw: str, original: str
+    ) -> Symbol | None:
+        level = len(raw) - len(raw.lstrip("."))
+        target = raw[level:] or None
+        normalized = import_module_name(self.module, target, level)
+        if normalized is None:
+            return None
+        return resolve_from_binding(self.state, normalized, original, 0)
+
+    def _lookup_name(self, name: str) -> Symbol | None:
+        return symbol(self.state, self.module, name)
+
+    def _name_candidates(
+        self, scope: Scope, name: str, active: set[str]
+    ) -> set[_ClassRef]:
+        if name in active:
+            return set()
+        key = (id(scope.bindings), name)
+        cached = self._candidate_cache.get(key)
+        if cached is not None:
+            return set(cached)
+        entries = scope.bindings.get(name)
+        if entries:
+            candidates = self._binding_candidates(
+                scope.bindings, entries, active | {name}
+            )
+            if candidates:
+                self._candidate_cache[key] = set(candidates)
+                return candidates
+        resolved = self._symbol_class(self._lookup_name(name))
+        if resolved:
+            self._candidate_cache[key] = set(resolved)
+            return resolved
+        fallback = self._module_class_named(self.module, name)
+        self._candidate_cache[key] = set(fallback)
+        return fallback
+
+    def _binding_candidates(
+        self,
+        bindings: Bindings,
+        entries: list[tuple[ast.AST | None, str]],
+        active: set[str],
+    ) -> set[_ClassRef]:
+        candidates: set[_ClassRef] = set()
+        local_scope = Scope(module=self.module, fn=None, bindings=bindings)
+        for rhs, kind in entries:
+            candidates |= self._entry_candidates(
+                local_scope, rhs, kind, active
+            )
+        return candidates
+
+    def _entry_candidates(
+        self,
+        scope: Scope,
+        rhs: ast.AST | None,
+        kind: str,
+        active: set[str],
+    ) -> set[_ClassRef]:
+        if kind.startswith("local_import:"):
+            payload = kind.split(":", 1)[1]
+            raw, separator, original = payload.partition(":")
+            if not separator:
+                return set()
+            return self._symbol_class(self._local_import_symbol(raw, original))
+        if kind in {"assign", "ann", "unpack_assign"} and rhs is not None:
+            return self.candidates(scope, rhs, active)
+        return set()
+
+    def _attribute_candidates(
+        self, scope: Scope, expr: ast.Attribute
+    ) -> set[_ClassRef]:
+        resolved = self._symbol_class(callee_symbol(self.state, scope, expr))
+        if resolved:
+            return resolved
+        path = module_path(self.state, scope, expr.value)
+        target = lookup_module(self.state, path) if path is not None else None
+        if target is not None:
+            return self._module_class_named(target, expr.attr)
+        return set()
+
+    def _union_candidates(
+        self,
+        scope: Scope,
+        expressions: list[ast.AST],
+        active: set[str],
+    ) -> set[_ClassRef]:
+        candidates: set[_ClassRef] = set()
+        for expression in expressions:
+            candidates |= self.candidates(scope, expression, active)
+        return candidates
+
+    def _compound_candidates(
+        self, scope: Scope, expr: ast.AST, active: set[str]
+    ) -> set[_ClassRef]:
+        if isinstance(expr, ast.IfExp):
+            return self._union_candidates(
+                scope, [expr.body, expr.orelse], active
+            )
+        if isinstance(expr, ast.BoolOp):
+            return self._union_candidates(scope, expr.values, active)
+        return set()
+
+    def candidates(
+        self, scope: Scope, expr: ast.AST, active: set[str]
+    ) -> set[_ClassRef]:
+        if isinstance(expr, ast.Name):
+            return self._name_candidates(scope, expr.id, active)
+        if isinstance(expr, ast.Attribute):
+            return self._attribute_candidates(scope, expr)
+        return self._compound_candidates(scope, expr, active)
+
+    def _fallback(self, leaf: str | None) -> set[_ClassRef]:
+        if leaf is None:
+            return set()
+        return {
+            (module.relative, leaf)
+            for module in self.state.by_relative.values()
+            if leaf in module.classes
+        }
+
+    def _report_unresolved(
+        self, reference: ast.AST, scope: Scope
+    ) -> None:
+        function = (
+            getattr(scope.fn, "name", "<lambda>")
+            if scope.fn is not None
+            else "<module>"
+        )
+        site = Site(
+            file=self.module.relative,
+            line=getattr(reference, "lineno", 0),
+            kind="class_patch_unresolved",
+            function=function,
+        )
+        self.state.report(
+            site.violation(
+                unparse(reference)[:200], ("class_patch_target",)
+            )
+        )
+
+    def mark_patched(self, reference: ast.AST, scope: Scope) -> None:
+        self._candidate_cache = {}
+        candidates = self.candidates(scope, reference, set())
+        if not candidates:
+            candidates = self._fallback(_leaf_name(reference))
+        if not candidates:
+            self._report_unresolved(reference, scope)
+            return
+        for relative, class_name in candidates:
+            target_module = self.state.by_relative.get(relative)
+            if target_module is not None:
+                target_module.unsupported_classes.add(class_name)
+
+    def _mutation_names(
+        self, scope: Scope, expr: ast.AST, active: set[str]
+    ) -> set[str]:
+        if isinstance(expr, ast.IfExp):
+            return self._union_mutation_names(
+                scope, [expr.body, expr.orelse], active
+            )
+        if isinstance(expr, ast.BoolOp):
+            return self._union_mutation_names(scope, expr.values, active)
+        if isinstance(expr, ast.Name):
+            return self._name_mutation_names(scope, expr, active)
+        return self._mutation_expr_names(scope, expr)
+
+    def _union_mutation_names(
+        self,
+        scope: Scope,
+        expressions: list[ast.AST],
+        active: set[str],
+    ) -> set[str]:
+        names: set[str] = set()
+        for expression in expressions:
+            names |= self._mutation_names(scope, expression, active)
+        return names
+
+    def _name_mutation_names(
+        self, scope: Scope, expr: ast.Name, active: set[str]
+    ) -> set[str]:
+        if expr.id in active:
+            return set()
+        key = (id(scope.bindings), expr.id)
+        cached = self._mutation_cache.get(key)
+        if cached is not None:
+            return set(cached)
+        entries = scope.bindings.get(expr.id)
+        if entries:
+            names = self._binding_mutation_names(
+                scope, entries, active | {expr.id}
+            )
+        else:
+            names = self._mutation_expr_names(scope, expr)
+        self._mutation_cache[key] = frozenset(names)
+        return names
+
+    def _mutation_expr_names(
+        self, scope: Scope, expr: ast.AST
+    ) -> set[str]:
+        mutation = _expr_is_mutation_builtin(self.state, scope, expr, set())
+        if mutation in _MUTATION_NAMES:
+            return {mutation}
+        return self._symbol_mutation_names(
+            callee_symbol(self.state, scope, expr)
+        )
+
+    def _symbol_mutation_names(self, value: Symbol | None) -> set[str]:
+        if value is None or value.kind != "external":
+            return set()
+        if value.external_module not in {"builtins", "operator"}:
+            return set()
+        if value.name in _MUTATION_NAMES:
+            return {value.name}
+        return set()
+
+    def _binding_mutation_names(
+        self,
+        scope: Scope,
+        entries: list[tuple[ast.AST | None, str]],
+        active: set[str],
+    ) -> set[str]:
+        names: set[str] = set()
+        for rhs, kind in entries:
+            if kind in {"assign", "ann", "unpack_assign"} and rhs is not None:
+                names |= self._mutation_names(scope, rhs, active)
+                continue
+            if kind.startswith("local_import:"):
+                names |= self._local_import_mutation_names(kind)
+        return names
+
+    def _local_import_mutation_names(self, kind: str) -> set[str]:
+        payload = kind.split(":", 1)[1]
+        raw, separator, original = payload.partition(":")
+        if not separator:
+            return set()
+        return self._symbol_mutation_names(
+            self._local_import_symbol(raw, original)
+        )
+
+    def mutation_names(self, scope: Scope, expr: ast.AST) -> set[str]:
+        return self._mutation_names(scope, expr, set())
+
+    def _mark_partial_args(
+        self,
+        setter: ast.AST,
+        args: list[ast.AST],
+        scope: Scope,
+    ) -> None:
+        if len(args) < 2:
+            return
+        if not _is_initializer_name(args[1]):
+            return
+        names = self.mutation_names(scope, setter)
+        if not names & _MUTATION_NAMES:
+            return
+        self.mark_patched(args[0], scope)
+
+    def _partial_shape_args(
+        self, node: ast.Call, scope: Scope
+    ) -> tuple[ast.AST, list[ast.AST]] | None:
+        if len(node.args) < 3 or isinstance(node.args[0], ast.Starred):
+            return None
+        if not _is_initializer_name(node.args[2]):
+            return None
+        if not self.mutation_names(scope, node.args[0]) & _MUTATION_NAMES:
+            return None
+        return node.args[0], list(node.args[1:])
+
+    def _bound_partial_shape(
+        self, node: ast.Call, scope: Scope
+    ) -> tuple[ast.AST, list[ast.AST]] | None:
+        func = node.func
+        if not isinstance(func, ast.Call) or len(func.args) < 2:
+            return None
+        full = [*func.args[1:], *node.args]
+        if len(full) < 2 or not _is_initializer_name(full[1]):
+            return None
+        if not self.mutation_names(scope, func.args[0]) & _MUTATION_NAMES:
+            return None
+        return func.args[0], full
+
+    def mark_partial_patch(self, node: ast.Call, scope: Scope) -> bool:
+        if is_partial_call_expression(self.state, scope, node):
+            self._mark_partial_args(
+                node.args[0], list(node.args[1:]), scope
+            )
+            return True
+        func = node.func
+        if isinstance(func, ast.Call) and is_partial_call_expression(
+            self.state, scope, func
+        ):
+            self._mark_partial_args(
+                func.args[0], [*func.args[1:], *node.args], scope
+            )
+            return True
+        shape = self._partial_shape_args(node, scope)
+        if shape is not None:
+            self._mark_partial_args(shape[0], shape[1], scope)
+            return True
+        bound = self._bound_partial_shape(node, scope)
+        if bound is not None:
+            self._mark_partial_args(bound[0], bound[1], scope)
+            return True
+        return False
 
 
-def _resolve_name_class(
-    state: ScanState, module: Module, name: str
-) -> tuple[Module, str] | None:
-    if name in module.classes:
-        return module, name
-    return _imported_class(state, module, name)
-
-
-def _module_for_name(
-    state: ScanState, module: Module, name: str
-) -> Module | None:
-    alias = module.module_aliases.get(name)
-    if alias is not None:
-        return lookup_module(state, alias)
-    binding = module.import_bindings.get(name)
-    if binding is None:
-        return None
-    _, imported_module, original, _ = binding
-    candidate = f"{imported_module}.{original}" if imported_module else original
-    return lookup_module(state, candidate)
-
-
-def _module_for_attribute(
-    state: ScanState, module: Module, expr: ast.AST
-) -> Module | None:
-    if isinstance(expr, ast.Name):
-        return _module_for_name(state, module, expr.id)
-    if isinstance(expr, ast.Attribute):
-        return _module_for_attribute(state, module, expr.value)
+def _leaf_name(reference: ast.AST) -> str | None:
+    if isinstance(reference, ast.Name):
+        return reference.id
+    if isinstance(reference, ast.Attribute):
+        return reference.attr
     return None
 
 
-def _resolve_attribute_class(
-    state: ScanState, module: Module, expr: ast.Attribute
-) -> tuple[Module, str] | None:
-    target_module = _module_for_attribute(state, module, expr.value)
-    if target_module is None or expr.attr not in target_module.classes:
-        return None
-    return target_module, expr.attr
-
-
-def _resolve_class_reference(
-    state: ScanState, module: Module, expr: ast.AST
-) -> tuple[Module, str] | None:
-    if isinstance(expr, ast.Name):
-        return _resolve_name_class(state, module, expr.id)
-    if isinstance(expr, ast.Attribute):
-        return _resolve_attribute_class(state, module, expr)
+def _scope_owner(frames: list[Frame]) -> ast.AST | None:
+    for boundary, _ in frames:
+        if isinstance(
+            boundary, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        ):
+            return boundary
     return None
 
 
-def _mark_patched_class(
-    state: ScanState, module: Module, reference: ast.AST
-) -> None:
-    resolved = _resolve_class_reference(state, module, reference)
-    if resolved is None:
-        return
-    target_module, class_name = resolved
-    target_module.unsupported_classes.add(class_name)
+def _scope_for(
+    module: Module,
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    cache: dict[ast.AST, Bindings],
+) -> Scope:
+    frames = visible_frames(module, node, parents, cache)
+    owner = _scope_owner(frames)
+    return Scope(
+        module=module,
+        fn=owner,
+        bindings=merge_frames(
+            frames, include_parameters=True, parameter_owner=owner
+        ),
+    )
 
 
 def _is_initializer_name(value: ast.AST) -> bool:
@@ -93,16 +403,34 @@ def _is_initializer_name(value: ast.AST) -> bool:
     return value.value in _INITIALIZER_NAMES
 
 
-def _mark_patch_call(state: ScanState, module: Module, node: ast.Call) -> None:
-    direct = isinstance(node.func, ast.Name) and node.func.id == "setattr"
-    dunder = isinstance(node.func, ast.Attribute) and node.func.attr == "__setattr__"
-    if not direct and not dunder:
+def _is_patch_callable(
+    resolver: _ClassResolver, node: ast.Call, scope: Scope
+) -> bool:
+    mutation = resolver.mutation_names(scope, node.func)
+    if mutation & _MUTATION_NAMES:
+        return True
+    if (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "__setattr__"
+    ):
+        return True
+    if isinstance(node.args[0], ast.Starred):
+        return False
+    return callee_symbol(resolver.state, scope, node.func) is None
+
+
+def _mark_patch_call(
+    resolver: _ClassResolver, node: ast.Call, scope: Scope
+) -> None:
+    if resolver.mark_partial_patch(node, scope):
         return
     if len(node.args) < 2:
         return
     if not _is_initializer_name(node.args[1]):
         return
-    _mark_patched_class(state, module, node.args[0])
+    if not _is_patch_callable(resolver, node, scope):
+        return
+    resolver.mark_patched(node.args[0], scope)
 
 
 def _patch_targets(node: ast.AST) -> list[ast.AST]:
@@ -113,16 +441,59 @@ def _patch_targets(node: ast.AST) -> list[ast.AST]:
     return []
 
 
-def _mark_class_patch_node(state: ScanState, module: Module, node: ast.AST) -> None:
+def _iter_attribute_targets(target: ast.AST):
+    if isinstance(target, ast.Starred):
+        yield from _iter_attribute_targets(target.value)
+        return
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            yield from _iter_attribute_targets(element)
+        return
+    if isinstance(target, ast.Attribute):
+        yield target
+
+
+def _mark_class_patch_node(
+    resolver: _ClassResolver, node: ast.AST, scope: Scope
+) -> None:
     if isinstance(node, ast.Call):
-        _mark_patch_call(state, module, node)
+        _mark_patch_call(resolver, node, scope)
         return
     for target in _patch_targets(node):
-        if isinstance(target, ast.Attribute) and target.attr in _INITIALIZER_NAMES:
-            _mark_patched_class(state, module, target.value)
+        for attribute in _iter_attribute_targets(target):
+            if attribute.attr in _INITIALIZER_NAMES:
+                resolver.mark_patched(attribute.value, scope)
+
+
+def _scope_cache_key(
+    node: ast.AST, parents: dict[ast.AST, ast.AST], module: Module
+) -> ast.AST:
+    current: ast.AST | None = node
+    while current is not None:
+        if isinstance(
+            current,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.Lambda,
+                ast.ClassDef,
+            ),
+        ):
+            return current
+        current = parents.get(current)
+    return module.tree
 
 
 def collect_class_patches(state: ScanState) -> None:
     for module in state.by_relative.values():
+        resolver = _ClassResolver(state, module)
+        parents = parents_map(module.tree)
+        cache: dict[ast.AST, Bindings] = {}
+        scope_cache: dict[ast.AST, Scope] = {}
         for node in ast.walk(module.tree):
-            _mark_class_patch_node(state, module, node)
+            key = _scope_cache_key(node, parents, module)
+            scope = scope_cache.get(key)
+            if scope is None:
+                scope = _scope_for(module, node, parents, cache)
+                scope_cache[key] = scope
+            _mark_class_patch_node(resolver, node, scope)

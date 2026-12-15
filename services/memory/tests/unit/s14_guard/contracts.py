@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import ast
 
-from .ast_utils import bindings_map, function_params, iter_scope_nodes, unparse
+from .ast_utils import (
+    bindings_map,
+    function_params,
+    iter_scope_nodes,
+    keyword_only_param_names,
+    parameter_defaults,
+    positional_param_names,
+    unparse,
+)
 from .expressions import evaluate
 from .models import (
     BUILTIN_EXCEPTIONS,
@@ -24,6 +32,7 @@ from .resolver import (
     module_has_name,
     symbol,
 )
+from .scopes import Bindings, parents_map, visible_frames
 
 _BUILTIN_BASE_NAMES = BUILTIN_EXCEPTIONS | {
     "Exception",
@@ -331,19 +340,30 @@ def _is_super_init_call(call: ast.Call) -> bool:
     return _is_super_receiver(call.func.value, True)
 
 
-def _base_call_args(call: ast.Call) -> list[ast.AST]:
+def _is_receiver_arg(arg: ast.AST, receiver: str) -> bool:
+    if not isinstance(arg, ast.Name):
+        return False
+    return arg.id == receiver
+
+
+def _base_call_args(
+    call: ast.Call, receiver: str | None
+) -> list[ast.AST]:
     args = list(call.args)
+    keywords = [kw.value for kw in call.keywords]
     if _is_super_init_call(call):
-        return args + [kw.value for kw in call.keywords]
-    if args:
-        first = args[0]
-        if isinstance(first, ast.Name) and first.id == "self":
-            args = args[1:]
-    return args + [kw.value for kw in call.keywords]
+        return args + keywords
+    if not args:
+        return keywords
+    if _is_receiver_arg(args[0], receiver or "self"):
+        args = args[1:]
+    return args + keywords
 
 
-def _flatten_base_args(calls: list[ast.Call]) -> list[ast.AST]:
-    return [arg for call in calls for arg in _base_call_args(call)]
+def _flatten_base_args(
+    calls: list[ast.Call], receiver: str | None
+) -> list[ast.AST]:
+    return [arg for call in calls for arg in _base_call_args(call, receiver)]
 
 
 def _is_message_parameter(
@@ -358,6 +378,15 @@ def _is_message_parameter(
     return not init_bindings.get(arg.id)
 
 
+def _positional_shape(
+    own_init: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[str | None, tuple[str, ...]]:
+    positional = positional_param_names(own_init)
+    receiver = positional[0] if positional else None
+    params = tuple(positional[1:]) if receiver is not None else tuple(positional)
+    return receiver, params
+
+
 class _OwnInitContractBuilder:
     """Build a constructor contract from one own ``__init__``."""
 
@@ -365,25 +394,34 @@ class _OwnInitContractBuilder:
         self,
         state: ScanState,
         module: Module,
+        cls: ast.ClassDef,
         own_init: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> None:
         self.state = state
         self.module = module
+        self.cls = cls
         self.own_init = own_init
-        self.params = function_params(own_init)
+        self.receiver, self.positional = _positional_shape(own_init)
+        self.keyword_only = frozenset(keyword_only_param_names(own_init))
+        self.params = [*self.positional, *sorted(self.keyword_only)]
         self.bindings = bindings_map(own_init)
+        self.defaults = parameter_defaults(own_init)
         self.message_params: set[str] = set()
 
     def build(self, base_calls: list[ast.Call]) -> ExceptionContract:
         if not base_calls:
             return ExceptionContract(
-                kind="app", param_order=tuple(self.params), class_message=True
+                kind="app",
+                param_order=self.positional,
+                keyword_params=self.keyword_only,
+                class_message=True,
             )
-        for arg in _flatten_base_args(base_calls):
+        for arg in _flatten_base_args(base_calls, self.receiver):
             self._check_arg(arg)
         return ExceptionContract(
             kind="app",
-            param_order=tuple(self.params),
+            param_order=self.positional,
+            keyword_params=self.keyword_only,
             message_params=frozenset(self.message_params),
         )
 
@@ -407,6 +445,7 @@ class _OwnInitContractBuilder:
         assert isinstance(arg, ast.Name)
         if arg.id in MESSAGE_PARAM_NAMES:
             self.message_params.add(arg.id)
+            self._check_message_default(arg.id)
             return
         site = Site(
             file=self.module.relative,
@@ -417,10 +456,47 @@ class _OwnInitContractBuilder:
         detail = f"{arg.id}: non-message parameter"
         self._report(site, unparse(arg), (detail,))
 
+    def _default_bindings(self) -> Bindings:
+        parents = parents_map(self.module.tree)
+        cache: dict[ast.AST, Bindings] = {}
+        frames = visible_frames(self.module, self.cls, parents, cache)
+        merged: Bindings = {}
+        for boundary, bindings in reversed(frames):
+            merged.update(bindings)
+            if isinstance(
+                boundary, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                for param in function_params(boundary):
+                    merged[param] = [(None, "parameter")]
+        return merged
+
+    def _check_message_default(self, name: str) -> None:
+        default = self.defaults.get(name)
+        if default is None:
+            return
+        scope = Scope(
+            module=self.module, fn=None, bindings=self._default_bindings()
+        )
+        unresolved = evaluate(self.state, scope, default)
+        if not unresolved:
+            return
+        site = Site(
+            file=self.module.relative,
+            line=default.lineno,
+            kind="class_message_default",
+            function=self.own_init.name,
+        )
+        self._report(site, unparse(default)[:200], tuple(sorted(unresolved)))
+
     def _report(
         self, site: Site, expr: str, unresolved: tuple[str, ...]
     ) -> None:
         self.state.report(site.violation(expr, unresolved))
+
+
+def _variadic_init(own_init: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    args = own_init.args
+    return args.vararg is not None or args.kwarg is not None
 
 
 def _own_init_contract(
@@ -429,7 +505,9 @@ def _own_init_contract(
     cls: ast.ClassDef,
     own_init: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> ExceptionContract | None:
-    builder = _OwnInitContractBuilder(state, module, own_init)
+    if _variadic_init(own_init):
+        return None
+    builder = _OwnInitContractBuilder(state, module, cls, own_init)
     base_calls = _class_base_init_calls(cls, own_init, module)
     if base_calls is None:
         return None
@@ -460,6 +538,7 @@ def _inherit_contract(contract: ExceptionContract) -> ExceptionContract:
     return ExceptionContract(
         kind="app",
         param_order=contract.param_order,
+        keyword_params=contract.keyword_params,
         message_params=contract.message_params,
         class_message=contract.class_message,
     )
@@ -498,13 +577,14 @@ def _inherited_contract(
     cls: ast.ClassDef,
     seen: set[str],
 ) -> ExceptionContract | None:
-    for base in cls.bases:
-        matched, contract = _base_contract_result(state, module, base, seen)
-        if matched:
-            return contract
-    if cls.bases:
+    if not cls.bases:
+        return ExceptionContract(kind="app", class_message=True)
+    if len(cls.bases) != 1:
         return None
-    return ExceptionContract(kind="app", class_message=True)
+    matched, contract = _base_contract_result(
+        state, module, cls.bases[0], seen
+    )
+    return contract if matched else None
 
 
 def _verified_init_call(

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import ast
 
-from .ast_utils import bindings_map
 from .call_checks import check_call
 from .contracts import class_contract, class_is_exception
 from .models import Module, ScanState, Scope
-from .mutation_checks import check_mutation_assignment
+from .mutation_checks import (
+    check_mutation_assignment,
+    check_mutation_comprehension,
+    check_mutation_for,
+    check_mutation_with,
+)
 from .raise_checks import check_raise
-
-Bindings = dict[str, list[tuple[ast.AST | None, str]]]
+from .scopes import Bindings, Frame, merge_frames, parents_map, visible_frames
 
 
 def _report_contracts(state: ScanState, module: Module) -> None:
@@ -22,22 +25,12 @@ def _report_contracts(state: ScanState, module: Module) -> None:
             class_contract(state, module.relative, name)
 
 
-def _parents_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
-    parents: dict[ast.AST, ast.AST] = {}
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            parents[child] = parent
-    return parents
-
-
-def _enclosing_function(
-    node: ast.AST, parents: dict[ast.AST, ast.AST]
-) -> ast.AST | None:
-    current: ast.AST | None = node
-    while current is not None:
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return current
-        current = parents.get(current)
+def _scope_owner(frames: list[Frame]) -> ast.AST | None:
+    for boundary, _ in frames:
+        if isinstance(
+            boundary, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        ):
+            return boundary
     return None
 
 
@@ -47,13 +40,11 @@ def _scope_for(
     parents: dict[ast.AST, ast.AST],
     cache: dict[ast.AST, Bindings],
 ) -> Scope:
-    fn = _enclosing_function(node, parents)
-    if fn is None:
-        return Scope(module=module, fn=None, bindings={})
-    bindings = cache.get(fn)
-    if bindings is None:
-        bindings = bindings_map(fn)
-        cache[fn] = bindings
+    frames = visible_frames(module, node, parents, cache)
+    fn = _scope_owner(frames)
+    bindings = merge_frames(
+        frames[:-1], include_parameters=True, parameter_owner=fn
+    )
     return Scope(module=module, fn=fn, bindings=bindings)
 
 
@@ -64,12 +55,18 @@ def _check_node(state: ScanState, scope: Scope, node: ast.AST) -> None:
         check_raise(state, scope, node)
     elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
         check_mutation_assignment(state, scope, node)
+    elif isinstance(node, (ast.For, ast.AsyncFor)):
+        check_mutation_for(state, scope, node)
+    elif isinstance(node, (ast.With, ast.AsyncWith)):
+        check_mutation_with(state, scope, node)
+    elif isinstance(node, ast.comprehension):
+        check_mutation_comprehension(state, scope, node)
 
 
 def run_checks(state: ScanState) -> None:
     for module in state.by_relative.values():
         _report_contracts(state, module)
-        parents = _parents_map(module.tree)
+        parents = parents_map(module.tree)
         cache: dict[ast.AST, Bindings] = {}
         for node in ast.walk(module.tree):
             scope = _scope_for(module, node, parents, cache)

@@ -12,7 +12,11 @@ from .models import ScanState, Scope, Site
 
 
 def _site(scope: Scope, node: ast.AST, kind: str) -> Site:
-    function = scope.fn.name if scope.fn is not None else "<module>"
+    function = (
+        getattr(scope.fn, "name", "<lambda>")
+        if scope.fn is not None
+        else "<module>"
+    )
     line = getattr(node, "lineno", 0)
     return Site(scope.module.relative, line, kind, function)
 

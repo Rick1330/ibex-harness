@@ -60,12 +60,16 @@ class _ReturnValidator:
             return False
         scope = Scope(module=module, fn=fn, bindings=bindings_map(fn))
         return all(
-            self._expr_safe(scope, expr, seen)
+            self._expr_safe(scope, expr, seen, set())
             for expr in _return_expressions(fn)
         )
 
     def _expr_safe(
-        self, scope: Scope, expr: ast.AST | None, seen: set[str]
+        self,
+        scope: Scope,
+        expr: ast.AST | None,
+        seen: set[str],
+        active: set[str],
     ) -> bool:
         if expr is None:
             return True
@@ -74,7 +78,7 @@ class _ReturnValidator:
         if isinstance(expr, ast.Call):
             return self._call_safe(scope, expr, seen)
         if isinstance(expr, ast.Name):
-            return self._name_safe(scope, expr, seen)
+            return self._name_safe(scope, expr, seen, active)
         return False
 
     def _call_safe(self, scope: Scope, expr: ast.Call, seen: set[str]) -> bool:
@@ -90,17 +94,30 @@ class _ReturnValidator:
         scope: Scope,
         entry: tuple[ast.AST | None, str],
         seen: set[str],
+        active: set[str],
     ) -> bool:
         rhs, kind = entry
         if kind not in {"assign", "ann"} or rhs is None:
             return False
-        return self._expr_safe(scope, rhs, seen)
+        return self._expr_safe(scope, rhs, seen, active)
 
-    def _name_safe(self, scope: Scope, expr: ast.Name, seen: set[str]) -> bool:
+    def _name_safe(
+        self,
+        scope: Scope,
+        expr: ast.Name,
+        seen: set[str],
+        active: set[str],
+    ) -> bool:
+        if expr.id in active:
+            return False
         entries = scope.bindings.get(expr.id, [])
         if not entries:
             return False
-        return all(self._entry_safe(scope, entry, seen) for entry in entries)
+        next_active = active | {expr.id}
+        return all(
+            self._entry_safe(scope, entry, seen, next_active)
+            for entry in entries
+        )
 
 
 def _helper_returns_exceptions(state: ScanState, symbol_value: Symbol) -> bool:

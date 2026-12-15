@@ -6,15 +6,46 @@ import ast
 from collections import defaultdict
 from pathlib import Path
 
-from .ast_utils import bindings_map, getattr_call_attr
+from .ast_utils import (
+    bindings_map,
+    getattr_call_attr,
+    import_module_name,
+)
 from .class_patches import collect_class_patches
+from .cross_writes import collect_cross_module_writes, module_bound_names
 from .models import (
+    BUILTIN_EXCEPTIONS,
     SKIP_DIRECTORIES,
     Module,
     ScanState,
     Violation,
 )
-from .resolver import lookup_module
+
+_DYNAMIC_TRUSTED_NAMES = BUILTIN_EXCEPTIONS | frozenset(
+    {
+        "len",
+        "type",
+        "tuple",
+        "frozenset",
+        "str",
+        "int",
+        "bool",
+        "float",
+        "list",
+        "dict",
+        "set",
+        "isinstance",
+        "issubclass",
+        "super",
+        "object",
+        "setattr",
+        "delattr",
+        "getattr",
+        "vars",
+        "globals",
+        "exec",
+    }
+)
 
 
 def _source_files(root: Path) -> list[Path]:
@@ -125,16 +156,10 @@ def _index_ann_assign(
 
 
 def _import_module_name(module: Module, target: str | None, level: int) -> str:
-    if level == 0:
-        return target or ""
-    parts = module.name.split(".") if module.name else []
-    package = parts if module.relative.endswith("__init__.py") else parts[:-1]
-    if level > len(package):
-        return ""
-    base = package[: len(package) - level + 1]
-    if target:
-        base.extend(target.split("."))
-    return ".".join(base)
+    normalized = import_module_name(module, target, level)
+    if normalized is not None:
+        return normalized
+    return f"<invalid_relative:{level}:{target or ''}>"
 
 
 def _index_import_from(
@@ -187,15 +212,18 @@ def _mark_ambiguous(module: Module, seen: dict[str, int]) -> None:
             module.ambiguous.add(name)
 
 
-def _mark_top_level_rebindings(module: Module) -> None:
+def _mark_top_level_rebindings(
+    module: Module, seen: dict[str, int]
+) -> None:
     top_bindings = bindings_map(module.tree)
-    for name in list(module.constants):
-        entries = top_bindings.get(name, [])
-        if len(entries) != 1:
+    for name, entries in top_bindings.items():
+        if len(entries) != seen.get(name, 0):
             module.ambiguous.add(name)
             continue
-        rhs, kind = entries[0]
-        if kind == "unpack":
+        if name not in module.constants:
+            continue
+        rhs, kind = entries[0] if entries else (None, "")
+        if kind in {"unpack", "unpack_assign"}:
             continue
         if kind not in {"assign", "ann"} or rhs is None:
             module.ambiguous.add(name)
@@ -281,10 +309,12 @@ def _index_module(module: Module) -> None:
         _index_statement(module, stmt, seen)
     _mark_ambiguous(module, seen)
     _record_module_aliases(module)
-    _mark_top_level_rebindings(module)
+    _mark_top_level_rebindings(module, seen)
 
     if _uses_dynamic_globals(module):
-        module.ambiguous.update(module.constants)
+        module.dynamic_globals = True
+        module.ambiguous.update(module_bound_names(module))
+        module.ambiguous.update(_DYNAMIC_TRUSTED_NAMES)
 
 
 def _declared_names(module: Module, node_type: type[ast.AST]) -> set[str]:
@@ -295,267 +325,45 @@ def _declared_names(module: Module, node_type: type[ast.AST]) -> set[str]:
     return names
 
 
-def _mark_globals_ambiguous(state: ScanState, mutated: set[str]) -> None:
-    for module in state.modules.values():
-        for name in mutated:
-            if name in module.constants:
-                module.ambiguous.add(name)
-
-
-def _import_alias_target(
-    state: ScanState, node: ast.Import, name: str
-) -> Module | None:
-    for alias in node.names:
-        local = alias.asname or alias.name.split(".")[0]
-        if local == name:
-            return lookup_module(state, alias.name)
-    return None
-
-
-def _import_from_alias_target(
-    state: ScanState, node: ast.ImportFrom, name: str
-) -> Module | None:
-    imported = "." * node.level + (node.module or "")
-    for alias in node.names:
-        local = alias.asname or alias.name
-        if local != name:
-            continue
-        candidate = f"{imported}.{alias.name}" if imported else alias.name
-        target = lookup_module(state, candidate)
-        if target is not None:
-            return target
-    return None
-
-
-def _node_import_target(
-    state: ScanState, node: ast.AST, name: str
-) -> Module | None:
-    if isinstance(node, ast.Import):
-        return _import_alias_target(state, node, name)
-    if isinstance(node, ast.ImportFrom):
-        return _import_from_alias_target(state, node, name)
-    return None
-
-
-def _function_import_target(
-    state: ScanState, module: Module, name: str
-) -> Module | None:
-    for node in ast.walk(module.tree):
-        target = _node_import_target(state, node, name)
-        if target is not None:
-            return target
-    return None
-
-
-def _assign_rhs_for_name(node: ast.AST, name: str) -> str | None:
-    if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Name):
-        return None
-    if any(
-        isinstance(target, ast.Name) and target.id == name for target in node.targets
-    ):
-        return node.value.id
-    return None
-
-
-def _ann_rhs_for_name(node: ast.AST, name: str) -> str | None:
-    if not isinstance(node, ast.AnnAssign):
-        return None
-    if not isinstance(node.value, ast.Name):
-        return None
-    if not isinstance(node.target, ast.Name) or node.target.id != name:
-        return None
-    return node.value.id
-
-
-def _assigned_value_name(node: ast.AST, name: str) -> str | None:
-    assigned = _assign_rhs_for_name(node, name)
-    if assigned is not None:
-        return assigned
-    return _ann_rhs_for_name(node, name)
-
-
-def _assigned_alias_targets(module: Module, name: str) -> list[str]:
-    targets: list[str] = []
-    for node in ast.walk(module.tree):
-        value_name = _assigned_value_name(node, name)
-        if value_name is not None:
-            targets.append(value_name)
-    return targets
-
-
-def _top_alias_target(
-    state: ScanState, module: Module, name: str
-) -> Module | None:
-    alias = module.module_aliases.get(name)
-    if alias is not None:
-        return lookup_module(state, alias)
-    binding = module.import_bindings.get(name)
-    if binding is None:
-        return None
-    _, imported_module, original, _ = binding
-    candidate = f"{imported_module}.{original}" if imported_module else original
-    return lookup_module(state, candidate)
-
-
-def _assigned_target_module(
-    state: ScanState, module: Module, name: str, depth: int
-) -> Module | None:
-    for target_name in _assigned_alias_targets(module, name):
-        target = _alias_target_module(state, module, target_name, depth + 1)
-        if target is not None:
-            return target
-    return None
-
-
-def _alias_target_module(
-    state: ScanState, module: Module, name: str, depth: int = 0
-) -> Module | None:
-    if depth > 8:
-        return None
-    top = _top_alias_target(state, module, name)
-    if top is not None:
-        return top
-    imported = _function_import_target(state, module, name)
-    if imported is not None:
-        return imported
-    return _assigned_target_module(state, module, name, depth)
-
-
-def _expr_module_path(module: Module, expr: ast.AST) -> str | None:
-    if isinstance(expr, ast.Name):
-        return module.module_aliases.get(expr.id, expr.id)
-    if not isinstance(expr, ast.Attribute):
-        return None
-    base = _expr_module_path(module, expr.value)
-    if base is None:
-        return None
-    return f"{base}.{expr.attr}"
-
-
-def _resolve_module_reference(
-    state: ScanState, module: Module, expr: ast.AST
-) -> Module | None:
-    if isinstance(expr, ast.Name):
-        return _alias_target_module(state, module, expr.id)
-    if isinstance(expr, ast.Attribute):
-        path = _expr_module_path(module, expr)
-        if path is None:
-            return None
-        return lookup_module(state, path)
-    return None
-
-
-def _mark_reference_ambiguous(
-    state: ScanState, module: Module, reference: ast.AST, attribute: str
-) -> None:
-    target_module = _resolve_module_reference(state, module, reference)
-    if target_module is None:
-        return
-    if attribute in target_module.constants:
-        target_module.ambiguous.add(attribute)
-
-
-def _mark_attr_cross_write(
-    state: ScanState, module: Module, target: ast.Attribute
-) -> None:
-    _mark_reference_ambiguous(state, module, target.value, target.attr)
-
-
-def _attr_container_reference(base: ast.Attribute) -> ast.AST | None:
-    if base.attr != "__dict__":
-        return None
-    return base.value
-
-
-def _call_container_reference(base: ast.Call) -> ast.AST | None:
-    attr = getattr_call_attr(base)
-    if attr == "__dict__" and len(base.args) == 2:
-        return base.args[0]
-    if not isinstance(base.func, ast.Name) or base.func.id != "vars":
-        return None
-    if len(base.args) != 1:
-        return None
-    return base.args[0]
-
-
-def _container_reference(base: ast.AST) -> ast.AST | None:
-    if isinstance(base, ast.Attribute):
-        return _attr_container_reference(base)
-    if isinstance(base, ast.Call):
-        return _call_container_reference(base)
-    return None
-
-
-def _dict_subscript_key(target: ast.Subscript) -> tuple[ast.AST, str] | None:
-    slice_value = target.slice
-    if not isinstance(slice_value, ast.Constant):
-        return None
-    if not isinstance(slice_value.value, str):
-        return None
-    reference = _container_reference(target.value)
-    if reference is None:
-        return None
-    return reference, slice_value.value
-
-
-def _mark_subscript_cross_write(
-    state: ScanState, module: Module, target: ast.Subscript
-) -> None:
-    key = _dict_subscript_key(target)
-    if key is None:
-        return
-    reference, attribute = key
-    _mark_reference_ambiguous(state, module, reference, attribute)
-
-
-def _mark_cross_write(state: ScanState, module: Module, target: ast.AST) -> None:
-    if isinstance(target, ast.Attribute):
-        _mark_attr_cross_write(state, module, target)
-    elif isinstance(target, ast.Subscript):
-        _mark_subscript_cross_write(state, module, target)
-
-
-def _mark_cross_write_call(state: ScanState, module: Module, node: ast.Call) -> None:
-    if len(node.args) < 2:
-        return
-    first, second = node.args[0], node.args[1]
-    if not isinstance(second, ast.Constant) or not isinstance(second.value, str):
-        return
-    _mark_reference_ambiguous(state, module, first, second.value)
-
-
-def _write_targets(node: ast.AST) -> list[ast.AST]:
-    if isinstance(node, (ast.Assign, ast.Delete)):
-        return list(node.targets)
-    if isinstance(node, (ast.AugAssign, ast.AnnAssign)):
-        return [node.target]
-    return []
-
-
-def _process_cross_write_node(
-    state: ScanState, module: Module, node: ast.AST
-) -> None:
-    if isinstance(node, ast.Call):
-        _mark_cross_write_call(state, module, node)
-        return
-    for target in _write_targets(node):
-        _mark_cross_write(state, module, target)
-
-
-def _collect_cross_module_writes(state: ScanState) -> None:
+def _mark_globals_ambiguous(state: ScanState) -> None:
     for module in state.by_relative.values():
-        for node in ast.walk(module.tree):
-            _process_cross_write_node(state, module, node)
+        for name in _declared_names(module, ast.Global):
+            module.ambiguous.add(name)
+
+
+def _function_global_bindings(
+    fn: ast.AST,
+) -> dict[str, list[tuple[ast.AST | None, str]]]:
+    bindings = bindings_map(fn)
+    result: dict[str, list[tuple[ast.AST | None, str]]] = {}
+    for name, entries in bindings.items():
+        if not any(kind == "global" for _, kind in entries):
+            continue
+        result[name] = [
+            (rhs, kind)
+            for rhs, kind in entries
+            if kind in {"assign", "ann", "unpack_assign"}
+            and rhs is not None
+        ]
+    return result
+
+
+def _collect_global_bindings(module: Module) -> None:
+    for node in ast.walk(module.tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for name, entries in _function_global_bindings(node).items():
+            module.global_bindings.setdefault(name, []).extend(entries)
 
 
 def _collect_global_mutations(state: ScanState) -> None:
-    mutated: set[str] = set()
     for module in state.by_relative.values():
-        mutated.update(_declared_names(module, ast.Global))
         state.nonlocal_mutated.update(_declared_names(module, ast.Nonlocal))
-    _mark_globals_ambiguous(state, mutated)
+        _collect_global_bindings(module)
+    _mark_globals_ambiguous(state)
+    collect_cross_module_writes(state)
     collect_class_patches(state)
-    _collect_cross_module_writes(state)
+    state.export_cache.clear()
 
 
 def _parse_module(state: ScanState, path: Path) -> Module | None:

@@ -99,9 +99,15 @@ def _is_type_name_expr(scope: Scope, expr: ast.AST) -> bool:
     call = expr.value
     if not isinstance(call.func, ast.Name) or call.func.id != "type":
         return False
-    if len(call.args) != 1 or call.keywords:
+    if not _single_unstarred_arg(call):
         return False
     return builtin_available(scope, "type")
+
+
+def _single_unstarred_arg(call: ast.Call) -> bool:
+    if len(call.args) != 1 or call.keywords:
+        return False
+    return not isinstance(call.args[0], ast.Starred)
 
 
 def _eval_attribute(state: ScanState, scope: Scope, node: ast.Attribute) -> set[str]:
@@ -115,9 +121,15 @@ def _eval_call(state: ScanState, scope: Scope, node: ast.Call) -> set[str]:
     return _safe_call(state, scope, node)
 
 
-def _eval_constant_symbol(state: ScanState, scope: Scope, node: ast.AST) -> set[str]:
-    const_scope = Scope(scope.module, None, {}, scope.depth + 1)
-    return evaluate(state, const_scope, node)
+def _eval_constant_symbol(
+    state: ScanState, scope: Scope, symbol_value: Symbol
+) -> set[str]:
+    assert symbol_value.node is not None
+    module = state.by_relative.get(symbol_value.module)
+    if module is None:
+        return {f"const:{symbol_value.name}:missing"}
+    const_scope = Scope(module, None, {}, scope.depth + 1)
+    return evaluate(state, const_scope, symbol_value.node)
 
 
 def _binding_entries(
@@ -129,6 +141,9 @@ def _binding_entries(
     out: set[str] = set()
     child = _descend(scope)
     for rhs, kind in entries:
+        if kind == "parameter":
+            out.add(name)
+            continue
         simple = kind in {"assign", "ann"} and rhs is not None
         if not simple or name in state.nonlocal_mutated:
             out.add(f"{name}({kind})")
@@ -166,14 +181,14 @@ def _eval_name(state: ScanState, scope: Scope, node: ast.Name) -> set[str]:
     resolved = symbol(state, scope.module, name)
     if _is_const_symbol(resolved):
         assert resolved is not None
-        return _eval_constant_symbol(state, scope, resolved.node)  # type: ignore[arg-type]
+        return _eval_constant_symbol(state, scope, resolved)
     return {name}
 
 
 def _is_type_name_call(scope: Scope, call: ast.Call) -> bool:
     if not isinstance(call.func, ast.Name) or call.func.id != "type":
         return False
-    if len(call.args) != 1 or call.keywords:
+    if not _single_unstarred_arg(call):
         return False
     return builtin_available(scope, "type")
 
