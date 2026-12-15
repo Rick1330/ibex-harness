@@ -47,7 +47,7 @@ def log_search_database_failure(exc: BaseException, *, org_id: UUID | None = Non
 
 def _http_status_embedding_message(
     reason: str | None, status_code: int | None
-) -> str | None:
+) -> str:
     if reason == "validation_error":
         return f"embedder validation error ({int_metadata_label(status_code)})"
     if reason == "auth_rejected":
@@ -58,7 +58,7 @@ def _http_status_embedding_message(
         return f"embedder gateway/service unavailable ({int_metadata_label(status_code)})"
     if reason == "unexpected_status":
         return f"embedder unexpected status {int_metadata_label(status_code)}"
-    return None
+    return _EMBEDDING_UNAVAILABLE_MESSAGE
 
 
 def _search_embedding_message(
@@ -66,14 +66,11 @@ def _search_embedding_message(
 ) -> str:
     if field == "dimensions":
         return _EMBEDDING_DIMENSIONS_UNAVAILABLE_MESSAGE
-    status_message = _http_status_embedding_message(reason, status_code)
-    if status_message is not None:
-        return status_message
     if reason == "timeout":
         return "embedder /v1/embed timed out"
     if reason == "connection_error":
         return "embedder /v1/embed connection error"
-    return _EMBEDDING_UNAVAILABLE_MESSAGE
+    return _http_status_embedding_message(reason, status_code)
 
 
 def http_error_for_search(exc: BaseException) -> HTTPException:

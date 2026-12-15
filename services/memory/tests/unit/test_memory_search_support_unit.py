@@ -14,7 +14,12 @@ from httpx import Response
 from sqlalchemy.exc import DBAPIError
 
 from app.auth.client import ValidateResult
-from app.clients.embedding import EmbeddingClient, EmbeddingClientConfig, EmbeddingClientError
+from app.clients.embedding import (
+    EmbeddingClient,
+    EmbeddingClientConfig,
+    EmbeddingClientError,
+    EmbeddingInvalidResponseError,
+)
 from app.exceptions import EmbeddingServiceError
 from app.read.models import FindSimilarQuery, MemorySearchResult
 from app.routers.memory_search_support import (
@@ -231,6 +236,29 @@ async def test_embed_query_text_maps_client_error() -> None:
     client.embed = AsyncMock(side_effect=EmbeddingClientError("down"))
     with pytest.raises(EmbeddingServiceError):
         await embed_query_text(client, org_id=uuid4(), query="hello")
+
+
+@pytest.mark.asyncio
+async def test_embed_query_text_non_dimensions_invalid_response_maps_clean_503() -> None:
+    sentinel = "S14-SENTINEL-INVALID-RESPONSE"
+    client = MagicMock()
+    client.embed = AsyncMock(
+        side_effect=EmbeddingInvalidResponseError(sentinel, field="model_id")
+    )
+    with pytest.raises(EmbeddingServiceError) as excinfo:
+        await embed_query_text(client, org_id=uuid4(), query="hello")
+    err = excinfo.value
+    assert err.field == "model_id"
+    assert err.reason == "invalid_response"
+    assert err.message == "Embedding service unavailable"
+    assert sentinel not in err.message
+    http_exc = http_error_for_search(err)
+    assert http_exc.status_code == 503
+    assert http_exc.detail == {
+        "code": "EMBEDDING_FAILED",
+        "message": "Embedding service unavailable",
+    }
+    assert sentinel not in str(http_exc.detail)
 
 
 @pytest.mark.asyncio

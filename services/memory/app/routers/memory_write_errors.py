@@ -63,12 +63,12 @@ def _validation_labels_message(field_code: str | None) -> str:
 
 
 def _validation_message(field_code: str | None) -> str:
-    message = _validation_content_message(field_code)
-    if message is not None:
-        return message
-    message = _validation_schema_message(field_code)
-    if message is not None:
-        return message
+    content_message = _validation_content_message(field_code)
+    if content_message is not None:
+        return content_message
+    schema_message = _validation_schema_message(field_code)
+    if schema_message is not None:
+        return schema_message
     return _validation_labels_message(field_code)
 
 
