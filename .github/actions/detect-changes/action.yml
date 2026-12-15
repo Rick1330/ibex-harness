@@ -34,6 +34,9 @@ outputs:
   docker:
     description: Raw docker path filter match
     value: ${{ steps.filter.outputs.docker }}
+  security:
+    description: Raw security policy path filter match
+    value: ${{ steps.filter.outputs.security }}
   workflows:
     description: Raw workflows path filter match
     value: ${{ steps.filter.outputs.workflows }}
@@ -115,6 +118,7 @@ runs:
         FILTER_SITE: ${{ steps.filter.outputs.site }}
         FILTER_CONSOLE: ${{ steps.filter.outputs.console }}
         FILTER_DOCKER: ${{ steps.filter.outputs.docker }}
+        FILTER_SECURITY: ${{ steps.filter.outputs.security }}
         FILTER_WORKFLOWS: ${{ steps.filter.outputs.workflows }}
         FILTER_DEPS: ${{ steps.filter.outputs.deps }}
         FILTER_COMPOSE: ${{ steps.filter.outputs.compose }}
@@ -179,7 +183,7 @@ runs:
           run_security=true
         fi
 
-        if [ "$FILTER_DEPS" = "true" ]; then
+        if [ "$FILTER_SECURITY" = "true" ] || [ "$FILTER_DEPS" = "true" ]; then
           run_security=true
         fi
 
