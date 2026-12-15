@@ -62,12 +62,15 @@ See [ENVIRONMENT_VARIABLES.md](../../engineering/ENVIRONMENT_VARIABLES.md) for t
   the validator and issuance paths do not run. Malformed login requests are still charged by the middleware before
   body parsing and may receive 429 if the peer bucket is full, unlike malformed management JSON.
 - **Management.** Authenticated bearer and operator-session requests are charged once per request to the verified
-  organization bucket before route work. FastAPI parses JSON bodies before request dependencies, so a malformed
-  management JSON body returns the API validation error (400 `VALIDATION_ERROR`; FastAPI's default 422 is mapped by
-  the shared envelope) before authentication or the limiter and is not charged; parseable or empty-body requests
-  follow auth → limiter → route ordering. For ordinary bearer/operator routes, invalid credentials still return 401
-  before the limiter and cookie-mutation CSRF failures still return 403 before route logic; `/me` validates its
-  credential before charging. `/me`, `/refresh`, and `/logout` enforce the verified org bucket.
+  organization bucket before route work. On routes that declare a JSON body, FastAPI parses the body before request
+  dependencies, so a malformed management JSON body returns the API validation error (400 `VALIDATION_ERROR`;
+  FastAPI's default 422 is mapped by the shared envelope) before authentication or the limiter and is not charged;
+  parseable or empty-body requests follow auth → limiter → route ordering. `/refresh` and `/logout` declare no request
+  body: they ignore a malformed JSON body and follow their route ordering instead (refresh locally verifies and charges
+  the org bucket before rotation; logout charges locally verified claims before revocation). For ordinary
+  bearer/operator routes, invalid credentials still return 401 before the limiter and cookie-mutation CSRF failures
+  still return 403 before route logic; `/me` validates its credential before charging. `/me`, `/refresh`, and
+  `/logout` enforce the verified org bucket.
 - **Refresh/logout ordering.** Every `/refresh` request must pass local refresh-token verification (signature, header,
   key id, issuer, audience, kind, and temporal claims) before the org bucket is charged and before AuthService
   rotation or any cookie mutation. A locally verified token over quota gets 429 without rotation or `Set-Cookie`; if

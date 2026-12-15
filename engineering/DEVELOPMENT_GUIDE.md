@@ -245,7 +245,7 @@ make db-seed          # fixed local org, user, agent, and PAT; never against a s
 |---|---|---|
 | AuthService | `IBEX_ENV=development POSTGRES_DSN=postgres://ibex:ibex@localhost:5432/ibex?sslmode=disable IBEX_PORT=8081 IBEX_GRPC_PORT=9091 go run ./services/auth/cmd/auth` | 8081 HTTP, 9091 gRPC |
 | Proxy | `IBEX_ENV=development IBEX_AUTH_GRPC_ADDR=127.0.0.1:9091 REDIS_URL=redis://localhost:6379/0 IBEX_AUTH_VALIDATE_TIMEOUT=2s go run ./services/proxy/cmd/proxy` | 8080 |
-| Management API | `cd services/api && uv sync --frozen --extra dev`, then `.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8010` | 8010 |
+| Management API | `cd services/api && uv sync --frozen --extra dev`, then `.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8010 --no-proxy-headers` | 8010 |
 | Memory | `cd services/memory && uv sync --group dev`, then `uv run --directory services/memory uvicorn app.main:app --host 127.0.0.1 --port 8005` | 8005 |
 | Embedder | `cd services/embedder && uv sync --frozen --extra dev`, then `IBEX_EMBEDDING_PROFILE=cpu .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8080` | 8080 |
 | Context | `bash infra/scripts/context-uv-sync.sh`, then `PYTHONPATH=packages/proto/gen/python services/context/.venv/bin/python -m app` | configured gRPC |
