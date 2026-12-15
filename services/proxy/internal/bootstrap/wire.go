@@ -449,9 +449,10 @@ func assembledRouterDeps(p routerAssembleParts) proxyhttp.RouterDeps {
 		ContextClient:     in.infra.ctxClients.client,
 		TurnBuffer:        in.infra.sessionStack.turnBuffer,
 		ExtractionEnqueue: extractionenqueue.New(extractionenqueue.Config{
-			BaseURL: in.cfg.WorkerEnqueueBaseURL,
-			Token:   in.cfg.WorkerEnqueueAPIToken,
-			Timeout: extractionenqueue.DefaultTimeout,
+			BaseURL:  in.cfg.WorkerEnqueueBaseURL,
+			Token:    in.cfg.WorkerEnqueueAPIToken,
+			ClaimKey: in.cfg.WorkerEnqueueClaimKey,
+			Timeout:  extractionenqueue.DefaultTimeout,
 		}),
 		CredentialResolver: newCredentialResolver(in.infra.auth.client, in.cfg.AuthValidateTimeout),
 	}

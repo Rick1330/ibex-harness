@@ -92,6 +92,7 @@ type envConfig struct {
 	ExtractionTurnsTTL        time.Duration     `env:"IBEX_EXTRACTION_TURNS_TTL"`
 	WorkerEnqueueBaseURL      string            `env:"IBEX_WORKER_ENQUEUE_BASE_URL"`
 	WorkerEnqueueAPIToken     ibexconfig.Secret `env:"IBEX_WORKER_ENQUEUE_API_TOKEN" secret:"true"`
+	WorkerEnqueueClaimKey     ibexconfig.Secret `env:"IBEX_WORKER_ENQUEUE_CLAIM_KEY" secret:"true"`
 	TokenizerMode             string            `env:"IBEX_TOKENIZER_MODE" envDefault:"local"`
 	TokenizerAssetDir         string            `env:"IBEX_TOKENIZER_ASSET_DIR"`
 }
@@ -300,6 +301,7 @@ func applyBaseStoreConfig(cfg *Config, envCfg envConfig) {
 	cfg.ExtractionTurnsTTL = envCfg.ExtractionTurnsTTL
 	cfg.WorkerEnqueueBaseURL = strings.TrimSpace(envCfg.WorkerEnqueueBaseURL)
 	cfg.WorkerEnqueueAPIToken = envCfg.WorkerEnqueueAPIToken.String()
+	cfg.WorkerEnqueueClaimKey = envCfg.WorkerEnqueueClaimKey.String()
 }
 
 func applyProxyEnvOverrides(cfg *Config, envCfg envConfig) error {

@@ -114,6 +114,17 @@ first-start window; override with `IBEX_V1_HEALTH_ATTEMPTS`), and prints the URL
 service and `make v1-provision` re-runs the one-shot capability-login provisioning service; `make v1-logs` and
 `make v1-ps` are the operator inspection commands.
 
+**Worker enqueue claim key.** The proxy→worker enqueue path requires a shared `IBEX_WORKER_ENQUEUE_CLAIM_KEY` distinct
+from `IBEX_WORKER_ENQUEUE_API_TOKEN`. `make v1-secrets` generates it in `.env`. The proxy refuses startup when enqueue
+is configured (`IBEX_WORKER_ENQUEUE_BASE_URL` and `IBEX_WORKER_ENQUEUE_API_TOKEN` set) and the claim key is missing,
+blank, or equal to the bearer; the worker's enqueue server does not start and `GET /ready` returns 503 in those cases.
+An install created before this key existed must rerun
+`make v1-secrets` before `make v1-up`; the old token is no longer accepted as the claim key. Rotation has no grace
+period and only one claim key is active: edit `IBEX_WORKER_ENQUEUE_CLAIM_KEY` in `.env`, then run `make v1-up`, which
+restarts both `proxy` and `worker` together. Claims signed with the previous key are rejected with `403 claim_invalid`;
+an enqueue rejected during or after the switch fails open at the proxy with the session buffer retained. Never paste
+the key value into an issue, a pull request, or a chat.
+
 **Management API rate limiting.** Login is limited per ASGI peer (default
 `IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE=30`) and authenticated management traffic per verified organization (default
 `IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE=600`), both in a fixed 60-second window with a 90-second Redis key TTL.

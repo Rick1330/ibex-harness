@@ -19,7 +19,7 @@ func (fakeRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestUnit_NewClientUsesPrivateTransport(t *testing.T) {
 	t.Parallel()
-	c := New(Config{BaseURL: "http://127.0.0.1:9", Token: "t"})
+	c := New(Config{BaseURL: "http://127.0.0.1:9", Token: "t", ClaimKey: "claim-t"})
 	if !c.Enabled() {
 		t.Fatal("expected enabled")
 	}
@@ -81,7 +81,7 @@ func TestUnit_NewTransportRejectsForeignBase(t *testing.T) {
 func TestUnit_EnqueueReportsTransportInitFailure(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("transport unavailable")
-	c := &Client{baseURL: "http://127.0.0.1:9", token: "t", initErr: boom}
+	c := &Client{baseURL: "http://127.0.0.1:9", token: "t", claimKey: "claim-t", initErr: boom}
 	err := c.Enqueue(context.Background(), Request{
 		Turns: []Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},
 	})
@@ -100,7 +100,7 @@ func TestUnit_EnqueueReportsTransportInitFailure(t *testing.T) {
 // process-global pool the private transport exists to avoid.
 func TestUnit_NewClientRejectsUnclonableBase(t *testing.T) {
 	t.Parallel()
-	c := newClient(Config{BaseURL: "http://127.0.0.1:9", Token: "t"}, fakeRoundTripper{})
+	c := newClient(Config{BaseURL: "http://127.0.0.1:9", Token: "t", ClaimKey: "claim-t"}, fakeRoundTripper{})
 	if c.httpClient != nil {
 		t.Fatalf("httpClient=%v want nil (nil transport would use http.DefaultTransport)", c.httpClient)
 	}

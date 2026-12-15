@@ -82,6 +82,55 @@ def test_start_enqueue_server_disabled_without_token(caplog: pytest.LogCaptureFi
     assert "worker_enqueue_http_disabled" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("bearer-secret-value", None, "missing_IBEX_WORKER_ENQUEUE_CLAIM_KEY"),
+        ("bearer-secret-value", "   ", "missing_IBEX_WORKER_ENQUEUE_CLAIM_KEY"),
+        (
+            "shared-secret-value",
+            "shared-secret-value",
+            "IBEX_WORKER_ENQUEUE_CLAIM_KEY_matches_api_token",
+        ),
+        (
+            "shared-secret-value",
+            "  shared-secret-value  ",
+            "IBEX_WORKER_ENQUEUE_CLAIM_KEY_matches_api_token",
+        ),
+    ],
+)
+def test_start_enqueue_server_disabled_without_distinct_claim_key(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    case: tuple[str, str | None, str],
+) -> None:
+    token, claim_key, want_reason = case
+    runs = {"n": 0}
+
+    def fake_run(_settings: object) -> None:
+        runs["n"] += 1
+
+    monkeypatch.setattr("app.enqueue_http._run_uvicorn", fake_run)
+    with caplog.at_level("WARNING"):
+        start_enqueue_server(_settings(token=token, claim_key=claim_key))
+    from app import enqueue_http as mod
+
+    assert mod._enqueue_started is False
+    assert runs["n"] == 0
+    records = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "worker_enqueue_http_disabled"
+    ]
+    assert len(records) == 1
+    assert getattr(records[0], "reason", None) == want_reason
+    assert "worker_enqueue_http_disabled" in caplog.text
+    for secret in {token, claim_key or ""}:
+        stripped = secret.strip()
+        if stripped:
+            assert stripped not in caplog.text
+
+
 def test_start_enqueue_server_starts_once(monkeypatch: pytest.MonkeyPatch) -> None:
     runs = {"n": 0}
 

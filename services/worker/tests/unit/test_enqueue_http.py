@@ -144,6 +144,89 @@ def test_enqueue_rejects_claim_signed_with_another_secret() -> None:
     assert resp.json() == {"error": "claim_invalid"}
 
 
+def test_enqueue_rejects_bearer_signed_claim() -> None:
+    """Signing with the bearer token (not the claim key) is refused."""
+    calls: list[dict] = []
+    body = _valid_body()
+    client = _client(apply_async=lambda kwargs: calls.append(kwargs) or SimpleNamespace(id="t1"))
+    resp = _post_enqueue(client, body, claim=_claim_header(body, secret="sekrit"))
+    assert resp.status_code == 403
+    assert resp.json() == {"error": "claim_invalid"}
+    assert calls == []
+    assert _ledger.records == {}
+
+
+@pytest.mark.parametrize("claim_key", [None, "", "   "])
+def test_enqueue_rejects_missing_or_blank_claim_key_config(claim_key: str | None) -> None:
+    calls: list[dict] = []
+    body = _valid_body()
+    client = _client(
+        apply_async=lambda kwargs: calls.append(kwargs) or SimpleNamespace(id="t1"),
+        claim_key=claim_key,
+    )
+    resp = _post_enqueue(client, body, claim=_claim_header(body, secret="sekrit"))
+    assert resp.status_code == 403
+    assert resp.json() == {"error": "claim_invalid"}
+    assert calls == []
+    assert _ledger.records == {}
+
+
+@pytest.mark.parametrize("claim_key", ["sekrit", "  sekrit  "])
+def test_enqueue_rejects_claim_key_equal_to_bearer_config(claim_key: str) -> None:
+    calls: list[dict] = []
+    body = _valid_body()
+    client = _client(
+        apply_async=lambda kwargs: calls.append(kwargs) or SimpleNamespace(id="t1"),
+        claim_key=claim_key,
+    )
+    resp = _post_enqueue(client, body, claim=_claim_header(body, secret="sekrit"))
+    assert resp.status_code == 403
+    assert resp.json() == {"error": "claim_invalid"}
+    assert calls == []
+    assert _ledger.records == {}
+
+
+def test_enqueue_rejects_old_claim_key_and_accepts_new_after_rotation() -> None:
+    calls: list[dict] = []
+    body = _valid_body()
+    client = _client(
+        apply_async=lambda kwargs: calls.append(kwargs) or SimpleNamespace(id="rotated-ok"),
+        claim_key="new-claim-key",
+    )
+    old = _post_enqueue(client, body, claim=_claim_header(body, secret="claim-sekrit"))
+    assert old.status_code == 403
+    assert old.json() == {"error": "claim_invalid"}
+    assert calls == []
+    assert _ledger.records == {}
+    new = _post_enqueue(client, body, claim=_claim_header(body, secret="new-claim-key"))
+    assert new.status_code == 202
+    assert new.json()["task_id"] == "rotated-ok"
+    assert len(calls) == 1
+
+
+def test_enqueue_claim_rejection_never_leaks_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = "bearer-secret-value-123"
+    claim_key = "claim-secret-value-456"
+    wrong = "wrong-claim-secret-789"
+    client = TestClient(
+        create_enqueue_app(
+            _settings(token=token, claim_key=claim_key),
+            apply_async=lambda _: SimpleNamespace(id="x"),
+            ledger=_ledger,
+        )
+    )
+    body = _valid_body()
+    with caplog.at_level("DEBUG"):
+        resp = _post_enqueue(client, body, token=token, claim=_claim_header(body, secret=wrong))
+    assert resp.status_code == 403
+    assert resp.json() == {"error": "claim_invalid"}
+    for secret in (token, claim_key, wrong):
+        assert secret not in resp.text
+        assert secret not in caplog.text
+
+
 @pytest.mark.parametrize(
     "mutate",
     [

@@ -236,6 +236,7 @@ async def test_enqueue_ready_is_ready_on_the_worker_login(
         database_url=capability_worker_dsn,
         redis_url=require_redis,
         enqueue_api_token=SecretStr("ready-token"),
+        enqueue_claim_key=SecretStr("ready-claim-key"),
     )
     created: dict[str, object] = {}
     real_create_engine = enqueue_http_module.create_engine

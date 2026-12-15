@@ -53,6 +53,7 @@ def test_ready_uses_redis_url_fallback_when_resolved_broker_absent(
     _patch_redis(monkeypatch)
     settings = SimpleNamespace(
         enqueue_api_token=SecretStr("sekrit"),
+        enqueue_claim_key=SecretStr("claim-sekrit"),
         enqueue_host="127.0.0.1",
         enqueue_port=18007,
         redis_url="redis://fallback",
@@ -97,5 +98,16 @@ def test_ready_returns_not_ready_when_dependency_fails(
 def test_ready_is_not_ready_without_database_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_redis(monkeypatch)
     response = TestClient(create_enqueue_app(_settings(redis_url="redis://redis"))).get("/ready")
+    assert response.status_code == 503
+    assert response.json() == {"status": "not_ready"}
+
+
+@pytest.mark.parametrize("claim_key", [None, "", "   ", "sekrit", "  sekrit  "])
+def test_ready_not_ready_without_distinct_claim_key(
+    monkeypatch: pytest.MonkeyPatch, claim_key: str | None
+) -> None:
+    _patch_redis(monkeypatch)
+    settings = _settings(redis_url="redis://redis", claim_key=claim_key)
+    response = TestClient(create_enqueue_app(settings, ledger=_ledger)).get("/ready")
     assert response.status_code == 503
     assert response.json() == {"status": "not_ready"}
