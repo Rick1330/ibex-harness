@@ -98,8 +98,9 @@ async def test_require_token_rejects_sentinel_auth_exception_text() -> None:
         async def validate(self, _token: str) -> ValidateResult:
             raise AuthFailedError(sentinel)
 
+    validator = _SentinelValidator()
     with pytest.raises(HTTPException) as exc:
-        await require_token("Bearer tok", _SentinelValidator())  # type: ignore[arg-type]
+        await require_token("Bearer tok", validator)  # type: ignore[arg-type]
     assert exc.value.status_code == 401
     assert exc.value.detail == {"code": "MISSING_TOKEN", "message": "Authentication required"}
     assert sentinel not in str(exc.value.detail)
