@@ -72,6 +72,7 @@ def _binding_key(scope: Scope, name: str) -> tuple[object, ...]:
         "binding",
         id(scope.module),
         id(scope.fn),
+        id(scope.entry_origins),
         name,
     )
 

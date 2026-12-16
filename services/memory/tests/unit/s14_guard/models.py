@@ -247,6 +247,7 @@ class ScanState:
         default_factory=dict
     )
     helper_cache: dict[str, set[str]] = field(default_factory=dict)
+    helper_work_cache: dict[str, int] = field(default_factory=dict)
     helper_in_progress: set[str] = field(default_factory=set)
     expression_work: int = 0
     expression_nesting: int = 0

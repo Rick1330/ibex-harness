@@ -98,7 +98,7 @@ def _receiver_field_values(
             return dataclass
     if info.entries:
         values = [
-            _entry_value(receiver, entry, scope) for entry in info.entries
+            _entry_value(state, receiver, entry, scope) for entry in info.entries
         ]
         return values, False, False
     if _class_has_member(

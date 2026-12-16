@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import ast
 
-from .ast_utils import getattr_call_attr, is_import_builtins_call
+from .ast_utils import (
+    getattr_call_attr_shape,
+    is_import_builtins_call,
+)
 from .models import BUILTIN_MODULE, ScanState, Scope, Symbol
 from .mutation_bindings import _find_binding
 from .resolver import (
@@ -86,9 +89,18 @@ def _attribute_builtin_name(
 
 
 def _call_builtin_name(
-    state: ScanState, scope: Scope, expr: ast.Call
+    state: ScanState,
+    scope: Scope,
+    expr: ast.Call,
+    seen: set[str] | None = None,
 ) -> str | None:
-    attr = getattr_call_attr(expr)
+    if not isinstance(expr.func, ast.Name):
+        return None
+    if _name_resolves_builtin(
+        state, scope, expr.func.id, seen
+    ) != "getattr":
+        return None
+    attr = getattr_call_attr_shape(expr)
     if attr not in _TRACKED_BUILTINS:
         return None
     if len(expr.args) < 1:
@@ -109,7 +121,7 @@ def _expr_resolves_builtin(
     if isinstance(expr, ast.Attribute):
         return _attribute_builtin_name(state, scope, expr)
     if isinstance(expr, ast.Call):
-        return _call_builtin_name(state, scope, expr)
+        return _call_builtin_name(state, scope, expr, seen)
     return None
 
 

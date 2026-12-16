@@ -69,7 +69,12 @@ def _comprehension_children(expr: ast.AST) -> list[ast.AST]:
 
 def _container_children(expr: ast.AST) -> list[ast.AST]:
     if isinstance(expr, ast.Dict):
-        return [value for value in expr.values if value is not None]
+        return [
+            child
+            for pair in zip(expr.keys, expr.values, strict=True)
+            for child in pair
+            if child is not None
+        ]
     if isinstance(expr, _COMPREHENSION_TYPES):
         return _comprehension_children(expr)
     return list(expr.elts)  # type: ignore[attr-defined]
