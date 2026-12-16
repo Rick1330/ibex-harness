@@ -749,22 +749,29 @@ doc.setdefault("failing_step", None)
 posture = doc.get("posture", {})
 scope_llm = posture.get("llm_mode") or "unknown"
 if scope_llm == "mock":
-    scope_statement = (
-        "With IBEX_LLM_MODE=mock, this run proves transport and pipeline "
-        "plumbing, not model quality or production readiness. The mock provider "
-        "returns a fixed body."
-    )
     model_bullet = "LLM model quality or answer quality: the mock provider returns a fixed body"
 else:
-    scope_statement = (
-        "This run does not establish model quality or production readiness, "
-        "regardless of the configured provider."
-    )
     model_bullet = "LLM model quality or answer quality"
 legs = doc.get("legs") or {}
 sys.path.insert(0, os.path.dirname(os.environ["JOURNEY_RULES"]))
 from journey_rules import scope_establishes
 establishes = scope_establishes(legs)
+if not establishes:
+    scope_statement = (
+        "This run did not reach any journey leg; it establishes none of the "
+        "planned journey capabilities."
+    )
+elif scope_llm == "mock":
+    scope_statement = (
+        "With IBEX_LLM_MODE=mock, this run proves transport and pipeline "
+        "plumbing, not model quality or production readiness. The mock provider "
+        "returns a fixed body."
+    )
+else:
+    scope_statement = (
+        "This run does not establish model quality or production readiness, "
+        "regardless of the configured provider."
+    )
 
 doc["scope"] = {
     "llm_mode": scope_llm,
@@ -1238,8 +1245,16 @@ record_images() {
   if [[ -z "${inspect_out//[[:space:]]/}" ]]; then
     fail "images" "the container inspection returned no rows; refusing to publish evidence without the image table"
   fi
+  local inspect_rows
+  inspect_rows="$(printf '%s\n' "$inspect_out" | awk 'NF' | wc -l)"
+  if (( inspect_rows != ${#id_arr[@]} )); then
+    fail "images" "the container inspection returned ${inspect_rows} row(s) for ${#id_arr[@]} container(s); refusing to publish evidence without the complete image table"
+  fi
   while IFS='|' read -r service ref cid; do
-    [[ -n "$service" && -n "$ref" ]] || continue
+    [[ -n "$service$ref$cid" ]] || continue
+    if [[ -z "$service" || -z "$ref" ]]; then
+      fail "images" "a container inspection row is missing its compose service or image reference; refusing to publish evidence without the image table"
+    fi
     image_detail="$("${ENGINE[@]}" image inspect --format '{{.Id}}|{{.Created}}' "$ref" 2>/dev/null || true)"
     image_id="${image_detail%%|*}"
     image_created="${image_detail#*|}"
@@ -2235,6 +2250,13 @@ if (( ${#ENGINE[@]} == 0 )); then
   block_precondition "engine" "cannot resolve the container engine from dev-tool (v1 engine); check IBEX_RUNTIME and IBEX_PODMAN_SUDO"
 fi
 
+# The journey's private bootstrap parent must exist before any dev-tool command
+# renders the Compose config: the strict resolver refuses an override whose
+# parent is missing, and `v1 network-plan` below renders config. Only the parent
+# at 0700 is created here; the leaf and owner marker are materialised later
+# after the rendered-bind proof.
+journey_bootstrap_parent
+
 # The compose file pins the network name (`ibex-v1-single-node-internal`), so a
 # container from another project attached to that network can make `postgres`
 # resolve to their database. Refuse before starting anything if any container
@@ -2289,13 +2311,13 @@ if printf '%s\n' "$VOLUME_LS" | grep -qxF -- "$PG_VOLUME"; then
   fi
 fi
 
-# The journey exports its own private bootstrap bind directory. It is planned
-# through the read-only resolver, proven against every rendered /run/ibex bind,
-# and only then created/tightened at 0700 through the deliberate materialiser
-# before the owner marker is written; the Compose file mounts it at /run/ibex,
-# so the bootstrap one-shot writes its PAT there and never into the profile's
-# bootstrap directory. A mismatch is a blocked probe, not a warning.
-journey_bootstrap_parent
+# The journey exports its own private bootstrap bind directory. Its parent was
+# created before the first config render; the leaf is planned through the
+# read-only resolver, proven against every rendered /run/ibex bind, and only
+# then created/tightened at 0700 through the deliberate materialiser before the
+# owner marker is written; the Compose file mounts it at /run/ibex, so the
+# bootstrap one-shot writes its PAT there and never into the profile's bootstrap
+# directory. A mismatch is a blocked probe, not a warning.
 journey_bootstrap_plan
 v1_probe BOOTSTRAP_BINDS bootstrap-binds dev_tool v1 bootstrap-binds
 if [[ -z "${BOOTSTRAP_BINDS//[[:space:]]/}" ]]; then
@@ -3137,21 +3159,23 @@ done
 
 # The 404 body is Nitro's JSON error envelope. Its `url` field echoes the request
 # URL org A itself sent, so the memory id there is A's own input, not evidence the
-# object exists. Scan every string for B's org and agent id, and every string
-# except the request-url echo for B's memory id. Nothing is relaxed: a B
-# identifier in the payload still fails.
-ORG_B_CROSS_SCAN="$(python3 - "$TMP_DIR/orgb-cross.body" "$ORG_B_MEM_ID" "$ORG_B_ORG_ID" "$ORG_B_AGENT_ID" <<'PY'
+# object exists - but only when that field matches the exact request path this
+# caller sent. Scan every string for B's org and agent id, and every string
+# except a verified top-level request-url echo for B's memory id. Nothing is
+# relaxed: a B identifier in the payload still fails.
+ORG_B_CROSS_REQUEST_PATH="/api/operator/memories/${ORG_B_MEM_ID}"
+ORG_B_CROSS_SCAN="$(python3 - "$TMP_DIR/orgb-cross.body" "$ORG_B_MEM_ID" "$ORG_B_ORG_ID" "$ORG_B_AGENT_ID" "$ORG_B_CROSS_REQUEST_PATH" <<'PY'
 import json
 import os
 import sys
 
-path, memory_id, org_id, agent_id = sys.argv[1:5]
+path, memory_id, org_id, agent_id, expected_url = sys.argv[1:6]
 with open(path, encoding="utf-8") as handle:
     doc = json.load(handle)
 
 sys.path.insert(0, os.path.dirname(os.environ["JOURNEY_RULES"]))
 from journey_rules import leak_scan
-print(json.dumps(leak_scan(doc, memory_id, org_id, agent_id)))
+print(json.dumps(leak_scan(doc, memory_id, org_id, agent_id, expected_url)))
 
 PY
 )"

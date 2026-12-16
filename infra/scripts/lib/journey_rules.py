@@ -94,10 +94,16 @@ def scope_establishes(legs: dict[str, Any]) -> list[str]:
     """Derive what the record may claim from the legs this run actually reached.
 
     A run stopped before a leg (a missing environment file, ``--through
-    chunk-A``, a failed leg) must not credit that leg's capability.
+    chunk-A``, a failed leg) must not credit that leg's capability. Even the
+    baseline edge/PAT claims require at least one recorded leg or evidence
+    mapping: a run that reached no leg establishes nothing.
     """
     legs = legs or {}
-    establishes = list(_BASE_ESTABLISHES)
+    has_recorded_leg = any(
+        bool(_leg(legs, name))
+        for name in ("write", "search", "chat", "console", "second_org")
+    )
+    establishes = list(_BASE_ESTABLISHES) if has_recorded_leg else []
     if _write_search_established(_leg(legs, "write"), _leg(legs, "search")):
         establishes.append(
             "memory write and search plumbing, including embedding retrieval and the semantic paraphrase"
@@ -118,26 +124,36 @@ def scope_establishes(legs: dict[str, Any]) -> list[str]:
 class _LeakWalker:
     """Walk a JSON body once, collecting the tenant identifiers it discloses."""
 
-    def __init__(self, identifiers: tuple[tuple[str, str], ...]) -> None:
+    def __init__(
+        self,
+        identifiers: tuple[tuple[str, str], ...],
+        expected_url: str | None = None,
+    ) -> None:
         self.identifiers = identifiers
+        self.expected_url = expected_url
         self.hits: set[str] = set()
 
     def walk(self, node: Any, in_echo: bool, depth: int) -> None:
         if isinstance(node, dict):
-            self._walk_dict(node, in_echo, depth)
+            self._walk_dict(node, depth)
         elif isinstance(node, list):
-            self._walk_list(node, in_echo, depth)
+            self._walk_list(node, depth)
         elif isinstance(node, str):
             self._record_string(node, in_echo)
 
-    def _walk_dict(self, node: dict[Any, Any], in_echo: bool, depth: int) -> None:
+    def _walk_dict(self, node: dict[Any, Any], depth: int) -> None:
         for key, value in node.items():
-            child_echo = _child_in_echo(in_echo, depth, key)
+            child_echo = (
+                depth == 0
+                and key == "url"
+                and isinstance(value, str)
+                and _url_matches_expected(value, self.expected_url)
+            )
             self.walk(value, child_echo, depth + 1)
 
-    def _walk_list(self, node: list[Any], in_echo: bool, depth: int) -> None:
+    def _walk_list(self, node: list[Any], depth: int) -> None:
         for item in node:
-            self.walk(item, in_echo, depth + 1)
+            self.walk(item, False, depth + 1)
 
     def _record_string(self, text: str, in_echo: bool) -> None:
         for name, value in self.identifiers:
@@ -146,12 +162,10 @@ class _LeakWalker:
             self.hits.add(name)
 
 
-def _child_in_echo(in_echo: bool, depth: int, key: Any) -> bool:
-    if in_echo:
-        return True
-    if depth != 0:
+def _url_matches_expected(value: str, expected: str | None) -> bool:
+    if not expected:
         return False
-    return key == "url"
+    return value == expected or value.endswith(expected)
 
 
 def _identifier_hits(name: str, value: str, text: str, in_echo: bool) -> bool:
@@ -162,27 +176,36 @@ def _identifier_hits(name: str, value: str, text: str, in_echo: bool) -> bool:
     return True
 
 
-def _url_echo_fields(doc: Any, memory_id: str) -> tuple[bool, bool]:
+def _url_echo_fields(
+    doc: Any, memory_id: str, expected_url: str | None
+) -> tuple[bool, bool]:
     url_value = doc.get("url") if isinstance(doc, dict) else None
     present = isinstance(url_value, str)
     if not memory_id or not present:
+        return present, False
+    if not _url_matches_expected(url_value, expected_url):
         return present, False
     return present, memory_id in url_value
 
 
 def leak_scan(
-    doc: Any, memory_id: str, org_id: str, agent_id: str
+    doc: Any,
+    memory_id: str,
+    org_id: str,
+    agent_id: str,
+    expected_url: str | None = None,
 ) -> dict[str, Any]:
     """Scan a response body for another tenant's identifiers.
 
-    The only exemption is the **top-level** ``url`` field, which echoes the
-    request this caller itself sent. A nested ``url`` (``data.url``, ``error.url``)
-    is not that echo, so the memory id appearing there is a real disclosure.
+    The only exemption is a **top-level** ``url`` string that matches the
+    caller's ``expected_url`` request URL/path. Without an expected path, or when
+    the field differs, the memory id there is a leak; a nested ``url``
+    (``data.url``, ``error.url``) is never that echo.
     """
     identifiers = (("org_id", org_id), ("agent_id", agent_id), ("memory_id", memory_id))
-    walker = _LeakWalker(identifiers)
+    walker = _LeakWalker(identifiers, expected_url)
     walker.walk(doc, False, 0)
-    present, echoes = _url_echo_fields(doc, memory_id)
+    present, echoes = _url_echo_fields(doc, memory_id, expected_url)
     return {
         "leak": bool(walker.hits),
         "hits": sorted(walker.hits),
@@ -234,7 +257,12 @@ def _cli_leak_scan(argv: list[str]) -> int:
     memory_id = _argv_value(argv, 2)
     org_id = _argv_value(argv, 3)
     agent_id = _argv_value(argv, 4)
-    print(json.dumps(leak_scan(json.load(sys.stdin), memory_id, org_id, agent_id)))
+    expected_url = _argv_value(argv, 5) or None
+    print(
+        json.dumps(
+            leak_scan(json.load(sys.stdin), memory_id, org_id, agent_id, expected_url)
+        )
+    )
     return 0
 
 

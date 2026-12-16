@@ -895,10 +895,12 @@ teardown is recorded and makes the exit non-zero.
 ownership checks without starting the application plane. Evidence is written to a uniquely reserved directory under
 `engineering/evidence/c2b/<UTC>-<short-sha>-XXXXXX/` as `run.json` and `run.md`. `bash infra/scripts/v1-b2-journey.sh
 render <evidence-dir>` re-renders `run.md` from `run.json` without starting anything; it refuses to overwrite an
-existing `run.md` that differs from the current renderer unless `IBEX_EVIDENCE_REWRITE=1` is set. The historical
-committed record `engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/` is kept byte-identical (its source commit
-is `8acb84d5`, not the merged head); it retains the legacy `services RSS (bytes)` label, while the renderer labels new
-runs `services memory.current (bytes)`. The journey tests pin that historical artifact's bytes and must not rewrite it.
+existing `run.md` that differs from the current renderer unless `IBEX_EVIDENCE_REWRITE=1` is set. A partial or
+blocked run records only the legs it reached and claims no planned journey capability when no leg ran. The historical
+committed record `engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/` remains untouched as historical pre-merge
+evidence (its source commit is `8acb84d5`, not the merged head) and is kept byte-identical; it retains the legacy
+`services RSS (bytes)` label, while the renderer labels new runs `services memory.current (bytes)`. The journey tests
+pin that historical artifact's bytes and must not rewrite it.
 Aside from its temporary private directory, the host state it creates is the reserved evidence directory, the
 journey's Compose project and volumes, the private bootstrap bind, and the project-scoped lock file; teardown stops
 the journey's project and preserves its volumes.

@@ -283,6 +283,18 @@ fi
 
 # --- #19: the bootstrap leaf exists before the owner marker is written ------
 
+# Fresh state: the parent does not exist yet and must be created at 0700 before
+# the first dev-tool command that renders the Compose config (wired in
+# test-journey-wiring.sh) can resolve the journey's private bind override.
+rm -rf "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
+journey_bootstrap_parent
+if [[ -d "$(dirname "$JOURNEY_BOOTSTRAP_DIR")" ]] \
+  && [[ "$(stat -c %a -- "$(dirname "$JOURNEY_BOOTSTRAP_DIR")")" == "700" ]]; then
+  pass '#19: fresh state creates the journey bootstrap parent at 0700 before any config render'
+else
+  failing "#19: fresh state did not create the journey bootstrap parent at 0700"
+fi
+
 rm -rf "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
 : >"$CALL_LOG"
 journey_bootstrap_parent
@@ -655,6 +667,46 @@ else
 fi
 
 printf '{}' >"$images_state"
+FAKE_RUNNING_IDS="cid-1 cid-2"
+FAKE_SNAPSHOT_ROWS="bootstrap|busybox:1.36|sha256:abc"
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_SNAPSHOT_ROWS=""
+FAKE_RUNNING_IDS=""
+if (( rc != 0 )) && grep -q 'returned 1 row(s) for 2 container(s)' "$WORK/err" \
+  && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "images", d
+assert "images" not in d, d
+PY
+then
+  pass 'record_images: a missing inspect row fails closed and records no image table'
+else
+  failing "record_images: a missing row was silently dropped (rc=$rc): $(cat "$WORK/err")"
+fi
+
+printf '{}' >"$images_state"
+FAKE_RUNNING_IDS="cid-1"
+FAKE_SNAPSHOT_ROWS="|busybox:1.36|sha256:abc"
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_SNAPSHOT_ROWS=""
+FAKE_RUNNING_IDS=""
+if (( rc != 0 )) && grep -q 'missing its compose service or image reference' "$WORK/err" \
+  && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "images", d
+assert "images" not in d, d
+PY
+then
+  pass 'record_images: a blank service in an inspect row fails closed and records no image table'
+else
+  failing "record_images: a blank inspect row was silently dropped (rc=$rc): $(cat "$WORK/err")"
+fi
+
+printf '{}' >"$images_state"
 FAKE_RUNNING_IDS="cid-1"
 FAKE_SNAPSHOT_ROWS="bootstrap|busybox:1.36|sha256:abc"
 FAKE_IMAGE_DETAIL="sha256:abc|2026-01-01T00:00:00Z"
@@ -695,15 +747,24 @@ STATE_FILE="$saved_state"
 OUT_DIR="$saved_out"
 if (( rc == 0 )) && python3 - "$WORK/final-out/run.json" "$WORK/final-out/run.md" <<'PY'
 import json, sys
-r = json.load(open(sys.argv[1], encoding="utf-8"))["reserve_reconciliation"]
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+r = doc["reserve_reconciliation"]
 assert r["measured_application_plane_bytes"] is None, r
 assert r["sample_complete"] is False, r
 assert r["headroom_bytes"] is None, r
+scope = doc["scope"]
+assert scope["establishes"] == [], scope
+assert scope["statement"] == (
+    "This run did not reach any journey leg; it establishes none of the "
+    "planned journey capabilities."
+), scope
+assert any("model quality" in item for item in scope["does_not_establish"]), scope
 md = open(sys.argv[2], encoding="utf-8").read()
 assert "incomplete" in md and "console" in md, md
 assert "| chunk | MemAvailable (kB) | services memory.current (bytes) |" in md, md
 assert "services RSS" not in md, md
 assert "| F |" in md and "proxy=1000 (incomplete: missing console)" in md, md
+assert "did not reach any journey leg" in md, md
 PY
 then
   pass '#25: finalization publishes an unknown plane total and the render marks the sample incomplete'
@@ -712,6 +773,34 @@ else
 fi
 FAKE_SNAPSHOT_ROWS=""
 FAKE_RUNNING_IDS=""
+
+completed_state="$WORK/completed-state.json"
+printf '{"posture":{"llm_mode":"mock"},"reserve_mb":2048,"legs":{"chat":{"status":200}},"chunks":[]}' >"$completed_state"
+saved_state="$STATE_FILE"
+saved_out="$OUT_DIR"
+saved_final="$ARTIFACT_FINALIZED"
+STATE_FILE="$completed_state"
+OUT_DIR="$WORK/completed-out"
+mkdir -p "$OUT_DIR"
+ARTIFACT_FINALIZED=0
+finalize_artifact
+rc=$?
+ARTIFACT_FINALIZED="$saved_final"
+STATE_FILE="$saved_state"
+OUT_DIR="$saved_out"
+if (( rc == 0 )) && python3 - "$WORK/completed-out/run.json" <<'PY'
+import json, sys
+scope = json.load(open(sys.argv[1], encoding="utf-8"))["scope"]
+assert "proves transport and pipeline plumbing" in scope["statement"], scope
+assert "edge TLS termination and path routing" in scope["establishes"], scope
+assert any("chat transport" in item for item in scope["establishes"]), scope
+assert any("mock provider" in item for item in scope["does_not_establish"]), scope
+PY
+then
+  pass 'finalization keeps the mock-run statement and baseline claims when a leg completed'
+else
+  failing "finalization lost the completed mock-run statement or base claims (rc=$rc)"
+fi
 
 mkfail_state="$WORK/mkfail-state.json"
 printf '{"chunks":[]}' >"$mkfail_state"

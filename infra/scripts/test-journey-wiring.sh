@@ -30,13 +30,22 @@ pass "the CLI the journey calls preserves an empty content type"
 
 echo '{"legs":{"chat":{"status":200}}}' | python3 "$RULES" scope-establishes | grep -q 'chat transport' ||
   fail "scope-establishes did not credit a completed chat leg"
-echo '{"legs":{}}' | python3 "$RULES" scope-establishes | grep -q 'chat transport' &&
-  fail "scope-establishes credited a leg that did not run"
-pass "scope-establishes follows the legs that completed"
+[[ "$(echo '{"legs":{}}' | python3 "$RULES" scope-establishes)" == "[]" ]] ||
+  fail "scope-establishes claimed baseline capabilities with no recorded legs"
+pass "scope-establishes follows the legs that completed and claims nothing without legs"
 
 echo '{"url":"/m/MEM","data":{"url":"/x/MEM"}}' | python3 "$RULES" leak-scan MEM ORG AGENT | grep -q '"leak": true' ||
   fail "leak-scan accepted a nested data.url disclosure"
-pass "the CLI the journey calls rejects a nested url disclosure"
+echo '{"url":"/api/operator/memories/MEM"}' |
+  python3 "$RULES" leak-scan MEM ORG AGENT /api/operator/memories/MEM | grep -q '"leak": false' ||
+  fail "leak-scan rejected the verified top-level request-url echo"
+echo '{"url":"/api/operator/memories/MEM"}' |
+  python3 "$RULES" leak-scan MEM ORG AGENT /api/operator/memories/OTHER | grep -q '"leak": true' ||
+  fail "leak-scan exempted a top-level url that did not match the expected request path"
+echo '{"url":"/api/operator/memories/MEM"}' |
+  python3 "$RULES" leak-scan MEM ORG AGENT | grep -q '"leak": true' ||
+  fail "leak-scan exempted a top-level url with no expected request path"
+pass "the CLI the journey calls rejects nested url disclosures and unverified url echoes"
 
 # --- the journey's own function, executed ------------------------------------
 meta_src="$(sed -n '/^parse_http_meta()/,/^}/p' "$JOURNEY")"
@@ -84,9 +93,17 @@ pass "no chunk-A one-shot calls run_v1 directly"
 
 parent_line="$(grep -n '^journey_bootstrap_parent$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 plan_line="$(grep -n '^journey_bootstrap_plan$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+network_plan_line="$(grep -n '^v1_probe NETWORK_PLAN network-plan' "$JOURNEY" | head -n1 | cut -d: -f1)"
+ca_preflight_line="$(grep -n 'block_precondition "preflight-ca"' "$JOURNEY" | head -n1 | cut -d: -f1)"
 [[ -n "$parent_line" && -n "$plan_line" && "$parent_line" -lt "$plan_line" ]] ||
   fail "the journey plans the bootstrap directory before creating its own parent"
-pass "the journey creates its own bootstrap parent before the plan"
+[[ -n "$network_plan_line" && "$parent_line" -lt "$network_plan_line" ]] ||
+  fail "the journey renders the network plan before creating the bootstrap parent"
+[[ -n "$ca_preflight_line" && "$ca_preflight_line" -lt "$parent_line" ]] ||
+  fail "the journey creates the bootstrap parent before the environment/CA preconditions"
+[[ "$(grep -c '^journey_bootstrap_parent$' "$JOURNEY")" -eq 1 ]] ||
+  fail "the journey calls journey_bootstrap_parent more than once"
+pass "the journey creates its own bootstrap parent once before the first config render and plan"
 
 own_line="$(grep -n '^journey_bootstrap_own$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 probe_line="$(grep -n '^journey_probe_ownership$' "$JOURNEY" | head -n1 | cut -d: -f1)"
@@ -202,5 +219,11 @@ pass '#35: the second-org artifact derives its own-read match flags from the res
 grep -qF 'chat_body_ok "$TMP_DIR/chat-orgcontrol.body"' "$JOURNEY" ||
   fail "#36: the own-agent chat control does not require an assistant completion"
 pass "#36: the own-agent chat control requires an assistant completion"
+
+grep -qF 'ORG_B_CROSS_REQUEST_PATH="/api/operator/memories/${ORG_B_MEM_ID}"' "$JOURNEY" ||
+  fail "the second-org cross scan does not pass the expected request path"
+grep -qF 'print(json.dumps(leak_scan(doc, memory_id, org_id, agent_id, expected_url)))' "$JOURNEY" ||
+  fail "the second-org cross scan does not thread the expected request path into leak_scan"
+pass "the second-org cross scan verifies the request-url echo against the expected path"
 
 echo "journey wiring tests: PASS ($PASSED cases)"
