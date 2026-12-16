@@ -41,8 +41,10 @@ def pitr_env(**overrides: str) -> dict[str, str]:
         CLUSTER_DATA_BYTES="1048576",
         RESTORED_ORGS="3",
         RESTORED_MEMORIES="50000",
-        # The PITR producer never measures isolation, so it records that fact
-        # rather than a failure it never observed.
+        # An unmeasured PITR run (the destructive host path, or a scratch run
+        # with fewer than two active organizations) records that fact rather
+        # than a failure it never observed. The scratch branch otherwise passes
+        # a measured true or false.
         ISO_OK="",
     )
     env.update(overrides)
@@ -79,10 +81,22 @@ class PitrReportTests(unittest.TestCase):
         self.assertEqual(
             report["postgres_rpo_residual"], "targeted_restore_proves_target_not_rpo"
         )
-        # A rehearsal never measures tenant isolation: the report says so
+        # This fixture models an unmeasured PITR run: the report says so
         # instead of recording a failure the producer never observed.
         self.assertIsNone(report["tenant_isolation_post_restore"])
         self.assertTrue(report["evidence_eligible"])
+
+    def test_a_measured_isolation_pass_is_recorded_and_eligible(self) -> None:
+        report = mod.build_report(pitr_env(ISO_OK="true"))
+        self.assertIs(report["tenant_isolation_post_restore"], True)
+        self.assertTrue(report["evidence_eligible"])
+        self.assertNotIn("residual", report)
+
+    def test_a_measured_isolation_failure_is_never_evidence(self) -> None:
+        report = mod.build_report(pitr_env(ISO_OK="false"))
+        self.assertIs(report["tenant_isolation_post_restore"], False)
+        self.assertFalse(report["evidence_eligible"])
+        self.assertFalse(report["postgres"]["rpo_pass"])
 
     def test_missed_target_cannot_pass(self) -> None:
         report = mod.build_report(
@@ -510,7 +524,9 @@ class CommittedPitrArtefactTests(unittest.TestCase):
         )
         self.assertTrue(report["postgres"]["recovery_target_reached"])
         self.assertTrue(report["evidence_eligible"])
-        # The rehearsal never measured tenant isolation, and says so.
+        # This committed artefact predates the scratch isolation check, so it
+        # records isolation as unmeasured and names the residual. A regenerated
+        # scratch report records the measured result instead.
         self.assertIsNone(report["tenant_isolation_post_restore"])
         self.assertEqual(report["residual"], "tenant_isolation_not_measured_pitr")
         mod.assert_honest(report)

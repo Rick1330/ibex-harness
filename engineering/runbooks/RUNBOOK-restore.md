@@ -293,25 +293,39 @@ records `rpo_upper_bound_sec: null`, `rpo_pass: false` and
 `postgres_rpo_residual: "targeted_restore_proves_target_not_rpo"`, and stays
 `evidence_eligible` for the restore and the target.
 
-**Tenant isolation is tri-state, and a rehearsal records it as unmeasured.**
+**Tenant isolation is tri-state, and the scratch branch measures it.**
 `tenant_isolation_post_restore` is `true` (measured, passed), `false` (the
 cross-tenant check ran and did not pass — a measured failure, refused first and
 unconditionally with `tenant isolation check failed`, before any exemption
 applies) or `null` (not measured in this run). Every PITR report records
 `restore_target` — `scratch` for a volume restored beside the live cluster,
 `host` for the real data directory — but the target is a fact about the run, not
-an exemption. A PITR rehearsal never queries restored tenant data under RLS, so
-it records `null` and the report carries
-`residual: "tenant_isolation_not_measured_pitr"`; the run still exits zero when
-the restore, the target and the frontier are proven. A `null` is accepted in
-three cases only: that PITR rehearsal; a run whose `postgres.mechanism` is
-`unavailable`, which restored nothing and so has nothing to isolate, and which
-carries no tenant-isolation residual because its `blocked_by` already names the
-gap; and an `ALLOW_NO_DB` smoke, which prints
+an exemption. The scratch branch verifies the restored copy and then measures
+tenant isolation read-only before removing the verification container: as the
+recovered owner it reads two distinct active organization ids from
+`ibex_core.organizations`, then in one transaction inside the verification
+container sets `ROLE ibex_app` and `app.current_org_id` for each id in turn and
+checks that each organization is visible under its own id (`1`) and hidden under
+the other's (`0`). Nothing is inserted or modified. The result reaches the
+report as `PITR_ISO_OK`: `true` when all four counts are `1/0/1/0`, `false`
+otherwise; once two ids were read, a failed or incomplete RLS query fails closed
+as `false`. A measured failure exits non-zero and leaves a report with
+`tenant_isolation_post_restore: false` and `evidence_eligible: false`. A scratch
+run that cannot read two valid distinct active organization ids leaves the field
+unmeasured, and the destructive host/Compose branch does not measure isolation
+at all; those runs record `null` and
+`residual: "tenant_isolation_not_measured_pitr"`, and still exit zero when the
+restore, the target and the frontier are proven. A `null` is accepted in three
+cases only: an unmeasured PITR run (as above); a run whose
+`postgres.mechanism` is `unavailable`, which restored nothing and so has
+nothing to isolate, and which carries no tenant-isolation residual because its
+`blocked_by` already names the gap; and an `ALLOW_NO_DB` smoke, which prints
 `WARNING: tenant isolation not proven` and records
 `residual: "tenant_isolation_unproven_no_postgres"`. A `null` that is none of
 those three is refused with `tenant isolation was not measured` — a scheduled
-drill included, because the drill is where isolation is proven.
+drill included, because the drill is where isolation is proven. Measuring
+isolation on the scratch path does **not** change the RPO claims above (a
+targeted restore still proves the target, not an RPO) and does not close P0-10.
 
 **Wording.** The report supports "upper bound demonstrated at `<instant>`" and
 "RPO ≤ X, demonstrated `<instant>`". It does **not** support "measured RPO",
@@ -349,8 +363,10 @@ without destroying the running database. The script does not stop at "the restor
 returned 0": it starts the restored copy itself with `archive_mode=off` — the same
 command it prints for the operator — waits for it to leave recovery, reads
 `pg_last_xact_replay_timestamp()`, compares it with the target, records the size
-and row counts, and removes that verification container again. The scratch copy is
-left **stopped**, so the restored timeline cannot write into the live repository,
+and row counts, measures post-restore tenant isolation read-only (see the
+tri-state rules above), and removes that verification container again. The
+scratch copy is left **stopped**, so the restored timeline cannot write into the
+live repository,
 and the printed command still starts it if you want to inspect it by hand. If the
 recovery target is past the end of the archived WAL, PostgreSQL refuses to promote
 (`recovery ended before configured recovery target was reached`), the script prints
@@ -466,9 +482,14 @@ the same run into a point-in-time drill and records whether the target was reach
   honest outcome, and it is **not** evidence for a PITR or RPO claim.
 - `pitr-report.json` from `make v1-pitr` (or `make v1-pitr PITR_REPORT=<path>`),
   with `mechanism`, `target_timestamp`, `recovery_target_reached`,
-  `recovery_replay_timestamp`, `cluster_data_bytes` and `restored_row_counts`.
-  A committed report is one run in one environment: `environment_class` says
-  which, and a local result is not a hosted one.
+  `recovery_replay_timestamp`, `cluster_data_bytes`, `restored_row_counts` and
+  `tenant_isolation_post_restore`. A scratch run records a measured `true` or
+  `false` for isolation; a destructive host/Compose run, or a scratch run that
+  could not measure it, records `null` with
+  `residual: "tenant_isolation_not_measured_pitr"`. A measured isolation pass
+  does not change any RPO claim and does not close P0-10. A committed report is
+  one run in one environment: `environment_class` says which, and a local
+  result is not a hosted one.
 - The row-level check around the target: a row written **before** the target is
   present in the restored cluster and a row written **after** it is absent. That
   pair is what discriminates a real PITR from a restore of the latest backup;

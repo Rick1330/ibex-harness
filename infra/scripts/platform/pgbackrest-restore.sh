@@ -128,6 +128,11 @@ PITR_WAL_ARCHIVE_QUIESCED_AT=""
 PITR_CLUSTER_DATA_BYTES=""
 PITR_RESTORED_ORGS=""
 PITR_RESTORED_MEMORIES=""
+# Tri-state tenant isolation after restore: empty means unmeasured (the
+# destructive host/Compose branches never probe, and a scratch run with fewer
+# than two active organizations cannot), true is a measured pass and false is a
+# measured failure the report writer refuses unconditionally.
+PITR_ISO_OK=""
 PITR_BLOCKED_BY=""
 PITR_VERIFY_CONTAINER=""
 
@@ -245,6 +250,7 @@ emit_pitr_report() {
     PITR_CLUSTER_DATA_BYTES="$PITR_CLUSTER_DATA_BYTES" \
     PITR_RESTORED_ORGS="$PITR_RESTORED_ORGS" \
     PITR_RESTORED_MEMORIES="$PITR_RESTORED_MEMORIES" \
+    PITR_ISO_OK="$PITR_ISO_OK" \
     PITR_BLOCKED_BY="$PITR_BLOCKED_BY" \
     bash "$ROOT/infra/scripts/platform/pitr_report.sh"
 }
@@ -938,6 +944,72 @@ record_cluster_facts() {
   echo "[restore] restored cluster bytes=${PITR_CLUSTER_DATA_BYTES:-unknown} orgs=${PITR_RESTORED_ORGS:-unknown} memories=${PITR_RESTORED_MEMORIES:-unknown}"
 }
 
+# probe_pitr_tenant_isolation measures post-restore tenant isolation read-only
+# on the scratch verification cluster. The destructive host/Compose branches
+# never call it, so their runs leave PITR_ISO_OK empty (null in the report) with
+# the tenant_isolation_not_measured_pitr residual.
+#
+# The recovered owner reads two distinct active organization ids, then the
+# cross-tenant check runs as ibex_app in one transaction inside the verify
+# container: each organization must be visible under its own GUC and hidden
+# under the other's. Local socket auth is used; no password goes on argv. A
+# probe that cannot read two valid ids leaves PITR_ISO_OK empty ("unmeasured");
+# once two ids were read, a failed or incomplete check fails closed as false.
+probe_pitr_tenant_isolation() {
+  local container="$1" identity user db raw line sql
+  local -a ids=()
+  local a_own="" a_cross="" b_own="" b_cross=""
+  local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  identity="$(recovery_identity || true)"
+  user="${identity%%|*}"
+  db="${identity#*|}"
+  [[ -n "$user" ]] || user=postgres
+  [[ -n "$db" ]] || db=postgres
+  raw="$("${CLI[@]}" exec "$container" psql -U "$user" -d "$db" -Atq -c \
+    "SELECT id::text FROM ibex_core.organizations WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT 2" \
+    2>/dev/null | tr -d '\r' || true)"
+  while IFS= read -r line; do
+    ids+=("$line")
+  done <<<"$raw"
+  if (( ${#ids[@]} != 2 )); then
+    echo "[restore] tenant isolation unmeasured: expected two active organizations, read ${#ids[@]}"
+    return 0
+  fi
+  for line in "${ids[@]}"; do
+    if ! [[ "$line" =~ $uuid_re ]]; then
+      echo "[restore] tenant isolation unmeasured: organization id from the restored cluster is not a UUID"
+      return 0
+    fi
+  done
+  if [[ "${ids[0]}" == "${ids[1]}" ]]; then
+    echo "[restore] tenant isolation unmeasured: restored cluster returned the same active organization twice"
+    return 0
+  fi
+  sql="BEGIN; SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', '${ids[0]}', true); SELECT 'a_own=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[0]}'::uuid; SELECT 'a_cross=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[1]}'::uuid; SELECT set_config('app.current_org_id', '${ids[1]}', true); SELECT 'b_own=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[1]}'::uuid; SELECT 'b_cross=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[0]}'::uuid; COMMIT;"
+  raw="$("${CLI[@]}" exec "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -Atq -c "$sql" \
+    2>/dev/null | tr -d '\r' | grep -E '^(a_own|a_cross|b_own|b_cross)=[0-9]+$' || true)"
+  while IFS='=' read -r line value; do
+    case "$line" in
+      a_own) a_own="$value" ;;
+      a_cross) a_cross="$value" ;;
+      b_own) b_own="$value" ;;
+      b_cross) b_cross="$value" ;;
+    esac
+  done <<<"$raw"
+  if [[ -z "$a_own" || -z "$a_cross" || -z "$b_own" || -z "$b_cross" ]]; then
+    PITR_ISO_OK=false
+    echo "[restore] tenant isolation check failed to produce all four counts after two organizations were read; failing closed" >&2
+    return 0
+  fi
+  if [[ "$a_own" == "1" && "$a_cross" == "0" && "$b_own" == "1" && "$b_cross" == "0" ]]; then
+    PITR_ISO_OK=true
+  else
+    PITR_ISO_OK=false
+  fi
+  echo "[restore] tenant isolation A_own=$a_own A_cross=$a_cross B_own=$b_own B_cross=$b_cross ok=$PITR_ISO_OK"
+  return 0
+}
+
 # start_pitr_verify_container starts the restored scratch cluster with archiving
 # disabled — the same command the printed next step documents — so the recovery
 # point can be read instead of asserted. It is removed on exit; the restored
@@ -1015,6 +1087,9 @@ if [[ -n "$SCRATCH_VOLUME" ]]; then
     exit 1
   fi
   record_cluster_facts "$PITR_VERIFY_CONTAINER"
+  # The scratch branch is the only one that starts a restored copy beside the
+  # live cluster, so it is the only one that measures post-restore isolation.
+  probe_pitr_tenant_isolation "$PITR_VERIFY_CONTAINER"
   cleanup_pitr_verify_container
   # Only an affirmative result is a proof. An empty value means psql failed, the
   # row was malformed, or no transaction had been replayed yet, and none of those

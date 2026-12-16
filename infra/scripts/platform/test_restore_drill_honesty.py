@@ -261,9 +261,11 @@ class TenantIsolationGateTests(unittest.TestCase):
     ``tenant_isolation_post_restore`` is ``true`` (measured, passed), ``false``
     (measured, failed) or ``null`` (not measured in this run). A measured
     failure is never acceptable. An unmeasured result is acceptable only from a
-    PITR rehearsal, which never runs a cross-tenant check and must say so, and
-    it is recorded with a residual. The scheduled drill is where isolation is
-    proven, so an unmeasured drill is refused.
+    PITR run that could not measure it (the destructive host/Compose path, or a
+    scratch run with fewer than two active organizations), and it is recorded
+    with a residual. The scratch PITR branch measures isolation read-only, and
+    the scheduled drill is where isolation is proven, so an unmeasured drill is
+    refused.
 
     The gate reads the report, so it cannot prove the producer ran: a report
     edited outside the producer could set ``null``. These cases assert what it
@@ -306,7 +308,7 @@ class TenantIsolationGateTests(unittest.TestCase):
 
     def test_an_unmeasured_pitr_run_is_written_with_a_residual(self) -> None:
         # The regression: a host PITR run proves the restore, the target and the
-        # frontier, and never measures isolation. That is "not measured", not
+        # frontier, and does not measure isolation. That is "not measured", not
         # "failed", so the run exits zero and the report names the gap.
         report, _output = self._run_main(PG_RESTORE_TARGET="host")
         self.assertEqual(report["postgres"]["restore_target"], "host")
