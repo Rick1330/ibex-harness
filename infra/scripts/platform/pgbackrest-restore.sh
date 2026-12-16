@@ -969,6 +969,7 @@ probe_pitr_tenant_isolation() {
     "SELECT id::text FROM ibex_core.organizations WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT 2" \
     2>/dev/null | tr -d '\r' || true)"
   while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
     ids+=("$line")
   done <<<"$raw"
   if (( ${#ids[@]} != 2 )); then
