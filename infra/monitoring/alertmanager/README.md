@@ -197,7 +197,7 @@ python3 -c 'import socket; s=socket.socket(); s.bind(("10.88.0.1",18099))'
 python3 -m http.server 18099 --bind 127.0.0.1 &
 podman run --rm --label ibex.probe=1 --network podman \
   --add-host host.docker.internal:host-gateway \
-  docker.io/library/python@sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0 \
+  docker.io/library/python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 \
   python3 -c 'import urllib.request; urllib.request.urlopen("http://host.docker.internal:18099", timeout=3)'
 # -> ConnectionRefusedError with --bind 127.0.0.1; HTTP 200 with --bind 0.0.0.0
 ```
