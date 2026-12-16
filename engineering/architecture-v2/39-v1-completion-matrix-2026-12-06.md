@@ -147,7 +147,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-18 | open | code | unpaginated | paginate |
 | P2-19 | open | code | ad-hoc SSE envelope | stable envelope |
 | P2-20/21 | closed | code | `35` §4.1 | — |
-| P2-22 | open | code | no login rate limit | limit |
+| P2-22 | closed | test-src | merged in #1437 (`97422a63`): API-local login `429 RATE_LIMITED` and per-org authenticated management limits; real-Redis suite wired into `api-integration`; #1435 closed | — |
 | P2-23 | closed | artifact | `35` §3.1 | — |
 | P2-24 | not in V1 | code | `37:26` | — |
 | P2-25 | open/partial | code | 2 of 11 Dockerfiles | coverage |
@@ -183,7 +183,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | S11 | open — decision 10 records them as fixed | code | MCP default env | `services/mcp-memory/app/config.py:58-61` still defaults `env="development"` |
 | S12 | closed | code | token permissions | — |
 | S13 | open → decision 6 | code | write-gated forget | record-only |
-| S14 | open | code | exception reaches ASGI log | redact |
+| S14 | closed | test-src | merged in #1448 (`13da31d8`): service-wide `services/memory/app` raise-site guard and runtime-checked metadata; non-vacuous production scan; ASGI boundary tests preserved; #1443 closed; earlier slices #1439/#1441 | documented guard convention limits (dependency-origin exceptions, ASGI traceback, bounded dynamic aliases) |
 
 ### 3.6 `G*`, `R*`, `O*`, `W*`, `D0*`, `D1/D4/D6/D11` — 28 rows
 
@@ -232,7 +232,7 @@ The pass that wrote these implemented nothing itself (`36:6`); later work landed
 | D-D | post-V1 by decision 3 | off-host + signed numbers |
 | T1.1–T1.6 | landed or live-proven | `37:187-192`; residuals S01/S04/S05 |
 | T1.7 | pending | cross-tenant suite with bypass unavailable |
-| T1.8 | pending | P2-22 + S14 |
+| T1.8 | landed | P2-22 and S14 both closed (#1437 `97422a63`; #1448 `13da31d8`); #1438 reconciled |
 
 ### 3.9 `G0…G11` — 12 gates
 
@@ -364,7 +364,7 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C2b | **Full supported-profile B2 journey**: authenticated chat with context, memory write, memory search, Console read | one recorded run covering all four legs | C2a |
 | C3 (parent) | Tenancy spine | C3a, C3c, C3d | — |
 | C3a | S01 key split; S06/S07/S11 fix and record per decision 10; S13 write-gated forget; D6 PrincipalContext signing | each row closed by merged change; S13 recorded per decision 6; PrincipalContext signed, or the owner records the accepted alternative | — |
-| C3c | T1.8 (P2-22 and S14) | both rows closed | — |
+| C3c | T1.8 (P2-22 and S14): both rows closed — P2-22 #1437 (`97422a63`), S14 #1448 (`13da31d8`); #1438 reconciled | both rows closed | — |
 | C3d | T1.7 initial tenancy acceptance (stage-1 exit) | the suite is green with `is_service_account` unavailable; a startup assertion that `current_user` is the expected capability role; a test that a GUC-only transaction under `ibex_runtime` fails `42501`; recorded as the stage-1 exit evidence | C3a |
 | C4 (parent) | Derived copies and fan-out | C4a–C4b | — |
 | C4a | Locator contract: embedding-cache digest semantics and ClickHouse per-memory refs (S09) | locator receipt per store | owner decision on cache semantics |
