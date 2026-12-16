@@ -20,8 +20,11 @@ name the same image the build produces.
 Pinned podman-compose v1.6.0 also decides which env file supplies those two
 variables: its ``--env-file`` argument is a single string (so the last flag
 wins, and earlier flags are ignored), and after parsing that one file it copies
-its ``PODMAN_*`` keys over the process environment. Under a rootful transport
-the process environment is dropped, leaving only the last file's values.
+its ``PODMAN_*`` keys over the process environment. ``dev-tool`` therefore
+merges all env files into one private temp file before invoking standalone
+podman-compose, so the provider sees a single effective layer; the planner is
+given the same merged layer. Under a rootful transport the process environment
+is dropped, leaving only that layer's values.
 """
 
 from __future__ import annotations
@@ -45,13 +48,17 @@ def provider_environ(
 ) -> dict[str, str]:
     """Return the naming variables the selected provider actually sees.
 
-    Pinned podman-compose v1.6.0 declares ``--env-file`` as a single string, so
-    only the last flag is loaded and earlier layers are ignored. That one file's
-    ``PODMAN_*`` keys are applied over the process environment (rootless), so an
-    env-file value overrides an operator export while a key the file omits falls
-    back to the process value. A rootful ``sudo -n podman`` transport drops the
-    operator environment entirely, leaving only the last env-file layer. Only
-    the two compatibility variables are returned, never arbitrary environment
+    The provider-facing contract is one effective env-file layer: pinned
+    podman-compose v1.6.0 loads only its last ``--env-file`` flag, so callers
+    pass earlier files merged into one layer (``dev-tool`` stages a single
+    merged temp file for the provider and passes the same merged layer here).
+    When multiple layers are supplied this still takes the last one, which
+    models the provider's single-string flag. That layer's ``PODMAN_*`` keys are
+    applied over the process environment (rootless), so an env-file value
+    overrides an operator export while a key the file omits falls back to the
+    process value. A rootful ``sudo -n podman`` transport drops the operator
+    environment entirely, leaving only the effective env-file layer. Only the
+    two compatibility variables are returned, never arbitrary environment
     values.
     """
     layers = list(env_file_layers)

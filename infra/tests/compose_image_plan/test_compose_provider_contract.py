@@ -16,7 +16,9 @@ podman-compose v1.6.0 (``podman_compose.py`` SHA-256
 - ``--env-file`` parsing (lines 2941-2946) is a single ``type=str`` value, so
   only the last flag is loaded; lines 2542-2557 overlay that one file's
   ``PODMAN_*`` keys over the process environment (rootless), while a rootful
-  transport drops the operator environment
+  transport drops the operator environment. ``dev-tool`` merges all env files
+  into one temp file before invoking standalone podman-compose, so the single
+  layer passed here is already the merged effective layer.
 
 Every case carries its own expected separator, and both the module and the
 independent oracle are asserted against it. Comparing the two only to each other
@@ -270,9 +272,10 @@ class ProviderContractTest(unittest.TestCase):
 
     def test_only_the_last_env_file_layer_is_loaded(self) -> None:
         process = {"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "false"}
-        # A trailing env file that omits the key leaves the process value in
-        # place (rootless), while an earlier layer's key is ignored because
-        # podman-compose's --env-file argument keeps only the last flag.
+        # The provider contract accepts one effective layer; when given multiple
+        # layers it keeps only the last, matching podman-compose's single
+        # --env-file flag. dev-tool merges files into that layer before calling
+        # both the provider and this planner.
         self.assertEqual(
             _planned_image(
                 [{"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}, {}],

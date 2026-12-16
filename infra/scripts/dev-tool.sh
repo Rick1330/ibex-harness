@@ -51,12 +51,18 @@ source "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
 V1_BOOTSTRAP_DIR_EFFECTIVE=""
 V1_BOOTSTRAP_COMPOSE_UNSET=0
 V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+V1_MERGED_ENV_FILE=""
+V1_COMPOSE_ARGS=()
 
-# v1_bootstrap_default_env_file_cleanup removes the one-line interpolation file
-# an omitted teardown value may need. It is registered only on that path.
+# v1_bootstrap_default_env_file_cleanup removes private temporary env files:
+# the one-line interpolation file an omitted teardown value may need and the
+# merged env file standalone podman-compose receives. It is registered where a
+# file is created and runs on every exit path.
 v1_bootstrap_default_env_file_cleanup() {
-  local file="${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}"
-  [[ -n "$file" ]] && rm -f -- "$file"
+  local file
+  for file in "${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}" "${V1_MERGED_ENV_FILE:-}"; do
+    [[ -n "$file" ]] && rm -f -- "$file"
+  done
   return 0
 }
 
@@ -192,6 +198,62 @@ for key in keys:
 PY
 }
 
+# v1_merge_env_file_layers DEST FILE... appends env files in argument order to
+# DEST with a newline boundary after each one, so Compose's last-assignment-wins
+# applies across the files exactly as if they had been passed in that order.
+v1_merge_env_file_layers() {
+  local merged="$1" file
+  shift
+  for file in "$@"; do
+    cat -- "$file" >>"$merged" || return 1
+    printf '\n' >>"$merged" || return 1
+  done
+}
+
+# v1_stage_merged_env_file FILE... writes one private 0600 temp file holding
+# all env files in argument order and records it in V1_MERGED_ENV_FILE. Only the
+# path reaches argv; the contents (which may carry secrets) never do. The EXIT
+# trap removes it, and a later staging call replaces the previous temp file.
+v1_stage_merged_env_file() {
+  if [[ -n "${V1_MERGED_ENV_FILE:-}" ]]; then
+    rm -f -- "$V1_MERGED_ENV_FILE"
+    V1_MERGED_ENV_FILE=""
+  fi
+  local merged
+  merged="$(umask 077 && mktemp "${TMPDIR:-/tmp}/ibex-compose-env.XXXXXX")" || return 1
+  if ! chmod 0600 -- "$merged" || ! v1_merge_env_file_layers "$merged" "$@"; then
+    rm -f -- "$merged"
+    return 1
+  fi
+  V1_MERGED_ENV_FILE="$merged"
+  trap v1_bootstrap_default_env_file_cleanup EXIT
+}
+
+# v1_podman_compose_args rebuilds V1_COMPOSE_ARGS for standalone podman-compose.
+# Pinned podman-compose v1.6.0 declares --env-file as a single string and loads
+# only the last flag, so when more than one env file is passed this merges them
+# in argument order into one private temp file and passes that single path.
+v1_podman_compose_args() {
+  local -a source_args=("$@") env_files=() rebuilt=()
+  local index=0 arg
+  while (( index < ${#source_args[@]} )); do
+    arg="${source_args[index]}"
+    if [[ "$arg" == "--env-file" ]] && (( index + 1 < ${#source_args[@]} )); then
+      env_files+=("${source_args[index + 1]}")
+      index=$(( index + 2 ))
+      continue
+    fi
+    rebuilt+=("$arg")
+    index=$(( index + 1 ))
+  done
+  if (( ${#env_files[@]} <= 1 )); then
+    V1_COMPOSE_ARGS=("${source_args[@]}")
+    return 0
+  fi
+  v1_stage_merged_env_file "${env_files[@]}" || return 1
+  V1_COMPOSE_ARGS=(--env-file "$V1_MERGED_ENV_FILE" "${rebuilt[@]}")
+}
+
 compose() {
   # The resolved value (or its omission) is applied to every transport, so the
   # provider renders the decision this command made rather than inheriting a raw
@@ -206,7 +268,8 @@ compose() {
   # export of the same key would therefore hide the generated org-B value even
   # though the file is passed last. Unset each key the extra file defines, by
   # name only, before the explicit bootstrap assignment so the file wins for
-  # this invocation and no value enters argv.
+  # this invocation and no value enters argv. These unsets are computed from the
+  # original arguments before standalone podman-compose merges env files.
   local -a env_prefix=() env_changes=()
   local arg prev="" extra_env="" key="" keys_out
   if [[ -n "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}" ]]; then
@@ -254,7 +317,11 @@ compose() {
         echo 'podman-compose cannot target the rootful podman store; install the podman compose provider or run as the store owner' >&2
         return 2
       fi
-      "${env_prefix[@]+"${env_prefix[@]}"}" podman-compose "$@" ;;
+      if ! v1_podman_compose_args "$@"; then
+        echo 'cannot stage the merged env file for standalone podman-compose' >&2
+        return 2
+      fi
+      "${env_prefix[@]+"${env_prefix[@]}"}" podman-compose "${V1_COMPOSE_ARGS[@]}" ;;
     *) echo "unsupported container runtime: $(runtime)" >&2; return 2 ;;
   esac
 }
@@ -405,6 +472,10 @@ v1_bootstrap_reset_state() {
   if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
     rm -f -- "$V1_BOOTSTRAP_DEFAULT_ENV_FILE"
     V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+  fi
+  if [[ -n "$V1_MERGED_ENV_FILE" ]]; then
+    rm -f -- "$V1_MERGED_ENV_FILE"
+    V1_MERGED_ENV_FILE=""
   fi
 }
 
@@ -2443,14 +2514,16 @@ v1_compose_rootful_transport() {
 # Docker Compose names a build-only service's image <project>-<service>;
 # standalone podman-compose uses its own separator (default '_', overridden by
 # x-podman.name_separator_compat). The JSON fallback succeeds only for a
-# Docker-Compose provider, so it also selects the naming convention. The
-# provider-effective naming environment is computed from the last env file the
-# compose invocation passes: pinned podman-compose v1.6.0 loads only its last
-# --env-file and overlays that file's PODMAN_* keys over the process environment
-# when rootless, while a rootful sudo drops the operator env.
+# Docker-Compose provider, so it also selects the naming convention. For
+# standalone podman-compose the provider sees one merged env-file layer built in
+# argument order (profile, optional default interpolation file, extra file;
+# later wins), matching the merged temp file compose() passes. Docker and the
+# podman compose provider still read only the last env file the invocation
+# passes. The merged/last file's PODMAN_* keys overlay the rootless process
+# environment, while a rootful sudo transport drops the operator env.
 v1_image_plan() {
-  local cfg native=1 rootful=0 rootful_arg env_file last_env_file=""
-  local -a env_files=()
+  local cfg native=1 rootful=0 rootful_arg env_file merge_files=0
+  local -a env_files=() plan_args=()
   if ! cfg="$(compose_with_mode v1 config --format json 2>/dev/null)" || [[ -z "$cfg" ]] \
     || ! printf '%s' "$cfg" | v1_is_json; then
     native=0
@@ -2461,24 +2534,20 @@ v1_image_plan() {
     rootful=1
   fi
   rootful_arg="$rootful"
-  # Pinned podman-compose v1.6.0 parses --env-file as a single value, so only
-  # the last flag is loaded; earlier files are ignored. It copies that file's
-  # PODMAN_* keys over the rootless process environment, while a rootful sudo
-  # transport drops the process environment. Read only the last existing file
-  # (and only the two naming variables, never print any value); the planner
+  if [[ "$(runtime)" == "podman-compose" ]]; then
+    merge_files=1
+  fi
+  # Read only the two naming variables, never print any value; the planner
   # receives the effective mapping instead of the full operator environment.
   for env_file in "$V1_ENV" "${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}" "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}"; do
-    [[ -n "$env_file" ]] || continue
+    [[ -n "$env_file" && -f "$env_file" ]] || continue
     env_files+=("$env_file")
   done
-  for env_file in "${env_files[@]}"; do
-    if [[ -f "$env_file" ]]; then
-      last_env_file="$env_file"
-    fi
-  done
-  local -a plan_args=("$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$rootful_arg")
-  if [[ -n "$last_env_file" ]]; then
-    plan_args+=("$last_env_file")
+  plan_args=("$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$rootful_arg")
+  if (( merge_files )); then
+    plan_args+=("${env_files[@]}")
+  elif (( ${#env_files[@]} > 0 )); then
+    plan_args+=("${env_files[${#env_files[@]} - 1]}")
   fi
   printf '%s' "$cfg" | python3 -c '
 import json
@@ -2496,8 +2565,11 @@ from dotenv import read_values
 file_lookup_env = {} if rootful else os.environ
 file_layers = []
 if len(sys.argv) > 4:
-    with open(sys.argv[4], encoding="utf-8") as handle:
-        file_layers.append(read_values(handle, environ=file_lookup_env))
+    lines = []
+    for path in sys.argv[4:]:
+        with open(path, encoding="utf-8") as handle:
+            lines.extend(handle)
+    file_layers.append(read_values(lines, environ=file_lookup_env))
 process_env = {} if rootful else {
     key: os.environ[key] for key in PROVIDER_ENV_KEYS if key in os.environ
 }

@@ -278,10 +278,10 @@ EXPORT_PREFIX = re.compile(r"^export\s+")
 
 
 def _assignment(raw: str):
-    line = raw.strip()
-    if not line or line.startswith("#"):
+    line = raw.lstrip()
+    if not line.strip() or line.startswith("#"):
         return None
-    line = EXPORT_PREFIX.sub("", line, count=1)
+    line = EXPORT_PREFIX.sub("", line.rstrip("\r\n"), count=1)
     name, separator, rest = line.partition("=")
     if not separator:
         return None
@@ -320,6 +320,39 @@ def _closes_quote(raw: str, quote: str) -> bool:
     return False
 
 
+def _line_content(raw: str) -> str:
+    if raw.endswith("\n"):
+        raw = raw[:-1]
+    if raw.endswith("\r"):
+        raw = raw[:-1]
+    return raw
+
+
+def _iter_assignments(lines):
+    """Yield ``(name, rest)`` for each complete assignment, joining multiline quotes."""
+    name = ""
+    quote: str | None = None
+    parts: list[str] = []
+    for raw in lines:
+        if quote is None:
+            assignment = _assignment(raw)
+            if assignment is None:
+                continue
+            name, rest = assignment
+            quote = _continued_quote(rest)
+            if quote is None:
+                yield name, rest
+                continue
+            parts = [rest]
+            continue
+        parts.append("\n" + _line_content(raw))
+        if _closes_quote(raw, quote):
+            quote = None
+            yield name, "".join(parts)
+    if quote is not None:
+        raise DotenvError("unterminated quoted value in env file")
+
+
 def read_keys(lines) -> list[str]:
     """Return the unique assignment names in a Compose-style env stream.
 
@@ -334,20 +367,8 @@ def read_keys(lines) -> list[str]:
     """
     keys: list[str] = []
     seen: set[str] = set()
-    quote: str | None = None
-    for raw in lines:
-        if quote is not None:
-            if _closes_quote(raw, quote):
-                quote = None
-            continue
-        assignment = _assignment(raw)
-        if assignment is None:
-            continue
-        name, rest = assignment
+    for name, _rest in _iter_assignments(lines):
         _append_key(keys, seen, name)
-        quote = _continued_quote(rest)
-    if quote is not None:
-        raise DotenvError("unterminated quoted value in env file")
     return keys
 
 
@@ -361,11 +382,7 @@ def read_values(lines, environ: Mapping[str, str] | None = None) -> dict[str, st
     """
     lookup_env: Mapping[str, str] = os.environ if environ is None else environ
     values: dict[str, str] = {}
-    for raw in lines:
-        assignment = _assignment(raw)
-        if assignment is None:
-            continue
-        name, rest = assignment
+    for name, rest in _iter_assignments(lines):
         parsed, quote = _parse(rest)
         if quote == "'":
             values[name] = parsed

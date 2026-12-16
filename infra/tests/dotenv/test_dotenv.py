@@ -296,6 +296,60 @@ class InterpolationTests(unittest.TestCase):
         self.assertEqual(read('A="a\\\\b"\n', "A"), "a\\b")
 
 
+class MultilineTests(unittest.TestCase):
+    """Quoted values can span lines without exposing continuation keys."""
+
+    def test_multiline_double_quoted_value_keeps_newlines_and_hides_keys(self):
+        text = (
+            'MULTI="first line\n'
+            "PATH=/not-a-key\n"
+            "PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n"
+            'last line"\n'
+            "AFTER=ok\n"
+        )
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(
+            values["MULTI"],
+            "first line\nPATH=/not-a-key\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\nlast line",
+        )
+        self.assertNotIn("PATH", values)
+        self.assertNotIn("PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT", values)
+        self.assertEqual(values["AFTER"], "ok")
+
+    def test_multiline_single_quoted_value_is_literal_and_hides_keys(self):
+        text = "MULTI='first $BASE\nSECRET=not-a-key\nlast'\nBASE=changed\n"
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], "first $BASE\nSECRET=not-a-key\nlast")
+        self.assertNotIn("SECRET", values)
+        self.assertEqual(values["BASE"], "changed")
+
+    def test_multiline_double_quoted_value_interpolates_and_decodes_escapes(self):
+        text = 'BASE=9443\nMULTI="origin=https://localhost:${BASE}\\nPATH=/x\nlast"\n'
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], "origin=https://localhost:9443\nPATH=/x\nlast")
+
+    def test_escaped_quote_inside_multiline_does_not_close_early(self):
+        text = 'MULTI="say \\"hi\\"\nPATH=/not-a-key\nend"\nAFTER=1\n'
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], 'say "hi"\nPATH=/not-a-key\nend')
+        self.assertNotIn("PATH", values)
+        self.assertEqual(values["AFTER"], "1")
+
+    def test_single_line_quoted_assignment_after_multiline_still_parses(self):
+        text = "MULTI='a\nB=not-a-key\nb'\nQUOTED='literal'\nPLAIN=value\n"
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], "a\nB=not-a-key\nb")
+        self.assertEqual(values["QUOTED"], "literal")
+        self.assertEqual(values["PLAIN"], "value")
+        self.assertNotIn("B", values)
+
+    def test_unterminated_quote_in_values_raises_without_echoing_content(self):
+        text = 'MULTI="secret-value\nPATH=/x\n'
+        with self.assertRaises(dotenv.DotenvError) as raised:
+            dotenv.read_values(io.StringIO(text))
+        self.assertNotIn("secret-value", str(raised.exception))
+
+
 class ReadKeysTests(unittest.TestCase):
     """Key-only scanning must not mistake quoted continuation lines for keys."""
 

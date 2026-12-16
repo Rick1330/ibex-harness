@@ -597,16 +597,75 @@ write_fake_podman_compose() {
 #!/usr/bin/env bash
 # Standalone podman-compose prints YAML config and ignores --format json. It is
 # enough for the image-plan contract: the plan must synthesize the project
-# prefixed build image with the provider's effective separator.
+# prefixed build image with the provider's effective separator. It records the
+# env-file path, mode and parsed contents the provider would read, since
+# dev-tool removes a merged temp file on exit.
 set -euo pipefail
 printf 'podman-compose %s\n' "$*" >>"${IBEX_TEST_ARGV_LOG:?}"
-cat <<'YAML'
+env_files=()
+command=""
+while (( $# )); do
+  case "$1" in
+    --env-file)
+      env_files+=("$2")
+      shift 2 ;;
+    -f | --file | -p | --project-name | --project-directory | --profile | --ansi | --log-level)
+      shift 2 ;;
+    -*)
+      shift ;;
+    *)
+      command="$1"; shift; break ;;
+  esac
+done
+if (( ${#env_files[@]} > 0 )); then
+  effective="${env_files[${#env_files[@]} - 1]}"
+  printf 'podman-compose-envfile-count %s\n' "${#env_files[@]}" >>"${IBEX_TEST_ARGV_LOG:?}"
+  printf 'podman-compose-envfile-path %s\n' "$effective" >>"${IBEX_TEST_ARGV_LOG:?}"
+  if [[ -f "$effective" ]]; then
+    printf 'podman-compose-envfile-mode %s\n' "$(stat -c %a -- "$effective" 2>/dev/null || echo absent)" >>"${IBEX_TEST_ARGV_LOG:?}"
+    printf 'podman-compose-envfile-begin\n' >>"${IBEX_TEST_ARGV_LOG:?}"
+    cat -- "$effective" >>"${IBEX_TEST_ARGV_LOG:?}"
+    printf 'podman-compose-envfile-end\n' >>"${IBEX_TEST_ARGV_LOG:?}"
+    tok="$(python3 "$IBEX_TEST_DOTENV" IBEX_MEMORY_API_TOKEN <"$effective" 2>/dev/null || true)"
+    printf 'podman-compose-envfile-token %s\n' "${tok:-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+    boot="$(python3 "$IBEX_TEST_DOTENV" IBEX_V1_BOOTSTRAP_DIR <"$effective" 2>/dev/null || true)"
+    printf 'podman-compose-envfile-bootstrap %s\n' "${boot:-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+  fi
+fi
+case "$command" in
+  config)
+    if [[ " $* " == *" --format json "* ]]; then
+      echo 'podman-compose config: unrecognized arguments: --format json' >&2
+      exit 1
+    fi
+    if [[ -e "$(dirname "$0")/podman-compose-bootstrap-service" ]]; then
+      cat <<YAML
+name: ibex-fake
+services:
+  proxy:
+    build:
+      context: .
+  bootstrap:
+    image: busybox:1.36
+    volumes:
+      - type: bind
+        source: ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}
+        target: /run/ibex
+YAML
+    else
+      cat <<'YAML'
 name: ibex-fake
 services:
   proxy:
     build:
       context: .
 YAML
+    fi
+    ;;
+  *)
+    exit 0
+    ;;
+esac
 SH
   chmod +x "$FAKE/bin/podman-compose"
 }
@@ -2582,6 +2641,78 @@ else
   fail 'finding #2: a run with a Compose-syntax env file failed'
 fi
 
+# --- finding #1: standalone podman-compose gets one merged env file ----------
+
+new_case extra-env-file-podman-compose
+PROVIDER=podman
+touch "$FAKE/bin/podman-no-compose-version" "$FAKE/bin/podman-compose-bootstrap-service"
+write_fake_podman_compose
+boot="$FAKE/tmp/secret-boot"
+mkdir -m 0700 "$boot"
+printf 'IBEX_EDGE_PORT=8443\nPOSTGRES_PASSWORD=profile-secret\nIBEX_MEMORY_API_TOKEN=profile-token\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+secret_env="$FAKE/tmp/org-b-secret.env"
+printf 'IBEX_MEMORY_API_TOKEN=org-b-token\nIBEX_V1_BOOTSTRAP_DIR=%s\n' "$boot" >"$secret_env"
+chmod 0600 "$secret_env"
+IBEX_V1_BOOTSTRAP_DIR="$boot"
+IBEX_COMPOSE_EXTRA_ENV_FILE="$secret_env"
+: >"$FAKE/argv.log"
+run_rc=0
+run_out="$(TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap 2>&1)" || run_rc=$?
+if (( run_rc == 0 )); then
+  if python3 - "$FAKE/argv.log" <<'PY'
+import sys
+
+lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+calls = [line for line in lines if line.startswith("podman-compose ")]
+counts = [line for line in lines if line.startswith("podman-compose-envfile-count ")]
+tokens = [line for line in lines if line.startswith("podman-compose-envfile-token ")]
+if not calls or len(counts) != len(calls) or len(tokens) != len(calls):
+    sys.exit(1)
+if any(line.count("--env-file") != 1 for line in calls) or any(not line.endswith(" 1") for line in counts):
+    sys.exit(1)
+if any(not line.endswith(" org-b-token") for line in tokens):
+    sys.exit(1)
+if not any(" config" in line for line in calls) or not any(" run --rm bootstrap" in line for line in calls):
+    sys.exit(1)
+PY
+  then
+    pass 'finding #1 (podman-compose): render config and run each receive exactly one --env-file'
+  else
+    fail "finding #1 (podman-compose): an invocation did not receive exactly one --env-file: $(grep '^podman-compose ' "$FAKE/argv.log" || true)"
+  fi
+  merged_path="$(grep '^podman-compose-envfile-path ' "$FAKE/argv.log" | head -n 1 | awk '{print $2}')"
+  if [[ -n "$merged_path" && "$merged_path" == "$FAKE/tmp/ibex-compose-env."* ]] \
+    && grep -qx 'podman-compose-envfile-mode 600' "$FAKE/argv.log" \
+    && ! grep '^podman-compose-envfile-mode ' "$FAKE/argv.log" | grep -qv ' 600$'; then
+    pass 'finding #1 (podman-compose): the single merged env file is a private 0600 temp file'
+  else
+    fail "finding #1 (podman-compose): merged env file was '${merged_path:-<none>}' with modes $(grep '^podman-compose-envfile-mode ' "$FAKE/argv.log" | paste -sd ';' - || true)"
+  fi
+  profile_line="$(grep -n '^POSTGRES_PASSWORD=profile-secret$' "$FAKE/argv.log" | head -n 1 | cut -d: -f1)"
+  profile_token_line="$(grep -n '^IBEX_MEMORY_API_TOKEN=profile-token$' "$FAKE/argv.log" | head -n 1 | cut -d: -f1)"
+  extra_token_line="$(grep -n '^IBEX_MEMORY_API_TOKEN=org-b-token$' "$FAKE/argv.log" | head -n 1 | cut -d: -f1)"
+  if [[ -n "$profile_line" && -n "$profile_token_line" && -n "$extra_token_line" ]] \
+    && (( profile_line < profile_token_line && profile_token_line < extra_token_line )) \
+    && log_line_matches 'podman-compose-envfile-token org-b-token'; then
+    pass 'finding #1 (podman-compose): merged file keeps profile keys then extra keys with the extra token winning'
+  else
+    fail "finding #1 (podman-compose): merged env content order or effective token was wrong: $(grep '^podman-compose-envfile-token ' "$FAKE/argv.log" | tail -n 3 | paste -sd ';' - || true)"
+  fi
+  if grep -Eq '^podman-compose .*profile-secret|^podman-compose .*profile-token|^podman-compose .*org-b-token' "$FAKE/argv.log" \
+    || grep '^podman-compose ' "$FAKE/argv.log" | grep -qF -- "$secret_env"; then
+    fail 'finding #1 (podman-compose): a secret value or the original extra env path appeared in argv'
+  else
+    pass 'finding #1 (podman-compose): only the merged path reaches argv, never contents or the original extra path'
+  fi
+  if [[ ! -e "$merged_path" ]] && ! compgen -G "$FAKE/tmp/ibex-compose-env.*" >/dev/null; then
+    pass 'finding #1 (podman-compose): the merged temp env file is removed after dev_tool exits'
+  else
+    fail "finding #1 (podman-compose): the merged temp env file was left behind at ${merged_path:-<unknown>}"
+  fi
+else
+  fail "finding #1 (podman-compose): a run with a merged env file failed: ${run_out:-<no output>}"
+fi
+
 # --- finding #2: image plan uses the provider-effective naming environment ----
 
 new_case image-plan-env-file
@@ -2620,27 +2751,45 @@ if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" &&
 else
   fail "finding #2: rootless env-file precedence was wrong (got '${out:-}' expected '$expected_dash')"
 fi
-# Pinned podman-compose loads only the last --env-file flag. A trailing extra
-# file that omits the key leaves the rootless process value in place; one that
-# defines the key overrides both the profile env file and the process value.
+# Standalone podman-compose receives one merged env-file layer in argument
+# order, so a trailing extra file that omits the PODMAN key keeps the profile
+# env file's key over the rootless process value; one that defines the key
+# overrides the profile env file (later file wins).
 printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
 extra_env="$FAKE/tmp/image-plan-extra.env"
 printf 'IBEX_MEMORY_API_TOKEN=extra-token\n' >"$extra_env"
 chmod 0600 "$extra_env"
 IBEX_COMPOSE_EXTRA_ENV_FILE="$extra_env"
-if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
-  pass 'finding #2: a trailing extra env file without the PODMAN key leaves the rootless process value'
-else
-  fail "finding #2: trailing extra env file without the key did not fall back to the process env (got '${out:-}' expected '$expected_under')"
-fi
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$extra_env"
-chmod 0600 "$extra_env"
 if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
-  pass 'finding #2: a trailing extra env file defining the PODMAN key wins over the profile env file'
+  pass 'finding #2: a trailing extra env file without the PODMAN key keeps the merged profile env-file key'
 else
-  fail "finding #2: trailing extra env file key did not win (got '${out:-}' expected '$expected_dash')"
+  fail "finding #2: trailing extra env file without the key lost the profile env-file key (got '${out:-}' expected '$expected_dash')"
+fi
+printf 'IBEX_MEMORY_API_TOKEN=extra-token\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false\n' >"$extra_env"
+chmod 0600 "$extra_env"
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+  pass 'finding #2: a trailing extra env file PODMAN key overrides the merged profile env-file key'
+else
+  fail "finding #2: trailing extra env file key did not win over the profile layer (got '${out:-}' expected '$expected_under')"
+fi
+printf 'IBEX_MEMORY_API_TOKEN=extra-token\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$extra_env"
+chmod 0600 "$extra_env"
+printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: a trailing extra env file PODMAN key applies when the profile layer omits it'
+else
+  fail "finding #2: trailing extra env file key was not applied to the merged layer (got '${out:-}' expected '$expected_dash')"
 fi
 unset IBEX_COMPOSE_EXTRA_ENV_FILE
+# A continuation line inside a multiline quoted profile value is data, not a
+# separate PODMAN_* assignment; with no real setting the planner selects `_`.
+printf 'IBEX_EDGE_PORT=8443\nMULTI="first line\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\nlast line"\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+  pass 'finding #2: a PODMAN line inside a multiline quoted env value does not select dash'
+else
+  fail "finding #2: a multiline quoted continuation line was misread as a separator assignment (got '${out:-}' expected '$expected_under')"
+fi
 
 new_case image-plan-rootful-env
 PROVIDER=podman

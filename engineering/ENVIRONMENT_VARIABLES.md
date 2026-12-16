@@ -1105,14 +1105,19 @@ engine records what arrived. No test invokes real `sudo`.
 
 A private `IBEX_COMPOSE_EXTRA_ENV_FILE` is passed to the v1 Compose invocation as the last `--env-file`, and each
 variable name it defines is unset from the inherited process environment by name only (never by value on argv) so its
-value wins over an operator export for ordinary Compose interpolation. `v1 image-plan` computes the provider's
-effective `PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT` and `PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT` from the last env file
-the invocation passes. Pinned podman-compose v1.6.0 parses `--env-file` as a single value, so only the last
-`--env-file` flag is loaded and earlier files are ignored; it then copies that file's `PODMAN_*` keys over the
-operator process environment. A rootless invocation therefore uses the last env file's compatibility value when it
-defines one and keeps the process environment value when it does not, while a rootful `sudo -n podman` transport drops
-the operator process environment and leaves only the last env file's values. Docker Compose's native config always
-names images with `-`, so the separator is only consulted for the non-native podman-compose render.
+value wins over an operator export for ordinary Compose interpolation. Pinned podman-compose v1.6.0 parses
+`--env-file` as a single string, so only the last `--env-file` flag is loaded and earlier files are ignored. For the
+standalone `podman-compose` runtime, dev-tool therefore merges every env file in argument order (profile env file,
+optional default interpolation file, extra env file; later files override earlier assignments) into one private 0600
+temp file and passes only that merged path to the provider; the temp file is removed on every exit path and its
+contents never reach argv, stdout or stderr. Docker Compose and the `podman compose` provider still receive the
+separate `--env-file` flags in order. `v1 image-plan` computes the provider's effective
+`PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT` and `PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT` from the same effective layer: the
+merged env-file layer for standalone `podman-compose`, or the last env file for the other runtimes. That layer's
+`PODMAN_*` keys are then copied over the operator process environment on a rootless invocation, so an env-file value
+wins when defined and the process value remains when the layer omits the key; a rootful `sudo -n podman` transport
+drops the operator process environment and leaves only the effective env-file layer's values. Docker Compose's native
+config always names images with `-`, so the separator is only consulted for the non-native podman-compose render.
 
 `gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
 previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.
