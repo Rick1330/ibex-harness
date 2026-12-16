@@ -190,20 +190,24 @@ def _url_echo_fields(
 
 def leak_scan(
     doc: Any,
-    memory_id: str,
-    org_id: str,
-    agent_id: str,
+    identifiers: dict[str, str],
     expected_url: str | None = None,
 ) -> dict[str, Any]:
     """Scan a response body for another tenant's identifiers.
 
-    The only exemption is a **top-level** ``url`` string that matches the
-    caller's ``expected_url`` request URL/path. Without an expected path, or when
-    the field differs, the memory id there is a leak; a nested ``url``
+    ``identifiers`` carries the ``memory_id``, ``org_id`` and ``agent_id`` to
+    look for. The only exemption is a **top-level** ``url`` string that matches
+    the caller's ``expected_url`` request URL/path. Without an expected path, or
+    when the field differs, the memory id there is a leak; a nested ``url``
     (``data.url``, ``error.url``) is never that echo.
     """
-    identifiers = (("org_id", org_id), ("agent_id", agent_id), ("memory_id", memory_id))
-    walker = _LeakWalker(identifiers, expected_url)
+    memory_id = identifiers.get("memory_id", "")
+    ordered = (
+        ("org_id", identifiers.get("org_id", "")),
+        ("agent_id", identifiers.get("agent_id", "")),
+        ("memory_id", memory_id),
+    )
+    walker = _LeakWalker(ordered, expected_url)
     walker.walk(doc, False, 0)
     present, echoes = _url_echo_fields(doc, memory_id, expected_url)
     return {
@@ -254,15 +258,13 @@ def _cli_scope_establishes(argv: list[str]) -> int:
 
 
 def _cli_leak_scan(argv: list[str]) -> int:
-    memory_id = _argv_value(argv, 2)
-    org_id = _argv_value(argv, 3)
-    agent_id = _argv_value(argv, 4)
+    identifiers = {
+        "memory_id": _argv_value(argv, 2),
+        "org_id": _argv_value(argv, 3),
+        "agent_id": _argv_value(argv, 4),
+    }
     expected_url = _argv_value(argv, 5) or None
-    print(
-        json.dumps(
-            leak_scan(json.load(sys.stdin), memory_id, org_id, agent_id, expected_url)
-        )
-    )
+    print(json.dumps(leak_scan(json.load(sys.stdin), identifiers, expected_url)))
     return 0
 
 

@@ -708,6 +708,46 @@ fi
 
 printf '{}' >"$images_state"
 FAKE_RUNNING_IDS="cid-1"
+FAKE_SNAPSHOT_ROWS="||"
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_SNAPSHOT_ROWS=""
+FAKE_RUNNING_IDS=""
+if (( rc != 0 )) && grep -q 'missing its compose service or image reference' "$WORK/err" \
+  && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "images", d
+assert "images" not in d, d
+PY
+then
+  pass 'record_images: an all-empty pipe row fails closed and records no image table'
+else
+  failing "record_images: an all-empty pipe row was silently dropped (rc=$rc): $(cat "$WORK/err")"
+fi
+
+printf '{}' >"$images_state"
+FAKE_RUNNING_IDS="cid-1"
+FAKE_SNAPSHOT_ROWS="bootstrap|busybox:1.36|"
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_SNAPSHOT_ROWS=""
+FAKE_RUNNING_IDS=""
+if (( rc != 0 )) && grep -q 'missing its container id' "$WORK/err" \
+  && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "images", d
+assert "images" not in d, d
+PY
+then
+  pass 'record_images: an empty container id fails closed and records no image table'
+else
+  failing "record_images: an empty container id was accepted (rc=$rc): $(cat "$WORK/err")"
+fi
+
+printf '{}' >"$images_state"
+FAKE_RUNNING_IDS="cid-1"
 FAKE_SNAPSHOT_ROWS="bootstrap|busybox:1.36|sha256:abc"
 FAKE_IMAGE_DETAIL="sha256:abc|2026-01-01T00:00:00Z"
 ( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
@@ -733,6 +773,7 @@ fi
 
 final_state="$WORK/final-state.json"
 printf '{"posture":{"llm_mode":"mock"},"reserve_mb":2048,"legs":{},"chunks":[{"name":"F","services_rss_bytes":{"proxy":1000},"services_rss_complete":false,"services_rss_missing":["console"]}]}' >"$final_state"
+# shellcheck disable=SC2031  # STATE_FILE is set in intentional per-case subshells above and restored here
 saved_state="$STATE_FILE"
 saved_out="$OUT_DIR"
 saved_final="$ARTIFACT_FINALIZED"

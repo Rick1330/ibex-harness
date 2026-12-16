@@ -131,44 +131,47 @@ class LeakScanTest(unittest.TestCase):
     ORG = "2a236a01-5880-48d2-b055-584624ca502e"
     AGENT = "7e8f56ea-a418-4e6b-a2a7-1157d181f238"
 
+    def identifiers(self) -> dict[str, str]:
+        return {"memory_id": self.MEM, "org_id": self.ORG, "agent_id": self.AGENT}
+
     def test_top_level_url_echo_is_accepted(self) -> None:
         expected = f"/api/operator/memories/{self.MEM}"
         doc = {"statusCode": 404, "url": expected}
-        got = rules.leak_scan(doc, self.MEM, self.ORG, self.AGENT, expected)
+        got = rules.leak_scan(doc, self.identifiers(), expected)
         self.assertFalse(got["leak"])
         self.assertTrue(got["url_echoes_requested_id"])
 
     def test_full_url_ending_with_expected_path_echo_is_accepted(self) -> None:
         expected = f"/api/operator/memories/{self.MEM}"
         doc = {"statusCode": 404, "url": f"https://localhost:8443{expected}"}
-        got = rules.leak_scan(doc, self.MEM, self.ORG, self.AGENT, expected)
+        got = rules.leak_scan(doc, self.identifiers(), expected)
         self.assertFalse(got["leak"])
         self.assertTrue(got["url_echoes_requested_id"])
 
     def test_top_level_url_without_expected_path_is_a_leak(self) -> None:
         doc = {"statusCode": 404, "url": f"/api/operator/memories/{self.MEM}"}
-        got = rules.leak_scan(doc, self.MEM, self.ORG, self.AGENT)
+        got = rules.leak_scan(doc, self.identifiers())
         self.assertTrue(got["leak"])
         self.assertIn("memory_id", got["hits"])
 
     def test_top_level_url_mismatch_with_expected_path_is_a_leak(self) -> None:
         doc = {"statusCode": 404, "url": f"/api/operator/memories/{self.MEM}"}
         got = rules.leak_scan(
-            doc, self.MEM, self.ORG, self.AGENT, "/api/operator/memories/other"
+            doc, self.identifiers(), "/api/operator/memories/other"
         )
         self.assertTrue(got["leak"])
         self.assertIn("memory_id", got["hits"])
 
     def test_nested_data_url_memory_id_is_a_leak(self) -> None:
         doc = {"statusCode": 404, "url": "/api/operator/memories", "data": {"url": f"/x/{self.MEM}"}}
-        got = rules.leak_scan(doc, self.MEM, self.ORG, self.AGENT)
+        got = rules.leak_scan(doc, self.identifiers())
         self.assertTrue(got["leak"])
         self.assertIn("memory_id", got["hits"])
 
     def test_org_id_anywhere_is_a_leak_even_in_the_echo(self) -> None:
         doc = {"url": f"/api/operator/memories/{self.ORG}"}
         got = rules.leak_scan(
-            doc, self.MEM, self.ORG, self.AGENT, f"/api/operator/memories/{self.ORG}"
+            doc, self.identifiers(), f"/api/operator/memories/{self.ORG}"
         )
         self.assertTrue(got["leak"])
         self.assertIn("org_id", got["hits"])
@@ -177,14 +180,14 @@ class LeakScanTest(unittest.TestCase):
         doc = {"items": [{"agent_id": self.AGENT}]}
         self.assertTrue(
             rules.leak_scan(
-                doc, self.MEM, self.ORG, self.AGENT, f"/api/operator/memories/{self.MEM}"
+                doc, self.identifiers(), f"/api/operator/memories/{self.MEM}"
             )["leak"]
         )
 
     def test_empty_body_is_clean(self) -> None:
         self.assertFalse(
             rules.leak_scan(
-                {}, self.MEM, self.ORG, self.AGENT, f"/api/operator/memories/{self.MEM}"
+                {}, self.identifiers(), f"/api/operator/memories/{self.MEM}"
             )["leak"]
         )
 

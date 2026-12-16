@@ -133,8 +133,9 @@ for svc in auth proxy edge redis console; do
   grep -qF "${svc}) bounded_exec" "$JOURNEY" ||
     fail "#24: the ${svc} readiness probe is not bounded"
 done
-grep -qF 'requirepass' "$JOURNEY" && grep -qF '/run/secrets/redis.conf' "$JOURNEY" ||
+if ! grep -qF 'requirepass' "$JOURNEY" || ! grep -qF '/run/secrets/redis.conf' "$JOURNEY"; then
   fail "#24: the redis probe does not read requirepass from the mounted config"
+fi
 if grep -qF 'redis-cli ping' "$JOURNEY"; then
   fail "#24: the redis probe still uses an unauthenticated redis-cli ping"
 fi
@@ -222,7 +223,7 @@ pass "#36: the own-agent chat control requires an assistant completion"
 
 grep -qF 'ORG_B_CROSS_REQUEST_PATH="/api/operator/memories/${ORG_B_MEM_ID}"' "$JOURNEY" ||
   fail "the second-org cross scan does not pass the expected request path"
-grep -qF 'print(json.dumps(leak_scan(doc, memory_id, org_id, agent_id, expected_url)))' "$JOURNEY" ||
+grep -qF 'print(json.dumps(leak_scan(doc, identifiers, expected_url)))' "$JOURNEY" ||
   fail "the second-org cross scan does not thread the expected request path into leak_scan"
 pass "the second-org cross scan verifies the request-url echo against the expected path"
 

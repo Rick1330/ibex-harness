@@ -888,8 +888,9 @@ that check. The profile starts in six gated chunks: each chunk waits for readine
 `memory.current`, and refuses to continue when available memory falls below the application-plane reserve (2048 MiB by
 default, `IBEX_JOURNEY_RESERVE_MB` raises it and `IBEX_JOURNEY_RESERVE_REASON` records why). TEI must stay within its
 documented footprint cap (8900 MiB, `IBEX_V1_JOURNEY_TEI_MAX_MB`) and is forced through one real embed after startup.
-A blocked run writes `blocked-precondition`, `blocked-memory` or `blocked-probe` rather than a pass, and a failed
-teardown is recorded and makes the exit non-zero.
+A blocked run writes a specific `blocked-*` outcome (such as `blocked-precondition`, `blocked-memory`,
+`blocked-network-plan`, `blocked-bootstrap-binds` or `blocked-evidence`) rather than a pass, and a failed teardown is
+recorded and makes the exit non-zero.
 
 `bash infra/scripts/v1-b2-journey.sh --through chunk-A` stops after the private bootstrap bind and PAT chunk for the
 ownership checks without starting the application plane. Evidence is written to a uniquely reserved directory under

@@ -1251,9 +1251,11 @@ record_images() {
     fail "images" "the container inspection returned ${inspect_rows} row(s) for ${#id_arr[@]} container(s); refusing to publish evidence without the complete image table"
   fi
   while IFS='|' read -r service ref cid; do
-    [[ -n "$service$ref$cid" ]] || continue
     if [[ -z "$service" || -z "$ref" ]]; then
       fail "images" "a container inspection row is missing its compose service or image reference; refusing to publish evidence without the image table"
+    fi
+    if [[ -z "$cid" ]]; then
+      fail "images" "a container inspection row is missing its container id; refusing to publish evidence without the image table"
     fi
     image_detail="$("${ENGINE[@]}" image inspect --format '{{.Id}}|{{.Created}}' "$ref" 2>/dev/null || true)"
     image_id="${image_detail%%|*}"
@@ -1261,7 +1263,7 @@ record_images() {
     [[ "$image_id" != "$image_detail" ]] || image_id=""
     [[ "$image_created" != "$image_detail" ]] || image_created=""
     rows+="${service}"$'\t'"${ref}"$'\t'"${cid}"$'\t'"${image_id}"$'\t'"${image_created}"$'\n'
-  done <<<"$inspect_out"
+  done < <(printf '%s\n' "$inspect_out" | awk 'NF')
   artifact_set images "$(printf '%s' "$rows" | python3 -c '
 import json, sys
 out = {}
@@ -3175,7 +3177,8 @@ with open(path, encoding="utf-8") as handle:
 
 sys.path.insert(0, os.path.dirname(os.environ["JOURNEY_RULES"]))
 from journey_rules import leak_scan
-print(json.dumps(leak_scan(doc, memory_id, org_id, agent_id, expected_url)))
+identifiers = {"memory_id": memory_id, "org_id": org_id, "agent_id": agent_id}
+print(json.dumps(leak_scan(doc, identifiers, expected_url)))
 
 PY
 )"
