@@ -28,16 +28,20 @@ from .models import (
     Scope,
     Symbol,
 )
+from .mutation_aliases import (
+    _expr_is_risky_alias,
+    _name_is_mutation_method_alias,
+    _receiver_is_exception_container,
+)
+from .mutation_builtins import (
+    _expr_is_mutation_builtin,
+    _is_builtin_mutation_symbol,
+    _name_is_mutation_builtin,
+)
 from .mutation_checks import (
     _check_delattr_arg,
     _check_dunder_setattr,
     _check_mutation_pair,
-    _expr_is_mutation_builtin,
-    _expr_is_sensitive_alias,
-    _is_builtin_mutation_symbol,
-    _name_is_mutation_builtin,
-    _name_is_mutation_method_alias,
-    _receiver_is_exception_container,
     _report_starred_mutation,
     check_attribute_mutation_builtin,
     check_mutation_call,
@@ -47,8 +51,10 @@ from .partials import is_partial_expression
 from .resolver import (
     builtin_available,
     callee_symbol,
+    lookup_module,
     module_has_name,
     module_path,
+    resolve_export,
 )
 
 
@@ -299,7 +305,10 @@ def _check_init_attribute(state: ScanState, scope: Scope, node: ast.Call) -> Non
 
 
 def _check_new_attribute(state: ScanState, scope: Scope, node: ast.Call) -> None:
-    values = [*node.args[1:], *(kw.value for kw in node.keywords)]
+    args = list(node.args)
+    if args and not isinstance(args[0], ast.Starred):
+        args = args[1:]
+    values = [*args, *(kw.value for kw in node.keywords)]
     site = _site(scope, node, "exception_call")
     _check_expr_list(state, scope, values, site)
 
@@ -333,7 +342,7 @@ def _handle_mutation_attribute(
     if fname not in MUTATING_METHODS:
         return False
     receiver = node.func.value  # type: ignore[union-attr]
-    if not _receiver_is_exception_container(state, scope, receiver):
+    if not _receiver_is_exception_container(state, scope, receiver, set()):
         return False
     check_mutation_call(state, scope, node)
     return True
@@ -351,7 +360,7 @@ def _handle_unbound_container_method(
         return False
     if not node.args:
         return False
-    if not _receiver_is_exception_container(state, scope, node.args[0]):
+    if not _receiver_is_exception_container(state, scope, node.args[0], set()):
         return False
     check_mutation_call(state, scope, node)
     return True
@@ -385,6 +394,41 @@ def _report_dynamic_call(
     state.report(site.violation(unparse(node)[:200], (detail,)))
 
 
+def _external_getattr_call(
+    state: ScanState,
+    scope: Scope,
+    node: ast.Call,
+    target: tuple[str, str],
+) -> None:
+    path, name = target
+    target_symbol = Symbol("external", path, name, external_module=path)
+    if is_exception_symbol(state, target_symbol):
+        check_exception_call(state, scope, node, target_symbol)
+        return
+    _report_dynamic_call(state, scope, node, f"getattr:{path}.{name}")
+
+
+def _scanned_getattr_call(
+    state: ScanState,
+    scope: Scope,
+    node: ast.Call,
+    target: tuple[str, str],
+) -> None:
+    path, name = target
+    target_module = lookup_module(state, path)
+    target_symbol = (
+        resolve_export(state, target_module, name)
+        if target_module is not None
+        else None
+    )
+    if target_symbol is not None and is_exception_symbol(
+        state, target_symbol
+    ):
+        check_exception_call(state, scope, node, target_symbol)
+        return
+    _report_dynamic_call(state, scope, node, f"getattr:{path}.{name}")
+
+
 def _check_getattr_call(state: ScanState, scope: Scope, node: ast.Call) -> bool:
     target = _getattr_target(node.func)  # type: ignore[arg-type]
     if target is None:
@@ -397,11 +441,11 @@ def _check_getattr_call(state: ScanState, scope: Scope, node: ast.Call) -> bool:
     if path == BUILTIN_MODULE and name in {"setattr", "delattr"}:
         check_attribute_mutation_builtin(state, scope, node, name)
         return True
-    target_symbol = Symbol("external", path, name, external_module=path)
-    if is_exception_symbol(state, target_symbol):
-        check_exception_call(state, scope, node, target_symbol)
-        return True
-    _report_dynamic_call(state, scope, node, f"getattr:{path}.{name}")
+    location = (path, name)
+    if lookup_module(state, path) is None:
+        _external_getattr_call(state, scope, node, location)
+    else:
+        _scanned_getattr_call(state, scope, node, location)
     return True
 
 
@@ -544,7 +588,7 @@ def _check_container_escape(state: ScanState, scope: Scope, node: ast.Call) -> N
     expressions = [*node.args, *(kw.value for kw in node.keywords)]
     for expr in expressions:
         value = expr.value if isinstance(expr, ast.Starred) else expr
-        if not _expr_is_sensitive_alias(state, scope, value, set()):
+        if not _expr_is_risky_alias(state, scope, value, set()):
             continue
         site = _site(scope, node, "exception_mutation")
         state.report(

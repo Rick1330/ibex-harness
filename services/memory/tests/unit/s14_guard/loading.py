@@ -364,6 +364,7 @@ def _collect_global_mutations(state: ScanState) -> None:
     collect_cross_module_writes(state)
     collect_class_patches(state)
     state.export_cache.clear()
+    state.export_active.clear()
 
 
 def _parse_module(state: ScanState, path: Path) -> Module | None:

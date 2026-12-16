@@ -72,56 +72,85 @@ def resolve_from_binding(
     original: str,
     depth: int,
 ) -> Symbol | None:
-    if depth > 12:
-        return None
+    symbol_value, _ = _resolve_from_binding_status(
+        state, imported_module, original, depth
+    )
+    return symbol_value
+
+
+def _resolve_from_binding_status(
+    state: ScanState,
+    imported_module: str,
+    original: str,
+    depth: int,
+) -> tuple[Symbol | None, bool]:
     target_module = lookup_module(state, imported_module)
     if target_module is None:
-        return _unresolved_binding_symbol(state, imported_module, original)
-    return resolve_export(state, target_module, original, depth + 1)
+        return (
+            _unresolved_binding_symbol(state, imported_module, original),
+            True,
+        )
+    return _resolve_export_status(state, target_module, original, depth + 1)
 
 
-def _export_function_or_class(module: Module, name: str) -> Symbol | None:
+def _export_function_or_class(
+    module: Module, name: str
+) -> tuple[Symbol | None, bool]:
     if name in module.functions:
-        return Symbol("function", module.relative, name, module.functions[name][0])
+        return (
+            Symbol(
+                "function",
+                module.relative,
+                name,
+                module.functions[name][0],
+            ),
+            True,
+        )
     if name in module.classes:
-        return Symbol("class", module.relative, name, module.classes[name][0])
-    return None
+        return (
+            Symbol("class", module.relative, name, module.classes[name][0]),
+            True,
+        )
+    return None, True
 
 
 def _export_import(
     state: ScanState, module: Module, name: str, depth: int
-) -> Symbol | None:
+) -> tuple[Symbol | None, bool]:
     binding = module.import_bindings.get(name)
     if binding is None:
-        return None
+        return None, True
     _, imported_module, original, _ = binding
-    return resolve_from_binding(state, imported_module, original, depth + 1)
+    return _resolve_from_binding_status(
+        state, imported_module, original, depth + 1
+    )
 
 
-def _export_alias(state: ScanState, module: Module, name: str) -> Symbol | None:
+def _export_alias(
+    state: ScanState, module: Module, name: str
+) -> tuple[Symbol | None, bool]:
     alias = module.module_aliases.get(name)
     if alias is None:
-        return None
+        return None, True
     target = lookup_module(state, alias)
     if target is None:
-        return None
-    return Symbol("module", target.relative, target.name, None)
+        return None, True
+    return Symbol("module", target.relative, target.name, None), True
 
 
 def _all_immutable(values: list[ast.AST]) -> bool:
-    for value in values:
-        if not is_immutable_literal(value):
-            return False
-    return True
+    return all(is_immutable_literal(value) for value in values)
 
 
-def _export_constant(module: Module, name: str) -> Symbol | None:
+def _export_constant(
+    module: Module, name: str
+) -> tuple[Symbol | None, bool]:
     values = module.constants.get(name)
     if not values:
-        return None
+        return None, True
     if not _all_immutable(values):
-        return None
-    return Symbol("const", module.relative, name, values[0])
+        return None, True
+    return Symbol("const", module.relative, name, values[0]), True
 
 
 def _alias_import_path(module: Module, name: str) -> str | None:
@@ -138,27 +167,37 @@ def _alias_import_path(module: Module, name: str) -> str | None:
 
 def _export_value_alias(
     state: ScanState, module: Module, name: str, depth: int
-) -> Symbol | None:
+) -> tuple[Symbol | None, bool]:
     values = module.constants.get(name)
     if not values or len(values) != 1:
-        return None
+        return None, True
     value = values[0]
     if isinstance(value, ast.Attribute):
         return _export_attribute_value_alias(state, module, value, depth)
     if not isinstance(value, ast.Name):
-        return None
-    resolved = resolve_export(state, module, value.id, depth + 1)
+        return None, True
+    resolved, complete = _resolve_export_status(
+        state, module, value.id, depth + 1
+    )
     if resolved is not None:
-        return resolved
-    return _builtin_exception_symbol(module, value.id)
+        return resolved, complete
+    if not complete:
+        return None, False
+    return _builtin_exception_symbol(module, value.id), True
 
 
 def _export_attribute_value_alias(
-    state: ScanState, module: Module, value: ast.Attribute, depth: int
-) -> Symbol | None:
+    state: ScanState,
+    module: Module,
+    value: ast.Attribute,
+    depth: int,
+) -> tuple[Symbol | None, bool]:
     if is_import_builtins_call(value.value):
-        return Symbol(
-            "external", "builtins", value.attr, external_module="builtins"
+        return (
+            Symbol(
+                "external", "builtins", value.attr, external_module="builtins"
+            ),
+            True,
         )
     if isinstance(value.value, ast.Name):
         path = _alias_import_path(module, value.value.id)
@@ -166,11 +205,16 @@ def _export_attribute_value_alias(
         scope = Scope(module=module, fn=None, bindings={})
         path = module_path(state, scope, value.value)
     if path is None:
-        return None
+        return None, True
     target = lookup_module(state, path)
     if target is not None:
-        return resolve_export(state, target, value.attr, depth + 1)
-    return Symbol("external", path, value.attr, external_module=path)
+        return _resolve_export_status(
+            state, target, value.attr, depth + 1
+        )
+    return (
+        Symbol("external", path, value.attr, external_module=path),
+        True,
+    )
 
 
 def _export_candidates(
@@ -183,23 +227,51 @@ def _export_candidates(
     yield _export_constant(module, name)
 
 
+def _resolve_export_candidates(
+    state: ScanState, module: Module, name: str, depth: int
+) -> tuple[Symbol | None, bool]:
+    complete = True
+    for candidate, candidate_complete in _export_candidates(
+        state, module, name, depth
+    ):
+        complete = complete and candidate_complete
+        if candidate is not None:
+            return candidate, complete
+    return None, complete
+
+
+def _resolve_export_status(
+    state: ScanState,
+    module: Module,
+    name: str,
+    depth: int,
+) -> tuple[Symbol | None, bool]:
+    if depth > 12:
+        return None, False
+    cache_key = (module.name + "|" + module.relative, name)
+    if cache_key in state.export_cache:
+        return state.export_cache[cache_key], True
+    if name in module.ambiguous:
+        state.export_cache[cache_key] = None
+        return None, True
+    if cache_key in state.export_active:
+        return None, False
+    state.export_active.add(cache_key)
+    try:
+        result, complete = _resolve_export_candidates(
+            state, module, name, depth
+        )
+    finally:
+        state.export_active.discard(cache_key)
+    if complete:
+        state.export_cache[cache_key] = result
+    return result, complete
+
+
 def resolve_export(
     state: ScanState, module: Module, name: str, depth: int = 0
 ) -> Symbol | None:
-    if depth > 12:
-        return None
-    cache_key = (module.name + "|" + module.relative, name)
-    if cache_key in state.export_cache:
-        return state.export_cache[cache_key]
-    state.export_cache[cache_key] = None
-    if name in module.ambiguous:
-        return None
-    result = None
-    for candidate in _export_candidates(state, module, name, depth):
-        if candidate is not None:
-            result = candidate
-            break
-    state.export_cache[cache_key] = result
+    result, _ = _resolve_export_status(state, module, name, depth)
     return result
 
 

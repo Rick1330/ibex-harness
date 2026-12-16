@@ -11,6 +11,8 @@ from .ast_utils import (
     unparse,
 )
 from .models import (
+    BUILTIN_EXCEPTIONS,
+    BUILTIN_MODULE,
     MAX_DEPTH,
     ScanState,
     Scope,
@@ -23,9 +25,20 @@ from .resolver import (
     symbol,
 )
 
+_EVAL_WORK_LIMIT = 20000
+_HELPER_DEPTH_LIMIT = 24
+_EVAL_LIMIT = "<eval-limit>"
+
 
 def _descend(scope: Scope) -> Scope:
-    return Scope(scope.module, scope.fn, scope.bindings, scope.depth + 1)
+    return Scope(
+        scope.module,
+        scope.fn,
+        scope.bindings,
+        scope.depth + 1,
+        scope.origins,
+        scope.entry_origins,
+    )
 
 
 def _literal_constant(node: ast.Constant) -> set[str]:
@@ -132,6 +145,41 @@ def _eval_constant_symbol(
     return evaluate(state, const_scope, symbol_value.node)
 
 
+def _entry_child_scope(
+    scope: Scope,
+    name: str,
+    entry: tuple[ast.AST | None, str],
+) -> Scope:
+    fallback = scope.origins.get(name, scope)
+    origin = scope.entry_origins.get(id(entry), fallback)
+    return Scope(
+        origin.module,
+        origin.fn,
+        origin.bindings,
+        scope.depth + 1,
+        origin.origins,
+        origin.entry_origins,
+    )
+
+
+def _entry_values(
+    state: ScanState,
+    scope: Scope,
+    name: str,
+    entry: tuple[ast.AST | None, str],
+) -> set[str]:
+    rhs, kind = entry
+    if kind == "parameter":
+        return {name}
+    simple = kind in {"assign", "ann", "unpack_assign"} and rhs is not None
+    if not simple or name in state.nonlocal_mutated:
+        label = "unpack" if kind.startswith("unpack") else kind
+        return {f"{name}({label})"}
+    assert rhs is not None
+    child = _entry_child_scope(scope, name, entry)
+    return evaluate(state, child, rhs)
+
+
 def _binding_entries(
     state: ScanState,
     scope: Scope,
@@ -139,17 +187,8 @@ def _binding_entries(
     entries: list[tuple[ast.AST | None, str]],
 ) -> set[str]:
     out: set[str] = set()
-    child = _descend(scope)
-    for rhs, kind in entries:
-        if kind == "parameter":
-            out.add(name)
-            continue
-        simple = kind in {"assign", "ann", "unpack_assign"} and rhs is not None
-        if not simple or name in state.nonlocal_mutated:
-            out.add(f"{name}({kind})")
-            continue
-        assert rhs is not None
-        out |= evaluate(state, child, rhs)
+    for entry in entries:
+        out |= _entry_values(state, scope, name, entry)
     return out
 
 
@@ -223,14 +262,19 @@ def helper_returns(state: ScanState, symbol_value: Symbol) -> set[str]:
         return set(state.helper_cache[key])
     if key in state.helper_in_progress:
         return {f"helper-cycle:{symbol_value.name}"}
+    if state.helper_call_depth >= _HELPER_DEPTH_LIMIT:
+        return {_EVAL_LIMIT}
     state.helper_in_progress.add(key)
+    state.helper_call_depth += 1
     try:
         result = _compute_helper_returns(state, symbol_value)
         if result is None:
             result = {f"helper:{symbol_value.name}:missing"}
-        state.helper_cache[key] = set(result)
+        if _EVAL_LIMIT not in result:
+            state.helper_cache[key] = set(result)
         return result
     finally:
+        state.helper_call_depth -= 1
         state.helper_in_progress.discard(key)
 
 
@@ -266,6 +310,14 @@ def _helper_returns_list(fn: ast.AST) -> list[ast.AST]:
     return returns
 
 
+def _is_builtin_exception_symbol(value: Symbol | None) -> bool:
+    if value is None or value.kind != "external":
+        return False
+    if value.external_module != BUILTIN_MODULE:
+        return False
+    return value.name in BUILTIN_EXCEPTIONS
+
+
 def _safe_name_call(state: ScanState, scope: Scope, call: ast.Call) -> set[str]:
     name = call.func.id  # type: ignore[union-attr]
     if shadowed_name(scope, name):
@@ -277,6 +329,8 @@ def _safe_name_call(state: ScanState, scope: Scope, call: ast.Call) -> set[str]:
         return _eval_call_args(state, scope, call)
     if is_approved_helper(resolved):
         return set()
+    if _is_builtin_exception_symbol(resolved):
+        return _eval_call_args(state, scope, call)
     if _is_function_symbol(resolved):
         assert resolved is not None
         return helper_returns(state, resolved)
@@ -334,6 +388,9 @@ EVAL_HANDLERS = {
 
 
 def evaluate(state: ScanState, scope: Scope, expr: ast.AST) -> set[str]:
+    state.expression_work += 1
+    if state.expression_work > _EVAL_WORK_LIMIT:
+        return {_EVAL_LIMIT}
     if scope.depth > MAX_DEPTH:
         return {"<depth>"}
     handler = EVAL_HANDLERS.get(type(expr))

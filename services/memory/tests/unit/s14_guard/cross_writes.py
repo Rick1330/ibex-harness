@@ -11,7 +11,7 @@ from .ast_utils import (
     is_import_builtins_call,
 )
 from .models import BUILTIN_MODULE, Module, ScanState, Scope
-from .mutation_checks import _expr_is_mutation_builtin
+from .mutation_builtins import _expr_is_mutation_builtin
 from .resolver import lookup_module, module_path
 from .scopes import (
     Bindings,
