@@ -40,10 +40,26 @@ def _ok_body(*, n: int = 1) -> dict[str, object]:
     }
 
 
-def _body_with_dimensions(value: object) -> dict[str, object]:
+def _body_with_field(field: str, value: object) -> dict[str, object]:
     body = _ok_body()
-    body["dimensions"] = value
+    body[field] = value
     return body
+
+
+def _body_without(field: str) -> dict[str, object]:
+    body = _ok_body()
+    body.pop(field)
+    return body
+
+
+def _body_with_vector_row(row: object) -> dict[str, object]:
+    body = _ok_body()
+    body["vectors"] = [row]
+    return body
+
+
+def _body_with_dimensions(value: object) -> dict[str, object]:
+    return _body_with_field("dimensions", value)
 
 
 def _body_with_bad_dimensions() -> dict[str, object]:
@@ -163,6 +179,10 @@ async def test_500_not_retried() -> None:
         (lambda: _body_with_bad_component(None), "finite number"),
         (lambda: _body_with_bad_component(True), "finite number"),
         (lambda: _body_with_bad_component("1.0"), "finite number"),
+        (lambda: _body_without("model_id"), "missing model_id"),
+        (lambda: _body_with_field("backend", ""), "missing backend"),
+        (lambda: _body_with_vector_row("not-a-list"), "length must be 1024"),
+        (lambda: _body_with_vector_row([1.0]), "length must be 1024"),
     ],
 )
 async def test_embed_rejects_invalid_response_body(
@@ -300,6 +320,39 @@ async def test_timeout_maps_to_embedding_timeout() -> None:
             await client.embed(["x"], org_id=_ORG)
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_connection_error_maps_to_retryable_unavailable() -> None:
+    sentinel = "S14-SENTINEL-CONNECT"
+    route = respx.post(f"{_BASE}/v1/embed").mock(side_effect=httpx.ConnectError(sentinel))
+    client = _client(max_retries=0)
+    try:
+        with pytest.raises(EmbeddingUnavailableError) as excinfo:
+            await client.embed(["x"], org_id=_ORG)
+    finally:
+        await client.aclose()
+    err = excinfo.value
+    assert err.retryable is True
+    assert err.reason == "connection_error"
+    text = f"{err} {err.message}"
+    assert "connection error" in text
+    assert sentinel not in text
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_embed_rejects_non_string_text_item() -> None:
+    sentinel = {"raw": "S14-SENTINEL-TEXT"}
+    client = _client()
+    try:
+        with pytest.raises(EmbeddingRejectedError) as excinfo:
+            await client.embed(["ok", sentinel], org_id=_ORG)  # type: ignore[list-item]
+    finally:
+        await client.aclose()
+    assert str(excinfo.value) == "texts[1] must be a string"
+    assert "S14-SENTINEL-TEXT" not in str(excinfo.value)
 
 
 def test_client_requires_token() -> None:

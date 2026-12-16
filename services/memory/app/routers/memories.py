@@ -420,6 +420,14 @@ async def record_memory_feedback(
     )
 
 
+def _feedback_validation_message(field_code: str | None) -> str:
+    if field_code == "MISSING_AGENT_ID":
+        return "agent-scoped token required for feedback"
+    if field_code == "INVALID_ENUM":
+        return "feedback must be positive, negative, or neutral"
+    return "Invalid feedback request"
+
+
 def http_error_for_feedback(exc: BaseException) -> HTTPException:
     if isinstance(exc, MemoryNotFoundError):
         return HTTPException(
@@ -429,7 +437,10 @@ def http_error_for_feedback(exc: BaseException) -> HTTPException:
     if isinstance(exc, ValidationError):
         return HTTPException(
             status_code=400,
-            detail={"code": exc.code, "message": exc.message},
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": _feedback_validation_message(exc.field_code),
+            },
         )
     raise exc
 

@@ -128,12 +128,32 @@ def test_feedback_not_found_maps_404() -> None:
     assert response.json()["detail"]["code"] == "NOT_FOUND"
 
 
-def test_feedback_validation_error_maps_400() -> None:
+
+
+@pytest.mark.parametrize(
+    ("field_code", "expected_message"),
+    [
+        ("MISSING_AGENT_ID", "agent-scoped token required for feedback"),
+        ("INVALID_ENUM", "feedback must be positive, negative, or neutral"),
+        (None, "Invalid feedback request"),
+    ],
+)
+def test_feedback_validation_error_keeps_fixed_diagnostics(
+    field_code: str | None, expected_message: str
+) -> None:
+    sentinel = "S14-SENTINEL-FEEDBACK-FIELD"
     http, mock = _client()
-    mock.apply.side_effect = ValidationError("bad", field="feedback")
+    mock.apply.side_effect = ValidationError(
+        sentinel, field="feedback", field_code=field_code
+    )
     with http:
         response = _post_feedback(http, memory_id=uuid4())
     assert response.status_code == 400
+    assert response.json()["detail"] == {
+        "code": "VALIDATION_ERROR",
+        "message": expected_message,
+    }
+    assert sentinel not in response.text
 
 
 def test_feedback_database_error_maps_503() -> None:

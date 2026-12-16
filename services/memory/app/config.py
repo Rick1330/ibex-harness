@@ -17,11 +17,9 @@ _WEIGHT_EPS = 1e-9
 _EMBEDDING_MODEL_MAX_CHARS = 256
 
 # Bundled CNN models in services/memory (uv.lock). Transformers / arbitrary names rejected.
+_ALLOWED_PII_SPACY_MODEL_ORDER = ("en_core_web_sm", "en_core_web_md")
 _ALLOWED_PII_SPACY_MODELS: frozenset[str] = frozenset(
-    {
-        "en_core_web_sm",
-        "en_core_web_md",
-    }
+    _ALLOWED_PII_SPACY_MODEL_ORDER
 )
 
 
@@ -379,8 +377,8 @@ class Settings(BaseSettings):
             )
             raise ValueError(msg)
         if normalized not in _ALLOWED_PII_SPACY_MODELS:
-            allowed = ", ".join(sorted(_ALLOWED_PII_SPACY_MODELS))
-            msg = f"unsupported pii_spacy_model {normalized!r}; allowed: {allowed}"
+            allowed = ", ".join(_ALLOWED_PII_SPACY_MODEL_ORDER)
+            msg = f"unsupported pii_spacy_model; allowed: {allowed}"
             raise ValueError(msg)
         return normalized
 
@@ -405,7 +403,7 @@ class Settings(BaseSettings):
             + self.rank_weight_frequency
         )
         if abs(total - 1.0) > _WEIGHT_EPS:
-            msg = f"rank weights must sum to 1.0, got {total}"
+            msg = "rank weights must sum to 1.0"
             raise ValueError(msg)
         return self
 
@@ -455,9 +453,10 @@ def resolve_embedding_identity(explicit: str | None = None) -> str:
     identity = f"{model_id}@{revision}" if revision else model_id
     if len(identity) > _EMBEDDING_MODEL_MAX_CHARS:
         msg = (
-            f"embedding identity {identity!r} is {len(identity)} characters; "
-            f"ibex_core.memories.embedding_model accepts at most "
-            f"{_EMBEDDING_MODEL_MAX_CHARS} (memories_embedding_model_len_chk). "
+            "embedding identity is "
+            f"{len(identity)} characters; ibex_core.memories.embedding_model "
+            f"accepts at most {_EMBEDDING_MODEL_MAX_CHARS} "
+            "(memories_embedding_model_len_chk). "
             "Shorten IBEX_MEMORY_EMBEDDING_MODEL or "
             "IBEX_MEMORY_EMBEDDING_MODEL_REVISION."
         )

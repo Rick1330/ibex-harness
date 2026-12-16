@@ -10,6 +10,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.error_metadata import field_metadata_label, int_metadata_label
+
 _DEFAULT_EMBEDDING_DIM = 1024
 
 # ibex_core.memories.embedding_model + memories_embedding_model_len_chk (<= 256).
@@ -52,7 +54,8 @@ class SearchMode(StrEnum):
     HISTORICAL_CONFLICT_CANDIDATES = "historical_conflict_candidates"
 
 
-_ITERATIVE_SCAN_VALUES = frozenset({"off", "relaxed_order", "strict_order"})
+_ITERATIVE_SCAN_ORDER = ("off", "relaxed_order", "strict_order")
+_ITERATIVE_SCAN_VALUES = frozenset(_ITERATIVE_SCAN_ORDER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +104,7 @@ class SearchRequest:
             _require_at_least_one(self.ef_search, "ef_search")
         _require_optional_embedding_model(self.embedding_model)
         if self.iterative_scan is not None and self.iterative_scan not in _ITERATIVE_SCAN_VALUES:
-            msg = f"iterative_scan must be one of {sorted(_ITERATIVE_SCAN_VALUES)}"
+            msg = f"iterative_scan must be one of {_ITERATIVE_SCAN_ORDER}"
             raise ValueError(msg)
 
 
@@ -113,13 +116,16 @@ def _require_default_embedding_dim(embedding_dim: int) -> None:
 
 def _require_embedding_length(values: Sequence[float], expected: int, field_name: str) -> None:
     if len(values) != expected:
-        msg = f"{field_name} length {len(values)} != embedding_dim {expected}"
+        msg = (
+            f"{field_metadata_label(field_name)} length {len(values)} != "
+            f"embedding_dim {int_metadata_label(expected)}"
+        )
         raise ValueError(msg)
 
 
 def _require_at_least_one(value: int, field_name: str) -> None:
     if value < 1:
-        msg = f"{field_name} must be >= 1"
+        msg = f"{field_metadata_label(field_name)} must be >= 1"
         raise ValueError(msg)
 
 
@@ -127,10 +133,10 @@ def _require_unit_interval(value: float | None, field_name: str) -> None:
     if value is None:
         return
     if value < 0.0:
-        msg = f"{field_name} must be in [0, 1]"
+        msg = f"{field_metadata_label(field_name)} must be in [0, 1]"
         raise ValueError(msg)
     if value > 1.0:
-        msg = f"{field_name} must be in [0, 1]"
+        msg = f"{field_metadata_label(field_name)} must be in [0, 1]"
         raise ValueError(msg)
 
 

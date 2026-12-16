@@ -415,6 +415,36 @@ async def test_orchestrator_active_integrity_errors(
         assert err.value.field_code == field_code
 
 
+@pytest.mark.parametrize(
+    ("error", "expected_message", "expected_field"),
+    [
+        ("content_empty", "Content must not be empty", "content"),
+        ("content_too_long", "Content exceeds maximum length", "content"),
+        ("agent_id_required", "agent_id is required", "agent_id"),
+        ("embedding_required", "Embedding is required", None),
+        ("unexpected_pipeline_error", "Invalid request", None),
+    ],
+)
+def test_orchestrator_maps_pipeline_validation_codes(
+    error: str, expected_message: str, expected_field: str | None
+) -> None:
+    orch = MemoryWriteOrchestrator(_Pipe(), MagicMock())
+    ctx = WriteContext(org_id=uuid4(), agent_id=uuid4(), content="x", error=error)
+    with pytest.raises(ValidationError) as err:
+        orch._raise_for_pipeline_ctx(ctx)
+    assert str(err.value) == expected_message
+    assert err.value.field == expected_field
+    assert err.value.field_code == error
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_ignores_empty_pipeline_error() -> None:
+    orch = MemoryWriteOrchestrator(_Pipe(), MagicMock())
+    orch._raise_for_pipeline_ctx(
+        WriteContext(org_id=uuid4(), agent_id=uuid4(), content="x")
+    )
+
+
 def test_raise_duplicate_label_error_maps_pkey() -> None:
     orch = MemoryWriteOrchestrator(_Pipe(), MagicMock())
     exc = label_violation_integrity_error()
