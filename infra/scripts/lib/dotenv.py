@@ -224,57 +224,64 @@ def _matching_brace(value: str, index: int) -> int:
     return -1
 
 
-def _expand_braced(
-    value: str, index: int, seen: dict[str, str], out: list[str], environ: Mapping[str, str]
-) -> int:
-    end = _matching_brace(value, index)
-    if end == -1:
-        out.append(value[index:])
-        return len(value)
-    out.append(_lookup(value[index + 2 : end], seen, environ))
-    return end + 1
+class _Expansion:
+    """Interpolation state for one value: lookup context and output parts."""
 
+    def __init__(self, seen: dict[str, str], environ: Mapping[str, str]) -> None:
+        self.seen = seen
+        self.environ = environ
+        self.parts: list[str] = []
 
-def _expand(
-    value: str, index: int, seen: dict[str, str], out: list[str], environ: Mapping[str, str]
-) -> int:
-    following = value[index + 1 : index + 2]
-    if following == "$":
-        out.append("$")
-        return index + 2
-    if following == "{":
-        return _expand_braced(value, index, seen, out, environ)
-    if following not in NAME_START:
-        # `$1`, `$?`, `$-` and a trailing `$` are literal text: a bare variable
-        # name starts with a letter or underscore in Compose. Reading the digit
-        # as the name `1` resolved it to the empty string, so an operator's
-        # `.env` password containing `$1` reached this reader as a different
-        # value than the one Compose interpolates into the container.
-        out.append("$")
-        return index + 1
-    end = _name_end(value, index + 1)
-    out.append(_lookup(value[index + 1 : end], seen, environ))
-    return end
+    def expand_braced(self, value: str, index: int) -> int:
+        end = _matching_brace(value, index)
+        if end == -1:
+            self.parts.append(value[index:])
+            return len(value)
+        self.parts.append(_lookup(value[index + 2 : end], self.seen, self.environ))
+        return end + 1
+
+    def expand(self, value: str, index: int) -> int:
+        following = value[index + 1 : index + 2]
+        if following == "$":
+            self.parts.append("$")
+            return index + 2
+        if following == "{":
+            return self.expand_braced(value, index)
+        if following not in NAME_START:
+            # `$1`, `$?`, `$-` and a trailing `$` are literal text: a bare variable
+            # name starts with a letter or underscore in Compose. Reading the digit
+            # as the name `1` resolved it to the empty string, so an operator's
+            # `.env` password containing `$1` reached this reader as a different
+            # value than the one Compose interpolates into the container.
+            self.parts.append("$")
+            return index + 1
+        end = _name_end(value, index + 1)
+        self.parts.append(_lookup(value[index + 1 : end], self.seen, self.environ))
+        return end
+
+    def run(self, value: str) -> str:
+        index = 0
+        while index < len(value):
+            if value[index] == "$":
+                index = self.expand(value, index)
+                continue
+            self.parts.append(value[index])
+            index += 1
+        return "".join(self.parts)
 
 
 def _interpolate(value: str, seen: dict[str, str], environ: Mapping[str, str]) -> str:
-    out: list[str] = []
-    index = 0
-    while index < len(value):
-        if value[index] == "$":
-            index = _expand(value, index, seen, out, environ)
-            continue
-        out.append(value[index])
-        index += 1
-    return "".join(out)
+    return _Expansion(seen, environ).run(value)
+
+
+EXPORT_PREFIX = re.compile(r"^export\s+")
 
 
 def _assignment(raw: str):
     line = raw.strip()
     if not line or line.startswith("#"):
         return None
-    if line.startswith("export") and len(line) > len("export") and line[len("export")].isspace():
-        line = line[len("export") :].lstrip()
+    line = EXPORT_PREFIX.sub("", line, count=1)
     name, separator, rest = line.partition("=")
     if not separator:
         return None
@@ -282,6 +289,35 @@ def _assignment(raw: str):
 
 
 KEY_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _append_key(keys: list[str], seen: set[str], name: str) -> None:
+    if KEY_PATTERN.fullmatch(name) and name not in seen:
+        seen.add(name)
+        keys.append(name)
+
+
+def _continued_quote(rest: str) -> str | None:
+    value = rest.lstrip()
+    if not value.startswith(("'", '"')):
+        return None
+    opening = value[0]
+    if _closing_quote(value, opening) == -1:
+        return opening
+    return None
+
+
+def _closes_quote(raw: str, quote: str) -> bool:
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            return True
+        index += 1
+    return False
 
 
 def read_keys(lines) -> list[str]:
@@ -301,29 +337,15 @@ def read_keys(lines) -> list[str]:
     quote: str | None = None
     for raw in lines:
         if quote is not None:
-            index = 0
-            while index < len(raw):
-                char = raw[index]
-                if char == "\\":
-                    index += 2
-                    continue
-                if char == quote:
-                    quote = None
-                    break
-                index += 1
+            if _closes_quote(raw, quote):
+                quote = None
             continue
         assignment = _assignment(raw)
         if assignment is None:
             continue
         name, rest = assignment
-        if KEY_PATTERN.fullmatch(name) and name not in seen:
-            seen.add(name)
-            keys.append(name)
-        value = rest.lstrip()
-        if value.startswith(("'", '"')):
-            opening = value[0]
-            if _closing_quote(value, opening) == -1:
-                quote = opening
+        _append_key(keys, seen, name)
+        quote = _continued_quote(rest)
     if quote is not None:
         raise DotenvError("unterminated quoted value in env file")
     return keys
