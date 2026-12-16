@@ -147,11 +147,12 @@ def _try_statement_returns(statement: ast.AST) -> bool:
     body = statement.body  # type: ignore[attr-defined]
     handlers = statement.handlers  # type: ignore[attr-defined]
     orelse = statement.orelse  # type: ignore[attr-defined]
-    if not _block_returns(body):
+    normal_ok = _block_returns(body)
+    if not normal_ok and orelse:
+        normal_ok = _block_returns(orelse)
+    if not normal_ok:
         return False
-    if not all(_block_returns(handler.body) for handler in handlers):
-        return False
-    return not orelse or _block_returns(orelse)
+    return all(_block_returns(handler.body) for handler in handlers)
 
 
 class _ReturnValidator:
@@ -165,7 +166,7 @@ class _ReturnValidator:
         self._steps = 0
         self._limit_hit = False
         self._seen: set[str] = set()
-        self._active: set[str] = set()
+        self._active: set[tuple[int, str]] = set()
 
     def returns_exceptions(
         self, symbol_value: Symbol, allow_none: bool = False
@@ -305,7 +306,8 @@ class _ReturnValidator:
     def _name_safe(
         self, scope: Scope, expr: ast.Name, allow_none: bool = False
     ) -> bool:
-        if expr.id in self._active:
+        active_key = (id(scope.fn), expr.id)
+        if active_key in self._active:
             return False
         key = (id(scope.fn), expr.id, allow_none)
         cached = self._name_cache.get(key)
@@ -314,14 +316,14 @@ class _ReturnValidator:
         entries = scope.bindings.get(expr.id, [])
         if not entries:
             return False
-        self._active.add(expr.id)
+        self._active.add(active_key)
         try:
             result = all(
                 self._entry_safe(scope, entry, allow_none)
                 for entry in entries
             )
         finally:
-            self._active.remove(expr.id)
+            self._active.remove(active_key)
         self._name_cache[key] = result
         return result
 

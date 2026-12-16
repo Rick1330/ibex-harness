@@ -124,27 +124,54 @@ def _call_sites(
 
 
 def _propagate_pass(
-    state: ScanState, sites: list[tuple[Scope, ast.Call]]
+    state: ScanState,
+    sites: list[tuple[Scope, ast.Call]],
+    *,
+    finalize: bool = False,
 ) -> bool:
     results = [
-        record_call_receiver_parameters(state, scope, call)
+        record_call_receiver_parameters(
+            state, scope, call, finalize=finalize
+        )
         for scope, call in sites
     ]
     return any(results)
 
 
-def _propagate_call_receivers(
-    state: ScanState, sites: list[tuple[Scope, ast.Call]]
-) -> None:
-    limit = max(
+def _propagation_limit(sites: list[tuple[Scope, ast.Call]]) -> int:
+    return max(
         _RECEIVER_PROPAGATION_PASSES,
         len(sites) * 2 + _RECEIVER_PROPAGATION_PASSES,
     )
-    for _ in range(limit):
-        if not _propagate_pass(state, sites):
-            return
+
+
+def _run_propagation(
+    state: ScanState,
+    sites: list[tuple[Scope, ast.Call]],
+    *,
+    finalize: bool = False,
+) -> bool:
+    for _ in range(_propagation_limit(sites)):
+        if not _propagate_pass(state, sites, finalize=finalize):
+            return True
+    return False
+
+
+def _fail_closed_all(
+    state: ScanState, sites: list[tuple[Scope, ast.Call]]
+) -> None:
     for scope, call in sites:
         fail_closed_call_parameters(state, scope, call)
+
+
+def _propagate_call_receivers(
+    state: ScanState, sites: list[tuple[Scope, ast.Call]]
+) -> None:
+    if not _run_propagation(state, sites):
+        _fail_closed_all(state, sites)
+        return
+    if not _run_propagation(state, sites, finalize=True):
+        _fail_closed_all(state, sites)
 
 
 def run_checks(state: ScanState) -> None:

@@ -5,7 +5,11 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
-from .ast_utils import function_params, positional_param_names
+from .ast_utils import (
+    bindings_map,
+    function_params,
+    positional_param_names,
+)
 from .models import Module, ScanState, Scope
 from .mutation_bindings import _entry_scope
 from .resolver import builtin_available, callee_symbol
@@ -59,6 +63,7 @@ class _Receiver:
 class _FieldEntry:
     expr: ast.AST
     fn: ast.AST | None
+    module: Module | None = None
 
 
 @dataclass(frozen=True)
@@ -161,7 +166,7 @@ def _base_classes(
         seen = set()
     if id(cls) in seen:
         return []
-    seen = seen | {id(cls)}
+    seen.add(id(cls))
     pairs: list[tuple[ast.ClassDef, Module]] = []
     scope = _module_scope(module)
     for base_expr in cls.bases:
@@ -175,7 +180,6 @@ def _base_classes(
         base_cls, base_module = found
         if id(base_cls) in seen:
             continue
-        seen.add(id(base_cls))
         pairs.append((base_cls, base_module))
         pairs.extend(
             _base_classes(state, base_module, base_cls, seen)
@@ -303,16 +307,87 @@ def _rhs_receivers(
     return []
 
 
-def _outer_method_receiver(
-    enclosing: ast.ClassDef, scope: Scope, name: str
+def _decorator_name(decorator: ast.AST) -> str | None:
+    if isinstance(decorator, ast.Call):
+        decorator = decorator.func
+    if isinstance(decorator, ast.Name):
+        return decorator.id
+    if isinstance(decorator, ast.Attribute):
+        return decorator.attr
+    return None
+
+
+def _is_static_method(fn: ast.AST) -> bool:
+    return any(
+        _decorator_name(decorator) == "staticmethod"
+        for decorator in getattr(fn, "decorator_list", [])
+    )
+
+
+def _is_direct_class_method(
+    enclosing: ast.ClassDef, fn: ast.AST | None
 ) -> bool:
+    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    return any(stmt is fn for stmt in enclosing.body)
+
+
+def _parameter_is_rebound(
+    state: ScanState, fn: ast.AST, name: str
+) -> bool:
+    key = ("rebound_parameter", id(fn), name)
+    cached = state.enclosing_class_cache.get(key)
+    if isinstance(cached, bool):
+        return cached
+    result = bool(bindings_map(fn).get(name))
+    state.enclosing_class_cache[key] = result
+    return result
+
+
+def _bound_method_parameter(fn: ast.AST, name: str) -> bool:
+    if _is_static_method(fn):
+        return False
+    params = positional_param_names(fn)
+    if not params:
+        return False
+    return params[0] == name
+
+
+def _direct_method_receiver(
+    state: ScanState,
+    enclosing: ast.ClassDef,
+    scope: Scope,
+    name: str,
+) -> bool:
+    if scope.fn is None:
+        return False
+    if not _is_direct_class_method(enclosing, scope.fn):
+        return False
+    if not _bound_method_parameter(scope.fn, name):
+        return False
+    return not _parameter_is_rebound(state, scope.fn, name)
+
+
+def _outer_method_receiver(
+    state: ScanState,
+    enclosing: ast.ClassDef,
+    scope: Scope,
+    name: str,
+) -> bool:
+    if scope.fn is None:
+        return False
+    if name in function_params(scope.fn):
+        return False
     origin = scope.origins.get(name)
-    if origin is None or origin.fn is None:
+    if origin is None:
         return False
-    params = positional_param_names(origin.fn)
-    if not params or params[0] != name:
+    if origin.fn is None or origin.fn is scope.fn:
         return False
-    return any(stmt is origin.fn for stmt in enclosing.body)
+    if not _is_direct_class_method(enclosing, origin.fn):
+        return False
+    if not _bound_method_parameter(origin.fn, name):
+        return False
+    return not _parameter_is_rebound(state, origin.fn, name)
 
 
 def _self_receiver(
@@ -321,10 +396,9 @@ def _self_receiver(
     enclosing = _enclosing_class(state, scope.module, scope.fn)
     if enclosing is None or scope.fn is None:
         return None
-    params = positional_param_names(scope.fn)
-    if params and params[0] == name:
+    if _direct_method_receiver(state, enclosing, scope, name):
         return _Receiver(enclosing, scope.module, None, False)
-    if _outer_method_receiver(enclosing, scope, name):
+    if _outer_method_receiver(state, enclosing, scope, name):
         return _Receiver(enclosing, scope.module, None, False)
     return None
 

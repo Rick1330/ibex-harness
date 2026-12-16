@@ -241,7 +241,7 @@ class ScanState:
     root: Path
     modules: dict[str, Module] = field(default_factory=dict)
     by_relative: dict[str, Module] = field(default_factory=dict)
-    export_cache: dict[tuple[str, str], Symbol | None] = field(default_factory=dict)
+    export_cache: dict[tuple[str, int], Symbol | None] = field(default_factory=dict)
     export_active: set[tuple[str, str]] = field(default_factory=set)
     contract_cache: dict[tuple[str, str], ExceptionContract | None] = field(
         default_factory=dict
@@ -249,6 +249,7 @@ class ScanState:
     helper_cache: dict[str, set[str]] = field(default_factory=dict)
     helper_in_progress: set[str] = field(default_factory=set)
     expression_work: int = 0
+    expression_nesting: int = 0
     helper_call_depth: int = 0
     exception_return_cache: dict[str, bool] = field(default_factory=dict)
     nonlocal_mutated: set[str] = field(default_factory=set)
