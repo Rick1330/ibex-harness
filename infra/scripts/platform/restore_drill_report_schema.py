@@ -436,12 +436,18 @@ def _evidence_eligible(facts: RunFacts) -> bool:
     """What makes a report usable as evidence, per producer.
 
     The drill proves the backup is restorable *and* that tenant isolation
-    survives the restore, so only a measured ``true`` qualifies. A point-in-time
-    rehearsal restores into a scratch volume and never touches tenant data, so
-    it needs the target to have been reached instead. Neither can be eligible
-    when the mechanism was unavailable or the run is an ALLOW_NO_DB smoke.
+    survives the restore, so only a measured ``true`` qualifies. The scratch
+    PITR branch now measures post-restore tenant isolation read-only as well: a
+    measured pass qualifies a targeted PITR rehearsal on the WAL path, while an
+    unmeasured PITR run (the destructive host/Compose path, or fewer than two
+    active organizations) stays eligible for target proof and records null with
+    the residual. A measured isolation failure (``false``) is never eligible for
+    any drill kind. Neither can be eligible when the mechanism was unavailable
+    or the run is an ALLOW_NO_DB smoke.
     """
     if facts.allow_no_db or facts.mechanism == "unavailable":
+        return False
+    if facts.iso_ok is False:
         return False
     if not (facts.backup_ok and facts.restore_ok):
         return False

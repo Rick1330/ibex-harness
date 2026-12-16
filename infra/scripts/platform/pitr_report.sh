@@ -20,9 +20,11 @@ if [[ -z "$REPORT_PATH" ]]; then
 fi
 mkdir -p "$(dirname "$REPORT_PATH")"
 
-# A PITR run never queries restored tenant data under RLS, so it records an
-# explicit "not measured" (an empty ISO_OK) rather than a failure it never
-# observed. The drill is the producer that measures isolation: true or false.
+# The scratch PITR branch measures post-restore tenant isolation read-only and
+# passes PITR_ISO_OK (true or false). Runs that cannot measure — the
+# destructive host/Compose path, or a scratch run with fewer than two active
+# organizations — leave it empty, so the writer records null and the residual
+# tenant_isolation_not_measured_pitr rather than a failure never observed.
 REPORT="$REPORT_PATH" \
   TRANSCRIPT="${PITR_TRANSCRIPT:-}" \
   DRILL_KIND=pitr \
@@ -47,7 +49,7 @@ REPORT="$REPORT_PATH" \
   RESTORED_ORGS="${PITR_RESTORED_ORGS:-}" \
   RESTORED_MEMORIES="${PITR_RESTORED_MEMORIES:-}" \
   BLOCKED_BY="${PITR_BLOCKED_BY:-}" \
-  ISO_OK="" \
+  ISO_OK="${PITR_ISO_OK:-}" \
   KIND_OK=false \
   KYVERNO_OK=false \
   IBEX_DRILL_METRICS_DISABLED=1 \
