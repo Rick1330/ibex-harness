@@ -299,6 +299,27 @@ journey_chat_should_retry() {
   journey_fallback_retryable "$reason"
 }
 
+# journey_search_scores_ok SEM EXACT -> 0 when both similarities are finite
+# numbers, the paraphrase score stays in its non-exact band (0.5 < sem < 0.999),
+# and the exact-content query scores strictly higher than the paraphrase
+# (exact 1.0 is accepted). A non-numeric score fails closed instead of being
+# compared by a shell string test.
+journey_search_scores_ok() {
+  python3 -c '
+import math
+import sys
+
+try:
+    sem = float(sys.argv[1])
+    exact = float(sys.argv[2])
+except (TypeError, ValueError):
+    sys.exit(1)
+if not (math.isfinite(sem) and math.isfinite(exact)):
+    sys.exit(1)
+sys.exit(0 if 0.5 < sem < 0.999 and sem < exact else 1)
+' "${1:-}" "${2:-}"
+}
+
 # journey_memory_match_flags FILE EXPECTED_ID EXPECTED_AGENT -> prints
 # "id_match|agent_match" (true/false) from the body's top-level id and agent_id.
 # An empty expected value or unparseable body yields false|false: it fails
@@ -871,6 +892,12 @@ finish() {
   set +e
   trap - EXIT
   [[ -n "$STATE_FILE" && -f "$STATE_FILE" ]] && state_ok=1
+  # A missing state file is an evidence failure when the incoming status was a
+  # success: there is no record to publish, so the run must not exit zero or
+  # delete its private diagnostics. An earlier non-zero status is preserved.
+  if (( state_ok == 0 && rc == 0 )); then
+    rc=1
+  fi
   journey_discard_secrets
   # Teardown is driven by ownership, not by state metadata. A missing
   # state.json must not leave a stack this run started running.
@@ -944,11 +971,7 @@ finish() {
   journey_scrub_credentials
 
   if (( state_ok == 0 )); then
-    if (( rc == 0 && teardown_failed == 0 )); then
-      [[ -n "${TMP_DIR:-}" ]] && rm -rf "$TMP_DIR"
-    else
-      log "diagnostics preserved at ${TMP_DIR:-<none>} (state metadata missing)"
-    fi
+    log "diagnostics preserved at ${TMP_DIR:-<none>} (state metadata missing; the run cannot publish a result)"
   fi
 
   # PASS is emitted once, only after every leg held, the record was written and
@@ -1088,33 +1111,41 @@ bounded_exec() {
 }
 
 service_ready() {
-  local svc="$1"
+  local svc="$1" probe_deadline="${2:-$PROBE_TIMEOUT}"
   case "$svc" in
-    postgres) dev_tool v1 exec postgres pg_isready -q >/dev/null 2>&1 ;;
+    postgres) bounded_exec "$probe_deadline" dev_tool v1 exec postgres pg_isready -q >/dev/null 2>&1 ;;
     # The profile's Redis healthcheck reads `requirepass` from the mounted config
     # inside the container and pipes AUTH/PING to redis-cli, so the secret never
     # appears in argv or the host environment.
-    redis) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec redis sh -c '{ sed -n "s/^requirepass /AUTH /p" /run/secrets/redis.conf; echo PING; } | redis-cli | grep -qx PONG' >/dev/null 2>&1 ;;
-    objectstore) dev_tool v1 exec objectstore mc ready local >/dev/null 2>&1 ;;
-    tei) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec tei curl -fsS --connect-timeout 3 --max-time "$PROBE_TIMEOUT" http://127.0.0.1:80/health >/dev/null 2>&1 ;;
-    auth) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec auth wget -qO- --timeout="$PROBE_TIMEOUT" http://127.0.0.1:8081/ready >/dev/null 2>&1 ;;
-    embedder) dev_tool v1 exec embedder python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/ready', timeout=3)" >/dev/null 2>&1 ;;
-    memory) dev_tool v1 exec memory python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/ready', timeout=3)" >/dev/null 2>&1 ;;
-    api) dev_tool v1 exec api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/ready', timeout=3)" >/dev/null 2>&1 ;;
-    worker) dev_tool v1 exec worker python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8007/ready', timeout=3)" >/dev/null 2>&1 ;;
-    proxy) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec proxy wget -qO- --timeout="$PROBE_TIMEOUT" http://127.0.0.1:8080/ready >/dev/null 2>&1 ;;
-    console) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec console node -e "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1 ;;
-    edge) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec edge curl -fsS --max-time "$PROBE_TIMEOUT" --cacert /run/secrets/ca.crt https://127.0.0.1:8443/_edge/health >/dev/null 2>&1 ;;
-    context) dev_tool v1 exec context python -c "import grpc,sys; from grpc_health.v1 import health_pb2, health_pb2_grpc; c=grpc.insecure_channel('127.0.0.1:9092'); r=health_pb2_grpc.HealthStub(c).Check(health_pb2.HealthCheckRequest(), timeout=3); sys.exit(0 if r.status==health_pb2.HealthCheckResponse.SERVING else 1)" >/dev/null 2>&1 ;;
+    redis) bounded_exec "$probe_deadline" dev_tool v1 exec redis sh -c '{ sed -n "s/^requirepass /AUTH /p" /run/secrets/redis.conf; echo PING; } | redis-cli | grep -qx PONG' >/dev/null 2>&1 ;;
+    objectstore) bounded_exec "$probe_deadline" dev_tool v1 exec objectstore mc ready local >/dev/null 2>&1 ;;
+    tei) bounded_exec "$probe_deadline" dev_tool v1 exec tei curl -fsS --connect-timeout 3 --max-time "$probe_deadline" http://127.0.0.1:80/health >/dev/null 2>&1 ;;
+    auth) bounded_exec "$probe_deadline" dev_tool v1 exec auth wget -qO- --timeout="$probe_deadline" http://127.0.0.1:8081/ready >/dev/null 2>&1 ;;
+    embedder) bounded_exec "$probe_deadline" dev_tool v1 exec embedder python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/ready', timeout=3)" >/dev/null 2>&1 ;;
+    memory) bounded_exec "$probe_deadline" dev_tool v1 exec memory python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/ready', timeout=3)" >/dev/null 2>&1 ;;
+    api) bounded_exec "$probe_deadline" dev_tool v1 exec api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/ready', timeout=3)" >/dev/null 2>&1 ;;
+    worker) bounded_exec "$probe_deadline" dev_tool v1 exec worker python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8007/ready', timeout=3)" >/dev/null 2>&1 ;;
+    proxy) bounded_exec "$probe_deadline" dev_tool v1 exec proxy wget -qO- --timeout="$probe_deadline" http://127.0.0.1:8080/ready >/dev/null 2>&1 ;;
+    console) bounded_exec "$probe_deadline" dev_tool v1 exec console node -e "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1 ;;
+    edge) bounded_exec "$probe_deadline" dev_tool v1 exec edge curl -fsS --max-time "$probe_deadline" --cacert /run/secrets/ca.crt https://127.0.0.1:8443/_edge/health >/dev/null 2>&1 ;;
+    context) bounded_exec "$probe_deadline" dev_tool v1 exec context python -c "import grpc,sys; from grpc_health.v1 import health_pb2, health_pb2_grpc; c=grpc.insecure_channel('127.0.0.1:9092'); r=health_pb2_grpc.HealthStub(c).Check(health_pb2.HealthCheckRequest(), timeout=3); sys.exit(0 if r.status==health_pb2.HealthCheckResponse.SERVING else 1)" >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
 }
 
 wait_healthy() {
-  local svc="$1" timeout="${2:-120}" start
+  local svc="$1" timeout="${2:-120}" start remaining probe_deadline
   start=$SECONDS
   while :; do
-    if service_ready "$svc"; then
+    remaining=$(( timeout - (SECONDS - start) ))
+    probe_deadline="$PROBE_TIMEOUT"
+    if (( remaining < probe_deadline )); then
+      probe_deadline="$remaining"
+    fi
+    if (( probe_deadline < 1 )); then
+      probe_deadline=1
+    fi
+    if service_ready "$svc" "$probe_deadline"; then
       return 0
     fi
     if (( SECONDS - start >= timeout )); then
@@ -1455,8 +1486,34 @@ print(json.dumps({"mode": mode, "services": total, "built": names, "seconds": se
 ' "$mode" "$elapsed" "${#build_names[@]}" "${missing_names[@]}")"
 }
 
+# journey_plane_completeness COMPLETE MISSING_JSON RSS_JSON -> prints
+# "complete<TAB>missing_json". At chunk F the measured sample must cover every
+# expected application-plane service (TEI excluded); a missing expected service
+# marks the sample incomplete and names it while preserving the measured rows.
+journey_plane_completeness() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import json
+import sys
+
+complete = sys.argv[1] == "1"
+missing = json.loads(sys.argv[2])
+measured = json.loads(sys.argv[3])
+expected = (
+    "postgres", "redis", "objectstore", "auth", "embedder", "memory",
+    "api", "context", "worker", "edge", "proxy", "console",
+)
+for service in expected:
+    if service not in measured and service not in missing:
+        complete = False
+        missing.append(service)
+if any(service not in measured for service in expected):
+    complete = False
+print(("1" if complete else "0") + "\t" + json.dumps(missing))
+PY
+}
+
 record_chunk() {
-  local name="$1" services="$2" gate="${3:-1}" avail rss rss_complete rss_missing rss_file
+  local name="$1" services="$2" gate="${3:-1}" avail rss rss_complete rss_missing rss_file plane_state
   avail="$(mem_available_kb)"
   # snapshot_rss sets SNAPSHOT_RSS_COMPLETE/SNAPSHOT_RSS_MISSING, so it must run
   # in this shell; a command substitution would lose the completeness state.
@@ -1466,6 +1523,11 @@ record_chunk() {
   rm -f -- "$rss_file"
   rss_complete="$SNAPSHOT_RSS_COMPLETE"
   rss_missing="$(printf '%s\n' "${SNAPSHOT_RSS_MISSING[@]}" | awk 'NF' | python3 -c 'import json,sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()]))')"
+  if [[ "$name" == "F" ]]; then
+    plane_state="$(journey_plane_completeness "$rss_complete" "$rss_missing" "$rss")" || fail "chunk-$name" "cannot check the chunk F cgroup sample completeness"
+    rss_complete="${plane_state%%$'\t'*}"
+    rss_missing="${plane_state#*$'\t'}"
+  fi
   artifact_append chunks "$(python3 -c '
 import json, sys
 print(json.dumps({
@@ -2131,9 +2193,16 @@ render_evidence_dir() {
     && [[ "${IBEX_EVIDENCE_REWRITE:-0}" != 1 ]]; then
     printf 'render: %s/run.md differs from the current renderer; refusing to overwrite committed evidence (set IBEX_EVIDENCE_REWRITE=1 to rewrite)\n' "$dir" >&2
     rc=3
+  elif [[ -d "$dir/run.md" ]]; then
+    printf 'render: %s/run.md is a directory; refusing to move the rendered output into it\n' "$dir" >&2
+    rc=1
   else
-    mv "$tmp" "$dir/run.md"
-    printf 'rendered %s/run.md from %s/run.json\n' "$dir" "$dir"
+    if ! mv -T -- "$tmp" "$dir/run.md"; then
+      printf 'render: failed to write %s/run.md\n' "$dir" >&2
+      rc=1
+    else
+      printf 'rendered %s/run.md from %s/run.json\n' "$dir" "$dir"
+    fi
   fi
   rm -f "$tmp"
   return "$rc"
@@ -2161,6 +2230,9 @@ TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ibex-b2-journey.XXXXXX")"
 STATE_FILE="$TMP_DIR/state.json"
 LOG_FILE="$TMP_DIR/journey.log"
 printf '{}' >"$STATE_FILE"
+# Ownership starts false in this process: a caller-exported STARTED_BY_US=1
+# must not make the EXIT trap tear down a stack this run never started.
+STARTED_BY_US=0
 trap finish EXIT
 
 SOURCE_COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD)"
@@ -2259,6 +2331,16 @@ fi
 # after the rendered-bind proof.
 journey_bootstrap_parent
 
+# Serialise the whole journey for one project before any probe inspects the
+# network, volumes or bootstrap bind, or writes the owner marker. The lock is
+# held by the open descriptor until this process exits, so one acquisition
+# covers preflight probes, start, legs, teardown and the evidence write. A second
+# run for the same project fails here without touching the stack; a different
+# project is unaffected because the name is a digest of the project.
+journey_lock_acquire "$journey_state_root" "$JOURNEY_PROJECT" \
+  || fail "journey-lock" "another v1-journey run holds the lock for project ${JOURNEY_PROJECT}; refusing to touch the stack"
+log "journey lock held at ${JOURNEY_LOCK_PATH}"
+
 # The compose file pins the network name (`ibex-v1-single-node-internal`), so a
 # container from another project attached to that network can make `postgres`
 # resolve to their database. Refuse before starting anything if any container
@@ -2347,15 +2429,6 @@ print(json.dumps({"dir": sys.argv[1], "pat_present": sys.argv[2] == "true"}))
 ' "$JOURNEY_BOOTSTRAP_DIR" "$BOOTSTRAP_PAT_PRESENT")"
 
 BASE="https://localhost:${EDGE_PORT}"
-
-# Serialise the whole journey for one project before anything inspects it. The
-# lock is held by the open descriptor until this process exits, so it covers the
-# start, the legs, teardown and the evidence write. A second run for the same
-# project fails here without touching the stack; a different project is
-# unaffected because the name is a digest of the project.
-journey_lock_acquire "$journey_state_root" "$JOURNEY_PROJECT" \
-  || fail "journey-lock" "another v1-journey run holds the lock for project ${JOURNEY_PROJECT}; refusing to touch the stack"
-log "journey lock held at ${JOURNEY_LOCK_PATH}"
 
 # A project with any container would skip every startup gate below, including
 # the --through chunk-A exit, and could then be reported PASS without this run
@@ -2752,8 +2825,8 @@ CONTROL_FOUND="$(json_get "$TMP_DIR/search.result.json" search_org_control.match
 [[ "$SEM_FOUND" == "true" ]] || search_fail "paraphrase search did not return the written memory id ${MEM_ID}"
 [[ "$SEM_ID" == "$MEM_ID" ]] || search_fail "paraphrase returned memory ${SEM_ID:-<none>}, want ${MEM_ID}"
 [[ "$SEM_RANK" == "1" ]] || search_fail "paraphrase rank ${SEM_RANK:-<none>}, want 1"
-python3 -c 'import sys; s=float(sys.argv[1]); sys.exit(0 if 0.5 < s < 0.999 else 1)' "$SEM_SIM" \
-  || search_fail "paraphrase similarity ${SEM_SIM:-<none>}, want 0.5 < similarity < 0.999 (an exact-match shortcut cannot satisfy this)"
+journey_search_scores_ok "$SEM_SIM" "$EXACT_SIM" \
+  || search_fail "search similarities paraphrase=${SEM_SIM:-<none>} exact=${EXACT_SIM:-<none>}, want numeric values with 0.5 < paraphrase < 0.999 and paraphrase < exact"
 [[ "$EXACT_STATUS" == "200" ]] || search_fail "exact-content search returned ${EXACT_STATUS:-<none>}, want 200"
 [[ "$EXACT_FOUND" == "true" ]] || search_fail "exact-content search did not return the written memory id ${MEM_ID}"
 [[ "$EXACT_ID" == "$MEM_ID" ]] || search_fail "exact-content returned memory ${EXACT_ID:-<none>}, want ${MEM_ID}"

@@ -184,9 +184,10 @@ chmod 0700 "$state_owner/ibex/journey-locks"
 owner_lock="$state_owner/ibex/journey-locks/$mode_name.lock"
 : >"$owner_lock"
 chmod 0600 "$owner_lock"
+foreign_uid=$(( EUID == 4242 ? 4243 : 4242 ))
 if ( stat() {
       if [[ "$1" == "-c" && "$2" == "%u" && "${3:-}" == "--" && "${4:-}" == "$owner_lock" ]]; then
-        echo 4242
+        echo "$foreign_uid"
         return 0
       fi
       command stat "$@"
@@ -196,8 +197,8 @@ if ( stat() {
   ) 2>"$WORK/ownerfile.err"; then
   fail "a lock file owned by another uid was accepted"
 fi
-grep -q 'expected .*600' "$WORK/ownerfile.err" ||
-  fail "the foreign-owned lock file was refused without the expected message: $(cat "$WORK/ownerfile.err")"
+grep -qF "uid ${foreign_uid}, mode 600; expected ${EUID}, 600" "$WORK/ownerfile.err" ||
+  fail "the foreign-owned lock file was refused without the owner-mismatch message: $(cat "$WORK/ownerfile.err")"
 [[ -f "$owner_lock" && "$(stat -c %a "$owner_lock")" == "600" ]] ||
   fail "the foreign-owned lock file was changed or unlinked"
 pass "a lock file owned by another uid is refused and left untouched"

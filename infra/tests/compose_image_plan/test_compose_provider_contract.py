@@ -204,12 +204,65 @@ _CONTRACT_CASES = (
 )
 
 
+def _planned_image(file_layers: list[dict], process_environ: dict, rootful: bool) -> str:
+    doc = {"services": {"proxy": {"build": {"context": "."}}}}
+    environ = plan.provider_environ(file_layers, process_environ, rootful)
+    rows = plan.plan(doc, "ibex", False, environ)
+    return rows[0]["image"]
+
+
 class ProviderContractTest(unittest.TestCase):
     def test_matches_provider_oracle(self) -> None:
         for label, doc, environ, expected in _CONTRACT_CASES:
             with self.subTest(label):
                 self.assertEqual(plan.separator(False, doc, environ), expected, label)
                 self.assertEqual(_provider_separator(doc, environ), expected, label)
+
+    def test_env_file_separator_selects_provider_dash(self) -> None:
+        # The profile env file is the only source of the setting here; the
+        # planned build image must match the provider oracle's dash name.
+        for key in (
+            "PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT",
+            "PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT",
+        ):
+            with self.subTest(key=key):
+                file_layers = [{"IBEX_EDGE_PORT": "8443", key: "true"}]
+                doc = {"services": {"proxy": {"build": {"context": "."}}}}
+                environ = plan.provider_environ(file_layers, {}, False)
+                self.assertEqual(_planned_image(file_layers, {}, False), "ibex-proxy")
+                self.assertEqual(plan.separator(False, doc, environ), _provider_separator(doc, environ))
+                self.assertEqual(plan.separator(False, doc, environ), "-")
+
+    def test_rootful_ignores_process_separator_but_honours_env_file(self) -> None:
+        process = {"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}
+        self.assertEqual(_planned_image([{}], process, True), "ibex_proxy")
+        self.assertEqual(
+            plan.separator(
+                False,
+                {},
+                plan.provider_environ([{}], process, True),
+            ),
+            _provider_separator({}, {}),
+        )
+        # An env-file setting still crosses the sudo boundary even when the
+        # operator process environment carries a conflicting value.
+        self.assertEqual(
+            _planned_image(
+                [{"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}],
+                {"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "false"},
+                True,
+            ),
+            "ibex-proxy",
+        )
+        # Rootless process values still override env files.
+        self.assertEqual(
+            _planned_image(
+                [{"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}],
+                {"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "false"},
+                False,
+            ),
+            "ibex_proxy",
+        )
 
     def test_native_provider_always_uses_dash(self) -> None:
         # Docker Compose's native JSON config names images itself; the separator

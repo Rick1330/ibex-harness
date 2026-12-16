@@ -169,6 +169,33 @@ compose_engine() {
   fi
 }
 
+# v1_extra_env_keys FILE prints one variable name per line for the assignments
+# defined in a Compose env file. Only keys are emitted; values are never read
+# into shell state, argv or stdout, so a private env file can carry a secret
+# while compose() unsets the inherited copy of each key by name only.
+v1_extra_env_keys() {
+  python3 - "$1" <<'PY'
+import re
+import sys
+
+seen = set()
+with open(sys.argv[1], encoding="utf-8") as handle:
+    for raw in handle:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, _rest = line.partition("=")
+        if not sep:
+            continue
+        key = key.strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) and key not in seen:
+            seen.add(key)
+            print(key)
+PY
+}
+
 compose() {
   # The resolved value (or its omission) is applied to every transport, so the
   # provider renders the decision this command made rather than inheriting a raw
@@ -176,11 +203,41 @@ compose() {
   # compose_engine adds the same value after sudo instead. The profile default
   # is applied as an empty value, so Compose interpolates the compose file's own
   # `./bootstrap` and a checkout path containing ':' never enters the mount spec.
-  local -a env_prefix=()
+  #
+  # A private IBEX_COMPOSE_EXTRA_ENV_FILE (the org-B memory token) is the last
+  # --env-file Compose reads, but Compose lets a process environment value win
+  # over every env file. An operator export of the same key would therefore hide
+  # the generated org-B value even though the file is passed last. Unset each
+  # key the extra file defines, by name only, before the explicit bootstrap
+  # assignment so the file wins for this invocation and no value enters argv.
+  local -a env_prefix=() env_changes=()
+  local arg prev="" extra_env="" key="" keys_out
+  if [[ -n "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}" ]]; then
+    for arg in "$@"; do
+      if [[ "$prev" == "--env-file" && "$arg" == "$IBEX_COMPOSE_EXTRA_ENV_FILE" ]]; then
+        extra_env="$arg"
+        break
+      fi
+      prev="$arg"
+    done
+  fi
+  if [[ -n "$extra_env" ]]; then
+    if ! keys_out="$(v1_extra_env_keys "$extra_env")"; then
+      echo "cannot read keys from ${extra_env}" >&2
+      return 2
+    fi
+    while IFS= read -r key; do
+      [[ -n "$key" ]] || continue
+      env_changes+=(-u "$key")
+    done <<<"$keys_out"
+  fi
   if (( V1_BOOTSTRAP_COMPOSE_UNSET )); then
-    env_prefix=(env -u IBEX_V1_BOOTSTRAP_DIR)
+    env_changes+=(-u IBEX_V1_BOOTSTRAP_DIR)
   elif [[ -n "${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" ]]; then
-    env_prefix=(env "IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")")
+    env_changes+=("IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")")
+  fi
+  if (( ${#env_changes[@]} > 0 )); then
+    env_prefix=(env "${env_changes[@]}")
   fi
   case "$(runtime)" in
     docker) "${env_prefix[@]+"${env_prefix[@]}"}" docker compose "$@" ;;
@@ -2366,6 +2423,20 @@ v1_compose_config_json() {
   printf '%s' "$cfg" | v1_yaml_to_json
 }
 
+# v1_compose_rootful_transport succeeds when the selected compose provider runs
+# through a rootful `sudo -n podman` boundary. The operator's process environment
+# does not cross that boundary; only rendered/--env-file values do.
+v1_compose_rootful_transport() {
+  local -a engine_words=()
+  case "$(runtime)" in
+    podman | podman-compose)
+      read -r -a engine_words <<<"$(podman_engine)"
+      (( ${#engine_words[@]} > 1 ))
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # v1_image_plan prints one line per compose service:
 #   service<TAB>image-reference<TAB>1-if-the-service-defines-a-build
 # It renders the config inside this process and emits only those three fields,
@@ -2375,15 +2446,31 @@ v1_compose_config_json() {
 # Docker Compose names a build-only service's image <project>-<service>;
 # standalone podman-compose uses its own separator (default '_', overridden by
 # x-podman.name_separator_compat). The JSON fallback succeeds only for a
-# Docker-Compose provider, so it also selects the naming convention.
+# Docker-Compose provider, so it also selects the naming convention. The
+# provider-effective naming environment is computed from the same env files the
+# compose invocation passes, because a rootful sudo drops the operator env.
 v1_image_plan() {
-  local cfg native=1
+  local cfg native=1 rootful=0 rootful_arg env_file
+  local -a env_files=()
   if ! cfg="$(compose_with_mode v1 config --format json 2>/dev/null)" || [[ -z "$cfg" ]] \
     || ! printf '%s' "$cfg" | v1_is_json; then
     native=0
     cfg="$(compose_with_mode v1 config 2>/dev/null)" || return 1
     cfg="$(printf '%s' "$cfg" | v1_yaml_to_json)" || return 1
   fi
+  if v1_compose_rootful_transport; then
+    rootful=1
+  fi
+  rootful_arg="$rootful"
+  # The provider interpolates the naming compatibility variables from every
+  # --env-file in argument order; a rootless process environment overrides them
+  # all, while a rootful sudo transport drops that environment. Read only those
+  # two variables from each file (never print any value); the planner receives
+  # the effective mapping instead of the full operator environment.
+  for env_file in "$V1_ENV" "${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}" "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}"; do
+    [[ -n "$env_file" ]] || continue
+    env_files+=("$env_file")
+  done
   printf '%s' "$cfg" | python3 -c '
 import json
 import os
@@ -2391,16 +2478,26 @@ import sys
 
 doc = json.load(sys.stdin)
 native = sys.argv[1] == "1"
+rootful = sys.argv[3] == "1"
 project = os.environ.get("COMPOSE_PROJECT_NAME") or doc.get("name") or ""
 sys.path.insert(0, os.path.dirname(sys.argv[2]))
-from compose_image_plan import plan
+from compose_image_plan import PROVIDER_ENV_KEYS, plan, provider_environ
+from dotenv import read_values
 
-for row in plan(doc, project, native, os.environ):
+file_layers = []
+for path in sys.argv[4:]:
+    with open(path, encoding="utf-8") as handle:
+        file_layers.append(read_values(handle))
+process_env = {} if rootful else {
+    key: os.environ[key] for key in PROVIDER_ENV_KEYS if key in os.environ
+}
+effective = provider_environ(file_layers, process_env, rootful)
+for row in plan(doc, project, native, effective):
     name = row["name"]
     image = row["image"]
     build = 1 if row["build"] else 0
     print(f"{name}\t{image}\t{build}")
-' "$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py"
+' "$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$rootful_arg" "${env_files[@]}"
 }
 
 # v1_network_plan prints the compose network key and its effective name:

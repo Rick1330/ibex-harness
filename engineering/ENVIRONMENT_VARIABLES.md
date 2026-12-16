@@ -1103,6 +1103,13 @@ override crosses unchanged and the profile default crosses as an empty assignmen
 `./bootstrap`. That rootful basis is **simulated** in the test suite: a fake `sudo -n` drops the environment and a fake
 engine records what arrived. No test invokes real `sudo`.
 
+A private `IBEX_COMPOSE_EXTRA_ENV_FILE` is passed to the v1 Compose invocation as the last `--env-file`, and each
+variable name it defines is unset from the inherited process environment by name only (never by value on argv) so its
+value wins over an operator export. `v1 image-plan` computes the provider's effective
+`PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT` and `PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT` from the profile and extra env
+files: a rootless invocation lets process values override them, while a rootful `sudo -n podman` transport ignores the
+operator process environment because sudo drops it.
+
 `gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
 previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.
 Without that, the isolation a second consumer configured would be lost silently even though the private directory still

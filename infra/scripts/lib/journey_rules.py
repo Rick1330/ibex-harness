@@ -15,10 +15,8 @@ import json
 import sys
 from typing import Any, Iterable
 
-_BASE_ESTABLISHES = (
-    "edge TLS termination and path routing",
-    "PAT authentication and tenant scoping on the exercised routes",
-)
+_EDGE_BASE_CLAIM = "edge TLS termination and path routing"
+_PAT_BASE_CLAIM = "PAT authentication and tenant scoping on the exercised routes"
 _NEGATIVE_CHECKS = (
     ("write", "negative_no_token_status", 401, "401"),
     ("search", "negative_org_status", 403, "403 cross-org agent"),
@@ -81,6 +79,23 @@ def _console_established(console_leg: dict[str, Any]) -> bool:
     return console_leg.get("detail_status") == 200
 
 
+def _second_org_edge_established(second_org_leg: dict[str, Any]) -> bool:
+    # The second-org leg writes through the memory loopback, so only its edge
+    # console login and detail read prove an edge request completed.
+    return (
+        second_org_leg.get("login_status") == 200
+        and second_org_leg.get("own_read_status") == 200
+    )
+
+
+def _edge_request_completed(legs: dict[str, Any]) -> bool:
+    if _leg(legs, "chat").get("status") == 200:
+        return True
+    if _console_established(_leg(legs, "console")):
+        return True
+    return _second_org_edge_established(_leg(legs, "second_org"))
+
+
 def _observed_negatives(legs: dict[str, Any]) -> list[str]:
     negatives: list[str] = []
     for leg_name, field, expected, label in _NEGATIVE_CHECKS:
@@ -90,31 +105,44 @@ def _observed_negatives(legs: dict[str, Any]) -> list[str]:
     return negatives
 
 
+def _has_recorded_leg(legs: dict[str, Any]) -> bool:
+    names = ("write", "search", "chat", "console", "second_org")
+    return any(bool(_leg(legs, name)) for name in names)
+
+
+def _capability_claims(legs: dict[str, Any]) -> list[str]:
+    claims: list[str] = []
+    if _edge_request_completed(legs):
+        claims.append(_EDGE_BASE_CLAIM)
+    claims.append(_PAT_BASE_CLAIM)
+    if _write_search_established(_leg(legs, "write"), _leg(legs, "search")):
+        claims.append(
+            "memory write and search plumbing, including embedding retrieval and the semantic paraphrase"
+        )
+    if _leg(legs, "chat").get("status") == 200:
+        claims.append(
+            "chat transport through the proxy with context assembly, response headers and durable evidence attribution"
+        )
+    if _console_established(_leg(legs, "console")):
+        claims.append("console BFF session login and operator memory read")
+    return claims
+
+
 def scope_establishes(legs: dict[str, Any]) -> list[str]:
     """Derive what the record may claim from the legs this run actually reached.
 
     A run stopped before a leg (a missing environment file, ``--through
     chunk-A``, a failed leg) must not credit that leg's capability. Even the
-    baseline edge/PAT claims require at least one recorded leg or evidence
-    mapping: a run that reached no leg establishes nothing.
+    baseline claims require at least one recorded leg or evidence mapping: a
+    run that reached no leg establishes nothing. The edge TLS/routing claim is
+    credited only when an actual edge request completed; a leg that reached
+    only the in-container memory loopback keeps the PAT/tenant-scoping claim
+    without claiming edge routing.
     """
     legs = legs or {}
-    has_recorded_leg = any(
-        bool(_leg(legs, name))
-        for name in ("write", "search", "chat", "console", "second_org")
-    )
-    establishes = list(_BASE_ESTABLISHES) if has_recorded_leg else []
-    if _write_search_established(_leg(legs, "write"), _leg(legs, "search")):
-        establishes.append(
-            "memory write and search plumbing, including embedding retrieval and the semantic paraphrase"
-        )
-    if _leg(legs, "chat").get("status") == 200:
-        establishes.append(
-            "chat transport through the proxy with context assembly, response headers and durable evidence attribution"
-        )
-    if _console_established(_leg(legs, "console")):
-        establishes.append("console BFF session login and operator memory read")
-
+    if not _has_recorded_leg(legs):
+        return []
+    establishes = _capability_claims(legs)
     negatives = _observed_negatives(legs)
     if negatives:
         establishes.append("the exercised negative paths (" + ", ".join(negatives) + ")")
@@ -143,6 +171,11 @@ class _LeakWalker:
 
     def _walk_dict(self, node: dict[Any, Any], depth: int) -> None:
         for key, value in node.items():
+            # Object member names are untrusted body content too. They never get
+            # the request-url echo exemption: only a verified top-level `url`
+            # string value is the caller's own request echo.
+            if isinstance(key, str):
+                self._record_string(key, False)
             child_echo = (
                 depth == 0
                 and key == "url"
@@ -196,10 +229,12 @@ def leak_scan(
     """Scan a response body for another tenant's identifiers.
 
     ``identifiers`` carries the ``memory_id``, ``org_id`` and ``agent_id`` to
-    look for. The only exemption is a **top-level** ``url`` string that matches
-    the caller's ``expected_url`` request URL/path. Without an expected path, or
-    when the field differs, the memory id there is a leak; a nested ``url``
-    (``data.url``, ``error.url``) is never that echo.
+    look for. Both JSON values and object member names are scanned. The only
+    exemption is a **top-level** ``url`` string that matches the caller's
+    ``expected_url`` request URL/path. Without an expected path, or when the
+    field differs, the memory id there is a leak; a nested ``url``
+    (``data.url``, ``error.url``) is never that echo, and a member name never
+    gets the exemption.
     """
     memory_id = identifiers.get("memory_id", "")
     ordered = (

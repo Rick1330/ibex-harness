@@ -93,23 +93,49 @@ class ScopeEstablishesTest(unittest.TestCase):
         got = rules.scope_establishes(
             {"write": {"status": 201}, "search": {"exact": {"found": True}}}
         )
-        self.assertIn("edge TLS termination and path routing", got)
+        self.assertNotIn("edge TLS termination and path routing", got)
         self.assertIn("PAT authentication and tenant scoping on the exercised routes", got)
         self.assertTrue(any("memory write and search" in item for item in got))
         self.assertFalse(any("chat transport" in item for item in got))
 
+    def test_write_only_does_not_claim_edge_routing(self) -> None:
+        got = rules.scope_establishes({"write": {"status": 201}})
+        self.assertNotIn("edge TLS termination and path routing", got)
+        self.assertIn("PAT authentication and tenant scoping on the exercised routes", got)
+
+    def test_partial_write_and_failed_search_keeps_pat_not_edge(self) -> None:
+        got = rules.scope_establishes(
+            {"write": {"status": 201}, "search": {"exact": {"found": False}}}
+        )
+        self.assertNotIn("edge TLS termination and path routing", got)
+        self.assertIn("PAT authentication and tenant scoping on the exercised routes", got)
+        self.assertFalse(any("memory write and search" in item for item in got))
+
     def test_chat_leg(self) -> None:
         got = rules.scope_establishes({"chat": {"status": 200}})
+        self.assertIn("edge TLS termination and path routing", got)
         self.assertTrue(any("chat transport" in item for item in got))
 
     def test_console_needs_both_statuses(self) -> None:
-        self.assertFalse(any("console BFF" in item for item in rules.scope_establishes({"console": {"login_status": 200}})))
-        self.assertTrue(
-            any(
-                "console BFF" in item
-                for item in rules.scope_establishes({"console": {"login_status": 200, "detail_status": 200}})
-            )
+        partial = rules.scope_establishes({"console": {"login_status": 200}})
+        self.assertNotIn("edge TLS termination and path routing", partial)
+        self.assertFalse(any("console BFF" in item for item in partial))
+        completed = rules.scope_establishes(
+            {"console": {"login_status": 200, "detail_status": 200}}
         )
+        self.assertIn("edge TLS termination and path routing", completed)
+        self.assertTrue(any("console BFF" in item for item in completed))
+
+    def test_second_org_edge_console_credits_edge_claim(self) -> None:
+        completed = rules.scope_establishes(
+            {"second_org": {"login_status": 200, "own_read_status": 200}}
+        )
+        self.assertIn("edge TLS termination and path routing", completed)
+        partial = rules.scope_establishes(
+            {"second_org": {"write_status": 201}}
+        )
+        self.assertNotIn("edge TLS termination and path routing", partial)
+        self.assertIn("PAT authentication and tenant scoping on the exercised routes", partial)
 
     def test_negatives_are_listed_only_when_observed(self) -> None:
         got = rules.scope_establishes(
@@ -183,6 +209,26 @@ class LeakScanTest(unittest.TestCase):
                 doc, self.identifiers(), f"/api/operator/memories/{self.MEM}"
             )["leak"]
         )
+
+    def test_identifier_in_a_json_key_is_a_leak(self) -> None:
+        doc = {"data": {self.ORG: "redacted"}}
+        got = rules.leak_scan(doc, self.identifiers(), f"/api/operator/memories/{self.MEM}")
+        self.assertTrue(got["leak"])
+        self.assertIn("org_id", got["hits"])
+
+    def test_identifier_only_in_top_level_key_is_a_leak(self) -> None:
+        doc = {self.MEM: "redacted"}
+        got = rules.leak_scan(doc, self.identifiers(), f"/api/operator/memories/{self.MEM}")
+        self.assertTrue(got["leak"])
+        self.assertIn("memory_id", got["hits"])
+
+    def test_nested_url_key_and_value_still_leak(self) -> None:
+        expected = f"/api/operator/memories/{self.MEM}"
+        doc = {"url": expected, "data": {"url": expected, self.AGENT: "x"}}
+        got = rules.leak_scan(doc, self.identifiers(), expected)
+        self.assertTrue(got["leak"])
+        self.assertIn("memory_id", got["hits"])
+        self.assertIn("agent_id", got["hits"])
 
     def test_empty_body_is_clean(self) -> None:
         self.assertFalse(

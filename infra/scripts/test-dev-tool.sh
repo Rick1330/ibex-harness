@@ -383,6 +383,14 @@ while (( $# )); do
 done
 
 printf 'docker-envfile-token %s\n' "${token:-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+# Compose gives a set process value precedence over every --env-file. Record
+# the token the provider would actually receive so a test can prove an
+# inherited export does not shadow the private org-B env file.
+if [[ -n "${IBEX_MEMORY_API_TOKEN+x}" ]]; then
+  printf 'docker-effective-token %s\n' "${IBEX_MEMORY_API_TOKEN:-<empty>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+else
+  printf 'docker-effective-token %s\n' "${token:-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+fi
 
 # mount_literal prints the value Compose interpolates before it parses the short
 # syntax: a set process value wins even when empty (empty means the compose
@@ -444,12 +452,18 @@ case "$command" in
     exit 0
     ;;
   config)
+    yaml_only=0
+    if [[ -e "$(dirname "$0")/compose-yaml-only" ]]; then
+      yaml_only=1
+    fi
     format=yaml
-    for arg in "$@"; do
-      if [[ "$arg" == "json" ]]; then
-        format=json
-      fi
-    done
+    if (( ! yaml_only )); then
+      for arg in "$@"; do
+        if [[ "$arg" == "json" ]]; then
+          format=json
+        fi
+      done
+    fi
     if [[ -n "${FAKE_COMPOSE_CONFIG_JSON:-}" ]]; then
       printf '%s\n' "$FAKE_COMPOSE_CONFIG_JSON"
       exit 0
@@ -457,6 +471,16 @@ case "$command" in
     reject_mount_source "$(mount_literal)"
     source_value="$(mount_source)"
     source_value="${FAKE_RENDER_SOURCE:-$source_value}"
+    if (( yaml_only )); then
+      cat <<'YAML'
+name: ibex-fake
+services:
+  proxy:
+    build:
+      context: .
+YAML
+      exit 0
+    fi
     if [[ "$format" == "json" ]]; then
       python3 - "$source_value" <<'PY'
 import json
@@ -541,6 +565,9 @@ printf 'podman %s\n' "$*" >>"${IBEX_TEST_ARGV_LOG:?}"
 printf 'podman-env IBEX_V1_BOOTSTRAP_DIR=%s\n' "${IBEX_V1_BOOTSTRAP_DIR-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
 case "${1:-}" in
   compose)
+    if [[ -e "$(dirname "$0")/podman-no-compose-version" && "${2:-}" == "version" ]]; then
+      exit 1
+    fi
     shift
     exec "$(dirname "$0")/docker" compose "$@"
     ;;
@@ -562,6 +589,25 @@ case "${1:-}" in
 esac
 SH
   chmod +x "$FAKE/bin/podman"
+}
+
+write_fake_podman_compose() {
+  cat >"$FAKE/bin/podman-compose" <<'SH'
+#!/usr/bin/env bash
+# Standalone podman-compose prints YAML config and ignores --format json. It is
+# enough for the image-plan contract: the plan must synthesize the project
+# prefixed build image with the provider's effective separator.
+set -euo pipefail
+printf 'podman-compose %s\n' "$*" >>"${IBEX_TEST_ARGV_LOG:?}"
+cat <<'YAML'
+name: ibex-fake
+services:
+  proxy:
+    build:
+      context: .
+YAML
+SH
+  chmod +x "$FAKE/bin/podman-compose"
 }
 
 write_fake_sudo() {
@@ -614,7 +660,8 @@ YAML
   unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO IBEX_CONTAINER_CLI FAKE_RENDER_SOURCE \
     V1_BOOTSTRAP_MODE TEST_V1_SKIP_BUILD IBEX_COMPOSE_EXTRA_ENV_FILE FAKE_PG_USER \
     FAKE_PG_DB FAKE_PS_ALL FAKE_PS_RUNNING FAKE_COMPOSE_CONFIG_JSON FAKE_PS_FAIL \
-    FAKE_EXEC_FAIL FAKE_PG_EMPTY
+    FAKE_EXEC_FAIL FAKE_PG_EMPTY IBEX_MEMORY_API_TOKEN PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT \
+    PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT
   OMIT_HOME=0
   PROVIDER=docker
   DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
@@ -2477,6 +2524,96 @@ elif [[ "$output" != *'must be mode 0600'* ]]; then
   fail "finding #8: a world-readable env file failed for another reason: $output"
 else
   pass 'finding #8: a private env file that is not 0600 is refused'
+fi
+
+# --- finding #1: an inherited process token does not shadow the extra env file -
+
+new_case extra-env-file-process-env
+mkdir -m 0700 "$FAKE/tmp/secret-boot"
+secret_env="$FAKE/tmp/org-b-secret.env"
+printf 'IBEX_V1_BOOTSTRAP_DIR=%s\nIBEX_MEMORY_API_TOKEN=org-b-token\n' "$FAKE/tmp/secret-boot" >"$secret_env"
+chmod 0600 "$secret_env"
+IBEX_V1_BOOTSTRAP_DIR="$FAKE/tmp/secret-boot"
+IBEX_COMPOSE_EXTRA_ENV_FILE="$secret_env"
+: >"$FAKE/argv.log"
+if ( export IBEX_MEMORY_API_TOKEN=org-a-token; TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap ) >/dev/null 2>&1; then
+  if log_line_matches 'docker-effective-token org-b-token'; then
+    pass 'finding #1: an inherited IBEX_MEMORY_API_TOKEN does not shadow the org-B extra env file'
+  else
+    fail "finding #1: the provider received the inherited token: $(grep 'docker-effective-token' "$FAKE/argv.log" | tail -1)"
+  fi
+  if grep -Eq '^docker .*org-a-token|^docker .*org-b-token|^podman .*org-a-token|^podman .*org-b-token|^sudo .*org-a-token|^sudo .*org-b-token' "$FAKE/argv.log"; then
+    fail 'finding #1: a token value appeared in a provider or sudo argv'
+  else
+    pass 'finding #1: only the key name is unset on argv, never a token value'
+  fi
+else
+  fail 'finding #1: a run with an inherited token and a private env file failed'
+fi
+
+# --- finding #2: image plan uses the provider-effective naming environment ----
+
+new_case image-plan-env-file
+PROVIDER=podman
+touch "$FAKE/bin/podman-no-compose-version"
+write_fake_podman_compose
+expected_dash="$(printf 'proxy\t%s-proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
+expected_under="$(printf 'proxy\t%s_proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: a profile env-file PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT selects the provider dash separator'
+else
+  fail "finding #2: explicit env-file separator was not applied (got '${out:-}' expected '$expected_dash')"
+fi
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: an env-file aggregate PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT selects the provider dash separator'
+else
+  fail "finding #2: aggregate env-file separator was not applied (got '${out:-}' expected '$expected_dash')"
+fi
+printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true; dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: a rootless process-env separator overrides the env files'
+else
+  fail "finding #2: rootless process-env separator was not applied (got '${out:-}' expected '$expected_dash')"
+fi
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false; dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+  pass 'finding #2: a rootless process-env value wins over the env-file value'
+else
+  fail "finding #2: rootless process-env precedence was wrong (got '${out:-}' expected '$expected_under')"
+fi
+
+new_case image-plan-rootful-env
+PROVIDER=podman
+IBEX_PODMAN_SUDO=1
+touch "$FAKE/bin/compose-yaml-only"
+printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+expected_dash="$(printf 'proxy\t%s-proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
+expected_under="$(printf 'proxy\t%s_proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
+if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true; dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+  pass 'finding #2: a rootful sudo transport ignores the operator process-env separator'
+else
+  fail "finding #2: rootful process-env separator was applied (got '${out:-}' expected '$expected_under')"
+fi
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false; dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: a rootful sudo transport still applies the env-file separator'
+else
+  fail "finding #2: rootful env-file separator was ignored (got '${out:-}' expected '$expected_dash')"
+fi
+
+new_case image-plan-rootful-podman-compose
+PROVIDER=podman
+IBEX_PODMAN_SUDO=1
+touch "$FAKE/bin/podman-no-compose-version"
+write_fake_podman_compose
+if output="$(dev_tool v1 ps 2>&1)"; then
+  fail 'finding #2: standalone rootful podman-compose was accepted'
+elif [[ "$output" != *'podman-compose cannot target the rootful podman store'* ]]; then
+  fail "finding #2: standalone rootful podman-compose failed for another reason: $output"
+else
+  pass 'finding #2: standalone rootful podman-compose refusal is preserved'
 fi
 
 # --- finding #19: bootstrap-dir stays read-only; create is its own command ---

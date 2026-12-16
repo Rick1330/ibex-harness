@@ -20,7 +20,38 @@ name the same image the build produces.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
+
+PROVIDER_ENV_KEYS = (
+    "PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT",
+    "PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT",
+)
+
+
+def _merge_provider_keys(target: dict[str, str], source: Mapping[str, str]) -> None:
+    target.update({key: source[key] for key in PROVIDER_ENV_KEYS if key in source})
+
+
+def provider_environ(
+    env_file_layers: Iterable[Mapping[str, str]],
+    process_environ: Mapping[str, str],
+    rootful: bool,
+) -> dict[str, str]:
+    """Return the naming variables the selected provider actually sees.
+
+    ``--env-file`` values are applied in argument order, so a later file wins.
+    A rootless provider inherits the operator process environment, which
+    overrides every env file; a rootful ``sudo -n podman`` transport drops the
+    operator environment, leaving only the env-file values. Only the two
+    compatibility variables are returned, never arbitrary environment values.
+    """
+    effective: dict[str, str] = {}
+    for layer in env_file_layers:
+        _merge_provider_keys(effective, layer)
+    if not rootful:
+        _merge_provider_keys(effective, process_environ)
+    return effective
+
 
 def _parse_bool(value: Any) -> bool:
     """Mirror podman-compose v1.6.0 ``try_parse_bool`` exactly.

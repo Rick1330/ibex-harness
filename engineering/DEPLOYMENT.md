@@ -875,8 +875,10 @@ Do not reuse the install or its volumes for another run or for any other purpose
 boundary, and writes an evidence directory. It creates its own Compose project — default `ibex-b2-journey`, override
 with `IBEX_JOURNEY_PROJECT` — and exports its own private bootstrap bind under the operator's state directory
 (`<state>/ibex/journey-bootstrap/<project>`, never the profile's `infra/compose/v1-single-node/bootstrap/`). The
-project name is validated and hashed for the project-scoped lock. A target project with running or stopped containers
-is refused; a project that already has a Postgres volume is also refused unless it is the journey's own default
+project name is validated and hashed for the project-scoped lock, which is acquired before the network, volume and
+bootstrap probes and the owner marker and held through startup, the legs, teardown and the evidence write. A target
+project with running or stopped containers is refused; a project that already has a Postgres volume is also refused
+unless it is the journey's own default
 project (reruns reuse that volume) or `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1` explicitly allows reuse. An existing
 `bootstrap.pat` or `org-b.pat` in the private bind is refused unless the `owner` marker names the same project. The
 journey revalidates the fixed network membership and Postgres identity before the start and before the second-org
@@ -886,8 +888,10 @@ It builds only the project-prefixed images its build services are missing (`IBEX
 build services), reusing a complete image set on rerun; `IBEX_V1_SKIP_BUILD=1` keeps `v1 up` from rebuilding behind
 that check. The profile starts in six gated chunks: each chunk waits for readiness, samples cgroup
 `memory.current`, and refuses to continue when available memory falls below the application-plane reserve (2048 MiB by
-default, `IBEX_JOURNEY_RESERVE_MB` raises it and `IBEX_JOURNEY_RESERVE_REASON` records why). TEI must stay within its
-documented footprint cap (8900 MiB, `IBEX_V1_JOURNEY_TEI_MAX_MB`) and is forced through one real embed after startup.
+default, `IBEX_JOURNEY_RESERVE_MB` raises it and `IBEX_JOURNEY_RESERVE_REASON` records why). Chunk F must measure
+every expected application-plane service (TEI excluded); a missing service marks the sample incomplete so the
+published plane total and headroom stay unknown. TEI must stay within its documented footprint cap (8900 MiB,
+`IBEX_V1_JOURNEY_TEI_MAX_MB`) and is forced through one real embed after startup.
 A blocked run writes a specific `blocked-*` outcome (such as `blocked-precondition`, `blocked-memory`,
 `blocked-network-plan`, `blocked-bootstrap-binds` or `blocked-evidence`) rather than a pass, and a failed teardown is
 recorded and makes the exit non-zero.

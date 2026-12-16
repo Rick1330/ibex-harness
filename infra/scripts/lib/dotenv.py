@@ -276,7 +276,8 @@ def _assignment(raw: str):
     return name.strip(), rest
 
 
-def read_value(lines, key: str) -> str:
+def read_values(lines) -> dict[str, str]:
+    """Return every assignment in a Compose-style env stream."""
     values: dict[str, str] = {}
     for raw in lines:
         assignment = _assignment(raw)
@@ -288,7 +289,11 @@ def read_value(lines, key: str) -> str:
             values[name] = parsed
         else:
             values[name] = _interpolate(parsed, values).replace("\x00", "$")
-    return values.get(key, "")
+    return values
+
+
+def read_value(lines, key: str) -> str:
+    return read_values(lines).get(key, "")
 
 
 def main(argv: list[str]) -> int:

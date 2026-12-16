@@ -442,14 +442,22 @@ fi
 
 # --- #24: hung/slow probes are bounded; a timely 200 still passes -----------
 
+cat >"$WORK/bounded-hung.sh" <<'SH'
+#!/usr/bin/env bash
+touch "$1"
+sleep 30
+SH
+chmod +x "$WORK/bounded-hung.sh"
+hung_marker="$WORK/bounded-started"
+rm -f "$hung_marker"
 start=$SECONDS
-timeout 20 bash -c 'journey=$1; shift; source "$journey"; bounded_exec 1 sleep 30' _ "$JOURNEY" >/dev/null 2>&1
+timeout 20 bash -c 'journey=$1; script=$2; marker=$3; shift 3; source "$journey"; bounded_exec 1 "$script" "$marker"' _ "$JOURNEY" "$WORK/bounded-hung.sh" "$hung_marker" >/dev/null 2>&1
 rc=$?
 elapsed=$((SECONDS - start))
-if (( rc != 0 && elapsed < 10 )); then
-  pass '#24: bounded_exec kills a hung command at the deadline'
+if (( rc == 124 && elapsed < 10 )) && [[ -e "$hung_marker" ]]; then
+  pass '#24: bounded_exec kills a command that started and exceeds the deadline with timeout status 124'
 else
-  failing "#24: bounded_exec returned rc=$rc after ${elapsed}s for a hung command"
+  failing "#24: bounded_exec returned rc=$rc after ${elapsed}s for a hung command (started marker: $([[ -e "$hung_marker" ]] && echo present || echo missing))"
 fi
 if bounded_exec 5 true; then
   pass '#24: bounded_exec lets a timely command through'
@@ -468,10 +476,10 @@ elapsed=$((SECONDS - start))
 FAKE_TEI_SLEEP=0
 # shellcheck disable=SC2034  # read by service_ready
 PROBE_TIMEOUT=15
-if (( rc != 0 && elapsed < 10 )); then
-  pass '#24: a stalled TEI readiness probe fails within the probe deadline'
+if (( rc == 124 && elapsed < 10 )); then
+  pass '#24: a stalled TEI readiness probe fails with timeout status 124 within the probe deadline'
 else
-  failing "#24: the TEI probe returned rc=$rc after ${elapsed}s"
+  failing "#24: the TEI probe returned rc=$rc after ${elapsed}s, want timeout status 124"
 fi
 FAKE_TEI_STATUS=0
 if ( service_ready tei ); then
@@ -505,6 +513,27 @@ else
   pass '#24: a failing redis readiness probe fails the readiness check'
 fi
 FAKE_REDIS_STATUS=0
+
+# wait_healthy caps each probe deadline by the remaining overall wait time: with
+# timeout=2 and PROBE_TIMEOUT=15 the probe receives 2; with timeout=120 it gets
+# the per-probe 15. The probe stub records the deadline it was passed.
+wait_probe_args="$WORK/wait-probe-args"
+: >"$wait_probe_args"
+if ( service_ready() { printf '%s|%s\n' "$1" "$2" >>"$wait_probe_args"; return 0; }
+     export PROBE_TIMEOUT=15
+     wait_healthy fake 2 ) && [[ "$(cat -- "$wait_probe_args")" == "fake|2" ]]; then
+  pass '#24: wait_healthy caps the probe deadline at the remaining overall wait time'
+else
+  failing "#24: wait_healthy did not cap the probe deadline by remaining time: $(cat -- "$wait_probe_args")"
+fi
+: >"$wait_probe_args"
+if ( service_ready() { printf '%s|%s\n' "$1" "$2" >>"$wait_probe_args"; return 0; }
+     export PROBE_TIMEOUT=15
+     wait_healthy fake 120 ) && [[ "$(cat -- "$wait_probe_args")" == "fake|15" ]]; then
+  pass '#24: wait_healthy uses the per-probe timeout when it is shorter than remaining time'
+else
+  failing "#24: wait_healthy did not pass the per-probe timeout: $(cat -- "$wait_probe_args")"
+fi
 
 start=$SECONDS
 captured="$(timeout 20 bash -c 'journey=$1; shift; source "$journey"; bounded_exec 3 printf 200' _ "$JOURNEY")"
@@ -603,6 +632,41 @@ then
   pass '#25: record_chunk persists services_rss_complete=false and the missing service'
 else
   failing '#25: record_chunk did not persist the incomplete marker'
+fi
+
+# At chunk F every expected application-plane service (TEI excluded) must be in
+# the sample. Sampling every expected service except worker must mark the chunk
+# incomplete, name worker, and preserve the partial measurements.
+expected_services=(postgres redis objectstore auth embedder memory api context edge proxy console)
+FAKE_RUNNING_IDS="cid1 cid2 cid3 cid4 cid5 cid6 cid7 cid8 cid9 cid10 cid11"
+sample_rows=""
+for svc in "${expected_services[@]}"; do
+  sample_rows+="${sample_rows:+$'\n'}${svc}|$$"
+done
+FAKE_SNAPSHOT_ROWS="$sample_rows"
+chunk_f_state="$WORK/chunk-f-state.json"
+printf '{"chunks":[]}' >"$chunk_f_state"
+saved_state="$STATE_FILE"
+STATE_FILE="$chunk_f_state"
+record_chunk "F" "edge,proxy,console" 0
+STATE_FILE="$saved_state"
+if python3 - "$chunk_f_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+c = d["chunks"][0]
+assert c["services_rss_complete"] is False, c
+assert "worker" in c["services_rss_missing"], c
+assert set(c["services_rss_missing"]) == {"worker"}, c
+assert "worker" not in c["services_rss_bytes"], c
+assert set(c["services_rss_bytes"]) == {
+    "postgres", "redis", "objectstore", "auth", "embedder", "memory",
+    "api", "context", "edge", "proxy", "console",
+}, c
+PY
+then
+  pass '#25: chunk F marks the sample incomplete and names an unsampled expected service'
+else
+  failing '#25: chunk F did not compare the measured services with the expected application-plane set'
 fi
 FAKE_SNAPSHOT_ROWS=""
 FAKE_RUNNING_IDS=""
@@ -1034,6 +1098,33 @@ else
   failing "#21/#23: missing-state teardown failed (rc=$rc down=$down_calls)"
 fi
 
+# A2: a missing state file with a successful incoming status is an evidence
+# failure: nonzero exit, teardown still once, and diagnostics preserved.
+missing_success_dir="$WORK/finish-missing-success"
+finish_fixture "$missing_success_dir"
+: >"$WORK/down-calls.log"
+(
+  STATE_FILE="$WORK/does-not-exist-success.json"
+  TMP_DIR="$missing_success_dir"
+  LOG_FILE="$missing_success_dir/journey.log"
+  OUT_DIR="$WORK/finish-missing-success-out"
+  # shellcheck disable=SC2034  # read by finish/journey_discard_secrets
+  SECRET_ENV_FILE="$missing_success_dir/org-b-bootstrap.env"
+  STARTED_BY_US=1
+  true
+  finish
+) >/dev/null 2>"$WORK/missing-success.err"
+rc=$?
+down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+if (( rc != 0 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$missing_success_dir" \
+  && [[ ! -e "$WORK/finish-missing-success-out/run.json" ]] \
+  && grep -q 'state metadata missing' "$WORK/missing-success.err" \
+  && grep -qF "$missing_success_dir" "$WORK/missing-success.err"; then
+  pass '#21/#23: missing state with a successful incoming status exits nonzero, tears down once and preserves diagnostics'
+else
+  failing "#21/#23: missing-state success was treated as pass or lost diagnostics (rc=$rc down=$down_calls err=$(cat "$WORK/missing-success.err"))"
+fi
+
 # B: an unwritable log must not suppress the teardown.
 logdir_case="$WORK/finish-log"
 finish_fixture "$logdir_case"
@@ -1293,6 +1384,25 @@ if (( FAILED == failures_before )); then
   pass '#34: only a transient fallback with budget left is retryable'
 fi
 
+# --- #38: both search similarities are numeric and paraphrase < exact ------
+if journey_search_scores_ok 0.75 0.80 \
+  && journey_search_scores_ok 0.75 1.0 \
+  && journey_search_scores_ok 0.60 0.99; then
+  pass '#38: search score helper accepts numeric paraphrase < exact including exact 1.0'
+else
+  failing '#38: search score helper rejected a valid paraphrase/exact pair'
+fi
+scores_invalid=0
+for pair in '0.75 0.60' '0.75 0.75' '0.999 1.0' '0.5 1.0' '0.75 abc' 'abc 0.8' '0.75 ' '0.75 inf' '0.75 nan'; do
+  # shellcheck disable=SC2086  # intentional word split of the pair fixture
+  if journey_search_scores_ok $pair; then
+    failing "#38: search score helper accepted invalid pair '$pair'"
+    scores_invalid=1
+  fi
+done
+(( scores_invalid == 0 )) &&
+  pass '#38: search score helper rejects exact <= sem, out-of-band paraphrase and non-numeric scores'
+
 # --- #18: render refuses to dirty an existing artifact ----------------------
 render_dir="$WORK/render"
 mkdir -p "$render_dir"
@@ -1313,6 +1423,19 @@ if IBEX_EVIDENCE_REWRITE=1 render_evidence_dir "$render_dir" >/dev/null 2>&1 \
   pass '#18: the explicit override regenerates the artifact with the new label'
 else
   failing '#18: the explicit override did not regenerate the artifact'
+fi
+render_md_dir="$WORK/render-md-dir"
+mkdir -p "$render_md_dir/run.md"
+printf '{"schema":"ibex.c2b.b2-journey.v1","chunks":[]}' >"$render_md_dir/run.json"
+render_tmp="$WORK/render-tmp"
+mkdir -p "$render_tmp"
+render_out="$(TMPDIR="$render_tmp" render_evidence_dir "$render_md_dir" 2>&1)"; render_rc=$?
+if (( render_rc != 0 )) && [[ "$render_out" == *'is a directory'* ]] \
+  && [[ "$render_out" != *"rendered $render_md_dir/run.md"* ]] && [[ -d "$render_md_dir/run.md" ]] \
+  && [[ -z "$(ls -A "$render_tmp")" ]]; then
+  pass '#18: render rejects a directory at run.md, reports it on stderr and removes the temp file'
+else
+  failing "#18: render did not fail cleanly when run.md is a directory (rc=$render_rc out=$render_out)"
 fi
 render_bytes="$(sha256sum "$render_dir/run.json" | cut -d' ' -f1)"
 render_evidence_dir "$render_dir" >/dev/null 2>&1 || true

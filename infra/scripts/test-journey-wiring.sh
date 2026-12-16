@@ -112,6 +112,14 @@ started_line="$(grep -n '^  journey_mark_started$' "$JOURNEY" | head -n1 | cut -
   fail "bootstrap ownership or the existing-project probe can run after startup"
 pass "bootstrap ownership and the stopped-container probe run before startup"
 
+lock_line="$(grep -n '^journey_lock_acquire ' "$JOURNEY" | head -n1 | cut -d: -f1)"
+volume_ls_line="$(grep -n '^v1_probe VOLUME_LS volume-ls' "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ "$(grep -c '^journey_lock_acquire ' "$JOURNEY")" -eq 1 ]] ||
+  fail "the journey acquires the project lock more than once"
+[[ -n "$lock_line" && "$lock_line" -gt "$parent_line" && "$lock_line" -lt "$volume_ls_line" && "$lock_line" -lt "$own_line" ]] ||
+  fail "the journey lock is not acquired after the bootstrap parent and before the volume probe and owner marker"
+pass "the single project lock is acquired before the volume probe and owner marker and held through teardown"
+
 guard_line="$(grep -nF 'journey_assert_network_identity "$NETWORK_NAME" "$JOURNEY_PROJECT"' "$JOURNEY" | tail -n1 | cut -d: -f1)"
 orgb_line="$(grep -nF 'dev_tool v1 run --rm --no-deps' "$JOURNEY" | head -n1 | cut -d: -f1)"
 [[ -n "$guard_line" && -n "$orgb_line" && "$guard_line" -lt "$orgb_line" ]] ||
@@ -125,14 +133,16 @@ pass "the journey has no direct .env PG settings or psql calls"
 
 
 # --- #24/#25/#27/#28/#29/#33 call-site wiring --------------------------------
-grep -qF 'tei) bounded_exec "$PROBE_TIMEOUT"' "$JOURNEY" ||
-  fail "#24: the TEI readiness probe is not bounded"
+for svc in postgres redis objectstore tei auth embedder memory api worker proxy console edge context; do
+  grep -qF "${svc}) bounded_exec \"\$probe_deadline\"" "$JOURNEY" ||
+    fail "#24: the ${svc} readiness probe is not bounded by the per-probe deadline"
+done
 grep -qF 'bounded_exec "$TEI_WARMUP_TIMEOUT"' "$JOURNEY" ||
   fail "#24: the TEI warm-up is not bounded"
-for svc in auth proxy edge redis console; do
-  grep -qF "${svc}) bounded_exec" "$JOURNEY" ||
-    fail "#24: the ${svc} readiness probe is not bounded"
-done
+grep -qF 'remaining=$(( timeout - (SECONDS - start) ))' "$JOURNEY" ||
+  fail "#24: wait_healthy does not compute the remaining wait time"
+grep -qF 'if (( remaining < probe_deadline )); then' "$JOURNEY" ||
+  fail "#24: wait_healthy does not cap the probe deadline by remaining wait time"
 if ! grep -qF 'requirepass' "$JOURNEY" || ! grep -qF '/run/secrets/redis.conf' "$JOURNEY"; then
   fail "#24: the redis probe does not read requirepass from the mounted config"
 fi
@@ -177,6 +187,10 @@ pass "#29: evidence, probe and URL share one effective port"
 
 grep -qF '{"started_by_run": false' "$JOURNEY" ||
   fail "#33: the teardown artifact does not start with started_by_run=false"
+started_zero_line="$(grep -n '^STARTED_BY_US=0$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+trap_line="$(grep -n '^trap finish EXIT$' "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ -n "$started_zero_line" && -n "$trap_line" && "$started_zero_line" -lt "$trap_line" ]] ||
+  fail "#33: STARTED_BY_US is not reset before the EXIT trap is installed"
 mark_line="$(grep -n '^  journey_mark_started$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 port_line="$(grep -n 'block_precondition "preflight-port"' "$JOURNEY" | tail -n1 | cut -d: -f1)"
 up_line="$(grep -n 'run_v1 up -d postgres redis objectstore' "$JOURNEY" | head -n1 | cut -d: -f1)"
@@ -186,17 +200,23 @@ pass "#33: startup ownership is marked only after the port preflight, before the
 
 
 # --- remaining findings #6/#34/#35/#36 call-site wiring ----------------------
-grep -qF 'from compose_image_plan import plan' "$ROOT_DIR/infra/scripts/dev-tool.sh" ||
-  fail "#6: the image plan does not use the provider separator decision"
-pass "#6: the image plan uses the shared provider separator decision"
+if ! grep -qF 'from compose_image_plan import PROVIDER_ENV_KEYS, plan, provider_environ' "$ROOT_DIR/infra/scripts/dev-tool.sh" \
+  || ! grep -qF 'plan(doc, project, native, effective)' "$ROOT_DIR/infra/scripts/dev-tool.sh"; then
+  fail "#6: the image plan does not use the provider separator decision with its effective environment"
+fi
+pass "#6: the image plan uses the shared provider separator decision with the provider-effective environment"
 
-grep -qF 'X-IBEX-Context-Fallback-Reason' "$JOURNEY" ||
-  fail "#34: the chat retry does not read a fallback reason"
-grep -qF 'journey_chat_should_retry' "$JOURNEY" ||
-  fail "#34: the chat retry does not gate on the retryable reason decision"
-grep -qF 'headerContextFallbackReason' "$ROOT_DIR/services/proxy/internal/http/chat_context_assemble.go" ||
-  fail "#34: the proxy does not emit the fallback reason header the journey reads"
-pass "#34: the proxy emits the reason and the chat retry gates on it"
+grep -qF 'CHAT_FALLBACK_REASON="$(header_value "$TMP_DIR/chat.headers" X-IBEX-Context-Fallback-Reason)"' "$JOURNEY" ||
+  fail "#34: the chat retry does not read a fallback reason from the response header"
+grep -qF 'if journey_chat_should_retry "$attempt" "$CHAT_MAX_ATTEMPTS" "$CHAT_FALLBACK" "${CHAT_FALLBACK_REASON:-}"; then' "$JOURNEY" ||
+  fail "#34: the chat retry call site does not gate on the retryable reason decision with its arguments"
+grep -qF 'w.Header().Set(headerContextFallbackReason, meta.FallbackReason)' "$ROOT_DIR/services/proxy/internal/http/chat_context_assemble.go" ||
+  fail "#34: the proxy call site does not emit the fallback reason header the journey reads"
+pass "#34: the proxy emits the reason and the chat retry call site gates on it"
+
+grep -qF 'journey_search_scores_ok "$SEM_SIM" "$EXACT_SIM"' "$JOURNEY" ||
+  fail "#38: the search leg does not validate both similarities through the score helper"
+pass "#38: the search leg call site validates paraphrase and exact scores through the helper"
 
 grep -qF 'journey_memory_body_matches "$TMP_DIR/orgb-detail.body" "$ORG_B_MEM_ID" "$ORG_B_AGENT_ID"' "$JOURNEY" ||
   fail '#35: the org-B detail does not verify its own id and agent'
