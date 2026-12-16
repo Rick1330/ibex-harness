@@ -525,6 +525,26 @@ class PitrRestoreScriptTests(unittest.TestCase):
             )
             self.assertTrue(written["evidence_eligible"])
 
+    def test_zero_org_rows_reports_zero_organizations_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._scratch_request(root)
+            proc = run_restore(request, STUB_ORG_IDS="")
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn(
+                "tenant isolation unmeasured: expected two active organizations, read 0",
+                output,
+            )
+            self.assertNotIn("read 1", output)
+            written = json.loads(request.report.read_text(encoding="utf-8"))
+            self.assertTrue(written["postgres"]["recovery_target_reached"])
+            self.assertIsNone(written["tenant_isolation_post_restore"])
+            self.assertEqual(
+                written["residual"], "tenant_isolation_not_measured_pitr"
+            )
+            self.assertTrue(written["evidence_eligible"])
+
     def test_invalid_org_ids_leave_isolation_unmeasured(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
