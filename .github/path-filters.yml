@@ -151,6 +151,10 @@ docker:
   - 'engineering/THIRD-PARTY-NOTICES.md'
   - 'engineering/licenses/**'
 
+security:
+  # Rules and their fixtures must activate the scanner that consumes them.
+  - '.semgrep/**'
+
 workflows:
   - '.github/workflows/**'
   - '.github/actions/**'

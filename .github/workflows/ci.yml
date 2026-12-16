@@ -240,6 +240,9 @@ jobs:
             --no-cache-dir --only-binary :all: --require-hashes \
             -r .github/requirements/pyyaml.txt
 
+      - name: Security policy path routing guard
+        run: .cache/ci-pyyaml/bin/python .github/scripts/test-security-path-filter.py
+
       - name: v1 credential and Redis rotation guards
         run: |
           set -euo pipefail
