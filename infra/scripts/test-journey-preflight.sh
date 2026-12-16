@@ -666,6 +666,67 @@ then
 else
   failing '#25: chunk F did not compare the measured services with the expected application-plane set'
 fi
+
+# A complete expected application-plane sample must stay complete and ignore
+# TEI both for completeness and for the measured application-plane total.
+complete_sample=""
+for svc in "${expected_services[@]}" worker; do
+  complete_sample+="${complete_sample:+,}\"${svc}\": 1000"
+done
+complete_sample="{${complete_sample},\"tei\": 99999}"
+plane_state="$(journey_plane_completeness 1 '[]' "$complete_sample")"
+if [[ "$plane_state" == "1"$'\t'"[]" ]]; then
+  pass '#25: a complete chunk F plane sample stays complete and ignores TEI'
+else
+  failing "#25: a complete chunk F plane sample was reported as '$plane_state'"
+fi
+if python3 - "$ROOT_DIR/infra/scripts/lib/journey_rules.py" "$complete_sample" <<'PY'
+import importlib.util
+import json
+import sys
+
+spec = importlib.util.spec_from_file_location("journey_rules", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+measured = json.loads(sys.argv[2])
+total = module.application_plane_bytes(measured, True)
+assert total == 12000, total
+PY
+then
+  pass '#25: the application-plane total excludes TEI (12 x 1000 = 12000)'
+else
+  failing '#25: application_plane_bytes did not exclude TEI from the plane total'
+fi
+
+# record_chunk must persist a complete chunk F sample with an empty missing list.
+complete_rows=""
+for svc in "${expected_services[@]}" worker; do
+  complete_rows+="${complete_rows:+$'\n'}${svc}|$$"
+done
+FAKE_RUNNING_IDS="cid1 cid2 cid3 cid4 cid5 cid6 cid7 cid8 cid9 cid10 cid11 cid12"
+FAKE_SNAPSHOT_ROWS="$complete_rows"
+chunk_f_complete_state="$WORK/chunk-f-complete-state.json"
+printf '{"chunks":[]}' >"$chunk_f_complete_state"
+saved_state="$STATE_FILE"
+STATE_FILE="$chunk_f_complete_state"
+record_chunk "F" "edge,proxy,console" 0
+STATE_FILE="$saved_state"
+if python3 - "$chunk_f_complete_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+c = d["chunks"][0]
+assert c["services_rss_complete"] is True, c
+assert c["services_rss_missing"] == [], c
+assert set(c["services_rss_bytes"]) == {
+    "postgres", "redis", "objectstore", "auth", "embedder", "memory",
+    "api", "context", "worker", "edge", "proxy", "console",
+}, c
+PY
+then
+  pass '#25: chunk F persists a complete application-plane sample with no missing services'
+else
+  failing '#25: chunk F did not persist the complete application-plane sample'
+fi
 FAKE_SNAPSHOT_ROWS=""
 FAKE_RUNNING_IDS=""
 
