@@ -520,16 +520,14 @@ FAKE_REDIS_STATUS=0
 wait_probe_args="$WORK/wait-probe-args"
 : >"$wait_probe_args"
 if ( service_ready() { printf '%s|%s\n' "$1" "$2" >>"$wait_probe_args"; return 0; }
-     export PROBE_TIMEOUT=15
-     wait_healthy fake 2 ) && [[ "$(cat -- "$wait_probe_args")" == "fake|2" ]]; then
+     PROBE_TIMEOUT=15 wait_healthy fake 2 ) && [[ "$(cat -- "$wait_probe_args")" == "fake|2" ]]; then
   pass '#24: wait_healthy caps the probe deadline at the remaining overall wait time'
 else
   failing "#24: wait_healthy did not cap the probe deadline by remaining time: $(cat -- "$wait_probe_args")"
 fi
 : >"$wait_probe_args"
 if ( service_ready() { printf '%s|%s\n' "$1" "$2" >>"$wait_probe_args"; return 0; }
-     export PROBE_TIMEOUT=15
-     wait_healthy fake 120 ) && [[ "$(cat -- "$wait_probe_args")" == "fake|15" ]]; then
+     PROBE_TIMEOUT=15 wait_healthy fake 120 ) && [[ "$(cat -- "$wait_probe_args")" == "fake|15" ]]; then
   pass '#24: wait_healthy uses the per-probe timeout when it is shorter than remaining time'
 else
   failing "#24: wait_healthy did not pass the per-probe timeout: $(cat -- "$wait_probe_args")"

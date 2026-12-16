@@ -96,6 +96,21 @@ class InterpolationTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PORT": "8443"}, clear=False):
             self.assertEqual(read("PORT=443\nA=${PORT}\n", "A"), "8443")
 
+    def test_explicit_environ_is_used_for_interpolation(self):
+        with mock.patch.dict(os.environ, {"IBEX_EXPLICIT_VAR": "from-process"}, clear=False):
+            values = dotenv.read_values(
+                io.StringIO("A=${IBEX_EXPLICIT_VAR:-unset}\n"),
+                environ={"IBEX_EXPLICIT_VAR": "from-argument"},
+            )
+        self.assertEqual(values["A"], "from-argument")
+
+    def test_explicit_empty_environ_hides_the_process_environment(self):
+        with mock.patch.dict(os.environ, {"IBEX_EXPLICIT_VAR": "from-process"}, clear=False):
+            values = dotenv.read_values(
+                io.StringIO("A=${IBEX_EXPLICIT_VAR:-unset}\n"), environ={}
+            )
+        self.assertEqual(values["A"], "unset")
+
     def test_required_operator_returns_value_when_present(self):
         self.assertEqual(read("PORT=8443\nA=${PORT:?missing}\n", "A"), "8443")
 

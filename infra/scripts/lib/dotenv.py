@@ -29,7 +29,7 @@ from __future__ import annotations
 import os
 import string
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 
 class DotenvError(ValueError):
@@ -168,11 +168,11 @@ def _split_operator(expression: str) -> tuple[str, str | None, str]:
     return name, None, ""
 
 
-def _lookup(expression: str, seen: dict[str, str]) -> str:
+def _lookup(expression: str, seen: dict[str, str], environ: Mapping[str, str]) -> str:
     name, operator, raw_operand = _split_operator(expression)
     if not name:
         return ""
-    value = os.environ[name] if name in os.environ else seen.get(name)
+    value = environ[name] if name in environ else seen.get(name)
     if operator is None:
         return value or ""
     # The operand is an expression too: Compose resolves `${A:-${B:-c}}` by
@@ -180,7 +180,7 @@ def _lookup(expression: str, seen: dict[str, str]) -> str:
     # the operator to the raw operand returned the literal text `${B:-c}`. The
     # substitution is deferred to the branch that yields the operand, so a
     # selected branch still nests and an unselected one is never evaluated.
-    return OPERATOR_FUNCS[operator](value, lambda: _interpolate(raw_operand, seen))
+    return OPERATOR_FUNCS[operator](value, lambda: _interpolate(raw_operand, seen, environ))
 
 
 def _name_end(value: str, start: int) -> int:
@@ -223,22 +223,26 @@ def _matching_brace(value: str, index: int) -> int:
     return -1
 
 
-def _expand_braced(value: str, index: int, seen: dict[str, str], out: list[str]) -> int:
+def _expand_braced(
+    value: str, index: int, seen: dict[str, str], out: list[str], environ: Mapping[str, str]
+) -> int:
     end = _matching_brace(value, index)
     if end == -1:
         out.append(value[index:])
         return len(value)
-    out.append(_lookup(value[index + 2 : end], seen))
+    out.append(_lookup(value[index + 2 : end], seen, environ))
     return end + 1
 
 
-def _expand(value: str, index: int, seen: dict[str, str], out: list[str]) -> int:
+def _expand(
+    value: str, index: int, seen: dict[str, str], out: list[str], environ: Mapping[str, str]
+) -> int:
     following = value[index + 1 : index + 2]
     if following == "$":
         out.append("$")
         return index + 2
     if following == "{":
-        return _expand_braced(value, index, seen, out)
+        return _expand_braced(value, index, seen, out, environ)
     if following not in NAME_START:
         # `$1`, `$?`, `$-` and a trailing `$` are literal text: a bare variable
         # name starts with a letter or underscore in Compose. Reading the digit
@@ -248,16 +252,16 @@ def _expand(value: str, index: int, seen: dict[str, str], out: list[str]) -> int
         out.append("$")
         return index + 1
     end = _name_end(value, index + 1)
-    out.append(_lookup(value[index + 1 : end], seen))
+    out.append(_lookup(value[index + 1 : end], seen, environ))
     return end
 
 
-def _interpolate(value: str, seen: dict[str, str]) -> str:
+def _interpolate(value: str, seen: dict[str, str], environ: Mapping[str, str]) -> str:
     out: list[str] = []
     index = 0
     while index < len(value):
         if value[index] == "$":
-            index = _expand(value, index, seen, out)
+            index = _expand(value, index, seen, out, environ)
             continue
         out.append(value[index])
         index += 1
@@ -276,8 +280,15 @@ def _assignment(raw: str):
     return name.strip(), rest
 
 
-def read_values(lines) -> dict[str, str]:
-    """Return every assignment in a Compose-style env stream."""
+def read_values(lines, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return every assignment in a Compose-style env stream.
+
+    ``environ`` is the lookup environment interpolation resolves against;
+    omitting it keeps the process environment. Callers that read an env file
+    on behalf of a provider across a privilege boundary pass an explicit
+    mapping so the operator's environment cannot leak into the result.
+    """
+    lookup_env: Mapping[str, str] = os.environ if environ is None else environ
     values: dict[str, str] = {}
     for raw in lines:
         assignment = _assignment(raw)
@@ -288,12 +299,12 @@ def read_values(lines) -> dict[str, str]:
         if quote == "'":
             values[name] = parsed
         else:
-            values[name] = _interpolate(parsed, values).replace("\x00", "$")
+            values[name] = _interpolate(parsed, values, lookup_env).replace("\x00", "$")
     return values
 
 
-def read_value(lines, key: str) -> str:
-    return read_values(lines).get(key, "")
+def read_value(lines, key: str, environ: Mapping[str, str] | None = None) -> str:
+    return read_values(lines, environ=environ).get(key, "")
 
 
 def main(argv: list[str]) -> int:

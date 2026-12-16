@@ -2484,10 +2484,11 @@ sys.path.insert(0, os.path.dirname(sys.argv[2]))
 from compose_image_plan import PROVIDER_ENV_KEYS, plan, provider_environ
 from dotenv import read_values
 
+file_lookup_env = {} if rootful else os.environ
 file_layers = []
 for path in sys.argv[4:]:
     with open(path, encoding="utf-8") as handle:
-        file_layers.append(read_values(handle))
+        file_layers.append(read_values(handle, environ=file_lookup_env))
 process_env = {} if rootful else {
     key: os.environ[key] for key in PROVIDER_ENV_KEYS if key in os.environ
 }

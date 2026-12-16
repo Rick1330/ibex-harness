@@ -2571,14 +2571,20 @@ if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
 else
   fail "finding #2: aggregate env-file separator was not applied (got '${out:-}' expected '$expected_dash')"
 fi
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT=${SOME_OPERATOR_VAR}\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(SOME_OPERATOR_VAR=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: rootless env-file interpolation resolves against the operator process env'
+else
+  fail "finding #2: rootless env-file interpolation did not see the operator process env (got '${out:-}' expected '$expected_dash')"
+fi
 printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
-if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true; dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a rootless process-env separator overrides the env files'
 else
   fail "finding #2: rootless process-env separator was not applied (got '${out:-}' expected '$expected_dash')"
 fi
 printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
-if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false; dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
   pass 'finding #2: a rootless process-env value wins over the env-file value'
 else
   fail "finding #2: rootless process-env precedence was wrong (got '${out:-}' expected '$expected_under')"
@@ -2591,16 +2597,32 @@ touch "$FAKE/bin/compose-yaml-only"
 printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
 expected_dash="$(printf 'proxy\t%s-proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
 expected_under="$(printf 'proxy\t%s_proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
-if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true; dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
   pass 'finding #2: a rootful sudo transport ignores the operator process-env separator'
 else
   fail "finding #2: rootful process-env separator was applied (got '${out:-}' expected '$expected_under')"
 fi
 printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
-if out="$(export PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false; dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a rootful sudo transport still applies the env-file separator'
 else
   fail "finding #2: rootful env-file separator was ignored (got '${out:-}' expected '$expected_dash')"
+fi
+# Env-file interpolation must not read the operator process environment across
+# the rootful sudo boundary: SOME_OPERATOR_VAR is in the operator process
+# environment here but dropped by sudo, so `${SOME_OPERATOR_VAR}` resolves empty
+# and the provider used `_`.
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT=${SOME_OPERATOR_VAR}\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(SOME_OPERATOR_VAR=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+  pass 'finding #2: rootful env-file interpolation does not see the operator process env'
+else
+  fail "finding #2: rootful env-file interpolation leaked the operator process env (got '${out:-}' expected '$expected_under')"
+fi
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: a rootful literal env-file separator still selects dash'
+else
+  fail "finding #2: rootful literal env-file separator was not applied (got '${out:-}' expected '$expected_dash')"
 fi
 
 new_case image-plan-rootful-podman-compose
