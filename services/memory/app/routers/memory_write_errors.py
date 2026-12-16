@@ -12,13 +12,16 @@ from __future__ import annotations
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
+from app.error_metadata import uuid_metadata_label
 from app.exceptions import (
     DuplicateMemoryError,
     EmbeddingServiceError,
     MemoryOrganizationUnavailableError,
     StaleLifecycleError,
+    StaleMemoryRevisionError,
     ValidationError,
 )
+from app.schemas.limits import MAX_LABELS
 
 _UNKNOWN_AGENT_CONSTRAINT = "memories_agent_org_fk"
 _FOREIGN_KEY_VIOLATION = "23503"
@@ -29,17 +32,38 @@ _FOREIGN_KEY_VIOLATION = "23503"
 _LEDGER_AGENT_CONSTRAINT = "idempotency_ledger_agent_id_fkey"
 
 
-def _http_error(
-    status_code: int,
-    code: str,
-    message: str,
-    **extra: object,
-) -> HTTPException:
-    """Build the stable ``{code, message}`` error envelope."""
-    return HTTPException(
-        status_code=status_code,
-        detail={"code": code, "message": message, **extra},
-    )
+def _validation_content_message(field_code: str | None) -> str:
+    if field_code == "content_empty":
+        return "Content must not be empty"
+    if field_code == "content_too_long":
+        return "Content exceeds maximum length"
+    if field_code == "agent_id_required":
+        return "agent_id is required"
+    if field_code == "embedding_required":
+        return "Embedding is required"
+    return _validation_schema_message(field_code)
+
+
+def _validation_schema_message(field_code: str | None) -> str:
+    if field_code == "invalid_label":
+        return "Invalid label"
+    if field_code == "confidence_out_of_range":
+        return "Confidence must be between 0.0 and 1.0"
+    if field_code == "labels_required":
+        return "At least one label is required"
+    return _validation_labels_message(field_code)
+
+
+def _validation_labels_message(field_code: str | None) -> str:
+    if field_code == "too_many_labels":
+        return f"At most {MAX_LABELS} labels allowed"
+    if field_code == "duplicate_label":
+        return "Duplicate label in request"
+    return "Invalid memory request"
+
+
+def _validation_message(field_code: str | None) -> str:
+    return _validation_content_message(field_code)
 
 
 def _is_foreign_key_violation(orig: object) -> bool:
@@ -111,30 +135,75 @@ def is_unknown_agent_ledger_rejection(exc: BaseException) -> bool:
 
 def http_error_for_unknown_agent() -> HTTPException:
     """404 for an agent id the caller's organization cannot resolve."""
-    return _http_error(404, "NOT_FOUND", "Agent not found")
+    return HTTPException(
+        status_code=404,
+        detail={"code": "NOT_FOUND", "message": "Agent not found"},
+    )
 
 
 def http_error_for_write(exc: BaseException) -> HTTPException:
     """Map a domain write failure to its stable HTTP envelope."""
-    if isinstance(exc, (MemoryOrganizationUnavailableError, StaleLifecycleError)):
-        return _http_error(409, exc.code, exc.message)
+    if isinstance(exc, MemoryOrganizationUnavailableError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "ORG_UNAVAILABLE",
+                "message": "Organization no longer accepts memory writes",
+            },
+        )
+    if isinstance(exc, StaleMemoryRevisionError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "STALE_MEMORY_REVISION",
+                "message": "Lifecycle revision is stale",
+            },
+        )
+    if isinstance(exc, StaleLifecycleError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "STALE_LIFECYCLE_REVISION",
+                "message": "Lifecycle revision is stale",
+            },
+        )
     if isinstance(exc, DuplicateMemoryError):
-        return _http_error(
-            409,
-            "DUPLICATE_CONTENT",
-            "A memory with identical content already exists",
-            existing_memory_id=str(exc.existing_id),
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "DUPLICATE_CONTENT",
+                "message": "A memory with identical content already exists",
+                "existing_memory_id": uuid_metadata_label(exc.existing_id),
+            },
         )
     if isinstance(exc, ValidationError):
-        return _http_error(400, exc.code, exc.message)
+        return HTTPException(
+            status_code=400,
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": _validation_message(exc.field_code),
+            },
+        )
     if isinstance(exc, EmbeddingServiceError):
-        return _http_error(503, "EMBEDDING_FAILED", "Embedding service unavailable")
+        return HTTPException(
+            status_code=503,
+            detail={"code": "EMBEDDING_FAILED", "message": "Embedding service unavailable"},
+        )
     raise exc
 
 
 def http_internal_error_for_write() -> HTTPException:
-    return _http_error(500, "INTERNAL_ERROR", "Memory write failed")
+    return HTTPException(
+        status_code=500,
+        detail={"code": "INTERNAL_ERROR", "message": "Memory write failed"},
+    )
 
 
 def idempotency_unavailable_error() -> HTTPException:
-    return _http_error(503, "IDEMPOTENCY_UNAVAILABLE", "Idempotency ledger unavailable")
+    return HTTPException(
+        status_code=503,
+        detail={
+            "code": "IDEMPOTENCY_UNAVAILABLE",
+            "message": "Idempotency ledger unavailable",
+        },
+    )

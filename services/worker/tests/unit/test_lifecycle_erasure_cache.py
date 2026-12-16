@@ -348,7 +348,7 @@ async def test_an_auth_refusal_from_the_cache_stage_is_permanent(
     )
 
     assert (outcome.status, outcome.permanent) == ("failed", True)
-    assert "WRONGPASS" in (outcome.error or "")
+    assert outcome.error == "AuthenticationError"
 
 
 @pytest.mark.asyncio
@@ -369,4 +369,5 @@ async def test_cache_stage_without_a_redis_url_is_failed_not_verified() -> None:
     )
 
     assert outcome.status == "failed"
-    assert "redis" in (outcome.error or "").lower()
+    assert outcome.error == "RuntimeError"
+    assert outcome.permanent is False

@@ -21,6 +21,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 
+from app.error_metadata import field_metadata_label, int_metadata_label
+
 # Gain for a judged relevance level. Exponential gain is the standard choice because it
 # keeps the difference between "relevant" and "highly relevant" visible after discounting;
 # linear gain compresses it and makes a graded set behave like a binary one.
@@ -88,7 +90,10 @@ def rbo(
     if k is not None:
         _require_depth(k, "k")
         if k > shortest:
-            msg = f"k={k} exceeds the shorter ranking ({shortest})"
+            msg = (
+                f"k={int_metadata_label(k)} exceeds the shorter ranking "
+                f"({int_metadata_label(shortest)})"
+            )
             raise ValueError(msg)
     if not ranking_a and not ranking_b:
         return 1.0
@@ -135,7 +140,7 @@ def _gain_of(ranked: Sequence[str], gains: Mapping[str, float], index: int) -> f
 def _gain_value(raw: float) -> float:
     value = float(raw)
     if not math.isfinite(value) or value < 0.0:
-        msg = f"relevance gain must be a finite non-negative number, got {raw!r}"
+        msg = "relevance gain must be a finite non-negative number"
         raise ValueError(msg)
     return _GAIN_BASE**value - 1.0
 
@@ -154,24 +159,24 @@ def _require_depth(k: int, name: str) -> None:
     _require_integer(k, name)
     if k >= 1:
         return
-    msg = f"{name} must be an integer >= 1, got {k!r}"
+    msg = f"{field_metadata_label(name)} must be an integer >= 1, got {int_metadata_label(k)}"
     raise ValueError(msg)
 
 
 def _require_integer(value: object, name: str) -> None:
     """Wrong type is a ``TypeError``; a wrong value stays a ``ValueError``."""
     if isinstance(value, bool) or not isinstance(value, int):
-        msg = f"{name} must be an integer, got {value!r}"
+        msg = f"{field_metadata_label(name)} must be an integer, got {type(value).__name__}"
         raise TypeError(msg)
 
 
 def _require_persistence(p: float) -> None:
     if not 0.0 < p < 1.0:
-        msg = f"persistence p must be between 0 and 1 (exclusive), got {p!r}"
+        msg = "persistence p must be between 0 and 1 (exclusive)"
         raise ValueError(msg)
 
 
 def _require_unique(ranking: Sequence[str], name: str) -> None:
     if len(set(ranking)) != len(ranking):
-        msg = f"{name} contains duplicate ids"
+        msg = f"{field_metadata_label(name)} contains duplicate ids"
         raise ValueError(msg)

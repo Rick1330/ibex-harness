@@ -47,7 +47,7 @@ not exist in the language context or would require rewriting an artefact that mu
 ### 1. Declarative DDL/DML has no constant mechanism
 
 `infra/migrations/postgres/000004_rls.up.sql:7` repeats `'app.current_org_id'` across `CREATE POLICY` statements, and
-`infra/scripts/seed_dev.sql:18,22,27` repeats values across `INSERT … VALUES`. Outside a `BEGIN … END` block there is
+`infra/scripts/seed_dev.sql:17,21,26` repeats values across `INSERT … VALUES`. Outside a `BEGIN … END` block there is
 no `DECLARE`, no variable, no constant: the literal is the only way to write it. The rule's remedy does not exist in
 this language context.
 
@@ -97,9 +97,9 @@ reports; "Seen" is the occurrence count measured in the file.
 | 9 | `000043_idempotency_ledger.up.sql:8` | `'finalized'` | 3x | 3 | 1 | `CHECK (state IN (…))` in a top-level `CREATE TABLE` |
 | 10 | `000020_memory_conflict_escalation_status_enum.up.sql:9` | `'pending'` | 3x | 3 | 1 | enum label in `CREATE TYPE` inside a `DO` block; DDL cannot take a variable |
 | 11 | `000019_create_memory_conflict_escalations.up.sql:13` | `'pending'` | 3x | 3 | 1 | `DEFAULT` in a top-level `CREATE TABLE` |
-| 12 | `infra/scripts/seed_dev.sql:18` | `'00000000-0000-0000-0000-000000000001'` | 6x | 6 | 1 | dev org UUID in `INSERT … VALUES` |
-| 13 | `infra/scripts/seed_dev.sql:22` | `'active'` | 3x | 3 | 1 | `INSERT … VALUES` |
-| 14 | `infra/scripts/seed_dev.sql:27` | `'00000000-0000-0000-0000-000000000002'` | 3x | 3 | 1 | dev user UUID in `INSERT … VALUES` |
+| 12 | `infra/scripts/seed_dev.sql:17` | `'00000000-0000-0000-0000-000000000001'` | 6x | 6 | 1 | dev org UUID in `INSERT … VALUES` |
+| 13 | `infra/scripts/seed_dev.sql:21` | `'active'` | 3x | 3 | 1 | `INSERT … VALUES` |
+| 14 | `infra/scripts/seed_dev.sql:26` | `'00000000-0000-0000-0000-000000000002'` | 3x | 3 | 1 | dev user UUID in `INSERT … VALUES` |
 | 15 | `000004_rls.up.sql:7` | `'app.current_org_id'` | 4x | 4 | 1 | `current_setting(…)` inside `CREATE POLICY … USING` |
 
 Notes on the list:
@@ -283,3 +283,33 @@ Revisit this record if Opengrep's `concat-sqli` source list changes — it curre
 `representative_nonce` stops being the only source of the framing nonce, if `capability_dsn` gains a
 caller that passes a literal password, or if any of the 42 suppressed call sites is edited so that the
 suppression no longer sits next to the flagged expression.
+
+---
+
+## `b2_probe` subprocess executions (2 Opengrep, 2 Bandit — PR #1387)
+
+The v1 B2 probe helper is the only place the probe starts a process. Four findings are suppressed at the call site
+rather than fixed, because no honest code change makes a variable-but-trusted argv static, and Codacy can only exclude
+whole files:
+
+| Rule | Tool | Site | Reason |
+|---|---|---|---|
+| `Bandit_B404` | Bandit | `infra/scripts/probes/b2_provenance.py:14`, `infra/scripts/probes/b2_transports.py:20` | `subprocess` is required to run `git` (source identity) and `dev-tool.sh v1 memory-http` (the adapter). No argv element is user input; neither call uses a shell. |
+| `Bandit_B603` | Bandit | `infra/scripts/probes/b2_transports.py:465` | `SubprocessExecutor.run` is the single execution point. argv is the repository's own dev-tool script plus the static subcommand `v1 memory-http`; the request body travels on stdin. |
+| `dangerous-subprocess-use-audit` | Opengrep | `infra/scripts/probes/b2_transports.py:464-465` | Fires on any `subprocess.run` whose first argument is not a literal. The argument is built from module constants and the repository's own script path. |
+| `subprocess-injection` | Opengrep | `infra/scripts/probes/b2_transports.py:465` | The taint source is the `argv` parameter itself. No request, environment value, or response body reaches it. |
+
+The call is at `b2_transports.py:465`, with the `nosemgrep` comment on the line above it at 464 and the `nosec` on the call line itself.
+
+The Opengrep suppression is the rule id without the tool prefix, on the line immediately above the multi-line call;
+`# nosec B603 B607` sits on the call line itself, so Bandit and Opengrep are each satisfied at the one site.
+
+What would change the answer: any argv element derived from probe input, the environment, or a response body; or a
+second caller of `SubprocessExecutor.run` that passes a different command.
+
+### `b2_probe` unused imports (2 Prospector F401 — same PR)
+
+`infra/scripts/probes/b2_probe.py` imported `b2_transports`, `Response`, and `SubprocessExecutor` without using them.
+All three are **fixed at the cause**: the imports were removed and `infra/tests/b2_probe/test_transports.py` now imports
+`b2_transports` directly. Fixed findings are not recorded as accepted findings, which is why this is a note rather than
+a row in the table above.

@@ -111,7 +111,9 @@ async def test_a_non_retryable_failure_is_recorded_immediately() -> None:
     )
     attempt = await _purge_cache(writer, _address(), _policy())
     assert attempt.state == "failed"
-    assert "AuthenticationError" in (attempt.error or "")
+    # S14: the stored reason is the bounded type classification, never the
+    # exception text (the writer message can carry driver detail).
+    assert attempt.error == "CacheInvalidationError"
     assert writer.calls == 1, "a wrong password cannot succeed on the next attempt"
 
 
@@ -165,6 +167,16 @@ def test_backoff_is_capped_and_jittered_both_ways() -> None:
 
 def test_error_reason_is_absent_when_there_is_no_error() -> None:
     assert _error_reason(None) is None
+
+
+def test_error_reason_is_the_type_only_and_never_the_exception_text() -> None:
+    # S14: this value is persisted in the erasure row and read by operators.
+    # A driver/pydantic message can echo row or request content, so only the
+    # bounded type name may be stored.
+    sentinel = "S14-CACHE-ROW-CONTENT"
+    reason = _error_reason(RuntimeError(sentinel))
+    assert reason == "RuntimeError"
+    assert sentinel not in (reason or "")
 
 
 def test_the_cache_scope_derives_both_addresses() -> None:

@@ -159,10 +159,10 @@ filter selects a stage by name, so it applies only to the seven Debian images, w
 | `alpine:3.24.2` | `sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6` | 2026-09-17 | 2026-09-23 |
 | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398a256d6af3f71f0e2ba6a517b249998726a64d8cfbe55ab34af5e` | 2025-07-09 | 2026-08-25 |
 | `golang:1.26.12-alpine3.24` | `sha256:f473c015711368d851c672cbbffac9492ca04923772cac4ca142e41a1c18f183` | 2026-12-08 | 2026-12-11 |
-| `node:22-bookworm-slim` | `sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d` | 2026-11-05 | 2026-11-07 |
+| `node:22-bookworm-slim` | `sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070` | 2026-12-09 | 2026-12-16 |
 | `pgvector/pgvector:0.8.6-pg16` | `sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b` | 2026-08-13 | 2026-11-14 |
-| `python:3.12-slim-bookworm` | `sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0` | 2026-11-05 | 2026-11-05 |
-| `python:3.13-slim-bookworm` | `sha256:413041be39649714885528a06586416279db85744b6dcdf290af0ae557d782f6` | 2026-11-05 | 2026-11-05 |
+| `python:3.12-slim-bookworm` | `sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` | 2026-11-24 | 2026-12-16 |
+| `python:3.13-slim-bookworm` | `sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3` | 2026-11-24 | 2026-12-16 |
 
 ## Every `FROM` in the tree
 
@@ -172,35 +172,35 @@ filter selects a stage by name, so it applies only to the seven Debian images, w
 | `infra/migrations/Dockerfile` | build | `golang:1.26.12-alpine3.24` | `sha256:f473c0157113…` | 2026-12-11 |
 | `infra/migrations/Dockerfile` | final | `alpine:3.24.1` | `sha256:28bd5fe8b56d…` | 2026-09-19 |
 | `services/api/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-09-09 |
-| `services/api/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
-| `services/api/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
+| `services/api/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
+| `services/api/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/auth/Dockerfile` | build | `golang:1.26.12-alpine3.24` | `sha256:f473c0157113…` | 2026-12-11 |
 | `services/auth/Dockerfile` | final | `alpine:3.24.4` | `sha256:f59abe656b69…` | 2026-11-21 |
-| `services/console/Dockerfile` | build | `node:22-bookworm-slim` | `sha256:5ec23b7c622b…` | 2026-11-07 |
-| `services/console/Dockerfile` | runtime | `node:22-bookworm-slim` | `sha256:5ec23b7c622b…` | 2026-11-07 |
+| `services/console/Dockerfile` | build | `node:22-bookworm-slim` | `sha256:bb1bfa8eeb0e…` | 2026-12-16 |
+| `services/console/Dockerfile` | runtime | `node:22-bookworm-slim` | `sha256:bb1bfa8eeb0e…` | 2026-12-16 |
 | `services/context/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-11-07 |
-| `services/context/Dockerfile` | stubs | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-07 |
-| `services/context/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-07 |
-| `services/context/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-07 |
+| `services/context/Dockerfile` | stubs | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
+| `services/context/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
+| `services/context/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/embedder/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-08-25 |
-| `services/embedder/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
-| `services/embedder/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
+| `services/embedder/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
+| `services/embedder/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/mcp-memory/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-08-25 |
-| `services/mcp-memory/Dockerfile` | deps | `python:3.13-slim-bookworm` | `sha256:413041be3964…` | 2026-11-05 |
-| `services/mcp-memory/Dockerfile` | runtime | `python:3.13-slim-bookworm` | `sha256:413041be3964…` | 2026-11-05 |
+| `services/mcp-memory/Dockerfile` | deps | `python:3.13-slim-bookworm` | `sha256:f0fa218d5b06…` | 2026-12-16 |
+| `services/mcp-memory/Dockerfile` | runtime | `python:3.13-slim-bookworm` | `sha256:f0fa218d5b06…` | 2026-12-16 |
 | `services/mcp-operator/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-10-20 |
-| `services/mcp-operator/Dockerfile` | deps | `python:3.13-slim-bookworm` | `sha256:413041be3964…` | 2026-11-05 |
-| `services/mcp-operator/Dockerfile` | runtime | `python:3.13-slim-bookworm` | `sha256:413041be3964…` | 2026-11-05 |
+| `services/mcp-operator/Dockerfile` | deps | `python:3.13-slim-bookworm` | `sha256:f0fa218d5b06…` | 2026-12-16 |
+| `services/mcp-operator/Dockerfile` | runtime | `python:3.13-slim-bookworm` | `sha256:f0fa218d5b06…` | 2026-12-16 |
 | `services/memory/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-08-26 |
-| `services/memory/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
-| `services/memory/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
+| `services/memory/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
+| `services/memory/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/proxy/Dockerfile` | build | `golang:1.26.12-alpine3.24` | `sha256:f473c0157113…` | 2026-12-11 |
 | `services/proxy/Dockerfile` | final | `alpine:3.24.4` | `sha256:f59abe656b69…` | 2026-11-21 |
 | `services/relay/Dockerfile` | build | `golang:1.26.12-alpine3.24` | `sha256:f473c0157113…` | 2026-12-11 |
 | `services/relay/Dockerfile` | final | `alpine:3.24.2` | `sha256:294b683cb724…` | 2026-11-17 |
 | `services/worker/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-08-31 |
-| `services/worker/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
-| `services/worker/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:da54eb86849f…` | 2026-11-05 |
+| `services/worker/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
+| `services/worker/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 
 Two divergences are visible in the table and are not resolved here, because each one changes a published digest and
 that is its own change:

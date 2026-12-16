@@ -2,9 +2,6 @@ package extractionenqueue_test
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
@@ -60,17 +57,6 @@ func assertClaimBinds(t *testing.T, claim extractionenqueue.Claim, req extractio
 	}
 }
 
-// assertClaimMAC recomputes the HMAC over the six signing fields and compares it
-// with the signature field, so a claim that signs the wrong bytes fails.
-func assertClaimMAC(t *testing.T, parts []string, secret string) {
-	t.Helper()
-	want := hmac.New(sha256.New, []byte(secret))
-	_, _ = want.Write([]byte(strings.Join(parts[:6], ":")))
-	if !hmac.Equal([]byte(parts[6]), []byte(hex.EncodeToString(want.Sum(nil)))) {
-		t.Fatal("mac does not cover the claimed fields")
-	}
-}
-
 func TestUnit_ClientDisabled(t *testing.T) {
 	t.Parallel()
 	c := extractionenqueue.New(extractionenqueue.Config{})
@@ -79,12 +65,20 @@ func TestUnit_ClientDisabled(t *testing.T) {
 	}
 }
 
-// TestUnit_ClientDisabledWithoutToken pins the other half of the config check:
-// a BaseURL alone is not a usable client, because the worker requires the
-// bearer. The client must fail closed on the config, before any request.
+// TestUnit_ClientDisabledWithoutToken pins the missing-bearer guard on its own:
+// BaseURL and a distinct ClaimKey are present, but without Token the client
+// must fail closed before any HTTP request.
 func TestUnit_ClientDisabledWithoutToken(t *testing.T) {
 	t.Parallel()
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: "http://127.0.0.1:9"})
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(srv.Close)
+	c := extractionenqueue.New(extractionenqueue.Config{
+		BaseURL: srv.URL, ClaimKey: "claim-key",
+	})
 	if c.Enabled() {
 		t.Fatal("expected disabled without a token")
 	}
@@ -94,6 +88,9 @@ func TestUnit_ClientDisabledWithoutToken(t *testing.T) {
 	})
 	if err == nil || err.Error() != "extractionenqueue: disabled" {
 		t.Fatalf("err=%v want extractionenqueue: disabled", err)
+	}
+	if hits != 0 {
+		t.Fatalf("hits=%d want 0", hits)
 	}
 }
 
@@ -130,7 +127,7 @@ func TestUnit_ClientEnqueueOK(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := extractionenqueue.New(extractionenqueue.Config{
-		BaseURL: srv.URL, Token: "sekrit", Timeout: time.Second,
+		BaseURL: srv.URL, Token: "sekrit", ClaimKey: "claim-sekrit", Timeout: time.Second,
 	})
 	err := c.Enqueue(context.Background(), extractionenqueue.Request{
 		OrgID: uuid.New(), AgentID: uuid.New(), SessionID: uuid.New(),
@@ -154,7 +151,7 @@ func TestUnit_ClientEnqueueNonAccepted2xx(t *testing.T) {
 				w.WriteHeader(code)
 			}))
 			t.Cleanup(srv.Close)
-			c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "t"})
+			c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "t", ClaimKey: "claim-t"})
 			err := c.Enqueue(context.Background(), extractionenqueue.Request{
 				OrgID: uuid.New(), AgentID: uuid.New(), SessionID: uuid.New(),
 				Turns: []extractionenqueue.Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},
@@ -172,7 +169,7 @@ func TestUnit_ClientEnqueueHTTPError(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "t"})
+	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "t", ClaimKey: "claim-t"})
 	err := c.Enqueue(context.Background(), extractionenqueue.Request{
 		OrgID: uuid.New(), AgentID: uuid.New(), SessionID: uuid.New(),
 		Turns: []extractionenqueue.Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},
@@ -191,7 +188,7 @@ func TestUnit_ClientEnqueueIdempotencyKey(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "t"})
+	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "t", ClaimKey: "claim-t"})
 	if err := c.Enqueue(context.Background(), extractionenqueue.Request{
 		OrgID: uuid.New(), AgentID: uuid.New(), SessionID: sid,
 		Turns: []extractionenqueue.Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},
@@ -211,7 +208,7 @@ func TestUnit_ClientEnqueueGuards(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected disabled error")
 	}
-	ok := extractionenqueue.New(extractionenqueue.Config{BaseURL: "http://127.0.0.1:9", Token: "t"})
+	ok := extractionenqueue.New(extractionenqueue.Config{BaseURL: "http://127.0.0.1:9", Token: "t", ClaimKey: "claim-t"})
 	if err := ok.Enqueue(context.Background(), extractionenqueue.Request{
 		OrgID: uuid.New(), AgentID: uuid.New(), SessionID: uuid.New(),
 	}); err == nil {
@@ -221,7 +218,7 @@ func TestUnit_ClientEnqueueGuards(t *testing.T) {
 
 func TestUnit_ClientDefaultTimeout(t *testing.T) {
 	t.Parallel()
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: "http://example.invalid", Token: "t", Timeout: 0})
+	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: "http://example.invalid", Token: "t", ClaimKey: "claim-t", Timeout: 0})
 	if !c.Enabled() {
 		t.Fatal("expected enabled")
 	}
@@ -302,7 +299,7 @@ func TestUnit_ClientSendsClaimHeader(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "sekrit"})
+	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "sekrit", ClaimKey: "claim-sekrit"})
 	err := c.Enqueue(context.Background(), extractionenqueue.Request{
 		OrgID: org, AgentID: agent, SessionID: sid,
 		Turns: []extractionenqueue.Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},
@@ -322,7 +319,8 @@ func TestUnit_ClientSendsClaimHeader(t *testing.T) {
 	if exp > time.Now().Add(extractionenqueue.ClaimTTL+time.Second).Unix() {
 		t.Fatalf("exp=%d is past the claim window", exp)
 	}
-	assertClaimMAC(t, parts, "sekrit")
+	assertClaimMAC(t, parts, "claim-sekrit")
+	assertClaimMACNotUnder(t, parts, "sekrit")
 }
 
 func TestUnit_ClientSignsEveryEnqueue(t *testing.T) {
@@ -333,7 +331,7 @@ func TestUnit_ClientSignsEveryEnqueue(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "sekrit"})
+	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "sekrit", ClaimKey: "claim-sekrit"})
 	req := extractionenqueue.Request{
 		OrgID: uuid.New(), AgentID: uuid.New(), SessionID: uuid.New(),
 		Turns: []extractionenqueue.Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},
@@ -359,7 +357,7 @@ func TestUnit_ClientNilSessionFailsBeforeHTTP(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "sekrit"})
+	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: srv.URL, Token: "sekrit", ClaimKey: "claim-sekrit"})
 	err := c.Enqueue(context.Background(), extractionenqueue.Request{
 		OrgID: uuid.New(), AgentID: uuid.New(),
 		Turns: []extractionenqueue.Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},
@@ -476,7 +474,7 @@ func TestUnit_ClientPoolIsPrivate(t *testing.T) {
 	t.Parallel()
 	victim, accepted := newConnCountingServer(t)
 	t.Cleanup(victim.Close)
-	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: victim.URL, Token: "t"})
+	c := extractionenqueue.New(extractionenqueue.Config{BaseURL: victim.URL, Token: "t", ClaimKey: "claim-t"})
 	req := extractionenqueue.Request{
 		OrgID: uuid.New(), AgentID: uuid.New(), SessionID: uuid.New(),
 		Turns: []extractionenqueue.Turn{{TurnIndex: 0, Role: "user", Content: "hi"}},

@@ -21,12 +21,12 @@ def passes_relevance_floor(relevance: float, floor: float) -> bool:
     be excluded before scoring — not zeroed after a composite sum.
     """
     if not math.isfinite(relevance):
-        msg = f"relevance must be finite, got {relevance!r}"
+        msg = "relevance must be finite"
         raise ValueError(msg)
     if not math.isfinite(floor):
-        msg = f"floor must be finite, got {floor!r}"
+        msg = "floor must be finite"
         raise ValueError(msg)
     if floor < 0.0 or floor > 1.0:
-        msg = f"floor must be in [0, 1], got {floor!r}"
+        msg = "floor must be in [0, 1]"
         raise ValueError(msg)
     return relevance >= floor

@@ -208,6 +208,32 @@ async def test_contract_violations_are_invalid_responses(payload: object) -> Non
 
 @pytest.mark.asyncio
 @respx.mock
+@pytest.mark.parametrize(
+    "bad_index",
+    [
+        pytest.param(10**80 + 123456789, id="huge-positive"),
+        pytest.param(-(10**80 + 123456789), id="huge-negative"),
+    ],
+)
+async def test_out_of_range_index_omits_raw_upstream_integer(bad_index: int) -> None:
+    respx.post(_URL).mock(
+        return_value=Response(200, json=[{"index": bad_index, "score": 0.5}])
+    )
+    client = _client()
+    try:
+        with pytest.raises(RerankInvalidResponseError) as excinfo:
+            await client.rerank("query", ["document"])
+    finally:
+        await client.aclose()
+    err = excinfo.value
+    assert err.code == "rerank_invalid_response"
+    text = f"{err} {err.message}"
+    assert str(bad_index) not in text
+    assert "[0, 1)" in text
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_malformed_json_is_an_invalid_response() -> None:
     respx.post(_URL).mock(return_value=Response(200, content=b"<html>"))
     client = _client()

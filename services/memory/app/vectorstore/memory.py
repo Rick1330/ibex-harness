@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from math import isclose, sqrt
 from uuid import UUID
 
+from app.error_metadata import uuid_metadata_label
 from app.vectorstore.base import (
     SearchHit,
     SearchMode,
@@ -29,6 +30,19 @@ class _StoredEmbedding:
     deleted_at: datetime | None = None
     valid_from: datetime | None = None
     valid_until: datetime | None = None
+    tombstoned: bool = False
+    expires_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class LifecycleState:
+    """Row lifecycle metadata used to model production search fences."""
+
+    lifecycle_revision: int
+    status: str = "active"
+    valid_from: datetime | None = None
+    valid_until: datetime | None = None
+    deleted_at: datetime | None = None
     tombstoned: bool = False
     expires_at: datetime | None = None
 
@@ -60,86 +74,62 @@ class InMemoryVectorStore(VectorStore):
             raise ValueError("lifecycle_revision must be positive")
         existing = self._rows.get(memory_id)
         if existing is not None and existing.agent_id != agent_id:
-            msg = f"cannot rebind agent for stored memory {memory_id}"
+            msg = f"cannot rebind agent for stored memory {uuid_metadata_label(memory_id)}"
             raise ValueError(msg)
         self._agents[memory_id] = agent_id
         if memory_id not in self._lifecycle:
-            self.set_lifecycle(memory_id, lifecycle_revision=lifecycle_revision)
+            self.set_lifecycle(
+                memory_id, LifecycleState(lifecycle_revision=lifecycle_revision)
+            )
 
-    def set_lifecycle(
-        self,
-        memory_id: UUID,
-        *,
-        lifecycle_revision: int,
-        status: str = "active",
-        valid_from: datetime | None = None,
-        valid_until: datetime | None = None,
-        deleted_at: datetime | None = None,
-        tombstoned: bool = False,
-        expires_at: datetime | None = None,
-    ) -> None:
+    def set_lifecycle(self, memory_id: UUID, state: LifecycleState) -> None:
         """Set row lifecycle metadata used to model production search fences."""
-        if lifecycle_revision < 1:
+        if state.lifecycle_revision < 1:
             raise ValueError("lifecycle_revision must be positive")
-        self._lifecycle[memory_id] = (
-            status,
-            valid_from,
-            valid_until,
-            deleted_at,
-            lifecycle_revision,
-            tombstoned,
-            expires_at,
-        )
+        self._lifecycle[memory_id] = _lifecycle_tuple(state)
         row = self._rows.get(memory_id)
         if row is not None:
-            row.status = status
-            row.valid_from = valid_from
-            row.valid_until = valid_until
-            row.deleted_at = deleted_at
-            row.lifecycle_revision = lifecycle_revision
-            row.tombstoned = tombstoned
-            row.expires_at = expires_at
+            _apply_lifecycle(row, state)
 
     async def upsert(self, request: UpsertRequest) -> None:
         request.validate()
-        existing = self._rows.get(request.memory_id)
-        if existing is not None and existing.org_id != request.org_id:
-            msg = f"memory {request.memory_id} not found for org {request.org_id}"
-            raise LookupError(msg)
-        agent_id = self._agents.get(request.memory_id)
-        if agent_id is None:
-            msg = f"bind_agent required before upsert for memory {request.memory_id}"
-            raise KeyError(msg)
-        try:
-            (
-                status,
-                valid_from,
-                valid_until,
-                deleted_at,
-                lifecycle_revision,
-                tombstoned,
-                expires_at,
-            ) = self._lifecycle[request.memory_id]
-        except KeyError as exc:
+        self._require_same_org(request)
+        agent_id = self._bound_agent(request.memory_id)
+        lifecycle = self._lifecycle_snapshot(request.memory_id)
+        if _revision_is_stale(request.expected_revision, lifecycle):
             raise LookupError(
-                f"memory {request.memory_id} has no registered lifecycle snapshot"
-            ) from exc
-        if lifecycle_revision != request.expected_revision or tombstoned:
-            raise LookupError(f"memory {request.memory_id} lifecycle revision is stale")
-        self._rows[request.memory_id] = _StoredEmbedding(
-            org_id=request.org_id,
-            agent_id=agent_id,
-            embedding=tuple(float(x) for x in request.embedding),
-            embedding_model=request.embedding_model,
-            embedding_dim=request.embedding_dim,
-            status=status,
-            valid_from=valid_from,
-            valid_until=valid_until,
-            deleted_at=deleted_at,
-            lifecycle_revision=lifecycle_revision,
-            tombstoned=tombstoned,
-            expires_at=expires_at,
+                f"memory {uuid_metadata_label(request.memory_id)} lifecycle revision is stale"
+            )
+        self._rows[request.memory_id] = _stored_embedding(request, agent_id, lifecycle)
+
+    def _require_same_org(self, request: UpsertRequest) -> None:
+        existing = self._rows.get(request.memory_id)
+        if existing is None:
+            return
+        if existing.org_id == request.org_id:
+            return
+        msg = (
+            f"memory {uuid_metadata_label(request.memory_id)} not found for org "
+            f"{uuid_metadata_label(request.org_id)}"
         )
+        raise LookupError(msg)
+
+    def _bound_agent(self, memory_id: UUID) -> UUID:
+        agent_id = self._agents.get(memory_id)
+        if agent_id is not None:
+            return agent_id
+        msg = f"bind_agent required before upsert for memory {uuid_metadata_label(memory_id)}"
+        raise KeyError(msg)
+
+    def _lifecycle_snapshot(self, memory_id: UUID):
+        try:
+            return self._lifecycle[memory_id]
+        except KeyError as exc:
+            msg = (
+                "memory "
+                f"{uuid_metadata_label(memory_id)} has no registered lifecycle snapshot"
+            )
+            raise LookupError(msg) from exc
 
     async def search(self, request: SearchRequest) -> list[SearchHit]:
         request.validate()
@@ -192,30 +182,105 @@ class InMemoryVectorStore(VectorStore):
     async def delete(self, *, memory_id: UUID, org_id: UUID, expected_revision: int) -> None:
         if expected_revision < 1:
             raise ValueError("expected_revision must be positive")
-        row = self._rows.get(memory_id)
-        if row is None or row.org_id != org_id:
-            raise LookupError(f"memory {memory_id} lifecycle revision is stale")
-        status, _, _, deleted_at, lifecycle_revision, tombstoned, _ = self._lifecycle.get(
-            memory_id,
-            (
-                row.status,
-                row.valid_from,
-                row.valid_until,
-                row.deleted_at,
-                row.lifecycle_revision,
-                row.tombstoned,
-                row.expires_at,
-            ),
-        )
-        if (
-            row.lifecycle_revision != expected_revision
-            or lifecycle_revision != expected_revision
-            or tombstoned
-            or deleted_at is not None
-            or status == "deleted"
-        ):
-            raise LookupError(f"memory {memory_id} lifecycle revision is stale")
+        row = self._row_for_delete(memory_id, org_id)
+        lifecycle = self._lifecycle.get(memory_id, _row_lifecycle(row))
+        if _delete_is_stale(row, expected_revision, lifecycle):
+            raise LookupError(
+                f"memory {uuid_metadata_label(memory_id)} lifecycle revision is stale"
+            )
         del self._rows[memory_id]
+
+    def _row_for_delete(self, memory_id: UUID, org_id: UUID) -> _StoredEmbedding:
+        row = self._rows.get(memory_id)
+        if row is None:
+            raise LookupError(
+                f"memory {uuid_metadata_label(memory_id)} lifecycle revision is stale"
+            )
+        if row.org_id != org_id:
+            raise LookupError(
+                f"memory {uuid_metadata_label(memory_id)} lifecycle revision is stale"
+            )
+        return row
+
+
+def _lifecycle_tuple(state: LifecycleState):
+    return (
+        state.status,
+        state.valid_from,
+        state.valid_until,
+        state.deleted_at,
+        state.lifecycle_revision,
+        state.tombstoned,
+        state.expires_at,
+    )
+
+
+def _apply_lifecycle(row: _StoredEmbedding, state: LifecycleState) -> None:
+    row.status = state.status
+    row.valid_from = state.valid_from
+    row.valid_until = state.valid_until
+    row.deleted_at = state.deleted_at
+    row.lifecycle_revision = state.lifecycle_revision
+    row.tombstoned = state.tombstoned
+    row.expires_at = state.expires_at
+
+
+def _row_lifecycle(row: _StoredEmbedding):
+    return (
+        row.status,
+        row.valid_from,
+        row.valid_until,
+        row.deleted_at,
+        row.lifecycle_revision,
+        row.tombstoned,
+        row.expires_at,
+    )
+
+
+def _revision_is_stale(expected_revision: int, lifecycle) -> bool:
+    if lifecycle[4] != expected_revision:
+        return True
+    return bool(lifecycle[5])
+
+
+def _delete_is_stale(row: _StoredEmbedding, expected_revision: int, lifecycle) -> bool:
+    if row.lifecycle_revision != expected_revision:
+        return True
+    if lifecycle[4] != expected_revision:
+        return True
+    if lifecycle[5]:
+        return True
+    if lifecycle[3] is not None:
+        return True
+    return lifecycle[0] == "deleted"
+
+
+def _stored_embedding(
+    request: UpsertRequest, agent_id: UUID, lifecycle
+) -> _StoredEmbedding:
+    (
+        status,
+        valid_from,
+        valid_until,
+        deleted_at,
+        lifecycle_revision,
+        tombstoned,
+        expires_at,
+    ) = lifecycle
+    return _StoredEmbedding(
+        org_id=request.org_id,
+        agent_id=agent_id,
+        embedding=tuple(float(x) for x in request.embedding),
+        embedding_model=request.embedding_model,
+        embedding_dim=request.embedding_dim,
+        status=status,
+        valid_from=valid_from,
+        valid_until=valid_until,
+        deleted_at=deleted_at,
+        lifecycle_revision=lifecycle_revision,
+        tombstoned=tombstoned,
+        expires_at=expires_at,
+    )
 
 
 def _excluded_by_model_fence(request: SearchRequest, row: _StoredEmbedding) -> bool:

@@ -13,6 +13,7 @@ from uuid import uuid4
 from authclient.permissions import OPERATOR_METADATA_READ
 from pydantic import SecretStr
 
+from app.rate_limit import InMemoryRateLimiter
 from app.session_stub import SESSION_KIND_ACCESS, SessionClaims
 
 
@@ -56,5 +57,6 @@ def authed_request(
     api.validator = validator
     api.session_factory = None
     api.drain = MagicMock(is_draining=lambda: False)
+    api.rate_limiter = InMemoryRateLimiter()
     req.app.state.api = api
     return req

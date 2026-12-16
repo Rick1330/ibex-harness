@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from app.error_metadata import field_metadata_label, int_metadata_label
 from app.scoring.half_life import recency_decay
 
 
@@ -34,7 +35,7 @@ class RankWeights:
             + self.frequency
         )
         if abs(total - 1.0) > 1e-9:
-            msg = f"rank weights must sum to 1.0, got {total}"
+            msg = "rank weights must sum to 1.0"
             raise ValueError(msg)
 
 
@@ -110,18 +111,21 @@ def _validated_categories(categories: Sequence[str]) -> Sequence[str]:
         raise TypeError(msg)
     for index, category in enumerate(categories):
         if not isinstance(category, str):
-            msg = f"categories[{index}] must be a str, got {type(category).__name__}"
+            msg = (
+                f"categories[{int_metadata_label(index)}] must be a str, "
+                f"got {type(category).__name__}"
+            )
             raise TypeError(msg)
     return categories
 
 
 def _require_unit_interval(name: str, value: float) -> None:
     if not math.isfinite(value):
-        msg = f"{name} must be a finite value in [0, 1], got {value!r}"
+        msg = f"{field_metadata_label(name)} must be a finite value in [0, 1]"
         raise ValueError(msg)
     if value < 0.0:
-        msg = f"{name} must be a finite value in [0, 1], got {value!r}"
+        msg = f"{field_metadata_label(name)} must be a finite value in [0, 1]"
         raise ValueError(msg)
     if value > 1.0:
-        msg = f"{name} must be a finite value in [0, 1], got {value!r}"
+        msg = f"{field_metadata_label(name)} must be a finite value in [0, 1]"
         raise ValueError(msg)

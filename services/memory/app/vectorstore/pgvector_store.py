@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.error_metadata import int_metadata_label, uuid_metadata_label
 from app.org_context import set_service_org
 from app.vectorstore.base import SearchHit, SearchMode, SearchRequest, UpsertRequest, VectorStore
 
@@ -93,7 +94,10 @@ class PgVectorStore(VectorStore):
                 },
             )
             if result.rowcount != 1:
-                msg = f"memory {request.memory_id} not found for org {request.org_id}"
+                msg = (
+                    f"memory {uuid_metadata_label(request.memory_id)} not found for org "
+                    f"{uuid_metadata_label(request.org_id)}"
+                )
                 raise LookupError(msg)
 
     async def search(self, request: SearchRequest) -> list[SearchHit]:
@@ -188,7 +192,9 @@ class PgVectorStore(VectorStore):
             )
             if result.rowcount != 1:
                 raise LookupError(
-                    f"memory {memory_id} not found at expected lifecycle revision {expected_revision}"
+                    "memory "
+                    f"{uuid_metadata_label(memory_id)} not found at expected lifecycle "
+                    f"revision {int_metadata_label(expected_revision)}"
                 )
 
 

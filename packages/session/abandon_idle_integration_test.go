@@ -186,9 +186,6 @@ func holdSweepLock(t *testing.T, db *sql.DB) {
 			t.Errorf("rollback sweep-lock transaction: %v", err)
 		}
 	})
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.is_service_account', 'true', true)`); err != nil {
-		t.Fatalf("sa: %v", err)
-	}
 	var acquired bool
 	err = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`,
 		session.SweepAdvisoryLockKey).Scan(&acquired)

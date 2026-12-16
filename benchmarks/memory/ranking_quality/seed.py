@@ -25,7 +25,6 @@ GOLD_USER_ID = UUID("11111111-2222-3333-4444-555555555503")
 GOLD_SET_PATH = Path(__file__).resolve().parent / "gold_set_v1.json"
 _RANK_DIR = GOLD_SET_PATH.parent
 _BENCH_MEMORY = _RANK_DIR.parent
-_SERVICE_ACCOUNT_SQL = "SELECT set_config('app.is_service_account', 'true', true)"
 
 if str(_BENCH_MEMORY) not in sys.path:
     sys.path.insert(0, str(_BENCH_MEMORY))
@@ -81,9 +80,6 @@ def _parse_memory_rows(memories: object) -> list[dict]:
 
 async def _ensure_org_agent(session_factory: async_sessionmaker[AsyncSession]) -> None:
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text(_SERVICE_ACCOUNT_SQL)  # nosemgrep
-        )
         await with_service_org(session, GOLD_ORG_ID)
         await session.execute(
             text(
@@ -134,9 +130,6 @@ async def _ensure_org_agent(session_factory: async_sessionmaker[AsyncSession]) -
 
 async def _purge_org_memories(session_factory: async_sessionmaker[AsyncSession]) -> None:
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text(_SERVICE_ACCOUNT_SQL)  # nosemgrep
-        )
         await with_service_org(session, GOLD_ORG_ID)
         await session.execute(
             text(
@@ -241,7 +234,6 @@ async def _seed_conflicts(
     if not pairs:
         return
     async with session_factory() as session, session.begin():
-        await session.execute(text(_SERVICE_ACCOUNT_SQL))  # nosemgrep
         await with_service_org(session, GOLD_ORG_ID)
         for winner, twin in pairs:
             await session.execute(
@@ -263,9 +255,6 @@ async def _seed_conflicts(
 
 async def _analyze_memories(session_factory: async_sessionmaker[AsyncSession]) -> None:
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text(_SERVICE_ACCOUNT_SQL)  # nosemgrep
-        )
         await with_service_org(session, GOLD_ORG_ID)
         await session.execute(text("ANALYZE ibex_core.memories"))  # nosemgrep
 

@@ -21,10 +21,13 @@ def test_pii_spacy_model_rejects_transformers() -> None:
 
 
 def test_pii_spacy_model_rejects_unbundled_names() -> None:
-    with pytest.raises(ValidationError):
+    expected = "unsupported pii_spacy_model; allowed: en_core_web_sm, en_core_web_md"
+    with pytest.raises(ValidationError) as exc:
         Settings(pii_spacy_model="en_core_web_lg")
-    with pytest.raises(ValidationError):
+    assert expected in str(exc.value)
+    with pytest.raises(ValidationError) as exc:
         Settings(pii_spacy_model="not_a_real_model")
+    assert expected in str(exc.value)
 
 
 def test_pii_spacy_model_allows_bundled_md() -> None:

@@ -12,8 +12,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.auth.client import ValidateResult
-from app.clients.embedding import EmbeddingClient, EmbeddingClientError
-from app.exceptions import EmbeddingServiceError, MemoryDatabaseError
+from app.clients.embedding import (
+    EmbeddingClient,
+    EmbeddingClientError,
+    EmbeddingInvalidResponseError,
+)
+from app.error_metadata import int_metadata_label
+from app.exceptions import EmbeddingServiceError
 from app.org_context import set_service_org
 from app.read.models import FindSimilarQuery, MemorySearchResult
 from app.read.repository import MemoryReadRepository
@@ -27,6 +32,9 @@ from app.schemas.search import (
 
 logger = logging.getLogger(__name__)
 
+_EMBEDDING_UNAVAILABLE_MESSAGE = "Embedding service unavailable"
+_EMBEDDING_DIMENSIONS_UNAVAILABLE_MESSAGE = "Embedding service unavailable: dimensions"
+
 
 def log_search_database_failure(exc: BaseException, *, org_id: UUID | None = None) -> None:
     """Log database failures with type and stack trace; never log query text or memory content."""
@@ -37,24 +45,50 @@ def log_search_database_failure(exc: BaseException, *, org_id: UUID | None = Non
     )
 
 
+def _http_status_embedding_message(
+    reason: str | None, status_code: int | None
+) -> str:
+    if reason == "validation_error":
+        return f"embedder validation error ({int_metadata_label(status_code)})"
+    if reason == "auth_rejected":
+        return f"embedder auth rejected ({int_metadata_label(status_code)})"
+    if reason == "rate_limited":
+        return "embedder rate limited (429)"
+    if reason == "gateway_unavailable":
+        return f"embedder gateway/service unavailable ({int_metadata_label(status_code)})"
+    if reason == "unexpected_status":
+        return f"embedder unexpected status {int_metadata_label(status_code)}"
+    return _EMBEDDING_UNAVAILABLE_MESSAGE
+
+
+def _search_embedding_message(
+    reason: str | None, status_code: int | None, field: str | None
+) -> str:
+    if field == "dimensions":
+        return _EMBEDDING_DIMENSIONS_UNAVAILABLE_MESSAGE
+    if reason == "timeout":
+        return "embedder /v1/embed timed out"
+    if reason == "connection_error":
+        return "embedder /v1/embed connection error"
+    return _http_status_embedding_message(reason, status_code)
+
+
 def http_error_for_search(exc: BaseException) -> HTTPException:
     if isinstance(exc, EmbeddingServiceError):
+        message = _search_embedding_message(exc.reason, exc.status_code, exc.field)
         return HTTPException(
             status_code=503,
-            detail={"code": exc.code, "message": exc.message},
+            detail={"code": "EMBEDDING_FAILED", "message": message},
         )
     if isinstance(exc, ValueError):
         return HTTPException(
             status_code=400,
-            detail={"code": "VALIDATION_ERROR", "message": str(exc)},
+            detail={"code": "VALIDATION_ERROR", "message": "Invalid request"},
         )
     if isinstance(exc, SQLAlchemyError):
         return HTTPException(
-            status_code=MemoryDatabaseError.http_status,
-            detail={
-                "code": MemoryDatabaseError.code,
-                "message": "Database unavailable",
-            },
+            status_code=503,
+            detail={"code": "DATABASE_UNAVAILABLE", "message": "Database unavailable"},
         )
     raise exc
 
@@ -116,8 +150,25 @@ async def embed_query_text(
 ) -> list[float]:
     try:
         result = await client.embed([query], org_id=org_id)
+    except EmbeddingInvalidResponseError as exc:
+        if exc.field == "dimensions":
+            raise EmbeddingServiceError(
+                _EMBEDDING_DIMENSIONS_UNAVAILABLE_MESSAGE,
+                field="dimensions",
+                reason="invalid_response",
+            ) from exc
+        raise EmbeddingServiceError(
+            _EMBEDDING_UNAVAILABLE_MESSAGE,
+            field=exc.field,
+            reason=exc.reason or "invalid_response",
+        ) from exc
     except EmbeddingClientError as exc:
-        raise EmbeddingServiceError(exc.message) from exc
+        raise EmbeddingServiceError(
+            _EMBEDDING_UNAVAILABLE_MESSAGE,
+            field=exc.field,
+            reason=exc.reason,
+            status_code=exc.status_code,
+        ) from exc
     return list(result.vectors[0])
 
 

@@ -41,6 +41,8 @@ from app.middleware.deprecations import (
     DeprecationHeadersMiddleware,
     load_deprecation_headers,
 )
+from app.middleware.forwarded_scheme import ForwardedSchemeMiddleware
+from app.middleware.login_rate_limit import LoginRateLimitMiddleware
 from app.middleware.request_id import RequestIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.model_policy_publish import (
@@ -49,6 +51,7 @@ from app.model_policy_publish import (
     RedisModelPolicyPublisher,
 )
 from app.probes import probe_router
+from app.rate_limit import RateLimiter, build_rate_limiter
 from app.rate_limit_publish import (
     NoopRateLimitConfigPublisher,
     RateLimitConfigPublisher,
@@ -101,6 +104,7 @@ class ApiRuntimeOverrides:
     org_suspend_publisher: OrgSuspendPublisher | None = None
     rate_limit_config_publisher: RateLimitConfigPublisher | None = None
     rate_limit_counter: RedisRateLimitCounter | None = None
+    rate_limiter: RateLimiter | None = None
     model_policy_publisher: ModelPolicyPublisher | None = None
     budget_publisher: BudgetPublisher | None = None
     enqueue_org_deletion: Callable[[str, str], None] | None = None
@@ -125,6 +129,7 @@ class ApiAppState:
     org_suspend_publisher: OrgSuspendPublisher | None = field(default=None, repr=False)
     rate_limit_config_publisher: RateLimitConfigPublisher | None = field(default=None, repr=False)
     rate_limit_counter: RedisRateLimitCounter | None = field(default=None, repr=False)
+    rate_limiter: RateLimiter | None = field(default=None, repr=False)
     model_policy_publisher: ModelPolicyPublisher | None = field(default=None, repr=False)
     budget_publisher: BudgetPublisher | None = field(default=None, repr=False)
     enqueue_org_deletion: Callable[[str, str], None] | None = field(default=None, repr=False)
@@ -150,6 +155,7 @@ def create_app(
         org_suspend_publisher=hooks.org_suspend_publisher,
         rate_limit_config_publisher=hooks.rate_limit_config_publisher,
         rate_limit_counter=hooks.rate_limit_counter,
+        rate_limiter=hooks.rate_limiter,
         model_policy_publisher=hooks.model_policy_publisher,
         budget_publisher=hooks.budget_publisher,
         enqueue_org_deletion=hooks.enqueue_org_deletion,
@@ -230,10 +236,15 @@ def _mount_middleware(
     # today's empty record the stack is byte-for-byte what it was before this middleware.
     if deprecations.routes:
         application.add_middleware(DeprecationHeadersMiddleware, routes=deprecations.routes)
+    application.add_middleware(
+        LoginRateLimitMiddleware,
+        state=application.state.api,
+    )
     application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(HTTPMetricsMiddleware)
     application.add_middleware(CSRFMiddleware, settings=cfg)
     application.add_middleware(RequestIdMiddleware)
+    application.add_middleware(ForwardedSchemeMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origin_list(),
@@ -251,7 +262,13 @@ def _mount_middleware(
             "Last-Event-ID",
             "Accept",
         ],
-        expose_headers=["X-Request-ID", "X-IBEX-Drain", "Deprecation", "Sunset"],
+        expose_headers=[
+            "X-Request-ID",
+            "X-IBEX-Drain",
+            "Deprecation",
+            "Sunset",
+            "Retry-After",
+        ],
         max_age=600,
     )
 
@@ -265,6 +282,7 @@ def _mark_not_ready(state: ApiAppState, message: str) -> None:
 def _wire_runtime_defaults(state: ApiAppState, cfg: Settings) -> None:
     _wire_auth_clients(state, cfg)
     _wire_publishers(state, cfg)
+    _wire_rate_limiter(state, cfg)
     if state.enqueue_org_deletion is None:
         from app.services.organizations import unconfigured_org_deletion_enqueue
 
@@ -342,6 +360,11 @@ def _wire_publishers(state: ApiAppState, cfg: Settings) -> None:
         )
 
 
+def _wire_rate_limiter(state: ApiAppState, cfg: Settings) -> None:
+    if state.rate_limiter is None:
+        state.rate_limiter = build_rate_limiter(cfg)
+
+
 async def _aclose_optional(obj: object | None) -> None:
     if obj is None:
         return
@@ -376,6 +399,7 @@ async def _close_runtime(state: ApiAppState, auth: TokenValidator) -> None:
         state.org_suspend_publisher,
         state.rate_limit_config_publisher,
         state.rate_limit_counter,
+        state.rate_limiter,
         state.model_policy_publisher,
         state.budget_publisher,
     ):

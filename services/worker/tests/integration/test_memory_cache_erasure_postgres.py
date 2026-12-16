@@ -61,7 +61,7 @@ async def test_unreachable_cache_leaves_partial_then_a_retry_completes(
         status, error, verified_at = receipts[store]
         assert status == "failed", (store, receipts)
         assert verified_at is None, f"{store}: a failed receipt must not be stamped"
-        assert "ConnectionError" in (error or ""), (store, error)
+        assert error == "ConnectionError", (store, error)
     assert receipts["objectstore"][0] == "verified"
     assert receipts["session_event"][0] == "verified"
 
@@ -192,7 +192,7 @@ async def test_cache_ref_naming_another_tenant_is_refused_and_deletes_nothing(
     status, error, verified_at = receipts["cache"]
     assert status == "failed", receipts
     assert verified_at is None
-    assert "tenant namespace" in (error or ""), error
+    assert error == "PermanentErasureFailure", error
     assert str(other.org_id) not in (error or ""), (
         "the refusal must not echo the locator it rejected"
     )

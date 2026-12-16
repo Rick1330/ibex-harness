@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 from app.enqueue_http import create_enqueue_app, reset_enqueue_http_for_tests
 from app.idempotency_ledger import ClaimOutcome, ClaimToken
 
-_CLAIM_SECRET = "sekrit"
+_CLAIM_SECRET = "claim-sekrit"
 _AUTO = object()
 
 
@@ -105,14 +105,17 @@ def reset_enqueue_state() -> None:
 
 def _settings(**overrides: object) -> SimpleNamespace:
     token = overrides.get("token", "sekrit")
+    claim_key = overrides.get("claim_key", _CLAIM_SECRET)
     host = overrides.get("host", "127.0.0.1")
     port = overrides.get("port", 18007)
     redis_url = overrides.get("redis_url")
     broker_url = overrides.get("broker_url")
     tok = SecretStr(str(token)) if token else None
+    claim = SecretStr(str(claim_key)) if claim_key else None
     resolved = broker_url if broker_url is not None else redis_url
     return SimpleNamespace(
         enqueue_api_token=tok,
+        enqueue_claim_key=claim,
         enqueue_host=host,
         enqueue_port=port,
         redis_url=redis_url,
@@ -190,9 +193,13 @@ def _post_enqueue(
     return client.post("/internal/extraction/enqueue", headers=headers, json=body)
 
 
-def _client(token: str = "sekrit", apply_async=None) -> TestClient:
+def _client(
+    token: str = "sekrit", apply_async=None, *, claim_key: str | None = _CLAIM_SECRET
+) -> TestClient:
     return TestClient(
-        create_enqueue_app(_settings(token=token), apply_async=apply_async, ledger=_ledger)
+        create_enqueue_app(
+            _settings(token=token, claim_key=claim_key), apply_async=apply_async, ledger=_ledger
+        )
     )
 
 

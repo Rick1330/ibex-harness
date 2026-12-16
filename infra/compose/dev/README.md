@@ -29,7 +29,7 @@ in the host process environment (for example, `export POSTGRES_DSN=...`). If you
 | `worker` | 8006 metrics, 8007 enqueue/health | Celery extraction, billing, deletion, dead-letter tasks | No Compose healthcheck; verify process, `/health`, and metrics |
 | `worker-beat` | none | Scheduled task dispatch | Verify process/logs; no HTTP healthcheck |
 
-The worker services build from `services/worker/Dockerfile`, use the shared Redis/Postgres settings, and require a non-empty `IBEX_WORKER_ENQUEUE_API_TOKEN` to start the enqueue HTTP surface. Never use `.env.example` credentials outside local development.
+The worker services build from `services/worker/Dockerfile`, use the shared Redis/Postgres settings, and require a non-empty `IBEX_WORKER_ENQUEUE_API_TOKEN` plus a distinct non-empty `IBEX_WORKER_ENQUEUE_CLAIM_KEY` to start the enqueue HTTP surface. The dev defaults are `dev-enqueue-token` and `dev-enqueue-claim-key`; a host proxy must use the same matching pair, and the claim key must differ from the bearer. Never use `.env.example` credentials outside local development.
 
 ## Stop and destructive cleanup
 
