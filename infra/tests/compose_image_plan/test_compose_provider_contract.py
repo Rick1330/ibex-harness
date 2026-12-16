@@ -13,6 +13,10 @@ podman-compose v1.6.0 (``podman_compose.py`` SHA-256
   key is absent (an explicit null is preserved and selects ``_``)
 - ``join_name_parts`` (lines 2444-2451): ``try_parse_bool(NAME_SEPARATOR_COMPAT)``
   selects ``-``, anything else selects ``_``
+- ``--env-file`` parsing (lines 2941-2946) is a single ``type=str`` value, so
+  only the last flag is loaded; lines 2542-2557 overlay that one file's
+  ``PODMAN_*`` keys over the process environment (rootless), while a rootful
+  transport drops the operator environment
 
 Every case carries its own expected separator, and both the module and the
 independent oracle are asserted against it. Comparing the two only to each other
@@ -254,12 +258,45 @@ class ProviderContractTest(unittest.TestCase):
             ),
             "ibex-proxy",
         )
-        # Rootless process values still override env files.
+        # Rootless env-file PODMAN_* values override the process environment.
         self.assertEqual(
             _planned_image(
                 [{"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}],
                 {"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "false"},
                 False,
+            ),
+            "ibex-proxy",
+        )
+
+    def test_only_the_last_env_file_layer_is_loaded(self) -> None:
+        process = {"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "false"}
+        # A trailing env file that omits the key leaves the process value in
+        # place (rootless), while an earlier layer's key is ignored because
+        # podman-compose's --env-file argument keeps only the last flag.
+        self.assertEqual(
+            _planned_image(
+                [{"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}, {}],
+                process,
+                False,
+            ),
+            "ibex_proxy",
+        )
+        # The last layer's key wins over the process environment.
+        self.assertEqual(
+            _planned_image(
+                [{}, {"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}],
+                process,
+                False,
+            ),
+            "ibex-proxy",
+        )
+        # Rootful drops the process environment and still sees only the last
+        # env file, so an empty trailing layer selects the underscore form.
+        self.assertEqual(
+            _planned_image(
+                [{"PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT": "true"}, {}],
+                {},
+                True,
             ),
             "ibex_proxy",
         )

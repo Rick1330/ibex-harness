@@ -349,6 +349,7 @@ write_fake_docker() {
 set -euo pipefail
 printf 'docker %s\n' "$*" >>"${IBEX_TEST_ARGV_LOG:?}"
 printf 'docker-env IBEX_V1_BOOTSTRAP_DIR=%s\n' "${IBEX_V1_BOOTSTRAP_DIR-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
+printf 'docker-path %s\n' "${PATH-<unset>}" >>"${IBEX_TEST_ARGV_LOG:?}"
 if [[ "${1:-}" == "info" ]]; then
   echo true
   exit 0
@@ -2536,7 +2537,7 @@ chmod 0600 "$secret_env"
 IBEX_V1_BOOTSTRAP_DIR="$FAKE/tmp/secret-boot"
 IBEX_COMPOSE_EXTRA_ENV_FILE="$secret_env"
 : >"$FAKE/argv.log"
-if ( export IBEX_MEMORY_API_TOKEN=org-a-token; TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap ) >/dev/null 2>&1; then
+if IBEX_MEMORY_API_TOKEN=org-a-token TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap >/dev/null 2>&1; then
   if log_line_matches 'docker-effective-token org-b-token'; then
     pass 'finding #1: an inherited IBEX_MEMORY_API_TOKEN does not shadow the org-B extra env file'
   else
@@ -2549,6 +2550,36 @@ if ( export IBEX_MEMORY_API_TOKEN=org-a-token; TEST_V1_SKIP_BUILD=1 dev_tool v1 
   fi
 else
   fail 'finding #1: a run with an inherited token and a private env file failed'
+fi
+
+# --- finding #2: Compose env-file syntax in the extra file --------------------
+
+new_case extra-env-file-compose-syntax
+mkdir -m 0700 "$FAKE/tmp/secret-boot"
+secret_env="$FAKE/tmp/org-b-secret.env"
+printf 'export\tIBEX_MEMORY_API_TOKEN=org-b-token\nMULTI="first line\nPATH=/not-a-key\nlast line"\n' >"$secret_env"
+chmod 0600 "$secret_env"
+IBEX_V1_BOOTSTRAP_DIR="$FAKE/tmp/secret-boot"
+IBEX_COMPOSE_EXTRA_ENV_FILE="$secret_env"
+: >"$FAKE/argv.log"
+if IBEX_MEMORY_API_TOKEN=org-a-token TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap >/dev/null 2>&1; then
+  if log_line_matches 'docker-effective-token org-b-token'; then
+    pass 'finding #2: an export<TAB> assignment in the extra env file unsets the inherited token'
+  else
+    fail "finding #2: an export<TAB> assignment did not win: $(grep 'docker-effective-token' "$FAKE/argv.log" | tail -1)"
+  fi
+  if log_line_matches 'docker-path' "$FAKE/bin"; then
+    pass 'finding #2: a PATH line inside a multiline quoted value does not unset PATH'
+  else
+    fail "finding #2: a continuation line inside a multiline quoted value unset PATH: $(grep 'docker-path' "$FAKE/argv.log" | tail -1)"
+  fi
+  if grep -Eq '^docker .*org-a-token|^docker .*org-b-token|^podman .*org-a-token|^podman .*org-b-token|^sudo .*org-a-token|^sudo .*org-b-token' "$FAKE/argv.log"; then
+    fail 'finding #2: a token value appeared in a provider or sudo argv'
+  else
+    pass 'finding #2: Compose env-file syntax still keeps token values off argv'
+  fi
+else
+  fail 'finding #2: a run with a Compose-syntax env file failed'
 fi
 
 # --- finding #2: image plan uses the provider-effective naming environment ----
@@ -2579,16 +2610,37 @@ else
 fi
 printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
-  pass 'finding #2: a rootless process-env separator overrides the env files'
+  pass 'finding #2: a rootless process-env separator applies when the env file omits it'
 else
   fail "finding #2: rootless process-env separator was not applied (got '${out:-}' expected '$expected_dash')"
 fi
 printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
-if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
-  pass 'finding #2: a rootless process-env value wins over the env-file value'
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: a rootless env-file PODMAN_* value wins over the process-env value'
 else
-  fail "finding #2: rootless process-env precedence was wrong (got '${out:-}' expected '$expected_under')"
+  fail "finding #2: rootless env-file precedence was wrong (got '${out:-}' expected '$expected_dash')"
 fi
+# Pinned podman-compose loads only the last --env-file flag. A trailing extra
+# file that omits the key leaves the rootless process value in place; one that
+# defines the key overrides both the profile env file and the process value.
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+extra_env="$FAKE/tmp/image-plan-extra.env"
+printf 'IBEX_MEMORY_API_TOKEN=extra-token\n' >"$extra_env"
+chmod 0600 "$extra_env"
+IBEX_COMPOSE_EXTRA_ENV_FILE="$extra_env"
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+  pass 'finding #2: a trailing extra env file without the PODMAN key leaves the rootless process value'
+else
+  fail "finding #2: trailing extra env file without the key did not fall back to the process env (got '${out:-}' expected '$expected_under')"
+fi
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$extra_env"
+chmod 0600 "$extra_env"
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
+  pass 'finding #2: a trailing extra env file defining the PODMAN key wins over the profile env file'
+else
+  fail "finding #2: trailing extra env file key did not win (got '${out:-}' expected '$expected_dash')"
+fi
+unset IBEX_COMPOSE_EXTRA_ENV_FILE
 
 new_case image-plan-rootful-env
 PROVIDER=podman
@@ -2624,6 +2676,20 @@ if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
 else
   fail "finding #2: rootful literal env-file separator was not applied (got '${out:-}' expected '$expected_dash')"
 fi
+# Rootful drops the process env and loads only the last --env-file, so a
+# trailing extra file without the key ignores both the profile file and the
+# operator process value.
+printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+extra_env="$FAKE/tmp/image-plan-rootful-extra.env"
+printf 'IBEX_MEMORY_API_TOKEN=extra-token\n' >"$extra_env"
+chmod 0600 "$extra_env"
+IBEX_COMPOSE_EXTRA_ENV_FILE="$extra_env"
+if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
+  pass 'finding #2: a rootful trailing extra env file without the PODMAN key ignores earlier env files and process env'
+else
+  fail "finding #2: rootful trailing extra env file without the key was wrong (got '${out:-}' expected '$expected_under')"
+fi
+unset IBEX_COMPOSE_EXTRA_ENV_FILE
 
 new_case image-plan-rootful-podman-compose
 PROVIDER=podman

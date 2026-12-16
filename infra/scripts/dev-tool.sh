@@ -172,27 +172,23 @@ compose_engine() {
 # v1_extra_env_keys FILE prints one variable name per line for the assignments
 # defined in a Compose env file. Only keys are emitted; values are never read
 # into shell state, argv or stdout, so a private env file can carry a secret
-# while compose() unsets the inherited copy of each key by name only.
+# while compose() unsets the inherited copy of each key by name only. The
+# shared dotenv reader owns Compose's grammar (export whitespace and multiline
+# quoted values), so a continuation line inside a value is never a key.
 v1_extra_env_keys() {
-  python3 - "$1" <<'PY'
-import re
+  python3 - "$1" "$ROOT_DIR/infra/scripts/lib" <<'PY'
 import sys
 
-seen = set()
-with open(sys.argv[1], encoding="utf-8") as handle:
-    for raw in handle:
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export "):].lstrip()
-        key, sep, _rest = line.partition("=")
-        if not sep:
-            continue
-        key = key.strip()
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) and key not in seen:
-            seen.add(key)
-            print(key)
+sys.path.insert(0, sys.argv[2])
+from dotenv import DotenvError, read_keys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        keys = read_keys(handle)
+except (OSError, DotenvError):
+    sys.exit(1)
+for key in keys:
+    print(key)
 PY
 }
 
@@ -205,11 +201,12 @@ compose() {
   # `./bootstrap` and a checkout path containing ':' never enters the mount spec.
   #
   # A private IBEX_COMPOSE_EXTRA_ENV_FILE (the org-B memory token) is the last
-  # --env-file Compose reads, but Compose lets a process environment value win
-  # over every env file. An operator export of the same key would therefore hide
-  # the generated org-B value even though the file is passed last. Unset each
-  # key the extra file defines, by name only, before the explicit bootstrap
-  # assignment so the file wins for this invocation and no value enters argv.
+  # --env-file the invocation passes, but Compose lets an operator process
+  # environment value win over env files for ordinary variables. An operator
+  # export of the same key would therefore hide the generated org-B value even
+  # though the file is passed last. Unset each key the extra file defines, by
+  # name only, before the explicit bootstrap assignment so the file wins for
+  # this invocation and no value enters argv.
   local -a env_prefix=() env_changes=()
   local arg prev="" extra_env="" key="" keys_out
   if [[ -n "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}" ]]; then
@@ -2447,10 +2444,12 @@ v1_compose_rootful_transport() {
 # standalone podman-compose uses its own separator (default '_', overridden by
 # x-podman.name_separator_compat). The JSON fallback succeeds only for a
 # Docker-Compose provider, so it also selects the naming convention. The
-# provider-effective naming environment is computed from the same env files the
-# compose invocation passes, because a rootful sudo drops the operator env.
+# provider-effective naming environment is computed from the last env file the
+# compose invocation passes: pinned podman-compose v1.6.0 loads only its last
+# --env-file and overlays that file's PODMAN_* keys over the process environment
+# when rootless, while a rootful sudo drops the operator env.
 v1_image_plan() {
-  local cfg native=1 rootful=0 rootful_arg env_file
+  local cfg native=1 rootful=0 rootful_arg env_file last_env_file=""
   local -a env_files=()
   if ! cfg="$(compose_with_mode v1 config --format json 2>/dev/null)" || [[ -z "$cfg" ]] \
     || ! printf '%s' "$cfg" | v1_is_json; then
@@ -2462,15 +2461,25 @@ v1_image_plan() {
     rootful=1
   fi
   rootful_arg="$rootful"
-  # The provider interpolates the naming compatibility variables from every
-  # --env-file in argument order; a rootless process environment overrides them
-  # all, while a rootful sudo transport drops that environment. Read only those
-  # two variables from each file (never print any value); the planner receives
-  # the effective mapping instead of the full operator environment.
+  # Pinned podman-compose v1.6.0 parses --env-file as a single value, so only
+  # the last flag is loaded; earlier files are ignored. It copies that file's
+  # PODMAN_* keys over the rootless process environment, while a rootful sudo
+  # transport drops the process environment. Read only the last existing file
+  # (and only the two naming variables, never print any value); the planner
+  # receives the effective mapping instead of the full operator environment.
   for env_file in "$V1_ENV" "${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}" "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}"; do
     [[ -n "$env_file" ]] || continue
     env_files+=("$env_file")
   done
+  for env_file in "${env_files[@]}"; do
+    if [[ -f "$env_file" ]]; then
+      last_env_file="$env_file"
+    fi
+  done
+  local -a plan_args=("$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$rootful_arg")
+  if [[ -n "$last_env_file" ]]; then
+    plan_args+=("$last_env_file")
+  fi
   printf '%s' "$cfg" | python3 -c '
 import json
 import os
@@ -2486,8 +2495,8 @@ from dotenv import read_values
 
 file_lookup_env = {} if rootful else os.environ
 file_layers = []
-for path in sys.argv[4:]:
-    with open(path, encoding="utf-8") as handle:
+if len(sys.argv) > 4:
+    with open(sys.argv[4], encoding="utf-8") as handle:
         file_layers.append(read_values(handle, environ=file_lookup_env))
 process_env = {} if rootful else {
     key: os.environ[key] for key in PROVIDER_ENV_KEYS if key in os.environ
@@ -2498,7 +2507,7 @@ for row in plan(doc, project, native, effective):
     image = row["image"]
     build = 1 if row["build"] else 0
     print(f"{name}\t{image}\t{build}")
-' "$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$rootful_arg" "${env_files[@]}"
+' "${plan_args[@]}"
 }
 
 # v1_network_plan prints the compose network key and its effective name:

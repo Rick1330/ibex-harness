@@ -16,6 +16,12 @@ The ``name_separator_compat`` knob (and ``x-podman`` handling of it) exists
 from podman-compose 1.3.0. Releases before that always join with ``_`` and
 ignore both switches, so the pinned provider must be >= 1.3.0 for this plan to
 name the same image the build produces.
+
+Pinned podman-compose v1.6.0 also decides which env file supplies those two
+variables: its ``--env-file`` argument is a single string (so the last flag
+wins, and earlier flags are ignored), and after parsing that one file it copies
+its ``PODMAN_*`` keys over the process environment. Under a rootful transport
+the process environment is dropped, leaving only the last file's values.
 """
 
 from __future__ import annotations
@@ -39,17 +45,21 @@ def provider_environ(
 ) -> dict[str, str]:
     """Return the naming variables the selected provider actually sees.
 
-    ``--env-file`` values are applied in argument order, so a later file wins.
-    A rootless provider inherits the operator process environment, which
-    overrides every env file; a rootful ``sudo -n podman`` transport drops the
-    operator environment, leaving only the env-file values. Only the two
-    compatibility variables are returned, never arbitrary environment values.
+    Pinned podman-compose v1.6.0 declares ``--env-file`` as a single string, so
+    only the last flag is loaded and earlier layers are ignored. That one file's
+    ``PODMAN_*`` keys are applied over the process environment (rootless), so an
+    env-file value overrides an operator export while a key the file omits falls
+    back to the process value. A rootful ``sudo -n podman`` transport drops the
+    operator environment entirely, leaving only the last env-file layer. Only
+    the two compatibility variables are returned, never arbitrary environment
+    values.
     """
+    layers = list(env_file_layers)
     effective: dict[str, str] = {}
-    for layer in env_file_layers:
-        _merge_provider_keys(effective, layer)
     if not rootful:
         _merge_provider_keys(effective, process_environ)
+    if layers:
+        _merge_provider_keys(effective, layers[-1])
     return effective
 
 

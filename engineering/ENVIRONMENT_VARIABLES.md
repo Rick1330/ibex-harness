@@ -1105,10 +1105,14 @@ engine records what arrived. No test invokes real `sudo`.
 
 A private `IBEX_COMPOSE_EXTRA_ENV_FILE` is passed to the v1 Compose invocation as the last `--env-file`, and each
 variable name it defines is unset from the inherited process environment by name only (never by value on argv) so its
-value wins over an operator export. `v1 image-plan` computes the provider's effective
-`PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT` and `PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT` from the profile and extra env
-files: a rootless invocation lets process values override them, while a rootful `sudo -n podman` transport ignores the
-operator process environment because sudo drops it.
+value wins over an operator export for ordinary Compose interpolation. `v1 image-plan` computes the provider's
+effective `PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT` and `PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT` from the last env file
+the invocation passes. Pinned podman-compose v1.6.0 parses `--env-file` as a single value, so only the last
+`--env-file` flag is loaded and earlier files are ignored; it then copies that file's `PODMAN_*` keys over the
+operator process environment. A rootless invocation therefore uses the last env file's compatibility value when it
+defines one and keeps the process environment value when it does not, while a rootful `sudo -n podman` transport drops
+the operator process environment and leaves only the last env file's values. Docker Compose's native config always
+names images with `-`, so the separator is only consulted for the non-native podman-compose render.
 
 `gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
 previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.

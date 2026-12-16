@@ -296,6 +296,50 @@ class InterpolationTests(unittest.TestCase):
         self.assertEqual(read('A="a\\\\b"\n', "A"), "a\\b")
 
 
+class ReadKeysTests(unittest.TestCase):
+    """Key-only scanning must not mistake quoted continuation lines for keys."""
+
+    def test_emits_plain_keys_and_skips_comments_and_blanks(self):
+        text = "# A=commented\n\nA=1\nexport B=2\n  C = 3\n# export D=4\n"
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["A", "B", "C"])
+
+    def test_export_followed_by_tab_is_accepted(self):
+        text = "export\tIBEX_MEMORY_API_TOKEN=secret\nA=1\n"
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["IBEX_MEMORY_API_TOKEN", "A"])
+
+    def test_multiline_quoted_value_does_not_emit_continuation_keys(self):
+        text = (
+            "MULTI=\"first line\n"
+            "PATH=/x\n"
+            "last line\"\n"
+            "AFTER=1\n"
+            "SINGLE='a\n"
+            "SECRET=not-a-key\n"
+            "b'\n"
+            "FINAL=2\n"
+        )
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["MULTI", "AFTER", "SINGLE", "FINAL"])
+
+    def test_escaped_quote_inside_multiline_does_not_close_early(self):
+        text = 'MULTI="say \\"hi\\"\nPATH=/x\nend"\nAFTER=1\n'
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["MULTI", "AFTER"])
+
+    def test_duplicate_key_is_emitted_once(self):
+        self.assertEqual(dotenv.read_keys(io.StringIO("A=1\nA=2\n")), ["A"])
+
+    def test_invalid_key_name_is_ignored(self):
+        self.assertEqual(dotenv.read_keys(io.StringIO("A B=1\n1A=2\nOK=3\n")), ["OK"])
+
+    def test_export_tab_is_accepted_by_value_reader(self):
+        self.assertEqual(read("export\tA=exported\n", "A"), "exported")
+
+    def test_unterminated_quote_raises_without_echoing_content(self):
+        text = 'MULTI="secret-value\nPATH=/x\n'
+        with self.assertRaises(dotenv.DotenvError) as raised:
+            dotenv.read_keys(io.StringIO(text))
+        self.assertNotIn("secret-value", str(raised.exception))
+
+
 class MatchingBraceTests(unittest.TestCase):
     """Depth counting decides where an expression ends, so pin its shape."""
 

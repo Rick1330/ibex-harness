@@ -3,7 +3,7 @@
 Compose has specific rules, and a naive "split on the first `=`" reader gets
 them wrong in ways that break the profile:
 
-* an optional ``export `` prefix is ignored;
+* an optional ``export`` prefix followed by any whitespace is ignored;
 * the last assignment for a key wins, because that is the value Compose exports;
 * an unquoted value ends at the first whitespace followed by ``#``;
 * a quoted value is taken between matching quotes, so ``#`` inside it is data;
@@ -27,6 +27,7 @@ already owns the file descriptor.
 from __future__ import annotations
 
 import os
+import re
 import string
 import sys
 from collections.abc import Callable, Mapping
@@ -272,12 +273,60 @@ def _assignment(raw: str):
     line = raw.strip()
     if not line or line.startswith("#"):
         return None
-    if line.startswith("export "):
-        line = line[len("export ") :].lstrip()
+    if line.startswith("export") and len(line) > len("export") and line[len("export")].isspace():
+        line = line[len("export") :].lstrip()
     name, separator, rest = line.partition("=")
     if not separator:
         return None
     return name.strip(), rest
+
+
+KEY_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def read_keys(lines) -> list[str]:
+    """Return the unique assignment names in a Compose-style env stream.
+
+    This is the key-only companion to :func:`read_values`: it never reads or
+    returns a value, so a caller can unset inherited copies of the names by
+    name without exposing a secret. It accepts the same ``KEY=`` grammar
+    (including ``export`` followed by any whitespace) and skips continuation
+    lines inside multiline single- or double-quoted values, so a ``PATH=/x``
+    line embedded in a quoted value is not mistaken for an assignment. An
+    unterminated quoted value raises :class:`DotenvError` rather than guessing
+    where the value ended.
+    """
+    keys: list[str] = []
+    seen: set[str] = set()
+    quote: str | None = None
+    for raw in lines:
+        if quote is not None:
+            index = 0
+            while index < len(raw):
+                char = raw[index]
+                if char == "\\":
+                    index += 2
+                    continue
+                if char == quote:
+                    quote = None
+                    break
+                index += 1
+            continue
+        assignment = _assignment(raw)
+        if assignment is None:
+            continue
+        name, rest = assignment
+        if KEY_PATTERN.fullmatch(name) and name not in seen:
+            seen.add(name)
+            keys.append(name)
+        value = rest.lstrip()
+        if value.startswith(("'", '"')):
+            opening = value[0]
+            if _closing_quote(value, opening) == -1:
+                quote = opening
+    if quote is not None:
+        raise DotenvError("unterminated quoted value in env file")
+    return keys
 
 
 def read_values(lines, environ: Mapping[str, str] | None = None) -> dict[str, str]:
