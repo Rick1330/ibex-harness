@@ -156,6 +156,22 @@ def _module_scope(module: Module) -> Scope:
     return Scope(module=module, fn=None, bindings={})
 
 
+def _direct_base_classes(
+    state: ScanState, module: Module, cls: ast.ClassDef
+) -> list[tuple[ast.ClassDef, Module]]:
+    scope = _module_scope(module)
+    pairs: list[tuple[ast.ClassDef, Module]] = []
+    for base_expr in cls.bases:
+        if isinstance(base_expr, ast.Name) and base_expr.id == "object":
+            continue
+        found = _class_node_and_module(
+            state, callee_symbol(state, scope, base_expr)
+        )
+        if found is not None:
+            pairs.append(found)
+    return pairs
+
+
 def _base_classes(
     state: ScanState,
     module: Module,

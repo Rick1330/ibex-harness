@@ -256,22 +256,36 @@ def _eval_call_args(state: ScanState, scope: Scope, call: ast.Call) -> set[str]:
     return out
 
 
+def _cached_helper_result(
+    state: ScanState, key: str
+) -> set[str]:
+    cost = state.helper_work_cache.get(key, 1)
+    state.expression_work += cost
+    if state.expression_work > _EVAL_WORK_LIMIT:
+        return {_EVAL_LIMIT}
+    return set(state.helper_cache[key])
+
+
 def helper_returns(state: ScanState, symbol_value: Symbol) -> set[str]:
     key = f"{symbol_value.module}:{symbol_value.name}"
     if key in state.helper_cache:
-        return set(state.helper_cache[key])
+        return _cached_helper_result(state, key)
     if key in state.helper_in_progress:
         return {f"helper-cycle:{symbol_value.name}"}
     if state.helper_call_depth >= _HELPER_DEPTH_LIMIT:
         return {_EVAL_LIMIT}
     state.helper_in_progress.add(key)
     state.helper_call_depth += 1
+    start_work = state.expression_work
     try:
         result = _compute_helper_returns(state, symbol_value)
         if result is None:
             result = {f"helper:{symbol_value.name}:missing"}
         if _EVAL_LIMIT not in result:
             state.helper_cache[key] = set(result)
+            state.helper_work_cache[key] = max(
+                1, state.expression_work - start_work
+            )
         return result
     finally:
         state.helper_call_depth -= 1

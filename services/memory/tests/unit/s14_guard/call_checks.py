@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 
 from .ast_utils import (
-    getattr_call_attr,
+    getattr_call_attr_shape,
     is_import_builtins_call,
     positional_param_names,
     unparse,
@@ -37,6 +37,7 @@ from .mutation_builtins import (
     _expr_is_mutation_builtin,
     _is_builtin_mutation_symbol,
     _name_is_mutation_builtin,
+    _name_resolves_builtin,
 )
 from .mutation_checks import (
     _check_delattr_arg,
@@ -380,8 +381,18 @@ def check_attribute_call(state: ScanState, scope: Scope, node: ast.Call) -> None
         check_exception_call(state, scope, node, symbol_value)
 
 
-def _getattr_target(node: ast.Call) -> tuple[ast.AST, str] | None:
-    attr = getattr_call_attr(node)
+def _getattr_target(
+    state: ScanState, scope: Scope, node: ast.AST
+) -> tuple[ast.AST, str] | None:
+    if not isinstance(node, ast.Call):
+        return None
+    if not isinstance(node.func, ast.Name):
+        return None
+    if _name_resolves_builtin(
+        state, scope, node.func.id, set()
+    ) != "getattr":
+        return None
+    attr = getattr_call_attr_shape(node)
     if attr is None:
         return None
     return node.args[0], attr
@@ -430,7 +441,7 @@ def _scanned_getattr_call(
 
 
 def _check_getattr_call(state: ScanState, scope: Scope, node: ast.Call) -> bool:
-    target = _getattr_target(node.func)  # type: ignore[arg-type]
+    target = _getattr_target(state, scope, node.func)
     if target is None:
         return False
     receiver, name = target

@@ -8,6 +8,7 @@ from dataclasses import replace
 
 from .ast_utils import (
     function_params,
+    is_immutable_literal,
     iter_scope_nodes,
     positional_param_names,
 )
@@ -402,18 +403,22 @@ def _uses_argument_expansion(call: ast.Call) -> bool:
     return starred or keyword_expansion
 
 
+def _known_non_receiver_value(expr: ast.AST) -> bool:
+    return isinstance(expr, ast.Constant) or is_immutable_literal(expr)
+
+
 def _mark_unresolved_receiver_arguments(
     state: ScanState,
-    scope: Scope,
     target: _CallTarget,
-    mapping: dict[str, ast.AST],
+    mapping: dict[str, SourceValue],
 ) -> bool:
     receiver_params = _receiver_parameters(state, target)
     results = [
         _mark_parameter_unknown(state, target.fn, param)
-        for param, arg in mapping.items()
+        for param, leaf in mapping.items()
         if param in receiver_params
-        and not _resolve_receivers(state, scope, arg)
+        and not _resolve_receivers(state, leaf.scope, leaf.expr)
+        and not _known_non_receiver_value(leaf.expr)
     ]
     return any(results)
 
@@ -453,8 +458,8 @@ def _record_call_target(
     )
     return _run_for_parameters(
         mapping,
-        lambda param, arg: _record_call_parameter(
-            state, scope, (target, param), arg
+        lambda param, leaf: _record_call_parameter(
+            state, leaf.scope, (target, param), leaf.expr
         ),
     )
 
@@ -470,23 +475,25 @@ def _finalize_call_target(
     )
     changed = _run_for_parameters(
         mapping,
-        lambda param, arg: _finalize_call_parameter(
-            state, scope, (target, param), arg
+        lambda param, leaf: _finalize_call_parameter(
+            state, leaf.scope, (target, param), leaf.expr
         ),
     )
     if _uses_argument_expansion(call):
         receiver_unknown = _mark_unresolved_receiver_arguments(
-            state, scope, target, mapping
+            state, target, mapping
         )
         changed = changed or receiver_unknown
     if complete:
         return changed
+    receiver_params = _receiver_parameters(state, target)
     unbound = _run_for_unbound(
         target.fn,
         target.skip,
         mapping,
-        lambda param: _mark_parameter_unknown(
-            state, target.fn, param
+        lambda param: (
+            param in receiver_params
+            and _mark_parameter_unknown(state, target.fn, param)
         ),
     )
     return changed or unbound
@@ -513,8 +520,8 @@ def _fail_closed_target(
     mapping, _ = _argument_map(target.fn, call, target.skip, scope)
     mapped = _run_for_parameters(
         mapping,
-        lambda param, arg: _mark_unresolved_argument(
-            state, scope, (target, param), arg
+        lambda param, leaf: _mark_unresolved_argument(
+            state, leaf.scope, (target, param), leaf.expr
         ),
     )
     unbound = _run_for_unbound(

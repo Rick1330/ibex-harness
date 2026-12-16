@@ -507,10 +507,8 @@ def is_import_builtins_call(node: ast.AST) -> bool:
     return isinstance(first, ast.Constant) and first.value == "builtins"
 
 
-def getattr_call_attr(node: ast.AST) -> str | None:
+def getattr_call_attr_shape(node: ast.AST) -> str | None:
     if not isinstance(node, ast.Call):
-        return None
-    if not isinstance(node.func, ast.Name) or node.func.id != "getattr":
         return None
     if len(node.args) not in {2, 3} or node.keywords:
         return None
@@ -518,6 +516,14 @@ def getattr_call_attr(node: ast.AST) -> str | None:
     if not isinstance(attr, ast.Constant) or not isinstance(attr.value, str):
         return None
     return attr.value
+
+
+def getattr_call_attr(node: ast.AST) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    if not isinstance(node.func, ast.Name) or node.func.id != "getattr":
+        return None
+    return getattr_call_attr_shape(node)
 
 
 def is_vars_call(node: ast.AST) -> bool:

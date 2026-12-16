@@ -160,14 +160,16 @@ def _call_getter_is_container(
     if name not in {"vars", "getattr"}:
         return False
     callee = callee_symbol(state, scope, call.func)
-    if callee is not None and callee.kind == "function":
+    if callee is None:
+        return True
+    if callee.kind == "function":
         return _callable_returns_match(
             _AliasContext(state, scope),
             call,
             seen,
             _expr_is_risky_alias,
         )
-    return True
+    return False
 
 
 def _call_get_method_is_sensitive(
