@@ -51,7 +51,7 @@ services:
       - ${IBEX_ALERT_TEST_RULES_DIR:?alert-delivery-test.sh must set IBEX_ALERT_TEST_RULES_DIR}:/etc/prometheus/rules:ro
 
   alert-receiver:
-    image: docker.io/library/python@sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0
+    image: docker.io/library/python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
     container_name: ibex-alerting-test-alert-receiver
     command: ["python3", "/opt/receiver/receiver.py"]
     environment:
