@@ -180,18 +180,6 @@ def _class_scope_nodes(group: list[ast.stmt] | tuple[ast.AST, ...]):
         yield from _class_scope_nodes(tuple(ast.iter_child_nodes(node)))
 
 
-def _abnormal_initializer_function(
-    node: ast.AST, direct_inits: list[ast.AST]
-) -> bool:
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    if node.name == "__new__":
-        return True
-    if node.name != "__init__":
-        return False
-    return all(node is not item for item in direct_inits)
-
-
 def _is_initializer_name(node: ast.AST) -> bool:
     return isinstance(node, ast.Name) and node.id in {"__init__", "__new__"}
 
@@ -206,26 +194,32 @@ def _target_mentions_initializer(target: ast.AST) -> bool:
     return False
 
 
-def _initializer_assignment(node: ast.AST) -> bool:
-    if isinstance(node, ast.Assign):
-        return any(
-            _target_mentions_initializer(target) for target in node.targets
-        )
-    if isinstance(node, ast.AnnAssign):
-        return _target_mentions_initializer(node.target)
-    return False
+def _is_initializer_delete(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Delete):
+        return False
+    return any(
+        _target_mentions_initializer(target) for target in node.targets
+    )
 
 
-def _initializer_is_nonstandard(cls: ast.ClassDef) -> bool:
+def _initializer_bindings_nonstandard(cls: ast.ClassDef) -> bool:
     direct_inits = _own_inits(cls)
     if len(direct_inits) > 1:
         return True
-    for node in _class_scope_nodes(cls.body):
-        if _abnormal_initializer_function(node, list(direct_inits)):
-            return True
-        if _initializer_assignment(node):
-            return True
-    return False
+    bindings = bindings_map(cls)
+    expected = 1 if direct_inits else 0
+    if len(bindings.get("__init__", [])) != expected:
+        return True
+    return bool(bindings.get("__new__"))
+
+
+def _initializer_is_nonstandard(cls: ast.ClassDef) -> bool:
+    if _initializer_bindings_nonstandard(cls):
+        return True
+    return any(
+        _is_initializer_delete(node)
+        for node in _class_scope_nodes(cls.body)
+    )
 
 
 def _super_is_unshadowed(
@@ -614,6 +608,8 @@ def _verified_init_call(
     if _initializer_is_nonstandard(cls):
         return False
     if not class_is_exception(state, module.relative, cls.name, set()):
+        return False
+    if class_contract(state, module.relative, cls.name, set()) is None:
         return False
     calls = _class_base_init_calls(cls, fn, module)  # type: ignore[arg-type]
     if calls is None:

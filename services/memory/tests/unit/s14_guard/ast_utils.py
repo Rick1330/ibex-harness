@@ -79,10 +79,57 @@ def iter_scope_nodes(node: ast.AST) -> Iterator[ast.AST]:
         yield from iter_scope_nodes(child)
 
 
+def _definition_header_roots(boundary: ast.AST) -> list[ast.AST]:
+    if isinstance(boundary, ast.Lambda):
+        return [boundary.args]
+    if isinstance(boundary, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        roots: list[ast.AST] = [boundary.args]
+        roots.extend(boundary.decorator_list)
+        if boundary.returns is not None:
+            roots.append(boundary.returns)
+        roots.extend(getattr(boundary, "type_params", ()))
+        return roots
+    if isinstance(boundary, ast.ClassDef):
+        roots = [*boundary.bases, *boundary.decorator_list]
+        roots.extend(keyword.value for keyword in boundary.keywords)
+        roots.extend(getattr(boundary, "type_params", ()))
+        return roots
+    return []
+
+
+def _iter_header_tree(node: ast.AST) -> Iterator[ast.AST]:
+    if isinstance(node, UNSAFE_NODE_TYPES):
+        for root in _definition_header_roots(node):
+            yield from _iter_header_tree(root)
+        return
+    yield node
+    for child in ast.iter_child_nodes(node):
+        yield from _iter_header_tree(child)
+
+
+def _iter_binding_children(node: ast.AST) -> Iterator[ast.AST]:
+    if isinstance(
+        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    ):
+        yield from node.body
+        return
+    yield from ast.iter_child_nodes(node)
+
+
+def iter_binding_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """Yield scope nodes plus nested definition headers, excluding bodies."""
+    for child in _iter_binding_children(node):
+        if isinstance(child, UNSAFE_NODE_TYPES):
+            for root in _definition_header_roots(child):
+                yield from _iter_header_tree(root)
+            continue
+        yield child
+        yield from iter_binding_nodes(child)
+
+
 def function_params(fn: ast.AST) -> list[str]:
     args = fn.args  # type: ignore[attr-defined]
     names = [a.arg for a in args.posonlyargs + args.args + args.kwonlyargs]
-    names = [name for name in names if name != "self"]
     if args.vararg is not None:
         names.append(args.vararg.arg)
     if args.kwarg is not None:
@@ -143,18 +190,31 @@ def _add_binding(
     bindings[name].append((rhs, kind))
 
 
-def _record_unpack_target(
-    bindings: dict[str, list[Binding]], target: ast.AST
+def target_bound_names(target: ast.AST) -> set[str]:
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, ast.Starred):
+        return target_bound_names(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: set[str] = set()
+        for element in target.elts:
+            names |= target_bound_names(element)
+        return names
+    return set()
+
+
+def _record_unpack_ref_target(
+    bindings: dict[str, list[Binding]], target: ast.AST, value: ast.AST
 ) -> None:
     if isinstance(target, ast.Name):
-        _add_binding(bindings, target.id, None, "unpack")
+        _add_binding(bindings, target.id, value, "unpack_ref")
         return
     if isinstance(target, ast.Starred):
-        _record_unpack_target(bindings, target.value)
+        _record_unpack_ref_target(bindings, target.value, value)
         return
     if isinstance(target, (ast.Tuple, ast.List)):
         for element in target.elts:
-            _record_unpack_target(bindings, element)
+            _record_unpack_ref_target(bindings, element, value)
 
 
 def has_starred_element(node: ast.AST) -> bool:
@@ -163,9 +223,7 @@ def has_starred_element(node: ast.AST) -> bool:
     return any(isinstance(element, ast.Starred) for element in node.elts)
 
 
-def _can_pair_unpack(
-    target: ast.AST, value: ast.AST
-) -> bool:
+def _can_pair_unpack(target: ast.AST, value: ast.AST) -> bool:
     if not isinstance(target, (ast.Tuple, ast.List)):
         return False
     if not isinstance(value, (ast.Tuple, ast.List)):
@@ -175,13 +233,68 @@ def _can_pair_unpack(
     return len(target.elts) == len(value.elts)
 
 
+def _starred_target_index(node: ast.Tuple | ast.List) -> int | None:
+    indexes = [
+        index
+        for index, element in enumerate(node.elts)
+        if isinstance(element, ast.Starred)
+    ]
+    if len(indexes) != 1:
+        return None
+    return indexes[0]
+
+
+def _record_unpack_fallback(
+    bindings: dict[str, list[Binding]],
+    target: ast.AST,
+    value: ast.AST,
+) -> None:
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        _record_unpack_ref_target(bindings, target, value)
+        return
+    if not isinstance(value, (ast.Tuple, ast.List)):
+        _record_unpack_ref_target(bindings, target, value)
+        return
+    if has_starred_element(value):
+        _record_unpack_ref_target(bindings, target, value)
+        return
+    star_index = _starred_target_index(target)
+    if star_index is None:
+        _record_unpack_ref_target(bindings, target, value)
+        return
+    target_count = len(target.elts)
+    value_count = len(value.elts)
+    trailing_count = target_count - star_index - 1
+    if value_count < target_count - 1:
+        _record_unpack_ref_target(bindings, target, value)
+        return
+    for index in range(star_index):
+        _record_unpack_pair(
+            bindings, target.elts[index], value.elts[index]
+        )
+    slice_end = value_count - trailing_count
+    synthetic = ast.List(
+        elts=list(value.elts[star_index:slice_end]),
+        ctx=ast.Load(),
+    )
+    _record_unpack_ref_target(
+        bindings, target.elts[star_index], synthetic
+    )
+    for offset in range(1, trailing_count + 1):
+        _record_unpack_pair(
+            bindings,
+            target.elts[target_count - offset],
+            value.elts[value_count - offset],
+        )
+
+
 def _record_unpack_pair(
     bindings: dict[str, list[Binding]],
     target: ast.AST,
     value: ast.AST,
 ) -> None:
     if isinstance(target, ast.Starred):
-        _record_unpack_target(bindings, target)
+        _record_unpack_ref_target(bindings, target, value)
         return
     if isinstance(target, ast.Name):
         _add_binding(bindings, target.id, value, "unpack_assign")
@@ -193,7 +306,7 @@ def _record_unpack_pair(
             ):
                 _record_unpack_pair(bindings, item_target, item_value)
             return
-        _record_unpack_target(bindings, target)
+        _record_unpack_fallback(bindings, target, value)
 
 
 def _record_assign_target(
@@ -206,7 +319,7 @@ def _record_assign_target(
         if _can_pair_unpack(target, value):
             _record_unpack_pair(bindings, target, value)
             return
-        _record_unpack_target(bindings, target)
+        _record_unpack_fallback(bindings, target, value)
 
 
 def _record_assign(bindings: dict[str, list[Binding]], node: ast.Assign) -> None:
@@ -215,6 +328,8 @@ def _record_assign(bindings: dict[str, list[Binding]], node: ast.Assign) -> None
 
 
 def _record_ann_assign(bindings: dict[str, list[Binding]], node: ast.AnnAssign) -> None:
+    if node.value is None:
+        return
     if isinstance(node.target, ast.Name):
         _add_binding(bindings, node.target.id, node.value, "ann")
 
@@ -237,7 +352,8 @@ def _record_target_names(
 
 
 def _record_loop(bindings: dict[str, list[Binding]], node: ast.AST) -> None:
-    _record_target_names(bindings, node.target, "loop")  # type: ignore[attr-defined]
+    for name in target_bound_names(node.target):  # type: ignore[attr-defined]
+        _add_binding(bindings, name, node.iter, "loop")  # type: ignore[attr-defined]
 
 
 def _record_with(bindings: dict[str, list[Binding]], node: ast.AST) -> None:
@@ -273,12 +389,6 @@ def _record_decl(bindings: dict[str, list[Binding]], node: ast.AST) -> None:
         _add_binding(bindings, name, None, kind)
 
 
-def _record_comprehension(
-    bindings: dict[str, list[Binding]], node: ast.comprehension
-) -> None:
-    _record_target_names(bindings, node.target, "comprehension")
-
-
 def _record_local_import(
     bindings: dict[str, list[Binding]], node: ast.Import
 ) -> None:
@@ -289,6 +399,14 @@ def _record_local_import(
             local = alias.name.split(".")[0]
             full = local
         _add_binding(bindings, local, None, f"local_module:{full}")
+
+
+def _record_type_alias(
+    bindings: dict[str, list[Binding]], node: ast.AST
+) -> None:
+    name = node.name  # type: ignore[attr-defined]
+    if isinstance(name, ast.Name):
+        _add_binding(bindings, name.id, None, "type_alias")
 
 
 def _record_local_import_from(
@@ -318,10 +436,11 @@ BINDING_HANDLERS = {
     ast.MatchMapping: _record_match_mapping,
     ast.Global: _record_decl,
     ast.Nonlocal: _record_decl,
-    ast.comprehension: _record_comprehension,
     ast.Import: _record_local_import,
     ast.ImportFrom: _record_local_import_from,
 }
+if hasattr(ast, "TypeAlias"):
+    BINDING_HANDLERS[ast.TypeAlias] = _record_type_alias
 
 
 def _record_scope_node(
@@ -346,7 +465,7 @@ def _record_nested_definitions(
 
 def bindings_map(fn: ast.AST) -> dict[str, list[Binding]]:
     bindings: dict[str, list[Binding]] = defaultdict(list)
-    for node in iter_scope_nodes(fn):
+    for node in iter_binding_nodes(fn):
         _record_scope_node(bindings, node)
     _record_nested_definitions(bindings, fn)
     return bindings

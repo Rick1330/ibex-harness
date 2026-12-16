@@ -6,7 +6,7 @@ import ast
 
 from .ast_utils import import_module_name, unparse
 from .models import Module, ScanState, Scope, Site, Symbol
-from .mutation_checks import _expr_is_mutation_builtin
+from .mutation_builtins import _expr_is_mutation_builtin
 from .partials import is_partial_call_expression
 from .resolver import (
     callee_symbol,
@@ -508,6 +508,14 @@ def _patch_targets(node: ast.AST) -> list[ast.AST]:
         return list(node.targets)
     if isinstance(node, (ast.AugAssign, ast.AnnAssign)):
         return [node.target]
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return [node.target]
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [
+            item.optional_vars
+            for item in node.items
+            if item.optional_vars is not None
+        ]
     return []
 
 

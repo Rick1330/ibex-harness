@@ -14,7 +14,19 @@ from .mutation_checks import (
     check_mutation_with,
 )
 from .raise_checks import check_raise
-from .scopes import Bindings, Frame, merge_frames, parents_map, visible_frames
+from .scopes import (
+    Bindings,
+    Frame,
+    ScopeBuildOptions,
+    build_scope,
+    parents_map,
+    scope_cache_key,
+    visible_frames,
+)
+from .value_sources import (
+    fail_closed_call_parameters,
+    record_call_receiver_parameters,
+)
 
 
 def _report_contracts(state: ScanState, module: Module) -> None:
@@ -38,14 +50,17 @@ def _scope_for(
     module: Module,
     node: ast.AST,
     parents: dict[ast.AST, ast.AST],
-    cache: dict[ast.AST, Bindings],
+    cache: dict[object, Bindings],
 ) -> Scope:
     frames = visible_frames(module, node, parents, cache)
     fn = _scope_owner(frames)
-    bindings = merge_frames(
-        frames[:-1], include_parameters=True, parameter_owner=fn
+    options = ScopeBuildOptions(
+        fn=fn,
+        include_parameters=True,
+        parameter_owner=fn,
+        cache=cache,
     )
-    return Scope(module=module, fn=fn, bindings=bindings)
+    return build_scope(module, frames[:-1], options)
 
 
 def _check_node(state: ScanState, scope: Scope, node: ast.AST) -> None:
@@ -63,12 +78,83 @@ def _check_node(state: ScanState, scope: Scope, node: ast.AST) -> None:
         check_mutation_comprehension(state, scope, node)
 
 
+class _ScopeCache:
+    def __init__(self) -> None:
+        self.frames: dict[object, Bindings] = {}
+        self.scopes: dict[object, Scope] = {}
+
+
+def _cached_scope(
+    module: Module,
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    store: _ScopeCache,
+) -> Scope:
+    key = scope_cache_key(module, node, parents)
+    scope = store.scopes.get(key)
+    if scope is None:
+        scope = _scope_for(module, node, parents, store.frames)
+        store.scopes[key] = scope
+    return scope
+
+
+_RECEIVER_PROPAGATION_PASSES = 32
+
+
+def _call_sites(
+    state: ScanState,
+) -> tuple[
+    list[tuple[Scope, ast.Call]],
+    dict[str, tuple[dict[ast.AST, ast.AST], _ScopeCache]],
+]:
+    sites: list[tuple[Scope, ast.Call]] = []
+    prepared: dict[
+        str, tuple[dict[ast.AST, ast.AST], _ScopeCache]
+    ] = {}
+    for module in state.by_relative.values():
+        parents = parents_map(module.tree)
+        store = _ScopeCache()
+        prepared[module.relative] = (parents, store)
+        for node in ast.walk(module.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            scope = _cached_scope(module, node, parents, store)
+            sites.append((scope, node))
+    return sites, prepared
+
+
+def _propagate_pass(
+    state: ScanState, sites: list[tuple[Scope, ast.Call]]
+) -> bool:
+    results = [
+        record_call_receiver_parameters(state, scope, call)
+        for scope, call in sites
+    ]
+    return any(results)
+
+
+def _propagate_call_receivers(
+    state: ScanState, sites: list[tuple[Scope, ast.Call]]
+) -> None:
+    limit = max(
+        _RECEIVER_PROPAGATION_PASSES,
+        len(sites) * 2 + _RECEIVER_PROPAGATION_PASSES,
+    )
+    for _ in range(limit):
+        if not _propagate_pass(state, sites):
+            return
+    for scope, call in sites:
+        fail_closed_call_parameters(state, scope, call)
+
+
 def run_checks(state: ScanState) -> None:
     for module in state.by_relative.values():
         _report_contracts(state, module)
-        parents = parents_map(module.tree)
-        cache: dict[ast.AST, Bindings] = {}
+    sites, prepared = _call_sites(state)
+    _propagate_call_receivers(state, sites)
+    for module in state.by_relative.values():
+        parents, store = prepared[module.relative]
         for node in ast.walk(module.tree):
-            scope = _scope_for(module, node, parents, cache)
+            scope = _cached_scope(module, node, parents, store)
             _check_node(state, scope, node)
 

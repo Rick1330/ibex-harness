@@ -182,6 +182,12 @@ class Scope:
     fn: ast.AST | None
     bindings: dict[str, list[Binding]]
     depth: int = 0
+    origins: dict[str, Scope] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    entry_origins: dict[int, Scope] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -236,13 +242,25 @@ class ScanState:
     modules: dict[str, Module] = field(default_factory=dict)
     by_relative: dict[str, Module] = field(default_factory=dict)
     export_cache: dict[tuple[str, str], Symbol | None] = field(default_factory=dict)
+    export_active: set[tuple[str, str]] = field(default_factory=set)
     contract_cache: dict[tuple[str, str], ExceptionContract | None] = field(
         default_factory=dict
     )
     helper_cache: dict[str, set[str]] = field(default_factory=dict)
     helper_in_progress: set[str] = field(default_factory=set)
+    expression_work: int = 0
+    helper_call_depth: int = 0
     exception_return_cache: dict[str, bool] = field(default_factory=dict)
     nonlocal_mutated: set[str] = field(default_factory=set)
+    attribute_field_cache: dict[tuple[int, str], object] = field(
+        default_factory=dict
+    )
+    enclosing_class_cache: dict[object, object] = field(
+        default_factory=dict
+    )
+    call_receiver_cache: dict[object, object] = field(
+        default_factory=dict
+    )
     violations: list[Violation] = field(default_factory=list)
     sites: int = 0
 
