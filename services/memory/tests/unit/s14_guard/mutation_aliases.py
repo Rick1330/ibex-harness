@@ -3,14 +3,9 @@
 from __future__ import annotations
 
 import ast
-import builtins
 from dataclasses import dataclass
 
-from .ast_utils import (
-    function_params,
-    getattr_call_attr,
-    is_vars_call,
-)
+from .ast_utils import function_params
 from .models import (
     CONTAINER_ATTRS,
     MUTATING_METHODS,
@@ -19,13 +14,24 @@ from .models import (
 )
 from .mutation_bindings import (
     _ALIAS_DEPTH_LIMIT,
+    _ALIAS_WORK_LIMIT,
     _VALUE_BINDING_KINDS,
+    _as_lookup_seen,
+    _binding_key,
     _entry_scope,
+    _LookupSeen,
     _name_expression_matches,
 )
 from .mutation_builtins import _name_resolves_builtin
+from .mutation_containers import (
+    _COMPREHENSION_TYPES,
+    _CONTAINER_WRAPPER_NAMES,
+    _builtin_callable_available,
+    _container_children,
+    _container_children_with_scopes,
+    _wrapper_call_matches,
+)
 from .resolver import (
-    builtin_available,
     callee_symbol,
 )
 from .value_sources import (
@@ -33,24 +39,6 @@ from .value_sources import (
     parameter_receiver_is_unknown,
     resolve_attribute,
     resolve_callable_returns,
-)
-
-_CONTAINER_WRAPPER_NAMES = {
-    "iter",
-    "list",
-    "tuple",
-    "set",
-    "frozenset",
-    "reversed",
-    "enumerate",
-    "zip",
-    "sorted",
-}
-_COMPREHENSION_TYPES = (
-    ast.ListComp,
-    ast.SetComp,
-    ast.DictComp,
-    ast.GeneratorExp,
 )
 
 
@@ -86,7 +74,7 @@ def _attr_is_sensitive_alias(
     key = f"attr:{id(expr)}"
     if key in seen or len(seen) >= _ALIAS_DEPTH_LIMIT:
         return False
-    local_seen = set(seen)
+    local_seen = _as_lookup_seen(seen).fork()
     local_seen.add(key)
     resolution = resolve_attribute(state, scope, expr)
     return any(
@@ -95,34 +83,6 @@ def _attr_is_sensitive_alias(
         )
         for item in resolution.values
     )
-
-
-def _builtin_callable_available(scope: Scope, name: str) -> bool:
-    return builtin_available(scope, name) and hasattr(builtins, name)
-
-
-def _wrapper_call_available(
-    state: ScanState, scope: Scope, expr: ast.Call
-) -> bool:
-    del state
-    func = expr.func
-    if not isinstance(func, ast.Name):
-        return False
-    if func.id not in _CONTAINER_WRAPPER_NAMES:
-        return False
-    return _builtin_callable_available(scope, func.id)
-
-
-def _wrapper_call_matches(
-    state: ScanState,
-    scope: Scope,
-    expr: ast.Call,
-    predicate,
-) -> bool | None:
-    if not _wrapper_call_available(state, scope, expr):
-        return None
-    children = [*expr.args, *(kw.value for kw in expr.keywords)]
-    return any(predicate(child) for child in children)
 
 
 def _wrapper_call_is_sensitive(
@@ -146,7 +106,7 @@ def _returns_match(
     pending = {item.key for item in returns if item.key not in seen}
     if not pending or len(seen) >= _ALIAS_DEPTH_LIMIT:
         return False
-    next_seen = seen | pending
+    next_seen = _as_lookup_seen(seen).fork(pending)
     return any(
         checker(
             context.state, item.value.scope, item.value.expr, next_seen
@@ -170,11 +130,44 @@ def _callable_returns_match(
     return _returns_match(context, returns, seen, checker)
 
 
-def _call_container_is_sensitive(expr: ast.Call) -> bool:
-    if is_vars_call(expr):
-        return True
-    attr = getattr_call_attr(expr)
+def _getter_call_attr(call: ast.Call) -> str | None:
+    if len(call.args) not in {2, 3} or call.keywords:
+        return None
+    attr = call.args[1]
+    if not isinstance(attr, ast.Constant) or not isinstance(
+        attr.value, str
+    ):
+        return None
+    return attr.value
+
+
+def _builtin_getter_container(call: ast.Call, builtin: str) -> bool:
+    if builtin == "vars":
+        return len(call.args) == 1 and not call.keywords
+    attr = _getter_call_attr(call)
     return attr is not None and attr in CONTAINER_ATTRS
+
+
+def _call_getter_is_container(
+    state: ScanState, scope: Scope, call: ast.Call, seen: set[str]
+) -> bool:
+    if not isinstance(call.func, ast.Name):
+        return False
+    name = call.func.id
+    builtin = _name_resolves_builtin(state, scope, name, seen)
+    if builtin in {"vars", "getattr"}:
+        return _builtin_getter_container(call, builtin)
+    if name not in {"vars", "getattr"}:
+        return False
+    callee = callee_symbol(state, scope, call.func)
+    if callee is not None and callee.kind == "function":
+        return _callable_returns_match(
+            _AliasContext(state, scope),
+            call,
+            seen,
+            _expr_is_risky_alias,
+        )
+    return True
 
 
 def _call_get_method_is_sensitive(
@@ -190,7 +183,7 @@ def _call_get_method_is_sensitive(
 def _call_is_sensitive_alias(
     state: ScanState, scope: Scope, expr: ast.Call, seen: set[str]
 ) -> bool:
-    if _call_container_is_sensitive(expr):
+    if _call_getter_is_container(state, scope, expr, seen):
         return True
     if isinstance(expr.func, ast.Lambda):
         return _expr_is_sensitive_alias(
@@ -224,17 +217,6 @@ def _subscript_is_sensitive_alias(
     return _expr_is_sensitive_alias(state, scope, expr.value, seen)
 
 
-def _comprehension_children(expr: ast.AST) -> list[ast.AST]:
-    if isinstance(expr, ast.DictComp):
-        children = [expr.key, expr.value]
-    else:
-        children = [expr.elt]  # type: ignore[attr-defined]
-    for generator in expr.generators:  # type: ignore[attr-defined]
-        children.append(generator.iter)
-        children.extend(generator.ifs)
-    return children
-
-
 def _literal_container_is_sensitive(
     state: ScanState, scope: Scope, expr: ast.AST, seen: set[str]
 ) -> bool:
@@ -244,8 +226,10 @@ def _literal_container_is_sensitive(
     ):
         return False
     return any(
-        _expr_is_sensitive_alias(state, scope, child, seen)
-        for child in _container_children(expr)
+        _expr_is_sensitive_alias(state, child_scope, child, seen)
+        for child, child_scope in _container_children_with_scopes(
+            expr, scope
+        )
     )
 
 
@@ -293,8 +277,12 @@ def _container_unknown_alias_source(
     state: ScanState, scope: Scope, expr: ast.AST, seen: set[str]
 ) -> bool:
     return any(
-        _expr_is_unknown_alias_source(state, scope, child, seen)
-        for child in _container_children(expr)
+        _expr_is_unknown_alias_source(
+            state, child_scope, child, seen
+        )
+        for child, child_scope in _container_children_with_scopes(
+            expr, scope
+        )
     )
 
 
@@ -384,7 +372,7 @@ def _attr_is_unknown_alias_source(
     key = f"attr:{id(expr)}"
     if key in seen or len(seen) >= _ALIAS_DEPTH_LIMIT:
         return False
-    local_seen = set(seen)
+    local_seen = _as_lookup_seen(seen).fork()
     local_seen.add(key)
     resolution = resolve_attribute(state, scope, expr)
     if resolution.status == "values":
@@ -484,16 +472,25 @@ def _name_entries_match(
     seen: set[str] | None,
     entry_checker,
 ) -> bool:
-    if seen is None:
-        seen = set()
-    if name in seen or len(seen) >= _ALIAS_DEPTH_LIMIT:
+    state = _as_lookup_seen(seen)
+    key = _binding_key(scope, name)
+    if key in state or key in state.visited:
         return False
-    seen.add(name)
-    for entry in scope.bindings.get(name, []):
-        entry_scope = _entry_scope(scope, entry)
-        if entry_checker(entry_scope, entry, seen):
-            return True
-    return False
+    if len(state) >= _ALIAS_DEPTH_LIMIT:
+        return False
+    state.work[0] += 1
+    if state.work[0] > _ALIAS_WORK_LIMIT:
+        return False
+    state.add(key)
+    try:
+        for entry in scope.bindings.get(name, []):
+            entry_scope = _entry_scope(scope, entry)
+            if entry_checker(entry_scope, entry, state):
+                return True
+        return False
+    finally:
+        state.discard(key)
+        state.visited.add(key)
 
 
 def _name_is_unknown_alias(
@@ -523,14 +520,6 @@ def _children_are_tainted(
     )
 
 
-def _container_children(expr: ast.AST) -> list[ast.AST]:
-    if isinstance(expr, ast.Dict):
-        return [value for value in expr.values if value is not None]
-    if isinstance(expr, _COMPREHENSION_TYPES):
-        return _comprehension_children(expr)
-    return list(expr.elts)  # type: ignore[attr-defined]
-
-
 def _expr_is_tainted_unknown_alias(
     state: ScanState, scope: Scope, expr: ast.AST, seen: set[str]
 ) -> bool:
@@ -545,9 +534,16 @@ def _expr_is_tainted_unknown_alias(
         return _expr_is_tainted_unknown_alias(
             state, scope, expr.value, seen
         )
-    if isinstance(
-        expr, (ast.Dict, ast.Tuple, ast.List, ast.Set, *_COMPREHENSION_TYPES)
-    ):
+    if isinstance(expr, _COMPREHENSION_TYPES):
+        return any(
+            _expr_is_tainted_unknown_alias(
+                state, child_scope, child, seen
+            )
+            for child, child_scope in _container_children_with_scopes(
+                expr, scope
+            )
+        )
+    if isinstance(expr, (ast.Dict, ast.Tuple, ast.List, ast.Set)):
         return _children_are_tainted(
             state, scope, _container_children(expr), seen
         )
@@ -587,26 +583,44 @@ def _name_is_tainted_unknown_alias(
     )
 
 
+def _fresh_lookup_seen(
+    seen: set[str] | None,
+) -> set[str]:
+    if isinstance(seen, _LookupSeen):
+        return _LookupSeen(seen)
+    return set(seen or ())
+
+
 def _name_is_risky_alias(
     state: ScanState, scope: Scope, name: str, seen: set[str] | None = None
 ) -> bool:
-    base = set(seen or ())
-    if _name_is_sensitive_alias(state, scope, name, set(base)):
+    if _name_is_sensitive_alias(
+        state, scope, name, _fresh_lookup_seen(seen)
+    ):
         return True
-    if _name_is_unknown_alias(state, scope, name, set(base)):
+    if _name_is_unknown_alias(
+        state, scope, name, _fresh_lookup_seen(seen)
+    ):
         return True
-    return _name_is_tainted_unknown_alias(state, scope, name, set(base))
+    return _name_is_tainted_unknown_alias(
+        state, scope, name, _fresh_lookup_seen(seen)
+    )
 
 
 def _expr_is_risky_alias(
     state: ScanState, scope: Scope, expr: ast.AST, seen: set[str]
 ) -> bool:
-    base = set(seen)
-    if _expr_is_sensitive_alias(state, scope, expr, set(base)):
+    if _expr_is_sensitive_alias(
+        state, scope, expr, _fresh_lookup_seen(seen)
+    ):
         return True
-    if _expr_is_unknown_alias_source(state, scope, expr, set(base)):
+    if _expr_is_unknown_alias_source(
+        state, scope, expr, _fresh_lookup_seen(seen)
+    ):
         return True
-    return _expr_is_tainted_unknown_alias(state, scope, expr, set(base))
+    return _expr_is_tainted_unknown_alias(
+        state, scope, expr, _fresh_lookup_seen(seen)
+    )
 
 
 def _attr_is_mutation_method(
@@ -641,46 +655,21 @@ def _name_is_mutation_method_alias(
     )
 
 
-def _call_getattr_attr_is_sensitive(call: ast.Call) -> bool:
-    if len(call.args) != 2 or call.keywords:
-        return False
-    attr = call.args[1]
-    if not isinstance(attr, ast.Constant) or not isinstance(attr.value, str):
-        return False
-    return attr.value in CONTAINER_ATTRS
-
-
-def _call_name_receiver_is_container(
-    state: ScanState, scope: Scope, call: ast.Call, seen: set[str]
-) -> bool:
-    if not isinstance(call.func, ast.Name):
-        return False
-    builtin = _name_resolves_builtin(state, scope, call.func.id, seen)
-    if builtin == "vars":
-        return True
-    if builtin == "getattr":
-        return _call_getattr_attr_is_sensitive(call)
-    return False
-
-
 def _call_receiver_is_container(
     state: ScanState, scope: Scope, call: ast.Call, seen: set[str]
 ) -> bool:
-    attr = getattr_call_attr(call)
-    if attr is not None and attr in CONTAINER_ATTRS:
+    if _call_getter_is_container(state, scope, call, seen):
         return True
     if isinstance(call.func, ast.Attribute):
         return _receiver_is_exception_container(
             state, scope, call.func.value, seen
         )
-    return _call_name_receiver_is_container(state, scope, call, seen)
+    return False
 
 
 def _subscript_receiver_is_container(
     state: ScanState, scope: Scope, subscript: ast.Subscript, seen: set[str]
 ) -> bool:
-    if is_vars_call(subscript.value):
-        return True
     return _receiver_is_exception_container(
         state, scope, subscript.value, seen
     )
@@ -692,8 +681,6 @@ def _receiver_is_exception_container(
     receiver: ast.AST,
     seen: set[str],
 ) -> bool:
-    if is_vars_call(receiver):
-        return True
     if isinstance(receiver, ast.Call):
         return _call_receiver_is_container(state, scope, receiver, seen)
     if isinstance(receiver, ast.Subscript):

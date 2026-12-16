@@ -248,21 +248,25 @@ def _resolve_export_status(
 ) -> tuple[Symbol | None, bool]:
     if depth > 12:
         return None, False
-    cache_key = (module.name + "|" + module.relative, name)
+    identity = (module.name + "|" + module.relative, name)
+    cache_key = (
+        module.name + "|" + module.relative + "|" + name,
+        12 - depth,
+    )
     if cache_key in state.export_cache:
         return state.export_cache[cache_key], True
     if name in module.ambiguous:
         state.export_cache[cache_key] = None
         return None, True
-    if cache_key in state.export_active:
+    if identity in state.export_active:
         return None, False
-    state.export_active.add(cache_key)
+    state.export_active.add(identity)
     try:
         result, complete = _resolve_export_candidates(
             state, module, name, depth
         )
     finally:
-        state.export_active.discard(cache_key)
+        state.export_active.discard(identity)
     if complete:
         state.export_cache[cache_key] = result
     return result, complete

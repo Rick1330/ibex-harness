@@ -356,6 +356,8 @@ def _safe_join_call(
     func: ast.Attribute,
 ) -> set[str]:
     receiver_result = evaluate(state, _descend(scope), func.value)
+    if _EVAL_LIMIT in receiver_result:
+        return set(receiver_result)
     if receiver_result:
         return {f"attr:{unparse(func)}"}
     return _eval_call_args(state, scope, call)
@@ -388,12 +390,18 @@ EVAL_HANDLERS = {
 
 
 def evaluate(state: ScanState, scope: Scope, expr: ast.AST) -> set[str]:
-    state.expression_work += 1
-    if state.expression_work > _EVAL_WORK_LIMIT:
-        return {_EVAL_LIMIT}
-    if scope.depth > MAX_DEPTH:
-        return {"<depth>"}
-    handler = EVAL_HANDLERS.get(type(expr))
-    if handler is None:
-        return {f"node:{type(expr).__name__}"}
-    return handler(state, scope, expr)
+    if state.expression_nesting == 0:
+        state.expression_work = 0
+    state.expression_nesting += 1
+    try:
+        state.expression_work += 1
+        if state.expression_work > _EVAL_WORK_LIMIT:
+            return {_EVAL_LIMIT}
+        if scope.depth > MAX_DEPTH:
+            return {"<depth>"}
+        handler = EVAL_HANDLERS.get(type(expr))
+        if handler is None:
+            return {f"node:{type(expr).__name__}"}
+        return handler(state, scope, expr)
+    finally:
+        state.expression_nesting -= 1

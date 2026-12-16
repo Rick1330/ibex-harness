@@ -341,12 +341,26 @@ def _record_call_parameter(
 ) -> bool:
     target, param = target_param
     if _argument_is_unknown_parameter(state, scope, arg):
-        return _mark_parameter_unknown(state, target.fn, param)
+        return False
     receivers = _resolve_receivers(state, scope, arg)
     if not receivers:
         return False
     return _add_parameter_receivers(
         state, (id(target.fn), param), receivers, scope
+    )
+
+
+def _finalize_call_parameter(
+    state: ScanState,
+    scope: Scope,
+    target_param: tuple[_CallTarget, str],
+    arg: ast.AST,
+) -> bool:
+    target, param = target_param
+    if _argument_is_unknown_parameter(state, scope, arg):
+        return _mark_parameter_unknown(state, target.fn, param)
+    return _record_call_parameter(
+        state, scope, target_param, arg
     )
 
 
@@ -434,12 +448,29 @@ def _record_call_target(
     call: ast.Call,
     target: _CallTarget,
 ) -> bool:
+    mapping, _ = _argument_map(
+        target.fn, call, target.skip, scope
+    )
+    return _run_for_parameters(
+        mapping,
+        lambda param, arg: _record_call_parameter(
+            state, scope, (target, param), arg
+        ),
+    )
+
+
+def _finalize_call_target(
+    state: ScanState,
+    scope: Scope,
+    call: ast.Call,
+    target: _CallTarget,
+) -> bool:
     mapping, complete = _argument_map(
         target.fn, call, target.skip, scope
     )
     changed = _run_for_parameters(
         mapping,
-        lambda param, arg: _record_call_parameter(
+        lambda param, arg: _finalize_call_parameter(
             state, scope, (target, param), arg
         ),
     )
@@ -508,7 +539,10 @@ def fail_closed_call_parameters(
 
 
 def record_call_receiver_parameters(
-    state: ScanState, scope: Scope, call: ast.Call
+    state: ScanState,
+    scope: Scope,
+    call: ast.Call,
+    finalize: bool = False,
 ) -> bool:
     """Record receiver types passed to local callable parameters."""
     changed = False
@@ -519,7 +553,10 @@ def record_call_receiver_parameters(
         changed = True
     if not call.args and not call.keywords:
         return changed
+    recorder = (
+        _finalize_call_target if finalize else _record_call_target
+    )
     for target in _call_targets(state, scope, call):
-        if _record_call_target(state, scope, call, target):
+        if recorder(state, scope, call, target):
             changed = True
     return changed

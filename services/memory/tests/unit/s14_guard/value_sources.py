@@ -45,6 +45,11 @@ def resolve_callable_returns(
 
 
 def record_call_receiver_parameters(
-    state: ScanState, scope: Scope, call: ast.Call
+    state: ScanState,
+    scope: Scope,
+    call: ast.Call,
+    finalize: bool = False,
 ) -> bool:
-    return _record_call_receiver_parameters(state, scope, call)
+    return _record_call_receiver_parameters(
+        state, scope, call, finalize=finalize
+    )

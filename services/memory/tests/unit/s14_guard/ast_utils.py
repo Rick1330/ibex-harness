@@ -512,7 +512,7 @@ def getattr_call_attr(node: ast.AST) -> str | None:
         return None
     if not isinstance(node.func, ast.Name) or node.func.id != "getattr":
         return None
-    if len(node.args) != 2 or node.keywords:
+    if len(node.args) not in {2, 3} or node.keywords:
         return None
     attr = node.args[1]
     if not isinstance(attr, ast.Constant) or not isinstance(attr.value, str):

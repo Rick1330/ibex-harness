@@ -8,9 +8,9 @@ from .ast_utils import getattr_call_attr, is_import_builtins_call
 from .models import BUILTIN_MODULE, ScanState, Scope, Symbol
 from .mutation_bindings import _find_binding
 from .resolver import (
+    builtin_available,
     local_from_import,
     module_path,
-    shadowed_name,
     symbol,
 )
 
@@ -49,7 +49,7 @@ def _name_resolves_builtin(
     local = local_from_import(scope, name)
     if local is not None and local[0] == BUILTIN_MODULE:
         return local[1]
-    if name in _TRACKED_BUILTINS and not shadowed_name(scope, name):
+    if name in _TRACKED_BUILTINS and builtin_available(scope, name):
         return name
     resolved = _find_binding(
         scope,

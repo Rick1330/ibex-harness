@@ -269,4 +269,14 @@ def test_export_short_lookup_resolves_before_long_lookup(
     short_first = _scan_sources(
         tmp_path, "short_first", _export_chain_files(short_first=True)
     )
-    assert short_first.violations == []
+    assert len(short_first.violations) == 1
+    _assert_flagged(
+        short_first,
+        "z_short.py",
+        "exception_call",
+        ("TEXT", ("TEXT",)),
+    )
+    assert all(
+        item["function"] != "short_case"
+        for item in short_first.violations
+    )

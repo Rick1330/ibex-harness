@@ -146,6 +146,28 @@ def _is_visible_boundary(
     return True
 
 
+def _is_descendant(
+    node: ast.AST, ancestor: ast.AST, parents: dict[ast.AST, ast.AST]
+) -> bool:
+    current: ast.AST | None = node
+    while current is not None:
+        if current is ancestor:
+            return True
+        current = parents.get(current)
+    return False
+
+
+def _in_first_comprehension_iterable(
+    boundary: ast.AST,
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+) -> bool:
+    generators = getattr(boundary, "generators", [])
+    if not generators:
+        return False
+    return _is_descendant(node, generators[0].iter, parents)
+
+
 def _visible_boundaries(
     node: ast.AST, parents: dict[ast.AST, ast.AST]
 ) -> list[ast.AST]:
@@ -153,6 +175,14 @@ def _visible_boundaries(
     seen_function = False
     seen_class = False
     for boundary in _scope_boundaries(node, parents):
+        if isinstance(boundary, _COMPREHENSION_TYPES):
+            if _in_first_comprehension_iterable(
+                boundary, node, parents
+            ):
+                continue
+            visible.append(boundary)
+            seen_function = True
+            continue
         if _is_visible_boundary(boundary, seen_function, seen_class):
             visible.append(boundary)
         seen_function = seen_function or _is_function_boundary(boundary)
