@@ -1125,6 +1125,26 @@ bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # renders only: prints
 `bootstrap-dir` is the command whose answer a start must agree with; `bootstrap-bind-source` answers what the provider
 would mount for the effective value and deliberately does not refuse an unusable one.
 
+## 15.3) C2b/B2 integrated journey (`make v1-journey`)
+
+Used by **`infra/scripts/v1-b2-journey.sh`** (host orchestration only; no service binary reads these). See
+[`DEPLOYMENT.md`](DEPLOYMENT.md) for the journey's isolation, build, reserve and evidence rules.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `IBEX_JOURNEY_PROJECT` | No | `ibex-b2-journey` | Compose project the journey owns and tears down; validated against Compose's project-name rule. A project with existing containers is refused, and an explicit project with an existing Postgres volume needs `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1` |
+| `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME` | No | `0` | Set to `1` to knowingly reuse an existing Postgres volume on the journey's project; the reuse is recorded in the evidence |
+| `IBEX_JOURNEY_BUILD` | No | `0` | Set to `1` to force a build of every build service under the journey project instead of building only missing project-prefixed images |
+| `IBEX_JOURNEY_RESERVE_MB` | No | `2048` | Application-plane reserve floor in MiB; the journey blocks when available memory falls below it after a chunk |
+| `IBEX_JOURNEY_RESERVE_REASON` | No | (empty) | Non-secret reason recorded in the evidence when the reserve is overridden |
+| `IBEX_JOURNEY_PROBE_TIMEOUT` | No | `15` | Seconds for one bounded readiness probe inside a service container |
+| `IBEX_JOURNEY_TEI_TIMEOUT` | No | `7200` | Overall TEI readiness deadline in seconds (checked between bounded probe attempts) |
+| `IBEX_JOURNEY_TEI_WARMUP_TIMEOUT` | No | `300` | Seconds for the forced TEI embed warm-up after readiness |
+| `IBEX_JOURNEY_CHAT_ATTEMPTS` | No | `5` | Attempt budget for a transient chat-context assembly fallback |
+| `IBEX_JOURNEY_EVIDENCE_POLL` | No | `20` | Seconds to poll the durable evidence row after a successful chat |
+| `IBEX_V1_JOURNEY_TEI_MAX_MB` | No | `8900` | TEI cgroup memory peak cap in MiB for the documented footprint |
+| `IBEX_EVIDENCE_REWRITE` | No | `0` | Set to `1` to let `v1-b2-journey.sh render <evidence-dir>` overwrite an existing `run.md` that differs from the current renderer; default refuses so committed evidence stays byte-identical |
+
 ## 16) Local development configuration
 
 There is no root `.env.example`. The tracked Compose reference is

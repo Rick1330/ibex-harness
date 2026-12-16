@@ -53,7 +53,28 @@ class ParseHttpMetaTest(unittest.TestCase):
         self.assertEqual(rules.parse_http_meta("")["status"], "000")
 
     def test_short_line_is_zero_status(self) -> None:
-        self.assertEqual(rules.parse_http_meta("")["status"], "000")
+        for line in ("200", "200|"):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    rules.parse_http_meta(line),
+                    {"status": "000", "content_type": "", "bytes": ""},
+                )
+
+    def test_malformed_extra_fields_are_zero_status(self) -> None:
+        self.assertEqual(
+            rules.parse_http_meta("200|application/json|42|extra"),
+            {"status": "000", "content_type": "", "bytes": ""},
+        )
+
+    def test_tab_separated_line_is_zero_status(self) -> None:
+        self.assertEqual(
+            rules.parse_http_meta("200\tapplication/json\t42"),
+            {"status": "000", "content_type": "", "bytes": ""},
+        )
+
+    def test_empty_content_type_with_empty_status_keeps_fields(self) -> None:
+        got = rules.parse_http_meta("||42")
+        self.assertEqual(got, {"status": "000", "content_type": "", "bytes": "42"})
 
 
 class ScopeEstablishesTest(unittest.TestCase):

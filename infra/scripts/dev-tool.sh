@@ -25,7 +25,6 @@ V1_MEMORY_SERVICE="memory"
 # IBEX_V1_ENV_FILE is the same test/tooling override gen-v1-secrets.sh uses, so a
 # caller can point both at one file without writing repository state.
 V1_ENV="${IBEX_V1_ENV_FILE:-$ROOT_DIR/infra/compose/v1-single-node/.env}"
-V1_BOOTSTRAP_LIB="$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
 MANIFEST="$ROOT_DIR/infra/tool-versions.conf"
 # benchmarks/scripts/check_reproducibility.py fails closed when jsonschema is
 # absent, so the gate must not inherit whatever the system interpreter happens to
@@ -36,8 +35,6 @@ REPRO_REQUIREMENTS="$ROOT_DIR/.github/requirements/jsonschema.txt"
 PROTO_BREAKING_AGAINST="${PROTO_BREAKING_AGAINST:-https://github.com/Rick1330/ibex-harness.git#branch=main,subdir=packages/proto}"
 
 source "$MANIFEST"
-# shellcheck source=lib/v1-bootstrap-dir.sh
-source "$V1_BOOTSTRAP_LIB"
 
 # One library resolves the bootstrap bind directory, so this script's Compose
 # wrapper, its PAT reader, gen-v1-secrets.sh and any second consumer use the same
@@ -77,13 +74,19 @@ require_tool() {
 # hash-locked requirement file CI installs. That keeps `make repo-guards` usable
 # on a host without PyYAML while the real converter cases stay mandatory.
 v1_yaml_python() {
-  if python3 -c 'import yaml' >/dev/null 2>&1; then
-    command -v python3
+  local py venv
+  py="$(command -v python3 2>/dev/null || true)"
+  if [[ -n "$py" && "$py" == /* ]] && "$py" -c 'import yaml' >/dev/null 2>&1; then
+    printf '%s\n' "$py"
     return 0
   fi
-  local venv="$ROOT_DIR/.cache/v1-pyyaml"
+  venv="$ROOT_DIR/.cache/v1-pyyaml"
   if [[ ! -x "$venv/bin/python" ]] || ! "$venv/bin/python" -c 'import yaml' >/dev/null 2>&1; then
-    python3 -m venv "$venv" >/dev/null 2>&1 || return 1
+    if [[ -z "$py" || "$py" != /* ]]; then
+      echo 'v1 guard: python3 must resolve to an absolute interpreter path to provision the PyYAML venv' >&2
+      return 1
+    fi
+    "$py" -m venv "$venv" >/dev/null 2>&1 || return 1
     "$venv/bin/python" -m pip install --quiet --disable-pip-version-check \
       --no-cache-dir --only-binary :all: --require-hashes \
       -r "$ROOT_DIR/.github/requirements/pyyaml.txt" >/dev/null 2>&1 || return 1
@@ -2286,13 +2289,26 @@ v1_run() {
   compose_with_mode v1 run "$@"
 }
 
-# v1_yaml_python prints an interpreter that can import PyYAML. Standalone
-# podman-compose has no `config --format json` in any release (checked v1.0.6
-# through v1.6.0) and prints YAML instead; podman-compose itself imports PyYAML,
-# so this uses the interpreter behind its shebang when the script is Python.
-v1_yaml_python() {
-  local bin first interp
+# v1_compose_yaml_python prints an absolute interpreter that can import PyYAML
+# for the Compose config fallback. Standalone podman-compose has no
+# `config --format json` in any release (checked v1.0.6 through v1.6.0) and
+# prints YAML instead; podman-compose itself imports PyYAML, so this uses the
+# interpreter behind its shebang when the script is Python. Every answer is an
+# absolute path so the caller never depends on a relative PATH entry.
+v1_compose_yaml_python() {
+  local bin first interp resolved
   local -a parts
+  resolve_abs() {
+    local candidate="$1" found
+    [[ -n "$candidate" ]] || return 1
+    if [[ "$candidate" != /* ]]; then
+      found="$(command -v "$candidate" 2>/dev/null || true)"
+      [[ -n "$found" ]] || return 1
+      candidate="$found"
+    fi
+    [[ "$candidate" == /* ]] || return 1
+    printf '%s\n' "$candidate"
+  }
   bin="$(command -v podman-compose 2>/dev/null || true)"
   if [[ -n "$bin" && -r "$bin" ]]; then
     IFS= read -r first <"$bin" || true
@@ -2305,23 +2321,25 @@ v1_yaml_python() {
       else
         interp="${parts[0]}"
       fi
-      if [[ -n "$interp" ]] && "$interp" -c 'import yaml' >/dev/null 2>&1; then
-        printf '%s\n' "$interp"
+      resolved="$(resolve_abs "$interp")" || resolved=""
+      if [[ -n "$resolved" && -x "$resolved" ]] && "$resolved" -c 'import yaml' >/dev/null 2>&1; then
+        printf '%s\n' "$resolved"
         return 0
       fi
     fi
   fi
-  if python3 -c 'import yaml' >/dev/null 2>&1; then
-    printf 'python3\n'
+  resolved="$(resolve_abs python3)" || resolved=""
+  if [[ -n "$resolved" && -x "$resolved" ]] && "$resolved" -c 'import yaml' >/dev/null 2>&1; then
+    printf '%s\n' "$resolved"
     return 0
   fi
-  echo 'cannot convert podman-compose YAML to JSON: no interpreter with PyYAML was found (podman-compose already depends on PyYAML; run dev-tool with the interpreter that provides it)' >&2
+  echo 'cannot convert podman-compose YAML to JSON: no absolute interpreter with PyYAML was found (podman-compose already depends on PyYAML; run dev-tool with the interpreter that provides it)' >&2
   return 1
 }
 
 v1_yaml_to_json() {
   local py
-  py="$(v1_yaml_python)" || return 1
+  py="$(v1_compose_yaml_python)" || return 1
   "$py" -c 'import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout, sort_keys=True)'
 }
 
@@ -2595,13 +2613,11 @@ case "${1:-help}" in
       '  v1-up/down/migrate/provision/logs/ps  Manage the v1-single-node profile (use --no-build for rollback image reuse)' \
       '  v1 exec/run            Pass arbitrary argv to compose exec -T / compose run (not read-only)' \
       '  v1 ids/read-pat [NAME] Print the bootstrap org+agent ids (JSON) / a PAT file (default bootstrap.pat) from the bootstrap dir' \
-      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (read-only; creates nothing)' \
+      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR; read-only; creates nothing)' \
       '  v1 bootstrap-dir-create  Create or tighten the resolved bootstrap bind directory at 0700 (an operator override refuses a missing parent; the profile default is created)' \
       '  v1 bootstrap-binds     Print the rendered /run/ibex bind target+source from the compose config' \
       '  v1-journey             Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
-      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR; read-only)' \
-      '  v1 bootstrap-dir-create  Create the resolved bootstrap bind directory at 0700 (an operator override refuses a missing parent; the profile default is created)' \
       '  v1 bootstrap-bind-source  Print only the bind source Compose renders for the bootstrap mount' \
       '  v1 memory-http         Run the tracked C2B probe memory client inside the memory container (stdin JSON in, stdout JSON out)' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
@@ -2630,7 +2646,7 @@ case "${1:-help}" in
   # osv-scanner's IgnoredVulns is advisory-scoped, so the Nuxt waivers would also
   # suppress the 3.x range. The floor guard and its self-test run with the other
   # static guards: the guard is only worth having if it is proven to bite.
-  repo-guards) cd "$ROOT_DIR"; bash .github/scripts/check-repo-layout.sh; bash .github/scripts/check-landing-assets.sh; bash .github/scripts/validate-action-pins.sh; python3 infra/scripts/check-alert-routing.py; python3 infra/scripts/check-schema-doc.py; python3 services/api/scripts/check_contract_registry.py; python3 services/api/scripts/check_deprecations.py; bash infra/scripts/slo-rules-check.sh; V1_PY="$(v1_yaml_python)" || { echo 'v1 guard: PyYAML is required; install it for python3 or allow one network install' >&2; exit 1; }; "$V1_PY" .github/scripts/test-security-path-filter.py; PATH="$(dirname "$V1_PY"):$PATH" IBEX_TEST_REQUIRE_YAML=1 bash infra/scripts/test-v1-backup-credentials.sh; bash infra/scripts/test-v1-redis-rotation.sh; bash infra/scripts/test-db-seed-refusals.sh; python3 infra/scripts/check-tenant-pin.py; python3 infra/scripts/check-status-vocabulary.py; python3 infra/scripts/test_check_status_vocabulary.py; python3 infra/scripts/check-osv-waiver-floor.py; python3 infra/scripts/test_check_osv_waiver_floor.py; python3 infra/scripts/check-osv-waivers.py; python3 infra/scripts/test_check_osv_waivers.py; python3 infra/scripts/test_redact_container_logs.py; python3 infra/scripts/test_check_tenant_pin.py; bash infra/scripts/test-w85-tenancy-profile.sh; reproducibility_check ;;
+  repo-guards) cd "$ROOT_DIR"; bash .github/scripts/check-repo-layout.sh; bash .github/scripts/check-landing-assets.sh; bash .github/scripts/validate-action-pins.sh; python3 infra/scripts/check-alert-routing.py; python3 infra/scripts/check-schema-doc.py; python3 services/api/scripts/check_contract_registry.py; python3 services/api/scripts/check_deprecations.py; bash infra/scripts/slo-rules-check.sh; V1_PY="$(v1_yaml_python)" || { echo 'v1 guard: PyYAML is required; install it for python3 or allow one network install' >&2; exit 1; }; "$V1_PY" .github/scripts/test-security-path-filter.py; PATH="$(dirname "$V1_PY"):$PATH" IBEX_TEST_REQUIRE_YAML=1 bash infra/scripts/test-v1-backup-credentials.sh; bash infra/scripts/test-v1-redis-rotation.sh; bash infra/scripts/test-journey-lock.sh; bash infra/scripts/test-journey-wiring.sh; bash infra/scripts/test-journey-preflight.sh; python3 -m unittest discover -s infra/tests/journey_rules -t infra/tests/journey_rules -q; python3 -m unittest discover -s infra/tests/compose_image_plan -t infra/tests/compose_image_plan -q; bash infra/scripts/test-db-seed-refusals.sh; python3 infra/scripts/check-tenant-pin.py; python3 infra/scripts/check-status-vocabulary.py; python3 infra/scripts/test_check_status_vocabulary.py; python3 infra/scripts/check-osv-waiver-floor.py; python3 infra/scripts/test_check_osv_waiver_floor.py; python3 infra/scripts/check-osv-waivers.py; python3 infra/scripts/test_check_osv_waivers.py; python3 infra/scripts/test_redact_container_logs.py; python3 infra/scripts/test_check_tenant_pin.py; bash infra/scripts/test-w85-tenancy-profile.sh; reproducibility_check ;;
   reproducibility-check) reproducibility_check ;;
   slo-rules-check) cd "$ROOT_DIR"; bash infra/scripts/slo-rules-check.sh ;;
   proto-lint) require_tool buf 'buf is required'; cd "$PROTO_DIR"; buf lint ;;

@@ -868,6 +868,41 @@ git worktree remove "$CHECKOUT"
 
 Do not reuse the install or its volumes for another run or for any other purpose.
 
+#### Integrated C2b/B2 journey (`make v1-journey`)
+
+`make v1-journey` runs `infra/scripts/v1-b2-journey.sh`, a self-contained journey that starts an isolated
+`v1-single-node` stack, drives the write → search → chat → console legs and a real second-organization tenant
+boundary, and writes an evidence directory. It creates its own Compose project — default `ibex-b2-journey`, override
+with `IBEX_JOURNEY_PROJECT` — and exports its own private bootstrap bind under the operator's state directory
+(`<state>/ibex/journey-bootstrap/<project>`, never the profile's `infra/compose/v1-single-node/bootstrap/`). The
+project name is validated and hashed for the project-scoped lock. A target project with running or stopped containers
+is refused; a project that already has a Postgres volume is also refused unless it is the journey's own default
+project (reruns reuse that volume) or `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1` explicitly allows reuse. An existing
+`bootstrap.pat` or `org-b.pat` in the private bind is refused unless the `owner` marker names the same project. The
+journey revalidates the fixed network membership and Postgres identity before the start and before the second-org
+one-shot, and it refuses an existing stack it did not start.
+
+It builds only the project-prefixed images its build services are missing (`IBEX_JOURNEY_BUILD=1` forces a build of all
+build services), reusing a complete image set on rerun; `IBEX_V1_SKIP_BUILD=1` keeps `v1 up` from rebuilding behind
+that check. The profile starts in six gated chunks: each chunk waits for readiness, samples cgroup
+`memory.current`, and refuses to continue when available memory falls below the application-plane reserve (2048 MiB by
+default, `IBEX_JOURNEY_RESERVE_MB` raises it and `IBEX_JOURNEY_RESERVE_REASON` records why). TEI must stay within its
+documented footprint cap (8900 MiB, `IBEX_V1_JOURNEY_TEI_MAX_MB`) and is forced through one real embed after startup.
+A blocked run writes `blocked-precondition`, `blocked-memory` or `blocked-probe` rather than a pass, and a failed
+teardown is recorded and makes the exit non-zero.
+
+`bash infra/scripts/v1-b2-journey.sh --through chunk-A` stops after the private bootstrap bind and PAT chunk for the
+ownership checks without starting the application plane. Evidence is written to a uniquely reserved directory under
+`engineering/evidence/c2b/<UTC>-<short-sha>-XXXXXX/` as `run.json` and `run.md`. `bash infra/scripts/v1-b2-journey.sh
+render <evidence-dir>` re-renders `run.md` from `run.json` without starting anything; it refuses to overwrite an
+existing `run.md` that differs from the current renderer unless `IBEX_EVIDENCE_REWRITE=1` is set. The historical
+committed record `engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/` is kept byte-identical (its source commit
+is `8acb84d5`, not the merged head); it retains the legacy `services RSS (bytes)` label, while the renderer labels new
+runs `services memory.current (bytes)`. The journey tests pin that historical artifact's bytes and must not rewrite it.
+Aside from its temporary private directory, the host state it creates is the reserved evidence directory, the
+journey's Compose project and volumes, the private bootstrap bind, and the project-scoped lock file; teardown stops
+the journey's project and preserves its volumes.
+
 ---
 
 ## 4) Source Control → Artifact → Deployment Flow (High-Level)

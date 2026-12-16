@@ -11,7 +11,20 @@ Nothing in this module reads the environment, a file or a clock.
 
 from __future__ import annotations
 
+import json
+import sys
 from typing import Any, Iterable
+
+_BASE_ESTABLISHES = (
+    "edge TLS termination and path routing",
+    "PAT authentication and tenant scoping on the exercised routes",
+)
+_NEGATIVE_CHECKS = (
+    ("write", "negative_no_token_status", 401, "401"),
+    ("search", "negative_org_status", 403, "403 cross-org agent"),
+    ("console", "negative_no_cookie_status", 401, "no-cookie 401"),
+    ("chat", "negative_skip_status", 200, "skip-memory"),
+)
 
 
 def classify_provenance(mode: str, services: int, built: Iterable[str]) -> str:
@@ -24,9 +37,9 @@ def classify_provenance(mode: str, services: int, built: Iterable[str]) -> str:
     built_names = list(built)
     if mode == "forced":
         return "built-this-run"
-    if mode == "built-missing" and services and len(built_names) == services:
-        return "built-this-run"
-    return "unknown"
+    if mode != "built-missing" or not services:
+        return "unknown"
+    return "built-this-run" if len(built_names) == services else "unknown"
 
 
 def parse_http_meta(meta: str) -> dict[str, Any]:
@@ -34,19 +47,47 @@ def parse_http_meta(meta: str) -> dict[str, Any]:
 
     ``|`` is used as the separator because tab is IFS whitespace: with tabs an
     empty content type collapses and the byte count slides into the type field.
-    An absent or malformed line yields status ``000`` so the caller fails rather
-    than reading a plausible-looking zero.
+    A line without exactly three pipe-separated fields is malformed: an absent or
+    malformed line yields status ``000`` with empty type and bytes so the caller
+    fails rather than reading a plausible-looking status.
     """
     line = (meta or "").split("\n", 1)[0]
     parts = line.split("|")
-    while len(parts) < 3:
-        parts.append("")
+    if len(parts) != 3:
+        return {"status": "000", "content_type": "", "bytes": ""}
     status = parts[0].strip() or "000"
     return {
         "status": status,
         "content_type": parts[1],
         "bytes": parts[2].strip(),
     }
+
+
+def _leg(legs: dict[str, Any], name: str) -> dict[str, Any]:
+    value = legs.get(name) or {}
+    return value
+
+
+def _write_search_established(write_leg: dict[str, Any], search_leg: dict[str, Any]) -> bool:
+    exact = search_leg.get("exact") or {}
+    if write_leg.get("status") != 201:
+        return False
+    return bool(exact.get("found"))
+
+
+def _console_established(console_leg: dict[str, Any]) -> bool:
+    if console_leg.get("login_status") != 200:
+        return False
+    return console_leg.get("detail_status") == 200
+
+
+def _observed_negatives(legs: dict[str, Any]) -> list[str]:
+    negatives: list[str] = []
+    for leg_name, field, expected, label in _NEGATIVE_CHECKS:
+        leg = _leg(legs, leg_name)
+        if leg.get(field) == expected:
+            negatives.append(label)
+    return negatives
 
 
 def scope_establishes(legs: dict[str, Any]) -> list[str]:
@@ -56,39 +97,77 @@ def scope_establishes(legs: dict[str, Any]) -> list[str]:
     chunk-A``, a failed leg) must not credit that leg's capability.
     """
     legs = legs or {}
-    write_leg = legs.get("write") or {}
-    search_leg = legs.get("search") or {}
-    chat_leg = legs.get("chat") or {}
-    console_leg = legs.get("console") or {}
-
-    establishes = [
-        "edge TLS termination and path routing",
-        "PAT authentication and tenant scoping on the exercised routes",
-    ]
-    if write_leg.get("status") == 201 and (search_leg.get("exact") or {}).get("found"):
+    establishes = list(_BASE_ESTABLISHES)
+    if _write_search_established(_leg(legs, "write"), _leg(legs, "search")):
         establishes.append(
             "memory write and search plumbing, including embedding retrieval and the semantic paraphrase"
         )
-    if chat_leg.get("status") == 200:
+    if _leg(legs, "chat").get("status") == 200:
         establishes.append(
             "chat transport through the proxy with context assembly, response headers and durable evidence attribution"
         )
-    if console_leg.get("login_status") == 200 and console_leg.get("detail_status") == 200:
+    if _console_established(_leg(legs, "console")):
         establishes.append("console BFF session login and operator memory read")
 
-    negatives: list[str] = []
-    if write_leg.get("negative_no_token_status") == 401:
-        negatives.append("401")
-    if search_leg.get("negative_org_status") == 403:
-        negatives.append("403 cross-org agent")
-    if console_leg.get("negative_no_cookie_status") == 401:
-        negatives.append("no-cookie 401")
-    if chat_leg.get("negative_skip_status") == 200:
-        negatives.append("skip-memory")
+    negatives = _observed_negatives(legs)
     if negatives:
         establishes.append("the exercised negative paths (" + ", ".join(negatives) + ")")
-
     return establishes
+
+
+class _LeakWalker:
+    """Walk a JSON body once, collecting the tenant identifiers it discloses."""
+
+    def __init__(self, identifiers: tuple[tuple[str, str], ...]) -> None:
+        self.identifiers = identifiers
+        self.hits: set[str] = set()
+
+    def walk(self, node: Any, in_echo: bool, depth: int) -> None:
+        if isinstance(node, dict):
+            self._walk_dict(node, in_echo, depth)
+        elif isinstance(node, list):
+            self._walk_list(node, in_echo, depth)
+        elif isinstance(node, str):
+            self._record_string(node, in_echo)
+
+    def _walk_dict(self, node: dict[Any, Any], in_echo: bool, depth: int) -> None:
+        for key, value in node.items():
+            child_echo = _child_in_echo(in_echo, depth, key)
+            self.walk(value, child_echo, depth + 1)
+
+    def _walk_list(self, node: list[Any], in_echo: bool, depth: int) -> None:
+        for item in node:
+            self.walk(item, in_echo, depth + 1)
+
+    def _record_string(self, text: str, in_echo: bool) -> None:
+        for name, value in self.identifiers:
+            if not _identifier_hits(name, value, text, in_echo):
+                continue
+            self.hits.add(name)
+
+
+def _child_in_echo(in_echo: bool, depth: int, key: Any) -> bool:
+    if in_echo:
+        return True
+    if depth != 0:
+        return False
+    return key == "url"
+
+
+def _identifier_hits(name: str, value: str, text: str, in_echo: bool) -> bool:
+    if not value or value not in text:
+        return False
+    if name == "memory_id" and in_echo:
+        return False
+    return True
+
+
+def _url_echo_fields(doc: Any, memory_id: str) -> tuple[bool, bool]:
+    url_value = doc.get("url") if isinstance(doc, dict) else None
+    present = isinstance(url_value, str)
+    if not memory_id or not present:
+        return present, False
+    return present, memory_id in url_value
 
 
 def leak_scan(
@@ -100,32 +179,15 @@ def leak_scan(
     request this caller itself sent. A nested ``url`` (``data.url``, ``error.url``)
     is not that echo, so the memory id appearing there is a real disclosure.
     """
-    hits: set[str] = set()
-
-    def walk(node: Any, in_echo: bool, depth: int) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                walk(value, in_echo or (depth == 0 and key == "url"), depth + 1)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item, in_echo, depth + 1)
-        elif isinstance(node, str):
-            if org_id and org_id in node:
-                hits.add("org_id")
-            if agent_id and agent_id in node:
-                hits.add("agent_id")
-            if not in_echo and memory_id and memory_id in node:
-                hits.add("memory_id")
-
-    walk(doc, False, 0)
-    url_value = doc.get("url") if isinstance(doc, dict) else None
+    identifiers = (("org_id", org_id), ("agent_id", agent_id), ("memory_id", memory_id))
+    walker = _LeakWalker(identifiers)
+    walker.walk(doc, False, 0)
+    present, echoes = _url_echo_fields(doc, memory_id)
     return {
-        "leak": bool(hits),
-        "hits": sorted(hits),
-        "url_field_present": isinstance(url_value, str),
-        "url_echoes_requested_id": bool(memory_id)
-        and isinstance(url_value, str)
-        and memory_id in url_value,
+        "leak": bool(walker.hits),
+        "hits": sorted(walker.hits),
+        "url_field_present": present,
+        "url_echoes_requested_id": echoes,
     }
 
 
@@ -142,38 +204,57 @@ def application_plane_bytes(services: dict[str, Any], complete: bool) -> int | N
     return sum(int(v) for name, v in (services or {}).items() if name != "tei")
 
 
+def _argv_value(argv: list[str], index: int) -> str:
+    return argv[index] if len(argv) > index else ""
+
+
+def _cli_parse_http_meta(argv: list[str]) -> int:
+    got = parse_http_meta(_argv_value(argv, 2))
+    print(f"{got['status']}|{got['content_type']}|{got['bytes']}")
+    return 0
+
+
+def _cli_classify_provenance(argv: list[str]) -> int:
+    mode = _argv_value(argv, 2)
+    services = int(argv[3]) if len(argv) > 3 else 0
+    print(classify_provenance(mode, services, argv[4:]))
+    return 0
+
+
+def _cli_scope_establishes(argv: list[str]) -> int:
+    # The CLI reads the evidence document and hands the function its `legs`
+    # object, which is the shape the journey and the unit tests both pass.
+    del argv
+    doc = json.load(sys.stdin)
+    print(json.dumps(scope_establishes((doc or {}).get("legs") or {})))
+    return 0
+
+
+def _cli_leak_scan(argv: list[str]) -> int:
+    memory_id = _argv_value(argv, 2)
+    org_id = _argv_value(argv, 3)
+    agent_id = _argv_value(argv, 4)
+    print(json.dumps(leak_scan(json.load(sys.stdin), memory_id, org_id, agent_id)))
+    return 0
+
+
+_CLI_COMMANDS = {
+    "parse-http-meta": _cli_parse_http_meta,
+    "classify-provenance": _cli_classify_provenance,
+    "scope-establishes": _cli_scope_establishes,
+    "leak-scan": _cli_leak_scan,
+}
+
+
 def _main(argv: list[str]) -> int:
     """Tiny CLI so the shell calls the same implementation the tests exercise."""
-    import json
-    import sys
-
     cmd = argv[1] if len(argv) > 1 else ""
-    if cmd == "parse-http-meta":
-        got = parse_http_meta(argv[2] if len(argv) > 2 else "")
-        print(f"{got['status']}|{got['content_type']}|{got['bytes']}")
-        return 0
-    if cmd == "classify-provenance":
-        mode = argv[2] if len(argv) > 2 else ""
-        services = int(argv[3]) if len(argv) > 3 else 0
-        print(classify_provenance(mode, services, argv[4:]))
-        return 0
-    if cmd == "scope-establishes":
-        # The CLI reads the evidence document and hands the function its `legs`
-        # object, which is the shape the journey and the unit tests both pass.
-        doc = json.load(sys.stdin)
-        print(json.dumps(scope_establishes((doc or {}).get("legs") or {})))
-        return 0
-    if cmd == "leak-scan":
-        memory_id = argv[2] if len(argv) > 2 else ""
-        org_id = argv[3] if len(argv) > 3 else ""
-        agent_id = argv[4] if len(argv) > 4 else ""
-        print(json.dumps(leak_scan(json.load(sys.stdin), memory_id, org_id, agent_id)))
-        return 0
-    print(f"unknown command: {cmd}", file=sys.stderr)
-    return 2
+    handler = _CLI_COMMANDS.get(cmd)
+    if handler is None:
+        print(f"unknown command: {cmd}", file=sys.stderr)
+        return 2
+    return handler(argv)
 
 
 if __name__ == "__main__":
-    import sys as _sys
-
-    raise SystemExit(_main(_sys.argv))
+    raise SystemExit(_main(sys.argv))

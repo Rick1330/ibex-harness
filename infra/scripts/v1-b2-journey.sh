@@ -299,15 +299,31 @@ journey_chat_should_retry() {
   journey_fallback_retryable "$reason"
 }
 
+# journey_memory_match_flags FILE EXPECTED_ID EXPECTED_AGENT -> prints
+# "id_match|agent_match" (true/false) from the body's top-level id and agent_id.
+# An empty expected value or unparseable body yields false|false: it fails
+# closed instead of matching an absent field.
+journey_memory_match_flags() {
+  local file="$1" expected_id="$2" expected_agent="$3" got_id got_agent
+  local id_match=false agent_match=false
+  if [[ -n "$expected_id" && -n "$expected_agent" ]] && json_ok "$file"; then
+    got_id="$(json_get "$file" id)"
+    got_agent="$(json_get "$file" agent_id)"
+    [[ "$got_id" == "$expected_id" ]] && id_match=true
+    [[ "$got_agent" == "$expected_agent" ]] && agent_match=true
+  fi
+  printf '%s|%s\n' "$id_match" "$agent_match"
+}
+
 # journey_memory_body_matches FILE EXPECTED_ID EXPECTED_AGENT -> 0 when FILE is
 # JSON and carries exactly that top-level id and agent_id.
 journey_memory_body_matches() {
-  local file="$1" expected_id="$2" expected_agent="$3" got_id got_agent
+  local file="$1" expected_id="$2" expected_agent="$3" flags id_match agent_match
   [[ -n "$expected_id" && -n "$expected_agent" ]] || return 1
   json_ok "$file" || return 1
-  got_id="$(json_get "$file" id)"
-  got_agent="$(json_get "$file" agent_id)"
-  [[ "$got_id" == "$expected_id" && "$got_agent" == "$expected_agent" ]]
+  flags="$(journey_memory_match_flags "$file" "$expected_id" "$expected_agent")"
+  IFS='|' read -r id_match agent_match <<<"$flags" || true
+  [[ "$id_match" == "true" && "$agent_match" == "true" ]]
 }
 
 # header_value FILE NAME -> last matching header value, case-insensitively.
@@ -1068,7 +1084,10 @@ service_ready() {
   local svc="$1"
   case "$svc" in
     postgres) dev_tool v1 exec postgres pg_isready -q >/dev/null 2>&1 ;;
-    redis) [[ "$(dev_tool v1 exec redis redis-cli ping 2>/dev/null || true)" == *PONG* ]] ;;
+    # The profile's Redis healthcheck reads `requirepass` from the mounted config
+    # inside the container and pipes AUTH/PING to redis-cli, so the secret never
+    # appears in argv or the host environment.
+    redis) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec redis sh -c '{ sed -n "s/^requirepass /AUTH /p" /run/secrets/redis.conf; echo PING; } | redis-cli | grep -qx PONG' >/dev/null 2>&1 ;;
     objectstore) dev_tool v1 exec objectstore mc ready local >/dev/null 2>&1 ;;
     tei) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec tei curl -fsS --connect-timeout 3 --max-time "$PROBE_TIMEOUT" http://127.0.0.1:80/health >/dev/null 2>&1 ;;
     auth) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec auth wget -qO- --timeout="$PROBE_TIMEOUT" http://127.0.0.1:8081/ready >/dev/null 2>&1 ;;
@@ -1077,7 +1096,7 @@ service_ready() {
     api) dev_tool v1 exec api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/ready', timeout=3)" >/dev/null 2>&1 ;;
     worker) dev_tool v1 exec worker python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8007/ready', timeout=3)" >/dev/null 2>&1 ;;
     proxy) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec proxy wget -qO- --timeout="$PROBE_TIMEOUT" http://127.0.0.1:8080/ready >/dev/null 2>&1 ;;
-    console) dev_tool v1 exec console node -e "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1 ;;
+    console) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec console node -e "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1 ;;
     edge) bounded_exec "$PROBE_TIMEOUT" dev_tool v1 exec edge curl -fsS --max-time "$PROBE_TIMEOUT" --cacert /run/secrets/ca.crt https://127.0.0.1:8443/_edge/health >/dev/null 2>&1 ;;
     context) dev_tool v1 exec context python -c "import grpc,sys; from grpc_health.v1 import health_pb2, health_pb2_grpc; c=grpc.insecure_channel('127.0.0.1:9092'); r=health_pb2_grpc.HealthStub(c).Check(health_pb2.HealthCheckRequest(), timeout=3); sys.exit(0 if r.status==health_pb2.HealthCheckResponse.SERVING else 1)" >/dev/null 2>&1 ;;
     *) return 1 ;;
@@ -1775,14 +1794,16 @@ http_get() {
   curl "${args[@]}" "$url" || true
 }
 
-# http_get_meta URL COOKIE BODY -> prints "status<TAB>content_type<TAB>body_bytes".
+# http_get_meta URL COOKIE BODY -> prints "status|content_type|body_bytes".
 # The JSON contract is requested explicitly so the BFF answers an API read with
-# its JSON error envelope rather than a content-negotiated page.
+# its JSON error envelope rather than a content-negotiated page. '|' is the
+# separator journey_rules.parse_http_meta parses, so an empty content type keeps
+# the byte count in its own field.
 http_get_meta() {
   local url="$1" cookie="$2" body="$3"
   local -a args=(
     --cacert "$CA_FILE" -sS --connect-timeout 5 --max-time 30
-    -o "$body" -w '%{http_code}\t%{content_type}\t%{size_download}'
+    -o "$body" -w '%{http_code}|%{content_type}|%{size_download}'
     -H 'Accept: application/json'
   )
   [[ -n "$cookie" ]] && args+=(-b "$cookie")
@@ -3062,7 +3083,7 @@ ORG_B_WRITE_AGENT="$(json_get "$TMP_DIR/orgb-write.result.json" write.data.agent
 ORG_B_LOGIN_META="$(printf '{"pat":"%s"}' "$ORG_B_PAT" | curl --cacert "$CA_FILE" -sS \
   --connect-timeout 5 --max-time 30 \
   -o "$TMP_DIR/orgb-login.body" -c "$TMP_DIR/cookies-b" \
-  -w '%{http_code}\t%{content_type}\t%{size_download}' \
+  -w '%{http_code}|%{content_type}|%{size_download}' \
   -H 'Content-Type: application/json' -H 'Accept: application/json' --data-binary @- \
   "$BASE/api/operator/session/login" || true)"
 chmod 0600 "$TMP_DIR/cookies-b"
@@ -3079,6 +3100,7 @@ parse_http_meta ORG_B_DETAIL "$ORG_B_DETAIL_META"
 record_second_org_step "org-b-own-read" "$ORG_B_DETAIL_STATUS" "" "$ORG_B_DETAIL_CT" "$ORG_B_DETAIL_BYTES"
 [[ "$ORG_B_DETAIL_STATUS" == "200" ]] || fail "second-org-detail" "org B GET its own memory did not return 200: $(http_failure_detail "$ORG_B_DETAIL_STATUS" "$ORG_B_DETAIL_CT" "$ORG_B_DETAIL_BYTES")"
 journey_memory_body_matches "$TMP_DIR/orgb-detail.body" "$ORG_B_MEM_ID" "$ORG_B_AGENT_ID" || fail "second-org-detail" "org B's own-memory response did not carry the intended id/agent: $(http_failure_detail "$ORG_B_DETAIL_STATUS" "$ORG_B_DETAIL_CT" "$ORG_B_DETAIL_BYTES")"
+IFS='|' read -r ORG_B_OWN_ID_MATCH ORG_B_OWN_AGENT_MATCH <<<"$(journey_memory_match_flags "$TMP_DIR/orgb-detail.body" "$ORG_B_MEM_ID" "$ORG_B_AGENT_ID")" || true
 
 # Org A logs in (its own session) and reads org B's real object: 404, and the
 # JSON body carries no B identifier. This is the negative the random-UUID check
@@ -3086,7 +3108,7 @@ journey_memory_body_matches "$TMP_DIR/orgb-detail.body" "$ORG_B_MEM_ID" "$ORG_B_
 ORG_A_LOGIN_META="$(printf '{"pat":"%s"}' "$PAT" | curl --cacert "$CA_FILE" -sS \
   --connect-timeout 5 --max-time 30 \
   -o "$TMP_DIR/orga-login.body" -c "$TMP_DIR/cookies-a" \
-  -w '%{http_code}\t%{content_type}\t%{size_download}' \
+  -w '%{http_code}|%{content_type}|%{size_download}' \
   -H 'Content-Type: application/json' -H 'Accept: application/json' --data-binary @- \
   "$BASE/api/operator/session/login" || true)"
 chmod 0600 "$TMP_DIR/cookies-a"
@@ -3203,8 +3225,8 @@ print(json.dumps({
   "write_body_bytes": int(sys.argv[24]) if sys.argv[24].isdigit() else None,
   "memory_id": sys.argv[6],
   "own_read_status": int(sys.argv[7]),
-  "own_read_id_matches": True,
-  "own_read_agent_matches": True,
+  "own_read_id_matches": sys.argv[25] == "true",
+  "own_read_agent_matches": sys.argv[26] == "true",
   "a_login_status": int(sys.argv[8]),
   "a_login_org_id": sys.argv[9],
   "cross_read_status": int(sys.argv[10]),
@@ -3223,7 +3245,8 @@ print(json.dumps({
   "$ORG_B_CROSS_STATUS" "$ORG_B_CROSS_LEAK" "$ORG_B_CONTROL_STATUS" "$ORG_B_RECHECK_STATUS" \
   "$CHAT_NOAUTH_STATUS" "$CHAT_CROSS_STATUS" "$CHAT_CROSS_CODE" "$CHAT_ORG_CONTROL_STATUS" \
   "$ORG_COUNT_AFTER_BOOTSTRAP" "$ORG_B_CROSS_SCAN" \
-  "$ORG_B_WRITE_ORG" "$ORG_B_WRITE_AGENT" "$ORG_B_WRITE_CODE" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES")"
+  "$ORG_B_WRITE_ORG" "$ORG_B_WRITE_AGENT" "$ORG_B_WRITE_CODE" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" \
+  "$ORG_B_OWN_ID_MATCH" "$ORG_B_OWN_AGENT_MATCH")"
 
 artifact_set outcome '"pass"'
 finished_at_now="$(now_utc)"

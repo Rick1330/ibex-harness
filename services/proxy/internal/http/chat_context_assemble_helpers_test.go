@@ -167,7 +167,7 @@ type forwardChatOpts struct {
 	prov       provider.Provider
 }
 
-func runForwardChat(t *testing.T, h chatCompletionHandler, stream bool, skipMemory bool) (*httptest.ResponseRecorder, provider.Request) {
+func runForwardChat(t *testing.T, h chatCompletionHandler, stream, skipMemory bool) (*httptest.ResponseRecorder, provider.Request) {
 	t.Helper()
 	return runForwardChatTo(t, forwardChatOpts{
 		h: h, stream: stream, skipMemory: skipMemory, prov: &captureLLMProvider{},

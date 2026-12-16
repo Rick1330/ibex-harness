@@ -78,11 +78,20 @@ fake_engine() {
       if [[ "${FAKE_SNAPSHOT_FAIL:-0}" == 1 ]]; then
         return 1
       fi
+      if [[ "${FAKE_INSPECT_EMPTY:-0}" == 1 ]]; then
+        return 0
+      fi
       if [[ -n "${FAKE_SNAPSHOT_ROWS:-}" ]]; then
         printf '%s\n' "$FAKE_SNAPSHOT_ROWS"
         return 0
       fi
       printf '%s\n' "${FAKE_INSPECT_IP:-internal=10.0.0.5}"
+      ;;
+    image)
+      if [[ "${FAKE_IMAGE_INSPECT_FAIL:-0}" == 1 ]]; then
+        return 1
+      fi
+      printf '%s\n' "${FAKE_IMAGE_DETAIL:-}"
       ;;
     *) return 1 ;;
   esac
@@ -121,6 +130,9 @@ dev_tool() {
       fi
       printf '%s\n' "${FAKE_PG_RESOLVED:-10.0.0.5}"
       ;;
+    v1\ exec\ redis\ sh\ -c*)
+      return "${FAKE_REDIS_STATUS:-0}"
+      ;;
     "v1 bootstrap-dir")
       if [[ ! -d "$(dirname "$JOURNEY_BOOTSTRAP_DIR")" ]]; then
         echo 'bootstrap-dir planned before the parent existed' >&2
@@ -136,8 +148,8 @@ dev_tool() {
       if [[ "${FAKE_CREATE_FAIL:-0}" == 1 ]]; then
         return 1
       fi
-      mkdir "$JOURNEY_BOOTSTRAP_DIR" || return 1
-      chmod 0700 "$JOURNEY_BOOTSTRAP_DIR" || return 1
+      mkdir -p -- "$JOURNEY_BOOTSTRAP_DIR" || return 1
+      chmod 0700 -- "$JOURNEY_BOOTSTRAP_DIR" || return 1
       printf '%s\n' "$JOURNEY_BOOTSTRAP_DIR"
       ;;
     *) printf 'unexpected dev_tool call: %s\n' "$*" >&2; return 99 ;;
@@ -302,6 +314,76 @@ else
   failing "#19: a failed materialisation did not block or wrote an owner marker (rc=$rc): $(cat "$WORK/err")"
 fi
 
+# --- PAT ownership guard: both credential files and the owner marker ---------
+
+own_leaf_setup() {
+  rm -rf "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
+  mkdir -p "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
+  chmod 0700 "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
+  mkdir -p "$JOURNEY_BOOTSTRAP_DIR"
+  chmod 0700 "$JOURNEY_BOOTSTRAP_DIR"
+}
+
+for cred in bootstrap.pat org-b.pat; do
+  # Stale credential with no owner marker: refused, and no marker is written.
+  own_leaf_setup
+  printf 'stale-%s\n' "$cred" >"$JOURNEY_BOOTSTRAP_DIR/$cred"
+  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/$cred"
+  ( journey_bootstrap_own ) >/dev/null 2>"$WORK/err"
+  rc=$?
+  if (( rc != 0 )) && grep -q 'bootstrap-pat-owner' "$WORK/err" \
+    && [[ ! -e "$JOURNEY_BOOTSTRAP_DIR/owner" ]] \
+    && [[ "$(cat "$JOURNEY_BOOTSTRAP_DIR/$cred")" == "stale-$cred" ]]; then
+    pass "PAT ownership: an unowned stale $cred is refused and writes no marker"
+  else
+    failing "PAT ownership: an unowned stale $cred was not refused cleanly (rc=$rc): $(cat "$WORK/err")"
+  fi
+
+  # Stale credential with a different owner marker: refused, file and marker untouched.
+  own_leaf_setup
+  printf 'other-project\n' >"$JOURNEY_BOOTSTRAP_DIR/owner"
+  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
+  printf 'stale-%s\n' "$cred" >"$JOURNEY_BOOTSTRAP_DIR/$cred"
+  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/$cred"
+  ( journey_bootstrap_own ) >/dev/null 2>"$WORK/err"
+  rc=$?
+  if (( rc != 0 )) && grep -q 'bootstrap-pat-owner' "$WORK/err" \
+    && [[ "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner")" == "other-project" ]] \
+    && [[ "$(cat "$JOURNEY_BOOTSTRAP_DIR/$cred")" == "stale-$cred" ]]; then
+    pass "PAT ownership: a differently-owned stale $cred is refused and leaves file and marker unchanged"
+  else
+    failing "PAT ownership: a differently-owned stale $cred was not refused cleanly (rc=$rc): $(cat "$WORK/err")"
+  fi
+
+  # Matching owner marker: succeeds and leaves the existing credential intact.
+  own_leaf_setup
+  printf '%s\n' "$JOURNEY_PROJECT" >"$JOURNEY_BOOTSTRAP_DIR/owner"
+  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/owner"
+  printf 'stale-%s\n' "$cred" >"$JOURNEY_BOOTSTRAP_DIR/$cred"
+  chmod 0600 "$JOURNEY_BOOTSTRAP_DIR/$cred"
+  ( journey_bootstrap_own ) >/dev/null 2>"$WORK/err"
+  rc=$?
+  if (( rc == 0 )) && [[ "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner")" == "$JOURNEY_PROJECT" ]] \
+    && [[ "$(cat "$JOURNEY_BOOTSTRAP_DIR/$cred")" == "stale-$cred" ]]; then
+    pass "PAT ownership: a $cred with the matching owner marker succeeds"
+  else
+    failing "PAT ownership: a matching-owner $cred failed (rc=$rc): $(cat "$WORK/err")"
+  fi
+done
+
+# No-token fresh leaf: succeeds and writes the owner marker at 0600.
+rm -rf "$(dirname "$JOURNEY_BOOTSTRAP_DIR")"
+( journey_bootstrap_parent; journey_bootstrap_plan; journey_bootstrap_own ) >/dev/null 2>"$WORK/err"
+rc=$?
+if (( rc == 0 )) && [[ -f "$JOURNEY_BOOTSTRAP_DIR/owner" ]] \
+  && [[ "$(cat "$JOURNEY_BOOTSTRAP_DIR/owner")" == "$JOURNEY_PROJECT" ]] \
+  && [[ "$(stat -c %a -- "$JOURNEY_BOOTSTRAP_DIR/owner")" == "600" ]] \
+  && [[ ! -e "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" && ! -e "$JOURNEY_BOOTSTRAP_DIR/org-b.pat" ]]; then
+  pass "PAT ownership: a fresh leaf with no token succeeds and writes the owner marker"
+else
+  failing "PAT ownership: a fresh no-token leaf did not write the owner marker (rc=$rc): $(cat "$WORK/err")"
+fi
+
 # --- #8: the token env file is private, complete and removable --------------
 
 secret="$WORK/org-b-secret.env"
@@ -385,6 +467,32 @@ if ( service_ready tei ); then
 else
   failing '#24: a timely TEI 200 failed the readiness probe'
 fi
+
+# --- redis readiness uses the in-container authenticated probe ----------------
+export FAKE_REDIS_STATUS
+: >"$CALL_LOG"
+FAKE_REDIS_STATUS=0
+if service_ready redis; then
+  if grep -q 'v1 exec redis sh -c' "$CALL_LOG" \
+    && grep -q 'requirepass' "$CALL_LOG" \
+    && grep -q '/run/secrets/redis.conf' "$CALL_LOG" \
+    && grep -q 'AUTH' "$CALL_LOG" \
+    && grep -q 'redis-cli' "$CALL_LOG" \
+    && ! grep -q 'redis-cli ping' "$CALL_LOG"; then
+    pass '#24: the redis readiness probe reads requirepass in-container and uses the authenticated command'
+  else
+    failing "#24: the redis readiness probe did not use the authenticated command: $(cat "$CALL_LOG")"
+  fi
+else
+  failing '#24: a healthy redis readiness probe failed'
+fi
+FAKE_REDIS_STATUS=1
+if service_ready redis; then
+  failing '#24: a failing redis readiness probe reported ready'
+else
+  pass '#24: a failing redis readiness probe fails the readiness check'
+fi
+FAKE_REDIS_STATUS=0
 
 start=$SECONDS
 captured="$(timeout 20 bash -c 'journey=$1; shift; source "$journey"; bounded_exec 3 printf 200' _ "$JOURNEY")"
@@ -486,6 +594,90 @@ else
 fi
 FAKE_SNAPSHOT_ROWS=""
 FAKE_RUNNING_IDS=""
+
+# --- record_images failure guards and success table -------------------------
+
+images_state="$WORK/images-state.json"
+printf '{}' >"$images_state"
+FAKE_PS_FAIL=1
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_PS_FAIL=0
+if (( rc != 0 )) && grep -q "cannot list the project's containers" "$WORK/err" \
+  && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "images", d
+assert "images" not in d, d
+PY
+then
+  pass 'record_images: a failed v1 ps -q fails loudly and records no image table'
+else
+  failing "record_images: a failed ps was not rejected cleanly (rc=$rc): $(cat "$WORK/err")"
+fi
+
+printf '{}' >"$images_state"
+FAKE_RUNNING_IDS="cid-1"
+FAKE_SNAPSHOT_FAIL=1
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_SNAPSHOT_FAIL=0
+if (( rc != 0 )) && grep -q 'cannot inspect the running containers' "$WORK/err" \
+  && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "images", d
+assert "images" not in d, d
+PY
+then
+  pass 'record_images: a failed container inspect fails loudly and records no image table'
+else
+  failing "record_images: a failed inspect was not rejected cleanly (rc=$rc): $(cat "$WORK/err")"
+fi
+
+printf '{}' >"$images_state"
+FAKE_RUNNING_IDS="cid-1"
+FAKE_INSPECT_EMPTY=1
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_INSPECT_EMPTY=0
+if (( rc != 0 )) && grep -q 'returned no rows' "$WORK/err" \
+  && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("failing_step") == "images", d
+assert "images" not in d, d
+PY
+then
+  pass 'record_images: an empty inspect output fails loudly and records no image table'
+else
+  failing "record_images: empty inspect output was not rejected cleanly (rc=$rc): $(cat "$WORK/err")"
+fi
+
+printf '{}' >"$images_state"
+FAKE_RUNNING_IDS="cid-1"
+FAKE_SNAPSHOT_ROWS="bootstrap|busybox:1.36|sha256:abc"
+FAKE_IMAGE_DETAIL="sha256:abc|2026-01-01T00:00:00Z"
+( STATE_FILE="$images_state"; LOG_FILE="$WORK/journey.log"; record_images ) >/dev/null 2>"$WORK/err"
+rc=$?
+FAKE_SNAPSHOT_ROWS=""
+FAKE_IMAGE_DETAIL=""
+FAKE_RUNNING_IDS=""
+if (( rc == 0 )) && python3 - "$images_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+row = d["images"]["bootstrap"]
+assert row["reference"] == "busybox:1.36", row
+assert row["container_image_id"] == "sha256:abc", row
+assert row["image_id"] == "sha256:abc", row
+assert row["image_created"] == "2026-01-01T00:00:00Z", row
+assert row["matches"] is True, row
+PY
+then
+  pass 'record_images: a successful inspect records the running image table with matching ids'
+else
+  failing "record_images: the success table was wrong (rc=$rc): $(cat "$WORK/err")"
+fi
 
 final_state="$WORK/final-state.json"
 printf '{"posture":{"llm_mode":"mock"},"reserve_mb":2048,"legs":{},"chunks":[{"name":"F","services_rss_bytes":{"proxy":1000},"services_rss_complete":false,"services_rss_missing":["console"]}]}' >"$final_state"
@@ -886,6 +1078,24 @@ if ! journey_memory_body_matches "$control_body" m1 ""; then
   pass '#35: an empty expected agent id fails closed'
 else
   failing '#35: an empty expected agent id matched'
+fi
+
+# --- #35: per-field match flags feed the second-org artifact -----------------
+printf '{"id":"m1","agent_id":"a1"}' >"$control_body"
+if [[ "$(journey_memory_match_flags "$control_body" m1 a1)" == "true|true" ]] \
+  && [[ "$(journey_memory_match_flags "$control_body" m2 a1)" == "false|true" ]] \
+  && [[ "$(journey_memory_match_flags "$control_body" m1 a2)" == "true|false" ]] \
+  && [[ "$(journey_memory_match_flags "$control_body" m2 a2)" == "false|false" ]] \
+  && [[ "$(journey_memory_match_flags "$control_body" "" a1)" == "false|false" ]]; then
+  pass '#35: journey_memory_match_flags reports id and agent matches independently and fails closed'
+else
+  failing "#35: journey_memory_match_flags returned wrong flags: $(journey_memory_match_flags "$control_body" m2 a1) / $(journey_memory_match_flags "$control_body" m1 a2)"
+fi
+printf 'not json' >"$control_body"
+if [[ "$(journey_memory_match_flags "$control_body" m1 a1)" == "false|false" ]]; then
+  pass '#35: journey_memory_match_flags fails closed on a non-JSON body'
+else
+  failing '#35: journey_memory_match_flags matched a non-JSON body'
 fi
 
 # --- #36: the own-agent chat control requires an assistant completion --------

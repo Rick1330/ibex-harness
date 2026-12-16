@@ -46,7 +46,26 @@ out="$(bash -c "$meta_src"$'\n''parse_http_meta T "200|application/json|42"; pri
 
 out="$(bash -c "$meta_src"$'\n''parse_http_meta T "204||42"; printf "%s|%s|%s" "$T_STATUS" "$T_CT" "$T_BYTES"')"
 [[ "$out" == "204||42" ]] || fail "the journey function collapsed an empty content type: '$out'"
+out="$(bash -c "$meta_src"$'\n''parse_http_meta T "200"; printf "%s|%s|%s" "$T_STATUS" "$T_CT" "$T_BYTES"')"
+[[ "$out" == "000||" ]] || fail "the journey function accepted a short metadata line: '$out'"
 pass "the journey's parse_http_meta runs the module and keeps the empty field"
+
+# Every curl producer that emits the three-field metadata must use the pipe
+# separator the parser expects. A tab producer mixed with the parser is exactly
+# the mismatch this catches.
+producer_lines="$(grep -nE '%\{http_code\}.*%\{content_type\}' "$JOURNEY" || true)"
+[[ -n "$producer_lines" ]] || fail "the journey has no HTTP metadata producers"
+while IFS= read -r line; do
+  [[ "$line" == *'%{http_code}|%{content_type}|%{size_download}'* ]] ||
+    fail "an HTTP metadata producer does not use the pipe format: $line"
+done <<<"$producer_lines"
+producer_count="$(grep -cF '%{http_code}|%{content_type}|%{size_download}' "$JOURNEY" || true)"
+(( producer_count >= 3 )) ||
+  fail "expected at least three pipe-format HTTP metadata producers, found $producer_count"
+if grep -qF '%{http_code}\t%{content_type}\t%{size_download}' "$JOURNEY"; then
+  fail "a tab-format HTTP metadata producer remains in the journey"
+fi
+pass "all HTTP metadata producers use the pipe format the parser expects"
 
 
 # --- #30/#19/#31 call-site wiring -------------------------------------------
@@ -93,11 +112,16 @@ grep -qF 'tei) bounded_exec "$PROBE_TIMEOUT"' "$JOURNEY" ||
   fail "#24: the TEI readiness probe is not bounded"
 grep -qF 'bounded_exec "$TEI_WARMUP_TIMEOUT"' "$JOURNEY" ||
   fail "#24: the TEI warm-up is not bounded"
-for svc in auth proxy edge; do
+for svc in auth proxy edge redis console; do
   grep -qF "${svc}) bounded_exec" "$JOURNEY" ||
     fail "#24: the ${svc} readiness probe is not bounded"
 done
-pass "#24: the TEI, auth, proxy and edge readiness probes are bounded"
+grep -qF 'requirepass' "$JOURNEY" && grep -qF '/run/secrets/redis.conf' "$JOURNEY" ||
+  fail "#24: the redis probe does not read requirepass from the mounted config"
+if grep -qF 'redis-cli ping' "$JOURNEY"; then
+  fail "#24: the redis probe still uses an unauthenticated redis-cli ping"
+fi
+pass "#24: the TEI, auth, proxy, edge, redis and console readiness probes are bounded"
 
 grep -qF '"services_rss_complete"' "$JOURNEY" ||
   fail "#25: chunks do not carry the completeness marker"
@@ -163,6 +187,16 @@ grep -qF 'journey_memory_body_matches "$TMP_DIR/orgb-control.body" "$MEM_ID" "$A
 grep -qF 'journey_memory_body_matches "$TMP_DIR/orgb-recheck.body" "$ORG_B_MEM_ID" "$ORG_B_AGENT_ID"' "$JOURNEY" ||
   fail '#35: the org-B re-read does not verify its own id and agent'
 pass '#35: the org-B detail and both Console controls verify the intended id and agent'
+if grep -qF '"own_read_id_matches": True' "$JOURNEY" || grep -qF '"own_read_agent_matches": True' "$JOURNEY"; then
+  fail '#35: the second-org artifact still hardcodes the own-read match flags'
+fi
+grep -qF 'journey_memory_match_flags "$TMP_DIR/orgb-detail.body" "$ORG_B_MEM_ID" "$ORG_B_AGENT_ID"' "$JOURNEY" ||
+  fail '#35: the second-org artifact does not compute its match flags from the own-read body'
+grep -qF '"own_read_id_matches": sys.argv[25] == "true"' "$JOURNEY" ||
+  fail '#35: the second-org artifact does not consume the computed id-match flag'
+grep -qF '"own_read_agent_matches": sys.argv[26] == "true"' "$JOURNEY" ||
+  fail '#35: the second-org artifact does not consume the computed agent-match flag'
+pass '#35: the second-org artifact derives its own-read match flags from the response'
 
 
 grep -qF 'chat_body_ok "$TMP_DIR/chat-orgcontrol.body"' "$JOURNEY" ||

@@ -125,6 +125,83 @@ fi
 grep -q 'symbolic link' "$WORK/linkfile.err" || fail "the symlinked lock file was refused without the expected message"
 pass "a symlinked lock file is refused"
 
+# --- missing flock is refused cleanly ----------------------------------------
+# Build a PATH with the commands the function needs but no flock, then run the
+# acquisition in a subshell so the library's own `command -v flock` fails.
+no_flock_bin="$WORK/no-flock-bin"
+mkdir -p "$no_flock_bin"
+for tool in bash sh mkdir chmod stat realpath sha256sum cut cat rm; do
+  tool_path="$(command -v "$tool" 2>/dev/null || true)"
+  [[ -n "$tool_path" ]] && ln -sf "$tool_path" "$no_flock_bin/$tool"
+done
+state_nf="$WORK/state-no-flock"
+mkdir -p "$state_nf"
+chmod 0700 "$state_nf"
+if ( PATH="$no_flock_bin" bash -c 'source "$1"; journey_lock_acquire "$2" ibex-b2-journey' _ "$LIB" "$state_nf" ) 2>"$WORK/noflock.err"; then
+  fail "a missing flock was not refused"
+fi
+grep -q 'flock (util-linux) is required' "$WORK/noflock.err" ||
+  fail "missing flock was refused without the expected message: $(cat "$WORK/noflock.err")"
+pass "a missing flock is refused with a clear message"
+
+# --- existing lock file with the wrong mode is refused, not tightened --------
+state_mode="$WORK/state-mode"
+mkdir -p "$state_mode/ibex/journey-locks"
+chmod 0700 "$state_mode/ibex/journey-locks"
+mode_name="$(printf '%s' "ibex-b2-journey" | sha256sum | cut -c1-32)"
+: >"$state_mode/ibex/journey-locks/$mode_name.lock"
+chmod 0644 "$state_mode/ibex/journey-locks/$mode_name.lock"
+if journey_lock_acquire "$state_mode" "ibex-b2-journey" 2>"$WORK/modefile.err"; then
+  fail "an existing lock file with mode 0644 was accepted"
+fi
+grep -q 'expected .*600' "$WORK/modefile.err" ||
+  fail "the wrong-mode lock file was refused without the expected message: $(cat "$WORK/modefile.err")"
+[[ "$(stat -c %a "$state_mode/ibex/journey-locks/$mode_name.lock")" == "644" ]] ||
+  fail "the launcher tightened an existing lock file"
+[[ -f "$state_mode/ibex/journey-locks/$mode_name.lock" ]] ||
+  fail "the launcher unlinked an existing lock file"
+pass "an existing wrong-mode lock file is refused, not tightened or unlinked"
+
+# --- a non-regular path at the lock name is refused --------------------------
+state_dir="$WORK/state-regular"
+mkdir -p "$state_dir/ibex/journey-locks"
+chmod 0700 "$state_dir/ibex/journey-locks"
+mkdir "$state_dir/ibex/journey-locks/$mode_name.lock"
+if journey_lock_acquire "$state_dir" "ibex-b2-journey" 2>"$WORK/dirfile.err"; then
+  fail "a directory at the lock path was accepted"
+fi
+grep -q 'not a regular file' "$WORK/dirfile.err" ||
+  fail "the directory at the lock path was refused without the expected message: $(cat "$WORK/dirfile.err")"
+[[ -d "$state_dir/ibex/journey-locks/$mode_name.lock" ]] ||
+  fail "the launcher removed the directory at the lock path"
+pass "a non-regular lock path (directory) is refused and left intact"
+
+# --- a lock file owned by another uid is refused -----------------------------
+# Replace stat only for the lock file, reporting a different uid, in a subshell.
+state_owner="$WORK/state-owner"
+mkdir -p "$state_owner/ibex/journey-locks"
+chmod 0700 "$state_owner/ibex/journey-locks"
+owner_lock="$state_owner/ibex/journey-locks/$mode_name.lock"
+: >"$owner_lock"
+chmod 0600 "$owner_lock"
+if ( stat() {
+      if [[ "$1" == "-c" && "$2" == "%u" && "${3:-}" == "--" && "${4:-}" == "$owner_lock" ]]; then
+        echo 4242
+        return 0
+      fi
+      command stat "$@"
+    }
+    export -f stat
+    journey_lock_acquire "$state_owner" "ibex-b2-journey"
+  ) 2>"$WORK/ownerfile.err"; then
+  fail "a lock file owned by another uid was accepted"
+fi
+grep -q 'expected .*600' "$WORK/ownerfile.err" ||
+  fail "the foreign-owned lock file was refused without the expected message: $(cat "$WORK/ownerfile.err")"
+[[ -f "$owner_lock" && "$(stat -c %a "$owner_lock")" == "600" ]] ||
+  fail "the foreign-owned lock file was changed or unlinked"
+pass "a lock file owned by another uid is refused and left untouched"
+
 # --- a project name cannot become a path --------------------------------------
 state_p="$WORK/state-path"
 mkdir -p "$state_p"

@@ -450,6 +450,10 @@ case "$command" in
         format=json
       fi
     done
+    if [[ -n "${FAKE_COMPOSE_CONFIG_JSON:-}" ]]; then
+      printf '%s\n' "$FAKE_COMPOSE_CONFIG_JSON"
+      exit 0
+    fi
     reject_mount_source "$(mount_literal)"
     source_value="$(mount_source)"
     source_value="${FAKE_RENDER_SOURCE:-$source_value}"
@@ -482,6 +486,9 @@ YAML
     exit 0
     ;;
   ps)
+    if [[ "${FAKE_PS_FAIL:-0}" == 1 ]]; then
+      exit 1
+    fi
     if [[ "$*" == *--all* || "$*" == *" -a "* || "$*" == *" -aq"* ]]; then
       printf '%s\n' "${FAKE_PS_ALL:-}"
     else
@@ -490,11 +497,18 @@ YAML
     exit 0
     ;;
   exec)
+    if [[ "${FAKE_EXEC_FAIL:-0}" == 1 ]]; then
+      exit 1
+    fi
     # The journey and dev-tool read the container's effective PG settings. A
     # harness value proves the query path does not trust .env. The two id
     # lookups answer with UUIDs so `v1 ids` can be tested end to end.
     if [[ "$*" == *POSTGRES_USER* && "$*" == *printf* ]]; then
-      printf '%s\t%s\n' "${FAKE_PG_USER:-ibex}" "${FAKE_PG_DB:-ibex}"
+      if [[ "${FAKE_PG_EMPTY:-0}" == 1 ]]; then
+        printf '\n'
+      else
+        printf '%s\t%s\n' "${FAKE_PG_USER:-ibex}" "${FAKE_PG_DB:-ibex}"
+      fi
     elif [[ "$*" == *"FROM ibex_core.organizations"* ]]; then
       printf '%s\n' "${FAKE_ORG_ID:-11111111-1111-4111-8111-111111111111}"
     elif [[ "$*" == *"FROM ibex_core.agents"* ]]; then
@@ -599,7 +613,8 @@ YAML
   write_fake_sudo
   unset IBEX_V1_BOOTSTRAP_DIR IBEX_PODMAN_SUDO IBEX_CONTAINER_CLI FAKE_RENDER_SOURCE \
     V1_BOOTSTRAP_MODE TEST_V1_SKIP_BUILD IBEX_COMPOSE_EXTRA_ENV_FILE FAKE_PG_USER \
-    FAKE_PG_DB FAKE_PS_ALL FAKE_PS_RUNNING
+    FAKE_PG_DB FAKE_PS_ALL FAKE_PS_RUNNING FAKE_COMPOSE_CONFIG_JSON FAKE_PS_FAIL \
+    FAKE_EXEC_FAIL FAKE_PG_EMPTY
   OMIT_HOME=0
   PROVIDER=docker
   DEV_TOOL_PATH="$FAKE/repo/infra/scripts/dev-tool.sh"
@@ -683,6 +698,18 @@ dev_tool() {
   fi
   if [[ -n "${FAKE_PS_RUNNING+set}" ]]; then
     assignments+=("FAKE_PS_RUNNING=$FAKE_PS_RUNNING")
+  fi
+  if [[ -n "${FAKE_COMPOSE_CONFIG_JSON+set}" ]]; then
+    assignments+=("FAKE_COMPOSE_CONFIG_JSON=$FAKE_COMPOSE_CONFIG_JSON")
+  fi
+  if [[ -n "${FAKE_PS_FAIL+set}" ]]; then
+    assignments+=("FAKE_PS_FAIL=$FAKE_PS_FAIL")
+  fi
+  if [[ -n "${FAKE_EXEC_FAIL+set}" ]]; then
+    assignments+=("FAKE_EXEC_FAIL=$FAKE_EXEC_FAIL")
+  fi
+  if [[ -n "${FAKE_PG_EMPTY+set}" ]]; then
+    assignments+=("FAKE_PG_EMPTY=$FAKE_PG_EMPTY")
   fi
   env "${env_args[@]}" "${assignments[@]}" bash "${DEV_TOOL_SCRIPT:-$DEV_TOOL_PATH}" "$@"
 }
@@ -2481,6 +2508,129 @@ elif [[ -e "$missing_leaf" ]]; then
   fail 'finding #19: the missing-parent refusal created the leaf anyway'
 else
   pass 'finding #19: bootstrap-dir-create refuses a missing parent and creates nothing'
+fi
+
+# --- bootstrap config helpers: image plan, network plan, bind mounts ---------
+
+new_case compose-plans
+FAKE_COMPOSE_CONFIG_JSON='{
+  "name": "ibex-fake",
+  "services": {
+    "api": {"image": "ibex-api:local"},
+    "bootstrap": {
+      "image": "busybox:1.36",
+      "volumes": [
+        {"type": "bind", "source": "/host/private", "target": "/run/ibex"},
+        "/host/short:/run/ibex:Z",
+        {"type": "bind", "source": "/host/other", "target": "/var/lib"}
+      ]
+    },
+    "proxy": {"build": {"context": "."}},
+    "worker": {"build": {"context": "."}, "image": "custom-worker:tag"}
+  },
+  "networks": {
+    "default": {"name": "ibex-fake-default"},
+    "internal": {}
+  }
+}'
+expected_image_plan="$(printf 'api\tibex-api:local\t0\nbootstrap\tbusybox:1.36\t0\nproxy\t%s-proxy\t1\nworker\tcustom-worker:tag\t1\n' "$IBEX_TEST_COMPOSE_PROJECT")"
+if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_image_plan" ]]; then
+  pass 'image-plan: build and plain services report their image references and build flags'
+else
+  fail "image-plan returned '${out:-}' instead of '$expected_image_plan'"
+fi
+
+expected_network_plan="$(printf 'default\tibex-fake-default\ninternal\tinternal\n')"
+if out="$(dev_tool v1 network-plan)" && [[ "$out" == "$expected_network_plan" ]]; then
+  pass 'network-plan: reports the network key and effective name'
+else
+  fail "network-plan returned '${out:-}' instead of '$expected_network_plan'"
+fi
+
+expected_binds="$(printf '/run/ibex\t/host/private\n/run/ibex\t/host/short\n')"
+if out="$(dev_tool v1 bootstrap-binds)" && [[ "$out" == "$expected_binds" ]]; then
+  pass 'bootstrap-binds: reads both docker-object and short-string bind mounts'
+else
+  fail "bootstrap-binds returned '${out:-}' instead of '$expected_binds'"
+fi
+
+# --- yaml python definitions: no shadowing and absolute interpreter path -----
+
+new_case yaml-python-identity
+if [[ "$(grep -c '^v1_yaml_python()' "$DEV_TOOL_PATH")" -eq 1 ]] \
+  && grep -q '^v1_compose_yaml_python()' "$DEV_TOOL_PATH" \
+  && grep -q 'py="$(v1_compose_yaml_python)"' "$DEV_TOOL_PATH"; then
+  pass 'yaml python: one v1_yaml_python definition and the compose path uses v1_compose_yaml_python'
+else
+  fail 'yaml python: v1_yaml_python is duplicated or the compose path does not use v1_compose_yaml_python'
+fi
+cat >"$FAKE/bin/fake-python" <<'SH'
+#!/usr/bin/env bash
+if [[ "${2:-}" == "import yaml" ]]; then
+  exit 0
+fi
+exit 1
+SH
+chmod +x "$FAKE/bin/fake-python"
+cat >"$FAKE/bin/podman-compose" <<'SH'
+#!/usr/bin/env fake-python
+print("unused")
+SH
+chmod +x "$FAKE/bin/podman-compose"
+if out="$(PATH="$FAKE/bin:$PATH" bash -c 'set --; source "$0" >/dev/null; v1_compose_yaml_python' "$DEV_TOOL_PATH")" \
+  && [[ "$out" == "$FAKE/bin/fake-python" ]] && [[ "$out" == /* ]]; then
+  pass 'yaml python: a non-absolute shebang interpreter resolves to an absolute path'
+else
+  fail "yaml python: the shebang fallback returned '${out:-}'"
+fi
+rm -f "$FAKE/bin/podman-compose"
+ln -s "$FAKE/bin/fake-python" "$FAKE/bin/python3"
+if out="$(PATH="$FAKE/bin:$PATH" bash -c 'set --; source "$0" >/dev/null; v1_compose_yaml_python' "$DEV_TOOL_PATH")" \
+  && [[ "$out" == "$FAKE/bin/python3" ]] && [[ "$out" == /* ]]; then
+  pass 'yaml python: the compose python3 fallback resolves to an absolute path'
+else
+  fail "yaml python: the compose python3 fallback returned '${out:-}'"
+fi
+if out="$(PATH="$FAKE/bin:$PATH" bash -c 'set --; source "$0" >/dev/null; v1_yaml_python' "$DEV_TOOL_PATH")" \
+  && [[ "$out" == "$FAKE/bin/python3" ]] && [[ "$out" == /* ]]; then
+  pass 'yaml python: the repo-guards v1_yaml_python resolves python3 to an absolute path'
+else
+  fail "yaml python: v1_yaml_python returned '${out:-}'"
+fi
+rm -f "$FAKE/bin/python3" "$FAKE/bin/fake-python"
+
+# --- finding #31: pg-env failure paths ---------------------------------------
+
+new_case pg-env-ps-fail
+FAKE_PS_FAIL=1
+if out="$(dev_tool v1 pg-env 2>&1)"; then
+  fail 'pg-env: compose ps failure was reported as success'
+elif [[ "$out" != *'cannot determine whether the postgres container is running'* ]]; then
+  fail "pg-env: compose ps failure had an unexpected message: $out"
+else
+  pass 'pg-env: a compose ps failure returns non-zero with the expected message'
+fi
+
+new_case pg-env-exec-fail
+FAKE_PS_RUNNING="cid-1"
+FAKE_EXEC_FAIL=1
+if out="$(dev_tool v1 pg-env 2>&1)"; then
+  fail 'pg-env: container exec failure was reported as success'
+elif [[ "$out" != *'cannot read POSTGRES_USER/POSTGRES_DB from the running postgres container'* ]]; then
+  fail "pg-env: container exec failure had an unexpected message: $out"
+else
+  pass 'pg-env: a container exec failure returns non-zero with the expected message'
+fi
+
+new_case pg-env-empty
+FAKE_PS_RUNNING="cid-1"
+FAKE_PG_EMPTY=1
+if out="$(dev_tool v1 pg-env 2>&1)"; then
+  fail 'pg-env: empty container output was reported as success'
+elif [[ "$out" != *'the running postgres container returned an empty POSTGRES_USER/POSTGRES_DB'* ]]; then
+  fail "pg-env: empty container output had an unexpected message: $out"
+else
+  pass 'pg-env: empty POSTGRES_USER/POSTGRES_DB output returns non-zero with the expected message'
 fi
 
 # --- finding #31: the running container's PG settings beat .env --------------
