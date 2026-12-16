@@ -330,6 +330,9 @@ class ReadKeysTests(unittest.TestCase):
     def test_invalid_key_name_is_ignored(self):
         self.assertEqual(dotenv.read_keys(io.StringIO("A B=1\n1A=2\nOK=3\n")), ["OK"])
 
+    def test_non_ascii_key_name_is_ignored(self):
+        self.assertEqual(dotenv.read_keys(io.StringIO("KÉY=1\nA\u00b2=2\nOK=3\n")), ["OK"])
+
     def test_export_tab_is_accepted_by_value_reader(self):
         self.assertEqual(read("export\tA=exported\n", "A"), "exported")
 

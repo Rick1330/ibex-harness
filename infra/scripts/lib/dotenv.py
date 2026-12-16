@@ -288,7 +288,7 @@ def _assignment(raw: str):
     return name.strip(), rest
 
 
-KEY_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+KEY_PATTERN = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
 
 def _append_key(keys: list[str], seen: set[str], name: str) -> None:
