@@ -213,6 +213,9 @@ def test_development_cannot_bind_wildcard_when_env_is_unset(
         "2001:db8::1",
         "mcp.internal",
         "mcp.svc.cluster.local",
+        "127.example.com",  # lookalike, not a loopback literal
+        "localhost.example.com",
+        "127.0.0.1.nip.io",
         "",  # empty expands to a wildcard bind in the shell CMD
     ],
 )
@@ -233,7 +236,7 @@ def test_enabled_development_cannot_bind_an_external_address() -> None:
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "localhost", "localhost.", "::1"])
 def test_development_still_binds_loopback(host: str) -> None:
-    settings = Settings(env="development", host=host)
+    settings = Settings(env="development", host=host, enabled=False)
     assert settings.env == "development"
     # A validator that quietly rewrote the host would still pass without this.
     assert settings.host == host
@@ -244,7 +247,7 @@ def test_loopback_development_keeps_the_relaxation_warning(
 ) -> None:
     # The binding rule must not remove the signal the default relies on.
     _unset_env(monkeypatch)
-    settings = Settings(host="localhost")
+    settings = Settings(host="localhost", enabled=False)
     assert settings.env == "development"
     records = _warn_records(settings)
     assert [record.levelno for record in records] == [logging.WARNING]
@@ -293,3 +296,37 @@ def test_startup_refuses_wildcard_without_env(monkeypatch: pytest.MonkeyPatch) -
     get_settings.cache_clear()
     with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_HOST"):
         get_settings()
+
+
+@pytest.mark.parametrize("raw", ["dev", "prod", "stg", "productionn", "test", "qa"])
+def test_invalid_env_is_rejected_at_construction(raw: str) -> None:
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        Settings(enabled=False, env=raw)
+
+
+def test_invalid_env_cannot_bypass_the_bind_guard() -> None:
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        Settings(
+            env="prod",
+            host="0.0.0.0",
+            enabled=True,
+            database_url="postgresql+asyncpg://u:p@db/ibex",
+            redis_url="redis://redis:6379/0",
+            auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+        )
+
+
+def test_startup_rejects_invalid_env_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+    _unset_env(monkeypatch)
+    monkeypatch.setenv("IBEX_MCP_OPERATOR_ENV", "prod")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        get_settings()
+
+
+def test_env_normalization_still_applies_the_bind_guard_and_profile() -> None:
+    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_HOST"):
+        Settings(env=" DEVELOPMENT ", host="0.0.0.0", enabled=False)
+    settings = Settings(enabled=False, env=" Production ", host="127.0.0.1")
+    assert settings.env == "production"
+    assert settings.protected_profile is True

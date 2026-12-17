@@ -21,6 +21,7 @@ from app.ratelimit import parse_org_rpm_overrides
 
 _LOOPBACK_DNS = frozenset({"localhost"})
 _PROTECTED_ENVS = frozenset({"staging", "production"})
+_ALLOWED_ENVS = _PROTECTED_ENVS | {"development"}
 
 # Same reasoning as services/mcp-memory/app/config.py: the default is kept
 # because every local run and the unit suite start without IBEX_ENV, and what
@@ -156,7 +157,12 @@ class Settings(BaseSettings):
     @field_validator("env")
     @classmethod
     def _check_env(cls, value: str) -> str:
-        return value.strip().lower() or "development"
+        normalized = value.strip().lower() or "development"
+        if normalized not in _ALLOWED_ENVS:
+            raise ValueError(
+                "IBEX_ENV (or IBEX_MCP_OPERATOR_ENV) must be development, staging, or production"
+            )
+        return normalized
 
     @field_validator("rate_limit_org_overrides")
     @classmethod
