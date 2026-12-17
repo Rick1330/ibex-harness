@@ -822,7 +822,7 @@ Used by: **all services**
 | `OTEL_SERVICE_NAME` | Yes* | from `IBEX_SERVICE_NAME` | OTel service name |
 | `OTEL_SERVICE_VERSION` | No | `dev` | Binary version tag |
 | `OTEL_DEPLOYMENT_ENVIRONMENT` | No | from `IBEX_ENV` | `development`, `staging`, `production` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector as `host:port` (e.g. `127.0.0.1:4317`); empty = noop. Supported forms: `https://host[:port][/path]` normalizes to `host:port` with TLS; `http://host[:port][/path]` and schemeless `host:port` normalize to `host:port` and export cleartext. Missing host or port, invalid ports, URL userinfo, malformed URLs, and non-`http(s)` schemes (e.g. `ftp://`) return a `ConfigFromEnv` error instead of being stripped or passed through (ADR-0051 local LGTM: `make observability-up`) | **The scheme is authoritative.** `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_EXPORTER_OTLP_TRACES_INSECURE` cannot downgrade `https://` or upgrade `http://`/schemeless. `https://` verifies with system roots by default or the configured CA file; Go sets minimum TLS 1.2. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector as `host:port` (e.g. `127.0.0.1:4317`); empty = noop. Port is required in every supported form: `https://host:port[/path]` normalizes to `host:port` with TLS; `http://host:port[/path]` and schemeless `host:port` normalize to `host:port` and export cleartext. Missing host or port, invalid ports, URL userinfo, malformed URLs, and non-`http(s)` schemes (e.g. `ftp://`) return a `ConfigFromEnv` error instead of being stripped or passed through (ADR-0051 local LGTM: `make observability-up`) | **The scheme is authoritative.** `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_EXPORTER_OTLP_TRACES_INSECURE` cannot downgrade `https://` or upgrade `http://`/schemeless. `https://` verifies with system roots by default or the configured CA file; Go sets minimum TLS 1.2. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
 | `OTEL_EXPORTER_OTLP_HEADERS` | No | (none) | Collector auth headers sent as gRPC metadata on every export (`key=value` pairs, comma-separated, URL-encoded) | A credential, not a label: readable on the wire whenever the export is cleartext (`http://` or schemeless endpoints), and carried inside TLS for `https://` endpoints. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
 | `OTEL_EXPORTER_OTLP_INSECURE` | No | (not consulted for transport) | Accepted by the OTel environment reader but does not change IBEX's transport decision | Scheme is authoritative: `true` cannot downgrade an `https://` endpoint and `false` cannot upgrade an `http://` or schemeless endpoint |
 | `OTEL_EXPORTER_OTLP_TRACES_INSECURE` | No | (not consulted for transport) | Trace-specific alias for `OTEL_EXPORTER_OTLP_INSECURE`; same scheme-authoritative behavior | Takes precedence over the generic variable only in the OTel reader; neither can override the endpoint scheme |
@@ -850,8 +850,9 @@ change the result in either direction.
 
 - **Go (`packages/telemetry`): the endpoint scheme decides.**
   `parseOTLPEndpoint` (`packages/telemetry/env.go`) preserves the URL scheme
-  instead of stripping it: `https://host[:port][/path]` normalizes to
-  `host:port` with `Config.OTLPTLS = true`, while `http://host[:port][/path]` and
+  instead of stripping it. Port is required in every supported form:
+  `https://host:port[/path]` normalizes to
+  `host:port` with `Config.OTLPTLS = true`, while `http://host:port[/path]` and
   schemeless `host:port` normalize to `host:port` with `OTLPTLS` false. Empty
   disables the exporter. Missing host/port, invalid ports, URL userinfo,
   malformed URLs, and non-`http(s)` schemes return an error from `ConfigFromEnv`

@@ -22,7 +22,7 @@ EMBED_TOKEN="${IBEX_EMBEDDING_API_TOKEN:-dev-embedder-metrics-token}"
 MANAGE="${IBEX_E2E_PHASE25_MANAGE:-1}"
 LOG_DIR="${IBEX_E2E_PHASE25_LOG_DIR:-/tmp/ibex-e2e-phase25}"
 CHAT_BODY='{"model":"gpt-4o","messages":[{"role":"user","content":"phase25 e2e"}]}'
-# OTel gRPC WithEndpoint expects host:port (no scheme). Empty disables export.
+# OTLP endpoint scheme is preserved; WithEndpoint receives host:port. Empty disables export.
 OTEL_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
 PORT_FROM_URL_SED='s#.*:([0-9]+).*#\1#'
 
@@ -111,9 +111,7 @@ start_stack() {
     unset CLICKHOUSE_DSN || true
   fi
   if [[ -n "$OTEL_ENDPOINT" ]]; then
-    # Strip scheme if an operator pasted http://host:port
-    export OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_ENDPOINT#http://}"
-    export OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT#https://}"
+    export OTEL_EXPORTER_OTLP_ENDPOINT="$OTEL_ENDPOINT"
     export OTEL_SAMPLE_RATIO="${OTEL_SAMPLE_RATIO:-1.0}"
   else
     unset OTEL_EXPORTER_OTLP_ENDPOINT || true

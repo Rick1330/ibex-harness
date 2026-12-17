@@ -48,10 +48,10 @@ Every span carries resource attributes:
 
 | Condition | Behaviour |
 | --- | --- |
-| `https://host[:port][/path]` | OTLP gRPC batch exporter over TLS; endpoint normalizes to `host:port` |
-| `http://host[:port][/path]` or schemeless `host:port` | OTLP gRPC batch exporter over cleartext; endpoint normalizes to `host:port` |
+| `https://host:port[/path]` | OTLP gRPC batch exporter over TLS; endpoint normalizes to `host:port` |
+| `http://host:port[/path]` or schemeless `host:port` | OTLP gRPC batch exporter over cleartext; endpoint normalizes to `host:port` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` empty | No exporter — spans created for context propagation only (development/CI) |
-| Missing host/port, invalid port, malformed URL, userinfo, or non-`http(s)` scheme | `ConfigFromEnv` returns an error instead of stripping the scheme or falling back to cleartext |
+| Missing host or port, invalid port, malformed URL, userinfo, or non-`http(s)` scheme | `ConfigFromEnv` returns an error instead of stripping the scheme or falling back to cleartext (port is required in every supported form) |
 
 Phase 1 does not require an external collector. Unit tests use `sdktrace/tracetest` in-memory exporter.
 
@@ -96,7 +96,7 @@ Request ID (`packages/reqid`) remains the internal log correlation token.
 | `OTEL_SERVICE_NAME` | Yes* | `IBEX_SERVICE_NAME` | Resource `service.name` |
 | `OTEL_SERVICE_VERSION` | No | `dev` | Resource `service.version` |
 | `OTEL_DEPLOYMENT_ENVIRONMENT` | No | `IBEX_ENV` or `development` | Resource `deployment.environment` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (empty — noop) | `https://host[:port][/path]`, `http://host[:port][/path]`, or schemeless `host:port`; scheme selects TLS or cleartext |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (empty — noop) | `https://host:port[/path]`, `http://host:port[/path]`, or schemeless `host:port` (port required); scheme selects TLS or cleartext |
 | `OTEL_EXPORTER_OTLP_INSECURE` | No | not consulted for transport | Accepted by the OTel reader but cannot downgrade `https://` or upgrade `http://`/schemeless |
 | `OTEL_EXPORTER_OTLP_TRACES_INSECURE` | No | not consulted for transport | Trace-specific form; same scheme-authoritative behavior |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | No | system roots | PEM CA bundle used to verify an `https://` collector |

@@ -12,9 +12,9 @@ Status is **implemented in this repository** when source and tests are present; 
 
 `ConfigFromEnv` preserves the endpoint scheme intent:
 
-- `https://host[:port][/path]` normalizes to `host:port` with `Config.OTLPTLS = true` and exports over TLS (system roots or configured CA, minimum TLS 1.2, optional client certificate/key pair).
-- `http://host[:port][/path]` and schemeless `host:port` normalize to `host:port` and export cleartext; empty leaves the no-op exporter.
-- Malformed endpoints, missing host/port, invalid ports, URL userinfo, and non-`http(s)` schemes return an error from `ConfigFromEnv`.
+- `https://host:port[/path]` normalizes to `host:port` with `Config.OTLPTLS = true` and exports over TLS (system roots or configured CA, minimum TLS 1.2, optional client certificate/key pair).
+- `http://host:port[/path]` and schemeless `host:port` normalize to `host:port` and export cleartext; empty leaves the no-op exporter.
+- Port is required in every supported form; malformed endpoints, missing host or port, invalid ports, URL userinfo, and non-`http(s)` schemes return an error from `ConfigFromEnv`.
 
 Certificate files use `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, and `OTEL_EXPORTER_OTLP_CLIENT_KEY`, with trace-specific `..._TRACES_...` variables taking precedence per variable. Unreadable, empty, malformed, or incomplete/mismatched certificate configuration fails closed in `ConfigFromEnv` even for cleartext or empty endpoints. `OTEL_EXPORTER_OTLP_INSECURE` and `OTEL_EXPORTER_OTLP_TRACES_INSECURE` do not override the scheme; the exporter passes explicit credentials so environment certificate variables cannot upgrade a cleartext endpoint and environment insecure flags cannot downgrade a TLS endpoint.
 

@@ -21,6 +21,8 @@ import (
 type testPKI struct {
 	caPEM          []byte
 	caFile         string
+	caCert         *x509.Certificate
+	caKey          *ecdsa.PrivateKey
 	clientCertFile string
 	clientKeyFile  string
 	otherKeyFile   string
@@ -64,6 +66,8 @@ func newTestPKI(t *testing.T) testPKI {
 	return testPKI{
 		caPEM:          caPEM,
 		caFile:         writeTestFile(t, dir, "ca.pem", caPEM),
+		caCert:         caCert,
+		caKey:          caKey,
 		clientCertFile: writeTestFile(t, dir, "client.pem", clientCertPEM),
 		clientKeyFile:  writeTestFile(t, dir, "client.key", clientKeyPEM),
 		otherKeyFile:   writeTestFile(t, dir, "other.key", otherKeyPEM),
@@ -72,6 +76,12 @@ func newTestPKI(t *testing.T) testPKI {
 }
 
 func newLeafCert(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, serial int64, cn string, usage x509.ExtKeyUsage) ([]byte, []byte) {
+	t.Helper()
+	return newLeafCertWithSANs(t, caCert, caKey, serial, cn, usage,
+		[]string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")})
+}
+
+func newLeafCertWithSANs(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, serial int64, cn string, usage x509.ExtKeyUsage, dnsNames []string, ipAddresses []net.IP) ([]byte, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -84,8 +94,8 @@ func newLeafCert(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{usage},
-		DNSNames:     []string{"localhost"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+		DNSNames:     dnsNames,
+		IPAddresses:  ipAddresses,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
 	if err != nil {
@@ -98,6 +108,16 @@ func newLeafCert(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	return certPEM, keyPEM
+}
+
+func (p testPKI) serverCertWithSANs(t *testing.T, serial int64, dnsNames []string, ipAddresses []net.IP) tls.Certificate {
+	t.Helper()
+	certPEM, keyPEM := newLeafCertWithSANs(t, p.caCert, p.caKey, serial, "ibex-test-server", x509.ExtKeyUsageServerAuth, dnsNames, ipAddresses)
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("server key pair: %v", err)
+	}
+	return cert
 }
 
 func newPrivateKeyPEM(t *testing.T) []byte {
