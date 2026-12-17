@@ -278,7 +278,12 @@ one-shot migration and provisioning services, then start the new images by diges
 starts the previous digests. Migrations are forward-only: starting an older image against the migrated schema is not a
 supported rollback. The capability verifiers live in the database (`pg_authid`), so a restore reverts them to their
 snapshot state: a start after a restore must let `provision` run again — `make v1-up` does — before a service
-authenticates with a credential rotated after that snapshot.
+authenticates with a credential rotated after that snapshot. The recorded rehearsal and its limits are in
+[`evidence/upgrade-rollback/README.md`](evidence/upgrade-rollback/README.md): it covers an isolated `v0.1.10`→head
+core slice (schema 76→80, pgBackRest snapshot, restore rollback with tombstone/outbox preservation), not a full
+profile or `v0.1.9`→1.0 closure — `v0.1.9` predates the profile and lifecycle columns, TEI/embedder/memory/worker/
+context/chat were not started on the 14 GB host, the snapshot is an online full backup with application services
+stopped, no post-snapshot external ledger replay was modelled, and no RPO/RTO is claimed.
 
 #### Backup and point-in-time recovery (pgBackRest)
 

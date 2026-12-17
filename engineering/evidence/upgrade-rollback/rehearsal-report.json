@@ -1,0 +1,475 @@
+{
+  "schema": "v1.upgrade_rollback_rehearsal.v1",
+  "build_events": [
+    {
+      "tag": "ibex-c5b-prev-auth:v010",
+      "rc": 0,
+      "duration_sec": 37,
+      "image_id": "156e238ec4518649b31a41f04e01a4db7cbf815fecdd9a6207225944dea05981"
+    },
+    {
+      "tag": "ibex-c5b-next-auth:head",
+      "rc": 0,
+      "duration_sec": 64,
+      "image_id": "6e6b80d72475daef325089ef2162983c31faa3e1ec51d565e348bb3eaf268b97"
+    },
+    {
+      "tag": "ibex-c5b-prev-proxy:v010",
+      "rc": 0,
+      "duration_sec": 43,
+      "image_id": "bb19245a229f21877d96d78be1bbda5328fb900d1615e08124841b83cd97ff5f"
+    },
+    {
+      "tag": "ibex-c5b-next-proxy:head",
+      "rc": 0,
+      "duration_sec": 44,
+      "image_id": "66cf8fc72975dfa4978b48d0e3121ceeef23526c1cadb8d9aa0bbf234f7a7f6f"
+    },
+    {
+      "tag": "ibex-c5b-postgres:base",
+      "rc": 0,
+      "duration_sec": 46,
+      "image_id": "31447007b9e25ede475586da7bf202342c79ec2f301e5e2304c95b85c80d3ec1"
+    },
+    {
+      "tag": "ibex-c5b-prev-api:v010",
+      "rc": 0,
+      "duration_sec": 104,
+      "image_id": "f5c329d8866918c71d6e3363b04a40673d50627bd28e4d9361cb906b66691a16"
+    },
+    {
+      "tag": "ibex-c5b-next-api:head",
+      "rc": 0,
+      "duration_sec": 11,
+      "image_id": "49ed39d2ec80ff932a6f6baaf7baef9ac2158a461097b308a54e2847f10a4445"
+    },
+    {
+      "tag": "ibex-c5b-prev-console:v010",
+      "rc": 0,
+      "duration_sec": 398,
+      "image_id": "8ca311fec8c422d444358294f16e7628f593c86ae3651af8ad3f86c9f31439d3"
+    },
+    {
+      "tag": "ibex-c5b-next-console:head",
+      "rc": 0,
+      "duration_sec": 434,
+      "image_id": "32dde3774917ad8e03830add28e29a71aac89832e70048733b219af3ee99bbe2"
+    }
+  ],
+  "status": "recorded-rehearsal",
+  "source": {
+    "previous_tag": "v0.1.10",
+    "previous_commit": "0c693bc05035d1a882e0222f3b280e96725e3e10",
+    "previous_tree": "944e738d350e250dabe1c950860f09d162f070a3",
+    "previous_tracked_changes": "",
+    "target_ref": "origin/main",
+    "target_commit": "99beb69af26d7c88b24ed51c17e67060588516ce",
+    "target_tree": "2e276e34737ae94c49d45dd4b51ce737aeb37022",
+    "target_tracked_changes": "",
+    "v0.1.9_boundary": "v0.1.9 (ef32c1f7) predates the v1-single-node profile: it has no infra/compose/v1-single-node/compose.yml and no context/console Dockerfiles; its 39-migration schema also lacks tombstoned/lifecycle_revision columns. The v0.1.9-to-head migration span is covered by TestUpgradeRehearsal_V019ToHead; this rehearsal starts from the first full-profile tag v0.1.10 (76 migrations) to head (80 migrations). v0.1.11 carries the same 80-migration schema as head, so v0.1.10 was selected to exercise a real migration upgrade as well as an application-image change."
+  },
+  "environment": {
+    "environment_class": "isolated-disposable-podman",
+    "project": "ibex-c5b-ev3",
+    "network": "ibex-c5b-ev3-internal",
+    "posture": "generated profile staging + mock LLM",
+    "host": {
+      "mem_total_kb": "15322296 kB",
+      "mem_available_kb": "7720164 kB",
+      "swap_total_kb": "4194300 kB",
+      "swap_free_kb": "312 kB",
+      "cpus": 22,
+      "podman_version": "podman version 5.7.0",
+      "disk_free_home": 229647327232,
+      "disk_free_tmp_opencode": 2955894784
+    },
+    "service_set": [
+      "postgres",
+      "redis",
+      "objectstore",
+      "migrate",
+      "provision",
+      "bootstrap",
+      "auth",
+      "api",
+      "proxy",
+      "console",
+      "edge"
+    ],
+    "excluded_services": [
+      "tei",
+      "embedder",
+      "memory",
+      "worker",
+      "context"
+    ],
+    "exclusion_reason": "Host observed 7,720,164 kB MemAvailable (~7.4 GiB available) and 312 kB SwapFree; TEI bge-m3 needs about 8 GB RSS per the start record/reference sizing. The rehearsal therefore exercises the supported profile's non-TEI slice and does not claim full-profile chat/search coverage."
+  },
+  "images": {
+    "previous": {
+      "migrate": "c1ec992c27632e4133a1737ab777a0bbbac7e350010332e9d869d12cd7b7db0b",
+      "auth": "156e238ec4518649b31a41f04e01a4db7cbf815fecdd9a6207225944dea05981",
+      "proxy": "bb19245a229f21877d96d78be1bbda5328fb900d1615e08124841b83cd97ff5f",
+      "api": "f5c329d8866918c71d6e3363b04a40673d50627bd28e4d9361cb906b66691a16",
+      "console": "8ca311fec8c422d444358294f16e7628f593c86ae3651af8ad3f86c9f31439d3"
+    },
+    "target": {
+      "migrate": "23d71c143c0277e46a836ce32234274f6abcd766a4697947b405a485c487a5c6",
+      "auth": "6e6b80d72475daef325089ef2162983c31faa3e1ec51d565e348bb3eaf268b97",
+      "proxy": "66cf8fc72975dfa4978b48d0e3121ceeef23526c1cadb8d9aa0bbf234f7a7f6f",
+      "api": "49ed39d2ec80ff932a6f6baaf7baef9ac2158a461097b308a54e2847f10a4445",
+      "console": "32dde3774917ad8e03830add28e29a71aac89832e70048733b219af3ee99bbe2"
+    },
+    "database": {
+      "postgres": "31447007b9e25ede475586da7bf202342c79ec2f301e5e2304c95b85c80d3ec1"
+    },
+    "tags": {
+      "previous": {
+        "migrate": "ibex-c5b-prev-migrate:v010",
+        "auth": "ibex-c5b-prev-auth:v010",
+        "proxy": "ibex-c5b-prev-proxy:v010",
+        "api": "ibex-c5b-prev-api:v010",
+        "console": "ibex-c5b-prev-console:v010"
+      },
+      "target": {
+        "migrate": "ibex-c5b-next-migrate:head",
+        "auth": "ibex-c5b-next-auth:head",
+        "proxy": "ibex-c5b-next-proxy:head",
+        "api": "ibex-c5b-next-api:head",
+        "console": "ibex-c5b-next-console:head"
+      },
+      "database": {
+        "postgres": "ibex-c5b-postgres:base"
+      }
+    },
+    "running_match": {
+      "previous": {
+        "migrate": null,
+        "auth": true,
+        "proxy": true,
+        "api": true,
+        "console": true,
+        "postgres": true
+      },
+      "upgraded": {
+        "migrate": null,
+        "auth": true,
+        "proxy": true,
+        "api": true,
+        "console": true,
+        "postgres": true
+      },
+      "rolled_back": {
+        "migrate": null,
+        "auth": true,
+        "proxy": true,
+        "api": true,
+        "console": true,
+        "postgres": true
+      }
+    }
+  },
+  "phases": {
+    "previous_start": {
+      "phase": "previous_start",
+      "duration_sec": 56
+    },
+    "snapshot": {
+      "phase": "snapshot",
+      "duration_sec": 5,
+      "backup_label": "20261217-020705F",
+      "redis_queue_len_before_snapshot": "0"
+    },
+    "upgrade": {
+      "phase": "upgrade",
+      "duration_sec": 54,
+      "schema_version_after_migration": "80:false"
+    },
+    "rollback": {
+      "phase": "rollback",
+      "duration_sec": 41,
+      "restore_duration_sec": 1,
+      "redis_reset_method": "recreated isolated redis-data volume",
+      "redis_db1_after_reset": "0",
+      "redis_db3_after_reset": "0"
+    }
+  },
+  "snapshot": {
+    "mechanism": "pgBackRest full backup inside the isolated postgres container",
+    "stanza": "ibex-main",
+    "repository": "S3-compatible objectstore inside the same isolated Compose project",
+    "last_backup": {
+      "label": "20261217-020705F",
+      "type": "full",
+      "error": false,
+      "start": 1797473225,
+      "stop": 1797473228,
+      "database_size_bytes": 34922958,
+      "repository_size_bytes": 6554976
+    }
+  },
+  "health": {
+    "previous": {
+      "services": [
+        "api",
+        "auth",
+        "console",
+        "edge",
+        "objectstore",
+        "postgres",
+        "proxy",
+        "redis"
+      ],
+      "all_healthy": true,
+      "statuses": {
+        "api": "healthy",
+        "auth": "healthy",
+        "console": "healthy",
+        "edge": "healthy",
+        "objectstore": "healthy",
+        "postgres": "healthy",
+        "proxy": "healthy",
+        "redis": "healthy"
+      }
+    },
+    "upgraded": {
+      "services": [
+        "api",
+        "auth",
+        "console",
+        "edge",
+        "objectstore",
+        "postgres",
+        "proxy",
+        "redis"
+      ],
+      "all_healthy": true,
+      "statuses": {
+        "api": "healthy",
+        "auth": "healthy",
+        "console": "healthy",
+        "edge": "healthy",
+        "objectstore": "healthy",
+        "postgres": "healthy",
+        "proxy": "healthy",
+        "redis": "healthy"
+      }
+    },
+    "rolled_back": {
+      "services": [
+        "api",
+        "auth",
+        "console",
+        "edge",
+        "objectstore",
+        "postgres",
+        "proxy",
+        "redis"
+      ],
+      "all_healthy": true,
+      "statuses": {
+        "api": "healthy",
+        "auth": "healthy",
+        "console": "healthy",
+        "edge": "healthy",
+        "objectstore": "healthy",
+        "postgres": "healthy",
+        "proxy": "healthy",
+        "redis": "healthy"
+      }
+    }
+  },
+  "edge": {
+    "previous": {
+      "phase": "prev",
+      "edge_health": [
+        200,
+        "ok"
+      ],
+      "unpublished_ready": [
+        404,
+        "HTTPError"
+      ],
+      "login": {
+        "status": 200,
+        "org_id_present": true,
+        "csrf_present": true
+      },
+      "overview": {
+        "status": 200,
+        "keys": [
+          "completeness",
+          "counts",
+          "observed_at",
+          "org_id",
+          "org_name",
+          "org_slug",
+          "org_status",
+          "schema_version"
+        ]
+      }
+    },
+    "upgraded": {
+      "phase": "next",
+      "edge_health": [
+        200,
+        "ok"
+      ],
+      "unpublished_ready": [
+        404,
+        "HTTPError"
+      ],
+      "login": {
+        "status": 200,
+        "org_id_present": true,
+        "csrf_present": true
+      },
+      "overview": {
+        "status": 200,
+        "keys": [
+          "completeness",
+          "counts",
+          "observed_at",
+          "org_id",
+          "org_name",
+          "org_slug",
+          "org_status",
+          "schema_version"
+        ]
+      }
+    },
+    "rolled_back": {
+      "phase": "prev",
+      "edge_health": [
+        200,
+        "ok"
+      ],
+      "unpublished_ready": [
+        404,
+        "HTTPError"
+      ],
+      "login": {
+        "status": 200,
+        "org_id_present": true,
+        "csrf_present": true
+      },
+      "overview": {
+        "status": 200,
+        "keys": [
+          "completeness",
+          "counts",
+          "observed_at",
+          "org_id",
+          "org_name",
+          "org_slug",
+          "org_status",
+          "schema_version"
+        ]
+      }
+    }
+  },
+  "data": {
+    "before": {
+      "phase": "prev",
+      "schema_version": "76:false",
+      "in_recovery": "f",
+      "counts": "organizations=1 users=1 agents=1 tokens=2 memories=2 tombstoned=1 lifecycle_outbox=1",
+      "memory_rows_digest_sha256": "b5a309ca71af4a83304ea5ea8c5b2f3d06a197f9d1f25b248a7bae2fa9dc3421",
+      "memory_rows": 2,
+      "memory_lifecycle_outbox_digest_sha256": "79781263aab8b84d92cff765b930da483bbb84e02677ef9e4d7a438139062a80",
+      "memory_lifecycle_outbox_rows": 1,
+      "tombstoned_rows": [
+        "3df5704b-0ee6-4ccb-9d25-703baeda54b9|e51c435d-85d8-43bc-a9f4-b23beecd8a19|c5b tombstoned baseline|1dfb00385aff8242281290d9a5698f7f|deleted|2026-12-17 02:06:55.105064+00|true|2"
+      ],
+      "post_snapshot_marker_present": false
+    },
+    "after_upgrade": {
+      "phase": "next",
+      "schema_version": "80:false",
+      "in_recovery": "f",
+      "counts": "organizations=1 users=1 agents=1 tokens=2 memories=3 tombstoned=1 lifecycle_outbox=1",
+      "memory_rows_digest_sha256": "db2edf2f4e40062a0cc3a96299c706fc97ccb9f59825b5bbefbfe188cf838936",
+      "memory_rows": 3,
+      "memory_lifecycle_outbox_digest_sha256": "79781263aab8b84d92cff765b930da483bbb84e02677ef9e4d7a438139062a80",
+      "memory_lifecycle_outbox_rows": 1,
+      "tombstoned_rows": [
+        "3df5704b-0ee6-4ccb-9d25-703baeda54b9|e51c435d-85d8-43bc-a9f4-b23beecd8a19|c5b tombstoned baseline|1dfb00385aff8242281290d9a5698f7f|deleted|2026-12-17 02:06:55.105064+00|true|2"
+      ],
+      "post_snapshot_marker_present": true
+    },
+    "after_rollback": {
+      "phase": "prev",
+      "schema_version": "76:false",
+      "in_recovery": "f",
+      "counts": "organizations=1 users=1 agents=1 tokens=2 memories=2 tombstoned=1 lifecycle_outbox=1",
+      "memory_rows_digest_sha256": "b5a309ca71af4a83304ea5ea8c5b2f3d06a197f9d1f25b248a7bae2fa9dc3421",
+      "memory_rows": 2,
+      "memory_lifecycle_outbox_digest_sha256": "79781263aab8b84d92cff765b930da483bbb84e02677ef9e4d7a438139062a80",
+      "memory_lifecycle_outbox_rows": 1,
+      "tombstoned_rows": [
+        "3df5704b-0ee6-4ccb-9d25-703baeda54b9|e51c435d-85d8-43bc-a9f4-b23beecd8a19|c5b tombstoned baseline|1dfb00385aff8242281290d9a5698f7f|deleted|2026-12-17 02:06:55.105064+00|true|2"
+      ],
+      "post_snapshot_marker_present": false
+    },
+    "rollback_equality": {
+      "schema_version_equal": true,
+      "counts_equal": true,
+      "memory_rows_digest_equal": true,
+      "lifecycle_outbox_digest_equal": true,
+      "tombstoned_rows_preserved": true,
+      "post_snapshot_marker_absent_after_rollback": true
+    },
+    "rollback_matches_snapshot": true,
+    "upgrade_migrated": true,
+    "post_snapshot_marker_added": true
+  },
+  "cleanup": {
+    "performed": true,
+    "project": "ibex-c5b-ev3",
+    "network": "ibex-c5b-ev3-internal",
+    "containers_remaining": [],
+    "volumes_remaining": [],
+    "networks_remaining": [],
+    "run_dir_removed": true,
+    "temp_worktree_removed": "/home/rick/.local/share/opencode/worktree/d6b1c7/c5b-v010",
+    "temp_images_removed": [
+      "ibex-c5b-prev-migrate:v010",
+      "ibex-c5b-prev-auth:v010",
+      "ibex-c5b-prev-proxy:v010",
+      "ibex-c5b-prev-api:v010",
+      "ibex-c5b-prev-console:v010",
+      "ibex-c5b-next-migrate:head",
+      "ibex-c5b-next-auth:head",
+      "ibex-c5b-next-proxy:head",
+      "ibex-c5b-next-api:head",
+      "ibex-c5b-next-console:head",
+      "ibex-c5b-postgres:base"
+    ],
+    "operator_profile_volumes_untouched": true,
+    "operator_profile_volumes_observed": [
+      "ibex-v1-single-node_objectstore-data",
+      "ibex-v1-single-node_postgres-data",
+      "ibex-v1-single-node_redis-data",
+      "ibex-v1-single-node_tei-cache"
+    ],
+    "podman_system_service_stopped": true,
+    "rootless_netns_retry_observed": true,
+    "rootless_netns_retry_note": "compose down hit the known rootless netns kill permission error twice; retrying the same project-scoped compose down succeeded, matching dev-tool v1_down's retry."
+  },
+  "limitations": [
+    "v0.1.9 has no v1-single-node profile or context/console images, so an application-level v0.1.9 start cannot be performed; the profile rehearsal starts at v0.1.10 and the v0.1.9-to-head migration span remains covered by TestUpgradeRehearsal_V019ToHead.",
+    "TEI, embedder, memory, worker and context were not started because the host could not safely hold TEI plus the application plane; chat, memory write/search and context assembly are not exercised here.",
+    "The snapshot was taken with the isolated project's postgres, redis and objectstore running after the application services were stopped; it is a pgBackRest online full backup, not a stopped-cluster copy.",
+    "Rollback restored the database snapshot and recreated the isolated Redis volume; no post-snapshot token revocation, legal hold, deletion request or forget replay was modelled because the fixture contained only the seeded lifecycle/tombstone state and no post-snapshot external ledger events.",
+    "No RPO or RTO is claimed; the measured timings are one local rehearsal on one host, not a published recovery objective. P0-10 remains open and the 35:444/37:51 conflict remains unresolved.",
+    "ClickHouse and object-store projections are outside this rehearsal and outside the supported profile."
+  ],
+  "claims": {
+    "rpo_claimed": false,
+    "rto_claimed": false,
+    "p0_10_closed": false,
+    "conflict_resolved": false,
+    "full_profile_claimed": false,
+    "v019_application_start_claimed": false
+  }
+}
