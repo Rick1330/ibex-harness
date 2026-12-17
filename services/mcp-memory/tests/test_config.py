@@ -258,6 +258,34 @@ def test_allowed_hosts_parse_as_a_comma_separated_list() -> None:
     )
 
 
+def test_allowed_hosts_canonical_and_origins_csv_read_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IBEX_MCP_ALLOWED_HOSTS", " mcp.example.com , mcp.example.com:8443 ,")
+    monkeypatch.setenv(
+        "IBEX_MCP_ALLOWED_ORIGINS_CSV",
+        "https://console.example.com, https://console.example.com:8443 ",
+    )
+    get_settings.cache_clear()
+    settings = get_settings()
+    assert settings.allowed_host_list == ("mcp.example.com", "mcp.example.com:8443")
+    assert settings.allowed_origin_list == (
+        "https://console.example.com",
+        "https://console.example.com:8443",
+    )
+
+
+def test_allowed_hosts_csv_and_origins_canonical_read_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IBEX_MCP_ALLOWED_HOSTS_CSV", " mcp.internal , mcp.internal:9443 ")
+    monkeypatch.setenv("IBEX_MCP_ALLOWED_ORIGINS", "https://admin.example.com")
+    get_settings.cache_clear()
+    settings = get_settings()
+    assert settings.allowed_host_list == ("mcp.internal", "mcp.internal:9443")
+    assert settings.allowed_origin_list == ("https://admin.example.com",)
+
+
 def _unset_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove every name IBEX_ENV can arrive under, so the default applies."""
     monkeypatch.delenv("IBEX_ENV", raising=False)
