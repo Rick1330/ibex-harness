@@ -36,9 +36,12 @@ It is **not** a general tool broker and **not** an OAuth authorization server.
   profile with MCP memory optional/default-off, and that profile does not launch or configure `mcp-memory`,
   so it defines no deployment Host to derive a default from.
 - `IBEX_MCP_ALLOWED_ORIGINS` (alias `IBEX_MCP_ALLOWED_ORIGINS_CSV`) configures the allowed `Origin` values.
-  When DNS-rebinding protection is enabled, requests with no `Origin` header pass the Origin check; any
-  request carrying `Origin` must match an entry, and an empty list rejects an Origin-bearing request with
-  HTTP 403.
+  When DNS-rebinding protection is enabled, requests with no `Origin` header or an empty `Origin` value pass
+  the Origin check; any nonempty `Origin` must match an entry, and an empty list rejects a nonempty/unlisted
+  `Origin` with HTTP 403.
+- For POST requests the SDK first requires `Content-Type: application/json`; a missing or invalid value
+  returns HTTP 400, and the Host 421 / Origin 403 checks apply only after that check passes. GET/non-POST
+  requests have no Content-Type precheck.
 - Development sets `allow_test_hosts=True`, which disables DNS-rebinding protection entirely
   (`enable_dns_rebinding_protection=False`), so the Host/Origin allow-lists are not enforced in development.
   The separate development startup rule still requires loopback `IBEX_MCP_HOST` for HTTP runs.

@@ -258,9 +258,21 @@ def test_allowed_hosts_parse_as_a_comma_separated_list() -> None:
     )
 
 
+def _clear_allowlist_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove all allow-list env names so a canonical value cannot mask a CSV alias."""
+    for name in (
+        "IBEX_MCP_ALLOWED_HOSTS",
+        "IBEX_MCP_ALLOWED_HOSTS_CSV",
+        "IBEX_MCP_ALLOWED_ORIGINS",
+        "IBEX_MCP_ALLOWED_ORIGINS_CSV",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_allowed_hosts_canonical_and_origins_csv_read_the_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _clear_allowlist_env(monkeypatch)
     monkeypatch.setenv("IBEX_MCP_ALLOWED_HOSTS", " mcp.example.com , mcp.example.com:8443 ,")
     monkeypatch.setenv(
         "IBEX_MCP_ALLOWED_ORIGINS_CSV",
@@ -278,6 +290,7 @@ def test_allowed_hosts_canonical_and_origins_csv_read_the_environment(
 def test_allowed_hosts_csv_and_origins_canonical_read_the_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _clear_allowlist_env(monkeypatch)
     monkeypatch.setenv("IBEX_MCP_ALLOWED_HOSTS_CSV", " mcp.internal , mcp.internal:9443 ")
     monkeypatch.setenv("IBEX_MCP_ALLOWED_ORIGINS", "https://admin.example.com")
     get_settings.cache_clear()
