@@ -120,14 +120,16 @@ func clearOTLPEnv(t *testing.T) {
 	}
 }
 
+type endpointSchemeCase struct {
+	name     string
+	endpoint string
+	want     string
+	wantTLS  bool
+	wantErr  bool
+}
+
 func TestConfigFromEnv_endpointSchemes(t *testing.T) {
-	cases := []struct {
-		name     string
-		endpoint string
-		want     string
-		wantTLS  bool
-		wantErr  bool
-	}{
+	cases := []endpointSchemeCase{
 		{name: "https URL", endpoint: "https://collector.example:4317/v1/traces", want: "collector.example:4317", wantTLS: true},
 		{name: "https uppercase scheme", endpoint: "HTTPS://collector.example:4317", want: "collector.example:4317", wantTLS: true},
 		{name: "https IPv6", endpoint: "https://[::1]:4317", want: "[::1]:4317", wantTLS: true},
@@ -156,26 +158,36 @@ func TestConfigFromEnv_endpointSchemes(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			clearOTLPEnv(t)
-			t.Setenv("OTEL_SERVICE_NAME", "proxy")
-			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.endpoint)
-
-			cfg, err := telemetry.ConfigFromEnv("proxy", "development")
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("ConfigFromEnv(%q) succeeded, want error", tc.endpoint)
-				}
-				if cfg.OTLPEndpoint != "" || cfg.OTLPTLS {
-					t.Fatalf("ConfigFromEnv(%q) returned partial config: %+v", tc.endpoint, cfg)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ConfigFromEnv(%q): %v", tc.endpoint, err)
-			}
-			if cfg.OTLPEndpoint != tc.want || cfg.OTLPTLS != tc.wantTLS {
-				t.Fatalf("ConfigFromEnv(%q) = endpoint %q TLS %v, want %q %v", tc.endpoint, cfg.OTLPEndpoint, cfg.OTLPTLS, tc.want, tc.wantTLS)
-			}
+			runEndpointSchemeCase(t, tc)
 		})
+	}
+}
+
+func runEndpointSchemeCase(t *testing.T, tc endpointSchemeCase) {
+	t.Helper()
+	clearOTLPEnv(t)
+	t.Setenv("OTEL_SERVICE_NAME", "proxy")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.endpoint)
+
+	cfg, err := telemetry.ConfigFromEnv("proxy", "development")
+	if tc.wantErr {
+		assertEndpointSchemeError(t, cfg, err, tc.endpoint)
+		return
+	}
+	if err != nil {
+		t.Fatalf("ConfigFromEnv(%q): %v", tc.endpoint, err)
+	}
+	if cfg.OTLPEndpoint != tc.want || cfg.OTLPTLS != tc.wantTLS {
+		t.Fatalf("ConfigFromEnv(%q) = endpoint %q TLS %v, want %q %v", tc.endpoint, cfg.OTLPEndpoint, cfg.OTLPTLS, tc.want, tc.wantTLS)
+	}
+}
+
+func assertEndpointSchemeError(t *testing.T, cfg telemetry.Config, err error, endpoint string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("ConfigFromEnv(%q) succeeded, want error", endpoint)
+	}
+	if cfg.OTLPEndpoint != "" || cfg.OTLPTLS {
+		t.Fatalf("ConfigFromEnv(%q) returned partial config: %+v", endpoint, cfg)
 	}
 }

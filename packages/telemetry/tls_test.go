@@ -54,12 +54,24 @@ func newTestPKI(t *testing.T) testPKI {
 	}
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 
-	serverCertPEM, serverKeyPEM := newLeafCert(t, caCert, caKey, 2, "ibex-test-server", x509.ExtKeyUsageServerAuth)
+	serverCertPEM, serverKeyPEM := newLeafCert(t, leafCertOptions{
+		caCert: caCert,
+		caKey:  caKey,
+		serial: 2,
+		cn:     "ibex-test-server",
+		usage:  x509.ExtKeyUsageServerAuth,
+	}.withDefaultSANs())
 	serverCert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
 	if err != nil {
 		t.Fatalf("server key pair: %v", err)
 	}
-	clientCertPEM, clientKeyPEM := newLeafCert(t, caCert, caKey, 3, "ibex-test-client", x509.ExtKeyUsageClientAuth)
+	clientCertPEM, clientKeyPEM := newLeafCert(t, leafCertOptions{
+		caCert: caCert,
+		caKey:  caKey,
+		serial: 3,
+		cn:     "ibex-test-client",
+		usage:  x509.ExtKeyUsageClientAuth,
+	}.withDefaultSANs())
 	otherKeyPEM := newPrivateKeyPEM(t)
 
 	dir := t.TempDir()
@@ -75,29 +87,39 @@ func newTestPKI(t *testing.T) testPKI {
 	}
 }
 
-func newLeafCert(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, serial int64, cn string, usage x509.ExtKeyUsage) ([]byte, []byte) {
-	t.Helper()
-	return newLeafCertWithSANs(t, caCert, caKey, serial, cn, usage,
-		[]string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")})
+type leafCertOptions struct {
+	caCert   *x509.Certificate
+	caKey    *ecdsa.PrivateKey
+	serial   int64
+	cn       string
+	usage    x509.ExtKeyUsage
+	dnsNames []string
+	ips      []net.IP
 }
 
-func newLeafCertWithSANs(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, serial int64, cn string, usage x509.ExtKeyUsage, dnsNames []string, ipAddresses []net.IP) ([]byte, []byte) {
+func (o leafCertOptions) withDefaultSANs() leafCertOptions {
+	o.dnsNames = []string{"localhost"}
+	o.ips = []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+	return o
+}
+
+func newLeafCert(t *testing.T, opts leafCertOptions) ([]byte, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate leaf key: %v", err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(serial),
-		Subject:      pkix.Name{CommonName: cn},
+		SerialNumber: big.NewInt(opts.serial),
+		Subject:      pkix.Name{CommonName: opts.cn},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{usage},
-		DNSNames:     dnsNames,
-		IPAddresses:  ipAddresses,
+		ExtKeyUsage:  []x509.ExtKeyUsage{opts.usage},
+		DNSNames:     opts.dnsNames,
+		IPAddresses:  opts.ips,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, opts.caCert, &key.PublicKey, opts.caKey)
 	if err != nil {
 		t.Fatalf("create leaf certificate: %v", err)
 	}
@@ -112,7 +134,15 @@ func newLeafCertWithSANs(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.Pr
 
 func (p testPKI) serverCertWithSANs(t *testing.T, serial int64, dnsNames []string, ipAddresses []net.IP) tls.Certificate {
 	t.Helper()
-	certPEM, keyPEM := newLeafCertWithSANs(t, p.caCert, p.caKey, serial, "ibex-test-server", x509.ExtKeyUsageServerAuth, dnsNames, ipAddresses)
+	certPEM, keyPEM := newLeafCert(t, leafCertOptions{
+		caCert:   p.caCert,
+		caKey:    p.caKey,
+		serial:   serial,
+		cn:       "ibex-test-server",
+		usage:    x509.ExtKeyUsageServerAuth,
+		dnsNames: dnsNames,
+		ips:      ipAddresses,
+	})
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		t.Fatalf("server key pair: %v", err)
@@ -142,19 +172,58 @@ func writeTestFile(t *testing.T, dir, name string, data []byte) string {
 	return path
 }
 
-func TestConfigFromEnv_certificateFailClosed(t *testing.T) {
-	pki := newTestPKI(t)
+type certificateFailClosedCase struct {
+	name     string
+	endpoint string
+	env      map[string]string
+	wantErr  bool
+}
+
+func runCertificateFailClosedCases(t *testing.T, cases []certificateFailClosedCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runCertificateFailClosedCase(t, tc)
+		})
+	}
+}
+
+func runCertificateFailClosedCase(t *testing.T, tc certificateFailClosedCase) {
+	t.Helper()
+	clearOTLPEnv(t)
+	t.Setenv("OTEL_SERVICE_NAME", "proxy")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.endpoint)
+	for key, value := range tc.env {
+		t.Setenv(key, value)
+	}
+
+	cfg, err := telemetry.ConfigFromEnv("proxy", "development")
+	if tc.wantErr {
+		assertCertificateConfigError(t, cfg, err)
+		return
+	}
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	if cfg.ServiceName != "proxy" {
+		t.Fatalf("service name: %q", cfg.ServiceName)
+	}
+}
+
+func assertCertificateConfigError(t *testing.T, cfg telemetry.Config, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("ConfigFromEnv succeeded, want error (cfg=%+v)", cfg)
+	}
+}
+
+func TestConfigFromEnv_certificateInputsFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.pem")
 	emptyFile := writeTestFile(t, dir, "empty.pem", []byte(" \n"))
 	malformedFile := writeTestFile(t, dir, "malformed.pem", []byte("not a certificate"))
 
-	cases := []struct {
-		name     string
-		endpoint string
-		env      map[string]string
-		wantErr  bool
-	}{
+	runCertificateFailClosedCases(t, []certificateFailClosedCase{
 		{
 			name:     "missing CA file",
 			endpoint: "https://collector.example:4317",
@@ -191,6 +260,16 @@ func TestConfigFromEnv_certificateFailClosed(t *testing.T) {
 			env:      map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": malformedFile},
 			wantErr:  true,
 		},
+	})
+}
+
+func TestConfigFromEnv_clientCertInputsFailClosed(t *testing.T) {
+	pki := newTestPKI(t)
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.pem")
+	malformedFile := writeTestFile(t, dir, "malformed.pem", []byte("not a certificate"))
+
+	runCertificateFailClosedCases(t, []certificateFailClosedCase{
 		{
 			name:     "invalid client cert rejected even for http endpoint",
 			endpoint: "http://collector.example:4317",
@@ -230,6 +309,16 @@ func TestConfigFromEnv_certificateFailClosed(t *testing.T) {
 			},
 			wantErr: true,
 		},
+	})
+}
+
+func TestConfigFromEnv_clientCertFilesFailClosed(t *testing.T) {
+	pki := newTestPKI(t)
+	dir := t.TempDir()
+	emptyFile := writeTestFile(t, dir, "empty.pem", []byte(" \n"))
+	malformedFile := writeTestFile(t, dir, "malformed.pem", []byte("not a certificate"))
+
+	runCertificateFailClosedCases(t, []certificateFailClosedCase{
 		{
 			name:     "empty client cert file",
 			endpoint: "https://collector.example:4317",
@@ -266,6 +355,12 @@ func TestConfigFromEnv_certificateFailClosed(t *testing.T) {
 			},
 			wantErr: true,
 		},
+	})
+}
+
+func TestConfigFromEnv_certificateValidSettings(t *testing.T) {
+	pki := newTestPKI(t)
+	runCertificateFailClosedCases(t, []certificateFailClosedCase{
 		{
 			name:     "valid CA",
 			endpoint: "https://collector.example:4317",
@@ -288,6 +383,15 @@ func TestConfigFromEnv_certificateFailClosed(t *testing.T) {
 				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.clientKeyFile,
 			},
 		},
+	})
+}
+
+func TestConfigFromEnv_tracesCertificateOverrides(t *testing.T) {
+	pki := newTestPKI(t)
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.pem")
+
+	runCertificateFailClosedCases(t, []certificateFailClosedCase{
 		{
 			name:     "traces CA invalid overrides generic valid",
 			endpoint: "https://collector.example:4317",
@@ -345,30 +449,5 @@ func TestConfigFromEnv_certificateFailClosed(t *testing.T) {
 				"OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY":  pki.clientKeyFile,
 			},
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			clearOTLPEnv(t)
-			t.Setenv("OTEL_SERVICE_NAME", "proxy")
-			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.endpoint)
-			for key, value := range tc.env {
-				t.Setenv(key, value)
-			}
-
-			cfg, err := telemetry.ConfigFromEnv("proxy", "development")
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("ConfigFromEnv succeeded, want error (cfg=%+v)", cfg)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ConfigFromEnv: %v", err)
-			}
-			if cfg.ServiceName != "proxy" {
-				t.Fatalf("service name: %q", cfg.ServiceName)
-			}
-		})
-	}
+	})
 }
