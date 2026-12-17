@@ -1,10 +1,11 @@
-[restore] point-in-time target=2026-11-16 07:42:48+00 (from 2026-11-16T07:42:48Z; --type=time --target-action=promote)
-[restore] wal_archive_ok=true newest_archived_age_sec=17
-[restore] scratch restore volume=ibex-pitr-scratch-p0-10 network=ibex-v1-single-node-internal image=ibex-v1-postgres:local
-[restore] scratch restore ok 2026-11-16T07:43:10Z
+[restore] point-in-time target=2026-12-16 23:58:15+00 (from 2026-12-16T23:58:15Z; --type=time --target-action=promote)
+[restore] wal_archive_ok=true newest_archived_age_sec=6 archive_timeout_sec=60 wal_segment_size_bytes=16777216 last_archived_wal=000000010000000000000004 current_wal=000000010000000000000004 failed_since_archive=false
+[restore] scratch restore volume=ibex-c5a-ev1-scratch network=ibex-c5a-ev1-internal image=localhost/ibex-v1-postgres:local
+[restore] scratch restore ok 2026-12-16T23:58:26Z
 [restore] scratch cluster verified: pg_is_in_recovery()=false
-[restore] recovery target reached: replay=2026-11-16T07:42:42Z target=2026-11-16T07:42:48Z
-[restore] restored cluster bytes=12221463 orgs=2 memories=9
+[restore] recovery target reached: replay=2026-12-16T23:58:13.123853Z target=2026-12-16T23:58:15Z
+[restore] restored cluster bytes=11541527 orgs=2 memories=5
+[restore] tenant isolation A_own=1 A_cross=0 B_own=1 B_cross=0 ok=true
 
 The restored cluster is not running. Start it on the scratch volume, with
 archiving disabled so the restored timeline cannot write into the live
@@ -16,8 +17,8 @@ export them from the profile .env before running this script. To start the
 cluster by hand, load the same values the same way — nothing below prints a
 value or puts one on a command line:
 
-  ENV_FILE="${IBEX_V1_ENV:-/home/rick/dev/ibex-harness/infra/compose/v1-single-node/.env}"
-  ibex_env_value() { python3 /home/rick/dev/ibex-harness/infra/scripts/lib/dotenv.py "$1" < "$ENV_FILE"; }
+  ENV_FILE="${IBEX_V1_ENV:-/home/rick/.local/share/opencode/worktree/d6b1c7/c5a-pitr-isolation/infra/compose/v1-single-node/.env}"
+  ibex_env_value() { python3 /home/rick/.local/share/opencode/worktree/d6b1c7/c5a-pitr-isolation/infra/scripts/lib/dotenv.py "$1" < "$ENV_FILE"; }
   PGBACKREST_REPO1_CIPHER_PASS="$(ibex_env_value PGBACKREST_REPO1_CIPHER_PASS)"
   : "${PGBACKREST_REPO1_CIPHER_PASS:?empty; check $ENV_FILE}"
   PGBACKREST_REPO1_S3_KEY="$(ibex_env_value IBEX_OBJECTSTORE_ACCESS_KEY)"
@@ -25,17 +26,17 @@ value or puts one on a command line:
   PGBACKREST_REPO1_S3_KEY_SECRET="$(ibex_env_value IBEX_OBJECTSTORE_SECRET_KEY)"
   : "${PGBACKREST_REPO1_S3_KEY_SECRET:?empty; check $ENV_FILE}"
   export PGBACKREST_REPO1_CIPHER_PASS PGBACKREST_REPO1_S3_KEY PGBACKREST_REPO1_S3_KEY_SECRET
-  podman run -d --name ibex-pitr-scratch --network ibex-v1-single-node-internal --user postgres -e PGBACKREST_REPO1_CIPHER_PASS -e PGBACKREST_REPO1_S3_KEY -e PGBACKREST_REPO1_S3_KEY_SECRET \
-    -v ibex-pitr-scratch-p0-10:/var/lib/postgresql/data \
-    -v /home/rick/dev/ibex-harness/infra/backup/pgbackrest/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro \
-    ibex-v1-postgres:local postgres -c archive_mode=off
+  podman run -d --name ibex-pitr-scratch --network ibex-c5a-ev1-internal --user postgres -e PGBACKREST_REPO1_CIPHER_PASS -e PGBACKREST_REPO1_S3_KEY -e PGBACKREST_REPO1_S3_KEY_SECRET \
+    -v ibex-c5a-ev1-scratch:/var/lib/postgresql/data \
+    -v /tmp/opencode/c5a-live-ev1/pgbackrest/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro \
+    localhost/ibex-v1-postgres:local postgres -c archive_mode=off
 
   podman exec ibex-pitr-scratch psql -U ibex -d ibex \
     -c 'SELECT pg_is_in_recovery(), pg_last_xact_replay_timestamp()'
 {
   "milestone": "4.P.5",
   "drill_kind": "pitr",
-  "drill_started_at": "2026-11-16T07:43:07Z",
+  "drill_started_at": "2026-12-16T23:58:23Z",
   "environment_class": "local-podman-scratch",
   "transcript": null,
   "evidence_eligible": true,
@@ -44,21 +45,27 @@ value or puts one on a command line:
   "postgres": {
     "rpo_target_sec": 300,
     "rto_target_sec": 1800,
-    "rpo_measured_sec": 17,
+    "rpo_upper_bound_sec": null,
     "rto_measured_sec": null,
     "backup_ok": true,
     "restore_ok": true,
-    "rpo_pass": true,
+    "rpo_pass": false,
     "rto_pass": false,
     "mechanism": "pgbackrest_wal",
+    "restore_target": "scratch",
     "wal_archive_ok": true,
-    "target_timestamp": "2026-11-16T07:42:48Z",
+    "wal_archive_upload_age_sec": 6,
+    "wal_archive_timeout_sec": 60,
+    "wal_archive_wal_segment_size": 16777216,
+    "wal_archive_backlog": null,
+    "wal_archive_quiesced_at": null,
+    "target_timestamp": "2026-12-16T23:58:15Z",
     "recovery_target_reached": true,
-    "recovery_replay_timestamp": "2026-11-16T07:42:42Z",
-    "cluster_data_bytes": 12221463,
+    "recovery_replay_timestamp": "2026-12-16T23:58:13.123853Z",
+    "cluster_data_bytes": 11541527,
     "restored_row_counts": {
       "organizations": 2,
-      "memories": 9
+      "memories": 5
     },
     "note": "pgBackRest+WAL path",
     "rto_evidence_pass": false
@@ -87,7 +94,7 @@ value or puts one on a command line:
     "pending": null,
     "rpo_pass": false
   },
-  "tenant_isolation_post_restore": false,
+  "tenant_isolation_post_restore": true,
   "helm_lint_template": false,
   "kyverno_policy_applied": false,
   "kyverno_residual": "#869",
@@ -97,7 +104,8 @@ value or puts one on a command line:
     "rows_verified": null,
     "rows_restored": null,
     "min_rows_for_rto_evidence": 1000
-  }
+  },
+  "postgres_rpo_residual": "targeted_restore_proves_target_not_rpo"
 }
-[pitr-report] wrote engineering/evidence/pitr/pitr-report.json
-pitr report=engineering/evidence/pitr/pitr-report.json
+WARNING: outbox rpo_pass false (pending!=0 or outbox unreadable)
+[pitr-report] wrote /tmp/opencode/c5a-live-ev1/pitr-report.json

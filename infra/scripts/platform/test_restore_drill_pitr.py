@@ -496,39 +496,102 @@ class RpoUpperBoundTests(unittest.TestCase):
 
 
 class CommittedPitrArtefactTests(unittest.TestCase):
-    """The committed rehearsal is a targeted run, and its artefact says so."""
+    """The committed C5a rehearsal is a targeted scratch run with isolation.
+
+    The artefact grades the same-host targeted restore of the isolated
+    synthetic stack: target reached, restored rows, measured two-org RLS
+    isolation, and no RPO/RTO claim. A targeted restore proves the target, not
+    an RPO, so `rpo_pass` stays false and no residual is recorded once
+    isolation was measured true.
+    """
 
     def _artefact(self) -> dict[str, Any]:
         return json.loads(ARTEFACT.read_text(encoding="utf-8"))
 
-    def test_the_committed_artefact_carries_no_rpo_claim(self) -> None:
+    def test_the_committed_artefact_is_producer_faithful_and_honest(self) -> None:
         report = self._artefact()
-        self.assertNotIn("rpo_measured_sec", report["postgres"])
-        self.assertNotIn("wal_archive_older_segments", report["postgres"])
-        # The branch the run took, and the archive diagnostics the shipped
-        # producer writes. Omitting them is what let the artefact stop being
-        # producer-faithful; the upload age is the one the transcript recorded.
-        self.assertEqual(report["postgres"]["restore_target"], "scratch")
-        self.assertEqual(report["postgres"]["wal_archive_upload_age_sec"], 17)
+        # Producer-written report fields present and typed as the schema writes
+        # them. A missing field or an old field name is what lets an artefact
+        # stop being producer-faithful.
+        self.assertEqual(report["drill_kind"], "pitr")
+        self.assertEqual(report["drill_started_at"], "2026-12-16T23:58:23Z")
+        self.assertEqual(report["environment_class"], "local-podman-scratch")
+        self.assertIs(report["evidence_eligible"], True)
+        self.assertIs(report["allow_no_db"], False)
+        self.assertIsNone(report["blocked_by"])
+        self.assertIsInstance(report["postgres"], dict)
+        self.assertIsInstance(report["postgres"]["restored_row_counts"], dict)
+        self.assertIsInstance(report["evidence_note"], str)
+        self.assertTrue(report["evidence_note"].strip())
+        self.assertNotIn("residual", report)
+
+        postgres = report["postgres"]
+        self.assertNotIn("rpo_measured_sec", postgres)
+        self.assertNotIn("wal_archive_older_segments", postgres)
         for field in (
+            "mechanism",
+            "restore_target",
+            "backup_ok",
+            "restore_ok",
+            "wal_archive_ok",
+            "wal_archive_upload_age_sec",
             "wal_archive_timeout_sec",
             "wal_archive_wal_segment_size",
             "wal_archive_backlog",
+            "wal_archive_quiesced_at",
+            "target_timestamp",
+            "recovery_target_reached",
+            "recovery_replay_timestamp",
+            "cluster_data_bytes",
+            "restored_row_counts",
+            "rpo_upper_bound_sec",
+            "rpo_pass",
+            "rto_measured_sec",
+            "rto_pass",
+            "rto_evidence_pass",
         ):
             with self.subTest(field=field):
-                self.assertIn(field, report["postgres"])
-        self.assertIsNone(report["postgres"]["rpo_upper_bound_sec"])
-        self.assertFalse(report["postgres"]["rpo_pass"])
+                self.assertIn(field, postgres)
+
+        # The branch the run took, and the archive diagnostics the shipped
+        # producer writes: the uploaded age is the one the transcript recorded.
+        self.assertEqual(postgres["mechanism"], "pgbackrest_wal")
+        self.assertEqual(postgres["restore_target"], "scratch")
+        self.assertIs(postgres["backup_ok"], True)
+        self.assertIs(postgres["restore_ok"], True)
+        self.assertIs(postgres["wal_archive_ok"], True)
+        self.assertEqual(postgres["wal_archive_upload_age_sec"], 6)
+        self.assertEqual(postgres["wal_archive_timeout_sec"], 60)
+        self.assertEqual(postgres["wal_archive_wal_segment_size"], 16777216)
+        self.assertIsNone(postgres["wal_archive_backlog"])
+        self.assertIsNone(postgres["wal_archive_quiesced_at"])
+
+        # Target versus replay: the target was reached and the replay instant is
+        # preserved at microsecond precision.
+        self.assertEqual(postgres["target_timestamp"], "2026-12-16T23:58:15Z")
+        self.assertIs(postgres["recovery_target_reached"], True)
+        self.assertEqual(
+            postgres["recovery_replay_timestamp"], "2026-12-16T23:58:13.123853Z"
+        )
+        self.assertEqual(postgres["cluster_data_bytes"], 11541527)
+        self.assertEqual(
+            postgres["restored_row_counts"], {"organizations": 2, "memories": 5}
+        )
+
+        # A targeted restore proves the target, not an RPO; no RTO was measured.
         self.assertEqual(
             report["postgres_rpo_residual"], "targeted_restore_proves_target_not_rpo"
         )
-        self.assertTrue(report["postgres"]["recovery_target_reached"])
-        self.assertTrue(report["evidence_eligible"])
-        # This committed artefact predates the scratch isolation check, so it
-        # records isolation as unmeasured and names the residual. A regenerated
-        # scratch report records the measured result instead.
-        self.assertIsNone(report["tenant_isolation_post_restore"])
-        self.assertEqual(report["residual"], "tenant_isolation_not_measured_pitr")
+        self.assertIsNone(postgres["rpo_upper_bound_sec"])
+        self.assertIs(postgres["rpo_pass"], False)
+        self.assertIsNone(postgres["rto_measured_sec"])
+        self.assertIs(postgres["rto_pass"], False)
+        self.assertIs(postgres["rto_evidence_pass"], False)
+
+        # The C5a scratch branch measured isolation true on the two synthesized
+        # tenants, so the run qualifies as evidence without an isolation residual.
+        self.assertIs(report["tenant_isolation_post_restore"], True)
+        self.assertIs(report["evidence_eligible"], True)
         mod.assert_honest(report)
 
     def test_a_forced_pass_on_the_artefact_is_refused(self) -> None:

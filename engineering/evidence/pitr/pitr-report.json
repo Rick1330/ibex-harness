@@ -1,7 +1,7 @@
 {
   "milestone": "4.P.5",
   "drill_kind": "pitr",
-  "drill_started_at": "2026-11-16T07:43:07Z",
+  "drill_started_at": "2026-12-16T23:58:23Z",
   "environment_class": "local-podman-scratch",
   "transcript": null,
   "evidence_eligible": true,
@@ -19,18 +19,18 @@
     "mechanism": "pgbackrest_wal",
     "restore_target": "scratch",
     "wal_archive_ok": true,
-    "wal_archive_upload_age_sec": 17,
-    "wal_archive_timeout_sec": null,
-    "wal_archive_wal_segment_size": null,
+    "wal_archive_upload_age_sec": 6,
+    "wal_archive_timeout_sec": 60,
+    "wal_archive_wal_segment_size": 16777216,
     "wal_archive_backlog": null,
     "wal_archive_quiesced_at": null,
-    "target_timestamp": "2026-11-16T07:42:48Z",
+    "target_timestamp": "2026-12-16T23:58:15Z",
     "recovery_target_reached": true,
-    "recovery_replay_timestamp": "2026-11-16T07:42:42Z",
-    "cluster_data_bytes": 12221463,
+    "recovery_replay_timestamp": "2026-12-16T23:58:13.123853Z",
+    "cluster_data_bytes": 11541527,
     "restored_row_counts": {
       "organizations": 2,
-      "memories": 9
+      "memories": 5
     },
     "note": "pgBackRest+WAL path",
     "rto_evidence_pass": false
@@ -59,11 +59,10 @@
     "pending": null,
     "rpo_pass": false
   },
-  "tenant_isolation_post_restore": null,
+  "tenant_isolation_post_restore": true,
   "helm_lint_template": false,
   "kyverno_policy_applied": false,
   "kyverno_residual": "#869",
-  "postgres_rpo_residual": "targeted_restore_proves_target_not_rpo",
   "fixture": {
     "rows": null,
     "orgs": null,
@@ -71,6 +70,6 @@
     "rows_restored": null,
     "min_rows_for_rto_evidence": 1000
   },
-  "residual": "tenant_isolation_not_measured_pitr",
-  "evidence_note": "Produced by a targeted rehearsal (TARGET=2026-11-16T07:42:48Z): it proves the restore and the recovery target, and it cannot carry an RPO claim. A targeted restore stops where the operator asked, so the gap from its replay point to the target is the target offset plus the restore time, not archive lag. The scratch path stops nothing, so no quiesce instant was measured (wal_archive_quiesced_at: null) and no RPO bound is derivable; rpo_upper_bound_sec is null and rpo_pass is false for that reason. The historical 17 was an upload age from pg_stat_archiver, not a frontier, and was not renamed into the new field."
+  "postgres_rpo_residual": "targeted_restore_proves_target_not_rpo",
+  "evidence_note": "Post-run note added after capture; all measured fields above are producer-written and unchanged. Produced at source commit cc91d959ea4fac3ef2a02ac6b3b77b2e89714bf9 (tree ccbdc6f821a9ef2bbf77d1c48293e72a68b5e1e5; adds f6b8ccf4 and cc91d959 over base origin/main 5bd88bc04f66ace8ce523a1c8262abe423ac23b4) on an isolated disposable synthetic stack (local-podman-scratch): a same-host targeted scratch restore of a clean synthetic fixture (two organizations, two agents, four baseline memories), not the user profile data or volumes. The targeted restore reached 2026-12-16T23:58:15Z (replay 2026-12-16T23:58:13.123853Z) and measured post-restore RLS tenant isolation across the two synthesized tenants as true (A_own=1, A_cross=0, B_own=1, B_cross=0); the post-target marker was absent at that same-host restore point. It carries no RPO and no RTO claim (wal_archive_quiesced_at is null, rpo_upper_bound_sec is null, rpo_pass is false, rto_measured_sec is null, rto_pass and rto_evidence_pass are false) and no hosted/HA claim. The stack, volumes, network and temp dir were removed after capture and absence verified. See engineering/evidence/pitr/README.md for reproducible commands and limits. P0-10 stays open; the 35:444/37:51 conflict remains unresolved."
 }
