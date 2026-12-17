@@ -97,7 +97,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-10 | open | code | not reproducible | reproducible builds |
 | P1-11 | open/partial | code | bundle smoke in CI; manifest `unverified` | wire the bundle result |
 | P1-12..13 | closed | test-src | `35` §5.1 | — |
-| P1-14 | open | code | `allowed_hosts=[]` | host allow-list |
+| P1-14 | closed | test-src | `f9a58e5f` made the Host/Origin lists env-configurable (`services/mcp-memory/app/config.py:98-130` exposes `IBEX_MCP_ALLOWED_HOSTS`/`_CSV` and `IBEX_MCP_ALLOWED_ORIGINS`/`_CSV` with empty fail-closed default); `c41cc09f` added the protected-profile gate `allow_test_hosts=cfg.env == "development"`. At matrix base `ad09174e`, `services/mcp-memory/app/main.py:80-82` forwards parsed lists and `services/mcp-memory/app/server.py:263-287` enables SDK DNS-rebinding protection outside development with the configured lists. Direct tests: `tests/test_transport_security.py` (allowed/unknown/unconfigured/development + missing-Host under configured allow-list), `tests/test_config.py` (parsing + all four env aliases), `tests/test_main_memory.py` (wiring). Empty default stays fail-closed outside development; ADR-0097 selects `v1-single-node` as the one supported profile with MCP memory optional/default-off, and that profile does not launch or configure `mcp-memory`, so no deployment Host is defined there to derive a default from | — |
 | P1-15 | closed | artifact | truth pass | — |
 | P1-16 | open | code | OTLP scheme ignored | TLS by scheme |
 | P1-17 | open | code | no token rotation | rotation runbook |
