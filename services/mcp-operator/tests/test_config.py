@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import pathlib
 from uuid import UUID
 
 import pytest
@@ -182,3 +183,113 @@ def test_allowed_hosts_parse_as_a_comma_separated_list() -> None:
     settings = Settings(enabled=False, allowed_hosts=" a.example , b.example ,")
     assert settings.allowed_host_list == ("a.example", "b.example")
     assert Settings(enabled=False).allowed_origin_list == ()
+
+
+def _unset_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove every name IBEX_ENV can arrive under, so the default applies."""
+    monkeypatch.delenv("IBEX_ENV", raising=False)
+    monkeypatch.delenv("IBEX_MCP_OPERATOR_ENV", raising=False)
+
+
+def test_development_cannot_bind_wildcard_when_env_is_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # S11: the default stays development for loopback, but it must not decide the
+    # posture for a bind another host can reach. The Dockerfile sets exactly this
+    # host, so a bare container without IBEX_ENV now refuses to start.
+    _unset_env(monkeypatch)
+    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_HOST") as exc:
+        Settings(host="0.0.0.0")
+    assert "IBEX_ENV=staging or production" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "0.0.0.0",  # the image default: a wildcard bind
+        "::",  # IPv6 wildcard
+        "[::1]",  # URL form, not a bindable host; uvicorn cannot open it
+        "10.0.0.5",
+        "2001:db8::1",
+        "mcp.internal",
+        "mcp.svc.cluster.local",
+        "",  # empty expands to a wildcard bind in the shell CMD
+    ],
+)
+def test_explicit_development_cannot_bind_an_external_address(host: str) -> None:
+    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_HOST"):
+        Settings(env="development", host=host, enabled=False)
+
+
+def test_enabled_development_cannot_bind_an_external_address() -> None:
+    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_HOST"):
+        Settings(
+            env="development",
+            host="0.0.0.0",
+            enabled=True,
+            database_url="postgresql+asyncpg://u:p@db/ibex",
+        )
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "localhost", "localhost.", "::1"])
+def test_development_still_binds_loopback(host: str) -> None:
+    settings = Settings(env="development", host=host)
+    assert settings.env == "development"
+    # A validator that quietly rewrote the host would still pass without this.
+    assert settings.host == host
+
+
+def test_loopback_development_keeps_the_relaxation_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The binding rule must not remove the signal the default relies on.
+    _unset_env(monkeypatch)
+    settings = Settings(host="localhost")
+    assert settings.env == "development"
+    records = _warn_records(settings)
+    assert [record.levelno for record in records] == [logging.WARNING]
+    assert "IBEX_ENV is not set" in records[0].getMessage()
+
+
+def test_staging_enabled_external_bind_requires_dependencies() -> None:
+    base: dict[str, object] = {
+        "env": "staging",
+        "host": "0.0.0.0",
+        "enabled": True,
+        "database_url": "postgresql+asyncpg://u:p@db/ibex",
+        "redis_url": "redis://redis:6379/0",
+        "auth_grpc_ca_file": "/etc/ibex/auth-grpc-ca.pem",
+    }
+    for field, message in (
+        ("database_url", "IBEX_MCP_OPERATOR_DATABASE_URL"),
+        ("redis_url", "IBEX_MCP_OPERATOR_REDIS_URL"),
+        ("auth_grpc_ca_file", "IBEX_AUTH_GRPC_CA_FILE"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            Settings(**(base | {field: ""}))  # type: ignore[arg-type]
+    settings = Settings(**base)  # type: ignore[arg-type]
+    assert settings.host == "0.0.0.0"
+
+
+def test_disabled_staging_external_bind_allows_no_dependencies() -> None:
+    settings = Settings(env="staging", host="0.0.0.0", enabled=False)
+    assert settings.host == "0.0.0.0"
+    assert settings.database_url == ""
+    assert settings.redis_url == ""
+
+
+def test_image_cmd_requires_the_bind_host_to_be_set() -> None:
+    # Unset must fail in the launcher: an empty --host expands to a wildcard
+    # bind, which would bypass the posture rule the settings object enforces.
+    service = pathlib.Path(__file__).resolve().parents[1]
+    dockerfile = (service / "Dockerfile").read_text(encoding="utf-8")
+    assert "${IBEX_MCP_OPERATOR_HOST:?" in dockerfile
+    assert "IBEX_MCP_OPERATOR_HOST=0.0.0.0" in dockerfile
+
+
+def test_startup_refuses_wildcard_without_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    _unset_env(monkeypatch)
+    monkeypatch.setenv("IBEX_MCP_OPERATOR_HOST", "0.0.0.0")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_HOST"):
+        get_settings()

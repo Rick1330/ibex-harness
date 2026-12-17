@@ -1,8 +1,9 @@
 """Environment-backed configuration for the read-only MCP operator gateway.
 
-``IBEX_ENV`` defaults to ``development``. The gateway is inert unless
-``IBEX_MCP_OPERATOR_ENABLED=true``; a disabled profile has no database, Redis, or
-public-URL requirements because it exposes no surface.
+``IBEX_ENV`` defaults to ``development`` for loopback local runs; a
+non-loopback bind refuses development. The gateway is default-off and serves
+only probes and metrics until ``IBEX_MCP_OPERATOR_ENABLED=true``, with no
+database, Redis, or public-URL dependency.
 """
 
 from __future__ import annotations
@@ -165,6 +166,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_requirements(self) -> Settings:
+        self._reject_development_on_external_bind()
         if not self.enabled:
             # A disabled gateway exposes no surface, so no dependency is required.
             return self
@@ -181,6 +183,27 @@ class Settings(BaseSettings):
             raise ValueError("IBEX_MCP_OPERATOR_DATABASE_URL is required when enabled")
         if self.protected_profile and not self.redis_url.strip():
             raise ValueError("IBEX_MCP_OPERATOR_REDIS_URL is required in protected profiles")
+
+    def _reject_development_on_external_bind(self) -> None:
+        """Refuse a development posture on a bind another host can reach (S11).
+
+        The default IBEX_ENV keeps local runs and the unit suite working, but the
+        HTTP bind is the one setting that decides whether the relaxed controls
+        are reachable from off-host: test hosts, loopback discovery URLs and an
+        unverified AuthService channel. Loopback stays allowed in development;
+        anything else must name a protected profile.
+        """
+        if self.env != "development":
+            return
+        if _is_loopback_host(self.host):
+            return
+        raise ValueError(
+            f"IBEX_MCP_OPERATOR_HOST={self.host!r} is reachable beyond loopback, so "
+            "streamable HTTP cannot run with IBEX_ENV=development; set "
+            "IBEX_ENV=staging or production (with IBEX_MCP_OPERATOR_DATABASE_URL, "
+            "IBEX_MCP_OPERATOR_REDIS_URL and IBEX_AUTH_GRPC_CA_FILE), or bind "
+            "127.0.0.1, ::1 or localhost"
+        )
 
     @staticmethod
     def _require_public_https(name: str, value: str) -> None:

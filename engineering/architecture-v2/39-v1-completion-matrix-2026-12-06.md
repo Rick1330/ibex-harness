@@ -176,11 +176,11 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | S03 | closed | test-src | #1355 bit-19 proof | — |
 | S04 | partial | code | Split/org assertion implemented (`services/auth/internal/grpc/authz.go:29-61,93-129,145-180`; `services/auth/internal/config/config.go:93-104`) | Per-org identity/authority absent |
 | S05 | partial | code | Header/403 boundary implemented (`services/context/app/clients/memory.py:7-15,30,170-179`; `services/memory/app/deps.py:116-162`) | Single PAT per org; per-org lookup absent |
-| S06/S07 | open — decision 10 records them as fixed | code | argv / plain-str secrets | `REDISCLI_AUTH` is still in the Redis service environment (`infra/compose/v1-single-node/compose.yml:108-111`); `auth_lifecycle_token` and `auth_issue_token` are still `str \| None` (`services/api/app/config.py:59,67`) |
+| S06/S07 | closed | test-src | `8d951329` moves the Redis password into a mounted `redis.conf` and a stdin healthcheck (`AUTH <value>`) with no `REDISCLI_AUTH` or password argv: `infra/compose/v1-single-node/compose.yml:101-127`, `infra/scripts/gen-v1-secrets.sh:622-656`, and guard/rotation tests `infra/scripts/test-v1-backup-credentials.sh:31-39,216-270,351-408`, `infra/scripts/test-v1-redis-rotation.sh:1-24,146-272`. `22098bdb` holds API `auth_lifecycle_token`/`auth_issue_token` as `SecretStr` read through `secret_or_none` and masks `AuthRPC` repr: `services/api/app/config.py:16-28,59-72,436-445`, `services/api/app/auth/session_refresh.py:57-72`, with tests `services/api/tests/unit/test_config.py:59-175`, `services/api/tests/unit/operator/test_operator_session_rs256_refresh.py:161-164,319-320,453-454,539-540`, `services/api/tests/unit/test_operator_authz_step_up.py:32-33,376-377`, `services/api/tests/unit/test_operator_session_auth.py:54-55,101-102` | — |
 | **S08** | **open — limits narrowed** | test-src | `check-tenant-pin.py` + `tenant_pin_rules.py` (#1366); guard and tests exist (`infra/scripts/test_check_tenant_pin.py`) | Documented guard limits at `39:331` and C8f `39:390` |
 | S09 | open | code | Embedding cache keys are content-digest, not per-memory (`services/embedder/app/cache/keys.py:28-68`); memory cache keys are per-memory (`services/memory/app/cache/memory_keys.py:47-58`); no per-memory ClickHouse locator producer | Derived-copy locators; cache-semantics owner decision open (`39:370`) |
 | S10 | closed | artifact | PR #1260 | — |
-| S11 | partial | code | `732d13f7`: `mcp-memory` refuses development on non-loopback bind (`services/mcp-memory/app/config.py:204-221`, `main.py:65-73`); `mcp-operator` still defaults development (`services/mcp-operator/app/config.py:58-61,166-192`) | Finish MCP env defaults/guards |
+| S11 | closed | test-src | `732d13f7` makes `mcp-memory` refuse development on a non-loopback bind (`services/mcp-memory/app/config.py:176-222`, loopback/refusal tests `services/mcp-memory/tests/test_config.py:302-406`, Dockerfile `:?` host contract `services/mcp-memory/Dockerfile:99`, README `services/mcp-memory/README.md:33-39`). This change adds the same guard to `mcp-operator` before the enabled check (`services/mcp-operator/app/config.py:167-206`), including default-off refusal, loopback development, staging dependency checks, and startup coverage (`services/mcp-operator/tests/test_config.py:188-295`); the image CMD requires `IBEX_MCP_OPERATOR_HOST` (`services/mcp-operator/Dockerfile:81,114`), and the rule is documented in `services/mcp-operator/README.md:12-19`, `services/mcp-operator/.env.example:3-18`, and `site/content/docs/09.mcp/02.operator-gateway.md:7,13,16-18,101-114` | — |
 | S12 | closed | code | token permissions | — |
 | S13 | closed | artifact | Decision 6 (`46ecfff4`): write-gated forget recorded `00:27`; code `require_memory_write` (`services/memory/app/routers/memories.py:99-100`), no role grants `MEMORY_DELETE` | — |
 | S14 | closed | test-src | merged in #1448 (`13da31d8`): service-wide `services/memory/app` raise-site guard and runtime-checked metadata; non-vacuous production scan; ASGI boundary tests preserved; #1443 closed; earlier slices #1439/#1441 | documented guard convention limits (dependency-origin exceptions, ASGI traceback, bounded dynamic aliases) |
@@ -216,8 +216,8 @@ The pass that wrote these implemented nothing itself (`36:6`); later work landed
 | D-S3 | Org deletion step-up | landed (`organizations.py`:82-86); decision record open in `37` §2.6 |
 | D-S4 | Auth service-token scope split | partial: split landed, per-org authority absent (S04) |
 | D-S5 | Erasure fan-out across stores | partial: four stores, derived copies open (S09) |
-| D-S6 | Secrets hygiene (argv / plain str) | open at this base (S06/S07) |
-| D-S7 | MCP default environment | open at this base (S11) |
+| D-S6 | Secrets hygiene (argv / plain str) | landed (`8d951329` Redis config-file password; `22098bdb` `SecretStr` auth tokens); S06/S07 closed |
+| D-S7 | MCP default environment | landed (`732d13f7` `mcp-memory` guard; this change `mcp-operator` guard); S11 closed |
 | D-S8 | Whole-body caps | open (P2-09) |
 | D-S9 | Retention windows | partial: three windows, finance period unratified (P2-12) |
 
@@ -335,7 +335,7 @@ None of these rewrites a dated record. They are the current reading, with eviden
 8. **GAP-002 / GAP-006**: remain real. `budget_ledger.py:12-15` states extraction usage is not exported.
 9. **Dead citations**: `lifecycle_erasure.py` is the package `services/worker/app/tasks/lifecycle_erasure/`; `35:203,217,234` cite the removed file. `route_inventory.json` lives under `services/api/scripts/`.
 10. **Counts**: 84 (`37:8`) and 75 (`35:388`) are both historical; use the 201-record enumeration in §3.
-11. **S06/S07/S11**: decision 10 records S06/S07/S11 as fixed; the code at this base still shows all three gaps (`infra/compose/v1-single-node/compose.yml:108-111`, `services/api/app/config.py:59,67`, `services/mcp-memory/app/config.py:58-61`), so the rows stay open.
+11. **S06/S07/S11**: fixed and closed. `8d951329` moves the Redis password to a mounted `redis.conf` with a stdin healthcheck (no `REDISCLI_AUTH` or password argv) and rotation coverage; `22098bdb` holds the API AuthService tokens as `SecretStr` with `secret_or_none` reads and masked `AuthRPC` repr; `732d13f7` refuses a development posture on a non-loopback `mcp-memory` bind, and this change closes the same guard for `mcp-operator` (applied before the enabled check), requires the bind host in the image CMD, and updates the README, `.env.example`, and site docs. The rows move to `closed | test-src`; decision 10 is now recorded in code.
 
 ## 6. Owner and external actions
 
