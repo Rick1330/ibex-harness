@@ -261,7 +261,7 @@ drop (if timeouts occur).
   - temporarily require MFA for more operations (if supported)
 - If signing-key mismatch after rotation:
   - follow [RUNBOOK-credential-rotation.md](./RUNBOOK-credential-rotation.md)
-  - for a planned rotation of an uncompromised old key, restore the previous single active keypair on Auth and API together (replace the API PEM, do not append old keys) and restart both, or finish the coordinated restart with the new keypair
+  - for a planned rotation of an uncompromised old key, restore the previous single active keypair on Auth and API (replace the API PEM, do not append old keys), then recreate both containers together with the updated configuration (`make v1-up` in the supported v1 profile; plain Compose restart does not apply env changes), or finish the coordinated recreation with the new keypair
   - if compromise is suspected, never restore the previous key; issue a fresh keypair and complete the coordinated update
   - there is no supported previous-key keyset or grace window; expect existing sessions to require re-authentication
 - If client misconfig:
