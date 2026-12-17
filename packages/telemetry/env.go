@@ -46,10 +46,11 @@ func ConfigFromEnv(serviceName, environment string) (Config, error) {
 	}, nil
 }
 
-// parseOTLPEndpoint accepts host:port, http://host[:port][/path], and
-// https://host[:port][/path]. It normalizes supported endpoints to host:port
-// and reports whether https:// requires TLS. Unsupported schemes and malformed
-// authorities return an error instead of being silently stripped.
+// parseOTLPEndpoint accepts host:port, http://host:port[/path], and
+// https://host:port[/path]. Port is required in every form. It normalizes
+// supported endpoints to host:port and reports whether https:// requires TLS.
+// Unsupported schemes and malformed authorities return an error instead of
+// being silently stripped.
 func parseOTLPEndpoint(raw string) (string, bool, error) {
 	ep := strings.TrimSpace(raw)
 	if ep == "" {

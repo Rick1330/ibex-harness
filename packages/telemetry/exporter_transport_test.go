@@ -81,6 +81,49 @@ func exportOneSpan(t *testing.T, cfg telemetry.Config) error {
 	return providers.TracerProvider.ForceFlush(flushCtx)
 }
 
+func httpsLoopbackEndpoint(t *testing.T, addr string) string {
+	t.Helper()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("split collector address %q: %v", addr, err)
+	}
+	if host != "127.0.0.1" {
+		t.Fatalf("collector listens on %q, want 127.0.0.1", host)
+	}
+	return "https://127.0.0.1:" + port
+}
+
+func traceExporterConfigFromEnv(t *testing.T, endpoint, timeout string, env map[string]string) telemetry.Config {
+	t.Helper()
+	clearOTLPEnv(t)
+	t.Setenv("OTEL_SERVICE_NAME", "proxy")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", timeout)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+	for key, value := range env {
+		t.Setenv(key, value)
+	}
+	cfg, err := telemetry.ConfigFromEnv("proxy", "test")
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	if !cfg.OTLPTLS {
+		t.Fatal("https endpoint must set OTLPTLS")
+	}
+	cfg.SampleRatio = 1
+	return cfg
+}
+
+func assertExportFailsWithNoSpans(t *testing.T, collector *testCollector, cfg telemetry.Config) {
+	t.Helper()
+	before := collector.count()
+	if err := exportOneSpan(t, cfg); err == nil {
+		t.Fatal("export succeeded, want error")
+	}
+	if delta := collector.count() - before; delta != 0 {
+		t.Fatalf("collector received %d export(s), want 0", delta)
+	}
+}
+
 func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
 	pki := newTestPKI(t)
 	plain, plainAddr := startTestCollector(t, nil, nil)
@@ -289,4 +332,118 @@ func TestOTLPTransport_mTLSClientCertificate(t *testing.T) {
 	if secure.count() <= before {
 		t.Fatal("mTLS collector did not receive span")
 	}
+}
+
+func TestOTLPTransport_rejectsUntrustedCA(t *testing.T) {
+	serverPKI := newTestPKI(t)
+	otherPKI := newTestPKI(t)
+	secure, addr := startTestCollector(t, &serverPKI.serverCert, nil)
+	endpoint := httpsLoopbackEndpoint(t, addr)
+
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{
+			name: "wrong CA file",
+			env:  map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": otherPKI.caFile},
+		},
+		{
+			name: "default system roots",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := traceExporterConfigFromEnv(t, endpoint, "300", tc.env)
+			assertExportFailsWithNoSpans(t, secure, cfg)
+		})
+	}
+}
+
+func TestOTLPTransport_rejectsHostnameMismatch(t *testing.T) {
+	pki := newTestPKI(t)
+	mismatchedCert := pki.serverCertWithSANs(t, 4, []string{"wrong.example"}, nil)
+	secure, addr := startTestCollector(t, &mismatchedCert, nil)
+
+	cfg := traceExporterConfigFromEnv(t, httpsLoopbackEndpoint(t, addr), "300", map[string]string{
+		"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
+	})
+	assertExportFailsWithNoSpans(t, secure, cfg)
+}
+
+func TestOTLPTransport_rejectsMissingOrUntrustedClientCertificate(t *testing.T) {
+	pki := newTestPKI(t)
+	otherPKI := newTestPKI(t)
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM(pki.caPEM) {
+		t.Fatal("append test CA")
+	}
+	secure, addr := startTestCollector(t, &pki.serverCert, caPool)
+	endpoint := httpsLoopbackEndpoint(t, addr)
+
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{
+			name: "no client certificate",
+			env:  map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile},
+		},
+		{
+			name: "client certificate signed by untrusted CA",
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE":        pki.caFile,
+				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": otherPKI.clientCertFile,
+				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         otherPKI.clientKeyFile,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := traceExporterConfigFromEnv(t, endpoint, "300", tc.env)
+			assertExportFailsWithNoSpans(t, secure, cfg)
+		})
+	}
+}
+
+func TestOTLPTransport_traceSpecificTLSVariablesOverrideGeneric(t *testing.T) {
+	pki := newTestPKI(t)
+	otherPKI := newTestPKI(t)
+
+	t.Run("traces CA overrides untrusted generic CA", func(t *testing.T) {
+		secure, addr := startTestCollector(t, &pki.serverCert, nil)
+		cfg := traceExporterConfigFromEnv(t, httpsLoopbackEndpoint(t, addr), "1000", map[string]string{
+			"OTEL_EXPORTER_OTLP_CERTIFICATE":        otherPKI.caFile,
+			"OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE": pki.caFile,
+		})
+		before := secure.count()
+		if err := exportOneSpan(t, cfg); err != nil {
+			t.Fatalf("export with traces CA override: %v", err)
+		}
+		if secure.count() <= before {
+			t.Fatal("TLS collector did not receive span")
+		}
+	})
+
+	t.Run("traces client pair overrides untrusted generic pair", func(t *testing.T) {
+		caPool := x509.NewCertPool()
+		if !caPool.AppendCertsFromPEM(pki.caPEM) {
+			t.Fatal("append test CA")
+		}
+		secure, addr := startTestCollector(t, &pki.serverCert, caPool)
+		cfg := traceExporterConfigFromEnv(t, httpsLoopbackEndpoint(t, addr), "1000", map[string]string{
+			"OTEL_EXPORTER_OTLP_CERTIFICATE":               pki.caFile,
+			"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE":        otherPKI.clientCertFile,
+			"OTEL_EXPORTER_OTLP_CLIENT_KEY":                otherPKI.clientKeyFile,
+			"OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE": pki.clientCertFile,
+			"OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY":         pki.clientKeyFile,
+		})
+		before := secure.count()
+		if err := exportOneSpan(t, cfg); err != nil {
+			t.Fatalf("export with traces client pair override: %v", err)
+		}
+		if secure.count() <= before {
+			t.Fatal("mTLS collector did not receive span")
+		}
+	})
 }
