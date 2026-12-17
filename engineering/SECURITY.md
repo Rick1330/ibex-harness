@@ -234,7 +234,7 @@ Audit logs are special:
 **Secret rotation policy:**
 
 - Service-to-service tokens: single active value; rotate on compromise or the operator's planned schedule by updating all holders and restarting them together (no overlap window; old value invalid immediately; see [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md)). No automatic rotation is implemented in supported v1.
-- JWT signing keys: single active RSA keypair; rotate by updating Auth's private key and API's public key/`JWT_KEY_ID` together and restarting both (no previous-key grace/keyset; existing sessions and refresh tokens require re-authentication). No automatic 90-day rotation is implemented.
+- JWT signing keys: Auth has one active RSA signing key; rotate by replacing Auth's private key and replacing the API public PEM with the single new public key/`JWT_KEY_ID` together and restarting both (do not append old keys as grace; no supported previous-key grace/keyset; old tokens fail at Auth outside development, and existing sessions and refresh tokens require re-authentication). No automatic 90-day rotation is implemented.
 - DB credentials: rotate every 30 days if using dynamic secrets
 - LLM provider keys: customer-managed rotation for BYOK; system supports updating without downtime
 
