@@ -267,7 +267,7 @@ session/directive (see `.github/workflows/integration-race.yml`).
 - token hashing bugs
 - timing leaks (non-constant comparisons)
 - revocation not propagating
-- key rotation breaking tokens
+- key rotation / signing-key mismatch breaking tokens
 
 **Unit tests must cover:**
 
@@ -280,10 +280,11 @@ session/directive (see `.github/workflows/integration-race.yml`).
 - JWT:
   - signed token verifies with public key
   - expired token rejected
-  - key rotation:
-    - current key signs
-    - verifier accepts current + previous during grace period
-    - old key rejected after sunset
+  - single-active-key rotation contract:
+    - current signing key issues and verifies tokens
+    - token with mismatched `kid` is rejected
+    - a concatenated public-key PEM may contain multiple keys, but only the configured `kid` is accepted and there is no previous-key grace window
+    - rotation is a coordinated restart; tests do not expect acceptance of a previous key
 
 **Integration tests must cover:**
 

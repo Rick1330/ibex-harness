@@ -476,17 +476,24 @@ scheme for slash redirects and never changes peer/bucket identity or login respo
 
 ### JWT signing and verification
 
+The shipped model has **one active signing key and one active `kid`**; there is no keyset grace window. Auth signs session JWTs with `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and emits `kid=v1` today (Auth has no session-JWT key-id environment override). The API verifies with `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE` and requires the token header `kid` to equal `JWT_KEY_ID` (default `v1`). Rotation is a coordinated Auth+API restart; existing sessions/refresh tokens fail validation and require re-authentication. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
+
 | Variable | Required | Default | Description | Security Notes |
 |----------|----------|---------|-------------|----------------|
-| `JWT_ISSUER` | Yes | `ibex-harness` | Issuer claim | Must be stable |
-| `JWT_AUDIENCE` | Yes | `ibex-dashboard` | Audience claim | Strict in prod |
-| `JWT_ACCESS_TOKEN_TTL_SECONDS` | No | `3600` | 1 hour access tokens | Short-lived |
-| `JWT_REFRESH_TOKEN_TTL_SECONDS` | No | `2592000` | 30 days | Rotate refresh tokens |
+| `JWT_ISSUER` | Yes | `ibex-harness` | Issuer claim (Auth and API) | Must be stable |
+| `JWT_AUDIENCE` | Yes | `ibex-dashboard` | Audience claim (Auth and API) | Strict in prod |
+| `JWT_ACCESS_TOKEN_TTL` | No (Auth) | `15m` | Auth access-token TTL (Go duration string) | Short-lived |
+| `JWT_REFRESH_TOKEN_TTL` | No (Auth) | `168h` (7 days) | Auth refresh-token TTL (Go duration string) | Rotate refresh tokens |
+| `JWT_STEP_UP_TOKEN_TTL` | No (Auth) | `5m` | Auth step-up-token TTL (Go duration string) | Short-lived |
+| `JWT_ACCESS_TOKEN_TTL_SECONDS` | No (API) | `3600` | API access-token TTL (seconds) | Short-lived |
+| `JWT_REFRESH_TOKEN_TTL_SECONDS` | No (API) | `2592000` | API refresh-token TTL (seconds) | Rotate refresh tokens |
 | `JWT_PRIVATE_KEY_PEM` | Yes (auth only) | (none) | RS256 signing key | Secret; only auth service |
 | `JWT_PRIVATE_KEY_FILE` | Yes (auth only; file form) | (empty) | Path to the RS256 signing PEM, used when `JWT_PRIVATE_KEY_PEM` is empty | **Secret.** Inline PEM wins; a set-but-unreadable file fails startup |
-| `JWT_PUBLIC_KEYS_PEM` | Yes (verifiers) | (none) | Keyset for verification | Public but protected |
-| `JWT_KEY_ID_CURRENT` | Yes | (none) | Current key ID | Needed for rotation |
-| `JWT_KEYSET_GRACE_SECONDS` | No | `3600` | Previous key grace window | Avoid token rejection |
+| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 (API) | (none) | Public key PEM for verifying Auth-issued session/step-up JWTs | Server-only; single active `kid` contract, no previous-key grace |
+| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (API; file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty | Inline PEM wins; a set-but-unreadable or empty file fails startup. Server-only |
+| `JWT_KEY_ID` | No (API) | `v1` | Expected `kid` in Auth-issued JWTs; alias `IBEX_API_JWT_KEY_ID` | Must match Auth's active `kid`; mismatch rejects the token; no keyset grace |
+
+**Not read by any service (unsupported; do not configure):** `JWT_PUBLIC_KEYS_PEM`, `JWT_KEY_ID_CURRENT`, `JWT_KEYSET_GRACE_SECONDS`. They were documented as a multi-key grace keyset that is not implemented; the shipped verifier accepts only `kid == JWT_KEY_ID` and has no previous-key grace window.
 
 ### OIDC / Keycloak (Enterprise SSO)
 
@@ -979,8 +986,9 @@ The Console has one public, non-secret browser setting: `NUXT_PUBLIC_IBEX_ENV`, 
 | `JWT_REFRESH_TOKEN_TTL_SECONDS` | No | `2592000` | Refresh TTL | |
 | `JWT_HMAC_SECRET` | Yes when feature on (HS256 path) | (none) | Provisional HS256 secret (≥32 bytes) | **No** `JWT_PRIVATE_KEY_PEM` alias; dual-verify logs `provisional_hs256_verify=1` |
 | `JWT_PRIVATE_KEY_PEM` | Yes (auth RS256) | (none) | Auth-only RS256 signing key | Never load on the API or Console |
-| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 | (none) | API verifies Auth-issued RS256 session/step-up JWTs | Keep server-only |
+| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 | (none) | API verifies Auth-issued RS256 session/step-up JWTs (single active `kid`, no previous-key grace) | Keep server-only |
 | `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty | Inline PEM wins; a set-but-unreadable/empty file fails startup. Keep server-only |
+| `JWT_KEY_ID` | No | `v1` | Expected `kid` in Auth-issued RS256 JWTs (alias `IBEX_API_JWT_KEY_ID`) | Must match Auth's active `kid`; mismatch rejects the token; no keyset grace |
 | `IBEX_ENV` / `IBEX_API_ENV` | Yes when operator sessions are enabled | `development` only when feature is off | Explicit API profile: `development`, `staging`, or `production` | Missing explicit profile is rejected at startup when operator sessions are enabled; HMAC sessions are development-only |
 | `IBEX_OPERATOR_FEATURE_ENABLED` | No | `false` | Enables provisional `/v1/operator/session` + SSE | Default off until 4.P.1 |
 | `IBEX_OPERATOR_ALLOW_RAW_READ` | No | `false` | API per-action kill switch | See global table |

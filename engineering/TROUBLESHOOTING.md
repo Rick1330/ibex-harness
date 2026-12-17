@@ -624,13 +624,14 @@ Checklist:
 - cookie domain/path settings correct?
 - CSRF secret present in server config?
 - JWT issuer/audience match?
-- key rotation keyset includes active key?
+- Auth and API configured with the same active signing key and `kid` (`JWT_KEY_ID`, default `v1`; no previous-key grace window)?
 
 Debug:
 
 - inspect network calls (401 vs 403)
 - check server logs for JWT verification errors
-- validate `kid` header matches keyset
+- validate `kid` header matches the configured `JWT_KEY_ID` and the token verifies with the configured public key
+- after a signing-key rotation, expect existing sessions/refresh tokens to require re-authentication (see [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md))
 
 ---
 
