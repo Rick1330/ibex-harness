@@ -370,7 +370,7 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C4a | Locator contract: embedding-cache digest semantics and ClickHouse per-memory refs (S09) | locator receipt per store | owner decision on cache semantics |
 | C4b | Restore replay showing no resurrection (R05) | recorded replay; a forget with copies absent and receipted across all four stores within a stated deadline | C4a |
 | C5 (parent) | Stage-2 recovery, upgrade and lifecycle evidence | C5a–C5e | — |
-| C5a | Same-host PITR plus post-restore isolation, committed | committed report; the `35:444`/`37:51` conflict stays unresolved and `P0-10` does not close here | — |
+| C5a | Same-host PITR plus post-restore isolation, committed | delivered `engineering/evidence/pitr/pitr-report.json` at code commit `cc91d959` (targeted scratch restore, target `2026-12-16T23:58:15Z`, replay `2026-12-16T23:58:13.123853Z`, `tenant_isolation_post_restore: true`, no RPO/RTO claim); committed report; the `35:444`/`37:51` conflict stays unresolved and `P0-10` does not close here | — |
 | C5b | Snapshot-backed application upgrade and rollback rehearsal (B6) | recorded rehearsal | C5a |
 | C5c | Credential lookup and P1-17 rotation first, then S04 per-org identity and S05 per-org lookup; `failed_tasks` retention evidence or decision (P1-21), object-store purge lifecycle rule (P1-24), keyset-grace runbook or removal (P2-06), typed lifecycle (GAP-007), retention windows ratified (P2-12), D-S9 retention decision | each row closed by its own merged change | C5b; D-S9 owner decision |
 | C5d | T1.7 final re-run after per-org authority | the same suite is green after S04/S05 land | C3d, C5c |
