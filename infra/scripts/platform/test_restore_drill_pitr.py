@@ -505,10 +505,33 @@ class CommittedPitrArtefactTests(unittest.TestCase):
     isolation was measured true.
     """
 
+    _POSTGRES_FIELDS = (
+        "mechanism",
+        "restore_target",
+        "backup_ok",
+        "restore_ok",
+        "wal_archive_ok",
+        "wal_archive_upload_age_sec",
+        "wal_archive_timeout_sec",
+        "wal_archive_wal_segment_size",
+        "wal_archive_backlog",
+        "wal_archive_quiesced_at",
+        "target_timestamp",
+        "recovery_target_reached",
+        "recovery_replay_timestamp",
+        "cluster_data_bytes",
+        "restored_row_counts",
+        "rpo_upper_bound_sec",
+        "rpo_pass",
+        "rto_measured_sec",
+        "rto_pass",
+        "rto_evidence_pass",
+    )
+
     def _artefact(self) -> dict[str, Any]:
         return json.loads(ARTEFACT.read_text(encoding="utf-8"))
 
-    def test_the_committed_artefact_is_producer_faithful_and_honest(self) -> None:
+    def test_the_committed_artefact_is_producer_faithful(self) -> None:
         report = self._artefact()
         # Producer-written report fields present and typed as the schema writes
         # them. A missing field or an old field name is what lets an artefact
@@ -528,31 +551,12 @@ class CommittedPitrArtefactTests(unittest.TestCase):
         postgres = report["postgres"]
         self.assertNotIn("rpo_measured_sec", postgres)
         self.assertNotIn("wal_archive_older_segments", postgres)
-        for field in (
-            "mechanism",
-            "restore_target",
-            "backup_ok",
-            "restore_ok",
-            "wal_archive_ok",
-            "wal_archive_upload_age_sec",
-            "wal_archive_timeout_sec",
-            "wal_archive_wal_segment_size",
-            "wal_archive_backlog",
-            "wal_archive_quiesced_at",
-            "target_timestamp",
-            "recovery_target_reached",
-            "recovery_replay_timestamp",
-            "cluster_data_bytes",
-            "restored_row_counts",
-            "rpo_upper_bound_sec",
-            "rpo_pass",
-            "rto_measured_sec",
-            "rto_pass",
-            "rto_evidence_pass",
-        ):
+        for field in self._POSTGRES_FIELDS:
             with self.subTest(field=field):
                 self.assertIn(field, postgres)
 
+    def test_the_committed_artefact_records_target_and_archive_diagnostics(self) -> None:
+        postgres = self._artefact()["postgres"]
         # The branch the run took, and the archive diagnostics the shipped
         # producer writes: the uploaded age is the one the transcript recorded.
         self.assertEqual(postgres["mechanism"], "pgbackrest_wal")
@@ -578,6 +582,9 @@ class CommittedPitrArtefactTests(unittest.TestCase):
             postgres["restored_row_counts"], {"organizations": 2, "memories": 5}
         )
 
+    def test_the_committed_artefact_claims_no_rpo_or_rto(self) -> None:
+        report = self._artefact()
+        postgres = report["postgres"]
         # A targeted restore proves the target, not an RPO; no RTO was measured.
         self.assertEqual(
             report["postgres_rpo_residual"], "targeted_restore_proves_target_not_rpo"
@@ -588,6 +595,8 @@ class CommittedPitrArtefactTests(unittest.TestCase):
         self.assertIs(postgres["rto_pass"], False)
         self.assertIs(postgres["rto_evidence_pass"], False)
 
+    def test_the_committed_artefact_is_honest(self) -> None:
+        report = self._artefact()
         # The C5a scratch branch measured isolation true on the two synthesized
         # tenants, so the run qualifies as evidence without an isolation residual.
         self.assertIs(report["tenant_isolation_post_restore"], True)
