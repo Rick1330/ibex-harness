@@ -2,10 +2,15 @@
 
 **Scope.** The object store backs the pgBackRest repository used by
 `make v1-backup` (bucket `ibex-pgbackrest`). In the dev stack and an
-operator-configured deployment it also holds capture/export archives (buckets
-`ibex-sessions` and `ibex-exports`), configured with `S3_ENDPOINT` and
-envelope-encrypted with `S3_MASTER_KEY_B64` for archived blobs. In-profile
-pgBackRest uses `http://objectstore:9000` (`engineering/DEPLOYMENT.md`:305-316).
+operator-configured deployment the worker capture archive target is
+`ibex-sessions` (`S3_BUCKET_SESSIONS`, defaulted in
+`services/worker/app/objectstore_client.py`:29,124-135), configured with
+`S3_ENDPOINT` and envelope-encrypted with `S3_MASTER_KEY_B64` for archived
+blobs. `infra/scripts/stack-init.sh`:68 also provisions the declared
+`ibex-exports` bucket from `infra/compose/dev/.env.example`:40, but no current
+runtime service reads `S3_BUCKET_EXPORTS` or writes export archives to it.
+In-profile pgBackRest uses `http://objectstore:9000`
+(`engineering/DEPLOYMENT.md`:305-317).
 
 **Profile reality.** MinIO runs in `infra/compose/dev/docker-compose.yml`:67-101
 and the host dev overlay (`infra/compose/overlays/host/dev.yml`:46-65). The
@@ -16,7 +21,7 @@ volume `objectstore-data` (`:154`, declared `:776`). In `v1-single-node` it is
 the pgBackRest backup repository only: `objectstore-init` creates only
 `ibex-pgbackrest` (`:224-225`), and `ibex-sessions` is not created because no
 service in that profile sets worker `S3_*` variables (`:206-208`;
-`engineering/DEPLOYMENT.md`:305-316). Worker capture/archive is not wired into
+`engineering/DEPLOYMENT.md`:305-317). Worker capture/archive is not wired into
 v1, so `S3_ENDPOINT` is unset there unless an operator configures that path and
 creates the bucket separately. ADR-0097 §10 treats ClickHouse and MinIO/S3
 projections as optional/default off
@@ -36,12 +41,17 @@ the backup repository, not that optional projection.
    (the container healthcheck uses `mc ready local`, which probes
    `/minio/health/cluster` instead,
    `infra/compose/dev/docker-compose.yml`:92-101).
-2. Bucket existence: in dev the configured targets are `ibex-sessions` and
-   `ibex-exports` (`services/worker/app/objectstore_client.py`:29;
-   `infra/compose/dev/.env.example`:39-40); in `v1-single-node` only
-   `ibex-pgbackrest` is provisioned
+2. Bucket existence: in dev the worker capture archive target is `ibex-sessions`
+   (`services/worker/app/objectstore_client.py`:29,124-135;
+   `services/worker/app/config.py`:324-327;
+   `infra/compose/dev/.env.example`:39-40). `infra/scripts/stack-init.sh`:68
+   also provisions the declared `ibex-exports` bucket, but no current runtime
+   service reads `S3_BUCKET_EXPORTS` or writes export archives to it, so a
+   missing `ibex-exports` bucket is not an active upload failure in current code.
+   In `v1-single-node` only `ibex-pgbackrest` is provisioned
    (`infra/compose/v1-single-node/compose.yml`:209-225). A reachable endpoint
-   with a missing bucket fails the same upload.
+   with a missing `ibex-sessions` bucket (or `ibex-pgbackrest` in v1) fails the
+   respective upload or backup.
 3. pgBackRest: `pgbackrest --config=<conf> --stanza=ibex-main info` (the backup
    script runs this after every backup,
    `infra/scripts/platform/pgbackrest-backup.sh`:153-154). A failed `repo1-s3`
@@ -69,10 +79,11 @@ the backup repository, not that optional projection.
 - **Dev MinIO down:** `docker compose -f infra/compose/dev/docker-compose.yml up -d minio`
   (it depends on `minio-init` for volume chown,
   `docker-compose.yml`:67-74,89-91), then re-check the health path and buckets.
-- **Missing bucket:** in dev, recreate `ibex-sessions` / `ibex-exports` with
-  `make stack-init` (`infra/scripts/stack-init.sh`:68-96) and re-run the failed
-  capture. In `v1-single-node` the only provisioned bucket is `ibex-pgbackrest`;
-  recreate it with `mc mb --ignore-existing` or re-run `objectstore-init`
+- **Missing bucket:** in dev, recreate `ibex-sessions` with `make stack-init`
+  (`infra/scripts/stack-init.sh`:68-96; it also creates the declared
+  `ibex-exports` bucket) and re-run the failed capture. In `v1-single-node` the
+  only provisioned bucket is `ibex-pgbackrest`; recreate it with
+  `mc mb --ignore-existing` or re-run `objectstore-init`
   (`infra/compose/v1-single-node/compose.yml`:209-225), then re-run the backup.
 - **Encrypted blob cannot be read:** this is a master-key problem, not an object
   store problem, and the key is the **archive** key — `S3_MASTER_KEY_B64` (or its
