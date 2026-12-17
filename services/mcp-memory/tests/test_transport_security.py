@@ -10,12 +10,13 @@ from app.config import Settings
 from app.server import _transport_security
 
 
-def _accepts(settings, host: str) -> bool:
-    """Run the SDK's Host check for one Host header value."""
+def _accepts(settings, host: str | None) -> bool:
+    """Run the SDK's Host check for one Host header value, or none when omitted."""
     from mcp.server.transport_security import TransportSecurityMiddleware
 
     middleware = TransportSecurityMiddleware(settings)
-    connection = HTTPConnection({"type": "http", "headers": [(b"host", host.encode())]})
+    headers = [] if host is None else [(b"host", host.encode())]
+    connection = HTTPConnection({"type": "http", "headers": headers})
     return asyncio.run(middleware.validate_request(connection)) is None
 
 
@@ -39,6 +40,17 @@ def test_production_with_an_allow_list_accepts_the_configured_host_and_rejects_a
     assert _accepts(settings, "mcp.example.com") is True
     assert _accepts(settings, "mcp.example.com:8443") is True
     assert _accepts(settings, "evil.example.com") is False
+
+
+def test_configured_allow_list_rejects_a_missing_host_header() -> None:
+    # A configured allow-list must not make an absent Host header acceptable.
+    settings = _transport_security(
+        allow_test_hosts=False,
+        allowed_hosts=("mcp.example.com", "mcp.example.com:8443"),
+    )
+    assert settings.enable_dns_rebinding_protection is True
+    assert _accepts(settings, "mcp.example.com") is True
+    assert _accepts(settings, None) is False
 
 
 def test_production_without_an_allow_list_rejects_every_host() -> None:

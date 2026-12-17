@@ -278,7 +278,13 @@ one-shot migration and provisioning services, then start the new images by diges
 starts the previous digests. Migrations are forward-only: starting an older image against the migrated schema is not a
 supported rollback. The capability verifiers live in the database (`pg_authid`), so a restore reverts them to their
 snapshot state: a start after a restore must let `provision` run again — `make v1-up` does — before a service
-authenticates with a credential rotated after that snapshot.
+authenticates with a credential rotated after that snapshot. The recorded rehearsal and its limits are in
+[`evidence/upgrade-rollback/README.md`](evidence/upgrade-rollback/README.md): it covers an isolated `v0.1.10`→head
+core slice (schema 76→80, pgBackRest snapshot, restore rollback with tombstone/outbox preservation), not a full
+profile or `v0.1.9`→1.0 closure — `v0.1.9` predates the profile and lifecycle columns, `TEI`, `embedder`,
+`memory`, `worker`, and `context` were not started on the 14 GB host and the chat/search paths were not exercised,
+the snapshot is an online full backup with application services stopped, no post-snapshot external ledger replay
+was modelled, and no RPO/RTO is claimed.
 
 #### Backup and point-in-time recovery (pgBackRest)
 
@@ -332,7 +338,7 @@ strict form that fails instead.
 | `make v1-backup-init` | Create/verify the stanza and repository; fails loudly if archiving cannot be armed |
 | `make v1-restore` | Restore the newest backup over the live volume; stops Postgres, restores with `--delta`, then starts and verifies the cluster |
 | `make v1-pitr TARGET=<ISO8601>` | Restore to a timestamp (`--type=time --target-action=promote`); same stop/verify sequence as `v1-restore` |
-| `make v1-pitr TARGET=… SCRATCH_VOLUME=<name>` | Same target, into a separate volume, leaving the live cluster running and untouched |
+| `make v1-pitr TARGET=… SCRATCH_VOLUME=<name>` | Same target, into a separate volume, leaving the live cluster running and untouched; verifies the recovery point and measures post-restore tenant isolation read-only |
 
 **What a destructive restore does, in order.** `infra/scripts/platform/pgbackrest-restore.sh` stops the `postgres`
 service through the profile's Compose file (the `stopping Postgres before restore` block), resolves the live volume from
@@ -376,7 +382,11 @@ directory (`infra/scripts/platform/pgbackrest-restore.sh`, the `SCRATCH_VOLUME` 
 `--delta` because the volume is empty. The restore runs the profile image as uid 999 so the restored files are readable
 by the server, and the printed next step starts the scratch cluster with `-c archive_mode=off` so the restored timeline
 cannot write into the live repository (the `archive_mode=off` in that printed `run` command); the scratch copy is left
-stopped until that command is run. Verify with
+stopped until that command is run. The script itself starts that verification container with `archive_mode=off`, reads
+`pg_is_in_recovery()` and `pg_last_xact_replay_timestamp()`, records the size and row counts, and — on the scratch branch
+only — measures post-restore tenant isolation read-only as `ibex_app` in one transaction (two active organizations, each
+visible under its own `app.current_org_id` and hidden under the other's), then removes the container. The destructive
+host/Compose branch does not measure isolation. Verify with
 `pg_is_in_recovery()`, `pg_last_xact_replay_timestamp()` and a row-level check around the target. A restore into the live
 volume must run as uid 999 as well; a root-owned restore leaves a data directory the server cannot read.
 
@@ -392,7 +402,9 @@ reason under `blocked_by` with the mechanism it actually used. The writer refuse
 reason, and refuses `rpo_pass` for any mechanism other than `pgbackrest_wal`, for a targeted restore, when the restore
 did not complete, when either frontier instant is missing or unreadable, when the number is not an integer or does not
 match the difference the two instants produce, or when it is above the 300 s target. A number carried without a pass is
-held to the same consistency rules. The report is written atomically, and a run whose report cannot be written exits
+held to the same consistency rules. A measured tenant-isolation failure is refused unconditionally; the scratch PITR
+branch passes its measured isolation result, while an unmeasured run records null with the residual. The report is
+written atomically, and a run whose report cannot be written exits
 non-zero: a run that cannot produce evidence must not look like one that did. A PITR report does not advance
 `ibex_restore_drill_last_success_unixtime`: that gauge means the scheduled drill ran, and a rehearsal must not mask a
 drill that stopped.
@@ -426,7 +438,7 @@ target must know that a quiet cluster can miss it with no archive fault at all.
 | `postgres.restored_row_counts` | `organizations` and `memories` read back from the restored cluster |
 | `postgres.rpo_pass` | True only for an **untargeted** `pgbackrest_wal` restore that completed, with an integer upper bound inside the target that the validator re-derives from the two instants. A targeted restore never carries it |
 | `postgres_rpo_residual` | Why no RPO claim is present: `pitr_unavailable`, `not_pitr_pg_dump_fallback_#869`, or `targeted_restore_proves_target_not_rpo` |
-| `tenant_isolation_post_restore` | Tri-state: `true` (measured, passed), `false` (the cross-tenant check ran and did not pass — a measured failure, refused first and unconditionally), or `null` (not measured in this run). A `null` is accepted in three cases only: a PITR rehearsal, which never queries restored tenant data under RLS and records `residual: "tenant_isolation_not_measured_pitr"`; a run whose `postgres.mechanism` is `unavailable`, which restored nothing and so has nothing to isolate, and which carries no tenant-isolation residual because its `blocked_by` already names the gap; and an `ALLOW_NO_DB` smoke, which prints `WARNING: tenant isolation not proven` and records `residual: "tenant_isolation_unproven_no_postgres"`. A `null` that is none of those three is refused with `tenant isolation was not measured` — a scheduled drill included, because the drill is where isolation is proven |
+| `tenant_isolation_post_restore` | Tri-state: `true` (measured, passed), `false` (the cross-tenant check ran and did not pass — a measured failure, refused first and unconditionally and never evidence-eligible), or `null` (not measured in this run). The scratch PITR branch measures post-restore isolation read-only and passes a measured `true` or `false`; a `false` exits non-zero. A `null` is accepted in three cases only: an unmeasured PITR run (the destructive host/Compose branch, or a scratch run with fewer than two active organizations or unreadable ids), which records `residual: "tenant_isolation_not_measured_pitr"`; a run whose `postgres.mechanism` is `unavailable`, which restored nothing and so has nothing to isolate, and which carries no tenant-isolation residual because its `blocked_by` already names the gap; and an `ALLOW_NO_DB` smoke, which prints `WARNING: tenant isolation not proven` and records `residual: "tenant_isolation_unproven_no_postgres"`. A `null` that is none of those three is refused with `tenant isolation was not measured` — a scheduled drill included, because the drill is where isolation is proven. This measurement does not change RPO claims or close P0-10 |
 
 **The drill's `--mechanism=pgbackrest` removes the fallback.** `infra/scripts/platform/restore-drill.sh` accepts
 `--mechanism=auto|pgbackrest|pg_dump` (or `IBEX_DRILL_MECHANISM`), and `--target=<ISO8601>` (or `IBEX_DRILL_TARGET`).

@@ -26,6 +26,29 @@ It is **not** a general tool broker and **not** an OAuth authorization server.
 - Dev/test: stdio only when `IBEX_MCP_TRANSPORT=stdio` **and** `IBEX_MCP_ALLOW_STDIO=true`
 - Stdio is refused when `IBEX_ENV=production`
 
+### DNS-rebinding / Host protection
+
+- Configure `IBEX_MCP_ALLOWED_HOSTS` (alias `IBEX_MCP_ALLOWED_HOSTS_CSV`) with comma-separated exact
+  `Host` values: `host` for the default port, `host:port` for an explicit port, or the wildcard-port form
+  `host:*`. A matching `Host` is accepted; a missing or unknown `Host` is rejected with HTTP 421.
+- The default is empty and fail-closed outside development: an unconfigured protected deployment rejects
+  `/mcp` with 421. No default host is guessed because ADR-0097 selects `v1-single-node` as the one supported
+  profile with MCP memory optional/default-off, and that profile does not launch or configure `mcp-memory`,
+  so it defines no deployment Host to derive a default from.
+- `IBEX_MCP_ALLOWED_ORIGINS` (alias `IBEX_MCP_ALLOWED_ORIGINS_CSV`) configures the allowed `Origin` values.
+  When DNS-rebinding protection is enabled, requests with no `Origin` header or an empty `Origin` value pass
+  the Origin check; any nonempty `Origin` must match an entry, and an empty list rejects a nonempty/unlisted
+  `Origin` with HTTP 403.
+- For POST requests the SDK first requires `Content-Type: application/json`; a missing or invalid value
+  returns HTTP 400, and the Host 421 / Origin 403 checks apply only after that check passes. GET/non-POST
+  requests have no Content-Type precheck.
+- Development sets `allow_test_hosts=True`, which disables DNS-rebinding protection entirely
+  (`enable_dns_rebinding_protection=False`), so the Host/Origin allow-lists are not enforced in development.
+  The separate development startup rule still requires loopback `IBEX_MCP_HOST` for HTTP runs.
+- Bearer authentication runs before transport `Host` validation, so unauthenticated requests fail auth first.
+- Only the raw `Host` header is checked. There is no trusted-proxy/forwarded-header handling; `X-Forwarded-Host`
+  is not trusted.
+
 ## Auth model
 
 1. Client presents `Authorization: Bearer <token>`

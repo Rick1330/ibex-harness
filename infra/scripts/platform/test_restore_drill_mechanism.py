@@ -50,6 +50,7 @@ _DRILL_PATH_COMMANDS = (
 # The values are fixtures: none is a credential and none is real cluster data.
 _ENGINE_STUB = r"""#!/usr/bin/env bash
 set -u
+printf 'ENGINE %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
 first="${1:-}"
 shift || true
 case "$first" in
@@ -65,8 +66,28 @@ case "$first" in
     exit 0
     ;;
   exec)
-    printf 'EXEC %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
     case " $* " in
+      *"SET LOCAL ROLE ibex_app"*)
+        if [[ -n "${STUB_RLS_OUTPUT+x}" ]]; then
+          printf '%b\n' "$STUB_RLS_OUTPUT"
+        else
+          printf 'BEGIN\nSET\n'
+          printf 'a_own=%s\n' "${STUB_A_OWN:-1}"
+          printf 'a_cross=%s\n' "${STUB_A_CROSS:-0}"
+          printf 'b_own=%s\n' "${STUB_B_OWN:-1}"
+          printf 'b_cross=%s\n' "${STUB_B_CROSS:-0}"
+          printf 'COMMIT\n'
+        fi
+        exit "${STUB_RLS_EXIT:-0}"
+        ;;
+      *"deleted_at IS NULL"*)
+        if [[ -n "${STUB_ORG_IDS+x}" ]]; then
+          printf '%b\n' "$STUB_ORG_IDS"
+        else
+          printf '11111111-1111-4111-8111-111111111111\n'
+          printf '22222222-2222-4222-8222-222222222222\n'
+        fi
+        ;;
       *pg_is_in_recovery*) printf 'f\n' ;;
       *pg_last_xact_replay_timestamp*) printf '%s|12345678\n' "${STUB_REPLAY_US:--1}" ;;
       *ibex_core.organizations*) printf '2\n' ;;
@@ -189,9 +210,15 @@ def restore_env(request: RestoreRequest) -> dict[str, str]:
     return env
 
 
-def run_restore(request: RestoreRequest) -> subprocess.CompletedProcess:
+def run_restore(
+    request: RestoreRequest, *, with_report: bool = True, **extra_env: str
+) -> subprocess.CompletedProcess:
     """Drive the shipped restore script through its scratch branch."""
-    return run_bash(PITR_RESTORE_SH, restore_env(request))
+    env = restore_env(request)
+    if not with_report:
+        env.pop("PGBACKREST_RESTORE_REPORT", None)
+    env.update(extra_env)
+    return run_bash(PITR_RESTORE_SH, env)
 
 
 class DrillMechanismFallbackTests(unittest.TestCase):
@@ -293,14 +320,22 @@ class PitrRestoreScriptTests(unittest.TestCase):
                 "2026-11-16T07:42:48.800000Z",
             )
             self.assertTrue(written["postgres"]["restore_ok"])
-            # The producer records the branch it took, and that it never
-            # measured isolation, so the report says "not measured" and names
-            # the residual instead of claiming a failure.
+            # The producer records the branch it took, and the scratch branch
+            # now measures post-restore tenant isolation read-only.
             self.assertEqual(written["postgres"]["restore_target"], "scratch")
-            self.assertIsNone(written["tenant_isolation_post_restore"])
+            self.assertTrue(written["tenant_isolation_post_restore"])
+            self.assertNotIn("residual", written)
+            self.assertTrue(written["evidence_eligible"])
+            self.assertFalse(written["postgres"]["rpo_pass"])
             self.assertEqual(
-                written["residual"], "tenant_isolation_not_measured_pitr"
+                written["postgres_rpo_residual"],
+                "targeted_restore_proves_target_not_rpo",
             )
+            calls = (root / "engine.log").read_text(encoding="utf-8")
+            self.assertIn("SET LOCAL ROLE ibex_app", calls)
+            self.assertIn("app.current_org_id", calls)
+            self.assertIn("-U ibex -d ibex", calls)
+            self.assertNotIn("-U postgres", calls)
 
     def test_replay_fractionally_after_the_target_fails(self) -> None:
         # The other half of the same comparison: rounding must not hide a miss.
@@ -424,6 +459,152 @@ class PitrRestoreScriptTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, output)
             self.assertIn("could not write the report", output)
             self.assertIn("the PITR report writer failed", output)
+
+    def _scratch_request(self, root: Path) -> RestoreRequest:
+        return RestoreRequest(
+            root=root,
+            target="2026-11-16T07:42:48Z",
+            replay_us=utc_micros("2026-11-16T07:42:47Z"),
+            report=root / "pitr-report.json",
+        )
+
+    def _assert_scratch_cleanup_ran(self, root: Path) -> None:
+        calls = (root / "engine.log").read_text(encoding="utf-8")
+        self.assertIn("rm -f ibex-pitr-verify-", calls)
+
+    def _assert_isolation_report_failure(
+        self, request: RestoreRequest, output: str
+    ) -> None:
+        self.assertIn("tenant isolation check failed", output)
+        written = json.loads(request.report.read_text(encoding="utf-8"))
+        self.assertIs(written["tenant_isolation_post_restore"], False)
+        self.assertFalse(written["evidence_eligible"])
+
+    def test_scratch_restore_measures_post_restore_tenant_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._scratch_request(root)
+            proc = run_restore(request)
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn(
+                "tenant isolation A_own=1 A_cross=0 B_own=1 B_cross=0 ok=true",
+                output,
+            )
+            written = json.loads(request.report.read_text(encoding="utf-8"))
+            self.assertEqual(written["postgres"]["restore_target"], "scratch")
+            self.assertTrue(written["tenant_isolation_post_restore"])
+            self.assertNotIn("residual", written)
+            self.assertTrue(written["evidence_eligible"])
+            calls = (root / "engine.log").read_text(encoding="utf-8")
+            self.assertIn("SET LOCAL ROLE ibex_app", calls)
+            self.assertIn("app.current_org_id", calls)
+            self.assertIn("deleted_at IS NULL", calls)
+            self.assertIn("-U ibex -d ibex", calls)
+            self.assertNotIn("-U postgres", calls)
+            # The verify container is removed before the report is written.
+            self.assertIn("rm -f ibex-pitr-verify-", calls)
+
+    def test_cross_tenant_visibility_is_a_measured_failure(self) -> None:
+        for overrides in (
+            {"STUB_A_CROSS": "1"},
+            {"STUB_B_CROSS": "1"},
+            {"STUB_A_OWN": "0"},
+        ):
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                request = self._scratch_request(root)
+                proc = run_restore(request, **overrides)
+                output = proc.stdout + proc.stderr
+                self.assertNotEqual(proc.returncode, 0, output)
+                self._assert_isolation_report_failure(request, output)
+                self._assert_scratch_cleanup_ran(root)
+
+    def test_unmeasured_isolation_cases_leave_evidence_eligible(self) -> None:
+        cases = (
+            (
+                "fewer than two orgs",
+                "11111111-1111-4111-8111-111111111111",
+                "tenant isolation unmeasured",
+                None,
+            ),
+            (
+                "zero org rows",
+                "",
+                "tenant isolation unmeasured: expected two active organizations, read 0",
+                "read 1",
+            ),
+            (
+                "invalid org ids",
+                "not-a-uuid\n11111111-1111-4111-8111-111111111111",
+                "tenant isolation unmeasured",
+                None,
+            ),
+        )
+        for why, org_ids, expected, forbidden in cases:
+            with self.subTest(why=why), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                request = self._scratch_request(root)
+                proc = run_restore(request, STUB_ORG_IDS=org_ids)
+                output = proc.stdout + proc.stderr
+                self.assertEqual(proc.returncode, 0, output)
+                self.assertIn(expected, output)
+                if forbidden is not None:
+                    self.assertNotIn(forbidden, output)
+                written = json.loads(request.report.read_text(encoding="utf-8"))
+                self.assertTrue(written["postgres"]["recovery_target_reached"])
+                self.assertIsNone(written["tenant_isolation_post_restore"])
+                self.assertEqual(
+                    written["residual"], "tenant_isolation_not_measured_pitr"
+                )
+                self.assertTrue(written["evidence_eligible"])
+
+    def test_incomplete_rls_output_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._scratch_request(root)
+            proc = run_restore(request, STUB_RLS_OUTPUT="BEGIN\nSET\n")
+            output = proc.stdout + proc.stderr
+            self.assertNotEqual(proc.returncode, 0, output)
+            self.assertIn("failing closed", output)
+            self._assert_isolation_report_failure(request, output)
+            self._assert_scratch_cleanup_ran(root)
+
+    def test_rls_query_nonzero_exit_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._scratch_request(root)
+            proc = run_restore(request, STUB_RLS_EXIT="1")
+            output = proc.stdout + proc.stderr
+            self.assertNotEqual(proc.returncode, 0, output)
+            self.assertIn("RLS transaction exited with status 1", output)
+            self._assert_isolation_report_failure(request, output)
+            self._assert_scratch_cleanup_ran(root)
+
+    def test_isolation_failure_without_report_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._scratch_request(root)
+            proc = run_restore(request, with_report=False, STUB_A_CROSS="1")
+            output = proc.stdout + proc.stderr
+            self.assertNotEqual(proc.returncode, 0, output)
+            self.assertIn("tenant isolation check failed", output)
+            self.assertNotIn("The restored cluster is not running", output)
+            self._assert_scratch_cleanup_ran(root)
+
+    def test_unmeasured_isolation_without_report_still_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self._scratch_request(root)
+            proc = run_restore(
+                request,
+                with_report=False,
+                STUB_ORG_IDS="11111111-1111-4111-8111-111111111111",
+            )
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn("tenant isolation unmeasured", output)
+            self.assertIn("The restored cluster is not running", output)
 
 
 def iso_micros(raw: str) -> str:
