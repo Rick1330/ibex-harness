@@ -281,9 +281,10 @@ snapshot state: a start after a restore must let `provision` run again — `make
 authenticates with a credential rotated after that snapshot. The recorded rehearsal and its limits are in
 [`evidence/upgrade-rollback/README.md`](evidence/upgrade-rollback/README.md): it covers an isolated `v0.1.10`→head
 core slice (schema 76→80, pgBackRest snapshot, restore rollback with tombstone/outbox preservation), not a full
-profile or `v0.1.9`→1.0 closure — `v0.1.9` predates the profile and lifecycle columns, TEI/embedder/memory/worker/
-context/chat were not started on the 14 GB host, the snapshot is an online full backup with application services
-stopped, no post-snapshot external ledger replay was modelled, and no RPO/RTO is claimed.
+profile or `v0.1.9`→1.0 closure — `v0.1.9` predates the profile and lifecycle columns, `TEI`, `embedder`,
+`memory`, `worker`, and `context` were not started on the 14 GB host and the chat/search paths were not exercised,
+the snapshot is an online full backup with application services stopped, no post-snapshot external ledger replay
+was modelled, and no RPO/RTO is claimed.
 
 #### Backup and point-in-time recovery (pgBackRest)
 
