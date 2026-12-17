@@ -63,13 +63,13 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P0-01 | closed | artifact | `31:36`, `35` §8 | — | — |
 | P0-02 | closed | artifact | `31:37` | — | — |
 | P0-03 | closed by exclusion | artifact | `31:38`, `37:26` | Helm retired | — |
-| **P0-04** | **stale — journey now exists** | test-src | `services/console/e2e/real-clean-browser-journey.spec.ts` (#1368) | The test source asserts the journey on the reduced stack; nobody re-ran it for this matrix. Production-session proof is chunk C2a | — |
+| **P0-04** | **stale — partial** | test-src | `services/console/e2e/real-clean-browser-journey.spec.ts` (#1368) asserts the journey on the dev stack; excluded from default Playwright (`services/console/playwright.config.ts:13-19`), no `test:e2e:real` CI caller; C2a `77db1f30` is `real-auth-session.spec.ts` on a reduced nondev stack and explicitly disclaims `P0-21`/`P2-07`/`P0-22` | No clean-browser run cited; development session path and production-session proof remain | — |
 | P0-05 | open | code | no operator mutation route; three session POSTs only | Console core mutations (stage 4) | D-C answered |
-| P0-06 | open | code | DSNs on capability logins; two-tenant proof partial | Full-profile isolation | — |
+| P0-06 | open | code | Capability DSNs and startup assertions exist (`infra/compose/v1-single-node/compose.yml:296,344,387`); C2a reduced-stack nondev session proof delivered (`77db1f30`); C2b failed capacity (`blocked-capacity`) | Full-profile two-tenant proof remains | — |
 | P0-07 | closed | artifact | `31:42` | — | — |
 | P0-08 | closed | artifact | `31:43` | — | — |
 | P0-09 | post-V1 | code | `37:20` | Off-host target | D-D |
-| P0-10 | open | artifact | `engineering/evidence/pitr/pitr-report.json` (targeted, `rpo_pass:false`) | Untargeted restore, post-restore isolation, per-release drill | §5.7 ruling |
+| P0-10 | open | artifact | `engineering/evidence/pitr/pitr-report.json` (targeted, `rpo_pass:false`) | Untargeted restore; C5a `tenant_isolation_post_restore:true` covers organizations only and claims no RPO/RTO; full-store isolation (`C5e`); per-release drill; §5.7 ruling | §5.7 ruling |
 | P0-11 | post-V1 | code | `37:20` | Signed numbers | D-D |
 | P0-12 | closed | artifact | `35` §3.1 | — | — |
 | P0-13 | closed | artifact | `35` §3.1 | — | — |
@@ -78,10 +78,10 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P0-16 | closed | artifact | `31:51` | GAP-004 measurement separate | — |
 | P0-17 | closed | artifact | ADR-0097 | — | — |
 | P0-18 | closed | artifact | `31:54` | — | — |
-| P0-19 | open | code | routing built; in-network URL | Human paging destination | owner + workflow |
-| P0-20 | open (narrowed) | code | `37:22` provenance only | Provenance block on artifacts | — |
-| P0-21 | open | test-src | The test source asserts route-level and proxy/chat two-tenant negatives, and a two-tenant browser journey (#1353/#1357); no run is cited here | Supported-profile two-tenant acceptance |
-| P0-22 | open | code | only staging+mock start recorded | Production-profile chat acceptance | — |
+| P0-19 | open | code | Workflow gate wired (`.github/workflows/ci.yml:140`); `37:61` reclassifies to in-profile/owner-supplied half | Human paging destination | owner/deployment destination |
+| P0-20 | open (narrowed) | code | `37:22` decision 5: 153 runs, 2 with `provenance.status=recorded`; ranking baseline lacks `sha`/`gold_set_hash`/`seed` | Provenance block on artifacts | — |
+| P0-21 | open | test-src | Test sources: `services/proxy/proxy_security_chat_cross_tenant_test.go:58-103,108-126`; `services/api/tests/integration/test_operator_route_tenancy.py` (#1353); `services/console/e2e/real-tenant-journey.spec.ts` (#1357). C2a disclaims `P0-21`; C2b is a `blocked-capacity` failed attempt | Supported-profile two-tenant acceptance | — |
+| P0-22 | open | code | Only staging+mock start recorded; C2a is staging and disclaims `P0-22`; C2b `blocked-capacity` failed attempt | Production-profile chat acceptance | — |
 
 ### 3.2 `P1-*` — 51 rows
 
@@ -94,8 +94,8 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-07 | open | code | lightweight, unsigned tags | D-A |
 | P1-08 | open | code | manifest unsigned | signing + verification |
 | P1-09 | open | code | SBOMs exist; no verify | cosign verify |
-| P1-10 | open | code | not reproducible | reproducible builds |
-| P1-11 | open/partial | code | bundle smoke in CI; manifest `unverified` | wire the bundle result |
+| P1-10 | open | code | Not reproducible (`engineering/quality/base-images.md:389-399`: two builds of the same commit differ by `created` timestamp/mtimes); build-time `apt-get upgrade` present again in runtime Dockerfiles since `bd8cb554`; weekly image refresh is cache-only/non-publishing (`.github/workflows/image-security-refresh.yml:73-81`) | reproducible builds |
+| P1-11 | closed | test-src | merged `d7ff50b6`: release workflow fetches/publishes bundle smoke results (`.github/workflows/release-docker.yml:115-176,371-404`); `infra/scripts/release-manifest.py:317,355-382` promotes matching results; tests `infra/scripts/test_release_manifest.py:190-215` | — |
 | P1-12..13 | closed | test-src | `35` §5.1 | — |
 | P1-14 | closed | test-src | `f9a58e5f` made the Host/Origin lists env-configurable (`services/mcp-memory/app/config.py:98-130` exposes `IBEX_MCP_ALLOWED_HOSTS`/`_CSV` and `IBEX_MCP_ALLOWED_ORIGINS`/`_CSV` with empty fail-closed default); `c41cc09f` added the protected-profile gate `allow_test_hosts=cfg.env == "development"`. At matrix base `ad09174e`, `services/mcp-memory/app/main.py:80-82` forwards parsed lists and `services/mcp-memory/app/server.py:263-287` enables SDK DNS-rebinding protection outside development with the configured lists. Direct tests: `tests/test_transport_security.py` (allowed/unknown/unconfigured/development + missing-Host under configured allow-list), `tests/test_config.py` (parsing + all four env aliases), `tests/test_main_memory.py` (wiring). Empty default stays fail-closed outside development; ADR-0097 selects `v1-single-node` as the one supported profile with MCP memory optional/default-off, and that profile does not launch or configure `mcp-memory`, so no deployment Host is defined there to derive a default from | — |
 | P1-15 | closed | artifact | truth pass | — |
@@ -104,10 +104,10 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-18 | closed | artifact | truth pass | — |
 | P1-20 | closed | artifact | `35` §8 | — |
 | P1-21 | open/partial | code | `failed_tasks` retention is grant-based by design: the table has no RLS because `org_id` is nullable. `ibex_app` holds INSERT only (`000021`:29; SELECT revoked in `000022`:2); `ibex_service` holds the column-scoped SELECT/UPDATE/DELETE the retention definers need, and `ibex_worker` holds only EXECUTE (`000076`:10-13,174-184) | The guarantee is grant-based; evidence or a decision is needed before any policy-based claim |
-| P1-22 | open/partial | code | no released-tag start | rehearsal |
-| P1-23 | open/partial | code | full down impossible | migration reversibility |
+| P1-22 | open/partial | artifact | C5b `engineering/evidence/upgrade-rollback/README.md:3-12,20-28`: `v0.1.10`→head core-slice start/upgrade/rollback, schema 76→80, pgBackRest snapshot, no RPO/RTO, no `v0.1.9` application start; `v0.1.9` 39→80 migration span remains `TestUpgradeRehearsal_V019ToHead` | `v0.1.9` application start impossible (predates profile); full profile/TEI excluded; no concurrency, ClickHouse or clean irreversible rollback; snapshot is online full backup, not stopped-cluster; `v0.1.9` 39→80 migration span remains P1-22 |
+| P1-23 | open/partial | test-src | Three up→down→up cycles (`infra/migrations/postgres/migrate_memory_artifact_refs_integration_test.go:36-57`, `migrate_memory_lifecycle_erasure_state_integration_test.go:37`, `tenancy_provision_integration_test.go:145`); full-down structurally blocked by cluster-global roles (`migrate_integration_main_test.go:14-55`) | Record structural limit: full released-set down to zero impossible in one database |
 | P1-24 | open/partial | code | purge exists; no lifecycle rule | bucket rule |
-| P1-25 | open/partial | code | gate wired (`memory-benchmark.yml`:944-978, `check-required-ci-gates.sh`:18,68-79); the live `main` rule does not enforce it. The five-of-nine figure belongs to branch protection (`35` §3.2), not this gate | enforce the gate |
+| P1-25 | open/partial | code | Gate wired (`.github/workflows/memory-benchmark.yml:954-988`, `.github/scripts/check-required-ci-gates.sh:140-171`); the live `main` rule does not enforce it | Live branch protection enforces five of nine contexts (`35` §3.2); enforce the gate |
 | P1-26/27 | post-V1 | code | `37:22` | — |
 | P1-28/29 | not in V1 | code | `35` §7 | — |
 | P1-30/31 | not in V1 remainder | code | `35` §7 | — |
@@ -120,7 +120,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P1-41 | open | code | duplicated Zod schemas | generate from OpenAPI |
 | P1-42 | open | code | memory `{"detail"}` vs `{"error"}` | unify envelope |
 | P1-43..45 | closed | artifact | `35` §3.1 | — |
-| P1-46 | open → record-only | code | support window unsigned | decision 8 records it |
+| P1-46 | open → record-only | code | Docs already state no support window (`site/content/docs/12.deployment/06.upgrade.md:113`, `engineering/RELEASING.md:211-217`); decision 8 (`37:25,40`) | Record edits in `06.upgrade.md:125`, `35:93`, `00:40` need owner sign-off per `38:122-125` |
 | P1-47 | open | code | no soak evidence | load evidence |
 | P1-48/49 | closed | code | `35` §4.1 | — |
 | P1-50 | closed | artifact | truth pass | — |
@@ -136,9 +136,9 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-03/04 | closed | artifact | `35` §3.1 | — |
 | P2-05 | open | code | policies/settings preview | stage 4 |
 | P2-06 | open | code | `JWT_KEYSET_GRACE_SECONDS` unread | runbook or remove |
-| **P2-07** | **stale — evidence exists** | test-src | `real-tenant-journey.spec.ts` (#1357) asserts two real orgs and a non-leaking 404 | Supported-profile RS256, full-store proof. Hosted and HA are excluded by ADR-0097 and are not a V1 residual |
+| **P2-07** | **stale — evidence exists** | test-src | `services/console/e2e/real-tenant-journey.spec.ts:25-34` (#1357) asserts two real orgs and a non-leaking 404 but runs development/provisional HMAC and says `P2-07` stays open; C2a disclaims `P2-07`; C2b `blocked-capacity` failed attempt | Supported-profile RS256 and full-store two-tenant browser proof (hosted/HA excluded) |
 | P2-08 | closed | test-src | `35` §5.1 | — |
-| P2-09 | open | code | no whole-body cap | cap |
+| P2-09 | open | code | No whole-body cap in API/memory/MCP; proxy has `BodySizeLimitMiddleware` (`services/proxy/internal/http/middleware.go:135`) | cap; D-S8 owner decision for per-service limits/maximums (`39:221`, `36` §9) |
 | P2-10/11 | closed | artifact | `35` §3.1 | — |
 | P2-12 | open/partial | code | monthly purge; finance period unratified | finance |
 | P2-13..15 | closed | artifact | truth pass | — |
@@ -150,39 +150,39 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-22 | closed | test-src | merged in #1437 (`97422a63`): API-local login `429 RATE_LIMITED` and per-org authenticated management limits; real-Redis suite wired into `api-integration`; #1435 closed | — |
 | P2-23 | closed | artifact | `35` §3.1 | — |
 | P2-24 | not in V1 | code | `37:26` | — |
-| P2-25 | open/partial | code | 2 of 11 Dockerfiles | coverage |
+| P2-25 | open/partial | code | Waiver half closed (`35:298`; dated waivers to 2027-03-01; `check-osv-waivers.py` + 21-day expiry in CI `.github/workflows/ci.yml:172,185`); Dependabot covers 2 of 11 service Dockerfiles (`.github/dependabot.yml:36-39`); post-base weekly image refresh is cache-only/non-publishing (`.github/workflows/image-security-refresh.yml:73-81`) | Remaining Dockerfile coverage; refresh publish/postgres scan policy if in scope |
 
 ### 3.4 `GAP-*` — 12 rows
 
 | ID | D | C | Evidence | Residual |
 |---|---|---|---|---|
-| GAP-001 | open | code | Idempotency partial: PostgreSQL claim/finalize/replay/conflict/lease handling exists for proxy termination, chat, worker enqueue and memory write, with a conformance suite. Management API coverage, a reconciliation worker, retention/legal-hold policy and broader task/memory lifecycle paths remain open | Those four residuals; hosted evidence is excluded |
-| GAP-002 | open | code | Policy-snapshot slice ships (Auth-issued RS256, proxy enforcement, typed failures). Budget reservation/enforcement, context-assembly propagation and asynchronous continuation (5-minute durable-claim class) remain open | Each residual separately |
+| GAP-001 | open | code | Idempotency partial: PostgreSQL claim/finalize/replay/conflict/lease handling exists for proxy termination, chat, worker enqueue and memory write, with a conformance suite; retention sweep landed (`infra/migrations/postgres/000076_retention_sweep.up.sql:5-15,49-121`, `services/worker/app/retention.py:59-61`); status-vocabulary checker gates CI, but claims-set owner is unnamed (`35:94,100`) | Claims-set owner; management API idempotency coverage; reconciliation worker; legal-hold-aware retention/replay; JCS parity; broader task/memory lifecycle paths; hosted evidence excluded |
+| GAP-002 | open | code | PolicySnapshot slice ships (Auth-issued RS256, proxy enforcement, typed failures); general hard-cap budget exists under GAP-006; context `PrincipalContext` is unsigned/unpropagated (D6 open, `37:95`) | Policy-bound budget/authority, 5-minute async continuation, key-revocation propagation, hosted evidence; each residual separately |
 | GAP-003 | alias | code | Aliases `P0-14` for routes, gRPC methods and MCP tools only; `18:9` still records a broader registry residual and event contracts are out of scope on `P0-14` | Registry completeness beyond the three covered surfaces |
-| GAP-004 | open | code | conflicting ms claims | measurement |
+| GAP-004 | open | code | `18:10` Partial: p99 ≤20 ms target; 40 ms internal deadline; context 50/100 ms unmeasured; gate is mean-based; no recent passing full-chat p99 | Measurement backlog; no published number (decision 5) |
 | GAP-005 | open | code | isolation/deletion not end-to-end | acceptance |
 | GAP-006 | open | code | `budget_ledger.py:12-15` no usage export | settlement/replay |
 | GAP-007 | open | code | typed lifecycle partial | lifecycle |
 | GAP-008/010/012 | not in V1 | code | `35` §7 | — |
-| GAP-009 | open | code | MCP/operator audit mixed | audit |
-| GAP-011 | open | code | recovery evidence incomplete | drill |
+| GAP-009 | open | code | Default-off read-only MCP operator (`services/mcp-operator`); `BitmapPolicyEvaluator` only; logging-only audit (`18:15`) | PolicySnapshot evaluation, descriptor-change re-verification, durable rich-field audit; MCP writes/platform Console/hosted excluded |
+| GAP-011 | open | code | Committed C5a PITR report (`engineering/evidence/pitr/pitr-report.json`: targeted same-host restore, `tenant_isolation_post_restore:true` on organizations only, no RPO/RTO) and C5b upgrade/rollback evidence (`engineering/evidence/upgrade-rollback/README.md`: `v0.1.10`→head core slice, no `v0.1.9` start, no RPO/RTO) now exist; relay default-off (`services/relay`, `IBEX_RELAY_ENABLED`) | In-profile relay tenant/agent allowlist, request-auth layer, atomic fence, independent review; decisions 3/4 boundaries (`37:20-21`); no production sink/hosted/HA |
 
 ### 3.5 `S*` — 14 rows
 
 | ID | D | C | Evidence | Residual |
 |---|---|---|---|---|
-| S01 | open | code | signed claim; key equals bearer secret | split key |
-| **S02** | **stale — step-up exists** | code | `organizations.py:73`, `:82-86`, action `org.delete` | mask unchanged by design |
+| S01 | closed | test-src | merged `c7dad8d3` (#1396): enqueue claim key separated from bearer; missing/blank/equal refused; old/bearer-signed rejected; tests `services/proxy/internal/extractionenqueue/client_claim_test.go:42-130`, `services/worker/tests/unit/test_enqueue_http.py:147-205`; shared-signer caveat (`36:64`, `37:206`) | — |
+| **S02** | **stale — step-up exists** | code | Step-up exists (`services/api/app/routers/organizations.py:72-86`, action `org.delete`); mask excludes `ORG_SETTINGS_WRITE` (`packages/authclient/src/authclient/permissions.py:63-74`) | D-S3 open (`37:94`) on route shape/bearer retention |
 | S03 | closed | test-src | #1355 bit-19 proof | — |
-| S04 | open | code | per-install credentials | per-org identity |
-| S05 | open | code | one PAT per org | per-org lookup |
+| S04 | partial | code | Split/org assertion implemented (`services/auth/internal/grpc/authz.go:29-61,93-129,145-180`; `services/auth/internal/config/config.go:93-104`) | Per-org identity/authority absent |
+| S05 | partial | code | Header/403 boundary implemented (`services/context/app/clients/memory.py:7-15,30,170-179`; `services/memory/app/deps.py:116-162`) | Single PAT per org; per-org lookup absent |
 | S06/S07 | open — decision 10 records them as fixed | code | argv / plain-str secrets | `REDISCLI_AUTH` is still in the Redis service environment (`infra/compose/v1-single-node/compose.yml:108-111`); `auth_lifecycle_token` and `auth_issue_token` are still `str \| None` (`services/api/app/config.py:59,67`) |
-| **S08** | **open — limits narrowed** | test-src | `check-tenant-pin.py` + `tenant_pin_rules.py` (#1366) | model limits in §5.4 |
-| S09 | open | code | embedding cache + no ClickHouse producer | derived-copy locators |
+| **S08** | **open — limits narrowed** | test-src | `check-tenant-pin.py` + `tenant_pin_rules.py` (#1366); guard and tests exist (`infra/scripts/test_check_tenant_pin.py`) | Documented guard limits at `39:331` and C8f `39:390` |
+| S09 | open | code | Embedding cache keys are content-digest, not per-memory (`services/memory/app/cache/memory_keys.py:47-58`, `services/embedder/app/cache/keys.py:28-68`); no per-memory ClickHouse locator producer | Derived-copy locators; cache-semantics owner decision open (`39:370`) |
 | S10 | closed | artifact | PR #1260 | — |
-| S11 | open — decision 10 records them as fixed | code | MCP default env | `services/mcp-memory/app/config.py:58-61` still defaults `env="development"` |
+| S11 | partial | code | `732d13f7`: `mcp-memory` refuses development on non-loopback bind (`services/mcp-memory/app/config.py:204-221`, `main.py:65-73`); `mcp-operator` still defaults development (`services/mcp-operator/app/config.py:58-61,166-192`) | Finish MCP env defaults/guards |
 | S12 | closed | code | token permissions | — |
-| S13 | open → decision 6 | code | write-gated forget | record-only |
+| S13 | closed | artifact | Decision 6 (`46ecfff4`): write-gated forget recorded `00:27`; code `require_memory_write` (`services/memory/app/routers/memories.py:99-100`), no role grants `MEMORY_DELETE` | — |
 | S14 | closed | test-src | merged in #1448 (`13da31d8`): service-wide `services/memory/app` raise-site guard and runtime-checked metadata; non-vacuous production scan; ASGI boundary tests preserved; #1443 closed; earlier slices #1439/#1441 | documented guard convention limits (dependency-origin exceptions, ASGI traceback, bounded dynamic aliases) |
 
 ### 3.6 `G*`, `R*`, `O*`, `W*`, `D0*`, `D1/D4/D6/D11` — 28 rows
