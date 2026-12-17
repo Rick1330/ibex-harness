@@ -956,7 +956,8 @@ record_cluster_facts() {
 # probe that cannot read two valid ids leaves PITR_ISO_OK empty ("unmeasured");
 # once two ids were read, a failed or incomplete check fails closed as false.
 probe_pitr_tenant_isolation() {
-  local container="$1" identity user db raw line sql
+  local container="$1" identity user db raw raw_output line sql
+  local query_status=0
   local -a ids=()
   local a_own="" a_cross="" b_own="" b_cross=""
   local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -987,8 +988,19 @@ probe_pitr_tenant_isolation() {
     return 0
   fi
   sql="BEGIN; SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', '${ids[0]}', true); SELECT 'a_own=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[0]}'::uuid; SELECT 'a_cross=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[1]}'::uuid; SELECT set_config('app.current_org_id', '${ids[1]}', true); SELECT 'b_own=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[1]}'::uuid; SELECT 'b_cross=' || COUNT(*)::text FROM ibex_core.organizations WHERE id='${ids[0]}'::uuid; COMMIT;"
-  raw="$("${CLI[@]}" exec "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -Atq -c "$sql" \
-    2>/dev/null | tr -d '\r' | grep -E '^(a_own|a_cross|b_own|b_cross)=[0-9]+$' || true)"
+  # Capture the transaction query's own exit status before filtering its output:
+  # a psql that prints all four valid counts and then exits nonzero (a lost
+  # connection, a rollback error) must not be accepted as a passing isolation
+  # measurement.
+  raw_output="$("${CLI[@]}" exec "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -Atq -c "$sql" \
+    2>/dev/null)" || query_status=$?
+  raw_output="${raw_output//$'\r'/}"
+  if (( query_status != 0 )); then
+    PITR_ISO_OK=false
+    echo "[restore] tenant isolation check failed: RLS transaction exited with status $query_status after two organizations were read; failing closed" >&2
+    return 0
+  fi
+  raw="$(printf '%s\n' "$raw_output" | grep -E '^(a_own|a_cross|b_own|b_cross)=[0-9]+$' || true)"
   while IFS='=' read -r line value; do
     case "$line" in
       a_own) a_own="$value" ;;
@@ -1102,6 +1114,14 @@ if [[ -n "$SCRATCH_VOLUME" ]]; then
   fi
   PITR_BACKUP_OK=true
   PITR_RESTORE_OK=true
+  # A measured isolation failure fails the run even when no report path was
+  # given: the report writer's refusal is not the only guard, and a run that
+  # failed its check must not print the success next-step or exit zero.
+  if [[ "$PITR_ISO_OK" == "false" ]]; then
+    pitr_failed "tenant isolation check failed after restore"
+    echo "[restore] FAILED: tenant isolation check failed; refusing to report the restore as successful" >&2
+    exit 1
+  fi
   # The printed command names the connection the restore actually used, resolved
   # once here rather than twice inside the heredoc.
   NEXT_IDENTITY="$(recovery_identity)"

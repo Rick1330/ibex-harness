@@ -154,6 +154,12 @@ chmod 755 "$DIR/pgbackrest"
   done
 } >"$DIR/env"
 chmod 600 "$DIR/env"
+# Expose the generated env as the project's default `.env` beside compose.yml.
+# pgbackrest-restore.sh runs Compose discovery without --env-file
+# (`compose -f "$COMPOSE_FILE" ps -q objectstore`, config resolution), and
+# Compose auto-loads `.env` beside the compose file; the live run used this
+# symlink to the 0600 env so the restore gets the same inputs in a clean shell.
+ln -sf env "$DIR/.env"
 
 cat >"$DIR/pgbackrest/pgbackrest.conf" <<'EOF'
 [global]
@@ -382,7 +388,9 @@ fi
 
 Create and chown the scratch volume (`999:999` for the postgres image uid), then run the restore
 script. Export credentials from the 0600 env file with the repository's dotenv reader; nothing below
-prints a secret or puts one on a command line.
+prints a secret or puts one on a command line. `$DIR/.env` is already a symlink to the 0600
+`$DIR/env` beside `$DIR/compose.yml`, so the script's internal `compose -f "$COMPOSE_FILE"` discovery
+calls without `--env-file` auto-load the generated Compose inputs in a clean shell.
 
 ```bash
 podman volume rm -f "$SCRATCH_VOL" >/dev/null 2>&1 || true
