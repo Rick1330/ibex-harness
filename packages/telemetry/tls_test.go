@@ -263,98 +263,36 @@ func TestConfigFromEnv_certificateInputsFailClosed(t *testing.T) {
 	})
 }
 
+func clientCertEnv(certFile, keyFile string) map[string]string {
+	env := map[string]string{}
+	if certFile != "" {
+		env["OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE"] = certFile
+	}
+	if keyFile != "" {
+		env["OTEL_EXPORTER_OTLP_CLIENT_KEY"] = keyFile
+	}
+	return env
+}
+
 func TestConfigFromEnv_clientCertInputsFailClosed(t *testing.T) {
 	pki := newTestPKI(t)
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.pem")
-	malformedFile := writeTestFile(t, dir, "malformed.pem", []byte("not a certificate"))
-
-	runCertificateFailClosedCases(t, []certificateFailClosedCase{
-		{
-			name:     "invalid client cert rejected even for http endpoint",
-			endpoint: "http://collector.example:4317",
-			env: map[string]string{
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": malformedFile,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.clientKeyFile,
-			},
-			wantErr: true,
-		},
-		{
-			name:     "client cert without key",
-			endpoint: "https://collector.example:4317",
-			env:      map[string]string{"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": pki.clientCertFile},
-			wantErr:  true,
-		},
-		{
-			name:     "client key without cert",
-			endpoint: "https://collector.example:4317",
-			env:      map[string]string{"OTEL_EXPORTER_OTLP_CLIENT_KEY": pki.clientKeyFile},
-			wantErr:  true,
-		},
-		{
-			name:     "missing client cert file",
-			endpoint: "https://collector.example:4317",
-			env: map[string]string{
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": missing,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.clientKeyFile,
-			},
-			wantErr: true,
-		},
-		{
-			name:     "missing client key file",
-			endpoint: "https://collector.example:4317",
-			env: map[string]string{
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": pki.clientCertFile,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         missing,
-			},
-			wantErr: true,
-		},
-	})
-}
-
-func TestConfigFromEnv_clientCertFilesFailClosed(t *testing.T) {
-	pki := newTestPKI(t)
-	dir := t.TempDir()
 	emptyFile := writeTestFile(t, dir, "empty.pem", []byte(" \n"))
 	malformedFile := writeTestFile(t, dir, "malformed.pem", []byte("not a certificate"))
+	httpsEndpoint := "https://collector.example:4317"
+	httpEndpoint := "http://collector.example:4317"
 
 	runCertificateFailClosedCases(t, []certificateFailClosedCase{
-		{
-			name:     "empty client cert file",
-			endpoint: "https://collector.example:4317",
-			env: map[string]string{
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": emptyFile,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.clientKeyFile,
-			},
-			wantErr: true,
-		},
-		{
-			name:     "malformed client cert file",
-			endpoint: "https://collector.example:4317",
-			env: map[string]string{
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": malformedFile,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.clientKeyFile,
-			},
-			wantErr: true,
-		},
-		{
-			name:     "malformed client key file",
-			endpoint: "https://collector.example:4317",
-			env: map[string]string{
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": pki.clientCertFile,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         malformedFile,
-			},
-			wantErr: true,
-		},
-		{
-			name:     "mismatched client key",
-			endpoint: "https://collector.example:4317",
-			env: map[string]string{
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": pki.clientCertFile,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.otherKeyFile,
-			},
-			wantErr: true,
-		},
+		{"invalid client cert rejected even for http endpoint", httpEndpoint, clientCertEnv(malformedFile, pki.clientKeyFile), true},
+		{"client cert without key", httpsEndpoint, clientCertEnv(pki.clientCertFile, ""), true},
+		{"client key without cert", httpsEndpoint, clientCertEnv("", pki.clientKeyFile), true},
+		{"missing client cert file", httpsEndpoint, clientCertEnv(missing, pki.clientKeyFile), true},
+		{"missing client key file", httpsEndpoint, clientCertEnv(pki.clientCertFile, missing), true},
+		{"empty client cert file", httpsEndpoint, clientCertEnv(emptyFile, pki.clientKeyFile), true},
+		{"malformed client cert file", httpsEndpoint, clientCertEnv(malformedFile, pki.clientKeyFile), true},
+		{"malformed client key file", httpsEndpoint, clientCertEnv(pki.clientCertFile, malformedFile), true},
+		{"mismatched client key", httpsEndpoint, clientCertEnv(pki.clientCertFile, pki.otherKeyFile), true},
 	})
 }
 
