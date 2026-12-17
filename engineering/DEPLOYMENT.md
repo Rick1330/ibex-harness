@@ -1146,9 +1146,11 @@ Deployments are paused if:
 
 ### 10.3 Rotation requirements
 
-- service-to-service tokens rotate every 24h with overlap
-- JWT signing key rotation requires keysets for verification (current + previous)
-- rotation must not require full cluster restart if avoidable
+The supported v1 model is **one active credential value at a time** with no overlap window. Rotation is a coordinated restart that updates every holder together; the old value is invalid immediately. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
+
+- Service-to-service tokens (`IBEX_AUTH_LIFECYCLE_TOKEN`, `IBEX_AUTH_ISSUE_TOKEN`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_WORKER_ENQUEUE_API_TOKEN` / `IBEX_WORKER_ENQUEUE_CLAIM_KEY`, `IBEX_MEMORY_API_TOKEN`) are single active values; update all consumers and restart them together, and plan for rejected requests while the restart is incomplete.
+- JWT signing keys are a single active RSA keypair (`JWT_PRIVATE_KEY_PEM`/`_FILE` on Auth; `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`_FILE` and `JWT_KEY_ID` on the API). There is no previous-key grace window or keyset; a coordinated Auth+API restart is required and existing sessions/refresh tokens fail validation until users re-authenticate.
+- Automatic 24h rotation, overlapping rotation, and zero-downtime keyset grace are **not implemented**; treat them as future work, not current deployment behavior.
 
 ---
 

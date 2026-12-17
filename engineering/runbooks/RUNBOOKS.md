@@ -236,7 +236,7 @@ drop (if timeouts occur).
 - attack (token guessing, brute force)
 - mass client misconfiguration (wrong token deployed)
 - token revocation or expiration bug
-- JWT key rotation misconfigured (verifiers missing new key)
+- JWT signing-key mismatch between Auth and API after a coordinated rotation (no keyset grace window)
 - clock skew causing premature expiry validation
 
 ### Diagnosis
@@ -247,7 +247,7 @@ drop (if timeouts occur).
    - a single org (misconfigured deployment)
    - many IPs (attack)
 3. If JWT failures:
-   - check JWT `kid` present and matches keyset
+   - check JWT `kid` is present and matches the API's configured `JWT_KEY_ID` (default `v1`; single active key, no keyset grace)
    - check issuer/audience mismatch errors
 4. Check NTP/clock:
    - if multiple services disagree on time, expiry checks fail
@@ -258,9 +258,10 @@ drop (if timeouts occur).
   - tighten rate limits on auth endpoints
   - enforce IP allowlists for enterprise orgs
   - temporarily require MFA for more operations (if supported)
-- If key rotation bug:
-  - restore previous keyset (keyset must include previous keys)
-  - re-deploy verifiers with correct public keys
+- If signing-key mismatch after rotation:
+  - follow [RUNBOOK-credential-rotation.md](./RUNBOOK-credential-rotation.md)
+  - restore the previous single active keypair on Auth and API together and restart both, or finish the coordinated restart with the new keypair
+  - there is no previous-key keyset or grace window; expect existing sessions to require re-authentication
 - If client misconfig:
   - notify impacted org(s)
   - allow a grace window only if safe (generally avoid)
@@ -521,6 +522,7 @@ drop (if timeouts occur).
 - [Context assembly failures/timeouts (P2)](./RUNBOOK-context-assembly.md)
 - [MinIO/S3 object store down (P2)](./RUNBOOK-object-store.md)
 - [Credentials master key lost/rotated (P1)](./RUNBOOK-master-key.md)
+- [Credential rotation (P1/P2)](./RUNBOOK-credential-rotation.md)
 - [TLS certificate expiry (P1/P2)](./RUNBOOK-tls-expiry.md)
 - [Restore PostgreSQL from backup (P1)](./RUNBOOK-restore.md)
 - [Re-embed the memory corpus onto a new embedding model](./re-embed.md) — procedure and prerequisites for switching the stored vector generation.
