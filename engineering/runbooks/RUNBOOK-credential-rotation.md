@@ -36,11 +36,15 @@ The v1 Makefile has change markers for `redis.conf` and TLS certificates, not
 for the JWT key files. For mounted JWT key files in the supported v1 profile,
 stop the profile with `make v1-down` (volumes preserved), replace both key
 files, then run `make v1-up` to create fresh containers. `make v1-secrets`
-alone preserves an existing valid matching pair and does not rotate it;
-`infra/scripts/gen-v1-secrets.sh --force` also regenerates the policy-signing
-keypair and all generated secrets, so do not use it as a JWT-only rotation.
-Other deployments must explicitly force-recreate Auth and API through their
-deployment tooling after replacing the files.
+alone preserves an existing valid matching pair and does not rotate it.
+`infra/scripts/gen-v1-secrets.sh --force` regenerates both RSA keypairs (JWT
+and policy-signing) and the other generated secrets, except the explicitly
+preserved `IBEX_CREDENTIALS_MASTER_KEY`, `PGBACKREST_REPO1_CIPHER_PASS`, and
+`IBEX_V1_BOOTSTRAP_DIR` private bootstrap directory; it still does not rotate
+the TLS CA or valid leaves (`infra/scripts/gen-v1-secrets.sh`:302-358,905). Do
+not use it as a JWT-only rotation. Other deployments must explicitly
+force-recreate Auth and API through their deployment tooling after replacing
+the files.
 
 **Compromise rule.** If rotation is triggered by suspected compromise of a
 credential or signing key, never restore the previous value or key during
@@ -271,47 +275,54 @@ development, API session validation delegates to Auth
 (`services/api/app/operator_session_auth.py`:77-91), so Auth's single active key
 is authoritative. There is no supported previous-key grace window or keyset;
 operators must **replace** the API public PEM with the single new public key
-and must **not append old keys** as a grace mechanism.
+and must **not append old keys** as a grace mechanism. The supported
+v1-single-node profile configures JWT keys **only** as mounted file secrets
+(`JWT_PRIVATE_KEY_FILE=/run/secrets/jwt_private.pem` and
+`DASHBOARD_JWT_PUBLIC_KEYS_FILE=/run/secrets/jwt_public.pem`); its `.env` does
+not set or interpolate `JWT_PRIVATE_KEY_PEM` or
+`DASHBOARD_JWT_PUBLIC_KEYS_PEM`. The inline PEM variables apply only to other
+deployments whose container environment actually sets them.
 
 Procedure:
 
 1. Generate a new RSA keypair of **at least 2048 bits** for JWT signing
-   (RS256 minimum; `engineering/adr/0010-cryptography-policy.md`:90). Put the
-   private key in Auth's configured
-   `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and **replace** the API's
-   configured `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE`
-   with the single new public key; do not append old public keys. Keep
-   `JWT_KEY_ID` matching the `kid` Auth emits (`v1` today). For the supported
-   v1 profile's mounted files, stop the profile first with `make v1-down`
-   (volumes preserved), then replace
+   (RS256 minimum; `engineering/adr/0010-cryptography-policy.md`:90). In the
+   supported v1 profile, stop the profile first with `make v1-down` (volumes
+   preserved), then **replace**
    `infra/compose/v1-single-node/secrets/jwt_private.pem` and
-   `jwt_public.pem`.
-2. Recreate the Auth and API containers together so the new keys are loaded.
-   For env-backed values (`JWT_PRIVATE_KEY_PEM` and
-   `DASHBOARD_JWT_PUBLIC_KEYS_PEM`), run `make v1-up` in the supported v1
-   profile after updating `.env`; plain `docker compose restart` does not apply
-   env changes. For mounted file secrets, `make v1-up` alone does not recreate
-   containers on file-content changes: after the `make v1-down`, file
-   replacement, and `make v1-up` sequence above, fresh Auth and API containers
-   load the new files. Other deployments must explicitly force-recreate Auth
-   and API through their deployment tooling after replacing the files. Existing
-   access and refresh tokens signed with the previous key fail verification at
-   Auth outside development; there is no supported grace window. Plan for
-   operator sessions to require re-authentication.
+   `jwt_public.pem` with the single new keypair; do not append old public keys.
+   For other deployments, update the configured key file, or—only where the
+   container environment actually sets `JWT_PRIVATE_KEY_PEM` and
+   `DASHBOARD_JWT_PUBLIC_KEYS_PEM`—update those env/deployment config values.
+   Keep `JWT_KEY_ID` matching the `kid` Auth emits (`v1` today).
+2. Recreate the Auth and API containers together so the new keys are loaded. In
+   the supported v1 profile, run `make v1-up` after the `make v1-down` and file
+   replacement above; that creates fresh containers, and `make v1-up` alone
+   does not recreate containers on file-content changes. Do not set inline JWT
+   PEM variables in the v1 profile `.env`; Auth and API load only the mounted
+   files. For other deployments whose container environment sets inline PEM
+   variables, update env/deployment config and recreate Auth and API through
+   their own tooling (plain `docker compose restart` does not apply env
+   changes). Other deployments using file mounts must explicitly
+   force-recreate Auth and API after replacing the files. Existing access and
+   refresh tokens signed with the previous key fail verification at Auth
+   outside development; there is no supported grace window. Plan for operator
+   sessions to require re-authentication.
 3. Verify a new login issues tokens that refresh and authorize `/me`, and an
    old token is rejected. Confirm logs contain no key material.
 
 Rollback: for a planned rotation of an uncompromised old key, restore the
 previous private/public keypair on Auth and API; replace the API PEM rather
-than appending old keys. For env-backed values, recreate both containers
-together with the updated configuration (`make v1-up` in the supported v1
-profile; plain Compose restart does not apply env changes). For the supported
-v1 profile's mounted file secrets, stop with `make v1-down` (volumes preserved),
-restore `infra/compose/v1-single-node/secrets/jwt_private.pem` and
-`jwt_public.pem`, then run `make v1-up` to create fresh containers; `make
-v1-up` alone does not recreate containers on file-content changes. Other
-deployments must explicitly force-recreate Auth and API through their
-deployment tooling after restoring the files. Tokens issued under the new key
+than appending old keys. For the supported v1 profile, stop with `make v1-down`
+(volumes preserved), restore
+`infra/compose/v1-single-node/secrets/jwt_private.pem` and `jwt_public.pem`,
+then run `make v1-up` to create fresh containers; `make v1-up` alone does not
+recreate containers on file-content changes, and inline JWT PEM variables in
+the v1 profile `.env` are not supported. For other deployments whose container
+environment sets inline PEM variables, restore env/deployment config and
+recreate Auth and API through their own tooling (plain Compose restart does not
+apply env changes); other deployments using file mounts must restore the files
+and explicitly force-recreate Auth and API. Tokens issued under the new key
 fail after rollback; tokens signed under the restored key can validate again if
 not expired or revoked. If the rotation was triggered by suspected compromise,
 never restore the previous key; issue a fresh keypair and complete the
