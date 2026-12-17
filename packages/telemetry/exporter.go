@@ -7,6 +7,9 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func newTraceProvider(ctx context.Context, res *resource.Resource, cfg Config) (*sdktrace.TracerProvider, func(context.Context) error, error) {
@@ -16,10 +19,11 @@ func newTraceProvider(ctx context.Context, res *resource.Resource, cfg Config) (
 	}
 	var shutdown func(context.Context) error
 	if cfg.OTLPEndpoint != "" {
-		exp, err := otlptracegrpc.New(ctx,
-			otlptracegrpc.WithEndpoint(cfg.OTLPEndpoint),
-			otlptracegrpc.WithInsecure(),
-		)
+		expOpts, err := traceExporterOptions(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		exp, err := otlptracegrpc.New(ctx, expOpts...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -27,6 +31,25 @@ func newTraceProvider(ctx context.Context, res *resource.Resource, cfg Config) (
 		opts = append(opts, sdktrace.WithBatcher(exp))
 	}
 	return sdktrace.NewTracerProvider(opts...), shutdown, nil
+}
+
+// traceExporterOptions makes the endpoint scheme authoritative over OTel's
+// environment-derived transport settings. Explicit TLS credentials outrank
+// OTEL_EXPORTER_OTLP[_TRACES]_INSECURE; the cleartext dial credentials override
+// any certificate loaded from OTEL_EXPORTER_OTLP[_TRACES]_CERTIFICATE.
+func traceExporterOptions(cfg Config) ([]otlptracegrpc.Option, error) {
+	opts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(cfg.OTLPEndpoint)}
+	if cfg.OTLPTLS {
+		tlsCfg, err := clientTLSConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return append(opts, otlptracegrpc.WithTLSCredentials(credentials.NewTLS(tlsCfg))), nil
+	}
+	return append(opts,
+		otlptracegrpc.WithInsecure(),
+		otlptracegrpc.WithDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+	), nil
 }
 
 func newMeterProvider(ctx context.Context, res *resource.Resource, cfg Config) (*sdkmetric.MeterProvider, func(context.Context) error, error) {

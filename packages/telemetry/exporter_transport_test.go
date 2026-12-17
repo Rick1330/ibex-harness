@@ -1,0 +1,292 @@
+package telemetry_test
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"net"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rick1330/ibex-harness/packages/telemetry"
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+)
+
+type testTraceService struct {
+	coltracepb.UnimplementedTraceServiceServer
+	exports atomic.Int64
+}
+
+func (s *testTraceService) Export(context.Context, *coltracepb.ExportTraceServiceRequest) (*coltracepb.ExportTraceServiceResponse, error) {
+	s.exports.Add(1)
+	return &coltracepb.ExportTraceServiceResponse{}, nil
+}
+
+type testCollector struct {
+	svc *testTraceService
+}
+
+func (c *testCollector) count() int64 {
+	return c.svc.exports.Load()
+}
+
+func startTestCollector(t *testing.T, serverCert *tls.Certificate, clientCAs *x509.CertPool) (*testCollector, string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var opts []grpc.ServerOption
+	if serverCert != nil {
+		tlsCfg := &tls.Config{
+			Certificates: []tls.Certificate{*serverCert},
+			MinVersion:   tls.VersionTLS12,
+		}
+		if clientCAs != nil {
+			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+			tlsCfg.ClientCAs = clientCAs
+		}
+		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsCfg)))
+	}
+	srv := grpc.NewServer(opts...)
+	svc := &testTraceService{}
+	coltracepb.RegisterTraceServiceServer(srv, svc)
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	t.Cleanup(srv.Stop)
+	return &testCollector{svc: svc}, ln.Addr().String()
+}
+
+func exportOneSpan(t *testing.T, cfg telemetry.Config) error {
+	t.Helper()
+	initCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	providers, err := telemetry.Init(initCtx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shutdownCancel()
+		_ = providers.Shutdown(shutdownCtx)
+	}()
+	_, span := providers.TracerProvider.Tracer("transport-test").Start(initCtx, "test-span")
+	span.End()
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer flushCancel()
+	return providers.TracerProvider.ForceFlush(flushCtx)
+}
+
+func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
+	pki := newTestPKI(t)
+	plain, plainAddr := startTestCollector(t, nil, nil)
+	secure, tlsAddr := startTestCollector(t, &pki.serverCert, nil)
+
+	cases := []struct {
+		name           string
+		endpoint       string
+		manualEndpoint string
+		env            map[string]string
+		wantTLS        bool
+	}{
+		{
+			name:     "https uses TLS with CA",
+			endpoint: "https://" + tlsAddr + "/v1/traces",
+			env:      map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile},
+			wantTLS:  true,
+		},
+		{
+			name:     "https ignores generic insecure",
+			endpoint: "https://" + tlsAddr,
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
+				"OTEL_EXPORTER_OTLP_INSECURE":    "true",
+			},
+			wantTLS: true,
+		},
+		{
+			name:     "https ignores traces insecure",
+			endpoint: "https://" + tlsAddr,
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE":     pki.caFile,
+				"OTEL_EXPORTER_OTLP_TRACES_INSECURE": "true",
+			},
+			wantTLS: true,
+		},
+		{
+			name:     "http stays cleartext with valid CA and generic insecure false",
+			endpoint: "http://" + plainAddr,
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
+				"OTEL_EXPORTER_OTLP_INSECURE":    "false",
+			},
+		},
+		{
+			name:     "http stays cleartext with valid CA and traces insecure false",
+			endpoint: "http://" + plainAddr,
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE":     pki.caFile,
+				"OTEL_EXPORTER_OTLP_TRACES_INSECURE": "false",
+			},
+		},
+		{
+			name:     "schemeless stays cleartext with valid CA and insecure false",
+			endpoint: plainAddr,
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
+				"OTEL_EXPORTER_OTLP_INSECURE":    "false",
+			},
+		},
+		{
+			name:     "http stays cleartext with valid client certificate pair",
+			endpoint: "http://" + plainAddr,
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": pki.clientCertFile,
+				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.clientKeyFile,
+			},
+		},
+		{
+			name:           "manual config stays cleartext despite CA environment",
+			manualEndpoint: plainAddr,
+			env:            map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearOTLPEnv(t)
+			t.Setenv("OTEL_SERVICE_NAME", "proxy")
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "1000")
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+
+			plainBefore := plain.count()
+			secureBefore := secure.count()
+			var cfg telemetry.Config
+			if tc.manualEndpoint != "" {
+				cfg = telemetry.Config{
+					ServiceName:  "proxy",
+					OTLPEndpoint: tc.manualEndpoint,
+					SampleRatio:  1,
+				}
+			} else {
+				t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.endpoint)
+				var err error
+				cfg, err = telemetry.ConfigFromEnv("proxy", "test")
+				if err != nil {
+					t.Fatalf("ConfigFromEnv: %v", err)
+				}
+				if cfg.OTLPTLS != tc.wantTLS {
+					t.Fatalf("OTLPTLS = %v, want %v", cfg.OTLPTLS, tc.wantTLS)
+				}
+				cfg.SampleRatio = 1
+			}
+
+			if err := exportOneSpan(t, cfg); err != nil {
+				t.Fatalf("export span: %v", err)
+			}
+
+			plainDelta := plain.count() - plainBefore
+			secureDelta := secure.count() - secureBefore
+			if tc.wantTLS {
+				if secureDelta < 1 || plainDelta != 0 {
+					t.Fatalf("TLS export counts: secure=%d plain=%d", secureDelta, plainDelta)
+				}
+				return
+			}
+			if plainDelta < 1 || secureDelta != 0 {
+				t.Fatalf("cleartext export counts: plain=%d secure=%d", plainDelta, secureDelta)
+			}
+		})
+	}
+}
+
+func TestOTLPTransport_httpsNeverDowngradesToCleartext(t *testing.T) {
+	pki := newTestPKI(t)
+	plain, plainAddr := startTestCollector(t, nil, nil)
+
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{name: "no CA"},
+		{
+			name: "with CA and generic insecure true",
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
+				"OTEL_EXPORTER_OTLP_INSECURE":    "true",
+			},
+		},
+		{
+			name: "with CA and traces insecure true",
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_CERTIFICATE":     pki.caFile,
+				"OTEL_EXPORTER_OTLP_TRACES_INSECURE": "true",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearOTLPEnv(t)
+			t.Setenv("OTEL_SERVICE_NAME", "proxy")
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "300")
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://"+plainAddr)
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+
+			cfg, err := telemetry.ConfigFromEnv("proxy", "test")
+			if err != nil {
+				t.Fatalf("ConfigFromEnv: %v", err)
+			}
+			if !cfg.OTLPTLS {
+				t.Fatal("https endpoint must set OTLPTLS")
+			}
+			cfg.SampleRatio = 1
+
+			before := plain.count()
+			if err := exportOneSpan(t, cfg); err == nil {
+				t.Fatal("https export to a plaintext collector succeeded; TLS was downgraded")
+			}
+			if delta := plain.count() - before; delta != 0 {
+				t.Fatalf("plaintext collector received %d export(s) for an https endpoint", delta)
+			}
+		})
+	}
+}
+
+func TestOTLPTransport_mTLSClientCertificate(t *testing.T) {
+	pki := newTestPKI(t)
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM(pki.caPEM) {
+		t.Fatal("append test CA")
+	}
+	secure, addr := startTestCollector(t, &pki.serverCert, caPool)
+
+	clearOTLPEnv(t)
+	t.Setenv("OTEL_SERVICE_NAME", "proxy")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "1000")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://"+addr)
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", pki.caFile)
+	t.Setenv("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", pki.clientCertFile)
+	t.Setenv("OTEL_EXPORTER_OTLP_CLIENT_KEY", pki.clientKeyFile)
+
+	cfg, err := telemetry.ConfigFromEnv("proxy", "test")
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	cfg.SampleRatio = 1
+	before := secure.count()
+	if err := exportOneSpan(t, cfg); err != nil {
+		t.Fatalf("mTLS export: %v", err)
+	}
+	if secure.count() <= before {
+		t.Fatal("mTLS collector did not receive span")
+	}
+}
