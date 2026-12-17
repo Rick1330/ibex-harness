@@ -626,7 +626,7 @@ Preferred starting models in the roadmap: **GPU/prod** `bge-m3` (1024-dim); **CP
 | `IBEX_MEMORY_RERANK_MAX_RETRIES` | No | `0` | Retries inside the rerank budget | `0` keeps the read path inside its deadline |
 | `IBEX_MEMORY_RERANK_MAX_CANDIDATES` | No | `50` | Upper bound on documents sent to the reranker per search (`1..50`) | The reranker never sees the corpus |
 | `IBEX_MEMORY_RERANK_CLIENT_BATCH_SIZE` | No | `32` | Documents per `POST /rerank` request (`1..64`); larger windows are split into concurrent requests | Must not exceed the TEI server's `--max-client-batch-size` (default `32`). Above it, a search whose window holds more documents than the server limit gets `413` and degrades to the fused order; windows at or below the limit still succeed. Startup warns when the largest possible request would exceed `32` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP/HTTP collector endpoint (e.g. `http://collector:4318/v1/traces`); empty disables span export while keeping context propagation. `https://c.example?tenant=memory` becomes `https://c.example/v1/traces?tenant=memory`; a non-`http(s)` scheme disables export | Alias: `IBEX_OTEL_EXPORTER_OTLP_ENDPOINT`. Transport follows the scheme: `https://` is TLS and `http://` is cleartext, as it does for the worker. The Go exporter is the exception: it strips the scheme and exports cleartext unless a certificate variable loads (P1-16, §14) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP/HTTP collector endpoint (e.g. `http://collector:4318/v1/traces`); empty disables span export while keeping context propagation. `https://c.example?tenant=memory` becomes `https://c.example/v1/traces?tenant=memory`; a non-`http(s)` scheme disables export | Alias: `IBEX_OTEL_EXPORTER_OTLP_ENDPOINT`. Transport follows the scheme: `https://` is TLS and `http://` is cleartext, matching the worker and the Go gRPC exporter (ADR-0019, §14) |
 | `OTEL_SAMPLE_RATIO` | No | `0.01` | Root span sampling ratio (`0.0..1.0`) via `ParentBased(TraceIdRatioBased)`; invalid or out-of-range values fall back to `0.01` | Subordinate spans continue the parent sampling decision |
 | `OTEL_SERVICE_NAME` | No | `IBEX_SERVICE_NAME`, then `ibex-memory` | `service.name` resource attribute | ADR-0019 §2 fallback chain |
 | `OTEL_SERVICE_VERSION` | No | `dev` | `service.version` resource attribute | |
@@ -671,7 +671,7 @@ worker unless explicitly aliased in a future milestone.
 | `IBEX_WORKER_MEMORY_API_TOKEN` | Conditional | (none) | Bearer token with `memory:write` | Alias: `MEMORY_API_TOKEN` |
 | `CLICKHOUSE_DSN` | No | (none) | HTTP DSN for `ibex.llm_traces` | Empty → skip insert (fail-open) + metric. Alias: `IBEX_WORKER_CLICKHOUSE_DSN` |
 | `POSTGRES_DSN` | Conditional | (none) | Alias for worker dead-letter DSN | Required when dead-letter persistence enabled |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector endpoint | Same semantics as Go services (ADR-0019), but **the transport follows the endpoint scheme**: `https://host:4317` exports over TLS (system root CAs, or `OTEL_EXPORTER_OTLP_CERTIFICATE`), while `http://host:4317` and a schemeless `host:4317` export cleartext. `insecure=True` is passed but the exporter overrides it for an `https` endpoint (P1-16, §14) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector endpoint | Same scheme semantics as Go services (ADR-0019): `https://host:4317` exports over TLS (system root CAs, or `OTEL_EXPORTER_OTLP_CERTIFICATE`), while `http://host:4317` and a schemeless `host:4317` export cleartext. `insecure=True` is passed but the exporter overrides it for an `https` endpoint (P1-16, §14) |
 | `OTEL_EXPORTER_OTLP_HEADERS` | No | (none) | Collector auth headers as gRPC metadata (`Authorization=Bearer%20<token>`) | A credential: sent with every export, readable on the wire whenever the endpoint is not `https://`. See §14 |
 | `OTEL_SAMPLE_RATIO` | No | `0.01` | Trace sampling ratio (0–1) | Worker reads directly (no `IBEX_WORKER_` prefix) |
 | `OTEL_SERVICE_NAME` | No | `ibex-worker` | OTel resource `service.name` | Fallback when unset |
@@ -822,8 +822,16 @@ Used by: **all services**
 | `OTEL_SERVICE_NAME` | Yes* | from `IBEX_SERVICE_NAME` | OTel service name |
 | `OTEL_SERVICE_VERSION` | No | `dev` | Binary version tag |
 | `OTEL_DEPLOYMENT_ENVIRONMENT` | No | from `IBEX_ENV` | `development`, `staging`, `production` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector as `host:port` (e.g. `127.0.0.1:4317`); empty = noop. `http://` / `https://` prefixes are stripped (ADR-0051 local LGTM: `make observability-up`) | **The export is cleartext, including for a pasted `https://` endpoint** — the scheme is stripped and `WithInsecure()` is passed unconditionally. `OTEL_EXPORTER_OTLP_INSECURE` cannot re-enable TLS; only a certificate variable that actually loads from disk can, and no profile sets one — a certificate path that names a missing or unparseable file logs one line and leaves the export in cleartext. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
-| `OTEL_EXPORTER_OTLP_HEADERS` | No | (none) | Collector auth headers sent as gRPC metadata on every export (`key=value` pairs, comma-separated, URL-encoded) | A credential, not a label: readable on the wire wherever the export is cleartext — every Go service unless a certificate variable loads, and the worker on an `http://` or schemeless endpoint. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector as `host:port` (e.g. `127.0.0.1:4317`); empty = noop. Supported forms: `https://host[:port][/path]` normalizes to `host:port` with TLS; `http://host[:port][/path]` and schemeless `host:port` normalize to `host:port` and export cleartext. Missing host or port, invalid ports, URL userinfo, malformed URLs, and non-`http(s)` schemes (e.g. `ftp://`) return a `ConfigFromEnv` error instead of being stripped or passed through (ADR-0051 local LGTM: `make observability-up`) | **The scheme is authoritative.** `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_EXPORTER_OTLP_TRACES_INSECURE` cannot downgrade `https://` or upgrade `http://`/schemeless. `https://` verifies with system roots by default or the configured CA file; Go sets minimum TLS 1.2. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
+| `OTEL_EXPORTER_OTLP_HEADERS` | No | (none) | Collector auth headers sent as gRPC metadata on every export (`key=value` pairs, comma-separated, URL-encoded) | A credential, not a label: readable on the wire whenever the export is cleartext (`http://` or schemeless endpoints), and carried inside TLS for `https://` endpoints. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
+| `OTEL_EXPORTER_OTLP_INSECURE` | No | (not consulted for transport) | Accepted by the OTel environment reader but does not change IBEX's transport decision | Scheme is authoritative: `true` cannot downgrade an `https://` endpoint and `false` cannot upgrade an `http://` or schemeless endpoint |
+| `OTEL_EXPORTER_OTLP_TRACES_INSECURE` | No | (not consulted for transport) | Trace-specific alias for `OTEL_EXPORTER_OTLP_INSECURE`; same scheme-authoritative behavior | Takes precedence over the generic variable only in the OTel reader; neither can override the endpoint scheme |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | No | system roots | Path to a PEM CA bundle used to verify the collector on `https://` endpoints | Unreadable, empty, or malformed files make `ConfigFromEnv` return an error (fail closed), even when the endpoint is cleartext or empty |
+| `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` | No | falls back to `OTEL_EXPORTER_OTLP_CERTIFICATE` | Trace-specific CA bundle path; takes precedence over the generic variable when set | Same fail-closed validation; a trace-specific path that is invalid is an error even if the generic path is valid |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | No | (none) | Path to a PEM client certificate for mTLS | Must be paired with `OTEL_EXPORTER_OTLP_CLIENT_KEY`; an incomplete pair, unreadable/empty/malformed file, or mismatched key returns a `ConfigFromEnv` error |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE` | No | falls back to `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | Trace-specific client certificate path; takes precedence over the generic variable when set | Same pairing and fail-closed rules |
+| `OTEL_EXPORTER_OTLP_CLIENT_KEY` | No | (none) | Path to the PEM private key for `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | Must be paired with a client certificate; validated fail-closed |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY` | No | falls back to `OTEL_EXPORTER_OTLP_CLIENT_KEY` | Trace-specific client key path; takes precedence over the generic variable when set | Same pairing and fail-closed rules |
 | `OTEL_SAMPLE_RATIO` | No | `0.01` | Fraction of root spans sampled (`ParentBased` + `TraceIDRatio`) |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | No | `grpc` | Reserved; Phase 1 uses gRPC only |
 | `OTEL_PROPAGATORS` | No | `tracecontext,baggage` | Fixed in `packages/telemetry` (ADR-0019) |
@@ -832,44 +840,45 @@ Used by: **all services**
 
 #### Export transport and collector credentials (P1-16)
 
-The two gRPC exporters behave differently, and the difference decides whether a
-span is readable on the wire.
+The endpoint scheme is authoritative for every IBEX OTLP exporter, and the
+scheme decides whether spans are encrypted on the wire.
 
-**Is this traffic encrypted?** For a Go service, no — not unless a certificate
-variable names a file that loads, which no profile in this repository does. For
-the worker, yes if and only if the endpoint starts with `https://`. Setting
-`OTEL_EXPORTER_OTLP_INSECURE=false` changes nothing in either case.
+**Is this traffic encrypted?** Yes for an `https://` endpoint; no for `http://`
+or a schemeless `host:port` endpoint. For the Go services, set only the scheme:
+`OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_EXPORTER_OTLP_TRACES_INSECURE` do not
+change the result in either direction.
 
-- **Go (`packages/telemetry`): the endpoint scheme means nothing, and the export
-  is cleartext unless a certificate variable loads.** `normalizeOTLPEndpoint`
-  strips any `http://` or `https://` prefix before the value reaches
-  `otlptracegrpc.WithEndpoint`, and `otlptracegrpc.WithInsecure()` is passed
-  unconditionally (`packages/telemetry/env.go:36-47`,
-  `packages/telemetry/exporter.go:19-22`). A pasted `https://collector:4317`
-  therefore exports **unencrypted** to `collector:4317`, and
-  `OTEL_EXPORTER_OTLP_INSECURE=false` cannot change that: the explicit
-  `WithInsecure()` is applied after the exporter's environment handling, and
-  the scheme has no say in the transport.
-  One variable does outrank `WithInsecure()`, but only when it **loads**: the
-  pinned `otlptracegrpc` v1.47.0 reads `OTEL_EXPORTER_OTLP_CERTIFICATE` (and its
-  `…_TRACES_CERTIFICATE` alias, plus the `…_CLIENT_CERTIFICATE` / `…_CLIENT_KEY`
-  pair) from the environment itself
-  (`internal/otlpconfig/envconfig.go:84-96` in that module), and a
-  certificate that parses becomes a gRPC transport credential the exporter
-  prefers over `Insecure` (`internal/otlpconfig/options.go:145-149`). With one
-  configured the connection is TLS to the stripped `host:port` — the endpoint
-  scheme still has no say, so even a pasted `http://` endpoint exports over TLS.
-  **The failure path is the part to watch.** If the variable names a file that
-  cannot be read, or whose contents are not a PEM certificate, the exporter logs
-  one line through its internal logger (`read tls ca cert file …` or
-  `create tls cert pool …`), installs no credentials
-  (`internal/envconfig/envconfig.go:107-124`), leaves `withTLSConfig` with
-  nothing to apply (`internal/otlpconfig/envconfig.go:181-188`), and exports
-  **cleartext**. `otlptracegrpc.New` still returns no error, so a mistyped path
-  produces an unencrypted export that looks configured. A certificate that does
-  load is not opportunistic either: if the handshake fails, the export fails and
-  is retried on TLS rather than downgraded to cleartext. No profile in this
-  repository sets any of these variables, and no test covers them.
+- **Go (`packages/telemetry`): the endpoint scheme decides.**
+  `parseOTLPEndpoint` (`packages/telemetry/env.go`) preserves the URL scheme
+  instead of stripping it: `https://host[:port][/path]` normalizes to
+  `host:port` with `Config.OTLPTLS = true`, while `http://host[:port][/path]` and
+  schemeless `host:port` normalize to `host:port` with `OTLPTLS` false. Empty
+  disables the exporter. Missing host/port, invalid ports, URL userinfo,
+  malformed URLs, and non-`http(s)` schemes return an error from `ConfigFromEnv`
+  instead of silently changing transport.
+  For `https://`, `newTraceProvider` passes explicit
+  `otlptracegrpc.WithTLSCredentials(credentials.NewTLS(...))`; verification uses
+  the system roots by default, or `OTEL_EXPORTER_OTLP_CERTIFICATE` /
+  `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` when configured (`TRACES_` wins per
+  variable). Optional mTLS uses `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` /
+  `OTEL_EXPORTER_OTLP_CLIENT_KEY` (with the `TRACES_` variants taking
+  precedence); both members of the pair are required. The Go client sets a
+  minimum of TLS 1.2. For `http://` and schemeless endpoints, the exporter
+  passes `WithInsecure()` plus an explicit insecure dial credential so it stays
+  cleartext.
+  The explicit options override `otlptracegrpc`'s own environment handling:
+  environment-derived certificate credentials cannot upgrade an `http://` or
+  schemeless endpoint to TLS, and `OTEL_EXPORTER_OTLP_INSECURE` /
+  `OTEL_EXPORTER_OTLP_TRACES_INSECURE` (including `true` on `https://` or
+  `false` on `http://`) cannot override the scheme in either direction.
+  Certificate paths are validated while building config: a configured CA,
+  client certificate, or client key that is unreadable, empty, malformed, or an
+  incomplete/mismatched pair makes `ConfigFromEnv` return an error (fail closed)
+  even if the endpoint is cleartext or unset, and the exporter fails closed if a
+  file changes or becomes invalid before `Init`. The local transport tests in
+  `packages/telemetry/exporter_transport_test.go` cover both cleartext and TLS
+  collectors, including environment certificate variables on an `http://`
+  endpoint and `INSECURE=true` on an `https://` endpoint.
 - **The worker (`services/worker/app/telemetry.py`): the endpoint scheme decides.**
   It passes `insecure=True`, but the OTLP gRPC exporter overrides that flag when
   the scheme is `https` (`opentelemetry-exporter-otlp-proto-grpc` 1.45.2,
@@ -879,24 +888,25 @@ the worker, yes if and only if the endpoint starts with `https://`. Setting
   Only `http://host:4317` and a schemeless `host:4317` export cleartext, and
   `OTEL_EXPORTER_OTLP_INSECURE` cannot change either case, because the worker
   passes `insecure` explicitly.
+- **The memory service** uses the OTLP/HTTP exporter, which derives TLS from the
+  endpoint scheme too: an `https://` endpoint there is encrypted, `http://` is
+  not, and a non-`http(s)` scheme disables export rather than downgrading it.
 
 **What leaves the process.** When the endpoint is set, every export carries the
 span names and attributes the sending service records — for the Go services the
 `{method} {route_template}` span name plus the HTTP method, status code, and
 request id — along with the resource attributes `service.name`,
 `service.version`, and `deployment.environment`. On a cleartext channel anyone on
-the path can read and modify them.
+the path can read and modify them; an `https://` channel protects them in transit.
 
-**Collector credentials travel with them.** Both exporters attach an
+**Collector credentials travel with them.** The gRPC exporters attach an
 `OTEL_EXPORTER_OTLP_HEADERS` value — for example
 `Authorization=Bearer%20<token>` — as gRPC metadata on every `Export` RPC. Over a
-cleartext channel, which is every Go export with no loadable certificate, and a
-worker export to `http://` or a schemeless endpoint, anyone on the path can read
-that token and replay it against the collector. Only a worker export to an
-`https://` endpoint, or a Go export with a loadable certificate, carries it
-inside TLS. The redaction the services apply to logs and to the exporter's own
-failure records does not encrypt the wire, and it does not reach the RPC
-metadata at all.
+cleartext channel (`http://` or a schemeless endpoint), anyone on the path can
+read that token and replay it against the collector. An `https://` endpoint
+carries it inside TLS. The redaction the services apply to logs and to the
+exporter's own failure records does not encrypt the wire, and it does not reach
+the RPC metadata at all.
 
 **Where it is a no-op.** The supported deployment profile, `v1-single-node`
 (ADR-0097), sets no `OTEL_EXPORTER_OTLP_ENDPOINT`, so no exporter is built and
@@ -904,21 +914,17 @@ no span leaves the process. `infra/compose/test` leaves it unset too. Only
 `infra/compose/dev` defaults it to `http://host.docker.internal:4317`, which is
 a container-to-host hop on a developer machine.
 
-**The memory service** uses the OTLP/HTTP exporter, which derives TLS from the
-endpoint scheme too: an `https://` endpoint there is encrypted, `http://` is
-not, and a non-`http(s)` scheme disables export rather than downgrading it.
-
-**How to treat it until this changes.** For the Go services, point the endpoint at
-a collector on the same host or a trusted network only, and do not enable export
-across a network boundary as a secure configuration. For the worker, an `https://`
-endpoint is a real TLS channel and the only encrypted path any IBEX service
-configures today. The Go client can be driven to TLS only through a certificate
-variable that no profile sets and no test covers, so treat that variable on a Go
-service as unsupported, not as a working switch: nothing verifies it, and a path
-that does not load leaves the export in cleartext with only one log line to say
-so. Making TLS a first-class, tested option of the Go exporter is `P1-16`'s
-remaining work, and it would need a CA setting, a fail-closed check that the
-configured file loaded, and a documented default.
+**How to treat it.** Use an `https://` endpoint with collector certificates
+trusted by the system roots or by the configured CA file whenever spans or
+collector headers cross a network boundary. Treat `http://` and schemeless
+endpoints as cleartext: they are appropriate only for loopback or a trusted
+development network (for example `infra/compose/dev`'s
+`http://host.docker.internal:4317` and local LGTM `make observability-up`).
+Do not put `OTEL_EXPORTER_OTLP_HEADERS` credentials on a cleartext endpoint.
+Setting `OTEL_EXPORTER_OTLP_INSECURE` or `OTEL_EXPORTER_OTLP_TRACES_INSECURE`
+does not force TLS on a cleartext endpoint or downgrade an `https://` endpoint;
+change the endpoint scheme and configure a trusted CA and client certificate
+pair as needed.
 
 **Sampling policy recommendation:**
 

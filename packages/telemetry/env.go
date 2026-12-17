@@ -1,7 +1,10 @@
 package telemetry
 
 import (
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -22,28 +25,100 @@ func ConfigFromEnv(serviceName, environment string) (Config, error) {
 		return Config{}, err
 	}
 
+	endpoint, useTLS, err := parseOTLPEndpoint(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
+	if err != nil {
+		return Config{}, err
+	}
+
+	tlsEnv, err := resolveTLSEnv()
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		ServiceName:    name,
 		ServiceVersion: envDefault("OTEL_SERVICE_VERSION", "dev"),
 		Environment:    resolveDeploymentEnvironment(environment),
-		OTLPEndpoint:   normalizeOTLPEndpoint(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
+		OTLPEndpoint:   endpoint,
 		SampleRatio:    ratio,
+		OTLPTLS:        useTLS,
+		tlsEnv:         tlsEnv,
 	}, nil
 }
 
-// normalizeOTLPEndpoint accepts host:port or URL forms operators often paste.
-// otlptracegrpc.WithEndpoint expects host:port without a scheme.
-func normalizeOTLPEndpoint(raw string) string {
+// parseOTLPEndpoint accepts host:port, http://host[:port][/path], and
+// https://host[:port][/path]. It normalizes supported endpoints to host:port
+// and reports whether https:// requires TLS. Unsupported schemes and malformed
+// authorities return an error instead of being silently stripped.
+func parseOTLPEndpoint(raw string) (string, bool, error) {
 	ep := strings.TrimSpace(raw)
 	if ep == "" {
-		return ""
+		return "", false, nil
 	}
-	ep = strings.TrimPrefix(ep, "http://")
-	ep = strings.TrimPrefix(ep, "https://")
+	if strings.Contains(ep, "://") {
+		return parseOTLPEndpointURL(ep)
+	}
 	if i := strings.Index(ep, "/"); i >= 0 {
-		ep = ep[:i]
+		ep = strings.TrimSpace(ep[:i])
 	}
-	return strings.TrimSpace(ep)
+	host, port, err := splitEndpointHostPort(ep)
+	if err != nil {
+		return "", false, fmt.Errorf("OTEL_EXPORTER_OTLP_ENDPOINT: %w", err)
+	}
+	return net.JoinHostPort(host, port), false, nil
+}
+
+func parseOTLPEndpointURL(raw string) (string, bool, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT: malformed URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false, fmt.Errorf("OTEL_EXPORTER_OTLP_ENDPOINT: unsupported scheme %q; expected http or https", u.Scheme)
+	}
+	if u.User != nil {
+		return "", false, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT: URL userinfo is not supported; use OTEL_EXPORTER_OTLP_HEADERS")
+	}
+	host, port, err := validateEndpointHostPort(u.Hostname(), u.Port())
+	if err != nil {
+		return "", false, fmt.Errorf("OTEL_EXPORTER_OTLP_ENDPOINT: %w", err)
+	}
+	return net.JoinHostPort(host, port), scheme == "https", nil
+}
+
+func splitEndpointHostPort(ep string) (string, string, error) {
+	if ep == "" {
+		return "", "", errors.New("missing host:port")
+	}
+	host, port, err := net.SplitHostPort(ep)
+	if err != nil {
+		return "", "", errors.New("expected host:port")
+	}
+	return validateEndpointHostPort(host, port)
+}
+
+func validateEndpointHostPort(host, port string) (string, string, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", "", errors.New("missing host")
+	}
+	if strings.ContainsAny(host, "/\\@ \t\r\n") {
+		return "", "", errors.New("invalid host")
+	}
+	if port == "" {
+		return "", "", errors.New("missing port")
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return "", "", errors.New("invalid port")
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", "", errors.New("port must be 1-65535")
+	}
+	return host, strconv.Itoa(n), nil
 }
 
 func resolveServiceName(fallback string) (string, error) {
