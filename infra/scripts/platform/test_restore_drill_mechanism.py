@@ -507,63 +507,44 @@ class PitrRestoreScriptTests(unittest.TestCase):
                 calls = (root / "engine.log").read_text(encoding="utf-8")
                 self.assertIn("rm -f ibex-pitr-verify-", calls)
 
-    def test_fewer_than_two_orgs_leaves_isolation_unmeasured(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            request = self._scratch_request(root)
-            proc = run_restore(
-                request, STUB_ORG_IDS="11111111-1111-4111-8111-111111111111"
-            )
-            output = proc.stdout + proc.stderr
-            self.assertEqual(proc.returncode, 0, output)
-            self.assertIn("tenant isolation unmeasured", output)
-            written = json.loads(request.report.read_text(encoding="utf-8"))
-            self.assertTrue(written["postgres"]["recovery_target_reached"])
-            self.assertIsNone(written["tenant_isolation_post_restore"])
-            self.assertEqual(
-                written["residual"], "tenant_isolation_not_measured_pitr"
-            )
-            self.assertTrue(written["evidence_eligible"])
-
-    def test_zero_org_rows_reports_zero_organizations_read(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            request = self._scratch_request(root)
-            proc = run_restore(request, STUB_ORG_IDS="")
-            output = proc.stdout + proc.stderr
-            self.assertEqual(proc.returncode, 0, output)
-            self.assertIn(
+    def test_unmeasured_isolation_cases_leave_evidence_eligible(self) -> None:
+        cases = (
+            (
+                "fewer than two orgs",
+                "11111111-1111-4111-8111-111111111111",
+                "tenant isolation unmeasured",
+                None,
+            ),
+            (
+                "zero org rows",
+                "",
                 "tenant isolation unmeasured: expected two active organizations, read 0",
-                output,
-            )
-            self.assertNotIn("read 1", output)
-            written = json.loads(request.report.read_text(encoding="utf-8"))
-            self.assertTrue(written["postgres"]["recovery_target_reached"])
-            self.assertIsNone(written["tenant_isolation_post_restore"])
-            self.assertEqual(
-                written["residual"], "tenant_isolation_not_measured_pitr"
-            )
-            self.assertTrue(written["evidence_eligible"])
-
-    def test_invalid_org_ids_leave_isolation_unmeasured(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            request = self._scratch_request(root)
-            proc = run_restore(
-                request,
-                STUB_ORG_IDS=(
-                    "not-a-uuid\n11111111-1111-4111-8111-111111111111"
-                ),
-            )
-            output = proc.stdout + proc.stderr
-            self.assertEqual(proc.returncode, 0, output)
-            self.assertIn("tenant isolation unmeasured", output)
-            written = json.loads(request.report.read_text(encoding="utf-8"))
-            self.assertTrue(written["postgres"]["recovery_target_reached"])
-            self.assertIsNone(written["tenant_isolation_post_restore"])
-            self.assertEqual(
-                written["residual"], "tenant_isolation_not_measured_pitr"
-            )
+                "read 1",
+            ),
+            (
+                "invalid org ids",
+                "not-a-uuid\n11111111-1111-4111-8111-111111111111",
+                "tenant isolation unmeasured",
+                None,
+            ),
+        )
+        for why, org_ids, expected, forbidden in cases:
+            with self.subTest(why=why), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                request = self._scratch_request(root)
+                proc = run_restore(request, STUB_ORG_IDS=org_ids)
+                output = proc.stdout + proc.stderr
+                self.assertEqual(proc.returncode, 0, output)
+                self.assertIn(expected, output)
+                if forbidden is not None:
+                    self.assertNotIn(forbidden, output)
+                written = json.loads(request.report.read_text(encoding="utf-8"))
+                self.assertTrue(written["postgres"]["recovery_target_reached"])
+                self.assertIsNone(written["tenant_isolation_post_restore"])
+                self.assertEqual(
+                    written["residual"], "tenant_isolation_not_measured_pitr"
+                )
+                self.assertTrue(written["evidence_eligible"])
 
     def test_incomplete_rls_output_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
