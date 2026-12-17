@@ -358,15 +358,26 @@ SELECT org_id, id, 'c5a post-target marker', md5('c5a-post-target'), 4, 'active'
 FROM ibex_core.agents WHERE org_id = (SELECT id FROM ibex_core.organizations WHERE slug LIKE 'c5a-a-%' LIMIT 1);
 COMMIT;
 SQL
-podman exec "$PG_CID" psql -U ibex -d ibex -Atc 'SELECT pg_switch_wal()' >/dev/null
+SWITCHED="$(podman exec "$PG_CID" psql -U ibex -d ibex -Atc \
+  'SELECT pg_walfile_name(pg_switch_wal())')"
+: "${SWITCHED:?pg_switch_wal returned no WAL segment}"
 # Wait until the switched segment is confirmed archived (the live run archived 000000010000000000000004).
+archived_ok=false
 for _ in $(seq 1 30); do
   archived="$(podman exec "$PG_CID" psql -U ibex -d ibex -Atc \
     "SELECT COALESCE(last_failed_wal,'') || '|' || COALESCE(last_archived_wal,'') FROM pg_stat_archiver")"
   failed="${archived%%|*}"; last="${archived##*|}"
-  if [[ -n "$last" && "$failed" != "$last" ]]; then break; fi
+  if [[ "$last" == "$SWITCHED" && "$failed" != "$last" ]]; then
+    archived_ok=true
+    break
+  fi
   sleep 1
 done
+if [[ "$archived_ok" != true ]]; then
+  printf 'WAL segment %s was not archived within 30s (last_archived_wal=%s last_failed_wal=%s)\n' \
+    "$SWITCHED" "${last:-}" "${failed:-}" >&2
+  exit 1
+fi
 ```
 
 Create and chown the scratch volume (`999:999` for the postgres image uid), then run the restore
@@ -413,9 +424,9 @@ podman run -d --name ibex-c5a-inspect --network ibex-c5a-ev1-internal --user pos
   -v "$DIR/pgbackrest/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
   localhost/ibex-v1-postgres:local postgres -c archive_mode=off
 # wait until ready, then:
-podman exec ibex-c5a-inspect psql -U postgres -d ibex -Atc \
+podman exec ibex-c5a-inspect psql -U ibex -d ibex -Atc \
   "SELECT content FROM ibex_core.memories ORDER BY content"
-podman exec ibex-c5a-inspect psql -U postgres -d ibex -Atc \
+podman exec ibex-c5a-inspect psql -U ibex -d ibex -Atc \
   "SELECT COUNT(*) FROM ibex_core.organizations WHERE deleted_at IS NULL"
 podman rm -f ibex-c5a-inspect
 ```
