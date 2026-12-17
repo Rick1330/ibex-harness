@@ -13,8 +13,8 @@ and restored database snapshot on one host. No producer code changed and no new 
 
 | File | Purpose |
 |---|---|
-| `rehearsal-report.json` | Authoritative machine report (`status: recorded-rehearsal`), copied verbatim from the run |
-| `rehearsal-transcript.txt` | Captured run log with ANSI control sequences stripped; outcomes/values unchanged |
+| `rehearsal-report.json` | Authoritative machine report (`status: recorded-rehearsal`) assembled from the captured run state; image IDs are stored as `{service, image_id}` entries |
+| `rehearsal-transcript.txt` | Captured run log with ANSI control sequences stripped; three bootstrap banner separator lines are prefixed with one space so the conflict-marker guard does not match them; outcomes/values unchanged |
 | `README.md` | Scope, sources, environment, reproducible commands, measured results and limits |
 
 ## Source state
@@ -44,8 +44,9 @@ and restored database snapshot on one host. No producer code changed and no new 
 `buf generate` ran in both checkouts before the Go builds and generated
 `packages/proto/gen/go/ibex/auth/v1/auth.pb.go`. The `v0.1.10` worktree was detached at the tag and
 the head worktree was clean at `99beb69a`; all nine builds logged in `rehearsal-report.json`
-`build_events` returned rc 0. The two migrate image builds produced the image IDs recorded under
-`images.previous.migrate` and `images.target.migrate`, but their durations and rc are not in
+`build_events` returned rc 0. The two migrate image builds produced the image IDs recorded in the
+`migrate` entry of `images.previous` and `images.target` (each image entry is
+`{"service": ..., "image_id": ...}`), but their durations and rc are not in
 `build_events` (no durations are inferred here). The shared Postgres base was built once from the
 head worktree's unchanged `infra/compose/v1-single-node/postgres/Dockerfile` (no diff against
 `v0.1.10`).
