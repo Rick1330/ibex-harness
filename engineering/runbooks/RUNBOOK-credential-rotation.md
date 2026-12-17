@@ -26,6 +26,22 @@ changes and leaves the old credential active; do not use it for credential
 rotation. Other deployments must recreate the affected containers through their
 deployment tooling with the updated configuration.
 
+**Mounted file secrets.** Replacing the contents of a Compose file secret does
+not change Compose service configuration, so `make v1-up` alone does not
+recreate a container for a file-content change. The v1 profile's JWT keys are
+mounted this way: `infra/compose/v1-single-node/secrets/jwt_private.pem` and
+`jwt_public.pem` are mounted as `/run/secrets/jwt_private.pem` and
+`/run/secrets/jwt_public.pem` (`infra/compose/v1-single-node/compose.yml`:351,459,763-766).
+The v1 Makefile has change markers for `redis.conf` and TLS certificates, not
+for the JWT key files. For mounted JWT key files in the supported v1 profile,
+stop the profile with `make v1-down` (volumes preserved), replace both key
+files, then run `make v1-up` to create fresh containers. `make v1-secrets`
+alone preserves an existing valid matching pair and does not rotate it;
+`infra/scripts/gen-v1-secrets.sh --force` also regenerates the policy-signing
+keypair and all generated secrets, so do not use it as a JWT-only rotation.
+Other deployments must explicitly force-recreate Auth and API through their
+deployment tooling after replacing the files.
+
 **Compromise rule.** If rotation is triggered by suspected compromise of a
 credential or signing key, never restore the previous value or key during
 rollback or recovery. Issue a fresh replacement and complete the coordinated
@@ -48,8 +64,11 @@ lookup are deferred and out of scope.
 2. Pick a maintenance window or accept a short coordinated failure window.
    Rotation does not require a full cluster restart, but it does require
    recreating every holder container of the affected credential with the
-   updated configuration. In the supported v1 profile this is `make v1-up`;
-   plain `docker compose restart` does not apply env changes.
+   updated configuration. In the supported v1 profile this is `make v1-up` for
+   env-backed values; mounted file secrets (including the profile's JWT key
+   files) need the explicit stop/replace/start path below because a file-content
+   change alone does not make `make v1-up` recreate containers. Plain
+   `docker compose restart` does not apply env changes.
 3. Update secrets through the deployment secret store or a mode-`0600` env file;
    never put secret values in shell arguments, logs, tickets, or terminal
    history, and never print `.env` or PEM files.
@@ -262,25 +281,39 @@ Procedure:
    `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and **replace** the API's
    configured `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE`
    with the single new public key; do not append old public keys. Keep
-   `JWT_KEY_ID` matching the `kid` Auth emits (`v1` today).
-2. Recreate the Auth and API containers together with the updated
-   configuration. In the supported v1 profile, run `make v1-up` after updating
-   the profile `.env` or mounted key files; plain `docker compose restart` does
-   not apply env changes. Other deployments must recreate the affected
-   containers through their deployment tooling. Existing access and refresh
-   tokens signed with the previous key fail verification at Auth outside
-   development; there is no supported grace window. Plan for operator sessions
-   to require re-authentication.
+   `JWT_KEY_ID` matching the `kid` Auth emits (`v1` today). For the supported
+   v1 profile's mounted files, stop the profile first with `make v1-down`
+   (volumes preserved), then replace
+   `infra/compose/v1-single-node/secrets/jwt_private.pem` and
+   `jwt_public.pem`.
+2. Recreate the Auth and API containers together so the new keys are loaded.
+   For env-backed values (`JWT_PRIVATE_KEY_PEM` and
+   `DASHBOARD_JWT_PUBLIC_KEYS_PEM`), run `make v1-up` in the supported v1
+   profile after updating `.env`; plain `docker compose restart` does not apply
+   env changes. For mounted file secrets, `make v1-up` alone does not recreate
+   containers on file-content changes: after the `make v1-down`, file
+   replacement, and `make v1-up` sequence above, fresh Auth and API containers
+   load the new files. Other deployments must explicitly force-recreate Auth
+   and API through their deployment tooling after replacing the files. Existing
+   access and refresh tokens signed with the previous key fail verification at
+   Auth outside development; there is no supported grace window. Plan for
+   operator sessions to require re-authentication.
 3. Verify a new login issues tokens that refresh and authorize `/me`, and an
    old token is rejected. Confirm logs contain no key material.
 
 Rollback: for a planned rotation of an uncompromised old key, restore the
-previous private/public keypair on Auth and API, then recreate both containers
+previous private/public keypair on Auth and API; replace the API PEM rather
+than appending old keys. For env-backed values, recreate both containers
 together with the updated configuration (`make v1-up` in the supported v1
-profile; plain Compose restart does not apply env changes); replace the API PEM
-rather than appending old keys. Tokens issued under the new key fail after
-rollback; tokens signed under the restored key can validate again if not
-expired or revoked. If the rotation was triggered by suspected compromise,
+profile; plain Compose restart does not apply env changes). For the supported
+v1 profile's mounted file secrets, stop with `make v1-down` (volumes preserved),
+restore `infra/compose/v1-single-node/secrets/jwt_private.pem` and
+`jwt_public.pem`, then run `make v1-up` to create fresh containers; `make
+v1-up` alone does not recreate containers on file-content changes. Other
+deployments must explicitly force-recreate Auth and API through their
+deployment tooling after restoring the files. Tokens issued under the new key
+fail after rollback; tokens signed under the restored key can validate again if
+not expired or revoked. If the rotation was triggered by suspected compromise,
 never restore the previous key; issue a fresh keypair and complete the
 coordinated update. Never append old keys as a grace workaround; there is no
 supported previous-key grace contract.
