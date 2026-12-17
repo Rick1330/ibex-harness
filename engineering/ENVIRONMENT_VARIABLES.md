@@ -476,7 +476,7 @@ scheme for slash redirects and never changes peer/bucket identity or login respo
 
 ### JWT signing and verification
 
-The shipped model has **one active signing key and one active `kid`**; there is no keyset grace window. Auth signs session JWTs with `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and emits `kid=v1` today (Auth has no session-JWT key-id environment override). The API verifies with `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE` and requires the token header `kid` to equal `JWT_KEY_ID` (default `v1`). Rotation is a coordinated Auth+API restart; existing sessions/refresh tokens fail validation and require re-authentication. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
+The supported model has **one active Auth signing key and one active `kid`**; there is no supported previous-key grace window or keyset. Auth signs session JWTs with `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and emits `kid=v1` today (Auth has no session-JWT key-id environment override), and Auth verifies only against its single active public key. The API verifies with `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE` and requires the token header `kid` to equal `JWT_KEY_ID` (default `v1`); its local RS256 verifier tries each key in a concatenated PEM until a signature verifies, so operators must **replace** the PEM with the single new public key and must **not append old keys** as a grace mechanism. Outside development, API session validation delegates to Auth, so Auth's single active key is authoritative. Rotation is a coordinated Auth+API restart; old tokens fail at Auth outside development, and existing sessions/refresh tokens require re-authentication. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
 
 | Variable | Required | Default | Description | Security Notes |
 |----------|----------|---------|-------------|----------------|
@@ -489,11 +489,11 @@ The shipped model has **one active signing key and one active `kid`**; there is 
 | `JWT_REFRESH_TOKEN_TTL_SECONDS` | No (API) | `2592000` | API refresh-token TTL (seconds) | Rotate refresh tokens |
 | `JWT_PRIVATE_KEY_PEM` | Yes (auth only) | (none) | RS256 signing key | Secret; only auth service |
 | `JWT_PRIVATE_KEY_FILE` | Yes (auth only; file form) | (empty) | Path to the RS256 signing PEM, used when `JWT_PRIVATE_KEY_PEM` is empty | **Secret.** Inline PEM wins; a set-but-unreadable file fails startup |
-| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 (API) | (none) | Public key PEM for verifying Auth-issued session/step-up JWTs | Server-only; single active `kid` contract, no previous-key grace |
-| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (API; file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty | Inline PEM wins; a set-but-unreadable or empty file fails startup. Server-only |
-| `JWT_KEY_ID` | No (API) | `v1` | Expected `kid` in Auth-issued JWTs; alias `IBEX_API_JWT_KEY_ID` | Must match Auth's active `kid`; mismatch rejects the token; no keyset grace |
+| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 (API) | (none) | Public key PEM for verifying Auth-issued session/step-up JWTs; local verifier accepts concatenated keys for matching `kid`, but replace with the single new key and do not append old keys as grace | Server-only; no supported previous-key grace; outside development API delegates to Auth's single active key |
+| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (API; file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty; replace the file contents with the single new public key | Inline PEM wins; a set-but-unreadable or empty file fails startup. Server-only; do not append old keys as grace |
+| `JWT_KEY_ID` | No (API) | `v1` | Expected `kid` in Auth-issued JWTs; alias `IBEX_API_JWT_KEY_ID` | Must match Auth's active `kid`; mismatch rejects the token; no supported previous-key grace |
 
-**Not read by any service (unsupported; do not configure):** `JWT_PUBLIC_KEYS_PEM`, `JWT_KEY_ID_CURRENT`, `JWT_KEYSET_GRACE_SECONDS`. They were documented as a multi-key grace keyset that is not implemented; the shipped verifier accepts only `kid == JWT_KEY_ID` and has no previous-key grace window.
+**Not read by any service (unsupported; do not configure):** `JWT_PUBLIC_KEYS_PEM`, `JWT_KEY_ID_CURRENT`, `JWT_KEYSET_GRACE_SECONDS`. They were documented as a multi-key grace keyset that is not implemented. The API-local verifier may load a concatenated PEM and tries each key after checking `kid == JWT_KEY_ID`, but there is no supported previous-key grace: replace the PEM with the single new public key and do not append old keys. Auth verifies only its single active public key.
 
 ### OIDC / Keycloak (Enterprise SSO)
 
@@ -986,9 +986,9 @@ The Console has one public, non-secret browser setting: `NUXT_PUBLIC_IBEX_ENV`, 
 | `JWT_REFRESH_TOKEN_TTL_SECONDS` | No | `2592000` | Refresh TTL | |
 | `JWT_HMAC_SECRET` | Yes when feature on (HS256 path) | (none) | Provisional HS256 secret (≥32 bytes) | **No** `JWT_PRIVATE_KEY_PEM` alias; dual-verify logs `provisional_hs256_verify=1` |
 | `JWT_PRIVATE_KEY_PEM` | Yes (auth RS256) | (none) | Auth-only RS256 signing key | Never load on the API or Console |
-| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 | (none) | API verifies Auth-issued RS256 session/step-up JWTs (single active `kid`, no previous-key grace) | Keep server-only |
-| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty | Inline PEM wins; a set-but-unreadable/empty file fails startup. Keep server-only |
-| `JWT_KEY_ID` | No | `v1` | Expected `kid` in Auth-issued RS256 JWTs (alias `IBEX_API_JWT_KEY_ID`) | Must match Auth's active `kid`; mismatch rejects the token; no keyset grace |
+| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 | (none) | API verifies Auth-issued RS256 session/step-up JWTs; local verifier accepts concatenated PEM keys for matching `kid`, but replace with the single new key and do not append old keys as grace | Keep server-only; outside development API delegates to Auth's single active key |
+| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty; replace the file contents with the single new public key | Inline PEM wins; a set-but-unreadable/empty file fails startup. Keep server-only; do not append old keys as grace |
+| `JWT_KEY_ID` | No | `v1` | Expected `kid` in Auth-issued RS256 JWTs (alias `IBEX_API_JWT_KEY_ID`) | Must match Auth's active `kid`; mismatch rejects the token; no supported previous-key grace |
 | `IBEX_ENV` / `IBEX_API_ENV` | Yes when operator sessions are enabled | `development` only when feature is off | Explicit API profile: `development`, `staging`, or `production` | Missing explicit profile is rejected at startup when operator sessions are enabled; HMAC sessions are development-only |
 | `IBEX_OPERATOR_FEATURE_ENABLED` | No | `false` | Enables provisional `/v1/operator/session` + SSE | Default off until 4.P.1 |
 | `IBEX_OPERATOR_ALLOW_RAW_READ` | No | `false` | API per-action kill switch | See global table |

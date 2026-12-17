@@ -17,6 +17,13 @@ no overlap window and no previous-value grace period. The old value is invalid
 immediately after the new value takes effect. A partial rollout rejects
 requests until every holder is on the same value.
 
+**Compromise rule.** If rotation is triggered by suspected compromise of a
+credential or signing key, never restore the previous value or key during
+rollback or recovery. Issue a fresh replacement and complete the coordinated
+update for every holder; restoring a leaked value can reactivate the exposure.
+The rollback steps in each section apply only to a planned rotation of an
+uncompromised old value.
+
 **Out of scope.** The policy-snapshot signing keyset is distinct
 (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM` / `_FILE`,
 `IBEX_AUTH_POLICY_SIGNING_KEY_ID`, `IBEX_AUTH_POLICY_EPOCH`,
@@ -39,16 +46,19 @@ lookup are deferred and out of scope.
    single-credential rotation. It rewrites the profile `.env` and regenerates
    all generated secrets and both RSA keypairs (JWT and policy-signing), while
    preserving only the values it explicitly protects (the credentials master
-   key and pgBackRest cipher passphrase). Rotate only the value you intend to
-   change.
+   key, the repository passphrase, and `IBEX_V1_BOOTSTRAP_DIR` / the private
+   bootstrap directory; `infra/scripts/gen-v1-secrets.sh`:330-353). It does not
+   rotate the TLS CA or leaves. Rotate only the value you intend to change.
 
 ## 1. Auth lifecycle and issue tokens
 
 `IBEX_AUTH_LIFECYCLE_TOKEN` authenticates `ValidateOperatorSession`,
 `RevokeOperatorSession`, and `ConsumeStepUp`; `IBEX_AUTH_ISSUE_TOKEN`
-authenticates `IssueOperatorSession` only. They are distinct credentials and
-Auth refuses startup when they are equal or missing outside development
-(`services/auth/internal/config/config.go`:95-104;
+authenticates `IssueOperatorSession` only. They are distinct credentials:
+outside development, Auth requires both tokens when operator sessions are
+enabled, which `requiresAuthServiceToken` defines as `TOTPEnabled ||
+JWTPrivateKeyPEM != ""`, and refuses startup when either is missing or when
+they are equal (`services/auth/internal/config/config.go`:93-104,212-217;
 `services/auth/internal/grpc/authz.go`:39-61). Holders: Auth
 (`services/auth/internal/config/env_config.go`:40-41) and API
 (`services/api/app/config.py`:59-69; callers in
@@ -64,8 +74,11 @@ Procedure:
    confirm an old value is rejected (`UNAUTHENTICATED` on the Auth gRPC path or
    the API's session error) and that neither value appears in logs.
 
-Rollback: restore the previous pair on both Auth and API and restart both
-together. A partial rollback leaves one side on a value the other rejects.
+Rollback: for a planned rotation of an uncompromised old value, restore the
+previous pair on both Auth and API and restart both together. A partial
+rollback leaves one side on a value the other rejects. If the rotation was
+triggered by suspected compromise, never restore the previous pair; issue a
+fresh pair and complete the coordinated update.
 
 ## 2. Context gRPC service token
 
@@ -77,7 +90,11 @@ from `IBEX_CONTEXT_MEMORY_API_TOKEN` (`services/context/app/grpc_auth.py`:11-85;
 `services/proxy/internal/config/config_validate.go`:328-334). Holders: proxy
 (`services/proxy/internal/config/env_config.go`:32) and context server
 (`services/context/app/config.py`:104). The hop is loopback-only plaintext
-(`127.0.0.1` or `::1`) with no TLS or bypass flag (ADR-0096).
+(`127.0.0.1` or `::1`); outside development the proxy requires the explicit
+`IBEX_CONTEXT_COLOCATED=true` opt-in (shared network namespace), which never
+relaxes the loopback-target rule or bypasses caller-token authentication, and
+there is no TLS or bypass flag (ADR-0096/ADR-0097 §4;
+`services/proxy/internal/config/config_validate.go`:335-360).
 
 Procedure:
 
@@ -91,9 +108,11 @@ Procedure:
    advances; check the proxy startup log does not report a caller-auth probe
    failure.
 
-Rollback: restore the previous token on both proxy and context and restart
-both together. Because the hop is plaintext, confirm it remains loopback-only
-before and after rotation.
+Rollback: for a planned rotation of an uncompromised old value, restore the
+previous token on both proxy and context and restart both together. If the
+rotation was triggered by suspected compromise, never restore the previous
+token; issue a fresh token and complete the coordinated update. Because the hop
+is plaintext, confirm it remains loopback-only before and after rotation.
 
 ## 3. Worker enqueue bearer and claim key
 
@@ -120,8 +139,11 @@ Procedure:
    stale claim is rejected with `claim_invalid`, and a wrong bearer is rejected
    with HTTP 401.
 
-Rollback: restore the previous bearer and claim key on both proxy and worker
-and restart both together; there is no old-key fallback.
+Rollback: for a planned rotation of an uncompromised old value, restore the
+previous bearer and claim key on both proxy and worker and restart both
+together; there is no old-key fallback. If the rotation was triggered by
+suspected compromise, never restore the previous values; issue a fresh bearer
+and claim key and complete the coordinated update.
 
 ## 4. Memory service token
 
@@ -155,10 +177,13 @@ Procedure:
    is never reactivated by bootstrap; if bootstrap reports that refusal, issue
    a new row/token as its error directs.
 
-Rollback: restore the previous value on the bootstrap input and consumers,
-re-run bootstrap to write the previous hash back, and restart context and
-worker together. If the row was revoked, rollback by restoring the old token is
-refused; issue a new token instead.
+Rollback: for a planned rotation of an uncompromised old value, restore the
+previous value on the bootstrap input and consumers, re-run bootstrap to write
+the previous hash back, and restart context and worker together. If the row was
+revoked, rollback by restoring the old token is refused; issue a fresh
+PAT-shaped value instead. If the rotation was triggered by suspected
+compromise, never restore the previous value; issue a fresh PAT-shaped value
+and complete the coordinated update.
 
 ## 5. Session JWT signing key
 
@@ -168,32 +193,47 @@ unreadable file fails startup) and emits `kid=v1` today
 (`services/auth/internal/config/env_config.go`:33-39;
 `services/auth/internal/config/pem_file_test.go`;
 `services/auth/internal/sessionjwt/jwt.go`:82-98,408-410). Auth has no
-session-JWT key-id environment override. The API verifies with
-`DASHBOARD_JWT_PUBLIC_KEYS_PEM` or `DASHBOARD_JWT_PUBLIC_KEYS_FILE` (inline wins;
-an unreadable or empty file fails startup) and requires the token header `kid`
-to equal `JWT_KEY_ID` (default `v1`, alias `IBEX_API_JWT_KEY_ID`)
-(`services/api/app/config.py`:163-177,366-376;
-`services/api/app/session_stub.py`:325-338). A concatenated public-key PEM may
-contain multiple keys, but only the configured `kid` is accepted and there is no
-previous-key grace window.
+session-JWT key-id environment override, and Auth's own token verification
+(`Issuer.verifyToken`/`verifyRefreshToken`) uses only its single active public
+key (`services/auth/internal/sessionjwt/jwt.go`:315-335).
+
+The API configures verification with `DASHBOARD_JWT_PUBLIC_KEYS_PEM` or
+`DASHBOARD_JWT_PUBLIC_KEYS_FILE` (inline wins; an unreadable or empty file
+fails startup) and requires the token header `kid` to equal `JWT_KEY_ID`
+(default `v1`, alias `IBEX_API_JWT_KEY_ID`)
+(`services/api/app/config.py`:163-177,366-376). The API-local RS256 verifier
+checks `kid == JWT_KEY_ID` and then tries each public key in a concatenated PEM
+until a signature verifies (`services/api/app/session_stub.py`:151-185,326-338;
+existing test `services/api/tests/unit/test_session_stub_rs256.py`:71-87). That
+multi-PEM acceptance is not a supported previous-key grace mechanism. Outside
+development, API session validation delegates to Auth
+(`services/api/app/operator_session_auth.py`:77-91), so Auth's single active key
+is authoritative. There is no supported previous-key grace window or keyset;
+operators must **replace** the API public PEM with the single new public key
+and must **not append old keys** as a grace mechanism.
 
 Procedure:
 
 1. Generate a new RSA keypair. Put the private key in Auth's configured
-   `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and the public key in the API's
-   configured `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE`.
-   Keep `JWT_KEY_ID` matching the `kid` Auth emits (`v1` today).
+   `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and **replace** the API's
+   configured `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE`
+   with the single new public key; do not append old public keys. Keep
+   `JWT_KEY_ID` matching the `kid` Auth emits (`v1` today).
 2. Restart Auth and API together. Existing access and refresh tokens signed
-   with the previous key fail verification; there is no grace window. Plan for
-   operator sessions to require re-authentication.
+   with the previous key fail verification at Auth outside development; there
+   is no supported grace window. Plan for operator sessions to require
+   re-authentication.
 3. Verify a new login issues tokens that refresh and authorize `/me`, and an
    old token is rejected. Confirm logs contain no key material.
 
-Rollback: restore the previous private/public keypair on Auth and API and
-restart both together. Tokens issued under the new key fail after rollback;
-tokens signed under the restored key can validate again if not expired or
-revoked. Never keep both keypairs active as a grace workaround; the shipped
-verifier does not support that contract.
+Rollback: for a planned rotation of an uncompromised old key, restore the
+previous private/public keypair on Auth and API together and restart both;
+replace the API PEM rather than appending old keys. Tokens issued under the new
+key fail after rollback; tokens signed under the restored key can validate
+again if not expired or revoked. If the rotation was triggered by suspected
+compromise, never restore the previous key; issue a fresh keypair and complete
+the coordinated update. Never append old keys as a grace workaround; there is
+no supported previous-key grace contract.
 
 ## Evidence to keep
 

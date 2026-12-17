@@ -624,7 +624,7 @@ Checklist:
 - cookie domain/path settings correct?
 - CSRF secret present in server config?
 - JWT issuer/audience match?
-- Auth and API configured with the same active signing key and `kid` (`JWT_KEY_ID`, default `v1`; no previous-key grace window)?
+- Auth and API configured with the same active signing key and `kid` (`JWT_KEY_ID`, default `v1`); replace the API public PEM with the single new public key (do not append old keys as grace; no supported previous-key grace window)?
 
 Debug:
 

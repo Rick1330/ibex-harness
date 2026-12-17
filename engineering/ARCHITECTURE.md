@@ -444,7 +444,7 @@ When upgrading embedding model (e.g., to larger, better model):
 3. **Session Token (JWT)**:
    - Short-lived (1 hour)
    - For dashboard and API sessions
-   - RS256 signed with a single active signing key; rotation is a coordinated Auth+API restart with no previous-key grace (see [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md))
+   - RS256 signed with a single active Auth signing key; the API-local verifier accepts concatenated PEM keys for matching `kid`, but replace the PEM with the single new key and do not append old keys as grace; rotation is a coordinated Auth+API restart with no supported previous-key grace (see [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md))
    - Includes claims: org_id, user_id, permissions
 
 4. **Service Token**:

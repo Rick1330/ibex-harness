@@ -281,10 +281,10 @@ session/directive (see `.github/workflows/integration-race.yml`).
   - signed token verifies with public key
   - expired token rejected
   - single-active-key rotation contract:
-    - current signing key issues and verifies tokens
+    - current signing key issues and verifies tokens; Auth verifies only its single active public key
     - token with mismatched `kid` is rejected
-    - a concatenated public-key PEM may contain multiple keys, but only the configured `kid` is accepted and there is no previous-key grace window
-    - rotation is a coordinated restart; tests do not expect acceptance of a previous key
+    - API-local verifier accepts a token verified by any key in a concatenated public-key PEM when `kid` matches `JWT_KEY_ID` (`services/api/tests/unit/test_session_stub_rs256.py::test_verify_rs256_ok_and_multi_key_rotation`); this is not a supported previous-key grace window, and operators replace the PEM with the single new key rather than appending old keys
+    - rotation is a coordinated restart; tests do not expect a supported previous-key grace window
 
 **Integration tests must cover:**
 

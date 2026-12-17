@@ -236,7 +236,7 @@ drop (if timeouts occur).
 - attack (token guessing, brute force)
 - mass client misconfiguration (wrong token deployed)
 - token revocation or expiration bug
-- JWT signing-key mismatch between Auth and API after a coordinated rotation (no keyset grace window)
+- JWT signing-key mismatch between Auth and API after a coordinated rotation (no supported previous-key grace window)
 - clock skew causing premature expiry validation
 
 ### Diagnosis
@@ -247,7 +247,8 @@ drop (if timeouts occur).
    - a single org (misconfigured deployment)
    - many IPs (attack)
 3. If JWT failures:
-   - check JWT `kid` is present and matches the API's configured `JWT_KEY_ID` (default `v1`; single active key, no keyset grace)
+   - check JWT `kid` is present and matches the API's configured `JWT_KEY_ID` (default `v1`; Auth has a single active signing key, no supported previous-key grace)
+   - confirm the API public PEM was replaced with the single new public key and old keys were not appended as grace
    - check issuer/audience mismatch errors
 4. Check NTP/clock:
    - if multiple services disagree on time, expiry checks fail
@@ -260,8 +261,9 @@ drop (if timeouts occur).
   - temporarily require MFA for more operations (if supported)
 - If signing-key mismatch after rotation:
   - follow [RUNBOOK-credential-rotation.md](./RUNBOOK-credential-rotation.md)
-  - restore the previous single active keypair on Auth and API together and restart both, or finish the coordinated restart with the new keypair
-  - there is no previous-key keyset or grace window; expect existing sessions to require re-authentication
+  - for a planned rotation of an uncompromised old key, restore the previous single active keypair on Auth and API together (replace the API PEM, do not append old keys) and restart both, or finish the coordinated restart with the new keypair
+  - if compromise is suspected, never restore the previous key; issue a fresh keypair and complete the coordinated update
+  - there is no supported previous-key keyset or grace window; expect existing sessions to require re-authentication
 - If client misconfig:
   - notify impacted org(s)
   - allow a grace window only if safe (generally avoid)
