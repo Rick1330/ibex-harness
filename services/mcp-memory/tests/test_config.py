@@ -327,6 +327,9 @@ def test_development_cannot_bind_wildcard_when_env_is_unset(
         "2001:db8::1",
         "mcp.internal",
         "mcp.svc.cluster.local",
+        "127.example.com",  # lookalike, not a loopback literal
+        "localhost.example.com",
+        "127.0.0.1.nip.io",
         "",  # empty expands to a wildcard bind in the shell CMD
     ],
 )
@@ -404,3 +407,39 @@ def test_startup_refuses_wildcard_without_env(monkeypatch: pytest.MonkeyPatch) -
     get_settings.cache_clear()
     with pytest.raises(ValueError, match="IBEX_MCP_HOST"):
         get_settings()
+
+
+@pytest.mark.parametrize("raw", ["dev", "prod", "stg", "productionn", "test", "qa"])
+def test_invalid_env_is_rejected_at_construction(raw: str) -> None:
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        Settings(env=raw)
+
+
+def test_invalid_env_cannot_bypass_the_bind_guard() -> None:
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        Settings(
+            env="prod",
+            host="0.0.0.0",
+            redis_url="redis://redis:6379/0",
+            auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+        )
+
+
+@pytest.mark.parametrize("name", ["IBEX_ENV", "IBEX_MCP_ENV"])
+def test_startup_rejects_invalid_env_alias(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    _unset_env(monkeypatch)
+    monkeypatch.setenv(name, "prod")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        get_settings()
+
+
+def test_env_normalization_still_applies_the_bind_guard_and_profiles() -> None:
+    with pytest.raises(ValueError, match="IBEX_MCP_HOST"):
+        Settings(env=" DEVELOPMENT ", host="0.0.0.0")
+    settings = Settings(
+        env=" Staging ",
+        redis_url="redis://redis:6379/0",
+        auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+    )
+    assert settings.env == "staging"

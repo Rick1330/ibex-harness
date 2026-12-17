@@ -17,6 +17,7 @@ TRANSPORT_HTTP = "streamable_http"
 TRANSPORT_STDIO = "stdio"
 _ALLOWED_TRANSPORTS = frozenset({TRANSPORT_HTTP, TRANSPORT_STDIO})
 _LOOPBACK_DNS = frozenset({"localhost"})
+_ALLOWED_ENVS = frozenset({"development", "staging", "production"})
 
 # An unset IBEX_ENV is a silent posture decision: `env` falls back to
 # development, which disables DNS-rebinding protection for the test hosts,
@@ -165,7 +166,12 @@ class Settings(BaseSettings):
     @field_validator("env")
     @classmethod
     def _check_env(cls, value: str) -> str:
-        return value.strip().lower() or "development"
+        normalized = value.strip().lower() or "development"
+        if normalized not in _ALLOWED_ENVS:
+            raise ValueError(
+                "IBEX_ENV (or IBEX_MCP_ENV) must be development, staging, or production"
+            )
+        return normalized
 
     @field_validator("rate_limit_org_overrides")
     @classmethod
