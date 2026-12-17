@@ -12,10 +12,19 @@ supported v1 profile:
   `JWT_KEY_ID` on the API)
 
 **Model and hard rule.** Every credential has **exactly one active value**.
-Rotation is a coordinated restart that updates every holder together; there is
-no overlap window and no previous-value grace period. The old value is invalid
-immediately after the new value takes effect. A partial rollout rejects
-requests until every holder is on the same value.
+Rotation is a coordinated **recreation** of every holder container with the
+updated configuration together; there is no overlap window and no previous-value
+grace period. The old value is invalid immediately after the new value takes
+effect. A partial rollout rejects requests until every holder is on the same
+value.
+
+**Applying updated environment values.** Changing an env file does not update a
+running container. In the supported v1 profile, run `make v1-up`
+(`Makefile:187-247`): its Compose `up -d` recreates containers whose
+configuration changed. Plain `docker compose restart` does **not** apply env
+changes and leaves the old credential active; do not use it for credential
+rotation. Other deployments must recreate the affected containers through their
+deployment tooling with the updated configuration.
 
 **Compromise rule.** If rotation is triggered by suspected compromise of a
 credential or signing key, never restore the previous value or key during
@@ -38,7 +47,9 @@ lookup are deferred and out of scope.
    consumers, so check the rendered environment and secret mounts too.
 2. Pick a maintenance window or accept a short coordinated failure window.
    Rotation does not require a full cluster restart, but it does require
-   restarting every holder of the affected credential.
+   recreating every holder container of the affected credential with the
+   updated configuration. In the supported v1 profile this is `make v1-up`;
+   plain `docker compose restart` does not apply env changes.
 3. Update secrets through the deployment secret store or a mode-`0600` env file;
    never put secret values in shell arguments, logs, tickets, or terminal
    history, and never print `.env` or PEM files.
@@ -69,16 +80,22 @@ Procedure:
 
 1. Generate two new distinct values, one for each credential.
 2. Update both values in Auth and API configuration together.
-3. Restart Auth and API together.
+3. Recreate the Auth and API containers together with the updated configuration.
+   In the supported v1 profile, run `make v1-up` after changing the profile
+   `.env`; plain `docker compose restart` does not apply env changes. Other
+   deployments must recreate the affected containers through their deployment
+   tooling.
 4. Verify operator session login, refresh, `/me`, logout, and step-up flows;
    confirm an old value is rejected (`UNAUTHENTICATED` on the Auth gRPC path or
    the API's session error) and that neither value appears in logs.
 
 Rollback: for a planned rotation of an uncompromised old value, restore the
-previous pair on both Auth and API and restart both together. A partial
-rollback leaves one side on a value the other rejects. If the rotation was
-triggered by suspected compromise, never restore the previous pair; issue a
-fresh pair and complete the coordinated update.
+previous pair on both Auth and API, then recreate both containers together with
+the updated configuration (`make v1-up` in the supported v1 profile; plain
+Compose restart does not apply env changes). A partial rollback leaves one side
+on a value the other rejects. If the rotation was triggered by suspected
+compromise, never restore the previous pair; issue a fresh pair and complete the
+coordinated update.
 
 ## 2. Context gRPC service token
 
@@ -101,18 +118,24 @@ Procedure:
 1. Generate a new value matching the allowed shape, distinct from the memory
    token.
 2. Update `IBEX_CONTEXT_GRPC_SERVICE_TOKEN` on both proxy and context.
-3. Restart proxy and context together. A mismatch is `UNAUTHENTICATED`; the
-   proxy degrades to directive-only and its startup probe can fail, so do not
-   leave one side on the old value.
+3. Recreate the proxy and context containers together with the updated
+   configuration. In the supported v1 profile, run `make v1-up` after changing
+   the profile `.env`; plain `docker compose restart` does not apply env
+   changes. Other deployments must recreate the affected containers through
+   their deployment tooling. A mismatch is `UNAUTHENTICATED`; the proxy degrades
+   to directive-only and its startup probe can fail, so do not leave one side
+   on the old value.
 4. Verify a chat request with context enabled succeeds and context assembly
    advances; check the proxy startup log does not report a caller-auth probe
    failure.
 
 Rollback: for a planned rotation of an uncompromised old value, restore the
-previous token on both proxy and context and restart both together. If the
-rotation was triggered by suspected compromise, never restore the previous
-token; issue a fresh token and complete the coordinated update. Because the hop
-is plaintext, confirm it remains loopback-only before and after rotation.
+previous token on both proxy and context, then recreate both containers together
+with the updated configuration (`make v1-up` in the supported v1 profile; plain
+Compose restart does not apply env changes). If the rotation was triggered by
+suspected compromise, never restore the previous token; issue a fresh token and
+complete the coordinated update. Because the hop is plaintext, confirm it
+remains loopback-only before and after rotation.
 
 ## 3. Worker enqueue bearer and claim key
 
@@ -132,18 +155,24 @@ Procedure:
 
 1. Generate a new bearer and a new claim key, ensuring the two values differ.
 2. Update both values on proxy and worker together.
-3. Restart proxy and worker together. Claims already in flight were signed
-   with the old key and can be rejected until the producer switches; the claim
-   TTL is 60 seconds, and there is no overlap acceptance.
+3. Recreate the proxy and worker containers together with the updated
+   configuration. In the supported v1 profile, run `make v1-up` after changing
+   the profile `.env`; plain `docker compose restart` does not apply env
+   changes. Other deployments must recreate the affected containers through
+   their deployment tooling. Claims already in flight were signed with the old
+   key and can be rejected until the producer switches; the claim TTL is 60
+   seconds, and there is no overlap acceptance.
 4. Verify proxy and worker readiness, then verify a new enqueue succeeds. A
    stale claim is rejected with `claim_invalid`, and a wrong bearer is rejected
    with HTTP 401.
 
 Rollback: for a planned rotation of an uncompromised old value, restore the
-previous bearer and claim key on both proxy and worker and restart both
-together; there is no old-key fallback. If the rotation was triggered by
-suspected compromise, never restore the previous values; issue a fresh bearer
-and claim key and complete the coordinated update.
+previous bearer and claim key on both proxy and worker, then recreate both
+containers together with the updated configuration (`make v1-up` in the
+supported v1 profile; plain Compose restart does not apply env changes); there
+is no old-key fallback. If the rotation was triggered by suspected compromise,
+never restore the previous values; issue a fresh bearer and claim key and
+complete the coordinated update.
 
 ## 4. Memory service token
 
@@ -170,20 +199,33 @@ Procedure:
    profile before changing the value, then run `make v1-up`: the bootstrap
    one-shot reconciles the hashed row and recreates context and worker with the
    new value. For other deployments, re-run the bootstrap one-shot with the new
-   value and restart context and worker together.
+   value and recreate the context and worker containers together with the
+   updated configuration through deployment tooling; plain `docker compose
+   restart` does not apply env changes.
 3. Verify the bootstrap summary reports the memory token row updated (it never
    prints the value), and verify memory read/write through context and worker
    succeeds. The previous token must fail with HTTP 401. A revoked managed row
-   is never reactivated by bootstrap; if bootstrap reports that refusal, issue
-   a new row/token as its error directs.
+   is never reactivated by bootstrap, and a fresh PAT-shaped value alone does
+   not clear the `revoked_refused` outcome: `bootstrap_upsert_service_token`
+   selects the organization's existing managed `service_token` /
+   `memory-service` row and returns `revoked_refused` before any update or
+   insert (`infra/migrations/postgres/000069_bootstrap_definers.up.sql`:545-574;
+   `services/auth/internal/bootstrap/bootstrap.go`:640-690). An authorized
+   operator/database recovery process must resolve the revoked managed row
+   before bootstrap is retried; this runbook does not define that recovery
+   procedure. After that process, retry bootstrap with the fresh PAT-shaped
+   value.
 
 Rollback: for a planned rotation of an uncompromised old value, restore the
 previous value on the bootstrap input and consumers, re-run bootstrap to write
-the previous hash back, and restart context and worker together. If the row was
-revoked, rollback by restoring the old token is refused; issue a fresh
-PAT-shaped value instead. If the rotation was triggered by suspected
-compromise, never restore the previous value; issue a fresh PAT-shaped value
-and complete the coordinated update.
+the previous hash back, and recreate the context and worker containers together
+with the updated configuration (`make v1-up` in the supported v1 profile; plain
+Compose restart does not apply env changes). If the row was revoked, rollback
+by restoring the previous value is refused, and a fresh PAT-shaped value alone
+does not recover it: resolve the revoked managed row through the authorized
+recovery process before retrying bootstrap with a fresh PAT-shaped value. If
+the rotation was triggered by suspected compromise, never restore the previous
+value; issue a fresh PAT-shaped value and complete the coordinated update.
 
 ## 5. Session JWT signing key
 
@@ -214,32 +256,40 @@ and must **not append old keys** as a grace mechanism.
 
 Procedure:
 
-1. Generate a new RSA keypair. Put the private key in Auth's configured
+1. Generate a new RSA keypair of **at least 2048 bits** for JWT signing
+   (RS256 minimum; `engineering/adr/0010-cryptography-policy.md`:90). Put the
+   private key in Auth's configured
    `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and **replace** the API's
    configured `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE`
    with the single new public key; do not append old public keys. Keep
    `JWT_KEY_ID` matching the `kid` Auth emits (`v1` today).
-2. Restart Auth and API together. Existing access and refresh tokens signed
-   with the previous key fail verification at Auth outside development; there
-   is no supported grace window. Plan for operator sessions to require
-   re-authentication.
+2. Recreate the Auth and API containers together with the updated
+   configuration. In the supported v1 profile, run `make v1-up` after updating
+   the profile `.env` or mounted key files; plain `docker compose restart` does
+   not apply env changes. Other deployments must recreate the affected
+   containers through their deployment tooling. Existing access and refresh
+   tokens signed with the previous key fail verification at Auth outside
+   development; there is no supported grace window. Plan for operator sessions
+   to require re-authentication.
 3. Verify a new login issues tokens that refresh and authorize `/me`, and an
    old token is rejected. Confirm logs contain no key material.
 
 Rollback: for a planned rotation of an uncompromised old key, restore the
-previous private/public keypair on Auth and API together and restart both;
-replace the API PEM rather than appending old keys. Tokens issued under the new
-key fail after rollback; tokens signed under the restored key can validate
-again if not expired or revoked. If the rotation was triggered by suspected
-compromise, never restore the previous key; issue a fresh keypair and complete
-the coordinated update. Never append old keys as a grace workaround; there is
-no supported previous-key grace contract.
+previous private/public keypair on Auth and API, then recreate both containers
+together with the updated configuration (`make v1-up` in the supported v1
+profile; plain Compose restart does not apply env changes); replace the API PEM
+rather than appending old keys. Tokens issued under the new key fail after
+rollback; tokens signed under the restored key can validate again if not
+expired or revoked. If the rotation was triggered by suspected compromise,
+never restore the previous key; issue a fresh keypair and complete the
+coordinated update. Never append old keys as a grace workaround; there is no
+supported previous-key grace contract.
 
 ## Evidence to keep
 
 - Which credential was rotated, the holders updated, and the coordinated
-  restart window (never the secret values).
+  recreation window (never the secret values).
 - Verification results: successful flow and rejection of the previous value.
-- Any rejected requests during the restart window and their duration.
+- Any rejected requests during the recreation window and their duration.
 - For the JWT signing key, confirmation that affected operator sessions were
   asked to re-authenticate.
