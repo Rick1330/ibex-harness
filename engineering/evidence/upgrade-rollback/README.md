@@ -14,7 +14,7 @@ and restored database snapshot on one host. No producer code changed and no new 
 | File | Purpose |
 |---|---|
 | `rehearsal-report.json` | Authoritative machine report (`status: recorded-rehearsal`) assembled from the captured run state; image IDs are stored as `{service, image_id}` entries |
-| `rehearsal-transcript.txt` | Captured run log with ANSI control sequences stripped; three bootstrap banner separator lines are prefixed with one space so the conflict-marker guard does not match them; outcomes/values unchanged |
+| `rehearsal-transcript.txt` | Captured run log with ANSI control sequences stripped, trailing whitespace trimmed on each line, and three bootstrap banner separator lines prefixed with one space so the conflict-marker guard does not match them; outcomes/values unchanged |
 | `README.md` | Scope, sources, environment, reproducible commands, measured results and limits |
 
 ## Source state
@@ -87,7 +87,8 @@ EOF
 
 ## Reproducible isolated command sequence
 The run used a temporary read-only orchestrator (`/tmp/opencode/c5b-live.sh`, not copied into the
-repository). Substitute a fresh suffix/port and never touch operator profile files or volumes.
+repository). `WT10` and `WTN` are the clean `v0.1.10` and `99beb69a` checkouts from the image-build
+section. Substitute a fresh suffix/port and never touch operator profile files or volumes.
 
 ```bash
 export DOCKER_HOST="unix:///run/user/1000/podman/podman.sock" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" TMPDIR=/tmp/opencode; umask 077
@@ -102,10 +103,18 @@ IBEX_V1_ENV_FILE="$DIR/.env" IBEX_V1_SECRETS_DIR="$DIR/secrets" IBEX_V1_CERTS_DI
 python3 - "$DIR/.env" "$PORT" <<'PY'   # rewrite isolated edge port/origin (run chose 37719)
 import sys
 from pathlib import Path
-p=Path(sys.argv[1]); port=sys.argv[2]; want={"IBEX_EDGE_PORT":port,"IBEX_ALLOWED_ORIGINS":f"https://localhost:{port}"}
-out=[f"{k}={want[k]}" if "=" in l and not l.lstrip().startswith("#") and l.split("=",1)[0].strip() in want else l for l in p.read_text().splitlines()]
-present={l.split("=",1)[0].strip() for l in out if "=" in l}; out += [f"{k}={v}" for k,v in want.items() if k not in present]
-p.write_text("\n".join(out)+"\n")
+p = Path(sys.argv[1]); port = sys.argv[2]; want = {"IBEX_EDGE_PORT": port, "IBEX_ALLOWED_ORIGINS": f"https://localhost:{port}"}
+out = []; seen = set()
+for line in p.read_text().splitlines():
+    if "=" in line and not line.lstrip().startswith("#"):
+        k = line.split("=", 1)[0].strip()
+        if k in want:
+            out.append(f"{k}={want[k]}"); seen.add(k); continue
+    out.append(line)
+for k, v in want.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+p.write_text("\n".join(out) + "\n")
 PY
 chmod 711 "$DIR"; chmod 755 "$DIR/pgbackrest"; chmod 644 "$DIR/pgbackrest/pgbackrest.conf"
 ```
@@ -113,25 +122,45 @@ chmod 711 "$DIR"; chmod 755 "$DIR/pgbackrest"; chmod 644 "$DIR/pgbackrest/pgback
 Each phase uses an overlay over the `prev` (`v0.1.10` compose/Caddyfile) or `next` (head
 compose/Caddyfile + extra `redis.conf` secret) base. `v0.1.10` compose declares no `redis.conf`
 secret and its Redis uses `--requirepass ${REDIS_PASSWORD}` from the environment, while head
-compose declares secret `redis.conf` and mounts it in Redis; the rehearsal's temp script therefore
-wrote `redis.conf` at `$DIR/secrets/redis.conf` only for the `next` overlay. The overlay sets the
-shared Postgres image/mount and republishes secret file paths under `$DIR`, pins the private
-network name, and swaps image tags:
+compose declares secret `redis.conf` and mounts it in Redis. The generator below writes both
+overlay files before the first Compose call: it sets each service image for the phase, mounts the
+shared Postgres pgBackRest config and bootstrap directory, mounts the phase-specific Caddyfile,
+republishes the secret file paths under `$DIR`, pins the private network name, and adds
+`redis.conf` only for `next` (the file is created by `gen-v1-secrets.sh`):
 
-```yaml
-services:
-  postgres: { image: ibex-c5b-postgres:base, volumes: ["/tmp/opencode/c5b-live-ev3/pgbackrest:/etc/pgbackrest:ro"] }
-  migrate: { image: <prev-migrate-tag | next-migrate-tag> }
-  provision: { image: <same-as-migrate> }
-  bootstrap: { image: <prev-auth | next-auth>, volumes: ["/tmp/opencode/c5b-live-ev3/bootstrap:/run/ibex:Z"] }
-  auth: { image: <prev-auth | next-auth> }
-  proxy: { image: <prev-proxy | next-proxy> }
-  api: { image: <prev-api | next-api> }
-  console: { image: <prev-console | next-console> }
-  edge: { volumes: ["/tmp/opencode/c5b-live-ev3/caddy-prev/Caddyfile:/etc/caddy/Caddyfile:ro"] }
-secrets: # auth.crt/key, ca.crt, edge.crt/key, jwt_private/public.pem, policy_private.pem, policy_public_keys.json (next: +redis.conf); absolute paths under $DIR/secrets/
-  ca.crt: { file: "/tmp/opencode/c5b-live-ev3/secrets/ca.crt" }
-networks: { internal: { name: "ibex-c5b-ev3-internal" } }
+```bash
+write_overlay() {
+  local phase="$1" ovl="$2" auth_tag="$3" proxy_tag="$4" api_tag="$5" console_tag="$6" migrate_tag="$7" caddyfile="$8"
+  local prev=0
+  [[ "$phase" == prev ]] && prev=1
+  {
+    printf 'services:\n'
+    printf '  postgres:\n    image: ibex-c5b-postgres:base\n    volumes:\n      - "%s:/etc/pgbackrest:ro"\n' "$DIR/pgbackrest"
+    printf '  migrate:\n    image: %s\n' "$migrate_tag"
+    printf '  provision:\n    image: %s\n' "$migrate_tag"
+    printf '  bootstrap:\n    image: %s\n    volumes:\n      - "%s:/run/ibex:Z"\n' "$auth_tag" "$DIR/bootstrap"
+    printf '  auth:\n    image: %s\n' "$auth_tag"
+    printf '  proxy:\n    image: %s\n' "$proxy_tag"
+    printf '  api:\n    image: %s\n' "$api_tag"
+    printf '  console:\n    image: %s\n' "$console_tag"
+    printf '  edge:\n    volumes:\n      - "%s:/etc/caddy/Caddyfile:ro"\n' "$caddyfile"
+    printf 'secrets:\n'
+    for key in auth.crt auth.key ca.crt edge.crt edge.key jwt_private.pem jwt_public.pem policy_private.pem policy_public_keys.json; do
+      printf '  %s:\n    file: "%s/secrets/%s"\n' "$key" "$DIR" "$key"
+    done
+    if [[ "$prev" == 0 ]]; then
+      printf '  redis.conf:\n    file: "%s/secrets/redis.conf"\n' "$DIR"
+    fi
+    printf 'networks:\n  internal:\n    name: "%s"\n' "$NETWORK"
+  } >"$ovl"
+  chmod 600 "$ovl"
+}
+write_overlay prev "$DIR/overlay-prev.yml" \
+  ibex-c5b-prev-auth:v010 ibex-c5b-prev-proxy:v010 ibex-c5b-prev-api:v010 ibex-c5b-prev-console:v010 ibex-c5b-prev-migrate:v010 \
+  "$DIR/caddy-prev/Caddyfile"
+write_overlay next "$DIR/overlay-next.yml" \
+  ibex-c5b-next-auth:head ibex-c5b-next-proxy:head ibex-c5b-next-api:head ibex-c5b-next-console:head ibex-c5b-next-migrate:head \
+  "$DIR/caddy-next/Caddyfile"
 ```
 
 Compose was always invoked with every key from the generated env file unset in the caller's
