@@ -12,5 +12,6 @@ Step-by-step procedures for P1/P2 alerts and production incidents.
 | [RUNBOOKS.md §6](RUNBOOKS.md#6-runbook-clickhouse-down--analytics-missing-p2) | P2 | ClickHouse down / analytics missing |
 | [RUNBOOKS.md §7](RUNBOOKS.md#7-runbook-worker-backlog-p2) | P2 | Worker backlog |
 | [RUNBOOKS.md §8](RUNBOOKS.md#8-runbook-suspected-tenant-isolation-violation-p1) | P1 | Suspected tenant isolation violation |
+| [RUNBOOK-credential-rotation.md](RUNBOOK-credential-rotation.md) | P1/P2 | Credential rotation (service tokens, JWT signing key) |
 
 **Related:** [../MONITORING.md](../MONITORING.md) (alerts and SLOs), [../TROUBLESHOOTING.md](../TROUBLESHOOTING.md) (general triage).

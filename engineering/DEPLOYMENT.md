@@ -121,7 +121,8 @@ blank, or equal to the bearer; the worker's enqueue server does not start and `G
 An install created before this key existed must rerun
 `make v1-secrets` before `make v1-up`; the old token is no longer accepted as the claim key. Rotation has no grace
 period and only one claim key is active: edit `IBEX_WORKER_ENQUEUE_CLAIM_KEY` in `.env`, then run `make v1-up`, which
-restarts both `proxy` and `worker` together. Claims signed with the previous key are rejected with `403 claim_invalid`;
+recreates both `proxy` and `worker` containers with the updated environment together (plain `docker compose restart`
+does not apply env changes). Claims signed with the previous key are rejected with `403 claim_invalid`;
 an enqueue rejected during or after the switch fails open at the proxy with the session buffer retained. Never paste
 the key value into an issue, a pull request, or a chat.
 
@@ -309,10 +310,11 @@ Hub and Quay, so no upstream image can be pulled, let alone pinned. Two one-shot
 chowns the data volume to the image's uid 65532 before the server starts, and `objectstore-init` creates the bucket with
 `mc mb --ignore-existing` and verifies it. MinIO allocates object storage on write and does not preallocate a repository
 file per volume, so the data volume holds only what the backups contain. The stanza config is vendor-neutral: pointing
-`repo1-s3-endpoint` at any other S3-compatible deployment changes nothing else in the profile. This store is the backup
-repository, not the S3 projection excluded by ADR-0097 §10 — the owner should confirm that reading against the ADR.
-`ibex-sessions` is not created because no service in this profile sets the worker's `S3_*` variables, so the worker never
-writes to object storage.
+`repo1-s3-endpoint` at any other S3-compatible deployment changes nothing else in the profile. This store is the
+pgBackRest backup repository, distinct from the optional MinIO/S3 projection ADR-0097 §10 leaves optional/default off
+(`engineering/adr/0097-v1-supported-profile.md`:215). `ibex-pgbackrest` is the only created bucket
+(`infra/compose/v1-single-node/compose.yml`:209-225). `ibex-sessions` is not created because no service in this profile
+sets worker `S3_*` variables, so the worker never writes to object storage (`compose.yml`:206-208).
 
 **Config and credentials are separate.** `make v1-secrets` writes `infra/backup/pgbackrest/pgbackrest.conf` (mode `0644`,
 no secrets) and adds `IBEX_OBJECTSTORE_ACCESS_KEY`, `IBEX_OBJECTSTORE_SECRET_KEY` and `PGBACKREST_REPO1_CIPHER_PASS` to
@@ -1146,9 +1148,11 @@ Deployments are paused if:
 
 ### 10.3 Rotation requirements
 
-- service-to-service tokens rotate every 24h with overlap
-- JWT signing key rotation requires keysets for verification (current + previous)
-- rotation must not require full cluster restart if avoidable
+The supported v1 model is **one active credential value at a time** with no overlap window. Rotation is a coordinated recreation of every holder container with the updated configuration; the old value is invalid immediately. In the v1-single-node profile, run `make v1-up` after changing the env file so Compose recreates changed containers; plain `docker compose restart` does not apply env changes. Other deployments must recreate affected containers through their deployment tooling. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
+
+- Service-to-service tokens (`IBEX_AUTH_LIFECYCLE_TOKEN`, `IBEX_AUTH_ISSUE_TOKEN`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_WORKER_ENQUEUE_API_TOKEN` / `IBEX_WORKER_ENQUEUE_CLAIM_KEY`, `IBEX_MEMORY_API_TOKEN`) are single active values; update all consumers and recreate their containers together with the updated configuration, and plan for rejected requests while the recreation is incomplete.
+- JWT signing keys: Auth has one active signing key and emits `kid=v1` today; Auth verifies only its single active public key. The API-local RS256 verifier checks `kid == JWT_KEY_ID` and accepts any matching key in a concatenated PEM, so **replace** the API public PEM with the single new public key and do **not append old keys** as a grace mechanism. There is no supported previous-key grace window or keyset; a coordinated Auth+API container recreation with the updated configuration is required, old tokens fail at Auth outside development, and existing sessions/refresh tokens require re-authentication. The supported v1-single-node profile configures JWT keys only as mounted file secrets (`infra/compose/v1-single-node/secrets/jwt_private.pem` and `jwt_public.pem`); its `.env` sets no inline JWT PEM variables. Mounted JWT key files need explicit recreation: `make v1-up` alone does not recreate on file-content changes; stop with `make v1-down` (volumes preserved), replace both files, then run `make v1-up` to create fresh containers. Other deployments whose container environment sets inline `JWT_PRIVATE_KEY_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_PEM` must update env/deployment config and recreate Auth and API through their own tooling; other deployments using file mounts must explicitly force-recreate after replacing files.
+- Automatic 24h rotation, overlapping rotation, and zero-downtime keyset grace are **not implemented**; treat them as future work, not current deployment behavior.
 
 ---
 
