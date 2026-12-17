@@ -100,52 +100,30 @@ func splitEndpointHostPort(ep string) (string, string, error) {
 }
 
 func validateEndpointHostPort(host, port string) (string, string, error) {
-	host, err := validateEndpointHost(host)
-	if err != nil {
-		return "", "", err
-	}
-	port, err = validateEndpointPort(port)
-	if err != nil {
-		return "", "", err
-	}
-	return host, port, nil
-}
-
-func validateEndpointHost(host string) (string, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
-		return "", errors.New("missing host")
+		return "", "", errors.New("missing host")
 	}
 	if strings.ContainsAny(host, "/\\@ \t\r\n") {
-		return "", errors.New("invalid host")
+		return "", "", errors.New("invalid host")
 	}
-	return host, nil
-}
-
-func validateEndpointPort(port string) (string, error) {
 	if port == "" {
-		return "", errors.New("missing port")
+		return "", "", errors.New("missing port")
 	}
-	if !isASCIIDigits(port) {
-		return "", errors.New("invalid port")
+	if strings.Trim(port, "0123456789") != "" {
+		return "", "", errors.New("invalid port")
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil {
-		return "", errors.New("port must be 1-65535")
+		return "", "", errors.New("port must be 1-65535")
 	}
-	if n < 1 || n > 65535 {
-		return "", errors.New("port must be 1-65535")
+	if n < 1 {
+		return "", "", errors.New("port must be 1-65535")
 	}
-	return strconv.Itoa(n), nil
-}
-
-func isASCIIDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
+	if n > 65535 {
+		return "", "", errors.New("port must be 1-65535")
 	}
-	return true
+	return host, strconv.Itoa(n), nil
 }
 
 func resolveServiceName(fallback string) (string, error) {
