@@ -9,6 +9,15 @@ enforcement pipeline in [`packages/mcp_gateway`](../../packages/mcp_gateway). Se
 until `IBEX_MCP_OPERATOR_ENABLED=true`. Transport is Streamable HTTP only; stdio
 is not implemented by this service.
 
+`IBEX_ENV` defaults to `development` for loopback local runs. Development is
+refused when `IBEX_MCP_OPERATOR_HOST` is not loopback, even while default-off,
+because probes and metrics still bind that host. A container must set
+`IBEX_ENV=staging` or `production` (and, when enabled,
+`IBEX_MCP_OPERATOR_DATABASE_URL`, `IBEX_MCP_OPERATOR_REDIS_URL`, and a mounted
+`IBEX_AUTH_GRPC_CA_FILE`). The image defaults `IBEX_MCP_OPERATOR_HOST=0.0.0.0`,
+and its CMD requires that variable to be set so an unset value cannot expand to
+a wildcard bind. For local development bind `127.0.0.1`, `::1`, or `localhost`.
+
 ## Tools
 
 | Tool | Scope | Permission bit | Returns |

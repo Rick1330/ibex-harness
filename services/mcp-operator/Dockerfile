@@ -3,12 +3,16 @@
 # Build:
 #   podman build -t ibex-mcp-operator:local -f services/mcp-operator/Dockerfile .
 #
-# Run (gateway is inert unless explicitly enabled):
+# Run (gateway is inert unless explicitly enabled; the image binds 0.0.0.0 so
+# it requires a protected profile — development requires a loopback bind):
 #   podman run --rm -p 8091:8091 \
-#     -e IBEX_ENV=development \
+#     -e IBEX_ENV=staging \
 #     -e IBEX_MCP_OPERATOR_ENABLED=true \
 #     -e IBEX_MCP_OPERATOR_DATABASE_URL=postgresql+asyncpg://ibex_app:...@postgres:5432/ibex \
+#     -e IBEX_MCP_OPERATOR_REDIS_URL=redis://redis:6379/0 \
 #     -e IBEX_AUTH_GRPC_ADDR=auth:9091 \
+#     -e IBEX_AUTH_GRPC_CA_FILE=/etc/ibex/auth-grpc-ca.pem \
+#     -v /etc/ibex/auth-grpc-ca.pem:/etc/ibex/auth-grpc-ca.pem:ro \
 #     -e IBEX_MCP_OPERATOR_RESOURCE_URL=http://127.0.0.1:8091/mcp \
 #     ibex-mcp-operator:local
 
@@ -107,4 +111,4 @@ EXPOSE 8091
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health')"]
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host \"${IBEX_MCP_OPERATOR_HOST}\" --port \"${IBEX_MCP_OPERATOR_PORT}\""]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host \"${IBEX_MCP_OPERATOR_HOST:?IBEX_MCP_OPERATOR_HOST must be set}\" --port \"${IBEX_MCP_OPERATOR_PORT}\""]
