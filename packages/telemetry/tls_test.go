@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -215,6 +216,9 @@ func assertCertificateConfigError(t *testing.T, cfg telemetry.Config, err error)
 	if err == nil {
 		t.Fatalf("ConfigFromEnv succeeded, want error (cfg=%+v)", cfg)
 	}
+	if cfg != (telemetry.Config{}) {
+		t.Fatalf("ConfigFromEnv returned non-zero config on error: %+v", cfg)
+	}
 }
 
 func TestConfigFromEnv_certificateInputsFailClosed(t *testing.T) {
@@ -293,6 +297,15 @@ func TestConfigFromEnv_clientCertInputsFailClosed(t *testing.T) {
 		{"malformed client cert file", httpsEndpoint, clientCertEnv(malformedFile, pki.clientKeyFile), true},
 		{"malformed client key file", httpsEndpoint, clientCertEnv(pki.clientCertFile, malformedFile), true},
 		{"mismatched client key", httpsEndpoint, clientCertEnv(pki.clientCertFile, pki.otherKeyFile), true},
+		{"empty endpoint client cert without key", "", clientCertEnv(pki.clientCertFile, ""), true},
+		{"empty endpoint client key without cert", "", clientCertEnv("", pki.clientKeyFile), true},
+		{"empty endpoint missing client cert file", "", clientCertEnv(missing, pki.clientKeyFile), true},
+		{"empty endpoint missing client key file", "", clientCertEnv(pki.clientCertFile, missing), true},
+		{"empty endpoint malformed client cert file", "", clientCertEnv(malformedFile, pki.clientKeyFile), true},
+		{"empty endpoint malformed client key file", "", clientCertEnv(pki.clientCertFile, malformedFile), true},
+		{"empty endpoint mismatched client key", "", clientCertEnv(pki.clientCertFile, pki.otherKeyFile), true},
+		{"http endpoint client key without cert", httpEndpoint, clientCertEnv("", pki.clientKeyFile), true},
+		{"http endpoint mismatched client key", httpEndpoint, clientCertEnv(pki.clientCertFile, pki.otherKeyFile), true},
 	})
 }
 
@@ -388,4 +401,79 @@ func TestConfigFromEnv_tracesCertificateOverrides(t *testing.T) {
 			},
 		},
 	})
+}
+
+type initRevalidationCase struct {
+	name    string
+	envKind string
+	file    string
+	corrupt bool
+}
+
+func TestInit_revalidatesCertificateFilesAfterConfigFromEnv(t *testing.T) {
+	cases := []initRevalidationCase{
+		{name: "deleted CA file", envKind: "ca", file: "ca"},
+		{name: "corrupted CA file", envKind: "ca", file: "ca", corrupt: true},
+		{name: "deleted client cert file", envKind: "client", file: "clientCert"},
+		{name: "corrupted client cert file", envKind: "client", file: "clientCert", corrupt: true},
+		{name: "deleted client key file", envKind: "client", file: "clientKey"},
+		{name: "corrupted client key file", envKind: "client", file: "clientKey", corrupt: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runInitRevalidationCase(t, tc)
+		})
+	}
+}
+
+func runInitRevalidationCase(t *testing.T, tc initRevalidationCase) {
+	t.Helper()
+	pki := newTestPKI(t)
+	target := selectRevalidationFile(pki, tc.file)
+	setRevalidationEnv(t, pki, tc.envKind)
+	cfg, err := telemetry.ConfigFromEnv("proxy", "development")
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	mutateCertificateFile(t, target, tc.corrupt)
+	if _, err := telemetry.Init(context.Background(), cfg); err == nil {
+		t.Fatal("Init succeeded after certificate file mutation, want error")
+	}
+}
+
+func setRevalidationEnv(t *testing.T, pki testPKI, envKind string) {
+	t.Helper()
+	clearOTLPEnv(t)
+	t.Setenv("OTEL_SERVICE_NAME", "proxy")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example:4317")
+	if envKind == "ca" {
+		t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", pki.caFile)
+		return
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", pki.clientCertFile)
+	t.Setenv("OTEL_EXPORTER_OTLP_CLIENT_KEY", pki.clientKeyFile)
+}
+
+func selectRevalidationFile(pki testPKI, fileKind string) string {
+	switch fileKind {
+	case "ca":
+		return pki.caFile
+	case "clientCert":
+		return pki.clientCertFile
+	default:
+		return pki.clientKeyFile
+	}
+}
+
+func mutateCertificateFile(t *testing.T, path string, corrupt bool) {
+	t.Helper()
+	if corrupt {
+		if err := os.WriteFile(path, []byte("corrupted certificate"), 0o600); err != nil {
+			t.Fatalf("corrupt certificate file: %v", err)
+		}
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove certificate file: %v", err)
+	}
 }
