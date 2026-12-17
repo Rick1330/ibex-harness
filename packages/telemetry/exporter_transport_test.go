@@ -35,20 +35,28 @@ func (c *testCollector) count() int64 {
 
 func startTestCollector(t *testing.T, serverCert *tls.Certificate, clientCAs *x509.CertPool) (*testCollector, string) {
 	t.Helper()
+	if serverCert == nil {
+		return startTestCollectorWithTLS(t, nil)
+	}
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{*serverCert},
+		MinVersion:   tls.VersionTLS12,
+	}
+	if clientCAs != nil {
+		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+		tlsCfg.ClientCAs = clientCAs
+	}
+	return startTestCollectorWithTLS(t, tlsCfg)
+}
+
+func startTestCollectorWithTLS(t *testing.T, tlsCfg *tls.Config) (*testCollector, string) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	var opts []grpc.ServerOption
-	if serverCert != nil {
-		tlsCfg := &tls.Config{
-			Certificates: []tls.Certificate{*serverCert},
-			MinVersion:   tls.VersionTLS12,
-		}
-		if clientCAs != nil {
-			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
-			tlsCfg.ClientCAs = clientCAs
-		}
+	if tlsCfg != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsCfg)))
 	}
 	srv := grpc.NewServer(opts...)
@@ -427,6 +435,19 @@ func TestOTLPTransport_rejectsUntrustedCA(t *testing.T) {
 			assertExportFailsWithNoSpans(t, secure, cfg)
 		})
 	}
+}
+
+func TestOTLPTransport_rejectsTLS11OnlyCollector(t *testing.T) {
+	pki := newTestPKI(t)
+	legacy, addr := startTestCollectorWithTLS(t, &tls.Config{
+		Certificates: []tls.Certificate{pki.serverCert},
+		MinVersion:   tls.VersionTLS11,
+		MaxVersion:   tls.VersionTLS11,
+	})
+	cfg := traceExporterConfigFromEnv(t, httpsLoopbackEndpoint(t, addr), "300", map[string]string{
+		"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
+	})
+	assertExportFailsWithNoSpans(t, legacy, cfg)
 }
 
 func TestOTLPTransport_rejectsHostnameMismatch(t *testing.T) {

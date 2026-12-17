@@ -134,11 +134,15 @@ func TestConfigFromEnv_endpointSchemes(t *testing.T) {
 		{name: "https uppercase scheme", endpoint: "HTTPS://collector.example:4317", want: "collector.example:4317", wantTLS: true},
 		{name: "https IPv6", endpoint: "https://[::1]:4317", want: "[::1]:4317", wantTLS: true},
 		{name: "http URL", endpoint: "http://127.0.0.1:4317", want: "127.0.0.1:4317"},
+		{name: "http uppercase scheme", endpoint: "HTTP://collector.example:4317", want: "collector.example:4317"},
 		{name: "http URL with path", endpoint: "http://127.0.0.1:4317/custom", want: "127.0.0.1:4317"},
 		{name: "http IPv6", endpoint: "http://[::1]:4317/path", want: "[::1]:4317"},
 		{name: "schemeless host port", endpoint: "collector:4317", want: "collector:4317"},
+		{name: "schemeless IPv6", endpoint: "[::1]:4317", want: "[::1]:4317"},
 		{name: "schemeless with path", endpoint: "collector:4317/ignored", want: "collector:4317"},
 		{name: "schemeless normalized port", endpoint: "collector:04317", want: "collector:4317"},
+		{name: "minimum port", endpoint: "collector:1", want: "collector:1"},
+		{name: "maximum port", endpoint: "collector:65535", want: "collector:65535"},
 		{name: "empty", endpoint: "", want: ""},
 		{name: "whitespace", endpoint: "   ", want: ""},
 		{name: "https missing host", endpoint: "https://:4317", wantErr: true},
@@ -148,6 +152,9 @@ func TestConfigFromEnv_endpointSchemes(t *testing.T) {
 		{name: "https port out of range", endpoint: "https://collector.example:70000", wantErr: true},
 		{name: "port zero", endpoint: "collector:0", wantErr: true},
 		{name: "schemeless missing port", endpoint: "collector", wantErr: true},
+		{name: "host with space", endpoint: "bad host:4317", wantErr: true},
+		{name: "host with backslash", endpoint: "collector\\bad:4317", wantErr: true},
+		{name: "oversized numeric port", endpoint: "collector:99999999999999999999999999999", wantErr: true},
 		{name: "missing host", endpoint: ":4317", wantErr: true},
 		{name: "unsupported ftp scheme", endpoint: "ftp://collector.example:4317", wantErr: true},
 		{name: "unsupported grpc scheme", endpoint: "grpc://collector.example:4317", wantErr: true},
@@ -187,7 +194,7 @@ func assertEndpointSchemeError(t *testing.T, cfg telemetry.Config, err error, en
 	if err == nil {
 		t.Fatalf("ConfigFromEnv(%q) succeeded, want error", endpoint)
 	}
-	if cfg.OTLPEndpoint != "" || cfg.OTLPTLS {
-		t.Fatalf("ConfigFromEnv(%q) returned partial config: %+v", endpoint, cfg)
+	if cfg != (telemetry.Config{}) {
+		t.Fatalf("ConfigFromEnv(%q) returned non-zero config on error: %+v", endpoint, cfg)
 	}
 }
