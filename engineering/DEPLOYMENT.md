@@ -310,10 +310,11 @@ Hub and Quay, so no upstream image can be pulled, let alone pinned. Two one-shot
 chowns the data volume to the image's uid 65532 before the server starts, and `objectstore-init` creates the bucket with
 `mc mb --ignore-existing` and verifies it. MinIO allocates object storage on write and does not preallocate a repository
 file per volume, so the data volume holds only what the backups contain. The stanza config is vendor-neutral: pointing
-`repo1-s3-endpoint` at any other S3-compatible deployment changes nothing else in the profile. This store is the backup
-repository, not the S3 projection excluded by ADR-0097 §10 — the owner should confirm that reading against the ADR.
-`ibex-sessions` is not created because no service in this profile sets the worker's `S3_*` variables, so the worker never
-writes to object storage.
+`repo1-s3-endpoint` at any other S3-compatible deployment changes nothing else in the profile. This store is the
+pgBackRest backup repository, distinct from the optional MinIO/S3 projection ADR-0097 §10 leaves optional/default off
+(`engineering/adr/0097-v1-supported-profile.md`:215). `ibex-pgbackrest` is the only created bucket
+(`infra/compose/v1-single-node/compose.yml`:209-225). `ibex-sessions` is not created because no service in this profile
+sets worker `S3_*` variables, so the worker never writes to object storage (`compose.yml`:206-208).
 
 **Config and credentials are separate.** `make v1-secrets` writes `infra/backup/pgbackrest/pgbackrest.conf` (mode `0644`,
 no secrets) and adds `IBEX_OBJECTSTORE_ACCESS_KEY`, `IBEX_OBJECTSTORE_SECRET_KEY` and `PGBACKREST_REPO1_CIPHER_PASS` to
