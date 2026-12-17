@@ -50,19 +50,36 @@ func (e otlpTLSEnv) tlsConfig() (*tls.Config, error) {
 		return nil, nil
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if e.ca.value != "" {
-		pool, err := loadCertPool(e.ca)
-		if err != nil {
-			return nil, err
-		}
-		tlsCfg.RootCAs = pool
+	if err := e.applyCACert(tlsCfg); err != nil {
+		return nil, err
 	}
-	if e.clientCert.value != "" || e.clientKey.value != "" {
-		if err := loadClientCertPair(tlsCfg, e.clientCert, e.clientKey); err != nil {
-			return nil, err
-		}
+	if err := e.applyClientCertPair(tlsCfg); err != nil {
+		return nil, err
 	}
 	return tlsCfg, nil
+}
+
+func (e otlpTLSEnv) applyCACert(tlsCfg *tls.Config) error {
+	if e.ca.value == "" {
+		return nil
+	}
+	pool, err := loadCertPool(e.ca)
+	if err != nil {
+		return err
+	}
+	tlsCfg.RootCAs = pool
+	return nil
+}
+
+func (e otlpTLSEnv) applyClientCertPair(tlsCfg *tls.Config) error {
+	if !e.hasClientCredentials() {
+		return nil
+	}
+	return loadClientCertPair(tlsCfg, e.clientCert, e.clientKey)
+}
+
+func (e otlpTLSEnv) hasClientCredentials() bool {
+	return e.clientCert.value != "" || e.clientKey.value != ""
 }
 
 func resolveEnvValue(primary, fallback string) envValue {

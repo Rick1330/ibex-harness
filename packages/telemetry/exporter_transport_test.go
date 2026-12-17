@@ -124,27 +124,52 @@ func assertExportFailsWithNoSpans(t *testing.T, collector *testCollector, cfg te
 	}
 }
 
-func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
-	pki := newTestPKI(t)
+type transportSchemeCase struct {
+	name           string
+	endpoint       string
+	manualEndpoint string
+	env            map[string]string
+	wantTLS        bool
+}
+
+type transportTestCollectors struct {
+	plain     *testCollector
+	plainAddr string
+	secure    *testCollector
+	tlsAddr   string
+}
+
+type transportCounts struct {
+	plain  int64
+	secure int64
+}
+
+func startTransportCollectors(t *testing.T, pki testPKI) transportTestCollectors {
+	t.Helper()
 	plain, plainAddr := startTestCollector(t, nil, nil)
 	secure, tlsAddr := startTestCollector(t, &pki.serverCert, nil)
+	return transportTestCollectors{
+		plain:     plain,
+		plainAddr: plainAddr,
+		secure:    secure,
+		tlsAddr:   tlsAddr,
+	}
+}
 
-	cases := []struct {
-		name           string
-		endpoint       string
-		manualEndpoint string
-		env            map[string]string
-		wantTLS        bool
-	}{
+func TestOTLPTransport_schemeAuthoritativeTLS(t *testing.T) {
+	pki := newTestPKI(t)
+	cols := startTransportCollectors(t, pki)
+
+	runTransportSchemeCases(t, cols, []transportSchemeCase{
 		{
 			name:     "https uses TLS with CA",
-			endpoint: "https://" + tlsAddr + "/v1/traces",
+			endpoint: "https://" + cols.tlsAddr + "/v1/traces",
 			env:      map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile},
 			wantTLS:  true,
 		},
 		{
 			name:     "https ignores generic insecure",
-			endpoint: "https://" + tlsAddr,
+			endpoint: "https://" + cols.tlsAddr,
 			env: map[string]string{
 				"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
 				"OTEL_EXPORTER_OTLP_INSECURE":    "true",
@@ -153,16 +178,24 @@ func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
 		},
 		{
 			name:     "https ignores traces insecure",
-			endpoint: "https://" + tlsAddr,
+			endpoint: "https://" + cols.tlsAddr,
 			env: map[string]string{
 				"OTEL_EXPORTER_OTLP_CERTIFICATE":     pki.caFile,
 				"OTEL_EXPORTER_OTLP_TRACES_INSECURE": "true",
 			},
 			wantTLS: true,
 		},
+	})
+}
+
+func TestOTLPTransport_schemeAuthoritativeCleartext(t *testing.T) {
+	pki := newTestPKI(t)
+	cols := startTransportCollectors(t, pki)
+
+	runTransportSchemeCases(t, cols, []transportSchemeCase{
 		{
 			name:     "http stays cleartext with valid CA and generic insecure false",
-			endpoint: "http://" + plainAddr,
+			endpoint: "http://" + cols.plainAddr,
 			env: map[string]string{
 				"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
 				"OTEL_EXPORTER_OTLP_INSECURE":    "false",
@@ -170,7 +203,7 @@ func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
 		},
 		{
 			name:     "http stays cleartext with valid CA and traces insecure false",
-			endpoint: "http://" + plainAddr,
+			endpoint: "http://" + cols.plainAddr,
 			env: map[string]string{
 				"OTEL_EXPORTER_OTLP_CERTIFICATE":     pki.caFile,
 				"OTEL_EXPORTER_OTLP_TRACES_INSECURE": "false",
@@ -178,7 +211,7 @@ func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
 		},
 		{
 			name:     "schemeless stays cleartext with valid CA and insecure false",
-			endpoint: plainAddr,
+			endpoint: cols.plainAddr,
 			env: map[string]string{
 				"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile,
 				"OTEL_EXPORTER_OTLP_INSECURE":    "false",
@@ -186,7 +219,7 @@ func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
 		},
 		{
 			name:     "http stays cleartext with valid client certificate pair",
-			endpoint: "http://" + plainAddr,
+			endpoint: "http://" + cols.plainAddr,
 			env: map[string]string{
 				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": pki.clientCertFile,
 				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         pki.clientKeyFile,
@@ -194,58 +227,94 @@ func TestOTLPTransport_schemeAuthoritative(t *testing.T) {
 		},
 		{
 			name:           "manual config stays cleartext despite CA environment",
-			manualEndpoint: plainAddr,
+			manualEndpoint: cols.plainAddr,
 			env:            map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": pki.caFile},
 		},
-	}
+	})
+}
 
+func runTransportSchemeCases(t *testing.T, cols transportTestCollectors, cases []transportSchemeCase) {
+	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			clearOTLPEnv(t)
-			t.Setenv("OTEL_SERVICE_NAME", "proxy")
-			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "1000")
-			for key, value := range tc.env {
-				t.Setenv(key, value)
-			}
-
-			plainBefore := plain.count()
-			secureBefore := secure.count()
-			var cfg telemetry.Config
-			if tc.manualEndpoint != "" {
-				cfg = telemetry.Config{
-					ServiceName:  "proxy",
-					OTLPEndpoint: tc.manualEndpoint,
-					SampleRatio:  1,
-				}
-			} else {
-				t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.endpoint)
-				var err error
-				cfg, err = telemetry.ConfigFromEnv("proxy", "test")
-				if err != nil {
-					t.Fatalf("ConfigFromEnv: %v", err)
-				}
-				if cfg.OTLPTLS != tc.wantTLS {
-					t.Fatalf("OTLPTLS = %v, want %v", cfg.OTLPTLS, tc.wantTLS)
-				}
-				cfg.SampleRatio = 1
-			}
-
-			if err := exportOneSpan(t, cfg); err != nil {
-				t.Fatalf("export span: %v", err)
-			}
-
-			plainDelta := plain.count() - plainBefore
-			secureDelta := secure.count() - secureBefore
-			if tc.wantTLS {
-				if secureDelta < 1 || plainDelta != 0 {
-					t.Fatalf("TLS export counts: secure=%d plain=%d", secureDelta, plainDelta)
-				}
-				return
-			}
-			if plainDelta < 1 || secureDelta != 0 {
-				t.Fatalf("cleartext export counts: plain=%d secure=%d", plainDelta, secureDelta)
-			}
+			runTransportSchemeCase(t, cols, tc)
 		})
+	}
+}
+
+func runTransportSchemeCase(t *testing.T, cols transportTestCollectors, tc transportSchemeCase) {
+	t.Helper()
+	clearOTLPEnv(t)
+	t.Setenv("OTEL_SERVICE_NAME", "proxy")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "1000")
+	for key, value := range tc.env {
+		t.Setenv(key, value)
+	}
+
+	before := snapshotTransportCounts(cols)
+	cfg := transportSchemeConfig(t, tc)
+	if err := exportOneSpan(t, cfg); err != nil {
+		t.Fatalf("export span: %v", err)
+	}
+	deltas := snapshotTransportCounts(cols).sub(before)
+	assertTransportCounts(t, deltas, tc.wantTLS)
+}
+
+func transportSchemeConfig(t *testing.T, tc transportSchemeCase) telemetry.Config {
+	t.Helper()
+	if tc.manualEndpoint != "" {
+		return telemetry.Config{
+			ServiceName:  "proxy",
+			OTLPEndpoint: tc.manualEndpoint,
+			SampleRatio:  1,
+		}
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.endpoint)
+	cfg, err := telemetry.ConfigFromEnv("proxy", "test")
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	if cfg.OTLPTLS != tc.wantTLS {
+		t.Fatalf("OTLPTLS = %v, want %v", cfg.OTLPTLS, tc.wantTLS)
+	}
+	cfg.SampleRatio = 1
+	return cfg
+}
+
+func snapshotTransportCounts(cols transportTestCollectors) transportCounts {
+	return transportCounts{
+		plain:  cols.plain.count(),
+		secure: cols.secure.count(),
+	}
+}
+
+func (c transportCounts) sub(other transportCounts) transportCounts {
+	return transportCounts{
+		plain:  c.plain - other.plain,
+		secure: c.secure - other.secure,
+	}
+}
+
+func assertTransportCounts(t *testing.T, deltas transportCounts, wantTLS bool) {
+	t.Helper()
+	if wantTLS {
+		assertTLSRouteCounts(t, deltas)
+		return
+	}
+	assertCleartextRouteCounts(t, deltas)
+}
+
+func assertTLSRouteCounts(t *testing.T, deltas transportCounts) {
+	t.Helper()
+	if deltas.secure < 1 || deltas.plain != 0 {
+		t.Fatalf("TLS export counts: secure=%d plain=%d", deltas.secure, deltas.plain)
+	}
+}
+
+func assertCleartextRouteCounts(t *testing.T, deltas transportCounts) {
+	t.Helper()
+	if deltas.plain < 1 || deltas.secure != 0 {
+		t.Fatalf("cleartext export counts: plain=%d secure=%d", deltas.plain, deltas.secure)
 	}
 }
 
