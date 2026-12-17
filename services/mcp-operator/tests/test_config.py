@@ -316,9 +316,10 @@ def test_invalid_env_cannot_bypass_the_bind_guard() -> None:
         )
 
 
-def test_startup_rejects_invalid_env_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("name", ["IBEX_ENV", "IBEX_MCP_OPERATOR_ENV"])
+def test_startup_rejects_invalid_env_alias(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     _unset_env(monkeypatch)
-    monkeypatch.setenv("IBEX_MCP_OPERATOR_ENV", "prod")
+    monkeypatch.setenv(name, "prod")
     get_settings.cache_clear()
     with pytest.raises(ValueError, match="must be development, staging, or production"):
         get_settings()
