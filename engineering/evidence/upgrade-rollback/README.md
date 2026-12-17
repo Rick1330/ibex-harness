@@ -43,9 +43,12 @@ and restored database snapshot on one host. No producer code changed and no new 
 ## Image builds
 `buf generate` ran in both checkouts before the Go builds and generated
 `packages/proto/gen/go/ibex/auth/v1/auth.pb.go`. The `v0.1.10` worktree was detached at the tag and
-the head worktree was clean at `99beb69a`; all builds returned rc 0. The shared Postgres base was
-built once from the head worktree's unchanged `infra/compose/v1-single-node/postgres/Dockerfile`
-(no diff against `v0.1.10`).
+the head worktree was clean at `99beb69a`; all nine builds logged in `rehearsal-report.json`
+`build_events` returned rc 0. The two migrate image builds produced the image IDs recorded under
+`images.previous.migrate` and `images.target.migrate`, but their durations and rc are not in
+`build_events` (no durations are inferred here). The shared Postgres base was built once from the
+head worktree's unchanged `infra/compose/v1-single-node/postgres/Dockerfile` (no diff against
+`v0.1.10`).
 
 ```bash
 REPO=/home/rick/dev/ibex-harness; WT10=/home/rick/.local/share/opencode/worktree/d6b1c7/c5b-v010; WTN=/home/rick/.local/share/opencode/worktree/d6b1c7/c5b-upgrade-rollback
@@ -67,7 +70,7 @@ ibex-c5b-next-console:head services/console/Dockerfile $WTN
 EOF
 ```
 
-| Image tag | Image ID | Duration (s, `build-events.json`) |
+| Image tag | Image ID | Duration (s, `rehearsal-report.json` `build_events[].duration_sec`) |
 |---|---|---|
 | `ibex-c5b-prev-migrate:v010` | `c1ec992c27632e4133a1737ab777a0bbbac7e350010332e9d869d12cd7b7db0b` | not in `build_events` |
 | `ibex-c5b-prev-auth:v010` | `156e238ec4518649b31a41f04e01a4db7cbf815fecdd9a6207225944dea05981` | 37 |
@@ -106,9 +109,13 @@ PY
 chmod 711 "$DIR"; chmod 755 "$DIR/pgbackrest"; chmod 644 "$DIR/pgbackrest/pgbackrest.conf"
 ```
 
-Each phase uses an overlay over the `prev` (`v0.1.10` compose/Caddyfile + extra `redis.conf` secret)
-or `next` (head compose/Caddyfile) base. The overlay sets the shared Postgres image/mount and
-republishes secret file paths under `$DIR`, pins the private network name, and swaps image tags:
+Each phase uses an overlay over the `prev` (`v0.1.10` compose/Caddyfile) or `next` (head
+compose/Caddyfile + extra `redis.conf` secret) base. `v0.1.10` compose declares no `redis.conf`
+secret and its Redis uses `--requirepass ${REDIS_PASSWORD}` from the environment, while head
+compose declares secret `redis.conf` and mounts it in Redis; the rehearsal's temp script therefore
+wrote `redis.conf` at `$DIR/secrets/redis.conf` only for the `next` overlay. The overlay sets the
+shared Postgres image/mount and republishes secret file paths under `$DIR`, pins the private
+network name, and swaps image tags:
 
 ```yaml
 services:
@@ -121,7 +128,7 @@ services:
   api: { image: <prev-api | next-api> }
   console: { image: <prev-console | next-console> }
   edge: { volumes: ["/tmp/opencode/c5b-live-ev3/caddy-prev/Caddyfile:/etc/caddy/Caddyfile:ro"] }
-secrets: # auth.crt/key, ca.crt, edge.crt/key, jwt_private/public.pem, policy_private.pem, policy_public_keys.json (prev: +redis.conf); absolute paths under $DIR/secrets/
+secrets: # auth.crt/key, ca.crt, edge.crt/key, jwt_private/public.pem, policy_private.pem, policy_public_keys.json (next: +redis.conf); absolute paths under $DIR/secrets/
   ca.crt: { file: "/tmp/opencode/c5b-live-ev3/secrets/ca.crt" }
 networks: { internal: { name: "ibex-c5b-ev3-internal" } }
 ```
@@ -217,9 +224,18 @@ Secrets were read from the 0600 env file into a temporary 0600 `--env-file`; no 
 placed on a command line.
 
 ### Probes and cleanup
-The DB probe queried `schema_migrations`, `pg_is_in_recovery()`, counts, and ordered memory/outbox
-rows (`tombstoned`, `lifecycle_revision`, `delivered_at`), writing SHA-256 row-line digests to
-`probe-*.json`. Health inspected container health/state/image ID and readiness inside containers:
+The DB probe ran `psql -Atq` for `schema_migrations`, `pg_is_in_recovery()`, counts, and ordered
+memory/outbox rows. The raw `probe-*.json` files were run-local temporary artifacts (not committed);
+the reported values and digests are in `rehearsal-report.json` under `data.*`. The digests are
+SHA-256 of newline-joined non-empty rows from these queries (pipe-separated fields, ordered by
+`id`):
+
+```sql
+SELECT id::text || '|' || org_id::text || '|' || content || '|' || content_hash || '|' || status || '|' || COALESCE(deleted_at::text,'') || '|' || tombstoned || '|' || lifecycle_revision FROM ibex_core.memories ORDER BY id;
+SELECT id::text || '|' || org_id::text || '|' || memory_id::text || '|' || revision || '|' || event_type || '|' || COALESCE(delivered_at::text,'') FROM ibex_core.memory_lifecycle_outbox ORDER BY id;
+```
+
+Health inspected container health/state/image ID and readiness inside containers:
 Auth `http://127.0.0.1:8081/ready`, Proxy `http://127.0.0.1:8080/ready`, API
 `http://127.0.0.1:8010/ready`, Edge `https://127.0.0.1:8443/_edge/health` (per-install CA). The edge
 probe used the generated CA for `/_edge/health`, `/ready`, POST `/v1/operator/session/login` with
@@ -242,6 +258,10 @@ git -C /home/rick/dev/ibex-harness worktree remove --force "$WT10"
 | Snapshot | 5 s | pgBackRest full backup label `20261217-020705F`, stanza `ibex-main`, S3 repo inside isolated project; database size 34,922,958 B, repository size 6,554,976 B; Redis `LLEN extraction` = 0 before snapshot |
 | Upgrade | 54 s | Schema `76:false`→`80:false`; migrate/provision/bootstrap ran; head image IDs active; post-snapshot marker inserted |
 | Rollback | 41 s | Restore container duration 1 s (`--delta --type=immediate --target-action=promote`); isolated `ibex-c5b-ev3_redis-data` volume recreated, Redis DB1/DB3 `DBSIZE` = 0; prev images restarted `--no-build` |
+
+Phase durations are the report's phase-timer values (`phases.*.duration_sec`); they are timer-boundary
+measurements and not necessarily full marker-to-marker transcript walls. The restore duration is
+`phases.rollback.restore_duration_sec`.
 
 Running container image IDs matched recorded previous/target IDs for `auth`, `api`, `proxy`,
 `console`, and shared Postgres base in every phase. All eight services (`postgres`, `redis`,
