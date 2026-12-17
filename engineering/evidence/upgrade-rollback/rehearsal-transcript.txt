@@ -83,9 +83,9 @@ migrate provision: ok
  Container ibex-c5b-ev3-bootstrap-run-36f3d781efa0 Creating
  Container ibex-c5b-ev3-bootstrap-run-36f3d781efa0 Created
 
-======================================================================
+ ======================================================================
  IBEX BOOTSTRAP COMPLETE
-======================================================================
+ ======================================================================
  Organization: e51c435d-85d8-43bc-a9f4-b23beecd8a19
  Owner user:   b94de0f0-d364-4c0c-9c39-59e7b51963f7
  Agent:        6a5cf4d5-cb31-4da6-8f46-73a4291d1d08
@@ -95,7 +95,7 @@ migrate provision: ok
 ----------------------------------------------------------------------
  Retrieve it with make v1-bootstrap-pat, then delete the file.
  Store it in your secret manager now. Only its Argon2id hash is stored.
-======================================================================
+ ======================================================================
 
 >>>> Executing external compose provider "/home/rick/.docker/cli-plugins/docker-compose". Please see podman-compose(1) for how to disable this message. <<<<
 
