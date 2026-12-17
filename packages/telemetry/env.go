@@ -85,6 +85,9 @@ func parseOTLPEndpointURL(raw string) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("OTEL_EXPORTER_OTLP_ENDPOINT: %w", err)
 	}
+	// url.Parse decodes %25 in a scoped IPv6 zone to %, but gRPC's target
+	// parser requires the escaped form; re-escape before normalizing.
+	host = strings.ReplaceAll(host, "%", "%25")
 	return net.JoinHostPort(host, port), scheme == "https", nil
 }
 
@@ -104,7 +107,7 @@ func validateEndpointHostPort(host, port string) (string, string, error) {
 	if host == "" {
 		return "", "", errors.New("missing host")
 	}
-	if strings.ContainsAny(host, "/\\@ \t\r\n") {
+	if strings.ContainsAny(host, "/\\@ \t\r\n?#") {
 		return "", "", errors.New("invalid host")
 	}
 	if port == "" {

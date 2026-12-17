@@ -48,6 +48,7 @@ func traceExporterOptions(cfg Config) ([]otlptracegrpc.Option, error) {
 	}
 	return append(opts,
 		otlptracegrpc.WithInsecure(),
+		// nosemgrep: go.grpc.security.grpc-client-insecure-connection.grpc-client-insecure-connection, go.grpc.tls.grpc-client-new-insecure-connection -- cleartext is the explicit transport contract for http:// and schemeless OTLP endpoints; https uses WithTLSCredentials above.
 		otlptracegrpc.WithDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
 	), nil
 }

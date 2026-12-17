@@ -128,6 +128,7 @@ func loadClientCertPair(tlsCfg *tls.Config, cert, key envValue) error {
 }
 
 func readPEMFile(v envValue) ([]byte, error) {
+	// nosemgrep: go_filesystem_rule-fileread -- v.value is an operator-configured OTEL_EXPORTER_OTLP certificate path from the process environment, never request input.
 	data, err := os.ReadFile(v.value)
 	if err != nil {
 		return nil, fmt.Errorf("%s: cannot read %q: %w", v.name, v.value, err)

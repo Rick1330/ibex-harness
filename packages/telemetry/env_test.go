@@ -161,6 +161,11 @@ func TestConfigFromEnv_endpointSchemes(t *testing.T) {
 		{name: "malformed IPv6 URL", endpoint: "https://[::1:4317", wantErr: true},
 		{name: "URL userinfo", endpoint: "https://user:pass@collector.example:4317", wantErr: true},
 		{name: "single slash scheme typo", endpoint: "https:/collector.example:4317", wantErr: true},
+		{name: "http scoped IPv6", endpoint: "http://[fe80::1%25eth0]:4317", want: "[fe80::1%25eth0]:4317"},
+		{name: "https scoped IPv6", endpoint: "https://[fe80::1%25eth0]:4317/v1/traces", want: "[fe80::1%25eth0]:4317", wantTLS: true},
+		{name: "schemeless scoped IPv6", endpoint: "[fe80::1%25eth0]:4317", want: "[fe80::1%25eth0]:4317"},
+		{name: "invalid host query delimiter", endpoint: "collector?:4317", wantErr: true},
+		{name: "invalid host fragment delimiter", endpoint: "collector#x:4317", wantErr: true},
 	}
 
 	for _, tc := range cases {
