@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from apierror_py import (
@@ -55,15 +56,22 @@ logger = logging.getLogger(__name__)
 _INTERNAL_MESSAGE = "An unexpected error occurred"
 
 
+@dataclass(frozen=True, slots=True)
+class ErrorResponseOpts:
+    """Optional error response fields (keeps envelope_response arity small)."""
+
+    status_code: int
+    detail: str | None = None
+    field_errors: list[FieldError] | None = None
+    extra: Mapping[str, Any] | None = None
+    headers: Mapping[str, str] | None = None
+
+
 def envelope_response(
     *,
     code: str,
     message: str,
-    status_code: int,
-    detail: str | None = None,
-    field_errors: list[FieldError] | None = None,
-    extra: Mapping[str, Any] | None = None,
-    headers: Mapping[str, str] | None = None,
+    opts: ErrorResponseOpts,
 ) -> JSONResponse:
     """Build a JSON error response with the current request id and header."""
     request_id = require_current()
@@ -72,21 +80,21 @@ def envelope_response(
         message=message,
         request_id=request_id,
         opts=EnvelopeOpts(
-            detail=detail,
-            field_errors=field_errors,
+            detail=None if opts.detail is None else f"{opts.detail}",
+            field_errors=opts.field_errors,
         ),
     )
     error = payload["error"]
-    for key, value in (extra or {}).items():
-        if key not in error:
-            error[key] = value
-    response_headers: dict[str, str] = {"X-Request-ID": request_id}
-    for name, value in (headers or {}).items():
-        if name.lower() == "x-request-id":
-            continue
-        response_headers[name] = value
+    for key, value in (opts.extra or {}).items():
+        error.setdefault(key, value)
+    response_headers = {
+        name: value
+        for name, value in (opts.headers or {}).items()
+        if name.lower() != "x-request-id"
+    }
+    response_headers["X-Request-ID"] = request_id
     return JSONResponse(
-        status_code=status_code,
+        status_code=opts.status_code,
         content=payload,
         headers=response_headers,
     )
@@ -125,9 +133,11 @@ def http_exception_handler(
             return envelope_response(
                 code=code,
                 message=message,
-                status_code=exc.status_code,
-                extra=extra,
-                headers=headers,
+                opts=ErrorResponseOpts(
+                    status_code=exc.status_code,
+                    extra=extra,
+                    headers=headers,
+                ),
             )
         message = f"{detail}"
     else:
@@ -135,8 +145,10 @@ def http_exception_handler(
     return envelope_response(
         code=_code_for_http_status(exc.status_code),
         message=message,
-        status_code=exc.status_code,
-        headers=headers,
+        opts=ErrorResponseOpts(
+            status_code=exc.status_code,
+            headers=headers,
+        ),
     )
 
 
@@ -165,5 +177,5 @@ def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     return envelope_response(
         code=INTERNAL_ERROR,
         message=_INTERNAL_MESSAGE,
-        status_code=500,
+        opts=ErrorResponseOpts(status_code=500),
     )

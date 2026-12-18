@@ -154,6 +154,21 @@ def _http_app() -> FastAPI:
             },
         )
 
+    @app.get("/__test/conflicting")
+    async def conflicting() -> dict[str, bool]:
+        existing_id = str(uuid4())
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DUPLICATE_CONTENT",
+                "message": "A memory with identical content already exists",
+                "request_id": "spoofed-request-id",
+                "timestamp": "spoofed-timestamp",
+                "existing_memory_id": existing_id,
+            },
+            headers={"Retry-After": "9", "X-Request-ID": "spoofed"},
+        )
+
     @app.get("/__test/missing")
     async def missing() -> dict[str, bool]:
         raise HTTPException(status_code=404, detail="Resource is not here")
@@ -182,6 +197,26 @@ def test_http_exception_dict_preserves_headers_and_extra_detail_keys() -> None:
     assert UUID(duplicate_error["existing_memory_id"]).version == 4
     assert "existing_memory_id" not in duplicate.json()
     assert _single_request_id(duplicate) == inbound
+
+
+def test_http_exception_conflicting_detail_and_headers_are_authoritative() -> None:
+    app = _http_app()
+    inbound = str(uuid4())
+    with TestClient(app) as client:
+        response = client.get("/__test/conflicting", headers={HEADER: inbound})
+
+    assert response.status_code == 409
+    error = assert_error_envelope(response, "DUPLICATE_CONTENT")
+    assert error["message"] == "A memory with identical content already exists"
+    assert error["request_id"] == inbound
+    assert error["timestamp"].endswith("Z")
+    assert error["timestamp"] != "spoofed-timestamp"
+    assert UUID(error["existing_memory_id"]).version == 4
+    assert response.headers["Retry-After"] == "9"
+    assert _single_request_id(response) == error["request_id"] == inbound
+    assert set(response.json()) == {"error"}
+    assert "spoofed-request-id" not in response.text
+    assert "spoofed-timestamp" not in response.text
 
 
 def test_http_exception_plain_string_maps_status_without_detail() -> None:
