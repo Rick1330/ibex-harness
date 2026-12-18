@@ -730,10 +730,10 @@ Used by: **`services/mcp-memory/`** — see [MCP_SERVER.md](MCP_SERVER.md) and [
 
 | Variable | Required | Default | Description | Notes |
 |----------|----------|---------|-------------|-------|
-| `IBEX_ENV` | No | `development` | Environment name | `production` forbids stdio |
+| `IBEX_ENV` | No | `development` | Environment name: `development`, `staging`, or `production`; unknown values are rejected at startup | `development` is refused for HTTP on a non-loopback `IBEX_MCP_HOST`; `production` forbids stdio |
 | `IBEX_MCP_TRANSPORT` | No | `streamable_http` | `streamable_http` \| `stdio` | `stdio` is dev-only |
 | `IBEX_MCP_ALLOW_STDIO` | No | `false` | Explicit stdio gate | Required with `stdio` |
-| `IBEX_MCP_HOST` | No | `127.0.0.1` | HTTP bind host | Containers must set `0.0.0.0` explicitly |
+| `IBEX_MCP_HOST` | No | `127.0.0.1` | HTTP bind host | Non-loopback bind refuses `development`; containers set `0.0.0.0` only with `staging` or `production` |
 | `IBEX_MCP_PORT` | No | `8090` | HTTP listen port | |
 | `IBEX_MCP_RESOURCE_URL` | No | `http://127.0.0.1:8090/mcp` | Public MCP resource URL | Used in auth challenge metadata; production requires non-loopback HTTPS |
 | `IBEX_MCP_AUTH_SERVER_URL` | No | `http://127.0.0.1:8080` | AS URL advertised in protected-resource metadata | Discovery hook only; production requires non-loopback HTTPS |
