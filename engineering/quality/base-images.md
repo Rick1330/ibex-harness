@@ -217,7 +217,7 @@ does not pin what a package manager installs on top.
 | Dockerfile | OS package manager | Pinned packages | Other resolution at build time | Mutable indexes |
 |---|---|---|---|---|
 | `infra/compose/v1-single-node/postgres` | `apt-get` (final) | `pgbackrest=2.60.0-1.pgdg12+1` | — | Debian `bookworm`, `bookworm-updates`, `bookworm-security` (`deb.debian.org`) **and** PGDG `bookworm-pgdg` (`apt.postgresql.org`) |
-| `infra/migrations` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
+| `infra/migrations` | `apk` (final) | none — upgrade only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
 | `services/api` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 | `services/auth` | `apk` (final) | none — upgrade only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.25` main + community; Go module proxy |
 | `services/console` | `apt-get` (runtime) | none — upgrade only | `corepack prepare pnpm@9.15.9`; `pnpm install --frozen-lockfile` from `pnpm-lock.yaml` | Debian; npm registry (pnpm tarball, dependency tarballs) |
@@ -279,11 +279,13 @@ the newest PGDG build: a base refresh moves the base image, not pgBackRest.
 named package list, so each build takes whatever the base release's index
 (`dl-cdn.alpinelinux.org/alpine/v3.25/{main,community}` for `proxy`, `auth` and `relay`; `v3.24` for `migrations`)
 carries at that moment. `auth`, `proxy` and `relay` pin `alpine:3.25.1`; the amd64 base ships `busybox` 1.38.0-r9 and
-the upgrade resolves the busybox family to 1.38.0-r13 (the `v3.25` aarch64 index carries 1.38.0-r9). Both revisions fix
+the upgrade resolves the busybox family to 1.38.0-r13 (on arm64 the base stays at 1.38.0-r9). Both revisions fix
 CVE-2026-124747 (fixed 1.37.0-r35) and CVE-2026-38754 (fixed 1.37.0-r33) on both published architectures (amd64 and
-arm64). Staying on `alpine:3.24.4` could not close the arm64 finding: `alpine:3.24` still resolved to the unchanged
-3.24.4 digest, and while the `v3.24` x86_64 index carried busybox 1.37.0-r35, the `v3.24` aarch64 index carried only
-1.37.0-r32. `infra/migrations` remains on `alpine:3.24.1`.
+arm64). The arm64 package claim rests on reading the pinned `alpine:3.25.1` arm64 manifest's `/lib/apk/db/installed`
+(`busybox`, `busybox-binsh` and `ssl_client` at 1.38.0-r9) and the `v3.25` aarch64 APKINDEX, not on an arm64 cold build
+or arm64 Trivy scan (the blocking PR image scan suite scans amd64 only). Staying on `alpine:3.24.4` could not close the
+arm64 finding: `alpine:3.24` still resolved to the unchanged 3.24.4 digest, and while the `v3.24` x86_64 index carried
+busybox 1.37.0-r35, the `v3.24` aarch64 index carried only 1.37.0-r32. `infra/migrations` remains on `alpine:3.24.1`.
 
 ## Refresh procedure
 
