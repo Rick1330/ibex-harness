@@ -138,7 +138,7 @@ filter selects a stage by name, so it applies only to the seven Debian images, w
 
 ## Scope and provenance
 
-- **13 Dockerfiles, 33 `FROM` lines, 9 distinct images**, counted from the tree with the command in
+- **13 Dockerfiles, 33 `FROM` lines, 8 distinct images**, counted from the tree with the command in
   [Regenerating](#regenerating).
 - The Dockerfiles reference images by digest only (`python@sha256:…`), so the **tag** column cannot be read from the
   Dockerfile. It is the digest's `org.opencontainers.image.version` annotation in the registry, which is how the
@@ -155,8 +155,7 @@ filter selects a stage by name, so it applies only to the seven Debian images, w
 | Image | Digest | Base built | First pinned in the tree |
 |---|---|---|---|
 | `alpine:3.24.1` | `sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b` | 2026-06-16 | 2026-09-19 |
-| `alpine:3.24.4` | `sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf` | 2026-11-05 | 2026-11-21 |
-| `alpine:3.24.2` | `sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6` | 2026-09-17 | 2026-09-23 |
+| `alpine:3.25.1` | `sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e` | 2026-12-16 | 2026-12-19 |
 | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398a256d6af3f71f0e2ba6a517b249998726a64d8cfbe55ab34af5e` | 2025-07-09 | 2026-08-25 |
 | `golang:1.26.12-alpine3.24` | `sha256:f473c015711368d851c672cbbffac9492ca04923772cac4ca142e41a1c18f183` | 2026-12-08 | 2026-12-11 |
 | `node:22-bookworm-slim` | `sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070` | 2026-12-09 | 2026-12-16 |
@@ -175,7 +174,7 @@ filter selects a stage by name, so it applies only to the seven Debian images, w
 | `services/api/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/api/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/auth/Dockerfile` | build | `golang:1.26.12-alpine3.24` | `sha256:f473c0157113…` | 2026-12-11 |
-| `services/auth/Dockerfile` | final | `alpine:3.24.4` | `sha256:f59abe656b69…` | 2026-11-21 |
+| `services/auth/Dockerfile` | final | `alpine:3.25.1` | `sha256:deacde40308b…` | 2026-12-19 |
 | `services/console/Dockerfile` | build | `node:22-bookworm-slim` | `sha256:bb1bfa8eeb0e…` | 2026-12-16 |
 | `services/console/Dockerfile` | runtime | `node:22-bookworm-slim` | `sha256:bb1bfa8eeb0e…` | 2026-12-16 |
 | `services/context/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-11-07 |
@@ -195,9 +194,9 @@ filter selects a stage by name, so it applies only to the seven Debian images, w
 | `services/memory/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/memory/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/proxy/Dockerfile` | build | `golang:1.26.12-alpine3.24` | `sha256:f473c0157113…` | 2026-12-11 |
-| `services/proxy/Dockerfile` | final | `alpine:3.24.4` | `sha256:f59abe656b69…` | 2026-11-21 |
+| `services/proxy/Dockerfile` | final | `alpine:3.25.1` | `sha256:deacde40308b…` | 2026-12-19 |
 | `services/relay/Dockerfile` | build | `golang:1.26.12-alpine3.24` | `sha256:f473c0157113…` | 2026-12-11 |
-| `services/relay/Dockerfile` | final | `alpine:3.24.2` | `sha256:294b683cb724…` | 2026-11-17 |
+| `services/relay/Dockerfile` | final | `alpine:3.25.1` | `sha256:deacde40308b…` | 2026-12-19 |
 | `services/worker/Dockerfile` | uv | `ghcr.io/astral-sh/uv:0.7.20` | `sha256:2fd1b38e3398…` | 2026-08-31 |
 | `services/worker/Dockerfile` | deps | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
 | `services/worker/Dockerfile` | runtime | `python:3.12-slim-bookworm` | `sha256:44cf1793efa7…` | 2026-12-16 |
@@ -205,7 +204,7 @@ filter selects a stage by name, so it applies only to the seven Debian images, w
 Two divergences are visible in the table and are not resolved here, because each one changes a published digest and
 that is its own change:
 
-- `infra/migrations` runs `alpine:3.24.1`, `relay` runs `alpine:3.24.2`, and `proxy` and `auth` run `alpine:3.24.4`.
+- `infra/migrations` runs `alpine:3.24.1`, while `auth`, `proxy` and `relay` run `alpine:3.25.1`.
 - `mcp-memory` and `mcp-operator` run `python:3.13-slim-bookworm`, while the other Python services run `3.12`.
 
 ## What a build inherits
@@ -220,15 +219,15 @@ does not pin what a package manager installs on top.
 | `infra/compose/v1-single-node/postgres` | `apt-get` (final) | `pgbackrest=2.60.0-1.pgdg12+1` | — | Debian `bookworm`, `bookworm-updates`, `bookworm-security` (`deb.debian.org`) **and** PGDG `bookworm-pgdg` (`apt.postgresql.org`) |
 | `infra/migrations` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
 | `services/api` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
-| `services/auth` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
+| `services/auth` | `apk` (final) | none — upgrade only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.25` main + community; Go module proxy |
 | `services/console` | `apt-get` (runtime) | none — upgrade only | `corepack prepare pnpm@9.15.9`; `pnpm install --frozen-lockfile` from `pnpm-lock.yaml` | Debian; npm registry (pnpm tarball, dependency tarballs) |
 | `services/context` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` (stubs, deps) | Debian; PyPI (lockfile-pinned) |
 | `services/embedder` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 | `services/mcp-memory` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 | `services/mcp-operator` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 | `services/memory` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
-| `services/proxy` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
-| `services/relay` | `apk` (final) | none — package names only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.24` main + community; Go module proxy |
+| `services/proxy` | `apk` (final) | none — upgrade only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.25` main + community; Go module proxy |
+| `services/relay` | `apk` (final) | none — upgrade only | `go mod download` (build; `go.sum`-verified) | Alpine `v3.25` main + community; Go module proxy |
 | `services/worker` | `apt-get` (runtime) | `libpcre2-8-0=10.42-1+deb12u2` | `uv sync --frozen` from `uv.lock` (deps) | Debian; PyPI (lockfile-pinned) |
 
 All thirteen Dockerfiles run an OS package manager. `services/console` runs `apt-get` only to
@@ -276,14 +275,15 @@ upstream `pgvector/pgvector:0.8.6-pg16` image this Dockerfile starts from. `book
 `2.60.1-1.pgdg12+1` and `2.60.0-1.pgdg12+1` today (verified 2026-11-17), so the pin resolves but is one revision behind
 the newest PGDG build: a base refresh moves the base image, not pgBackRest.
 
-**Alpine — four images: `migrations`, `proxy`, `auth`, `relay`.** These do run `apk upgrade --no-cache`, but with
-**unpinned package names** (`libcrypto3 libssl3 zlib musl musl-utils` in `proxy`, `auth` and `relay`; `libcrypto3
-libssl3` in `migrations`), so each build takes whatever
-`dl-cdn.alpinelinux.org/alpine/v3.24/{main,community}` carries at that moment. There the upgrade is real work rather
-than a no-op: with the pinned `alpine:3.24.2` base, `libcrypto3`/`libssl3` are installed at `3.5.8-r0`, `musl` at
-`1.2.6-r2` and `zlib` at `1.3.2-r0`, while the `v3.24` index carries `3.5.9-r0`, `1.2.6-r3` and `1.4-r0`. Removing those
-lines would leave the CRITICAL/HIGH Trivy gate to fail. `infra/migrations` pins the older `alpine:3.24.1`, which
-installs `libcrypto3`/`libssl3` at `3.5.7-r0`.
+**Alpine — four images: `migrations`, `proxy`, `auth`, `relay`.** All four run a bare `apk upgrade --no-cache` with no
+named package list, so each build takes whatever the base release's index
+(`dl-cdn.alpinelinux.org/alpine/v3.25/{main,community}` for `proxy`, `auth` and `relay`; `v3.24` for `migrations`)
+carries at that moment. `auth`, `proxy` and `relay` pin `alpine:3.25.1`; the amd64 base ships `busybox` 1.38.0-r9 and
+the upgrade resolves the busybox family to 1.38.0-r13 (the `v3.25` aarch64 index carries 1.38.0-r9). Both revisions fix
+CVE-2026-124747 (fixed 1.37.0-r35) and CVE-2026-38754 (fixed 1.37.0-r33) on both published architectures (amd64 and
+arm64). Staying on `alpine:3.24.4` could not close the arm64 finding: `alpine:3.24` still resolved to the unchanged
+3.24.4 digest, and while the `v3.24` x86_64 index carried busybox 1.37.0-r35, the `v3.24` aarch64 index carried only
+1.37.0-r32. `infra/migrations` remains on `alpine:3.24.1`.
 
 ## Refresh procedure
 
@@ -325,8 +325,9 @@ installs `libcrypto3`/`libssl3` at `3.5.7-r0`.
 
    Worked example, run 2026-11-17: the snippet returns
    `sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6` with
-   `application/vnd.oci.image.index.v1+json` for `docker.io/library/alpine:3.24.2` — the digest `auth`, `proxy` and
-   `relay` already pin — and inspecting that digest lists 16 platform manifests. The same local storage's `alpine:3.24`
+   `application/vnd.oci.image.index.v1+json` for `docker.io/library/alpine:3.24.2` — the digest `relay` pinned from
+   2026-11-17 to 2026-12-19, while `auth` and `proxy` pinned the `alpine:3.24.4` digest `sha256:f59abe65…` from
+   2026-11-21 to 2026-12-19 — and inspecting that digest lists 16 platform manifests. The same local storage's `alpine:3.24`
    shows the trap: `RepoDigests[0]` is `sha256:0f49f331…`, whose media type is
    `application/vnd.oci.image.manifest.v1+json` (one platform, `linux/amd64`), while the index `sha256:f59abe65…` sits
    at `RepoDigests[1]`. Take the readable tag from the index's `org.opencontainers.image.version` annotation, which

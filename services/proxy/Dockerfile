@@ -14,13 +14,13 @@ COPY engineering/architecture-v2/contracts/deprecations.json \
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath -o /out/proxy ./services/proxy/cmd/proxy
 
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
-# CVE-2026-14456: openssl 3.5.7 → 3.5.8 (alpine 3.24 image lag vs package index)
-# CVE-2026-85091: zlib 1.3.2-r0 → 1.3.2-r1
-# CVE-2026-107891: musl and musl-utils 1.2.6-r2 → 1.2.6-r3
+# Alpine 3.25.1 base carries busybox 1.38.0-r9+ (upgrade resolves 1.38.0-r13),
+# fixing CVE-2026-124747 (fixed 1.37.0-r35) and CVE-2026-38754 (fixed 1.37.0-r33)
+# on both published architectures (amd64, arm64).
 RUN apk upgrade --no-cache \
   && adduser -D -H -u 10001 ibex
 USER 10001:10001
