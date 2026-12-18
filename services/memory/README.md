@@ -26,7 +26,7 @@ documented error envelopes rather than silently widening scope.
 HTTP errors use the shared IBEX error envelope
 (`{"error": {code, message, request_id, timestamp, detail?, docs_url?, field_errors?}}`), including
 validation errors and unhandled failures. Every response echoes exactly one `X-Request-ID` header;
-an inbound valid UUID is accepted and echoed, otherwise a UUID v4 is generated. The `/ready` probe
+an inbound canonical UUID is accepted and echoed (lowercased), otherwise a UUID v4 is generated. The `/ready` probe
 failure body keeps its documented `service_not_ready` shape and only gains the request id header.
 
 ## Status

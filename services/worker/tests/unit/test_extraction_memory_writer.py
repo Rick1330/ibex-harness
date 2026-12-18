@@ -154,6 +154,12 @@ def _409(code: str, **extra: object) -> httpx.Response:
     return httpx.Response(409, json={"error": error})
 
 
+def _legacy_409(code: str, **extra: object) -> httpx.Response:
+    detail: dict[str, object] = {"code": code, "message": code}
+    detail.update(extra)
+    return httpx.Response(409, json={"detail": detail})
+
+
 @pytest.mark.parametrize(
     "code",
     ["IDEMPOTENCY_CONFLICT", "DUPLICATE_CONTENT"],
@@ -166,6 +172,20 @@ def test_writer_treats_definitive_409_as_success(code: str) -> None:
 
 def test_writer_retries_idempotency_in_progress() -> None:
     writer = _writer(lambda _r: _409("IDEMPOTENCY_IN_PROGRESS"))
+    request = _request()
+    with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
+        writer.write(request)
+
+
+def test_writer_treats_legacy_duplicate_409_as_success() -> None:
+    writer = _writer(
+        lambda _r: _legacy_409("DUPLICATE_CONTENT", existing_memory_id=str(uuid4()))
+    )
+    writer.write(_request())
+
+
+def test_writer_retries_legacy_idempotency_in_progress() -> None:
+    writer = _writer(lambda _r: _legacy_409("IDEMPOTENCY_IN_PROGRESS"))
     request = _request()
     with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
         writer.write(request)

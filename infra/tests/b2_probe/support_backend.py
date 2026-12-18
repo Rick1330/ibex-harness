@@ -48,6 +48,7 @@ class Backend:
         self.write_without_token_status = 401
         self.search_org_mismatch_status = 403
         self.search_org_mismatch_code = "ORG_MISMATCH"
+        self.search_org_mismatch_legacy_detail = False
         self.search_without_header_status = 200
         self.unauth_chat_status = 401
         self.cross_org_chat_status = 403
@@ -206,9 +207,15 @@ class Backend:
             return None
         if self.search_org_mismatch_status != 403:
             return None
+        body_key = "detail" if self.search_org_mismatch_legacy_detail else "error"
         return self._json(
             403,
-            {"error": {"code": self.search_org_mismatch_code, "message": "header does not match the token org"}},
+            {
+                body_key: {
+                    "code": self.search_org_mismatch_code,
+                    "message": "header does not match the token org",
+                }
+            },
         )
 
     def _search_results(self, payload, principal) -> list[dict[str, object]]:

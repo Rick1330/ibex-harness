@@ -44,7 +44,7 @@ from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.routers import memory_forget_support
 from app.write.models import WriteOutcome, WriteOutcomeKind
-from tests.envelope_assertions import assert_error_envelope
+from tests.envelope_assertions import assert_error_envelope, normalized_error
 from tests.unit.memory_test_support import (
     LedgerFkViolationOpts,
     agent_fk_violation_integrity_error,
@@ -235,9 +235,7 @@ def test_create_memory_keyed_unknown_agent_is_the_same_404_as_unkeyed(client) ->
         keyed = _post_memory(http, agent_id=unknown, idempotency_key="key-1")
     assert unkeyed.status_code == 404
     assert keyed.status_code == 404
-    unkeyed_error = assert_error_envelope(unkeyed, "NOT_FOUND")
-    keyed_error = assert_error_envelope(keyed, "NOT_FOUND")
-    assert keyed_error["message"] == unkeyed_error["message"]
+    assert normalized_error(keyed, "NOT_FOUND") == normalized_error(unkeyed, "NOT_FOUND")
     mock_orch.create.assert_not_called()
 
 
@@ -257,8 +255,10 @@ def test_create_memory_keyed_foreign_agent_is_404(client) -> None:
     with http:
         resp = _post_memory(http, agent_id=uuid4(), idempotency_key="key-1")
     assert resp.status_code == 404
-    error = assert_error_envelope(resp, "NOT_FOUND")
-    assert error["message"] == "Agent not found"
+    assert normalized_error(resp, "NOT_FOUND") == {
+        "code": "NOT_FOUND",
+        "message": "Agent not found",
+    }
     # The slot is released, so a retry can re-claim it.
     assert len(ledger.released) == 1
 

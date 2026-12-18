@@ -22,3 +22,13 @@ def assert_error_envelope(response: Any, expected_code: str | None = None) -> di
     if hasattr(response.headers, "get_list"):
         assert response.headers.get_list("X-Request-ID") == [request_id]
     return error
+
+
+def normalized_error(response: Any, expected_code: str | None = None) -> dict[str, Any]:
+    """Return the validated error envelope without per-request metadata."""
+    error = assert_error_envelope(response, expected_code)
+    return {
+        key: value
+        for key, value in error.items()
+        if key not in ("request_id", "timestamp")
+    }

@@ -49,7 +49,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.reqid import get_current, require_current
+from app.reqid import require_current, set_current
 
 logger = logging.getLogger(__name__)
 
@@ -114,37 +114,49 @@ def _code_for_http_status(status_code: int) -> str:
     return VALIDATION_ERROR
 
 
+def _mapped_http_detail(
+    exc: StarletteHTTPException,
+) -> tuple[str, str, dict[str, Any]] | None:
+    """Return ``(code, message, extra)`` for a mapping detail with both keys."""
+    # Mapping class pattern is equivalent to isinstance(detail, Mapping) and
+    # accepts dict subclasses (e.g. OrderedDict) as well as plain dict.
+    match exc.detail:
+        case Mapping() as raw_detail:
+            detail = dict(raw_detail)
+        case _:
+            return None
+    if "code" not in detail or "message" not in detail:
+        return None
+    code = f"{detail['code']}"
+    message = f"{detail['message']}"
+    extra = {
+        key: value
+        for key, value in detail.items()
+        if key not in ("code", "message")
+    }
+    return code, message, extra
+
+
 def http_exception_handler(
     _request: Request, exc: StarletteHTTPException
 ) -> JSONResponse:
     """Map Starlette/FastAPI HTTPException into the IBEX envelope."""
     headers = dict(exc.headers or {})
-    if exc.detail.__class__ is dict:
-        # Copy so the handler never mutates the exception's detail mapping.
-        detail = exc.detail | {}
-        if "code" in detail and "message" in detail:
-            code = f"{detail['code']}"
-            message = f"{detail['message']}"
-            extra = {
-                key: value
-                for key, value in detail.items()
-                if key not in ("code", "message")
-            }
-            return envelope_response(
-                code=code,
-                message=message,
-                opts=ErrorResponseOpts(
-                    status_code=exc.status_code,
-                    extra=extra,
-                    headers=headers,
-                ),
-            )
-        message = f"{detail}"
-    else:
-        message = f"{exc.detail}"
+    mapped = _mapped_http_detail(exc)
+    if mapped is not None:
+        code, message, extra = mapped
+        return envelope_response(
+            code=code,
+            message=message,
+            opts=ErrorResponseOpts(
+                status_code=exc.status_code,
+                extra=extra,
+                headers=headers,
+            ),
+        )
     return envelope_response(
         code=_code_for_http_status(exc.status_code),
-        message=message,
+        message=f"{exc.detail}",
         opts=ErrorResponseOpts(
             status_code=exc.status_code,
             headers=headers,
@@ -165,12 +177,14 @@ def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     # are never logged, and ``exc_info`` is omitted so no traceback is attached
     # here. The ASGI server still logs the re-raised exception (see the module
     # docstring), which is why ``str(exc)`` must never carry content.
+    request_id = require_current()
+    set_current(request_id)
     logger.error(
         "unhandled exception type=%s method=%s path=%s request_id=%s",
         type(exc).__name__,
         request.method,
         request.url.path,
-        get_current() or "-",
+        request_id,
     )
     # The response carries no exception text, type, or stack detail: either can
     # echo memory content or SQL.

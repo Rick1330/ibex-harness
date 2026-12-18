@@ -56,6 +56,14 @@ class JourneyTests(ProbeCase):
         self.assertNotIn(PAT_A, evidence["command"])
         self.assertTrue((self.tmp / "evidence").is_dir())
 
+    def test_legacy_detail_org_mismatch_response_is_accepted(self):
+        self.backend.search_org_mismatch_legacy_detail = True
+        evidence, _ = self.run_probe()
+        self.assertEqual(evidence["runStatus"], "complete", evidence.get("failure"))
+        self.assertEqual(evidence["legs"]["search"]["status"], "pass")
+        self.assertEqual(evidence["legs"]["search"]["org_mismatch_status"], 403)
+        self.assertEqual(evidence["legs"]["search"]["org_mismatch_code"], "ORG_MISMATCH")
+
 
 if __name__ == "__main__":
     unittest.main()
