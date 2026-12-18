@@ -120,14 +120,14 @@ class Backend:
             return self._write_memory(call)
         if call.method == "POST" and call.path == "/v1/memories/search":
             return self._search_memory(call)
-        return self._json(404, {"detail": {"code": "NOT_FOUND"}})
+        return self._json(404, {"error": {"code": "NOT_FOUND"}})
 
     def _write_memory(self, call: MemoryCall) -> FakeResponse:
         principal = self._principal(call.header("authorization"))
         if principal is None:
             return self._unauthenticated_write()
         if call.payload["agent_id"] != principal["agent"]:
-            return self._json(403, {"detail": {"code": "AGENT_SCOPE_REQUIRED"}})
+            return self._json(403, {"error": {"code": "AGENT_SCOPE_REQUIRED"}})
         memory_id = self.write_id if self.write_id is not None else str(uuid.uuid4())
         self.memories[memory_id] = {
             "id": memory_id,
@@ -153,7 +153,7 @@ class Backend:
 
     def _unauthenticated_write(self) -> FakeResponse:
         if self.write_without_token_status == 401:
-            return self._json(401, {"detail": {"code": "MISSING_TOKEN"}})
+            return self._json(401, {"error": {"code": "MISSING_TOKEN"}})
         return self._json(
             self.write_without_token_status,
             {
@@ -165,7 +165,7 @@ class Backend:
     def _search_memory(self, call: MemoryCall) -> FakeResponse:
         principal = self._principal(call.header("authorization"))
         if principal is None:
-            return self._json(401, {"detail": {"code": "MISSING_TOKEN"}})
+            return self._json(401, {"error": {"code": "MISSING_TOKEN"}})
         forced = self._forced_search_response(call.header("x-ibex-org-id"), principal)
         if forced is not None:
             return forced
@@ -201,14 +201,14 @@ class Backend:
         if org_header is None:
             if self.search_without_header_status == 200:
                 return None
-            return self._json(self.search_without_header_status, {"detail": {"code": "FORCED"}})
+            return self._json(self.search_without_header_status, {"error": {"code": "FORCED"}})
         if org_header == principal["org"]:
             return None
         if self.search_org_mismatch_status != 403:
             return None
         return self._json(
             403,
-            {"detail": {"code": self.search_org_mismatch_code, "message": "header does not match the token org"}},
+            {"error": {"code": self.search_org_mismatch_code, "message": "header does not match the token org"}},
         )
 
     def _search_results(self, payload, principal) -> list[dict[str, object]]:

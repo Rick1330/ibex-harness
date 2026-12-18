@@ -1,12 +1,17 @@
-"""JSON error envelope for exceptions the memory HTTP surface does not handle.
+"""HTTP error handlers -> stable IBEX error envelope.
 
-This module guarantees two things and one thing only:
+The response body is always ``{"error": {...}}`` matching
+``packages/apierror_py/src/apierror_py/envelope.py`` and the management API.
 
-* The **response** never carries exception text or stack detail. Either can echo
-  memory content or SQL with bound parameters.
-* This handler's own log record carries the exception type, the request method and
-  the route path. The request body, query and headers are never logged, and
-  ``exc_info`` is not passed, so that record holds no traceback.
+This module also guarantees two things about exceptions the memory HTTP surface
+does not handle:
+
+* The **response** never carries exception text, type, or stack detail. Either
+  can echo memory content or SQL with bound parameters.
+* This handler's own log record carries the exception type, the request method,
+  the route path and the request id. The request body, query and headers are
+  never logged, and ``exc_info`` is not passed, so that record holds no
+  traceback.
 
 It does **not** keep exception text out of the process log. FastAPI registers this
 handler for ``Exception``, so it runs inside Starlette's ``ServerErrorMiddleware``,
@@ -25,14 +30,114 @@ so a test that only asserts on this handler cannot prove the log is clean.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
+from apierror_py import (
+    INSUFFICIENT_PERMISSIONS,
+    INTERNAL_ERROR,
+    INVALID_TOKEN,
+    NOT_FOUND,
+    SERVICE_DEGRADED,
+    VALIDATION_ERROR,
+    EnvelopeOpts,
+    FieldError,
+    build_envelope,
+)
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.reqid import get_current, require_current
 
 logger = logging.getLogger(__name__)
 
-INTERNAL_ERROR = "INTERNAL_ERROR"
 _INTERNAL_MESSAGE = "An unexpected error occurred"
+
+
+def envelope_response(
+    *,
+    code: str,
+    message: str,
+    status_code: int,
+    detail: str | None = None,
+    field_errors: list[FieldError] | None = None,
+    extra: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    """Build a JSON error response with the current request id and header."""
+    request_id = require_current()
+    payload = build_envelope(
+        code=code,
+        message=message,
+        request_id=request_id,
+        opts=EnvelopeOpts(
+            detail=detail,
+            field_errors=field_errors,
+        ),
+    )
+    error = payload["error"]
+    for key, value in (extra or {}).items():
+        if key not in error:
+            error[key] = value
+    response_headers: dict[str, str] = {"X-Request-ID": request_id}
+    for name, value in (headers or {}).items():
+        if name.lower() == "x-request-id":
+            continue
+        response_headers[name] = value
+    return JSONResponse(
+        status_code=status_code,
+        content=payload,
+        headers=response_headers,
+    )
+
+
+def _code_for_http_status(status_code: int) -> str:
+    if status_code == 401:
+        return INVALID_TOKEN
+    if status_code == 403:
+        return INSUFFICIENT_PERMISSIONS
+    if status_code == 404:
+        return NOT_FOUND
+    if status_code == 503:
+        return SERVICE_DEGRADED
+    if status_code >= 500:
+        return INTERNAL_ERROR
+    return VALIDATION_ERROR
+
+
+def http_exception_handler(
+    _request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    """Map Starlette/FastAPI HTTPException into the IBEX envelope."""
+    headers = dict(exc.headers or {})
+    if exc.detail.__class__ is dict:
+        # Copy so the handler never mutates the exception's detail mapping.
+        detail = exc.detail | {}
+        if "code" in detail and "message" in detail:
+            code = f"{detail['code']}"
+            message = f"{detail['message']}"
+            extra = {
+                key: value
+                for key, value in detail.items()
+                if key not in ("code", "message")
+            }
+            return envelope_response(
+                code=code,
+                message=message,
+                status_code=exc.status_code,
+                extra=extra,
+                headers=headers,
+            )
+        message = f"{detail}"
+    else:
+        message = f"{exc.detail}"
+    return envelope_response(
+        code=_code_for_http_status(exc.status_code),
+        message=message,
+        status_code=exc.status_code,
+        headers=headers,
+    )
 
 
 def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -43,20 +148,22 @@ def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     # ``ServerErrorMiddleware``, which renders a plain-text ``Internal Server Error``
     # body that no client can parse.
     #
-    # Only the exception type, method, and route path reach *this* record: the
-    # request body, query, and headers can carry memory content and are never
-    # logged, and ``exc_info`` is omitted so no traceback is attached here. The
-    # ASGI server still logs the re-raised exception (see the module docstring),
-    # which is why ``str(exc)`` must never carry content.
+    # Only the exception type, method, route path and request id reach *this*
+    # record: the request body, query, and headers can carry memory content and
+    # are never logged, and ``exc_info`` is omitted so no traceback is attached
+    # here. The ASGI server still logs the re-raised exception (see the module
+    # docstring), which is why ``str(exc)`` must never carry content.
     logger.error(
-        "unhandled exception type=%s method=%s path=%s",
+        "unhandled exception type=%s method=%s path=%s request_id=%s",
         type(exc).__name__,
         request.method,
         request.url.path,
+        get_current() or "-",
     )
-    # The response carries no exception text or stack detail: either can echo
-    # memory content or SQL.
-    return JSONResponse(
+    # The response carries no exception text, type, or stack detail: either can
+    # echo memory content or SQL.
+    return envelope_response(
+        code=INTERNAL_ERROR,
+        message=_INTERNAL_MESSAGE,
         status_code=500,
-        content={"error": {"code": INTERNAL_ERROR, "message": _INTERNAL_MESSAGE}},
     )

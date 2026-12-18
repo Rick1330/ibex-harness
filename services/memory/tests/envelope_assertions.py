@@ -1,0 +1,24 @@
+"""Shared assertions for the unified IBEX memory HTTP error envelope."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def assert_error_envelope(response: Any, expected_code: str | None = None) -> dict[str, Any]:
+    """Assert ``{"error": {...}}`` with stable fields, request id, and header."""
+    body = response.json()
+    assert "detail" not in body, body
+    assert set(body) == {"error"}, body
+    error = body["error"]
+    assert isinstance(error, dict), body
+    if expected_code is not None:
+        assert error["code"] == expected_code, error
+    assert isinstance(error.get("message"), str) and error["message"]
+    request_id = error.get("request_id")
+    assert isinstance(request_id, str) and request_id
+    assert isinstance(error.get("timestamp"), str) and error["timestamp"].endswith("Z")
+    assert response.headers.get("X-Request-ID") == request_id
+    if hasattr(response.headers, "get_list"):
+        assert response.headers.get_list("X-Request-ID") == [request_id]
+    return error

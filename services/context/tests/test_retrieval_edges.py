@@ -158,7 +158,7 @@ def _error_handler(request: httpx.Request) -> httpx.Response:
             if isinstance(value, Exception):
                 raise value
             return value
-    return httpx.Response(503, json={"detail": "down"})
+    return httpx.Response(503, json={"error": {"code": "SERVICE_DEGRADED", "message": "down"}})
 
 
 async def _assert_hot_raises(base: str, http: httpx.AsyncClient) -> None:

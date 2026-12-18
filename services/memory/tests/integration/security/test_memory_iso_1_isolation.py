@@ -112,7 +112,9 @@ async def test_memory_iso_1_2_cross_org_agent_forbidden(
             },
         )
     assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "AGENT_NOT_AUTHORIZED"
+    from tests.envelope_assertions import assert_error_envelope
+
+    assert_error_envelope(response, "AGENT_NOT_AUTHORIZED")
     assert org_b.org_id != org_a.org_id
 
 

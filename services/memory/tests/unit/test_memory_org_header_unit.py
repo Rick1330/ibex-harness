@@ -22,6 +22,7 @@ from app.deps import ORG_HEADER, get_embedding_client, get_hot_cache_reader, get
 from app.main import create_app
 from app.permissions import MEMORY_READ
 from app.read.models import MemorySearchResult
+from tests.envelope_assertions import assert_error_envelope
 from tests.unit.memory_test_support import sample_memory_row
 
 ORG = uuid4()
@@ -91,11 +92,10 @@ def _search_app(monkeypatch) -> tuple[TestClient, AsyncMock, MagicMock]:
 def _assert_refused_without_leaking(resp, *, other_org: object) -> None:
     """403, no results envelope, and nothing about the named org."""
     assert resp.status_code == 403
-    body = resp.json()
-    assert body["detail"]["code"] == "ORG_MISMATCH"
-    assert set(body) == {"detail"}
-    assert "results" not in body
-    assert "memories" not in body
+    error = assert_error_envelope(resp, "ORG_MISMATCH")
+    assert set(resp.json()) == {"error"}
+    assert "results" not in error
+    assert "memories" not in error
     assert str(other_org) not in resp.text
 
 
@@ -153,7 +153,7 @@ def test_search_malformed_org_header_400(monkeypatch) -> None:
     with http:
         resp = _search(http, org_id="not-a-uuid")
     assert resp.status_code == 400
-    assert resp.json()["detail"]["code"] == "INVALID_ORG_HEADER"
+    assert_error_envelope(resp, "INVALID_ORG_HEADER")
     embed.embed.assert_not_awaited()
     repo.find_similar.assert_not_awaited()
 

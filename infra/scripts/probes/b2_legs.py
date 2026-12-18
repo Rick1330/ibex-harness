@@ -254,8 +254,11 @@ def leg_search(probe) -> dict[str, Any]:
     mismatch = _search(probe, "a", paraphrase, {"X-Ibex-Org-Id": str(uuid.uuid4())})
     probe.require(mismatch.status == 403, "search", f"org-mismatch search returned {mismatch.status}")
     mismatch_body = mismatch.json if isinstance(mismatch.json, dict) else {}
-    detail = mismatch_body.get("detail") if isinstance(mismatch_body.get("detail"), dict) else {}
-    probe.require(detail.get("code") == "ORG_MISMATCH", "search", "org-mismatch search did not report ORG_MISMATCH")
+    error = mismatch_body.get("error") if isinstance(mismatch_body.get("error"), dict) else {}
+    if not error and isinstance(mismatch_body.get("detail"), dict):
+        # Legacy pre-P1-42 memory responses nested the code under ``detail``.
+        error = mismatch_body["detail"]
+    probe.require(error.get("code") == "ORG_MISMATCH", "search", "org-mismatch search did not report ORG_MISMATCH")
     without_header = _search(probe, "a", paraphrase)
     probe.require(
         without_header.status == 200, "search", f"search without the org header returned {without_header.status}"
@@ -268,7 +271,7 @@ def leg_search(probe) -> dict[str, Any]:
         "paraphrase_similarity": round(similarity, 4),
         "control": control_record,
         "org_mismatch_status": mismatch.status,
-        "org_mismatch_code": detail.get("code"),
+        "org_mismatch_code": error.get("code"),
         "without_header_status": without_header.status,
         "without_header_found": found_without_header,
     }

@@ -1,0 +1,246 @@
+"""Focused tests for the unified memory HTTP error envelope and request ids."""
+
+from __future__ import annotations
+
+import json
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import Request
+
+from app import reqid
+from app.auth.client import StaticTokenValidator
+from app.config import Settings
+from app.errors import http_exception_handler
+from app.main import create_app
+from app.reqid import HEADER, new_id, require_current, resolve_inbound, set_current
+from tests.envelope_assertions import assert_error_envelope
+
+
+class _ValidatePayload(BaseModel):
+    count: int
+
+
+def _app() -> FastAPI:
+    return create_app(
+        settings=Settings(database_url=None),
+        validator=StaticTokenValidator({}, available=True),
+    )
+
+
+def _request() -> Request:
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 80),
+            "app": FastAPI(),
+        }
+    )
+
+
+def _single_request_id(response) -> str:
+    values = response.headers.get_list(HEADER)
+    assert len(values) == 1, values
+    return values[0]
+
+
+def test_reqid_helpers_generate_uuid4_and_validate_inbound() -> None:
+    generated = new_id()
+    assert UUID(generated).version == 4
+
+    inbound = str(uuid4())
+    assert resolve_inbound(inbound) == inbound
+    assert resolve_inbound(f"  {inbound}  ") == inbound
+
+    for raw in (None, "", "   ", "not-a-uuid"):
+        replaced = resolve_inbound(raw)
+        assert UUID(replaced).version == 4
+        assert replaced != raw
+
+
+def test_require_current_generates_uuid4_outside_request_context() -> None:
+    token = reqid._request_id_var.set(None)
+    try:
+        assert UUID(require_current()).version == 4
+    finally:
+        reqid._request_id_var.reset(token)
+
+
+def test_request_id_middleware_echoes_valid_and_replaces_invalid() -> None:
+    app = _app()
+    inbound = str(uuid4())
+    with TestClient(app) as client:
+        generated = client.get("/health")
+        assert generated.status_code == 200
+        rid = _single_request_id(generated)
+        assert UUID(rid).version == 4
+
+        echoed = client.get("/health", headers={HEADER: inbound})
+        assert _single_request_id(echoed) == inbound
+
+        for raw in ("garbage", "   "):
+            replaced = client.get("/health", headers={HEADER: raw})
+            rid = _single_request_id(replaced)
+            assert UUID(rid).version == 4
+            assert rid != raw
+
+
+def test_validation_error_uses_stable_envelope_shape() -> None:
+    app = _app()
+
+    @app.post("/__test/validate")
+    async def validate(payload: _ValidatePayload) -> dict[str, int]:
+        return {"count": payload.count}
+
+    inbound = str(uuid4())
+    with TestClient(app) as client:
+        response = client.post(
+            "/__test/validate",
+            headers={HEADER: inbound},
+            json={"count": "not-an-int"},
+        )
+
+    assert response.status_code == 400
+    error = assert_error_envelope(response, "VALIDATION_ERROR")
+    assert error["message"] == "Request validation failed"
+    assert error["detail"] == "One or more fields failed validation"
+    assert error["request_id"] == inbound
+    assert error["field_errors"] == [
+        {
+            "field": "count",
+            "code": "int_parsing",
+            "message": error["field_errors"][0]["message"],
+        }
+    ]
+    assert _single_request_id(response) == inbound
+
+
+def _http_app() -> FastAPI:
+    app = _app()
+
+    @app.get("/__test/retry")
+    async def retry() -> dict[str, bool]:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "IDEMPOTENCY_IN_PROGRESS",
+                "message": "Request with this idempotency key is in progress",
+            },
+            headers={"Retry-After": "7"},
+        )
+
+    @app.get("/__test/duplicate")
+    async def duplicate() -> dict[str, bool]:
+        existing_id = str(uuid4())
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DUPLICATE_CONTENT",
+                "message": "A memory with identical content already exists",
+                "existing_memory_id": existing_id,
+            },
+        )
+
+    @app.get("/__test/missing")
+    async def missing() -> dict[str, bool]:
+        raise HTTPException(status_code=404, detail="Resource is not here")
+
+    return app
+
+
+def test_http_exception_dict_preserves_headers_and_extra_detail_keys() -> None:
+    app = _http_app()
+    inbound = str(uuid4())
+    with TestClient(app) as client:
+        retry = client.get("/__test/retry", headers={HEADER: inbound})
+        duplicate = client.get("/__test/duplicate", headers={HEADER: inbound})
+
+    assert retry.status_code == 409
+    retry_error = assert_error_envelope(retry, "IDEMPOTENCY_IN_PROGRESS")
+    assert retry_error["request_id"] == inbound
+    assert retry_error["message"] == "Request with this idempotency key is in progress"
+    assert retry.headers["Retry-After"] == "7"
+    assert "detail" not in retry.json()
+    assert _single_request_id(retry) == inbound
+
+    assert duplicate.status_code == 409
+    duplicate_error = assert_error_envelope(duplicate, "DUPLICATE_CONTENT")
+    assert duplicate_error["message"] == "A memory with identical content already exists"
+    assert UUID(duplicate_error["existing_memory_id"]).version == 4
+    assert "existing_memory_id" not in duplicate.json()
+    assert _single_request_id(duplicate) == inbound
+
+
+def test_http_exception_plain_string_maps_status_without_detail() -> None:
+    app = _http_app()
+    with TestClient(app) as client:
+        missing = client.get("/__test/missing")
+        method_not_allowed = client.post("/health")
+
+    assert missing.status_code == 404
+    missing_error = assert_error_envelope(missing, "NOT_FOUND")
+    assert missing_error["message"] == "Resource is not here"
+    assert "detail" not in missing.json()
+
+    assert method_not_allowed.status_code == 405
+    method_error = assert_error_envelope(method_not_allowed, "VALIDATION_ERROR")
+    assert method_error["message"] == "Method Not Allowed"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_code"),
+    [
+        (401, "INVALID_TOKEN"),
+        (403, "INSUFFICIENT_PERMISSIONS"),
+        (404, "NOT_FOUND"),
+        (503, "SERVICE_DEGRADED"),
+        (500, "INTERNAL_ERROR"),
+        (418, "VALIDATION_ERROR"),
+    ],
+)
+def test_http_exception_status_mapping_matches_api(
+    status_code: int, expected_code: str
+) -> None:
+    inbound = str(uuid4())
+    set_current(inbound)
+    response = http_exception_handler(
+        _request(),
+        StarletteHTTPException(status_code=status_code, detail="plain failure"),
+    )
+    body = json.loads(response.body)
+    assert response.status_code == status_code
+    assert body["error"]["code"] == expected_code
+    assert body["error"]["message"] == "plain failure"
+    assert body["error"]["request_id"] == inbound
+    assert response.headers["X-Request-ID"] == inbound
+
+
+def test_ready_body_is_unchanged_but_carries_request_id_header() -> None:
+    with TestClient(_app()) as client:
+        response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {
+            "code": "service_not_ready",
+            "message": "IBEX_MEMORY_DATABASE_URL not set",
+            "dependency": "bootstrap",
+        }
+    }
+    assert "request_id" not in response.json()["error"]
+    assert "timestamp" not in response.json()["error"]
+    rid = _single_request_id(response)
+    assert UUID(rid).version == 4

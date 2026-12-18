@@ -10,6 +10,7 @@ re-raise so the narrower guarantee cannot be re-read as a broader one.
 from __future__ import annotations
 
 import logging
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -44,24 +45,34 @@ def test_unhandled_exception_returns_envelope_and_a_content_free_handler_record(
     # client is what must see the envelope, so do not let TestClient re-raise.
     # This client never observes the ASGI-level traceback, which is why the
     # assertions below are scoped to the response and to this handler's record.
+    inbound = str(uuid4())
     with (
         caplog.at_level(logging.ERROR, logger="app.errors"),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
-        resp = client.get("/boom")
+        resp = client.get("/boom", headers={"X-Request-ID": inbound})
 
     assert resp.status_code == 500
     assert resp.headers["content-type"].startswith("application/json")
-    assert resp.json() == {
-        "error": {"code": "INTERNAL_ERROR", "message": "An unexpected error occurred"},
-    }
-    # The response never echoes the exception text or its type.
+    body = resp.json()
+    assert set(body) == {"error"}
+    error = body["error"]
+    assert error["code"] == "INTERNAL_ERROR"
+    assert error["message"] == "An unexpected error occurred"
+    request_id = error["request_id"]
+    assert request_id == inbound
+    assert error["timestamp"].endswith("Z")
+    assert resp.headers["X-Request-ID"] == request_id
+    assert resp.headers.get_list("X-Request-ID") == [request_id]
+    # The response never echoes the exception text, type, or traceback.
     assert _LEAK not in resp.text
     assert "RuntimeError" not in resp.text
+    assert "Traceback" not in resp.text
 
     messages = [record.getMessage() for record in caplog.records]
     assert any(
-        "unhandled exception type=RuntimeError method=GET path=/boom" in message
+        f"unhandled exception type=RuntimeError method=GET path=/boom request_id={request_id}"
+        in message
         for message in messages
     )
 

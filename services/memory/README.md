@@ -23,6 +23,12 @@ is required for durable reads and for `X-Idempotency-Key` writes (durable ledger
 vector writes, and Redis only for optional hot-cache behavior. Quarantine, conflict, deduplication, and cache failures use the
 documented error envelopes rather than silently widening scope.
 
+HTTP errors use the shared IBEX error envelope
+(`{"error": {code, message, request_id, timestamp, detail?, docs_url?, field_errors?}}`), including
+validation errors and unhandled failures. Every response echoes exactly one `X-Request-ID` header;
+an inbound valid UUID is accepted and echoed, otherwise a UUID v4 is generated. The `/ready` probe
+failure body keeps its documented `service_not_ready` shape and only gains the request id header.
+
 ## Status
 
 ### m3.2.1 (Track B)

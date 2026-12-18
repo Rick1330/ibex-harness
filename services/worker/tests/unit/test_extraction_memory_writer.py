@@ -149,9 +149,9 @@ def test_writer_sends_same_key_on_retry_with_different_wording() -> None:
 
 
 def _409(code: str, **extra: object) -> httpx.Response:
-    detail: dict[str, object] = {"code": code, "message": code}
-    detail.update(extra)
-    return httpx.Response(409, json={"detail": detail})
+    error: dict[str, object] = {"code": code, "message": code}
+    error.update(extra)
+    return httpx.Response(409, json={"error": error})
 
 
 @pytest.mark.parametrize(
@@ -173,7 +173,7 @@ def test_writer_retries_idempotency_in_progress() -> None:
 @pytest.mark.parametrize(
     "response",
     [
-        httpx.Response(409, json={"detail": {"code": "OTHER", "message": "nope"}}),
+        httpx.Response(409, json={"error": {"code": "OTHER", "message": "nope"}}),
         httpx.Response(409, text="not-json"),
     ],
 )
