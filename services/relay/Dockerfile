@@ -29,13 +29,15 @@ COPY services/relay ./services/relay
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath -o /out/relay ./services/relay/cmd/relay
 
-FROM alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+FROM alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
-# Same base digest as services/proxy, so the same base-image fixes apply
-# (CVE-2026-14456 openssl, CVE-2026-85091 zlib, CVE-2026-107891 musl). The image
-# scan gate blocks CRITICAL/HIGH, so these are applied here rather than inherited.
+# Shared alpine:3.25.1 runtime base with services/auth and services/proxy:
+# busybox 1.38.0-r9+ (upgrade resolves 1.38.0-r13) fixes CVE-2026-124747
+# (fixed 1.37.0-r35) and CVE-2026-38754 (fixed 1.37.0-r33) on both published
+# architectures (amd64, arm64). The image scan gate blocks CRITICAL/HIGH, so the
+# build-time upgrade applies the fixes here rather than inheriting them.
 RUN apk upgrade --no-cache \
   && adduser -D -H -u 10001 ibex
 USER 10001:10001
