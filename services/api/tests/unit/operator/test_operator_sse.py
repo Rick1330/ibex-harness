@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from authclient.permissions import OPERATOR_METADATA_READ
@@ -280,14 +281,44 @@ def test_sse_stream_backlog_and_last_event_id_http(app_client) -> None:
         assert "id: 2" in resp.text
 
 
-def test_sse_http_drain_rejects_new_stream(app_client) -> None:
+def _assert_drain_envelope(resp, inbound_request_id: str | None) -> None:
+    assert resp.status_code == 503
+    assert resp.headers.get("X-IBEX-Drain") == "1"
+    request_id_headers = resp.headers.get_list("X-Request-ID")
+    assert len(request_id_headers) == 1
+    body = resp.json()
+    assert set(body) == {"error"}
+    error = body["error"]
+    assert "detail" not in error
+    assert error["code"] == "SERVICE_DEGRADED"
+    assert error["code"] != "draining"
+    assert '"code": "draining"' not in resp.text
+    assert error["message"] == "api is draining"
+    assert error["docs_url"] == "https://docs.ibexharness.com/errors/SERVICE_DEGRADED"
+    request_id = error["request_id"]
+    assert isinstance(request_id, str) and request_id
+    if inbound_request_id is None:
+        UUID(request_id)
+    else:
+        assert request_id == inbound_request_id
+    assert request_id == request_id_headers[0]
+    assert request_id == resp.headers["X-Request-ID"]
+    timestamp = error["timestamp"]
+    assert isinstance(timestamp, str) and timestamp.endswith("Z")
+    parsed = datetime.fromisoformat(timestamp)
+    assert parsed.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize("send_inbound", [False, True])
+def test_sse_http_drain_rejects_new_stream(app_client, send_inbound: bool) -> None:
     app, client = app_client
     login = client.post("/v1/operator/session/login", json={"pat": "ibex_pat_test_secret"})
     assert login.status_code == 200
     app.state.api.drain.begin_drain()
-    resp = client.get("/v1/operator/events/stream")
-    assert resp.status_code == 503
-    assert resp.headers.get("X-IBEX-Drain") == "1"
+    expected = str(uuid4()) if send_inbound else None
+    headers = {"X-Request-ID": expected} if expected is not None else {}
+    resp = client.get("/v1/operator/events/stream", headers=headers)
+    _assert_drain_envelope(resp, expected)
 
 
 def test_sse_stream_feature_disabled() -> None:
