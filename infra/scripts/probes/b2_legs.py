@@ -19,6 +19,10 @@ from b2_poll import _backoff_delay, _remaining_timeout, wait_for_trace
 import b2_trace as trace
 from b2_errors import ProbeFailure
 
+APPLICATION_JSON = "application/json"
+WRITE_MISSING_MEMORY_ID = "the write leg produced no memory id"
+CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
+
 def _require_uuid(value: str, step: str, field: str) -> None:
     """Refuse an identifier before it is interpolated into an edge path.
 
@@ -47,7 +51,7 @@ def _write_memory(probe, org_key: str, content: str):
         "/v1/memories",
         headers={
             "Authorization": f"Bearer {org.pat}",
-            "Content-Type": "application/json",
+            "Content-Type": APPLICATION_JSON,
             "X-Idempotency-Key": str(uuid.uuid4()),
         },
         body={
@@ -65,7 +69,7 @@ def _search(probe, org_key: str, query: str, extra_headers: dict[str, str] | Non
     org = probe.org(org_key)
     headers = {
         "Authorization": f"Bearer {org.pat}",
-        "Content-Type": "application/json",
+        "Content-Type": APPLICATION_JSON,
     }
     headers.update(extra_headers or {})
     return probe.memory.call(
@@ -81,12 +85,12 @@ def _chat(probe, *headers: tuple[str, str], content: str):
     merged = {
         "Authorization": f"Bearer {org.pat}",
         "X-IBEX-Agent-ID": org.agent_id,
-        "Content-Type": "application/json",
+        "Content-Type": APPLICATION_JSON,
     }
     merged.update(dict(headers))
     return probe.edge("a").call(
         "POST",
-        "/v1/chat/completions",
+        CHAT_COMPLETIONS_PATH,
         headers=merged,
         body={"model": "gpt-4o", "messages": [{"role": "user", "content": content}]},
     )
@@ -115,7 +119,7 @@ def _identity_for_org(probe, key: str) -> dict[str, Any]:
     login = transport.call(
         "POST",
         "/api/operator/session/login",
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": APPLICATION_JSON},
         body={"pat": org.pat},
     )
     probe.require(login.status == 200, "identity", f"org {key} login returned {login.status}")
@@ -201,7 +205,7 @@ def leg_write(probe) -> dict[str, Any]:
     unauthenticated = probe.memory.call(
         "POST",
         "/v1/memories",
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": APPLICATION_JSON},
         body={"agent_id": org.agent_id, "content": "unauthenticated probe write", "category": "factual"},
     )
     probe.require(
@@ -217,7 +221,7 @@ def leg_write(probe) -> dict[str, Any]:
 
 
 def leg_search(probe) -> dict[str, Any]:
-    probe.require(probe.memory_id is not None, "search", "the write leg produced no memory id")
+    probe.require(probe.memory_id is not None, "search", WRITE_MISSING_MEMORY_ID)
     memory_id = probe.memory_id
     paraphrase = "Where are the blue ceramic mugs kept in the office kitchen?"
     response = _search(probe, "a", paraphrase)
@@ -297,7 +301,7 @@ def leg_chat(probe) -> dict[str, Any]:
     )
     observed = wait_for_trace(probe, "chat", request_id)
     detail = _validated_detail(probe, "chat", observed["item"])
-    probe.require(probe.memory_id is not None, "chat", "the write leg produced no memory id")
+    probe.require(probe.memory_id is not None, "chat", WRITE_MISSING_MEMORY_ID)
     candidate = trace.included_candidate(detail, probe.memory_id)
     probe.require(candidate is not None, "chat", "the written memory was not an included, ranked trace candidate")
     trace.require_positive_assembly(detail, "chat")
@@ -401,7 +405,7 @@ def _scan_text(probe, text: str, check: LeakCheck) -> None:
 
 
 def leg_console(probe) -> dict[str, Any]:
-    probe.require(probe.memory_id is not None, "console", "the write leg produced no memory id")
+    probe.require(probe.memory_id is not None, "console", WRITE_MISSING_MEMORY_ID)
     b_org, b_id = _console_fixture(probe)
     b_own_status = _console_own_read(probe, b_id, b_org.agent_id)
     b_own_search_status = _console_own_search(probe, b_id)
@@ -618,12 +622,12 @@ def leg_skip(probe) -> dict[str, Any]:
 def leg_auth(probe) -> dict[str, Any]:
     unauthenticated = probe.edge("a").call(
         "POST",
-        "/v1/chat/completions",
+        CHAT_COMPLETIONS_PATH,
         headers={
             "X-IBEX-Agent-ID": probe.org("a").agent_id,
             "X-Request-ID": str(uuid.uuid4()),
             "Idempotency-Key": str(uuid.uuid4()),
-            "Content-Type": "application/json",
+            "Content-Type": APPLICATION_JSON,
         },
         body={"model": "gpt-4o", "messages": [{"role": "user", "content": "unauthenticated probe"}]},
     )
@@ -632,13 +636,13 @@ def leg_auth(probe) -> dict[str, Any]:
     )
     cross_org = probe.edge("a").call(
         "POST",
-        "/v1/chat/completions",
+        CHAT_COMPLETIONS_PATH,
         headers={
             "Authorization": f"Bearer {probe.org('a').pat}",
             "X-IBEX-Agent-ID": probe.org("b").agent_id,
             "X-Request-ID": str(uuid.uuid4()),
             "Idempotency-Key": str(uuid.uuid4()),
-            "Content-Type": "application/json",
+            "Content-Type": APPLICATION_JSON,
         },
         body={"model": "gpt-4o", "messages": [{"role": "user", "content": "cross-org agent probe"}]},
     )
