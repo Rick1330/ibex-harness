@@ -34,10 +34,11 @@ LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
 # Shared alpine:3.25.1 runtime base with services/auth and services/proxy:
-# busybox 1.38.0-r9+ (upgrade resolves 1.38.0-r13) fixes CVE-2026-124747
-# (fixed 1.37.0-r35) and CVE-2026-38754 (fixed 1.37.0-r33) on both published
-# architectures (amd64, arm64). The image scan gate blocks CRITICAL/HIGH, so the
-# build-time upgrade applies the fixes here rather than inheriting them.
+# busybox 1.38.0-r9+ (the upgrade resolves 1.38.0-r13 on amd64; arm64 stays
+# 1.38.0-r9) fixes CVE-2026-124747 (fixed 1.37.0-r35) and CVE-2026-38754
+# (fixed 1.37.0-r33) on both published architectures (amd64, arm64). The image
+# scan gate blocks CRITICAL/HIGH, so the build-time upgrade applies the fixes
+# here rather than inheriting them.
 RUN apk upgrade --no-cache \
   && adduser -D -H -u 10001 ibex
 USER 10001:10001
