@@ -94,8 +94,12 @@ were refreshed for the shifted documentation line ranges.
 ## Rollout / Migration Plan
 
 Build and scan both target architectures before publish, exercise both-architecture nonroot/health/readiness smoke
-checks, and let the normal Docker Publish workflow rebuild the auth, proxy, and relay images. Rollback is a normal
-revert of the Dockerfile/base-image documentation change; there is no data or schema migration. Future digest refresh
+checks, and let the normal Docker Publish workflow rebuild the auth, proxy, and relay images. There is no data or
+schema migration. Rollback must follow the superseding-ADR rule: create a new ADR that supersedes this one, select a
+base that has fixed revisions for both amd64 and arm64 (or a previously scanned image digest), and run the
+both-architecture Trivy scan before publish. A plain revert to the prior Alpine base would rebuild the v3.24 aarch64
+repository's BusyBox `1.37.0-r32`, which is below the fix floor, so it would not restore a passing image on both
+architectures; an already-published Alpine image does not pass through this gate when redeployed. Future digest refresh
 must update `engineering/quality/base-images.md` and add the services to the refresh matrix as a separate change.
 
 ## References
