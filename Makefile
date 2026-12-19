@@ -6,7 +6,7 @@ endif
 
 DEV_TOOL := infra/scripts/dev-tool.sh
 
-.PHONY: help setup setup-check check check-tools env-doctor stack-init readiness lint-docs lint-go security-scan repo-guards check-schema-doc reproducibility-check slo-rules-check proto-lint proto-breaking api-breaking proto-gen proto-test proto-test-integration test-integration test-integration-auth test-embedder test-authclient test-mcp-memory test-memory test-memory-integration test-worker test-worker-integration test-clickhouse-migrate test-clickhouse-migrate-integration coverage-embedder-gate coverage-mcp-memory-gate coverage-memory-gate coverage-worker-gate memory-bench memory-bench-smoke coverage-report coverage-gate coverage-responsepipeline-gate compose-dev-up compose-dev-down compose-dev-reset compose-dev-logs compose-dev-ps compose-test-up compose-test-down observability-up observability-down observability-smoke observability-traffic observability-live-verify alert-delivery-test db-migrate db-migrate-down db-version db-seed db-repair-token-fks clickhouse-migrate clickhouse-migrate-down clickhouse-version dev-smoke dev-smoke-live e2e-wave2b-token-fks e2e-phase25 e2e-smoke-p3-memory e2e-smoke-p3.5 verify-phase15 verify-phase25 mcp-conformance worker-dev worker-beat-dev worker-ping v1-secrets v1-up v1-down v1-migrate v1-provision v1-logs v1-ps v1-bootstrap-pat v1-smoke v1-backup v1-restore v1-pitr test-v1-redis-rotation
+.PHONY: help setup setup-check check check-tools env-doctor stack-init readiness lint-docs lint-go security-scan repo-guards check-schema-doc reproducibility-check slo-rules-check proto-lint proto-breaking api-breaking proto-gen proto-test proto-test-integration test-integration test-integration-auth test-embedder test-authclient test-mcp-memory test-memory test-memory-integration test-worker test-worker-integration test-clickhouse-migrate test-clickhouse-migrate-integration coverage-embedder-gate coverage-mcp-memory-gate coverage-memory-gate coverage-worker-gate memory-bench memory-bench-smoke coverage-report coverage-gate coverage-responsepipeline-gate compose-dev-up compose-dev-down compose-dev-reset compose-dev-logs compose-dev-ps compose-test-up compose-test-down observability-up observability-down observability-smoke observability-traffic observability-live-verify alert-delivery-test db-migrate db-migrate-down db-version db-seed db-repair-token-fks clickhouse-migrate clickhouse-migrate-down clickhouse-version dev-smoke dev-smoke-live e2e-wave2b-token-fks e2e-phase25 e2e-smoke-p3-memory e2e-smoke-p3.5 verify-phase15 verify-phase25 mcp-conformance worker-dev worker-beat-dev worker-ping v1-secrets v1-up v1-down v1-migrate v1-provision v1-logs v1-ps v1-bootstrap-pat v1-smoke v1-backup v1-restore v1-pitr test-v1-redis-rotation test-v1-journey test-dev-tool v1-journey
 
 help: ## Show available commands
 	@"$(BASH)" "$(DEV_TOOL)" help
@@ -184,6 +184,16 @@ v1-secrets: ## Generate the v1-single-node .env and file secrets (never prints v
 test-v1-redis-rotation: ## Test the redis.conf rotation recreate logic with fake hooks
 	@"$(BASH)" infra/scripts/test-v1-redis-rotation.sh
 
+test-v1-journey: ## Test the C2b/B2 journey lock, wiring, preflight and Python decisions
+	@"$(BASH)" infra/scripts/test-journey-lock.sh
+	@"$(BASH)" infra/scripts/test-journey-wiring.sh
+	@"$(BASH)" infra/scripts/test-journey-preflight.sh
+	python3 -m unittest discover -s infra/tests/journey_rules -t infra/tests/journey_rules -q
+	python3 -m unittest discover -s infra/tests/compose_image_plan -t infra/tests/compose_image_plan -q
+
+test-dev-tool: ## Test dev-tool.sh bootstrap, plan and pg helpers (check-tools needs the pinned toolchain)
+	@"$(BASH)" infra/scripts/test-dev-tool.sh
+
 v1-up: ## Start the v1-single-node supported profile and wait for every service
 	@# Idempotent: creates .env when absent, fills missing secrets, and never
 	@# overwrites a non-empty value without --force. Images are rebuilt so an
@@ -316,6 +326,9 @@ v1-restore: ## Restore the latest pgBackRest backup into the v1-single-node prof
 
 v1-pitr: ## Restore to a timestamp (TARGET=<ISO8601>; SCRATCH_VOLUME=<name> restores beside the live cluster; PITR_REPORT=<path>)
 	@IBEX_PITR_SCRATCH_VOLUME="$(SCRATCH_VOLUME)" IBEX_PITR_REPORT="$(PITR_REPORT)" "$(BASH)" "$(DEV_TOOL)" v1 pitr "$(TARGET)"
+
+v1-journey: ## Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)
+	@"$(BASH)" infra/scripts/v1-b2-journey.sh
 
 observability-up: ## Start local LGTM observability stack (Prometheus/Grafana/Tempo/Loki)
 	@"$(BASH)" infra/scripts/observability-up.sh

@@ -22,7 +22,9 @@ V1_DEFAULT_PROJECT="ibex-v1-single-node"
 V1_MEMORY_SERVICE="memory"
 # The supported profile uses its own operator-owned .env (0600) under
 # infra/compose/v1-single-node so development credentials cannot leak in.
-V1_ENV="$ROOT_DIR/infra/compose/v1-single-node/.env"
+# IBEX_V1_ENV_FILE is the same test/tooling override gen-v1-secrets.sh uses, so a
+# caller can point both at one file without writing repository state.
+V1_ENV="${IBEX_V1_ENV_FILE:-$ROOT_DIR/infra/compose/v1-single-node/.env}"
 MANIFEST="$ROOT_DIR/infra/tool-versions.conf"
 # benchmarks/scripts/check_reproducibility.py fails closed when jsonschema is
 # absent, so the gate must not inherit whatever the system interpreter happens to
@@ -49,12 +51,18 @@ source "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh"
 V1_BOOTSTRAP_DIR_EFFECTIVE=""
 V1_BOOTSTRAP_COMPOSE_UNSET=0
 V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+V1_MERGED_ENV_FILE=""
+V1_COMPOSE_ARGS=()
 
-# v1_bootstrap_default_env_file_cleanup removes the one-line interpolation file
-# an omitted teardown value may need. It is registered only on that path.
+# v1_bootstrap_default_env_file_cleanup removes private temporary env files:
+# the one-line interpolation file an omitted teardown value may need and the
+# merged env file standalone podman-compose receives. It is registered where a
+# file is created and runs on every exit path.
 v1_bootstrap_default_env_file_cleanup() {
-  local file="${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}"
-  [[ -n "$file" ]] && rm -f -- "$file"
+  local file
+  for file in "${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}" "${V1_MERGED_ENV_FILE:-}"; do
+    [[ -n "$file" ]] && rm -f -- "$file"
+  done
   return 0
 }
 
@@ -72,13 +80,19 @@ require_tool() {
 # hash-locked requirement file CI installs. That keeps `make repo-guards` usable
 # on a host without PyYAML while the real converter cases stay mandatory.
 v1_yaml_python() {
-  if python3 -c 'import yaml' >/dev/null 2>&1; then
-    command -v python3
+  local py venv
+  py="$(command -v python3 2>/dev/null || true)"
+  if [[ -n "$py" && "$py" == /* ]] && "$py" -c 'import yaml' >/dev/null 2>&1; then
+    printf '%s\n' "$py"
     return 0
   fi
-  local venv="$ROOT_DIR/.cache/v1-pyyaml"
+  venv="$ROOT_DIR/.cache/v1-pyyaml"
   if [[ ! -x "$venv/bin/python" ]] || ! "$venv/bin/python" -c 'import yaml' >/dev/null 2>&1; then
-    python3 -m venv "$venv" >/dev/null 2>&1 || return 1
+    if [[ -z "$py" || "$py" != /* ]]; then
+      echo 'v1 guard: python3 must resolve to an absolute interpreter path to provision the PyYAML venv' >&2
+      return 1
+    fi
+    "$py" -m venv "$venv" >/dev/null 2>&1 || return 1
     "$venv/bin/python" -m pip install --quiet --disable-pip-version-check \
       --no-cache-dir --only-binary :all: --require-hashes \
       -r "$ROOT_DIR/.github/requirements/pyyaml.txt" >/dev/null 2>&1 || return 1
@@ -161,6 +175,85 @@ compose_engine() {
   fi
 }
 
+# v1_extra_env_keys FILE prints one variable name per line for the assignments
+# defined in a Compose env file. Only keys are emitted; values are never read
+# into shell state, argv or stdout, so a private env file can carry a secret
+# while compose() unsets the inherited copy of each key by name only. The
+# shared dotenv reader owns Compose's grammar (export whitespace and multiline
+# quoted values), so a continuation line inside a value is never a key.
+v1_extra_env_keys() {
+  python3 - "$1" "$ROOT_DIR/infra/scripts/lib" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[2])
+from dotenv import DotenvError, read_keys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        keys = read_keys(handle)
+except (OSError, DotenvError):
+    sys.exit(1)
+for key in keys:
+    print(key)
+PY
+}
+
+# v1_merge_env_file_layers DEST FILE... appends env files in argument order to
+# DEST with a newline boundary after each one, so Compose's last-assignment-wins
+# applies across the files exactly as if they had been passed in that order.
+v1_merge_env_file_layers() {
+  local merged="$1" file
+  shift
+  for file in "$@"; do
+    cat -- "$file" >>"$merged" || return 1
+    printf '\n' >>"$merged" || return 1
+  done
+}
+
+# v1_stage_merged_env_file FILE... writes one private 0600 temp file holding
+# all env files in argument order and records it in V1_MERGED_ENV_FILE. Only the
+# path reaches argv; the contents (which may carry secrets) never do. The EXIT
+# trap removes it, and a later staging call replaces the previous temp file.
+v1_stage_merged_env_file() {
+  if [[ -n "${V1_MERGED_ENV_FILE:-}" ]]; then
+    rm -f -- "$V1_MERGED_ENV_FILE"
+    V1_MERGED_ENV_FILE=""
+  fi
+  local merged
+  merged="$(umask 077 && mktemp "${TMPDIR:-/tmp}/ibex-compose-env.XXXXXX")" || return 1
+  if ! chmod 0600 -- "$merged" || ! v1_merge_env_file_layers "$merged" "$@"; then
+    rm -f -- "$merged"
+    return 1
+  fi
+  V1_MERGED_ENV_FILE="$merged"
+  trap v1_bootstrap_default_env_file_cleanup EXIT
+}
+
+# v1_podman_compose_args rebuilds V1_COMPOSE_ARGS for standalone podman-compose.
+# Pinned podman-compose v1.6.0 declares --env-file as a single string and loads
+# only the last flag, so when more than one env file is passed this merges them
+# in argument order into one private temp file and passes that single path.
+v1_podman_compose_args() {
+  local -a source_args=("$@") env_files=() rebuilt=()
+  local index=0 arg
+  while (( index < ${#source_args[@]} )); do
+    arg="${source_args[index]}"
+    if [[ "$arg" == "--env-file" ]] && (( index + 1 < ${#source_args[@]} )); then
+      env_files+=("${source_args[index + 1]}")
+      index=$(( index + 2 ))
+      continue
+    fi
+    rebuilt+=("$arg")
+    index=$(( index + 1 ))
+  done
+  if (( ${#env_files[@]} <= 1 )); then
+    V1_COMPOSE_ARGS=("${source_args[@]}")
+    return 0
+  fi
+  v1_stage_merged_env_file "${env_files[@]}" || return 1
+  V1_COMPOSE_ARGS=(--env-file "$V1_MERGED_ENV_FILE" "${rebuilt[@]}")
+}
+
 compose() {
   # The resolved value (or its omission) is applied to every transport, so the
   # provider renders the decision this command made rather than inheriting a raw
@@ -168,11 +261,43 @@ compose() {
   # compose_engine adds the same value after sudo instead. The profile default
   # is applied as an empty value, so Compose interpolates the compose file's own
   # `./bootstrap` and a checkout path containing ':' never enters the mount spec.
-  local -a env_prefix=()
+  #
+  # A private IBEX_COMPOSE_EXTRA_ENV_FILE (the org-B memory token) is the last
+  # --env-file the invocation passes, but Compose lets an operator process
+  # environment value win over env files for ordinary variables. An operator
+  # export of the same key would therefore hide the generated org-B value even
+  # though the file is passed last. Unset each key the extra file defines, by
+  # name only, before the explicit bootstrap assignment so the file wins for
+  # this invocation and no value enters argv. These unsets are computed from the
+  # original arguments before standalone podman-compose merges env files.
+  local -a env_prefix=() env_changes=()
+  local arg prev="" extra_env="" key="" keys_out
+  if [[ -n "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}" ]]; then
+    for arg in "$@"; do
+      if [[ "$prev" == "--env-file" && "$arg" == "$IBEX_COMPOSE_EXTRA_ENV_FILE" ]]; then
+        extra_env="$arg"
+        break
+      fi
+      prev="$arg"
+    done
+  fi
+  if [[ -n "$extra_env" ]]; then
+    if ! keys_out="$(v1_extra_env_keys "$extra_env")"; then
+      echo "cannot read keys from ${extra_env}" >&2
+      return 2
+    fi
+    while IFS= read -r key; do
+      [[ -n "$key" ]] || continue
+      env_changes+=(-u "$key")
+    done <<<"$keys_out"
+  fi
   if (( V1_BOOTSTRAP_COMPOSE_UNSET )); then
-    env_prefix=(env -u IBEX_V1_BOOTSTRAP_DIR)
+    env_changes+=(-u IBEX_V1_BOOTSTRAP_DIR)
   elif [[ -n "${V1_BOOTSTRAP_DIR_EFFECTIVE:-}" ]]; then
-    env_prefix=(env "IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")")
+    env_changes+=("IBEX_V1_BOOTSTRAP_DIR=$(v1_bootstrap_compose_value "$V1_BOOTSTRAP_DIR_EFFECTIVE")")
+  fi
+  if (( ${#env_changes[@]} > 0 )); then
+    env_prefix=(env "${env_changes[@]}")
   fi
   case "$(runtime)" in
     docker) "${env_prefix[@]+"${env_prefix[@]}"}" docker compose "$@" ;;
@@ -192,7 +317,11 @@ compose() {
         echo 'podman-compose cannot target the rootful podman store; install the podman compose provider or run as the store owner' >&2
         return 2
       fi
-      "${env_prefix[@]+"${env_prefix[@]}"}" podman-compose "$@" ;;
+      if ! v1_podman_compose_args "$@"; then
+        echo 'cannot stage the merged env file for standalone podman-compose' >&2
+        return 2
+      fi
+      "${env_prefix[@]+"${env_prefix[@]}"}" podman-compose "${V1_COMPOSE_ARGS[@]}" ;;
     *) echo "unsupported container runtime: $(runtime)" >&2; return 2 ;;
   esac
 }
@@ -249,11 +378,36 @@ compose_with_mode() {
   else
     while IFS= read -r arg; do args+=("$arg"); done < <(compose_files "$kind")
   fi
+  if [[ "$kind" == v1 && -n "${COMPOSE_PROJECT_NAME:-}" ]]; then
+    # Compose reads COMPOSE_PROJECT_NAME from the process environment, but
+    # `sudo -n` resets it on the rootful path. Pass the validated value as an
+    # explicit argument so inspection, start and teardown target one project on
+    # every transport. An unset variable keeps the compose file's own name.
+    if [[ ! "$COMPOSE_PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+      printf 'invalid COMPOSE_PROJECT_NAME %q: Compose project names must match [a-z0-9][a-z0-9_-]*\n' "$COMPOSE_PROJECT_NAME" >&2
+      exit 2
+    fi
+    args+=( -p "$COMPOSE_PROJECT_NAME" )
+  fi
   if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
     # Appended after the profile env file so its empty value wins: Compose then
     # interpolates ${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap} as the profile default.
     # The file holds one line and never carries a secret.
     args+=( --env-file "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" )
+  fi
+  if [[ "$kind" == v1 && -n "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}" ]]; then
+    # One private, 0600 env file for values that must cross a `sudo -n`
+    # boundary (the org-B memory token) and must never appear in argv. Validate
+    # the path and mode here: a world-readable file would disclose the value.
+    if [[ "$IBEX_COMPOSE_EXTRA_ENV_FILE" != /* || ! -f "$IBEX_COMPOSE_EXTRA_ENV_FILE" ]]; then
+      echo 'IBEX_COMPOSE_EXTRA_ENV_FILE must be an absolute path to a regular file' >&2
+      exit 2
+    fi
+    if [[ "$(stat -c %a -- "$IBEX_COMPOSE_EXTRA_ENV_FILE" 2>/dev/null || true)" != "600" ]]; then
+      echo 'IBEX_COMPOSE_EXTRA_ENV_FILE must be mode 0600' >&2
+      exit 2
+    fi
+    args+=( --env-file "$IBEX_COMPOSE_EXTRA_ENV_FILE" )
   fi
   if [[ "$kind" == v1 ]]; then
     case "${1:-}" in
@@ -318,6 +472,10 @@ v1_bootstrap_reset_state() {
   if [[ -n "$V1_BOOTSTRAP_DEFAULT_ENV_FILE" ]]; then
     rm -f -- "$V1_BOOTSTRAP_DEFAULT_ENV_FILE"
     V1_BOOTSTRAP_DEFAULT_ENV_FILE=""
+  fi
+  if [[ -n "$V1_MERGED_ENV_FILE" ]]; then
+    rm -f -- "$V1_MERGED_ENV_FILE"
+    V1_MERGED_ENV_FILE=""
   fi
 }
 
@@ -622,13 +780,39 @@ PY
 # exists but is not operator-only: a world-readable credential is a refusal, not
 # a warning. The banner belongs to v1_bootstrap_pat, so the smoke path can read
 # the value without printing it.
+#
+# The directory is resolved by v1-bootstrap-dir.sh, the same resolver the Compose
+# mount and gen-v1-secrets use. The name defaults to bootstrap.pat; a caller may
+# pass one simple file name (the journey's second-org proof reads org-b.pat from
+# the same private directory) but never a path.
 v1_bootstrap_pat_read() {
   # The PAT is written by the one-shot into a host bind mount, so it outlives
   # the container. Reading the host file avoids `cp` (which streams a tar
   # archive) and any rootful/rootless container-store mismatch.
+  #
+  # The credential basename is optional and defaults to bootstrap.pat, so every
+  # existing caller and the documented one-time PAT keep working. A name is
+  # accepted only when it is a plain file name in the approved directory: no
+  # separators, no traversal, no absolute path, and nothing that resolves
+  # outside that directory.
   local dir="${1:-${V1_BOOTSTRAP_DIR_EFFECTIVE:-}}"
-  local path mode
+  local name="${2:-bootstrap.pat}"
+  local path mode resolved real_dir
   local -a engine
+  if [[ -z "$name" || "$name" == "." || "$name" == ".." ]]; then
+    echo "refusing to read a PAT with name '$name': pass a plain file name" >&2
+    return 1
+  fi
+  case "$name" in
+    */* | *\\*)
+      echo "refusing to read PAT '$name': a credential name is a plain file name, not a path" >&2
+      return 1
+      ;;
+  esac
+  if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "refusing to read PAT '$name': only letters, digits, '.', '_' and '-' are allowed" >&2
+    return 1
+  fi
   if [[ -z "$dir" ]]; then
     # A read plans only: an absent credential returns the missing-file result
     # without creating or chmod-ing the directory the reader would look in.
@@ -637,18 +821,26 @@ v1_bootstrap_pat_read() {
       return 1
     fi
   fi
-  path="$dir/bootstrap.pat"
+  path="$dir/$name"
   if [[ ! -f "$path" ]]; then
     echo "no bootstrap PAT at $path; a first install writes it once during make v1-up" >&2
     return 3
   fi
-  mode="$(stat -c %a "$path")"
+  # A symlink inside the approved directory can point anywhere; the resolved
+  # path must stay the plain file the name promises.
+  real_dir="$(realpath -m -- "$dir")" || return 1
+  resolved="$(realpath -m -- "$path")" || return 1
+  if [[ "$resolved" != "$real_dir/$name" ]]; then
+    echo "refusing to read $path: it resolves outside the bootstrap directory" >&2
+    return 1
+  fi
+  mode="$(stat -c %a -- "$path")"
   if [[ "$mode" != "600" ]]; then
     echo "refusing to read $path: mode $mode, expected 600" >&2
     return 1
   fi
   if [[ -r "$path" ]]; then
-    cat "$path"
+    cat -- "$path"
     return 0
   fi
   # A rootful runtime writes the file as root, so the operator cannot read it
@@ -659,7 +851,7 @@ v1_bootstrap_pat_read() {
   read -r -a engine <<<"$(container_runtime_bin)"
   run_args=("${engine[@]}" run --rm --user 0:0 --entrypoint cat)
   run_args+=(--security-opt label=disable)
-  run_args+=(-v "$dir:/run/ibex:ro" ibex-v1-auth:local /run/ibex/bootstrap.pat)
+  run_args+=(-v "$dir:/run/ibex:ro" ibex-v1-auth:local "/run/ibex/$name")
   "${run_args[@]}"
 }
 
@@ -682,15 +874,60 @@ v1_bootstrap_pat() {
   printf '%s\n' "$pat"
 }
 
-# v1_pg_exec runs one SQL statement against the profile's Postgres through
-# Compose, using the profile's own POSTGRES_USER/POSTGRES_DB. It is the only
-# way the smoke can resolve the bootstrap org and agent ids without guessing:
-# the bootstrap command generates them with uuid.New().
+# v1_bootstrap_dir prints the resolved bootstrap bind directory, creating it at
+# mode 0700 when absent. The integrated journey compares this with its own
+# exported IBEX_V1_BOOTSTRAP_DIR before it starts anything.
+v1_bootstrap_dir() {
+  v1_bootstrap_dir_resolve
+}
+
+# v1_pg_env prints the effective POSTGRES_USER/POSTGRES_DB from the running
+# postgres container, falling back to .env only when the container is not
+# running. v1_pg_exec and v1_pg_exec_rows run SQL through Compose with those
+# settings; the bootstrap command generates the ids with uuid.New(), so the
+# smoke must query the database the container actually created.
+v1_pg_env() {
+  # The effective user and database are the ones the running container was
+  # initialised with. Compose interpolates POSTGRES_USER/POSTGRES_DB from the
+  # process environment before .env, so reading .env alone can name a database
+  # the container never created. Fall back to .env only when no container is
+  # running; a failed read from a running container is returned, never turned
+  # into a decided `.env` answer.
+  local out="" user db
+  if ! out="$(compose_with_mode v1 ps -q postgres 2>/dev/null)"; then
+    echo 'cannot determine whether the postgres container is running' >&2
+    return 1
+  fi
+  if [[ -z "${out//[[:space:]]/}" ]]; then
+    user="$(v1_env_value POSTGRES_USER)"; user="${user:-ibex}"
+    db="$(v1_env_value POSTGRES_DB)"; db="${db:-ibex}"
+    printf '%s\t%s\n' "$user" "$db"
+    return 0
+  fi
+  if ! out="$(compose_with_mode v1 exec -T postgres sh -c 'printf "%s\t%s\n" "${POSTGRES_USER:-ibex}" "${POSTGRES_DB:-ibex}"' 2>/dev/null)"; then
+    echo 'cannot read POSTGRES_USER/POSTGRES_DB from the running postgres container' >&2
+    return 1
+  fi
+  IFS=$'\t' read -r user db <<<"$out"
+  if [[ -z "$user" || -z "$db" ]]; then
+    echo 'the running postgres container returned an empty POSTGRES_USER/POSTGRES_DB' >&2
+    return 1
+  fi
+  printf '%s\t%s\n' "$user" "$db"
+}
+
 v1_pg_exec() {
-  local sql="$1" user db
-  user="$(v1_env_value POSTGRES_USER)"; user="${user:-ibex}"
-  db="$(v1_env_value POSTGRES_DB)"; db="${db:-ibex}"
+  local sql="$1" user db env_out
+  env_out="$(v1_pg_env)" || return $?
+  IFS=$'\t' read -r user db <<<"$env_out"
   compose_with_mode v1 exec -T postgres psql -U "$user" -d "$db" -Atc "$sql"
+}
+
+v1_pg_exec_rows() {
+  local sep="$1" sql="$2" user db env_out
+  env_out="$(v1_pg_env)" || return $?
+  IFS=$'\t' read -r user db <<<"$env_out"
+  compose_with_mode v1 exec -T postgres psql -U "$user" -d "$db" -At -F "$sep" -c "$sql"
 }
 
 v1_is_uuid() {
@@ -2160,6 +2397,269 @@ v1_provision() {
   compose_with_mode v1 run --rm provision "$@"
 }
 
+# v1_exec runs a command inside a running profile service, with stdin attached
+# and TTY disabled. It is a thin pass-through to `compose ... exec -T` so the
+# journey orchestration reuses this file's runtime selection, project name,
+# environment file and bootstrap-directory guard instead of re-implementing
+# them. The `-T` is added here, so callers must not pass it. This is NOT a
+# read-only helper: it executes the caller's argv in the container.
+v1_exec() {
+  compose_with_mode v1 exec -T "$@"
+}
+
+# v1_run runs a one-off service container. It is a thin pass-through to
+# `compose ... run`; callers choose `--rm`, `--no-deps` and the service name.
+# This is NOT a read-only helper: it executes the caller's argv.
+v1_run() {
+  compose_with_mode v1 run "$@"
+}
+
+# v1_compose_yaml_python prints an absolute interpreter that can import PyYAML
+# for the Compose config fallback. Standalone podman-compose has no
+# `config --format json` in any release (checked v1.0.6 through v1.6.0) and
+# prints YAML instead; podman-compose itself imports PyYAML, so this uses the
+# interpreter behind its shebang when the script is Python. Every answer is an
+# absolute path so the caller never depends on a relative PATH entry.
+v1_compose_yaml_python() {
+  local bin first interp resolved
+  local -a parts
+  resolve_abs() {
+    local candidate="$1" found
+    [[ -n "$candidate" ]] || return 1
+    if [[ "$candidate" != /* ]]; then
+      found="$(command -v "$candidate" 2>/dev/null || true)"
+      [[ -n "$found" ]] || return 1
+      candidate="$found"
+    fi
+    [[ "$candidate" == /* ]] || return 1
+    printf '%s\n' "$candidate"
+  }
+  bin="$(command -v podman-compose 2>/dev/null || true)"
+  if [[ -n "$bin" && -r "$bin" ]]; then
+    IFS= read -r first <"$bin" || true
+    if [[ "$first" == '#!'*python* ]]; then
+      interp="${first#\#\!}"
+      interp="${interp# }"
+      IFS=' ' read -r -a parts <<<"$interp"
+      if [[ "${parts[0]:-}" == */env && ${#parts[@]} -ge 2 ]]; then
+        interp="${parts[1]}"
+      else
+        interp="${parts[0]}"
+      fi
+      resolved="$(resolve_abs "$interp")" || resolved=""
+      if [[ -n "$resolved" && -x "$resolved" ]] && "$resolved" -c 'import yaml' >/dev/null 2>&1; then
+        printf '%s\n' "$resolved"
+        return 0
+      fi
+    fi
+  fi
+  resolved="$(resolve_abs python3)" || resolved=""
+  if [[ -n "$resolved" && -x "$resolved" ]] && "$resolved" -c 'import yaml' >/dev/null 2>&1; then
+    printf '%s\n' "$resolved"
+    return 0
+  fi
+  echo 'cannot convert podman-compose YAML to JSON: no absolute interpreter with PyYAML was found (podman-compose already depends on PyYAML; run dev-tool with the interpreter that provides it)' >&2
+  return 1
+}
+
+v1_yaml_to_json() {
+  local py
+  py="$(v1_compose_yaml_python)" || return 1
+  "$py" -c 'import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout, sort_keys=True)'
+}
+
+# v1_is_json accepts stdin only when it is a JSON document. `config --format
+# json` is not universal: a provider that ignores the flag and prints YAML must
+# fall through to the YAML conversion instead of being parsed as JSON.
+v1_is_json() {
+  python3 -c 'import json, sys; json.load(sys.stdin)' 2>/dev/null
+}
+
+# v1_compose_config_json renders the selected provider's effective config as
+# JSON on stdout. Docker Compose and podman's Docker-Compose provider support
+# `config --format json`; standalone podman-compose prints YAML, which is
+# converted with the PyYAML it already requires. Provider capability, not the
+# runtime name, decides: `podman compose` may itself delegate to either provider.
+v1_compose_config_json() {
+  local cfg
+  if cfg="$(compose_with_mode v1 config --format json 2>/dev/null)" && [[ -n "$cfg" ]] \
+    && printf '%s' "$cfg" | v1_is_json; then
+    printf '%s' "$cfg"
+    return 0
+  fi
+  cfg="$(compose_with_mode v1 config 2>/dev/null)" || return 1
+  printf '%s' "$cfg" | v1_yaml_to_json
+}
+
+# v1_compose_rootful_transport succeeds when the selected compose provider runs
+# through a rootful `sudo -n podman` boundary. The operator's process environment
+# does not cross that boundary; only rendered/--env-file values do.
+v1_compose_rootful_transport() {
+  local -a engine_words=()
+  case "$(runtime)" in
+    podman | podman-compose)
+      read -r -a engine_words <<<"$(podman_engine)"
+      (( ${#engine_words[@]} > 1 ))
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# v1_image_plan prints one line per compose service:
+#   service<TAB>image-reference<TAB>1-if-the-service-defines-a-build
+# It renders the config inside this process and emits only those three fields,
+# so no environment value or secret is ever printed. Callers that need to know
+# which project-prefixed images must exist use this instead of `v1 config`.
+#
+# Docker Compose names a build-only service's image <project>-<service>;
+# standalone podman-compose uses its own separator (default '_', overridden by
+# x-podman.name_separator_compat). The JSON fallback succeeds only for a
+# Docker-Compose provider, so it also selects the naming convention. For
+# standalone podman-compose the provider sees one merged env-file layer built in
+# argument order (profile, optional default interpolation file, extra file;
+# later wins), matching the merged temp file compose() passes. Docker and the
+# podman compose provider still read only the last env file the invocation
+# passes. The merged/last file's PODMAN_* keys overlay the rootless process
+# environment, while a rootful sudo transport drops the operator env.
+v1_image_plan() {
+  local cfg native=1 rootful=0 rootful_arg env_file merge_files=0
+  local -a env_files=() plan_args=()
+  if ! cfg="$(compose_with_mode v1 config --format json 2>/dev/null)" || [[ -z "$cfg" ]] \
+    || ! printf '%s' "$cfg" | v1_is_json; then
+    native=0
+    cfg="$(compose_with_mode v1 config 2>/dev/null)" || return 1
+    cfg="$(printf '%s' "$cfg" | v1_yaml_to_json)" || return 1
+  fi
+  if v1_compose_rootful_transport; then
+    rootful=1
+  fi
+  rootful_arg="$rootful"
+  if [[ "$(runtime)" == "podman-compose" ]]; then
+    merge_files=1
+  fi
+  # Read only the two naming variables, never print any value; the planner
+  # receives the effective mapping instead of the full operator environment.
+  for env_file in "$V1_ENV" "${V1_BOOTSTRAP_DEFAULT_ENV_FILE:-}" "${IBEX_COMPOSE_EXTRA_ENV_FILE:-}"; do
+    [[ -n "$env_file" && -f "$env_file" ]] || continue
+    env_files+=("$env_file")
+  done
+  plan_args=("$native" "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$rootful_arg")
+  if (( merge_files )); then
+    plan_args+=("${env_files[@]}")
+  elif (( ${#env_files[@]} > 0 )); then
+    plan_args+=("${env_files[${#env_files[@]} - 1]}")
+  fi
+  printf '%s' "$cfg" | python3 -c '
+import json
+import os
+import sys
+
+doc = json.load(sys.stdin)
+native = sys.argv[1] == "1"
+rootful = sys.argv[3] == "1"
+project = os.environ.get("COMPOSE_PROJECT_NAME") or doc.get("name") or ""
+sys.path.insert(0, os.path.dirname(sys.argv[2]))
+from compose_image_plan import PROVIDER_ENV_KEYS, plan, provider_environ
+from dotenv import read_values
+
+file_lookup_env = {} if rootful else os.environ
+file_layers = []
+if len(sys.argv) > 4:
+    lines = []
+    for path in sys.argv[4:]:
+        with open(path, encoding="utf-8") as handle:
+            lines.extend(handle)
+    file_layers.append(read_values(lines, environ=file_lookup_env))
+process_env = {} if rootful else {
+    key: os.environ[key] for key in PROVIDER_ENV_KEYS if key in os.environ
+}
+effective = provider_environ(file_layers, process_env, rootful)
+for row in plan(doc, project, native, effective):
+    name = row["name"]
+    image = row["image"]
+    build = 1 if row["build"] else 0
+    print(f"{name}\t{image}\t{build}")
+' "${plan_args[@]}"
+}
+
+# v1_network_plan prints the compose network key and its effective name:
+#   key<TAB>name
+# It renders the config inside this process and prints no environment or secret
+# values. The journey uses it to name the profile's fixed network for the
+# isolation guard.
+v1_network_plan() {
+  local cfg
+  cfg="$(v1_compose_config_json)" || return 1
+  printf '%s' "$cfg" | python3 -c '
+import json
+import sys
+
+doc = json.load(sys.stdin)
+for key, net in sorted(doc.get("networks", {}).items()):
+    name = (net or {}).get("name") or key
+    print(f"{key}\t{name}")
+'
+}
+
+# v1_bootstrap_binds prints every bind mount whose target is /run/ibex:
+#   target<TAB>source
+# The journey asserts that the source is its own exported directory and never
+# the profile bootstrap/ directory. Docker renders volumes as objects; standalone
+# podman-compose keeps the short "source:target[:opts]" form, so both are read.
+v1_bootstrap_binds() {
+  local cfg
+  cfg="$(v1_compose_config_json)" || return 1
+  printf '%s' "$cfg" | python3 -c '
+import json
+import sys
+
+doc = json.load(sys.stdin)
+for name, svc in sorted((doc.get("services") or {}).items()):
+    for mount in svc.get("volumes") or []:
+        source = target = None
+        if isinstance(mount, str):
+            parts = mount.split(":")
+            if len(parts) < 2:
+                continue
+            source, target = parts[0], parts[1]
+        elif isinstance(mount, dict):
+            source, target = mount.get("source"), mount.get("target")
+        if target == "/run/ibex":
+            print(f"{target}\t{source}")
+'
+}
+
+# v1_ids prints the bootstrap organization and agent ids as one JSON object:
+# {"org_id":"...","agent_id":"..."}. It reuses the smoke's resolvers so the
+# slug lookup, the IBEX_V1_ORG_ID override and the tenant scoping stay in one
+# place, and emits one document instead of a positional pair callers would have
+# to keep in order.
+v1_ids() {
+  local org agent
+  org="$(v1_smoke_org_id)" || return $?
+  if ! v1_is_uuid "$org"; then
+    echo "cannot resolve the bootstrap org id (got '${org:-<empty>}'); run make v1-ps and make v1-logs" >&2
+    return 1
+  fi
+  agent="$(v1_smoke_agent_id "$org")" || return $?
+  if ! v1_is_uuid "$agent"; then
+    echo "cannot resolve the bootstrap agent id (got '${agent:-<empty>}'); run make v1-ps and make v1-logs" >&2
+    return 1
+  fi
+  printf '{"org_id":"%s","agent_id":"%s"}\n' "$org" "$agent"
+}
+
+# v1_read_pat prints only the one-time bootstrap PAT on stdout, with no banner
+# or other text. The banner belongs to v1_bootstrap_pat; a caller that needs the
+# value (the journey hands it to a container on stdin) must be able to capture
+# exactly the credential. Absence (3) and a non-0600 mode (1) are preserved.
+v1_read_pat() {
+  # CLI contract: `v1 read-pat [NAME]` reads a named credential from the
+  # approved bootstrap directory. The directory is never a CLI argument, so a
+  # caller cannot point the reader at another tree.
+  v1_bootstrap_pat_read "" "${1:-bootstrap.pat}"
+}
+
 v1_down() {
   # A stop may not refuse: the override is passed through unvalidated so this
   # targets exactly the project it started. The relaxed mode is selected here, in
@@ -2290,8 +2790,13 @@ case "${1:-help}" in
       '  compose-test-up/down   Manage test stack' '  observability-up/down/smoke  Manage observability' '  alert-delivery-test   Prove alerts reach a real webhook receiver' \
       '  v1-secrets             Generate the v1-single-node .env and file secrets' \
       '  v1-up/down/migrate/provision/logs/ps  Manage the v1-single-node profile (use --no-build for rollback image reuse)' \
+      '  v1 exec/run            Pass arbitrary argv to compose exec -T / compose run (not read-only)' \
+      '  v1 ids/read-pat [NAME] Print the bootstrap org+agent ids (JSON) / a PAT file (default bootstrap.pat) from the bootstrap dir' \
+      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR; read-only; creates nothing)' \
+      '  v1 bootstrap-dir-create  Create or tighten the resolved bootstrap bind directory at 0700 (an operator override refuses a missing parent; the profile default is created)' \
+      '  v1 bootstrap-binds     Print the rendered /run/ibex bind target+source from the compose config' \
+      '  v1-journey             Run the integrated write->search->chat->console journey (isolated project ibex-b2-journey)' \
       '  v1-smoke               Prove the profile with an authenticated edge request (O06)' \
-      '  v1 bootstrap-dir       Print the resolved bootstrap bind directory (IBEX_V1_BOOTSTRAP_DIR)' \
       '  v1 bootstrap-bind-source  Print only the bind source Compose renders for the bootstrap mount' \
       '  v1 memory-http         Run the tracked C2B probe memory client inside the memory container (stdin JSON in, stdout JSON out)' \
       '  v1-backup/v1-restore/v1-pitr  pgBackRest backup/restore wrappers (W4.6; PITR needs script support)' \
@@ -2320,7 +2825,7 @@ case "${1:-help}" in
   # osv-scanner's IgnoredVulns is advisory-scoped, so the Nuxt waivers would also
   # suppress the 3.x range. The floor guard and its self-test run with the other
   # static guards: the guard is only worth having if it is proven to bite.
-  repo-guards) cd "$ROOT_DIR"; bash .github/scripts/check-repo-layout.sh; bash .github/scripts/check-landing-assets.sh; bash .github/scripts/validate-action-pins.sh; python3 infra/scripts/check-alert-routing.py; python3 infra/scripts/check-schema-doc.py; python3 services/api/scripts/check_contract_registry.py; python3 services/api/scripts/check_deprecations.py; bash infra/scripts/slo-rules-check.sh; V1_PY="$(v1_yaml_python)" || { echo 'v1 guard: PyYAML is required; install it for python3 or allow one network install' >&2; exit 1; }; "$V1_PY" .github/scripts/test-security-path-filter.py; PATH="$(dirname "$V1_PY"):$PATH" IBEX_TEST_REQUIRE_YAML=1 bash infra/scripts/test-v1-backup-credentials.sh; bash infra/scripts/test-v1-redis-rotation.sh; bash infra/scripts/test-db-seed-refusals.sh; python3 infra/scripts/check-tenant-pin.py; python3 infra/scripts/check-status-vocabulary.py; python3 infra/scripts/test_check_status_vocabulary.py; python3 infra/scripts/check-osv-waiver-floor.py; python3 infra/scripts/test_check_osv_waiver_floor.py; python3 infra/scripts/check-osv-waivers.py; python3 infra/scripts/test_check_osv_waivers.py; python3 infra/scripts/test_redact_container_logs.py; python3 infra/scripts/test_check_tenant_pin.py; bash infra/scripts/test-w85-tenancy-profile.sh; reproducibility_check ;;
+  repo-guards) cd "$ROOT_DIR"; bash .github/scripts/check-repo-layout.sh; bash .github/scripts/check-landing-assets.sh; bash .github/scripts/validate-action-pins.sh; python3 infra/scripts/check-alert-routing.py; python3 infra/scripts/check-schema-doc.py; python3 services/api/scripts/check_contract_registry.py; python3 services/api/scripts/check_deprecations.py; bash infra/scripts/slo-rules-check.sh; V1_PY="$(v1_yaml_python)" || { echo 'v1 guard: PyYAML is required; install it for python3 or allow one network install' >&2; exit 1; }; "$V1_PY" .github/scripts/test-security-path-filter.py; PATH="$(dirname "$V1_PY"):$PATH" IBEX_TEST_REQUIRE_YAML=1 bash infra/scripts/test-v1-backup-credentials.sh; bash infra/scripts/test-v1-redis-rotation.sh; bash infra/scripts/test-journey-lock.sh; bash infra/scripts/test-journey-wiring.sh; bash infra/scripts/test-journey-preflight.sh; python3 -m unittest discover -s infra/tests/journey_rules -t infra/tests/journey_rules -q; python3 -m unittest discover -s infra/tests/compose_image_plan -t infra/tests/compose_image_plan -q; bash infra/scripts/test-db-seed-refusals.sh; python3 infra/scripts/check-tenant-pin.py; python3 infra/scripts/check-status-vocabulary.py; python3 infra/scripts/test_check_status_vocabulary.py; python3 infra/scripts/check-osv-waiver-floor.py; python3 infra/scripts/test_check_osv_waiver_floor.py; python3 infra/scripts/check-osv-waivers.py; python3 infra/scripts/test_check_osv_waivers.py; python3 infra/scripts/test_redact_container_logs.py; python3 infra/scripts/test_check_tenant_pin.py; bash infra/scripts/test-w85-tenancy-profile.sh; reproducibility_check ;;
   reproducibility-check) reproducibility_check ;;
   slo-rules-check) cd "$ROOT_DIR"; bash infra/scripts/slo-rules-check.sh ;;
   proto-lint) require_tool buf 'buf is required'; cd "$PROTO_DIR"; buf lint ;;
@@ -2389,6 +2894,7 @@ case "${1:-help}" in
       bootstrap-pat) v1_bootstrap_pat ;;
       memory-http) v1_memory_http ;;
       bootstrap-dir) v1_bootstrap_dir_plan ;;
+      bootstrap-dir-create) v1_bootstrap_dir ;;
       bootstrap-bind-source) v1_bootstrap_bind_source_command ;;
       # The store the profile runs in, resolved through the same path Compose
       # and the memory adapter use. IBEX_CONTAINER_CLI is a test-only override
@@ -2396,6 +2902,16 @@ case "${1:-help}" in
       engine) v1_container_cli ;;
       migrate) v1_migrate "$@" ;;
       provision) v1_provision "$@" ;;
+      exec) v1_exec "$@" ;;
+      run) v1_run "$@" ;;
+      image-plan) v1_image_plan ;;
+      network-plan) v1_network_plan ;;
+      bootstrap-binds) v1_bootstrap_binds ;;
+      ids) v1_ids ;;
+      pg-env) v1_pg_env ;;
+      pg-exec) v1_pg_exec "$@" ;;
+      pg-exec-rows) v1_pg_exec_rows "$@" ;;
+      read-pat) v1_read_pat "$@" ;;
       logs) compose_with_mode v1 logs -f "$@" ;;
       ps) compose_with_mode v1 ps "$@" ;;
       smoke) v1_smoke "$@" ;;
@@ -2404,7 +2920,7 @@ case "${1:-help}" in
       backup-init) v1_backup_init "$@" ;;
       restore) v1_restore ;;
       pitr) v1_pitr "${1:-}" ;;
-      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-bind-source|engine|memory-http|migrate|provision|logs|ps|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
+      *) echo "unknown v1 command: ${sub:-<missing>}" >&2; echo 'use: v1-up|v1-down|v1-migrate|v1-provision|v1-logs|v1-ps|v1-bootstrap-pat|v1-smoke|v1-backup|v1-backup-init|v1-restore|v1-pitr or v1 build|up|down|stop|wait|url|secrets|bootstrap-pat|bootstrap-dir|bootstrap-dir-create|bootstrap-bind-source|engine|memory-http|migrate|provision|logs|ps|pg-env|pg-exec|pg-exec-rows|smoke|smoke-selftest|backup|backup-init|restore|pitr' >&2; exit 2 ;;
     esac ;;
   *) echo "unknown command: $1" >&2; echo 'run: make help' >&2; exit 2 ;;
 esac
