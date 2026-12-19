@@ -61,7 +61,7 @@ _AUTH_UNAVAILABLE = "auth unavailable"
 _ALG_RS256 = "RS256"
 _INVALID_TOKEN_MESSAGE = INVALID_TOKEN.lower().replace("_", " ")
 _SESSION_PUBLIC_KEYS_UNCONFIGURED = "session public keys not configured"
-_INVALID_REFRESH_TOKEN_MESSAGE = "invalid refresh token"
+_INVALID_REFRESH_MESSAGE = "invalid refresh token"
 
 
 class LoginBody(BaseModel):
@@ -422,7 +422,7 @@ async def _refresh_pair_from_auth(settings: Settings, refresh_token: str):
             refresh_token=refresh_token,
         )
     except AuthFailedError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE) from exc
+        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_MESSAGE) from exc
     except AuthUnavailableError as exc:
         raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
 
@@ -503,7 +503,7 @@ def _require_refresh_verify_material(alg: str, settings: Settings) -> None:
     if alg == "HS256" and settings.environment == "development":
         _require_hmac(settings)
         return
-    raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE)
+    raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_MESSAGE)
 
 
 def _refresh_verify_opts(settings: Settings) -> TokenVerifyOpts:
@@ -527,7 +527,7 @@ def _refresh_verify_error(exc: SessionStubError) -> ApiError:
         return ApiError(code=SERVICE_DEGRADED, message="session verification key mismatch")
     if detail in {"no public keys", "bad public key"}:
         return ApiError(code=SERVICE_DEGRADED, message=_SESSION_PUBLIC_KEYS_UNCONFIGURED)
-    return ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE)
+    return ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_MESSAGE)
 
 
 def _verified_refresh_claims(raw: str, settings: Settings) -> SessionClaims:
@@ -536,7 +536,7 @@ def _verified_refresh_claims(raw: str, settings: Settings) -> SessionClaims:
     except SessionStubError as exc:
         raise _refresh_verify_error(exc) from exc
     except ValueError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE) from exc
+        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_MESSAGE) from exc
 
 
 def _locally_verified_refresh(raw: str, settings: Settings) -> tuple[str, SessionClaims]:
@@ -550,7 +550,7 @@ def _locally_verified_refresh(raw: str, settings: Settings) -> tuple[str, Sessio
     try:
         alg = peek_token_alg(raw)
     except (SessionStubError, ValueError) as exc:
-        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE) from exc
+        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_MESSAGE) from exc
     _require_refresh_verify_material(alg, settings)
     return alg, _verified_refresh_claims(raw, settings)
 

@@ -3532,14 +3532,13 @@
           "value": {
             "anyOf": [
               {
-                "minimum": 0.0,
                 "type": "integer"
               },
               {
-                "minimum": 0.0,
                 "type": "number"
               }
             ],
+            "minimum": 0.0,
             "title": "Value"
           }
         },

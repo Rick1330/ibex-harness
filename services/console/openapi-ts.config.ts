@@ -9,6 +9,9 @@ type ObjectResolverContext = Parameters<
 type StringResolverContext = Parameters<
   NonNullable<Plugins.Zod.Resolvers["string"]>
 >[0]
+type UnionResolverContext = Parameters<
+  NonNullable<Plugins.Zod.Resolvers["union"]>
+>[0]
 
 const here = import.meta.dirname
 const specPath = path.resolve(here, "../api/openapi.snapshot.json")
@@ -44,6 +47,15 @@ function codepointLengthRefine(
     .arrow()
     .param("value")
     .do($.return($.binary(length, operator, $.literal(limit))))
+  return ctx.chain.current.attr("refine").call(predicate)
+}
+
+function minimumRefine(ctx: UnionResolverContext, minimum: number) {
+  const { $ } = ctx
+  const predicate = $.func()
+    .arrow()
+    .param("value")
+    .do($.return($.binary($("value"), ">=", $.literal(minimum))))
   return ctx.chain.current.attr("refine").call(predicate)
 }
 
@@ -83,6 +95,14 @@ export default {
               additional.type === "never")
           if (closed) return base.attr("strict").call()
           return base
+        },
+        union(ctx: UnionResolverContext) {
+          ctx.chain.current = ctx.nodes.base(ctx)
+          const minimum = ctx.schema.minimum
+          if (typeof minimum === "number") {
+            return minimumRefine(ctx, minimum)
+          }
+          return ctx.chain.current
         },
         string(ctx: StringResolverContext) {
           const constNode = ctx.nodes.const(ctx)

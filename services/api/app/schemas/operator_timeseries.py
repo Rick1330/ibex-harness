@@ -6,9 +6,10 @@ client codes against; do not rename or narrow them.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+import math
+from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.response_base import OperatorResponseModel
 
@@ -30,9 +31,18 @@ class OperatorTimeseriesQuery(BaseModel):
 
 class OperatorTimeseriesPoint(OperatorResponseModel):
     at: AwareDatetime
-    value: Annotated[int, Field(ge=0)] | Annotated[float, Field(ge=0)]
+    value: int | float = Field(json_schema_extra={"minimum": 0})
     n: int = Field(ge=0)
     complete: bool
+
+    @field_validator("value")
+    @classmethod
+    def _non_negative_value(cls, value: float) -> int | float:
+        if isinstance(value, float) and math.isnan(value):
+            raise ValueError("value must be non-negative")
+        if value < 0:
+            raise ValueError("value must be non-negative")
+        return value
 
 
 class OperatorTimeseriesSeries(OperatorResponseModel):

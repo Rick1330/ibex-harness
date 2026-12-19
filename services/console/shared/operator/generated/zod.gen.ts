@@ -609,9 +609,9 @@ export const zOperatorTimeseriesPoint = z.object({
     complete: z.boolean(),
     n: z.int().gte(0),
     value: z.union([
-        z.int().gte(0),
-        z.number().gte(0)
-    ])
+        z.int(),
+        z.number()
+    ]).refine(value => value >= 0)
 }).strict();
 
 /**

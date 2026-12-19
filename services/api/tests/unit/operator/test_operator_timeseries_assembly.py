@@ -10,7 +10,7 @@ from apierror_py import SERVICE_DEGRADED
 from pydantic import ValidationError
 
 from app.errors import ApiError
-from app.schemas.operator_timeseries import OperatorTimeseriesSeries
+from app.schemas.operator_timeseries import OperatorTimeseriesPoint, OperatorTimeseriesSeries
 from app.services import operator_timeseries as ts
 from tests.unit.operator._timeseries_support import (
     _NOW,
@@ -50,6 +50,17 @@ def test_series_points_keep_the_4096_wire_bound() -> None:
     assert len(accepted.points) == 4096
     with pytest.raises(ValidationError):
         OperatorTimeseriesSeries(**base, points=[point] * 4097)
+
+
+@pytest.mark.parametrize("value", [-1, -0.5, float("nan")])
+def test_negative_timeseries_point_value_is_rejected(value: float) -> None:
+    with pytest.raises(ValidationError, match="value must be non-negative"):
+        OperatorTimeseriesPoint(at=_NOW, value=value, n=0, complete=True)
+
+
+def test_large_integer_timeseries_point_value_is_accepted() -> None:
+    value = 10**400
+    assert OperatorTimeseriesPoint(at=_NOW, value=value, n=0, complete=True).value == value
 
 
 def test_count_series_zero_fills_every_grid_bucket() -> None:
