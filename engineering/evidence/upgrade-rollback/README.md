@@ -337,6 +337,17 @@ temporary image tags were removed; operator profile volumes `ibex-v1-single-node
 - **Rollback scope.** Restored the database snapshot and recreated the isolated Redis volume; no
   post-snapshot token revocation, legal hold, deletion request or forget replay was modelled (only
   seeded lifecycle/tombstone state; no post-snapshot external ledger events).
+- **No full released-set `down` to zero.** The rehearsal restores a snapshot and does not run the
+  destructive down migrations. Those down files refuse once lifecycle or erasure state, rows or
+  receipts exist (`infra/migrations/postgres/000045_memory_lifecycle.down.sql`:7-16,
+  `000072_memory_artifact_refs.down.sql`:11-12, `000073_erasure_store_receipts.down.sql`:20-21,
+  `000074_memory_lifecycle_erasure_state.down.sql`:13-23,
+  `000078_memory_cache_erasure.down.sql`:22-38, `000080_erasure_receipt_coverage.down.sql`:63-68),
+  and cluster-global role drops (`000004`, `000036`, `000064`, `000068`, `000075`) are blocked with SQLSTATE
+  `2BP01` while another database in the cluster still holds the grants
+  (`infra/migrations/postgres/migrate_integration_main_test.go`:14-55); `000075` catches that error and leaves
+  `ibex_erasure` in place. The upgrade guide records the same structural limits in
+  `site/content/docs/12.deployment/06.upgrade.md` §Rollback limits.
 - **No recovery objectives.** No RPO or RTO is claimed; timings are one local rehearsal on one host.
 - **Unchanged open items.** P0-10 remains open; the `35:444`/`37:51` conflict remains unresolved;
   ClickHouse and object-store projections are outside this rehearsal and supported profile. No
