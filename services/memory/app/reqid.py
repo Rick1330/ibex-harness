@@ -18,6 +18,7 @@ HEADER = "X-Request-ID"
 _CANONICAL_UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
+_CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _request_id_var: ContextVar[str | None] = ContextVar("ibex_memory_request_id", default=None)
 
 
@@ -27,10 +28,15 @@ def new_id() -> str:
 
 
 def resolve_inbound(raw: str | None) -> str:
-    """Return the trimmed canonical inbound UUID lowercased, else a new UUID v4."""
-    if raw is None:
+    """Return the space-trimmed canonical inbound UUID lowercased, else a new UUID v4.
+
+    Control characters anywhere in the raw value are rejected before trimming so
+    a value such as ``"\\x85<uuid>\\x85"`` cannot be stripped into an accepted ID.
+    Only ordinary ASCII space padding is trimmed.
+    """
+    if raw is None or _CONTROL_CHARACTER_RE.search(raw) is not None:
         return new_id()
-    trimmed = raw.strip()
+    trimmed = raw.strip(" ")
     if _CANONICAL_UUID_RE.fullmatch(trimmed) is None:
         return new_id()
     return str(UUID(trimmed))

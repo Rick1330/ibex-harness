@@ -104,6 +104,11 @@ def test_reqid_helpers_generate_uuid4_and_validate_inbound() -> None:
         f"urn:uuid:{'urn:uuid:' * 4}{inbound}",
         f"{inbound[:8]}\t{inbound[9:]}",
         f"{inbound[:8]}\x85{inbound[9:]}",
+        f"\x85{inbound}\x85",
+        f"\t{inbound}",
+        f"{inbound}\n",
+        f"\x00{inbound}",
+        f"{inbound}\x7f",
     )
     for raw in invalid:
         replaced = resolve_inbound(raw)
@@ -139,6 +144,12 @@ def test_request_id_middleware_echoes_valid_and_replaces_invalid() -> None:
             rid = _single_request_id(replaced)
             _assert_canonical_uuid4(rid)
             assert rid != raw
+
+        control = f"\x85{inbound}\x85"
+        replaced = client.get("/health", headers={HEADER: control.encode("latin-1")})
+        rid = _single_request_id(replaced)
+        _assert_canonical_uuid4(rid)
+        assert rid != control
 
         urn_inbound = f"urn:uuid:{inbound}"
         response = client.get("/__test/missing", headers={HEADER: urn_inbound})

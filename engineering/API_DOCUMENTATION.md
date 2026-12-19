@@ -757,9 +757,9 @@ Search and create responses include `lifecycle_revision` so a client can supply 
 
 ---
 
-### GET /v1/memories/{memory_id}
+### GET /v1/memories/{memory_id} (historical reference; not mounted by current memory service)
 
-**Get a single memory**
+The following memory-detail schema is legacy reference material, not a route in the current Python memory service.
 
 **Required Permission:** `memory:read`
 
@@ -906,7 +906,8 @@ agent. Both cases are the same response on purpose: a distinguishable answer wou
 **Errors:** `400 VALIDATION_ERROR` invalid `max_depth`, `401`/`403` auth, `404 NOT_FOUND` not visible,
 `503 DATABASE_UNAVAILABLE` database unavailable. Memory error responses use the shared IBEX error envelope
 (`{"error": {code, message, request_id, timestamp, detail?, docs_url?, field_errors?}}`) and echo the
-`X-Request-ID` header.
+`X-Request-ID` header. The exception is a failed `/ready` request, which keeps its `service_not_ready`
+503 body without `request_id` or `timestamp` while still echoing `X-Request-ID`.
 
 **Observability:** `ibex_memory_lineage_queries_total{result="found|empty|not_found|error"}` and the
 `ibex_memory_lineage_seconds` histogram.
