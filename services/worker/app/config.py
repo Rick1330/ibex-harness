@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     maintenance_beat_seconds: float = Field(
         default=300.0,
         gt=0,
-        description="Interval for maintenance noop beat sweep",
+        description="Interval for scheduled maintenance and billing sweeps",
     )
     failed_tasks_scrub_days: int = Field(
         default=7,

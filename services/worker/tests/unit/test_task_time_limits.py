@@ -8,7 +8,7 @@ from celery.exceptions import TimeLimitExceeded
 from app.celery_app import celery_app
 from app.tasks.base import IbexTask
 from app.tasks.billing_reconcile import budget_spent_rollup, reconcile_usage_actuals
-from app.tasks.maintenance import always_fail, noop_sweep
+from app.tasks.maintenance import retention_sweep
 
 
 def test_budget_spent_rollup_time_limits() -> None:
@@ -21,11 +21,9 @@ def test_reconcile_usage_actuals_time_limits() -> None:
     assert reconcile_usage_actuals.time_limit == 600
 
 
-def test_maintenance_task_time_limits() -> None:
-    assert noop_sweep.soft_time_limit == 300
-    assert noop_sweep.time_limit == 600
-    assert always_fail.soft_time_limit == 300
-    assert always_fail.time_limit == 600
+def test_retention_sweep_time_limits() -> None:
+    assert retention_sweep.soft_time_limit == 300
+    assert retention_sweep.time_limit == 600
 
 
 def test_hard_time_limit_exceeded_is_not_swallowed() -> None:

@@ -334,7 +334,7 @@ Every bullet here describes the current tree; re-verify before you rely on one.
   corpus costs the full pass again after an interruption. Keyset pagination (Step 3) bounds the loss to one batch; a
   ledger would remove it. Do not invent one here.
 - **No generation column, no generation-aware write, no backfill task, no per-generation index.**
-  `ibex.worker.embedding.noop` is the only embedding task (`services/worker/app/task_names.py:5,18`).
+  No worker embedding task is registered (`services/worker/app/task_names.py:1-19`).
   `SearchRequest` carries an optional `embedding_model` fence (`services/memory/app/vectorstore/base.py:58-108`), but it
   defaults to off, filters one HNSW candidate set, and bounds vector candidates only — the full-text channels are not
   fenced (`services/memory/app/read/repository.py:206-211`). `PgVectorStore.upsert` writes `embedding*` and never

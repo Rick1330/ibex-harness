@@ -1,4 +1,4 @@
-"""Maintenance beat tasks: dead-letter probes and the retention sweep."""
+"""Maintenance beat task: the retention sweep."""
 
 from __future__ import annotations
 
@@ -18,49 +18,10 @@ from app.retention import (
     UsageFactsPartitions,
     run_retention_sweep,
 )
-from app.task_names import (
-    TASK_MAINTENANCE_ALWAYS_FAIL,
-    TASK_MAINTENANCE_NOOP_SWEEP,
-    TASK_MAINTENANCE_RETENTION_SWEEP,
-)
+from app.task_names import TASK_MAINTENANCE_RETENTION_SWEEP
 from app.tasks.base import IbexTask
 
 logger = logging.getLogger(__name__)
-
-
-class ForcedFailureError(RuntimeError):
-    """Intentional failure for dead-letter integration tests."""
-
-
-@celery_app.task(
-    bind=True,
-    base=IbexTask,
-    name=TASK_MAINTENANCE_NOOP_SWEEP,
-    queue="maintenance",
-    soft_time_limit=300,
-    time_limit=600,
-)
-def noop_sweep(self: IbexTask, **kwargs: Any) -> dict[str, str]:
-    """Scheduled maintenance placeholder — attach real sweep logic in later milestones."""
-    return {"status": "noop"}
-
-
-@celery_app.task(
-    bind=True,
-    base=IbexTask,
-    name=TASK_MAINTENANCE_ALWAYS_FAIL,
-    queue="maintenance",
-    soft_time_limit=300,
-    time_limit=600,
-    autoretry_for=(ForcedFailureError,),
-    max_retries=3,
-    retry_backoff=False,
-    retry_jitter=False,
-    default_retry_delay=0,
-)
-def always_fail(self: IbexTask, **kwargs: Any) -> None:
-    """Always raises — used by integration tests to exercise dead-letter handling."""
-    raise ForcedFailureError("forced failure for dead-letter test")
 
 
 def _usage_facts_partitions(dsn: str | None) -> UsageFactsPartitions:
