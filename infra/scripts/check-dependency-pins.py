@@ -15,9 +15,11 @@ P1-04: ADR-0097 §8 resolves the data-plane pins once. Development, test, bundle
 This guard scans executable references (``image:`` lines, including the
 list-item form, and Dockerfile ``FROM`` instructions with backslash
 continuations joined) under ``infra/compose`` and ``.github/workflows``, plus
-the operator-facing dependency tables that state the readable identities. YAML
-flow-style mappings (for example ``{image: redis:7}``) are outside this bounded
-text scan. It is stdlib-only and offline.
+the operator-facing dependency tables that state the readable identities. The
+table checks enforce canonical readable tags only; registry hosts and digests
+are enforced on the executable references. YAML flow-style mappings (for
+example ``{image: redis:7}``) are outside this bounded text scan. It is
+stdlib-only and offline.
 
 Out of scope and deliberately not scanned: the retired Helm chart's sentinel
 digests (`37` decision 9; ADR-0097 §10) and the reference-only TEI compose file
