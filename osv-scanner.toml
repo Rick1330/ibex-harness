@@ -92,18 +92,3 @@ reason = "4.x fixed upstream in 4.6.4; this lock resolves nuxt 4.6.4. OSV still 
 id = "GHSA-hf59-9xwc-2g4p"
 ignoreUntil = 2027-03-01
 reason = "4.x fixed upstream in 4.6.4; this lock resolves nuxt and @nuxt/nitro-server 4.6.4. OSV still matches via its open-ended 3.x range (introduced >= 3.21.6, no fixed event), which this repository does not use. Runtime package, but the installed code is past the fix, so no unfixed code ships. Re-audit when OSV closes the 3.x range, if the lock drops below 4.6.4, or before any hosted rollout."
-
-# vue-i18n prototype-pollution advisory (GHSA-mp7h-j8pr-w35w,
-# CVE-2026-144409). The 9.x line was fixed in 11.4.14 and this lock resolves
-# 11.4.22, so the installed code is past the fix. GitHub's authoritative ranges
-# are >=7.0.0,<9.0.0, >=9.0.0,<=11.4.13 and >=12.0.0-alpha.1,<=12.0.0-alpha.4,
-# so 11.4.22 is outside all three. OSV dropped the <9.0.0 bound, recording
-# introduced 7.0.0 with no end event, which then matches every version above it.
-# Re-audited 2026-12-06: the site never imports vue-i18n (`site/nuxt.config.ts`
-# has no i18n key) and a fresh `pnpm site:build` produced a site/.output/public
-# artifact with no vue-i18n, @intlify or isUnsafeLocale reference, so no
-# unfixed code ships. See engineering/DEPENDENCIES.md §9.0.1a.
-[[IgnoredVulns]]
-id = "GHSA-mp7h-j8pr-w35w"
-ignoreUntil = 2027-03-01
-reason = "vue-i18n 11.4.22 is past the 11.4.14 fix for the 9.x line, but OSV still matches via its open-ended 7.0.0 range with no fixed event; vue-i18n is never imported by the site and is absent from the deployed site/.output/public artifact."
