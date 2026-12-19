@@ -14,15 +14,25 @@ COPY engineering/architecture-v2/contracts/deprecations.json \
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath -o /out/proxy ./services/proxy/cmd/proxy
 
-FROM alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+FROM debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
-# Alpine 3.25.1 base carries busybox 1.38.0-r9+ (the upgrade resolves 1.38.0-r13
-# on amd64; arm64 stays 1.38.0-r9), fixing CVE-2026-124747 (fixed 1.37.0-r35) and
-# CVE-2026-38754 (fixed 1.37.0-r33) on both published architectures (amd64, arm64).
-RUN apk upgrade --no-cache \
-  && adduser -D -H -u 10001 ibex
+# Debian 13 (trixie-slim) runtime base: Alpine v3.25 had no official multi-arch
+# arm64 BusyBox at the fixed revision (1.38.0-r12+; full floor 1.38.0-r13), so
+# proxy uses the current Debian stable instead. The pinned digest is a multi-arch
+# OCI index. apt-get upgrade applies Debian security revisions at build time;
+# ca-certificates preserves system CA trust and wget preserves the existing
+# healthcheck/CI probes. Setuid/setgid bits are stripped from the Debian base
+# userland because the static Go service and wget probe do not need them.
+# See engineering/quality/base-images.md.
+RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
+  && apt-get install -y --no-install-recommends ca-certificates wget \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd -g 10001 ibex \
+  && useradd -u 10001 -g ibex -r -s /usr/sbin/nologin ibex \
+  && find / -xdev -perm /6000 -exec chmod u-s,g-s {} +
 USER 10001:10001
 COPY --from=build /out/proxy /usr/local/bin/proxy
 COPY --from=build /src/infra/provider-capabilities/manifest.v1.json /etc/ibex/provider-capabilities/manifest.v1.json
