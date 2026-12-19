@@ -31,6 +31,13 @@ from app.deps import get_validator
 from app.errors import ApiError, ResponseOpts, envelope_response
 from app.rate_limit_enforcement import enforce_management_rate_limit
 from app.reqid import require_current
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
+from app.schemas.operator_session import (
+    OperatorSessionLoginResponse,
+    OperatorSessionLogoutResponse,
+    OperatorSessionMeResponse,
+    OperatorSessionRefreshResponse,
+)
 from app.session_stub import (
     SESSION_KIND_ACCESS,
     SESSION_KIND_REFRESH,
@@ -44,11 +51,17 @@ from app.session_stub import (
     verify_token_opts,
 )
 
-router = APIRouter(prefix="/v1/operator/session", tags=["operator-session-provisional"])
+router = APIRouter(
+    prefix="/v1/operator/session",
+    tags=["operator-session-provisional"],
+    responses=OPERATOR_ERROR_RESPONSES,
+)
 
 _AUTH_UNAVAILABLE = "auth unavailable"
 _ALG_RS256 = "RS256"
 _INVALID_TOKEN_MESSAGE = INVALID_TOKEN.lower().replace("_", " ")
+_SESSION_PUBLIC_KEYS_UNCONFIGURED = "session public keys not configured"
+_INVALID_REFRESH_TOKEN_MESSAGE = "invalid refresh token"
 
 
 class LoginBody(BaseModel):
@@ -85,7 +98,7 @@ def _require_me_verify_material(settings: Settings) -> None:
     if _non_dev_missing_public_keys(settings):
         raise ApiError(
             code=SERVICE_DEGRADED,
-            message="session public keys not configured",
+            message=_SESSION_PUBLIC_KEYS_UNCONFIGURED,
             detail="set DASHBOARD_JWT_PUBLIC_KEYS_PEM",
         )
     if _dev_missing_all_verify_material(settings):
@@ -300,13 +313,13 @@ def _mint_and_set_csrf(response: Response, *, settings: Settings, secret: str) -
     return csrf
 
 
-@router.post("/login")
+@router.post("/login", response_model_exclude_none=True)
 async def login(
     body: LoginBody,
     request: Request,
     response: Response,
     validator: Annotated[TokenValidator, Depends(get_validator)],
-) -> dict[str, object]:
+) -> OperatorSessionLoginResponse:
     """PROVISIONAL: PAT → HttpOnly access+refresh cookies. 4.P.1 moves issuance to auth."""
     settings = _settings(request)
     _require_operator_enabled(settings)
@@ -386,7 +399,7 @@ async def _refresh_via_auth(
     *, response: Response, settings: Settings, refresh_token: str
 ) -> dict[str, object]:
     if not settings.jwt_public_keys_pem:
-        raise ApiError(code=SERVICE_DEGRADED, message="session public keys not configured")
+        raise ApiError(code=SERVICE_DEGRADED, message=_SESSION_PUBLIC_KEYS_UNCONFIGURED)
     pair = await _refresh_pair_from_auth(settings, refresh_token)
     _apply_session_cookies(
         response, settings=settings, access=pair.access_token, refresh=pair.refresh_token
@@ -409,7 +422,7 @@ async def _refresh_pair_from_auth(settings: Settings, refresh_token: str):
             refresh_token=refresh_token,
         )
     except AuthFailedError as exc:
-        raise ApiError(code=INVALID_TOKEN, message="invalid refresh token") from exc
+        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE) from exc
     except AuthUnavailableError as exc:
         raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
 
@@ -485,12 +498,12 @@ def _verified_cookie_org(
 def _require_refresh_verify_material(alg: str, settings: Settings) -> None:
     if alg == _ALG_RS256:
         if not settings.jwt_public_keys_pem:
-            raise ApiError(code=SERVICE_DEGRADED, message="session public keys not configured")
+            raise ApiError(code=SERVICE_DEGRADED, message=_SESSION_PUBLIC_KEYS_UNCONFIGURED)
         return
     if alg == "HS256" and settings.environment == "development":
         _require_hmac(settings)
         return
-    raise ApiError(code=INVALID_TOKEN, message="invalid refresh token")
+    raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE)
 
 
 def _refresh_verify_opts(settings: Settings) -> TokenVerifyOpts:
@@ -513,8 +526,8 @@ def _refresh_verify_error(exc: SessionStubError) -> ApiError:
     if detail == "key id mismatch":
         return ApiError(code=SERVICE_DEGRADED, message="session verification key mismatch")
     if detail in {"no public keys", "bad public key"}:
-        return ApiError(code=SERVICE_DEGRADED, message="session public keys not configured")
-    return ApiError(code=INVALID_TOKEN, message="invalid refresh token")
+        return ApiError(code=SERVICE_DEGRADED, message=_SESSION_PUBLIC_KEYS_UNCONFIGURED)
+    return ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE)
 
 
 def _verified_refresh_claims(raw: str, settings: Settings) -> SessionClaims:
@@ -523,7 +536,7 @@ def _verified_refresh_claims(raw: str, settings: Settings) -> SessionClaims:
     except SessionStubError as exc:
         raise _refresh_verify_error(exc) from exc
     except ValueError as exc:
-        raise ApiError(code=INVALID_TOKEN, message="invalid refresh token") from exc
+        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE) from exc
 
 
 def _locally_verified_refresh(raw: str, settings: Settings) -> tuple[str, SessionClaims]:
@@ -537,7 +550,7 @@ def _locally_verified_refresh(raw: str, settings: Settings) -> tuple[str, Sessio
     try:
         alg = peek_token_alg(raw)
     except (SessionStubError, ValueError) as exc:
-        raise ApiError(code=INVALID_TOKEN, message="invalid refresh token") from exc
+        raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_TOKEN_MESSAGE) from exc
     _require_refresh_verify_material(alg, settings)
     return alg, _verified_refresh_claims(raw, settings)
 
@@ -559,12 +572,12 @@ def _dev_logout_org(request: Request, settings: Settings) -> UUID | None:
     return None
 
 
-@router.post("/refresh")
+@router.post("/refresh", response_model_exclude_none=True)
 async def refresh_session(
     request: Request,
     response: Response,
     gate: Annotated[SessionRefreshGate, Depends(require_session_refresh)],
-) -> dict[str, object]:
+) -> OperatorSessionRefreshResponse:
     settings = gate.settings
     raw = gate.refresh_token
     alg, claims = _locally_verified_refresh(raw, settings)
@@ -587,7 +600,10 @@ async def _logout_rate_limit_guard(
     return None
 
 
-@router.post("/logout")
+@router.post(
+    "/logout",
+    responses={200: {"model": OperatorSessionLogoutResponse, "description": "Session revoked"}},
+)
 async def logout(
     request: Request,
     gate: Annotated[SessionLogoutGate, Depends(require_session_logout)],
@@ -724,11 +740,11 @@ def _clear_session_cookies(response: Response, settings: Settings) -> None:
         )
 
 
-@router.get("/me")
+@router.get("/me", response_model_exclude_none=True)
 async def me(
     request: Request,
     gate: Annotated[SessionMeGate, Depends(require_session_me)],
-) -> dict[str, object]:
+) -> OperatorSessionMeResponse:
     """Prove cookie session works for authenticated API calls."""
     settings = gate.settings
     raw = gate.access_cookie

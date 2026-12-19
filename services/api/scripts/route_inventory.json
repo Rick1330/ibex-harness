@@ -374,7 +374,7 @@
     ],
     "name": "login",
     "path": "/v1/operator/session/login",
-    "response_model": "dict[str, object]",
+    "response_model": "<class 'app.schemas.operator_session.OperatorSessionLoginResponse'>",
     "security": [
       "app.deps.get_validator"
     ],
@@ -400,7 +400,7 @@
     ],
     "name": "me",
     "path": "/v1/operator/session/me",
-    "response_model": "dict[str, object]",
+    "response_model": "<class 'app.schemas.operator_session.OperatorSessionMeResponse'>",
     "security": [
       "app.routers.session.require_session_me"
     ],
@@ -413,7 +413,7 @@
     ],
     "name": "refresh_session",
     "path": "/v1/operator/session/refresh",
-    "response_model": "dict[str, object]",
+    "response_model": "<class 'app.schemas.operator_session.OperatorSessionRefreshResponse'>",
     "security": [
       "app.routers.session.require_session_refresh"
     ],

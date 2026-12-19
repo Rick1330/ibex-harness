@@ -6,15 +6,24 @@ import pytest
 from starlette.applications import Starlette
 
 from app.middleware.cors import build_cors_middleware
+from app.schemas.errors import ErrorEnvelope
 from tests.unit.operator.conftest import create_operator_app, login_with_csrf, operator_settings
 
 # Cookie-authenticated mutating route used to exercise CSRF (publish-test removed).
 MUTATION = "/v1/operator/session/logout"
 
 
+def _assert_error_envelope(resp, *, status: int, code: str) -> ErrorEnvelope:
+    assert resp.status_code == status
+    envelope = ErrorEnvelope.model_validate(resp.json())
+    assert envelope.error.code == code
+    assert envelope.error.request_id == resp.headers.get("X-Request-ID")
+    assert envelope.error.timestamp is not None
+    return envelope
+
+
 def _assert_csrf_failed(resp) -> None:
-    assert resp.status_code == 403
-    assert resp.json()["error"]["code"] == "csrf_failed"
+    _assert_error_envelope(resp, status=403, code="csrf_failed")
 
 
 def _preflight(client, origin: str):
@@ -68,8 +77,7 @@ def test_csrf_misconfigured_without_secret() -> None:
     with create_operator_app(settings=settings) as (_, client):
         login_with_csrf(client)
         resp = client.post(MUTATION)
-        assert resp.status_code == 503
-        assert resp.json()["error"]["code"] == "csrf_misconfigured"
+        _assert_error_envelope(resp, status=503, code="csrf_misconfigured")
 
 
 def test_csrf_required_when_only_refresh_cookie(app_client) -> None:
@@ -122,5 +130,8 @@ def test_production_csrf_origin_and_referer_policy(
     with create_operator_app(settings=settings) as (_, client):
         response = client.post(MUTATION, headers=headers)
     assert response.status_code == expected_status
+    envelope = ErrorEnvelope.model_validate(response.json())
     if expected_code:
-        assert response.json()["error"]["code"] == expected_code
+        assert envelope.error.code == expected_code
+    assert envelope.error.request_id == response.headers.get("X-Request-ID")
+    assert envelope.error.timestamp is not None

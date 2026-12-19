@@ -388,6 +388,7 @@
         "type": "object"
       },
       "AuditChainSummary": {
+        "additionalProperties": false,
         "description": "Structural continuity of `privacy_audit_ledger`, not content verification.\n\n`continuity_ok` means `seq` has no gaps and every `prev_hash` equals the\nprevious `row_hash`. Re-deriving `row_hash` from the payload is the CLI\nverifier's job; doing it here would duplicate the canonicalisation.",
         "properties": {
           "broken_at_seq": {
@@ -402,12 +403,10 @@
             "title": "Broken At Seq"
           },
           "continuity_ok": {
-            "default": true,
             "title": "Continuity Ok",
             "type": "boolean"
           },
           "entries": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Entries",
             "type": "integer"
@@ -446,6 +445,14 @@
             "title": "Last Seq"
           }
         },
+        "required": [
+          "broken_at_seq",
+          "continuity_ok",
+          "entries",
+          "first_seq",
+          "last_row_hash",
+          "last_seq"
+        ],
         "title": "AuditChainSummary",
         "type": "object"
       },
@@ -682,11 +689,13 @@
         "type": "object"
       },
       "CursorPage_AgentResponse_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/AgentResponse"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -702,11 +711,13 @@
         "type": "object"
       },
       "CursorPage_BudgetPeriodResponse_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/BudgetPeriodResponse"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -722,11 +733,13 @@
         "type": "object"
       },
       "CursorPage_ModelPolicyResponse_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/ModelPolicyResponse"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -742,11 +755,13 @@
         "type": "object"
       },
       "CursorPage_OperatorAgent_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/OperatorAgent"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -762,11 +777,13 @@
         "type": "object"
       },
       "CursorPage_OperatorMemory_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/OperatorMemory"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -782,11 +799,13 @@
         "type": "object"
       },
       "CursorPage_OperatorSession_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/OperatorSession"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -802,11 +821,13 @@
         "type": "object"
       },
       "CursorPage_RateCardResponse_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/RateCardResponse"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -822,11 +843,13 @@
         "type": "object"
       },
       "CursorPage_TokenResponse_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/TokenResponse"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -842,11 +865,13 @@
         "type": "object"
       },
       "CursorPage_UserResponse_": {
+        "additionalProperties": false,
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/UserResponse"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -862,6 +887,7 @@
         "type": "object"
       },
       "ErasureJob": {
+        "additionalProperties": false,
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -881,6 +907,7 @@
             "title": "Finished At"
           },
           "id": {
+            "minLength": 1,
             "title": "Id",
             "type": "string"
           },
@@ -888,6 +915,7 @@
             "items": {
               "$ref": "#/components/schemas/StoreReceipt"
             },
+            "maxItems": 8,
             "title": "Receipts",
             "type": "array"
           },
@@ -904,54 +932,171 @@
           }
         },
         "required": [
+          "created_at",
+          "finished_at",
           "id",
-          "status",
-          "created_at"
+          "receipts",
+          "status"
         ],
         "title": "ErasureJob",
         "type": "object"
       },
       "ErasureStatusCounts": {
+        "additionalProperties": false,
         "properties": {
           "failed": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Failed",
             "type": "integer"
           },
           "hold_blocked": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Hold Blocked",
             "type": "integer"
           },
           "pending": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Pending",
             "type": "integer"
           },
           "running": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Running",
             "type": "integer"
           },
           "succeeded": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Succeeded",
             "type": "integer"
           }
         },
+        "required": [
+          "failed",
+          "hold_blocked",
+          "pending",
+          "running",
+          "succeeded"
+        ],
         "title": "ErasureStatusCounts",
         "type": "object"
       },
+      "ErrorBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "docs_url": {
+            "anyOf": [
+              {
+                "format": "uri",
+                "maxLength": 2083,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docs Url"
+          },
+          "field_errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ErrorField"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Errors"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "request_id": {
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id",
+          "timestamp"
+        ],
+        "title": "ErrorBody",
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "ErrorEnvelope",
+        "type": "object"
+      },
+      "ErrorField": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "field": {
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "code",
+          "message"
+        ],
+        "title": "ErrorField",
+        "type": "object"
+      },
       "EvidenceCapturePolicy": {
+        "additionalProperties": false,
         "description": "The organization-level capture policy, plus its agent overrides.\n\n`mode` is the organization-wide row (`agent_id IS NULL`); `None` means no\nsuch row exists and the deployment default applies. Agent rows are counted\nrather than folded in: they resolve per agent, so no single agent mode\ndescribes the organization.",
         "properties": {
           "agent_overrides": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Agent Overrides",
             "type": "integer"
@@ -974,102 +1119,113 @@
             "title": "Mode"
           }
         },
+        "required": [
+          "agent_overrides",
+          "mode"
+        ],
         "title": "EvidenceCapturePolicy",
         "type": "object"
       },
       "EvidenceCompletenessCounts": {
+        "additionalProperties": false,
         "description": "What the capture layer recorded, one bucket per `evidence_runs.completeness`.",
         "properties": {
           "complete": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Complete",
             "type": "integer"
           },
           "deleted": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Deleted",
             "type": "integer"
           },
           "expired": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Expired",
             "type": "integer"
           },
           "late": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Late",
             "type": "integer"
           },
           "partial": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Partial",
             "type": "integer"
           },
           "redacted": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Redacted",
             "type": "integer"
           },
           "sampled": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Sampled",
             "type": "integer"
           },
           "simulated": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Simulated",
             "type": "integer"
           }
         },
+        "required": [
+          "complete",
+          "deleted",
+          "expired",
+          "late",
+          "partial",
+          "redacted",
+          "sampled",
+          "simulated"
+        ],
         "title": "EvidenceCompletenessCounts",
         "type": "object"
       },
       "EvidenceDeliveryCounts": {
+        "additionalProperties": false,
         "description": "Relay health for the same window, grouped by `evidence_outbox.delivery_status`.",
         "properties": {
           "delivered": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Delivered",
             "type": "integer"
           },
           "failed": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Failed",
             "type": "integer"
           },
           "in_flight": {
-            "default": 0,
             "minimum": 0.0,
             "title": "In Flight",
             "type": "integer"
           },
           "pending": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Pending",
             "type": "integer"
           },
           "poison": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Poison",
             "type": "integer"
           }
         },
+        "required": [
+          "delivered",
+          "failed",
+          "in_flight",
+          "pending",
+          "poison"
+        ],
         "title": "EvidenceDeliveryCounts",
         "type": "object"
       },
       "EvidenceLegalHold": {
+        "additionalProperties": false,
         "description": "An active hold preserves data; it is not a completeness claim.",
         "properties": {
           "active": {
@@ -1090,27 +1246,31 @@
           }
         },
         "required": [
-          "active"
+          "active",
+          "since"
         ],
         "title": "EvidenceLegalHold",
         "type": "object"
       },
       "EvidenceStatusCounts": {
+        "additionalProperties": false,
         "description": "Operation outcome, kept separate from capture completeness.\n\nEvidence of a failed operation is still complete evidence, so an `error` row\ndoes not lower the capture count.",
         "properties": {
           "error": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Error",
             "type": "integer"
           },
           "ok": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Ok",
             "type": "integer"
           }
         },
+        "required": [
+          "error",
+          "ok"
+        ],
         "title": "EvidenceStatusCounts",
         "type": "object"
       },
@@ -1378,6 +1538,7 @@
         "type": "object"
       },
       "OperatorAgent": {
+        "additionalProperties": false,
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -1387,6 +1548,8 @@
           "default_model": {
             "anyOf": [
               {
+                "maxLength": 128,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -1398,6 +1561,8 @@
           "default_provider": {
             "anyOf": [
               {
+                "maxLength": 64,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -1409,6 +1574,7 @@
           "description": {
             "anyOf": [
               {
+                "maxLength": 4096,
                 "type": "string"
               },
               {
@@ -1435,10 +1601,15 @@
             "title": "Last Active At"
           },
           "name": {
+            "maxLength": 200,
+            "minLength": 1,
             "title": "Name",
             "type": "string"
           },
           "slug": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]+$",
             "title": "Slug",
             "type": "string"
           },
@@ -1454,23 +1625,26 @@
           },
           "tags": {
             "items": {
+              "maxLength": 64,
+              "minLength": 1,
               "type": "string"
             },
+            "maxItems": 32,
             "title": "Tags",
             "type": "array"
           },
           "total_memories": {
-            "default": 0,
+            "minimum": 0.0,
             "title": "Total Memories",
             "type": "integer"
           },
           "total_sessions": {
-            "default": 0,
+            "minimum": 0.0,
             "title": "Total Sessions",
             "type": "integer"
           },
           "total_tokens_used": {
-            "default": 0,
+            "minimum": 0.0,
             "title": "Total Tokens Used",
             "type": "integer"
           },
@@ -1481,11 +1655,19 @@
           }
         },
         "required": [
-          "id",
-          "slug",
-          "name",
-          "status",
           "created_at",
+          "default_model",
+          "default_provider",
+          "description",
+          "id",
+          "last_active_at",
+          "name",
+          "slug",
+          "status",
+          "tags",
+          "total_memories",
+          "total_sessions",
+          "total_tokens_used",
           "updated_at"
         ],
         "title": "OperatorAgent",
@@ -1541,33 +1723,34 @@
           },
           "schema_version": {
             "const": "operator.context.v1",
-            "default": "operator.context.v1",
             "title": "Schema Version",
             "type": "string"
           }
         },
         "required": [
+          "observed_at",
           "org_id",
-          "role",
           "org_name",
           "org_slug",
           "org_status",
-          "observed_at"
+          "role",
+          "schema_version"
         ],
         "title": "OperatorContextResponse",
         "type": "object"
       },
       "OperatorDirectiveDetail": {
+        "additionalProperties": false,
         "description": "`version_count` is the true total, not the size of `versions`.\n\nThe list carries the newest `VERSIONS_LIMIT` versions plus the pointed\nversion when it is older than that window, so a rollback stays visible on a\nlong history. `versions_truncated` says the timeline is partial.",
         "properties": {
           "active_version_missing": {
-            "default": false,
             "title": "Active Version Missing",
             "type": "boolean"
           },
           "active_version_num": {
             "anyOf": [
               {
+                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -1582,10 +1765,12 @@
             "type": "string"
           },
           "agent_name": {
+            "minLength": 1,
             "title": "Agent Name",
             "type": "string"
           },
           "agent_slug": {
+            "minLength": 1,
             "title": "Agent Slug",
             "type": "string"
           },
@@ -1633,6 +1818,7 @@
             "items": {
               "$ref": "#/components/schemas/OperatorDirectiveUsage"
             },
+            "maxItems": 201,
             "title": "Usage",
             "type": "array"
           },
@@ -1646,13 +1832,11 @@
             "type": "string"
           },
           "usage_total_sessions": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Usage Total Sessions",
             "type": "integer"
           },
           "usage_truncated": {
-            "default": false,
             "title": "Usage Truncated",
             "type": "boolean"
           },
@@ -1670,38 +1854,48 @@
             "items": {
               "$ref": "#/components/schemas/OperatorDirectiveVersion"
             },
+            "maxItems": 201,
             "title": "Versions",
             "type": "array"
           },
           "versions_truncated": {
-            "default": false,
             "title": "Versions Truncated",
             "type": "boolean"
           }
         },
         "required": [
-          "id",
+          "active_version_missing",
+          "active_version_num",
           "agent_id",
           "agent_name",
           "agent_slug",
-          "is_active",
+          "id",
           "injection_mode",
-          "version_count",
+          "is_active",
+          "last_version_at",
+          "observed_at",
           "updated_at",
+          "usage",
           "usage_range",
+          "usage_total_sessions",
+          "usage_truncated",
           "usage_window_start",
-          "observed_at"
+          "version_count",
+          "versions",
+          "versions_truncated"
         ],
         "title": "OperatorDirectiveDetail",
         "type": "object"
       },
       "OperatorDirectivePage": {
+        "additionalProperties": false,
         "description": "One keyset page plus the read time relative ages are measured against.",
         "properties": {
           "data": {
             "items": {
               "$ref": "#/components/schemas/OperatorDirectiveSummary"
             },
+            "maxItems": 100,
             "title": "Data",
             "type": "array"
           },
@@ -1716,18 +1910,20 @@
         },
         "required": [
           "data",
-          "pagination",
-          "observed_at"
+          "observed_at",
+          "pagination"
         ],
         "title": "OperatorDirectivePage",
         "type": "object"
       },
       "OperatorDirectiveSummary": {
+        "additionalProperties": false,
         "description": "One row per agent directive; `active_version_num` is the live pointer.",
         "properties": {
           "active_version_num": {
             "anyOf": [
               {
+                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -1742,10 +1938,12 @@
             "type": "string"
           },
           "agent_name": {
+            "minLength": 1,
             "title": "Agent Name",
             "type": "string"
           },
           "agent_slug": {
+            "minLength": 1,
             "title": "Agent Slug",
             "type": "string"
           },
@@ -1791,19 +1989,22 @@
           }
         },
         "required": [
-          "id",
+          "active_version_num",
           "agent_id",
           "agent_name",
           "agent_slug",
-          "is_active",
+          "id",
           "injection_mode",
-          "version_count",
-          "updated_at"
+          "is_active",
+          "last_version_at",
+          "updated_at",
+          "version_count"
         ],
         "title": "OperatorDirectiveSummary",
         "type": "object"
       },
       "OperatorDirectiveUsage": {
+        "additionalProperties": false,
         "description": "Sessions that resolved to a version in the window, from the evidence snapshot.",
         "properties": {
           "last_session_at": {
@@ -1830,13 +2031,15 @@
           }
         },
         "required": [
-          "version_num",
-          "sessions"
+          "last_session_at",
+          "sessions",
+          "version_num"
         ],
         "title": "OperatorDirectiveUsage",
         "type": "object"
       },
       "OperatorDirectiveVersion": {
+        "additionalProperties": false,
         "description": "A version's identity, never its instruction text.\n\n`content_digest` is a 12-character prefix of the stored SHA-256: enough to\nsee that two versions differ, not a verifier for the content itself.",
         "properties": {
           "content_bytes": {
@@ -1878,16 +2081,18 @@
           }
         },
         "required": [
-          "version_num",
-          "content_digest",
           "content_bytes",
+          "content_digest",
           "created_at",
-          "is_live"
+          "created_by",
+          "is_live",
+          "version_num"
         ],
         "title": "OperatorDirectiveVersion",
         "type": "object"
       },
       "OperatorEvidenceDeletions": {
+        "additionalProperties": false,
         "properties": {
           "audit": {
             "$ref": "#/components/schemas/AuditChainSummary"
@@ -1899,11 +2104,11 @@
             "items": {
               "$ref": "#/components/schemas/ErasureJob"
             },
+            "maxItems": 20,
             "title": "Jobs",
             "type": "array"
           },
           "jobs_truncated": {
-            "default": false,
             "title": "Jobs Truncated",
             "type": "boolean"
           },
@@ -1923,7 +2128,6 @@
           },
           "schema_version": {
             "const": "operator.evidence.deletions.v1",
-            "default": "operator.evidence.deletions.v1",
             "title": "Schema Version",
             "type": "string"
           },
@@ -1942,18 +2146,22 @@
           }
         },
         "required": [
-          "range",
-          "window_start",
-          "window_end",
-          "observed_at",
-          "tombstones",
+          "audit",
           "erasures",
-          "audit"
+          "jobs",
+          "jobs_truncated",
+          "observed_at",
+          "range",
+          "schema_version",
+          "tombstones",
+          "window_end",
+          "window_start"
         ],
         "title": "OperatorEvidenceDeletions",
         "type": "object"
       },
       "OperatorEvidenceSummary": {
+        "additionalProperties": false,
         "description": "`operator.evidence.summary.v1`.\n\nEvery field states a fact this service can read. Nothing here is a verdict:\nthe contract deliberately does not call a run \"certified\", because a run row\nholds no digest of its own \u2014 the only digest in the plane is\n`evidence_outbox.payload_digest`, per event.",
         "properties": {
           "capture_complete_runs": {
@@ -2030,7 +2238,6 @@
           },
           "schema_version": {
             "const": "operator.evidence.summary.v1",
-            "default": "operator.evidence.summary.v1",
             "title": "Schema Version",
             "type": "string"
           },
@@ -2049,22 +2256,27 @@
           }
         },
         "required": [
-          "range",
-          "window_start",
-          "window_end",
-          "observed_at",
-          "runs_total",
           "capture_complete_runs",
-          "completeness",
-          "statuses",
-          "delivery",
           "capture_policy",
-          "legal_hold"
+          "completeness",
+          "delivery",
+          "last_delivered_at",
+          "last_run_at",
+          "legal_hold",
+          "observed_at",
+          "oldest_unsettled_at",
+          "range",
+          "runs_total",
+          "schema_version",
+          "statuses",
+          "window_end",
+          "window_start"
         ],
         "title": "OperatorEvidenceSummary",
         "type": "object"
       },
       "OperatorMemory": {
+        "additionalProperties": false,
         "properties": {
           "agent_id": {
             "format": "uuid",
@@ -2083,10 +2295,13 @@
             "type": "string"
           },
           "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Confidence",
             "type": "number"
           },
           "content_tokens": {
+            "minimum": 0.0,
             "title": "Content Tokens",
             "type": "integer"
           },
@@ -2125,6 +2340,7 @@
             "title": "Last Retrieved At"
           },
           "lifecycle_revision": {
+            "minimum": 1.0,
             "title": "Lifecycle Revision",
             "type": "integer"
           },
@@ -2146,6 +2362,7 @@
             "type": "boolean"
           },
           "retrieval_count": {
+            "minimum": 0.0,
             "title": "Retrieval Count",
             "type": "integer"
           },
@@ -2162,6 +2379,12 @@
             "title": "Session Id"
           },
           "source": {
+            "enum": [
+              "extracted",
+              "user_provided",
+              "imported",
+              "inferred"
+            ],
             "title": "Source",
             "type": "string"
           },
@@ -2197,6 +2420,8 @@
             "type": "string"
           },
           "usefulness_score": {
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Usefulness Score",
             "type": "number"
           },
@@ -2228,30 +2453,36 @@
           }
         },
         "required": [
-          "id",
           "agent_id",
           "category",
-          "status",
-          "source",
           "confidence",
-          "usefulness_score",
           "content_tokens",
-          "retrieval_count",
+          "created_at",
+          "expires_at",
+          "id",
+          "last_retrieved_at",
+          "lifecycle_revision",
+          "observed_at",
           "pii_detected",
           "pii_redacted",
-          "visibility",
           "pinned",
-          "lifecycle_revision",
+          "retrieval_count",
+          "session_id",
+          "source",
+          "status",
+          "tags",
           "tombstoned",
+          "updated_at",
+          "usefulness_score",
           "valid_from",
-          "observed_at",
-          "created_at",
-          "updated_at"
+          "valid_until",
+          "visibility"
         ],
         "title": "OperatorMemory",
         "type": "object"
       },
       "OperatorMemoryDetail": {
+        "additionalProperties": false,
         "properties": {
           "agent_id": {
             "format": "uuid",
@@ -2270,10 +2501,13 @@
             "type": "string"
           },
           "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Confidence",
             "type": "number"
           },
           "content_tokens": {
+            "minimum": 0.0,
             "title": "Content Tokens",
             "type": "integer"
           },
@@ -2315,6 +2549,7 @@
             "$ref": "#/components/schemas/OperatorMemoryLifecycle"
           },
           "lifecycle_revision": {
+            "minimum": 1.0,
             "title": "Lifecycle Revision",
             "type": "integer"
           },
@@ -2339,6 +2574,7 @@
             "type": "boolean"
           },
           "retrieval_count": {
+            "minimum": 0.0,
             "title": "Retrieval Count",
             "type": "integer"
           },
@@ -2355,6 +2591,12 @@
             "title": "Session Id"
           },
           "source": {
+            "enum": [
+              "extracted",
+              "user_provided",
+              "imported",
+              "inferred"
+            ],
             "title": "Source",
             "type": "string"
           },
@@ -2390,6 +2632,8 @@
             "type": "string"
           },
           "usefulness_score": {
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Usefulness Score",
             "type": "number"
           },
@@ -2421,37 +2665,44 @@
           }
         },
         "required": [
-          "id",
           "agent_id",
           "category",
-          "status",
-          "source",
           "confidence",
-          "usefulness_score",
           "content_tokens",
-          "retrieval_count",
+          "created_at",
+          "expires_at",
+          "id",
+          "last_retrieved_at",
+          "lifecycle",
+          "lifecycle_revision",
+          "lineage",
+          "observed_at",
           "pii_detected",
           "pii_redacted",
-          "visibility",
           "pinned",
-          "lifecycle_revision",
+          "retrieval_count",
+          "session_id",
+          "source",
+          "status",
+          "tags",
           "tombstoned",
-          "valid_from",
-          "observed_at",
-          "created_at",
           "updated_at",
-          "lineage",
-          "lifecycle"
+          "usefulness_score",
+          "valid_from",
+          "valid_until",
+          "visibility"
         ],
         "title": "OperatorMemoryDetail",
         "type": "object"
       },
       "OperatorMemoryLifecycle": {
+        "additionalProperties": false,
         "properties": {
           "events": {
             "items": {
               "$ref": "#/components/schemas/OperatorMemoryLifecycleEvent"
             },
+            "maxItems": 50,
             "title": "Events",
             "type": "array"
           },
@@ -2468,6 +2719,7 @@
         "type": "object"
       },
       "OperatorMemoryLifecycleEvent": {
+        "additionalProperties": false,
         "description": "One recorded state transition of a memory.\n\nThese are facts the write path already recorded in ``memory_lifecycle_outbox``;\nnothing here is inferred from the current row.",
         "properties": {
           "event_type": {
@@ -2496,17 +2748,17 @@
         },
         "required": [
           "event_type",
-          "revision",
-          "occurred_at"
+          "occurred_at",
+          "revision"
         ],
         "title": "OperatorMemoryLifecycleEvent",
         "type": "object"
       },
       "OperatorMemoryLineage": {
+        "additionalProperties": false,
         "description": "Why this memory is no longer current, and what replaced it.\n\n`tip` is the head of the supersession chain, walked by\n`resolve_supersession_tip` with a depth cap and a cycle break in SQL. It\nequals this memory when nothing superseded it, so a reader can always show a\nhead rather than an empty link.",
         "properties": {
           "edges_truncated": {
-            "default": false,
             "title": "Edges Truncated",
             "type": "boolean"
           },
@@ -2524,6 +2776,7 @@
             "items": {
               "$ref": "#/components/schemas/OperatorMemoryLineageEdge"
             },
+            "maxItems": 20,
             "title": "Replaced By",
             "type": "array"
           },
@@ -2531,6 +2784,7 @@
             "items": {
               "$ref": "#/components/schemas/OperatorMemoryLineageEdge"
             },
+            "maxItems": 20,
             "title": "Replaces",
             "type": "array"
           },
@@ -2555,10 +2809,19 @@
             ]
           }
         },
+        "required": [
+          "edges_truncated",
+          "merged_into",
+          "replaced_by",
+          "replaces",
+          "superseded_by",
+          "tip"
+        ],
         "title": "OperatorMemoryLineage",
         "type": "object"
       },
       "OperatorMemoryLineageEdge": {
+        "additionalProperties": false,
         "description": "One typed edge, with the other end's current state.\n\n`resolution_notes` is deliberately absent: it is free text adjacent to\ncontent, and the metadata projection does not read it.",
         "properties": {
           "confidence": {
@@ -2607,10 +2870,10 @@
           }
         },
         "required": [
-          "memory_id",
-          "relationship_type",
           "confidence",
           "created_at",
+          "memory_id",
+          "relationship_type",
           "status",
           "tombstoned"
         ],
@@ -2618,6 +2881,7 @@
         "type": "object"
       },
       "OperatorMemoryLineageTarget": {
+        "additionalProperties": false,
         "description": "A related memory, with the state a reader needs before linking to it.\n\nThe detail route serves retained records, so a link would resolve \u2014 but a\ntombstoned or deleted target must read as such, not as a live successor.",
         "properties": {
           "id": {
@@ -2670,9 +2934,9 @@
           }
         },
         "required": [
+          "active_agents",
           "active_users",
-          "agents",
-          "active_agents"
+          "agents"
         ],
         "title": "OperatorOverviewCounts",
         "type": "object"
@@ -2682,7 +2946,6 @@
         "properties": {
           "completeness": {
             "const": "complete",
-            "default": "complete",
             "title": "Completeness",
             "type": "string"
           },
@@ -2719,23 +2982,25 @@
           },
           "schema_version": {
             "const": "operator.overview.v1",
-            "default": "operator.overview.v1",
             "title": "Schema Version",
             "type": "string"
           }
         },
         "required": [
+          "completeness",
+          "counts",
+          "observed_at",
           "org_id",
           "org_name",
           "org_slug",
           "org_status",
-          "counts",
-          "observed_at"
+          "schema_version"
         ],
         "title": "OperatorOverviewResponse",
         "type": "object"
       },
       "OperatorSession": {
+        "additionalProperties": false,
         "properties": {
           "agent_id": {
             "format": "uuid",
@@ -2852,25 +3117,29 @@
           }
         },
         "required": [
-          "id",
           "agent_id",
-          "status",
-          "model",
-          "provider",
-          "turn_count",
-          "total_input_tokens",
-          "total_output_tokens",
-          "total_latency_ms",
+          "completed_at",
+          "created_at",
+          "directive_version_id",
+          "evidence_fence_version",
+          "external_id",
+          "id",
           "last_extracted_turn",
           "lifecycle_revision",
-          "evidence_fence_version",
-          "created_at",
+          "model",
+          "provider",
+          "status",
+          "total_input_tokens",
+          "total_latency_ms",
+          "total_output_tokens",
+          "turn_count",
           "updated_at"
         ],
         "title": "OperatorSession",
         "type": "object"
       },
       "OperatorSessionDetail": {
+        "additionalProperties": false,
         "properties": {
           "agent_id": {
             "format": "uuid",
@@ -2989,7 +3258,6 @@
             "type": "array"
           },
           "turns_truncated": {
-            "default": false,
             "title": "Turns Truncated",
             "type": "boolean"
           },
@@ -3000,25 +3268,165 @@
           }
         },
         "required": [
-          "id",
           "agent_id",
-          "status",
-          "model",
-          "provider",
-          "turn_count",
-          "total_input_tokens",
-          "total_output_tokens",
-          "total_latency_ms",
+          "completed_at",
+          "created_at",
+          "directive_version_id",
+          "evidence_fence_version",
+          "external_id",
+          "id",
           "last_extracted_turn",
           "lifecycle_revision",
-          "evidence_fence_version",
-          "created_at",
+          "model",
+          "provider",
+          "status",
+          "total_input_tokens",
+          "total_latency_ms",
+          "total_output_tokens",
+          "turn_count",
+          "turns",
+          "turns_truncated",
           "updated_at"
         ],
         "title": "OperatorSessionDetail",
         "type": "object"
       },
+      "OperatorSessionLoginResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "csrf_token": {
+            "title": "Csrf Token",
+            "type": "string"
+          },
+          "org_id": {
+            "format": "uuid",
+            "title": "Org Id",
+            "type": "string"
+          },
+          "provisional": {
+            "title": "Provisional",
+            "type": "boolean"
+          },
+          "status": {
+            "const": "ok",
+            "title": "Status",
+            "type": "string"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "status",
+          "provisional",
+          "org_id",
+          "csrf_token"
+        ],
+        "title": "OperatorSessionLoginResponse",
+        "type": "object"
+      },
+      "OperatorSessionLogoutResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "const": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "OperatorSessionLogoutResponse",
+        "type": "object"
+      },
+      "OperatorSessionMeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "enum": [
+              "cookie",
+              "bearer"
+            ],
+            "title": "Auth",
+            "type": "string"
+          },
+          "org_id": {
+            "format": "uuid",
+            "title": "Org Id",
+            "type": "string"
+          },
+          "provisional": {
+            "title": "Provisional",
+            "type": "boolean"
+          },
+          "sub": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sub"
+          }
+        },
+        "required": [
+          "auth",
+          "org_id",
+          "provisional"
+        ],
+        "title": "OperatorSessionMeResponse",
+        "type": "object"
+      },
+      "OperatorSessionRefreshResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "csrf_token": {
+            "title": "Csrf Token",
+            "type": "string"
+          },
+          "org_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Org Id"
+          },
+          "provisional": {
+            "title": "Provisional",
+            "type": "boolean"
+          },
+          "status": {
+            "const": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "provisional",
+          "csrf_token"
+        ],
+        "title": "OperatorSessionRefreshResponse",
+        "type": "object"
+      },
       "OperatorSessionTurn": {
+        "additionalProperties": false,
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -3088,17 +3496,18 @@
           }
         },
         "required": [
+          "created_at",
           "id",
-          "turn_index",
-          "request_id",
           "input_tokens",
-          "output_tokens",
-          "model",
-          "provider",
-          "latency_ms",
-          "is_streaming",
           "is_complete",
-          "created_at"
+          "is_streaming",
+          "latency_ms",
+          "model",
+          "output_tokens",
+          "provider",
+          "request_id",
+          "trace",
+          "turn_index"
         ],
         "title": "OperatorSessionTurn",
         "type": "object"
@@ -3123,9 +3532,11 @@
           "value": {
             "anyOf": [
               {
+                "minimum": 0.0,
                 "type": "integer"
               },
               {
+                "minimum": 0.0,
                 "type": "number"
               }
             ],
@@ -3134,9 +3545,9 @@
         },
         "required": [
           "at",
-          "value",
+          "complete",
           "n",
-          "complete"
+          "value"
         ],
         "title": "OperatorTimeseriesPoint",
         "type": "object"
@@ -3177,6 +3588,7 @@
             "anyOf": [
               {
                 "maxLength": 128,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -3191,7 +3603,6 @@
           },
           "schema_version": {
             "const": "operator.timeseries.read.v1",
-            "default": "operator.timeseries.read.v1",
             "title": "Schema Version",
             "type": "string"
           },
@@ -3211,13 +3622,15 @@
           }
         },
         "required": [
-          "metric",
           "bucket",
-          "sampled",
           "from",
-          "to",
+          "metric",
           "observed_at",
-          "series"
+          "sample_reason",
+          "sampled",
+          "schema_version",
+          "series",
+          "to"
         ],
         "title": "OperatorTimeseriesResponse",
         "type": "object"
@@ -3256,6 +3669,7 @@
             "items": {
               "$ref": "#/components/schemas/OperatorTimeseriesPoint"
             },
+            "maxItems": 4096,
             "title": "Points",
             "type": "array"
           },
@@ -3270,12 +3684,12 @@
           }
         },
         "required": [
-          "key",
-          "label",
-          "unit",
           "bucket",
           "covers_from",
-          "points"
+          "key",
+          "label",
+          "points",
+          "unit"
         ],
         "title": "OperatorTimeseriesSeries",
         "type": "object"
@@ -3331,14 +3745,14 @@
         },
         "required": [
           "budget_calculation_ms",
-          "directive_load_ms",
-          "hot_memory_retrieval_ms",
+          "candidates_evaluated",
           "cold_memory_retrieval_ms",
-          "ranking_ms",
-          "packing_ms",
+          "directive_load_ms",
           "formatting_ms",
-          "total_ms",
-          "candidates_evaluated"
+          "hot_memory_retrieval_ms",
+          "packing_ms",
+          "ranking_ms",
+          "total_ms"
         ],
         "title": "OperatorTraceAssemblyMetrics",
         "type": "object"
@@ -3428,10 +3842,15 @@
           }
         },
         "required": [
+          "category",
+          "composite_score",
+          "delta_rank",
+          "exclusion",
+          "final_rank",
           "memory_id",
           "retrieval_rank",
-          "exclusion",
-          "score_schema"
+          "score_schema",
+          "token_estimate"
         ],
         "title": "OperatorTraceCandidate",
         "type": "object"
@@ -3543,7 +3962,6 @@
           },
           "schema_version": {
             "const": "operator.trace-detail.v1",
-            "default": "operator.trace-detail.v1",
             "title": "Schema Version",
             "type": "string"
           },
@@ -3626,16 +4044,25 @@
           }
         },
         "required": [
-          "trace_id",
-          "run_id",
-          "request_id",
           "agent_id",
-          "session_id",
+          "assembly",
+          "candidates",
           "checkpoint_id",
-          "status",
-          "started_at",
+          "directive",
+          "duration_ms",
           "ended_at",
+          "error_code",
           "evidence",
+          "request_id",
+          "run_id",
+          "schema_version",
+          "score_schema_note",
+          "session_id",
+          "spans",
+          "started_at",
+          "status",
+          "tools",
+          "trace_id",
           "unavailable_sections"
         ],
         "title": "OperatorTraceDetailResponse",
@@ -3676,6 +4103,8 @@
           }
         },
         "required": [
+          "content_hash",
+          "directive_version_id",
           "schema_version"
         ],
         "title": "OperatorTraceDirectiveSnapshot",
@@ -3791,16 +4220,18 @@
           }
         },
         "required": [
-          "trace_id",
-          "run_id",
-          "request_id",
           "agent_id",
-          "session_id",
           "checkpoint_id",
-          "status",
-          "started_at",
+          "duration_ms",
           "ended_at",
-          "evidence"
+          "error_code",
+          "evidence",
+          "request_id",
+          "run_id",
+          "session_id",
+          "started_at",
+          "status",
+          "trace_id"
         ],
         "title": "OperatorTraceListItem",
         "type": "object"
@@ -3858,7 +4289,6 @@
           },
           "query_grammar_version": {
             "const": "operator.trace-query.v1",
-            "default": "operator.trace-query.v1",
             "title": "Query Grammar Version",
             "type": "string"
           },
@@ -3875,7 +4305,6 @@
           },
           "schema_version": {
             "const": "operator.trace-list.v1",
-            "default": "operator.trace-list.v1",
             "title": "Schema Version",
             "type": "string"
           },
@@ -3886,12 +4315,16 @@
         },
         "required": [
           "items",
-          "truncated",
-          "returned_count",
+          "limit",
+          "matched_count",
+          "next_cursor",
           "observed_at",
-          "query_start",
           "query_end",
-          "limit"
+          "query_grammar_version",
+          "query_start",
+          "returned_count",
+          "schema_version",
+          "truncated"
         ],
         "title": "OperatorTraceListResponse",
         "type": "object"
@@ -3960,11 +4393,13 @@
           }
         },
         "required": [
-          "span_id",
+          "ended_at",
+          "error_code",
           "operation_kind",
-          "status",
+          "parent_span_id",
+          "span_id",
           "started_at",
-          "ended_at"
+          "status"
         ],
         "title": "OperatorTraceSpan",
         "type": "object"
@@ -4022,8 +4457,11 @@
           }
         },
         "required": [
-          "tool_name",
-          "status"
+          "ended_at",
+          "error_code",
+          "started_at",
+          "status",
+          "tool_name"
         ],
         "title": "OperatorTraceToolAudit",
         "type": "object"
@@ -4208,6 +4646,7 @@
         "type": "object"
       },
       "PaginationMeta": {
+        "additionalProperties": false,
         "properties": {
           "has_more": {
             "title": "Has More",
@@ -4238,6 +4677,7 @@
           "total_count": {
             "anyOf": [
               {
+                "minimum": 0.0,
                 "type": "integer"
               },
               {
@@ -4248,20 +4688,28 @@
           }
         },
         "required": [
-          "has_more"
+          "has_more",
+          "next_cursor",
+          "prev_cursor",
+          "total_count"
         ],
         "title": "PaginationMeta",
         "type": "object"
       },
       "PlatformHealthResponse": {
+        "additionalProperties": false,
         "properties": {
           "degraded_mode": {
-            "default": false,
             "title": "Degraded Mode",
             "type": "boolean"
           },
           "dependency_health": {
             "additionalProperties": {
+              "enum": [
+                "ok",
+                "degraded",
+                "unavailable"
+              ],
               "type": "string"
             },
             "description": "ok|degraded|unavailable per dependency",
@@ -4271,6 +4719,7 @@
           "deploy_image_digest": {
             "anyOf": [
               {
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -4282,6 +4731,7 @@
           "dlq_depth": {
             "anyOf": [
               {
+                "minimum": 0.0,
                 "type": "integer"
               },
               {
@@ -4293,6 +4743,7 @@
           "ingestion_lag_seconds": {
             "anyOf": [
               {
+                "minimum": 0.0,
                 "type": "number"
               },
               {
@@ -4334,6 +4785,7 @@
           "outbox_max_aggregate_seq": {
             "anyOf": [
               {
+                "minimum": 0.0,
                 "type": "integer"
               },
               {
@@ -4343,14 +4795,22 @@
             "title": "Outbox Max Aggregate Seq"
           },
           "retention_horizon_days": {
-            "default": 90,
+            "minimum": 0.0,
             "title": "Retention Horizon Days",
             "type": "integer"
           }
         },
         "required": [
+          "degraded_mode",
           "dependency_health",
-          "observed_at"
+          "deploy_image_digest",
+          "dlq_depth",
+          "ingestion_lag_seconds",
+          "last_backup_at",
+          "last_restore_drill",
+          "observed_at",
+          "outbox_max_aggregate_seq",
+          "retention_horizon_days"
         ],
         "title": "PlatformHealthResponse",
         "type": "object"
@@ -4701,6 +5161,7 @@
         "type": "object"
       },
       "SessionTurnEvidence": {
+        "additionalProperties": false,
         "properties": {
           "completeness": {
             "enum": [
@@ -4766,11 +5227,13 @@
           }
         },
         "required": [
-          "trace_id",
-          "run_id",
           "completeness",
+          "ended_at",
+          "error_code",
+          "run_id",
+          "started_at",
           "status",
-          "started_at"
+          "trace_id"
         ],
         "title": "SessionTurnEvidence",
         "type": "object"
@@ -4824,6 +5287,7 @@
         "type": "object"
       },
       "StoreReceipt": {
+        "additionalProperties": false,
         "properties": {
           "status": {
             "enum": [
@@ -4859,8 +5323,9 @@
           }
         },
         "required": [
+          "status",
           "store",
-          "status"
+          "verified_absent_at"
         ],
         "title": "StoreReceipt",
         "type": "object"
@@ -5050,30 +5515,34 @@
         "type": "object"
       },
       "TombstoneEventCounts": {
+        "additionalProperties": false,
         "properties": {
           "expired": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Expired",
             "type": "integer"
           },
           "forgotten": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Forgotten",
             "type": "integer"
           },
           "purged": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Purged",
             "type": "integer"
           }
         },
+        "required": [
+          "expired",
+          "forgotten",
+          "purged"
+        ],
         "title": "TombstoneEventCounts",
         "type": "object"
       },
       "TombstoneSummary": {
+        "additionalProperties": false,
         "description": "What was tombstoned in the window, and whether propagation finished.",
         "properties": {
           "events": {
@@ -5104,20 +5573,22 @@
             "title": "Oldest Pending At"
           },
           "pending": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Pending",
             "type": "integer"
           },
           "tombstoned_memories": {
-            "default": 0,
             "minimum": 0.0,
             "title": "Tombstoned Memories",
             "type": "integer"
           }
         },
         "required": [
-          "events"
+          "events",
+          "last_event_at",
+          "oldest_pending_at",
+          "pending",
+          "tombstoned_memories"
         ],
         "title": "TombstoneSummary",
         "type": "object"
@@ -5173,7 +5644,6 @@
           },
           "policy_version": {
             "const": "operator.trace-read.v1",
-            "default": "operator.trace-read.v1",
             "title": "Policy Version",
             "type": "string"
           },
@@ -5218,21 +5688,24 @@
           "source_watermark": {
             "maxLength": 128,
             "minLength": 1,
+            "pattern": "^(not_provided|outbox:[0-9]+)$",
             "title": "Source Watermark",
             "type": "string"
           }
         },
         "required": [
-          "schema_version",
           "capture_mode",
           "completeness",
-          "sample_decision",
           "freshness",
-          "retention",
-          "source",
-          "source_watermark",
+          "ingestion_lag_ms",
+          "observed_at",
+          "policy_version",
           "publication_state",
-          "observed_at"
+          "retention",
+          "sample_decision",
+          "schema_version",
+          "source",
+          "source_watermark"
         ],
         "title": "TraceEvidenceState",
         "type": "object"
@@ -6331,15 +6804,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Agent List",
@@ -6374,15 +6847,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Agent Detail",
@@ -6404,6 +6877,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Context",
@@ -6489,15 +6972,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Directive List",
@@ -6547,15 +7030,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Directive Detail",
@@ -6575,6 +7058,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Stream Events",
@@ -6614,15 +7107,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Evidence Deletions",
@@ -6662,15 +7155,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Evidence Summary",
@@ -6805,15 +7298,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Memory List",
@@ -6848,15 +7341,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Memory Detail",
@@ -6878,6 +7371,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Overview",
@@ -6900,6 +7403,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Platform Health",
@@ -6927,23 +7440,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Login V1 Operator Session Login Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/OperatorSessionLoginResponse"
                 }
               }
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Login",
@@ -6959,10 +7470,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorSessionLogoutResponse"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "Session revoked"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Logout",
@@ -6980,13 +7503,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Me V1 Operator Session Me Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/OperatorSessionMeResponse"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Me",
@@ -7003,13 +7534,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Refresh Session V1 Operator Session Refresh Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/OperatorSessionRefreshResponse"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Refresh Session",
@@ -7102,15 +7641,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Session List",
@@ -7145,15 +7684,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Session Detail",
@@ -7248,15 +7787,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Timeseries",
@@ -7496,15 +8035,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Trace List",
@@ -7539,15 +8078,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Trace Run Detail",
@@ -7594,15 +8133,15 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "default": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "IBEX error envelope"
           }
         },
         "summary": "Operator Trace Runs",

@@ -8,18 +8,20 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, Field
 
+from app.schemas.response_base import OperatorResponseModel
+
 T = TypeVar("T")
 
 
-class PaginationMeta(BaseModel):
+class PaginationMeta(OperatorResponseModel):
     has_more: bool
     next_cursor: str | None = None
     prev_cursor: str | None = None
-    total_count: int | None = None
+    total_count: int | None = Field(default=None, ge=0)
 
 
-class CursorPage[T](BaseModel):
-    data: list[T]
+class CursorPage[T](OperatorResponseModel):
+    data: list[T] = Field(max_length=100)
     pagination: PaginationMeta
 
 

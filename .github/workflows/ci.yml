@@ -3072,6 +3072,9 @@ jobs:
 
       - uses: ./.github/actions/setup-pnpm-node
 
+      - name: Check generated Console contracts
+        run: pnpm --filter @ibex/console check:contracts
+
       - name: Lint Console
         run: pnpm --filter @ibex/console lint
 

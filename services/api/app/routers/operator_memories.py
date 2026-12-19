@@ -12,6 +12,7 @@ from app.authz import require_operator_metadata_session
 from app.deps import operator_org_session
 from app.operator_session_auth import OperatorSessionAuthorization
 from app.pagination import CursorPage
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.schemas.operator_memories import (
     OperatorMemory,
     OperatorMemoryDetail,
@@ -20,7 +21,9 @@ from app.schemas.operator_memories import (
 from app.services import operator_memories as memory_service
 from app.services.operator_memories import ListMemoriesArgs, MemoryListFilters
 
-router = APIRouter(prefix="/v1/operator/memories", tags=["operator-memories"])
+router = APIRouter(
+    prefix="/v1/operator/memories", tags=["operator-memories"], responses=OPERATOR_ERROR_RESPONSES
+)
 
 OperatorSession = Annotated[
     OperatorSessionAuthorization,

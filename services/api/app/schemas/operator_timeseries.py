@@ -6,9 +6,11 @@ client codes against; do not rename or narrow them.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from app.schemas.response_base import OperatorResponseModel
 
 TimeseriesMetric = Literal["runs", "latency", "sessions"]
 TimeseriesBucket = Literal["15m", "1h", "6h", "1d"]
@@ -26,34 +28,29 @@ class OperatorTimeseriesQuery(BaseModel):
     bucket: TimeseriesBucket | None = None
 
 
-class OperatorTimeseriesPoint(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class OperatorTimeseriesPoint(OperatorResponseModel):
     at: AwareDatetime
-    value: int | float
+    value: Annotated[int, Field(ge=0)] | Annotated[float, Field(ge=0)]
     n: int = Field(ge=0)
     complete: bool
 
 
-class OperatorTimeseriesSeries(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class OperatorTimeseriesSeries(OperatorResponseModel):
     key: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=64)
     unit: TimeseriesUnit
     bucket: TimeseriesBucket
     covers_from: AwareDatetime
-    points: list[OperatorTimeseriesPoint]
+    # The service grid is capped at 750 points; keep the prior 4096 wire bound.
+    points: list[OperatorTimeseriesPoint] = Field(max_length=4096)
 
 
-class OperatorTimeseriesResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
+class OperatorTimeseriesResponse(OperatorResponseModel):
     schema_version: Literal["operator.timeseries.read.v1"] = "operator.timeseries.read.v1"
     metric: TimeseriesMetric
     bucket: TimeseriesBucket
     sampled: bool
-    sample_reason: str | None = Field(default=None, max_length=128)
+    sample_reason: str | None = Field(default=None, min_length=1, max_length=128)
     from_: AwareDatetime = Field(alias="from")
     to_: AwareDatetime = Field(alias="to")
     observed_at: AwareDatetime

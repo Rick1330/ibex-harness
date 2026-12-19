@@ -7,8 +7,10 @@ from uuid import uuid4
 
 import pytest
 from apierror_py import SERVICE_DEGRADED
+from pydantic import ValidationError
 
 from app.errors import ApiError
+from app.schemas.operator_timeseries import OperatorTimeseriesSeries
 from app.services import operator_timeseries as ts
 from tests.unit.operator._timeseries_support import (
     _NOW,
@@ -30,6 +32,24 @@ def test_window_starting_on_a_bucket_boundary_has_a_complete_first_point() -> No
     assert ts.sql_params(uuid4(), window)["from"] == "2026-12-02 12:00:00.000"
     runs, _errors = ts.build_series("runs", window, [])
     assert runs.points[0].complete is True
+
+
+def test_series_points_keep_the_4096_wire_bound() -> None:
+    window = _window(span=timedelta(hours=2), bucket="1h")
+    runs, _errors = ts.build_series("runs", window, [])
+    assert OperatorTimeseriesSeries.model_validate(runs.model_dump()) == runs
+    point = runs.points[0]
+    base = {
+        "key": runs.key,
+        "label": runs.label,
+        "unit": runs.unit,
+        "bucket": runs.bucket,
+        "covers_from": runs.covers_from,
+    }
+    accepted = OperatorTimeseriesSeries(**base, points=[point] * 4096)
+    assert len(accepted.points) == 4096
+    with pytest.raises(ValidationError):
+        OperatorTimeseriesSeries(**base, points=[point] * 4097)
 
 
 def test_count_series_zero_fills_every_grid_bucket() -> None:

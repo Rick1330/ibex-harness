@@ -19,13 +19,16 @@ from starlette.responses import JSONResponse, Response
 from app.authz import assert_operator_permission
 from app.config import Settings
 from app.drain import DrainState
-from app.errors import ApiError
+from app.errors import ApiError, ResponseOpts, envelope_response
 from app.operator_session_auth import OperatorSessionAuthorization, require_operator_session
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.sse.operator_events import SSE_SLOW_WRITES, SSE_WRITE_SECONDS, OperatorSSEHub
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1/operator/events", tags=["operator-events"])
+router = APIRouter(
+    prefix="/v1/operator/events", tags=["operator-events"], responses=OPERATOR_ERROR_RESPONSES
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,10 +60,10 @@ def _parse_last_event_id(request: Request) -> int | None:
 
 
 def _draining_response() -> JSONResponse:
-    return JSONResponse(
-        {"error": {"code": "draining", "message": "api is draining"}},
-        status_code=503,
-        headers={"X-IBEX-Drain": "1"},
+    return envelope_response(
+        code="draining",
+        message="api is draining",
+        opts=ResponseOpts(status_code=503, headers=(("X-IBEX-Drain", "1"),)),
     )
 
 

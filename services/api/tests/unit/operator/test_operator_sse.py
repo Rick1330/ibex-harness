@@ -10,6 +10,7 @@ import pytest
 from authclient.permissions import OPERATOR_METADATA_READ
 
 from app.drain import DrainState
+from app.schemas.errors import ErrorEnvelope
 from app.sse.operator_events import OperatorSSEHub, redis_fan_in_loop, write_sse_chunk
 from tests.unit.operator.conftest import operator_settings
 
@@ -288,6 +289,11 @@ def test_sse_http_drain_rejects_new_stream(app_client) -> None:
     resp = client.get("/v1/operator/events/stream")
     assert resp.status_code == 503
     assert resp.headers.get("X-IBEX-Drain") == "1"
+    envelope = ErrorEnvelope.model_validate(resp.json())
+    assert envelope.error.code == "draining"
+    assert envelope.error.message == "api is draining"
+    assert envelope.error.request_id == resp.headers.get("X-Request-ID")
+    assert envelope.error.timestamp is not None
 
 
 def test_sse_stream_feature_disabled() -> None:

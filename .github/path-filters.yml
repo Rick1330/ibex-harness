@@ -94,6 +94,10 @@ site:
   - '.github/actions/setup-pnpm-node/**'
 console:
   - 'services/console/**'
+  # The Console generates its operator client, types, and runtime Zod schemas from
+  # this committed OpenAPI snapshot, and `check:contracts` fails on drift, so an API
+  # snapshot change must run the `console-quality` gate.
+  - 'services/api/openapi.snapshot.json'
   # These are the root workspace-config files the console image build copies, and
   # .npmrc (`node-linker=hoisted`) is part of the install contract: an .npmrc-only
   # change must run the gate that resolves it. The image publishes, so the same

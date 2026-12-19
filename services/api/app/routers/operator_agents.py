@@ -13,11 +13,14 @@ from app.deps import operator_org_session
 from app.operator_session_auth import OperatorSessionAuthorization
 from app.pagination import CursorPage
 from app.schemas.agents import AgentListQuery
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.schemas.operator_agents import OperatorAgent
 from app.services import agents as agent_service
 from app.services.agents import AgentListFilters, ListAgentsArgs
 
-router = APIRouter(prefix="/v1/operator/agents", tags=["operator-agents"])
+router = APIRouter(
+    prefix="/v1/operator/agents", tags=["operator-agents"], responses=OPERATOR_ERROR_RESPONSES
+)
 
 OperatorSession = Annotated[
     OperatorSessionAuthorization,

@@ -91,6 +91,19 @@ const families = new Map()
 let eventStreams = 0
 let closing = false
 let consoleProcess
+let errorSequence = 0
+
+function errorEnvelope(code, message) {
+  errorSequence += 1
+  return {
+    error: {
+      code,
+      message,
+      request_id: `req-live-stack-${errorSequence}`,
+      timestamp: new Date().toISOString(),
+    },
+  }
+}
 
 function assertUnderTempDir(candidate) {
   const resolved = resolve(candidate)
@@ -115,7 +128,7 @@ function writeUnauthorized(response, entry = null) {
   writeJson(
     response,
     401,
-    { error: { code: "INVALID_SESSION", message: "Session required" } },
+    errorEnvelope("INVALID_SESSION", "Session required"),
     {},
     entry,
   )
@@ -280,7 +293,7 @@ function originAccepted(request) {
 }
 
 function rejectSession(response, entry, status, code, message) {
-  writeJson(response, status, { error: { code, message } }, {}, entry)
+  writeJson(response, status, errorEnvelope(code, message), {}, entry)
   return true
 }
 
@@ -405,11 +418,11 @@ async function handleTestRoute(url, request, response) {
     // Only an operator read route can be failed, so a journey cannot point the
     // control at the session endpoints and undo the auth coverage.
     if (!target.startsWith("/v1/operator/") || target.length > 256) {
-      writeJson(response, 400, { error: { code: "BAD_FAULT_PATH", message: "path must be an operator read" } })
+      writeJson(response, 400, errorEnvelope("BAD_FAULT_PATH", "path must be an operator read"))
       return true
     }
     if (!Number.isInteger(count) || count < 1 || count > 10 || !Number.isInteger(status) || status < 500 || status > 599) {
-      writeJson(response, 400, { error: { code: "BAD_FAULT", message: "count 1-10, status 5xx" } })
+      writeJson(response, 400, errorEnvelope("BAD_FAULT", "count 1-10, status 5xx"))
       return true
     }
     faults.set(target, { remaining: count, status })
@@ -708,21 +721,21 @@ function resolveFixtureBody(pathname, org) {
     return { status: 200, payload: bodies.sessionDetail }
   }
   if (pathname.startsWith("/v1/operator/sessions/")) {
-    return { status: 404, payload: { error: { code: "NOT_FOUND", message: "Session not found" } } }
+    return { status: 404, payload: errorEnvelope("NOT_FOUND", "Session not found") }
   }
   if (pathname === "/v1/operator/memories") return { status: 200, payload: bodies.memories }
   if (pathname === `/v1/operator/memories/${org.memoryId}`) {
     return { status: 200, payload: bodies.memoryDetail }
   }
   if (pathname.startsWith("/v1/operator/memories/")) {
-    return { status: 404, payload: { error: { code: "NOT_FOUND", message: "Memory not found" } } }
+    return { status: 404, payload: errorEnvelope("NOT_FOUND", "Memory not found") }
   }
   if (pathname === "/v1/operator/agents") return { status: 200, payload: bodies.agents }
   if (pathname === `/v1/operator/agents/${org.agentId}`) {
     return { status: 200, payload: bodies.agent }
   }
   if (pathname.startsWith("/v1/operator/agents/")) {
-    return { status: 404, payload: { error: { code: "NOT_FOUND", message: "Agent not found" } } }
+    return { status: 404, payload: errorEnvelope("NOT_FOUND", "Agent not found") }
   }
   if (pathname === "/v1/operator/context") return { status: 200, payload: bodies.context }
   if (pathname === "/v1/operator/overview") return { status: 200, payload: bodies.overview }
@@ -733,9 +746,9 @@ function resolveFixtureBody(pathname, org) {
   }
   if (pathname === `/v1/operator/traces/${org.traceId}`) return { status: 200, payload: bodies.traces }
   if (pathname.startsWith("/v1/operator/traces/")) {
-    return { status: 404, payload: { error: { code: "NOT_FOUND", message: "Trace not found" } } }
+    return { status: 404, payload: errorEnvelope("NOT_FOUND", "Trace not found") }
   }
-  return { status: 404, payload: { error: { code: "NOT_FOUND", message: "Not found" } } }
+  return { status: 404, payload: errorEnvelope("NOT_FOUND", "Not found") }
 }
 
 function handleAuthenticatedJson(pathname, org, response, entry) {
@@ -772,7 +785,7 @@ async function handleApiRequest(request, response) {
     writeJson(
       response,
       faultStatus,
-      { error: { code: "INJECTED_UNAVAILABLE", message: "Injected transient failure" } },
+      errorEnvelope("INJECTED_UNAVAILABLE", "Injected transient failure"),
       {},
       entry,
     )
@@ -805,7 +818,7 @@ const api = createServer({ key: tlsKey, cert: tlsCert }, (request, response) => 
       response.end()
       return
     }
-    writeJson(response, 500, { error: { code: "STANDIN_FAILED", message: "Stand-in failed" } })
+    writeJson(response, 500, errorEnvelope("STANDIN_FAILED", "Stand-in failed"))
   })
 })
 api.listen(apiPort, "127.0.0.1")

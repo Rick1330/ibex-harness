@@ -197,6 +197,27 @@ async def test_a_chain_that_does_not_start_at_one_is_broken_at_its_start() -> No
 
 
 @pytest.mark.asyncio
+async def test_corrupt_zero_start_and_empty_hash_report_broken_instead_of_500() -> None:
+    session = _session(
+        [],
+        _backlog(),
+        _Result(scalar=0),
+        [],
+        [],
+        _Result(),
+        _audit_row(AuditRow(3, 0, 2, head="")),
+    )
+
+    summary = await deletion_service.get_evidence_deletions(session, _args(), now=NOW)
+
+    assert summary.audit.entries == 3
+    assert summary.audit.continuity_ok is False
+    assert summary.audit.first_seq == 0
+    assert summary.audit.broken_at_seq == 0
+    assert summary.audit.last_row_hash == ""
+
+
+@pytest.mark.asyncio
 async def test_a_first_row_that_does_not_link_to_genesis_is_broken() -> None:
     session = _session(
         [],
