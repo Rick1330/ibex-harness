@@ -192,9 +192,10 @@ base images and the installed packages; see §7 for which artifact carries which
 
 ## 6. Base images and operating-system packages
 
-The images build on `alpine:3.24.x` (auth, proxy, relay) and `python:3.12.16-slim-bookworm` /
-`python:3.13.18-slim-bookworm` / `node:22.23.4-bookworm-slim` (the rest). Debian-based images
-already carry `/usr/share/common-licenses/*` and `/usr/share/doc/*/copyright`. Alpine images
+The images build on `debian:trixie-slim` (auth, proxy, relay), `alpine:3.24.x` (migrations),
+`python:3.12.16-slim-bookworm` / `python:3.13.18-slim-bookworm` / `node:22.23.4-bookworm-slim` (the
+remaining service images), and `pgvector/pgvector:0.8.6-pg16` (the v1 PostgreSQL image). Debian-based
+images already carry `/usr/share/common-licenses/*` and `/usr/share/doc/*/copyright`. Alpine images
 carry SPDX identifiers in the apk database but no license texts.
 
 Each Dockerfile must attach the license label and copy `LICENSE`, `NOTICE` and this file into
