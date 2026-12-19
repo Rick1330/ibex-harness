@@ -4,7 +4,7 @@ Every `FROM` in this repository pins a digest. This file records **what each dig
 the build therefore inherits**, so that a base refresh is a reviewable change instead of an opaque one-line edit.
 
 This is a record, not a policy. `DEPENDENCIES.md` §10 states which images are preferred; where the two disagree, this
-file describes what actually ships and the disagreement is a defect to fix, not a choice to make.
+file describes what actually ships and the disagreement is a defect to fix, not a choice to make. The Alpine-to-Debian runtime-base decision for `auth`, `proxy`, and `relay` is recorded in [ADR-0100](../adr/0100-debian-runtime-base-for-go-services.md).
 
 ## Security patches are applied at build time
 
