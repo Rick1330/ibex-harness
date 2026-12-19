@@ -133,14 +133,22 @@ class DependencyPinGuardTests(unittest.TestCase):
                 self.assertTrue(any(".github/workflows/ci.yml:5" in p for p in found), found)
 
     def test_unknown_registry_for_supported_repository_fails(self) -> None:
-        self.fixture.write(
-            ".github/workflows/ci.yml",
-            "jobs:\n  test:\n    services:\n      redis:\n"
-            "        image: evil.example.com/redis:7.4.2@"
-            "sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9\n",
-        )
-        found = self.problems()
-        self.assertTrue(any(".github/workflows/ci.yml:5" in p and "expected redis:7.4.2@" in p for p in found), found)
+        for image in (
+            "evil.example.com/redis:7.4.2@"
+            "sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9",
+            "registry:5000/redis:7",
+        ):
+            with self.subTest(image=image):
+                self.fixture.write(
+                    ".github/workflows/ci.yml",
+                    "jobs:\n  test:\n    services:\n      redis:\n"
+                    f"        image: {image}\n",
+                )
+                found = self.problems()
+                self.assertTrue(
+                    any(".github/workflows/ci.yml:5" in p and "expected redis:7.4.2@" in p for p in found),
+                    found,
+                )
 
     def test_pgvector_wrong_digest_fails(self) -> None:
         self.fixture.write(
@@ -188,6 +196,39 @@ class DependencyPinGuardTests(unittest.TestCase):
         )
         self.assertEqual(self.problems(), [])
 
+    def test_dockerfile_backslash_continued_from_is_joined(self) -> None:
+        self.fixture.write(
+            "infra/compose/v1-single-node/postgres/Dockerfile",
+            "FROM --platform=linux/amd64 \\\n    pgvector/pgvector:pg16\n",
+        )
+        found = self.problems()
+        self.assertTrue(any("postgres/Dockerfile:1" in p and "expected pgvector/" in p for p in found), found)
+        self.fixture.write(
+            "infra/compose/v1-single-node/postgres/Dockerfile",
+            "FROM --platform=linux/amd64 \\\n    pgvector/pgvector@"
+            "sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b\n",
+        )
+        self.assertEqual(self.problems(), [])
+
+    def test_dockerfile_comments_do_not_hide_from(self) -> None:
+        cases = (
+            ("# legacy note \\\nFROM pgvector/pgvector:pg16\n", "postgres/Dockerfile:2"),
+            (
+                "FROM --platform=linux/amd64 \\\n# mid-instruction note\npgvector/pgvector:pg16\n",
+                "postgres/Dockerfile:1",
+            ),
+        )
+        for text, location in cases:
+            with self.subTest(text=text):
+                self.fixture.write(
+                    "infra/compose/v1-single-node/postgres/Dockerfile", text
+                )
+                found = self.problems()
+                self.assertTrue(
+                    any(location in p and "expected pgvector/" in p for p in found),
+                    found,
+                )
+
     def test_comment_only_image_line_is_ignored(self) -> None:
         self.fixture.write(
             "infra/compose/dev/docker-compose.yml",
@@ -213,7 +254,7 @@ class DependencyPinGuardTests(unittest.TestCase):
         self.assertEqual(self.problems(), [])
 
     def test_doc_additive_wrong_point_release_or_tag_fails(self) -> None:
-        for tag in ("redis:7.4.1", "redis:latest"):
+        for tag in ("redis:7.4.1", "redis:latest", "redis:7.4.2..1"):
             with self.subTest(tag=tag):
                 self.fixture.write(
                     "site/content/docs/12.deployment/01.docker-compose.md",

@@ -31,6 +31,8 @@ in the host process environment (for example, `export POSTGRES_DSN=...`). If you
 
 The worker services build from `services/worker/Dockerfile`, use the shared Redis/Postgres settings, and require a non-empty `IBEX_WORKER_ENQUEUE_API_TOKEN` plus a distinct non-empty `IBEX_WORKER_ENQUEUE_CLAIM_KEY` to start the enqueue HTTP surface. The dev defaults are `dev-enqueue-token` and `dev-enqueue-claim-key`; a host proxy must use the same matching pair, and the claim key must differ from the bearer. Never use `.env.example` credentials outside local development.
 
+The Redis data volume key is `ibex_redis_plain_data` because dev/test now run plain `redis:7.4.2` rather than Redis Stack. A pre-existing `ibex_redis_data` volume is not mounted, and a Redis Stack RDB carrying module data must not be reused with plain Redis; remove the old dev volume when cleaning up.
+
 ## Stop and destructive cleanup
 
 ```bash
