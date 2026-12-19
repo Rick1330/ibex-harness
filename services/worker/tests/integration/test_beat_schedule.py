@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,11 +18,17 @@ pytestmark = pytest.mark.integration
 
 _WORKER_DIR = Path(__file__).resolve().parents[2]
 _POLL_INTERVAL_SECONDS = 0.5
+_EXCLUDED_ENV_KEYS = frozenset({"CLICKHOUSE_DSN", "IBEX_WORKER_CLICKHOUSE_DSN"})
 
 
 def _beat_env(integration_settings) -> dict[str, str]:
+    inherited = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() not in _EXCLUDED_ENV_KEYS
+    }
     return {
-        **os.environ,
+        **inherited,
         "REDIS_URL": integration_settings.redis_url,
         "REDIS_DB_QUEUE": str(integration_settings.redis_db_queue),
         "REDIS_DB_RESULTS": str(integration_settings.redis_db_results),
@@ -77,6 +84,26 @@ def _wait_for_task_stat(monitor_app, task_name: str, timeout: float) -> bool:
             return True
         time.sleep(_POLL_INTERVAL_SECONDS)
     return False
+
+
+def test_beat_env_excludes_clickhouse_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLICKHOUSE_DSN", "http://127.0.0.1:8123/ibex")
+    monkeypatch.setenv("IBEX_WORKER_CLICKHOUSE_DSN", "http://127.0.0.1:8123/ibex")
+    monkeypatch.setenv("IBEX_WORKER_KEEP_ME", "kept")
+    settings = SimpleNamespace(
+        redis_url="redis://127.0.0.1:6380/0",
+        redis_db_queue=1,
+        redis_db_results=3,
+    )
+    env = _beat_env(settings)
+    assert "CLICKHOUSE_DSN" not in env
+    assert "IBEX_WORKER_CLICKHOUSE_DSN" not in env
+    assert env["IBEX_WORKER_KEEP_ME"] == "kept"
+    assert env["PATH"] == os.environ["PATH"]
+    assert env["REDIS_URL"] == "redis://127.0.0.1:6380/0"
+    assert env["REDIS_DB_QUEUE"] == "1"
+    assert env["REDIS_DB_RESULTS"] == "3"
+    assert env["IBEX_WORKER_MAINTENANCE_BEAT_SECONDS"] == "1"
 
 
 def test_beat_triggers_maintenance_retention_sweep(integration_settings) -> None:

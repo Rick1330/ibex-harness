@@ -129,12 +129,13 @@ visibility.
 ```bash
 make compose-test-up           # test stack: PostgreSQL 5433, Redis 6380 (runner migrates it)
 
-# Local opt-in: clear dev/prod Redis overrides; the runner fails closed on non-test endpoints.
+# Local opt-in: clear inherited Redis/Postgres overrides; the runner fails closed on non-test endpoints.
 env -u REDIS_URL -u IBEX_EXTRACTION_REDIS_URL -u IBEX_WORKER_REDIS_URL \
   -u IBEX_WORKER_BROKER_URL -u IBEX_WORKER_RESULT_BACKEND \
   -u REDIS_DB_QUEUE -u REDIS_DB_RESULTS \
   -u IBEX_WORKER_REDIS_DB_QUEUE -u IBEX_WORKER_REDIS_DB_RESULTS \
   -u IBEX_TEST_REDIS_PORT \
+  -u POSTGRES_TEST_DSN -u POSTGRES_MIGRATE_DSN -u IBEX_TEST_POSTGRES_PORT \
   IBEX_WORKER_INTEGRATION_TESTS=1 make test-worker-integration
 ```
 
@@ -165,7 +166,7 @@ No failure-probe task is registered in production.
 
 `make test-worker` runs unit tests. `make test-worker-integration` runs against the dedicated
 test stack (`make compose-test-up`: PostgreSQL `5433`, Redis fixed at `6380`). Local runs require
-explicit opt-in and should clear dev/prod Redis overrides:
+explicit opt-in and should clear inherited dev/prod Redis and Postgres overrides:
 
 ```bash
 env -u REDIS_URL -u IBEX_EXTRACTION_REDIS_URL -u IBEX_WORKER_REDIS_URL \
@@ -173,6 +174,7 @@ env -u REDIS_URL -u IBEX_EXTRACTION_REDIS_URL -u IBEX_WORKER_REDIS_URL \
   -u REDIS_DB_QUEUE -u REDIS_DB_RESULTS \
   -u IBEX_WORKER_REDIS_DB_QUEUE -u IBEX_WORKER_REDIS_DB_RESULTS \
   -u IBEX_TEST_REDIS_PORT \
+  -u POSTGRES_TEST_DSN -u POSTGRES_MIGRATE_DSN -u IBEX_TEST_POSTGRES_PORT \
   IBEX_WORKER_INTEGRATION_TESTS=1 make test-worker-integration
 ```
 
@@ -189,8 +191,10 @@ fixed at `6380` in both local runs and CI (CI maps its Redis service to `6380`);
 `IBEX_TEST_REDIS_PORT` value, including empty, is rejected fail-closed.
 
 Integration tests that `TRUNCATE ibex_core.failed_tasks` use `POSTGRES_TEST_DSN` when supplied.
-Otherwise the runner derives `postgres://ibex:ibex@127.0.0.1:5433/ibex_test`. CI can continue to
-override these values explicitly.
+Otherwise the runner derives `postgres://ibex:ibex@127.0.0.1:5433/ibex_test`. Explicit
+`POSTGRES_TEST_DSN`, `POSTGRES_MIGRATE_DSN`, and `IBEX_TEST_POSTGRES_PORT` overrides remain
+available only when intentionally targeting a dedicated test database; CI can continue to override
+these values explicitly.
 
 ## Manual vLLM verification (not CI)
 
