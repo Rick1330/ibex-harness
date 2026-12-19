@@ -271,6 +271,8 @@ v1:
 # Heavy Postgres PgVectorStore integration (memory-integration job).
 memory:
   - 'services/memory/**'
+  - 'packages/apierror_py/**'
   - 'infra/migrations/postgres/**'
   - 'infra/scripts/memory-*.sh'
+  - 'infra/scripts/build-apierror-py-wheel.sh'
   - 'infra/scripts/db-migrate.sh'

@@ -21,6 +21,7 @@ from app.deps import get_lineage_repository
 from app.main import create_app
 from app.permissions import MEMORY_READ
 from app.read.lineage import LineageQuery
+from tests.envelope_assertions import assert_error_envelope
 
 TOKEN = "lineage-http-token"
 ORG = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
@@ -89,9 +90,10 @@ def test_invalid_depth_is_a_400_and_never_traverses(
     response = _get(client, query)
 
     assert response.status_code == 400, response.text
-    body = response.json()
-    assert body["detail"]["code"] == "VALIDATION_ERROR"
-    assert body["detail"]["field_errors"][0]["field"] == "max_depth"
+    error = assert_error_envelope(response, "VALIDATION_ERROR")
+    assert error["message"] == "Request validation failed"
+    assert error["detail"] == "One or more fields failed validation"
+    assert error["field_errors"][0]["field"] == "max_depth"
     repo.get_lineage.assert_not_awaited()
 
 
@@ -114,7 +116,7 @@ def test_non_uuid_memory_id_is_a_validation_error(
     )
 
     assert response.status_code == 400
-    assert response.json()["detail"]["code"] == "VALIDATION_ERROR"
+    assert_error_envelope(response, "VALIDATION_ERROR")
     repo.get_lineage.assert_not_awaited()
 
 
