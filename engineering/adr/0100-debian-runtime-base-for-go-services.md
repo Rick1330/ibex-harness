@@ -22,9 +22,13 @@ authors: "Elshaday Mengesha (@Rick1330)"
 ## Context
 
 The runtime stages for `services/auth`, `services/proxy`, and `services/relay` build static Go binaries with
-`CGO_ENABLED=0` and run them as numeric user `10001:10001`. Their shared Alpine runtime base shipped BusyBox
-`1.37.0-r32`, which failed the repository's exact HIGH/CRITICAL Trivy image policy on CVE-2026-124747 and
-CVE-2026-38754.
+`CGO_ENABLED=0` and run them as numeric user `10001:10001`. Their pinned Alpine base images — `alpine:3.24.4`
+(`sha256:f59abe65…`, used by `auth`/`proxy`) and `alpine:3.24.2` (`sha256:294b683c…`, used by `relay`) —
+shipped BusyBox `1.37.0-r31` in both their amd64 and arm64 manifests. The `v3.24` aarch64 package repository
+APKINDEX carried `1.37.0-r32` as its latest revision, and the built runtime images (which run
+`apk upgrade --no-cache`) failed the repository's exact HIGH/CRITICAL Trivy image policy with BusyBox `1.37.0-r32`
+installed on CVE-2026-124747 and CVE-2026-38754; both `r31` and `r32` are below the applicable v3.24 fix floors
+(`1.37.0-r35` and `1.37.0-r33`).
 
 The planned Alpine 3.25.1 refresh could not clear both published architectures. The official `alpine:3.25.1` OCI
 index (`sha256:deacde40308b…`, also current `latest`, `3.25`, and `3`) shipped BusyBox `1.38.0-r9` in both amd64
