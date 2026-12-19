@@ -63,7 +63,7 @@ install are not this profile and cannot supply its evidence.
 | Edge TLS terminator | **absent** | required (§5) |
 | Migrations | `infra/migrations/Dockerfile` exists, runs as a one-shot service, **no publish job** | required, one-shot gate (§7) |
 | PostgreSQL + pgvector | `pgvector/pgvector:0.8.6-pg16@sha256:ccc6e83d…` in the bundle and CI | required |
-| Redis | `redis/redis-stack:7.4.0-v1` in dev/test; `redis:7.4.2` with a sentinel digest in Helm | required, plain Redis (§8) |
+| Redis | `redis:7.4.2@sha256:fbdbaea4…` in dev/test, CI and `v1-single-node` (Helm excluded, §10) | required, plain Redis (§8) |
 | MCP memory | Dockerfile + `push-mcp-memory` job | optional, default off |
 | MCP operator | Dockerfile, **no publish job** | optional, default off, and not claimable until published |
 | Relay | no Dockerfile | optional, default off (`IBEX_RELAY_ENABLED=false`) |
@@ -194,10 +194,10 @@ stack; there is no partial start. ClickHouse migrations run only when ClickHouse
 
 | Dependency | Supported pin | Why |
 |---|---|---|
-| PostgreSQL + pgvector | `pgvector/pgvector:0.8.6-pg16`, digest `sha256:ccc6e83d…` | Bundle and CI already pin this digest; the mutable `:pg16` tag in dev compose and site docs is not a supported artifact, and the sandbox run recorded on pgvector 0.8.7 is not a support claim |
-| Redis | `redis:7.4.2` version-pinned; the digest must still be captured (the Helm digest is a sentinel) | No Redis Stack module command exists in code: rate limiting is Lua `INCR`+`EXPIRE`, extraction buffers use Lua CAS, revocation uses streams. `redis/redis-stack:7.4.0-v1` stays a dev convenience, not the supported artifact |
-| ClickHouse | `clickhouse/clickhouse-server:24.8.14.39` | Every compose file pins it; `TECH_STACK.md` saying 23.x is documentation drift, corrected in the same change |
-| MinIO | Chainguard digest already pinned in `infra/compose/dev/docker-compose.yml` and the host overlay; not in the bundle | Archive only; optional |
+| PostgreSQL + pgvector | `pgvector/pgvector:0.8.6-pg16`, digest `sha256:ccc6e83d…` | Dev/test, overlays, bundle, CI and `v1-single-node` pin this digest; the sandbox run recorded on pgvector 0.8.7 is not a support claim |
+| Redis | `redis:7.4.2`, digest `sha256:fbdbaea4…` | Plain Redis is used in dev/test, overlays, CI and `v1-single-node`; no Redis Stack module command exists in code, so `redis/redis-stack` is not a supported artifact |
+| ClickHouse | `clickhouse/clickhouse-server:24.8.14.39`, digest `sha256:1ffa82ed…` | Every compose file that includes ClickHouse, and CI, pin it; `TECH_STACK.md` saying 23.x is documentation drift, corrected in the same change |
+| MinIO | Chainguard digest `sha256:bd014394…` pinned in `infra/compose/dev/docker-compose.yml`, the host dev overlay and `v1-single-node`; not in the bundle | Archive only; optional |
 
 **9. Upgrade and rollback are stop-the-stack operations.** Upgrade: stop the stack, take a database snapshot, run the
 one-shot migration service, start the new images by digest. Rollback: restore the snapshot and start the previous
@@ -281,3 +281,15 @@ the profile actually starts, not on merge of this record.
 `services/auth/cmd/auth/main.go`; `services/console/server/utils/operator/http.ts`;
 `infra/migrations/postgres/000017_memory_schema_v2_expand.up.sql`; `services/embedder/app/profiles.py`;
 `infra/reference/tei-embeddings.compose.yaml`.
+
+---
+
+> **Amendment 2026-12-19 — dependency pins reconciled.** The supported pins in §8 now govern every artifact
+> that pins these dependencies: development/test compose and host overlays, the bundle, CI and `v1-single-node`
+> use `pgvector/pgvector:0.8.6-pg16@sha256:ccc6e83d…` and `redis:7.4.2@sha256:fbdbaea4…` (the digest already
+> carried by the supported profile and CI), and ClickHouse uses
+> `clickhouse/clickhouse-server:24.8.14.39@sha256:1ffa82ed…`. Development and test use the plain Redis image
+> rather than `redis/redis-stack`, so the supported matrix has one Redis artifact. The Helm chart's sentinel
+> digests remain under the retired/excluded Kubernetes profile (§10) and the reference-only TEI file remains
+> outside the supported profile; neither is a supported artifact. The supported tags are unchanged; the
+> pinned references are now identical across artifacts.

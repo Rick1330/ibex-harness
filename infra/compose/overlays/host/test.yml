@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: docker.io/pgvector/pgvector:pg16
+    image: docker.io/pgvector/pgvector:0.8.6-pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
     container_name: ibex-test-postgres
     network_mode: host
     environment:
@@ -16,7 +16,7 @@ services:
       timeout: 5s
       retries: 10
   redis:
-    image: docker.io/redis/redis-stack:7.4.0-v1
+    image: docker.io/library/redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
     container_name: ibex-test-redis
     network_mode: host
     command: ["redis-server", "--port", "6380"]
@@ -26,7 +26,7 @@ services:
       timeout: 5s
       retries: 10
   clickhouse:
-    image: docker.io/clickhouse/clickhouse-server:24.8.14.39
+    image: docker.io/clickhouse/clickhouse-server:24.8.14.39@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
     container_name: ibex-test-clickhouse
     network_mode: host
     environment:
