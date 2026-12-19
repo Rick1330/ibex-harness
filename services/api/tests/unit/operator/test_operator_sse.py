@@ -296,7 +296,8 @@ def _assert_drain_envelope(resp, inbound_request_id: str | None) -> None:
     assert error["message"] == "api is draining"
     assert error["docs_url"] == "https://docs.ibexharness.com/errors/SERVICE_DEGRADED"
     request_id = error["request_id"]
-    assert isinstance(request_id, str) and request_id
+    assert isinstance(request_id, str)
+    assert request_id
     if inbound_request_id is None:
         UUID(request_id)
     else:
@@ -304,7 +305,8 @@ def _assert_drain_envelope(resp, inbound_request_id: str | None) -> None:
     assert request_id == request_id_headers[0]
     assert request_id == resp.headers["X-Request-ID"]
     timestamp = error["timestamp"]
-    assert isinstance(timestamp, str) and timestamp.endswith("Z")
+    assert isinstance(timestamp, str)
+    assert timestamp.endswith("Z")
     parsed = datetime.fromisoformat(timestamp)
     assert parsed.utcoffset() == timedelta(0)
 
