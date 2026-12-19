@@ -13,15 +13,25 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
  && CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath -o /out/bootstrap ./services/auth/cmd/bootstrap
 
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
-# CVE-2026-14456: openssl 3.5.7 → 3.5.8 (alpine 3.24 image lag vs package index)
-# CVE-2026-85091: zlib 1.3.2-r0 → 1.3.2-r1
-# CVE-2026-107891: musl and musl-utils 1.2.6-r2 → 1.2.6-r3
-RUN apk upgrade --no-cache \
-  && adduser -D -H -u 10001 ibex
+# Debian 13 (trixie-slim) runtime base: Alpine v3.25 had no official multi-arch
+# arm64 BusyBox at the fixed revision (1.38.0-r12+; full floor 1.38.0-r13), so
+# auth uses the current Debian stable instead. The pinned digest is a multi-arch
+# OCI index. apt-get upgrade applies Debian security revisions at build time;
+# ca-certificates preserves system CA trust and wget preserves the existing
+# healthcheck/CI probes. Setuid/setgid bits are stripped from the Debian base
+# userland because the static Go service and wget probe do not need them.
+# See engineering/quality/base-images.md.
+RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
+  && apt-get install -y --no-install-recommends ca-certificates wget \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd -g 10001 ibex \
+  && useradd -u 10001 -g ibex -r -s /usr/sbin/nologin ibex \
+  && find / -xdev -perm /6000 -exec chmod u-s,g-s {} +
 USER 10001:10001
 COPY --from=build /out/auth /usr/local/bin/auth
 COPY --from=build /out/bootstrap /usr/local/bin/ibex-bootstrap
