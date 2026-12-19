@@ -62,9 +62,6 @@ IMAGE_LINE = re.compile(r"^[ \t]*(?:-[ \t]*)?image:[ \t]*(?P<ref>[^\s#]+)")
 FROM_LINE = re.compile(
     r"^[ \t]*FROM(?:[ \t]+--[^\s]+)*[ \t]+(?P<ref>[^\s]+)", re.IGNORECASE
 )
-REGISTRY_PREFIX = re.compile(
-    r"^(?P<registry>[^/]+\.[^/]+|localhost|[^/:]+:\d+)/"
-)
 LIBRARY_PREFIX = re.compile(r"^library/")
 
 CANONICAL_PGVECTOR = f"pgvector/pgvector:{PGVECTOR_TAG}@{PGVECTOR_DIGEST}"
@@ -167,15 +164,22 @@ SCAN_GLOBS = (
 )
 
 
+def _split_registry(ref: str) -> tuple[str, str]:
+    first, sep, rest = ref.partition("/")
+    if not sep:
+        return "", ref
+    if first == "localhost":
+        return first, rest
+    if "." in first:
+        return first, rest
+    if ":" in first:
+        return first, rest
+    return "", ref
+
+
 def _parse_ref(raw: str) -> tuple[str, str, str, str]:
     """Return ``(registry, repository, tag, digest)``; absent parts are empty."""
-    ref = raw.strip("\"'")
-    match = REGISTRY_PREFIX.match(ref)
-    if match is not None:
-        registry = match.group("registry")
-        ref = ref[match.end() :]
-    else:
-        registry = ""
+    registry, ref = _split_registry(raw.strip("\"'"))
     ref = LIBRARY_PREFIX.sub("", ref)
     name_tag, _, digest = ref.partition("@")
     repository, _, tag = name_tag.partition(":")
