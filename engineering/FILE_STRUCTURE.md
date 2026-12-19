@@ -254,8 +254,7 @@ services/worker/
     tasks/
       __init__.py
       base.py                  # IbexTask retry policy
-      stubs.py                 # noop queue consumers (A.1 harness)
-      maintenance.py           # beat noop sweep
+      maintenance.py           # scheduled maintenance retention sweep
       memory_extraction.py     # Phase 3.5 Track B (later)
       embedding_jobs.py        # Phase 3.5 (later)
   tests/

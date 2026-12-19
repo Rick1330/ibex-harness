@@ -131,7 +131,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 
 | ID | D | C | Evidence | Residual |
 |---|---|---|---|---|
-| P2-01 | open | code | no-op task skeletons | remove or implement |
+| P2-01 | closed | test-src | No-op/probe worker registrations (`extraction_noop`, `embedding_noop`, `mcp_audit_noop`, `result_probe`, `noop_sweep`, `always_fail`) and the `maintenance-noop-sweep` beat entry removed; `services/worker/app/task_names.py` keeps the seven real `ibex.worker.*` tasks, `services/worker/app/celery_app.py` keeps their routes and real beat entries, and the pre-existing real `ibex.privacy.apply_capture_redaction` task remains registered; test-only probes live in `services/worker/tests/integration/task_probes.py` with `shared=False` so they never register on production apps; regression coverage in `services/worker/tests/unit/test_celery_app.py`, `test_beat_config.py`, `test_task_time_limits.py` and `services/worker/tests/integration/test_worker_queues.py`, `test_dead_letter_integration.py`, `test_result_backend.py`, `test_beat_schedule.py` | — |
 | **P2-02** | **conflict** | code | `37:69`; `35:319` | stage 4 in `37:69`, excluded in `35:319`; `37` wins |
 | P2-03/04 | closed | artifact | `35` §3.1 | — |
 | P2-05 | open | code | policies/settings preview | stage 4 |

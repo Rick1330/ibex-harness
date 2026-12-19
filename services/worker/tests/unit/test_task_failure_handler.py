@@ -17,7 +17,7 @@ from app.observability import (
     dead_letter_total_for_task,
     on_task_failure,
 )
-from app.task_names import TASK_EXTRACTION_NOOP, TASK_MAINTENANCE_ALWAYS_FAIL
+from app.task_names import TASK_EXTRACT_SESSION_MEMORIES, TASK_MAINTENANCE_RETENTION_SWEEP
 
 
 class _FakeRequest:
@@ -27,13 +27,13 @@ class _FakeRequest:
 
 class _FakeSender:
     def __init__(self, *, retries: int, max_retries: int = 3) -> None:
-        self.name = TASK_MAINTENANCE_ALWAYS_FAIL
+        self.name = TASK_MAINTENANCE_RETENTION_SWEEP
         self.max_retries = max_retries
         self.request = _FakeRequest(retries)
 
 
 def test_task_failure_skips_when_retries_remaining() -> None:
-    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP)
     on_task_failure(
         sender=_FakeSender(retries=0),
         task_id="t-retry",
@@ -41,12 +41,12 @@ def test_task_failure_skips_when_retries_remaining() -> None:
         args=(),
         kwargs={},
     )
-    assert dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL) == baseline
+    assert dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP) == baseline
 
 
 def test_dead_letter_counter_increments_once_after_three_failures_not_per_attempt() -> None:
     """Milestone bar: max_retries=2 → 3 attempts; counter +1, not +3."""
-    task_name = TASK_MAINTENANCE_ALWAYS_FAIL
+    task_name = TASK_MAINTENANCE_RETENTION_SWEEP
     baseline = dead_letter_total_for_task(task_name)
     with patch("app.observability._persist_dead_letter", return_value=True) as persist:
         for retries in (0, 1, 2):
@@ -62,7 +62,7 @@ def test_dead_letter_counter_increments_once_after_three_failures_not_per_attemp
 
 
 def test_task_failure_increments_counter_when_retries_exhausted() -> None:
-    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP)
     with patch("app.observability._persist_dead_letter", return_value=True) as persist:
         on_task_failure(
             sender=_FakeSender(retries=3),
@@ -72,12 +72,12 @@ def test_task_failure_increments_counter_when_retries_exhausted() -> None:
             kwargs={"org_id": "550e8400-e29b-41d4-a716-446655440000"},
             einfo=SimpleNamespace(traceback="traceback text"),
         )
-    assert dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL) == baseline + 1
+    assert dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP) == baseline + 1
     persist.assert_called_once()
 
 
 def test_task_failure_skips_counter_for_duplicate_delivery() -> None:
-    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP)
     with patch("app.observability._persist_dead_letter", return_value=False):
         on_task_failure(
             sender=_FakeSender(retries=3),
@@ -86,13 +86,13 @@ def test_task_failure_skips_counter_for_duplicate_delivery() -> None:
             args=(),
             kwargs={},
         )
-    assert dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL) == baseline
+    assert dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP) == baseline
 
 
 def test_task_failure_persist_failed_counter_on_db_error() -> None:
-    dead_letter_baseline = dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+    dead_letter_baseline = dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP)
     persist_failed_baseline = dead_letter_persist_failed_total_for_task(
-        TASK_MAINTENANCE_ALWAYS_FAIL
+        TASK_MAINTENANCE_RETENTION_SWEEP
     )
     with patch(
         "app.observability._persist_dead_letter",
@@ -105,16 +105,16 @@ def test_task_failure_persist_failed_counter_on_db_error() -> None:
             args=(),
             kwargs={},
         )
-    assert dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL) == dead_letter_baseline
+    assert dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP) == dead_letter_baseline
     assert (
-        dead_letter_persist_failed_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+        dead_letter_persist_failed_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP)
         == persist_failed_baseline + 1
     )
 
 
 def test_task_failure_logs_db_error_without_suppressing(caplog: pytest.LogCaptureFixture) -> None:
     persist_failed_baseline = dead_letter_persist_failed_total_for_task(
-        TASK_MAINTENANCE_ALWAYS_FAIL
+        TASK_MAINTENANCE_RETENTION_SWEEP
     )
     with patch(
         "app.observability._persist_dead_letter",
@@ -128,7 +128,7 @@ def test_task_failure_logs_db_error_without_suppressing(caplog: pytest.LogCaptur
             kwargs={},
         )
     assert (
-        dead_letter_persist_failed_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+        dead_letter_persist_failed_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP)
         == persist_failed_baseline + 1
     )
     assert any(
@@ -139,8 +139,8 @@ def test_task_failure_logs_db_error_without_suppressing(caplog: pytest.LogCaptur
 def test_should_dead_letter_without_request() -> None:
     sender = MagicMock()
     sender.request = None
-    sender.name = TASK_MAINTENANCE_ALWAYS_FAIL
-    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+    sender.name = TASK_MAINTENANCE_RETENTION_SWEEP
+    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP)
     with patch("app.observability._persist_dead_letter", return_value=True):
         on_task_failure(
             sender=sender,
@@ -149,14 +149,14 @@ def test_should_dead_letter_without_request() -> None:
             args=(),
             kwargs={},
         )
-    assert dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL) == baseline + 1
+    assert dead_letter_total_for_task(TASK_MAINTENANCE_RETENTION_SWEEP) == baseline + 1
 
 
 def test_persist_dead_letter_skips_tenant_task_without_org_id(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     payload = DeadLetterPayload(
-        task_name=TASK_EXTRACTION_NOOP,
+        task_name=TASK_EXTRACT_SESSION_MEMORIES,
         task_id="t-no-org",
         kwargs={},
         exception=RuntimeError("final"),
@@ -180,7 +180,7 @@ def test_persist_dead_letter_skips_tenant_task_without_org_id(
 def test_task_failure_persist_failed_when_tenant_task_missing_org_id(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    task_name = TASK_EXTRACTION_NOOP
+    task_name = TASK_EXTRACT_SESSION_MEMORIES
     persist_failed_baseline = dead_letter_persist_failed_total_for_task(task_name)
     dead_letter_baseline = dead_letter_total_for_task(task_name)
     sender = _FakeSender(retries=3)

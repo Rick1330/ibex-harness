@@ -6,11 +6,11 @@ import pytest
 from celery import Celery
 from celery.result import AsyncResult
 
-from app.task_names import (
-    TASK_EMBEDDING_NOOP,
-    TASK_EXTRACTION_NOOP,
-    TASK_MAINTENANCE_NOOP_SWEEP,
-    TASK_MCP_AUDIT_NOOP,
+from tests.integration.task_probes import (
+    TEST_PROBE_EMBEDDING,
+    TEST_PROBE_EXTRACTION,
+    TEST_PROBE_MAINTENANCE,
+    TEST_PROBE_MCP_AUDIT,
 )
 from tests.integration.task_wait import wait_for_task_success
 
@@ -20,13 +20,13 @@ pytestmark = pytest.mark.integration
 @pytest.mark.parametrize(
     ("task_name", "queue"),
     [
-        (TASK_EXTRACTION_NOOP, "extraction"),
-        (TASK_EMBEDDING_NOOP, "embedding"),
-        (TASK_MAINTENANCE_NOOP_SWEEP, "maintenance"),
-        (TASK_MCP_AUDIT_NOOP, "mcp_audit"),
+        (TEST_PROBE_EXTRACTION, "extraction"),
+        (TEST_PROBE_EMBEDDING, "embedding"),
+        (TEST_PROBE_MAINTENANCE, "maintenance"),
+        (TEST_PROBE_MCP_AUDIT, "mcp_audit"),
     ],
 )
-def test_noop_consumed_per_queue(
+def test_probe_consumed_per_queue(
     celery_app: Celery,
     worker: object,
     task_name: str,
@@ -39,12 +39,7 @@ def test_noop_consumed_per_queue(
     )
     wait_for_task_success(result)
     payload = result.get(timeout=1)
-    assert payload is not None
-    if task_name == TASK_MAINTENANCE_NOOP_SWEEP:
-        assert payload["status"] == "noop"
-    else:
-        assert payload["status"] == "noop"
-        assert payload["queue"] == queue
+    assert payload == {"status": "probe", "queue": queue}
 
 
 def test_extract_session_memories_registered_on_extraction_queue(
@@ -76,19 +71,19 @@ def test_routed_task_without_explicit_queue_kwarg(
 ) -> None:
     """task_routes must deliver work without per-send queue= override."""
     result: AsyncResult = celery_app.send_task(
-        TASK_EXTRACTION_NOOP,
+        TEST_PROBE_EXTRACTION,
         ignore_result=False,
     )
     wait_for_task_success(result)
     payload = result.get(timeout=1)
-    assert payload == {"status": "noop", "queue": "extraction"}
+    assert payload == {"status": "probe", "queue": "extraction"}
 
 
 def test_publish_to_stock_celery_queue_fails(celery_app: Celery, worker: object) -> None:
     """Negative: the stock ``celery`` queue is not declared — publish must fail closed."""
     with pytest.raises(KeyError, match="celery"):
         celery_app.send_task(
-            TASK_EXTRACTION_NOOP,
+            TEST_PROBE_EXTRACTION,
             queue="celery",
             ignore_result=False,
         )

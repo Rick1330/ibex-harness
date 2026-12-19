@@ -24,6 +24,7 @@ from app.db import create_engine, create_session_factory
 from app.observability import reset_observability_for_tests
 from app.tasks import lifecycle_erasure
 from tests.integration import lifecycle_erasure_harness as erasure_harness
+from tests.integration.task_probes import register_integration_probes
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(_REPO_ROOT) not in sys.path:
@@ -169,10 +170,7 @@ def capability_worker_dsn(postgres_dsn: str) -> str:
     the provisioning command first. ``migrate provision`` is the Go CLI for the
     same routine the Go integration packages call.
     """
-    try:
-        provision_capability_logins(postgres_dsn, _REPO_ROOT)
-    except RuntimeError as exc:
-        pytest.fail(str(exc))
+    provision_capability_logins(postgres_dsn, _REPO_ROOT)
     return capability_dsn(postgres_dsn, WORKER_LOGIN)
 
 
@@ -216,7 +214,9 @@ def integration_settings(
 
 @pytest.fixture
 def celery_app(integration_settings: Settings) -> Celery:
-    return create_celery_app(integration_settings)
+    app = create_celery_app(integration_settings)
+    register_integration_probes(app)
+    return app
 
 
 @pytest.fixture
@@ -225,6 +225,7 @@ def eager_celery_app(integration_settings: Settings) -> Celery:
     from app.observability import _on_worker_process_init, _on_worker_ready
 
     app = create_celery_app(integration_settings)
+    register_integration_probes(app)
     app.conf.update(
         task_always_eager=True,
         task_store_eager_result=True,

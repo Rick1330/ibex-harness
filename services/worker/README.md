@@ -1,8 +1,10 @@
 # IBEX Worker service
 
-Python Celery worker for async extraction, provider adapters, embedding jobs, organization
-deletion, memory erasure, billing reconciliation/rollups, maintenance, and MCP audit tasks. The
-current implementation is mixed rather than a skeleton:
+Python Celery worker for async extraction, provider adapters, organization deletion, memory
+erasure, capture-policy redaction/archive, billing reconciliation/rollups, and scheduled
+maintenance sweeps. The `embedding` and `mcp_audit` queues are declared in the topology and
+worker `-Q` commands but are reserved: no default worker task is registered on them. The current
+implementation is mixed rather than a skeleton:
 
 | Capability | Status | Evidence |
 | --- | --- | --- |
@@ -12,7 +14,7 @@ current implementation is mixed rather than a skeleton:
 | Per-memory erasure consumer (`ibex.worker.lifecycle.erase_memory`) | **Implemented; PostgreSQL and ClickHouse verified, object-store I/O stubbed in tests** | `app/tasks/lifecycle_erasure/`; `tests/integration/test_memory_lifecycle_erasure_postgres.py` (happy path) and `tests/integration/test_memory_lifecycle_erasure_retry_postgres.py` (failure, retry and isolation paths) run the real claim function and the real ClickHouse mutation, and replace object-store I/O because this suite has no MinIO |
 | Billing reconciliation and budget rollups | **Shipped** | `app/tasks/billing_reconcile.py` and task routes |
 | Dead-letter persistence, metrics, and OTel | **Shipped** | `app/observability.py`, failed-task repository, Prometheus rules |
-| Scheduled maintenance sweep and entries in `app/tasks/stubs.py` | **No-op/deferred** | Intentionally do not describe these as completed business logic |
+| Scheduled maintenance sweeps (retention, billing reconciliation/rollups, lifecycle erasure) | **Shipped** | `app/tasks/maintenance.py`, `app/tasks/billing_reconcile.py`, `app/tasks/lifecycle_erasure/`, and beat entries in `app/celery_app.py` |
 
 Queue names and beat registration do not imply that every task is production-ready; use the
 capability table and the tests/source links above when enabling a task.
@@ -47,9 +49,9 @@ the **shared base host** used to derive **both** broker and result-backend URLs
 | Queue | Purpose | Priority |
 | --- | --- | --- |
 | `extraction` | Session → memory extraction | Cross-queue first; intra-queue Redis priority 0–9 |
-| `embedding` | Async embedding jobs | After extraction |
-| `maintenance` | Beat sweeps / housekeeping | After embedding |
-| `mcp_audit` | MCP tool audit fan-out | Lowest |
+| `embedding` | Reserved; no default worker task registered | After extraction |
+| `maintenance` | Scheduled maintenance sweeps / housekeeping | After embedding |
+| `mcp_audit` | Reserved; no default worker task registered | Lowest |
 
 **Priority mechanism:** `x-max-priority` is RabbitMQ-only and **not** used. Cross-queue
 order is worker `-Q extraction,embedding,maintenance,mcp_audit`. Intra-extraction priority
@@ -72,7 +74,7 @@ celery -A app.celery_app:celery_app worker \
   -Q extraction,embedding,maintenance,mcp_audit \
   --loglevel=info
 
-# Beat (maintenance noop sweep)
+# Beat (scheduled maintenance and billing sweeps)
 celery -A app.celery_app:celery_app beat --loglevel=info
 
 # Health ping
@@ -98,7 +100,7 @@ Or use Makefile targets: `make worker-dev`, `make worker-beat-dev`, `make test-w
 | `IBEX_WORKER_ENQUEUE_CLAIM_KEY` | (none) | HMAC key for `x-ibex-claim`; **required to enable** enqueue HTTP and must differ from the bearer (missing/blank/equal → server not started, `/ready` 503, claim verification 403 `claim_invalid`). One active key; rotation has no grace period. Secret; never logged |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | (none) | OTLP gRPC collector (optional) |
 | `OTEL_SAMPLE_RATIO` | `0.01` | Trace sampling ratio |
-| `IBEX_WORKER_MAINTENANCE_BEAT_SECONDS` | `300` | Beat interval for noop sweep |
+| `IBEX_WORKER_MAINTENANCE_BEAT_SECONDS` | `300` | Beat interval for scheduled maintenance and billing sweeps |
 | `IBEX_WORKER_FAILED_TASKS_SCRUB_DAYS` | `7` | Age at which `failed_tasks` payload columns are overwritten (P1-21) |
 | `IBEX_WORKER_FAILED_TASKS_RETENTION_DAYS` | `30` | Age at which the `failed_tasks` row is deleted (P1-21) |
 | `IBEX_WORKER_IDEMPOTENCY_LEDGER_RETENTION_HOURS` | `24` | Age after finalize at which a replay record is deleted (P2-12); live claims are never pruned |
@@ -126,22 +128,22 @@ visibility.
 
 ```bash
 make observability-up          # Prometheus/Grafana/Tempo
-make compose-dev-up
-make db-migrate
+make compose-test-up           # test stack: PostgreSQL 5433, Redis 6380 (runner migrates it)
 
-# Trigger test failure (maintenance queue)
-cd services/worker
-uv run celery -A app.celery_app:celery_app call ibex.worker.maintenance.always_fail
+# Exercise retry exhaustion and dead-letter persistence (integration suite)
+make test-worker-integration
 
-# Postgres dead-letter row
-psql "$POSTGRES_DSN" -c \
+# Postgres dead-letter row (default test DSN used by worker-integration-test-ci.sh)
+psql "postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable" -c \
   "SELECT task_name, retry_count, left(traceback,80) FROM ibex_core.failed_tasks ORDER BY failed_at DESC LIMIT 1;"
 
 # Prometheus counter (after worker running with metrics port exposed)
 curl -s localhost:8006/metrics | grep ibex_worker_task_dead_letter_total
 ```
 
-Integration test task `ibex.worker.maintenance.always_fail` exercises the full retry → dead-letter path.
+The dead-letter integration tests in `tests/integration/test_dead_letter_integration.py` use the
+test-only probe from `tests/integration/task_probes.py` to exercise the full retry → dead-letter
+path. No failure-probe task is registered in production.
 
 ## Architecture seams
 
