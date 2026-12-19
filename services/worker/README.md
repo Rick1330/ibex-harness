@@ -127,23 +127,21 @@ visibility.
 ### Local verification
 
 ```bash
-make observability-up          # Prometheus/Grafana/Tempo
 make compose-test-up           # test stack: PostgreSQL 5433, Redis 6380 (runner migrates it)
 
-# Exercise retry exhaustion and dead-letter persistence (integration suite)
-make test-worker-integration
-
-# Postgres dead-letter row (default test DSN used by worker-integration-test-ci.sh)
-psql "postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable" -c \
-  "SELECT task_name, retry_count, left(traceback,80) FROM ibex_core.failed_tasks ORDER BY failed_at DESC LIMIT 1;"
-
-# Prometheus counter (after worker running with metrics port exposed)
-curl -s localhost:8006/metrics | grep ibex_worker_task_dead_letter_total
+# Local opt-in: clear dev/prod Redis overrides; the runner fails closed on non-test endpoints.
+env -u REDIS_URL -u IBEX_EXTRACTION_REDIS_URL -u IBEX_WORKER_REDIS_URL \
+  -u IBEX_WORKER_BROKER_URL -u IBEX_WORKER_RESULT_BACKEND \
+  -u REDIS_DB_QUEUE -u REDIS_DB_RESULTS \
+  -u IBEX_WORKER_REDIS_DB_QUEUE -u IBEX_WORKER_REDIS_DB_RESULTS \
+  -u IBEX_TEST_REDIS_PORT \
+  IBEX_WORKER_INTEGRATION_TESTS=1 make test-worker-integration
 ```
 
 The dead-letter integration tests in `tests/integration/test_dead_letter_integration.py` use the
 test-only probe from `tests/integration/task_probes.py` to exercise the full retry → dead-letter
-path. No failure-probe task is registered in production.
+path and assert the persisted `ibex_core.failed_tasks` row and Prometheus counters in-process.
+No failure-probe task is registered in production.
 
 ## Architecture seams
 
@@ -165,14 +163,34 @@ path. No failure-probe task is registered in production.
 
 ## Tests
 
+`make test-worker` runs unit tests. `make test-worker-integration` runs against the dedicated
+test stack (`make compose-test-up`: PostgreSQL `5433`, Redis fixed at `6380`). Local runs require
+explicit opt-in and should clear dev/prod Redis overrides:
+
 ```bash
-make test-worker
-make test-worker-integration   # uses the host-network test stack by default
+env -u REDIS_URL -u IBEX_EXTRACTION_REDIS_URL -u IBEX_WORKER_REDIS_URL \
+  -u IBEX_WORKER_BROKER_URL -u IBEX_WORKER_RESULT_BACKEND \
+  -u REDIS_DB_QUEUE -u REDIS_DB_RESULTS \
+  -u IBEX_WORKER_REDIS_DB_QUEUE -u IBEX_WORKER_REDIS_DB_RESULTS \
+  -u IBEX_TEST_REDIS_PORT \
+  IBEX_WORKER_INTEGRATION_TESTS=1 make test-worker-integration
 ```
 
-Integration tests that `TRUNCATE ibex_core.failed_tasks` use `POSTGRES_TEST_DSN` when supplied. Otherwise
-the runner derives `postgres://ibex:ibex@127.0.0.1:5433/ibex_test` and Redis on port 6380, matching
-`make compose-test-up` in host-network mode. CI can continue to override these values explicitly.
+CI uses `CI=true`; the runner never defaults `IBEX_WORKER_INTEGRATION_TESTS` itself. Before
+migrations or tests it uses the canonical dedicated test Redis base
+`redis://127.0.0.1:6380/0` when `REDIS_URL` is unset, and fails closed when `REDIS_URL`,
+`IBEX_EXTRACTION_REDIS_URL`, or `IBEX_WORKER_REDIS_URL` is set to anything else, including empty.
+When set, `IBEX_WORKER_BROKER_URL` and `IBEX_WORKER_RESULT_BACKEND` must equal the matching
+dedicated test queue/results URLs (`redis://127.0.0.1:6380/1` and `/3` by default); queue/results
+DB overrides and their `IBEX_WORKER_*` aliases must be non-empty, distinct non-zero indices in
+`1..15` matching the selected values. Set-but-empty Redis variables are rejected. Integration
+fixtures re-check the resolved endpoints regardless of opt-in. The dedicated test Redis port is
+fixed at `6380` in both local runs and CI (CI maps its Redis service to `6380`); any other
+`IBEX_TEST_REDIS_PORT` value, including empty, is rejected fail-closed.
+
+Integration tests that `TRUNCATE ibex_core.failed_tasks` use `POSTGRES_TEST_DSN` when supplied.
+Otherwise the runner derives `postgres://ibex:ibex@127.0.0.1:5433/ibex_test`. CI can continue to
+override these values explicitly.
 
 ## Manual vLLM verification (not CI)
 

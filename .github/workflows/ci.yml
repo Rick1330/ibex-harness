@@ -2175,7 +2175,7 @@ jobs:
     permissions:
       contents: read
     env:
-      REDIS_URL: redis://127.0.0.1:6379/0
+      REDIS_URL: redis://127.0.0.1:6380/0
       REDIS_DB_QUEUE: "1"
       REDIS_DB_RESULTS: "3"
       # HTTP for worker; native for golang-migrate (CH native stays on host :9000).
@@ -2194,7 +2194,7 @@ jobs:
       redis:
         image: redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
         ports:
-          - 6379:6379
+          - 6380:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
