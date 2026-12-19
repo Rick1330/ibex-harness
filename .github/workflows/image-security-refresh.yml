@@ -75,8 +75,10 @@ name: Image Security Refresh
 # or `gh workflow run docker-publish.yml -f image_tag=latest`. Whether a refresh
 # should publish on its own is a release policy decision and is not taken here.
 #
-# Scope: the seven Debian service images docker-publish.yml scans. auth, proxy
-# and relay are Alpine and patch through `apk upgrade`; the postgres image
+# Scope: the seven Debian service images in this workflow's matrix. auth, proxy
+# and relay are now Debian too (services/auth|proxy|relay/Dockerfile pin
+# debian:trixie-slim), but they are not included in this refresh matrix yet and
+# remain a recorded follow-up gap. The postgres image
 # (infra/compose/v1-single-node/postgres) ships the same packages with no scan
 # gate at all and is a separate follow-up gap.
 
