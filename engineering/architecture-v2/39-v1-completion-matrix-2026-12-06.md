@@ -145,7 +145,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-16 | open | test-src | `budget.py:213-215` subtracts once; `assemble.py:373-375` reports narrower total | reporting gap, not double count (§5.6) |
 | P2-17 | open | code | heuristics with buffers | accuracy study |
 | P2-18 | open | code | unpaginated | paginate |
-| P2-19 | open | code | ad-hoc SSE envelope | stable envelope |
+| P2-19 | closed | test-src | Shared IBEX envelope (`SERVICE_DEGRADED`, `request_id`, `timestamp`, `docs_url`, `X-Request-ID`) with `503` + `X-IBEX-Drain: 1` on draining SSE stream (`services/api/app/routers/operator_events.py:59-68`); inbound/generated request-id and envelope asserts (`services/api/tests/unit/operator/test_operator_sse.py:284-323`) | — |
 | P2-20/21 | closed | code | `35` §4.1 | — |
 | P2-22 | closed | test-src | merged in #1437 (`97422a63`): API-local login `429 RATE_LIMITED` and per-org authenticated management limits; real-Redis suite wired into `api-integration`; #1435 closed | — |
 | P2-23 | closed | artifact | `35` §3.1 | — |
