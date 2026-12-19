@@ -12,10 +12,12 @@ P1-04: ADR-0097 §8 resolves the data-plane pins once. Development, test, bundle
   digest ``sha256:1ffa82ed...``
 * MinIO: the Chainguard digest ``sha256:bd014394...``
 
-This guard scans executable references (``image:`` lines and Dockerfile
-``FROM`` lines) under ``infra/compose`` and ``.github/workflows``, plus the
-operator-facing dependency tables that state the readable identities. It is
-stdlib-only and offline.
+This guard scans executable references (``image:`` lines, including the
+list-item form, and Dockerfile ``FROM`` instructions with backslash
+continuations joined) under ``infra/compose`` and ``.github/workflows``, plus
+the operator-facing dependency tables that state the readable identities. YAML
+flow-style mappings (for example ``{image: redis:7}``) are outside this bounded
+text scan. It is stdlib-only and offline.
 
 Out of scope and deliberately not scanned: the retired Helm chart's sentinel
 digests (`37` decision 9; ADR-0097 §10) and the reference-only TEI compose file
@@ -46,7 +48,7 @@ REDIS_TAG = "7.4.2"
 REDIS_DIGEST = (
     "sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9"
 )
-CLICKHOUSE_TAG = "24.8.14.39"
+CLICKHOUSE_TAG = "24.8.14.39"  # NOSONAR python:S1313 — version tag, not an IP address
 CLICKHOUSE_DIGEST = (
     "sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b"
 )
@@ -58,8 +60,8 @@ IMAGE_LINE = re.compile(r"^[ \t]*(?:-[ \t]*)?image:[ \t]*(?P<ref>[^\s#]+)")
 FROM_LINE = re.compile(
     r"^[ \t]*FROM(?:[ \t]+--[^\s]+)*[ \t]+(?P<ref>[^\s]+)", re.IGNORECASE
 )
-REF_PREFIX = re.compile(
-    r"^(?:(?P<registry>[^/]+\.[^/]+|localhost(?::\d+)?)/)?(?P<rest>.+)$"
+REGISTRY_PREFIX = re.compile(
+    r"^(?P<registry>[^/]+\.[^/]+|localhost|[^/:]+:\d+)/"
 )
 LIBRARY_PREFIX = re.compile(r"^library/")
 
@@ -113,44 +115,44 @@ DOC_REQUIRED = {
     DOC_FILES[0]: (
         (
             "pgvector/pgvector:0.8.6-pg16",
-            re.compile(r"pgvector/pgvector:0\.8\.6-pg16(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-])"),
+            re.compile(r"pgvector/pgvector:0\.8\.6-pg16(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-]))"),
         ),
-        ("redis:7.4.2", re.compile(r"redis:7\.4\.2(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-])")),
+        ("redis:7.4.2", re.compile(r"redis:7\.4\.2(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-]))")),
         (
             "clickhouse/clickhouse-server:24.8.14.39",
-            re.compile(r"clickhouse/clickhouse-server:24\.8\.14\.39(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-])"),
+            re.compile(r"clickhouse/clickhouse-server:24\.8\.14\.39(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-]))"),
         ),
     ),
     DOC_FILES[1]: (
         (
             "pgvector/pgvector:0.8.6-pg16",
-            re.compile(r"pgvector/pgvector:0\.8\.6-pg16(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-])"),
+            re.compile(r"pgvector/pgvector:0\.8\.6-pg16(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-]))"),
         ),
-        ("redis:7.4.2", re.compile(r"redis:7\.4\.2(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-])")),
+        ("redis:7.4.2", re.compile(r"redis:7\.4\.2(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-]))")),
     ),
 }
 DOC_FORBIDDEN = (
     (
         "pgvector/pgvector:pg16",
-        re.compile(r"pgvector/pgvector:pg16(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-])"),
+        re.compile(r"pgvector/pgvector:pg16(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-]))"),
     ),
-    ("redis/redis-stack", re.compile(r"redis/redis-stack(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-])")),
+    ("redis/redis-stack", re.compile(r"redis/redis-stack(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-]))")),
     (
         "unsupported Redis tag",
         re.compile(
-            r"(?<![0-9A-Za-z._-])redis:(?!7\.4\.2(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-]))[^\s`|]+"
+            r"(?<![0-9A-Za-z._-])redis:(?!7\.4\.2(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-])))[^\s`|]+"
         ),
     ),
     (
         "unsupported clickhouse tag",
         re.compile(
-            r"clickhouse/clickhouse-server:(?!24\.8\.14\.39(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-]))[^\s`|]+"
+            r"clickhouse/clickhouse-server:(?!24\.8\.14\.39(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-])))[^\s`|]+"
         ),
     ),
     (
         "unsupported pgvector tag",
         re.compile(
-            r"pgvector/pgvector:(?!0\.8\.6-pg16(?!\.[0-9A-Za-z])(?![0-9A-Za-z_-]))[^\s`|]+"
+            r"pgvector/pgvector:(?!0\.8\.6-pg16(?!(?:[0-9A-Za-z_-]|\.[0-9A-Za-z._-])))[^\s`|]+"
         ),
     ),
 )
@@ -166,10 +168,14 @@ SCAN_GLOBS = (
 def _parse_ref(raw: str) -> tuple[str, str, str, str]:
     """Return ``(registry, repository, tag, digest)``; absent parts are empty."""
     ref = raw.strip("\"'")
-    match = REF_PREFIX.match(ref)
-    registry = match.group("registry") or ""
-    rest = LIBRARY_PREFIX.sub("", match.group("rest"))
-    name_tag, _, digest = rest.partition("@")
+    match = REGISTRY_PREFIX.match(ref)
+    if match is not None:
+        registry = match.group("registry")
+        ref = ref[match.end() :]
+    else:
+        registry = ""
+    ref = LIBRARY_PREFIX.sub("", ref)
+    name_tag, _, digest = ref.partition("@")
     repository, _, tag = name_tag.partition(":")
     return registry, repository, tag, digest
 
@@ -203,11 +209,37 @@ def _line_ref(line: str, is_dockerfile: bool) -> str | None:
     return match.group("ref") if match is not None else None
 
 
+def _dockerfile_lines(text: str) -> list[tuple[int, str]]:
+    lines: list[tuple[int, str]] = []
+    buffer = ""
+    start = 0
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        if raw.lstrip().startswith("#"):
+            continue
+        if not buffer:
+            start = lineno
+        stripped = raw.rstrip()
+        if stripped.endswith("\\"):
+            buffer += stripped[:-1] + " "
+            continue
+        lines.append((start, buffer + raw))
+        buffer = ""
+    if buffer:
+        lines.append((start, buffer))
+    return lines
+
+
 def _scan_file(path: Path, root: Path) -> list[str]:
     rel = path.relative_to(root).as_posix()
-    problems: list[str] = []
+    text = path.read_text(encoding="utf-8")
     is_dockerfile = path.name == "Dockerfile"
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    lines = (
+        _dockerfile_lines(text)
+        if is_dockerfile
+        else list(enumerate(text.splitlines(), 1))
+    )
+    problems: list[str] = []
+    for lineno, line in lines:
         reference = _line_ref(line, is_dockerfile)
         if reference is None:
             continue

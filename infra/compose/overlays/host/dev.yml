@@ -19,7 +19,7 @@ services:
     container_name: ibex-dev-redis
     network_mode: host
     volumes:
-      - ibex_redis_data:/data
+      - ibex_redis_plain_data:/data
     command: ["redis-server", "--port", "6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "-p", "6379", "ping"]
@@ -65,6 +65,6 @@ services:
       retries: 10
 volumes:
   ibex_postgres_data:
-  ibex_redis_data:
+  ibex_redis_plain_data:
   ibex_clickhouse_data:
   ibex_minio_data:

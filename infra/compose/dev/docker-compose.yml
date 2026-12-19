@@ -37,7 +37,7 @@ services:
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
-      - ibex_redis_data:/data
+      - ibex_redis_plain_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -209,6 +209,6 @@ services:
 
 volumes:
   ibex_postgres_data:
-  ibex_redis_data:
+  ibex_redis_plain_data:
   ibex_clickhouse_data:
   ibex_minio_data:
