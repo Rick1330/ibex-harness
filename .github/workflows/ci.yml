@@ -146,6 +146,15 @@ jobs:
       - name: Database schema doc drift guard
         run: python3 infra/scripts/check-schema-doc.py
 
+      # P1-04: the dependency matrix drifted across dev, bundle, CI and docs.
+      # This guard makes the canonical ADR-0097 §8 pins mechanical: mutable
+      # pgvector/Redis/ClickHouse tags and wrong digests fail here.
+      - name: Dependency pin guard
+        run: python3 infra/scripts/check-dependency-pins.py
+
+      - name: Dependency pin guard regression tests
+        run: python3 infra/scripts/test_check_dependency_pins.py
+
       # P0-14 / P1-01: both checkers used to run only from `services/api/tests/unit`,
       # which is gated on `run_python`, and `engineering/**` matches only the `site`
       # filter. So a PR that edited a contract record alone — including
@@ -1798,7 +1807,7 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6379/0
     services:
       redis:
-        image: redis:7
+        image: redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
         ports:
           - 6379:6379
         options: >-
@@ -2689,7 +2698,7 @@ jobs:
       IBEX_MCP_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     services:
       redis:
-        image: redis:7
+        image: redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
         ports:
           - 6379:6379
         options: >-
@@ -3301,7 +3310,7 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6379/0
     services:
       redis:
-        image: redis:7
+        image: redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
         ports:
           - 6379:6379
         options: >-
