@@ -658,6 +658,34 @@ def test_forget_requires_agent_scoped_token(client) -> None:
 
 
 @pytest.mark.parametrize(
+    ("memory_id", "body", "field"),
+    [
+        ("not-a-uuid", {"expected_revision": 1}, "memory_id"),
+        (str(uuid4()), {"expected_revision": 0}, "expected_revision"),
+    ],
+    ids=["invalid-uuid", "non-positive-revision"],
+)
+def test_forget_contract_documents_and_returns_validation_400(
+    client, memory_id, body, field
+) -> None:
+    http, _mock_orch = client
+    responses = http.app.openapi()["paths"]["/v1/memories/{memory_id}/forget"]["post"][
+        "responses"
+    ]
+    assert responses["400"]["description"] == "Invalid memory UUID or expected_revision body"
+    assert "422" not in responses
+    with http:
+        response = http.post(
+            f"/v1/memories/{memory_id}/forget",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            json=body,
+        )
+    assert response.status_code == 400
+    error = assert_error_envelope(response, "VALIDATION_ERROR")
+    assert any(item["field"] == field for item in error["field_errors"])
+
+
+@pytest.mark.parametrize(
     ("error", "code", "message"),
     [
         (

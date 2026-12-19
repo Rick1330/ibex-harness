@@ -7,6 +7,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -67,6 +68,34 @@ class MemoryAppState:
     feedback_service: MemoryFeedbackService | None = field(default=None, repr=False)
 
 
+_FORGET_PATH = "/v1/memories/{memory_id}/forget"
+
+
+class _MemoryFastAPI(FastAPI):
+    """FastAPI host whose forget OpenAPI matches the 400 validation handler."""
+
+    def openapi(self) -> dict[str, Any]:
+        schema = super().openapi()
+        _drop_forget_auto_422(schema)
+        return schema
+
+
+def _drop_forget_auto_422(schema: dict[str, Any]) -> None:
+    """Remove FastAPI's automatic 422 response from the forget operation."""
+    paths = schema.get("paths")
+    if not isinstance(paths, dict):
+        return
+    path_item = paths.get(_FORGET_PATH)
+    if not isinstance(path_item, dict):
+        return
+    operation = path_item.get("post")
+    if not isinstance(operation, dict):
+        return
+    responses = operation.get("responses")
+    if isinstance(responses, dict):
+        responses.pop("422", None)
+
+
 @dataclass(frozen=True, slots=True)
 class _RedisResources:
     client: Redis | None
@@ -97,7 +126,7 @@ def create_app(
         async with _memory_service_lifespan(state, cfg, validator):
             yield
 
-    application = FastAPI(
+    application = _MemoryFastAPI(
         title="IBEX Memory",
         version="0.1.0",
         lifespan=lifespan,

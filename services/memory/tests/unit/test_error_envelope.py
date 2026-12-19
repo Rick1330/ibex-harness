@@ -294,6 +294,58 @@ def test_http_exception_conflicting_detail_and_headers_are_authoritative() -> No
     assert "spoofed-timestamp" not in response.text
 
 
+def test_http_exception_incomplete_mapping_falls_back_to_status_mapping() -> None:
+    inbound = str(uuid4())
+    token = reqid._request_id_var.set(inbound)
+    try:
+        code_only = http_exception_handler(
+            _request(),
+            StarletteHTTPException(status_code=400, detail={"code": "X"}),
+        )
+        message_only = http_exception_handler(
+            _request(),
+            StarletteHTTPException(status_code=403, detail={"message": "only"}),
+        )
+    finally:
+        reqid._request_id_var.reset(token)
+
+    assert code_only.status_code == 400
+    code_error = json.loads(code_only.body)["error"]
+    assert code_error["code"] == "VALIDATION_ERROR"
+    assert code_error["message"] != "X"
+    assert code_error["request_id"] == inbound
+    assert code_only.headers.getlist("X-Request-ID") == [inbound]
+
+    assert message_only.status_code == 403
+    message_error = json.loads(message_only.body)["error"]
+    assert message_error["code"] == "INSUFFICIENT_PERMISSIONS"
+    assert message_error["message"] != "only"
+    assert message_error["request_id"] == inbound
+    assert message_only.headers.getlist("X-Request-ID") == [inbound]
+
+
+def test_direct_http_exception_handler_replaces_spoofed_request_id_header() -> None:
+    inbound = str(uuid4())
+    token = reqid._request_id_var.set(inbound)
+    try:
+        response = http_exception_handler(
+            _request(),
+            StarletteHTTPException(
+                status_code=409,
+                detail="conflict",
+                headers={"Retry-After": "3", "X-Request-ID": "spoofed"},
+            ),
+        )
+    finally:
+        reqid._request_id_var.reset(token)
+
+    assert response.status_code == 409
+    assert response.headers.getlist("X-Request-ID") == [inbound]
+    assert response.headers["Retry-After"] == "3"
+    assert "spoofed" not in response.body.decode()
+    assert json.loads(response.body)["error"]["request_id"] == inbound
+
+
 def test_http_exception_mapping_subclass_detail_is_mapped() -> None:
     inbound = str(uuid4())
     existing_id = str(uuid4())
