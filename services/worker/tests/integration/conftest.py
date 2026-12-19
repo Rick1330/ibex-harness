@@ -6,8 +6,9 @@ import os
 import socket
 import sys
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 import pytest
 import pytest_asyncio
@@ -36,9 +37,8 @@ from infra.testing.pgcapability import (
     provision_capability_logins,
 )
 
-_REDIS_BASE = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
-_QUEUE_DB = int(os.environ.get("REDIS_DB_QUEUE", "1"))
-_RESULTS_DB = int(os.environ.get("REDIS_DB_RESULTS", "3"))
+_TEST_REDIS_PORT_ENV = "IBEX_TEST_REDIS_PORT"
+_FIXED_TEST_REDIS_PORT = 6380
 _FORBIDDEN_FLUSH_DB = 0
 _INTEGRATION_OPT_IN_ENV = "IBEX_WORKER_INTEGRATION_TESTS"
 _LOCAL_REDIS_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -58,15 +58,176 @@ def _truthy_env(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
 
 
-def _redis_db_index(url: str) -> int:
+def _expected_test_redis_port() -> int:
+    raw = os.environ.get(_TEST_REDIS_PORT_ENV)
+    if raw is None:
+        return _FIXED_TEST_REDIS_PORT
+    if raw.strip() != str(_FIXED_TEST_REDIS_PORT):
+        msg = (
+            f"{_TEST_REDIS_PORT_ENV} override is not supported; the dedicated test Redis "
+            f"port is fixed at {_FIXED_TEST_REDIS_PORT} (got {raw!r})"
+        )
+        raise ValueError(msg)
+    return _FIXED_TEST_REDIS_PORT
+
+
+def _redis_url_scheme_credentials_error(parsed: ParseResult, label: str) -> str | None:
+    if parsed.scheme not in {"redis", "rediss"}:
+        return f"{label} must use redis:// or rediss://"
+    if parsed.username is not None or parsed.password is not None:
+        return f"{label} must not carry credentials"
+    return None
+
+
+def _redis_url_query_fragment_error(parsed: ParseResult, label: str) -> str | None:
+    if parsed.query or parsed.fragment:
+        return f"{label} must not include a query or fragment"
+    return None
+
+
+def _redis_url_host_port_error(
+    parsed: ParseResult,
+    label: str,
+    expected_port: int,
+) -> str | None:
+    host = (parsed.hostname or "").lower()
+    if host not in _LOCAL_REDIS_HOSTS:
+        return f"{label} must use a loopback host (127.0.0.1, localhost, or ::1)"
+    try:
+        port = parsed.port
+    except ValueError:
+        return f"{label} has an invalid port"
+    if port != expected_port:
+        return f"{label} must use dedicated test Redis port {expected_port}"
+    return None
+
+
+def _redis_url_endpoint_error(
+    url: str,
+    *,
+    label: str,
+    expected_port: int,
+) -> str | None:
     parsed = urlparse(url)
-    if parsed.scheme in {"redis", "rediss"}:
-        return int(parsed.path.lstrip("/") or "0")
-    if parsed.scheme == "redis+socket":
-        query = dict(part.split("=", 1) for part in parsed.query.split("&") if "=" in part)
-        return int(query.get("virtual_host", "0"))
-    msg = f"unsupported Redis URL for integration flush guard: {url!r}"
-    raise ValueError(msg)
+    error = _redis_url_scheme_credentials_error(parsed, label)
+    if error is not None:
+        return error
+    error = _redis_url_query_fragment_error(parsed, label)
+    if error is not None:
+        return error
+    return _redis_url_host_port_error(parsed, label, expected_port)
+
+
+def _redis_url_db_error(
+    url: str,
+    *,
+    label: str,
+    expected_db: int,
+) -> str | None:
+    parsed = urlparse(url)
+    error = _redis_url_query_fragment_error(parsed, label)
+    if error is not None:
+        return error
+    raw_db = parsed.path.lstrip("/") or str(_FORBIDDEN_FLUSH_DB)
+    if not raw_db.isdigit():
+        return f"{label} must name a numeric Redis DB index"
+    db = int(raw_db)
+    if db != expected_db:
+        return f"{label} must use Redis DB {expected_db} (got {db})"
+    return None
+
+
+def _redis_url_error(
+    url: str,
+    *,
+    label: str,
+    expected_port: int,
+    expected_db: int,
+) -> str | None:
+    endpoint_error = _redis_url_endpoint_error(
+        url,
+        label=label,
+        expected_port=expected_port,
+    )
+    if endpoint_error is not None:
+        return endpoint_error
+    return _redis_url_db_error(url, label=label, expected_db=expected_db)
+
+
+def _redis_db_index_errors(settings: Settings) -> list[str]:
+    errors: list[str] = []
+    queue_db = settings.redis_db_queue
+    results_db = settings.redis_db_results
+    if queue_db <= _FORBIDDEN_FLUSH_DB:
+        errors.append(f"REDIS_DB_QUEUE must be a non-zero Redis DB index (got {queue_db})")
+    if results_db <= _FORBIDDEN_FLUSH_DB:
+        errors.append(f"REDIS_DB_RESULTS must be a non-zero Redis DB index (got {results_db})")
+    if queue_db == results_db:
+        errors.append(
+            f"REDIS_DB_QUEUE and REDIS_DB_RESULTS must be distinct (both {queue_db})"
+        )
+    return errors
+
+
+def _resolved_worker_endpoint_errors(
+    settings: Settings,
+    *,
+    expected_port: int,
+) -> list[str]:
+    try:
+        broker_url = settings.resolved_broker_url
+        result_url = settings.resolved_result_backend
+    except ValueError as exc:
+        return [f"worker Redis URL configuration is invalid: {exc}"]
+    endpoint_checks = (
+        (
+            "IBEX_WORKER_BROKER_URL / broker URL",
+            broker_url,
+            settings.redis_db_queue,
+        ),
+        (
+            "IBEX_WORKER_RESULT_BACKEND / result URL",
+            result_url,
+            settings.redis_db_results,
+        ),
+    )
+    errors: list[str] = []
+    for label, url, expected_db in endpoint_checks:
+        error = _redis_url_error(
+            url,
+            label=label,
+            expected_port=expected_port,
+            expected_db=expected_db,
+        )
+        if error is not None:
+            errors.append(error)
+    return errors
+
+
+def _dedicated_worker_redis_errors(settings: Settings) -> list[str]:
+    try:
+        expected_port = _expected_test_redis_port()
+    except ValueError as exc:
+        return [str(exc)]
+    errors = _redis_db_index_errors(settings)
+    base_error = _redis_url_error(
+        settings.redis_url,
+        label="REDIS_URL",
+        expected_port=expected_port,
+        expected_db=0,
+    )
+    if base_error is not None:
+        errors.append(base_error)
+    errors.extend(
+        _resolved_worker_endpoint_errors(settings, expected_port=expected_port)
+    )
+    return errors
+
+
+def _assert_dedicated_worker_redis_endpoints(settings: Settings) -> None:
+    errors = _dedicated_worker_redis_errors(settings)
+    if errors:
+        pytest.fail("; ".join(errors))
 
 
 def _assert_integration_redis_opt_in() -> None:
@@ -78,49 +239,46 @@ def _assert_integration_redis_opt_in() -> None:
     )
 
 
-def _assert_local_redis_base(redis_url: str) -> None:
-    parsed = urlparse(redis_url)
-    host = (parsed.hostname or "").lower()
-    if host in _LOCAL_REDIS_HOSTS:
-        return
-    pytest.fail(
-        f"integration tests refuse non-local Redis endpoint {redis_url!r}; "
-        f"use 127.0.0.1/localhost or set {_INTEGRATION_OPT_IN_ENV}=1 to opt in"
-    )
-
-
 def _assert_dedicated_worker_redis_urls(settings: Settings) -> None:
+    _assert_dedicated_worker_redis_endpoints(settings)
     _assert_integration_redis_opt_in()
-    if not _truthy_env(_INTEGRATION_OPT_IN_ENV):
-        _assert_local_redis_base(settings.redis_url)
-    broker_url = settings.resolved_broker_url
-    result_url = settings.resolved_result_backend
-    broker_db = _redis_db_index(broker_url)
-    result_db = _redis_db_index(result_url)
-    if broker_db == _FORBIDDEN_FLUSH_DB:
-        pytest.fail(f"broker URL must not target cache DB {_FORBIDDEN_FLUSH_DB}: {broker_url}")
-    if result_db == _FORBIDDEN_FLUSH_DB:
-        pytest.fail(f"result URL must not target cache DB {_FORBIDDEN_FLUSH_DB}: {result_url}")
-    if broker_db == result_db:
-        pytest.fail(
-            f"broker and result backends must use separate DB indices (both {broker_db})"
-        )
+
+
+@contextmanager
+def _flushed_worker_redis_dbs(settings: Settings) -> Iterator[None]:
+    """Flush only broker/result DBs — never DB 0 — after the endpoint guard passes."""
+    _assert_dedicated_worker_redis_urls(settings)
+    clients = [
+        redis_sync.Redis.from_url(settings.resolved_broker_url),
+        redis_sync.Redis.from_url(settings.resolved_result_backend),
+    ]
+    for client in clients:
+        client.flushdb()
+    try:
+        yield
+    finally:
+        for client in clients:
+            client.flushdb()
+            client.close()
 
 
 @pytest.fixture(scope="session")
 def require_redis() -> str:
+    settings = Settings(_env_file=None)
+    _assert_dedicated_worker_redis_endpoints(settings)
+    redis_base = settings.redis_url
     client = redis_sync.Redis.from_url(
-        _REDIS_BASE,
+        redis_base,
         socket_connect_timeout=0.5,
         socket_timeout=0.5,
     )
     try:
         client.ping()
     except (RedisError, OSError, TimeoutError) as exc:
-        pytest.skip(f"Redis not available at {_REDIS_BASE}: {exc}")
+        pytest.skip(f"Redis not available at {redis_base}: {exc}")
     finally:
         client.close()
-    return _REDIS_BASE
+    return redis_base
 
 
 @pytest.fixture(scope="session")
@@ -238,17 +396,8 @@ def eager_celery_app(integration_settings: Settings) -> Celery:
 @pytest.fixture(autouse=True)
 def flush_worker_redis_dbs(integration_settings: Settings) -> Iterator[None]:
     """Flush only broker/result DBs — never DB 0 (shared cache)."""
-    _assert_dedicated_worker_redis_urls(integration_settings)
-    clients = [
-        redis_sync.Redis.from_url(integration_settings.resolved_broker_url),
-        redis_sync.Redis.from_url(integration_settings.resolved_result_backend),
-    ]
-    for client in clients:
-        client.flushdb()
-    yield
-    for client in clients:
-        client.flushdb()
-        client.close()
+    with _flushed_worker_redis_dbs(integration_settings):
+        yield
 
 
 @pytest.fixture
