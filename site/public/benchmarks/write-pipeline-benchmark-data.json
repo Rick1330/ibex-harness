@@ -3,17 +3,17 @@
   "benchmark": "write_pipeline",
   "runs": [
     {
-      "sha": "c8d8b17f928e52a97b86fcc420134314a62eb395",
-      "short_sha": "c8d8b17",
-      "timestamp": "2026-12-20T13:48:17.960336+00:00",
+      "sha": "1b9127e60f9dc3f70d81c88e9dea276a989aa615",
+      "short_sha": "1b9127e",
+      "timestamp": "2026-12-20T16:01:42.982035+00:00",
       "branch": "main",
-      "run_number": 1636,
-      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/50633157950",
+      "run_number": 1646,
+      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/50647265897",
       "iterations": 40,
       "metrics": {
-        "latency_ms_p50": 18.000034000003495,
-        "latency_ms_p95": 19.835657250000292,
-        "latency_ms_p99": 92.11749431000266
+        "latency_ms_p50": 26.71178399999974,
+        "latency_ms_p95": 32.26182129999551,
+        "latency_ms_p99": 135.58397710001194
       },
       "status": "pass",
       "gate_summary": {
@@ -21,13 +21,13 @@
         "checks": [
           {
             "name": "p95 SLA (ms)",
-            "value": 19.835657250000292,
+            "value": 32.26182129999551,
             "limit": 200.0,
             "ok": true
           },
           {
             "name": "latency_ms_p95 regression (%)",
-            "value": -90.03233304020087,
+            "value": -83.78802949748969,
             "limit": 20.0,
             "ok": true
           }
