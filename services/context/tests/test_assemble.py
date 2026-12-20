@@ -426,6 +426,41 @@ async def test_assemble_tokens_used_without_tools_or_memories() -> None:
 
 
 @pytest.mark.asyncio
+async def test_assemble_tokens_used_for_fully_empty_assembly() -> None:
+    empty_directive = _StubDirective(
+        DirectivePayload(
+            content="",
+            injection_mode="system_first",
+            version_id=None,
+        )
+    )
+    result = await _assembler(
+        directive=empty_directive,
+        memory=_StubMemory(hot=[], cold=[]),
+    ).assemble(_req(recent_messages=[]))
+    budget = result.budget
+    assert result.formatted.assembled_context == ""
+    assert result.formatted.memories_included == 0
+    assert result.packed.memories == ()
+    assert result.packed.total_tokens == 0
+    assert budget.directive_tokens == 0
+    assert budget.messages_tokens == 0
+    assert budget.tool_schemas_tokens == 0
+    # Conservative: budget reserves framing overhead before packing even when
+    # the fully empty assembly emits nothing.
+    assert budget.formatter_overhead_tokens > 0
+    _assert_tokens_used_matches_components(result)
+    assert result.tokens_used == (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.tool_schemas_tokens
+        + budget.formatter_overhead_tokens
+        + result.packed.total_tokens
+    )
+    assert result.tokens_used == budget.formatter_overhead_tokens
+
+
+@pytest.mark.asyncio
 async def test_assemble_tokens_used_on_l2_fallback_with_tools() -> None:
     tools = ['{"name":"search","parameters":{"type":"object"}}']
     memory = _StubMemory(
