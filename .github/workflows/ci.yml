@@ -111,6 +111,9 @@ jobs:
       - name: PR tracking guard regression tests
         run: bash .github/scripts/test-check-pr-tracking.sh
 
+      - name: Reviewed license guard regression tests
+        run: bash .github/scripts/test-check-reviewed-license.sh
+
       - name: CI tiering policy tests
         run: bash infra/scripts/test-ci-tiering.sh
       # The benchmark bot's release resolution decides which release tag setup may
@@ -3704,15 +3707,19 @@ jobs:
         env:
           TOOLS_MOD_DIR: ${{ github.workspace }}/.github/tools/licenses
         run: bash .github/scripts/install-go-ci-tool.sh github.com/google/go-licenses/v2
-      # go-licenses v2 cannot classify a LICENSE that holds only the short Apache-2.0 notice, so that module
-      # is checked by text. Drop the exception when v2 classifies such files (google/go-licenses issue 339).
+      # go-licenses v2 cannot classify a LICENSE that holds only the short Apache-2.0 notice, so this package
+      # is ignored and its reviewed license text is pinned by hash instead. Drop both when v2 classifies such
+      # files (google/go-licenses issue 339).
       - name: Verify dependency licenses
+        env:
+          NOTICE_ONLY_PACKAGE: github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer
         run: |
-          go-licenses check ./packages/... ./services/auth/... ./services/proxy/... ./services/relay/... \
+          scanned=(./packages/... ./services/auth/... ./services/proxy/... ./services/relay/...)
+          go-licenses check "${scanned[@]}" \
             --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,Unicode-DFS-2016,MPL-2.0 \
-            --ignore=github.com/cyberphone/json-canonicalization
-          module_dir="$(go list -m -f '{{.Dir}}' github.com/cyberphone/json-canonicalization)"
-          grep -qF 'Licensed under the Apache License, Version 2.0' "$module_dir/LICENSE"
+            --ignore="$NOTICE_ONLY_PACKAGE"
+          bash .github/scripts/check-reviewed-license.sh "$NOTICE_ONLY_PACKAGE" \
+            6821faaddedf2d78c95bb6d98b127e9e616097afd2f6bcc34389f000d13ab12d "${scanned[@]}"
 
   ci-gate-repo:
     name: ci-gate-repo
