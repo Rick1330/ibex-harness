@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "study": "p2-17-openai-token-estimate-accuracy",
+  "provenance": {
+    "generator": "packages/tokenizer/scripts/export_estimate_corpus",
+    "source_commit": "d906966b397adb01768f3719dc40cbb3d3bac2b7",
+    "command": "go run ./packages/tokenizer/scripts/export_estimate_corpus -o engineering/evidence/p2-17-token-estimate-accuracy/corpus.v1.json -source-commit d906966b397adb01768f3719dc40cbb3d3bac2b7",
+    "tokenizer_source": "packages/tokenizer exact local tiktoken backends (offline bundled BPE; o200k_base, cl100k_base)",
+    "corpus_sha256": "30cfd4057130df4f838b92778cc8729c9fc829abc701bc00f36eb7dc4dc251dd",
+    "sample_count": 14,
+    "categories": [
+      "ascii_prose",
+      "cjk_non_ascii",
+      "code_json_punctuation",
+      "emoji",
+      "long_near_window"
+    ]
+  },
+  "vectors": [
+    {
+      "id": "ascii_prose_s1",
+      "category": "ascii_prose",
+      "unit": "The quick brown fox jumps over the lazy dog. Context assembly must respect every tenant boundary and budget. ",
+      "repeat": 1,
+      "char_count": 109,
+      "byte_count": 109,
+      "exact_tokens": {
+        "o200k_base": 21,
+        "cl100k_base": 21
+      }
+    },
+    {
+      "id": "ascii_prose_m10",
+      "category": "ascii_prose",
+      "unit": "The quick brown fox jumps over the lazy dog. Context assembly must respect every tenant boundary and budget. ",
+      "repeat": 10,
+      "char_count": 1090,
+      "byte_count": 1090,
+      "exact_tokens": {
+        "o200k_base": 201,
+        "cl100k_base": 201
+      }
+    },
+    {
+      "id": "ascii_prose_l100",
+      "category": "ascii_prose",
+      "unit": "The quick brown fox jumps over the lazy dog. Context assembly must respect every tenant boundary and budget. ",
+      "repeat": 100,
+      "char_count": 10900,
+      "byte_count": 10900,
+      "exact_tokens": {
+        "o200k_base": 2001,
+        "cl100k_base": 2001
+      }
+    },
+    {
+      "id": "code_json_s1",
+      "category": "code_json_punctuation",
+      "unit": "{\"org_id\":\"org_0001\",\"memory_id\":\"mem_0001\",\"follow_up\":true,\"items\":[{\"kind\":\"fact\",\"score\":0.93,\"tags\":[\"alpha\",\"beta\"]}]}\n",
+      "repeat": 1,
+      "char_count": 125,
+      "byte_count": 125,
+      "exact_tokens": {
+        "o200k_base": 43,
+        "cl100k_base": 41
+      }
+    },
+    {
+      "id": "code_json_m10",
+      "category": "code_json_punctuation",
+      "unit": "{\"org_id\":\"org_0001\",\"memory_id\":\"mem_0001\",\"follow_up\":true,\"items\":[{\"kind\":\"fact\",\"score\":0.93,\"tags\":[\"alpha\",\"beta\"]}]}\n",
+      "repeat": 10,
+      "char_count": 1250,
+      "byte_count": 1250,
+      "exact_tokens": {
+        "o200k_base": 430,
+        "cl100k_base": 410
+      }
+    },
+    {
+      "id": "code_json_l50",
+      "category": "code_json_punctuation",
+      "unit": "{\"org_id\":\"org_0001\",\"memory_id\":\"mem_0001\",\"follow_up\":true,\"items\":[{\"kind\":\"fact\",\"score\":0.93,\"tags\":[\"alpha\",\"beta\"]}]}\n",
+      "repeat": 50,
+      "char_count": 6250,
+      "byte_count": 6250,
+      "exact_tokens": {
+        "o200k_base": 2150,
+        "cl100k_base": 2050
+      }
+    },
+    {
+      "id": "cjk_s1",
+      "category": "cjk_non_ascii",
+      "unit": "记忆系统必须按租户隔离上下文预算，并在打包前保留明确的安全余量。日本語の文脈組み立てはモデルごとの予算を計算します。한국어 메모리 시스템은 테넌트별로 격리되어야 합니다.\n",
+      "repeat": 1,
+      "char_count": 88,
+      "byte_count": 250,
+      "exact_tokens": {
+        "o200k_base": 66,
+        "cl100k_base": 97
+      }
+    },
+    {
+      "id": "cjk_m5",
+      "category": "cjk_non_ascii",
+      "unit": "记忆系统必须按租户隔离上下文预算，并在打包前保留明确的安全余量。日本語の文脈組み立てはモデルごとの予算を計算します。한국어 메모리 시스템은 테넌트별로 격리되어야 합니다.\n",
+      "repeat": 5,
+      "char_count": 440,
+      "byte_count": 1250,
+      "exact_tokens": {
+        "o200k_base": 330,
+        "cl100k_base": 485
+      }
+    },
+    {
+      "id": "cjk_l10",
+      "category": "cjk_non_ascii",
+      "unit": "记忆系统必须按租户隔离上下文预算，并在打包前保留明确的安全余量。日本語の文脈組み立てはモデルごとの予算を計算します。한국어 메모리 시스템은 테넌트별로 격리되어야 합니다.\n",
+      "repeat": 10,
+      "char_count": 880,
+      "byte_count": 2500,
+      "exact_tokens": {
+        "o200k_base": 660,
+        "cl100k_base": 970
+      }
+    },
+    {
+      "id": "emoji_s1",
+      "category": "emoji",
+      "unit": "😀🚀🧠🌏🔥✨📦🔒 👩‍👩‍👧‍👦 👍🏽 🇺🇳\n",
+      "repeat": 1,
+      "char_count": 23,
+      "byte_count": 76,
+      "exact_tokens": {
+        "o200k_base": 33,
+        "cl100k_base": 51
+      }
+    },
+    {
+      "id": "emoji_m5",
+      "category": "emoji",
+      "unit": "😀🚀🧠🌏🔥✨📦🔒 👩‍👩‍👧‍👦 👍🏽 🇺🇳\n",
+      "repeat": 5,
+      "char_count": 115,
+      "byte_count": 380,
+      "exact_tokens": {
+        "o200k_base": 165,
+        "cl100k_base": 255
+      }
+    },
+    {
+      "id": "emoji_l10",
+      "category": "emoji",
+      "unit": "😀🚀🧠🌏🔥✨📦🔒 👩‍👩‍👧‍👦 👍🏽 🇺🇳\n",
+      "repeat": 10,
+      "char_count": 230,
+      "byte_count": 760,
+      "exact_tokens": {
+        "o200k_base": 330,
+        "cl100k_base": 510
+      }
+    },
+    {
+      "id": "long_near_window_prose_n440",
+      "category": "long_near_window",
+      "unit": "The quick brown fox jumps over the lazy dog. Context assembly must respect every tenant boundary and budget. ",
+      "repeat": 440,
+      "char_count": 47960,
+      "byte_count": 47960,
+      "exact_tokens": {
+        "o200k_base": 8801,
+        "cl100k_base": 8801
+      }
+    },
+    {
+      "id": "long_near_window_prose_n939",
+      "category": "long_near_window",
+      "unit": "The quick brown fox jumps over the lazy dog. Context assembly must respect every tenant boundary and budget. ",
+      "repeat": 939,
+      "char_count": 102351,
+      "byte_count": 102351,
+      "exact_tokens": {
+        "o200k_base": 18781,
+        "cl100k_base": 18781
+      }
+    }
+  ]
+}
