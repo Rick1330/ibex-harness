@@ -172,12 +172,12 @@ async def test_capture_policy_pagination_walks_keyset_pages_within_tenant(
         await _seed_fixture(session_factory, org_a, org_b)
 
         async with session_with_org(session_factory, str(org_a)) as session:
-            first = await capture_svc.list_policies(session, org_a, limit=2)
+            first = await capture_svc.list_policies_paginated(session, org_a, limit=2)
             assert [policy.id for policy in first.data] == expected[:2]
             assert first.pagination.has_more is True
             assert first.pagination.next_cursor is not None
 
-            second = await capture_svc.list_policies(
+            second = await capture_svc.list_policies_paginated(
                 session,
                 org_a,
                 cursor=first.pagination.next_cursor,
@@ -187,8 +187,24 @@ async def test_capture_policy_pagination_walks_keyset_pages_within_tenant(
             assert second.pagination.has_more is False
             assert second.pagination.next_cursor is None
 
+            # limit=1 forces the id > tie-break branch between equal sort keys.
+            seen: list[UUID] = []
+            cursor: str | None = None
+            for index, expected_id in enumerate(expected):
+                page = await capture_svc.list_policies_paginated(
+                    session, org_a, cursor=cursor, limit=1
+                )
+                assert [policy.id for policy in page.data] == [expected_id]
+                seen.append(expected_id)
+                has_more = index < len(expected) - 1
+                assert page.pagination.has_more is has_more
+                cursor = page.pagination.next_cursor
+                assert (cursor is not None) == has_more
+            assert seen == expected
+            assert len(set(seen)) == len(expected)
+
         async with session_with_org(session_factory, str(org_b)) as session:
-            other = await capture_svc.list_policies(session, org_b, limit=2)
+            other = await capture_svc.list_policies_paginated(session, org_b, limit=2)
         assert [policy.id for policy in other.data] == [_CAPTURE_ORG_B]
         assert other.pagination.has_more is False
         assert other.pagination.next_cursor is None
@@ -205,7 +221,7 @@ async def test_legal_hold_pagination_handles_cursor_and_active_tenant_scope(
         await _seed_fixture(session_factory, org_a, org_b)
 
         async with session_with_org(session_factory, str(org_a)) as session:
-            page = await hold_svc.list_active_holds(session, org_a)
+            page = await hold_svc.list_active_holds_paginated(session, org_a)
             assert [hold.id for hold in page.data] == [_HOLD_ACTIVE_A]
             assert page.pagination.has_more is False
             assert page.pagination.next_cursor is None
@@ -214,13 +230,13 @@ async def test_legal_hold_pagination_handles_cursor_and_active_tenant_scope(
             cursor = encode_cursor(
                 {"created_at": active.created_at.isoformat(), "id": str(active.id)}
             )
-            after = await hold_svc.list_active_holds(session, org_a, cursor=cursor)
+            after = await hold_svc.list_active_holds_paginated(session, org_a, cursor=cursor)
             assert after.data == []
             assert after.pagination.has_more is False
             assert after.pagination.next_cursor is None
 
         async with session_with_org(session_factory, str(org_b)) as session:
-            other = await hold_svc.list_active_holds(session, org_b)
+            other = await hold_svc.list_active_holds_paginated(session, org_b)
         assert [hold.id for hold in other.data] == [_HOLD_ACTIVE_B]
         assert other.pagination.has_more is False
         assert other.pagination.next_cursor is None

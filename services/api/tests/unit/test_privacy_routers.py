@@ -35,7 +35,7 @@ from tests.unit.org_user_test_support import (
 
 _TS = datetime(2026, 9, 16, 12, 0, 0, tzinfo=UTC)
 
-_LIST_ENDPOINTS = (
+_LEGACY_LIST_ENDPOINTS = (
     ("/legal-holds", LEGAL_HOLD_MANAGE, "app.services.legal_holds.list_active_holds"),
     (
         "/capture-policies",
@@ -43,6 +43,19 @@ _LIST_ENDPOINTS = (
         "app.services.capture_policies.list_policies",
     ),
 )
+_PAGINATED_LIST_ENDPOINTS = (
+    (
+        "/legal-holds/paginated",
+        LEGAL_HOLD_MANAGE,
+        "app.services.legal_holds.list_active_holds_paginated",
+    ),
+    (
+        "/capture-policies/paginated",
+        OPERATOR_METADATA_READ,
+        "app.services.capture_policies.list_policies_paginated",
+    ),
+)
+_ALL_LIST_ENDPOINTS = _LEGACY_LIST_ENDPOINTS + _PAGINATED_LIST_ENDPOINTS
 
 
 def _token(org_id, *, user_id=None, permissions: int = 0) -> ValidateResult:
@@ -104,11 +117,28 @@ def _empty_page() -> CursorPage:
 async def test_list_holds_delegates(monkeypatch: pytest.MonkeyPatch) -> None:
     org = uuid4()
     session = AsyncMock()
-    expected = _hold_page(org)
+    expected = [_hold_resp(org, user=uuid4())]
     mock = AsyncMock(return_value=expected)
     monkeypatch.setattr(holds_router.hold_service, "list_active_holds", mock)
-    query = ListQuery(cursor="opaque-cursor", limit=25)
     out = await holds_router.list_holds(
+        org, _token(org, permissions=LEGAL_HOLD_MANAGE), session
+    )
+    assert out == expected
+    assert mock.await_args.args == (session, org)
+    assert mock.await_args.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_list_holds_paginated_delegates(monkeypatch: pytest.MonkeyPatch) -> None:
+    org = uuid4()
+    session = AsyncMock()
+    expected = _hold_page(org)
+    mock = AsyncMock(return_value=expected)
+    monkeypatch.setattr(
+        holds_router.hold_service, "list_active_holds_paginated", mock
+    )
+    query = ListQuery(cursor="opaque-cursor", limit=25)
+    out = await holds_router.list_holds_paginated(
         org, _token(org, permissions=LEGAL_HOLD_MANAGE), session, query
     )
     assert out == expected
@@ -169,11 +199,29 @@ async def test_capture_list_policies(monkeypatch: pytest.MonkeyPatch) -> None:
     org = uuid4()
     session = AsyncMock()
     ctx = capture_router._Ctx(org_id=org, session=session)
-    expected = _policy_page(org)
+    expected = [_policy_resp(org)]
     mock = AsyncMock(return_value=expected)
     monkeypatch.setattr(capture_router.capture_service, "list_policies", mock)
+    out = await capture_router.list_capture_policies(ctx)
+    assert out == expected
+    assert mock.await_args.args == (session, org)
+    assert mock.await_args.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_capture_list_policies_paginated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = uuid4()
+    session = AsyncMock()
+    ctx = capture_router._Ctx(org_id=org, session=session)
+    expected = _policy_page(org)
+    mock = AsyncMock(return_value=expected)
+    monkeypatch.setattr(
+        capture_router.capture_service, "list_policies_paginated", mock
+    )
     query = ListQuery(cursor="opaque-cursor", limit=20)
-    out = await capture_router.list_capture_policies(ctx, query)
+    out = await capture_router.list_capture_policies_paginated(ctx, query)
     assert out == expected
     assert mock.await_args.args == (session, org)
     assert mock.await_args.kwargs == {"cursor": "opaque-cursor", "limit": 20}
@@ -239,12 +287,24 @@ class _OrgRead:
     value: object = None
 
 
-_CAPTURE_READ_SUFFIXES = ("/capture-policies", "/capture-policies/resolved")
+_CAPTURE_READ_SUFFIXES = (
+    "/capture-policies",
+    "/capture-policies/paginated",
+    "/capture-policies/resolved",
+)
 
 _CAPTURE_READS = (
     pytest.param(
-        _OrgRead("/capture-policies", service="list_policies", value=_empty_page()),
+        _OrgRead("/capture-policies", service="list_policies", value=[]),
         id="list-policies",
+    ),
+    pytest.param(
+        _OrgRead(
+            "/capture-policies/paginated",
+            service="list_policies_paginated",
+            value=_empty_page(),
+        ),
+        id="list-policies-paginated",
     ),
     pytest.param(
         _OrgRead("/capture-policies/resolved", service="resolve_mode", value="full"),
@@ -279,38 +339,53 @@ def _assert_org_read_denied(case: _OrgRead) -> None:
     assert resp.json()["error"]["code"] == INSUFFICIENT_PERMISSIONS
 
 
-@pytest.mark.parametrize("suffix", ("/legal-holds", *_CAPTURE_READ_SUFFIXES))
+@pytest.mark.parametrize(
+    "suffix",
+    ("/legal-holds", "/legal-holds/paginated", *_CAPTURE_READ_SUFFIXES),
+)
 def test_org_read_routes_deny_viewer_bitmap(suffix: str) -> None:
     _assert_org_read_denied(_OrgRead(suffix))
 
 
-def test_list_holds_with_legal_hold_manage() -> None:
+@pytest.mark.parametrize(("suffix", "permissions", "target"), _LEGACY_LIST_ENDPOINTS)
+def test_legacy_privacy_list_endpoints_return_arrays(
+    suffix: str, permissions: int, target: str
+) -> None:
     org = uuid4()
-    expected = _hold_page(org)
-    mock = AsyncMock(return_value=expected)
+    item = _hold_resp(org, user=uuid4()) if suffix == "/legal-holds" else _policy_resp(org)
+    mock = AsyncMock(return_value=[item])
     with (
         managed_org_client(
-            ManagedClientOpts(
-                org_id=org,
-                result=_client_result(org, LEGAL_HOLD_MANAGE),
-            )
+            ManagedClientOpts(org_id=org, result=_client_result(org, permissions))
         ) as (client, _res, _pub),
-        patch("app.services.legal_holds.list_active_holds", new=mock),
+        patch(target, new=mock),
     ):
         resp = client.get(
-            f"/v1/organizations/{org}/legal-holds", headers=bearer_headers()
+            f"/v1/organizations/{org}{suffix}", headers=bearer_headers()
         )
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body) == {"data", "pagination"}
-    assert body["data"][0]["id"] == str(expected.data[0].id)
-    assert body["pagination"]["has_more"] is False
-    assert body["pagination"]["next_cursor"] is None
-    assert mock.await_args.kwargs == {"cursor": None, "limit": 50}
+    assert isinstance(body, list)
+    assert len(body) == 1
+    assert body[0]["id"] == str(item.id)
+    assert mock.await_args.args[1] == org
+    assert mock.await_args.kwargs == {}
 
 
-def test_list_holds_survives_disabled_operator_feature() -> None:
+@pytest.mark.parametrize(
+    ("suffix", "target"),
+    (
+        ("/legal-holds", "app.services.legal_holds.list_active_holds"),
+        (
+            "/legal-holds/paginated",
+            "app.services.legal_holds.list_active_holds_paginated",
+        ),
+    ),
+)
+def test_list_holds_survives_disabled_operator_feature(suffix: str, target: str) -> None:
     org = uuid4()
+    paginated = suffix.endswith("/paginated")
+    value = _hold_page(org) if paginated else [_hold_resp(org, user=uuid4())]
     opts = ManagedClientOpts(
         org_id=org,
         result=_client_result(org, LEGAL_HOLD_MANAGE),
@@ -318,20 +393,24 @@ def test_list_holds_survives_disabled_operator_feature() -> None:
     )
     with (
         managed_org_client(opts) as (client, _res, _pub),
-        patch(
-            "app.services.legal_holds.list_active_holds",
-            new=AsyncMock(return_value=_hold_page(org)),
-        ),
+        patch(target, new=AsyncMock(return_value=value)),
     ):
         client.app.state.settings.operator_feature_enabled = False
         resp = client.get(
-            f"/v1/organizations/{org}/legal-holds", headers=bearer_headers()
+            f"/v1/organizations/{org}{suffix}", headers=bearer_headers()
         )
     assert resp.status_code == 200
-    assert set(resp.json()) == {"data", "pagination"}
+    body = resp.json()
+    if paginated:
+        assert set(body) == {"data", "pagination"}
+    else:
+        assert isinstance(body, list)
 
 
-def test_legal_holds_read_denies_missing_bit_with_operator_disabled() -> None:
+@pytest.mark.parametrize("suffix", ("/legal-holds", "/legal-holds/paginated"))
+def test_legal_holds_read_denies_missing_bit_with_operator_disabled(
+    suffix: str,
+) -> None:
     org = uuid4()
     opts = ManagedClientOpts(
         org_id=org,
@@ -341,7 +420,7 @@ def test_legal_holds_read_denies_missing_bit_with_operator_disabled() -> None:
     with managed_org_client(opts) as (client, _res, _pub):
         client.app.state.settings.operator_feature_enabled = False
         resp = client.get(
-            f"/v1/organizations/{org}/legal-holds", headers=bearer_headers()
+            f"/v1/organizations/{org}{suffix}", headers=bearer_headers()
         )
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == INSUFFICIENT_PERMISSIONS
@@ -367,12 +446,12 @@ def test_capture_policy_reads_still_deny_missing_bit_with_operator_disabled(
     _assert_org_read_denied(_OrgRead(suffix, operator_feature_enabled=False))
 
 
-@pytest.mark.parametrize(("suffix", "permissions", "target"), _LIST_ENDPOINTS)
+@pytest.mark.parametrize(("suffix", "permissions", "target"), _PAGINATED_LIST_ENDPOINTS)
 def test_privacy_list_endpoints_forward_query_params(
     suffix: str, permissions: int, target: str
 ) -> None:
     org = uuid4()
-    page = _hold_page(org) if suffix == "/legal-holds" else _policy_page(org)
+    page = _hold_page(org) if suffix.startswith("/legal-holds") else _policy_page(org)
     mock = AsyncMock(return_value=page)
     with (
         managed_org_client(
@@ -392,7 +471,7 @@ def test_privacy_list_endpoints_forward_query_params(
     assert mock.await_args.kwargs == {"cursor": "next-page-cursor", "limit": 25}
 
 
-@pytest.mark.parametrize(("suffix", "permissions", "target"), _LIST_ENDPOINTS)
+@pytest.mark.parametrize(("suffix", "permissions", "target"), _PAGINATED_LIST_ENDPOINTS)
 @pytest.mark.parametrize("limit", (0, 101))
 def test_privacy_list_endpoints_reject_out_of_range_limit(
     suffix: str, permissions: int, target: str, limit: int
@@ -419,7 +498,11 @@ def test_privacy_list_endpoints_reject_out_of_range_limit(
 
 
 @pytest.mark.parametrize(
-    "suffix,permissions", [(suffix, permissions) for suffix, permissions, _ in _LIST_ENDPOINTS]
+    "suffix,permissions",
+    [
+        (suffix, permissions)
+        for suffix, permissions, _ in _PAGINATED_LIST_ENDPOINTS
+    ],
 )
 def test_privacy_list_endpoints_expose_invalid_cursor(
     suffix: str, permissions: int
@@ -439,7 +522,7 @@ def test_privacy_list_endpoints_expose_invalid_cursor(
     assert error["message"] == "Invalid cursor"
 
 
-@pytest.mark.parametrize(("suffix", "permissions", "target"), _LIST_ENDPOINTS)
+@pytest.mark.parametrize(("suffix", "permissions", "target"), _ALL_LIST_ENDPOINTS)
 def test_privacy_list_endpoints_reject_foreign_org_path(
     suffix: str, permissions: int, target: str
 ) -> None:

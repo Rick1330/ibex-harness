@@ -576,7 +576,7 @@
     ],
     "name": "list_capture_policies",
     "path": "/v1/organizations/{org_id}/capture-policies",
-    "response_model": "<class 'app.pagination.CursorPage[CapturePolicyResponse]'>",
+    "response_model": "list[app.schemas.capture_policies.CapturePolicyResponse]",
     "security": [
       "app.routers.capture_policies._read_ctx"
     ],
@@ -592,6 +592,19 @@
     "response_model": "<class 'app.schemas.capture_policies.CapturePolicyResponse'>",
     "security": [
       "app.routers.capture_policies._write_ctx"
+    ],
+    "source": "services/api/app/routers/capture_policies.py"
+  },
+  {
+    "endpoint": "app.routers.capture_policies.list_capture_policies_paginated",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_capture_policies_paginated",
+    "path": "/v1/organizations/{org_id}/capture-policies/paginated",
+    "response_model": "<class 'app.pagination.CursorPage[CapturePolicyResponse]'>",
+    "security": [
+      "app.routers.capture_policies._read_ctx"
     ],
     "source": "services/api/app/routers/capture_policies.py"
   },
@@ -655,7 +668,7 @@
     ],
     "name": "list_holds",
     "path": "/v1/organizations/{org_id}/legal-holds",
-    "response_model": "<class 'app.pagination.CursorPage[LegalHoldResponse]'>",
+    "response_model": "list[app.schemas.legal_holds.LegalHoldResponse]",
     "security": [
       "app.deps.org_session",
       "app.deps.require_token"
@@ -673,6 +686,20 @@
     "security": [
       "app.authz.require_operator_legal_hold_manage.<locals>._dep",
       "app.deps.operator_org_session"
+    ],
+    "source": "services/api/app/routers/legal_holds.py"
+  },
+  {
+    "endpoint": "app.routers.legal_holds.list_holds_paginated",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_holds_paginated",
+    "path": "/v1/organizations/{org_id}/legal-holds/paginated",
+    "response_model": "<class 'app.pagination.CursorPage[LegalHoldResponse]'>",
+    "security": [
+      "app.deps.org_session",
+      "app.deps.require_token"
     ],
     "source": "services/api/app/routers/legal_holds.py"
   },

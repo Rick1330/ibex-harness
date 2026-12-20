@@ -31,6 +31,9 @@ def _raw_cursor(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
+_RECURSION_CURSOR = _raw_cursor(b"[" * 20000 + b"0" + b"]" * 20000)
+
+
 def _normalized_sql(session: AsyncMock) -> str:
     return " ".join(str(session.execute.await_args.args[0]).split())
 
@@ -130,8 +133,8 @@ def _policy_cursor_payload(cursor_id: UUID, created_at: datetime) -> dict[str, o
 
 
 _LIST_ROWS_CASES = (
-    pytest.param(hold_svc.list_active_holds, _two_hold_rows, id="holds"),
-    pytest.param(capture_svc.list_policies, _two_policy_rows, id="policies"),
+    pytest.param(hold_svc.list_active_holds_paginated, _two_hold_rows, id="holds"),
+    pytest.param(capture_svc.list_policies_paginated, _two_policy_rows, id="policies"),
 )
 
 
@@ -167,6 +170,7 @@ _HOLD_INVALID_CURSORS = (
         ),
         id="timestamp-offset-overflow",
     ),
+    pytest.param(_RECURSION_CURSOR, id="deeply-nested-json"),
 )
 
 _CAPTURE_INVALID_CURSORS = (
@@ -266,6 +270,7 @@ _CAPTURE_INVALID_CURSORS = (
         ),
         id="timestamp-offset-overflow",
     ),
+    pytest.param(_RECURSION_CURSOR, id="deeply-nested-json"),
 )
 
 
@@ -347,17 +352,15 @@ async def test_list_active_holds() -> None:
     org = uuid4()
     row = _hold_row(org=org)
     session.execute = AsyncMock(return_value=_mappings_all([row]))
-    out = await hold_svc.list_active_holds(session, org, cursor=None, limit=25)
-    assert isinstance(out, CursorPage)
-    assert len(out.data) == 1
-    assert out.data[0].id == row["id"]
-    assert out.pagination.has_more is False
-    assert out.pagination.next_cursor is None
-    params = session.execute.await_args.args[1]
-    assert params["org_id"] == str(org)
-    assert params["limit"] == 26
-    assert params["cursor_created_at"] is None
-    assert params["cursor_id"] is None
+    out = await hold_svc.list_active_holds(session, org)
+    assert isinstance(out, list)
+    assert len(out) == 1
+    assert out[0].id == row["id"]
+    sql = _normalized_sql(session)
+    assert "WHERE org_id = :org_id AND cleared_at IS NULL" in sql
+    assert "ORDER BY created_at DESC" in sql
+    assert "LIMIT" not in sql
+    assert session.execute.await_args.args[1] == {"org_id": str(org)}
 
 
 @pytest.mark.asyncio
@@ -370,7 +373,7 @@ async def test_list_active_holds_prefetches_and_sets_next_cursor() -> None:
         _hold_row(org=org, created_at=_TS + timedelta(minutes=1)),
     ]
     session.execute = AsyncMock(return_value=_mappings_all(rows))
-    out = await hold_svc.list_active_holds(session, org, limit=2)
+    out = await hold_svc.list_active_holds_paginated(session, org, limit=2)
     assert isinstance(out, CursorPage)
     assert [hold.id for hold in out.data] == [rows[0]["id"], rows[1]["id"]]
     assert out.pagination.has_more is True
@@ -428,13 +431,13 @@ async def test_list_next_cursor_round_trips_to_bind_params(
     ("service", "make_cursor", "expected_priority"),
     (
         pytest.param(
-            hold_svc.list_active_holds,
+            hold_svc.list_active_holds_paginated,
             _hold_cursor_payload,
             None,
             id="holds",
         ),
         pytest.param(
-            capture_svc.list_policies,
+            capture_svc.list_policies_paginated,
             _policy_cursor_payload,
             7,
             id="policies",
@@ -470,7 +473,7 @@ async def test_list_active_holds_rejects_invalid_cursor_before_query(
 ) -> None:
     session = AsyncMock()
     with pytest.raises(ApiError) as ei:
-        await hold_svc.list_active_holds(session, uuid4(), cursor=cursor)
+        await hold_svc.list_active_holds_paginated(session, uuid4(), cursor=cursor)
     assert ei.value.code == VALIDATION_ERROR
     assert ei.value.message == "Invalid cursor"
     assert session.execute.await_count == 0
@@ -560,13 +563,15 @@ async def test_policy_list_and_create(kind: str, mode: str, priority: int) -> No
     row = _policy_row(_PolicySpec(org=org, mode=mode, priority=priority))
     if kind == "list":
         session.execute = AsyncMock(return_value=_mappings_all([row]))
-        out = await capture_svc.list_policies(session, org, cursor=None, limit=10)
-        assert isinstance(out, CursorPage)
-        assert len(out.data) == 1
-        assert out.data[0].mode == mode
-        assert out.pagination.has_more is False
-        assert out.pagination.next_cursor is None
-        assert session.execute.await_args.args[1]["limit"] == 11
+        out = await capture_svc.list_policies(session, org)
+        assert isinstance(out, list)
+        assert len(out) == 1
+        assert out[0].mode == mode
+        sql = _normalized_sql(session)
+        assert "WHERE org_id = :org_id" in sql
+        assert "ORDER BY priority ASC, created_at ASC" in sql
+        assert "LIMIT" not in sql
+        assert session.execute.await_args.args[1] == {"org_id": str(org)}
         return
     session.execute = AsyncMock(return_value=_mappings_first(row))
     session.commit = AsyncMock()
@@ -596,7 +601,7 @@ async def test_list_policies_prefetches_and_sets_next_cursor() -> None:
         ),
     ]
     session.execute = AsyncMock(return_value=_mappings_all(rows))
-    out = await capture_svc.list_policies(session, org, limit=2)
+    out = await capture_svc.list_policies_paginated(session, org, limit=2)
     assert isinstance(out, CursorPage)
     assert [policy.id for policy in out.data] == [first_id, second_id]
     assert out.pagination.has_more is True
@@ -629,7 +634,7 @@ async def test_list_policies_rejects_invalid_cursor_before_query(
 ) -> None:
     session = AsyncMock()
     with pytest.raises(ApiError) as ei:
-        await capture_svc.list_policies(session, uuid4(), cursor=cursor)
+        await capture_svc.list_policies_paginated(session, uuid4(), cursor=cursor)
     assert ei.value.code == VALIDATION_ERROR
     assert ei.value.message == "Invalid cursor"
     assert session.execute.await_count == 0

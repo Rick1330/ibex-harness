@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any, NoReturn
+from datetime import datetime
+from typing import NoReturn
 from uuid import UUID
 
 from apierror_py import LEGAL_HOLD_SCOPE_CONFLICT, NOT_FOUND, VALIDATION_ERROR
@@ -13,13 +13,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
-from app.pagination import CursorPage, decode_cursor, encode_cursor, page_from_rows
+from app.pagination import (
+    CursorPage,
+    cursor_timestamp,
+    cursor_uuid,
+    decode_cursor,
+    encode_cursor,
+    page_from_rows,
+)
 from app.schemas.legal_holds import LegalHoldCreate, LegalHoldResponse
 
 _NOT_FOUND = "Legal hold not found"
 _SCOPE_UNIQUE = "legal_holds_one_active_per_scope"
 
-_LIST_ACTIVE_HOLDS_SQL = """
+_LIST_ACTIVE_HOLDS_PAGINATED_SQL = """
 SELECT id, org_id, scope, reason, set_by, cleared_by, created_at, cleared_at
 FROM ibex_core.legal_holds
 WHERE org_id = CAST(:org_id AS uuid)
@@ -84,34 +91,14 @@ def _reraise_hold_unique_violation(exc: IntegrityError) -> NoReturn:
     raise exc
 
 
-def _cursor_string(payload: dict[str, Any], key: str) -> str:
-    value = payload.get(key)
-    if type(value) is not str:
-        raise TypeError("invalid cursor")
-    return value
-
-
-def _cursor_timestamp(payload: dict[str, Any]) -> datetime:
-    created_at = datetime.fromisoformat(_cursor_string(payload, "created_at"))
-    if created_at.tzinfo is None:
-        raise ValueError("cursor timestamp must be timezone-aware")
-    if created_at.utcoffset() is None:
-        raise ValueError("cursor timestamp must be timezone-aware")
-    return created_at.astimezone(UTC)
-
-
-def _cursor_uuid(payload: dict[str, Any], key: str) -> UUID:
-    return UUID(_cursor_string(payload, key))
-
-
 def _parse_list_cursor(cursor: str | None) -> _ListCursor | None:
     if not cursor:
         return None
     try:
         payload = decode_cursor(cursor) or {}
         return _ListCursor(
-            created_at=_cursor_timestamp(payload),
-            hold_id=_cursor_uuid(payload, "id"),
+            created_at=cursor_timestamp(payload),
+            hold_id=cursor_uuid(payload, "id"),
         )
     except (OverflowError, TypeError, ValueError) as exc:
         raise ApiError(code=VALIDATION_ERROR, message="Invalid cursor") from exc
@@ -139,6 +126,23 @@ def _next_cursor(rows: list[LegalHoldResponse], limit: int) -> str | None:
 
 
 async def list_active_holds(
+    session: AsyncSession, org_id: UUID
+) -> list[LegalHoldResponse]:
+    result = await session.execute(
+        text(
+            """
+            SELECT id, org_id, scope, reason, set_by, cleared_by, created_at, cleared_at
+            FROM ibex_core.legal_holds
+            WHERE org_id = :org_id AND cleared_at IS NULL
+            ORDER BY created_at DESC
+            """
+        ),
+        {"org_id": str(org_id)},
+    )
+    return [_row(m) for m in result.mappings().all()]
+
+
+async def list_active_holds_paginated(
     session: AsyncSession,
     org_id: UUID,
     *,
@@ -147,7 +151,7 @@ async def list_active_holds(
 ) -> CursorPage[LegalHoldResponse]:
     list_cursor = _parse_list_cursor(cursor)
     result = await session.execute(
-        text(_LIST_ACTIVE_HOLDS_SQL),
+        text(_LIST_ACTIVE_HOLDS_PAGINATED_SQL),
         _list_params(org_id, list_cursor, limit),
     )
     rows = [_row(m) for m in result.mappings().all()]

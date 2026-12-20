@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -12,7 +12,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
-from app.pagination import CursorPage, decode_cursor, encode_cursor, page_from_rows
+from app.pagination import (
+    CursorPage,
+    cursor_timestamp,
+    cursor_uuid,
+    decode_cursor,
+    encode_cursor,
+    page_from_rows,
+)
 from app.schemas.capture_policies import (
     CapturePolicyCreate,
     CapturePolicyPatch,
@@ -24,7 +31,7 @@ _DEFAULT_MODE = "metadata_only"
 _PG_INT32_MIN = -(2**31)
 _PG_INT32_MAX = 2**31 - 1
 
-_LIST_POLICIES_SQL = """
+_LIST_POLICIES_PAGINATED_SQL = """
 SELECT id, org_id, agent_id, mode, priority, created_at, updated_at
 FROM ibex_core.org_capture_policies
 WHERE org_id = CAST(:org_id AS uuid)
@@ -65,13 +72,6 @@ def _row(r) -> CapturePolicyResponse:
     )
 
 
-def _cursor_string(payload: dict[str, Any], key: str) -> str:
-    value = payload.get(key)
-    if type(value) is not str:
-        raise TypeError("invalid cursor")
-    return value
-
-
 def _cursor_priority(payload: dict[str, Any]) -> int:
     priority = payload.get("priority")
     if type(priority) is not int:
@@ -83,19 +83,6 @@ def _cursor_priority(payload: dict[str, Any]) -> int:
     return priority
 
 
-def _cursor_timestamp(payload: dict[str, Any]) -> datetime:
-    created_at = datetime.fromisoformat(_cursor_string(payload, "created_at"))
-    if created_at.tzinfo is None:
-        raise ValueError("cursor timestamp must be timezone-aware")
-    if created_at.utcoffset() is None:
-        raise ValueError("cursor timestamp must be timezone-aware")
-    return created_at.astimezone(UTC)
-
-
-def _cursor_uuid(payload: dict[str, Any], key: str) -> UUID:
-    return UUID(_cursor_string(payload, key))
-
-
 def _parse_list_cursor(cursor: str | None) -> _ListCursor | None:
     if not cursor:
         return None
@@ -103,8 +90,8 @@ def _parse_list_cursor(cursor: str | None) -> _ListCursor | None:
         payload = decode_cursor(cursor) or {}
         return _ListCursor(
             priority=_cursor_priority(payload),
-            created_at=_cursor_timestamp(payload),
-            policy_id=_cursor_uuid(payload, "id"),
+            created_at=cursor_timestamp(payload),
+            policy_id=cursor_uuid(payload, "id"),
         )
     except (OverflowError, TypeError, ValueError) as exc:
         raise ApiError(code=VALIDATION_ERROR, message="Invalid cursor") from exc
@@ -133,7 +120,22 @@ def _next_cursor(rows: list[CapturePolicyResponse], limit: int) -> str | None:
     )
 
 
-async def list_policies(
+async def list_policies(session: AsyncSession, org_id: UUID) -> list[CapturePolicyResponse]:
+    result = await session.execute(
+        text(
+            """
+            SELECT id, org_id, agent_id, mode, priority, created_at, updated_at
+            FROM ibex_core.org_capture_policies
+            WHERE org_id = :org_id
+            ORDER BY priority ASC, created_at ASC
+            """
+        ),
+        {"org_id": str(org_id)},
+    )
+    return [_row(m) for m in result.mappings().all()]
+
+
+async def list_policies_paginated(
     session: AsyncSession,
     org_id: UUID,
     *,
@@ -142,7 +144,7 @@ async def list_policies(
 ) -> CursorPage[CapturePolicyResponse]:
     list_cursor = _parse_list_cursor(cursor)
     result = await session.execute(
-        text(_LIST_POLICIES_SQL),
+        text(_LIST_POLICIES_PAGINATED_SQL),
         _list_params(org_id, list_cursor, limit),
     )
     rows = [_row(m) for m in result.mappings().all()]
