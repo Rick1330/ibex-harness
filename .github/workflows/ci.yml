@@ -3703,11 +3703,16 @@ jobs:
       - name: Install go-licenses
         env:
           TOOLS_MOD_DIR: ${{ github.workspace }}/.github/tools/licenses
-        run: bash .github/scripts/install-go-ci-tool.sh github.com/google/go-licenses
+        run: bash .github/scripts/install-go-ci-tool.sh github.com/google/go-licenses/v2
+      # go-licenses v2 cannot classify a LICENSE that holds only the short Apache-2.0 notice, so that module
+      # is checked by text. Drop the exception when v2 classifies such files (google/go-licenses issue 339).
       - name: Verify dependency licenses
         run: |
           go-licenses check ./packages/... ./services/auth/... ./services/proxy/... ./services/relay/... \
-            --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,Unicode-DFS-2016,MPL-2.0
+            --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,Unicode-DFS-2016,MPL-2.0 \
+            --ignore=github.com/cyberphone/json-canonicalization
+          module_dir="$(go list -m -f '{{.Dir}}' github.com/cyberphone/json-canonicalization)"
+          grep -qF 'Licensed under the Apache License, Version 2.0' "$module_dir/LICENSE"
 
   ci-gate-repo:
     name: ci-gate-repo
