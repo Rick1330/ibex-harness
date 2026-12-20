@@ -58,6 +58,64 @@ func TestRenderCompletenessAllRows(t *testing.T) {
 	}
 }
 
+func TestAllShapesUseEffectiveUsageView(t *testing.T) {
+	t.Parallel()
+	org := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	agent := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	cases := []struct {
+		name string
+		q    Query
+	}{
+		{
+			name: "org_time_aggregate",
+			q: Query{
+				Shape: ShapeOrgTimeAggregate, OrgID: org, Start: start, End: end, Limit: 100,
+			},
+		},
+		{
+			name: "agent_session_breakdown",
+			q: Query{
+				Shape: ShapeAgentSessionBreakdown, OrgID: org, AgentID: &agent,
+				Start: start, End: end, Limit: 50,
+			},
+		},
+		{
+			name: "request_point_lookup",
+			q: Query{
+				Shape: ShapeRequestPointLookup, OrgID: org, RequestID: "req-1",
+				Start: start, End: end, Limit: 1,
+			},
+		},
+		{
+			name: "fallback_attribution",
+			q: Query{
+				Shape: ShapeFallbackAttribution, OrgID: org, Start: start, End: end, Limit: 50,
+			},
+		},
+		{
+			name: "tool_correlation",
+			q: Query{
+				Shape: ShapeToolCorrelation, OrgID: org, Start: start, End: end, Limit: 50,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sql := mustRender(t, tc.q).SQL
+			if !strings.Contains(sql, "ibex.usage_facts_effective") {
+				t.Fatalf("%s does not query ibex.usage_facts_effective:\n%s", tc.name, sql)
+			}
+			legacySQL := strings.ReplaceAll(sql, "ibex.usage_facts_effective", "")
+			if strings.Contains(legacySQL, "ibex.usage_facts") {
+				t.Fatalf("%s still queries legacy ibex.usage_facts:\n%s", tc.name, sql)
+			}
+		})
+	}
+}
+
 func TestGoldenSQL_OrgTimeHasOrgPredicate(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile(goldenOrgTimePath)

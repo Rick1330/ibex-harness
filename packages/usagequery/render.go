@@ -50,7 +50,7 @@ SELECT
   sum(estimated_cost_cents) AS estimated_cost_cents,
   count() AS requests,
   if(countIf(completeness != 'complete') = 0, 'complete', 'partial') AS completeness
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = ?
   AND occurred_at >= ?
   AND occurred_at < ?
@@ -76,7 +76,7 @@ SELECT
   sum(estimated_cost_cents) AS estimated_cost_cents,
   count() AS requests,
   if(countIf(completeness != 'complete') = 0, 'complete', 'partial') AS completeness
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = ?
   AND occurred_at >= ?
   AND occurred_at < ?%s
@@ -95,7 +95,7 @@ SELECT
   input_tokens, output_tokens, total_tokens,
   estimated_cost_cents, actual_cost_cents, rate_card_version,
   completeness, occurred_at
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = ?
   AND request_id = ?
   AND occurred_at >= ?
@@ -118,7 +118,7 @@ SELECT
   count() AS requests,
   sum(estimated_cost_cents) AS estimated_cost_cents,
   if(countIf(completeness != 'complete') = 0, 'complete', 'partial') AS completeness
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = ?
   AND occurred_at >= ?
   AND occurred_at < ?
@@ -143,7 +143,7 @@ SELECT
   t.latency_ms,
   t.success,
   t.error_code
-FROM ibex.usage_facts AS f
+FROM ibex.usage_facts_effective AS f
 INNER JOIN ibex.mcp_tool_calls AS t
   ON t.org_id = f.org_id AND t.request_id = f.request_id
 WHERE f.org_id = ?

@@ -63,6 +63,8 @@ func resetClickHouse(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	drops := []string{
+		`DROP VIEW IF EXISTS ibex.usage_facts_effective`,
+		`DROP TABLE IF EXISTS ibex.usage_fact_events`,
 		`DROP TABLE IF EXISTS ibex.evidence_events`,
 		`DROP TABLE IF EXISTS ibex.usage_facts`,
 		`DROP TABLE IF EXISTS ibex.evidence_assembly_metrics`,
@@ -96,8 +98,8 @@ func TestIntegration_Migrate_UpIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if dirty || v != 6 {
-		t.Fatalf("version=%d dirty=%v want 6/clean", v, dirty)
+	if dirty || v != 7 {
+		t.Fatalf("version=%d dirty=%v want 7/clean", v, dirty)
 	}
 }
 
@@ -370,6 +372,7 @@ func assertTableCount(t *testing.T, db *sql.DB, name string, want uint64) {
 		"evidence_assembly_metrics": {},
 		"evidence_events":           {},
 		"usage_facts":               {},
+		"usage_fact_events":         {},
 	}
 	if _, ok := allowed[name]; !ok {
 		t.Fatalf("unknown table %s", name)
@@ -550,6 +553,13 @@ func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 		t.Fatalf("up: %v", err)
 	}
 	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "usage_fact_events", 1)
+	if err := Down(conn); err != nil {
+		t.Fatalf("down usage_fact_events: %v", err)
+	}
+	assertTableCount(t, db, "usage_fact_events", 0)
+	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "evidence_events", 1)
 	if err := Down(conn); err != nil {
 		t.Fatalf("down evidence_events: %v", err)
 	}
@@ -568,5 +578,6 @@ func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 		t.Fatalf("up after down: %v", err)
 	}
 	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "usage_fact_events", 1)
 	assertTableCount(t, db, "evidence_events", 1)
 }

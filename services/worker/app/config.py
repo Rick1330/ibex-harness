@@ -147,7 +147,8 @@ class Settings(BaseSettings):
         le=120,
         validation_alias=AliasChoices("IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS"),
         description=(
-            "Whole calendar months of ibex.usage_facts kept before the partition is dropped (P2-15)"
+            "Whole calendar months of ibex.usage_facts and ibex.usage_fact_events "
+            "kept before each partition is dropped (P2-15, ADR-0101)"
         ),
     )
     lifecycle_erasure_job_timeout_seconds: float = Field(

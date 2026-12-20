@@ -104,7 +104,7 @@ Or use Makefile targets: `make worker-dev`, `make worker-beat-dev`, `make test-w
 | `IBEX_WORKER_FAILED_TASKS_SCRUB_DAYS` | `7` | Age at which `failed_tasks` payload columns are overwritten (P1-21) |
 | `IBEX_WORKER_FAILED_TASKS_RETENTION_DAYS` | `30` | Age at which the `failed_tasks` row is deleted (P1-21) |
 | `IBEX_WORKER_IDEMPOTENCY_LEDGER_RETENTION_HOURS` | `24` | Age after finalize at which a replay record is deleted (P2-12); live claims are never pruned |
-| `IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS` | `13` | Whole months of `ibex.usage_facts` kept before the partition is dropped (P2-15) |
+| `IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS` | `13` | Whole months of `ibex.usage_facts` and `ibex.usage_fact_events` kept before each partition is dropped (P2-15, ADR-0101) |
 | `IBEX_WORKER_RESULT_EXPIRES_SECONDS` | `3600` | Result TTL when `ignore_result=False` |
 | `IBEX_WORKER_EXTRACTION_PROVIDER` | `openai` | `openai` or `vllm` |
 | `OPENAI_API_KEY` | (none) | Required for `openai` |

@@ -9,17 +9,19 @@ Prices are matched once at claim time and stored on the row; settlement uses
 those stored rates so publishing a new rate card cannot change (or break the
 replay of) an in-flight charge.
 
-Known limitation (documented, follow-up): extraction usage is not exported to
-``ibex.usage_facts`` yet, so completed extraction spend is not reflected in
-``spent_cents_cached``. Worker holds bound concurrent in-flight spend against
-the cap; the durable rows keep the audit record for the eventual export.
+ADR-0101: a finalized reservation and its immutable usage-export outbox event
+commit atomically; a least-privilege delivery task projects the event into
+ClickHouse with exact query-level dedupe. Legacy pre-migration reservation rows
+without durable claim-time fields settle/replay without an event and are logged
+as a sanitized residual.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -44,6 +46,14 @@ from app.budget_pricing import (
 )
 from app.db import session_as_app, session_as_app_org
 from app.extraction.session_store import _run_coro
+from app.usage_fact_contract import (
+    UsageFactEvent,
+    UsageFactValidationError,
+    map_reservation_completeness,
+    usage_export_event_id,
+)
+
+logger = logging.getLogger(__name__)
 
 BUDGET_LEDGER_LEASE_SECONDS = 900.0
 _CLAIM_CLOSED_MSG = "claim is no longer owned"
@@ -126,6 +136,7 @@ class _Admission:
     estimated_cents: int
     price_input_cents_per_1k: int
     price_output_cents_per_1k: int
+    rate_card_version: str
     lease: timedelta
 
 
@@ -136,6 +147,17 @@ class _RowRef:
     org_id: UUID
     agent_id: UUID
     key: str
+
+
+# Prospector D203 conflicts with D211; repo class docstrings have no leading blank line.
+@dataclass(frozen=True, slots=True)
+class _Settlement:  # noqa: D203, RUF100
+    """Finalized reservation amounts written to the outbox event."""
+
+    input_tokens: int
+    output_tokens: int
+    amount: int
+    completeness: str
 
 
 class BudgetLedger(Protocol):
@@ -199,10 +221,12 @@ _INSERT_SQL = """
     INSERT INTO ibex_core.budget_reservations
         (organization_id, agent_id, budget_period_id, reservation_key,
          request_hash, state, amount_estimated_cents,
-         price_input_cents_per_1k, price_output_cents_per_1k, lease_expires_at)
+         price_input_cents_per_1k, price_output_cents_per_1k,
+         provider, model, rate_card_version, lease_expires_at)
     VALUES (:org_id, :agent_id, :period_id, :key, :request_hash,
             'claimed', :estimated_cents,
             :price_input_cents_per_1k, :price_output_cents_per_1k,
+            :provider, :model, :rate_card_version,
             NOW() + CAST(:lease AS interval))
     ON CONFLICT (organization_id, agent_id, reservation_key) DO NOTHING
     RETURNING id, version
@@ -216,6 +240,9 @@ _RESET_SQL = """
         amount_estimated_cents = :estimated_cents,
         price_input_cents_per_1k = :price_input_cents_per_1k,
         price_output_cents_per_1k = :price_output_cents_per_1k,
+        provider = :provider,
+        model = :model,
+        rate_card_version = :rate_card_version,
         amount_final_cents = NULL,
         finalized_completeness = NULL,
         lease_expires_at = NOW() + CAST(:lease AS interval),
@@ -246,7 +273,8 @@ _ACTIVE_HOLDS_SQL = """
 _LOAD_CLAIM_SQL = """
     SELECT id, state, amount_estimated_cents, amount_final_cents,
            finalized_completeness, version,
-           price_input_cents_per_1k, price_output_cents_per_1k
+           price_input_cents_per_1k, price_output_cents_per_1k,
+           provider, model, rate_card_version
     FROM ibex_core.budget_reservations
     WHERE id = :id AND organization_id = :org_id AND agent_id = :agent_id
       AND reservation_key = :key
@@ -275,6 +303,30 @@ _RELEASE_SQL = """
       AND reservation_key = :key AND request_hash = :request_hash
       AND version = :version AND state = 'claimed'
     RETURNING id
+"""
+
+_USAGE_EXPORT_ORG_LOCK_SQL = """
+    SELECT pg_advisory_xact_lock(hashtext(CAST(:org_id AS text)))
+"""
+
+_INSERT_USAGE_EXPORT_SQL = """
+    INSERT INTO ibex_core.usage_export_outbox (
+        event_id, org_id, agent_id, request_id, provider, model,
+        original_model, fallback_model, fallback_reason,
+        input_tokens, output_tokens, total_tokens, estimated_cost_cents,
+        rate_card_version, completeness, occurred_at
+    )
+    SELECT
+        :event_id, :org_id, :agent_id, :request_id, :provider, :model,
+        NULL, NULL, '', :input_tokens, :output_tokens, :total_tokens,
+        :estimated_cost_cents, :rate_card_version, :completeness, :occurred_at
+    WHERE EXISTS (
+        SELECT 1
+        FROM ibex_core.organizations
+        WHERE id = :org_id
+          AND deleted_at IS NULL
+          AND status <> 'cancelled'
+    )
 """
 
 # The sweep is cross-tenant: it reclaims expired leases for every org. Under
@@ -433,6 +485,7 @@ class _AsyncBudgetLedger:
             estimated_cents=estimated,
             price_input_cents_per_1k=price.input_cents_per_1k,
             price_output_cents_per_1k=price.output_cents_per_1k,
+            rate_card_version=card.version,
             lease=timedelta(seconds=self._lease_seconds),
         )
 
@@ -490,6 +543,9 @@ class _AsyncBudgetLedger:
                 "estimated_cents": admission.estimated_cents,
                 "price_input_cents_per_1k": admission.price_input_cents_per_1k,
                 "price_output_cents_per_1k": admission.price_output_cents_per_1k,
+                "provider": admission.request.provider,
+                "model": admission.request.model,
+                "rate_card_version": admission.rate_card_version,
                 "lease": admission.lease,
             },
         )
@@ -515,6 +571,9 @@ class _AsyncBudgetLedger:
                 "estimated_cents": admission.estimated_cents,
                 "price_input_cents_per_1k": admission.price_input_cents_per_1k,
                 "price_output_cents_per_1k": admission.price_output_cents_per_1k,
+                "provider": admission.request.provider,
+                "model": admission.request.model,
+                "rate_card_version": admission.rate_card_version,
                 "lease": admission.lease,
             },
         )
@@ -548,6 +607,14 @@ class _AsyncBudgetLedger:
         """Settle a claim at the measured cost, replaying an already-finalized claim."""
         try:
             async with session_as_app_org(self._factory, str(claim.org_id)) as session:
+                # Take the org advisory lock before any reservation row lock:
+                # the org-deletion saga holds this same key while it deletes
+                # agents (cascading to budget_reservations) and purges the
+                # outbox. Locking the row first would risk a deadlock and an
+                # orphan outbox row committing after the purge.
+                await session.execute(
+                    text(_USAGE_EXPORT_ORG_LOCK_SQL), {"org_id": str(claim.org_id)}
+                )
                 row = await self._load_claim_row(session, claim)
                 if row is None:
                     raise _claim_closed()
@@ -559,6 +626,13 @@ class _AsyncBudgetLedger:
                 if row["state"] != "claimed" or int(row["version"]) != claim.version:
                     raise _claim_closed()
                 await _write_finalized(session, claim, amount=amount, completeness=completeness)
+                settlement = _Settlement(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    amount=amount,
+                    completeness=completeness,
+                )
+                await _write_usage_export_outbox(session, claim, row, settlement)
                 return completeness
         except BudgetLedgerError:
             raise
@@ -662,6 +736,101 @@ async def _write_finalized(
     )
     if result.rowcount != 1:
         raise _claim_closed()
+
+
+def _claim_time_fields(row: Any) -> tuple[str, str, str] | None:
+    provider = _row_value(row, "provider")
+    model = _row_value(row, "model")
+    rate_card_version = _row_value(row, "rate_card_version")
+    if not all((provider, model, rate_card_version)):
+        return None
+    return str(provider), str(model), str(rate_card_version)
+
+
+def _outbox_event(
+    claim: BudgetClaim,
+    fields: tuple[str, str, str],
+    settlement: _Settlement,
+) -> UsageFactEvent:
+    provider, model, rate_card_version = fields
+    try:
+        event_id = usage_export_event_id(
+            org_id=claim.org_id,
+            reservation_id=claim.claim_id,
+            finalized_version=claim.version + 1,
+        )
+        return UsageFactEvent(
+            event_id=event_id,
+            org_id=claim.org_id,
+            agent_id=claim.agent_id,
+            request_id=str(event_id),
+            provider=provider,
+            model=model,
+            original_model=None,
+            fallback_model=None,
+            fallback_reason="",
+            input_tokens=int(settlement.input_tokens),
+            output_tokens=int(settlement.output_tokens),
+            total_tokens=int(settlement.input_tokens) + int(settlement.output_tokens),
+            estimated_cost_cents=int(settlement.amount),
+            rate_card_version=rate_card_version,
+            completeness=map_reservation_completeness(settlement.completeness),
+            occurred_at=datetime.now(UTC),
+        ).validated()
+    except (UsageFactValidationError, TypeError, ValueError) as exc:
+        # A new settlement with an unrepresentable UsageFact must not commit a
+        # finalized reservation without a durable export event.
+        raise BudgetLedgerError("invalid usage export payload") from exc
+
+
+async def _write_usage_export_outbox(
+    session: AsyncSession,
+    claim: BudgetClaim,
+    row: Any,
+    settlement: _Settlement,
+) -> None:
+    """Insert the immutable usage-export event in the finalize transaction."""
+    fields = _claim_time_fields(row)
+    if fields is None:
+        logger.warning(
+            "usage_export_legacy_skipped",
+            extra={"org_id": str(claim.org_id), "reason": "missing_claim_time_fields"},
+        )
+        return
+    event = _outbox_event(claim, fields, settlement)
+    result = await session.execute(
+        text(_INSERT_USAGE_EXPORT_SQL),
+        {
+            "event_id": event.event_id,
+            "org_id": event.org_id,
+            "agent_id": event.agent_id,
+            "request_id": event.request_id,
+            "provider": event.provider,
+            "model": event.model,
+            "input_tokens": event.input_tokens,
+            "output_tokens": event.output_tokens,
+            "total_tokens": event.total_tokens,
+            "estimated_cost_cents": event.estimated_cost_cents,
+            "rate_card_version": event.rate_card_version,
+            "completeness": event.completeness,
+            "occurred_at": event.occurred_at,
+        },
+    )
+    if getattr(result, "rowcount", None) == 0:
+        logger.info(
+            "usage_export_org_inactive_skipped",
+            extra={"org_id": str(claim.org_id), "reason": "organization_inactive"},
+        )
+
+
+def _row_value(row: Any, key: str) -> Any:
+    getter = getattr(row, "get", None)
+    if callable(getter):
+        return getter(key)
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
 
 
 async def _write_released(session: AsyncSession, claim: BudgetClaim) -> None:

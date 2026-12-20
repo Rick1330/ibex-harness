@@ -210,8 +210,13 @@ def _settle_budget(job: BatchJob, claim: BudgetClaim | None, call: ExtractionCal
         completeness = job.budget_ledger.finalize(
             claim, input_tokens=call.input_tokens, output_tokens=call.output_tokens
         )
+    except BudgetLedgerUnavailableError as exc:
+        # Retryable settlement/outbox failure: do not complete the extraction
+        # without a durable settlement attempt; Celery retries the task.
+        raise ExtractionTransportError("budget settlement unavailable") from exc
     except BudgetLedgerError:
-        # The lease keeps bounding capacity; the row stays for the reaper.
+        # Permanent settlement failure: the lease keeps bounding capacity; the
+        # row stays for the reaper.
         logger.warning(
             "extraction_budget_settle_failed",
             extra={

@@ -29,6 +29,7 @@ def test_beat_schedule_registered() -> None:
         "reconcile-usage-actuals",
         "budget-spent-rollup",
         "budget-reservation-sweep",
+        "usage-export-delivery",
         "retention-sweep",
         "lifecycle-erase-memory",
     }

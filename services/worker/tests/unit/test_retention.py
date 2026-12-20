@@ -304,7 +304,7 @@ def test_clickhouse_lists_partitions_from_system_parts() -> None:
     sql = client.post.call_args.kwargs["params"]["query"]
     assert "system.parts" in sql
     assert "database = 'ibex'" in sql
-    assert "table = 'usage_facts'" in sql
+    assert "table IN ('usage_facts', 'usage_fact_events')" in sql
     assert "active" in sql
 
 
@@ -323,14 +323,44 @@ def test_clickhouse_refuses_an_unexpected_partition_id(payload: dict[str, str]) 
 
 
 def test_clickhouse_drops_one_partition_by_id() -> None:
-    client = _clickhouse([])
+    client = MagicMock()
+    client.post.side_effect = [
+        SimpleNamespace(
+            status_code=200,
+            text='{"table":"usage_facts"}\n{"table":"usage_fact_events"}\n',
+        ),
+        SimpleNamespace(status_code=200, text=""),
+        SimpleNamespace(status_code=200, text=""),
+    ]
     source = ClickHouseUsageFactsPartitions("http://localhost:8124/", client=client)
 
     source.drop_month("202509")
 
-    assert client.post.call_args.kwargs["params"]["query"] == (
-        "ALTER TABLE ibex.usage_facts DROP PARTITION ID '202509'"
-    )
+    queries = [call.kwargs["params"]["query"] for call in client.post.call_args_list]
+    assert queries == [
+        (
+            "SELECT DISTINCT table FROM system.parts WHERE database = 'ibex' "
+            "AND table IN ('usage_facts', 'usage_fact_events') AND active "
+            "AND partition_id = '202509' FORMAT JSONEachRow"
+        ),
+        "ALTER TABLE ibex.usage_fact_events DROP PARTITION ID '202509'",
+        "ALTER TABLE ibex.usage_facts DROP PARTITION ID '202509'",
+    ]
+
+
+def test_clickhouse_drops_only_the_table_carrying_the_partition() -> None:
+    client = MagicMock()
+    client.post.side_effect = [
+        SimpleNamespace(status_code=200, text='{"table":"usage_facts"}\n'),
+        SimpleNamespace(status_code=200, text=""),
+    ]
+    source = ClickHouseUsageFactsPartitions("http://localhost:8124/", client=client)
+
+    source.drop_month("202509")
+
+    queries = [call.kwargs["params"]["query"] for call in client.post.call_args_list]
+    assert queries[1] == "ALTER TABLE ibex.usage_facts DROP PARTITION ID '202509'"
+    assert len(queries) == 2
 
 
 def test_clickhouse_refuses_to_drop_an_unvalidated_id() -> None:

@@ -5,7 +5,7 @@ SELECT
   sum(estimated_cost_cents) AS estimated_cost_cents,
   count() AS requests,
   if(countIf(completeness != 'complete') = 0, 'complete', 'partial') AS completeness
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = ?
   AND occurred_at >= ?
   AND occurred_at < ?

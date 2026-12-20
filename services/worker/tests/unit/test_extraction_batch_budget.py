@@ -246,6 +246,24 @@ def test_settle_failure_does_not_lose_extraction() -> None:
     assert ledger.finalize_calls == []
 
 
+def test_transient_settle_failure_is_retryable_then_settles() -> None:
+    ledger = FakeBudgetLedger(
+        claim_result=_claim_token(
+            org_id=uuid4(), agent_id=uuid4(), key="k", request_hash="h" * 64
+        ),
+        finalize_error=BudgetLedgerUnavailableError("database down"),
+    )
+    job = make_job(JobParts(budget_ledger=ledger))
+    with pytest.raises(ExtractionTransportError, match="budget settlement unavailable"):
+        run_batch_extraction(job)
+    assert ledger.finalize_calls == []
+
+    ledger.finalize_error = None
+    result = run_batch_extraction(job)
+    assert result.memories_written == 1
+    assert len(ledger.finalize_calls) == 1
+
+
 def test_release_failure_keeps_original_transport_error() -> None:
     ledger = FakeBudgetLedger(
         claim_result=_claim_token(
