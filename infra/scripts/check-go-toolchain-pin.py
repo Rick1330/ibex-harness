@@ -29,50 +29,60 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from typing import TypeVar
 
+T = TypeVar("T")
 ROOT = Path(__file__).resolve().parents[2]
 GO_MOD = "go.mod"
 CONF = "infra/tool-versions.conf"
 KEY = "GO_VERSION"
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
-COMMENT = r"[ \t]*(?://.*)?"
-DIRECTIVES = {
-    "go": re.compile(rf"go (1\.{NUMBER}(?:\.{NUMBER})?){COMMENT}"),
-    "toolchain": re.compile(rf"toolchain go(1\.{NUMBER}\.{NUMBER}){COMMENT}"),
-}
-ASSIGNMENT = re.compile(r"([A-Z][A-Z0-9_]*)=([0-9A-Za-z._/:@+-]+)")
+GO = "go "
+TOOLCHAIN = "toolchain go"
+VERSION = rf"1\.{NUMBER}(?:\.{NUMBER})?"
+# go.mod: one plain go or toolchain line, or a line whose first word is neither.
+DIRECTIVE = rf"(?P<key>{GO}|{TOOLCHAIN})(?P<value>{VERSION})[ \t]*(?://.*)?"
+OTHER_LINE = r"(?![ \t]*(?:go|toolchain)(?:[ \t]|$)).*"
+GO_MOD_LINE = re.compile(f"{DIRECTIVE}|{OTHER_LINE}")
+# The manifest: one plain KEY=value, a comment or a blank line, and nothing else.
+CONF_LINE = re.compile(
+    r"(?P<key>[A-Z][A-Z0-9_]*)=(?P<value>[0-9A-Za-z._/:@+-]+)"
+    r"|[ \t]*(?:#.*)?"
+)
 
 
 class UnreadablePin(Exception):
     """A version that cannot be read unambiguously; the message names the file."""
 
 
-def _read_lines(root: Path, rel: str) -> list[tuple[str, str]]:
-    """Return ``(location, line)`` pairs, split only where Go and bash split."""
+def _require(value: T | None, problem: str) -> T:
+    """Return ``value``, or raise ``problem`` when it is absent or false."""
+    if not value:
+        raise UnreadablePin(problem)
+    return value
+
+
+def _read_values(root: Path, rel: str, allowed: re.Pattern[str]) -> dict[str, str]:
+    """Return each key's value; every line must be ``allowed`` and no key repeated."""
     try:
         text = (root / rel).read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise UnreadablePin(f"{rel}: cannot read the file: {error}") from error
-    lines = [(f"{rel}:{n}", line) for n, line in enumerate(text.split("\n"), 1)]
-    for where, line in lines:
+    values: dict[str, str] = {}
+    for number, line in enumerate(text.split("\n"), 1):
+        where = f"{rel}:{number}"
         # Go, setup-go and bash disagree on a carriage return or Unicode space.
-        if not line.replace("\t", "").isprintable():
-            raise UnreadablePin(f"{where}: contains a non-printing character")
-    return lines
-
-
-def _directive(lines: list[tuple[str, str]], name: str) -> str | None:
-    found = [(where, line) for where, line in lines if line.split()[:1] == [name]]
-    if not found:
-        return None
-    where, line = found[-1]
-    if len(found) > 1:
-        raise UnreadablePin(f"{where}: more than one {name} line")
-    match = DIRECTIVES[name].fullmatch(line)
-    if match is None:
-        raise UnreadablePin(f"{where}: cannot read one Go release from {line!r}")
-    return match.group(1)
+        printable = line.replace("\t", "").isprintable()
+        _require(printable, f"{where}: contains a non-printing character")
+        match = _require(
+            allowed.fullmatch(line), f"{where}: cannot read one plain value from {line!r}"
+        )
+        key, value = match.group("key", "value")
+        _require(key not in values, f"{where}: repeats an earlier key: {line!r}")
+        if key:
+            values[key] = value
+    return values
 
 
 def _numbers(version: str) -> tuple[int, ...]:
@@ -81,38 +91,23 @@ def _numbers(version: str) -> tuple[int, ...]:
 
 def go_mod_version(root: Path) -> str:
     """Return the version Go and setup-go both select from the root go.mod."""
-    lines = _read_lines(root, GO_MOD)
-    go = _directive(lines, "go")
-    toolchain = _directive(lines, "toolchain")
-    if toolchain is None:
-        if go is None or go.count(".") < 2:
-            raise UnreadablePin(
-                f"{GO_MOD}: needs a toolchain line or a go line with a patch release"
-            )
-        return go
-    if go is not None and _numbers(toolchain) < _numbers(go):
-        raise UnreadablePin(
-            f"{GO_MOD}: toolchain go{toolchain} is older than the go line ({go})"
-        )
-    return toolchain
+    versions = _read_values(root, GO_MOD, GO_MOD_LINE)
+    selected = versions.get(TOOLCHAIN, versions.get(GO, ""))
+    _require(
+        selected.count(".") == 2,
+        f"{GO_MOD}: the toolchain line, or else the go line, must name a patch release",
+    )
+    _require(
+        _numbers(selected) >= _numbers(versions.get(GO, selected)),
+        f"{GO_MOD}: toolchain go{selected} is older than the go line",
+    )
+    return selected
 
 
 def conf_version(root: Path) -> str:
     """Return the GO_VERSION that dev-tool.sh gets by sourcing the manifest."""
-    values: dict[str, str] = {}
-    for where, line in _read_lines(root, CONF):
-        if line.strip() == "" or line.lstrip().startswith("#"):
-            continue
-        match = ASSIGNMENT.fullmatch(line)
-        if match is None:
-            raise UnreadablePin(f"{where}: not one plain KEY=value line: {line!r}")
-        key, value = match.groups()
-        if key in values:
-            raise UnreadablePin(f"{where}: {key} is assigned twice")
-        values[key] = value
-    if KEY not in values:
-        raise UnreadablePin(f"{CONF}: {KEY} is missing")
-    return values[KEY]
+    values = _read_values(root, CONF, CONF_LINE)
+    return _require(values.get(KEY), f"{CONF}: {KEY} is missing")
 
 
 def check_root(root: Path) -> list[str]:
