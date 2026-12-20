@@ -1,6 +1,6 @@
 //go:build tools
 
-// Isolated go-licenses lockfile (transitive gopkg.in/src-d/go-git.v4 has no fix).
+// Isolated go-licenses lockfile for the CI license check.
 package tools
 
-import _ "github.com/google/go-licenses"
+import _ "github.com/google/go-licenses/v2"

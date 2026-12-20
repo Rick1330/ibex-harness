@@ -31,8 +31,6 @@ updates:
   - dependencies
   - go
   - ci-tools
-  ignore:
-  - dependency-name: gopkg.in/src-d/go-git.v4
 - package-ecosystem: docker
   directories:
   - /services/auth
