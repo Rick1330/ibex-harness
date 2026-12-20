@@ -472,6 +472,8 @@ func TestTenancyBootstrapPATGuard(t *testing.T) {
 		{"second PAT refused", bootstrapPATSecondRefused},
 		{"foreign owner refused", bootstrapPATForeignOwnerRefused},
 		{"foreign agent refused", bootstrapPATForeignAgentRefused},
+		{"soft-deleted owner refused", bootstrapPATSoftDeletedOwnerRefused},
+		{"soft-deleted agent refused", bootstrapPATSoftDeletedAgentRefused},
 		{"bootstrapped organization refused", bootstrapPATBootstrappedOrgRefused},
 	})
 }
@@ -530,6 +532,32 @@ func bootstrapPATForeignAgentRefused(e bootstrapEnv) {
 	target, targetIDs := e.bootstrapIdentity("pat-agent-target")
 	ids := identityIDs{user: targetIDs.user, agent: e.f.firstAgentID(e.t.Context(), owner)}
 	call := patCall{orgID: target, ids: ids, prefix: "ibex_pat_foreign_agent", mask: bootstrapMask}
+	e.requirePATRejected(call, "23514", "is not an active agent")
+}
+
+// bootstrapPATSoftDeletedOwnerRefused proves the definer rejects the
+// organization's own owner once it is soft-deleted. Its status stays 'active',
+// so the deleted_at predicate alone decides the refusal.
+func bootstrapPATSoftDeletedOwnerRefused(e bootstrapEnv) {
+	orgID, ids := e.bootstrapIdentity("pat-deleted-owner")
+	if _, err := e.f.db.ExecContext(e.t.Context(),
+		`UPDATE ibex_core.users SET deleted_at = NOW() WHERE id = $1::uuid AND org_id = $2::uuid`, ids.user, orgID); err != nil {
+		e.t.Fatalf("soft-delete owner: %v", err)
+	}
+	call := patCall{orgID: orgID, ids: ids, prefix: "ibex_pat_deleted_owner", mask: bootstrapMask}
+	e.requirePATRejected(call, "23514", "is not an active owner")
+}
+
+// bootstrapPATSoftDeletedAgentRefused proves the definer rejects the
+// organization's own agent once it is soft-deleted. Its status stays 'active',
+// so the deleted_at predicate alone decides the refusal.
+func bootstrapPATSoftDeletedAgentRefused(e bootstrapEnv) {
+	orgID, ids := e.bootstrapIdentity("pat-deleted-agent")
+	if _, err := e.f.db.ExecContext(e.t.Context(),
+		`UPDATE ibex_core.agents SET deleted_at = NOW() WHERE id = $1::uuid AND org_id = $2::uuid`, ids.agent, orgID); err != nil {
+		e.t.Fatalf("soft-delete agent: %v", err)
+	}
+	call := patCall{orgID: orgID, ids: ids, prefix: "ibex_pat_deleted_agent", mask: bootstrapMask}
 	e.requirePATRejected(call, "23514", "is not an active agent")
 }
 

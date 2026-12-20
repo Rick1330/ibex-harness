@@ -76,6 +76,30 @@ func TestBootstrapIntegrationRejectsMissingActiveAgent(t *testing.T) {
 	})
 }
 
+// TestBootstrapIntegrationRejectsSoftDeletedOwner proves a soft-deleted owner is
+// not an active owner. Its status stays 'active', so only the subject lookup's
+// deleted_at filter keeps the memory token from binding to the deleted user.
+func TestBootstrapIntegrationRejectsSoftDeletedOwner(t *testing.T) {
+	assertReconcileRefusal(t, reconcileRefusalSeed{
+		condition: "a soft-deleted owner",
+		update:    `UPDATE ibex_core.users SET deleted_at = NOW() WHERE org_id = $1`,
+		want:      "no active owner",
+		rotate:    true,
+	})
+}
+
+// TestBootstrapIntegrationRejectsSoftDeletedAgent proves a soft-deleted agent is
+// not an active agent. Its status stays 'active', so only the subject lookup's
+// deleted_at filter keeps the memory token from binding to the deleted agent.
+func TestBootstrapIntegrationRejectsSoftDeletedAgent(t *testing.T) {
+	assertReconcileRefusal(t, reconcileRefusalSeed{
+		condition: "a soft-deleted agent",
+		update:    `UPDATE ibex_core.agents SET deleted_at = NOW() WHERE org_id = $1`,
+		want:      "no active agent",
+		rotate:    true,
+	})
+}
+
 // TestBootstrapIntegrationRevokesDuplicateMemoryTokens covers the duplicate
 // cleanup: one managed row stays active, the extra one is revoked.
 func TestBootstrapIntegrationRevokesDuplicateMemoryTokens(t *testing.T) {
