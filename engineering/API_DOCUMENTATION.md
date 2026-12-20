@@ -482,6 +482,12 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `GET` | `/v1/tenant/ping` | `management.tenant.ping.v1` | `tenant.py` |
 | `POST` | `/v1/auth/step-up` | `management.auth.step-up.v1` | `step_up.py` |
 
+**Cursor-paginated management lists.** `GET /v1/organizations/{org_id}/capture-policies` and
+`GET /v1/organizations/{org_id}/legal-holds` return `CursorPage` responses (`data` plus `pagination`). Both accept the
+opaque `cursor` query parameter and `limit` (1–100, default 50). A malformed cursor returns `400 VALIDATION_ERROR`
+(`Invalid cursor`). Capture policies are ordered by `priority ASC, created_at ASC, id ASC`; active legal holds are
+ordered by `created_at DESC, id DESC`.
+
 ### POST /v1/auth/step-up
 
 **Mint a step-up proof**

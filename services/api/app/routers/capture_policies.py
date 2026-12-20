@@ -6,11 +6,12 @@ from dataclasses import dataclass
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import RequireMetadataRead, RequireOrgSettings, assert_path_org
 from app.deps import org_session
+from app.pagination import CursorPage, ListQuery
 from app.schemas.capture_policies import (
     CapturePolicyCreate,
     CapturePolicyPatch,
@@ -51,8 +52,11 @@ def _write_ctx(
 @router.get("/{org_id}/capture-policies")
 async def list_capture_policies(
     ctx: Annotated[_Ctx, Depends(_read_ctx)],
-) -> list[CapturePolicyResponse]:
-    return await capture_service.list_policies(ctx.session, ctx.org_id)
+    query: Annotated[ListQuery, Query()],
+) -> CursorPage[CapturePolicyResponse]:
+    return await capture_service.list_policies(
+        ctx.session, ctx.org_id, cursor=query.cursor, limit=query.limit
+    )
 
 
 @router.get("/{org_id}/capture-policies/resolved")
