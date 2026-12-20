@@ -541,7 +541,7 @@ func bootstrapPATForeignAgentRefused(e bootstrapEnv) {
 func bootstrapPATSoftDeletedOwnerRefused(e bootstrapEnv) {
 	orgID, ids := e.bootstrapIdentity("pat-deleted-owner")
 	if _, err := e.f.db.ExecContext(e.t.Context(),
-		`UPDATE ibex_core.users SET deleted_at = NOW() WHERE id = $1::uuid`, ids.user); err != nil {
+		`UPDATE ibex_core.users SET deleted_at = NOW() WHERE id = $1::uuid AND org_id = $2::uuid`, ids.user, orgID); err != nil {
 		e.t.Fatalf("soft-delete owner: %v", err)
 	}
 	call := patCall{orgID: orgID, ids: ids, prefix: "ibex_pat_deleted_owner", mask: bootstrapMask}
@@ -554,7 +554,7 @@ func bootstrapPATSoftDeletedOwnerRefused(e bootstrapEnv) {
 func bootstrapPATSoftDeletedAgentRefused(e bootstrapEnv) {
 	orgID, ids := e.bootstrapIdentity("pat-deleted-agent")
 	if _, err := e.f.db.ExecContext(e.t.Context(),
-		`UPDATE ibex_core.agents SET deleted_at = NOW() WHERE id = $1::uuid`, ids.agent); err != nil {
+		`UPDATE ibex_core.agents SET deleted_at = NOW() WHERE id = $1::uuid AND org_id = $2::uuid`, ids.agent, orgID); err != nil {
 		e.t.Fatalf("soft-delete agent: %v", err)
 	}
 	call := patCall{orgID: orgID, ids: ids, prefix: "ibex_pat_deleted_agent", mask: bootstrapMask}
