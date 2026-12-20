@@ -50,10 +50,12 @@ async def test_finalize_writes_one_durable_outbox_event_and_replays_idempotently
         assert row["total_tokens"] == 300
         assert row["estimated_cost_cents"] == 7
         assert row["completeness"] == "complete"
-        assert row["original_model"] is None and row["fallback_model"] is None
+        assert row["original_model"] is None
+        assert row["fallback_model"] is None
         assert row["fallback_reason"] == ""
         assert row["request_id"] == str(row["event_id"])
-        assert row["status"] == "pending" and row["attempts"] == 0
+        assert row["status"] == "pending"
+        assert row["attempts"] == 0
 
         assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         assert len(await _outbox_rows(owner_factory, org_id)) == 1
@@ -114,7 +116,8 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
     try:
         ledger = _AsyncBudgetLedger(owner_factory, lease_seconds=_LEASE_SECONDS)
         claim = await _claim(ledger, org_id, agent_id)
-        assert claim is not None and await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
+        assert claim is not None
+        assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         fake = _FakeCHClient([503, 400])
         dsn = "clickhouse://localhost:8123/ibex"
         out = await deliver_pending_usage_events(
@@ -124,7 +127,8 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
         )
         assert out["failed"] == 1
         row = (await _outbox_rows(owner_factory, org_id))[0]
-        assert row["status"] == "failed" and row["attempts"] == 1
+        assert row["status"] == "failed"
+        assert row["attempts"] == 1
         assert row["last_error"] == "clickhouse_status_503"
         await _age_outbox_row(owner_factory, org_id, available=True)
         out = await deliver_pending_usage_events(
@@ -134,7 +138,8 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
         )
         assert out["poisoned"] == 1
         row = (await _outbox_rows(owner_factory, org_id))[0]
-        assert row["status"] == "poison" and row["attempts"] == 2
+        assert row["status"] == "poison"
+        assert row["attempts"] == 2
         assert row["last_error"] == "clickhouse_status_400"
         out = await deliver_pending_usage_events(
             session_factory=worker_factory,
@@ -163,7 +168,8 @@ async def test_org_deletion_removes_pending_and_in_flight_outbox_and_blocks_deli
     try:
         ledger = _AsyncBudgetLedger(owner_factory, lease_seconds=_LEASE_SECONDS)
         claim = await _claim(ledger, org_id, agent_id)
-        assert claim is not None and await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
+        assert claim is not None
+        assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         async with session_unpinned(owner_factory) as session:
             await session.execute(
                 _sql(
@@ -183,7 +189,9 @@ async def test_org_deletion_removes_pending_and_in_flight_outbox_and_blocks_deli
                     {"id": org_id},
                 )
             ).first()
-        assert status is not None and status[0] == "cancelled" and status[1] is not None
+        assert status is not None
+        assert status[0] == "cancelled"
+        assert status[1] is not None
 
         fake = _FakeCHClient([200])
         out = await deliver_pending_usage_events(
@@ -191,7 +199,9 @@ async def test_org_deletion_removes_pending_and_in_flight_outbox_and_blocks_deli
             clickhouse_dsn="clickhouse://localhost:8123/ibex",
             client=fake,  # type: ignore[arg-type]
         )
-        assert out["delivered"] == 0 and out["skipped"] == 0 and fake.calls == []
+        assert out["delivered"] == 0
+        assert out["skipped"] == 0
+        assert fake.calls == []
 
         # A late pending row written after the purge is not claimed for a
         # cancelled org, and begin_delivery's inactive-org branch deletes it
@@ -207,7 +217,8 @@ async def test_org_deletion_removes_pending_and_in_flight_outbox_and_blocks_deli
         assert out == {"delivered": 0, "failed": 0, "poisoned": 0, "skipped": 0, "pruned_poison": 0}
         assert fake.calls == []
         late_rows = await _outbox_rows(owner_factory, org_id)
-        assert len(late_rows) == 1 and late_rows[0]["status"] == "pending"
+        assert len(late_rows) == 1
+        assert late_rows[0]["status"] == "pending"
         async with session_as_usage_export(worker_factory) as session:
             begun = await session.execute(
                 _sql(

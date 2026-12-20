@@ -46,7 +46,7 @@ CREATE TABLE ibex_core.usage_export_outbox (
     rate_card_version TEXT NOT NULL CHECK (char_length(rate_card_version) BETWEEN 1 AND 64),
     completeness TEXT NOT NULL CHECK (completeness IN ('partial', 'complete')),
     occurred_at TIMESTAMPTZ NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_flight', 'failed', 'poison')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_flight', 'failed', 'poison')), -- NOSONAR: PostgreSQL DDL cannot declare a constant; the outbox status vocabulary is restated verbatim in the CHECK constraint, index predicates, and bounded functions
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     locked_until TIMESTAMPTZ,

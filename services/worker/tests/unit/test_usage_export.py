@@ -82,7 +82,8 @@ def test_insert_usage_fact_event_posts_explicit_org_row() -> None:
     assert row["org_id"] == str(event.org_id)
     assert row["event_id"] == str(event.event_id)
     assert row["actual_cost_cents"] is None
-    assert "content" not in row and "prompt" not in row
+    assert "content" not in row
+    assert "prompt" not in row
 
 
 @pytest.mark.parametrize("status", [200, 201, 204])

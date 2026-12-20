@@ -81,7 +81,8 @@ async def test_least_privilege_roles_cannot_read_or_update_outbox(
     try:
         ledger = _AsyncBudgetLedger(owner_factory, lease_seconds=_LEASE_SECONDS)
         claim = await _claim(ledger, org_id, agent_id)
-        assert claim is not None and await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
+        assert claim is not None
+        assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         params = {"org_id": str(org_id), "event_id": str(uuid4()), "agent_id": str(agent_id)}
         # ibex_app may only INSERT (the atomic finalize path).
         for statement, statement_params in (
@@ -182,7 +183,9 @@ async def test_finalize_rolls_back_reservation_when_outbox_insert_fails(
                 )
             ).first()
         assert row is not None
-        assert row[0] == "claimed" and row[1] is None and int(row[2]) == claim.version
+        assert row[0] == "claimed"
+        assert row[1] is None
+        assert int(row[2]) == claim.version
         assert len(await _outbox_rows(owner_factory, org_id)) == 1
         async with session_unpinned(owner_factory) as session:
             await session.execute(
@@ -192,7 +195,8 @@ async def test_finalize_rolls_back_reservation_when_outbox_insert_fails(
         # The rolled-back claim is retryable and emits the event once.
         assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         rows = await _outbox_rows(owner_factory, org_id)
-        assert len(rows) == 1 and rows[0]["event_id"] == event_id
+        assert len(rows) == 1
+        assert rows[0]["event_id"] == event_id
     finally:
         await _cleanup_org(owner_factory, org_id, agent_id)
 
@@ -229,7 +233,9 @@ async def test_finalize_invalid_payload_rolls_back_reservation_and_outbox(
                 )
             ).first()
         assert row is not None
-        assert row[0] == "claimed" and row[1] is None and int(row[2]) == claim.version
+        assert row[0] == "claimed"
+        assert row[1] is None
+        assert int(row[2]) == claim.version
         assert await _outbox_rows(owner_factory, org_id) == []
         async with session_unpinned(owner_factory) as session:
             await session.execute(

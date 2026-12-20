@@ -43,7 +43,8 @@ async def test_delivery_max_attempts_and_validation_poison(
     try:
         ledger = _AsyncBudgetLedger(owner_factory, lease_seconds=_LEASE_SECONDS)
         claim = await _claim(ledger, org_id, agent_id)
-        assert claim is not None and await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
+        assert claim is not None
+        assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         async with session_unpinned(owner_factory) as session:
             await session.execute(
                 _sql(
@@ -61,7 +62,8 @@ async def test_delivery_max_attempts_and_validation_poison(
         )
         assert out["poisoned"] == 1
         row = (await _outbox_rows(owner_factory, org_id))[0]
-        assert row["status"] == "poison" and row["attempts"] == 8
+        assert row["status"] == "poison"
+        assert row["attempts"] == 8
         assert row["last_error"] == "clickhouse_status_503"
     finally:
         await _cleanup_org(owner_factory, org_id, agent_id)
@@ -70,7 +72,8 @@ async def test_delivery_max_attempts_and_validation_poison(
     try:
         ledger2 = _AsyncBudgetLedger(owner_factory, lease_seconds=_LEASE_SECONDS)
         claim2 = await _claim(ledger2, org2, agent2)
-        assert claim2 is not None and await ledger2.finalize(claim2, input_tokens=100, output_tokens=200) == "complete"
+        assert claim2 is not None
+        assert await ledger2.finalize(claim2, input_tokens=100, output_tokens=200) == "complete"
         async with session_unpinned(owner_factory) as session:
             await session.execute(
                 _sql(
@@ -84,9 +87,11 @@ async def test_delivery_max_attempts_and_validation_poison(
             clickhouse_dsn="clickhouse://localhost:8123/ibex",
             client=fake2,  # type: ignore[arg-type]
         )
-        assert out2["poisoned"] == 1 and fake2.calls == []
+        assert out2["poisoned"] == 1
+        assert fake2.calls == []
         row2 = (await _outbox_rows(owner_factory, org2))[0]
-        assert row2["status"] == "poison" and row2["last_error"] == "validation_error"
+        assert row2["status"] == "poison"
+        assert row2["last_error"] == "validation_error"
     finally:
         await _cleanup_org(owner_factory, org2, agent2)
 
@@ -100,7 +105,8 @@ async def test_delivery_stale_lease_and_attempt_fencing(
     try:
         ledger = _AsyncBudgetLedger(owner_factory, lease_seconds=_LEASE_SECONDS)
         claim = await _claim(ledger, org_id, agent_id)
-        assert claim is not None and await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
+        assert claim is not None
+        assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         row = (await _outbox_rows(owner_factory, org_id))[0]
         event_id = row["event_id"]
         async with session_unpinned(owner_factory) as session:
@@ -305,11 +311,14 @@ async def test_begin_delivery_waits_for_org_deletion_lock(
         assert await _lock_waiter_seen(
             owner_factory, "%usage_export_outbox_begin_delivery%"
         ), "delivery must block on the org deletion lock"
-        assert not delivery_task.done() and fake.calls == []
+        assert not delivery_task.done()
+        assert fake.calls == []
         release.set()
         await asyncio.wait_for(purge_task, timeout=5)
         out = await asyncio.wait_for(delivery_task, timeout=5)
-        assert out["delivered"] == 0 and out["skipped"] == 1 and fake.calls == []
+        assert out["delivered"] == 0
+        assert out["skipped"] == 1
+        assert fake.calls == []
         assert await _outbox_rows(owner_factory, org_id) == []
     finally:
         await _cleanup_org(owner_factory, org_id, agent_id)

@@ -48,7 +48,6 @@ from app.db import session_as_app, session_as_app_org
 from app.extraction.session_store import _run_coro
 from app.usage_fact_contract import (
     UsageFactEvent,
-    UsageFactValidationError,
     map_reservation_completeness,
     usage_export_event_id,
 )
@@ -777,7 +776,7 @@ def _outbox_event(
             completeness=map_reservation_completeness(settlement.completeness),
             occurred_at=datetime.now(UTC),
         ).validated()
-    except (UsageFactValidationError, TypeError, ValueError) as exc:
+    except (TypeError, ValueError) as exc:
         # A new settlement with an unrepresentable UsageFact must not commit a
         # finalized reservation without a durable export event.
         raise BudgetLedgerError("invalid usage export payload") from exc

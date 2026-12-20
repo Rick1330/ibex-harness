@@ -190,20 +190,25 @@ def test_usage_facts_effective_preserves_legacy_rows_and_dedupes_worker_events(
     summary_a = _effective_summary(usage_clickhouse_dsn, org_a)
     summary_b = _effective_summary(usage_clickhouse_dsn, org_b)
     # Every legacy row counts (100 + 101 + 99), plus worker 42 and one 33 duplicate.
-    assert int(summary_a["c"]) == 5 and int(summary_a["s"]) == 375
-    assert int(summary_b["c"]) == 1 and int(summary_b["s"]) == 5
+    assert int(summary_a["c"]) == 5
+    assert int(summary_a["s"]) == 375
+    assert int(summary_b["c"]) == 1
+    assert int(summary_b["s"]) == 5
 
     collision = _effective_request_summary(usage_clickhouse_dsn, org_a, ids["collision"])
-    assert int(collision["c"]) == 2 and int(collision["s"]) == 141
+    assert int(collision["c"]) == 2
+    assert int(collision["s"]) == 141
     duplicate = _effective_request_summary(
         usage_clickhouse_dsn, org_a, ids["duplicate_legacy"]
     )
-    assert int(duplicate["c"]) == 2 and int(duplicate["s"]) == 201
+    assert int(duplicate["c"]) == 2
+    assert int(duplicate["s"]) == 201
     assert int(duplicate["a"]) == 141
     worker_dup = _effective_request_summary(
         usage_clickhouse_dsn, org_a, ids["worker_dup_request"]
     )
-    assert int(worker_dup["c"]) == 1 and int(worker_dup["s"]) == 33
+    assert int(worker_dup["c"]) == 1
+    assert int(worker_dup["s"]) == 33
     assert int(worker_dup["a"]) == 9
 
 
@@ -273,8 +278,10 @@ async def test_clickhouse_delivery_reconciles_and_crash_after_insert_dedupes(
             assert await _outbox_rows(owner_factory, org_b) == []
             rows_a = _effective_usage_summary(clickhouse_http_dsn, org_a)
             rows_b = _effective_usage_summary(clickhouse_http_dsn, org_b)
-            assert int(rows_a["c"]) == 1 and int(rows_a["s"]) == 7
-            assert int(rows_b["c"]) == 1 and int(rows_b["s"]) == 10
+            assert int(rows_a["c"]) == 1
+            assert int(rows_a["s"]) == 7
+            assert int(rows_b["c"]) == 1
+            assert int(rows_b["s"]) == 10
             store = SqlAlchemySpendStore(capability_worker_dsn)
             try:
                 await run_budget_spent_rollup(

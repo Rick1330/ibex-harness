@@ -327,7 +327,7 @@ def test_clickhouse_drops_one_partition_by_id() -> None:
     client.post.side_effect = [
         SimpleNamespace(
             status_code=200,
-            text='{"table":"usage_facts"}\n{"table":"usage_fact_events"}\n',
+            text='\n{"table":"usage_facts"}\n\n{"table":"usage_fact_events"}\n',
         ),
         SimpleNamespace(status_code=200, text=""),
         SimpleNamespace(status_code=200, text=""),
@@ -361,6 +361,14 @@ def test_clickhouse_drops_only_the_table_carrying_the_partition() -> None:
     queries = [call.kwargs["params"]["query"] for call in client.post.call_args_list]
     assert queries[1] == "ALTER TABLE ibex.usage_facts DROP PARTITION ID '202509'"
     assert len(queries) == 2
+
+
+def test_clickhouse_refuses_to_drop_a_month_from_an_unexpected_table() -> None:
+    client = _clickhouse([], text='{"table":"llm_traces"}\n')
+    source = ClickHouseUsageFactsPartitions("http://localhost:8124/", client=client)
+    with pytest.raises(ValueError, match="unexpected usage-fact table"):
+        source.drop_month("202509")
+    client.post.assert_called_once()
 
 
 def test_clickhouse_refuses_to_drop_an_unvalidated_id() -> None:

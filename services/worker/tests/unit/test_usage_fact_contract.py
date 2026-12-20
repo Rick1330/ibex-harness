@@ -88,13 +88,19 @@ def test_valid_event_has_no_content_or_actual_cost_in_clickhouse_row() -> None:
     [
         ({"total_tokens": 31}, "total_tokens"),
         ({"input_tokens": -1}, "UInt32|out of range"),
+        ({"input_tokens": True}, "input_tokens must be an integer"),
         ({"estimated_cost_cents": -1}, "non-negative"),
+        ({"estimated_cost_cents": True}, "estimated_cost_cents must be an integer"),
         ({"rate_card_version": ""}, "rate_card_version"),
         ({"provider": " "}, "provider"),
+        ({"model": 42}, "model must be a string"),
         ({"completeness": "estimated"}, "completeness"),
         ({"org_id": UUID(int=0)}, "nil"),
+        ({"event_id": "not-a-uuid"}, "event_id must be a UUID"),
+        ({"occurred_at": "2026-12-20"}, "occurred_at must be a datetime"),
         ({"model": "x" * 257}, "model"),
         ({"request_id": "x" * 129}, "request_id"),
+        ({"original_model": "x" * 257}, "original_model"),
     ],
 )
 def test_validation_rejects_invalid_usage_facts(
@@ -103,6 +109,20 @@ def test_validation_rejects_invalid_usage_facts(
     event = _event(**overrides)
     with pytest.raises(UsageFactValidationError, match=match):
         event.validated()
+
+
+def test_optional_models_and_naive_datetime_are_accepted() -> None:
+    naive = datetime(2026, 12, 20, tzinfo=UTC).replace(tzinfo=None)
+    event = _event(
+        original_model="gpt-4o",
+        fallback_model="gpt-4o-mini",
+        fallback_reason="fallback",
+        occurred_at=naive,
+    ).validated()
+    assert event.original_model == "gpt-4o"
+    assert event.fallback_model == "gpt-4o-mini"
+    assert event.occurred_at == naive
+    assert event.to_clickhouse_row()["occurred_at"] == "2026-12-20 00:00:00.000"
 
 
 def test_outbox_row_decodes_to_valid_event() -> None:

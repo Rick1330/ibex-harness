@@ -19,7 +19,6 @@ from app.db import session_as_usage_export
 from app.extraction.clickhouse_traces import _http_endpoint, shared_clickhouse_client
 from app.usage_fact_contract import (
     UsageFactEvent,
-    UsageFactValidationError,
     usage_fact_from_outbox_row,
 )
 
@@ -240,7 +239,7 @@ async def _attempt_delivery(
 ) -> _AttemptOutcome:
     try:
         event = usage_fact_from_outbox_row(row)
-    except (UsageFactValidationError, KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError):
         return _poison(claim, "validation_error")
     try:
         await asyncio.to_thread(
