@@ -137,6 +137,11 @@ jobs:
       - name: Release image verification guard regression tests
         run: bash infra/scripts/test_verify_release_images.sh
 
+      # SonarCloud S8544: the release-manifest tests and validator must install
+      # their pinned requirements with enforced hashes into a runner-temp venv.
+      - name: Release manifest workflow hash install guard regression tests
+        run: python3 infra/scripts/test_release_manifest_workflow_hash_install.py
+
       # G03: the rule tree and the Alertmanager routing tree are edited independently,
       # so a severity nothing routes to is silent. Stdlib-only; runs from the repo root.
       - name: Alert routing coverage guard
@@ -2048,13 +2053,28 @@ jobs:
       - name: Check the model-pattern golden is packaged
         run: IBEX_CONTAINER_CLI=docker bash infra/scripts/check-api-image-fixture.sh --image ibex-api-fixture-check:ci
 
+      # SonarCloud S8544: install the pinned release-manifest test dependencies
+      # with hash verification into a runner-temp venv.
+      - name: Provision hash-locked release-manifest test runtime
+        run: |
+          set -euo pipefail
+          venv="${RUNNER_TEMP}/ibex-release-manifest-test-venv"
+          uv venv "$venv" --python 3.12
+          uv pip install --python "$venv/bin/python" \
+            --only-binary :all: --require-hashes \
+            -r infra/scripts/release-manifest-test-requirements.txt
+
       - name: Release manifest tests
-        run: uv run --no-project --no-build --with-requirements infra/scripts/release-manifest-test-requirements.txt python3 infra/scripts/test_release_manifest.py
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ibex-release-manifest-test-venv/bin/python" infra/scripts/test_release_manifest.py
 
       # The validator is the last gate before release-manifest.json is uploaded, and
       # the schema's `format: date-time` only bites when a format checker is passed.
       - name: Release manifest validator tests
-        run: uv run --no-project --no-build --with-requirements infra/scripts/release-manifest-test-requirements.txt python3 infra/scripts/test_validate_release_manifest.py
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ibex-release-manifest-test-venv/bin/python" infra/scripts/test_validate_release_manifest.py
 
   api-integration:
     name: api-integration
