@@ -88,6 +88,7 @@ type relayFenceRequest struct {
 func (f *relayFenceFixture) checkFence(t *testing.T, ctx context.Context, req relayFenceRequest) string {
 	t.Helper()
 	var out string
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: relayFenceCall is a literal with $1-$3 placeholders and every flagged value is a bound argument.
 	if err := f.db.QueryRowContext(ctx,
 		relayFenceCall, req.orgID, req.resourceID, req.version,
 	).Scan(&out); err != nil {
