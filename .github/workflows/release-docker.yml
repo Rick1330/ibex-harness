@@ -46,7 +46,6 @@ jobs:
       attestations: write
       security-events: write
       contents: write
-    secrets: inherit
     uses: ./.github/workflows/docker-publish.yml
     with:
       image_tag: ${{ github.ref_name }}
@@ -404,11 +403,15 @@ jobs:
             "${smoke_args[@]}"
       - name: Validate the release manifest against the schema
         run: |
+          set -euo pipefail
           # Fail before a release is created or an asset is uploaded, so a
           # non-conforming manifest never reaches consumers.
-          uv run --no-project --no-build \
-            --with-requirements infra/scripts/release-manifest-test-requirements.txt \
-            python3 infra/scripts/validate-release-manifest.py release-manifest.json
+          venv="${RUNNER_TEMP}/ibex-release-manifest-validator-venv"
+          uv venv "$venv" --python 3.12
+          uv pip install --python "$venv/bin/python" \
+            --only-binary :all: --require-hashes \
+            -r infra/scripts/release-manifest-test-requirements.txt
+          "$venv/bin/python" infra/scripts/validate-release-manifest.py release-manifest.json
       - name: Download the per-image SBOMs from this release run
         # docker-publish runs as a called workflow inside this run, so its
         # image-sboms artifact is addressable here. No artifact means the SBOM
