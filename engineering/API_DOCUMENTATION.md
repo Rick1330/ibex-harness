@@ -2905,8 +2905,10 @@ X-IBEX-Session-ID: 7c9e6679-7425-40de-944b-e07fc1f90ae7
 | Header | When present | Description |
 |--------|--------------|-------------|
 | `X-IBEX-Memories-Injected` | Assemble attempted | Count of memories included in the assembly (`0` on fallback) |
-| `X-IBEX-Context-Tokens` | Assemble attempted | Tokens used by assembled context (`0` on fallback) |
+| `X-IBEX-Context-Tokens` | Assemble attempted | Complete assembled-context token total: directive + recent messages + tool schemas + fixed formatter overhead + packed memory (`0` on fallback) |
 | `X-IBEX-Context-Fallback` | Assemble attempted | `true` if assembly failed open (RPC/timeout/`empty` blob) and Phase 2 directive injection was used; `false` if assembled context was injected |
+
+`X-IBEX-Context-Tokens` and `context_tokens_used` report the complete assembled-context total: directive tokens + recent-message (history) tokens + tool-schema tokens + fixed formatter overhead tokens + packed memory tokens, with each component counted once. The value is `0` on fallback.
 
 These three headers are **omitted** when context assembly was not attempted: `IBEX_CONTEXT_ENABLED=false`, nil context client (empty `IBEX_CONTEXT_GRPC_TARGET`), or request header `X-IBEX-Skip-Memory` truthy.
 
@@ -2917,7 +2919,7 @@ These three headers are **omitted** when context assembly was not attempted: `IB
 | `trace_id` | string | OTEL trace id (same source as `X-Trace-ID`); empty when no active span |
 | `session_id` | string | Durable session UUID when available; otherwise sticky `X-IBEX-Session-ID` external id |
 | `memories_injected` | int | Same count as `X-IBEX-Memories-Injected` |
-| `context_tokens_used` | int | Same count as `X-IBEX-Context-Tokens` |
+| `context_tokens_used` | int | Same complete total as `X-IBEX-Context-Tokens` (directive + recent messages + tool schemas + fixed formatter overhead + packed memory; `0` on fallback) |
 | `context_assembly_ms` | int | Wall ms for the Assemble RPC on this request (`0` when not measured) |
 | `proxy_overhead_ms` | int | Request wall ms since start minus provider `Complete` duration |
 

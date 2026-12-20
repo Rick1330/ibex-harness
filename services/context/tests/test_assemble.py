@@ -10,6 +10,7 @@ import pytest
 from app.assemble import (
     AssembleRequest,
     AssemblyOptions,
+    AssemblyResult,
     ContextAssembler,
 )
 from app.budget import Message
@@ -130,6 +131,18 @@ def _req(**kwargs: object) -> AssembleRequest:
     }
     base.update(kwargs)
     return AssembleRequest(**base)  # type: ignore[arg-type]
+
+
+def _assert_tokens_used_matches_components(result: AssemblyResult) -> None:
+    budget = result.budget
+    expected = (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.tool_schemas_tokens
+        + budget.formatter_overhead_tokens
+        + result.packed.total_tokens
+    )
+    assert result.tokens_used == expected
 
 
 @pytest.mark.asyncio
@@ -349,6 +362,93 @@ async def test_retrieval_wall_uses_deadline_ms() -> None:
 
 
 @pytest.mark.asyncio
+async def test_assemble_tokens_used_includes_overhead_once() -> None:
+    tools = ['{"name":"search","parameters":{"type":"object"}}']
+    result = await _assembler().assemble(_req(tool_schemas=tools))
+    budget = result.budget
+    assert budget.directive_tokens > 0
+    assert budget.messages_tokens > 0
+    assert budget.tool_schemas_tokens > 0
+    assert budget.formatter_overhead_tokens > 0
+    assert result.packed.total_tokens > 0
+    assert budget.usable_budget > 0
+    _assert_tokens_used_matches_components(result)
+    assert budget.context_window == (
+        budget.response_reserve
+        + budget.safety_buffer
+        + budget.directive_tokens
+        + budget.messages_tokens
+        + budget.tool_schemas_tokens
+        + budget.formatter_overhead_tokens
+        + budget.usable_budget
+    )
+    without_overhead = (
+        budget.directive_tokens + budget.messages_tokens + result.packed.total_tokens
+    )
+    overhead = budget.tool_schemas_tokens + budget.formatter_overhead_tokens
+    assert result.tokens_used == without_overhead + overhead
+    assert result.tokens_used != without_overhead
+    assert result.tokens_used != without_overhead + 2 * overhead
+
+
+@pytest.mark.asyncio
+async def test_assemble_tokens_used_without_tools_keeps_formatter_overhead() -> None:
+    result = await _assembler().assemble(_req())
+    budget = result.budget
+    assert budget.tool_schemas_tokens == 0
+    assert budget.formatter_overhead_tokens > 0
+    assert result.packed.total_tokens > 0
+    _assert_tokens_used_matches_components(result)
+    assert result.tokens_used == (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.formatter_overhead_tokens
+        + result.packed.total_tokens
+    )
+
+
+@pytest.mark.asyncio
+async def test_assemble_tokens_used_without_tools_or_memories() -> None:
+    result = await _assembler(memory=_StubMemory(hot=[], cold=[])).assemble(_req())
+    budget = result.budget
+    assert result.packed.memories == ()
+    assert result.packed.total_tokens == 0
+    assert budget.directive_tokens > 0
+    assert budget.messages_tokens > 0
+    assert budget.tool_schemas_tokens == 0
+    assert budget.formatter_overhead_tokens > 0
+    _assert_tokens_used_matches_components(result)
+    assert result.tokens_used == (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.formatter_overhead_tokens
+    )
+
+
+@pytest.mark.asyncio
+async def test_assemble_tokens_used_on_l2_fallback_with_tools() -> None:
+    tools = ['{"name":"search","parameters":{"type":"object"}}']
+    memory = _StubMemory(
+        hot=MemoryHttpError("hot down"),
+        cold=MemoryHttpTimeout("cold timeout"),
+    )
+    result = await _assembler(memory=memory).assemble(_req(tool_schemas=tools))
+    budget = result.budget
+    assert result.degradation_level == "L2"
+    assert result.packed.memories == ()
+    assert result.packed.total_tokens == 0
+    assert budget.tool_schemas_tokens > 0
+    assert budget.formatter_overhead_tokens > 0
+    _assert_tokens_used_matches_components(result)
+    assert result.tokens_used == (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.tool_schemas_tokens
+        + budget.formatter_overhead_tokens
+    )
+
+
+@pytest.mark.asyncio
 async def test_assemble_with_large_tools_keeps_formatted_under_window() -> None:
     """F4-028: near-window tool schemas must not push formatted context over budget."""
     from app.capability_catalog import default_catalog
@@ -378,11 +478,13 @@ async def test_assemble_with_large_tools_keeps_formatted_under_window() -> None:
     catalog = default_catalog()
     policy = catalog.family_policy(catalog.for_model(MODEL).tokenizer_family)
     formatted_tokens, _ = estimate_tokens(result.formatted.assembled_context, policy)
-    ceiling = (
-        result.budget.context_window
-        - result.budget.response_reserve
-        - result.budget.safety_buffer
-    )
-    assert result.budget.tool_schemas_tokens > 0
+    budget = result.budget
+    ceiling = budget.context_window - budget.response_reserve - budget.safety_buffer
+    assert budget.tool_schemas_tokens > 0
+    assert budget.formatter_overhead_tokens > 0
+    assert budget.usable_budget > 0
+    assert result.packed.total_tokens <= budget.usable_budget
+    _assert_tokens_used_matches_components(result)
+    assert result.tokens_used <= ceiling
     assert formatted_tokens <= ceiling
     assert "TOOL_SCHEMA_" in result.formatted.assembled_context
