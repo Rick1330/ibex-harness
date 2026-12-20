@@ -131,7 +131,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 
 | ID | D | C | Evidence | Residual |
 |---|---|---|---|---|
-| P2-01 | open | code | no-op task skeletons | remove or implement |
+| P2-01 | closed | test-src | No-op/probe worker registrations (`extraction_noop`, `embedding_noop`, `mcp_audit_noop`, `result_probe`, `noop_sweep`, `always_fail`) and the `maintenance-noop-sweep` beat entry removed; `services/worker/app/task_names.py` keeps the seven real `ibex.worker.*` tasks, `services/worker/app/celery_app.py` keeps their routes and real beat entries, and the pre-existing real `ibex.privacy.apply_capture_redaction` task remains registered; test-only probes live in `services/worker/tests/integration/task_probes.py` with `shared=False` so they never register on production apps; regression coverage in `services/worker/tests/unit/test_celery_app.py`, `test_beat_config.py`, `test_task_time_limits.py` and `services/worker/tests/integration/test_worker_queues.py`, `test_dead_letter_integration.py`, `test_result_backend.py`, `test_beat_schedule.py` | — |
 | **P2-02** | **conflict** | code | `37:69`; `35:319` | stage 4 in `37:69`, excluded in `35:319`; `37` wins |
 | P2-03/04 | closed | artifact | `35` §3.1 | — |
 | P2-05 | open | code | policies/settings preview | stage 4 |
@@ -144,7 +144,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-13..15 | closed | artifact | truth pass | — |
 | P2-16 | open | test-src | `budget.py:213-215` subtracts once; `assemble.py:373-375` reports narrower total | reporting gap, not double count (§5.6) |
 | P2-17 | open | code | heuristics with buffers | accuracy study |
-| P2-18 | open | code | unpaginated | paginate |
+| P2-18 | closed | test-src | Legacy array responses restored for `GET .../capture-policies` (`list_policies`, `services/api/app/services/capture_policies.py:123-135`) and `GET .../legal-holds` (`list_active_holds`, `services/api/app/services/legal_holds.py:128-142`); additive `/paginated` sibling routes return keyset `CursorPage` via `list_policies_paginated` (`capture_policies.py:138-151`), `list_active_holds_paginated` (`legal_holds.py:145-158`), and routers forward `ListQuery` (`services/api/app/routers/capture_policies.py:52-66`, `services/api/app/routers/legal_holds.py:33-55`); shared cursor decoder/field helpers in `services/api/app/pagination.py:34-66` map deep JSON recursion and invalid cursors to 400 `VALIDATION_ERROR`; router/service coverage in `services/api/tests/unit/test_privacy_routers.py`, `test_privacy_services.py`, and PostgreSQL keyset/tie-boundary coverage in `services/api/tests/integration/test_privacy_pagination_postgres.py`; contract registry, OpenAPI snapshot, route inventory, and API docs updated | — |
 | P2-19 | open | code | ad-hoc SSE envelope | stable envelope |
 | P2-20/21 | closed | code | `35` §4.1 | — |
 | P2-22 | closed | test-src | merged in #1437 (`97422a63`): API-local login `429 RATE_LIMITED` and per-org authenticated management limits; real-Redis suite wired into `api-integration`; #1435 closed | — |
@@ -384,7 +384,7 @@ One executable chunk at a time, in `37`'s stage order. Parent workstreams carry 
 | C7b | Org provisioning and the two preview surfaces (P1-40, P2-05) | provisioning journey; both preview surfaces resolved | C7a |
 | C8 (parent) | Remaining rows with no dedicated child: P2-02 (package pruning), GAP-001's four residuals, GAP-002, GAP-003, GAP-009 | C8a–C8c, C8e and C8f plus one merged change per remaining row (P2-02 included) | — |
 | C8a | Remove no-op task skeletons, generate Console schemas from OpenAPI, unify the error envelopes (P2-01, P1-41, P1-42, P2-19) | one merged change per row | — |
-| C8b | Whole-body cap, pagination, `packages/mcp_runtime` tests (P2-09, P2-18, mcp_runtime) | one merged change per row; package tests green | — |
+| C8b | Whole-body cap, pagination, `packages/mcp_runtime` tests (P2-09, P2-18, mcp_runtime) — package-local tests in `packages/mcp_runtime/tests/test_middleware.py`, `packages/mcp_runtime/tests/test_ratelimit.py`, and `packages/mcp_runtime/tests/test_http_metrics.py`; one-time CI wiring in `infra/scripts/mcp-runtime-test-ci.sh` called from `infra/scripts/mcp-operator-test-ci.sh`; P2-09 remains open | one merged change per row; package tests green | — |
 | C8c | Reported token total then heuristic accuracy; GAP-006 settlement, reconciliation and usage export (P2-16, P2-17, GAP-006) | reported total defined and asserted; usage export exists; budget reconciliation balances a settlement run; crash/replay evidence recorded | — |
 | C8e | GAP-001's four residuals: management API idempotency coverage, a reconciliation worker, retention/legal-hold policy, broader task/memory lifecycle paths | one merged change per residual, each named | — |
 | C8f | S08 guard corrections: the documented limits — order/branch sensitivity, one table-reference shape, cross-file callers, runtime-assembled SQL, the trusted no-caller helper | each limit either closed or recorded as an accepted limit in the guard docstring | — |

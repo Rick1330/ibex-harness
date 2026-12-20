@@ -9,7 +9,7 @@ from app.config import Settings
 from app.task_names import (
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
-    TASK_MAINTENANCE_NOOP_SWEEP,
+    TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_MAINTENANCE_RETENTION_SWEEP,
     TASK_RECONCILE_USAGE_ACTUALS,
 )
@@ -24,14 +24,19 @@ def test_beat_schedule_registered() -> None:
     )
     app = create_celery_app(settings)
     schedule = app.conf.beat_schedule or {}
-    assert "maintenance-noop-sweep" in schedule
+    assert "maintenance-noop-sweep" not in schedule
+    assert set(schedule) == {
+        "reconcile-usage-actuals",
+        "budget-spent-rollup",
+        "budget-reservation-sweep",
+        "retention-sweep",
+        "lifecycle-erase-memory",
+    }
     assert "reconcile-usage-actuals" in schedule
     assert "budget-spent-rollup" in schedule
-    entry = schedule["maintenance-noop-sweep"]
-    assert entry["task"] == TASK_MAINTENANCE_NOOP_SWEEP
-    assert entry["options"]["queue"] == "maintenance"
-    assert entry["schedule"].run_every == timedelta(seconds=120)
     assert schedule["reconcile-usage-actuals"]["task"] == TASK_RECONCILE_USAGE_ACTUALS
+    assert schedule["reconcile-usage-actuals"]["options"]["queue"] == "maintenance"
+    assert schedule["reconcile-usage-actuals"]["schedule"].run_every == timedelta(seconds=120)
     assert schedule["budget-spent-rollup"]["task"] == TASK_BUDGET_SPENT_ROLLUP
     assert schedule["budget-reservation-sweep"]["task"] == TASK_BUDGET_RESERVATION_SWEEP
     assert schedule["budget-reservation-sweep"]["options"]["queue"] == "maintenance"
@@ -40,3 +45,6 @@ def test_beat_schedule_registered() -> None:
     assert schedule["retention-sweep"]["task"] == TASK_MAINTENANCE_RETENTION_SWEEP
     assert schedule["retention-sweep"]["options"]["queue"] == "maintenance"
     assert schedule["retention-sweep"]["schedule"].run_every == timedelta(seconds=120)
+    assert schedule["lifecycle-erase-memory"]["task"] == TASK_LIFECYCLE_ERASE_MEMORY
+    assert schedule["lifecycle-erase-memory"]["options"]["queue"] == "maintenance"
+    assert schedule["lifecycle-erase-memory"]["schedule"].run_every == timedelta(seconds=120)

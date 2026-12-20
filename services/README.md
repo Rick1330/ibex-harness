@@ -22,7 +22,7 @@ The public documentation site lives in [`site/`](../site/). The current capabili
 | [`context/`](context/README.md) | Python context assembly library/gRPC service: budgets, retrieval, ranking, packing, and degradation behavior | **Shipped for trusted-boundary use**; current gRPC caller authentication limitation is explicit |
 | [`embedder/`](embedder/README.md) | Python embedding service with deterministic CPU stub, TEI GPU backend, hosted backend, probes, and cache | **Shipped/experimental by profile**; backend readiness depends on external service configuration |
 | [`mcp-memory/`](mcp-memory/README.md) | Python MCP memory resource server with AuthService boundary, memory tools, metrics, and optional audit sink | **Shipped/partial**; default audit is logging-only unless ClickHouse is configured |
-| [`worker/`](worker/README.md) | Python Celery extraction, organization deletion, billing reconciliation/rollups, dead-letter handling, maintenance, and scheduled tasks | **Mixed:** several task families are shipped; explicit no-op tasks remain |
+| [`worker/`](worker/README.md) | Python Celery extraction, organization deletion, billing reconciliation/rollups, dead-letter handling, maintenance, and scheduled tasks | **Mixed:** implemented task families are registered with no no-op/probe skeleton tasks; `embedding` and `mcp_audit` queues are reserved topology without registered default tasks |
 | [`console/`](console/README.md) | Canonical Nuxt 4 + Nitro operator application and server-only BFF boundary | **Mounted-but-provisional:** 8 of 10 core read surfaces live across D1/D2/D3/D5; production identity and mutations remain gated |
 
 ### Current Console read inventory
