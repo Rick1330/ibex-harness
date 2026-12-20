@@ -144,7 +144,7 @@ Legend: **D** = disposition, **C** = evidence class (§1), **Next** = the bounde
 | P2-13..15 | closed | artifact | truth pass | — |
 | P2-16 | open | test-src | `budget.py:213-215` subtracts once; `assemble.py:373-375` reports narrower total | reporting gap, not double count (§5.6) |
 | P2-17 | open | code | heuristics with buffers | accuracy study |
-| P2-18 | open | code | unpaginated | paginate |
+| P2-18 | closed | test-src | `list_policies` and `list_active_holds` now return `CursorPage` with keyset ordering/cursors (`services/api/app/services/capture_policies.py:27-149`, `services/api/app/services/legal_holds.py:22-154`); routers accept `ListQuery` and forward `cursor`/`limit` (`services/api/app/routers/capture_policies.py:52-59`, `services/api/app/routers/legal_holds.py:33-44`); service/router coverage in `services/api/tests/unit/test_privacy_services.py` and `services/api/tests/unit/test_privacy_routers.py`, PostgreSQL pagination coverage in `services/api/tests/integration/test_privacy_pagination_postgres.py`; OpenAPI snapshot and route inventory regenerated | — |
 | P2-19 | open | code | ad-hoc SSE envelope | stable envelope |
 | P2-20/21 | closed | code | `35` §4.1 | — |
 | P2-22 | closed | test-src | merged in #1437 (`97422a63`): API-local login `429 RATE_LIMITED` and per-org authenticated management limits; real-Redis suite wired into `api-integration`; #1435 closed | — |

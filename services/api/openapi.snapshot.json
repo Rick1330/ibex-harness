@@ -721,6 +721,46 @@
         "title": "CursorPage[BudgetPeriodResponse]",
         "type": "object"
       },
+      "CursorPage_CapturePolicyResponse_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CapturePolicyResponse"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/PaginationMeta"
+          }
+        },
+        "required": [
+          "data",
+          "pagination"
+        ],
+        "title": "CursorPage[CapturePolicyResponse]",
+        "type": "object"
+      },
+      "CursorPage_LegalHoldResponse_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/LegalHoldResponse"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/PaginationMeta"
+          }
+        },
+        "required": [
+          "data",
+          "pagination"
+        ],
+        "title": "CursorPage[LegalHoldResponse]",
+        "type": "object"
+      },
       "CursorPage_ModelPolicyResponse_": {
         "properties": {
           "data": {
@@ -7963,6 +8003,34 @@
             }
           },
           {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
             "in": "header",
             "name": "Authorization",
             "required": false,
@@ -7984,11 +8052,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/CapturePolicyResponse"
-                  },
-                  "title": "Response List Capture Policies V1 Organizations  Org Id  Capture Policies Get",
-                  "type": "array"
+                  "$ref": "#/components/schemas/CursorPage_CapturePolicyResponse_"
                 }
               }
             },
@@ -8381,6 +8445,34 @@
             }
           },
           {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
             "in": "header",
             "name": "Authorization",
             "required": false,
@@ -8402,11 +8494,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/LegalHoldResponse"
-                  },
-                  "title": "Response List Holds V1 Organizations  Org Id  Legal Holds Get",
-                  "type": "array"
+                  "$ref": "#/components/schemas/CursorPage_LegalHoldResponse_"
                 }
               }
             },

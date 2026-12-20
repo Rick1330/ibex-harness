@@ -576,7 +576,7 @@
     ],
     "name": "list_capture_policies",
     "path": "/v1/organizations/{org_id}/capture-policies",
-    "response_model": "list[app.schemas.capture_policies.CapturePolicyResponse]",
+    "response_model": "<class 'app.pagination.CursorPage[CapturePolicyResponse]'>",
     "security": [
       "app.routers.capture_policies._read_ctx"
     ],
@@ -655,7 +655,7 @@
     ],
     "name": "list_holds",
     "path": "/v1/organizations/{org_id}/legal-holds",
-    "response_model": "list[app.schemas.legal_holds.LegalHoldResponse]",
+    "response_model": "<class 'app.pagination.CursorPage[LegalHoldResponse]'>",
     "security": [
       "app.deps.org_session",
       "app.deps.require_token"

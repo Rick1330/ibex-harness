@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import base64
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from apierror_py import (
@@ -16,12 +18,21 @@ from apierror_py import (
 from sqlalchemy.exc import IntegrityError
 
 from app.errors import ApiError
+from app.pagination import CursorPage, decode_cursor, encode_cursor
 from app.schemas.capture_policies import CapturePolicyCreate, CapturePolicyPatch
 from app.schemas.legal_holds import LegalHoldCreate
 from app.services import capture_policies as capture_svc
 from app.services import legal_holds as hold_svc
 
 _TS = datetime(2026, 9, 16, 12, 0, 0, tzinfo=UTC)
+
+
+def _raw_cursor(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _normalized_sql(session: AsyncMock) -> str:
+    return " ".join(str(session.execute.await_args.args[0]).split())
 
 
 def _integrity(constraint: str) -> IntegrityError:
@@ -32,7 +43,7 @@ def _integrity(constraint: str) -> IntegrityError:
     return IntegrityError("stmt", {}, _Orig())
 
 
-def _hold_row(*, org, hold_id=None, cleared=False):
+def _hold_row(*, org, hold_id=None, cleared=False, created_at=_TS):
     return {
         "id": hold_id or uuid4(),
         "org_id": org,
@@ -40,20 +51,30 @@ def _hold_row(*, org, hold_id=None, cleared=False):
         "reason": "investigation",
         "set_by": uuid4(),
         "cleared_by": uuid4() if cleared else None,
-        "created_at": _TS,
-        "cleared_at": _TS if cleared else None,
+        "created_at": created_at,
+        "cleared_at": created_at if cleared else None,
     }
 
 
-def _policy_row(*, org, pid=None, mode="redacted", priority=1):
+@dataclass(frozen=True)
+class _PolicySpec:
+    org: UUID
+    pid: UUID | None = None
+    mode: str = "redacted"
+    priority: int = 1
+    created_at: datetime = _TS
+    updated_at: datetime = _TS
+
+
+def _policy_row(spec: _PolicySpec):
     return {
-        "id": pid or uuid4(),
-        "org_id": org,
+        "id": spec.pid or uuid4(),
+        "org_id": spec.org,
         "agent_id": None,
-        "mode": mode,
-        "priority": priority,
-        "created_at": _TS,
-        "updated_at": _TS,
+        "mode": spec.mode,
+        "priority": spec.priority,
+        "created_at": spec.created_at,
+        "updated_at": spec.updated_at,
     }
 
 
@@ -67,6 +88,185 @@ def _mappings_all(rows):
     return MagicMock(
         mappings=MagicMock(return_value=MagicMock(all=MagicMock(return_value=rows)))
     )
+
+
+def _mock_session(rows) -> AsyncMock:
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=_mappings_all(rows))
+    return session
+
+
+def _two_hold_rows(org: UUID) -> list[dict[str, object]]:
+    latest = _TS + timedelta(minutes=2)
+    return [
+        _hold_row(org=org, created_at=latest),
+        _hold_row(org=org, created_at=latest - timedelta(minutes=1)),
+    ]
+
+
+def _two_policy_rows(org: UUID) -> list[dict[str, object]]:
+    first = _TS
+    second = _TS + timedelta(seconds=1)
+    return [
+        _policy_row(
+            _PolicySpec(org=org, priority=1, created_at=first, updated_at=first)
+        ),
+        _policy_row(
+            _PolicySpec(org=org, priority=2, created_at=second, updated_at=second)
+        ),
+    ]
+
+
+def _hold_cursor_payload(cursor_id: UUID, created_at: datetime) -> dict[str, object]:
+    return {"created_at": created_at.isoformat(), "id": str(cursor_id)}
+
+
+def _policy_cursor_payload(cursor_id: UUID, created_at: datetime) -> dict[str, object]:
+    return {
+        "priority": 7,
+        "created_at": created_at.isoformat(),
+        "id": str(cursor_id),
+    }
+
+
+_LIST_ROWS_CASES = (
+    pytest.param(hold_svc.list_active_holds, _two_hold_rows, id="holds"),
+    pytest.param(capture_svc.list_policies, _two_policy_rows, id="policies"),
+)
+
+
+_HOLD_INVALID_CURSORS = (
+    pytest.param("%%%", id="malformed-base64"),
+    pytest.param(_raw_cursor(b"{not-json"), id="malformed-json"),
+    pytest.param(_raw_cursor(b"[1,2]"), id="non-object-json"),
+    pytest.param(encode_cursor({}), id="missing-fields"),
+    pytest.param(encode_cursor({"created_at": _TS.isoformat()}), id="missing-id"),
+    pytest.param(encode_cursor({"id": str(uuid4())}), id="missing-created-at"),
+    pytest.param(
+        encode_cursor({"created_at": "2026-01-01T00:00:00", "id": str(uuid4())}),
+        id="naive-datetime",
+    ),
+    pytest.param(
+        encode_cursor({"created_at": _TS.isoformat(), "id": "not-a-uuid"}),
+        id="bad-uuid",
+    ),
+    pytest.param(
+        encode_cursor({"created_at": 123, "id": str(uuid4())}),
+        id="wrong-type-created-at",
+    ),
+    pytest.param(
+        encode_cursor({"created_at": _TS.isoformat(), "id": 42}),
+        id="wrong-type-id",
+    ),
+    pytest.param(
+        encode_cursor(
+            {
+                "created_at": "0001-01-01T00:00:00+23:59",
+                "id": str(uuid4()),
+            }
+        ),
+        id="timestamp-offset-overflow",
+    ),
+)
+
+_CAPTURE_INVALID_CURSORS = (
+    pytest.param("%%%", id="malformed-base64"),
+    pytest.param(_raw_cursor(b"{not-json"), id="malformed-json"),
+    pytest.param(_raw_cursor(b"[1,2]"), id="non-object-json"),
+    pytest.param(encode_cursor({}), id="missing-fields"),
+    pytest.param(
+        encode_cursor({"created_at": _TS.isoformat(), "id": str(uuid4())}),
+        id="missing-priority",
+    ),
+    pytest.param(
+        encode_cursor({"priority": 1, "id": str(uuid4())}),
+        id="missing-created-at",
+    ),
+    pytest.param(
+        encode_cursor({"priority": 1, "created_at": _TS.isoformat()}),
+        id="missing-id",
+    ),
+    pytest.param(
+        encode_cursor(
+            {
+                "priority": 1,
+                "created_at": "2026-01-01T00:00:00",
+                "id": str(uuid4()),
+            }
+        ),
+        id="naive-datetime",
+    ),
+    pytest.param(
+        encode_cursor(
+            {"priority": 1, "created_at": _TS.isoformat(), "id": "not-a-uuid"}
+        ),
+        id="bad-uuid",
+    ),
+    pytest.param(
+        encode_cursor(
+            {"priority": "1", "created_at": _TS.isoformat(), "id": str(uuid4())}
+        ),
+        id="wrong-type-priority-string",
+    ),
+    pytest.param(
+        encode_cursor(
+            {"priority": True, "created_at": _TS.isoformat(), "id": str(uuid4())}
+        ),
+        id="wrong-type-priority-bool",
+    ),
+    pytest.param(
+        encode_cursor(
+            {"priority": 1, "created_at": 123, "id": str(uuid4())}
+        ),
+        id="wrong-type-created-at",
+    ),
+    pytest.param(
+        encode_cursor(
+            {"priority": 1, "created_at": _TS.isoformat(), "id": 42}
+        ),
+        id="wrong-type-id",
+    ),
+    pytest.param(
+        encode_cursor(
+            {
+                "priority": 2**31,
+                "created_at": _TS.isoformat(),
+                "id": str(uuid4()),
+            }
+        ),
+        id="priority-above-int32",
+    ),
+    pytest.param(
+        encode_cursor(
+            {
+                "priority": -(2**31) - 1,
+                "created_at": _TS.isoformat(),
+                "id": str(uuid4()),
+            }
+        ),
+        id="priority-below-int32",
+    ),
+    pytest.param(
+        encode_cursor(
+            {
+                "priority": 10**20,
+                "created_at": _TS.isoformat(),
+                "id": str(uuid4()),
+            }
+        ),
+        id="priority-huge",
+    ),
+    pytest.param(
+        encode_cursor(
+            {
+                "priority": 1,
+                "created_at": "0001-01-01T00:00:00+23:59",
+                "id": str(uuid4()),
+            }
+        ),
+        id="timestamp-offset-overflow",
+    ),
+)
 
 
 @pytest.mark.asyncio
@@ -147,9 +347,133 @@ async def test_list_active_holds() -> None:
     org = uuid4()
     row = _hold_row(org=org)
     session.execute = AsyncMock(return_value=_mappings_all([row]))
-    out = await hold_svc.list_active_holds(session, org)
-    assert len(out) == 1
-    assert out[0].id == row["id"]
+    out = await hold_svc.list_active_holds(session, org, cursor=None, limit=25)
+    assert isinstance(out, CursorPage)
+    assert len(out.data) == 1
+    assert out.data[0].id == row["id"]
+    assert out.pagination.has_more is False
+    assert out.pagination.next_cursor is None
+    params = session.execute.await_args.args[1]
+    assert params["org_id"] == str(org)
+    assert params["limit"] == 26
+    assert params["cursor_created_at"] is None
+    assert params["cursor_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_active_holds_prefetches_and_sets_next_cursor() -> None:
+    session = AsyncMock()
+    org = uuid4()
+    rows = [
+        _hold_row(org=org, created_at=_TS + timedelta(minutes=3)),
+        _hold_row(org=org, created_at=_TS + timedelta(minutes=2)),
+        _hold_row(org=org, created_at=_TS + timedelta(minutes=1)),
+    ]
+    session.execute = AsyncMock(return_value=_mappings_all(rows))
+    out = await hold_svc.list_active_holds(session, org, limit=2)
+    assert isinstance(out, CursorPage)
+    assert [hold.id for hold in out.data] == [rows[0]["id"], rows[1]["id"]]
+    assert out.pagination.has_more is True
+    assert out.pagination.next_cursor is not None
+    assert decode_cursor(out.pagination.next_cursor) == {
+        "created_at": rows[1]["created_at"].isoformat(),
+        "id": str(rows[1]["id"]),
+    }
+    params = session.execute.await_args.args[1]
+    assert params["limit"] == 3
+    sql = _normalized_sql(session)
+    assert "WHERE org_id = CAST(:org_id AS uuid)" in sql
+    assert "AND cleared_at IS NULL" in sql
+    assert "CAST(:cursor_created_at AS timestamptz) IS NULL" in sql
+    assert "created_at < CAST(:cursor_created_at AS timestamptz)" in sql
+    assert "id < CAST(:cursor_id AS uuid)" in sql
+    assert "ORDER BY created_at DESC, id DESC" in sql
+    assert "LIMIT :limit" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("service", "rows_factory"), _LIST_ROWS_CASES)
+async def test_list_exact_limit_has_no_next_cursor(service, rows_factory) -> None:
+    org = uuid4()
+    session = _mock_session(rows_factory(org))
+    out = await service(session, org, limit=2)
+    assert len(out.data) == 2
+    assert out.pagination.has_more is False
+    assert out.pagination.next_cursor is None
+    assert session.execute.await_args.args[1]["limit"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("service", "rows_factory"), _LIST_ROWS_CASES)
+async def test_list_next_cursor_round_trips_to_bind_params(
+    service, rows_factory
+) -> None:
+    org = uuid4()
+    rows = rows_factory(org)
+    session = _mock_session(rows)
+    first = await service(session, org, limit=1)
+    assert first.pagination.next_cursor is not None
+    session = _mock_session([])
+    await service(session, org, cursor=first.pagination.next_cursor, limit=5)
+    params = session.execute.await_args.args[1]
+    assert params["cursor_created_at"] == rows[0]["created_at"]
+    assert isinstance(params["cursor_created_at"], datetime)
+    assert params["cursor_id"] == str(rows[0]["id"])
+    assert params.get("cursor_priority") == rows[0].get("priority")
+    assert params["limit"] == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("service", "make_cursor", "expected_priority"),
+    (
+        pytest.param(
+            hold_svc.list_active_holds,
+            _hold_cursor_payload,
+            None,
+            id="holds",
+        ),
+        pytest.param(
+            capture_svc.list_policies,
+            _policy_cursor_payload,
+            7,
+            id="policies",
+        ),
+    ),
+)
+async def test_list_applies_decoded_cursor(
+    service, make_cursor, expected_priority
+) -> None:
+    org = uuid4()
+    created_at = datetime(2026, 1, 1, 12, 0, tzinfo=timezone(timedelta(hours=2)))
+    cursor_id = uuid4()
+    cursor = encode_cursor(make_cursor(cursor_id, created_at))
+    session = _mock_session([])
+    out = await service(session, org, cursor=cursor, limit=5)
+    assert out.data == []
+    assert out.pagination.has_more is False
+    assert out.pagination.next_cursor is None
+    params = session.execute.await_args.args[1]
+    assert params["org_id"] == str(org)
+    assert params["cursor_created_at"] == datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+    assert isinstance(params["cursor_created_at"], datetime)
+    assert params["cursor_created_at"].utcoffset() == timedelta(0)
+    assert params["cursor_id"] == str(cursor_id)
+    assert params["limit"] == 6
+    assert params.get("cursor_priority") == expected_priority
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", _HOLD_INVALID_CURSORS)
+async def test_list_active_holds_rejects_invalid_cursor_before_query(
+    cursor: str,
+) -> None:
+    session = AsyncMock()
+    with pytest.raises(ApiError) as ei:
+        await hold_svc.list_active_holds(session, uuid4(), cursor=cursor)
+    assert ei.value.code == VALIDATION_ERROR
+    assert ei.value.message == "Invalid cursor"
+    assert session.execute.await_count == 0
 
 
 @pytest.mark.asyncio
@@ -233,12 +557,16 @@ async def test_resolve_mode_with_agent() -> None:
 async def test_policy_list_and_create(kind: str, mode: str, priority: int) -> None:
     session = AsyncMock()
     org = uuid4()
-    row = _policy_row(org=org, mode=mode, priority=priority)
+    row = _policy_row(_PolicySpec(org=org, mode=mode, priority=priority))
     if kind == "list":
         session.execute = AsyncMock(return_value=_mappings_all([row]))
-        out = await capture_svc.list_policies(session, org)
-        assert len(out) == 1
-        assert out[0].mode == mode
+        out = await capture_svc.list_policies(session, org, cursor=None, limit=10)
+        assert isinstance(out, CursorPage)
+        assert len(out.data) == 1
+        assert out.data[0].mode == mode
+        assert out.pagination.has_more is False
+        assert out.pagination.next_cursor is None
+        assert session.execute.await_args.args[1]["limit"] == 11
         return
     session.execute = AsyncMock(return_value=_mappings_first(row))
     session.commit = AsyncMock()
@@ -247,6 +575,64 @@ async def test_policy_list_and_create(kind: str, mode: str, priority: int) -> No
     )
     assert created.id == row["id"]
     assert created.mode == mode
+
+
+@pytest.mark.asyncio
+async def test_list_policies_prefetches_and_sets_next_cursor() -> None:
+    session = AsyncMock()
+    org = uuid4()
+    first_id, second_id, third_id = uuid4(), uuid4(), uuid4()
+    t1 = _TS
+    t2 = _TS + timedelta(seconds=1)
+    rows = [
+        _policy_row(
+            _PolicySpec(org=org, pid=first_id, priority=1, created_at=t1, updated_at=t1)
+        ),
+        _policy_row(
+            _PolicySpec(org=org, pid=second_id, priority=1, created_at=t2, updated_at=t2)
+        ),
+        _policy_row(
+            _PolicySpec(org=org, pid=third_id, priority=2, created_at=t1, updated_at=t1)
+        ),
+    ]
+    session.execute = AsyncMock(return_value=_mappings_all(rows))
+    out = await capture_svc.list_policies(session, org, limit=2)
+    assert isinstance(out, CursorPage)
+    assert [policy.id for policy in out.data] == [first_id, second_id]
+    assert out.pagination.has_more is True
+    assert out.pagination.next_cursor is not None
+    assert decode_cursor(out.pagination.next_cursor) == {
+        "priority": 1,
+        "created_at": t2.isoformat(),
+        "id": str(second_id),
+    }
+    params = session.execute.await_args.args[1]
+    assert params["org_id"] == str(org)
+    assert params["limit"] == 3
+    assert params["cursor_priority"] is None
+    assert params["cursor_created_at"] is None
+    assert params["cursor_id"] is None
+    sql = _normalized_sql(session)
+    assert "WHERE org_id = CAST(:org_id AS uuid)" in sql
+    assert "CAST(:cursor_priority AS integer) IS NULL" in sql
+    assert "priority > CAST(:cursor_priority AS integer)" in sql
+    assert "created_at > CAST(:cursor_created_at AS timestamptz)" in sql
+    assert "id > CAST(:cursor_id AS uuid)" in sql
+    assert "ORDER BY priority ASC, created_at ASC, id ASC" in sql
+    assert "LIMIT :limit" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", _CAPTURE_INVALID_CURSORS)
+async def test_list_policies_rejects_invalid_cursor_before_query(
+    cursor: str,
+) -> None:
+    session = AsyncMock()
+    with pytest.raises(ApiError) as ei:
+        await capture_svc.list_policies(session, uuid4(), cursor=cursor)
+    assert ei.value.code == VALIDATION_ERROR
+    assert ei.value.message == "Invalid cursor"
+    assert session.execute.await_count == 0
 
 
 @pytest.mark.asyncio
@@ -291,7 +677,7 @@ async def test_patch_policy_paths(updated_mode: str | None, expect_ok: bool) -> 
     session = AsyncMock()
     org = uuid4()
     pid = uuid4()
-    current = _policy_row(org=org, pid=pid, mode="none", priority=1)
+    current = _policy_row(_PolicySpec(org=org, pid=pid, mode="none", priority=1))
     updated = None if updated_mode is None else {**current, "mode": updated_mode, "priority": 2}
     session.execute = AsyncMock(
         side_effect=[_mappings_first(current), _mappings_first(updated)]
