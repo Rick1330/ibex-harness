@@ -35,11 +35,22 @@ async def list_holds(
     org_id: UUID,
     token: Annotated[ValidateResult, Depends(require_token)],
     session: Annotated[AsyncSession, Depends(org_session)],
+) -> list[LegalHoldResponse]:
+    assert_path_org(token.org_id, org_id)
+    assert_permission(token.permissions, LEGAL_HOLD_MANAGE)
+    return await hold_service.list_active_holds(session, org_id)
+
+
+@router.get("/{org_id}/legal-holds/paginated")
+async def list_holds_paginated(
+    org_id: UUID,
+    token: Annotated[ValidateResult, Depends(require_token)],
+    session: Annotated[AsyncSession, Depends(org_session)],
     query: Annotated[ListQuery, Query()],
 ) -> CursorPage[LegalHoldResponse]:
     assert_path_org(token.org_id, org_id)
     assert_permission(token.permissions, LEGAL_HOLD_MANAGE)
-    return await hold_service.list_active_holds(
+    return await hold_service.list_active_holds_paginated(
         session, org_id, cursor=query.cursor, limit=query.limit
     )
 

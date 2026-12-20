@@ -455,11 +455,13 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `POST` | `/v1/organizations/{org_id}/rate-cards/{card_id}/versions` | `management.rate-cards.versions.v1` | `billing.py` |
 | `POST` | `/v1/organizations/{org_id}/usage/query` | `management.usage.query.v1` | `usage_query.py` |
 | `GET` | `/v1/organizations/{org_id}/capture-policies` | `management.capture-policies.read.v1` | `capture_policies.py` |
+| `GET` | `/v1/organizations/{org_id}/capture-policies/paginated` | `management.capture-policies-paginated.read.v1` | `capture_policies.py` |
 | `POST` | `/v1/organizations/{org_id}/capture-policies` | `management.capture-policies.create.v1` | `capture_policies.py` |
 | `GET` | `/v1/organizations/{org_id}/capture-policies/resolved` | `management.capture-policies.resolved.v1` | `capture_policies.py` |
 | `PATCH` | `/v1/organizations/{org_id}/capture-policies/{policy_id}` | `management.capture-policies.update.v1` | `capture_policies.py` |
 | `DELETE` | `/v1/organizations/{org_id}/capture-policies/{policy_id}` | `management.capture-policies.delete.v1` | `capture_policies.py` |
 | `GET` | `/v1/organizations/{org_id}/legal-holds` | `management.legal-holds.read.v1` | `legal_holds.py` |
+| `GET` | `/v1/organizations/{org_id}/legal-holds/paginated` | `management.legal-holds-paginated.read.v1` | `legal_holds.py` |
 | `POST` | `/v1/organizations/{org_id}/legal-holds` | `management.legal-holds.create.v1` | `legal_holds.py` |
 | `POST` | `/v1/organizations/{org_id}/legal-holds/{hold_id}/clear` | `management.legal-holds.clear.v1` | `legal_holds.py` |
 | `GET` | `/v1/users` | `management.users.read.v1` | `users.py` |
@@ -482,11 +484,17 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `GET` | `/v1/tenant/ping` | `management.tenant.ping.v1` | `tenant.py` |
 | `POST` | `/v1/auth/step-up` | `management.auth.step-up.v1` | `step_up.py` |
 
-**Cursor-paginated management lists.** `GET /v1/organizations/{org_id}/capture-policies` and
-`GET /v1/organizations/{org_id}/legal-holds` return `CursorPage` responses (`data` plus `pagination`). Both accept the
-opaque `cursor` query parameter and `limit` (1–100, default 50). A malformed cursor returns `400 VALIDATION_ERROR`
-(`Invalid cursor`). Capture policies are ordered by `priority ASC, created_at ASC, id ASC`; active legal holds are
-ordered by `created_at DESC, id DESC`.
+**Management list compatibility and pagination.** `GET /v1/organizations/{org_id}/capture-policies` and
+`GET /v1/organizations/{org_id}/legal-holds` remain compatible array responses. Paginated clients should use the
+additive sibling routes `GET /v1/organizations/{org_id}/capture-policies/paginated` and
+`GET /v1/organizations/{org_id}/legal-holds/paginated`, which return `CursorPage` responses (`data` plus `pagination`).
+Both sibling routes accept the opaque `cursor` query parameter and `limit` (1–100, default 50). Invalid query values or
+malformed/out-of-range cursors return `400 VALIDATION_ERROR` (`Invalid cursor` for cursor payloads). Capture policies are
+ordered by `priority ASC, created_at ASC, id ASC`; active legal holds are ordered by `created_at DESC, id DESC`.
+
+Existing clients stay on the legacy array routes. Clients that want pagination call the `/paginated` sibling routes, read
+`data` plus `pagination.has_more` / `pagination.next_cursor`, and follow `next_cursor` until `has_more` is false to
+obtain the complete result set.
 
 ### POST /v1/auth/step-up
 

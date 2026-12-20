@@ -52,9 +52,16 @@ def _write_ctx(
 @router.get("/{org_id}/capture-policies")
 async def list_capture_policies(
     ctx: Annotated[_Ctx, Depends(_read_ctx)],
+) -> list[CapturePolicyResponse]:
+    return await capture_service.list_policies(ctx.session, ctx.org_id)
+
+
+@router.get("/{org_id}/capture-policies/paginated")
+async def list_capture_policies_paginated(
+    ctx: Annotated[_Ctx, Depends(_read_ctx)],
     query: Annotated[ListQuery, Query()],
 ) -> CursorPage[CapturePolicyResponse]:
-    return await capture_service.list_policies(
+    return await capture_service.list_policies_paginated(
         ctx.session, ctx.org_id, cursor=query.cursor, limit=query.limit
     )
 
