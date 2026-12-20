@@ -348,7 +348,6 @@ Required:
 - Tailwind CSS v4
 - shadcn-vue and reka-ui
 - zod (runtime response validation at the BFF)
-- @tanstack/vue-table (table state)
 - @lucide/vue (icons)
 - @unovis/vue only where a designed chart exists; never a fabricated series
 
