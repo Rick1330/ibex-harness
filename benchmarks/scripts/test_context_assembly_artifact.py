@@ -11,9 +11,8 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-from jsonschema import Draft202012Validator
-
 from benchmark_test_support import ROOT, SCRIPTS, load_module
+from jsonschema import Draft202012Validator
 
 load = load_module("assemble_load", ROOT / "benchmarks/context/assemble_load.py")
 VALIDATOR = load_module(
@@ -83,13 +82,60 @@ def _run_validator(monkeypatch) -> tuple[int, str]:
 
 def test_harness_serializes_and_validates_stub_result(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    stats = load._DriveStats((1.0, 2.0, 3.0, 4.0), 5, 4, 1)
+    stats = load._DriveStats(
+        (1.0, 2.0, 3.0, 4.0),
+        5,
+        4,
+        1,
+        tokens_used=(90, 90, 90, 90),
+        component_tokens=(56, 56, 56, 56),
+    )
     _CASES.assertEqual(_run_harness(monkeypatch, stats, {"max_error_rate": 0.2}), 0)
     payload = json.loads(Path(DATA_NAME).read_text(encoding="utf-8"))
     _CASES.assertEqual(payload, EXPECTED)
     jsonschema.validate(payload, json.loads(SCHEMA.read_text(encoding="utf-8")))
     code, stderr = _run_validator(monkeypatch)
     _CASES.assertEqual(code, 0, stderr)
+
+
+def test_harness_prints_complete_tokens_and_keeps_artifact(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    stats = load._DriveStats(
+        (1.0, 2.0, 3.0, 4.0),
+        5,
+        4,
+        1,
+        tokens_used=(90, 95, 90, 92),
+        component_tokens=(56, 56, 56, 56),
+    )
+    _CASES.assertEqual(_run_harness(monkeypatch, stats, {"max_error_rate": 0.2}), 0)
+    captured = capsys.readouterr()
+    _CASES.assertIn("complete_tokens_used min=90 max=95 samples=4", captured.out)
+    payload = json.loads(Path(DATA_NAME).read_text(encoding="utf-8"))
+    _CASES.assertEqual(payload, EXPECTED)
+
+
+def test_harness_rejects_complete_total_not_above_components(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    stats = load._DriveStats(
+        (1.0,),
+        1,
+        1,
+        0,
+        tokens_used=(56,),
+        component_tokens=(56,),
+    )
+    _CASES.assertEqual(_run_harness(monkeypatch, stats, {}), 1)
+    captured = capsys.readouterr()
+    _CASES.assertIn("complete_tokens_used", captured.out)
+    _CASES.assertIn("FAIL", captured.err)
+    _CASES.assertIn("complete tokens_used 56", captured.err)
+
+
+def test_harness_rejects_missing_complete_token_samples(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    stats = load._DriveStats((1.0,), 1, 1, 0)
+    _CASES.assertEqual(_run_harness(monkeypatch, stats, {}), 1)
 
 
 @pytest.mark.parametrize("case", [
@@ -106,7 +152,14 @@ def test_harness_gate_exit_codes(tmp_path, monkeypatch, case):
     profile, latency, attempted, failed, max_error_rate, expected = case
     monkeypatch.chdir(tmp_path)
     succeeded = attempted - failed
-    stats = load._DriveStats((latency,) * succeeded, attempted, succeeded, failed)
+    stats = load._DriveStats(
+        (latency,) * succeeded,
+        attempted,
+        succeeded,
+        failed,
+        tokens_used=(90,) * succeeded,
+        component_tokens=(56,) * succeeded,
+    )
     _CASES.assertEqual(
         _run_harness(
             monkeypatch, stats,
@@ -121,7 +174,14 @@ def test_harness_rps_artifact_schema_invariant(tmp_path, monkeypatch, rps):
     monkeypatch.chdir(tmp_path)
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     minimum = schema["properties"]["rps"]["minimum"]
-    stats = load._DriveStats((1.0,), 1, 1, 0)
+    stats = load._DriveStats(
+        (1.0,),
+        1,
+        1,
+        0,
+        tokens_used=(90,),
+        component_tokens=(56,),
+    )
     code = _run_harness(monkeypatch, stats, {"rps": str(rps)})
     if rps < minimum:
         _CASES.assertNotEqual(code, 0)
