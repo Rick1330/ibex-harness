@@ -47,6 +47,7 @@ def tracked_files(root: Path) -> list[str]:
     git = shutil.which("git")
     if git is None:
         raise SystemExit("git not found; cannot enumerate tracked files")
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit -- fixed argv, resolved executable, no shell
     out = subprocess.run(  # nosec B603
         [git, "ls-files", "-z"],
         cwd=root,

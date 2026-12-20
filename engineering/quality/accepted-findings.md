@@ -35,7 +35,8 @@ below is later fixed or the reason stops holding, delete its row and say so in t
 The Codacy set closes as **42 suppressed at the call site** — 41 Opengrep findings and the Pylint `E1120` disable.
 **Zero** were fixed at the cause and **zero** files were excluded, so the 42 is accounted for without claiming a code
 change that did not happen. Each suppression names one rule at one call site and carries its reason in the comment;
-the reason for choosing that form over a file exclusion is recorded in that section.
+the reason for choosing that form over a file exclusion is recorded in that section. The sections after it
+cover other findings and are not in the count.
 
 ---
 
@@ -148,7 +149,7 @@ remaining rows should be re-checked against the rewritten files; in the second t
 
 ## Codacy `Error` findings (42 findings: 42 suppressed at the call site)
 
-Codacy reports 42 `Error`-severity findings on `main`. Grouped by rule:
+Codacy reported 42 `Error`-severity findings on `main` when this set was triaged. Grouped by rule:
 
 | Rule | Tool | Findings |
 |---|---|---|
@@ -262,19 +263,19 @@ becoming reachable from a production caller.
 - Each suppression is tied to the rule id string in its comment. If Opengrep renames a rule, the
   comment silently stops suppressing and the finding returns. That is the intended failure mode — it
   is visible, not silent — and the fix is to update the id here and at the call sites together.
-- No file is excluded for Opengrep, so a *new* finding in any of these 21 files is still reported.
+- None of these 21 files is excluded for Opengrep, so a *new* finding in any of them is still reported.
   That is the property a file-level exclude would have destroyed.
 - Whether Codacy honours `nosemgrep` in-source is confirmed by the next Codacy analysis on the pull
   request, not by this record. If a finding persists with the correct rule id in place, the fallback is
   to retain that finding with a written justification (as this section did before) rather than re-add a
   file exclusion.
-- Two further `concat-sqli` sinks are unsuppressed under the exact rule:
-  `infra/migrations/postgres/migrate_relay_fence_checker_integration_test.go:61` (the agents insert,
-  same `orgID` taint from `"Org "+slug`) and
-  `packages/idempotency/ledger_postgres_integration_test.go:71` (the agents insert,
-  `"ledger-it-agent-"+suffix`). Codacy does not report either, so no suppression was added — adding one
-  would exceed the reported set — and if Codacy reports them the identical one-line
-  `// nosemgrep: go_sql_rule-concat-sqli` applies with the same reason.
+- Codacy's Opengrep wrapper passes `--taint-intrafile`. Run locally with that flag, Opengrep 2.1.0 also
+  flags `concat-sqli` calls that Codacy does not report on `main` at `eb406b30`. The files it analyses that
+  contain them are `restore_replay_integration_test.go` and `tenancy_provision_integration_test.go`
+  under `infra/migrations/postgres/`, and `packages/idempotency/ledger.go`. They are not suppressed,
+  because that would exceed the reported set. Codacy reported one such call, in
+  `migrate_relay_fence_checker_integration_test.go`, only when it analysed that file again for a pull
+  request that changed it (the sixth finding in the last section).
 
 ### Re-audit trigger
 
@@ -313,3 +314,35 @@ second caller of `SubprocessExecutor.run` that passes a different command.
 All three are **fixed at the cause**: the imports were removed and `infra/tests/b2_probe/test_transports.py` now imports
 `b2_transports` directly. Fixed findings are not recorded as accepted findings, which is why this is a note rather than
 a row in the table above.
+
+---
+
+## Five findings from the analysis of `main` at `2470c335` (3 Opengrep, 1 Trivy, 1 ESLint), and a sixth
+
+The five are selected findings, not everything open at that commit. Four are false positives. Three of them are
+suppressed by a comment on the line above the call:
+
+| Rule | Site | Reason |
+|---|---|---|
+| `go_sql_rule-concat-sqli` | `infra/migrations/postgres/migrate_relay_fence_checker_integration_test.go:62` | The agents insert is a literal with `$1`–`$4`. The tainted value is `orgID`, from `"Org "+slug`, bound as `$1`. |
+| `go_sql_rule-concat-sqli` | `packages/idempotency/ledger_postgres_integration_test.go:69` | The agents insert is a literal with `$1`–`$3`. The tainted value, `"ledger-it-agent-"+suffix`, is bound as `$3`. |
+| `dangerous-subprocess-use-audit` | `infra/scripts/check-license-map.py:51` | Fires because argv starts with a variable. That variable is the `git` path from `shutil.which`; the other arguments are literals, there is no shell, and no file content reaches argv. |
+
+Opengrep 2.1.0, the version Codacy's wrapper pins, reports all three without the comments, none with them, and all three
+again when the comment names another rule. Codacy's own status is confirmed only by its next analysis of `main`.
+
+What would change the answer: a value formatted into one of the Go statements instead of bound, or an argv element other
+than the resolved `git` path that is not a literal.
+
+The fourth, `xss/no-mixed-html` in `site/app/components/BenchmarkGraphModal.vue`, took the type name `HTMLElement` in a
+cast for markup. It is removed by a type-only change rather than a comment, because the site's own ESLint does not load
+that plugin and a disable directive that names the rule would fail the site's lint. The identical finding at
+`site/app/components/DiagramViewer.vue:137` is unchanged and still open.
+
+The fifth was real and is **fixed at the cause**: `.github/tools/go.mod` declared Go 1.26.9, which CVE-2026-111943
+affects, and now declares the root `go.mod` version.
+
+The sixth is another `go_sql_rule-concat-sqli` false positive, at
+`infra/migrations/postgres/migrate_relay_fence_checker_integration_test.go:92`, suppressed the same way. The statement is
+the constant `relayFenceCall` with `$1`–`$3`, and every value is bound. It is not one of the five because Codacy did not
+list it on `main`: it appeared in the analysis of the pull request that suppressed the call at line 62 of that file.
