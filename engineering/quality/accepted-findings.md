@@ -270,11 +270,12 @@ becoming reachable from a production caller.
   to retain that finding with a written justification (as this section did before) rather than re-add a
   file exclusion.
 - Codacy's Opengrep wrapper passes `--taint-intrafile`. Run locally with that flag, Opengrep 2.1.0 also
-  flags `concat-sqli` calls that Codacy does not report. The files Codacy analyses that contain them are
-  `migrate_relay_fence_checker_integration_test.go`, `restore_replay_integration_test.go` and
-  `tenancy_provision_integration_test.go` under `infra/migrations/postgres/`, and
-  `packages/idempotency/ledger.go`; without the flag, the local result for these files at `2470c335`
-  equals Codacy's. They are not suppressed, because that would exceed the reported set.
+  flags `concat-sqli` calls that Codacy does not report on `main` at `eb406b30`. The files it analyses that
+  contain them are `restore_replay_integration_test.go` and `tenancy_provision_integration_test.go`
+  under `infra/migrations/postgres/`, and `packages/idempotency/ledger.go`. They are not suppressed,
+  because that would exceed the reported set. Codacy reported one such call, in
+  `migrate_relay_fence_checker_integration_test.go`, only when it analysed that file again for a pull
+  request that changed it (the sixth finding in the last section).
 
 ### Re-audit trigger
 
@@ -316,9 +317,9 @@ a row in the table above.
 
 ---
 
-## Five findings from the analysis of `main` at `2470c335` (3 Opengrep, 1 Trivy, 1 ESLint)
+## Five findings from the analysis of `main` at `2470c335` (3 Opengrep, 1 Trivy, 1 ESLint), and a sixth
 
-These are five selected findings, not everything open at that commit. Four are false positives. Three of them are
+The five are selected findings, not everything open at that commit. Four are false positives. Three of them are
 suppressed by a comment on the line above the call:
 
 | Rule | Site | Reason |
@@ -330,8 +331,8 @@ suppressed by a comment on the line above the call:
 Opengrep 2.1.0, the version Codacy's wrapper pins, reports all three without the comments, none with them, and all three
 again when the comment names another rule. Codacy's own status is confirmed only by its next analysis of `main`.
 
-What would change the answer: a value formatted into either statement instead of bound, or an argv element other than the
-resolved `git` path that is not a literal.
+What would change the answer: a value formatted into one of the Go statements instead of bound, or an argv element other
+than the resolved `git` path that is not a literal.
 
 The fourth, `xss/no-mixed-html` in `site/app/components/BenchmarkGraphModal.vue`, took the type name `HTMLElement` in a
 cast for markup. It is removed by a type-only change rather than a comment, because the site's own ESLint does not load
@@ -340,3 +341,8 @@ that plugin and a disable directive that names the rule would fail the site's li
 
 The fifth was real and is **fixed at the cause**: `.github/tools/go.mod` declared Go 1.26.9, which CVE-2026-111943
 affects, and now declares the root `go.mod` version.
+
+The sixth is another `go_sql_rule-concat-sqli` false positive, at
+`infra/migrations/postgres/migrate_relay_fence_checker_integration_test.go:92`, suppressed the same way. The statement is
+the constant `relayFenceCall` with `$1`–`$3`, and every value is bound. It is not one of the five because Codacy did not
+list it on `main`: it appeared in the analysis of the pull request that suppressed the call at line 62 of that file.
