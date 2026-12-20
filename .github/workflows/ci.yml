@@ -158,6 +158,15 @@ jobs:
       - name: Dependency pin guard regression tests
         run: python3 infra/scripts/test_check_dependency_pins.py
 
+      # `make check-tools` requires the Go in infra/tool-versions.conf, while CI
+      # installs the Go in go.mod, so without this guard a bump that skips the
+      # manifest would stay green here and break contributor setup. Stdlib-only, offline.
+      - name: Go toolchain pin guard
+        run: python3 infra/scripts/check-go-toolchain-pin.py
+
+      - name: Go toolchain pin guard regression tests
+        run: python3 infra/scripts/test_check_go_toolchain_pin.py
+
       # P0-14 / P1-01: both checkers used to run only from `services/api/tests/unit`,
       # which is gated on `run_python`, and `engineering/**` matches only the `site`
       # filter. So a PR that edited a contract record alone — including
