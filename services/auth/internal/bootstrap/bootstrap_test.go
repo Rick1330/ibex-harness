@@ -463,7 +463,17 @@ func TestWriteRestrictedFileFailsWhenDirectoryCannotBeOpened(t *testing.T) {
 		t.Fatalf("chmod directory: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if err := writeRestrictedFile(filepath.Join(dir, "bootstrap.pat"), "ibex_pat_test_value"); err == nil {
+	path := filepath.Join(dir, "bootstrap.pat")
+	if err := writeRestrictedFile(path, "ibex_pat_test_value"); err == nil {
 		t.Fatal("expected an error when the directory cannot be opened")
+	}
+	// The rename already published the file, so the failure must remove it. The
+	// directory keeps search permission, so stat still sees inside it.
+	_, err := os.Stat(path)
+	if err == nil {
+		t.Fatalf("PAT file %s survived a directory that could not be opened", path)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat PAT file after the failed directory open: %v", err)
 	}
 }
