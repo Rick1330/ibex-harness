@@ -53,7 +53,7 @@ func tokenizerFamilyPolicies() map[string]familyPolicy {
 		},
 		provider.TokenizerFamilyCL100kBase: {
 			EstimateKind:         "chars_div_4",
-			SafetyBufferFraction: 0.02,
+			SafetyBufferFraction: 0.05,
 		},
 		provider.TokenizerFamilyClaude: {
 			EstimateKind:         "runes_div_3_5",
