@@ -65,6 +65,7 @@ func seedPrincipal(t *testing.T, db *sql.DB) (Principal, Principal) {
 		).Scan(&orgID); err != nil {
 			t.Fatalf("insert org: %v", err)
 		}
+		// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every flagged value is a bound argument.
 		if err := tx.QueryRowContext(ctx,
 			`INSERT INTO ibex_core.agents (org_id, name, slug) VALUES ($1, $2, $3) RETURNING id`,
 			orgID, "ledger-it-agent", "ledger-it-agent-"+suffix,

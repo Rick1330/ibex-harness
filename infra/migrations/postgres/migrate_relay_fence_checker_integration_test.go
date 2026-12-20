@@ -58,6 +58,7 @@ func seedRelayFenceOrgWithSession(t *testing.T, ctx context.Context, db *sql.DB,
 			return err
 		}
 		var agentID string
+		// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every flagged value is a bound argument.
 		if err := tx.QueryRowContext(ctx, `
 			INSERT INTO ibex_core.agents (org_id, created_by, name, slug)
 			VALUES ($1::uuid, $2::uuid, $3, $4) RETURNING id::text`,
