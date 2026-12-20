@@ -52,6 +52,44 @@ def _require_matches(pattern: str, text: str, message: str) -> None:
     _require(re.search(pattern, text) is not None, message)
 
 
+def _expected_venv_path(workflow: str, text: str) -> str:
+    matches = re.findall(
+        r'venv="\$\{RUNNER_TEMP\}/([^"]+)"\s+'
+        r'uv venv "\$venv" --python 3\.12',
+        text,
+    )
+    _require(matches, f"{workflow} does not create an ephemeral RUNNER_TEMP venv")
+    _require(
+        len(matches) == 1,
+        f"{workflow} must provision exactly one release-manifest venv",
+    )
+    return matches[0]
+
+
+def _script_wiring_error(text: str, script: str, expected_venv: str) -> str | None:
+    invocation_lines = [
+        line
+        for line in text.splitlines()
+        if script in line and not line.lstrip().startswith("#")
+    ]
+    if not invocation_lines:
+        return f"{script} not invoked"
+    expected_python = "${RUNNER_TEMP}/" + expected_venv + "/bin/python"
+    for line in invocation_lines:
+        match = re.search(
+            r'"(\$\{RUNNER_TEMP\}/[^"]+|\$venv)/bin/python"\s+'
+            + re.escape(script)
+            + r"\b",
+            line,
+        )
+        if match is None:
+            return f"{script} is not invoked with a venv Python"
+        python_path = match.group(1) + "/bin/python"
+        if python_path not in (expected_python, "$venv/bin/python"):
+            return f"{script} uses {python_path}, expected {expected_python}"
+    return None
+
+
 class ReleaseManifestWorkflowHashInstallTests(unittest.TestCase):
     def test_requirements_are_exact_pinned_and_hash_bearing(self) -> None:
         logical = _logical_requirements(
@@ -109,26 +147,46 @@ class ReleaseManifestWorkflowHashInstallTests(unittest.TestCase):
         }
         for workflow, scripts in expected.items():
             text = _normalized(workflow)
+            expected_venv = _expected_venv_path(workflow, text)
             for script in scripts:
                 with self.subTest(workflow=workflow, script=script):
-                    invocation_lines = [
-                        line
-                        for line in text.splitlines()
-                        if script in line and not line.lstrip().startswith("#")
-                    ]
-                    _require(
-                        invocation_lines,
-                        f"{script} not invoked in {workflow}",
-                    )
-                    for line in invocation_lines:
-                        _require_matches(
-                            r'"(?:\$venv|\$\{RUNNER_TEMP\}/[^"]+)/bin/python"\s+'
-                            + re.escape(script)
-                            + r"\b",
-                            line,
-                            f"{script} is not invoked with a venv Python "
-                            f"in {workflow}",
-                        )
+                    error = _script_wiring_error(text, script, expected_venv)
+                    _require(error is None, f"{workflow}: {error}")
+
+    def test_guard_rejects_mismatched_runner_temp_venv_paths(self) -> None:
+        snippet = (
+            'venv="${RUNNER_TEMP}/ibex-release-manifest-test-venv"\n'
+            'uv venv "$venv" --python 3.12\n'
+            'uv pip install --python "$venv/bin/python" '
+            "--only-binary :all: --require-hashes -r "
+            + REQUIREMENTS
+            + '\n"${RUNNER_TEMP}/ibex-release-manifest-test-venv/bin/python" '
+            "infra/scripts/test_release_manifest.py\n"
+        )
+        expected_venv = _expected_venv_path(CI_WORKFLOW, snippet)
+        script = "infra/scripts/test_release_manifest.py"
+        _require(
+            _script_wiring_error(snippet, script, expected_venv) is None,
+            "valid provisioning and script invocation were rejected",
+        )
+        mismatched = snippet.replace(
+            '"${RUNNER_TEMP}/ibex-release-manifest-test-venv/bin/python"',
+            '"${RUNNER_TEMP}/other-release-manifest-test-venv/bin/python"',
+        )
+        error = _script_wiring_error(mismatched, script, expected_venv)
+        _require(error is not None, "mismatched RUNNER_TEMP venv path was accepted")
+        _require(
+            "other-release-manifest-test-venv" in error,
+            f"mismatch error did not name the bad path: {error}",
+        )
+        variable_form = snippet.replace(
+            '"${RUNNER_TEMP}/ibex-release-manifest-test-venv/bin/python"',
+            '"$venv/bin/python"',
+        )
+        _require(
+            _script_wiring_error(variable_form, script, expected_venv) is None,
+            "$venv invocation was rejected",
+        )
 
 
 if __name__ == "__main__":
