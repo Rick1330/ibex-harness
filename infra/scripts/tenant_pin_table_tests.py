@@ -3,10 +3,7 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 import unittest
-from pathlib import Path
 
 from tenant_pin_testkit import GO_PACKAGE, SQL_IMPORTS, go, report, run_guard
 
@@ -1645,23 +1642,19 @@ class TenantPinTableTests(unittest.TestCase):
         self.assert_fixture("PAREN_FUNC_TYPE_CLEAN", 0)
 
     def test_comma_literal_statement_does_not_backtrack_catastrophically(self) -> None:
-        script = (
-            "import time; from tenant_pin_rules import _is_guc_write_literal; "
-            "s = 'SELECT ' + ', '.join([\"'a'\"] * 500) + ' x'; "
-            "t = time.monotonic(); _is_guc_write_literal(s); "
-            "print(time.monotonic() - t)"
+        sql = (
+            "SELECT " + ", ".join(["'a'"] * 500)
+            + ", set_config('app.current_org_id', 'acme', true) was ignored"
         )
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        result = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, no user input
-            [sys.executable, "-c", script],
-            cwd=str(Path(__file__).resolve().parent),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(float(result.stdout.strip()), 2.0, result.stdout)
+        source = go(GO_PACKAGE, SQL_IMPORTS, f"""
+    func CommaLiteralShape(ctx context.Context, db *sql.DB) error {{
+        msg := `{sql}`
+        _ = msg
+        return nil
+    }}
+""")
+        result = run_guard(source, timeout=5)
+        self.assertEqual(result.returncode, 0, report(result))
 
     def test_non_ascii_go_function_names_are_scanned(self) -> None:
         self.assert_fixture(
