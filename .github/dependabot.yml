@@ -33,8 +33,17 @@ updates:
   - ci-tools
 - package-ecosystem: docker
   directories:
+  - /services/api
   - /services/auth
+  - /services/console
+  - /services/context
+  - /services/embedder
+  - /services/mcp-memory
+  - /services/mcp-operator
+  - /services/memory
   - /services/proxy
+  - /services/relay
+  - /services/worker
   schedule:
     interval: daily
   labels:

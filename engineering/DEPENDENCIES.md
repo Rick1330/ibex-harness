@@ -388,13 +388,15 @@ Avoid:
   a Python CVE could reach a release unnoticed. A local run of the same fifteen-lockfile invocation (2026-11-17)
   reported no advisory; the cost is ~12 s against the OSV API.
 - **Dependabot** (`.github/dependabot.yml`): `github-actions` + root `gomod` at `/` (weekly),
-  plus **`pip` for `/services/memory`** (enabled for m3.C.1 / `uv.lock`). Automated dependency
-  PRs are the primary CVE remediation between CI runs.
+  `docker` for every `services/*/Dockerfile` directory (daily), plus **`pip` for
+  `/services/memory`** (enabled for m3.C.1 / `uv.lock`). Automated dependency PRs are the
+  primary CVE remediation between CI runs.
 
 **Dependabot coverage** (add blocks in `.github/dependabot.yml` as lockfiles land):
 
 | Ecosystem | Directory | Status |
 |-----------|-----------|--------|
+| `docker` | `/services/api`, `/services/auth`, `/services/console`, `/services/context`, `/services/embedder`, `/services/mcp-memory`, `/services/mcp-operator`, `/services/memory`, `/services/proxy`, `/services/relay`, `/services/worker` | **Enabled** (all 11 service Dockerfiles) |
 | `pip` | `/services/memory` | **Enabled** (`pyproject.toml` + `uv.lock`) |
 | `pnpm` | `/` | **Enabled** via root `pnpm-lock.yaml`; canonical workspace package is `@ibex/console` |
 
