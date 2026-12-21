@@ -53,6 +53,7 @@ from tenant_pin_testkit import (
     scratch_env,
 )
 from tenant_pin_regressions import PinRuleRegressionTests  # noqa: F401
+from tenant_pin_table_tests import TenantPinTableTests  # noqa: F401
 
 IMPORT_PATH = "github.com/Rick1330/ibex-harness/packages/privacyaudit"
 IMPORT_FORMS = (f'"{IMPORT_PATH}"', f"`{IMPORT_PATH}`")
@@ -253,6 +254,30 @@ FIXTURES: dict[str, str] = {
     func readToken(ctx context.Context, db *sql.DB) error {
         _, err := db.QueryContext(ctx,
             `SELECT * FROM ibex_core.auth_find_token_by_prefix($1)`, "ibex_pat")
+        return err
+    }
+
+    func joinToken(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `SELECT * FROM local JOIN ibex_core.auth_find_token_by_prefix($1) ON true`, "ibex_pat")
+        return err
+    }
+
+    func commaToken(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `SELECT * FROM local, ibex_core.auth_find_token_by_prefix($1)`, "ibex_pat")
+        return err
+    }
+
+    func deleteUsingToken(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `DELETE FROM local USING ibex_core.auth_find_token_by_prefix($1)`)
+        return err
+    }
+
+    func mergeUsingToken(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `MERGE INTO local USING ibex_core.auth_find_token_by_prefix($1) s ON true WHEN MATCHED THEN DO NOTHING`)
         return err
     }
 """),

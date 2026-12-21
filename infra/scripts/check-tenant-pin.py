@@ -21,16 +21,28 @@ per function:
   kept so an unpinned ``set_config`` is still a hard failure). GUC-write
   detection does not require a full pin statement: an aliased call
   (``... AS org_id``) still writes the GUC, so it is still reported.
-* Does it reference a tenant table -- ``ibex_core.<ident>`` after ``FROM``,
-  ``JOIN``, ``UPDATE``, ``INSERT INTO`` or ``DELETE FROM`` -- without a pin?
+* Does it reference a tenant table -- ``ibex_core.<ident>`` or
+  ``ibex_billing.<ident>``, bare or quoted, after ``FROM`` (including
+  ``FROM ONLY``), ``JOIN``, ``UPDATE`` (including ``UPDATE ONLY``),
+  ``INSERT INTO``, ``DELETE FROM`` (including ``ONLY``) or ``TRUNCATE [TABLE]
+  [ONLY]`` (including comma-separated and parenthesized ``ONLY (name)``
+  targets) -- without a pin?
 
 After ``FROM`` or ``JOIN``, a reference immediately followed by ``(`` is a
 SECURITY DEFINER call, not a table read, and is out of scope here; the definer
 owns the access decision. After ``INSERT INTO``, ``UPDATE`` or ``DELETE FROM`` a
-following ``(`` is a column list, so the table is still a tenant write.
+following ``(`` is a column list, so the table is still a tenant write. SQL
+comments are ignored while scanning. Quoted schema identifiers preserve case:
+``"ibex_core"`` is the tenant schema, while ``"IBEX_CORE"`` is a distinct schema
+and is not treated as tenant; unquoted ``IBEX_CORE`` folds to ``ibex_core``.
+Quoted identifiers are normalised and the diagnostic prints the canonical
+``schema.table`` name. Other table-bearing commands covered include ``MERGE
+INTO`` targets and ``USING`` source relations, ``COPY`` targets, ``LOCK TABLE``
+target lists, and standalone ``TABLE`` commands.
 
-Package-level ``var X = func(...) {...}`` literals are scanned as units of their
-own. A package-level string const/var is resolved only when a function passes it
+Package-level func literals, including closures nested in composite-literal
+initializers, are scanned as units of their own. A package-level string
+const/var is resolved only when a function passes it
 directly as the SQL argument of an ``Exec*``/``Query*`` call in the same file.
 Anything else -- a const built by a call, declared in another file, or assembled
 at runtime -- is not resolved, and its SQL is not seen.
@@ -78,21 +90,69 @@ evidence in the callee:
 Known limits (the guard does not catch these)
 ---------------------------------------------
 The check is same-file and syntactic, so a passing tree is not proof of
-correctness. The known gaps are asserted in ``test_check_tenant_pin.py`` so they
-stay visible:
+correctness. The path/order gaps are asserted in ``test_check_tenant_pin.py`` so
+they stay visible; the rest are recorded here:
 
 * Not path- or order-sensitive. A pin that runs *after* the read, or a pin on
   only one branch of a conditional, passes: any pin text in the function body
   satisfies the rule.
-* Matches one table-reference shape. ``FROM ONLY ibex_core.t``, quoted schema
-  identifiers (``"ibex_core"."t"``), unqualified table names, ``TRUNCATE`` and
-  ``ibex_billing.*`` are not matched and are out of scope.
+* A pin performed by a helper the guard does not recognise is not credited, so
+  the function is still treated as unpinned.
+* Unqualified table names are not matched because resolving them needs the SQL
+  search_path. Qualified ``ibex_core.*`` and ``ibex_billing.*`` references are
+  matched bare or quoted (with quoted schema case preserved), including optional
+  catalog prefixes, comma-separated ``FROM`` lists, nested SELECTs, ``FROM
+  ONLY``, ``UPDATE ONLY``, ``DELETE FROM ONLY``, parenthesized ``ONLY (name)``
+  and ``TRUNCATE [TABLE] [ONLY]`` with comma-separated targets.
 * Cross-file callers are invisible. A helper called only from another file is
   treated as having no in-file caller.
-* A SQL string assembled at runtime, built by a call, or declared in another
-  file is not resolved, so its tenant read is not seen.
+* A SQL string assembled by concatenation, built by a call, or declared in
+  another file is not resolved, so its tenant read is not seen.
+* Shadowing is syntactic and block-blind: a local binding in an inner block is
+  treated as shadowing the package const for the rest of the function, a named
+  result parameter is not treated as shadowing, and a package const declared in
+  a multi-name spec is not resolved. Simple comma-separated local bindings
+  (including one-line grouped specs) are covered.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
+* The caller graph is syntactic: function values capturing methods
+  (``f := s.getAgents``) and parenthesized calls are not edges, so an
+  unexported helper reached only that way has no recorded caller and stays
+  exempt.
+* The struct-tx exemption checks for any ``.tx`` token in the body, not that it
+  is the receiver's own field; a method using another struct's ``tx`` is still
+  shape-exempt.
+* GUC-write detection recognises ``SELECT``/``WITH ... AS (``/``VALUES (``
+  statements (including quoted CTE names and ``[NOT] MATERIALIZED``), a bare
+  ``set_config(`` (optionally ``pg_catalog.``), and ``SET LOCAL
+  app.current_org_id = ...`` with set_config expression tails. A write nested in
+  another statement shape (``UPDATE``, ``INSERT``, ``EXPLAIN``, parenthesized),
+  after a leading statement separator, or spelled with quoted function
+  identifiers or an E-string GUC name is not seen. ``PROSE_LITERAL`` rejects any
+  literal containing a Go format verb or ``{}`` even inside a SQL value.
+* A log or error literal that is exactly a SQL-looking ``set_config`` statement
+  is indistinguishable from executed SQL and can be reported as a GUC write;
+  likewise a log literal that is exactly a valid pin statement can satisfy a pin.
+  An inline combined role+GUC literal with a bind placeholder is rejected as
+  prose even when passed directly to ``ExecContext``; a resolved package const
+  with the same text is trusted only because it is known to be a SQL argument.
+* The SQL tokenizer is bounded: it does not model nested PostgreSQL block
+  comments or dollar-quoted strings, and it does not handle non-standard string
+  escape forms such as ``U&'...'`` or ``standard_conforming_strings=off``. An
+  apostrophe inside a dollar-quoted string can desynchronise quote matching and
+  hide a later statement in the same literal. Ordinary SQL strings/comments are
+  opaque.
+* The ``TABLE`` shorthand is recognised at statement start, after ``;``,
+  ``(``, ``)``, or set/CTE operators, not every query-introducing context
+  (``CREATE ... AS TABLE``, ``INSERT INTO t TABLE ...``, ``EXPLAIN ... TABLE``,
+  ``PREPARE/DECLARE ... TABLE``).
+* Table-reference detection scans every string literal in the function, not
+  only SQL-argument literals; any string literal containing a SQL command
+  keyword (including ``TABLE``, ``LOCK``, ``COPY``, or ``USING``) and a tenant
+  table reference (including prose or log text) can be reported as a read.
+* Python keeps the legacy file-scope substring rule for GUC writes: a comment
+  or prose naming the role pin can exempt a writer, and per-function scanning
+  does not apply.
 
 The allowlist is the only place a cross-tenant access is asserted by hand. It is
 keyed by ``(file, function)``: an entry exempts only the named function, and the
@@ -102,6 +162,8 @@ function reaches and either a SECURITY DEFINER function or an owner-DSN CLI path
 The Go parser, the file selection, the allowlist, and the CLI are here; the
 detection rules -- const resolution, the pin/GUC predicates, the exemption
 predicates, and the caller-graph helpers -- live in ``tenant_pin_rules.py``.
+Literal decoding lives in ``tenant_pin_literals.py``, and SQL table-reference
+tokenizing/parsing lives in ``tenant_pin_sql.py``.
 
 Exit 1 on a violation, 0 otherwise. Stdlib only.
 """
@@ -121,15 +183,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ``lex``, ``_match_pair`` and ``_declarations`` here, and the move did not
 # change that entry point. ``_blank`` is re-exported only.
 from tenant_pin_lexer import _blank, _match_pair, _nesting_delta, lex  # noqa: F401,E402
+from tenant_pin_consts import _package_consts  # noqa: E402
 from tenant_pin_rules import (  # noqa: E402
     GUC_WRITE,
     ROLE_PIN,
     Unit,
     _caller_graph,
     _decl_names,
+    _guc_const_literals,
     _is_allowlisted,
     _own_masked,
-    _package_consts,
     _pinned_units,
     _shape_exempt,
     _tx_conduit,
@@ -140,12 +203,12 @@ from tenant_pin_rules import (  # noqa: E402
 )
 
 
-IDENT = re.compile(r"[A-Za-z_]\w*")
-TYPE_STRUCT = re.compile(r"\btype\s+([A-Za-z_]\w*)\s+struct\s*\{")
-TYPE_WORD = re.compile(r"(?<![A-Za-z0-9_])(?:interface|struct)\s*$")
+IDENT = re.compile(r"[^\W\d]\w*")
+TYPE_STRUCT = re.compile(r"\btype\s+([^\W\d]\w*)\s+struct\s*\{")
+TYPE_WORD = re.compile(r"(?<!\w)(?:interface|struct)\s*$")
 # One struct field that holds a transaction: a named field (``tx *sql.Tx``) or
 # an embedded ``*sql.Tx``, whose promoted name is ``Tx``.
-TX_FIELD = re.compile(r"^(?:(?P<name>[A-Za-z_]\w*)\s+)?\*sql\.Tx\b")
+TX_FIELD = re.compile(r"^(?:(?P<name>[^\W\d]\w*)\s+)?\*sql\.Tx\b")
 
 
 class AllowlistEntry(NamedTuple):
@@ -163,9 +226,10 @@ class AllowlistEntry(NamedTuple):
 # exempts exactly one named function: the rest of the file is still scanned, so a
 # new unpinned read in a sibling function is caught. Every entry is a
 # ``(file, function)`` pair, never a bare file and never a ``with*Tx`` helper.
+_PRIVACY_AUDIT_LEDGER = "packages/privacyaudit/ledger.go"
 ALLOWED: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
-        file="packages/privacyaudit/ledger.go",
+        file=_PRIVACY_AUDIT_LEDGER,
         function="SetCurrentOrgID",
         reason=(
             "Owner-DSN CLI (infra/scripts/cmd/privacy-audit-verify) sets "
@@ -176,7 +240,7 @@ ALLOWED: tuple[AllowlistEntry, ...] = (
         date="2026-12-06",
     ),
     AllowlistEntry(
-        file="packages/privacyaudit/ledger.go",
+        file=_PRIVACY_AUDIT_LEDGER,
         function="listDistinctOrgs",
         reason=(
             "Reached only from tests today: ResolveOrgs returns before it when a "
@@ -188,7 +252,7 @@ ALLOWED: tuple[AllowlistEntry, ...] = (
         date="2026-12-06",
     ),
     AllowlistEntry(
-        file="packages/privacyaudit/ledger.go",
+        file=_PRIVACY_AUDIT_LEDGER,
         function="LoadEntries",
         reason=(
             "Owner-DSN CLI reads ibex_core.privacy_audit_ledger under the owner "
@@ -307,8 +371,13 @@ def _tx_wrapper_types(masked: str) -> dict[str, set[str]]:
 
 def _tx_field_names(struct_body: str) -> set[str]:
     """Names of the ``*sql.Tx`` fields declared inside one struct body."""
+    body = struct_body.strip()
+    if body.startswith("{"):
+        body = body[1:]
+    if body.endswith("}"):
+        body = body[:-1]
     names: set[str] = set()
-    for line in struct_body.splitlines():
+    for line in re.split(r"[\n;]", body):
         match = TX_FIELD.match(line.strip())
         if match is not None:
             names.add(match.group("name") or "Tx")
@@ -337,6 +406,8 @@ def _find_brace(masked: str, index: int, limit: int) -> int:
         char = masked[cursor]
         parens += _nesting_delta(char, "(", ")")
         brackets += _nesting_delta(char, "[", "]")
+        if parens < 0 or brackets < 0:
+            return -1
         if char == "{" and _at_top_level(parens, brackets):
             return _brace_or_nested(masked, cursor, limit)
     return -1
@@ -355,18 +426,44 @@ def _at_top_level(parens: int, brackets: int) -> bool:
     return parens == 0 and brackets == 0
 
 
-def _callee_before(masked: str, position: int) -> str | None:
-    """Name of the call whose argument list contains ``position``, if any."""
-    index = position - 1
+def _space_before(masked: str, index: int) -> int:
     while index >= 0 and masked[index].isspace():
         index -= 1
+    return index
+
+
+def _selector_callee(
+    masked: str, name: str
+) -> tuple[str, bool] | None:
+    declaration = re.search(
+        rf"\bfunc\s*\([^)]*\)\s*{re.escape(name)}\s*\(", masked
+    )
+    if declaration is None:
+        return None
+    return name, True
+
+
+def _callee_before(
+    masked: str, position: int
+) -> tuple[str, bool] | None:
+    """Name and selector flag of the call containing ``position``."""
+    index = _space_before(masked, position - 1)
     if index < 0 or masked[index] not in "(,":
         return None
     opening = _open_paren_of(masked, index)
     if opening == -1:
         return None
-    match = re.search(r"([A-Za-z_]\w*)\s*$", masked[max(0, opening - 120):opening])
-    return match.group(1) if match else None
+    start = max(0, opening - 120)
+    match = re.search(
+        r"(?<!\w)([^\W\d]\w*)\s*$", masked[start:opening]
+    )
+    if match is None:
+        return None
+    name = match.group(1)
+    before = masked[start:start + match.start(1)].rstrip()
+    if not before.endswith("."):
+        return name, False
+    return _selector_callee(masked, name)
 
 
 def _open_paren_of(masked: str, index: int) -> int:
@@ -412,20 +509,31 @@ def _next_literal(masked: str, index: int, limit: int) -> Unit | None:
     body = _find_body(masked, params_end + 1, limit)
     if body is None:
         return None
+    callee_info = _callee_before(masked, index)
+    callee = callee_info[0] if callee_info is not None else None
     return Unit(
         name=None,
         kind="literal",
         params=masked[cursor:params_end + 1],
         body=body,
-        callee=_callee_before(masked, index),
+        callee=callee,
+        callee_selector=bool(callee_info and callee_info[1]),
     )
 
 
 # Characters that put a func keyword in expression position. A func keyword
 # preceded by an identifier is a function *type* (``var hook func()``), whose
 # following block is unrelated code, not its body.
-LITERAL_PREFIXES = frozenset("=(,:{;")
-LITERAL_KEYWORDS = frozenset({"return", "go", "defer", "case"})
+LITERAL_PREFIXES = frozenset("=(,:{;([")
+LITERAL_KEYWORDS = frozenset(
+    {
+        "return", "go", "defer", "case", "if", "for", "switch", "select",
+        "else", "range",
+    }
+)
+LITERAL_OPERATOR_SUFFIXES = frozenset(
+    ("&&", "||", "==", "!=", "<=", ">=", "!", "<", ">", "+", "-", "/", "%", "*", "&", "^")
+)
 
 
 def _is_literal_context(masked: str, index: int) -> bool:
@@ -433,34 +541,39 @@ def _is_literal_context(masked: str, index: int) -> bool:
     before = masked[:index].rstrip()
     if not before:
         return True
+    if before.endswith("<-"):
+        prefix = before[:-2].rstrip()
+        word = re.search(r"([^\W\d]\w*)$", prefix)
+        return not (word is not None and word.group(1) == "chan")
     if before[-1] in LITERAL_PREFIXES:
         return True
-    word = re.search(r"([A-Za-z_]\w*)$", before)
+    if any(before.endswith(suffix) for suffix in LITERAL_OPERATOR_SUFFIXES):
+        return True
+    word = re.search(r"([^\W\d]\w*)$", before)
     if word is None:
         return False
     return word.group(1) in LITERAL_KEYWORDS
 
 
-def _package_literals(masked: str) -> list[Unit]:
-    """Top-level ``var X = func(...) {...}`` literals, each its own unit."""
+def _package_literals(masked: str, declarations: list[Unit]) -> list[Unit]:
+    """Package-level func literals, including nested composite-literal ones."""
+    chars = list(masked)
+    for declaration in declarations:
+        _blank(chars, declaration.body[0], declaration.body[1] + 1)
+    text = "".join(chars)
     units: list[Unit] = []
-    depth = 0
-    for index, char in enumerate(masked):
-        units.extend(_package_literal_at(masked, index, depth))
-        depth += _nesting_delta(char, "{", "}")
+    skip_until = 0
+    for match in re.finditer(r"(?<!\w)func(?!\w)", text):
+        index = match.start()
+        unit = (
+            _next_literal(text, index, len(text))
+            if index >= skip_until
+            else None
+        )
+        if unit is not None:
+            units.append(unit)
+            skip_until = unit.body[1] + 1
     return units
-
-
-def _package_literal_at(masked: str, index: int, depth: int) -> list[Unit]:
-    """The unit for a package-level ``func`` keyword at ``index``, if any."""
-    if depth != 0:
-        return []
-    if not _is_keyword(masked, index, "func"):
-        return []
-    unit = _next_literal(masked, index, len(masked))
-    if unit is None:
-        return []
-    return [unit]
 
 
 def _attach_children(unit: Unit, masked: str) -> None:
@@ -537,7 +650,8 @@ class _Scan:
             source = handle.read()
         masked, nocomment = lex(source)
         consts = _package_consts(masked, nocomment)
-        roots = _declarations(masked) + _package_literals(masked)
+        declarations = _declarations(masked)
+        roots = declarations + _package_literals(masked, declarations)
         for root in roots:
             _attach_children(root, masked)
         units = _flatten(roots)
@@ -566,7 +680,8 @@ class _Scan:
     def _describe(self, unit: Unit) -> list[str]:
         """The violation messages for one unit, in the guard's report format."""
         pin_text = _unit_pin_text(self.nocomment, self.masked, unit, self.consts)
-        guc_text = _unit_guc_text(pin_text, self.nocomment, unit)
+        const_guc = _guc_const_literals(self.masked, unit, self.consts)
+        guc_text = _unit_guc_text(pin_text, self.nocomment, unit, const_guc)
         read_text = _unit_read_text(self.nocomment, self.masked, unit, self.consts)
         prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
         problems = _unit_problems(pin_text, guc_text, read_text, self.exempt(unit))
@@ -577,11 +692,39 @@ class _Scan:
         if _is_allowlisted(unit, self.allowed):
             return True
         body = _own_masked(self.masked, unit)
-        if not _shape_exempt(unit, self.tx_wrappers, body):
+        if not _shape_exempt(unit, self.tx_wrappers, body, self.masked):
             return False
         if unit.kind == "literal":
+            if unit.callee_selector and not self._callee_pinned(unit.callee):
+                return False
             return True
         return self._trusted_by_callers(unit)
+
+    def _declarations_named(self, name: str) -> list[Unit]:
+        return [
+            entry
+            for entry in _flatten(self.roots)
+            if entry.kind == "decl" and entry.name == name
+        ]
+
+    def _pinned_declarations(self) -> list[Unit]:
+        return [
+            entry
+            for entry in _flatten(self.roots)
+            if entry.kind == "decl" and self.pinned.get(id(entry), False)
+        ]
+
+    def _callee_pinned(self, name: str | None) -> bool:
+        if name is None:
+            return False
+        declarations = self._declarations_named(name)
+        if any(self.pinned.get(id(entry), False) for entry in declarations):
+            return True
+        pinned = self._pinned_declarations()
+        return any(
+            _calls_pinned(_own_masked(self.masked, entry), pinned)
+            for entry in declarations
+        )
 
     def _trusted_by_callers(self, unit: Unit) -> bool:
         """Memoized caller-graph check; a cycle in that graph is not trusted."""
@@ -617,6 +760,23 @@ class _Scan:
         return _tx_conduit(caller, self.tx_wrappers) and self._trusted_by_callers(
             caller
         )
+
+
+def _calls_pinned(body: str, pinned: list[Unit]) -> bool:
+    return any(
+        _calls_name(body, entry.name)
+        for entry in pinned
+        if entry.name is not None
+    )
+
+
+def _calls_name(body: str, name: str) -> bool:
+    word = re.escape(name)
+    patterns = (
+        rf"(?<![\w.]){word}\s*\(",
+        rf"\.\s*{word}\s*\(",
+    )
+    return any(re.search(pattern, body) for pattern in patterns)
 
 
 def _flatten(roots: list[Unit]) -> list[Unit]:
@@ -656,11 +816,12 @@ def _allowed_functions(path: str) -> set[str]:
 def tenant_pin_violations(path: str) -> list[str]:
     """Human-readable violations for one Go file, empty when it is clean.
 
-    The scan lives in ``tenant_pin_rules.py`` and the parser here; this wrapper
-    supplies the allowlist, which is authored in this file. An allowlisted
-    function is skipped by name; every other function in the same file is still
-    scanned. An unexported ``*sql.Tx`` helper is exempt only when every caller
-    visible in this file is pinned or exempt.
+    The scan lives in ``tenant_pin_rules.py`` (with literal and SQL helpers in
+    ``tenant_pin_literals.py`` and ``tenant_pin_sql.py``) and the parser here;
+    this wrapper supplies the allowlist, which is authored in this file. An
+    allowlisted function is skipped by name; every other function in the same
+    file is still scanned. An unexported ``*sql.Tx`` helper is exempt only when
+    every caller visible in this file is pinned or exempt.
     """
     return _Scan.load(path, _allowed_functions(path)).violations()
 

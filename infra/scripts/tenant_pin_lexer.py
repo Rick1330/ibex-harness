@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Lexing helpers for ``check-tenant-pin.py``.
 
-The guard is one file of parsing plus one file of policy. This module holds the
-context-free scanning: comments and string/rune literals are blanked so braces
-and keywords inside SQL or prose cannot steer the parser, while a second copy
-keeps string contents (the SQL lives there) and drops only comments. Balanced
-delimiters are matched here too, because every later parser step needs them.
+The guard keeps parsing, rule predicates, literal decoding, and SQL
+table-reference helpers in separate modules. This module holds the context-free
+scanning: comments and string/rune literals are blanked so braces and keywords
+inside SQL or prose cannot steer the parser, while a second copy keeps string
+contents (the SQL lives there) and drops only comments. Balanced delimiters are
+matched here too, because every later parser step needs them.
 
 Stdlib only. Imported by ``check-tenant-pin.py`` from the same directory.
 """
@@ -95,6 +96,7 @@ def _scan_string(source: str, index: int, masked: list[str]) -> int:
             end += 1
             break
         end += 1
+    end = min(end, len(source))
     _blank(masked, index, end)
     return end
 

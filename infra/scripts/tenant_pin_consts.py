@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Package const resolution and shadowing helpers for ``check-tenant-pin.py``."""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING
+
+from tenant_pin_lexer import _match_pair, _nesting_delta
+from tenant_pin_literals import _string_literal_value
+
+if TYPE_CHECKING:
+    from tenant_pin_rules import Unit
+
+CONTEXT_SQL_ARG = re.compile(
+    r"\b(?:QueryContext|QueryRowContext|ExecContext)\s*\(\s*"
+    r"(?:[^(),]|\([^()]*\))*,\s*([^\W\d]\w*)\s*[,)]"
+)
+PLAIN_SQL_ARG = re.compile(
+    r"\b(?:Query|QueryRow|Exec)\s*\(\s*([^\W\d]\w*)\s*[,)]"
+)
+CONST_DECL = re.compile(
+    r'^[ \t]*(?:const[ \t]+|var[ \t]+)?([^\W\d]\w*)[ \t]*(?:string[ \t]*)?=[ \t]*'
+    r'("(?:[^"\\]|\\.)*"|`[^`]*`)(?![ \t]*\+)',
+    re.MULTILINE,
+)
+GROUPED_DECL = re.compile(r"\b(?:var|const)\s*\(")
+
+
+def _line_depths(masked: str) -> dict[int, int]:
+    """Brace depth at the start of every line."""
+    depths = {0: 0}
+    depth = 0
+    for index, char in enumerate(masked):
+        depth += _nesting_delta(char, "{", "}")
+        if char == "\n":
+            depths[index + 1] = depth
+    return depths
+
+
+def _package_consts(masked: str, nocomment: str) -> dict[str, str]:
+    """Package-level string const/var values, for resolving SQL arguments."""
+    depths = _line_depths(masked)
+    consts: dict[str, str] = {}
+    for match in CONST_DECL.finditer(nocomment):
+        prefix = slice(match.start(), match.start(1))
+        if masked[prefix] != nocomment[prefix]:
+            continue
+        line = nocomment.rfind("\n", 0, match.start()) + 1
+        if depths.get(line, 1) == 0:
+            consts[match.group(1)] = _string_literal_value(match.group(2))
+    return consts
+
+
+def _sql_const_uses(code: str) -> list[tuple[str, int]]:
+    """Bare const names and offsets in the SQL argument position of a call."""
+    uses: list[tuple[str, int]] = []
+    for pattern in (CONTEXT_SQL_ARG, PLAIN_SQL_ARG):
+        uses.extend(
+            (match.group(1), match.start(1)) for match in pattern.finditer(code)
+        )
+    return uses
+
+
+def _split_grouped_specs(body: str) -> list[tuple[int, str]]:
+    """Split a grouped ``var``/``const`` body into top-level specs."""
+    specs: list[tuple[int, str]] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(body):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and char in "\n;":
+            specs.append((start, body[start:index]))
+            start = index + 1
+    specs.append((start, body[start:]))
+    return [(pos, text) for pos, text in specs if text.strip()]
+
+
+def _grouped_spec_names(spec: str) -> set[str]:
+    head = spec.split("=", 1)[0].strip()
+    if "=" not in spec and "," not in head:
+        head = head.split()[0] if head else ""
+    return {item.strip() for item in head.split(",") if item.strip()}
+
+
+def _grouped_match_offsets(
+    code: str, match: re.Match[str], name: str
+) -> list[int]:
+    opening = code.find("(", match.start())
+    closing = _match_pair(code, opening, "(", ")")
+    if closing == -1:
+        return []
+    body = code[opening + 1:closing]
+    return [
+        opening + 1 + start
+        for start, spec in _split_grouped_specs(body)
+        if name in _grouped_spec_names(spec)
+    ]
+
+
+def _grouped_binding_offsets(name: str, code: str) -> list[int]:
+    """Offsets where a grouped ``var (...)`` / ``const (...)`` binds ``name``."""
+    offsets: list[int] = []
+    for match in GROUPED_DECL.finditer(code):
+        offsets.extend(_grouped_match_offsets(code, match, name))
+    return offsets
+
+
+_ASSIGN_OP = re.compile(
+    r"(?<![=!<>])(?:[+\-*/%&|^]|<<|>>|&\^)?:?=(?!=)"
+)
+
+
+def _assignment_lhs(code: str, operator_start: int) -> str:
+    """Text of the assignment's LHS before ``operator_start``."""
+    line_start = max(
+        code.rfind(char, 0, operator_start) for char in "\n;{}"
+    ) + 1
+    start = line_start
+    while start > 0:
+        prior_end = start - 1
+        prior_start = code.rfind("\n", 0, prior_end) + 1
+        if not code[prior_start:prior_end].rstrip().endswith(","):
+            break
+        start = prior_start
+    lhs = code[start:operator_start].strip()
+    return re.sub(r"^(?:if|for|switch|case|else)\b\s*", "", lhs)
+
+
+def _lhs_items(lhs: str) -> list[str]:
+    """Split an assignment LHS on top-level commas."""
+    items: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(lhs):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            items.append(lhs[start:index].strip())
+            start = index + 1
+    items.append(lhs[start:].strip())
+    return items
+
+
+def _assignment_binding_offsets(name: str, code: str) -> list[int]:
+    """Offsets where ``name`` is a bare LHS item in an assignment."""
+    offsets: list[int] = []
+    for match in _ASSIGN_OP.finditer(code):
+        lhs = _assignment_lhs(code, match.start())
+        if name in _lhs_items(lhs):
+            offsets.append(match.end())
+    return offsets
+
+
+def _binding_offsets(name: str, code: str) -> list[int]:
+    """Offsets in the body where a local declaration binds ``name``."""
+    ident = r"[^\W\d]\w*"
+    word = re.escape(name)
+    offsets = [
+        match.end()
+        for match in re.finditer(
+            rf"\b(?:var|const)\s+(?:{ident}[ \t]*,[ \t]*)*{word}\b",
+            code,
+        )
+    ]
+    offsets.extend(_assignment_binding_offsets(name, code))
+    return offsets + _grouped_binding_offsets(name, code)
+
+
+def _shadowed_at(name: str, unit: Unit, code: str, position: int) -> bool:
+    """True when a local binding hides the package const at ``position``."""
+    word = rf"(?<![\w.]){re.escape(name)}\b"
+    if re.search(word, unit.params):
+        return True
+    return any(offset <= position for offset in _binding_offsets(name, code))
+
+
+def _resolved_consts(code: str, unit: Unit, consts: dict[str, str]) -> list[str]:
+    """Package const values the unit uses as SQL, minus names it shadows."""
+    values: list[str] = []
+    seen: set[str] = set()
+    for name, position in _sql_const_uses(code):
+        if name in seen:
+            continue
+        if name not in consts:
+            continue
+        if _shadowed_at(name, unit, code, position):
+            continue
+        values.append(consts[name])
+        seen.add(name)
+    return values
