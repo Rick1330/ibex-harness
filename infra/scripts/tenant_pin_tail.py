@@ -515,7 +515,10 @@ def _operator_tail_ok(tail: str, open_case: int = 0) -> bool:
     try:
         index = _parse_tail_expression(tokens, 0, open_case)
     except RecursionError:
-        return False
+        # Fail closed: an adversarial nested tail must not drop a live
+        # set_config call from the scan. Treat the unparseable tail as an
+        # expression continuation so the write is still reported when unpinned.
+        return True
     return index != -1 and _tail_remainder_ok(tokens, index)
 
 

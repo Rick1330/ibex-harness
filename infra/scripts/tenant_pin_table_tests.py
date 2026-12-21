@@ -2023,19 +2023,28 @@ class TenantPinTableTests(unittest.TestCase):
             messages=(READ_MESSAGE,),
         )
 
-    def test_deeply_nested_tail_is_rejected_without_traceback(self) -> None:
-        sql = (
+    def test_deeply_nested_tail_write_fails_closed(self) -> None:
+        tails = (
             "SELECT set_config('app.current_org_id', 'acme', true) + "
-            + "(" * 1500 + "1" + ")" * 1500
+            + "(" * 1500 + "1" + ")" * 1500,
+            "SELECT set_config('app.current_org_id', 'acme', true) || "
+            + "(" * 1500 + "''" + ")" * 1500,
         )
-        source = go(GO_PACKAGE, SQL_IMPORTS, f"""
-    func DeepTailShape(ctx context.Context, db *sql.DB) error {{
+        body = "\n".join(
+            f"""
+    func DeepTailShape{index}(ctx context.Context, db *sql.DB) error {{
         _, err := db.ExecContext(ctx, `{sql}`)
         return err
     }}
-""")
+"""
+            for index, sql in enumerate(tails)
+        )
+        source = go(GO_PACKAGE, SQL_IMPORTS, body)
         result = run_guard(source, timeout=10)
-        self.assertEqual(result.returncode, 0, report(result))
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn("DeepTailShape0", result.stderr)
+        self.assertIn("DeepTailShape1", result.stderr)
+        self.assertIn(WRITE_MESSAGE, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_comma_literal_statement_does_not_backtrack_catastrophically(self) -> None:
