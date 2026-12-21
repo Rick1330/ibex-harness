@@ -1,4 +1,4 @@
-"""Typed embedding errors (fail-closed; mirror packages/embedder semantics)."""
+"""Typed embedding errors (fail-closed semantics)."""
 
 from __future__ import annotations
 

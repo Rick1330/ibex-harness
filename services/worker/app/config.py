@@ -336,7 +336,7 @@ class Settings(BaseSettings):
             "OBJECTSTORE_MASTER_KEY_B64",
             "IBEX_WORKER_S3_MASTER_KEY_B64",
         ),
-        description="32-byte base64 KEK for AES-256-GCM envelope (matches Go objectstore)",
+        description="32-byte base64 KEK for the AES-256-GCM archived-blob envelope",
     )
     s3_encryption_key_id: str = Field(
         default="v1",
