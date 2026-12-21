@@ -441,13 +441,76 @@ def _handle_using(
         _collect_from_clause(tokens, depths, index, names)
 
 
+_JOIN_CLAUSE_WORDS = frozenset(
+    {
+        "from", "select", "where", "union", "except", "intersect",
+        "returning", "values", "update", "insert", "delete", "merge",
+    }
+)
+
+
+def _step_enclosing_paren(kind: str, text: str, skipped: int) -> int:
+    """Update the skipped-parenthesis counter on a reversed token."""
+    if kind != "punct":
+        return skipped
+    if text == ")":
+        return skipped + 1
+    if text == "(" and skipped:
+        return skipped - 1
+    return skipped
+
+
+def _enclosing_clause_word(
+    kind: str, text: str, skipped: int
+) -> str | None:
+    """Lower-case clause keyword when the token is one seen outside parens."""
+    if skipped or kind != "word":
+        return None
+    lowered = text.lower()
+    if lowered in _JOIN_CLAUSE_WORDS:
+        return lowered
+    return None
+
+
+def _enclosing_stop(kind: str, text: str, skipped: int) -> bool:
+    """True at a statement boundary that is not inside a skipped group."""
+    return kind == "punct" and text == ";" and not skipped
+
+
+def _scan_enclosing_keyword(
+    tokens: list[tuple[str, str]], index: int
+) -> str | None:
+    """Nearest governing clause keyword before ``index``, skipping subqueries."""
+    skipped = 0
+    for cursor in range(index - 1, -1, -1):
+        kind, text = tokens[cursor]
+        if _enclosing_stop(kind, text, skipped):
+            return ""
+        word = _enclosing_clause_word(kind, text, skipped)
+        if word is not None:
+            return word
+        skipped = _step_enclosing_paren(kind, text, skipped)
+    return None
+
+
+def _has_enclosing_from(tokens: list[tuple[str, str]], index: int) -> bool:
+    """True when the nearest governing clause keyword before ``index`` is FROM.
+
+    Parentheses that opened before ``index`` (a joined-table group such as
+    ``FROM (a JOIN b)``) are crossed, while a closed parenthesized group before
+    the join (a subquery ``FROM (SELECT 1) s JOIN b``) is skipped so its inner
+    clause keywords cannot decide the outer join's context.
+    """
+    return _scan_enclosing_keyword(tokens, index) == "from"
+
+
 def _handle_join(
     tokens: list[tuple[str, str]],
     depths: list[int],
     index: int,
     names: list[str],
 ) -> None:
-    if _has_keyword_before(tokens, depths, index, frozenset({"from"})):
+    if _has_enclosing_from(tokens, index):
         _append_table_ref(tokens, index + 1, names)
 
 

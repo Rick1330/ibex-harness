@@ -554,6 +554,18 @@ FIXTURES: dict[str, str] = {
             `SELECT * FROM local JOIN (ONLY ibex_core.agents JOIN other ON true) ON true`)
         return err
     }
+
+    func ReadRightParenJoinShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `SELECT * FROM (public.lookup JOIN ibex_core.agents ON true)`)
+        return err
+    }
+
+    func ReadSubqueryAliasJoinShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `SELECT * FROM (SELECT 1) AS sub JOIN ibex_core.agents ON true`)
+        return err
+    }
 """),
 
     "UNICODE_ESCAPED_IDENTIFIER_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, r"""
@@ -897,6 +909,19 @@ FIXTURES: dict[str, str] = {
         _, err := tx.QueryContext(ctx, pinSQL)
         return err
     }
+
+    func ReadTypedGroupedShape(ctx context.Context, tx *sql.Tx) error {
+        var ( pinSQL string = `SELECT id FROM ibex_core.agents` )
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+
+    func ReadTypedMultiNameShape(ctx context.Context, tx *sql.Tx) error {
+        var ( dummy, pinSQL string = "x", `SELECT id FROM ibex_core.agents` )
+        _ = dummy
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
 """),
 
     "ASSIGNMENT_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -1065,6 +1090,82 @@ FIXTURES: dict[str, str] = {
     }
 """),
 
+    "GUC_EXPRESSION_TAILS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func WriteConcatTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || ''`)
+        return err
+    }
+
+    func WriteQuotedAliasShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS "org_id"`)
+        return err
+    }
+
+    func WriteIsNotNullShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) IS NOT NULL`)
+        return err
+    }
+
+    func WriteCaseTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT CASE WHEN set_config('app.current_org_id', 'acme', true) IS NOT NULL THEN 'x' ELSE 'y' END`)
+        return err
+    }
+
+    const constConcatTailSQL = `SELECT set_config('app.current_org_id', 'acme', true) || ''`
+
+    func WriteConstConcatTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, constConcatTailSQL)
+        return err
+    }
+"""),
+
+    "QUOTED_GUC_TEXT_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, r"""
+    func QuotedTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT 'set_config($$app.current_org_id$$'`)
+        return err
+    }
+
+    func DollarTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT $$SELECT set_config('app.current_org_id', 'acme', true)$$`)
+        return err
+    }
+
+    func IdentifierTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT 1 AS "set_config('app.current_org_id', 'acme', true)"`)
+        return err
+    }
+"""),
+
+    "GUC_PROSE_TAILS_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ConcatTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || '' was ignored`)
+        return err
+    }
+
+    func ArithmeticTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) + 1 trailing prose`)
+        return err
+    }
+
+    func IsNullTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) IS NOT NULL was ignored`)
+        return err
+    }
+
+    func RepeatedIdentifierTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || foo bar`)
+        return err
+    }
+"""),
+
     "GUC_WRITE_PINNED_SHAPES_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, r"""
     func PinnedUpperShape(ctx context.Context, tx *sql.Tx) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
@@ -1118,6 +1219,18 @@ FIXTURES: dict[str, str] = {
             return err
         }
         if _, err := tx.QueryContext(ctx, `SELECT E'it\'s' AS x -- set_config('app.current_org_id', $1, true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedOperatorTailShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || '' AS "org_id"`); err != nil {
             return err
         }
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
@@ -1282,10 +1395,44 @@ FIXTURES: dict[str, str] = {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
+
+    func TextOnlyGucBypass(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT 'set_config($$app.current_org_id$$'`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func DollarTextOnlyGucBypass(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT $$SELECT set_config('app.current_org_id', 'acme', true)$$`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func QuotedIdentifierGucBypass(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT 1 AS "set_config('app.current_org_id', 'acme', true)"`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
 """),
 
     "PAREN_FUNC_TYPE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
     var hook (func())
+    var pointerHook *func()
     func makeHook() (func()) { return nil }
 
     func PinnedShape(ctx context.Context, tx *sql.Tx) error {
@@ -1297,6 +1444,61 @@ FIXTURES: dict[str, str] = {
         }
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
+    }
+
+    func PinnedPointerFuncTypeShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        var localHook *func()
+        _ = localHook
+        if true {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }
+        return nil
+    }
+"""),
+
+    "HELPER_SHADOW_SCOPE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func withTenant(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error { return fn(nil) }
+
+    var packageScopedCallback = withTenant(context.Background(), nil, func(tx *sql.Tx) error {
+        _, err := tx.QueryContext(context.Background(), `SELECT id FROM ibex_core.agents`)
+        return err
+    })
+
+    func LocalShadowElsewhere(ctx context.Context, db *sql.DB) error {
+        withTenant := func(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error { return nil }
+        _ = withTenant
+        return nil
+    }
+
+    func UsesRealHelper(ctx context.Context, db *sql.DB) error {
+        return withTenant(ctx, db, func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+"""),
+
+    "NESTED_LITERAL_HELPER_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func withTenant(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error { return fn(nil) }
+
+    func runOuter(ctx context.Context, fn func() error) error { return fn() }
+
+    func NestedShadowCallback(ctx context.Context, db *sql.DB) error {
+        withTenant := func(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error { return nil }
+        _ = withTenant
+        return runOuter(ctx, func() error {
+            return withTenant(ctx, db, func(tx *sql.Tx) error {
+                _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+                return err
+            })
+        })
     }
 """),}
 
@@ -1510,6 +1712,8 @@ class TenantPinTableTests(unittest.TestCase):
                 "ReadNestedParenOnlyJoinShape",
                 "DeleteParenOnlyUsingShape",
                 "JoinParenOnlyShape",
+                "ReadRightParenJoinShape",
+                "ReadSubqueryAliasJoinShape",
             ),
             messages=(READ_MESSAGE,),
         )
@@ -1586,6 +1790,8 @@ class TenantPinTableTests(unittest.TestCase):
                 "ReadGroupedMultiName",
                 "ReadAssignmentMultiName",
                 "ReadNonAsciiGroupedMultiName",
+                "ReadTypedGroupedShape",
+                "ReadTypedMultiNameShape",
             ),
             messages=(READ_MESSAGE,),
         )
@@ -1620,6 +1826,27 @@ class TenantPinTableTests(unittest.TestCase):
             messages=(WRITE_MESSAGE,),
         )
 
+    def test_guc_expression_tails_are_detected(self) -> None:
+        self.assert_fixture(
+            "GUC_EXPRESSION_TAILS_UNPINNED", 1,
+            functions=(
+                "WriteConcatTailShape",
+                "WriteQuotedAliasShape",
+                "WriteIsNotNullShape",
+                "WriteCaseTailShape",
+                "WriteConstConcatTailShape",
+            ),
+            messages=(WRITE_MESSAGE,),
+        )
+
+    def test_guc_text_inside_quoted_values_and_identifiers_is_not_a_write(self) -> None:
+        result = self.assert_fixture("QUOTED_GUC_TEXT_CLEAN", 0)
+        self.assertNotIn(WRITE_MESSAGE, result.stderr)
+
+    def test_operator_tails_with_trailing_prose_are_not_guc_writes(self) -> None:
+        result = self.assert_fixture("GUC_PROSE_TAILS_CLEAN", 0)
+        self.assertNotIn(WRITE_MESSAGE, result.stderr)
+
     def test_pinned_guc_write_spellings_and_comment_values_pass(self) -> None:
         self.assert_fixture("GUC_WRITE_PINNED_SHAPES_CLEAN", 0)
 
@@ -1633,10 +1860,28 @@ class TenantPinTableTests(unittest.TestCase):
     def test_pin_trust_shadows_and_selectors_are_rejected(self) -> None:
         result = self.assert_fixture(
             "PIN_TRUST_BYPASS_UNPINNED", 1,
-            functions=("FakePgtenantPin", "FakeWrapperPin"),
+            functions=(
+                "FakePgtenantPin",
+                "FakeWrapperPin",
+                "TextOnlyGucBypass",
+                "DollarTextOnlyGucBypass",
+                "QuotedIdentifierGucBypass",
+            ),
             messages=(READ_MESSAGE,),
         )
-        self.assertGreaterEqual(result.stderr.count("<func literal>"), 2, report(result))
+        self.assertNotIn(WRITE_MESSAGE, result.stderr)
+        self.assertEqual(result.stderr.count("<func literal>"), 2, report(result))
+
+    def test_helper_shadow_checks_use_lexical_scope(self) -> None:
+        result = self.assert_fixture("HELPER_SHADOW_SCOPE_CLEAN", 0)
+        self.assertNotIn("<func literal>", result.stderr)
+
+    def test_nested_literal_sees_enclosing_function_shadow(self) -> None:
+        result = self.assert_fixture(
+            "NESTED_LITERAL_HELPER_SHADOW_UNPINNED", 1,
+            messages=(READ_MESSAGE,),
+        )
+        self.assertIn("<func literal>", result.stderr)
 
     def test_parenthesized_func_types_do_not_create_literals(self) -> None:
         self.assert_fixture("PAREN_FUNC_TYPE_CLEAN", 0)

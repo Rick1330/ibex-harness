@@ -80,10 +80,8 @@ def _split_grouped_specs(body: str) -> list[tuple[int, str]]:
 
 
 def _grouped_spec_names(spec: str) -> set[str]:
-    head = spec.split("=", 1)[0].strip()
-    if "=" not in spec and "," not in head:
-        head = head.split()[0] if head else ""
-    return {item.strip() for item in head.split(",") if item.strip()}
+    head = spec.split("=", 1)[0]
+    return {item.split()[0] for item in head.split(",") if item.split()}
 
 
 def _grouped_match_offsets(

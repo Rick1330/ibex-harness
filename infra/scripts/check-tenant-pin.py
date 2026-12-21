@@ -536,6 +536,32 @@ LITERAL_OPERATOR_SUFFIXES = frozenset(
 )
 
 
+def _pointer_type_declaration(before: str) -> bool:
+    """True when ``before`` ends a ``name *`` pointer-to-function type context."""
+    line = before.rsplit("\n", 1)[-1].strip()
+    return (
+        re.match(
+            r"^(?:var\s+|type\s+)?(?:[^\W\d]\w*\s*,\s*)*[^\W\d]\w*\s*\*$",
+            line,
+        )
+        is not None
+    )
+
+
+def _expression_func_prefix(before: str) -> bool:
+    """True when ``before`` places a ``func`` in expression position."""
+    if before[-1] in LITERAL_PREFIXES:
+        return True
+    if before.endswith("*") and _pointer_type_declaration(before):
+        return False
+    if any(before.endswith(suffix) for suffix in LITERAL_OPERATOR_SUFFIXES):
+        return True
+    word = re.search(r"([^\W\d]\w*)$", before)
+    if word is None:
+        return False
+    return word.group(1) in LITERAL_KEYWORDS
+
+
 def _is_literal_context(masked: str, index: int) -> bool:
     """True when the ``func`` at ``index`` is a literal, not a function type."""
     before = masked[:index].rstrip()
@@ -545,14 +571,7 @@ def _is_literal_context(masked: str, index: int) -> bool:
         prefix = before[:-2].rstrip()
         word = re.search(r"([^\W\d]\w*)$", prefix)
         return not (word is not None and word.group(1) == "chan")
-    if before[-1] in LITERAL_PREFIXES:
-        return True
-    if any(before.endswith(suffix) for suffix in LITERAL_OPERATOR_SUFFIXES):
-        return True
-    word = re.search(r"([^\W\d]\w*)$", before)
-    if word is None:
-        return False
-    return word.group(1) in LITERAL_KEYWORDS
+    return _expression_func_prefix(before)
 
 
 def _package_literals(masked: str, declarations: list[Unit]) -> list[Unit]:
@@ -579,6 +598,7 @@ def _package_literals(masked: str, declarations: list[Unit]) -> list[Unit]:
 def _attach_children(unit: Unit, masked: str) -> None:
     unit.children = _find_literals(masked, unit.body)
     for child in unit.children:
+        child.enclosing_bodies = (*unit.enclosing_bodies, unit.body)
         _attach_children(child, masked)
 
 
@@ -637,6 +657,7 @@ class _Scan:
     callers: dict[str, list[Unit]]
     trusted: dict[int, bool] = field(default_factory=dict)
     visiting: set[int] = field(default_factory=set)
+    package_scope: str | None = None
 
     @classmethod
     def load(cls, path: str, allow: set[str]) -> "_Scan":
@@ -692,13 +713,37 @@ class _Scan:
         if _is_allowlisted(unit, self.allowed):
             return True
         body = _own_masked(self.masked, unit)
-        if not _shape_exempt(unit, self.tx_wrappers, body, self.masked):
+        scope = self._helper_scope(unit)
+        if not _shape_exempt(unit, self.tx_wrappers, body, scope):
             return False
         if unit.kind == "literal":
             if unit.callee_selector and not self._callee_pinned(unit.callee):
                 return False
             return True
         return self._trusted_by_callers(unit)
+
+    def _helper_scope(self, unit: Unit) -> str:
+        """Text whose bindings can shadow a helper name at this call site.
+
+        A func literal sees the package block plus every enclosing function or
+        literal body (the closure chain), not declarations in sibling functions.
+        """
+        if unit.kind != "literal":
+            return self.masked
+        parts = [self._package_scope()]
+        for start, end in unit.enclosing_bodies:
+            parts.append(self.masked[start:end + 1])
+        return "\n".join(parts)
+
+    def _package_scope(self) -> str:
+        """The masked file with every function declaration body blanked."""
+        if self.package_scope is None:
+            chars = list(self.masked)
+            for root in self.roots:
+                if root.kind == "decl":
+                    _blank(chars, root.body[0], root.body[1] + 1)
+            self.package_scope = "".join(chars)
+        return self.package_scope
 
     def _declarations_named(self, name: str) -> list[Unit]:
         return [

@@ -27,6 +27,7 @@ from tenant_pin_lexer import _blank
 from tenant_pin_literals import _string_literal_value
 from tenant_pin_consts import _resolved_consts
 from tenant_pin_sql import _tenant_table_refs
+from tenant_pin_tail import _open_case_depth, _tail_fragment_ok
 
 
 _SET_CONFIG_GUC = re.compile(
@@ -269,6 +270,7 @@ class Unit:
     callee: str | None = None
     children: list["Unit"] = field(default_factory=list)
     callee_selector: bool = False
+    enclosing_bodies: tuple[tuple[int, int], ...] = ()
 
 
 def _own_text(nocomment: str, unit: Unit) -> str:
@@ -396,39 +398,70 @@ def _closing_paren(text: str, opening: int) -> int:
     return len(text)
 
 
+def _dollar_quote_end(text: str, index: int) -> int:
+    match = re.match(r"\$(?:[A-Za-z_]\w*)?\$", text[index:])
+    if match is None:
+        return index
+    tag = match.group(0)
+    close = text.find(tag, index + len(tag))
+    return len(text) if close == -1 else close + len(tag)
+
+
+def _opaque_sql_end(text: str, index: int) -> int:
+    """Offset past a quoted SQL region at ``index``; ``index`` when none."""
+    if _is_sql_estring_start(text, index):
+        return _skip_sql_estring(text, index)
+    char = text[index]
+    if char == "$":
+        return _dollar_quote_end(text, index)
+    if char in ("'", '"'):
+        return _skip_sql_quoted(text, index, char)
+    return index
+
+
+def _guc_write_at(text: str, index: int) -> tuple[re.Match[str] | None, int]:
+    """Match a GUC write call at ``index``, or report the next scan offset."""
+    opaque_end = _opaque_sql_end(text, index)
+    if opaque_end != index:
+        return None, opaque_end
+    if text[index].lower() not in "ps":
+        return None, index + 1
+    return GUC_WRITE.match(text, index), index + 1
+
+
+def _guc_write_match(text: str) -> re.Match[str] | None:
+    """Find a GUC write call outside quoted SQL strings/identifiers."""
+    index = 0
+    while index < len(text):
+        match, index = _guc_write_at(text, index)
+        if match is not None:
+            return match
+    return None
+
+
+def _call_tail(text: str, call: re.Match[str]) -> str:
+    if call.group(0).lower().startswith("set "):
+        return text[call.end():]
+    opening = text.find("(", call.start())
+    return text[_closing_paren(text, opening):] if opening != -1 else ""
+
+
 def _guc_tail_ok(text: str, call: re.Match[str]) -> bool:
     """Reject prose after a GUC call while allowing SQL expressions/clauses."""
-    matched = call.group(0)
-    if matched.lower().startswith("set "):
-        tail = text[call.end():]
-    else:
-        opening = text.find("(", call.start())
-        tail = text[_closing_paren(text, opening):] if opening != -1 else ""
-    stripped = tail.strip()
+    stripped = _call_tail(text, call).strip()
     if not stripped:
         return True
-    lowered = stripped.lower()
-    if lowered.startswith((";", ",", ")", "::")):
-        return True
-    if re.match(r"(?is)^as\s+[^\W\d]\w*", lowered):
-        return True
-    if re.match(
-        r"(?is)^(?:from|where|group|order|having|limit|offset|union|except|"
-        r"intersect|returning|window|for)\b",
-        lowered,
-    ):
-        return True
-    head = text.lstrip().lower()
-    return bool(
-        head.startswith("select")
-        and re.match(r"(?is)^[^\W\d]\w*\s*$", lowered)
+    return _tail_fragment_ok(
+        stripped,
+        text.lstrip().lower().startswith("select"),
+        _open_case_depth(text, call.start()),
     )
 
 
 def _is_guc_write_literal(literal: str) -> bool:
     """True when a literal actually writes the org GUC in valid SQL shape."""
     text = _statement_text(literal)
-    call = GUC_WRITE.search(text)
+    call = _guc_write_match(text)
     if call is None:
         return False
     if GUC_WRITE_STATEMENT.match(text) is None:
