@@ -1558,6 +1558,10 @@ org_id`)
     "PAREN_FUNC_TYPE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
     var hook (func())
     var pointerHook *func()
+    var (
+        groupedHook *func()
+        groupedQueries = []string{`SELECT id FROM ibex_core.agents`}
+    )
     type pointerHolder struct {
         field *func()
     }
@@ -1603,6 +1607,69 @@ org_id`)
         )
         _ = hook
         _ = queries
+        return nil
+    }
+"""),
+
+    "GROUPED_INITIALIZER_MUL_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    var (
+        count =
+            factor * func() int {
+                _, _ = db.QueryContext(context.Background(), `SELECT id FROM ibex_core.agents`)
+                return 1
+            }()
+    )
+"""),
+
+    "GROUPED_INITIALIZER_PINNED_PARENT_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func PinnedParentGroupedInitializer(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        var (
+            value =
+                factor * func() int {
+                    _, _ = tx.QueryContext(ctx,
+                        `SELECT id FROM ibex_core.agents`)
+                    return 1
+                }()
+        )
+        _ = value
+        return nil
+    }
+"""),
+
+    "TOP_LEVEL_FUNC_LITERAL_RETURN_TYPE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    var read = func() func(*sql.Tx) error {
+        return func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(context.Background(), `SELECT id FROM ibex_core.agents`)
+            return err
+        }
+    }
+"""),
+
+    "EXITED_BLOCK_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SELECT id FROM ibex_core.agents`
+
+    func ReadAfterExitedShadowShape(ctx context.Context, tx *sql.Tx) error {
+        if true {
+            pinSQL := "x"
+            _ = pinSQL
+        }
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+
+    func ReadInsideSameBlockShadowShape(ctx context.Context, tx *sql.Tx) error {
+        if true {
+            pinSQL := "x"
+            _ = pinSQL
+            _, err := tx.QueryContext(ctx, pinSQL)
+            return err
+        }
         return nil
     }
 """),
@@ -2047,6 +2114,35 @@ class TenantPinTableTests(unittest.TestCase):
             messages=(READ_MESSAGE,),
         )
         self.assertEqual(result.stderr.count("<func literal>"), 1, report(result))
+
+    def test_grouped_initializer_multiline_mul_is_scanned(self) -> None:
+        result = self.assert_fixture(
+            "GROUPED_INITIALIZER_MUL_UNPINNED", 1,
+            messages=(READ_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count("<func literal>"), 1, report(result))
+
+    def test_grouped_initializer_in_pinned_parent_is_scanned(self) -> None:
+        result = self.assert_fixture(
+            "GROUPED_INITIALIZER_PINNED_PARENT_UNPINNED", 1,
+            messages=(READ_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count("<func literal>"), 1, report(result))
+
+    def test_top_level_func_literal_return_type_is_scanned(self) -> None:
+        result = self.assert_fixture(
+            "TOP_LEVEL_FUNC_LITERAL_RETURN_TYPE_UNPINNED", 1,
+            messages=(READ_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count("<func literal>"), 1, report(result))
+
+    def test_exited_block_shadow_does_not_hide_package_const(self) -> None:
+        result = self.assert_fixture(
+            "EXITED_BLOCK_SHADOW_UNPINNED", 1,
+            functions=("ReadAfterExitedShadowShape",),
+            messages=(READ_MESSAGE,),
+        )
+        self.assertNotIn("ReadInsideSameBlockShadowShape", result.stderr)
 
     def test_qualified_clause_names_do_not_hide_joins(self) -> None:
         self.assert_fixture(

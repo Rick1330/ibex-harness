@@ -178,12 +178,49 @@ def _binding_offsets(name: str, code: str) -> list[int]:
     return offsets + _grouped_binding_offsets(name, code)
 
 
+def _brace_depth(code: str, limit: int) -> int:
+    depth = 0
+    for char in code[:limit]:
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(0, depth - 1)
+    return depth
+
+
+def _block_scan_step(char: str, depth: int, base: int) -> tuple[int, bool]:
+    if char == "{":
+        return depth + 1, False
+    if char != "}":
+        return depth, False
+    return depth - 1, depth - 1 < base
+
+
+def _block_end(code: str, offset: int) -> int:
+    base = _brace_depth(code, offset)
+    depth = base
+    for index in range(offset, len(code)):
+        depth, closed = _block_scan_step(code[index], depth, base)
+        if closed:
+            return index
+    return len(code) - 1
+
+
+def _binding_shadows(code: str, offset: int, position: int) -> bool:
+    if offset > position:
+        return False
+    return position <= _block_end(code, offset)
+
+
 def _shadowed_at(name: str, unit: Unit, code: str, position: int) -> bool:
-    """True when a local binding hides the package const at ``position``."""
+    """True when a local binding in scope hides the package const at ``position``."""
     word = rf"(?<![\w.]){re.escape(name)}\b"
     if re.search(word, unit.params):
         return True
-    return any(offset <= position for offset in _binding_offsets(name, code))
+    for offset in _binding_offsets(name, code):
+        if _binding_shadows(code, offset, position):
+            return True
+    return False
 
 
 def _resolved_consts(code: str, unit: Unit, consts: dict[str, str]) -> list[str]:

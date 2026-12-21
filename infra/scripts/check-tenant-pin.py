@@ -108,11 +108,12 @@ they stay visible; the rest are recorded here:
   treated as having no in-file caller.
 * A SQL string assembled by concatenation, built by a call, or declared in
   another file is not resolved, so its tenant read is not seen.
-* Shadowing is syntactic and block-blind: a local binding in an inner block is
-  treated as shadowing the package const for the rest of the function, a named
-  result parameter is not treated as shadowing, and a package const declared in
-  a multi-name spec is not resolved. Simple comma-separated local bindings
-  (including one-line grouped specs) are covered.
+* Shadowing is syntactic with brace-block scope: a local binding hides the
+  package const only while the use stays inside the binding's enclosing brace
+  block. A named result parameter is not treated as shadowing, a package const
+  declared in a multi-name spec is not resolved, and ``if``/``for`` initialiser
+  scoping is approximated by the enclosing brace block. Simple comma-separated
+  local bindings (including one-line grouped specs) are covered.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
 * The caller graph is syntactic: function values capturing methods
@@ -338,6 +339,8 @@ def _parse_signature(masked: str, index: int) -> tuple[str, str, int] | None:
     if match is None:
         return None
     name = match.group(0)
+    if name == "func":
+        return None
     index = _skip_space(masked, match.end(), len(masked))
     index = _skip_optional_group(masked, index, "[", "]")
     if index < 0:
@@ -481,12 +484,12 @@ def _open_paren_of(masked: str, index: int) -> int:
     return -1
 
 
-def _find_literals(masked: str, body: tuple[int, int]) -> list[Unit]:
+def _find_literals(masked: str, body: tuple[int, int], nocomment: str | None = None) -> list[Unit]:
     """Func literals directly inside ``body`` (nested literals belong to them)."""
     units: list[Unit] = []
     index = body[0] + 1
     while index < body[1]:
-        unit = _next_literal(masked, index, body[1])
+        unit = _next_literal(masked, index, body[1], nocomment)
         if unit is None:
             index += 1
             continue
@@ -495,11 +498,16 @@ def _find_literals(masked: str, body: tuple[int, int]) -> list[Unit]:
     return units
 
 
-def _next_literal(masked: str, index: int, limit: int) -> Unit | None:
+def _next_literal(
+    masked: str,
+    index: int,
+    limit: int,
+    nocomment: str | None = None,
+) -> Unit | None:
     """The func literal whose ``func`` keyword sits at ``index``, if it has a body."""
     if not _is_keyword(masked, index, "func"):
         return None
-    if not _is_literal_context(masked, index):
+    if not _is_literal_context(masked, index, nocomment):
         return None
     cursor = _skip_space(masked, index + len("func"), limit)
     if cursor >= limit or masked[cursor] != "(":
@@ -537,11 +545,18 @@ LITERAL_OPERATOR_SUFFIXES = frozenset(
 )
 
 
-def _expression_func_prefix(masked: str, index: int, before: str) -> bool:
+def _expression_func_prefix(
+    masked: str,
+    index: int,
+    before: str,
+    nocomment: str | None = None,
+) -> bool:
     """True when ``before`` places a ``func`` in expression position."""
     if before[-1] in LITERAL_PREFIXES:
         return True
-    if before.endswith("*") and _pointer_type_declaration(masked, index, before):
+    if before.endswith("*") and _pointer_type_declaration(
+        masked, index, before, nocomment
+    ):
         return False
     if any(before.endswith(suffix) for suffix in LITERAL_OPERATOR_SUFFIXES):
         return True
@@ -551,7 +566,9 @@ def _expression_func_prefix(masked: str, index: int, before: str) -> bool:
     return word.group(1) in LITERAL_KEYWORDS
 
 
-def _is_literal_context(masked: str, index: int) -> bool:
+def _is_literal_context(
+    masked: str, index: int, nocomment: str | None = None
+) -> bool:
     """True when the ``func`` at ``index`` is a literal, not a function type."""
     before = masked[:index].rstrip()
     if not before:
@@ -560,21 +577,27 @@ def _is_literal_context(masked: str, index: int) -> bool:
         prefix = before[:-2].rstrip()
         word = re.search(r"([^\W\d]\w*)$", prefix)
         return not (word is not None and word.group(1) == "chan")
-    return _expression_func_prefix(masked, index, before)
+    return _expression_func_prefix(masked, index, before, nocomment)
 
 
-def _package_literals(masked: str, declarations: list[Unit]) -> list[Unit]:
+def _package_literals(
+    masked: str, declarations: list[Unit], nocomment: str
+) -> list[Unit]:
     """Package-level func literals, including nested composite-literal ones."""
     chars = list(masked)
+    context = list(nocomment)
     for declaration in declarations:
-        _blank(chars, declaration.body[0], declaration.body[1] + 1)
+        start, end = declaration.body[0], declaration.body[1] + 1
+        _blank(chars, start, end)
+        _blank(context, start, end)
     text = "".join(chars)
+    context_text = "".join(context)
     units: list[Unit] = []
     skip_until = 0
     for match in re.finditer(r"(?<!\w)func(?!\w)", text):
         index = match.start()
         unit = (
-            _next_literal(text, index, len(text))
+            _next_literal(text, index, len(text), context_text)
             if index >= skip_until
             else None
         )
@@ -584,11 +607,11 @@ def _package_literals(masked: str, declarations: list[Unit]) -> list[Unit]:
     return units
 
 
-def _attach_children(unit: Unit, masked: str) -> None:
-    unit.children = _find_literals(masked, unit.body)
+def _attach_children(unit: Unit, masked: str, nocomment: str) -> None:
+    unit.children = _find_literals(masked, unit.body, nocomment)
     for child in unit.children:
         child.enclosing_bodies = (*unit.enclosing_bodies, unit.body)
-        _attach_children(child, masked)
+        _attach_children(child, masked, nocomment)
 
 
 def _line_of(source: str, offset: int) -> int:
@@ -661,9 +684,9 @@ class _Scan:
         masked, nocomment = lex(source)
         consts = _package_consts(masked, nocomment)
         declarations = _declarations(masked)
-        roots = declarations + _package_literals(masked, declarations)
+        roots = declarations + _package_literals(masked, declarations, nocomment)
         for root in roots:
-            _attach_children(root, masked)
+            _attach_children(root, masked, nocomment)
         units = _flatten(roots)
         return cls(
             path=path,
