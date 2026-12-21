@@ -2084,6 +2084,8 @@ class TenantPinTableTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
 
     def test_exhausted_tail_is_write_evidence_but_not_pin_evidence(self) -> None:
+        role_sql = "SET LOCAL ROLE ibex_app"
+        read_sql = "SELECT id FROM ibex_core.agents"
         sql = (
             "SELECT set_config('app.current_org_id', 'acme', true) || "
             + "(" * 1500 + "''" + ")" * 1500
@@ -2091,13 +2093,13 @@ class TenantPinTableTests(unittest.TestCase):
         )
         source = go(GO_PACKAGE, SQL_IMPORTS, f"""
     func ExhaustedTailPinBypass(ctx context.Context, tx *sql.Tx) error {{
-        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {{
+        if _, err := tx.ExecContext(ctx, `{role_sql}`); err != nil {{
             return err
         }}
         if _, err := tx.ExecContext(ctx, `{sql}`); err != nil {{
             return err
         }}
-        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        _, err := tx.QueryContext(ctx, `{read_sql}`)
         return err
     }}
 """)
