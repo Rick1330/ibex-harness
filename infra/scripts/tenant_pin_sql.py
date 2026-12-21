@@ -460,16 +460,22 @@ def _step_enclosing_paren(kind: str, text: str, skipped: int) -> int:
     return skipped
 
 
+def _is_qualified_part(tokens: list[tuple[str, str]], index: int) -> bool:
+    """True when the token at ``index`` follows a ``.`` qualifier."""
+    return index > 0 and tokens[index - 1] == ("punct", ".")
+
+
 def _enclosing_clause_word(
-    kind: str, text: str, skipped: int
+    tokens: list[tuple[str, str]], cursor: int, skipped: int
 ) -> str | None:
     """Lower-case clause keyword when the token is one seen outside parens."""
+    kind, text = tokens[cursor]
     if skipped or kind != "word":
         return None
     lowered = text.lower()
-    if lowered in _JOIN_CLAUSE_WORDS:
-        return lowered
-    return None
+    if lowered not in _JOIN_CLAUSE_WORDS or _is_qualified_part(tokens, cursor):
+        return None
+    return lowered
 
 
 def _enclosing_stop(kind: str, text: str, skipped: int) -> bool:
@@ -486,7 +492,7 @@ def _scan_enclosing_keyword(
         kind, text = tokens[cursor]
         if _enclosing_stop(kind, text, skipped):
             return ""
-        word = _enclosing_clause_word(kind, text, skipped)
+        word = _enclosing_clause_word(tokens, cursor, skipped)
         if word is not None:
             return word
         skipped = _step_enclosing_paren(kind, text, skipped)

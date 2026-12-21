@@ -536,23 +536,46 @@ LITERAL_OPERATOR_SUFFIXES = frozenset(
 )
 
 
-def _pointer_type_declaration(before: str) -> bool:
+_POINTER_DECL_LINE = re.compile(
+    r"^(?:var\s+|type\s+)?(?:[^\W\d]\w*\s*,\s*)*[^\W\d]\w*\s*\*$"
+)
+_ENCLOSING_BRACE = re.compile(r"[{}]")
+
+
+def _pointer_type_declaration(
+    masked: str, index: int, before: str
+) -> bool:
     """True when ``before`` ends a ``name *`` pointer-to-function type context."""
     line = before.rsplit("\n", 1)[-1].strip()
-    return (
-        re.match(
-            r"^(?:var\s+|type\s+)?(?:[^\W\d]\w*\s*,\s*)*[^\W\d]\w*\s*\*$",
-            line,
-        )
-        is not None
-    )
+    if _POINTER_DECL_LINE.match(line) is None:
+        return False
+    if re.match(r"^(?:var|type)\s+", line):
+        return True
+    return _inside_struct_body(masked, index)
 
 
-def _expression_func_prefix(before: str) -> bool:
+def _inside_struct_body(masked: str, index: int) -> bool:
+    depth = 0
+    for match in reversed(list(_ENCLOSING_BRACE.finditer(masked[:index]))):
+        depth = _brace_depth_step(match.group(), depth)
+        if depth == -1:
+            return re.search(r"\bstruct\s*$", masked[:match.start()]) is not None
+    return False
+
+
+def _brace_depth_step(char: str, depth: int) -> int:
+    if char == "}":
+        return depth + 1
+    if depth > 0:
+        return depth - 1
+    return -1
+
+
+def _expression_func_prefix(masked: str, index: int, before: str) -> bool:
     """True when ``before`` places a ``func`` in expression position."""
     if before[-1] in LITERAL_PREFIXES:
         return True
-    if before.endswith("*") and _pointer_type_declaration(before):
+    if before.endswith("*") and _pointer_type_declaration(masked, index, before):
         return False
     if any(before.endswith(suffix) for suffix in LITERAL_OPERATOR_SUFFIXES):
         return True
@@ -571,7 +594,7 @@ def _is_literal_context(masked: str, index: int) -> bool:
         prefix = before[:-2].rstrip()
         word = re.search(r"([^\W\d]\w*)$", prefix)
         return not (word is not None and word.group(1) == "chan")
-    return _expression_func_prefix(before)
+    return _expression_func_prefix(masked, index, before)
 
 
 def _package_literals(masked: str, declarations: list[Unit]) -> list[Unit]:

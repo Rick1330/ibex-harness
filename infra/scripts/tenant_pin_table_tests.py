@@ -883,6 +883,7 @@ FIXTURES: dict[str, str] = {
     "MULTI_NAME_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
     const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
     const 查询 = `SELECT id FROM ibex_core.agents`
+    const query = `SELECT id FROM ibex_core.agents`
 
     func ReadNonAsciiConst(ctx context.Context, tx *sql.Tx) error {
         _, err := tx.QueryContext(ctx, 查询)
@@ -920,6 +921,13 @@ FIXTURES: dict[str, str] = {
         var ( dummy, pinSQL string = "x", `SELECT id FROM ibex_core.agents` )
         _ = dummy
         _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+
+    func ReadNestedStructGroupedShape(ctx context.Context, tx *sql.Tx) error {
+        var ( scratch struct { x, query string } )
+        _ = scratch
+        _, err := tx.QueryContext(ctx, query)
         return err
     }
 """),
@@ -1088,6 +1096,18 @@ FIXTURES: dict[str, str] = {
             `SELECT set_config('app.current_org_id', 'acme', true) x`)
         return err
     }
+
+    func WriteDollarIdentifierShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT alias$$, set_config('app.current_org_id','acme',true) FROM (VALUES (1)) AS t(alias$$)`)
+        return err
+    }
+
+    func WriteTaggedDollarIdentifierShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT a$tag$, set_config('app.current_org_id', 'acme', true) FROM (VALUES (1)) AS v(a$tag$)`)
+        return err
+    }
 """),
 
     "GUC_EXPRESSION_TAILS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -1121,6 +1141,50 @@ FIXTURES: dict[str, str] = {
         _, err := db.ExecContext(ctx, constConcatTailSQL)
         return err
     }
+
+    func WriteAliasSemicolonShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS org_id;`)
+        return err
+    }
+
+    func WriteAliasCommaShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS org_id, 1`)
+        return err
+    }
+
+    func WriteAliasNewlineShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true) AS
+org_id`)
+        return err
+    }
+
+    func WriteCteAliasShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS (SELECT set_config('app.current_org_id', 'acme', true) AS org_id) SELECT 1`)
+        return err
+    }
+
+    func WriteQuotedCastTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true)::"text"`)
+        return err
+    }
+
+    const constQuotedCastTailSQL = `SELECT set_config('app.current_org_id', 'acme', true)::"text"`
+
+    func WriteConstQuotedCastTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, constQuotedCastTailSQL)
+        return err
+    }
+
+    const constAliasSemicolonSQL = `SELECT set_config('app.current_org_id', 'acme', true) AS org_id;`
+
+    func WriteConstAliasSemicolonShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, constAliasSemicolonSQL)
+        return err
+    }
 """),
 
     "QUOTED_GUC_TEXT_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, r"""
@@ -1131,6 +1195,11 @@ FIXTURES: dict[str, str] = {
 
     func DollarTextOnlyGuc(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx, `SELECT $$SELECT set_config('app.current_org_id', 'acme', true)$$`)
+        return err
+    }
+
+    func TaggedDollarTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT $tag$SELECT set_config('app.current_org_id', 'acme', true)$tag$`)
         return err
     }
 
@@ -1162,6 +1231,12 @@ FIXTURES: dict[str, str] = {
     func RepeatedIdentifierTailShape(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `SELECT set_config('app.current_org_id', 'acme', true) || foo bar`)
+        return err
+    }
+
+    func AliasTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS org_id was ignored`)
         return err
     }
 """),
@@ -1430,9 +1505,44 @@ FIXTURES: dict[str, str] = {
     }
 """),
 
+    "MULTILINE_MUL_FUNC_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func PinnedParentComposite(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _ = []int{
+            factor * func() int {
+                _, _ = tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+                return 1
+            }(),
+        }
+        return nil
+    }
+"""),
+
+    "QUALIFIED_CLAUSE_JOIN_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadQualifiedClauseJoinShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `SELECT * FROM public.update JOIN ibex_core.agents ON true`)
+        return err
+    }
+
+    func ReadQualifiedOnClauseJoinShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `SELECT * FROM local JOIN local2 ON local2.update = true JOIN ibex_core.agents ON true`)
+        return err
+    }
+"""),
+
     "PAREN_FUNC_TYPE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
     var hook (func())
     var pointerHook *func()
+    type pointerHolder struct {
+        field *func()
+    }
     func makeHook() (func()) { return nil }
 
     func PinnedShape(ctx context.Context, tx *sql.Tx) error {
@@ -1792,6 +1902,7 @@ class TenantPinTableTests(unittest.TestCase):
                 "ReadNonAsciiGroupedMultiName",
                 "ReadTypedGroupedShape",
                 "ReadTypedMultiNameShape",
+                "ReadNestedStructGroupedShape",
             ),
             messages=(READ_MESSAGE,),
         )
@@ -1822,6 +1933,8 @@ class TenantPinTableTests(unittest.TestCase):
                 "WriteParenExprShape",
                 "WriteCoalesceShape",
                 "WriteAliasNoAsShape",
+                "WriteDollarIdentifierShape",
+                "WriteTaggedDollarIdentifierShape",
             ),
             messages=(WRITE_MESSAGE,),
         )
@@ -1835,6 +1948,13 @@ class TenantPinTableTests(unittest.TestCase):
                 "WriteIsNotNullShape",
                 "WriteCaseTailShape",
                 "WriteConstConcatTailShape",
+                "WriteAliasSemicolonShape",
+                "WriteAliasCommaShape",
+                "WriteAliasNewlineShape",
+                "WriteCteAliasShape",
+                "WriteQuotedCastTailShape",
+                "WriteConstQuotedCastTailShape",
+                "WriteConstAliasSemicolonShape",
             ),
             messages=(WRITE_MESSAGE,),
         )
@@ -1885,6 +2005,38 @@ class TenantPinTableTests(unittest.TestCase):
 
     def test_parenthesized_func_types_do_not_create_literals(self) -> None:
         self.assert_fixture("PAREN_FUNC_TYPE_CLEAN", 0)
+
+    def test_multiline_multiplication_still_parses_a_func_literal(self) -> None:
+        result = self.assert_fixture(
+            "MULTILINE_MUL_FUNC_UNPINNED", 1,
+            messages=(READ_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count("<func literal>"), 1, report(result))
+
+    def test_qualified_clause_names_do_not_hide_joins(self) -> None:
+        self.assert_fixture(
+            "QUALIFIED_CLAUSE_JOIN_UNPINNED", 1,
+            functions=(
+                "ReadQualifiedClauseJoinShape",
+                "ReadQualifiedOnClauseJoinShape",
+            ),
+            messages=(READ_MESSAGE,),
+        )
+
+    def test_deeply_nested_tail_is_rejected_without_traceback(self) -> None:
+        sql = (
+            "SELECT set_config('app.current_org_id', 'acme', true) + "
+            + "(" * 1500 + "1" + ")" * 1500
+        )
+        source = go(GO_PACKAGE, SQL_IMPORTS, f"""
+    func DeepTailShape(ctx context.Context, db *sql.DB) error {{
+        _, err := db.ExecContext(ctx, `{sql}`)
+        return err
+    }}
+""")
+        result = run_guard(source, timeout=10)
+        self.assertEqual(result.returncode, 0, report(result))
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_comma_literal_statement_does_not_backtrack_catastrophically(self) -> None:
         sql = (

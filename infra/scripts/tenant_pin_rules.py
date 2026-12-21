@@ -398,7 +398,17 @@ def _closing_paren(text: str, opening: int) -> int:
     return len(text)
 
 
+def _is_dollar_quote_boundary(text: str, index: int) -> bool:
+    """True when ``$`` at ``index`` cannot be part of a preceding identifier."""
+    if index == 0:
+        return True
+    previous = text[index - 1]
+    return not (previous.isalnum() or previous in "_$")
+
+
 def _dollar_quote_end(text: str, index: int) -> int:
+    if not _is_dollar_quote_boundary(text, index):
+        return index
     match = re.match(r"\$(?:[A-Za-z_]\w*)?\$", text[index:])
     if match is None:
         return index

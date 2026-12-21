@@ -228,7 +228,7 @@ def _consume_punct_operator(
 
 
 def _parse_type_name(tokens: list[tuple[str, str]], index: int) -> int:
-    if not _is_word_token(tokens, index):
+    if not _is_ident_token(tokens, index):
         return -1
     index = _skip_qualified_words(tokens, index + 1)
     if index == -1:
@@ -468,6 +468,8 @@ def _alias_tokens_tail_ok(
     if index + 1 == len(tokens):
         return True
     rest = tokens[index + 1]
+    if rest in _TAIL_TERMINATORS:
+        return True
     return rest[0] == "word" and rest[1] in _CLAUSE_TAIL_WORDS
 
 
@@ -510,7 +512,10 @@ def _operator_tail_ok(tail: str, open_case: int = 0) -> bool:
     tokens = _tail_tokens(tail)
     if not tokens or not _expression_tail_start(tokens, open_case):
         return False
-    index = _parse_tail_expression(tokens, 0, open_case)
+    try:
+        index = _parse_tail_expression(tokens, 0, open_case)
+    except RecursionError:
+        return False
     return index != -1 and _tail_remainder_ok(tokens, index)
 
 
@@ -548,11 +553,11 @@ def _tail_fragment_ok(
     lowered = stripped.lower()
     if lowered.startswith((";", ",", ")")):
         return True
-    if lowered.startswith("as "):
-        return _alias_tail_ok(stripped)
     if _CLAUSE_TAIL_RE.match(lowered):
         return True
     tokens = _tail_tokens(stripped)
+    if tokens and tokens[0] == ("word", "as"):
+        return _alias_tokens_tail_ok(tokens, 1)
     if _single_word_alias(tokens, select_head):
         return True
     return _operator_tail_ok(stripped, open_case)

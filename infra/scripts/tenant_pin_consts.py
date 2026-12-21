@@ -81,7 +81,7 @@ def _split_grouped_specs(body: str) -> list[tuple[int, str]]:
 
 def _grouped_spec_names(spec: str) -> set[str]:
     head = spec.split("=", 1)[0]
-    return {item.split()[0] for item in head.split(",") if item.split()}
+    return {item.split()[0] for item in _lhs_items(head) if item.split()}
 
 
 def _grouped_match_offsets(
