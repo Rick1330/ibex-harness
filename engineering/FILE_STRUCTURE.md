@@ -58,7 +58,6 @@ ibex-harness/
   packages/                    # shared libraries — see packages/README.md
     proto/                     # protobuf source of truth + codegen
     provider/                  # LLM provider abstraction (extends in 2.5+)
-    embedder/                  # embedding interface + registry (shipped)
     circuitbreaker/            # shared breaker (shipped; provider path)
     contextclient/             # fail-open AssembleContext client (shipped 3.5.D.1)
     # planned SDKs/CLI: sdk-python/, sdk-typescript/, sdk-go/, cli/

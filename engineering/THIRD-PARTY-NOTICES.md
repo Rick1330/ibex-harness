@@ -241,8 +241,8 @@ build.
 |---|---|---|
 | `github.com/apache/thrift` | v0.16.0 | NOTICE |
 | `github.com/aws/aws-sdk-go` | v1.49.6 | NOTICE.txt |
-| `github.com/aws/aws-sdk-go-v2` | v1.47.0 | NOTICE.txt |
-| `github.com/aws/smithy-go` | v1.28.1 | NOTICE |
+| `github.com/aws/aws-sdk-go-v2` | v1.16.16 | NOTICE.txt |
+| `github.com/aws/smithy-go` | v1.13.3 | NOTICE |
 | `github.com/docker/docker` | v28.3.3+incompatible | NOTICE |
 | `github.com/go-openapi/jsonpointer` | v1.0.0 | NOTICE |
 | `github.com/go-openapi/jsonreference` | v1.0.0 | NOTICE |
@@ -278,7 +278,7 @@ Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 Copyright 2014-2015 Stripe, Inc.
 ```
 
-### github.com/aws/aws-sdk-go-v2 v1.47.0
+### github.com/aws/aws-sdk-go-v2 v1.16.16
 
 ```text
 AWS SDK for Go
@@ -286,7 +286,7 @@ Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 Copyright 2014-2015 Stripe, Inc.
 ```
 
-### github.com/aws/smithy-go v1.28.1
+### github.com/aws/smithy-go v1.13.3
 
 ```text
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
