@@ -27,7 +27,7 @@ from tenant_pin_lexer import _blank
 from tenant_pin_literals import _string_literal_value
 from tenant_pin_consts import _resolved_consts
 from tenant_pin_sql import _tenant_table_refs
-from tenant_pin_tail import _open_case_depth, _tail_fragment_ok
+from tenant_pin_tail import _open_case_depth, _tail_fragment_status
 
 
 _SET_CONFIG_GUC = re.compile(
@@ -362,13 +362,14 @@ def _pin_sql_literals(
     literals = [
         _strip_comments(literal)
         for literal in _body_literals(nocomment, unit)
-        if _is_pin_statement(literal) or _is_guc_write_literal(literal)
+        if _is_pin_statement(literal)
+        or _is_guc_write_literal(literal, certified=True)
     ]
     literals.extend(
         _strip_comments(value)
         for value in _resolved_consts(code, unit, consts)
         if _is_pin_statement(value, executed_const=True)
-        or _is_guc_write_literal(value)
+        or _is_guc_write_literal(value, certified=True)
     )
     return literals
 
@@ -456,27 +457,45 @@ def _call_tail(text: str, call: re.Match[str]) -> str:
     return text[_closing_paren(text, opening):] if opening != -1 else ""
 
 
-def _guc_tail_ok(text: str, call: re.Match[str]) -> bool:
-    """Reject prose after a GUC call while allowing SQL expressions/clauses."""
+def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
+    """True valid tail, False prose, None when parser exhaustion is indeterminate."""
     stripped = _call_tail(text, call).strip()
     if not stripped:
         return True
-    return _tail_fragment_ok(
+    return _tail_fragment_status(
         stripped,
         text.lstrip().lower().startswith("select"),
         _open_case_depth(text, call.start()),
     )
 
 
-def _is_guc_write_literal(literal: str) -> bool:
-    """True when a literal actually writes the org GUC in valid SQL shape."""
+def _guc_tail_ok(text: str, call: re.Match[str]) -> bool:
+    """True when the tail is write evidence (indeterminate fails closed)."""
+    return _guc_tail_status(text, call) is not False
+
+
+def _tail_rejects(tail: bool | None, certified: bool) -> bool:
+    """True when the tail denies write credit (indeterminate denies pin credit)."""
+    if tail is None:
+        return certified
+    return tail is False
+
+
+def _is_guc_write_literal(
+    literal: str, *, certified: bool = False
+) -> bool:
+    """True when a literal actually writes the org GUC in valid SQL shape.
+
+    ``certified`` rejects an indeterminate tail (parser exhaustion) so it can
+    supply write evidence without ever granting pin credit.
+    """
     text = _statement_text(literal)
     call = _guc_write_match(text)
     if call is None:
         return False
     if GUC_WRITE_STATEMENT.match(text) is None:
         return False
-    if not _guc_tail_ok(text, call):
+    if _tail_rejects(_guc_tail_status(text, call), certified):
         return False
     if PROSE_LITERAL.search(text):
         return False

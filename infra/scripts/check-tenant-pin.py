@@ -184,6 +184,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # change that entry point. ``_blank`` is re-exported only.
 from tenant_pin_lexer import _blank, _match_pair, _nesting_delta, lex  # noqa: F401,E402
 from tenant_pin_consts import _package_consts  # noqa: E402
+from tenant_pin_type_context import pointer_type_declaration as _pointer_type_declaration  # noqa: E402
 from tenant_pin_rules import (  # noqa: E402
     GUC_WRITE,
     ROLE_PIN,
@@ -534,41 +535,6 @@ LITERAL_KEYWORDS = frozenset(
 LITERAL_OPERATOR_SUFFIXES = frozenset(
     ("&&", "||", "==", "!=", "<=", ">=", "!", "<", ">", "+", "-", "/", "%", "*", "&", "^")
 )
-
-
-_POINTER_DECL_LINE = re.compile(
-    r"^(?:var\s+|type\s+)?(?:[^\W\d]\w*\s*,\s*)*[^\W\d]\w*\s*\*$"
-)
-_ENCLOSING_BRACE = re.compile(r"[{}]")
-
-
-def _pointer_type_declaration(
-    masked: str, index: int, before: str
-) -> bool:
-    """True when ``before`` ends a ``name *`` pointer-to-function type context."""
-    line = before.rsplit("\n", 1)[-1].strip()
-    if _POINTER_DECL_LINE.match(line) is None:
-        return False
-    if re.match(r"^(?:var|type)\s+", line):
-        return True
-    return _inside_struct_body(masked, index)
-
-
-def _inside_struct_body(masked: str, index: int) -> bool:
-    depth = 0
-    for match in reversed(list(_ENCLOSING_BRACE.finditer(masked[:index]))):
-        depth = _brace_depth_step(match.group(), depth)
-        if depth == -1:
-            return re.search(r"\bstruct\s*$", masked[:match.start()]) is not None
-    return False
-
-
-def _brace_depth_step(char: str, depth: int) -> int:
-    if char == "}":
-        return depth + 1
-    if depth > 0:
-        return depth - 1
-    return -1
 
 
 def _expression_func_prefix(masked: str, index: int, before: str) -> bool:

@@ -461,8 +461,10 @@ def _step_enclosing_paren(kind: str, text: str, skipped: int) -> int:
 
 
 def _is_qualified_part(tokens: list[tuple[str, str]], index: int) -> bool:
-    """True when the token at ``index`` follows a ``.`` qualifier."""
-    return index > 0 and tokens[index - 1] == ("punct", ".")
+    """True when the token at ``index`` is a qualified-name component."""
+    before = tokens[index - 1] if index > 0 else None
+    after = tokens[index + 1] if index + 1 < len(tokens) else None
+    return ("punct", ".") in (before, after)
 
 
 def _enclosing_clause_word(

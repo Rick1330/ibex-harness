@@ -507,19 +507,22 @@ def _expression_tail_start(
     return open_case > 0 and text in _CASE_CONT_WORDS
 
 
-def _operator_tail_ok(tail: str, open_case: int = 0) -> bool:
-    """True when a tail is a supported SQL expression continuation, not prose."""
+def _operator_tail_status(tail: str, open_case: int = 0) -> bool | None:
+    """True valid, False prose, None when parser exhaustion is indeterminate."""
     tokens = _tail_tokens(tail)
     if not tokens or not _expression_tail_start(tokens, open_case):
         return False
     try:
         index = _parse_tail_expression(tokens, 0, open_case)
     except RecursionError:
-        # Fail closed: an adversarial nested tail must not drop a live
-        # set_config call from the scan. Treat the unparseable tail as an
-        # expression continuation so the write is still reported when unpinned.
-        return True
+        # Indeterminate: keep as possible write evidence but never pin proof.
+        return None
     return index != -1 and _tail_remainder_ok(tokens, index)
+
+
+def _operator_tail_ok(tail: str, open_case: int = 0) -> bool:
+    """True when a tail is write evidence (indeterminate fails closed)."""
+    return _operator_tail_status(tail, open_case) is not False
 
 
 def _case_delta(token: str) -> int:
@@ -549,9 +552,9 @@ def _single_word_alias(
     )
 
 
-def _tail_fragment_ok(
+def _tail_fragment_status(
     stripped: str, select_head: bool, open_case: int
-) -> bool:
+) -> bool | None:
     """Validate the text after a matched GUC call."""
     lowered = stripped.lower()
     if lowered.startswith((";", ",", ")")):
@@ -563,4 +566,11 @@ def _tail_fragment_ok(
         return _alias_tokens_tail_ok(tokens, 1)
     if _single_word_alias(tokens, select_head):
         return True
-    return _operator_tail_ok(stripped, open_case)
+    return _operator_tail_status(stripped, open_case)
+
+
+def _tail_fragment_ok(
+    stripped: str, select_head: bool, open_case: int
+) -> bool:
+    """True when the tail is write evidence (indeterminate fails closed)."""
+    return _tail_fragment_status(stripped, select_head, open_case) is not False

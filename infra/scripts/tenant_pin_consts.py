@@ -79,9 +79,17 @@ def _split_grouped_specs(body: str) -> list[tuple[int, str]]:
     return [(pos, text) for pos, text in specs if text.strip()]
 
 
+_LEADING_IDENT = re.compile(r"[^\W\d]\w*")
+
+
 def _grouped_spec_names(spec: str) -> set[str]:
     head = spec.split("=", 1)[0]
-    return {item.split()[0] for item in _lhs_items(head) if item.split()}
+    names: set[str] = set()
+    for item in _lhs_items(head):
+        match = _LEADING_IDENT.match(item)
+        if match is not None:
+            names.add(match.group(0))
+    return names
 
 
 def _grouped_match_offsets(

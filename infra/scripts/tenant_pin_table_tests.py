@@ -930,6 +930,18 @@ FIXTURES: dict[str, str] = {
         _, err := tx.QueryContext(ctx, query)
         return err
     }
+
+    type customExec struct{}
+    func (customExec) Exec(query any) {}
+
+    func ReadGroupedArrayShadowShape(ctx context.Context, tx *sql.Tx) error {
+        var ( pinSQL[1]string )
+        _ = pinSQL
+        var runner customExec
+        runner.Exec(pinSQL)
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
 """),
 
     "ASSIGNMENT_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -1535,6 +1547,12 @@ org_id`)
             `SELECT * FROM local JOIN local2 ON local2.update = true JOIN ibex_core.agents ON true`)
         return err
     }
+
+    func ReadQualifiedSchemaJoinShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `SELECT * FROM values.lookup JOIN ibex_core.agents ON true`)
+        return err
+    }
 """),
 
     "PAREN_FUNC_TYPE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -1569,6 +1587,22 @@ org_id`)
             _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
             return err
         }
+        return nil
+    }
+
+    func PinnedGroupedPointerShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        var (
+            hook *func()
+            queries = []string{`SELECT id FROM ibex_core.agents`}
+        )
+        _ = hook
+        _ = queries
         return nil
     }
 """),
@@ -1903,6 +1937,7 @@ class TenantPinTableTests(unittest.TestCase):
                 "ReadTypedGroupedShape",
                 "ReadTypedMultiNameShape",
                 "ReadNestedStructGroupedShape",
+                "ReadGroupedArrayShadowShape",
             ),
             messages=(READ_MESSAGE,),
         )
@@ -2019,6 +2054,7 @@ class TenantPinTableTests(unittest.TestCase):
             functions=(
                 "ReadQualifiedClauseJoinShape",
                 "ReadQualifiedOnClauseJoinShape",
+                "ReadQualifiedSchemaJoinShape",
             ),
             messages=(READ_MESSAGE,),
         )
@@ -2044,6 +2080,30 @@ class TenantPinTableTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, report(result))
         self.assertIn("DeepTailShape0", result.stderr)
         self.assertIn("DeepTailShape1", result.stderr)
+        self.assertIn(WRITE_MESSAGE, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_exhausted_tail_is_write_evidence_but_not_pin_evidence(self) -> None:
+        sql = (
+            "SELECT set_config('app.current_org_id', 'acme', true) || "
+            + "(" * 1500 + "''" + ")" * 1500
+            + " was ignored"
+        )
+        source = go(GO_PACKAGE, SQL_IMPORTS, f"""
+    func ExhaustedTailPinBypass(ctx context.Context, tx *sql.Tx) error {{
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {{
+            return err
+        }}
+        if _, err := tx.ExecContext(ctx, `{sql}`); err != nil {{
+            return err
+        }}
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }}
+""")
+        result = run_guard(source, timeout=10)
+        self.assertEqual(result.returncode, 1, report(result))
+        self.assertIn(READ_MESSAGE, result.stderr)
         self.assertIn(WRITE_MESSAGE, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
