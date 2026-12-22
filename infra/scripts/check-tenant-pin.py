@@ -183,7 +183,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The parsing surface stays importable from this module: the tests import
 # ``lex``, ``_match_pair`` and ``_declarations`` here, and the move did not
 # change that entry point. ``_blank`` is re-exported only.
-from tenant_pin_lexer import _blank, _match_pair, _nesting_delta, lex  # noqa: F401,E402
+from tenant_pin_lexer import (  # noqa: F401,E402
+    _blank,
+    _match_pair,
+    _nesting_delta,
+    lex,
+    lex_with_raw_newlines,
+)
 from tenant_pin_consts import _package_consts  # noqa: E402
 from tenant_pin_type_context import pointer_type_declaration as _pointer_type_declaration  # noqa: E402
 from tenant_pin_rules import (  # noqa: E402
@@ -484,12 +490,17 @@ def _open_paren_of(masked: str, index: int) -> int:
     return -1
 
 
-def _find_literals(masked: str, body: tuple[int, int], nocomment: str | None = None) -> list[Unit]:
+def _find_literals(
+    masked: str,
+    body: tuple[int, int],
+    nocomment: str | None = None,
+    raw_newlines: frozenset[int] | None = None,
+) -> list[Unit]:
     """Func literals directly inside ``body`` (nested literals belong to them)."""
     units: list[Unit] = []
     index = body[0] + 1
     while index < body[1]:
-        unit = _next_literal(masked, index, body[1], nocomment)
+        unit = _next_literal(masked, index, body[1], nocomment, raw_newlines)
         if unit is None:
             index += 1
             continue
@@ -503,11 +514,12 @@ def _next_literal(
     index: int,
     limit: int,
     nocomment: str | None = None,
+    raw_newlines: frozenset[int] | None = None,
 ) -> Unit | None:
     """The func literal whose ``func`` keyword sits at ``index``, if it has a body."""
     if not _is_keyword(masked, index, "func"):
         return None
-    if not _is_literal_context(masked, index, nocomment):
+    if not _is_literal_context(masked, index, nocomment, raw_newlines):
         return None
     cursor = _skip_space(masked, index + len("func"), limit)
     if cursor >= limit or masked[cursor] != "(":
@@ -550,12 +562,13 @@ def _expression_func_prefix(
     index: int,
     before: str,
     nocomment: str | None = None,
+    raw_newlines: frozenset[int] | None = None,
 ) -> bool:
     """True when ``before`` places a ``func`` in expression position."""
     if before[-1] in LITERAL_PREFIXES:
         return True
     if before.endswith("*") and _pointer_type_declaration(
-        masked, index, before, nocomment
+        masked, index, before, nocomment, raw_newlines
     ):
         return False
     if any(before.endswith(suffix) for suffix in LITERAL_OPERATOR_SUFFIXES):
@@ -567,7 +580,10 @@ def _expression_func_prefix(
 
 
 def _is_literal_context(
-    masked: str, index: int, nocomment: str | None = None
+    masked: str,
+    index: int,
+    nocomment: str | None = None,
+    raw_newlines: frozenset[int] | None = None,
 ) -> bool:
     """True when the ``func`` at ``index`` is a literal, not a function type."""
     before = masked[:index].rstrip()
@@ -577,11 +593,14 @@ def _is_literal_context(
         prefix = before[:-2].rstrip()
         word = re.search(r"([^\W\d]\w*)$", prefix)
         return not (word is not None and word.group(1) == "chan")
-    return _expression_func_prefix(masked, index, before, nocomment)
+    return _expression_func_prefix(masked, index, before, nocomment, raw_newlines)
 
 
 def _package_literals(
-    masked: str, declarations: list[Unit], nocomment: str
+    masked: str,
+    declarations: list[Unit],
+    nocomment: str,
+    raw_newlines: frozenset[int] | None = None,
 ) -> list[Unit]:
     """Package-level func literals, including nested composite-literal ones."""
     chars = list(masked)
@@ -597,7 +616,7 @@ def _package_literals(
     for match in re.finditer(r"(?<!\w)func(?!\w)", text):
         index = match.start()
         unit = (
-            _next_literal(text, index, len(text), context_text)
+            _next_literal(text, index, len(text), context_text, raw_newlines)
             if index >= skip_until
             else None
         )
@@ -607,11 +626,16 @@ def _package_literals(
     return units
 
 
-def _attach_children(unit: Unit, masked: str, nocomment: str) -> None:
-    unit.children = _find_literals(masked, unit.body, nocomment)
+def _attach_children(
+    unit: Unit,
+    masked: str,
+    nocomment: str,
+    raw_newlines: frozenset[int] | None = None,
+) -> None:
+    unit.children = _find_literals(masked, unit.body, nocomment, raw_newlines)
     for child in unit.children:
         child.enclosing_bodies = (*unit.enclosing_bodies, unit.body)
-        _attach_children(child, masked, nocomment)
+        _attach_children(child, masked, nocomment, raw_newlines)
 
 
 def _line_of(source: str, offset: int) -> int:
@@ -661,6 +685,7 @@ class _Scan:
     source: str
     masked: str
     nocomment: str
+    raw_newlines: frozenset[int]
     consts: dict[str, str]
     tx_wrappers: dict[str, set[str]]
     roots: list[Unit]
@@ -681,18 +706,21 @@ class _Scan:
         """
         with open(path, encoding="utf-8") as handle:
             source = handle.read()
-        masked, nocomment = lex(source)
+        masked, nocomment, raw_newlines = lex_with_raw_newlines(source)
         consts = _package_consts(masked, nocomment)
         declarations = _declarations(masked)
-        roots = declarations + _package_literals(masked, declarations, nocomment)
+        roots = declarations + _package_literals(
+            masked, declarations, nocomment, raw_newlines
+        )
         for root in roots:
-            _attach_children(root, masked, nocomment)
+            _attach_children(root, masked, nocomment, raw_newlines)
         units = _flatten(roots)
         return cls(
             path=path,
             source=source,
             masked=masked,
             nocomment=nocomment,
+            raw_newlines=raw_newlines,
             consts=consts,
             tx_wrappers=_tx_wrapper_types(masked),
             roots=roots,

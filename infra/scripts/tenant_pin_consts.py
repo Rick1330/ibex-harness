@@ -153,18 +153,18 @@ def _lhs_items(lhs: str) -> list[str]:
     return items
 
 
-def _assignment_binding_offsets(name: str, code: str) -> list[int]:
-    """Offsets where ``name`` is a bare LHS item in an assignment."""
-    offsets: list[int] = []
+def _assignment_offsets(name: str, code: str) -> list[tuple[int, bool]]:
+    """Offsets where ``name`` is a bare LHS item, and whether it is ``:=``."""
+    offsets: list[tuple[int, bool]] = []
     for match in _ASSIGN_OP.finditer(code):
         lhs = _assignment_lhs(code, match.start())
         if name in _lhs_items(lhs):
-            offsets.append(match.end())
+            offsets.append((match.end(), match.group(0).endswith(":=")))
     return offsets
 
 
-def _binding_offsets(name: str, code: str) -> list[int]:
-    """Offsets in the body where a local declaration binds ``name``."""
+def _declaration_offsets(name: str, code: str) -> list[int]:
+    """Offsets where a local declaration binds ``name``."""
     ident = r"[^\W\d]\w*"
     word = re.escape(name)
     offsets = [
@@ -174,8 +174,30 @@ def _binding_offsets(name: str, code: str) -> list[int]:
             code,
         )
     ]
-    offsets.extend(_assignment_binding_offsets(name, code))
+    offsets.extend(
+        offset for offset, declaration in _assignment_offsets(name, code)
+        if declaration
+    )
     return offsets + _grouped_binding_offsets(name, code)
+
+
+def _binding_offsets(name: str, code: str) -> list[int]:
+    """Offsets in the body where a local declaration binds ``name``."""
+    return _declaration_offsets(name, code)
+
+
+def _package_reassign_offsets(
+    name: str, code: str, declarations: list[int]
+) -> list[int]:
+    """Bare assignments that mutate a package binding outside a local shadow."""
+    offsets: list[int] = []
+    for offset, declaration in _assignment_offsets(name, code):
+        if declaration:
+            continue
+        if any(start <= offset <= _block_end(code, start) for start in declarations):
+            continue
+        offsets.append(offset)
+    return offsets
 
 
 def _brace_depth(code: str, limit: int) -> int:
@@ -213,12 +235,16 @@ def _binding_shadows(code: str, offset: int, position: int) -> bool:
 
 
 def _shadowed_at(name: str, unit: Unit, code: str, position: int) -> bool:
-    """True when a local binding in scope hides the package const at ``position``."""
+    """True when a local binding or package reassignment hides the const."""
     word = rf"(?<![\w.]){re.escape(name)}\b"
     if re.search(word, unit.params):
         return True
-    for offset in _binding_offsets(name, code):
+    declarations = _declaration_offsets(name, code)
+    for offset in declarations:
         if _binding_shadows(code, offset, position):
+            return True
+    for offset in _package_reassign_offsets(name, code, declarations):
+        if offset <= position:
             return True
     return False
 

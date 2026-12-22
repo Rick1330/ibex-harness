@@ -1711,7 +1711,61 @@ org_id`)
             })
         })
     }
-"""),}
+"""),
+
+    "EXITED_PACKAGE_REASSIGN_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    var reassignedPin = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func PinnedBeforeExitedReassign(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, reassignedPin); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func UnpinnedAfterExitedReassign(ctx context.Context, tx *sql.Tx) error {
+        if true {
+            reassignedPin = "SELECT 1"
+        }
+        if _, err := tx.ExecContext(ctx, reassignedPin); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "RAW_NEWLINE_GROUPED_INITIALIZER_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func PinnedGroupedRawNewline(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        var (
+            value = `prefix
+suffix` +
+                factor * func() int {
+                    _, _ = tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+                    return 1
+                }()
+        )
+        _ = value
+        return nil
+    }
+"""),
+
+    "RAW_NEWLINE_PACKAGE_INITIALIZER_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    var packageRawValue = `prefix
+suffix` +
+        factor * func(db *sql.DB) int {
+            _, _ = db.QueryContext(context.Background(), `SELECT id FROM ibex_core.agents`)
+            return 1
+        }(nil)
+"""),
+}
 
 READ_MESSAGE = "reads or writes ibex_core.agents"
 WRITE_MESSAGE = "writes app.current_org_id"
@@ -2226,3 +2280,39 @@ class TenantPinTableTests(unittest.TestCase):
             functions=("读取", "加载"),
             messages=(READ_MESSAGE,),
         )
+
+    def test_exited_package_reassignment_does_not_restore_pin_credit(self) -> None:
+        result = self.assert_fixture(
+            "EXITED_PACKAGE_REASSIGN_UNPINNED", 1,
+            functions=("UnpinnedAfterExitedReassign",),
+            messages=(READ_MESSAGE,),
+        )
+        self.assertNotIn("PinnedBeforeExitedReassign", result.stderr)
+
+    def test_raw_newline_does_not_split_grouped_initializer(self) -> None:
+        result = self.assert_fixture(
+            "RAW_NEWLINE_GROUPED_INITIALIZER_UNPINNED", 1,
+            messages=(READ_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count("<func literal>"), 1, report(result))
+
+    def test_package_raw_newline_keeps_literal_context(self) -> None:
+        result = self.assert_fixture(
+            "RAW_NEWLINE_PACKAGE_INITIALIZER_UNPINNED", 1,
+            messages=(READ_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count("<func literal>"), 1, report(result))
+
+    def test_grouped_pointer_type_specs_remain_clean(self) -> None:
+        specs = "\n".join(
+            f"    Hook{index} *func()" for index in range(1600)
+        )
+        source = go(
+            GO_PACKAGE,
+            "\ntype F struct{}\n\nvar (\n",
+            specs,
+            "\n)\n",
+        )
+        result = run_guard(source, timeout=5)
+        self.assertEqual(result.returncode, 0, report(result))
+        self.assertNotIn("<func literal>", result.stderr)
