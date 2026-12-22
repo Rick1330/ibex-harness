@@ -137,10 +137,32 @@ release_sbom_signing_gaps() {
   return 0
 }
 
+release_exclusions_gaps() {
+  local workflow="$1" block
+  block="$(file_block "$workflow" append-release-exclusions | active_lines)"
+  grep -Eq '^    needs: tagged-github-release' <<<"$block" ||
+    printf 'append-release-exclusions does not need tagged-github-release\n'
+  grep -Fq 'ref: ${{ github.event.repository.default_branch }}' <<<"$block" ||
+    printf 'append-release-exclusions does not run from the default branch\n'
+  grep -Fq 'append-release-exclusions.sh' <<<"$block" ||
+    printf 'append-release-exclusions.sh is not active\n'
+  grep -Fq -- '--tag "$TAG"' <<<"$block" ||
+    printf 'append-release-exclusions is missing --tag "$TAG"\n'
+  grep -Fq -- '--repo "$REPO"' <<<"$block" ||
+    printf 'append-release-exclusions is missing --repo "$REPO"\n'
+  grep -Fq 'TAG: ${{ needs.tagged-github-release.outputs.release_tag }}' <<<"$block" ||
+    printf 'append-release-exclusions TAG env is not bound to the resolved release tag\n'
+  grep -Fq 'REPO: ${{ github.repository }}' <<<"$block" ||
+    printf 'append-release-exclusions REPO env is not bound to github.repository\n'
+  grep -Fq 'GH_TOKEN: ${{ secrets.VERSION_RELEASE_TOKEN }}' <<<"$block" ||
+    printf 'append-release-exclusions is missing the release token\n'
+  return 0
+}
+
 repo_guards_release_test_gaps() {
   local workflow="$1" block release_test
   block="$(file_block "$workflow" repo-guards | active_lines)"
-  for release_test in test_verify_release_images.sh test_verify_release_sbom.sh; do
+  for release_test in test_verify_release_images.sh test_verify_release_sbom.sh test_append_release_exclusions.sh; do
     grep -Fq "bash infra/scripts/${release_test}" <<<"$block" ||
       printf '%s\n' "$release_test"
   done
@@ -308,11 +330,17 @@ if [[ -z "$sbom_gaps" ]]; then
 else
   bad "tagged release SBOM verification guard: ${sbom_gaps//$'\n'/; }"
 fi
+exclusions_gaps="$(release_exclusions_gaps "$release_wf")"
+if [[ -z "$exclusions_gaps" ]]; then
+  pass "tagged release appends the ADR-0097 1.0 exclusions to the published release body"
+else
+  bad "tagged release release-note exclusions guard: ${exclusions_gaps//$'\n'/; }"
+fi
 repo_guards_gaps="$(repo_guards_release_test_gaps "$CI")"
 if [[ -z "$repo_guards_gaps" ]]; then
-  pass "repo-guards runs both release verifier regression suites offline"
+  pass "repo-guards runs the release regression suites offline"
 else
-  bad "repo-guards release verifier test guard: ${repo_guards_gaps//$'\n'/; }"
+  bad "repo-guards release test guard: ${repo_guards_gaps//$'\n'/; }"
 fi
 gate_block="$(file_block "$DOCKER" publish-gate)"
 if grep -Fq 'always()' <<<"$gate_block" &&
@@ -986,6 +1014,8 @@ release_verifier_paths=(
   infra/scripts/test_verify_release_images.sh
   infra/scripts/verify-release-sbom.sh
   infra/scripts/test_verify_release_sbom.sh
+  infra/scripts/append-release-exclusions.sh
+  infra/scripts/test_append_release_exclusions.sh
 )
 release_filter_gaps() {
   local filters="$1" path
@@ -998,9 +1028,9 @@ release_filter_gaps() {
 }
 mapfile -t release_filter_missing < <(release_filter_gaps "$FILTERS")
 if (( ${#release_filter_missing[@]} == 0 )); then
-  pass "release verifier scripts are explicit python-filter triggers"
+  pass "release verifier and exclusion tooling scripts are explicit python-filter triggers"
 else
-  bad "release verifier scripts missing from the python filter: ${release_filter_missing[*]}"
+  bad "release verifier and exclusion tooling scripts missing from the python filter: ${release_filter_missing[*]}"
 fi
 grep -Fv "  - 'infra/scripts/test_verify_release_sbom.sh'" "$FILTERS" >"$fixture_dir/release-filters-missing.yml"
 release_filter_dropped="$(release_filter_gaps "$fixture_dir/release-filters-missing.yml")"
@@ -1087,6 +1117,29 @@ if grep -Fq 'cosign sign-blob is not active' <<<"$release_signing_commented" &&
   pass "commented-out SBOM signing command and bundle output fail the guard"
 else
   bad "commented-out SBOM signing command was accepted: ${release_signing_commented:-<nothing reported>}"
+fi
+
+awk '
+  /append-release-exclusions\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_wf" >"$fixture_dir/release-exclusions-commented.yml"
+release_exclusions_commented="$(release_exclusions_gaps "$fixture_dir/release-exclusions-commented.yml")"
+if grep -Fq 'append-release-exclusions.sh is not active' <<<"$release_exclusions_commented" &&
+  grep -Fq 'append-release-exclusions is missing --tag "$TAG"' <<<"$release_exclusions_commented" &&
+  grep -Fq 'append-release-exclusions is missing --repo "$REPO"' <<<"$release_exclusions_commented"; then
+  pass "commented-out release-exclusion append command fails the guard"
+else
+  bad "commented-out release-exclusion append command was accepted: ${release_exclusions_commented:-<nothing reported>}"
 fi
 
 awk '
