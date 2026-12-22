@@ -393,7 +393,9 @@ Avoid:
   primary CVE remediation between CI runs. Service `FROM` lines name the recorded image tag
   before the immutable digest (`python:3.12-slim-bookworm@sha256:…`). Dependabot resolves a
   digest-only reference against `latest`; the tag lets it propose updates for the intended
-  image line while the digest remains the content pin.
+  image line while the digest remains the content pin. For `/services/api`, Python
+  `semver-major` and `semver-minor` updates are ignored so the image stays on the CI-tested
+  3.12 series; patch and digest refreshes remain enabled.
 
 **Dependabot coverage** (add blocks in `.github/dependabot.yml` as lockfiles land):
 

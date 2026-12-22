@@ -134,10 +134,13 @@ else
   ok "the title exemption is on the step, so the job still reports"
 fi
 
-# P2-25: every service Dockerfile must be covered by the Dependabot docker block.
+# P2-25: every service Dockerfile must be covered by the Dependabot docker blocks.
 docker_dirs="$(awk '
-  /^- package-ecosystem: docker$/ { in_docker = 1; next }
-  /^- package-ecosystem:/ { if (in_docker) exit }
+  /^- package-ecosystem: docker$/ { in_docker = 1; in_dirs = 0; next }
+  /^- package-ecosystem:/ { in_docker = 0; in_dirs = 0; next }
+  in_docker && /^  directory: \/services\/[a-z0-9-]+$/ {
+    sub(/^  directory: /, ""); print; next
+  }
   in_docker && /^  directories:$/ { in_dirs = 1; next }
   in_docker && in_dirs && /^  [a-zA-Z][a-zA-Z0-9_-]*:/ { in_dirs = 0 }
   in_docker && in_dirs && /^  - \/services\/[a-z0-9-]+$/ { sub(/^  - /, ""); print }
@@ -152,6 +155,45 @@ for dockerfile in "$ROOT"/services/*/Dockerfile; do
 done
 if [[ "$missing_docker" -eq 0 ]]; then
   ok "Dependabot docker config covers every service Dockerfile"
+fi
+
+# P2-25: the API Python base must stay on the CI-tested 3.12 series; ignore
+# major/minor Python updates for the API docker entry only, keeping patch/digest.
+api_docker_ignore="$(awk '
+  /^- package-ecosystem: docker$/ { in_docker = 1; is_api = 0; in_ignore = 0; next }
+  /^- package-ecosystem:/ { in_docker = 0; is_api = 0; in_ignore = 0; next }
+  in_docker && /^  directory: \/services\/api$/ { is_api = 1; next }
+  in_docker && is_api && /^  ignore:$/ { in_ignore = 1; next }
+  in_docker && is_api && in_ignore && /^  [a-zA-Z]/ { in_ignore = 0 }
+  in_docker && is_api && in_ignore { print }
+' "$ROOT/.github/dependabot.yml")"
+expected_api_ignore=$'  - dependency-name: python\n    update-types:\n    - version-update:semver-major\n    - version-update:semver-minor'
+if [[ "$api_docker_ignore" == "$expected_api_ignore" ]]; then
+  ok "the API Docker updater ignores exactly Python semver-major/minor and keeps patch/digest refreshes"
+else
+  no "the API Docker updater does not ignore exactly Python semver-major/minor"
+fi
+
+docker_ignore_blocks="$(awk '
+  /^- package-ecosystem: docker$/ {
+    if (in_docker && has_ignore) { if (is_api) api++; else other++ }
+    in_docker = 1; is_api = 0; has_ignore = 0; next
+  }
+  /^- package-ecosystem:/ {
+    if (in_docker && has_ignore) { if (is_api) api++; else other++ }
+    in_docker = 0; is_api = 0; has_ignore = 0; next
+  }
+  in_docker && /^  directory: \/services\/api$/ { is_api = 1; next }
+  in_docker && /^  ignore:$/ { has_ignore = 1; next }
+  END {
+    if (in_docker && has_ignore) { if (is_api) api++; else other++ }
+    print api + 0, other + 0
+  }
+' "$ROOT/.github/dependabot.yml")"
+if [[ "$docker_ignore_blocks" == "1 0" ]]; then
+  ok "the Docker ignore applies only to /services/api, not globally"
+else
+  no "the Docker ignore is missing from /services/api or applied to other directories ($docker_ignore_blocks)"
 fi
 
 # P2-25: every service FROM must name an explicit non-latest tag before its digest, so
