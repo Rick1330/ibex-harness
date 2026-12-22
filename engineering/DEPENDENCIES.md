@@ -390,13 +390,16 @@ Avoid:
 - **Dependabot** (`.github/dependabot.yml`): `github-actions` + root `gomod` at `/` (weekly),
   `docker` for every `services/*/Dockerfile` directory (daily), plus **`pip` for
   `/services/memory`** (enabled for m3.C.1 / `uv.lock`). Automated dependency PRs are the
-  primary CVE remediation between CI runs.
+  primary CVE remediation between CI runs. Service `FROM` lines name the recorded image tag
+  before the immutable digest (`python:3.12-slim-bookworm@sha256:…`). Dependabot resolves a
+  digest-only reference against `latest`; the tag lets it propose updates for the intended
+  image line while the digest remains the content pin.
 
 **Dependabot coverage** (add blocks in `.github/dependabot.yml` as lockfiles land):
 
 | Ecosystem | Directory | Status |
 |-----------|-----------|--------|
-| `docker` | `/services/api`, `/services/auth`, `/services/console`, `/services/context`, `/services/embedder`, `/services/mcp-memory`, `/services/mcp-operator`, `/services/memory`, `/services/proxy`, `/services/relay`, `/services/worker` | **Enabled** (all 11 service Dockerfiles) |
+| `docker` | `/services/api`, `/services/auth`, `/services/console`, `/services/context`, `/services/embedder`, `/services/mcp-memory`, `/services/mcp-operator`, `/services/memory`, `/services/proxy`, `/services/relay`, `/services/worker` | **Enabled** (all 11 service Dockerfiles; explicit base tags before digests) |
 | `pip` | `/services/memory` | **Enabled** (`pyproject.toml` + `uv.lock`) |
 | `pnpm` | `/` | **Enabled** via root `pnpm-lock.yaml`; canonical workspace package is `@ibex/console` |
 

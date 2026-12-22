@@ -154,5 +154,75 @@ if [[ "$missing_docker" -eq 0 ]]; then
   ok "Dependabot docker config covers every service Dockerfile"
 fi
 
+# P2-25: every service FROM must name an explicit non-latest tag before its digest, so
+# Dependabot resolves the intended tag instead of falling back to `latest` for a
+# digest-only reference. The digest remains the immutable content pin.
+from_tag_problems() {
+  awk '
+  /^[[:space:]]*[Ff][Rr][Oo][Mm][[:space:]]/ {
+    ref = ""
+    for (i = 2; i <= NF; i++) {
+      if ($i ~ /^--/) continue
+      ref = $i
+      break
+    }
+    if (ref == "") {
+      print FILENAME ":" FNR " <missing ref>"
+      next
+    }
+    prefix = ref
+    sub(/@sha256:.*$/, "", prefix)
+    digest = ref
+    sub(/^.*@sha256:/, "", digest)
+    if (ref !~ /^[^@]+@sha256:[0-9a-f]+$/) {
+      print FILENAME ":" FNR " " ref
+      next
+    }
+    if (length(digest) != 64) {
+      print FILENAME ":" FNR " " ref
+      next
+    }
+    if (prefix !~ /:[^:\/]+$/) {
+      print FILENAME ":" FNR " " ref
+      next
+    }
+    tag = prefix
+    sub(/^.*:/, "", tag)
+    if (tag == "" || tolower(tag) == "latest") {
+      print FILENAME ":" FNR " " ref
+    }
+  }
+  ' "$@"
+}
+
+bad_froms="$(from_tag_problems "$ROOT"/services/*/Dockerfile)"
+
+if [[ -n "$bad_froms" ]]; then
+  while IFS= read -r bad; do
+    no "service Dockerfile FROM needs a non-latest tag before its digest: ${bad#"$ROOT"/}"
+  done <<< "$bad_froms"
+else
+  ok "every service Dockerfile FROM has an explicit non-latest tag before its digest"
+fi
+
+# P2-25 regression: Dockerfile keywords are case-insensitive and FROM allows repeated flags.
+cat >"$WORK/from-lowercase-untagged.Dockerfile" <<'EOF'
+from python@sha256:0000000000000000000000000000000000000000000000000000000000000000
+EOF
+if [[ -n "$(from_tag_problems "$WORK/from-lowercase-untagged.Dockerfile")" ]]; then
+  ok "the FROM guard catches a lowercase untagged reference"
+else
+  no "the FROM guard misses a lowercase untagged reference"
+fi
+
+cat >"$WORK/from-multiflag-tagged.Dockerfile" <<'EOF'
+FROM --platform=linux/amd64 --network=none python:3.12-slim-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000000
+EOF
+if [[ -z "$(from_tag_problems "$WORK/from-multiflag-tagged.Dockerfile")" ]]; then
+  ok "the FROM guard accepts multiple flags before a tagged reference"
+else
+  no "the FROM guard rejects a valid multi-flag tagged reference"
+fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]
