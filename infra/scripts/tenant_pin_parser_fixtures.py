@@ -676,6 +676,16 @@ PARSER_FIXTURES: dict[str, str] = {
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
+
+    func TailCommaAliasProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true), 1 one AND bar`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
 """),
 
     "GUC_PREFIX_BOOLEAN_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -1060,6 +1070,62 @@ suffix` +
     func WriteCollatePrefix(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `SELECT 1 FROM t ORDER BY a COLLATE "C", set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteBareAliasPrefix(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT current_date d, set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteMultiBareAliasPrefix(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT current_date d, current_time t, set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteTableAliasPrefix(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT * FROM local l WHERE set_config('app.current_org_id', 'acme', true) IS NOT NULL`)
+        return err
+    }
+"""),
+
+    "GUC_TAIL_ALIAS_AND_SEMICOLON_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func WriteSemicolonTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true); SELECT 1`)
+        return err
+    }
+
+    func WriteSemicolonMultiTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true); SELECT 1; SELECT 2`)
+        return err
+    }
+
+    func WriteSemicolonUpdateTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true); UPDATE local SET x = 1`)
+        return err
+    }
+
+    func WriteCommaBareAliasTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true), 1 one`)
+        return err
+    }
+
+    func WriteCommaBareAliasMultiTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true), 1 one, 2 two`)
+        return err
+    }
+
+    func WriteCommaBareAliasBetweenTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true), 1 one, 2`)
         return err
     }
 """),

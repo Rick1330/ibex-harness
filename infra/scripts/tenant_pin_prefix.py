@@ -60,6 +60,32 @@ _PREFIX_WORD_FOLLOWS = frozenset(
     }
 )
 _PREFIX_ATOM_WORDS = frozenset({"null", "true", "false", "unknown"})
+_PREFIX_ALIAS_FOLLOW_PUNCT = frozenset({",", ")"})
+
+
+def _in_alias_position(
+    tokens: list[tuple[str, str]], index: int, depth: int
+) -> bool:
+    """True when a word pair is a bare SQL alias followed by a clause/separator."""
+    if depth != 0:
+        return False
+    left, right = tokens[index], tokens[index + 1]
+    if left[0] != "word" or right[0] != "word":
+        return False
+    alias = right[1]
+    if (
+        alias in _PREFIX_ATOM_WORDS
+        or alias in _PREFIX_FINAL_WORDS
+        or alias in _PREFIX_WORD_LEADS
+        or alias in _PREFIX_WORD_FOLLOWS
+    ):
+        return False
+    if index + 2 >= len(tokens):
+        return False
+    kind, text = tokens[index + 2]
+    if kind == "punct":
+        return text in _PREFIX_ALIAS_FOLLOW_PUNCT
+    return kind == "word" and text in _PREFIX_WORD_FOLLOWS
 
 
 _DISTINCT_ON_PREFIX = (
@@ -102,14 +128,21 @@ def _distinct_on_end(tokens: list[tuple[str, str]]) -> bool:
 
 
 def _prefix_pairs_sql(tokens: list[tuple[str, str]]) -> bool:
+    depth = 0
     for index in range(len(tokens) - 1):
         left, right = tokens[index], tokens[index + 1]
+        if left == ("punct", "("):
+            depth += 1
+        elif right == ("punct", ")"):
+            depth = max(0, depth - 1)
         if left[0] != "word" or right[0] != "word":
             continue
         pair = (left[1], right[1])
         if pair in _PREFIX_WORD_PAIRS:
             continue
         if left[1] in _PREFIX_WORD_LEADS or right[1] in _PREFIX_WORD_FOLLOWS:
+            continue
+        if _in_alias_position(tokens, index, depth):
             continue
         return False
     return True

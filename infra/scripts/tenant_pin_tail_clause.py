@@ -74,7 +74,7 @@ def _parse_comma_tail(
 ) -> bool:
     tokens, open_case, _select_head = run
     parsed = _parse_expr_list(tokens, index + 1, open_case)
-    return _continue_parsed(run, parsed, depth, _ALIAS_AS)
+    return _continue_parsed(run, parsed, depth, _ALIAS_AS | _ALIAS_BARE)
 
 def _parse_alias_tail(
     run: tuple[list[tuple[str, str]], int, bool],
@@ -458,6 +458,47 @@ def _clause_setop(
 
 _SPECIAL_CLAUSES = frozenset({"union", "except", "intersect", "for", "window"})
 
+_LATER_STATEMENT_WORDS = frozenset(
+    {
+        "select", "with", "values", "insert", "update", "delete", "merge",
+        "copy", "truncate", "lock", "table", "set", "reset", "begin",
+        "commit", "rollback", "savepoint", "release", "explain", "analyze",
+        "prepare", "execute", "deallocate", "do", "call",
+    }
+)
+
+
+def _later_statement_ok(
+    tokens: list[tuple[str, str]], open_case: int
+) -> bool:
+    if len(tokens) < 2 or not _is_word_token(tokens, 0):
+        return False
+    word = tokens[0][1]
+    if word not in _LATER_STATEMENT_WORDS:
+        return False
+    if word == "select":
+        return _parse_select_tail((tokens, open_case, True), 1, 0)
+    return True
+
+
+def _after_semicolon(
+    run: tuple[list[tuple[str, str]], int, bool],
+    index: int,
+) -> bool:
+    tokens, open_case, _select_head = run
+    while index < len(tokens):
+        while _is_punct(tokens, index, ";"):
+            index += 1
+        if index >= len(tokens):
+            return True
+        end = index
+        while end < len(tokens) and not _is_punct(tokens, end, ";"):
+            end += 1
+        if not _later_statement_ok(tokens[index:end], open_case):
+            return False
+        index = end
+    return True
+
 def _parse_clause_tail(
     run: tuple[list[tuple[str, str]], int, bool],
     index: int,
@@ -485,7 +526,7 @@ def _punct_tail_remainder(
 ) -> bool:
     text = run[0][index][1]
     if text == ";":
-        return index + 1 == len(run[0])
+        return _after_semicolon(run, index + 1)
     if text == ")":
         return _after_closing_parens(run, index, depth + 1, mode)
     if text == ",":

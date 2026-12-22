@@ -191,6 +191,7 @@ class TenantPinGucTests(FixtureCase):
                 "TailWhereShortProse",
                 "TailOrderAliasProse",
                 "TailWindowFrameProse",
+                "TailCommaAliasProse",
             ),
             messages=(READ_MESSAGE,),
         )
@@ -280,6 +281,23 @@ class TenantPinGucTests(FixtureCase):
                 "WriteIsDistinctPrefix",
                 "WriteTableSamplePrefix",
                 "WriteCollatePrefix",
+                "WriteBareAliasPrefix",
+                "WriteMultiBareAliasPrefix",
+                "WriteTableAliasPrefix",
+            ),
+            messages=(WRITE_MESSAGE,),
+        )
+
+    def test_guc_tail_semicolon_and_bare_alias_shapes_are_writes(self) -> None:
+        self.assert_fixture(
+            "GUC_TAIL_ALIAS_AND_SEMICOLON_UNPINNED", 1,
+            functions=(
+                "WriteSemicolonTail",
+                "WriteSemicolonMultiTail",
+                "WriteSemicolonUpdateTail",
+                "WriteCommaBareAliasTail",
+                "WriteCommaBareAliasMultiTail",
+                "WriteCommaBareAliasBetweenTail",
             ),
             messages=(WRITE_MESSAGE,),
         )
