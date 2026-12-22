@@ -193,6 +193,40 @@ if grep -Fq 'verify-release-images.sh' <<<"$verify_block" &&
 else
   bad "tagged release does not assert the published images"
 fi
+image_cosign_order="$(awk '
+  /cosign-installer@/ { print "installer" }
+  /verify-release-images\.sh/ { print "verify" }
+' <<<"$verify_block")"
+if [[ "$image_cosign_order" == $'installer\nverify' ]] &&
+  grep -Fq -- '--tag "$TAG"' <<<"$verify_block"; then
+  pass "tagged release installs cosign before verifying published image signatures"
+else
+  bad "tagged release does not install cosign before verifying published image signatures"
+fi
+release_wf="$ROOT/.github/workflows/release.yml"
+release_sbom_block="$(file_block "$release_wf" verify-release-sbom)"
+release_sbom_cosign_order="$(awk '
+  /cosign-installer@/ { print "installer" }
+  /verify-release-sbom\.sh/ { print "verify" }
+' <<<"$release_sbom_block")"
+if grep -Eq '^    needs: tagged-github-release' <<<"$release_sbom_block" &&
+  [[ "$release_sbom_cosign_order" == $'installer\nverify' ]] &&
+  grep -Fq -- '--tag "$TAG"' <<<"$release_sbom_block" &&
+  grep -Fq -- '--ref "$REF"' <<<"$release_sbom_block" &&
+  grep -Fq -- '--file "$asset_dir/sbom.spdx.json"' <<<"$release_sbom_block" &&
+  grep -Fq -- '--bundle "$asset_dir/sbom.spdx.json.sigstore"' <<<"$release_sbom_block"; then
+  pass "tagged release verifies the published SBOM bundle after signing"
+else
+  bad "tagged release does not verify the published SBOM bundle with the exact tag/ref inputs"
+fi
+repo_guards_block="$(file_block "$CI" repo-guards)"
+for release_test in test_verify_release_images.sh test_verify_release_sbom.sh; do
+  if grep -Fq "bash infra/scripts/${release_test}" <<<"$repo_guards_block"; then
+    pass "repo-guards runs the ${release_test} regression suite offline"
+  else
+    bad "repo-guards does not run ${release_test}"
+  fi
+done
 gate_block="$(file_block "$DOCKER" publish-gate)"
 if grep -Fq 'always()' <<<"$gate_block" &&
   grep -Fq "github.event_name != 'pull_request'" <<<"$gate_block" &&
@@ -854,6 +888,39 @@ if grep -Fq '.npmrc does not set run_docker' <<<"$fixture_gaps" &&
   pass "a continued COPY source with no trigger fails the assertion"
 else
   bad "the trigger check passed a continued COPY source with no trigger: ${fixture_gaps:-<no gap reported>}"
+fi
+
+# Release verifier scripts drive the repo-guards regression step and the tag
+# release workflows. The python filter already matches infra/scripts/**; keep
+# explicit entries so a later rewrite that narrows the wildcard cannot silently
+# drop the scripts' trigger coverage.
+release_verifier_paths=(
+  infra/scripts/verify-release-images.sh
+  infra/scripts/test_verify_release_images.sh
+  infra/scripts/verify-release-sbom.sh
+  infra/scripts/test_verify_release_sbom.sh
+)
+release_filter_gaps() {
+  local filters="$1" path
+  local python_block
+  python_block="$(filter_block "$filters" python)"
+  for path in "${release_verifier_paths[@]}"; do
+    grep -Fq -- "- '${path}'" <<<"$python_block" || printf '%s\n' "$path"
+  done
+  return 0
+}
+mapfile -t release_filter_missing < <(release_filter_gaps "$FILTERS")
+if (( ${#release_filter_missing[@]} == 0 )); then
+  pass "release verifier scripts are explicit python-filter triggers"
+else
+  bad "release verifier scripts missing from the python filter: ${release_filter_missing[*]}"
+fi
+grep -Fv "  - 'infra/scripts/test_verify_release_sbom.sh'" "$FILTERS" >"$fixture_dir/release-filters-missing.yml"
+release_filter_dropped="$(release_filter_gaps "$fixture_dir/release-filters-missing.yml")"
+if [[ "$release_filter_dropped" == "infra/scripts/test_verify_release_sbom.sh" ]]; then
+  pass "dropping a release verifier path fails the filter trigger check"
+else
+  bad "dropping test_verify_release_sbom.sh from path filters was not reported: ${release_filter_dropped:-<nothing reported>}"
 fi
 
 # --- wildcard COPY sources resolve against the build context ----------------
