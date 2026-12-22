@@ -46,7 +46,7 @@ def _qualified_name_end(tokens: list[tuple[str, str]], index: int) -> int:
     return _skip_qualified_words(tokens, index + 1)
 
 
-def _target_alias_end(tokens: list[tuple[str, str]], cursor: int) -> int:
+def _alias_end(tokens: list[tuple[str, str]], cursor: int) -> int:
     if _is_word(tokens, cursor, "as"):
         if cursor + 1 < len(tokens) and _alias_ident_ok(tokens[cursor + 1]):
             return cursor + 2
@@ -67,20 +67,29 @@ def _relation_target_end(
         cursor += 1
     if not allow_alias:
         return cursor
-    return _target_alias_end(tokens, cursor)
+    return _alias_end(tokens, cursor)
+
+
+def _comma_list_end(
+    tokens: list[tuple[str, str]], index: int, item_end
+) -> int:
+    cursor = item_end(tokens, index)
+    if cursor == -1:
+        return -1
+    while _is_punct(tokens, cursor, ","):
+        cursor = item_end(tokens, cursor + 1)
+        if cursor == -1:
+            return -1
+    return cursor
 
 
 def _target_list_end(
     tokens: list[tuple[str, str]], cursor: int, *, allow_alias: bool
 ) -> int:
-    cursor = _relation_target_end(tokens, cursor, allow_alias=allow_alias)
-    if cursor == -1:
-        return -1
-    while _is_punct(tokens, cursor, ","):
-        cursor = _relation_target_end(tokens, cursor + 1, allow_alias=allow_alias)
-        if cursor == -1:
-            return -1
-    return cursor
+    def item_end(ts: list[tuple[str, str]], ix: int) -> int:
+        return _relation_target_end(ts, ix, allow_alias=allow_alias)
+
+    return _comma_list_end(tokens, cursor, item_end)
 
 
 def _matches_word_sequence(
@@ -101,13 +110,7 @@ def _is_name_token(tokens: list[tuple[str, str]], index: int) -> bool:
 def _returning_alias_end(tokens: list[tuple[str, str]], cursor: int) -> int:
     if tokens[cursor - 1] == ("punct", "*"):
         return cursor
-    if _is_word(tokens, cursor, "as"):
-        if cursor + 1 < len(tokens) and _alias_ident_ok(tokens[cursor + 1]):
-            return cursor + 2
-        return -1
-    if cursor < len(tokens) and _alias_ident_ok(tokens[cursor]):
-        return cursor + 1
-    return cursor
+    return _alias_end(tokens, cursor)
 
 
 def _returning_item_end(
@@ -122,11 +125,7 @@ def _returning_item_end(
 def _returning_end(
     tokens: list[tuple[str, str]], index: int, open_case: int
 ) -> int:
-    cursor = _returning_item_end(tokens, index, open_case)
-    if cursor == -1:
-        return -1
-    while _is_punct(tokens, cursor, ","):
-        cursor = _returning_item_end(tokens, cursor + 1, open_case)
-        if cursor == -1:
-            return -1
-    return cursor
+    def item_end(ts: list[tuple[str, str]], ix: int) -> int:
+        return _returning_item_end(ts, ix, open_case)
+
+    return _comma_list_end(tokens, index, item_end)
