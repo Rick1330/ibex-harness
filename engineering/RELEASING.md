@@ -161,24 +161,52 @@ After downloading release assets from [GitHub Releases](https://github.com/Rick1
 # Tag push / tag-associated signing (replace TAG, e.g. v0.1.0)
 cosign verify-blob \
   --bundle sbom.spdx.json.sigstore \
-  --certificate-oidc-issuer-regexp='https://token\.actions\.githubusercontent\.com' \
-  --certificate-identity-regexp="https://github\.com/Rick1330/ibex-harness/\.github/workflows/release\.yml@refs/tags/${TAG}" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/Rick1330/ibex-harness/.github/workflows/release.yml@refs/tags/${TAG}" \
   sbom.spdx.json
 
 # Documented repair only: workflow_dispatch of release.yml from main
 # (use only when re-attaching assets to an existing tag)
 cosign verify-blob \
   --bundle sbom.spdx.json.sigstore \
-  --certificate-oidc-issuer-regexp='https://token\.actions\.githubusercontent\.com' \
-  --certificate-identity-regexp='https://github\.com/Rick1330/ibex-harness/\.github/workflows/release\.yml@refs/heads/main' \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/Rick1330/ibex-harness/.github/workflows/release.yml@refs/heads/main" \
   sbom.spdx.json
 ```
 
-Signatures from other workflows or refs must not match. Replace `TAG` with the release tag under verification.
+The exact `--certificate-identity` and `--certificate-oidc-issuer` values ensure signatures from other workflows or refs
+do not match. Replace `TAG` with the release tag under verification.
+
+`Tagged Release` also runs `verify-release-sbom` after uploading the assets: it downloads the published
+`sbom.spdx.json` and `sbom.spdx.json.sigstore` and runs `infra/scripts/verify-release-sbom.sh` against the exact
+`release.yml@refs/tags/<TAG>` identity (or `release.yml@refs/heads/main` for the documented workflow_dispatch repair).
+The script uses the exact `--certificate-identity` and `--certificate-oidc-issuer` values, not a broad regexp.
 
 4. Optionally compare the file SHA-256 with the digest listed in the GitHub Release asset metadata.
 
-Container images published to GHCR include GitHub artifact attestations (see `docker-publish.yml` / `release-docker.yml`).
+### Container image signatures
+
+`Tagged Release Docker` runs `verify-published-images` after publishing and before generating the release manifest. For
+every one of the ten published release images it resolves the tag to an immutable digest and runs
+`infra/scripts/verify-release-images.sh`, which checks the keyless signature on that digest with:
+
+- issuer `https://token.actions.githubusercontent.com`;
+- identity `https://github.com/Rick1330/ibex-harness/.github/workflows/docker-publish.yml@refs/tags/${TAG}` — the
+  reusable workflow's Fulcio SAN (`job_workflow_ref`) is `docker-publish.yml` at the caller's tag ref, not
+  `release-docker.yml`.
+
+To verify a published image manually, resolve its digest first and pass the digest reference:
+
+```bash
+cosign verify "ghcr.io/rick1330/ibex-harness/auth@sha256:<digest>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/Rick1330/ibex-harness/.github/workflows/docker-publish.yml@refs/tags/${TAG}"
+```
+
+All ten published images (`auth`, `proxy`, `embedder`, `mcp-memory`, `memory`, `api`, `worker`, `context`, `console`,
+`relay`) carry these keyless signatures and GitHub artifact attestations (see `docker-publish.yml` /
+`release-docker.yml`). The ten per-image SPDX SBOMs (`<service>.sbom.spdx.json`) are bound to the manifest digest by
+`release-docker.yml` but are **not** signed; no signature-verification claim is made for them.
 
 ### Release author / process (OSPS-DO-03.02)
 
