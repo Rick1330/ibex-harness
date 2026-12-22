@@ -206,12 +206,41 @@ func TestNewVerifierValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatal("NewVerifier accepted negative min epoch")
 	}
+	if _, err := NewVerifier(VerifierConfig{
+		Keys: keySetFrom(t, key, testKeyID), RevokedKeyIDs: []string{" "},
+	}); err == nil {
+		t.Fatal("NewVerifier accepted whitespace-only revoked key id")
+	}
+	if _, err := NewVerifier(VerifierConfig{
+		Keys: keySetFrom(t, key, testKeyID), RevokedKeyIDs: []string{"v1", ""},
+	}); err == nil {
+		t.Fatal("NewVerifier accepted empty revoked key id")
+	}
 	verifier, err := NewVerifier(VerifierConfig{Keys: keySetFrom(t, key, testKeyID)})
 	if err != nil {
 		t.Fatalf("NewVerifier with default clock: %v", err)
 	}
 	if verifier == nil {
 		t.Fatal("NewVerifier returned nil")
+	}
+}
+
+func TestNewVerifierRevokedKeyIDsNormalized(t *testing.T) {
+	key := mustRSAPrivate(t)
+	verifier, err := NewVerifier(VerifierConfig{
+		Keys:          keySetFrom(t, key, testKeyID),
+		RevokedKeyIDs: []string{" v1 ", "v1", "\tv2\n"},
+	})
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	if len(verifier.revoked) != 2 {
+		t.Fatalf("revoked ids = %v, want 2 deduplicated ids", verifier.revoked)
+	}
+	for _, id := range []string{"v1", "v2"} {
+		if _, ok := verifier.revoked[id]; !ok {
+			t.Fatalf("revoked ids = %v, missing %q", verifier.revoked, id)
+		}
 	}
 }
 

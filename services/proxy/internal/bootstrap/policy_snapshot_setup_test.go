@@ -6,12 +6,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Rick1330/ibex-harness/infra/testing/grpctest"
 	"github.com/Rick1330/ibex-harness/packages/logger"
+	"github.com/Rick1330/ibex-harness/packages/policysnapshot"
 	authv1 "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/auth/v1"
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/auth"
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/config"
@@ -65,6 +67,31 @@ func TestUnit_SetupPolicySnapshot_ConfiguredWithValidKeys(t *testing.T) {
 	}
 	if verifier == nil {
 		t.Fatal("verifier is nil")
+	}
+}
+
+func TestUnit_SetupPolicySnapshot_PassesRevokedKeyIDs(t *testing.T) {
+	t.Parallel()
+	fetcher, verifier, err := setupPolicySnapshot(config.Config{
+		PolicyPublicKeysJSON: testPolicyKeysJSON(t),
+		PolicyRevokedKeyIDs:  []string{"v1"},
+		AuthValidateTimeout:  time.Second,
+	}, logger.Discard("proxy"), &stubAuthServiceClient{})
+	if err != nil {
+		t.Fatalf("setupPolicySnapshot: %v", err)
+	}
+	if fetcher == nil || verifier == nil {
+		t.Fatalf("fetcher=%v verifier=%v want both non-nil", fetcher, verifier)
+	}
+	_, err = verifier.Verify(policysnapshot.VerifyParams{
+		Envelope: policysnapshot.Envelope{
+			Algorithm: policysnapshot.AlgorithmRS256, KeyID: "v1",
+			Payload: []byte(`{}`), Signature: []byte("sig"),
+		},
+		ExpectedOrgID: "org-1", Class: policysnapshot.ClassMutation,
+	})
+	if !errors.Is(err, policysnapshot.ErrKeyRevoked) {
+		t.Fatalf("verify error = %v, want ErrKeyRevoked", err)
 	}
 }
 

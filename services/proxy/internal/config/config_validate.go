@@ -96,17 +96,27 @@ func (c Config) validateAuthGRPCCACert() error {
 }
 
 // validatePolicySnapshot validates the optional GAP-002 policy snapshot key
-// set. Empty keys disable the stage; when set, keys must parse.
+// set. Empty keys disable the stage; when set, keys must parse. Explicitly
+// revoked key ids require the stage to be configured and must not be blank.
 func (c Config) validatePolicySnapshot() error {
 	if c.PolicyMinEpoch < 0 {
 		return fmt.Errorf("IBEX_PROXY_POLICY_MIN_EPOCH must be non-negative")
 	}
 	raw := strings.TrimSpace(c.PolicyPublicKeysJSON)
 	if raw == "" {
+		if len(c.PolicyRevokedKeyIDs) > 0 {
+			return fmt.Errorf("IBEX_PROXY_POLICY_REVOKED_KEY_IDS requires IBEX_PROXY_POLICY_PUBLIC_KEYS or IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE")
+		}
 		return nil
 	}
-	if _, err := policysnapshot.ParseKeySetJSON(raw); err != nil {
+	keys, err := policysnapshot.ParseKeySetJSON(raw)
+	if err != nil {
 		return fmt.Errorf("IBEX_PROXY_POLICY_PUBLIC_KEYS: %w", err)
+	}
+	if _, err := policysnapshot.NewVerifier(policysnapshot.VerifierConfig{
+		Keys: keys, MinEpoch: c.PolicyMinEpoch, RevokedKeyIDs: c.PolicyRevokedKeyIDs,
+	}); err != nil {
+		return fmt.Errorf("IBEX_PROXY_POLICY_REVOKED_KEY_IDS: %w", err)
 	}
 	return nil
 }
