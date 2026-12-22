@@ -9,6 +9,7 @@ from apierror_py import (
     EnvelopeOpts,
     FieldError,
     build_envelope,
+    field_error,
     http_status_for_code,
 )
 
@@ -42,6 +43,12 @@ def test_build_envelope_required_fields() -> None:
     assert err["request_id"] == "0190abcd-0000-7000-8000-000000000001"
     assert err["timestamp"] == "2024-01-15T10:30:45.123Z"
     assert err["field_errors"][0]["field"] == "content"
+
+
+def test_field_error_factory_matches_dataclass() -> None:
+    assert field_error(field="content", code="REQUIRED", message="required") == FieldError(
+        field="content", code="REQUIRED", message="required"
+    )
 
 
 def test_http_status_for_known_codes() -> None:

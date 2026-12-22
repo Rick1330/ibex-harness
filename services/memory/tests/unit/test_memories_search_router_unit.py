@@ -24,6 +24,7 @@ from app.deps import get_embedding_client, get_read_repository
 from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.read.models import MemorySearchResult
+from tests.envelope_assertions import assert_error_envelope
 from tests.unit.memory_test_support import sample_memory_row
 
 ORG = uuid4()
@@ -136,7 +137,7 @@ def test_search_memories_403_agent_mismatch() -> None:
             },
         )
     assert resp.status_code == 403
-    assert resp.json()["detail"]["code"] == "AGENT_NOT_AUTHORIZED"
+    assert_error_envelope(resp, "AGENT_NOT_AUTHORIZED")
 
 
 def test_search_memories_503_embedding_failure(client) -> None:
@@ -146,7 +147,7 @@ def test_search_memories_503_embedding_failure(client) -> None:
     with http:
         resp = _search(http)
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "EMBEDDING_FAILED"
+    assert_error_envelope(resp, "EMBEDDING_FAILED")
 
 
 def _actual_dimensions_error() -> EmbeddingInvalidResponseError:
@@ -186,7 +187,7 @@ def test_search_memories_503_dimensions_marker_absent_from_response(client) -> N
     with http:
         resp = _search(http)
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "EMBEDDING_FAILED"
+    assert_error_envelope(resp, "EMBEDDING_FAILED")
     assert "S14-SENTINEL-DIMS" not in resp.text
 
 
@@ -198,4 +199,4 @@ def test_search_memories_503_database_failure(client) -> None:
     with http:
         resp = _search(http)
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "DATABASE_UNAVAILABLE"
+    assert_error_envelope(resp, "DATABASE_UNAVAILABLE")

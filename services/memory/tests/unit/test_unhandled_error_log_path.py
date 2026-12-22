@@ -96,9 +96,16 @@ def test_unhandled_error_log_path_keeps_the_handler_record_content_free() -> Non
 
     # The response is the fixed envelope and never carries the request value.
     assert response.status_code == 500
-    assert response.json() == {
-        "error": {"code": "INTERNAL_ERROR", "message": "An unexpected error occurred"}
-    }
+    error = response.json()["error"]
+    assert set(response.json()) == {"error"}
+    assert error["code"] == "INTERNAL_ERROR"
+    assert error["message"] == "An unexpected error occurred"
+    assert error["request_id"]
+    assert error["timestamp"].endswith("Z")
+    assert response.headers["X-Request-ID"] == error["request_id"]
+    assert response.headers.get_list("X-Request-ID") == [error["request_id"]]
+    assert "detail" not in error
+    assert "RuntimeError" not in response.text
     assert SENTINEL not in response.text
 
     # The handler's record keeps the diagnostics an operator needs, and no content.
@@ -108,6 +115,7 @@ def test_unhandled_error_log_path_keeps_the_handler_record_content_free() -> Non
     assert "type=RuntimeError" in handler_line
     assert "method=GET" in handler_line
     assert "path=/v1/memories/hot" in handler_line
+    assert f"request_id={error['request_id']}" in handler_line
     assert SENTINEL not in handler_line
     # The handler logs request.url.path, not request.url: a query-string leak
     # would carry the agent_id even when the bearer sentinel stayed out.

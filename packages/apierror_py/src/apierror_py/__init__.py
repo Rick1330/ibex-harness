@@ -27,7 +27,13 @@ from apierror_py.codes import (
     SERVICE_DEGRADED,
     VALIDATION_ERROR,
 )
-from apierror_py.envelope import EnvelopeOpts, FieldError, build_envelope, http_status_for_code
+from apierror_py.envelope import (
+    EnvelopeOpts,
+    FieldError,
+    build_envelope,
+    field_error,
+    http_status_for_code,
+)
 
 __all__ = [
     "AGENT_HAS_SESSIONS",
@@ -56,5 +62,6 @@ __all__ = [
     "EnvelopeOpts",
     "FieldError",
     "build_envelope",
+    "field_error",
     "http_status_for_code",
 ]
