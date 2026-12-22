@@ -164,9 +164,10 @@ async def test_create_memory_duplicate_409(
                 json={"agent_id": str(agent_id), "content": content},
             )
     assert response.status_code == 409
-    detail = response.json()["detail"]
-    assert detail["code"] == "DUPLICATE_CONTENT"
-    assert detail["existing_memory_id"] == str(memory_id)
+    from tests.envelope_assertions import assert_error_envelope
+
+    error = assert_error_envelope(response, "DUPLICATE_CONTENT")
+    assert error["existing_memory_id"] == str(memory_id)
 
 
 @pytest.mark.asyncio
@@ -258,4 +259,6 @@ async def test_idempotency_replay(http_context) -> None:
         json={"agent_id": str(agent_id), "content": f"{HTTP_IDEMPOTENT_WRITE_CONTENT} changed"},
     )
     assert conflict.status_code == 409
-    assert conflict.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
+    from tests.envelope_assertions import assert_error_envelope
+
+    assert_error_envelope(conflict, "IDEMPOTENCY_CONFLICT")

@@ -10,6 +10,7 @@ description = "IBEX Harness memory service (vector store + PII write stage)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  "apierror-py",
   "authclient",
   "ibex-async-db",
   "ibex-idempotency",
@@ -97,6 +98,7 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
+apierror-py = { path = "../../packages/apierror_py" }
 authclient = { path = "../../packages/authclient" }
 ibex-async-db = { path = "../../packages/ibex_async_db" }
 ibex-idempotency = { path = "../../packages/ibex_idempotency" }

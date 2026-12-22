@@ -199,7 +199,7 @@ class FramingTests(unittest.TestCase):
 
 class ErrorMappingTests(unittest.TestCase):
     def test_http_error_keeps_the_status_and_parsed_body(self):
-        body = json.dumps({"detail": {"code": "ORG_MISMATCH"}}).encode()
+        body = json.dumps({"error": {"code": "ORG_MISMATCH"}}).encode()
         error = urllib.error.HTTPError(
             "http://127.0.0.1:8005/v1/memories/search",
             403,
@@ -212,7 +212,7 @@ class ErrorMappingTests(unittest.TestCase):
             opener=RecordingOpener(error),
         )
         self.assertEqual(envelope["status"], 403)
-        self.assertEqual(envelope["json"]["detail"]["code"], "ORG_MISMATCH")
+        self.assertEqual(envelope["json"]["error"]["code"], "ORG_MISMATCH")
 
     def test_transport_error_maps_to_status_zero_without_a_message_body(self):
         error = urllib.error.URLError("connection refused")

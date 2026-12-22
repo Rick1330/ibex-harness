@@ -19,6 +19,7 @@ from app.feedback.service import MemoryFeedbackService
 from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.vectorstore.pgvector_store import PgVectorStore
+from tests.envelope_assertions import assert_error_envelope
 from tests.integration.conftest import with_service_org
 from tests.integration.find_similar_support import (
     InsertScoredMemoryParams,
@@ -243,7 +244,7 @@ async def test_feedback_cross_org_returns_404(
                 json={"feedback": "positive"},
             )
     assert response.status_code == 404
-    assert response.json()["detail"]["code"] == "NOT_FOUND"
+    assert_error_envelope(response, "NOT_FOUND")
 
 
 @pytest.mark.asyncio
