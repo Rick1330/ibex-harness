@@ -148,6 +148,9 @@ export type OperatorSessionRecordPage = z.infer<typeof OperatorSessionRecordPage
 export const PaginationMetaSchema = zPaginationMeta
 export type PaginationMeta = z.infer<typeof PaginationMetaSchema>
 
+export const OperatorSessionMeResponseSchema = zOperatorSessionMeResponse
+export type OperatorSessionMeResponse = z.infer<typeof OperatorSessionMeResponseSchema>
+
 export const OperatorSessionSchema = zOperatorSessionMeResponse
 export type OperatorSession = z.infer<typeof OperatorSessionSchema>
 

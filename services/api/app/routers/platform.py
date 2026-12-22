@@ -223,9 +223,10 @@ def _parse_dlq_depth() -> int | None:
     if raw is None:
         return None
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError:
         return None
+    return value if value >= 0 else None
 
 
 def _clickhouse_dsn(settings: Any) -> str | None:

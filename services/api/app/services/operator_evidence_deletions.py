@@ -75,10 +75,12 @@ _DELETION_JOBS = table(
 
 _RECEIPTS = table(
     "deletion_store_receipts",
+    column("id"),
     column("job_id"),
     column("store"),
     column("status"),
     column("verified_absent_at"),
+    column("updated_at"),
     schema="ibex_core",
 )
 
@@ -233,16 +235,30 @@ def _receipts_statement(job_ids: list[Any]) -> Any:
             _RECEIPTS.c.job_id.in_(job_ids),
             _DELETION_JOBS.c.org_id == bindparam("org_id"),
         )
-        .order_by(_RECEIPTS.c.store.asc())
+        .order_by(
+            _RECEIPTS.c.store.asc(),
+            _RECEIPTS.c.updated_at.desc(),
+            _RECEIPTS.c.id.desc(),
+        )
     )
 
 
 def _erasure_jobs(job_rows: list[Any], receipt_rows: list[Any]) -> tuple[list[ErasureJob], bool]:
     by_job: dict[Any, list[StoreReceipt]] = {}
+    seen: set[tuple[Any, Any]] = set()
+    # Receipts arrive latest-first per store (see _receipts_statement), so keep
+    # only the first row for each (job_id, store). The schema allows at most one
+    # receipt per store and bounds the list; duplicate history must not trip it.
     for row in receipt_rows:
-        by_job.setdefault(row_value(row, "job_id"), []).append(
+        job_id = row_value(row, "job_id")
+        store = row_value(row, "store")
+        key = (job_id, store)
+        if key in seen:
+            continue
+        seen.add(key)
+        by_job.setdefault(job_id, []).append(
             StoreReceipt(
-                store=row_value(row, "store"),
+                store=store,
                 status=row_value(row, "status"),
                 verified_absent_at=row_value(row, "verified_absent_at"),
             )

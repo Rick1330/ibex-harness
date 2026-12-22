@@ -99,8 +99,8 @@ Generated contracts preserve API strictness and parity:
 Console-specific privacy and projection rules stay separate at the BFF boundary, such as stripping `org_id` from D1
 payloads and the session payload allow-list, rather than copying field lists into generated contracts. Preview and
 proposed surfaces with no live operator API route (Policies, Settings, Incidents, Drift, Audit log, Budgets, Analytics,
-Providers, MCP tools, Access) and fixture/UI types remain preview-only and are not generated from OpenAPI. Event-stream
-SSE envelope validation remains separate (P2-19).
+Providers, MCP tools, Access) and fixture/UI types remain preview-only and are not generated from OpenAPI. Draining SSE streams use the API's shared
+`SERVICE_DEGRADED` IBEX error envelope (`services/api/app/routers/operator_events.py`).
 
 ## Surface status
 

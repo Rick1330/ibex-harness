@@ -57,6 +57,8 @@ message AssemblyOptions {
 
 message AssembleContextResponse {
   string assembled_context = 1;
+  // Complete assembled-context total: directive + recent messages + tool
+  // schemas + fixed formatter overhead + packed memory, each counted once.
   int32 tokens_used = 2;
   int32 memories_included = 3;
   repeated MemoryUsed memories_used = 4;

@@ -59,11 +59,15 @@ def _parse_last_event_id(request: Request) -> int | None:
     return None
 
 
-def _draining_response() -> JSONResponse:
+def _draining_response(settings: Settings) -> JSONResponse:
     return envelope_response(
-        code="draining",
+        code=SERVICE_DEGRADED,
         message="api is draining",
-        opts=ResponseOpts(status_code=503, headers=(("X-IBEX-Drain", "1"),)),
+        opts=ResponseOpts(
+            settings=settings,
+            status_code=503,
+            headers=(("X-IBEX-Drain", "1"),),
+        ),
     )
 
 
@@ -121,7 +125,7 @@ async def stream_events(
     hub = _hub_or_503(request)
     drain = request.app.state.api.drain
     if drain.draining:
-        return _draining_response()
+        return _draining_response(settings)
     ctx = _StreamCtx(
         request=request,
         hub=hub,

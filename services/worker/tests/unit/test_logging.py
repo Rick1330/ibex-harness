@@ -10,6 +10,7 @@ import pytest
 
 import app.logging as logging_module
 from app.logging import JsonFormatter, configure_logging
+from app.task_names import TASK_EXTRACT_SESSION_MEMORIES
 
 
 @pytest.fixture
@@ -37,14 +38,14 @@ def test_json_formatter_emits_required_fields() -> None:
         args=(),
         exc_info=None,
     )
-    record.task_name = "ibex.worker.extraction.noop"
+    record.task_name = TASK_EXTRACT_SESSION_MEMORIES
     record.task_id = "abc"
     record.trace_id = "trace-1"
     payload = json.loads(JsonFormatter().format(record))
     assert payload["service"] == "worker"
     assert payload["level"] == "INFO"
     assert payload["message"] == "hello"
-    assert payload["task_name"] == "ibex.worker.extraction.noop"
+    assert payload["task_name"] == TASK_EXTRACT_SESSION_MEMORIES
     assert payload["trace_id"] == "trace-1"
 
 

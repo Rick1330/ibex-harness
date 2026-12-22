@@ -8,7 +8,7 @@ search degrade without it; the proxy's chat path does not.
 ## Symptoms
 
 - Memory writes that embed before commit slow down or return 503.
-- Worker embedding tasks back up (see the Worker Backlog runbook).
+- The worker `embedding` queue is reserved; no worker embedding task is registered in this release.
 - Vector search returns nothing or stale results while full-text search still works.
 - `GET /ready` on the embedder returns 503 with `code: service_not_ready`.
 

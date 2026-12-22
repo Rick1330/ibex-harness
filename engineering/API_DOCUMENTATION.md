@@ -21,7 +21,7 @@
 
 ### Contract ownership and validation
 
-The owning backend service is authoritative for each REST/gRPC/SSE contract. The console server-only DAL/BFF must authorize the session and organization, call the owner, validate responses at runtime, redact fields, and return minimal DTOs. CI snapshots OpenAPI into `services/api/openapi.snapshot.json`, and the Console generates the TypeScript client, types, and runtime Zod schemas from that snapshot using the pinned `@hey-api/openapi-ts@0.99.0` (`services/console/openapi-ts.config.ts`, output `services/console/shared/operator/generated/`, facade `services/console/shared/operator/contracts.ts`); `console-quality` runs `pnpm --filter @ibex/console check:contracts` to fail on drift. SSE envelope validation including version, event ID, sequence, and `Last-Event-ID` resume semantics remains tracked separately (P2-19). Hand-maintained UI types and fixture routes are not API implementations.
+The owning backend service is authoritative for each REST/gRPC/SSE contract. The console server-only DAL/BFF must authorize the session and organization, call the owner, validate responses at runtime, redact fields, and return minimal DTOs. CI snapshots OpenAPI into `services/api/openapi.snapshot.json`, and the Console generates the TypeScript client, types, and runtime Zod schemas from that snapshot using the pinned `@hey-api/openapi-ts@0.99.0` (`services/console/openapi-ts.config.ts`, output `services/console/shared/operator/generated/`, facade `services/console/shared/operator/contracts.ts`); `console-quality` runs `pnpm --filter @ibex/console check:contracts` to fail on drift. Draining SSE streams are rejected with the shared `SERVICE_DEGRADED` IBEX error envelope and `X-IBEX-Drain: 1` (`services/api/app/routers/operator_events.py`). Hand-maintained UI types and fixture routes are not API implementations.
 
 ### D2 metadata trace reads (mounted, provisional)
 
@@ -457,11 +457,13 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `POST` | `/v1/organizations/{org_id}/rate-cards/{card_id}/versions` | `management.rate-cards.versions.v1` | `billing.py` |
 | `POST` | `/v1/organizations/{org_id}/usage/query` | `management.usage.query.v1` | `usage_query.py` |
 | `GET` | `/v1/organizations/{org_id}/capture-policies` | `management.capture-policies.read.v1` | `capture_policies.py` |
+| `GET` | `/v1/organizations/{org_id}/capture-policies/paginated` | `management.capture-policies-paginated.read.v1` | `capture_policies.py` |
 | `POST` | `/v1/organizations/{org_id}/capture-policies` | `management.capture-policies.create.v1` | `capture_policies.py` |
 | `GET` | `/v1/organizations/{org_id}/capture-policies/resolved` | `management.capture-policies.resolved.v1` | `capture_policies.py` |
 | `PATCH` | `/v1/organizations/{org_id}/capture-policies/{policy_id}` | `management.capture-policies.update.v1` | `capture_policies.py` |
 | `DELETE` | `/v1/organizations/{org_id}/capture-policies/{policy_id}` | `management.capture-policies.delete.v1` | `capture_policies.py` |
 | `GET` | `/v1/organizations/{org_id}/legal-holds` | `management.legal-holds.read.v1` | `legal_holds.py` |
+| `GET` | `/v1/organizations/{org_id}/legal-holds/paginated` | `management.legal-holds-paginated.read.v1` | `legal_holds.py` |
 | `POST` | `/v1/organizations/{org_id}/legal-holds` | `management.legal-holds.create.v1` | `legal_holds.py` |
 | `POST` | `/v1/organizations/{org_id}/legal-holds/{hold_id}/clear` | `management.legal-holds.clear.v1` | `legal_holds.py` |
 | `GET` | `/v1/users` | `management.users.read.v1` | `users.py` |
@@ -483,6 +485,18 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `DELETE` | `/v1/tokens/{token_id}` | `management.tokens.delete.v1` | `tokens.py` |
 | `GET` | `/v1/tenant/ping` | `management.tenant.ping.v1` | `tenant.py` |
 | `POST` | `/v1/auth/step-up` | `management.auth.step-up.v1` | `step_up.py` |
+
+**Management list compatibility and pagination.** `GET /v1/organizations/{org_id}/capture-policies` and
+`GET /v1/organizations/{org_id}/legal-holds` remain compatible array responses. Paginated clients should use the
+additive sibling routes `GET /v1/organizations/{org_id}/capture-policies/paginated` and
+`GET /v1/organizations/{org_id}/legal-holds/paginated`, which return `CursorPage` responses (`data` plus `pagination`).
+Both sibling routes accept the opaque `cursor` query parameter and `limit` (1–100, default 50). Invalid query values or
+malformed/out-of-range cursors return `400 VALIDATION_ERROR` (`Invalid cursor` for cursor payloads). Capture policies are
+ordered by `priority ASC, created_at ASC, id ASC`; active legal holds are ordered by `created_at DESC, id DESC`.
+
+Existing clients stay on the legacy array routes. Clients that want pagination call the `/paginated` sibling routes, read
+`data` plus `pagination.has_more` / `pagination.next_cursor`, and follow `next_cursor` until `has_more` is false to
+obtain the complete result set.
 
 ### POST /v1/auth/step-up
 
@@ -2893,8 +2907,10 @@ X-IBEX-Session-ID: 7c9e6679-7425-40de-944b-e07fc1f90ae7
 | Header | When present | Description |
 |--------|--------------|-------------|
 | `X-IBEX-Memories-Injected` | Assemble attempted | Count of memories included in the assembly (`0` on fallback) |
-| `X-IBEX-Context-Tokens` | Assemble attempted | Tokens used by assembled context (`0` on fallback) |
+| `X-IBEX-Context-Tokens` | Assemble attempted | Complete assembled-context token total: directive + recent messages + tool schemas + fixed formatter overhead + packed memory (`0` on fallback) |
 | `X-IBEX-Context-Fallback` | Assemble attempted | `true` if assembly failed open (RPC/timeout/`empty` blob) and Phase 2 directive injection was used; `false` if assembled context was injected |
+
+`X-IBEX-Context-Tokens` and `context_tokens_used` report the complete assembled-context total: directive tokens + recent-message (history) tokens + tool-schema tokens + fixed formatter overhead tokens + packed memory tokens, with each component counted once. The value is `0` on fallback.
 
 These three headers are **omitted** when context assembly was not attempted: `IBEX_CONTEXT_ENABLED=false`, nil context client (empty `IBEX_CONTEXT_GRPC_TARGET`), or request header `X-IBEX-Skip-Memory` truthy.
 
@@ -2905,7 +2921,7 @@ These three headers are **omitted** when context assembly was not attempted: `IB
 | `trace_id` | string | OTEL trace id (same source as `X-Trace-ID`); empty when no active span |
 | `session_id` | string | Durable session UUID when available; otherwise sticky `X-IBEX-Session-ID` external id |
 | `memories_injected` | int | Same count as `X-IBEX-Memories-Injected` |
-| `context_tokens_used` | int | Same count as `X-IBEX-Context-Tokens` |
+| `context_tokens_used` | int | Same complete total as `X-IBEX-Context-Tokens` (directive + recent messages + tool schemas + fixed formatter overhead + packed memory; `0` on fallback) |
 | `context_assembly_ms` | int | Wall ms for the Assemble RPC on this request (`0` when not measured) |
 | `proxy_overhead_ms` | int | Request wall ms since start minus provider `Complete` duration |
 

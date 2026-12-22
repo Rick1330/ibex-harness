@@ -19,6 +19,8 @@ import {
   upstream,
 } from "./session-bff-harness"
 
+const ORG_ID = "00000000-0000-4000-8000-000000000001"
+
 beforeEach(() => {
   vi.stubEnv("IBEX_OPERATOR_API_ORIGIN", API_ORIGIN)
   vi.stubGlobal("useRuntimeConfig", () => ({ operatorApiOrigin: "" }))
@@ -295,7 +297,7 @@ describe("login body guard", () => {
     })
     const fetchMock = stubFetch(() =>
       upstream(
-        { status: "ok", org_id: "org-1", csrf_token: "csrf-value" },
+        { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
         { setCookie: ["ibex_session=access-token; Path=/; HttpOnly; Secure; SameSite=Lax"] },
       ),
     )
@@ -304,6 +306,6 @@ describe("login body guard", () => {
 
     const [, init] = fetchMock.mock.calls[0]!
     expect(JSON.parse(String(init.body))).toEqual({ pat: "ibex_pat_123456789" })
-    expect(payload).toEqual({ status: "ok", org_id: "org-1", csrf_token: "csrf-value" })
+    expect(payload).toEqual({ status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" })
   })
 })

@@ -15,9 +15,12 @@ import {
   OperatorMemorySchema,
   OperatorOverviewSchema,
   OperatorSessionLoginResponseSchema,
+  OperatorSessionLogoutResponseSchema,
+  OperatorSessionMeResponseSchema,
   OperatorSessionRecordDetailSchema,
   OperatorSessionRecordPageSchema,
   OperatorSessionRecordSchema,
+  OperatorSessionRefreshResponseSchema,
   OperatorSessionSchema,
   OperatorTraceDetailSchema,
   OperatorTraceListSchema,
@@ -668,6 +671,45 @@ const evidenceSummary = {
   })
 })
 
+describe("session response contracts", () => {
+  const login = {
+    status: "ok",
+    provisional: false,
+    org_id: session.org_id,
+    csrf_token: "csrf-token",
+  }
+  const refresh = {
+    status: "ok",
+    provisional: false,
+    org_id: session.org_id,
+    csrf_token: "csrf-token",
+  }
+  const logout = { status: "ok" }
+
+  it("accepts valid generated login, refresh, logout, and me shapes", () => {
+    expect(OperatorSessionLoginResponseSchema.parse(login)).toEqual(login)
+    expect(OperatorSessionRefreshResponseSchema.parse(refresh)).toEqual(refresh)
+    expect(OperatorSessionLogoutResponseSchema.parse(logout)).toEqual(logout)
+    expect(OperatorSessionMeResponseSchema.parse(session)).toEqual(session)
+  })
+
+  it("rejects missing required fields and non-UUID organization IDs", () => {
+    expect(() => OperatorSessionLoginResponseSchema.parse(omitKey(login, "csrf_token"))).toThrow()
+    expect(() => OperatorSessionLoginResponseSchema.parse({ ...login, org_id: "org-a" })).toThrow()
+
+    expect(() =>
+      OperatorSessionRefreshResponseSchema.parse(omitKey(refresh, "provisional")),
+    ).toThrow()
+    expect(() => OperatorSessionRefreshResponseSchema.parse({ ...refresh, org_id: "org-a" })).toThrow()
+
+    expect(() => OperatorSessionLogoutResponseSchema.parse({})).toThrow()
+    expect(() => OperatorSessionLogoutResponseSchema.parse({ status: "signed_out" })).toThrow()
+
+    expect(() => OperatorSessionMeResponseSchema.parse(omitKey(session, "provisional"))).toThrow()
+    expect(() => OperatorSessionMeResponseSchema.parse({ ...session, org_id: "org-a" })).toThrow()
+  })
+})
+
 describe("timeseries contract", () => {
   const timeseries = {
     schema_version: "operator.timeseries.read.v1",
@@ -712,6 +754,21 @@ describe("timeseries contract", () => {
       OperatorTimeseriesSchema.parse({ ...timeseries, schema_version: "operator.timeseries.read" }),
     ).toThrow()
     expect(() => OperatorTimeseriesSchema.parse({ ...timeseries, sample_reason: "" })).toThrow()
+  })
+
+  it("rejects a series missing covers_from or with a null covers_from", () => {
+    expect(() =>
+      OperatorTimeseriesSchema.parse({
+        ...timeseries,
+        series: [omitKey(timeseries.series[0]!, "covers_from")],
+      }),
+    ).toThrow()
+    expect(() =>
+      OperatorTimeseriesSchema.parse({
+        ...timeseries,
+        series: [{ ...timeseries.series[0]!, covers_from: null }],
+      }),
+    ).toThrow()
   })
 
   it("rejects a negative value and an extra field", () => {

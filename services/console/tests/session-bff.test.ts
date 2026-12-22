@@ -24,6 +24,8 @@ import {
   upstream,
 } from "./session-bff-harness"
 
+const ORG_ID = "00000000-0000-4000-8000-000000000001"
+
 beforeEach(() => {
   vi.stubEnv("IBEX_OPERATOR_API_ORIGIN", API_ORIGIN)
   vi.stubGlobal("useRuntimeConfig", () => ({ operatorApiOrigin: "" }))
@@ -46,7 +48,7 @@ describe("BFF session cookie relay", () => {
       expect(target.origin).toBe(API_ORIGIN)
       expect(target.pathname).toBe("/v1/operator/session/login")
       return upstream(
-        { status: "ok", provisional: false, org_id: "org-1", csrf_token: "csrf-value", warning: "internal" },
+        { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value", warning: "internal" },
         {
           setCookie: [
             "ibex_session=access-token; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600",
@@ -75,7 +77,7 @@ describe("BFF session cookie relay", () => {
     expect(payload).toEqual({
       status: "ok",
       provisional: false,
-      org_id: "org-1",
+      org_id: ORG_ID,
       csrf_token: "csrf-value",
     })
     expect(JSON.stringify(payload)).not.toContain("ibex_pat_")
@@ -174,7 +176,7 @@ describe("BFF refresh-and-retry", () => {
       })
       if (target.pathname === "/v1/operator/session/refresh") {
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
@@ -215,7 +217,7 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshOrigin = headers.get("origin") ?? ""
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
@@ -247,7 +249,7 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshOrigin = headers.get("origin") ?? ""
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
@@ -283,7 +285,7 @@ describe("BFF refresh-and-retry", () => {
           )
         }
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
@@ -340,7 +342,7 @@ describe("BFF refresh-and-retry", () => {
           )
         }
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
@@ -396,7 +398,7 @@ describe("BFF refresh-and-retry", () => {
             : "unknown"
         refreshed.push(token)
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: [`ibex_session=fresh-${token}; Path=/; HttpOnly; Secure; SameSite=Lax`] },
         )
       }
@@ -430,7 +432,7 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshCalls += 1
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: [`ibex_session=fresh-${refreshCalls}; Path=/; HttpOnly; Secure; SameSite=Lax`] },
         )
       }
@@ -482,7 +484,7 @@ describe("BFF refresh-and-retry", () => {
         // event overlaps it instead of finding a settled entry.
         return bothReadsRejected.then(() =>
           upstream(
-            { status: "ok", org_id: "org-1" },
+            { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
             {
               setCookie: [
                 "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -546,7 +548,7 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshCalls += 1
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -595,7 +597,7 @@ describe("BFF refresh-and-retry", () => {
         const token = /ibex_refresh=([^;]+)/.exec(presented)?.[1] ?? "unknown"
         refreshCounts.set(token, (refreshCounts.get(token) ?? 0) + 1)
         const rotated = upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               `ibex_session=fresh-${token}; Path=/; HttpOnly; Secure; SameSite=Lax`,
@@ -708,7 +710,7 @@ describe("BFF refresh-and-retry", () => {
       const headers = new Headers(init.headers)
       if (target.pathname === "/v1/operator/session/refresh") {
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -751,7 +753,7 @@ describe("BFF refresh-and-retry", () => {
       const headers = new Headers(init.headers)
       if (target.pathname === "/v1/operator/session/refresh") {
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -781,7 +783,12 @@ describe("BFF refresh-and-retry", () => {
     })
     stubFetch((target) =>
       target.pathname === "/v1/operator/session/refresh"
-        ? upstream({ status: "ok" })
+        ? upstream({
+            status: "ok",
+            provisional: false,
+            org_id: ORG_ID,
+            csrf_token: "csrf-value",
+          })
         : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 }),
     )
 
@@ -803,7 +810,7 @@ describe("BFF refresh-and-retry", () => {
     const fetchMock = stubFetch((target) =>
       target.pathname === "/v1/operator/session/refresh"
         ? upstream(
-            { status: "ok" },
+            { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
             { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
           )
         : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 }),

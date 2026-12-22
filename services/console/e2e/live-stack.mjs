@@ -364,7 +364,7 @@ function handleLogout(request, response, entry) {
   const cleared = [SESSION_COOKIE, REFRESH_COOKIE, CSRF_COOKIE].map(
     (name) => `${name}=; Path=/; Max-Age=0; Secure; SameSite=Lax`,
   )
-  writeJson(response, 200, { status: "signed_out" }, { "set-cookie": cleared }, entry)
+  writeJson(response, 200, { status: "ok" }, { "set-cookie": cleared }, entry)
   return true
 }
 

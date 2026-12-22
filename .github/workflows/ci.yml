@@ -111,6 +111,9 @@ jobs:
       - name: PR tracking guard regression tests
         run: bash .github/scripts/test-check-pr-tracking.sh
 
+      - name: Reviewed license guard regression tests
+        run: bash .github/scripts/test-check-reviewed-license.sh
+
       - name: CI tiering policy tests
         run: bash infra/scripts/test-ci-tiering.sh
       # The benchmark bot's release resolution decides which release tag setup may
@@ -134,6 +137,21 @@ jobs:
       - name: Release image verification guard regression tests
         run: bash infra/scripts/test_verify_release_images.sh
 
+      # The tagged release runs verify-release-sbom.sh after uploading the signed
+      # SBOM bundle; exercise its success and fail-closed fixtures offline.
+      - name: Release SBOM verification guard regression tests
+        run: bash infra/scripts/test_verify_release_sbom.sh
+
+      # The tagged release appends the verbatim ADR-0097 §10 exclusions to the
+      # GitHub Release body; exercise the append and idempotence fixtures offline.
+      - name: Release exclusion append guard regression tests
+        run: bash infra/scripts/test_append_release_exclusions.sh
+
+      # SonarCloud S8544: the release-manifest tests and validator must install
+      # their pinned requirements with enforced hashes into a runner-temp venv.
+      - name: Release manifest workflow hash install guard regression tests
+        run: python3 infra/scripts/test_release_manifest_workflow_hash_install.py
+
       # G03: the rule tree and the Alertmanager routing tree are edited independently,
       # so a severity nothing routes to is silent. Stdlib-only; runs from the repo root.
       - name: Alert routing coverage guard
@@ -154,6 +172,15 @@ jobs:
 
       - name: Dependency pin guard regression tests
         run: python3 infra/scripts/test_check_dependency_pins.py
+
+      # `make check-tools` requires the Go in infra/tool-versions.conf, while CI
+      # installs the Go in go.mod, so without this guard a bump that skips the
+      # manifest would stay green here and break contributor setup. Stdlib-only, offline.
+      - name: Go toolchain pin guard
+        run: python3 infra/scripts/check-go-toolchain-pin.py
+
+      - name: Go toolchain pin guard regression tests
+        run: python3 infra/scripts/test_check_go_toolchain_pin.py
 
       # P0-14 / P1-01: both checkers used to run only from `services/api/tests/unit`,
       # which is gated on `run_python`, and `engineering/**` matches only the `site`
@@ -2036,13 +2063,28 @@ jobs:
       - name: Check the model-pattern golden is packaged
         run: IBEX_CONTAINER_CLI=docker bash infra/scripts/check-api-image-fixture.sh --image ibex-api-fixture-check:ci
 
+      # SonarCloud S8544: install the pinned release-manifest test dependencies
+      # with hash verification into a runner-temp venv.
+      - name: Provision hash-locked release-manifest test runtime
+        run: |
+          set -euo pipefail
+          venv="${RUNNER_TEMP}/ibex-release-manifest-test-venv"
+          uv venv "$venv" --python 3.12
+          uv pip install --python "$venv/bin/python" \
+            --only-binary :all: --require-hashes \
+            -r infra/scripts/release-manifest-test-requirements.txt
+
       - name: Release manifest tests
-        run: uv run --no-project --no-build --with-requirements infra/scripts/release-manifest-test-requirements.txt python3 infra/scripts/test_release_manifest.py
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ibex-release-manifest-test-venv/bin/python" infra/scripts/test_release_manifest.py
 
       # The validator is the last gate before release-manifest.json is uploaded, and
       # the schema's `format: date-time` only bites when a format checker is passed.
       - name: Release manifest validator tests
-        run: uv run --no-project --no-build --with-requirements infra/scripts/release-manifest-test-requirements.txt python3 infra/scripts/test_validate_release_manifest.py
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ibex-release-manifest-test-venv/bin/python" infra/scripts/test_validate_release_manifest.py
 
   api-integration:
     name: api-integration
@@ -2175,7 +2217,7 @@ jobs:
     permissions:
       contents: read
     env:
-      REDIS_URL: redis://127.0.0.1:6379/0
+      REDIS_URL: redis://127.0.0.1:6380/0
       REDIS_DB_QUEUE: "1"
       REDIS_DB_RESULTS: "3"
       # HTTP for worker; native for golang-migrate (CH native stays on host :9000).
@@ -2194,7 +2236,7 @@ jobs:
       redis:
         image: redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
         ports:
-          - 6379:6379
+          - 6380:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -3706,11 +3748,20 @@ jobs:
       - name: Install go-licenses
         env:
           TOOLS_MOD_DIR: ${{ github.workspace }}/.github/tools/licenses
-        run: bash .github/scripts/install-go-ci-tool.sh github.com/google/go-licenses
+        run: bash .github/scripts/install-go-ci-tool.sh github.com/google/go-licenses/v2
+      # go-licenses v2 cannot classify a LICENSE that holds only the short Apache-2.0 notice, so this package
+      # is ignored and its reviewed license text is pinned by hash instead. Drop both when v2 classifies such
+      # files (google/go-licenses issue 339).
       - name: Verify dependency licenses
+        env:
+          NOTICE_ONLY_PACKAGE: github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer
         run: |
-          go-licenses check ./packages/... ./services/auth/... ./services/proxy/... ./services/relay/... \
-            --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,Unicode-DFS-2016,MPL-2.0
+          scanned=(./packages/... ./services/auth/... ./services/proxy/... ./services/relay/...)
+          go-licenses check "${scanned[@]}" \
+            --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,Unicode-DFS-2016,MPL-2.0 \
+            --ignore="$NOTICE_ONLY_PACKAGE"
+          bash .github/scripts/check-reviewed-license.sh "$NOTICE_ONLY_PACKAGE" \
+            6821faaddedf2d78c95bb6d98b127e9e616097afd2f6bcc34389f000d13ab12d "${scanned[@]}"
 
   ci-gate-repo:
     name: ci-gate-repo

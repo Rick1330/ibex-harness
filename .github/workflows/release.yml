@@ -118,6 +118,8 @@ jobs:
 
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.1.7'
 
       - name: Sign SBOM with Sigstore (keyless)
         run: |
@@ -154,3 +156,77 @@ jobs:
             echo "Release URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
           } >>"$GITHUB_STEP_SUMMARY"
           echo "::notice title=Tagged release published::${RELEASE_TAG} with signed SBOM assets"
+
+  verify-release-sbom:
+    name: verify-release-sbom
+    needs: tagged-github-release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      # Run the verifier from the default-branch tree so the documented
+      # workflow_dispatch repair works for tags created before this job; the
+      # released SBOM assets themselves are downloaded from the target release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Download signed SBOM assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tagged-github-release.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          asset_dir="${RUNNER_TEMP}/release-sbom"
+          mkdir -p "$asset_dir"
+          gh release download "$TAG" \
+            --pattern sbom.spdx.json \
+            --pattern sbom.spdx.json.sigstore \
+            --dir "$asset_dir"
+      - name: Verify SBOM signature bundle
+        env:
+          TAG: ${{ needs.tagged-github-release.outputs.release_tag }}
+          REF: ${{ github.ref }}
+        run: |
+          asset_dir="${RUNNER_TEMP}/release-sbom"
+          bash infra/scripts/verify-release-sbom.sh \
+            --tag "$TAG" \
+            --ref "$REF" \
+            --file "$asset_dir/sbom.spdx.json" \
+            --bundle "$asset_dir/sbom.spdx.json.sigstore"
+
+  append-release-exclusions:
+    name: append-release-exclusions
+    needs: tagged-github-release
+    if: ${{ always() && needs.tagged-github-release.result != 'cancelled' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      # Run the append script from the default-branch tree so the documented
+      # workflow_dispatch repair works for tags created before this job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Append 1.0 exclusions to GitHub Release body
+        env:
+          GH_TOKEN: ${{ secrets.VERSION_RELEASE_TOKEN }}
+          TAG: ${{ needs.tagged-github-release.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          bash infra/scripts/append-release-exclusions.sh \
+            --tag "$TAG" \
+            --repo "$REPO"

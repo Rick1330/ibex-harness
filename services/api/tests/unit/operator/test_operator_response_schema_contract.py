@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from app.pagination import PaginationMeta
 from app.schemas.operator_evidence_deletions import (
     AuditChainSummary,
     ErasureJob,
@@ -162,3 +163,14 @@ def test_session_response_validation_accepts_omission_and_rejects_unknown() -> N
         OperatorSessionMeResponse.model_validate(
             {"auth": "cookie", "org_id": org_id, "provisional": True, "unexpected": "x"}
         )
+
+
+def test_pagination_cursor_metadata_bounds_cursor_length() -> None:
+    cursor = "a" * 2048
+    meta = PaginationMeta(has_more=True, next_cursor=cursor, prev_cursor=cursor)
+    assert meta.next_cursor == cursor
+    assert meta.prev_cursor == cursor
+    with pytest.raises(ValidationError):
+        PaginationMeta(has_more=True, next_cursor="a" * 2049)
+    with pytest.raises(ValidationError):
+        PaginationMeta(has_more=True, prev_cursor="a" * 2049)

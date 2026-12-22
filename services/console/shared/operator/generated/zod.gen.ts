@@ -727,8 +727,8 @@ export const zOperatorTraceToolAudit = z.object({
  */
 export const zPaginationMeta = z.object({
     has_more: z.boolean(),
-    next_cursor: z.string().nullable(),
-    prev_cursor: z.string().nullable(),
+    next_cursor: z.string().refine(value => Array.from(value).length <= 2048).nullable(),
+    prev_cursor: z.string().refine(value => Array.from(value).length <= 2048).nullable(),
     total_count: z.int().gte(0).nullable()
 }).strict();
 

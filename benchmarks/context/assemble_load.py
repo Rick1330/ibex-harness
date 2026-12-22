@@ -2,7 +2,10 @@
 """AssembleContext gRPC load harness (milestone 3.5.C.6 / ADR-0034 methodology).
 
 Stub profile (default): in-process server with fast memory stubs — CI-friendly
-latency signal; asserts p99 < 50ms at the configured target RPS.
+latency signal; asserts p99 < 50ms at the configured target RPS. It also records
+the complete reported ``tokens_used`` and gates that it exceeds the returned
+component sum (directive + history + memory), proving formatter/tool overhead is
+included.
 
 Live profile: point ``--addr`` at a running ContextAssemblyService backed by a
 100K-memory corpus (seed via ``benchmarks/memory`` HNSW tooling). Live runs do
@@ -43,7 +46,7 @@ import secrets
 import statistics
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -58,9 +61,6 @@ for path in (_CONTEXT, _PROTO_PY):
         sys.path.insert(0, text)
 
 import grpc
-from grpc import aio as grpc_aio
-from pydantic import SecretStr
-
 from app.assemble import ContextAssembler
 from app.clients.directive import DirectivePayload
 from app.clients.memory import MemoryHitPayload
@@ -68,6 +68,8 @@ from app.config import ContextSettings
 from app.grpc_auth import CALLER_AUTH_HEADER
 from app.retrieval import ParallelRetriever
 from app.server import _SERVICE_NAME, build_server
+from grpc import aio as grpc_aio
+from pydantic import SecretStr
 
 ORG = uuid4()
 AGENT = uuid4()
@@ -214,18 +216,42 @@ def _token_metadata(token: str) -> tuple[tuple[str, str], ...]:
     return ((CALLER_AUTH_HEADER, token),)
 
 
+@dataclass(frozen=True, slots=True)
+class _CallSample:
+    latency_ms: float | None
+    tokens_used: int | None
+    component_tokens: int | None
+
+
+def _token_fields(response: object) -> tuple[int | None, int | None]:
+    """Return ``(tokens_used, component_sum)`` when the response reports an int total."""
+    tokens_used = getattr(response, "tokens_used", None)
+    if not isinstance(tokens_used, int):
+        return (None, None)
+    component_tokens = (
+        int(response.directive_tokens)  # type: ignore[attr-defined]
+        + int(response.history_tokens)  # type: ignore[attr-defined]
+        + int(response.memory_tokens)  # type: ignore[attr-defined]
+    )
+    return (tokens_used, component_tokens)
+
+
 async def _one_call(
     stub: Callable[..., Awaitable[object]],
     request_factory: Callable[[], object],
     token: str,
-) -> float | None:
-    """Return latency_ms on success, None on RPC error."""
+) -> _CallSample:
+    """Return latency and token sample on success; all-None on RPC error."""
     t0 = time.perf_counter()
     try:
-        await stub(request_factory(), timeout=1.0, metadata=_token_metadata(token))
+        response = await stub(
+            request_factory(), timeout=1.0, metadata=_token_metadata(token)
+        )
     except grpc.aio.AioRpcError:
-        return None
-    return (time.perf_counter() - t0) * 1000.0
+        return _CallSample(None, None, None)
+    latency_ms = (time.perf_counter() - t0) * 1000.0
+    tokens_used, component_tokens = _token_fields(response)
+    return _CallSample(latency_ms, tokens_used, component_tokens)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +287,31 @@ class _DriveStats:
     attempted: int
     succeeded: int
     failed: int
+    tokens_used: tuple[int, ...] = ()
+    component_tokens: tuple[int, ...] = ()
+
+
+def _stats_from_samples(samples: Sequence[_CallSample]) -> _DriveStats:
+    latencies = tuple(
+        sample.latency_ms for sample in samples if sample.latency_ms is not None
+    )
+    reported = [
+        (sample.tokens_used, sample.component_tokens)
+        for sample in samples
+        if sample.latency_ms is not None
+        and sample.tokens_used is not None
+        and sample.component_tokens is not None
+    ]
+    attempted = len(samples)
+    succeeded = len(latencies)
+    return _DriveStats(
+        latencies_ms=latencies,
+        attempted=attempted,
+        succeeded=succeeded,
+        failed=attempted - succeeded,
+        tokens_used=tuple(used for used, _component in reported),
+        component_tokens=tuple(component for _used, component in reported),
+    )
 
 
 async def _drive_open_loop(
@@ -274,7 +325,7 @@ async def _drive_open_loop(
     start = time.perf_counter()
     deadline = start + plan.duration_s
     next_launch = start
-    tasks: list[asyncio.Task[float | None]] = []
+    tasks: list[asyncio.Task[_CallSample]] = []
     while time.perf_counter() < deadline:
         now = time.perf_counter()
         if now < next_launch:
@@ -285,15 +336,7 @@ async def _drive_open_loop(
         tasks.append(asyncio.create_task(_one_call(stub, request_factory, token)))
         next_launch += interval
     results = await asyncio.gather(*tasks)
-    latencies = tuple(ms for ms in results if ms is not None)
-    attempted = len(results)
-    succeeded = len(latencies)
-    return _DriveStats(
-        latencies_ms=latencies,
-        attempted=attempted,
-        succeeded=succeeded,
-        failed=attempted - succeeded,
-    )
+    return _stats_from_samples(results)
 
 
 def _stub_settings(token: str) -> ContextSettings:
@@ -495,6 +538,45 @@ def _profile_stats(args: argparse.Namespace) -> _DriveStats:
     )
 
 
+def _complete_token_gate_error(stats: _DriveStats) -> str | None:
+    """Return an error when complete token samples are missing or not above components."""
+    if not stats.tokens_used or not stats.component_tokens:
+        return "FAIL: no complete tokens_used samples reported by stub profile"
+    if len(stats.tokens_used) != len(stats.component_tokens):
+        return "FAIL: complete token and component sample counts differ"
+    if len(stats.tokens_used) != stats.succeeded:
+        return (
+            f"FAIL: complete token samples {len(stats.tokens_used)} do not "
+            f"match succeeded requests {stats.succeeded}"
+        )
+    for used, component in zip(stats.tokens_used, stats.component_tokens):
+        if used <= component:
+            return (
+                f"FAIL: complete tokens_used {used} does not exceed component "
+                f"total {component} (formatter/tool overhead missing)"
+            )
+    return None
+
+
+def _print_complete_token_total(stats: _DriveStats) -> None:
+    if not stats.tokens_used:
+        return
+    print(
+        f"complete_tokens_used min={min(stats.tokens_used)} "
+        f"max={max(stats.tokens_used)} samples={len(stats.tokens_used)}"
+    )
+
+
+def _stub_gate_error(
+    args: argparse.Namespace, stats: _DriveStats, p99: float
+) -> str | None:
+    if args.profile != "stub":
+        return None
+    if p99 >= _P99_BUDGET_MS:
+        return f"FAIL: stub p99 {p99:.3f}ms exceeds {_P99_BUDGET_MS}ms"
+    return _complete_token_gate_error(stats)
+
+
 def main() -> int:
     args = _parse_args()
     stats = _profile_stats(args)
@@ -521,6 +603,7 @@ def main() -> int:
         f"latencies mean_ms={mean:.3f} p50_ms={p50:.3f} "
         f"p95_ms={p95:.3f} p99_ms={p99:.3f}"
     )
+    _print_complete_token_total(stats)
     if args.json is not None:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(
@@ -549,11 +632,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    if args.profile == "stub" and p99 >= _P99_BUDGET_MS:
-        print(
-            f"FAIL: stub p99 {p99:.3f}ms exceeds {_P99_BUDGET_MS}ms",
-            file=sys.stderr,
-        )
+    stub_error = _stub_gate_error(args, stats, p99)
+    if stub_error is not None:
+        print(stub_error, file=sys.stderr)
         return 1
     return 0
 

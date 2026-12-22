@@ -31,6 +31,7 @@ from app.extraction import session_store as session_store_module
 from app.extraction.session_store import PostgresSessionStore
 from app.idempotency_ledger import LedgerError, PostgresIdempotencyLedger
 from app.repositories.failed_tasks import insert_failed_task
+from app.task_names import TASK_MAINTENANCE_RETENTION_SWEEP
 from tests.integration.tenant_pinning_support import (
     SessionSeed,
     assert_worker_login,
@@ -130,7 +131,7 @@ async def test_failed_tasks_insert_uses_pinned_app_without_an_org_guc(
         id=task_id,
     )
     assert row[0] is None
-    assert row[1] == "ibex.worker.maintenance.always_fail"
+    assert row[1] == TASK_MAINTENANCE_RETENTION_SWEEP
     # A duplicate task_id is a skipped insert, not a second row and not an
     # error; the untargeted ON CONFLICT keeps that working with INSERT only.
     assert await insert_failed_task(worker_factory, failed_record(task_id)) is False

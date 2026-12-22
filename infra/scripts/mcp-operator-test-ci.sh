@@ -16,6 +16,12 @@ fi
 # keeps one invocation per CI run instead of two.
 bash "$ROOT/infra/scripts/mcp-tool-descriptors-test-ci.sh"
 
+# C8b: the shared runtime package (packages/mcp_runtime) is exercised here and
+# only here. ci.yml invokes this script once and mcp-memory-test-ci.sh twice,
+# so running the shared suite from the operator job keeps one invocation per CI
+# run instead of two.
+bash "$ROOT/infra/scripts/mcp-runtime-test-ci.sh"
+
 cd "$MCP_DIR"
 bash "$ROOT/infra/scripts/mcp-operator-uv-sync.sh"
 .venv/bin/ruff check app tests
