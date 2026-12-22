@@ -42,13 +42,6 @@ var (
 	// counting as a pin. A later statement or a message that merely mentions
 	// the pin does not match because the pattern is anchored at the start.
 	rolePinPattern = regexp.MustCompile(`(?is)^SET\s+LOCAL\s+ROLE\s+ibex_app\b(?:\s*;|$)`)
-	// gucWritePattern matches a literal that opens with the org GUC write.
-	// Leading comments are removed before the pattern runs, and an optional
-	// SELECT is allowed. A prose sentence that merely names the call does not
-	// match because the pattern is anchored at the start.
-	gucWritePattern = regexp.MustCompile(
-		`(?is)^\s*(?:SELECT\s+)?set_config\s*\(\s*'app\.current_org_id'`,
-	)
 )
 
 // pinWrappers are the call names that pin the transaction by themselves.
@@ -364,7 +357,7 @@ func (a *unitAnalysis) applyArgTo() {
 		if rolePinPattern.MatchString(statement) {
 			a.rolePin = true
 		}
-		if gucWritePattern.MatchString(statement) {
+		if hasGucWrite(statement) {
 			a.gucWrite = true
 		}
 	}
@@ -397,6 +390,528 @@ func stripSQLComment(text string) (string, bool) {
 		}
 	}
 	return text, false
+}
+
+type sqlTokenKind uint8
+
+const (
+	sqlWord sqlTokenKind = iota
+	sqlPunct
+	sqlString
+	sqlDollarString
+	sqlQuotedIdent
+	sqlBind
+)
+
+type sqlToken struct {
+	kind sqlTokenKind
+	text string
+}
+
+type sqlChar byte
+
+func (c sqlChar) isDigit() bool {
+	return c >= '0' && c <= '9'
+}
+
+func (c sqlChar) isWordStart() bool {
+	return c == '_' ||
+		(c >= 'A' && c <= 'Z') ||
+		(c >= 'a' && c <= 'z') ||
+		c >= 0x80
+}
+
+func (c sqlChar) isWordPart() bool {
+	return c.isWordStart() || c.isDigit()
+}
+
+type sqlScanner struct {
+	text  string
+	index int
+}
+
+type sqlTokens []sqlToken
+
+type sqlCursor struct {
+	tokens sqlTokens
+	pos    int
+}
+
+// hasGucWrite reports whether a SQL literal writes the org GUC. The literal is
+// tokenized once so comments and quoted SQL regions (single-quoted strings,
+// E-strings, dollar-quoted strings, double-quoted identifiers) are ignored.
+// A write counts when it opens the statement, or when it appears in a statement
+// that opens with SELECT, WITH ... AS (, or VALUES (.
+func hasGucWrite(text string) bool {
+	scanner := sqlScanner{text: text}
+	tokens := scanner.tokens()
+	if len(tokens) == 0 {
+		return false
+	}
+	cursor := sqlCursor{tokens: tokens}
+	if cursor.startsGUCWrite() {
+		return true
+	}
+	if !cursor.startsAllowedStatement() {
+		return false
+	}
+	return cursor.containsGUCWrite()
+}
+
+// tokens scans the text once, dropping whitespace, comments, and opaque
+// quoted regions (unterminated literals, E-strings, and unterminated dollar
+// quotes) while keeping the tokens that can form a GUC write.
+func (s *sqlScanner) tokens() sqlTokens {
+	tokens := make(sqlTokens, 0)
+	for s.index < len(s.text) {
+		token, ok := s.next()
+		if ok {
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens
+}
+
+func (s *sqlScanner) next() (sqlToken, bool) {
+	if s.skipIgnored() {
+		return sqlToken{}, false
+	}
+	switch s.text[s.index] {
+	case '\'', '"':
+		return s.scanQuoted()
+	case '$':
+		return s.scanDollar()
+	}
+	if sqlChar(s.text[s.index]).isWordStart() {
+		return s.scanWord()
+	}
+	return s.scanPunct()
+}
+
+func (s *sqlScanner) skipIgnored() bool {
+	if strings.IndexByte(" \t\n\r\f\v", s.text[s.index]) >= 0 {
+		s.index++
+		return true
+	}
+	if strings.HasPrefix(s.text[s.index:], "/*") {
+		s.skipBlockComment()
+		return true
+	}
+	if strings.HasPrefix(s.text[s.index:], "--") {
+		s.skipLineComment()
+		return true
+	}
+	if s.isEstringStart() {
+		s.skipEstring()
+		return true
+	}
+	return false
+}
+
+func (s *sqlScanner) skipBlockComment() {
+	close := strings.Index(s.text[s.index+2:], "*/")
+	if close < 0 {
+		s.index = len(s.text)
+		return
+	}
+	s.index += 2 + close + 2
+}
+
+func (s *sqlScanner) skipLineComment() {
+	newline := strings.IndexByte(s.text[s.index+2:], '\n')
+	if newline < 0 {
+		s.index = len(s.text)
+		return
+	}
+	s.index += 2 + newline + 1
+}
+
+func (s *sqlScanner) isEstringStart() bool {
+	char := s.text[s.index]
+	if char != 'E' && char != 'e' {
+		return false
+	}
+	if s.index+1 >= len(s.text) {
+		return false
+	}
+	if s.text[s.index+1] != '\'' {
+		return false
+	}
+	if s.index == 0 {
+		return true
+	}
+	return !sqlChar(s.text[s.index-1]).isWordPart()
+}
+
+func (s *sqlScanner) skipEstring() {
+	s.index += 2
+	for s.index < len(s.text) {
+		switch {
+		case s.text[s.index] == '\\':
+			s.index += 2
+		case s.text[s.index] != '\'':
+			s.index++
+		case s.index+1 < len(s.text) && s.text[s.index+1] == '\'':
+			s.index += 2
+		default:
+			s.index++
+			return
+		}
+	}
+	s.index = len(s.text)
+}
+
+func (s *sqlScanner) scanQuoted() (sqlToken, bool) {
+	start := s.index
+	quote := s.text[start]
+	kind := sqlString
+	if quote == '"' {
+		kind = sqlQuotedIdent
+	}
+	s.index++
+	for s.index < len(s.text) {
+		if s.text[s.index] != quote {
+			s.index++
+			continue
+		}
+		if s.index+1 < len(s.text) && s.text[s.index+1] == quote {
+			s.index += 2
+			continue
+		}
+		s.index++
+		return sqlToken{kind: kind, text: s.text[start:s.index]}, true
+	}
+	s.index = len(s.text)
+	return sqlToken{}, false
+}
+
+func (s *sqlScanner) scanDollar() (sqlToken, bool) {
+	if s.nextIsDigit() {
+		return s.scanBind(), true
+	}
+	if !s.dollarQuoteBoundary() {
+		return s.scanPunct()
+	}
+	delimiterEnd := s.dollarDelimiterEnd()
+	if delimiterEnd < 0 {
+		return s.scanPunct()
+	}
+	delimiter := s.text[s.index : delimiterEnd+1]
+	close := strings.Index(s.text[delimiterEnd+1:], delimiter)
+	if close < 0 {
+		s.index = len(s.text)
+		return sqlToken{}, false
+	}
+	start := s.index
+	s.index = delimiterEnd + 1 + close + len(delimiter)
+	return sqlToken{kind: sqlDollarString, text: s.text[start:s.index]}, true
+}
+
+func (s *sqlScanner) nextIsDigit() bool {
+	return s.index+1 < len(s.text) && sqlChar(s.text[s.index+1]).isDigit()
+}
+
+func (s *sqlScanner) scanBind() sqlToken {
+	start := s.index
+	s.index += 2
+	for s.index < len(s.text) && sqlChar(s.text[s.index]).isDigit() {
+		s.index++
+	}
+	return sqlToken{kind: sqlBind, text: s.text[start:s.index]}
+}
+
+func (s *sqlScanner) dollarQuoteBoundary() bool {
+	if s.index == 0 {
+		return true
+	}
+	if sqlChar(s.text[s.index-1]).isWordPart() {
+		return false
+	}
+	return s.text[s.index-1] != '$'
+}
+
+func (s *sqlScanner) dollarDelimiterEnd() int {
+	end := s.index + 1
+	if end < len(s.text) && sqlChar(s.text[end]).isWordStart() {
+		end++
+		for end < len(s.text) && sqlChar(s.text[end]).isWordPart() {
+			end++
+		}
+	}
+	if end >= len(s.text) {
+		return -1
+	}
+	if s.text[end] != '$' {
+		return -1
+	}
+	return end
+}
+
+func (s *sqlScanner) scanWord() (sqlToken, bool) {
+	start := s.index
+	s.index++
+	for s.index < len(s.text) && sqlChar(s.text[s.index]).isWordPart() {
+		s.index++
+	}
+	return sqlToken{kind: sqlWord, text: s.text[start:s.index]}, true
+}
+
+func (s *sqlScanner) scanPunct() (sqlToken, bool) {
+	start := s.index
+	s.index++
+	return sqlToken{kind: sqlPunct, text: s.text[start:s.index]}, true
+}
+
+func (c sqlCursor) valid() bool {
+	return c.pos >= 0 && c.pos < len(c.tokens)
+}
+
+func (c sqlCursor) atEnd() bool {
+	return c.pos >= len(c.tokens)
+}
+
+func (c sqlCursor) token() sqlToken {
+	if !c.valid() {
+		return sqlToken{}
+	}
+	return c.tokens[c.pos]
+}
+
+func (c sqlCursor) word() string {
+	token := c.token()
+	if token.kind != sqlWord {
+		return ""
+	}
+	return token.text
+}
+
+func (c sqlCursor) punct() string {
+	token := c.token()
+	if token.kind != sqlPunct {
+		return ""
+	}
+	return token.text
+}
+
+func (c sqlCursor) kind() sqlTokenKind {
+	return c.token().kind
+}
+
+func (c sqlCursor) next() sqlCursor {
+	c.pos++
+	return c
+}
+
+func (c sqlCursor) previous() sqlCursor {
+	c.pos--
+	return c
+}
+
+func (c sqlCursor) startsGUCWrite() bool {
+	if c.gucCall() {
+		return true
+	}
+	return c.gucSet()
+}
+
+func (c sqlCursor) containsGUCWrite() bool {
+	for !c.atEnd() {
+		if c.startsGUCWrite() {
+			return true
+		}
+		c = c.next()
+	}
+	return false
+}
+
+func (c sqlCursor) startsAllowedStatement() bool {
+	if strings.EqualFold(c.word(), "select") {
+		return true
+	}
+	if strings.EqualFold(c.word(), "values") {
+		return c.next().punct() == "("
+	}
+	if strings.EqualFold(c.word(), "with") {
+		return c.withAsPrefix()
+	}
+	return false
+}
+
+func (c sqlCursor) withAsPrefix() bool {
+	c = c.next()
+	if strings.EqualFold(c.word(), "recursive") {
+		c = c.next()
+	}
+	if !c.isIdentifier() {
+		return false
+	}
+	c, ok := c.next().afterOptionalColumnList()
+	if !ok {
+		return false
+	}
+	if !strings.EqualFold(c.word(), "as") {
+		return false
+	}
+	c, ok = c.next().afterMaterialized()
+	if !ok {
+		return false
+	}
+	return c.punct() == "("
+}
+
+func (c sqlCursor) isIdentifier() bool {
+	token := c.token()
+	if token.kind == sqlWord {
+		return len(token.text) > 0
+	}
+	if token.kind != sqlQuotedIdent {
+		return false
+	}
+	return len(token.text) > 2
+}
+
+func (c sqlCursor) afterOptionalColumnList() (sqlCursor, bool) {
+	if c.punct() != "(" {
+		return c, true
+	}
+	return c.afterColumnList()
+}
+
+func (c sqlCursor) afterColumnList() (sqlCursor, bool) {
+	c = c.next()
+	for !c.atEnd() {
+		if c.punct() == ")" {
+			return c.next(), true
+		}
+		c = c.next()
+	}
+	return c, false
+}
+
+func (c sqlCursor) afterMaterialized() (sqlCursor, bool) {
+	if strings.EqualFold(c.word(), "not") {
+		c = c.next()
+		if !strings.EqualFold(c.word(), "materialized") {
+			return c, false
+		}
+		return c.next(), true
+	}
+	if strings.EqualFold(c.word(), "materialized") {
+		return c.next(), true
+	}
+	return c, true
+}
+
+func (c sqlCursor) gucCall() bool {
+	if c.previous().punct() == "." {
+		return false
+	}
+	called, ok := c.afterCallName()
+	if !ok {
+		return false
+	}
+	if called.punct() != "(" {
+		return false
+	}
+	return called.next().isGucArgument()
+}
+
+func (c sqlCursor) afterCallName() (sqlCursor, bool) {
+	if c.atPgCatalog() {
+		return c.afterQualifiedCallName()
+	}
+	if c.atSetConfig() {
+		return c.next(), true
+	}
+	return c, false
+}
+
+func (c sqlCursor) afterQualifiedCallName() (sqlCursor, bool) {
+	if c.next().punct() != "." {
+		return c, false
+	}
+	called := c.next().next()
+	if !called.atSetConfig() {
+		return c, false
+	}
+	return called.next(), true
+}
+
+func (c sqlCursor) atPgCatalog() bool {
+	return strings.EqualFold(c.word(), "pg_catalog")
+}
+
+func (c sqlCursor) atSetConfig() bool {
+	return strings.EqualFold(c.word(), "set_config")
+}
+
+func (c sqlCursor) isGucArgument() bool {
+	token := c.token()
+	switch token.kind {
+	case sqlString:
+		return strings.EqualFold(token.text, "'app.current_org_id'")
+	case sqlDollarString:
+		return strings.EqualFold(token.text, "$$app.current_org_id$$")
+	}
+	return false
+}
+
+func (c sqlCursor) gucSet() bool {
+	if !strings.EqualFold(c.word(), "set") {
+		return false
+	}
+	rest := c.next()
+	if strings.EqualFold(rest.word(), "local") {
+		rest = rest.next()
+	} else if strings.EqualFold(rest.word(), "session") {
+		rest = rest.next()
+	}
+	target, ok := rest.afterSetTarget()
+	if !ok {
+		return false
+	}
+	if target.punct() != "=" {
+		return false
+	}
+	return target.next().isSetValue()
+}
+
+func (c sqlCursor) afterSetTarget() (sqlCursor, bool) {
+	if c.isQuotedGucName() {
+		return c.next(), true
+	}
+	return c.afterUnquotedGucTarget()
+}
+
+func (c sqlCursor) afterUnquotedGucTarget() (sqlCursor, bool) {
+	if !strings.EqualFold(c.word(), "app") {
+		return c, false
+	}
+	rest := c.next()
+	if rest.punct() != "." {
+		return c, false
+	}
+	rest = rest.next()
+	if !strings.EqualFold(rest.word(), "current_org_id") {
+		return c, false
+	}
+	return rest.next(), true
+}
+
+func (c sqlCursor) isQuotedGucName() bool {
+	token := c.token()
+	if token.kind != sqlQuotedIdent {
+		return false
+	}
+	return strings.EqualFold(token.text, `"app.current_org_id"`)
+}
+
+func (c sqlCursor) isSetValue() bool {
+	switch c.kind() {
+	case sqlString, sqlBind:
+		return true
+	}
+	return false
 }
 
 func callTarget(expression ast.Expr) (string, bool, bool) {
