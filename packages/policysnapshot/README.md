@@ -14,7 +14,7 @@ Safety semantics:
 - Freshness: accepted age is 30s for mutation/external effects, 60s for protected reads/context assembly, and 5m for asynchronous worker continuations from the durable claim (`ClassAsync`), with 5s bounded clock skew; issued-in-the-future, age over the class bound, past `expires_at`, and `epoch < MinEpoch` all fail closed. Expiry is always authoritative, including for the async class. No runtime asynchronous producer or consumer exists in this repository yet; the 5m class is package/contract support only.
 - Org and (when supplied) agent bindings must match the verified request scope.
 
-Status is **implemented in this repository** when source and tests are present; this README does not claim hosted production readiness or live key-revocation propagation (explicit revoked key ids are read at startup and require a restart/config change). Changes that alter the envelope or claims contract require an ADR update, consumer updates, and negative/cross-tenant tests.
+Status is **implemented in this repository** when source and tests are present; this README does not claim hosted production readiness or live key-revocation propagation (the proxy reads `IBEX_PROXY_POLICY_REVOKED_KEY_IDS` at process startup, so changing it requires recreating the process/container with the new environment; no live propagation). Changes that alter the envelope or claims contract require an ADR update, consumer updates, and negative/cross-tenant tests.
 
 ## Verification
 
