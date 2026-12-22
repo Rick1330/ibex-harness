@@ -96,7 +96,8 @@ reason = "4.x fixed upstream in 4.6.4; this lock resolves nuxt and @nuxt/nitro-s
 # vue-i18n prototype-pollution advisory (GHSA-mp7h-j8pr-w35w,
 # CVE-2026-144409) is NOT ignored: OSV corrected the recorded range on
 # 2026-12-15 to introduced 7.0.0 with fixed 11.4.14, and this lock resolves
-# vue-i18n 11.4.22. The repo-pinned osv-scanner v2.6.0 full recursive scan
-# reports no issues and the old ignore as unused, so the waiver was closed on
-# 2026-12-21 rather than renewed. If a future lock resolves below 11.4.14, the
-# scan must fail and the waiver must come back with a new dated entry.
+# vue-i18n 11.4.22. A repo-pinned osv-scanner v2.6.0 scan of the 16 explicit
+# lockfiles (not a recursive source scan) reports no issues, so the waiver was
+# closed on 2026-12-21 rather than renewed. If a future lock resolves below
+# 11.4.14, the scan must fail and the waiver must come back with a new dated
+# entry.

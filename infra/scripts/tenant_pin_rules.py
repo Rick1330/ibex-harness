@@ -25,9 +25,10 @@ from dataclasses import dataclass, field
 
 from tenant_pin_lexer import _blank
 from tenant_pin_literals import _string_literal_value
-from tenant_pin_consts import _resolved_consts
+from tenant_pin_consts import _local_binding, _resolved_consts
 from tenant_pin_sql import _tenant_table_refs
-from tenant_pin_tail import _open_case_depth, _tail_fragment_status
+from tenant_pin_prefix import _guc_call_has_sql_prefix  # noqa: E402
+from tenant_pin_tail import _open_case_depth, _tail_fragment_status  # noqa: E402
 
 
 _SET_CONFIG_GUC = re.compile(
@@ -271,6 +272,16 @@ class Unit:
     children: list["Unit"] = field(default_factory=list)
     callee_selector: bool = False
     enclosing_bodies: tuple[tuple[int, int], ...] = ()
+    enclosing_params: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _UnitTexts:
+    """The three derived views of one unit used by the rule predicates."""
+
+    pin: str
+    guc: str
+    read: str
 
 
 def _own_text(nocomment: str, unit: Unit) -> str:
@@ -446,7 +457,9 @@ def _guc_write_match(text: str) -> re.Match[str] | None:
     while index < len(text):
         match, index = _guc_write_at(text, index)
         if match is not None:
-            return match
+            if _guc_call_has_sql_prefix(text, match):
+                return match
+            index = match.start() + 1
     return None
 
 
@@ -566,25 +579,15 @@ def _unit_read_text(
     return "\x00".join([*_body_literals(nocomment, unit), *values])
 
 
-def _local_binding(code: str, name: str) -> bool:
-    """True when ``code`` locally declares or assigns the bare identifier."""
-    word = re.escape(name)
-    if re.search(rf"\b(?:var|const)\s+(?:[^\W\d]\w*\s*,\s*)*{word}\b", code):
-        return True
-    if re.search(rf"(?<![\w.]){word}\s*(?:,\s*[^\W\d]\w*\s*)*:=", code):
-        return True
-    return bool(re.search(rf"(?<![\w.]){word}\s*=(?!=)", code))
-
-
-def _pinned(text: str) -> bool:
+def _pinned(text: str, params: str = "") -> bool:
     code_text, _, sql_text = text.partition("\x00")
-    if not _local_binding(code_text, "pgtenant") and PIN_ORG.search(code_text):
+    if not _local_binding(code_text, "pgtenant", params) and PIN_ORG.search(code_text):
         return True
-    if not _local_binding(code_text, "setOrgRLS") and re.search(
+    if not _local_binding(code_text, "setOrgRLS", params) and re.search(
         r"(?<![\w.])setOrgRLS\s*\(", code_text
     ):
         return True
-    if not _local_binding(code_text, "setOrgScope") and re.search(
+    if not _local_binding(code_text, "setOrgScope", params) and re.search(
         r"(?<![\w.])setOrgScope\s*\(", code_text
     ):
         return True
@@ -594,15 +597,17 @@ def _pinned(text: str) -> bool:
 
 
 def _unit_problems(
-    pin_text: str, guc_text: str, read_text: str, exempt: bool
+    texts: _UnitTexts,
+    exempt: bool,
+    params: str = "",
 ) -> list[str]:
-    pinned = _pinned(pin_text)
+    pinned = _pinned(texts.pin, params)
     problems: list[str] = []
-    if GUC_WRITE.search(guc_text) and not pinned:
+    if GUC_WRITE.search(texts.guc) and not pinned:
         problems.append("writes app.current_org_id without pinning a tenant role")
     if pinned or exempt:
         return problems
-    reads = _tenant_table_refs(read_text)
+    reads = _tenant_table_refs(texts.read)
     if reads:
         tables = ", ".join(dict.fromkeys(reads))
         problems.append(f"reads or writes {tables} without pinning a tenant role")
@@ -614,7 +619,7 @@ def _pinned_units(
 ) -> dict[int, bool]:
     """Whether each unit's own code (nested literals removed) pins the role."""
     return {
-        id(unit): _pinned(_unit_pin_text(nocomment, masked, unit, consts))
+        id(unit): _pinned(_unit_pin_text(nocomment, masked, unit, consts), unit.params)
         for unit in units
     }
 
@@ -648,13 +653,17 @@ def _is_allowlisted(unit: Unit, allowed: set[str]) -> bool:
 
 
 def _shape_exempt(
-    unit: Unit, tx_wrappers: dict[str, set[str]], body: str, code: str
+    unit: Unit,
+    tx_wrappers: dict[str, set[str]],
+    body: str,
+    code: str,
 ) -> bool:
     """True when the unit's shape, not its body, is what exempts it."""
     if unit.kind == "literal":
         if unit.callee not in PINNING_HELPERS:
             return False
-        return not _local_binding(code, unit.callee)
+        enclosing_params = "\n".join(unit.enclosing_params)
+        return not _local_binding(code, unit.callee, enclosing_params)
     if unit.name is None:
         return False
     if unit.name[0].isupper():

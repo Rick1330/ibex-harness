@@ -186,6 +186,57 @@ def _binding_offsets(name: str, code: str) -> list[int]:
     return _declaration_offsets(name, code)
 
 
+def _split_parameter_items(params: str) -> list[str]:
+    """Split a masked Go parameter list on its top-level commas."""
+    text = params.strip()
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1]
+    items: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            items.append(text[start:index])
+            start = index + 1
+    items.append(text[start:])
+    return items
+
+
+_PARAM_NAME = re.compile(r"\s*([^\W\d]\w*)")
+
+
+def _parameter_names(params: str) -> set[str]:
+    """Bound parameter names, ignoring package-qualified type selectors."""
+    names: set[str] = set()
+    for item in _split_parameter_items(params):
+        text = item.lstrip()
+        match = _PARAM_NAME.match(text)
+        if match is None:
+            continue
+        if text[match.end():].startswith("."):
+            continue
+        names.add(match.group(1))
+    return names
+
+
+def _local_binding(code: str, name: str, params: str = "") -> bool:
+    """True when parameters or ``code`` declare/assign the bare identifier."""
+    if params and name in _parameter_names(params):
+        return True
+    word = re.escape(name)
+    if re.search(rf"\b(?:var|const)\s+(?:[^\W\d]\w*\s*,\s*)*{word}\b", code):
+        return True
+    if re.search(rf"(?<![\w.]){word}\s*(?:,\s*[^\W\d]\w*\s*)*:=", code):
+        return True
+    if re.search(rf"(?<![\w.]){word}\s*=(?!=)", code):
+        return True
+    return bool(_grouped_binding_offsets(name, code))
+
+
 def _package_reassign_offsets(
     name: str, code: str, declarations: list[int]
 ) -> list[int]:
@@ -234,19 +285,35 @@ def _binding_shadows(code: str, offset: int, position: int) -> bool:
     return position <= _block_end(code, offset)
 
 
+def _parameter_shadows(name: str, params: str) -> bool:
+    return re.search(rf"(?<![\w.]){re.escape(name)}\b", params) is not None
+
+
+def _declared_shadow(
+    code: str, declarations: list[int], position: int
+) -> bool:
+    return any(
+        _binding_shadows(code, offset, position) for offset in declarations
+    )
+
+
+def _package_reassigned(
+    name: str, code: str, declarations: list[int], position: int
+) -> bool:
+    return any(
+        offset <= position
+        for offset in _package_reassign_offsets(name, code, declarations)
+    )
+
+
 def _shadowed_at(name: str, unit: Unit, code: str, position: int) -> bool:
     """True when a local binding or package reassignment hides the const."""
-    word = rf"(?<![\w.]){re.escape(name)}\b"
-    if re.search(word, unit.params):
+    if _parameter_shadows(name, unit.params):
         return True
     declarations = _declaration_offsets(name, code)
-    for offset in declarations:
-        if _binding_shadows(code, offset, position):
-            return True
-    for offset in _package_reassign_offsets(name, code, declarations):
-        if offset <= position:
-            return True
-    return False
+    if _declared_shadow(code, declarations, position):
+        return True
+    return _package_reassigned(name, code, declarations, position)
 
 
 def _resolved_consts(code: str, unit: Unit, consts: dict[str, str]) -> list[str]:

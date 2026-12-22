@@ -108,12 +108,15 @@ they stay visible; the rest are recorded here:
   treated as having no in-file caller.
 * A SQL string assembled by concatenation, built by a call, or declared in
   another file is not resolved, so its tenant read is not seen.
-* Shadowing is syntactic with brace-block scope: a local binding hides the
-  package const only while the use stays inside the binding's enclosing brace
-  block. A named result parameter is not treated as shadowing, a package const
-  declared in a multi-name spec is not resolved, and ``if``/``for`` initialiser
-  scoping is approximated by the enclosing brace block. Simple comma-separated
-  local bindings (including one-line grouped specs) are covered.
+* Shadowing is syntactic: a local binding of a package const hides it only
+  while the use stays inside the binding's enclosing brace block; parameters and
+  grouped ``var`` bindings anywhere in the unit/scope disable pin/helper-name
+  credit conservatively, while a package-qualified parameter type is not a
+  shadow. A named result parameter is still not treated as shadowing and can
+  therefore hide a pin/helper symbol, a package const declared in a multi-name
+  spec is not resolved, and ``if``/``for`` initialiser scoping is approximated
+  by the enclosing brace block. Simple comma-separated local bindings
+  (including one-line grouped specs) are covered.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
 * The caller graph is syntactic: function values capturing methods
@@ -191,7 +194,15 @@ from tenant_pin_lexer import (  # noqa: F401,E402
     lex_with_raw_newlines,
 )
 from tenant_pin_consts import _package_consts  # noqa: E402
-from tenant_pin_type_context import pointer_type_declaration as _pointer_type_declaration  # noqa: E402
+from tenant_pin_report import (  # noqa: E402
+    report_clean as _report_clean,
+    report_missing as _report_missing,
+    report_violations as _report_violations,
+)
+from tenant_pin_type_context import (  # noqa: E402
+    make_pointer_context,
+    pointer_type_declaration as _pointer_type_declaration,
+)
 from tenant_pin_rules import (  # noqa: E402
     GUC_WRITE,
     ROLE_PIN,
@@ -208,6 +219,7 @@ from tenant_pin_rules import (  # noqa: E402
     _unit_pin_text,
     _unit_problems,
     _unit_read_text,
+    _UnitTexts,
 )
 
 
@@ -490,17 +502,26 @@ def _open_paren_of(masked: str, index: int) -> int:
     return -1
 
 
-def _find_literals(
-    masked: str,
-    body: tuple[int, int],
-    nocomment: str | None = None,
-    raw_newlines: frozenset[int] | None = None,
-) -> list[Unit]:
+@dataclass
+class _TextView:
+    """Masked/nocomment text and the offsets raw-string newlines occupy."""
+
+    masked: str
+    nocomment: str | None = None
+    raw_newlines: frozenset[int] = field(default_factory=frozenset)
+
+    def pointer_context(self):
+        """Build the cached pointer-declaration context for this text."""
+        source = self.masked if self.nocomment is None else self.nocomment
+        return make_pointer_context(self.masked, source, self.raw_newlines)
+
+
+def _find_literals(text: _TextView, body: tuple[int, int]) -> list[Unit]:
     """Func literals directly inside ``body`` (nested literals belong to them)."""
     units: list[Unit] = []
     index = body[0] + 1
     while index < body[1]:
-        unit = _next_literal(masked, index, body[1], nocomment, raw_newlines)
+        unit = _next_literal(text, index, body[1])
         if unit is None:
             index += 1
             continue
@@ -509,17 +530,12 @@ def _find_literals(
     return units
 
 
-def _next_literal(
-    masked: str,
-    index: int,
-    limit: int,
-    nocomment: str | None = None,
-    raw_newlines: frozenset[int] | None = None,
-) -> Unit | None:
+def _next_literal(text: _TextView, index: int, limit: int) -> Unit | None:
     """The func literal whose ``func`` keyword sits at ``index``, if it has a body."""
+    masked = text.masked
     if not _is_keyword(masked, index, "func"):
         return None
-    if not _is_literal_context(masked, index, nocomment, raw_newlines):
+    if not _is_literal_context(text, index):
         return None
     cursor = _skip_space(masked, index + len("func"), limit)
     if cursor >= limit or masked[cursor] != "(":
@@ -557,18 +573,12 @@ LITERAL_OPERATOR_SUFFIXES = frozenset(
 )
 
 
-def _expression_func_prefix(
-    masked: str,
-    index: int,
-    before: str,
-    nocomment: str | None = None,
-    raw_newlines: frozenset[int] | None = None,
-) -> bool:
+def _expression_func_prefix(text: _TextView, index: int, before: str) -> bool:
     """True when ``before`` places a ``func`` in expression position."""
     if before[-1] in LITERAL_PREFIXES:
         return True
     if before.endswith("*") and _pointer_type_declaration(
-        masked, index, before, nocomment, raw_newlines
+        text.masked, index, before, text.pointer_context()
     ):
         return False
     if any(before.endswith(suffix) for suffix in LITERAL_OPERATOR_SUFFIXES):
@@ -579,63 +589,47 @@ def _expression_func_prefix(
     return word.group(1) in LITERAL_KEYWORDS
 
 
-def _is_literal_context(
-    masked: str,
-    index: int,
-    nocomment: str | None = None,
-    raw_newlines: frozenset[int] | None = None,
-) -> bool:
+def _is_literal_context(text: _TextView, index: int) -> bool:
     """True when the ``func`` at ``index`` is a literal, not a function type."""
-    before = masked[:index].rstrip()
+    before = text.masked[:index].rstrip()
     if not before:
         return True
     if before.endswith("<-"):
         prefix = before[:-2].rstrip()
         word = re.search(r"([^\W\d]\w*)$", prefix)
         return not (word is not None and word.group(1) == "chan")
-    return _expression_func_prefix(masked, index, before, nocomment, raw_newlines)
+    return _expression_func_prefix(text, index, before)
 
 
 def _package_literals(
-    masked: str,
-    declarations: list[Unit],
-    nocomment: str,
-    raw_newlines: frozenset[int] | None = None,
+    text: _TextView, declarations: list[Unit]
 ) -> list[Unit]:
     """Package-level func literals, including nested composite-literal ones."""
-    chars = list(masked)
-    context = list(nocomment)
+    chars = list(text.masked)
+    context = list(text.nocomment or text.masked)
     for declaration in declarations:
         start, end = declaration.body[0], declaration.body[1] + 1
         _blank(chars, start, end)
         _blank(context, start, end)
-    text = "".join(chars)
-    context_text = "".join(context)
+    masked = "".join(chars)
+    view = _TextView(masked, "".join(context), text.raw_newlines)
     units: list[Unit] = []
     skip_until = 0
-    for match in re.finditer(r"(?<!\w)func(?!\w)", text):
+    for match in re.finditer(r"(?<!\w)func(?!\w)", masked):
         index = match.start()
-        unit = (
-            _next_literal(text, index, len(text), context_text, raw_newlines)
-            if index >= skip_until
-            else None
-        )
+        unit = _next_literal(view, index, len(masked)) if index >= skip_until else None
         if unit is not None:
             units.append(unit)
             skip_until = unit.body[1] + 1
     return units
 
 
-def _attach_children(
-    unit: Unit,
-    masked: str,
-    nocomment: str,
-    raw_newlines: frozenset[int] | None = None,
-) -> None:
-    unit.children = _find_literals(masked, unit.body, nocomment, raw_newlines)
+def _attach_children(unit: Unit, text: _TextView) -> None:
+    unit.children = _find_literals(text, unit.body)
     for child in unit.children:
         child.enclosing_bodies = (*unit.enclosing_bodies, unit.body)
-        _attach_children(child, masked, nocomment, raw_newlines)
+        child.enclosing_params = (*unit.enclosing_params, unit.params)
+        _attach_children(child, text)
 
 
 def _line_of(source: str, offset: int) -> int:
@@ -709,11 +703,10 @@ class _Scan:
         masked, nocomment, raw_newlines = lex_with_raw_newlines(source)
         consts = _package_consts(masked, nocomment)
         declarations = _declarations(masked)
-        roots = declarations + _package_literals(
-            masked, declarations, nocomment, raw_newlines
-        )
+        view = _TextView(masked, nocomment, raw_newlines)
+        roots = declarations + _package_literals(view, declarations)
         for root in roots:
-            _attach_children(root, masked, nocomment, raw_newlines)
+            _attach_children(root, view)
         units = _flatten(roots)
         return cls(
             path=path,
@@ -745,7 +738,9 @@ class _Scan:
         guc_text = _unit_guc_text(pin_text, self.nocomment, unit, const_guc)
         read_text = _unit_read_text(self.nocomment, self.masked, unit, self.consts)
         prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
-        problems = _unit_problems(pin_text, guc_text, read_text, self.exempt(unit))
+        problems = _unit_problems(
+            _UnitTexts(pin_text, guc_text, read_text), self.exempt(unit), unit.params
+        )
         return [f"{prefix} {problem}" for problem in problems]
 
     def exempt(self, unit: Unit) -> bool:
@@ -985,22 +980,6 @@ def _go_violations() -> tuple[list[str], list[str]]:
     return violations, missing
 
 
-def _report_missing(paths: list[str]) -> None:
-    """Report tracked paths with no working-tree file, and why that fails closed."""
-    for path in paths:
-        print(
-            "check-tenant-pin: tracked file missing from the working tree: "
-            f"{path}",
-            file=sys.stderr,
-        )
-    print(
-        "check-tenant-pin: failing closed: a sparse or broken checkout must not "
-        "hide an unpinned read; restore the file (git checkout -- <path>) or "
-        "update the index.",
-        file=sys.stderr,
-    )
-
-
 def _python_violations() -> list[str]:
     """Violations from the legacy file-scope rule that Python files still use."""
     violations: list[str] = []
@@ -1012,33 +991,6 @@ def _python_violations() -> list[str]:
                 f"{path}: writes app.current_org_id without pinning a tenant role"
             )
     return violations
-
-
-def _report_clean() -> None:
-    """Print the success message the guard has always printed."""
-    print(
-        "check-tenant-pin: scanned Go functions pin the role, or are exempt by the "
-        "documented heuristic (same-file and syntactic; see known limits)"
-    )
-
-
-def _report_violations(violations: list[str]) -> None:
-    """Print every violation and the fix, to stderr."""
-    print(
-        "check-tenant-pin: these functions reach tenant data without pinning a "
-        "tenant role:",
-        file=sys.stderr,
-    )
-    for violation in violations:
-        print(f"  {violation}", file=sys.stderr)
-    print(
-        "\nPin in the same function: call pgtenant.PinOrg, call the package's "
-        "setOrgRLS/setOrgScope wrapper, or issue both SET LOCAL ROLE ibex_app and "
-        "set_config('app.current_org_id', ...). A definer call needs an ALLOWED "
-        "entry in infra/scripts/check-tenant-pin.py naming the file, the "
-        "function, the ibex_core object it relies on, and a date.",
-        file=sys.stderr,
-    )
 
 
 def main() -> int:

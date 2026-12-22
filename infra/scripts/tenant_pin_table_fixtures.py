@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Combined fixture table for ``check-tenant-pin.py`` regression tests."""
+
+from __future__ import annotations
+
+from tenant_pin_guc_fixtures import GUC_FIXTURES
+from tenant_pin_parser_fixtures import PARSER_FIXTURES
+from tenant_pin_table_reference_fixtures import TABLE_REFERENCE_FIXTURES
+
+TABLE_FIXTURES: dict[str, str] = {
+    **GUC_FIXTURES,
+    **TABLE_REFERENCE_FIXTURES,
+    **PARSER_FIXTURES,
+}

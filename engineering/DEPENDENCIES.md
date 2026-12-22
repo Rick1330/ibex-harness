@@ -445,9 +445,9 @@ dependency has moved past the advisory — means deleting both entries, which th
 `pnpm-lock.yaml`. Every advisory recorded at that audit still fires (the scan prints each one as a filtered
 advisory), so those dates moved to 2027-03-01 — one quarter, the shortest interval that covers a release cycle for
 conditions only upstream can change. A later re-audit on 2026-12-06 added the `vue-i18n` waiver; it was **closed on
-2026-12-21** after a repo-pinned `osv-scanner` v2.6.0 full recursive scan reported no issues and the old ignore as
-unused. OSV corrected the range on 2026-12-15 to `introduced: 7.0.0` with `fixed: 11.4.14`, and the lock resolves
-`vue-i18n` 11.4.22; both the TOML entry and table row were removed.
+2026-12-21** after a repo-pinned `osv-scanner` v2.6.0 scan of the 16 explicit lockfiles (not a recursive source
+scan) reported no issues. OSV corrected the range on 2026-12-15 to `introduced: 7.0.0` with `fixed: 11.4.14`,
+and the lock resolves `vue-i18n` 11.4.22; both the TOML entry and table row were removed.
 `GHSA-gcqx-w48m-w2h4` (deepmerge) was **closed, not renewed**: GitHub withdrew it on 2026-11-16
 (`api.osv.dev/v1/vulns/GHSA-gcqx-w48m-w2h4` reports `withdrawn: 2026-11-16T18:55:38Z`), so the scanner no longer
 reports it and the ignore had become a suppression that suppressed nothing. The new guard is what surfaced that: the

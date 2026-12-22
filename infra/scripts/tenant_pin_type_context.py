@@ -18,11 +18,16 @@ _POINTER_DECL_LINE = re.compile(
     r"^(?:var\s+|type\s+)?(?:[^\W\d]\w*\s*,\s*)*[^\W\d]\w*\s*\*$"
 )
 _DECL_PREFIX = re.compile(r"^(?:var|type)\s+")
-_DELIMITER = re.compile(r"[{}()]")
 NO_SEMICOLON_BEFORE = frozenset("=+-*/%&|^<>,.:?!([{")
 _OPENERS = frozenset("([{")
 _CLOSERS = frozenset(")]}")
 _PRECEDED_WINDOW = 256
+_DELIMITER_KIND = {
+    "{": ("brace", True),
+    "}": ("brace", False),
+    "(": ("paren", True),
+    ")": ("paren", False),
+}
 
 
 class _PointerContext:
@@ -43,28 +48,12 @@ class _PointerContext:
         self._build_openings()
 
     def _build_openings(self) -> None:
-        braces: list[int] = []
-        parens: list[int] = []
+        stacks: dict[str, list[int]] = {"brace": [], "paren": []}
         for index, char in enumerate(self.masked):
-            if char == "{":
-                braces.append(index)
-            elif char == "}":
-                if braces:
-                    braces.pop()
-            elif char == "(":
-                parens.append(index)
-            elif char == ")":
-                if parens:
-                    parens.pop()
-            else:
+            if not _track_delimiter(stacks, char, index):
                 continue
             self._delimiter_positions.append(index)
-            if braces and (not parens or braces[-1] > parens[-1]):
-                self._openings_after.append(("{", braces[-1]))
-            elif parens:
-                self._openings_after.append(("(", parens[-1]))
-            else:
-                self._openings_after.append(None)
+            self._openings_after.append(_top_opening(stacks))
 
     def unmatched_opening(self, index: int) -> tuple[str, int] | None:
         position = bisect_left(self._delimiter_positions, index) - 1
@@ -83,33 +72,79 @@ class _PointerContext:
     def _build_spec_starts(self, start: int) -> list[int]:
         starts = [start]
         depth = 0
-        cursor = start
-        while cursor < len(self.masked):
-            char = self.masked[cursor]
-            if char in _OPENERS:
-                depth += 1
-            elif char in _CLOSERS:
-                if depth == 0:
-                    break
-                depth -= 1
-            elif depth == 0 and self._is_separator(cursor):
-                starts.append(cursor + 1)
-            cursor += 1
+        for cursor in range(start, len(self.masked)):
+            depth, stop = _spec_depth_step(self.masked[cursor], depth)
+            if stop:
+                break
+            self._record_boundary(starts, cursor, depth)
         return starts
+
+    def _record_boundary(self, starts: list[int], cursor: int, depth: int) -> None:
+        if _is_spec_boundary(self, cursor, depth):
+            starts.append(cursor + 1)
 
     def _is_separator(self, cursor: int) -> bool:
         if self.masked[cursor] == ";":
             return True
-        if self.masked[cursor] != "\n":
+        if self.masked[cursor] != "\n" or cursor in self.raw_newlines:
             return False
-        if cursor in self.raw_newlines:
-            return False
-        previous = cursor - 1
-        while previous >= 0 and self.source[previous].isspace():
-            previous -= 1
+        previous = _previous_nonspace(self.source, cursor)
         if previous < 0:
             return False
         return self.source[previous] not in NO_SEMICOLON_BEFORE
+
+
+def _track_delimiter(
+    stacks: dict[str, list[int]], char: str, index: int
+) -> bool:
+    kind = _DELIMITER_KIND.get(char)
+    if kind is None:
+        return False
+    name, opening = kind
+    if opening:
+        stacks[name].append(index)
+    elif stacks[name]:
+        stacks[name].pop()
+    return True
+
+
+def _top_opening(stacks: dict[str, list[int]]) -> tuple[str, int] | None:
+    candidates = [
+        (label, values[-1])
+        for label, values in (("{", stacks["brace"]), ("(", stacks["paren"]))
+        if values
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[1])
+
+
+def _spec_depth_step(char: str, depth: int) -> tuple[int, bool]:
+    if char in _OPENERS:
+        return depth + 1, False
+    if char in _CLOSERS:
+        return max(0, depth - 1), depth == 0
+    return depth, False
+
+
+def _is_spec_boundary(
+    context: _PointerContext, cursor: int, depth: int
+) -> bool:
+    char = context.masked[cursor]
+    if char in _OPENERS:
+        return False
+    if char in _CLOSERS:
+        return False
+    if depth:
+        return False
+    return context._is_separator(cursor)
+
+
+def _previous_nonspace(source: str, cursor: int) -> int:
+    previous = cursor - 1
+    while previous >= 0 and source[previous].isspace():
+        previous -= 1
+    return previous
 
 
 @lru_cache(maxsize=8)
@@ -121,12 +156,23 @@ def _pointer_context(
     return _PointerContext(masked, source, raw_newlines)
 
 
+def make_pointer_context(
+    masked: str,
+    source: str | None,
+    raw_newlines: frozenset[int] | None,
+) -> _PointerContext:
+    return _pointer_context(
+        masked,
+        masked if source is None else source,
+        frozenset() if raw_newlines is None else raw_newlines,
+    )
+
+
 def pointer_type_declaration(
     masked: str,
     index: int,
     before: str,
-    nocomment: str | None = None,
-    raw_newlines: frozenset[int] | None = None,
+    context: _PointerContext | None = None,
 ) -> bool:
     """True when ``before`` ends a pointer-to-function type declaration line."""
     line = before.rsplit("\n", 1)[-1].strip()
@@ -134,11 +180,8 @@ def pointer_type_declaration(
         return False
     if _DECL_PREFIX.match(line):
         return True
-    source = masked if nocomment is None else nocomment
-    context = _pointer_context(
-        masked, source, raw_newlines if raw_newlines is not None else frozenset()
-    )
-    opening = context.unmatched_opening(index)
+    active = context or make_pointer_context(masked, None, None)
+    opening = active.unmatched_opening(index)
     if opening is None:
         return False
     char, position = opening
@@ -146,67 +189,16 @@ def pointer_type_declaration(
         return _preceded_by(masked, position, r"struct")
     if not _preceded_by(masked, position, r"(?:var|type)"):
         return False
-    start = context.spec_start(position + 1, index)
+    start = active.spec_start(position + 1, index)
     return not _has_top_level_assign(masked[start:index])
-
-
-def _spec_start(
-    masked: str,
-    source: str,
-    start: int,
-    end: int,
-    raw_newlines: frozenset[int] | None = None,
-) -> int:
-    """Return the start of the grouped-declaration spec containing ``end``."""
-    context = _pointer_context(
-        masked, source, raw_newlines if raw_newlines is not None else frozenset()
-    )
-    return context.spec_start(start, end)
-
-
-def _spec_step(
-    masked: str,
-    source: str,
-    cursor: int,
-    state: tuple[int, int],
-) -> tuple[int, int]:
-    depth, spec_start = state
-    char = masked[cursor]
-    if char in "([{":
-        return depth + 1, spec_start
-    if char in ")]}":
-        return max(0, depth - 1), spec_start
-    if depth:
-        return depth, spec_start
-    if _is_spec_separator(masked, source, cursor):
-        return depth, cursor + 1
-    return depth, spec_start
-
-
-def _is_spec_separator(
-    masked: str,
-    source: str,
-    cursor: int,
-    raw_newlines: frozenset[int] | None = None,
-) -> bool:
-    if masked[cursor] == ";":
-        return True
-    if masked[cursor] != "\n":
-        return False
-    if raw_newlines is not None and cursor in raw_newlines:
-        return False
-    match = re.search(r"(\S)\s*$", source[:cursor])
-    if match is None:
-        return False
-    return match.group(1) not in NO_SEMICOLON_BEFORE
 
 
 def _has_top_level_assign(text: str) -> bool:
     depth = 0
     for index, char in enumerate(text):
-        if char in "([{":
+        if char in _OPENERS:
             depth += 1
-        elif char in ")]}":
+        elif char in _CLOSERS:
             depth = max(0, depth - 1)
         elif _is_assign_at(text, index, depth):
             return True
@@ -214,53 +206,13 @@ def _has_top_level_assign(text: str) -> bool:
 
 
 def _is_assign_at(text: str, index: int, depth: int) -> bool:
-    if depth != 0:
-        return False
-    if text[index] != "=":
+    if depth != 0 or text[index] != "=":
         return False
     previous = text[index - 1] if index > 0 else ""
     following = text[index + 1] if index + 1 < len(text) else ""
     if previous in "=!<>:":
         return False
     return following != "="
-
-
-def _unmatched_opening(masked: str, index: int) -> tuple[str, int] | None:
-    brace_depth = 0
-    paren_depth = 0
-    matches = list(_DELIMITER.finditer(masked[:index]))
-    for match in reversed(matches):
-        char = match.group()
-        if _is_unmatched_opening(char, brace_depth, paren_depth):
-            return char, match.start()
-        brace_depth, paren_depth = _delimiter_step(
-            char, brace_depth, paren_depth
-        )
-    return None
-
-
-def _is_unmatched_opening(
-    char: str, brace_depth: int, paren_depth: int
-) -> bool:
-    if char == "{":
-        return brace_depth == 0
-    if char == "(":
-        return paren_depth == 0
-    return False
-
-
-def _delimiter_step(
-    char: str, brace_depth: int, paren_depth: int
-) -> tuple[int, int]:
-    if char == "}":
-        brace_depth += 1
-    elif char == ")":
-        paren_depth += 1
-    elif char == "{":
-        brace_depth = max(0, brace_depth - 1)
-    elif char == "(":
-        paren_depth = max(0, paren_depth - 1)
-    return brace_depth, paren_depth
 
 
 def _preceded_by(masked: str, position: int, keyword: str) -> bool:
