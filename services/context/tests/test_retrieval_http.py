@@ -74,7 +74,7 @@ async def test_memory_http_client_hot_and_search_via_mock_transport() -> None:
             captured["search_body"] = body
             assert body["query"] == "theme"
             return httpx.Response(200, json=_search_body(source="vector", content="cold hit"))
-        return httpx.Response(404, json={"detail": "not found"})
+        return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "not found"}})
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
@@ -105,7 +105,7 @@ async def test_parallel_retriever_uses_real_http_client_mock_transport() -> None
             return httpx.Response(200, json=_search_body(source="hot_cache", content="from-hot"))
         if request.url.path.endswith("/search"):
             return httpx.Response(200, json=_search_body(source="vector", content="from-cold"))
-        return httpx.Response(500, json={"detail": "unexpected"})
+        return httpx.Response(500, json={"error": {"code": "INTERNAL_ERROR", "message": "unexpected"}})
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:

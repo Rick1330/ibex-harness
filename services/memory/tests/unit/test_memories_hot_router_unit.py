@@ -16,6 +16,7 @@ from app.deps import get_hot_cache_reader
 from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.read.models import HotMemoryQuery, MemorySearchResult
+from tests.envelope_assertions import assert_error_envelope
 from tests.unit.memory_test_support import sample_memory_row
 
 ORG = uuid4()
@@ -127,7 +128,7 @@ def test_list_hot_memories_403_agent_mismatch() -> None:
     with _app_with_token(permissions=MEMORY_READ) as http:
         resp = _hot(http, agent_id=other_agent)
     assert resp.status_code == 403
-    assert resp.json()["detail"]["code"] == "AGENT_NOT_AUTHORIZED"
+    assert_error_envelope(resp, "AGENT_NOT_AUTHORIZED")
 
 
 def test_list_hot_memories_401_missing_token() -> None:
@@ -163,7 +164,7 @@ def test_list_hot_memories_503_on_database_error(client) -> None:
     with http:
         resp = _hot(http)
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "DATABASE_UNAVAILABLE"
+    assert_error_envelope(resp, "DATABASE_UNAVAILABLE")
 
 
 def test_list_hot_http_latency_overhead_bounded(client) -> None:

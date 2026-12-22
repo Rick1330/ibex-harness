@@ -7,12 +7,14 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from ibex_idempotency import PostgresIdempotencyLedger
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import probes
 from app.auth.client import GRPCTokenValidator, TokenValidator
@@ -21,11 +23,12 @@ from app.clients.embedding import EmbeddingClient
 from app.clients.rerank import RerankClient, RerankClientConfig
 from app.config import Settings, get_settings
 from app.db import create_engine, create_session_factory
-from app.errors import unhandled_error_handler
+from app.errors import http_exception_handler, unhandled_error_handler
 from app.feedback.service import MemoryFeedbackService
 from app.http_metrics import HTTPMetricsMiddleware
 from app.http_validation import request_validation_error_handler
 from app.ledger_scope import probe_scope, tenant_scope
+from app.middleware.request_id import RequestIdMiddleware
 from app.pii.service import PiiService
 from app.probes import probe_router
 from app.read.hot_cache import MemoryHotCacheReader
@@ -65,6 +68,61 @@ class MemoryAppState:
     feedback_service: MemoryFeedbackService | None = field(default=None, repr=False)
 
 
+class _MemoryFastAPI(FastAPI):
+    """FastAPI host whose OpenAPI validation responses match the 400 handler."""
+
+    def openapi(self) -> dict[str, Any]:
+        schema = super().openapi()
+        _drop_auto_422(schema)
+        return schema
+
+
+_VALIDATION_RESPONSE_DESCRIPTION = "Request validation failed"
+
+
+def _mapping(value: object) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return value
+    return None
+
+
+def _drop_auto_422(schema: dict[str, Any]) -> None:
+    """Replace FastAPI's automatic 422 response with the 400 validation status."""
+    paths = _mapping(schema.get("paths"))
+    if paths is None:
+        return
+    for path_item in paths.values():
+        _drop_path_auto_422(path_item)
+
+
+def _drop_path_auto_422(path_item: object) -> None:
+    operations = _mapping(path_item)
+    if operations is None:
+        return
+    for operation in operations.values():
+        _replace_auto_422(operation)
+
+
+def _replace_auto_422(operation: object) -> None:
+    responses = _operation_responses(operation)
+    if responses is not None:
+        _replace_responses_auto_422(responses)
+
+
+def _operation_responses(operation: object) -> dict[str, Any] | None:
+    operation_mapping = _mapping(operation)
+    if operation_mapping is None:
+        return None
+    return _mapping(operation_mapping.get("responses"))
+
+
+def _replace_responses_auto_422(responses: dict[str, Any]) -> None:
+    if responses.pop("422", None) is not None:
+        responses.setdefault(
+            "400", {"description": _VALIDATION_RESPONSE_DESCRIPTION}
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _RedisResources:
     client: Redis | None
@@ -95,7 +153,7 @@ def create_app(
         async with _memory_service_lifespan(state, cfg, validator):
             yield
 
-    application = FastAPI(
+    application = _MemoryFastAPI(
         title="IBEX Memory",
         version="0.1.0",
         lifespan=lifespan,
@@ -103,11 +161,15 @@ def create_app(
     application.state.memory = state
     application.state.settings = cfg
     application.add_exception_handler(RequestValidationError, request_validation_error_handler)
+    application.add_exception_handler(StarletteHTTPException, http_exception_handler)
     application.add_exception_handler(Exception, unhandled_error_handler)
     application.include_router(probe_router)
     application.include_router(memories_router)
     application.add_middleware(HTTPMetricsMiddleware)
     application.add_middleware(TracingMiddleware)
+    # Last added is outermost: the request id is set before routing, every
+    # exception handler runs inside it, and every response carries the header.
+    application.add_middleware(RequestIdMiddleware)
     return application
 
 
