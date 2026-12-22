@@ -3,12 +3,12 @@
   "benchmark": "extraction_quality",
   "runs": [
     {
-      "sha": "2470c335402511b686ac9e5d94d3e8142d36e27a",
-      "short_sha": "2470c33",
-      "timestamp": "2026-12-20T11:05:10.434183+00:00",
+      "sha": "581e3755e3121e080bc2b43021fabf26c97caf8f",
+      "short_sha": "581e375",
+      "timestamp": "2026-12-22T23:12:26.613440+00:00",
       "branch": "main",
-      "run_number": 547,
-      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/50616802520",
+      "run_number": 577,
+      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/51194738427",
       "gold_set": "v1",
       "conversation_count": 125,
       "provider": "openai",
