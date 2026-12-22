@@ -29,7 +29,7 @@ below is later fixed or the reason stops holding, delete its row and say so in t
 
 | Tool | Findings | Disposition |
 |---|---|---|
-| SonarQube | 15 | Accepted — see `plsql:S1192` below |
+| SonarQube | 45 | Accepted — 30 `docker:S8431` and 15 `plsql:S1192`; see both sections below |
 | Codacy (Opengrep and Pylint) | 42 | 42 suppressed at the call site (41 Opengrep, 1 Pylint) — see "Codacy `Error` findings" below |
 
 The Codacy set closes as **42 suppressed at the call site** — 41 Opengrep findings and the Pylint `E1120` disable.
@@ -144,6 +144,52 @@ rule governs; they are accepted on the sub-class 1 ground alone.
 Revisit this record if migrations stop being immutable (for example a squash or a baseline reset), or if Sonar's
 profile stops flagging `S1192` for SQL. In the first case rows 1, 2, 4, and 6 become fixable with a `CONSTANT` and the
 remaining rows should be re-checked against the rewritten files; in the second the whole section can be closed.
+
+---
+
+## `docker:S8431` — tag plus digest on service Dockerfile `FROM` lines (30 open findings)
+
+`services/api/Dockerfile:13,40` and 28 other `FROM` lines across the 11 service Dockerfiles carry both a
+ledger-matched version tag and a digest, for example `python:3.12-slim-bookworm@sha256:44cf1793…`. The tag
+selects the intended Dependabot update line; Dependabot resolves a digest-only reference against `latest`,
+which would propose wrong-version base updates. The digest remains the immutable content pin, so dropping
+the tag restores that Dependabot defect while dropping the digest loses content integrity. Both are
+intentional; the findings stay visible in the scanner and are accepted here rather than suppressed inline
+or by a whole-rule disable.
+
+### Finding list (30 findings)
+
+All 30 are `docker:S8431` — "Use either the version tag or the digest for the image instead of both."
+(`MAJOR`, `MAINTAINABILITY=MEDIUM`), observed by the local SonarQube MCP `analyze_code_snippet`
+(server `1.32.0.5118`, IaC plugin `2.30.0.25322`), one per tagged `FROM` line:
+
+| File | `FROM` lines | Image tags (digests unchanged) |
+|---|---|---|
+| `services/api/Dockerfile` | 11, 13, 40 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+| `services/auth/Dockerfile` | 3, 16 | `golang:1.26.12-alpine3.24`; `debian:trixie-slim` |
+| `services/console/Dockerfile` | 45, 70 | `node:22-bookworm-slim` ×2 |
+| `services/context/Dockerfile` | 29, 39, 68, 90 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×3 |
+| `services/embedder/Dockerfile` | 17, 22, 44 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+| `services/mcp-memory/Dockerfile` | 15, 20, 56 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.13-slim-bookworm` ×2 |
+| `services/mcp-operator/Dockerfile` | 22, 27, 73 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.13-slim-bookworm` ×2 |
+| `services/memory/Dockerfile` | 11, 13, 42 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+| `services/proxy/Dockerfile` | 3, 17 | `golang:1.26.12-alpine3.24`; `debian:trixie-slim` |
+| `services/relay/Dockerfile` | 21, 32 | `golang:1.26.12-alpine3.24`; `debian:trixie-slim` |
+| `services/worker/Dockerfile` | 13, 15, 39 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+
+SonarSource staff confirmed that `docker:S8431` false-positives in PR analysis when an unchanged
+Renovate/Dependabot config is omitted from the analysis context, and the SonarQube Cloud fix went live
+2026-11-20 in the [SonarSource community thread](https://community.sonarsource.com/t/false-positive-in-docker-s8431-during-pr-analysis-when-renovate-json-is-unchanged/190393).
+The local MCP image (built 2026-11-10) predates that Cloud fix and snippet analysis has no repository or
+Dependabot config context, so these 30 local findings are recorded as accepted, not fixed or suppressed.
+A fresh PR SonarCloud analysis on the pushed tree is still required.
+
+### Re-evaluation trigger
+
+Remove this section and its 30 findings from the disposition summary once a fresh PR SonarCloud analysis
+on or after 2026-11-20 no longer reports them (the Cloud fix sees `.github/dependabot.yml` in context), or
+if the service Dockerfiles stop carrying both tag and digest, or if `docker:S8431` changes its scope. Do
+not add inline or whole-rule suppression; the finding stays visible in the scanner instead.
 
 ---
 

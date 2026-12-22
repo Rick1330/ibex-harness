@@ -144,9 +144,13 @@ below).
 
 - **13 Dockerfiles, 33 `FROM` lines, 8 distinct images**, counted from the tree with the command in
   [Regenerating](#regenerating).
-- The Dockerfiles reference images by digest only (`python@sha256:…`), so the **tag** column cannot be read from the
-  Dockerfile. It is the digest's `org.opencontainers.image.version` annotation in the registry, which is how the
-  upstream publisher names the tag that produces that digest.
+- The **11 `services/*/Dockerfile` files (30 `FROM` lines)** carry the recorded tag immediately before the digest
+  (`python:3.12-slim-bookworm@sha256:…`): the tag lets Dependabot resolve the intended update line instead of
+  `latest`, while the digest remains the immutable content pin. The 2 `infra/` Dockerfiles (3 `FROM` lines:
+  `infra/migrations/Dockerfile`, `infra/compose/v1-single-node/postgres/Dockerfile`) remain digest-only and outside
+  P2-25's Dependabot docker coverage; for those, the **tag** column is the digest's
+  `org.opencontainers.image.version` annotation in the registry, which is how the upstream publisher names the tag
+  that produces that digest.
 - **Pinned** is the date the digest entered that particular file on `origin/main`
   (`git log -1 --format=%ad -S<digest> -- <file>`). The same digest can show different dates in different files
   because the file itself was added later.
@@ -361,6 +365,8 @@ built 2026-11-23), install `ca-certificates` and `wget` explicitly, and run the 
    at `RepoDigests[1]`. Take the readable tag from the index's `org.opencontainers.image.version` annotation, which
    `docker buildx imagetools inspect <repo>@<digest>` prints with the platform list.
 2. Replace the digest in **every** file that uses it — a partial refresh is how the `alpine` divergence above happened.
+   In the 11 service Dockerfiles, replace the adjacent tag with the new digest's recorded tag in the same edit so a
+   `FROM` never carries an old tag on a new digest; the 3 `infra/` `FROM` lines remain digest-only.
 3. Build the affected images and run the blocking scan. The selection is the one `docker-publish.yml` enforces on every
    blocking pass — `--severity CRITICAL,HIGH --ignore-unfixed --exit-code 1` — with the locally built tag in place of
    the workflow's `--input /tmp/<service>.tar` OCI archive. Where a job writes SARIF it does so in a second pass with
