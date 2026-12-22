@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from apierror_py import (
+    METHOD_NOT_ALLOWED,
     VALIDATION_ERROR,
     EnvelopeOpts,
     FieldError,
     build_envelope,
+    field_error,
     http_status_for_code,
 )
 
@@ -44,9 +46,17 @@ def test_build_envelope_required_fields() -> None:
     assert err["field_errors"][0]["field"] == "content"
 
 
+def test_field_error_factory_matches_dataclass() -> None:
+    assert field_error(field="content", code="REQUIRED", message="required") == FieldError(
+        field="content", code="REQUIRED", message="required"
+    )
+
+
 def test_http_status_for_known_codes() -> None:
     assert http_status_for_code("MISSING_TOKEN") == 401
     assert http_status_for_code("INVALID_TOKEN") == 401
+    assert METHOD_NOT_ALLOWED == "METHOD_NOT_ALLOWED"
+    assert http_status_for_code(METHOD_NOT_ALLOWED) == 405
     assert http_status_for_code("NOT_FOUND") == 404
     assert http_status_for_code("ORG_SUSPENDED") == 403
     assert http_status_for_code("PERMISSION_ELEVATION_DENIED") == 403

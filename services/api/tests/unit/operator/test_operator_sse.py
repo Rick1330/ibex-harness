@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from authclient.permissions import OPERATOR_METADATA_READ
@@ -15,6 +16,13 @@ from tests.unit.operator.conftest import operator_settings
 
 ORG_A = uuid4()
 ORG_B = uuid4()
+
+
+async def _first_id_chunk(hub: OperatorSSEHub, org_id: UUID, last: int | None) -> bytes:
+    async for chunk in hub.subscribe(org_id, last):
+        if chunk.startswith(b"id:"):
+            return chunk
+    raise AssertionError("subscription ended before yielding an id chunk")
 
 
 @pytest.mark.asyncio
@@ -55,35 +63,20 @@ async def test_sse_cross_tenant_isolation_live_and_backlog() -> None:
     await hub.publish({"secret": "a1"}, org_id=ORG_A)
     id_a2 = await hub.publish({"secret": "a2"}, org_id=ORG_A)
 
-    seen_b: list[bytes] = []
-
-    async def collect_b(last: int | None, limit: int) -> None:
-        count = 0
-        async for chunk in hub.subscribe(ORG_B, last):
-            if chunk.startswith(b"id:"):
-                seen_b.append(chunk)
-                count += 1
-                if count >= limit:
-                    break
-
     # Backlog for B after A's publishes should be empty until B publishes.
-    task = asyncio.create_task(collect_b(None, 1))
+    task = asyncio.create_task(_first_id_chunk(hub, ORG_B, None))
     await asyncio.sleep(0.05)
     await hub.publish({"secret": "a3"}, org_id=ORG_A)
     id_b1 = await hub.publish({"ok": "b1"}, org_id=ORG_B)
-    await asyncio.wait_for(task, timeout=2.0)
-    assert len(seen_b) == 1
-    assert b'"ok":"b1"' in seen_b[0]
-    assert b"secret" not in seen_b[0]
+    chunk_b1 = await asyncio.wait_for(task, timeout=2.0)
+    assert b'"ok":"b1"' in chunk_b1
+    assert b"secret" not in chunk_b1
 
     # Resume after B's id must not replay A's earlier ids.
-    resume: list[int] = []
-    async for chunk in hub.subscribe(ORG_B, id_b1 - 1 if id_b1 > 0 else None):
-        if chunk.startswith(b"id:"):
-            resume.append(int(chunk.split(b"\n")[0].split(b":")[1].strip()))
-            break
-    assert resume == [id_b1]
-    assert id_a2 not in resume
+    resume_chunk = await _first_id_chunk(hub, ORG_B, id_b1 - 1 if id_b1 > 0 else None)
+    resume_id = int(resume_chunk.split(b"\n")[0].split(b":")[1].strip())
+    assert resume_id == id_b1
+    assert id_a2 != resume_id
 
 
 @pytest.mark.asyncio
@@ -280,14 +273,46 @@ def test_sse_stream_backlog_and_last_event_id_http(app_client) -> None:
         assert "id: 2" in resp.text
 
 
-def test_sse_http_drain_rejects_new_stream(app_client) -> None:
+def _assert_drain_envelope(resp, inbound_request_id: str | None, settings) -> None:
+    assert resp.status_code == 503
+    assert resp.headers.get("X-IBEX-Drain") == "1"
+    request_id_headers = resp.headers.get_list("X-Request-ID")
+    assert len(request_id_headers) == 1
+    body = resp.json()
+    assert set(body) == {"error"}
+    error = body["error"]
+    assert "detail" not in error
+    assert error["code"] == "SERVICE_DEGRADED"
+    assert error["code"] != "draining"
+    assert '"code":"draining"' not in resp.text
+    assert error["message"] == "api is draining"
+    assert error["docs_url"] == f"{settings.docs_base_url.rstrip('/')}/errors/SERVICE_DEGRADED"
+    request_id = error["request_id"]
+    assert isinstance(request_id, str)
+    assert request_id
+    if inbound_request_id is None:
+        UUID(request_id)
+    else:
+        assert request_id == inbound_request_id
+    assert request_id == request_id_headers[0]
+    assert request_id == resp.headers["X-Request-ID"]
+    timestamp = error["timestamp"]
+    assert isinstance(timestamp, str)
+    assert timestamp.endswith("Z")
+    parsed = datetime.fromisoformat(timestamp)
+    assert parsed.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize("send_inbound", [False, True])
+def test_sse_http_drain_rejects_new_stream(app_client, send_inbound: bool) -> None:
     app, client = app_client
     login = client.post("/v1/operator/session/login", json={"pat": "ibex_pat_test_secret"})
     assert login.status_code == 200
     app.state.api.drain.begin_drain()
-    resp = client.get("/v1/operator/events/stream")
-    assert resp.status_code == 503
-    assert resp.headers.get("X-IBEX-Drain") == "1"
+    expected = str(uuid4()) if send_inbound else None
+    headers = {"X-Request-ID": expected} if expected is not None else {}
+    resp = client.get("/v1/operator/events/stream", headers=headers)
+    _assert_drain_envelope(resp, expected, app.state.settings)
 
 
 def test_sse_stream_feature_disabled() -> None:
