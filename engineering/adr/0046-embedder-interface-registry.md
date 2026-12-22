@@ -43,6 +43,8 @@ Never silently fall back across profiles (geometry change).
 
 ### 2) Go contract — `packages/embedder`
 
+> **P2-02 update:** the unused Go `packages/embedder` package was pruned; `services/embedder` remains the inference owner and its Python contract below is authoritative.
+
 ```go
 type Embedder interface {
     Embed(ctx context.Context, texts []string) ([][]float32, error)
@@ -61,7 +63,7 @@ type Embedder interface {
 
 ### 3) Python — `services/embedder`
 
-`EmbeddingBackend` ABC mirrors Go (`embed`, `name`, `model_id`, `dimensions`, `profile`). Profile registry + stub + FastAPI `/health`/`/ready` with startup geometry validation. Real backends land in G4.M2/M3.
+`EmbeddingBackend` ABC defines the embedding contract (`embed`, `name`, `model_id`, `dimensions`, `profile`). Profile registry + stub + FastAPI `/health`/`/ready` with startup geometry validation. Real backends land in G4.M2/M3.
 
 ### 4) Org columns vs deployment
 
@@ -73,7 +75,7 @@ The **running embedder process** is configured and validated only through `IBEX_
 
 ### 5) Library vs inference process
 
-Go package = shared contract for future Go callers. Python service = inference HTTP owner. TEI/OpenAI are backends behind the Python service (not an extra IBEX hop in front of TEI for M1).
+The Python service is the inference HTTP owner; the Go contract package described in §2 was pruned by P2-02. TEI/OpenAI are backends behind the Python service (not an extra IBEX hop in front of TEI for M1).
 
 ### 6) Security / observability
 
@@ -92,7 +94,7 @@ Never log raw text or vector payloads. Log profile, model_id, batch size, latenc
 
 **Positive:** Single contract before backends; fail-closed geometry; org schema ready for Phase 3.
 
-**Negative / follow-ups:** Stub is not production inference on `cpu`; Voyage remains fail-closed; dual Go/Python contracts must stay aligned manually until codegen exists.
+**Negative / follow-ups:** Stub is not production inference on `cpu`; Voyage remains fail-closed. The dual Go/Python contract follow-up was retired by the P2-02 pruning of the unused Go package.
 
 ### G4.M2 Update (2026-08-24)
 

@@ -137,6 +137,16 @@ jobs:
       - name: Release image verification guard regression tests
         run: bash infra/scripts/test_verify_release_images.sh
 
+      # The tagged release runs verify-release-sbom.sh after uploading the signed
+      # SBOM bundle; exercise its success and fail-closed fixtures offline.
+      - name: Release SBOM verification guard regression tests
+        run: bash infra/scripts/test_verify_release_sbom.sh
+
+      # The tagged release appends the verbatim ADR-0097 §10 exclusions to the
+      # GitHub Release body; exercise the append and idempotence fixtures offline.
+      - name: Release exclusion append guard regression tests
+        run: bash infra/scripts/test_append_release_exclusions.sh
+
       # SonarCloud S8544: the release-manifest tests and validator must install
       # their pinned requirements with enforced hashes into a runner-temp venv.
       - name: Release manifest workflow hash install guard regression tests

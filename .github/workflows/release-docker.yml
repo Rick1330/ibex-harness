@@ -55,7 +55,8 @@ jobs:
     needs: [validate-tag, tagged-docker-publish]
     # The called workflow can finish green while every publish job is skipped, so
     # its status is not evidence that an image exists. Assert the published
-    # artifact at the tag; a skipped job cannot satisfy this.
+    # artifact at the tag and verify the keyless signature on every digest; a
+    # skipped job or unverified image cannot satisfy this.
     if: always() && needs.validate-tag.result == 'success'
     permissions:
       contents: read
@@ -74,7 +75,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Verify every release image resolves at the tag
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify every release image resolves and is signed at the tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
