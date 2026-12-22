@@ -138,12 +138,14 @@ fi
 docker_dirs="$(awk '
   /^- package-ecosystem: docker$/ { in_docker = 1; next }
   /^- package-ecosystem:/ { if (in_docker) exit }
-  in_docker && /^  - \/services\/[a-z0-9-]+$/ { sub(/^  - /, ""); print }
+  in_docker && /^  directories:$/ { in_dirs = 1; next }
+  in_docker && in_dirs && /^  [a-zA-Z][a-zA-Z0-9_-]*:/ { in_dirs = 0 }
+  in_docker && in_dirs && /^  - \/services\/[a-z0-9-]+$/ { sub(/^  - /, ""); print }
 ' "$ROOT/.github/dependabot.yml")"
 missing_docker=0
 for dockerfile in "$ROOT"/services/*/Dockerfile; do
   svc="$(basename "$(dirname "$dockerfile")")"
-  if ! printf '%s\n' "$docker_dirs" | grep -Fxq "/services/$svc"; then
+  if ! grep -Fxq -- "/services/$svc" <<< "$docker_dirs"; then
     no "Dependabot docker config does not cover /services/$svc"
     missing_docker=1
   fi
