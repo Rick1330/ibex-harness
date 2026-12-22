@@ -268,6 +268,9 @@ Out of 1.0 scope, verbatim from ADR-0097 §10:
   authentication and any non-loopback deployment are unsupported.
 EOF
       ;;
+    *)
+      fail "unexpected partial fixture: $partial"
+      ;;
   esac
   code="$(exit_code run_script --tag v1.2.3 --repo Rick1330/ibex-harness)"
   [[ "$code" == "1" ]] || fail "$partial: expected exit 1, saw $code"
