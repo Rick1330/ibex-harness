@@ -206,6 +206,7 @@ jobs:
   append-release-exclusions:
     name: append-release-exclusions
     needs: tagged-github-release
+    if: ${{ always() && needs.tagged-github-release.result != 'cancelled' }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
