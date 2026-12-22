@@ -10,13 +10,16 @@ python:
   - 'infra/release-manifest.schema.json'
   - 'infra/scripts/release-manifest-test.in'
   - 'infra/scripts/release-manifest-test-requirements.txt'
-  # Release signature verifiers run in repo-guards (unconditional) and the tag
-  # release workflows; keep explicit entries beside the release-manifest scripts
-  # so a path-filter edit cannot silently drop their trigger coverage.
+  # Release signature verifiers and release-note tooling run in repo-guards
+  # (unconditional) and the tag release workflows; keep explicit entries beside
+  # the release-manifest scripts so a path-filter edit cannot silently drop
+  # their trigger coverage.
   - 'infra/scripts/verify-release-images.sh'
   - 'infra/scripts/test_verify_release_images.sh'
   - 'infra/scripts/verify-release-sbom.sh'
   - 'infra/scripts/test_verify_release_sbom.sh'
+  - 'infra/scripts/append-release-exclusions.sh'
+  - 'infra/scripts/test_append_release_exclusions.sh'
   - 'infra/scripts/verify_phase3_memory_e2e.sh'
   - 'infra/scripts/verify_phase3_memory_e2e_seed.py'
   - 'infra/scripts/memory-e2e-test-ci.sh'

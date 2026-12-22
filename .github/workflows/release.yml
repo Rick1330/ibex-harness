@@ -202,3 +202,30 @@ jobs:
             --ref "$REF" \
             --file "$asset_dir/sbom.spdx.json" \
             --bundle "$asset_dir/sbom.spdx.json.sigstore"
+
+  append-release-exclusions:
+    name: append-release-exclusions
+    needs: tagged-github-release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      # Run the append script from the default-branch tree so the documented
+      # workflow_dispatch repair works for tags created before this job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Append 1.0 exclusions to GitHub Release body
+        env:
+          GH_TOKEN: ${{ secrets.VERSION_RELEASE_TOKEN }}
+          TAG: ${{ needs.tagged-github-release.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          bash infra/scripts/append-release-exclusions.sh \
+            --tag "$TAG" \
+            --repo "$REPO"
