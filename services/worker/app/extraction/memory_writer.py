@@ -29,6 +29,20 @@ _RETRYABLE = frozenset({408, 429, 500, 502, 503, 504})
 _IDEM_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 # Memory-service 409 codes that mean "already durable for this slot" on retry.
 _SUCCESS_409_CODES = frozenset({"IDEMPOTENCY_CONFLICT", "DUPLICATE_CONTENT"})
+_CONFLICT_EXCEPTIONS: dict[str | None, tuple[type[Exception], str]] = {
+    "IDEMPOTENCY_IN_PROGRESS": (
+        ExtractionTransportError,
+        "memory service HTTP 409 IDEMPOTENCY_IN_PROGRESS",
+    ),
+    "STALE_MEMORY_REVISION": (
+        ExtractionTransportError,
+        "memory target revision changed; retry extraction with fresh candidates",
+    ),
+    "STALE_LIFECYCLE_REVISION": (
+        ExtractionLifecycleConflict,
+        "memory service rejected stale session revision",
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,18 +177,14 @@ def _raise_for_memory_status(response: httpx.Response) -> None:
 
 
 def _raise_for_memory_conflict(response: httpx.Response) -> None:
-    if _detail_code(response) in _SUCCESS_409_CODES:
-        return
     code = _detail_code(response)
-    if code == "IDEMPOTENCY_IN_PROGRESS":
-        raise ExtractionTransportError("memory service HTTP 409 IDEMPOTENCY_IN_PROGRESS")
-    if code == "STALE_MEMORY_REVISION":
-        raise ExtractionTransportError(
-            "memory target revision changed; retry extraction with fresh candidates"
-        )
-    if code == "STALE_LIFECYCLE_REVISION":
-        raise ExtractionLifecycleConflict("memory service rejected stale session revision")
-    raise ValueError("memory service HTTP 409")
+    if code in _SUCCESS_409_CODES:
+        return
+    exception = _CONFLICT_EXCEPTIONS.get(code)
+    if exception is None:
+        raise ValueError("memory service HTTP 409")
+    error_type, message = exception
+    raise error_type(message)
 
 
 def _detail_code(response: httpx.Response) -> str | None:

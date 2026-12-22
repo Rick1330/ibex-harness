@@ -212,8 +212,9 @@ def test_writer_treats_dual_shape_definitive_409_as_success(code: str) -> None:
 
 def test_writer_retries_dual_shape_idempotency_in_progress() -> None:
     writer = _writer(lambda _r: _dual_409("IDEMPOTENCY_IN_PROGRESS"))
+    request = _request()
     with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
-        writer.write(_request())
+        writer.write(request)
 
 
 def test_writer_dual_shape_prefers_canonical_error_code() -> None:
@@ -225,8 +226,9 @@ def test_writer_dual_shape_prefers_canonical_error_code() -> None:
         },
     )
     writer = _writer(lambda _r: response)
+    request = _request()
     with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
-        writer.write(_request())
+        writer.write(request)
 
 
 def test_writer_dual_shape_falls_back_when_error_detail_is_malformed() -> None:
@@ -238,8 +240,9 @@ def test_writer_dual_shape_falls_back_when_error_detail_is_malformed() -> None:
         },
     )
     writer = _writer(lambda _r: response)
+    request = _request()
     with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
-        writer.write(_request())
+        writer.write(request)
 
 
 def test_writer_dual_shape_falls_back_when_error_code_is_not_a_string() -> None:
@@ -268,12 +271,13 @@ def test_writer_stale_409_shapes_map_to_expected_errors(
 ) -> None:
     build = _legacy_409 if legacy_response else _dual_409
     writer = _writer(lambda _r: build(code))
+    request = _request()
     if code == "STALE_LIFECYCLE_REVISION":
         with pytest.raises(ExtractionLifecycleConflict, match="stale session revision"):
-            writer.write(_request())
+            writer.write(request)
     else:
         with pytest.raises(ExtractionTransportError, match="fresh candidates"):
-            writer.write(_request())
+            writer.write(request)
 
 
 @pytest.mark.parametrize(
