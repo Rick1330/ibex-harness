@@ -202,8 +202,8 @@ import json
 import sys
 
 body = json.load(open(sys.argv[1], encoding="utf-8"))
-detail = body.get("detail") or body.get("error") or {}
-if not isinstance(detail, dict) or detail.get("code") != "DUPLICATE_CONTENT":
+error = body.get("error") or body.get("detail") or {}
+if not isinstance(error, dict) or error.get("code") != "DUPLICATE_CONTENT":
     raise SystemExit(f"unexpected duplicate error: {body}")
 PY
   pass "duplicate content returns 409 DUPLICATE_CONTENT"

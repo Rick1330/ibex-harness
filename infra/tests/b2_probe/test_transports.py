@@ -325,11 +325,11 @@ class TransportBodyTests(unittest.TestCase):
             403,
             "Forbidden",
             {"Content-Type": "application/json"},
-            io.BytesIO(b'{"detail": {"code": "ORG_MISMATCH"}}'),
+            io.BytesIO(b'{"error": {"code": "ORG_MISMATCH"}}'),
         )
         response = _edge(error).call("GET", "/x")
         self.assertEqual(response.status, 403)
-        self.assertEqual(response.json["detail"]["code"], "ORG_MISMATCH")
+        self.assertEqual(response.json["error"]["code"], "ORG_MISMATCH")
 
     def test_http_error_body_read_failure_is_a_transport_error(self):
         class _Error(urllib.error.HTTPError):

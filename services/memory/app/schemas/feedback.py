@@ -29,12 +29,23 @@ class RecordFeedbackResponse(BaseModel):
     data: RecordFeedbackData
 
 
-class FeedbackErrorDetail(BaseModel):
+class FeedbackErrorField(BaseModel):
+    field: str
     code: str
     message: str
 
 
-class FeedbackErrorEnvelope(BaseModel):
-    """Stable HTTPException detail envelope for feedback error responses."""
+class FeedbackErrorDetail(BaseModel):
+    code: str
+    message: str
+    request_id: str
+    timestamp: str
+    detail: str | None = None
+    docs_url: str | None = None
+    field_errors: list[FeedbackErrorField] | None = None
 
-    detail: FeedbackErrorDetail
+
+class FeedbackErrorEnvelope(BaseModel):
+    """Stable IBEX error envelope for feedback error responses."""
+
+    error: FeedbackErrorDetail

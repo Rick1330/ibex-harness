@@ -765,7 +765,7 @@ Content-Type: application/json
 
 A fresh forget is always `pending`: erasure happens after the tombstone commits, in `ibex.worker.lifecycle.erase_memory`, and no route yet re-reads a settled erasure state for an already-forgotten memory. The block therefore states what is proven at the moment of the forget and does not promise more; the receipts and the outbox row are the durable record a future read can serve. If the proof cannot be read at all, the response reports `pending` rather than failing a forget that already committed.
 
-**Errors:** `401 MISSING_TOKEN` when authentication is absent or invalid; `403 INSUFFICIENT_PERMISSIONS` when the verified token lacks `memory:write`; `403 AGENT_SCOPE_REQUIRED` when it is not agent-scoped; `404 NOT_FOUND` for a missing or out-of-scope memory; `409 STALE_LIFECYCLE_REVISION` when the expected revision is stale or already tombstoned; `422` for an invalid UUID or request body / non-positive `expected_revision`; `503 SERVICE_DEGRADED` when authentication is unavailable; and `503 DATABASE_UNAVAILABLE` when the database transaction cannot be completed. No content, embedding, or other memory body is returned in the lifecycle event.
+**Errors:** `401 MISSING_TOKEN` when authentication is absent or invalid; `403 INSUFFICIENT_PERMISSIONS` when the verified token lacks `memory:write`; `403 AGENT_SCOPE_REQUIRED` when it is not agent-scoped; `404 NOT_FOUND` for a missing or out-of-scope memory; `409 STALE_LIFECYCLE_REVISION` when the expected revision is stale or already tombstoned; `400 VALIDATION_ERROR` for an invalid UUID or request body / non-positive `expected_revision`; `503 SERVICE_DEGRADED` when authentication is unavailable; and `503 DATABASE_UNAVAILABLE` when the database transaction cannot be completed. No content, embedding, or other memory body is returned in the lifecycle event.
 
 The erasure consumer is `ibex.worker.lifecycle.erase_memory` (`services/worker/app/tasks/lifecycle_erasure/`), scheduled on the maintenance beat. It claims undelivered `memory_lifecycle_outbox` rows for the erasure event types (`forgotten`, `purged`, `expired`), deletes the memory's object-store objects and `session_events` rows by the locators in `ibex_core.memory_artifact_refs`, and writes one `ibex_core.erasure_store_receipts` row per store it proves. The `session_events` delete runs as `ibex_purge`, not as the request-path identity: `ibex_app` holds no `DELETE` on that append-only audit trail. If a ref names a ClickHouse event the consumer deletes and receipts that too, but no producer records one, so ClickHouse is not part of the proof. It is a per-memory erasure consumer only; no general lifecycle relay/subscriber exists.
 
@@ -773,9 +773,9 @@ Search and create responses include `lifecycle_revision` so a client can supply 
 
 ---
 
-### GET /v1/memories/{memory_id}
+### GET /v1/memories/{memory_id} (historical reference; not mounted by current memory service)
 
-**Get a single memory**
+The following memory-detail schema is legacy reference material, not a route in the current Python memory service.
 
 **Required Permission:** `memory:read`
 
@@ -827,8 +827,10 @@ Authorization: Bearer {token}
 ```json
 {
   "error": {
-    "code": "MEMORY_NOT_FOUND",
-    "message": "Memory 'a1b2c3d4-...' not found"
+    "code": "NOT_FOUND",
+    "message": "Memory not found",
+    "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "timestamp": "2026-01-15T10:30:45.123Z"
   }
 }
 ```
@@ -907,10 +909,28 @@ Authorization: Bearer {token}
 agent. Both cases are the same response on purpose: a distinguishable answer would leak existence.
 
 ```json
-{ "detail": { "code": "NOT_FOUND", "message": "Memory not found" } }
+{
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "Memory not found",
+    "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "timestamp": "2026-01-15T10:30:45.123Z"
+  }
+}
 ```
 
-**Errors:** `400` invalid `max_depth`, `401`/`403` auth, `404` not visible, `503` database unavailable.
+**Errors:** `400 VALIDATION_ERROR` invalid `max_depth`, `401`/`403` auth, `404 NOT_FOUND` not visible,
+`503 DATABASE_UNAVAILABLE` database unavailable. Memory error responses use the shared IBEX error envelope
+(`{"error": {code, message, request_id, timestamp, detail?, docs_url?, field_errors?}}`) and echo the
+`X-Request-ID` header. The exception is a failed `/ready` request, which keeps its `service_not_ready`
+503 body without `request_id` or `timestamp` while still echoing `X-Request-ID`.
+
+For rolling upgrades, memory `409` responses also include a legacy top-level `detail` mirror
+(`{"code", "message", ...extra}`, excluding `request_id` and `timestamp`) derived from the
+sanitized `error` payload, so extraction workers that read only `detail.code` keep working.
+Deploy workers with the dual-shape reader (`services/worker/app/extraction/memory_writer.py`)
+before upgrading the memory service. Non-`409` responses do not carry the legacy `detail`
+mirror.
 
 **Observability:** `ibex_memory_lineage_queries_total{result="found|empty|not_found|error"}` and the
 `ibex_memory_lineage_seconds` histogram.

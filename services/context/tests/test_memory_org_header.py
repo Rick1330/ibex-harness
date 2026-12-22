@@ -142,7 +142,7 @@ async def test_retriever_sends_the_request_org_not_a_configured_one() -> None:
 @pytest.mark.asyncio
 async def test_client_raises_forbidden_with_status_403() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"detail": {"code": "ORG_MISMATCH"}})
+        return httpx.Response(403, json={"error": {"code": "ORG_MISMATCH"}})
 
     client, http = _client(handler)
     try:
@@ -162,7 +162,7 @@ async def test_memory_403_is_a_branch_error_not_an_empty_success() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/hot"):
-            return httpx.Response(403, json={"detail": {"code": "ORG_MISMATCH"}})
+            return httpx.Response(403, json={"error": {"code": "ORG_MISMATCH"}})
         return httpx.Response(200, json=_hit_body(source="vector", org_id=OTHER_ORG))
 
     client, http = _client(handler)
@@ -185,7 +185,7 @@ async def test_memory_403_is_logged_without_org_or_content(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"detail": {"code": "ORG_MISMATCH"}})
+        return httpx.Response(403, json={"error": {"code": "ORG_MISMATCH"}})
 
     client, http = _client(handler)
     retriever = ParallelRetriever(settings=_settings(), memory=client, directive=_DirectiveOk())

@@ -90,6 +90,11 @@ class FieldError:
     message: str
 
 
+def field_error(field: str, code: str, message: str) -> FieldError:
+    """Build a :class:`FieldError` through a plain factory call."""
+    return FieldError(field=field, code=code, message=message)
+
+
 @dataclass(frozen=True, slots=True)
 class EnvelopeOpts:
     """Optional envelope fields (mirrors Go apierror.WriteOpts)."""
