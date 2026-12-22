@@ -269,10 +269,17 @@ profile starts on a clean host without an external LLM. The supported deployment
 `IBEX_LLM_MODE=live` with an operator-supplied provider key or self-hosted LLM; the example carries the commented
 production block. The mock LLM is a deterministic fixture, not a production provider.
 
-**Exclusions (verbatim from ADR-0097 §10).** Kubernetes, Helm and any HA topology; hosted or measured SLOs; response-bound
-evidence acknowledgement; the run envelope as a runtime artifact; `DecisionService`; MCP writes; the platform-tier
-Console surfaces; ClickHouse and MinIO/S3 projections, the reranker, and the observability stack (optional, default
-off); multi-user authentication.
+**Exclusions (verbatim from ADR-0097 §10).**
+
+- Kubernetes, Helm and any HA topology; no rolling upgrade; a restart is an outage.
+- Hosted or measured SLOs; no p99 claim, and no benchmark result is an SLO.
+- Response-bound evidence acknowledgement. Evidence is acknowledged post-response, on the durable outbox commit.
+- The run envelope as a runtime artifact: no persistence, replay, or approval consumption exists in the repository today, so 1.0 cannot claim it.
+- `DecisionService`, MCP writes (MCP memory is read-only and default-off; MCP operator is not published).
+- The platform-tier Console surfaces (ADR-0089). Only the `core` surfaces are in scope.
+- ClickHouse and MinIO/S3 projections, the reranker, and the observability stack: optional, default off.
+- Multi-user authentication. `PrincipalContext` is unsigned and confined to a loopback namespace, so per-user
+  authentication and any non-loopback deployment are unsupported.
 
 **Upgrade and rollback.** Upgrade is a stop-the-stack operation: stop the stack, take a database snapshot, run the
 one-shot migration and provisioning services, then start the new images by digest. Rollback restores the snapshot and

@@ -44,6 +44,133 @@ file_block() {
   ' "$file"
 }
 
+# Drop full-line YAML and shell comments (and blank lines) before asserting on
+# executable configuration, so a commented-out command or filter cannot satisfy
+# a guard that the active workflow does not.
+active_lines() {
+  awk '!/^[[:space:]]*#/ && NF { print }'
+}
+
+version_ge() {
+  local have="${1#v}" need="${2#v}"
+  [[ "$have" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  [[ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n1)" == "$need" ]]
+}
+
+# GHSA-fx35-mq7g-6g98: cosign verify-blob identity/issuer checks are bypassed
+# with a legacy bundle through v3.1.2, patched in v3.1.3. A cosign installer
+# step must be an immutable SHA pin with an explicit patched cosign-release.
+cosign_installer_gaps() {
+  local block="$1" line version saw=0 active installer_lines
+  active="$(active_lines <<<"$block")"
+  installer_lines="$(grep -E 'sigstore/cosign-installer@' <<<"$active" || true)"
+  if [[ -z "$installer_lines" ]]; then
+    printf 'cosign-installer is missing\n'
+  elif grep -Ev '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*sigstore/cosign-installer@[0-9a-f]{40}([[:space:]]|$)' <<<"$installer_lines"; then
+    printf 'cosign-installer is not pinned to a 40-hex commit\n'
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    saw=1
+    version="${line#*cosign-release:}"
+    version="$(sed -E "s/^[[:space:]]*['\"]?([^'\"[:space:]]+)['\"]?.*$/\\1/" <<<"$version")"
+    if ! version_ge "$version" "v3.1.3"; then
+      printf 'cosign-release %s is missing, malformed, or below v3.1.3\n' "${version:-<missing>}"
+    fi
+  done < <(grep -E '^[[:space:]]*cosign-release:' <<<"$active" || true)
+  if (( saw == 0 )); then
+    printf 'cosign-release is not pinned explicitly\n'
+  fi
+  return 0
+}
+
+release_image_verify_gaps() {
+  local workflow="$1" block order
+  block="$(file_block "$workflow" verify-published-images | active_lines)"
+  grep -Fq 'verify-release-images.sh' <<<"$block" ||
+    printf 'verify-release-images.sh is not active\n'
+  grep -Fq 'always()' <<<"$block" ||
+    printf 'verify-published-images is missing always()\n'
+  order="$(awk '
+    /cosign-installer@/ { print "installer" }
+    /verify-release-images\.sh/ { print "verify" }
+  ' <<<"$block")"
+  [[ "$order" == $'installer\nverify' ]] ||
+    printf 'cosign installer is missing or does not precede the image verifier\n'
+  grep -Fq -- '--tag "$TAG"' <<<"$block" ||
+    printf 'image verifier is missing --tag "$TAG"\n'
+  cosign_installer_gaps "$block"
+  return 0
+}
+
+release_sbom_verify_gaps() {
+  local workflow="$1" block order
+  block="$(file_block "$workflow" verify-release-sbom | active_lines)"
+  grep -Eq '^    needs: tagged-github-release' <<<"$block" ||
+    printf 'verify-release-sbom does not need tagged-github-release\n'
+  order="$(awk '
+    /cosign-installer@/ { print "installer" }
+    /verify-release-sbom\.sh/ { print "verify" }
+  ' <<<"$block")"
+  [[ "$order" == $'installer\nverify' ]] ||
+    printf 'cosign installer is missing or does not precede the SBOM verifier\n'
+  grep -Fq -- '--tag "$TAG"' <<<"$block" ||
+    printf 'SBOM verifier is missing --tag "$TAG"\n'
+  grep -Fq -- '--ref "$REF"' <<<"$block" ||
+    printf 'SBOM verifier is missing --ref "$REF"\n'
+  grep -Fq -- '--file "$asset_dir/sbom.spdx.json"' <<<"$block" ||
+    printf 'SBOM verifier is missing --file input\n'
+  grep -Fq -- '--bundle "$asset_dir/sbom.spdx.json.sigstore"' <<<"$block" ||
+    printf 'SBOM verifier is missing --bundle input\n'
+  cosign_installer_gaps "$block"
+  return 0
+}
+
+release_sbom_signing_gaps() {
+  local workflow="$1" block
+  block="$(file_block "$workflow" tagged-github-release | active_lines)"
+  grep -Fq 'cosign sign-blob' <<<"$block" ||
+    printf 'cosign sign-blob is not active\n'
+  grep -Fq -- '--bundle sbom.spdx.json.sigstore' <<<"$block" ||
+    printf 'cosign sign-blob is missing the SBOM bundle output\n'
+  cosign_installer_gaps "$block"
+  return 0
+}
+
+release_exclusions_gaps() {
+  local workflow="$1" block
+  block="$(file_block "$workflow" append-release-exclusions | active_lines)"
+  grep -Eq '^    needs: tagged-github-release' <<<"$block" ||
+    printf 'append-release-exclusions does not need tagged-github-release\n'
+  grep -Fq "if: \${{ always() && needs.tagged-github-release.result != 'cancelled' }}" <<<"$block" ||
+    printf 'append-release-exclusions does not run on non-cancelled upstream failure\n'
+  grep -Fq 'ref: ${{ github.event.repository.default_branch }}' <<<"$block" ||
+    printf 'append-release-exclusions does not run from the default branch\n'
+  grep -Fq 'append-release-exclusions.sh' <<<"$block" ||
+    printf 'append-release-exclusions.sh is not active\n'
+  grep -Fq -- '--tag "$TAG"' <<<"$block" ||
+    printf 'append-release-exclusions is missing --tag "$TAG"\n'
+  grep -Fq -- '--repo "$REPO"' <<<"$block" ||
+    printf 'append-release-exclusions is missing --repo "$REPO"\n'
+  grep -Fq 'TAG: ${{ needs.tagged-github-release.outputs.release_tag }}' <<<"$block" ||
+    printf 'append-release-exclusions TAG env is not bound to the resolved release tag\n'
+  grep -Fq 'REPO: ${{ github.repository }}' <<<"$block" ||
+    printf 'append-release-exclusions REPO env is not bound to github.repository\n'
+  grep -Fq 'GH_TOKEN: ${{ secrets.VERSION_RELEASE_TOKEN }}' <<<"$block" ||
+    printf 'append-release-exclusions is missing the release token\n'
+  return 0
+}
+
+repo_guards_release_test_gaps() {
+  local workflow="$1" block release_test
+  block="$(file_block "$workflow" repo-guards | active_lines)"
+  for release_test in test_verify_release_images.sh test_verify_release_sbom.sh test_append_release_exclusions.sh; do
+    grep -Fq "bash infra/scripts/${release_test}" <<<"$block" ||
+      printf '%s\n' "$release_test"
+  done
+  return 0
+}
+
 # --- schedule ownership ----------------------------------------------------
 if grep -Fq 'cron: "0 3 * * *"' "$CI"; then
   pass "ci.yml owns the daily 03:00 UTC schedule"
@@ -186,12 +313,36 @@ fi
 # A tag push must not report success when every publish job was skipped: the
 # called workflow's status is not evidence, so release-docker.yml asserts the
 # images, and docker-publish has a terminal gate for the same condition.
-verify_block="$(file_block "$release_docker" verify-published-images)"
-if grep -Fq 'verify-release-images.sh' <<<"$verify_block" &&
-  grep -Fq 'always()' <<<"$verify_block"; then
-  pass "tagged release asserts the published images even when publishing was skipped"
+image_gaps="$(release_image_verify_gaps "$release_docker")"
+if [[ -z "$image_gaps" ]]; then
+  pass "tagged release asserts and verifies signed published images with pinned cosign"
 else
-  bad "tagged release does not assert the published images"
+  bad "tagged release image verification guard: ${image_gaps//$'\n'/; }"
+fi
+release_wf="$ROOT/.github/workflows/release.yml"
+signing_gaps="$(release_sbom_signing_gaps "$release_wf")"
+if [[ -z "$signing_gaps" ]]; then
+  pass "tagged release SBOM signing installs explicit patched cosign"
+else
+  bad "tagged release SBOM signing cosign pin guard: ${signing_gaps//$'\n'/; }"
+fi
+sbom_gaps="$(release_sbom_verify_gaps "$release_wf")"
+if [[ -z "$sbom_gaps" ]]; then
+  pass "tagged release verifies the published SBOM bundle with pinned cosign and exact tag/ref inputs"
+else
+  bad "tagged release SBOM verification guard: ${sbom_gaps//$'\n'/; }"
+fi
+exclusions_gaps="$(release_exclusions_gaps "$release_wf")"
+if [[ -z "$exclusions_gaps" ]]; then
+  pass "tagged release appends the ADR-0097 1.0 exclusions to the published release body"
+else
+  bad "tagged release release-note exclusions guard: ${exclusions_gaps//$'\n'/; }"
+fi
+repo_guards_gaps="$(repo_guards_release_test_gaps "$CI")"
+if [[ -z "$repo_guards_gaps" ]]; then
+  pass "repo-guards runs the release regression suites offline"
+else
+  bad "repo-guards release test guard: ${repo_guards_gaps//$'\n'/; }"
 fi
 gate_block="$(file_block "$DOCKER" publish-gate)"
 if grep -Fq 'always()' <<<"$gate_block" &&
@@ -854,6 +1005,175 @@ if grep -Fq '.npmrc does not set run_docker' <<<"$fixture_gaps" &&
   pass "a continued COPY source with no trigger fails the assertion"
 else
   bad "the trigger check passed a continued COPY source with no trigger: ${fixture_gaps:-<no gap reported>}"
+fi
+
+# Release verifier scripts drive the repo-guards regression step and the tag
+# release workflows. The python filter already matches infra/scripts/**; keep
+# explicit entries so a later rewrite that narrows the wildcard cannot silently
+# drop the scripts' trigger coverage.
+release_verifier_paths=(
+  infra/scripts/verify-release-images.sh
+  infra/scripts/test_verify_release_images.sh
+  infra/scripts/verify-release-sbom.sh
+  infra/scripts/test_verify_release_sbom.sh
+  infra/scripts/append-release-exclusions.sh
+  infra/scripts/test_append_release_exclusions.sh
+)
+release_filter_gaps() {
+  local filters="$1" path
+  local python_block
+  python_block="$(filter_block "$filters" python | active_lines)"
+  for path in "${release_verifier_paths[@]}"; do
+    grep -Fq -- "- '${path}'" <<<"$python_block" || printf '%s\n' "$path"
+  done
+  return 0
+}
+mapfile -t release_filter_missing < <(release_filter_gaps "$FILTERS")
+if (( ${#release_filter_missing[@]} == 0 )); then
+  pass "release verifier and exclusion tooling scripts are explicit python-filter triggers"
+else
+  bad "release verifier and exclusion tooling scripts missing from the python filter: ${release_filter_missing[*]}"
+fi
+grep -Fv "  - 'infra/scripts/test_verify_release_sbom.sh'" "$FILTERS" >"$fixture_dir/release-filters-missing.yml"
+release_filter_dropped="$(release_filter_gaps "$fixture_dir/release-filters-missing.yml")"
+if [[ "$release_filter_dropped" == "infra/scripts/test_verify_release_sbom.sh" ]]; then
+  pass "dropping a release verifier path fails the filter trigger check"
+else
+  bad "dropping test_verify_release_sbom.sh from path filters was not reported: ${release_filter_dropped:-<nothing reported>}"
+fi
+sed "s|^  - 'infra/scripts/test_verify_release_sbom.sh'|  # - 'infra/scripts/test_verify_release_sbom.sh'|" \
+  "$FILTERS" >"$fixture_dir/release-filters-commented.yml"
+release_filter_commented="$(release_filter_gaps "$fixture_dir/release-filters-commented.yml")"
+if [[ "$release_filter_commented" == "infra/scripts/test_verify_release_sbom.sh" ]]; then
+  pass "commenting a release verifier path does not satisfy the filter trigger check"
+else
+  bad "commented-out test_verify_release_sbom.sh path was accepted: ${release_filter_commented:-<nothing reported>}"
+fi
+
+# Commented-out workflow configuration must not satisfy the release-verifier guards.
+awk '
+  /verify-release-images\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_docker" >"$fixture_dir/release-docker-commented.yml"
+release_image_commented="$(release_image_verify_gaps "$fixture_dir/release-docker-commented.yml")"
+if grep -Fq 'verify-release-images.sh is not active' <<<"$release_image_commented" &&
+  grep -Fq 'cosign installer is missing or does not precede the image verifier' <<<"$release_image_commented" &&
+  grep -Fq 'image verifier is missing --tag "$TAG"' <<<"$release_image_commented"; then
+  pass "commented-out image verifier command and continuation lines fail the guard"
+else
+  bad "commented-out image verifier was accepted: ${release_image_commented:-<nothing reported>}"
+fi
+
+awk '
+  /verify-release-sbom\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_wf" >"$fixture_dir/release-sbom-commented.yml"
+release_sbom_commented="$(release_sbom_verify_gaps "$fixture_dir/release-sbom-commented.yml")"
+if grep -Fq 'cosign installer is missing or does not precede the SBOM verifier' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --tag "$TAG"' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --ref "$REF"' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --file input' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --bundle input' <<<"$release_sbom_commented"; then
+  pass "commented-out SBOM verifier command and continuation lines fail the guard"
+else
+  bad "commented-out SBOM verifier was accepted: ${release_sbom_commented:-<nothing reported>}"
+fi
+
+awk '
+  /cosign sign-blob --yes sbom\.spdx\.json/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--bundle sbom\.spdx\.json\.sigstore/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_wf" >"$fixture_dir/release-sbom-signing-commented.yml"
+release_signing_commented="$(release_sbom_signing_gaps "$fixture_dir/release-sbom-signing-commented.yml")"
+if grep -Fq 'cosign sign-blob is not active' <<<"$release_signing_commented" &&
+  grep -Fq 'cosign sign-blob is missing the SBOM bundle output' <<<"$release_signing_commented"; then
+  pass "commented-out SBOM signing command and bundle output fail the guard"
+else
+  bad "commented-out SBOM signing command was accepted: ${release_signing_commented:-<nothing reported>}"
+fi
+
+awk '
+  /append-release-exclusions\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_wf" >"$fixture_dir/release-exclusions-commented.yml"
+release_exclusions_commented="$(release_exclusions_gaps "$fixture_dir/release-exclusions-commented.yml")"
+if grep -Fq 'append-release-exclusions.sh is not active' <<<"$release_exclusions_commented" &&
+  grep -Fq 'append-release-exclusions is missing --tag "$TAG"' <<<"$release_exclusions_commented" &&
+  grep -Fq 'append-release-exclusions is missing --repo "$REPO"' <<<"$release_exclusions_commented"; then
+  pass "commented-out release-exclusion append command fails the guard"
+else
+  bad "commented-out release-exclusion append command was accepted: ${release_exclusions_commented:-<nothing reported>}"
+fi
+
+awk '
+  /bash infra\/scripts\/test_verify_release_sbom\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { print }
+' "$CI" >"$fixture_dir/ci-commented-release-test.yml"
+repo_guards_commented="$(repo_guards_release_test_gaps "$fixture_dir/ci-commented-release-test.yml")"
+if [[ "$repo_guards_commented" == "test_verify_release_sbom.sh" ]]; then
+  pass "commenting out a release verifier regression step fails the repo-guards check"
+else
+  bad "commented-out release verifier regression step was accepted: ${repo_guards_commented:-<nothing reported>}"
+fi
+
+sed "s/cosign-release: 'v3.1.7'/cosign-release: 'v3.1.2'/" \
+  "$release_docker" >"$fixture_dir/release-docker-old-cosign.yml"
+release_old_cosign="$(release_image_verify_gaps "$fixture_dir/release-docker-old-cosign.yml")"
+if grep -Fq 'below v3.1.3' <<<"$release_old_cosign"; then
+  pass "a cosign-release below the GHSA-fx35-mq7g-6g98 patch floor fails the guard"
+else
+  bad "an unpatched cosign-release was accepted: ${release_old_cosign:-<nothing reported>}"
+fi
+sed "s/cosign-release: 'v3.1.7'/# cosign-release: 'v3.1.7'/" \
+  "$release_docker" >"$fixture_dir/release-docker-commented-cosign.yml"
+release_commented_cosign="$(release_image_verify_gaps "$fixture_dir/release-docker-commented-cosign.yml")"
+if grep -Fq 'cosign-release is not pinned explicitly' <<<"$release_commented_cosign"; then
+  pass "commenting out the explicit cosign-release pin fails the guard"
+else
+  bad "commented-out cosign-release pin was accepted: ${release_commented_cosign:-<nothing reported>}"
 fi
 
 # --- wildcard COPY sources resolve against the build context ----------------
