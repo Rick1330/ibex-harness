@@ -18,6 +18,13 @@ ORG_A = uuid4()
 ORG_B = uuid4()
 
 
+async def _first_id_chunk(hub: OperatorSSEHub, org_id: UUID, last: int | None) -> bytes:
+    async for chunk in hub.subscribe(org_id, last):
+        if chunk.startswith(b"id:"):
+            return chunk
+    raise AssertionError("subscription ended before yielding an id chunk")
+
+
 @pytest.mark.asyncio
 async def test_sse_last_event_id_resume_no_duplicates() -> None:
     settings = operator_settings()
@@ -56,35 +63,20 @@ async def test_sse_cross_tenant_isolation_live_and_backlog() -> None:
     await hub.publish({"secret": "a1"}, org_id=ORG_A)
     id_a2 = await hub.publish({"secret": "a2"}, org_id=ORG_A)
 
-    seen_b: list[bytes] = []
-
-    async def collect_b(last: int | None, limit: int) -> None:
-        count = 0
-        async for chunk in hub.subscribe(ORG_B, last):
-            if chunk.startswith(b"id:"):
-                seen_b.append(chunk)
-                count += 1
-                if count >= limit:
-                    break
-
     # Backlog for B after A's publishes should be empty until B publishes.
-    task = asyncio.create_task(collect_b(None, 1))
+    task = asyncio.create_task(_first_id_chunk(hub, ORG_B, None))
     await asyncio.sleep(0.05)
     await hub.publish({"secret": "a3"}, org_id=ORG_A)
     id_b1 = await hub.publish({"ok": "b1"}, org_id=ORG_B)
-    await asyncio.wait_for(task, timeout=2.0)
-    assert len(seen_b) == 1
-    assert b'"ok":"b1"' in seen_b[0]
-    assert b"secret" not in seen_b[0]
+    chunk_b1 = await asyncio.wait_for(task, timeout=2.0)
+    assert b'"ok":"b1"' in chunk_b1
+    assert b"secret" not in chunk_b1
 
     # Resume after B's id must not replay A's earlier ids.
-    resume: list[int] = []
-    async for chunk in hub.subscribe(ORG_B, id_b1 - 1 if id_b1 > 0 else None):
-        if chunk.startswith(b"id:"):
-            resume.append(int(chunk.split(b"\n")[0].split(b":")[1].strip()))
-            break
-    assert resume == [id_b1]
-    assert id_a2 not in resume
+    resume_chunk = await _first_id_chunk(hub, ORG_B, id_b1 - 1 if id_b1 > 0 else None)
+    resume_id = int(resume_chunk.split(b"\n")[0].split(b":")[1].strip())
+    assert resume_id == id_b1
+    assert id_a2 != resume_id
 
 
 @pytest.mark.asyncio
