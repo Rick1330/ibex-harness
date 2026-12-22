@@ -154,7 +154,8 @@ After downloading release assets from [GitHub Releases](https://github.com/Rick1
 ### Integrity (OSPS-DO-03.01)
 
 1. Download `sbom.spdx.json` and `sbom.spdx.json.sigstore` for tag `vX.Y.Z`.
-2. Install [cosign](https://docs.sigstore.dev/cosign/system_install/) (v2+).
+2. Install [cosign](https://docs.sigstore.dev/cosign/system_install/) (v3.1.3 or newer; the release workflows pin
+   `v3.1.7` explicitly).
 3. Verify the signature bundle:
 
 ```bash
