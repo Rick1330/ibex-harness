@@ -165,6 +165,8 @@ def _parse_identifier_suffix(
     tokens: list[tuple[str, str]], index: int, open_case: int
 ) -> int:
     while _is_punct(tokens, index, "."):
+        if _is_punct(tokens, index + 1, "*"):
+            return index + 2
         if not _is_ident_token(tokens, index + 1):
             return -1
         index += 2
@@ -194,13 +196,19 @@ def _matching_paren_index(
     return next(closing, -1)
 
 
-def _parse_with_prefix(
+def _parse_with_lead(
     tokens: list[tuple[str, str]], open_case: int
 ) -> int:
     cursor = 1
     if _is_word(tokens, cursor, "recursive"):
         cursor += 1
-    cursor = _parse_cte_list(tokens, cursor, open_case)
+    return _parse_cte_list(tokens, cursor, open_case)
+
+
+def _parse_with_prefix(
+    tokens: list[tuple[str, str]], open_case: int
+) -> int:
+    cursor = _parse_with_lead(tokens, open_case)
     if cursor == -1:
         return -1
     if not _is_word(tokens, cursor, "select"):

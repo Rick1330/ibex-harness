@@ -19,8 +19,13 @@ from tenant_pin_tail_expr import (  # noqa: F401
     _parse_operand,
     _parse_paren_group,
     _parse_tail_expression,
+    _parse_with_lead,
     _skip_alias_columns,
+    _skip_qualified_words,
 )
+
+from tenant_pin_later_helpers import _alias_ident_ok, _returning_end
+from tenant_pin_later_statement import _later_non_select_ok
 
 from tenant_pin_tail_window import (
     _parse_order_items,
@@ -140,7 +145,7 @@ def _after_closing_token(
     if _is_word(tokens, cursor, "select"):
         return _parse_select_tail(run, cursor + 1, depth)
     if _is_punct(tokens, cursor, ";"):
-        return cursor + 1 == len(tokens)
+        return _after_semicolon(run, cursor + 1)
     if _is_clause_start(tokens, cursor):
         return _parse_clause_tail(run, cursor, depth, 0)
     return _after_closing_expression(run, cursor, depth, mode)
@@ -199,16 +204,9 @@ def _parse_select_list(
 def _is_bare_table_alias(
     tokens: list[tuple[str, str]], index: int
 ) -> bool:
-    if not _is_word_token(tokens, index):
+    if index >= len(tokens):
         return False
-    word = tokens[index][1]
-    if word in _RESERVED_WORDS:
-        return False
-    if word in _CLAUSE_TAIL_WORDS:
-        return False
-    if word in _JOIN_MODIFIERS:
-        return False
-    return word not in ("on", "using")
+    return _alias_ident_ok(tokens[index])
 
 def _parse_table_factor(
     tokens: list[tuple[str, str]], index: int, open_case: int
@@ -224,31 +222,45 @@ def _skip_only_keyword(tokens: list[tuple[str, str]], index: int) -> int:
         return index + 1
     return index
 
+def _parse_table_group_end(
+    tokens: list[tuple[str, str]], index: int, open_case: int
+) -> int:
+    if not _is_punct(tokens, index, "("):
+        return -1
+    cursor = _parse_table_factor(tokens, index + 1, open_case)
+    if cursor == -1:
+        return -1
+    while _is_join_modifier(tokens, cursor):
+        cursor = _parse_join_tail(tokens, cursor, open_case)
+        if cursor == -1:
+            return -1
+    if not _is_punct(tokens, cursor, ")"):
+        return -1
+    return cursor + 1
+
+
 def _parse_table_source(
     tokens: list[tuple[str, str]], index: int, open_case: int
 ) -> int:
     if _is_punct(tokens, index, "("):
+        group_end = _parse_table_group_end(tokens, index, open_case)
+        if group_end != -1:
+            return group_end
         return _parse_paren_group(tokens, index + 1, open_case)
     if not _is_ident_token(tokens, index):
         return -1
-    cursor = _skip_qualified_name(tokens, index + 1)
+    cursor = _skip_qualified_words(tokens, index + 1)
     if cursor == -1:
         return -1
     if _is_punct(tokens, cursor, "("):
         return _parse_paren_group(tokens, cursor + 1, open_case)
     return cursor
 
-def _skip_qualified_name(tokens: list[tuple[str, str]], index: int) -> int:
-    cursor = index
-    while _is_punct(tokens, cursor, "."):
-        if not _is_ident_token(tokens, cursor + 1):
-            return -1
-        cursor += 2
-    return cursor
-
 def _parse_table_alias(tokens: list[tuple[str, str]], index: int) -> int:
     if _is_word(tokens, index, "as"):
-        if not _is_ident_token(tokens, index + 1):
+        if index + 1 >= len(tokens):
+            return -1
+        if not _alias_ident_ok(tokens[index + 1]):
             return -1
         return _skip_alias_columns(tokens, index + 2)
     if _is_bare_table_alias(tokens, index):
@@ -382,7 +394,7 @@ _SIMPLE_CLAUSES = {
     "from": (_parse_table_factor, 1),
     "where": (_parse_expr_list, 1),
     "having": (_parse_expr_list, 1),
-    "returning": (_parse_expr_list, 1),
+    "returning": (_returning_end, 1),
     "order": (_parse_order_items, 2),
     "limit": (_parse_operand, 1),
     "offset": (_parse_operand, 1),
@@ -458,27 +470,72 @@ def _clause_setop(
 
 _SPECIAL_CLAUSES = frozenset({"union", "except", "intersect", "for", "window"})
 
-_LATER_STATEMENT_WORDS = frozenset(
-    {
-        "select", "with", "values", "insert", "update", "delete", "merge",
-        "copy", "truncate", "lock", "table", "set", "reset", "begin",
-        "commit", "rollback", "savepoint", "release", "explain", "analyze",
-        "prepare", "execute", "deallocate", "do", "call",
-    }
+def _later_select_ok(
+    tokens: list[tuple[str, str]], open_case: int
+) -> bool:
+    return _parse_select_tail((tokens, open_case, True), 1, 0)
+
+
+_LATER_SOURCE_WORDS = frozenset(
+    {"insert", "update", "delete", "values", "table"}
 )
+
+
+def _later_source_statement_ok(
+    tokens: list[tuple[str, str]], open_case: int
+) -> bool:
+    if not tokens:
+        return False
+    if not _is_word_token(tokens, 0):
+        return False
+    word = tokens[0][1]
+    if word == "select":
+        return _later_select_ok(tokens, open_case)
+    if word == "with":
+        return _later_with_ok(tokens, open_case)
+    if word not in _LATER_SOURCE_WORDS:
+        return False
+    return _later_non_select_ok(
+        tokens, open_case, _later_source_statement_ok, _later_tail_ok
+    )
+
+
+def _later_with_ok(
+    tokens: list[tuple[str, str]], open_case: int
+) -> bool:
+    cursor = _parse_with_lead(tokens, open_case)
+    if cursor == -1:
+        return False
+    return _later_source_statement_ok(tokens[cursor:], open_case)
+
+
+def _later_tail_ok(
+    tokens: list[tuple[str, str]], open_case: int, index: int
+) -> bool:
+    run = (tokens, open_case, False)
+    if _is_word(tokens, index, "using"):
+        parsed = _parse_table_factor(tokens, index + 1, open_case)
+        if parsed == -1:
+            return False
+        return _after_from_tail(run, parsed, 0)
+    return _tail_remainder_after(run, index, 0, 0)
 
 
 def _later_statement_ok(
     tokens: list[tuple[str, str]], open_case: int
 ) -> bool:
-    if len(tokens) < 2 or not _is_word_token(tokens, 0):
+    if not tokens:
+        return False
+    if not _is_word_token(tokens, 0):
         return False
     word = tokens[0][1]
-    if word not in _LATER_STATEMENT_WORDS:
-        return False
     if word == "select":
-        return _parse_select_tail((tokens, open_case, True), 1, 0)
-    return True
+        return _later_select_ok(tokens, open_case)
+    if word == "with":
+        return _later_with_ok(tokens, open_case)
+    return _later_non_select_ok(
+        tokens, open_case, _later_source_statement_ok, _later_tail_ok
+    )
 
 
 def _after_semicolon(

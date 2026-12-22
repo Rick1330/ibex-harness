@@ -584,6 +584,46 @@ PARSER_FIXTURES: dict[str, str] = {
         _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
     }
+
+    func ProseBeforeSetConfigCase(ctx context.Context, db *sql.DB) error {
+        if _, err := db.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT retry when failed then set_config('app.current_org_id', $1, true)`
+        _ = msg
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ProseBeforeSetConfigCaseWord(ctx context.Context, db *sql.DB) error {
+        if _, err := db.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT failed in case of error when set_config('app.current_org_id', $1, true)`
+        _ = msg
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ProseBeforeSetConfigWhereNot(ctx context.Context, db *sql.DB) error {
+        if _, err := db.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT 1 WHERE user not found AND set_config('app.current_org_id', $1, true)`
+        _ = msg
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ProseBeforeSetConfigCaseElse(ctx context.Context, db *sql.DB) error {
+        if _, err := db.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT CASE WHEN failed ELSE set_config('app.current_org_id', $1, true)`
+        _ = msg
+        _, err := db.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
 """),
 
     "GUC_PREFIX_SQL_SHAPES_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -682,6 +722,106 @@ PARSER_FIXTURES: dict[str, str] = {
             return err
         }
         msg := `SELECT set_config('app.current_org_id', $1, true), 1 one AND bar`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonInvalidUpdateProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); UPDATE failed to execute`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonInvalidDeleteProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); DELETE failed to execute`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonUpdateSetProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); UPDATE failed to set current org`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonCopyProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); COPY failed to execute`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonDeleteFromProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); DELETE FROM org_members failed to execute`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonCommitProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); COMMIT and retry`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonValuesProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); VALUES (see above)`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonCallProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); CALL failed(to execute)`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonDoProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); DO language failed to execute`
+        _ = msg
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func TailSemicolonSetProse(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        msg := `SELECT set_config('app.current_org_id', $1, true); SET failed to execute`
         _ = msg
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
         return err
@@ -1090,6 +1230,12 @@ suffix` +
             `SELECT * FROM local l WHERE set_config('app.current_org_id', 'acme', true) IS NOT NULL`)
         return err
     }
+
+    func WriteWindowAliasPrefix(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT 1 FROM t y WINDOW w AS (ORDER BY a) ORDER BY set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
 """),
 
     "GUC_TAIL_ALIAS_AND_SEMICOLON_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -1140,6 +1286,18 @@ suffix` +
     func ProseBeforeSetConfigFromOnly(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `SELECT failed from set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseBeforeSetConfigIn(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT failed in set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseBeforeSetConfigWhen(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT error when set_config('app.current_org_id', 'acme', true)`)
         return err
     }
 """),

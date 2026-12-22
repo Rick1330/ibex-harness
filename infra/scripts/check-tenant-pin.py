@@ -134,6 +134,17 @@ they stay visible; the rest are recorded here:
   after a leading statement separator, or spelled with quoted function
   identifiers or an E-string GUC name is not seen. ``PROSE_LITERAL`` rejects any
   literal containing a Go format verb or ``{}`` even inside a SQL value.
+* Semicolon-separated later statements are validated by bounded full-token
+  grammars for ``SELECT``/``WITH ... SELECT``, ``INSERT``, ``UPDATE``,
+  ``DELETE``, ``VALUES``, ``COPY``, ``TABLE``, ``LOCK``, ``TRUNCATE``,
+  ``SET``, ``RESET``, ``CALL``, ``EXECUTE``, ``DEALLOCATE``, ``ANALYZE``,
+  ``DO``, ``PREPARE``, ``EXPLAIN``, and transaction commands (including
+  ``START``/``END``/``ABORT``). Forms outside those bounded grammars (for
+  example data-modifying CTE bodies, ``MERGE``, parenthesized ``EXPLAIN``
+  options, ``INSERT ... ON CONFLICT DO UPDATE ... WHERE``, interval ``SET TIME
+  ZONE``, scoped ``RESET LOCAL``/``RESET SESSION`` parameters, unknown
+  unqualified ``SET ... TO`` parameters, and multi-target ``ANALYZE``) are
+  treated as non-write evidence rather than matched.
 * A log or error literal that is exactly a SQL-looking ``set_config`` statement
   is indistinguishable from executed SQL and can be reported as a GUC write;
   likewise a log literal that is exactly a valid pin statement can satisfy a pin.

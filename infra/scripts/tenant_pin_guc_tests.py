@@ -168,7 +168,14 @@ class TenantPinGucTests(FixtureCase):
     def test_guc_prose_before_call_is_not_pin_credit(self) -> None:
         result = self.assert_fixture(
             "GUC_PROSE_PREFIX_UNPINNED", 1,
-            functions=("ProseBeforeSetConfig", "ProseBeforeSetConfigFrom"),
+            functions=(
+                "ProseBeforeSetConfig",
+                "ProseBeforeSetConfigFrom",
+                "ProseBeforeSetConfigCase",
+                "ProseBeforeSetConfigCaseWord",
+                "ProseBeforeSetConfigCaseElse",
+                "ProseBeforeSetConfigWhereNot",
+            ),
             messages=(READ_MESSAGE,),
         )
         self.assertNotIn(WRITE_MESSAGE, result.stderr)
@@ -192,6 +199,16 @@ class TenantPinGucTests(FixtureCase):
                 "TailOrderAliasProse",
                 "TailWindowFrameProse",
                 "TailCommaAliasProse",
+                "TailSemicolonInvalidUpdateProse",
+                "TailSemicolonInvalidDeleteProse",
+                "TailSemicolonUpdateSetProse",
+                "TailSemicolonCopyProse",
+                "TailSemicolonDeleteFromProse",
+                "TailSemicolonCommitProse",
+                "TailSemicolonValuesProse",
+                "TailSemicolonCallProse",
+                "TailSemicolonDoProse",
+                "TailSemicolonSetProse",
             ),
             messages=(READ_MESSAGE,),
         )
@@ -284,6 +301,7 @@ class TenantPinGucTests(FixtureCase):
                 "WriteBareAliasPrefix",
                 "WriteMultiBareAliasPrefix",
                 "WriteTableAliasPrefix",
+                "WriteWindowAliasPrefix",
             ),
             messages=(WRITE_MESSAGE,),
         )
@@ -301,6 +319,127 @@ class TenantPinGucTests(FixtureCase):
             ),
             messages=(WRITE_MESSAGE,),
         )
+
+    def test_guc_later_statement_valid_shapes_are_writes(self) -> None:
+        self.assert_fixture(
+            "GUC_LATER_STATEMENT_SHAPES_UNPINNED", 1,
+            functions=(
+                "WriteParenSemicolonTail",
+                "WriteCallTail",
+                "WriteSetRoleTail",
+                "WriteSetTimeZoneTail",
+                "WriteSetTransactionTail",
+                "WriteResetTimeZoneTail",
+                "WriteLockTail",
+                "WriteTruncateCascadeTail",
+                "WritePrepareTransactionTail",
+                "WriteTableStarTail",
+                "WriteInsertTail",
+                "WriteDeleteTail",
+                "WriteWithTail",
+                "WriteValuesTail",
+                "WriteCopyTail",
+                "WriteDoTail",
+            ),
+            messages=(WRITE_MESSAGE,),
+        )
+
+    def test_guc_later_statement_review_shapes_are_writes(self) -> None:
+        self.assert_fixture(
+            "GUC_LATER_STATEMENT_REVIEW_VALID_UNPINNED", 1,
+            functions=(
+                "WriteExplainTail",
+                "WriteAnalyzeTail",
+                "WriteInsertReturningTail",
+                "WriteInsertConflictTail",
+                "WriteDeleteUsingTail",
+                "WriteWithUpdateTail",
+                "WriteSetSessionRoleTail",
+                "WriteSetSessionTimeZoneTail",
+                "WriteSetSearchPathTail",
+                "WriteSetNegativeTail",
+                "WriteLockNowaitTail",
+                "WriteCopyColumnsTail",
+                "WriteCommitWorkChainTail",
+                "WriteDoLanguageTail",
+                "WriteBeginModesTail",
+                "WriteDeleteUsingJoinTail",
+                "WriteDeleteUsingSubqueryTail",
+                "WriteInsertSelectConflictTail",
+                "WriteInsertParenSelectTail",
+                "WriteSetMultiValueTail",
+                "WriteSetMultiAssignTail",
+                "WriteSetConstraintsTail",
+                "WriteSetSnapshotTail",
+                "WriteCopyFromStdinTail",
+                "WriteDeleteUsingGroupTail",
+                "WriteInsertParenValuesTail",
+                "WriteInsertParenTableTail",
+                "WriteInsertConstraintConflictTail",
+                "WriteInsertReturningAliasTail",
+                "WriteUpdateReturningAliasTail",
+                "WriteSetClientMessagesTail",
+                "WriteSetNamesTail",
+                "WriteStartTransactionTail",
+                "WriteEndTail",
+                "WriteAbortTail",
+                "WriteResetSessionAuthTail",
+                "WritePrepareTypesTail",
+                "WriteReturningQualifiedStarTail",
+                "WriteUpdateQualifiedStarTail",
+                "WriteDeleteQualifiedStarTail",
+                "WriteInsertSelectStarTail",
+            ),
+            messages=(WRITE_MESSAGE,),
+        )
+
+    def test_guc_later_statement_review_prose_is_not_evidence(self) -> None:
+        result = self.assert_fixture(
+            "GUC_LATER_STATEMENT_REVIEW_PROSE_UNPINNED", 1,
+            functions=(
+                "TailSetTransactionProse",
+                "TailSessionCharacteristicsProse",
+                "TailLockInProse",
+                "TailMergeProse",
+                "TailBeginProse",
+                "TailUpdateMissingEqualsProse",
+                "TailDeleteWhereAliasProse",
+                "TailExplainProse",
+                "TailResetSessionProse",
+                "TailResetLocalProse",
+                "TailCopyWrongStdinProse",
+                "TailCopyWrongStdoutProse",
+                "TailSetConstraintsProse",
+                "TailLockNowaitProse",
+                "TailUsingAliasTableProse",
+                "TailDeleteAliasKeywordProse",
+                "TailSetNamesProse",
+                "TailConstraintsNotProse",
+                "TailReturningStarAliasProse",
+            ),
+            messages=(READ_MESSAGE,),
+        )
+        self.assertNotIn(WRITE_MESSAGE, result.stderr)
+
+    def test_guc_later_statement_unsupported_shapes_are_not_credited(self) -> None:
+        # Documented false-negative boundary in check-tenant-pin.py known limits.
+        self.assert_fixture("GUC_LATER_STATEMENT_UNSUPPORTED_CLEAN", 0)
+
+    def test_deep_case_prefix_does_not_crash_the_guard(self) -> None:
+        nested = "(" * 1500 + "1" + ")" * 1500
+        source = go(
+            GO_PACKAGE,
+            SQL_IMPORTS,
+            f"""
+    func DeepCasePrefix(ctx context.Context, db *sql.DB) error {{
+        _, err := db.ExecContext(ctx, `SELECT CASE {nested} WHEN set_config('app.current_org_id', 'acme', true) THEN 1 END`)
+        return err
+    }}
+""",
+        )
+        result = run_guard(source, timeout=10)
+        self.assertNotIn("Traceback", result.stderr, report(result))
+        self.assertEqual(result.returncode, 0, report(result))
 
     def test_guc_prose_prefix_only_is_clean(self) -> None:
         self.assert_fixture("GUC_PROSE_PREFIX_ONLY_CLEAN", 0)
