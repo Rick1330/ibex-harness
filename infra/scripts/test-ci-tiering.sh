@@ -2884,6 +2884,7 @@ memory_sync_script_state() {
     }
     BEGIN {
       depth = 0; at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""
+      group_sp = 0
       carry = 0; sync_count = 0; sync_first_line = 0; sync_guarded = 0
       uv_count = 0; in_heredoc = 0; heredoc_end = ""
     }
@@ -2925,12 +2926,16 @@ memory_sync_script_state() {
         if (tok == "&") {
           at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
         }
-        if (tok == "(") { at_cmd_start = 1; current_cmd = ""; continue }
-        if (tok == ")") {
-          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        if (tok == "(" || tok == "{") {
+          inherited_guard = (cmd_pre_guarded ||
+            (group_sp > 0 && group_stack[group_sp])) ? 1 : 0
+          group_sp++
+          group_type[group_sp] = tok
+          group_stack[group_sp] = inherited_guard
+          at_cmd_start = 1; current_cmd = ""; continue
         }
-        if (tok == "{") { at_cmd_start = 1; current_cmd = ""; continue }
-        if (tok == "}") {
+        if (tok == ")" || tok == "}") {
+          if (group_sp > 0 && group_type[group_sp] == tok) group_sp--
           at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
         }
         if (at_cmd_start) {
@@ -2946,6 +2951,7 @@ memory_sync_script_state() {
             sync_count++
             if (sync_first_line == 0) sync_first_line = NR
             if (depth > 0 || cmd_pre_guarded) sync_guarded = 1
+            else if (group_sp > 0 && group_stack[group_sp]) sync_guarded = 1
           }
         }
       }
@@ -3034,6 +3040,32 @@ EOF
 expect_memory_sync_state backslash_continued_and guarded <<'EOF'
 [[ ! -d .venv ]] \
   && bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state multiline_and_subshell guarded <<'EOF'
+[[ ! -d .venv ]] && (
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+)
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state multiline_and_brace guarded <<'EOF'
+[[ ! -d .venv ]] && {
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+}
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state nested_groups_inherit_guard guarded <<'EOF'
+[[ ! -d .venv ]] && {
+  (
+    bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+  )
+}
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state unconditional_subshell unguarded <<'EOF'
+(
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+)
 uvicorn app.main:app --port "$MEMORY_PORT"
 EOF
 expect_memory_sync_state commented_out_sync missing <<'EOF'
