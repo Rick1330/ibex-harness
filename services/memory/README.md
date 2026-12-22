@@ -29,6 +29,13 @@ validation errors and unhandled failures. Every response echoes exactly one `X-R
 an inbound canonical UUID is accepted and echoed (lowercased), otherwise a UUID v4 is generated. The `/ready` probe
 failure body keeps its documented `service_not_ready` shape and only gains the request id header.
 
+For rolling-upgrade compatibility, every `409` response also carries a legacy top-level `detail`
+mirror (`{"code", "message", ...extra}` without `request_id` or `timestamp`) derived from the
+sanitized `error` payload, so extraction workers that predate the unified envelope can still read
+`detail.code`. Roll out workers with the dual reader
+(`services/worker/app/extraction/memory_writer.py`, which reads `error` then legacy `detail`)
+before upgrading the memory service. Non-`409` responses never include the legacy mirror.
+
 ## Status
 
 ### m3.2.1 (Track B)

@@ -184,11 +184,14 @@ def _detail_code(response: httpx.Response) -> str | None:
         return None
     if not isinstance(payload, dict):
         return None
-    body = payload.get("error")
-    if not isinstance(body, dict):
-        # Legacy pre-P1-42 memory responses nested the code under ``detail``.
-        body = payload.get("detail")
-    if isinstance(body, dict):
+    # Rolling-upgrade dual-read: current memory responses nest the code under
+    # ``error``; legacy pre-P1-42 responses nested it under ``detail``. Fall
+    # back to ``detail`` when ``error`` is not a usable string code.
+    for key in ("error", "detail"):
+        body = payload.get(key)
+        if not isinstance(body, dict):
+            continue
         code = body.get("code")
-        return code if isinstance(code, str) else None
+        if isinstance(code, str):
+            return code
     return None

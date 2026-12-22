@@ -923,6 +923,13 @@ agent. Both cases are the same response on purpose: a distinguishable answer wou
 `X-Request-ID` header. The exception is a failed `/ready` request, which keeps its `service_not_ready`
 503 body without `request_id` or `timestamp` while still echoing `X-Request-ID`.
 
+For rolling upgrades, memory `409` responses also include a legacy top-level `detail` mirror
+(`{"code", "message", ...extra}`, excluding `request_id` and `timestamp`) derived from the
+sanitized `error` payload, so extraction workers that read only `detail.code` keep working.
+Deploy workers with the dual-shape reader (`services/worker/app/extraction/memory_writer.py`)
+before upgrading the memory service. Non-`409` responses do not carry the legacy `detail`
+mirror.
+
 **Observability:** `ibex_memory_lineage_queries_total{result="found|empty|not_found|error"}` and the
 `ibex_memory_lineage_seconds` histogram.
 

@@ -39,7 +39,7 @@ RUN uv sync --frozen --no-build --no-install-project --find-links /wheels \
     --no-install-package apierror-py --no-install-package authclient \
     --no-install-package ibex-async-db --no-install-package ibex-idempotency \
     && uv pip install --no-cache --force-reinstall --no-deps --no-index --find-links /wheels \
-    "apierror-py==0.1.2" "authclient==0.1.5" "ibex-async-db==0.1.0" "ibex-idempotency==0.1.0"
+    "apierror-py==0.1.3" "authclient==0.1.5" "ibex-async-db==0.1.0" "ibex-idempotency==0.1.0"
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 # services/memory ships contributor-authored code retained under MIT (see NOTICE).

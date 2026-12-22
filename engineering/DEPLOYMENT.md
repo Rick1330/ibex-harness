@@ -1220,6 +1220,13 @@ In environments where everything deploys together:
 
 The dashboard compatibility shell was retired by ADR-0090. `services/console` is the only operator deployment.
 
+**Memory error-envelope rollout (P1-42):** deploy extraction workers carrying the dual-shape
+409 reader (`services/worker/app/extraction/memory_writer.py`, which reads `error` first and
+falls back to legacy `detail`) before upgrading the memory service. During the transition,
+memory 409 responses retain the legacy top-level `detail` mirror alongside the canonical
+`error` envelope; non-409 responses do not include it. Do not upgrade memory ahead of its
+extraction workers.
+
 **Important:** Many services can start without their deps (but not be ready).
 Readiness probes control routing. Do not “hard fail” startup unless configuration is missing.
 

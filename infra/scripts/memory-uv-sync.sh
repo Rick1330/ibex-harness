@@ -25,4 +25,4 @@ uv sync --frozen --no-build --extra dev --no-install-project \
   --no-install-package authclient --no-install-package ibex-async-db \
   --no-install-package ibex-idempotency
 uv pip install --no-cache --force-reinstall --no-deps --no-index --find-links "$WHEEL_DIR" \
-  "apierror-py==0.1.2" "authclient==0.1.5" "ibex-async-db==0.1.0" "ibex-idempotency==0.1.0"
+  "apierror-py==0.1.3" "authclient==0.1.5" "ibex-async-db==0.1.0" "ibex-idempotency==0.1.0"

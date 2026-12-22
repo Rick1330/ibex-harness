@@ -373,6 +373,7 @@ def test_create_memory_409_duplicate(client) -> None:
         resp = _post_memory(http, content="dup")
     assert resp.status_code == 409
     assert_error_envelope(resp, "DUPLICATE_CONTENT")
+    assert resp.json()["detail"]["code"] == "DUPLICATE_CONTENT"
 
 
 def test_create_memory_400_validation(client) -> None:
@@ -506,6 +507,7 @@ def test_create_memory_idempotency_in_progress(client) -> None:
         resp = _post_memory(http, idempotency_key="key-1")
     assert resp.status_code == 409
     assert_error_envelope(resp, "IDEMPOTENCY_IN_PROGRESS")
+    assert resp.json()["detail"]["code"] == "IDEMPOTENCY_IN_PROGRESS"
     assert resp.headers["Retry-After"] == "5"
 
 

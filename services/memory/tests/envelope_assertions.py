@@ -6,10 +6,12 @@ from typing import Any
 
 
 def assert_error_envelope(response: Any, expected_code: str | None = None) -> dict[str, Any]:
-    """Assert ``{"error": {...}}`` with stable fields, request id, and header."""
+    """Assert ``{"error": {...}}`` plus the legacy 409 ``detail`` mirror."""
     body = response.json()
-    assert "detail" not in body, body
-    assert set(body) == {"error"}, body
+    expected_top_level = (
+        {"error", "detail"} if response.status_code == 409 else {"error"}
+    )
+    assert set(body) == expected_top_level, body
     error = body["error"]
     assert isinstance(error, dict), body
     if expected_code is not None:
@@ -18,6 +20,12 @@ def assert_error_envelope(response: Any, expected_code: str | None = None) -> di
     request_id = error.get("request_id")
     assert isinstance(request_id, str) and request_id
     assert isinstance(error.get("timestamp"), str) and error["timestamp"].endswith("Z")
+    if response.status_code == 409:
+        assert body["detail"] == {
+            key: value
+            for key, value in error.items()
+            if key not in ("request_id", "timestamp")
+        }, body
     assert response.headers.get("X-Request-ID") == request_id
     if hasattr(response.headers, "get_list"):
         assert response.headers.get_list("X-Request-ID") == [request_id]

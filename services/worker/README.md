@@ -161,6 +161,10 @@ No failure-probe task is registered in production.
   is nullable, and no tenant identity holds `EXECUTE`). Both are the recorded exceptions to
   "filter `org_id` explicitly"; a tenant cannot call the Postgres functions, and an integration test
   asserts that.
+- `app/extraction/memory_writer.py` — memory HTTP 409 handler dual-reads the canonical `error`
+  envelope first and falls back to the legacy top-level `detail` shape. Deploy this dual reader to
+  workers before upgrading the memory service; during the transition memory 409 responses keep the
+  legacy `detail` mirror alongside `error`.
 
 ## Tests
 

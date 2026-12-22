@@ -270,18 +270,27 @@ def test_http_exception_dict_preserves_headers_and_extra_detail_keys() -> None:
         duplicate = client.get("/__test/duplicate", headers={HEADER: inbound})
 
     assert retry.status_code == 409
+    retry_body = retry.json()
     retry_error = assert_error_envelope(retry, "IDEMPOTENCY_IN_PROGRESS")
     assert retry_error["request_id"] == inbound
     assert retry_error["message"] == "Request with this idempotency key is in progress"
     assert retry.headers["Retry-After"] == "7"
-    assert "detail" not in retry.json()
+    assert retry_body["detail"] == {
+        "code": "IDEMPOTENCY_IN_PROGRESS",
+        "message": "Request with this idempotency key is in progress",
+    }
     assert _single_request_id(retry) == inbound
 
     assert duplicate.status_code == 409
+    duplicate_body = duplicate.json()
     duplicate_error = assert_error_envelope(duplicate, "DUPLICATE_CONTENT")
     assert duplicate_error["message"] == "A memory with identical content already exists"
     assert UUID(duplicate_error["existing_memory_id"]).version == 4
-    assert "existing_memory_id" not in duplicate.json()
+    assert duplicate_body["detail"]["code"] == "DUPLICATE_CONTENT"
+    assert (
+        duplicate_body["detail"]["existing_memory_id"]
+        == duplicate_error["existing_memory_id"]
+    )
     assert _single_request_id(duplicate) == inbound
 
 
@@ -300,7 +309,14 @@ def test_http_exception_conflicting_detail_and_headers_are_authoritative() -> No
     assert UUID(error["existing_memory_id"]).version == 4
     assert response.headers["Retry-After"] == "9"
     assert _single_request_id(response) == error["request_id"] == inbound
-    assert set(response.json()) == {"error"}
+    body = response.json()
+    assert set(body) == {"error", "detail"}
+    detail = body["detail"]
+    assert detail["code"] == "DUPLICATE_CONTENT"
+    assert detail["message"] == "A memory with identical content already exists"
+    assert detail["existing_memory_id"] == error["existing_memory_id"]
+    assert "request_id" not in detail
+    assert "timestamp" not in detail
     assert "spoofed-request-id" not in response.text
     assert "spoofed-timestamp" not in response.text
 
@@ -354,7 +370,12 @@ def test_direct_http_exception_handler_replaces_spoofed_request_id_header() -> N
     assert response.headers.getlist("X-Request-ID") == [inbound]
     assert response.headers["Retry-After"] == "3"
     assert "spoofed" not in response.body.decode()
-    assert json.loads(response.body)["error"]["request_id"] == inbound
+    body = json.loads(response.body)
+    assert body["error"]["request_id"] == inbound
+    assert body["detail"] == {
+        "code": "VALIDATION_ERROR",
+        "message": "conflict",
+    }
 
 
 def test_http_exception_mapping_subclass_detail_is_mapped() -> None:
@@ -382,14 +403,18 @@ def test_http_exception_mapping_subclass_detail_is_mapped() -> None:
 
     body = json.loads(response.body)
     assert response.status_code == 409
-    assert set(body) == {"error"}
-    assert "detail" not in body
+    assert set(body) == {"error", "detail"}
     error = body["error"]
     assert error["code"] == "DUPLICATE_CONTENT"
     assert error["message"] == "A memory with identical content already exists"
     assert error["existing_memory_id"] == existing_id
     assert error["request_id"] == inbound
     assert error["timestamp"].endswith("Z")
+    assert body["detail"] == {
+        "code": "DUPLICATE_CONTENT",
+        "message": "A memory with identical content already exists",
+        "existing_memory_id": existing_id,
+    }
     assert response.headers["Retry-After"] == "5"
     assert response.headers["X-Request-ID"] == inbound
     assert response.headers.getlist("X-Request-ID") == [inbound]
@@ -407,8 +432,9 @@ def test_http_exception_plain_string_maps_status_without_detail() -> None:
     assert "detail" not in missing.json()
 
     assert method_not_allowed.status_code == 405
-    method_error = assert_error_envelope(method_not_allowed, "VALIDATION_ERROR")
+    method_error = assert_error_envelope(method_not_allowed, "METHOD_NOT_ALLOWED")
     assert method_error["message"] == "Method Not Allowed"
+    assert "detail" not in method_not_allowed.json()
 
 
 @pytest.mark.parametrize(
@@ -417,6 +443,7 @@ def test_http_exception_plain_string_maps_status_without_detail() -> None:
         (401, "INVALID_TOKEN"),
         (403, "INSUFFICIENT_PERMISSIONS"),
         (404, "NOT_FOUND"),
+        (405, "METHOD_NOT_ALLOWED"),
         (503, "SERVICE_DEGRADED"),
         (500, "INTERNAL_ERROR"),
         (418, "VALIDATION_ERROR"),

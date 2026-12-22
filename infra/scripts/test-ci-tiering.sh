@@ -2794,6 +2794,261 @@ else
   bad "a rate-limit 403 was classified permanent or stopped being retried (${ratelimit_lookups} lookups): ${ratelimit_out}"
 fi
 
+# --- security-integration-p35 refreshes memory dependencies ----------------
+# The memory dependency sync must be executable and unconditional, and must run
+# before the memory server starts. Guarding it behind any enclosing conditional
+# (if/for/while/case) or a same-line/continued &&, || or pipe lets a stale
+# services/memory/.venv skip the refresh and keep the previous apierror-py
+# wheel. The analyzer ignores comments, heredoc bodies and quoted strings, then
+# reports: missing (no executable sync), guarded (a conditional/control operator
+# encloses the call), unordered (no uvicorn app.main:app start follows the
+# call), or unguarded (executable, unconditional, and before memory starts).
+memory_sync_script_state() {
+  awk '
+    function strip_comment(line,   i, n, c, quote, out) {
+      n = length(line); quote = ""; out = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (quote != "") {
+          out = out c
+          if (c == "\\" && quote == "\"" && i < n) {
+            i++; out = out substr(line, i, 1); continue
+          }
+          if (c == quote) quote = ""
+          continue
+        }
+        if (c == "\"" || c == "\047") { quote = c; out = out c; continue }
+        if (c == "\\") {
+          out = out c
+          if (i < n) { i++; out = out substr(line, i, 1) }
+          continue
+        }
+        if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[[:space:];&|()]/)) break
+        out = out c
+      }
+      return out
+    }
+    function lex(line,   i, n, c, two, cur, inword, quote) {
+      split("", TOK); NTOK = 0
+      cur = ""; inword = 0; quote = ""
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (quote != "") {
+          cur = cur c
+          if (c == "\\" && quote == "\"" && i < n) {
+            i++; cur = cur substr(line, i, 1); continue
+          }
+          if (c == quote) quote = ""
+          continue
+        }
+        if (c == "\"" || c == "\047") { quote = c; cur = cur c; inword = 1; continue }
+        if (c == "\\") {
+          if (i < n) { i++; cur = cur substr(line, i, 1); inword = 1 }
+          else { cur = cur c; inword = 1 }
+          continue
+        }
+        if (c ~ /[[:space:]]/) {
+          if (inword) { TOK[++NTOK] = cur; cur = ""; inword = 0 }
+          continue
+        }
+        if (c == "&" && (substr(line, i + 1, 1) ~ /[0-9-]/ ||
+            (i > 1 && substr(line, i - 1, 1) ~ /[<>]/))) {
+          cur = cur c; inword = 1; continue
+        }
+        if (c == ";" || c == "&" || c == "|" || c == "(" || c == ")") {
+          if (inword) { TOK[++NTOK] = cur; cur = ""; inword = 0 }
+          two = substr(line, i, 2)
+          if (two == "&&" || two == "||" || two == ";;") { TOK[++NTOK] = two; i++ }
+          else { TOK[++NTOK] = c }
+          continue
+        }
+        cur = cur c; inword = 1
+      }
+      if (inword) TOK[++NTOK] = cur
+    }
+    function unquote(token,   s) {
+      s = token
+      gsub(/^["\047]|["\047]$/, "", s)
+      return s
+    }
+    function heredoc_delimiter(code,   s) {
+      if (match(code, /<<-?[[:space:]]*["\047]?[A-Za-z_][A-Za-z0-9_]*["\047]?/)) {
+        s = substr(code, RSTART, RLENGTH)
+        sub(/^<<-?[[:space:]]*/, "", s)
+        gsub(/["\047]/, "", s)
+        return s
+      }
+      return ""
+    }
+    BEGIN {
+      depth = 0; at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""
+      carry = 0; sync_count = 0; sync_first_line = 0; sync_guarded = 0
+      uv_count = 0; in_heredoc = 0; heredoc_end = ""
+    }
+    {
+      if (in_heredoc) {
+        if ($0 == heredoc_end) in_heredoc = 0
+        next
+      }
+      code = strip_comment($0)
+      backslash_cont = (code ~ /\\[[:space:]]*$/)
+      if (backslash_cont) sub(/\\[[:space:]]*$/, "", code)
+      if (code ~ /^[[:space:]]*$/) {
+        if (!carry) { at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = "" }
+        next
+      }
+      if (!carry) { at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = "" }
+      if (code ~ /(^|[[:space:]\/])uvicorn[[:space:]]+app\.main:app([[:space:]]|$)/)
+        uvicorn_lines[++uv_count] = NR
+      lex(code)
+      for (i = 1; i <= NTOK; i++) {
+        tok = TOK[i]
+        if (tok == "if" || tok == "for" || tok == "while" ||
+            tok == "until" || tok == "case") {
+          depth++; at_cmd_start = 1; current_cmd = ""; continue
+        }
+        if (tok == "fi" || tok == "done" || tok == "esac") {
+          if (depth > 0) depth--
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == "then" || tok == "do" || tok == "else" || tok == "elif") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == ";" || tok == ";;") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == "&&" || tok == "||" || tok == "|") {
+          at_cmd_start = 1; cmd_pre_guarded = 1; current_cmd = ""; continue
+        }
+        if (tok == "&") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == "(") { at_cmd_start = 1; current_cmd = ""; continue }
+        if (tok == ")") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == "{") { at_cmd_start = 1; current_cmd = ""; continue }
+        if (tok == "}") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (at_cmd_start) {
+          if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+          current_cmd = tok; at_cmd_start = 0
+        }
+        path = unquote(tok)
+        if (path ~ /(^|\/)memory-uv-sync\.sh$/) {
+          cmd_base = unquote(current_cmd)
+          is_shell = (cmd_base ~ /(^|\/)(bash|sh|zsh)$/ ||
+            cmd_base == "source" || cmd_base == ".")
+          if (is_shell || tok == current_cmd) {
+            sync_count++
+            if (sync_first_line == 0) sync_first_line = NR
+            if (depth > 0 || cmd_pre_guarded) sync_guarded = 1
+          }
+        }
+      }
+      last = (NTOK > 0) ? TOK[NTOK] : ""
+      ended_op = (last == "&&" || last == "||" || last == "|")
+      carry = backslash_cont || ended_op
+      delim = heredoc_delimiter(code)
+      if (delim != "") { heredoc_end = delim; in_heredoc = 1 }
+    }
+    END {
+      if (sync_count == 0) { print "missing"; exit }
+      if (sync_guarded) { print "guarded"; exit }
+      memory_line = 0
+      for (j = 1; j <= uv_count; j++) {
+        if (uvicorn_lines[j] > sync_first_line) { memory_line = uvicorn_lines[j]; break }
+      }
+      if (memory_line == 0) { print "unordered"; exit }
+      print "unguarded"
+    }
+  ' "$1"
+}
+security_p35="$ROOT/infra/scripts/security-integration-p35.sh"
+memory_sync_state="$(memory_sync_script_state "$security_p35")"
+if [[ "$memory_sync_state" == "unguarded" ]]; then
+  pass "security-integration-p35 runs memory-uv-sync.sh unconditionally before memory starts"
+else
+  bad "security-integration-p35 memory-uv-sync.sh is ${memory_sync_state} instead of unconditional before memory starts"
+fi
+
+# Fixtures proved against the guard: shapes a regression could hide behind.
+expect_memory_sync_state() {
+  local name="$1" expected="$2" state
+  local fixture="$fixture_dir/memory-sync-$name.sh"
+  cat >"$fixture"
+  state="$(memory_sync_script_state "$fixture")"
+  if [[ "$state" == "$expected" ]]; then
+    pass "memory-uv-sync guard reports $expected for $name"
+  else
+    bad "memory-uv-sync guard reported $state for $name instead of $expected"
+  fi
+}
+expect_memory_sync_state if_single_bracket_variable_e guarded <<'EOF'
+if [ -e "$MEMORY_DIR/.venv" ]
+then
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+fi
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state for_loop guarded <<'EOF'
+for _ in 1; do
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+done
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state while_loop guarded <<'EOF'
+while false; do
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+done
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state case_branch guarded <<'EOF'
+case "$mode" in
+  sync)
+    bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+    ;;
+esac
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state same_line_and guarded <<'EOF'
+[[ ! -d .venv ]] && bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state same_line_or guarded <<'EOF'
+[[ -d .venv ]] || bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state pipe guarded <<'EOF'
+printf x | bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state continued_and guarded <<'EOF'
+[[ ! -d .venv ]] &&
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state backslash_continued_and guarded <<'EOF'
+[[ ! -d .venv ]] \
+  && bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state commented_out_sync missing <<'EOF'
+# bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state sync_after_memory_start unordered <<'EOF'
+uvicorn app.main:app --port "$MEMORY_PORT"
+bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+EOF
+expect_memory_sync_state comment_guard_ignored unguarded <<'EOF'
+# if [[ ! -d .venv ]]; then
+bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+
 if (( fail != 0 )); then
   echo "CI tiering policy tests failed" >&2
   exit 1

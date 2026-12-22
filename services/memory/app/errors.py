@@ -1,7 +1,9 @@
 """HTTP error handlers -> stable IBEX error envelope.
 
-The response body is always ``{"error": {...}}`` matching
+The response body is ``{"error": {...}}`` matching
 ``packages/apierror_py/src/apierror_py/envelope.py`` and the management API.
+409 responses also carry a legacy ``detail`` mirror of the sanitized error
+fields for pre-envelope extraction workers.
 
 This module also guarantees two things about exceptions the memory HTTP surface
 does not handle:
@@ -38,6 +40,7 @@ from apierror_py import (
     INSUFFICIENT_PERMISSIONS,
     INTERNAL_ERROR,
     INVALID_TOKEN,
+    METHOD_NOT_ALLOWED,
     NOT_FOUND,
     SERVICE_DEGRADED,
     VALIDATION_ERROR,
@@ -67,6 +70,15 @@ class ErrorResponseOpts:
     headers: Mapping[str, str] | None = None
 
 
+def _legacy_conflict_detail(error: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the pre-envelope 409 ``detail`` mirror without request metadata."""
+    return {
+        key: value
+        for key, value in error.items()
+        if key not in ("request_id", "timestamp")
+    }
+
+
 def envelope_response(
     *,
     code: str,
@@ -87,6 +99,10 @@ def envelope_response(
     error = payload["error"]
     for key, value in (opts.extra or {}).items():
         error.setdefault(key, value)
+    if opts.status_code == 409:
+        # Rolling-upgrade compatibility: old extraction workers read only
+        # payload["detail"]["code"], so mirror the sanitized error fields.
+        payload = {**payload, "detail": _legacy_conflict_detail(error)}
     response_headers = {
         name: value
         for name, value in (opts.headers or {}).items()
@@ -107,6 +123,8 @@ def _code_for_http_status(status_code: int) -> str:
         return INSUFFICIENT_PERMISSIONS
     if status_code == 404:
         return NOT_FOUND
+    if status_code == 405:
+        return METHOD_NOT_ALLOWED
     if status_code == 503:
         return SERVICE_DEGRADED
     if status_code >= 500:
