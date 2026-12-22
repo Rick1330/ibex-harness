@@ -142,6 +142,8 @@ release_exclusions_gaps() {
   block="$(file_block "$workflow" append-release-exclusions | active_lines)"
   grep -Eq '^    needs: tagged-github-release' <<<"$block" ||
     printf 'append-release-exclusions does not need tagged-github-release\n'
+  grep -Fq "if: \${{ always() && needs.tagged-github-release.result != 'cancelled' }}" <<<"$block" ||
+    printf 'append-release-exclusions does not run on non-cancelled upstream failure\n'
   grep -Fq 'ref: ${{ github.event.repository.default_branch }}' <<<"$block" ||
     printf 'append-release-exclusions does not run from the default branch\n'
   grep -Fq 'append-release-exclusions.sh' <<<"$block" ||
