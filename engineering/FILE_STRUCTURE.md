@@ -58,7 +58,6 @@ ibex-harness/
   packages/                    # shared libraries — see packages/README.md
     proto/                     # protobuf source of truth + codegen
     provider/                  # LLM provider abstraction (extends in 2.5+)
-    embedder/                  # embedding interface + registry (shipped)
     circuitbreaker/            # shared breaker (shipped; provider path)
     contextclient/             # fail-open AssembleContext client (shipped 3.5.D.1)
     # planned SDKs/CLI: sdk-python/, sdk-typescript/, sdk-go/, cli/
@@ -254,8 +253,7 @@ services/worker/
     tasks/
       __init__.py
       base.py                  # IbexTask retry policy
-      stubs.py                 # noop queue consumers (A.1 harness)
-      maintenance.py           # beat noop sweep
+      maintenance.py           # scheduled maintenance retention sweep
       memory_extraction.py     # Phase 3.5 Track B (later)
       embedding_jobs.py        # Phase 3.5 (later)
   tests/

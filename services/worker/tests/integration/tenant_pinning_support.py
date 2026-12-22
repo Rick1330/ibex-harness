@@ -34,6 +34,7 @@ from app.db import (
 )
 from app.idempotency_ledger import PostgresIdempotencyLedger
 from app.repositories.failed_tasks import FailedTaskRecord
+from app.task_names import TASK_MAINTENANCE_RETENTION_SWEEP
 
 
 def sql_text(statement: str):
@@ -333,7 +334,7 @@ def budget_request(org_id: UUID, agent_id: UUID, *, key: str) -> BudgetClaimRequ
 
 def failed_record(task_id: str) -> FailedTaskRecord:
     return FailedTaskRecord(
-        task_name="ibex.worker.maintenance.always_fail",
+        task_name=TASK_MAINTENANCE_RETENTION_SWEEP,
         task_id=task_id,
         args=[],
         kwargs={},

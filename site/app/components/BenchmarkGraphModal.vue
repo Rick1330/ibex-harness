@@ -58,7 +58,8 @@ let restoreFocus: HTMLElement | null = null
 let previousOverflow = ''
 
 async function onOpen() {
-  restoreFocus = document.activeElement as HTMLElement | null
+  // `typeof` because xss/no-mixed-html takes the name `HTMLElement` in this cast for markup.
+  restoreFocus = document.activeElement as typeof restoreFocus
   previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
   await nextTick()

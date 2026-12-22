@@ -370,12 +370,21 @@ def _build_assembly_result(inp: _AssemblyBuildInput) -> AssemblyResult:
         metrics=metrics,
         degradation_level=inp.level,
         memories_used=_memories_used(inp.scored, packed, inp.policy),
-        tokens_used=(
-            budget.directive_tokens + budget.messages_tokens + packed.total_tokens
-        ),
+        tokens_used=_complete_tokens_used(budget, packed),
         request_id=request.request_id,
         trace_id=request.trace_id,
         span_id=request.span_id,
+    )
+
+
+def _complete_tokens_used(budget: TokenBudget, packed: PackedMemories) -> int:
+    """Report the complete assembled-context total, each component counted once."""
+    return (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.tool_schemas_tokens
+        + budget.formatter_overhead_tokens
+        + packed.total_tokens
     )
 
 

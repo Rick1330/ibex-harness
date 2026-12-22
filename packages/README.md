@@ -4,7 +4,7 @@
 
 Shared libraries and contract artifacts (not deployable as standalone processes). Deployable runtimes live under [`services/`](../services/README.md).
 
-This inventory reflects the directories present at commit `e4525e3`. Existing packages are current/shipped unless explicitly marked otherwise; the separate planned section contains only packages that do not yet exist. Exact boundaries may change only with evidence and an ADR. See [Changing this inventory](#changing-this-inventory).
+This inventory reflects the package directories currently present in the repository. Existing packages are current/shipped unless explicitly marked otherwise; the separate planned section contains only packages that do not yet exist. Exact boundaries may change only with evidence and an ADR. See [Changing this inventory](#changing-this-inventory).
 
 Scaffold guidance: [engineering/FILE_STRUCTURE.md](../engineering/FILE_STRUCTURE.md). Package boundary rules: [ADR-0020](../engineering/adr/0020-shared-package-boundaries.md).
 
@@ -46,7 +46,6 @@ Scaffold guidance: [engineering/FILE_STRUCTURE.md](../engineering/FILE_STRUCTURE
 | `provider/` | LLM provider abstraction and registry ([ADR-0025](../engineering/adr/0025-llm-provider-abstraction.md)); OpenAI + Anthropic adapters ([ADR-0040](../engineering/adr/0040-anthropic-provider-adapter.md)); capability registry; self-hosted adapter |
 | `tokenizer/` | Per-family token counting registry ([ADR-0043](../engineering/adr/0043-tokenizer-registry.md)); tiktoken OpenAI families + claude estimate |
 | `responsepipeline/` | Non-streaming chat response decode / stage pipeline / re-encode ([ADR-0044](../engineering/adr/0044-response-pipeline-non-streaming.md)); noop default, fail-open stages; optional `IBEXMetadataStage` embeds top-level `ibex` JSON (3.5.D.3) |
-| `embedder/` | Embedding interface + profile registry + stub + geometry validation ([ADR-0046](../engineering/adr/0046-embedder-interface-registry.md)); inference in `services/embedder/` |
 | `clickhouse/` | ClickHouse writer/DSN helpers for `llm_traces` ([ADR-0033](../engineering/adr/0033-clickhouse-schema.md)) |
 | `chdsn/` | ClickHouse DSN flattening helpers |
 | `circuitbreaker/` | Shared provider breaker (consecutive default + opt-in rolling window; [ADR-0076](../engineering/adr/0076-circuit-breaker-per-provider.md)); optional wrap for context Assemble deferred |
@@ -63,10 +62,10 @@ Every current package directory has a package-level README with ownership, contr
 | Package family | Directories |
 | --- | --- |
 | Python support | `apierror_py`, `authclient`, `ibex_async_db` |
-| API/domain contracts | `apierror`, `billing`, `modelpolicy`, `policysnapshot`, `objectstore`, `usagequery` |
+| API/domain contracts | `apierror`, `billing`, `modelpolicy`, `policysnapshot` |
 | Privacy and security | `privacyaudit`, `ssrf`, `crypto`, `permissions`, `authcache`, `revocation` |
 | Runtime infrastructure | `config`, `healthcheck`, `logger`, `metrics`, `telemetry`, `shutdown`, `reqid`, `redissub` |
-| Provider/context pipeline | `provider`, `embedder`, `tokenizer`, `contextclient`, `responsepipeline`, `circuitbreaker`, `directive`, `injection` |
+| Provider/context pipeline | `provider`, `tokenizer`, `contextclient`, `responsepipeline`, `circuitbreaker`, `directive`, `injection` |
 | Data and evidence | `clickhouse`, `chdsn`, `evidenceoutbox`, `idempotency`, `ratelimit`, `session` |
 
 The owning package README, tests, import graph, and consuming service are the authority for detailed behavior. Package presence is not hosted production evidence.

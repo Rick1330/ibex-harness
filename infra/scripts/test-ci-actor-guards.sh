@@ -134,5 +134,137 @@ else
   ok "the title exemption is on the step, so the job still reports"
 fi
 
+# P2-25: every service Dockerfile must be covered by the Dependabot docker blocks.
+docker_dirs="$(awk '
+  /^- package-ecosystem: docker$/ { in_docker = 1; in_dirs = 0; next }
+  /^- package-ecosystem:/ { in_docker = 0; in_dirs = 0; next }
+  in_docker && /^  directory: \/services\/[a-z0-9-]+$/ {
+    sub(/^  directory: /, ""); print; next
+  }
+  in_docker && /^  directories:$/ { in_dirs = 1; next }
+  in_docker && in_dirs && /^  [a-zA-Z][a-zA-Z0-9_-]*:/ { in_dirs = 0 }
+  in_docker && in_dirs && /^  - \/services\/[a-z0-9-]+$/ { sub(/^  - /, ""); print }
+' "$ROOT/.github/dependabot.yml")"
+missing_docker=0
+for dockerfile in "$ROOT"/services/*/Dockerfile; do
+  svc="$(basename "$(dirname "$dockerfile")")"
+  if ! grep -Fxq -- "/services/$svc" <<< "$docker_dirs"; then
+    no "Dependabot docker config does not cover /services/$svc"
+    missing_docker=1
+  fi
+done
+if [[ "$missing_docker" -eq 0 ]]; then
+  ok "Dependabot docker config covers every service Dockerfile"
+fi
+
+# P2-25: the API Python base must stay on the CI-tested 3.12 series; ignore
+# major/minor Python updates for the API docker entry only, keeping patch/digest.
+api_docker_ignore="$(awk '
+  /^- package-ecosystem: docker$/ { in_docker = 1; is_api = 0; in_ignore = 0; next }
+  /^- package-ecosystem:/ { in_docker = 0; is_api = 0; in_ignore = 0; next }
+  in_docker && /^  directory: \/services\/api$/ { is_api = 1; next }
+  in_docker && is_api && /^  ignore:$/ { in_ignore = 1; next }
+  in_docker && is_api && in_ignore && /^  [a-zA-Z]/ { in_ignore = 0 }
+  in_docker && is_api && in_ignore { print }
+' "$ROOT/.github/dependabot.yml")"
+expected_api_ignore=$'  - dependency-name: python\n    update-types:\n    - version-update:semver-major\n    - version-update:semver-minor'
+if [[ "$api_docker_ignore" == "$expected_api_ignore" ]]; then
+  ok "the API Docker updater ignores exactly Python semver-major/minor and keeps patch/digest refreshes"
+else
+  no "the API Docker updater does not ignore exactly Python semver-major/minor"
+fi
+
+docker_ignore_blocks="$(awk '
+  /^- package-ecosystem: docker$/ {
+    if (in_docker && has_ignore) { if (is_api) api++; else other++ }
+    in_docker = 1; is_api = 0; has_ignore = 0; next
+  }
+  /^- package-ecosystem:/ {
+    if (in_docker && has_ignore) { if (is_api) api++; else other++ }
+    in_docker = 0; is_api = 0; has_ignore = 0; next
+  }
+  in_docker && /^  directory: \/services\/api$/ { is_api = 1; next }
+  in_docker && /^  ignore:$/ { has_ignore = 1; next }
+  END {
+    if (in_docker && has_ignore) { if (is_api) api++; else other++ }
+    print api + 0, other + 0
+  }
+' "$ROOT/.github/dependabot.yml")"
+if [[ "$docker_ignore_blocks" == "1 0" ]]; then
+  ok "the Docker ignore applies only to /services/api, not globally"
+else
+  no "the Docker ignore is missing from /services/api or applied to other directories ($docker_ignore_blocks)"
+fi
+
+# P2-25: every service FROM must name an explicit non-latest tag before its digest, so
+# Dependabot resolves the intended tag instead of falling back to `latest` for a
+# digest-only reference. The digest remains the immutable content pin.
+from_tag_problems() {
+  awk '
+  /^[[:space:]]*[Ff][Rr][Oo][Mm][[:space:]]/ {
+    ref = ""
+    for (i = 2; i <= NF; i++) {
+      if ($i ~ /^--/) continue
+      ref = $i
+      break
+    }
+    if (ref == "") {
+      print FILENAME ":" FNR " <missing ref>"
+      next
+    }
+    prefix = ref
+    sub(/@sha256:.*$/, "", prefix)
+    digest = ref
+    sub(/^.*@sha256:/, "", digest)
+    if (ref !~ /^[^@]+@sha256:[0-9a-f]+$/) {
+      print FILENAME ":" FNR " " ref
+      next
+    }
+    if (length(digest) != 64) {
+      print FILENAME ":" FNR " " ref
+      next
+    }
+    if (prefix !~ /:[^:\/]+$/) {
+      print FILENAME ":" FNR " " ref
+      next
+    }
+    tag = prefix
+    sub(/^.*:/, "", tag)
+    if (tag == "" || tolower(tag) == "latest") {
+      print FILENAME ":" FNR " " ref
+    }
+  }
+  ' "$@"
+}
+
+bad_froms="$(from_tag_problems "$ROOT"/services/*/Dockerfile)"
+
+if [[ -n "$bad_froms" ]]; then
+  while IFS= read -r bad; do
+    no "service Dockerfile FROM needs a non-latest tag before its digest: ${bad#"$ROOT"/}"
+  done <<< "$bad_froms"
+else
+  ok "every service Dockerfile FROM has an explicit non-latest tag before its digest"
+fi
+
+# P2-25 regression: Dockerfile keywords are case-insensitive and FROM allows repeated flags.
+cat >"$WORK/from-lowercase-untagged.Dockerfile" <<'EOF'
+from python@sha256:0000000000000000000000000000000000000000000000000000000000000000
+EOF
+if [[ -n "$(from_tag_problems "$WORK/from-lowercase-untagged.Dockerfile")" ]]; then
+  ok "the FROM guard catches a lowercase untagged reference"
+else
+  no "the FROM guard misses a lowercase untagged reference"
+fi
+
+cat >"$WORK/from-multiflag-tagged.Dockerfile" <<'EOF'
+FROM --platform=linux/amd64 --network=none python:3.12-slim-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000000
+EOF
+if [[ -z "$(from_tag_problems "$WORK/from-multiflag-tagged.Dockerfile")" ]]; then
+  ok "the FROM guard accepts multiple flags before a tagged reference"
+else
+  no "the FROM guard rejects a valid multi-flag tagged reference"
+fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]

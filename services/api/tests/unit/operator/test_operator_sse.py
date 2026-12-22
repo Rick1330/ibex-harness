@@ -281,7 +281,7 @@ def test_sse_stream_backlog_and_last_event_id_http(app_client) -> None:
         assert "id: 2" in resp.text
 
 
-def _assert_drain_envelope(resp, inbound_request_id: str | None) -> None:
+def _assert_drain_envelope(resp, inbound_request_id: str | None, settings) -> None:
     assert resp.status_code == 503
     assert resp.headers.get("X-IBEX-Drain") == "1"
     request_id_headers = resp.headers.get_list("X-Request-ID")
@@ -292,9 +292,9 @@ def _assert_drain_envelope(resp, inbound_request_id: str | None) -> None:
     assert "detail" not in error
     assert error["code"] == "SERVICE_DEGRADED"
     assert error["code"] != "draining"
-    assert '"code": "draining"' not in resp.text
+    assert '"code":"draining"' not in resp.text
     assert error["message"] == "api is draining"
-    assert error["docs_url"] == "https://docs.ibexharness.com/errors/SERVICE_DEGRADED"
+    assert error["docs_url"] == f"{settings.docs_base_url.rstrip('/')}/errors/SERVICE_DEGRADED"
     request_id = error["request_id"]
     assert isinstance(request_id, str)
     assert request_id
@@ -320,7 +320,7 @@ def test_sse_http_drain_rejects_new_stream(app_client, send_inbound: bool) -> No
     expected = str(uuid4()) if send_inbound else None
     headers = {"X-Request-ID": expected} if expected is not None else {}
     resp = client.get("/v1/operator/events/stream", headers=headers)
-    _assert_drain_envelope(resp, expected)
+    _assert_drain_envelope(resp, expected, app.state.settings)
 
 
 def test_sse_stream_feature_disabled() -> None:

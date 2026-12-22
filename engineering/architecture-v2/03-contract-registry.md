@@ -71,9 +71,11 @@ Every route mounted by `services/api` has exactly one row in [`contracts/rest-ro
 | `management.organizations.get.v1` | `GET /v1/organizations/{org_id}` | stable |
 | `management.budget-periods.read.v1` | `GET /v1/organizations/{org_id}/budget-periods` | stable |
 | `management.capture-policies.read.v1` | `GET /v1/organizations/{org_id}/capture-policies` | stable |
+| `management.capture-policies-paginated.read.v1` | `GET /v1/organizations/{org_id}/capture-policies/paginated` | stable |
 | `management.capture-policies.resolved.v1` | `GET /v1/organizations/{org_id}/capture-policies/resolved` | stable |
 | `management.deletion-jobs.get.v1` | `GET /v1/organizations/{org_id}/deletion-jobs/{job_id}` | stable |
 | `management.legal-holds.read.v1` | `GET /v1/organizations/{org_id}/legal-holds` | stable |
+| `management.legal-holds-paginated.read.v1` | `GET /v1/organizations/{org_id}/legal-holds/paginated` | stable |
 | `management.model-policies.read.v1` | `GET /v1/organizations/{org_id}/model-policies` | stable |
 | `management.model-policies.get.v1` | `GET /v1/organizations/{org_id}/model-policies/{policy_id}` | stable |
 | `management.providers.read.v1` | `GET /v1/organizations/{org_id}/providers` | stable |

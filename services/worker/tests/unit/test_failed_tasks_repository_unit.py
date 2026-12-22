@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.repositories.failed_tasks import FailedTaskRecord, _truncate_traceback, insert_failed_task
+from app.task_names import TASK_MAINTENANCE_RETENTION_SWEEP
 
 
 def test_truncate_traceback_short_circuit() -> None:
@@ -43,7 +44,7 @@ async def test_insert_failed_task_executes_insert() -> None:
         inserted = await insert_failed_task(
             MagicMock(),
             FailedTaskRecord(
-                task_name="ibex.worker.maintenance.always_fail",
+                task_name=TASK_MAINTENANCE_RETENTION_SWEEP,
                 task_id="task-1",
                 args=[],
                 kwargs={},

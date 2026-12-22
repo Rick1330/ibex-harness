@@ -76,7 +76,7 @@
   "tokenizer_families": {
     "cl100k_base": {
       "estimate_kind": "chars_div_4",
-      "safety_buffer_fraction": 0.02
+      "safety_buffer_fraction": 0.05
     },
     "claude": {
       "estimate_kind": "runes_div_3_5",
