@@ -509,12 +509,12 @@ func (s *sqlScanner) skipIgnored() bool {
 }
 
 func (s *sqlScanner) skipBlockComment() {
-	close := strings.Index(s.text[s.index+2:], "*/")
-	if close < 0 {
+	closeOffset := strings.Index(s.text[s.index+2:], "*/")
+	if closeOffset < 0 {
 		s.index = len(s.text)
 		return
 	}
-	s.index += 2 + close + 2
+	s.index += 2 + closeOffset + 2
 }
 
 func (s *sqlScanner) skipLineComment() {
@@ -597,13 +597,13 @@ func (s *sqlScanner) scanDollar() (sqlToken, bool) {
 		return s.scanPunct()
 	}
 	delimiter := s.text[s.index : delimiterEnd+1]
-	close := strings.Index(s.text[delimiterEnd+1:], delimiter)
-	if close < 0 {
+	closeOffset := strings.Index(s.text[delimiterEnd+1:], delimiter)
+	if closeOffset < 0 {
 		s.index = len(s.text)
 		return sqlToken{}, false
 	}
 	start := s.index
-	s.index = delimiterEnd + 1 + close + len(delimiter)
+	s.index = delimiterEnd + 1 + closeOffset + len(delimiter)
 	return sqlToken{kind: sqlDollarString, text: s.text[start:s.index]}, true
 }
 
