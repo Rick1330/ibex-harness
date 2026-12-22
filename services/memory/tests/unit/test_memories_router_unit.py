@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -40,7 +41,7 @@ from app.exceptions import (
     StaleMemoryRevisionError,
     ValidationError,
 )
-from app.main import create_app
+from app.main import _drop_auto_422, create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.routers import memory_forget_support
 from app.write.models import WriteOutcome, WriteOutcomeKind
@@ -685,27 +686,113 @@ def test_forget_contract_documents_and_returns_validation_400(
     assert any(item["field"] == field for item in error["field_errors"])
 
 
-def test_openapi_validation_responses_match_runtime_400_contract(client) -> None:
-    http, _mock_orch = client
-    paths = http.app.openapi()["paths"]
-    validated_paths = (
+_VALIDATED_OPENAPI_PATHS = frozenset(
+    {
         "/v1/memories",
         "/v1/memories/search",
         "/v1/memories/hot",
         "/v1/memories/{memory_id}/lineage",
         "/v1/memories/{memory_id}/feedback",
         "/v1/memories/{memory_id}/forget",
+    }
+)
+
+
+def _responses_for(operation: dict) -> dict:
+    responses = operation["responses"]
+    assert isinstance(responses, dict)
+    return responses
+
+
+def _path_operations(path: str, path_item: dict) -> list[tuple[str, str, dict]]:
+    return [
+        (path, method, operation)
+        for method, operation in path_item.items()
+        if isinstance(operation, dict)
+    ]
+
+
+def _openapi_operations(client) -> list[tuple[str, str, dict]]:
+    http, _mock_orch = client
+    paths = http.app.openapi()["paths"]
+    operations: list[tuple[str, str, dict]] = []
+    for path, path_item in paths.items():
+        operations.extend(_path_operations(path, path_item))
+    return operations
+
+
+def _validated_openapi_operations(client) -> list[tuple[str, dict]]:
+    validated: list[tuple[str, dict]] = []
+    for path, _method, operation in _openapi_operations(client):
+        if path in _VALIDATED_OPENAPI_PATHS:
+            validated.append((path, operation))
+    return validated
+
+
+def _single_operation_schema(responses: dict) -> dict:
+    return {"paths": {"/x": {"post": {"responses": responses}}}}
+
+
+def _operation_responses(schema: dict) -> dict:
+    return schema["paths"]["/x"]["post"]["responses"]
+
+
+def test_openapi_validation_responses_match_runtime_400_contract(client) -> None:
+    operations = _validated_openapi_operations(client)
+    assert {path for path, _operation in operations} == _VALIDATED_OPENAPI_PATHS
+    for path, operation in operations:
+        responses = _responses_for(operation)
+        assert "422" not in responses, path
+        assert "400" in responses, path
+
+
+def test_openapi_never_advertises_auto_422(client) -> None:
+    for path, method, operation in _openapi_operations(client):
+        assert "422" not in _responses_for(operation), f"{method.upper()} {path}"
+
+
+def test_drop_auto_422_replaces_422_with_validation_400() -> None:
+    schema = _single_operation_schema(
+        {"422": {"description": "Validation Error"}}
     )
-    for path in validated_paths:
-        for operation in paths[path].values():
-            assert isinstance(operation, dict)
-            responses = operation["responses"]
-            assert "422" not in responses, path
-            assert "400" in responses, path
-    for item in paths.values():
-        for operation in item.values():
-            if isinstance(operation, dict):
-                assert "422" not in operation["responses"]
+
+    _drop_auto_422(schema)
+
+    assert _operation_responses(schema) == {
+        "400": {"description": "Request validation failed"}
+    }
+
+
+def test_drop_auto_422_preserves_existing_400_response() -> None:
+    existing = {"description": "custom"}
+    schema = _single_operation_schema(
+        {"400": existing, "422": {"description": "Validation Error"}}
+    )
+
+    _drop_auto_422(schema)
+
+    assert _operation_responses(schema) == {"400": existing}
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {},
+        {"paths": []},
+        {"paths": {"/x": []}},
+        {"paths": {"/x": {"post": []}}},
+        {"paths": {"/x": {"post": {"responses": []}}}},
+        {"paths": {"/x": {"post": {}}}},
+        {"paths": {"/x": {"parameters": [], "post": {"responses": {}}}}},
+        {"paths": {"/x": {"post": {"responses": {"200": {"description": "ok"}}}}}},
+    ],
+)
+def test_drop_auto_422_ignores_malformed_or_empty_nodes(schema) -> None:
+    original = deepcopy(schema)
+
+    _drop_auto_422(schema)
+
+    assert schema == original
 
 
 @pytest.mark.parametrize(

@@ -77,22 +77,50 @@ class _MemoryFastAPI(FastAPI):
         return schema
 
 
+_VALIDATION_RESPONSE_DESCRIPTION = "Request validation failed"
+
+
+def _mapping(value: object) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return value
+    return None
+
+
 def _drop_auto_422(schema: dict[str, Any]) -> None:
     """Replace FastAPI's automatic 422 response with the 400 validation status."""
-    paths = schema.get("paths")
-    if not isinstance(paths, dict):
+    paths = _mapping(schema.get("paths"))
+    if paths is None:
         return
     for path_item in paths.values():
-        if not isinstance(path_item, dict):
-            continue
-        for operation in path_item.values():
-            if not isinstance(operation, dict):
-                continue
-            responses = operation.get("responses")
-            if not isinstance(responses, dict):
-                continue
-            if responses.pop("422", None) is not None:
-                responses.setdefault("400", {"description": "Request validation failed"})
+        _drop_path_auto_422(path_item)
+
+
+def _drop_path_auto_422(path_item: object) -> None:
+    operations = _mapping(path_item)
+    if operations is None:
+        return
+    for operation in operations.values():
+        _replace_auto_422(operation)
+
+
+def _replace_auto_422(operation: object) -> None:
+    responses = _operation_responses(operation)
+    if responses is not None:
+        _replace_responses_auto_422(responses)
+
+
+def _operation_responses(operation: object) -> dict[str, Any] | None:
+    operation_mapping = _mapping(operation)
+    if operation_mapping is None:
+        return None
+    return _mapping(operation_mapping.get("responses"))
+
+
+def _replace_responses_auto_422(responses: dict[str, Any]) -> None:
+    if responses.pop("422", None) is not None:
+        responses.setdefault(
+            "400", {"description": _VALIDATION_RESPONSE_DESCRIPTION}
+        )
 
 
 @dataclass(frozen=True, slots=True)
