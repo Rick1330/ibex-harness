@@ -2804,6 +2804,7 @@ fi
 # encloses the call), unordered (no uvicorn app.main:app start follows the
 # call), or unguarded (executable, unconditional, and before memory starts).
 memory_sync_script_state() {
+  local script="$1"
   awk '
     function strip_comment(line,   i, n, c, quote, out) {
       n = length(line); quote = ""; out = ""
@@ -2964,7 +2965,7 @@ memory_sync_script_state() {
       if (memory_line == 0) { print "unordered"; exit }
       print "unguarded"
     }
-  ' "$1"
+  ' "$script"
 }
 security_p35="$ROOT/infra/scripts/security-integration-p35.sh"
 memory_sync_state="$(memory_sync_script_state "$security_p35")"
