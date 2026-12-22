@@ -32,8 +32,19 @@ updates:
   - go
   - ci-tools
 - package-ecosystem: docker
+  directory: /services/api
+  schedule:
+    interval: daily
+  labels:
+  - dependencies
+  - docker
+  ignore:
+  - dependency-name: python
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+- package-ecosystem: docker
   directories:
-  - /services/api
   - /services/auth
   - /services/console
   - /services/context
