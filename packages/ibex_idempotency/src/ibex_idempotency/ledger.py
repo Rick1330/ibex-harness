@@ -78,6 +78,20 @@ _INSPECT_ORG_SQL = text(
     WHERE organization_id = :org_id
     """
 )
+# Whether the org is under an active legal hold (ibex_core.legal_holds, 000037:
+# a hold is active while cleared_at IS NULL). ibex_app holds SELECT from 000037
+# and the table's RLS policy scopes the read, but the org predicate stays
+# explicit. Read-only, like the counts.
+_INSPECT_ORG_HELD_SQL = text(
+    """
+    SELECT EXISTS (
+        SELECT 1
+        FROM ibex_core.legal_holds
+        WHERE org_id = :org_id
+          AND cleared_at IS NULL
+    ) AS held
+    """
+)
 
 
 class LedgerError(RuntimeError):
@@ -117,13 +131,15 @@ class LedgerInspection:
 
     ``unsupported`` covers every state the runtime adapters reject
     (``reconciling``, ``failed_terminal``): the schema admits them, but nothing
-    writes or resolves them yet.
+    writes or resolves them yet. ``held`` reports an active legal hold for the
+    org, which the retention sweep honours.
     """
 
     claimed: int
     claimed_expired: int
     finalized: int
     unsupported: int
+    held: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +204,11 @@ class PostgresIdempotencyLedger:
                     .mappings()
                     .one()
                 )
+                held_row = (
+                    (await session.execute(_INSPECT_ORG_HELD_SQL, {"org_id": org_id}))
+                    .mappings()
+                    .one()
+                )
         except (SQLAlchemyError, OSError) as exc:
             raise _unavailable_error(exc) from exc
         return LedgerInspection(
@@ -195,6 +216,7 @@ class PostgresIdempotencyLedger:
             claimed_expired=int(row["claimed_expired"]),
             finalized=int(row["finalized"]),
             unsupported=int(row["unsupported"]),
+            held=bool(held_row["held"]),
         )
 
     async def claim(
