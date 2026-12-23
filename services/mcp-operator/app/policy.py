@@ -117,7 +117,7 @@ class PolicySnapshotPolicyEvaluator:
         self._token_provider = token_provider
         self._max_cache_entries = max_cache_entries
         self._cache: OrderedDict[_SnapshotCacheKey, PolicySnapshotEnvelope] = OrderedDict()
-        self._approved_descriptors: dict[str, str] = {}
+        self._observed_descriptors: dict[str, str] = {}
 
     async def evaluate(self, principal: GatewayPrincipal, spec: ToolSpec) -> PolicyResult:
         if spec.role != "read_only":
@@ -146,20 +146,18 @@ class PolicySnapshotPolicyEvaluator:
         resolved = await self._resolve_claims(evaluation)
         if resolved.claims is None:
             return _deny(resolved.deny_reason)
-        return self._authorize(principal, spec, current_hash, resolved.claims)
+        return self._authorize(principal, spec, resolved.claims)
 
     def _authorize(
         self,
         principal: GatewayPrincipal,
         spec: ToolSpec,
-        current_hash: str,
         claims: PolicySnapshotClaims,
     ) -> PolicyResult:
         if claims.permissions & ~principal.permissions:
             return _deny("policy snapshot widens caller permissions", claims)
         if not scope_granted(claims.permissions, spec.scope):
             return _deny(f"missing required scope {spec.scope.value}", claims)
-        self._approved_descriptors[spec.name] = current_hash
         return PolicyResult(
             decision=PolicyDecision.ALLOW,
             reason="policy snapshot scope satisfied",
@@ -255,11 +253,13 @@ class PolicySnapshotPolicyEvaluator:
             self._cache.popitem(last=False)
 
     def _note_descriptor(self, tool_name: str, current_hash: str) -> None:
-        previous = self._approved_descriptors.get(tool_name)
-        if previous is None or previous == current_hash:
+        previous = self._observed_descriptors.get(tool_name)
+        if previous == current_hash:
             return
-        self._purge_tool(tool_name)
-        logger.info("mcp_operator_descriptor_change_reverification tool=%s", tool_name)
+        if previous is not None:
+            self._purge_tool(tool_name)
+            logger.info("mcp_operator_descriptor_change_reverification tool=%s", tool_name)
+        self._observed_descriptors[tool_name] = current_hash
 
     def _purge_tool(self, tool_name: str) -> None:
         stale = [key for key in self._cache if key.tool_name == tool_name]

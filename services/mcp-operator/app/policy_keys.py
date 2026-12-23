@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from authclient.codec import MAX_KEY_ID_BYTES
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509 import load_pem_x509_certificate
@@ -45,12 +46,14 @@ def _store_key(
     target[key_id] = key
 
 
-def _checked_key_id(raw_id: str) -> str:
+def _checked_key_id(raw_id: object) -> str:
     if not isinstance(raw_id, str):
         raise TypeError("policy snapshot key id must be text")
     key_id = raw_id.strip()
     if not key_id:
         raise ValueError("policy snapshot key id must not be empty")
+    if len(key_id.encode("utf-8")) > MAX_KEY_ID_BYTES:
+        raise ValueError("policy snapshot key id exceeds decoder limit")
     return key_id
 
 
@@ -121,9 +124,7 @@ def _store_parsed_key(
 ) -> None:
     if not isinstance(raw_id, str) or not isinstance(pem_data, str):
         raise TypeError("policy snapshot key set entries must be strings")
-    key_id = raw_id.strip()
-    if not key_id:
-        raise ValueError("policy snapshot key id must not be empty")
+    key_id = _checked_key_id(raw_id)
     if key_id in keys:
         raise ValueError(f"duplicate policy snapshot key id {key_id!r}")
     keys[key_id] = _parse_key_entry(key_id, pem_data)

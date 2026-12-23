@@ -92,3 +92,39 @@ def test_lifespan_prepares_the_policy_snapshot_channel(monkeypatch: pytest.Monke
         assert client.get("/health").status_code == 200
         assert calls["prepare"] == 1
     assert calls["closed"] == 1
+
+
+def test_lifespan_closes_resources_when_snapshot_prepare_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"closed": 0}
+
+    class _FailingFetcher:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+
+        def prepare(self) -> None:
+            raise ValueError("bad policy CA")
+
+        async def issue(self, bearer: str, agent_id: str) -> Any:
+            del bearer, agent_id
+            raise AssertionError("no tool call expected")
+
+        async def aclose(self) -> None:
+            calls["closed"] += 1
+
+    monkeypatch.setattr(main, "GRPCPolicySnapshotFetcher", _FailingFetcher)
+    sink = CapturingAuditSink()
+    application = create_app(
+        settings=make_settings(policy_public_keys=public_keys_json()),
+        deps=CreateAppDeps(
+            validator=static_validator(),
+            rate_limiter=StaticRateLimiter(),
+            audit_sink=sink,
+            executor=stub_executor(),
+        ),
+    )
+    with pytest.raises(ValueError, match="bad policy CA"), TestClient(application):
+        pass
+    assert calls["closed"] == 1
+    assert sink.closed is True

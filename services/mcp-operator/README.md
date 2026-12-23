@@ -54,9 +54,10 @@ avoid existence leaks.
 When `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS` is configured, each call is
 authorized by an AuthService-issued `policy-snapshot.v1` envelope:
 
-1. The operator forwards the caller's request-scoped bearer to
-   `AuthService.IssuePolicySnapshot` as gRPC metadata; the token is used only for
-   that RPC, is never logged or audited, and is never passed to a tool.
+1. The caller's request-scoped bearer is presented to AuthService for the
+   existing `ValidateToken` check and forwarded to
+   `AuthService.IssuePolicySnapshot` as gRPC metadata; it is never logged,
+   audited, or passed to a tool.
 2. The Python verifier requires `RS256` / PKCS#1 v1.5 over canonical JCS claims,
    verifies the claim digest, rejects unknown or explicitly revoked key ids
    (`IBEX_MCP_OPERATOR_POLICY_REVOKED_KEY_IDS`), enforces the epoch floor
@@ -91,8 +92,9 @@ rich, non-content columns in ClickHouse migration
 `policy_snapshot_id`, `policy_snapshot_digest`, and `policy_epoch` (all with
 defaults so `services/mcp-memory` inserts keep working). Without a ClickHouse URL
 the same fields are emitted only to structured logs. No arguments, prompts,
-tokens, or result content are written; a full queue drops events, and a sink
-write is not transactional evidence and does not replace the evidence relay.
+tokens, or result content are written; persistence is best-effort: a full queue
+drops events, failed inserts are not retried, and a sink write is not
+transactional evidence and does not replace the evidence relay.
 
 ## Remaining limits
 

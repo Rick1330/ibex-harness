@@ -21,6 +21,7 @@ import grpc
 from authclient.channel import open_auth_channel
 from authclient.codec import (
     _WIRE_LEN,
+    MAX_KEY_ID_BYTES,
     AuthCodecError,
     _decode_utf8,
     _decode_varint,
@@ -37,7 +38,6 @@ MAX_POLICY_SNAPSHOT_SIGNATURE_BYTES = 1024
 MAX_POLICY_SNAPSHOT_ENVELOPE_BYTES = 20 * 1024
 MAX_POLICY_SNAPSHOT_AGENT_ID_BYTES = 128
 _MAX_ALGORITHM_BYTES = 32
-_MAX_KEY_ID_BYTES = 128
 
 _ISSUE_POLICY_SNAPSHOT_METHOD = "/ibex.auth.v1.AuthService/IssuePolicySnapshot"
 _DENIED_GRPC_CODES = frozenset(
@@ -146,7 +146,7 @@ def _decode_envelope_field(buf: bytes, idx: int, state: _EnvelopeDecodeState) ->
         raw, idx = _read_bytes(buf, idx, max_len=_MAX_ALGORITHM_BYTES)
         state.algorithm = _decode_utf8(raw)
     elif field == 2:
-        raw, idx = _read_bytes(buf, idx, max_len=_MAX_KEY_ID_BYTES)
+        raw, idx = _read_bytes(buf, idx, max_len=MAX_KEY_ID_BYTES)
         state.key_id = _decode_utf8(raw)
     elif field == 3:
         raw, idx = _read_bytes(buf, idx, max_len=MAX_POLICY_SNAPSHOT_PAYLOAD_BYTES)

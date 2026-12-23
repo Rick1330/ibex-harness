@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -306,6 +307,11 @@ async def test_changed_descriptor_is_denied_when_new_scope_is_not_granted() -> N
     assert denied.decision is PolicyDecision.DENY
     assert denied.reason == "missing required scope runs.read"
     assert len(fetcher.calls) == 2
+    # A repeated denied descriptor uses the cached verified snapshot (scope is
+    # still re-checked) instead of re-issuing on every call.
+    repeated = await evaluator.evaluate(principal, changed_scope)
+    assert repeated.decision is PolicyDecision.DENY
+    assert len(fetcher.calls) == 2
 
 
 async def test_missing_request_token_on_cache_hit_still_fails_closed() -> None:
@@ -387,7 +393,16 @@ async def test_cache_is_isolated_across_tenants_on_one_evaluator() -> None:
     assert len(fetcher.calls) == 3
 
 
-async def test_policy_denial_logs_do_not_include_the_bearer_token(caplog) -> None:
+class _CaptureHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+async def test_policy_denial_logs_do_not_include_the_bearer_token() -> None:
     principal = _principal()
     fetcher = StaticSnapshotFetcher(
         {TOKEN_A: principal},
@@ -395,10 +410,20 @@ async def test_policy_denial_logs_do_not_include_the_bearer_token(caplog) -> Non
             p, agent, issued_at=int((datetime.now(UTC) - timedelta(minutes=5)).timestamp())
         ),
     )
-    with caplog.at_level("WARNING", logger="app.policy"):
+    logger = logging.getLogger("app.policy")
+    handler = _CaptureHandler()
+    previous_propagate = logger.propagate
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
         denied = await _evaluator(fetcher).evaluate(principal, _spec())
+    finally:
+        logger.removeHandler(handler)
+        logger.propagate = previous_propagate
     assert denied.decision is PolicyDecision.DENY
-    assert TOKEN_A not in caplog.text
+    messages = "\n".join(record.getMessage() for record in handler.records)
+    assert "mcp_operator_policy_snapshot_denied" in messages
+    assert TOKEN_A not in messages
 
 
 async def test_policy_snapshot_cache_records_hit_and_miss_metrics() -> None:

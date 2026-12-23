@@ -179,6 +179,12 @@ def test_parse_policy_key_set_json_rejects_invalid_inputs() -> None:
     ec_json = json.dumps({"v1": ec_pem})
     with pytest.raises(ValueError, match="is invalid"):
         parse_policy_key_set_json(ec_json)
+    valid_pem = json.loads(public_keys_json())[TEST_KEY_ID]
+    too_long = json.dumps({"k" * 129: valid_pem})
+    with pytest.raises(ValueError, match="exceeds decoder limit"):
+        parse_policy_key_set_json(too_long)
+    max_length = parse_policy_key_set_json(json.dumps({"k" * 128: valid_pem}))
+    assert max_length.key_ids == ("k" * 128,)
 
 
 def test_verify_accepts_a_valid_envelope() -> None:

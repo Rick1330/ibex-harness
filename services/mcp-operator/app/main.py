@@ -212,13 +212,13 @@ def _build_lifespan(
             )
         )
         runtime.state.validator = validator
-        if isinstance(runtime.snapshot_fetcher, GRPCPolicySnapshotFetcher):
-            runtime.snapshot_fetcher.prepare()
         runtime.state.mcp_app = runtime.mcp
         runtime.state.session_factory = (
             create_session_factory(runtime.engine) if runtime.engine is not None else None
         )
         try:
+            if isinstance(runtime.snapshot_fetcher, GRPCPolicySnapshotFetcher):
+                runtime.snapshot_fetcher.prepare()
             await _mark_readiness(runtime.state, validator, runtime.cfg)
             async with runtime.mcp.session_manager.run():
                 yield
