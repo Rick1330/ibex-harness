@@ -95,4 +95,6 @@ plus the shared race, lint, coverage, govulncheck, and license jobs.
 - A row whose run binding or allowlist entry disappears after claim can remain `in_flight` until operator intervention. The binding ignores agent soft-deletion so evidence for a deleted agent can still drain rather than strand.
 - The fence read, outbox write, projection, and post-write compensation are not a single atomic transaction. Compensation is best effort: a concurrent tombstone after the final recheck, a crash or ClickHouse outage between insert and compensation, and ClickHouse's asynchronous mutation can still leave a stale projection.
 - Chat acknowledgement is not response-bound, so durable-before-ack is not yet proven end to end.
+- Rollout ordering: `000083` must be applied **after** `000082_service_credentials`; applying it first records a higher schema version and strands `000082` for future `migrate up` runs.
+- Stop or disable the relay while `000083` applies. The migration revokes the pre-`000083` relay-callable helpers, so an old binary fails with `42883` until it is upgraded; a database rollback restores those helpers for the old binary, and binaries must not be mixed across that rollback.
 - GAP-005 and GAP-011 remain open; see the [gap register](../../engineering/architecture-v2/18-gap-register.md).

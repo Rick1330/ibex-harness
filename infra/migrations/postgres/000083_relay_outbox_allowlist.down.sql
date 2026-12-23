@@ -1,6 +1,7 @@
 -- 000083 down: remove the filtered relay API and restore the unfiltered
 -- outbox functions to the relay. The legacy claim function stays non-relay
--- callable, matching its 000040 state.
+-- callable, matching its 000040 state. Rollback restores authority for the
+-- pre-000083 relay binary; do not run the two binaries mixed.
 
 SET LOCAL lock_timeout = '5s';
 

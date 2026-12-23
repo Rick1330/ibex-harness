@@ -1,5 +1,11 @@
 -- GAP-011 relay tenant/agent allowlist.
 --
+-- Rollout: apply only after 000082_service_credentials is present. Stop or
+-- disable the relay while this migration applies; it revokes the pre-000083
+-- relay-callable helpers, so an old relay binary fails with 42883 until it is
+-- upgraded. A database rollback restores those helpers for the old binary;
+-- do not mix binaries across that rollback.
+--
 -- The evidence relay is cross-tenant by design, so every outbox row it claims,
 -- recovers, or marks must be bounded by an explicit tenant allowlist AND must
 -- still bind to an evidence run whose agent belongs to that same tenant. The
