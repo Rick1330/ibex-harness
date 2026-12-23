@@ -234,16 +234,20 @@ async def test_issuance_denied_denies_and_outage_is_policy_unavailable() -> None
     down_fetcher = StaticSnapshotFetcher(
         {TOKEN_A: principal}, error=PolicySnapshotUnavailableError()
     )
+    down_evaluator = _evaluator(down_fetcher)
+    session_spec = _spec()
     with pytest.raises(PolicyUnavailableError):
-        await _evaluator(down_fetcher).evaluate(principal, _spec())
+        await down_evaluator.evaluate(principal, session_spec)
 
 
 async def test_missing_request_token_fails_closed_as_policy_unavailable() -> None:
     principal = _principal()
     set_access_token(None)
     fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    session_spec = _spec()
     with pytest.raises(PolicyUnavailableError):
-        await _evaluator(fetcher).evaluate(principal, _spec())
+        await evaluator.evaluate(principal, session_spec)
     assert fetcher.calls == []
     assert get_access_token() is None
 
@@ -308,10 +312,11 @@ async def test_missing_request_token_on_cache_hit_still_fails_closed() -> None:
     principal = _principal()
     fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
     evaluator = _evaluator(fetcher)
-    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    session_spec = _spec()
+    assert (await evaluator.evaluate(principal, session_spec)).decision is PolicyDecision.ALLOW
     set_access_token(None)
     with pytest.raises(PolicyUnavailableError):
-        await evaluator.evaluate(principal, _spec())
+        await evaluator.evaluate(principal, session_spec)
     assert len(fetcher.calls) == 1
 
 
@@ -394,6 +399,21 @@ async def test_policy_denial_logs_do_not_include_the_bearer_token(caplog) -> Non
         denied = await _evaluator(fetcher).evaluate(principal, _spec())
     assert denied.decision is PolicyDecision.DENY
     assert TOKEN_A not in caplog.text
+
+
+async def test_policy_snapshot_cache_records_hit_and_miss_metrics() -> None:
+    from prometheus_client import REGISTRY
+
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    name = "ibex_mcp_operator_policy_snapshot_cache_total"
+    miss_before = REGISTRY.get_sample_value(name, {"result": "miss"}) or 0.0
+    hit_before = REGISTRY.get_sample_value(name, {"result": "hit"}) or 0.0
+    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    assert (REGISTRY.get_sample_value(name, {"result": "miss"}) or 0.0) == miss_before + 1
+    assert (REGISTRY.get_sample_value(name, {"result": "hit"}) or 0.0) == hit_before + 1
 
 
 async def test_snapshot_cache_is_bounded() -> None:

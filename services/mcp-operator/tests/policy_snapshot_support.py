@@ -37,7 +37,9 @@ TEST_KEY_ID = "test-policy-v1"
 
 @lru_cache(maxsize=1)
 def test_signing_key() -> rsa.RSAPrivateKey:
-    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    # 3072-bit test-only key: above the 2048-bit production floor and the
+    # scanner recommendation floor for newly introduced RSA keys.
+    return rsa.generate_private_key(public_exponent=65537, key_size=3072)
 
 
 @lru_cache(maxsize=1)
@@ -65,7 +67,7 @@ def other_public_key_pem() -> str:
 
 @lru_cache(maxsize=1)
 def other_signing_key() -> rsa.RSAPrivateKey:
-    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return rsa.generate_private_key(public_exponent=65537, key_size=3072)
 
 
 def signed_claims(**overrides: Any) -> dict[str, Any]:

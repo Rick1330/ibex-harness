@@ -5,9 +5,20 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import main
-from tests.fixtures import AppOptions, make_app, make_settings
+from app.main import CreateAppDeps, create_app
+from tests.fixtures import (
+    AppOptions,
+    CapturingAuditSink,
+    StaticRateLimiter,
+    make_app,
+    make_settings,
+    static_validator,
+    stub_executor,
+)
+from tests.policy_snapshot_support import public_keys_json
 
 
 def _capture_wiring(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -48,3 +59,36 @@ def test_development_accepts_the_sdk_test_hosts(monkeypatch: pytest.MonkeyPatch)
     with client:
         assert client.get("/health").status_code == 200
     assert captured["wiring"].allow_test_hosts is True
+
+
+def test_lifespan_prepares_the_policy_snapshot_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"prepare": 0, "closed": 0}
+
+    class _SpyFetcher:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+
+        def prepare(self) -> None:
+            calls["prepare"] += 1
+
+        async def issue(self, bearer: str, agent_id: str) -> Any:
+            del bearer, agent_id
+            raise AssertionError("no tool call expected")
+
+        async def aclose(self) -> None:
+            calls["closed"] += 1
+
+    monkeypatch.setattr(main, "GRPCPolicySnapshotFetcher", _SpyFetcher)
+    application = create_app(
+        settings=make_settings(policy_public_keys=public_keys_json()),
+        deps=CreateAppDeps(
+            validator=static_validator(),
+            rate_limiter=StaticRateLimiter(),
+            audit_sink=CapturingAuditSink(),
+            executor=stub_executor(),
+        ),
+    )
+    with TestClient(application) as client:
+        assert client.get("/health").status_code == 200
+        assert calls["prepare"] == 1
+    assert calls["closed"] == 1

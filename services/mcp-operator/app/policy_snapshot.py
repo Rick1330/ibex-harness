@@ -386,7 +386,7 @@ def _parse_claim_json(payload: bytes) -> Any:
             object_pairs_hook=_no_duplicate_keys,
             parse_constant=_reject_json_constant,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise PolicySnapshotMalformedError() from exc
 
 

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable
 from dataclasses import dataclass
+from typing import Protocol, cast
 
 import grpc
 
@@ -178,12 +180,23 @@ class PolicySnapshotFetcher(ABC):
         raise NotImplementedError  # pragma: no cover
 
 
+class _UnaryStub(Protocol):
+    def __call__(
+        self,
+        request: str,
+        *,
+        timeout: float,
+        metadata: tuple[tuple[str, str], ...],
+    ) -> Awaitable[object]: ...
+
+
 class GRPCPolicySnapshotFetcher(PolicySnapshotFetcher):
     """IssuePolicySnapshot client: TLS when a CA file is set, else trust-gated dial.
 
-    The gRPC channel is opened lazily on the first call inside the serving event
-    loop, so importing ``app.main`` (which builds the app at module import) never
-    binds a channel to a different loop.
+    The gRPC channel opens on the serving event loop (the app lifespan calls
+    :meth:`prepare`; a direct first call is a fallback), so importing
+    ``app.main`` never binds a channel to a different loop and the serving loop
+    does not do the CA read/SSL setup inside a request.
     """
 
     def __init__(self, target: str, timeout_seconds: float, ca_file: str | None = None) -> None:
@@ -191,28 +204,35 @@ class GRPCPolicySnapshotFetcher(PolicySnapshotFetcher):
         self._timeout = timeout_seconds if timeout_seconds > 0 else 0.05
         self._ca_file = ca_file
         self._channel: grpc.aio.Channel | None = None
-        self._stub: object | None = None
+        self._stub: _UnaryStub | None = None
+
+    def prepare(self) -> None:
+        """Open the channel during startup on the serving loop."""
+        self._ensure_stub()
 
     async def issue(self, bearer: str, agent_id: str) -> PolicySnapshotEnvelopeWire:
         _require_bearer(bearer)
-        request = _encode_request(agent_id)
-        payload = await self._call(self._ensure_stub(), request, bearer)
+        _validate_agent_id(agent_id)
+        payload = await self._call(self._ensure_stub(), agent_id, bearer)
         return _decode_fetched_envelope(payload)
 
-    def _ensure_stub(self) -> object:
+    def _ensure_stub(self) -> _UnaryStub:
         if self._stub is None:
             self._channel = open_auth_channel(self._target, self._ca_file)
-            self._stub = self._channel.unary_unary(
-                _ISSUE_POLICY_SNAPSHOT_METHOD,
-                request_serializer=encode_issue_policy_snapshot_request,
-                response_deserializer=None,
+            self._stub = cast(
+                _UnaryStub,
+                self._channel.unary_unary(
+                    _ISSUE_POLICY_SNAPSHOT_METHOD,
+                    request_serializer=encode_issue_policy_snapshot_request,
+                    response_deserializer=None,
+                ),
             )
         return self._stub
 
-    async def _call(self, stub: object, request: bytes, bearer: str) -> object:
+    async def _call(self, stub: _UnaryStub, agent_id: str, bearer: str) -> object:
         metadata = (("authorization", f"Bearer {bearer}"),)
         try:
-            return await stub(request, timeout=self._timeout, metadata=metadata)  # type: ignore[operator]
+            return await stub(agent_id, timeout=self._timeout, metadata=metadata)
         except grpc.aio.AioRpcError as exc:
             raise _map_rpc_error(exc) from exc
         except OSError as exc:
@@ -234,11 +254,13 @@ def _require_bearer(bearer: str) -> None:
         raise PolicySnapshotDeniedError("missing bearer token")
 
 
-def _encode_request(agent_id: str) -> bytes:
+def _validate_agent_id(agent_id: str) -> None:
     try:
-        return encode_issue_policy_snapshot_request(agent_id)
-    except AuthCodecError as exc:
+        encoded = agent_id.encode("utf-8")
+    except (AttributeError, UnicodeEncodeError) as exc:
         raise PolicySnapshotDeniedError("invalid policy snapshot request") from exc
+    if len(encoded) > MAX_POLICY_SNAPSHOT_AGENT_ID_BYTES:
+        raise PolicySnapshotDeniedError("invalid policy snapshot request")
 
 
 def _decode_fetched_envelope(payload: object) -> PolicySnapshotEnvelopeWire:

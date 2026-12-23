@@ -128,8 +128,9 @@ def test_canonicalize_rejects_unsafe_values() -> None:
         canonicalize_json({1: "non-string-key"})
     with pytest.raises(PolicySnapshotMalformedError):
         canonicalize_json({"\ud800": "lone-surrogate"})
+    deeply_nested = json.loads("[" * 3000 + "]" * 3000)
     with pytest.raises(PolicySnapshotMalformedError):
-        canonicalize_json(json.loads("[" * 3000 + "]" * 3000))
+        canonicalize_json(deeply_nested)
 
 
 @pytest.mark.parametrize(
@@ -166,16 +167,18 @@ def test_parse_policy_key_set_json_rejects_invalid_inputs() -> None:
         parse_policy_key_set_json("[]")
     with pytest.raises(TypeError, match="entries must be strings"):
         parse_policy_key_set_json('{"v1": 5}')
+    duplicate_keys = json.dumps(
+        {"v1": other_public_key_pem(), " v1 ": other_public_key_pem()}
+    )
     with pytest.raises(ValueError, match="duplicate policy snapshot key id"):
-        parse_policy_key_set_json(
-            json.dumps({"v1": other_public_key_pem(), " v1 ": other_public_key_pem()})
-        )
-    ec_key = ec.generate_private_key(ec.SECP256R1())
+        parse_policy_key_set_json(duplicate_keys)
+    ec_key = ec.generate_private_key(ec.SECP384R1())
     ec_pem = ec_key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode("ascii")
+    ec_json = json.dumps({"v1": ec_pem})
     with pytest.raises(ValueError, match="is invalid"):
-        parse_policy_key_set_json(json.dumps({"v1": ec_pem}))
+        parse_policy_key_set_json(ec_json)
 
 
 def test_verify_accepts_a_valid_envelope() -> None:
@@ -207,19 +210,19 @@ def test_verify_rejects_revoked_and_unknown_keys() -> None:
 def test_verify_rejects_wrong_signer_and_tampered_signature() -> None:
     claims = _claims()
     wrong_signer = sign_claims(claims, private_key=other_signing_key())
+    wrong_signer_envelope = PolicySnapshotEnvelope(
+        algorithm=wrong_signer.algorithm,
+        key_id=wrong_signer.key_id,
+        payload=wrong_signer.payload,
+        signature=wrong_signer.signature,
+    )
     with pytest.raises(PolicySnapshotSignatureError):
-        _verify(
-            PolicySnapshotEnvelope(
-                algorithm=wrong_signer.algorithm,
-                key_id=wrong_signer.key_id,
-                payload=wrong_signer.payload,
-                signature=wrong_signer.signature,
-            )
-        )
+        _verify(wrong_signer_envelope)
     envelope = _envelope()
     bad_signature = bytes([envelope.signature[0] ^ 0xFF]) + envelope.signature[1:]
+    tampered = mutate_envelope(envelope, signature=bad_signature)
     with pytest.raises(PolicySnapshotSignatureError):
-        _verify(mutate_envelope(envelope, signature=bad_signature))
+        _verify(tampered)
 
 
 def test_verify_rejects_hostile_payload_shapes_as_malformed() -> None:
@@ -265,12 +268,15 @@ def test_verify_rejects_malformed_payloads(payload: bytes) -> None:
 
 def test_verify_rejects_bad_envelope_shape() -> None:
     envelope = _envelope()
+    bad_algorithm = mutate_envelope(envelope, algorithm="HS256")
     with pytest.raises(PolicySnapshotMalformedError):
-        _verify(mutate_envelope(envelope, algorithm="HS256"))
+        _verify(bad_algorithm)
+    empty_signature = mutate_envelope(envelope, signature=b"")
     with pytest.raises(PolicySnapshotMalformedError):
-        _verify(mutate_envelope(envelope, signature=b""))
+        _verify(empty_signature)
+    oversized_signature = mutate_envelope(envelope, signature=b"x" * 1025)
     with pytest.raises(PolicySnapshotMalformedError):
-        _verify(mutate_envelope(envelope, signature=b"x" * 1025))
+        _verify(oversized_signature)
 
 
 def test_verify_rejects_digest_mismatch() -> None:
@@ -302,27 +308,29 @@ def test_verify_rejects_digest_mismatch() -> None:
     ],
 )
 def test_verify_rejects_invalid_claim_structure(override: dict) -> None:
+    invalid = _envelope(**override)
     with pytest.raises(PolicySnapshotMalformedError):
-        _verify(_envelope(**override))
+        _verify(invalid)
 
 
 def test_verify_rejects_missing_extra_or_noninteger_claims() -> None:
     claims = _claims()
     claims.pop("subject_id")
     wire = sign_claims(claims)
+    missing_subject = PolicySnapshotEnvelope(
+        algorithm=wire.algorithm,
+        key_id=wire.key_id,
+        payload=wire.payload,
+        signature=wire.signature,
+    )
     with pytest.raises(PolicySnapshotMalformedError):
-        _verify(
-            PolicySnapshotEnvelope(
-                algorithm=wire.algorithm,
-                key_id=wire.key_id,
-                payload=wire.payload,
-                signature=wire.signature,
-            )
-        )
+        _verify(missing_subject)
+    extra_claim = _envelope(unexpected="field")
     with pytest.raises(PolicySnapshotMalformedError):
-        _verify(_envelope(unexpected="field"))
+        _verify(extra_claim)
+    float_epoch = _envelope(epoch=1.5)
     with pytest.raises(PolicySnapshotMalformedError):
-        _verify(_envelope(epoch=1.5))
+        _verify(float_epoch)
 
 
 def test_verify_enforces_org_agent_and_subject_bindings() -> None:
@@ -441,10 +449,12 @@ def test_issue_policy_snapshot_response_codec() -> None:
     )
     with pytest.raises(AuthCodecError, match="missing envelope"):
         decode_issue_policy_snapshot_response(b"")
+    oversized_response = b"x" * (MAX_POLICY_SNAPSHOT_ENVELOPE_BYTES + 1)
     with pytest.raises(AuthCodecError, match="too large"):
-        decode_issue_policy_snapshot_response(b"x" * (MAX_POLICY_SNAPSHOT_ENVELOPE_BYTES + 1))
+        decode_issue_policy_snapshot_response(oversized_response)
+    oversized_envelope_payload = _wire_field(1, _wire_field(3, b"x" * 20000))
     with pytest.raises(AuthCodecError):
-        decode_issue_policy_snapshot_response(_wire_field(1, _wire_field(3, b"x" * 20000)))
+        decode_issue_policy_snapshot_response(oversized_envelope_payload)
 
 
 def test_issue_policy_snapshot_response_roundtrip_signature() -> None:
@@ -472,7 +482,12 @@ class _FakeChannel:
         del response_deserializer
         self.method = method
         self.request_serializer = request_serializer
-        return self.stub
+
+        async def call(request: object, *, timeout: float, metadata: object) -> object:
+            encoded = self.request_serializer(request)
+            return await self.stub(encoded, timeout=timeout, metadata=metadata)
+
+        return call
 
     async def close(self) -> None:
         self.closed = True
@@ -574,3 +589,42 @@ def test_grpc_policy_snapshot_fetcher_opens_channel_only_inside_running_loop(
     assert envelope.key_id == "v1"
     assert recorded["loop"] is not None
     assert channel.closed is True
+
+
+def test_grpc_policy_snapshot_fetcher_prepare_opens_channel_once_in_loop(monkeypatch) -> None:
+    opened: list[object] = []
+
+    async def stub(_request: bytes, *, timeout: float, metadata) -> bytes:
+        del timeout, metadata
+        return _response_bytes()
+
+    channel = _FakeChannel(stub)
+
+    def fake_open(target: str, ca: str | None) -> _FakeChannel:
+        del target, ca
+        opened.append(asyncio.get_running_loop())
+        return channel
+
+    monkeypatch.setattr(ps_module, "open_auth_channel", fake_open)
+    fetcher = GRPCPolicySnapshotFetcher("127.0.0.1:9091", 0.25, None)
+    assert opened == []
+
+    async def run_in_loop() -> None:
+        fetcher.prepare()
+        assert len(opened) == 1
+        await fetcher.issue("tok-secret", AGENT_A)
+        assert len(opened) == 1
+        await fetcher.aclose()
+
+    asyncio.run(run_in_loop())
+    assert channel.closed is True
+
+
+async def test_grpc_policy_snapshot_fetcher_rejects_oversized_agent_id(monkeypatch) -> None:
+    def fail_open(_target: str, _ca: str | None) -> _FakeChannel:
+        raise AssertionError("channel must not open for an invalid request")
+
+    monkeypatch.setattr(ps_module, "open_auth_channel", fail_open)
+    fetcher = GRPCPolicySnapshotFetcher("127.0.0.1:9091", 0.25, None)
+    with pytest.raises(PolicySnapshotDeniedError):
+        await fetcher.issue("tok-secret", "a" * 129)

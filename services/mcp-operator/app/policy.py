@@ -18,6 +18,7 @@ signature are re-verified on every call, including cache hits.
 from __future__ import annotations
 
 import logging
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,7 +29,6 @@ from authclient.policy_snapshot import (
     PolicySnapshotDeniedError,
     PolicySnapshotEnvelopeWire,
     PolicySnapshotError,
-    PolicySnapshotUnavailableError,
 )
 from mcp_gateway import (
     BitmapPolicyEvaluator,
@@ -44,6 +44,11 @@ from mcp_gateway import (
 
 from app.access_token import require_access_token
 from app.config import Settings
+from app.dependency_metrics import (
+    POLICY_SNAPSHOT_CACHE,
+    POLICY_SNAPSHOT_DURATION,
+    POLICY_SNAPSHOT_ERRORS,
+)
 from app.errors import AuthFailedError
 from app.policy_snapshot import (
     PolicySnapshotClaims,
@@ -52,6 +57,7 @@ from app.policy_snapshot import (
     PolicySnapshotVerifier,
     build_policy_snapshot_verifier,
 )
+from app.tracing import get_tracer
 
 logger = logging.getLogger(__name__)
 
@@ -172,11 +178,29 @@ class PolicySnapshotPolicyEvaluator:
 
     async def _resolve_claims(self, evaluation: _Evaluation) -> _ResolvedClaims:
         cached = self._cache.get(evaluation.key)
-        if cached is not None:
-            cached_claims = self._verify_cached(cached, evaluation)
-            if cached_claims is not None:
-                return _ResolvedClaims(claims=cached_claims)
+        if cached is None:
+            POLICY_SNAPSHOT_CACHE.labels(result="miss").inc()
+            return await self._issue_and_verify(evaluation)
+        cached_claims = self._verify_cached(cached, evaluation)
+        if cached_claims is not None:
+            POLICY_SNAPSHOT_CACHE.labels(result="hit").inc()
+            return _ResolvedClaims(claims=cached_claims)
+        POLICY_SNAPSHOT_CACHE.labels(result="invalid").inc()
         return await self._issue_and_verify(evaluation)
+
+    async def _issue_snapshot(self, evaluation: _Evaluation) -> PolicySnapshotEnvelopeWire:
+        started = time.perf_counter()
+        with get_tracer().start_as_current_span(
+            "auth.policy_snapshot.issue",
+            attributes={"mcp.tool": evaluation.key.tool_name},
+        ):
+            try:
+                return await self._fetcher.issue(evaluation.token, evaluation.agent_id)
+            except Exception:
+                POLICY_SNAPSHOT_ERRORS.inc()
+                raise
+            finally:
+                POLICY_SNAPSHOT_DURATION.observe(time.perf_counter() - started)
 
     def _verify_cached(
         self,
@@ -194,10 +218,10 @@ class PolicySnapshotPolicyEvaluator:
 
     async def _issue_and_verify(self, evaluation: _Evaluation) -> _ResolvedClaims:
         try:
-            wire = await self._fetcher.issue(evaluation.token, evaluation.agent_id)
+            wire = await self._issue_snapshot(evaluation)
         except PolicySnapshotDeniedError:
             return _ResolvedClaims(deny_reason="policy snapshot issuance denied")
-        except (PolicySnapshotUnavailableError, PolicySnapshotError) as exc:
+        except PolicySnapshotError as exc:
             raise PolicyUnavailableError("policy snapshot unavailable") from exc
         envelope = _envelope_from_wire(wire)
         try:
