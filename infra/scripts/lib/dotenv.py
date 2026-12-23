@@ -3,7 +3,7 @@
 Compose has specific rules, and a naive "split on the first `=`" reader gets
 them wrong in ways that break the profile:
 
-* an optional ``export `` prefix is ignored;
+* an optional ``export`` prefix followed by any whitespace is ignored;
 * the last assignment for a key wins, because that is the value Compose exports;
 * an unquoted value ends at the first whitespace followed by ``#``;
 * a quoted value is taken between matching quotes, so ``#`` inside it is data;
@@ -27,9 +27,10 @@ already owns the file descriptor.
 from __future__ import annotations
 
 import os
+import re
 import string
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 
 class DotenvError(ValueError):
@@ -168,11 +169,11 @@ def _split_operator(expression: str) -> tuple[str, str | None, str]:
     return name, None, ""
 
 
-def _lookup(expression: str, seen: dict[str, str]) -> str:
+def _lookup(expression: str, seen: dict[str, str], environ: Mapping[str, str]) -> str:
     name, operator, raw_operand = _split_operator(expression)
     if not name:
         return ""
-    value = os.environ[name] if name in os.environ else seen.get(name)
+    value = environ[name] if name in environ else seen.get(name)
     if operator is None:
         return value or ""
     # The operand is an expression too: Compose resolves `${A:-${B:-c}}` by
@@ -180,7 +181,7 @@ def _lookup(expression: str, seen: dict[str, str]) -> str:
     # the operator to the raw operand returned the literal text `${B:-c}`. The
     # substitution is deferred to the branch that yields the operand, so a
     # selected branch still nests and an unselected one is never evaluated.
-    return OPERATOR_FUNCS[operator](value, lambda: _interpolate(raw_operand, seen))
+    return OPERATOR_FUNCS[operator](value, lambda: _interpolate(raw_operand, seen, environ))
 
 
 def _name_end(value: str, start: int) -> int:
@@ -223,72 +224,175 @@ def _matching_brace(value: str, index: int) -> int:
     return -1
 
 
-def _expand_braced(value: str, index: int, seen: dict[str, str], out: list[str]) -> int:
-    end = _matching_brace(value, index)
-    if end == -1:
-        out.append(value[index:])
-        return len(value)
-    out.append(_lookup(value[index + 2 : end], seen))
-    return end + 1
+class _Expansion:
+    """Interpolation state for one value: lookup context and output parts."""
+
+    def __init__(self, seen: dict[str, str], environ: Mapping[str, str]) -> None:
+        self.seen = seen
+        self.environ = environ
+        self.parts: list[str] = []
+
+    def expand_braced(self, value: str, index: int) -> int:
+        end = _matching_brace(value, index)
+        if end == -1:
+            self.parts.append(value[index:])
+            return len(value)
+        self.parts.append(_lookup(value[index + 2 : end], self.seen, self.environ))
+        return end + 1
+
+    def expand(self, value: str, index: int) -> int:
+        following = value[index + 1 : index + 2]
+        if following == "$":
+            self.parts.append("$")
+            return index + 2
+        if following == "{":
+            return self.expand_braced(value, index)
+        if following not in NAME_START:
+            # `$1`, `$?`, `$-` and a trailing `$` are literal text: a bare variable
+            # name starts with a letter or underscore in Compose. Reading the digit
+            # as the name `1` resolved it to the empty string, so an operator's
+            # `.env` password containing `$1` reached this reader as a different
+            # value than the one Compose interpolates into the container.
+            self.parts.append("$")
+            return index + 1
+        end = _name_end(value, index + 1)
+        self.parts.append(_lookup(value[index + 1 : end], self.seen, self.environ))
+        return end
+
+    def run(self, value: str) -> str:
+        index = 0
+        while index < len(value):
+            if value[index] == "$":
+                index = self.expand(value, index)
+                continue
+            self.parts.append(value[index])
+            index += 1
+        return "".join(self.parts)
 
 
-def _expand(value: str, index: int, seen: dict[str, str], out: list[str]) -> int:
-    following = value[index + 1 : index + 2]
-    if following == "$":
-        out.append("$")
-        return index + 2
-    if following == "{":
-        return _expand_braced(value, index, seen, out)
-    if following not in NAME_START:
-        # `$1`, `$?`, `$-` and a trailing `$` are literal text: a bare variable
-        # name starts with a letter or underscore in Compose. Reading the digit
-        # as the name `1` resolved it to the empty string, so an operator's
-        # `.env` password containing `$1` reached this reader as a different
-        # value than the one Compose interpolates into the container.
-        out.append("$")
-        return index + 1
-    end = _name_end(value, index + 1)
-    out.append(_lookup(value[index + 1 : end], seen))
-    return end
+def _interpolate(value: str, seen: dict[str, str], environ: Mapping[str, str]) -> str:
+    return _Expansion(seen, environ).run(value)
 
 
-def _interpolate(value: str, seen: dict[str, str]) -> str:
-    out: list[str] = []
-    index = 0
-    while index < len(value):
-        if value[index] == "$":
-            index = _expand(value, index, seen, out)
-            continue
-        out.append(value[index])
-        index += 1
-    return "".join(out)
+EXPORT_PREFIX = re.compile(r"^export\s+")
 
 
 def _assignment(raw: str):
-    line = raw.strip()
-    if not line or line.startswith("#"):
+    line = raw.lstrip()
+    if not line.strip() or line.startswith("#"):
         return None
-    if line.startswith("export "):
-        line = line[len("export ") :].lstrip()
+    line = EXPORT_PREFIX.sub("", line.rstrip("\r\n"), count=1)
     name, separator, rest = line.partition("=")
     if not separator:
         return None
     return name.strip(), rest
 
 
-def read_value(lines, key: str) -> str:
-    values: dict[str, str] = {}
-    for raw in lines:
-        assignment = _assignment(raw)
-        if assignment is None:
+KEY_PATTERN = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+
+
+def _append_key(keys: list[str], seen: set[str], name: str) -> None:
+    if KEY_PATTERN.fullmatch(name) and name not in seen:
+        seen.add(name)
+        keys.append(name)
+
+
+def _continued_quote(rest: str) -> str | None:
+    value = rest.lstrip()
+    if not value.startswith(("'", '"')):
+        return None
+    opening = value[0]
+    if _closing_quote(value, opening) == -1:
+        return opening
+    return None
+
+
+def _closes_quote(raw: str, quote: str) -> bool:
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\\":
+            index += 2
             continue
-        name, rest = assignment
+        if char == quote:
+            return True
+        index += 1
+    return False
+
+
+def _line_content(raw: str) -> str:
+    if raw.endswith("\n"):
+        raw = raw[:-1]
+    if raw.endswith("\r"):
+        raw = raw[:-1]
+    return raw
+
+
+def _iter_assignments(lines):
+    """Yield ``(name, rest)`` for each complete assignment, joining multiline quotes."""
+    name = ""
+    quote: str | None = None
+    parts: list[str] = []
+    for raw in lines:
+        if quote is None:
+            assignment = _assignment(raw)
+            if assignment is None:
+                continue
+            name, rest = assignment
+            quote = _continued_quote(rest)
+            if quote is None:
+                yield name, rest
+                continue
+            parts = [rest]
+            continue
+        parts.append("\n" + _line_content(raw))
+        if _closes_quote(raw, quote):
+            quote = None
+            yield name, "".join(parts)
+    if quote is not None:
+        raise DotenvError("unterminated quoted value in env file")
+
+
+def read_keys(lines) -> list[str]:
+    """Return the unique assignment names in a Compose-style env stream.
+
+    This is the key-only companion to :func:`read_values`: it never reads or
+    returns a value, so a caller can unset inherited copies of the names by
+    name without exposing a secret. It accepts the same ``KEY=`` grammar
+    (including ``export`` followed by any whitespace) and skips continuation
+    lines inside multiline single- or double-quoted values, so a ``PATH=/x``
+    line embedded in a quoted value is not mistaken for an assignment. An
+    unterminated quoted value raises :class:`DotenvError` rather than guessing
+    where the value ended.
+    """
+    keys: list[str] = []
+    seen: set[str] = set()
+    for name, _rest in _iter_assignments(lines):
+        _append_key(keys, seen, name)
+    return keys
+
+
+def read_values(lines, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return every assignment in a Compose-style env stream.
+
+    ``environ`` is the lookup environment interpolation resolves against;
+    omitting it keeps the process environment. Callers that read an env file
+    on behalf of a provider across a privilege boundary pass an explicit
+    mapping so the operator's environment cannot leak into the result.
+    """
+    lookup_env: Mapping[str, str] = os.environ if environ is None else environ
+    values: dict[str, str] = {}
+    for name, rest in _iter_assignments(lines):
         parsed, quote = _parse(rest)
         if quote == "'":
             values[name] = parsed
         else:
-            values[name] = _interpolate(parsed, values).replace("\x00", "$")
-    return values.get(key, "")
+            values[name] = _interpolate(parsed, values, lookup_env).replace("\x00", "$")
+    return values
+
+
+def read_value(lines, key: str, environ: Mapping[str, str] | None = None) -> str:
+    return read_values(lines, environ=environ).get(key, "")
 
 
 def main(argv: list[str]) -> int:

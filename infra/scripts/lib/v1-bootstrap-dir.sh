@@ -49,10 +49,12 @@
 #
 # Preparation is split in two so a start can prove the provider renders the value
 # first: v1_bootstrap_dir_plan validates without touching the filesystem, and
-# v1_bootstrap_dir_materialize acts on the planned value alone. Only a start
-# (after its render proof) and the secret generator's deliberate creation call
-# materialise; every build and every PAT read plans, validates and creates
-# nothing. Inspection is not uniform: `v1 bootstrap-dir` plans and validates
+# v1_bootstrap_dir_materialize acts on the planned value alone. A start (after
+# its render proof), the secret generator's deliberate creation call, and the
+# explicit `v1 bootstrap-dir-create` command materialise; the journey calls that
+# command after its own rendered-bind proof. Every build and every PAT read
+# plans, validates and creates nothing. Inspection is not uniform:
+# `v1 bootstrap-dir` plans and validates
 # (including an existing override's owner and mode), while
 # `v1 bootstrap-bind-source` only renders the value the provider would mount and
 # validates nothing, so it can print a value a start would refuse.
