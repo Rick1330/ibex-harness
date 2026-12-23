@@ -64,8 +64,13 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 
 COPY services/context/pyproject.toml services/context/uv.lock ./
+COPY packages/ibex_credentials /src/packages/ibex_credentials
 
-RUN uv sync --frozen --extra stubs --no-install-project
+RUN mkdir -p /wheels \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /src/packages/ibex_credentials \
+    && uv sync --frozen --extra stubs --no-install-project --find-links /wheels \
+      --no-install-package ibex-credentials \
+    && uv pip install --no-deps --no-index --find-links /wheels "ibex-credentials==0.1.0"
 
 COPY packages/proto/proto /src/packages/proto/proto
 
@@ -96,9 +101,14 @@ WORKDIR /app
 
 # Copy only lockfile + project manifest first for layer cache efficiency.
 COPY services/context/pyproject.toml services/context/uv.lock ./
+COPY packages/ibex_credentials /src/packages/ibex_credentials
 
 # Install third-party dependencies from lockfile (wheels only — Sonar S8541).
-RUN uv sync --frozen --no-build --no-install-project
+RUN mkdir -p /wheels \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /src/packages/ibex_credentials \
+    && uv sync --frozen --no-build --no-install-project --find-links /wheels \
+      --no-install-package ibex-credentials \
+    && uv pip install --no-deps --no-index --find-links /wheels "ibex-credentials==0.1.0"
 
 # --------------------------------------------------------------------------- #
 # Stage 4 — runtime image                                                      #

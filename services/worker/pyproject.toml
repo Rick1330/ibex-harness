@@ -11,6 +11,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "ibex-async-db",
+  "ibex-credentials",
   "ibex-idempotency",
   "celery>=5.4,<6",
   "kombu>=5.4,<6",
@@ -73,4 +74,5 @@ exclude-newer-package = { certifi = "2100-01-01T00:00:00Z" }
 
 [tool.uv.sources]
 ibex-async-db = { path = "../../packages/ibex_async_db" }
+ibex-credentials = { path = "../../packages/ibex_credentials" }
 ibex-idempotency = { path = "../../packages/ibex_idempotency" }
