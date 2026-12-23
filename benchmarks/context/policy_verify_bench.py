@@ -45,6 +45,7 @@ def _claims() -> dict[str, object]:
 
 
 def _verifier_and_envelope() -> tuple[PolicySnapshotVerifier, dict[str, object]]:
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- mirrors the generated 2048-bit v1 policy key; the verifier floor is 2048 and rejects weaker keys
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public_pem = (
         key.public_key()
@@ -55,6 +56,7 @@ def _verifier_and_envelope() -> tuple[PolicySnapshotVerifier, dict[str, object]]
         .decode("ascii")
     )
     payload = canonicalize(_claims())
+    # nosemgrep: python.cryptography.cryptography-rsa-pkcs1-signature.cryptography-rsa-pkcs1-signature -- RS256 (PKCS#1 v1.5) is the required policy-snapshot algorithm; PSS is not accepted by the verifier and this is a benchmark fixture
     signature = key.sign(payload, padding.PKCS1v15(), hashes.SHA256())
     verifier = PolicySnapshotVerifier(
         {KEY_ID: public_pem},
