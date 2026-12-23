@@ -307,7 +307,10 @@ class ParallelRetriever:
             # from the other, so the order of the checks below cannot shadow an
             # outcome.
             if isinstance(exc, MemoryCredentialUnavailable):
-                logger.warning("context_memory_credential_unavailable source=%s", name)
+                # Log the branch and source label only: no org id, agent id,
+                # token, or memory content. The response detail keeps the
+                # specific ``memory_credential_unavailable`` reason.
+                logger.warning("context_memory_unavailable source=%s reason=unresolved_token", name)
                 return _error_memories(name, started, MEMORY_CREDENTIAL_UNAVAILABLE)
             if isinstance(exc, MemoryHttpForbidden):
                 # Memory refused the call for this org: the assembly would
