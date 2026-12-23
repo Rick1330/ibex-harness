@@ -5,6 +5,7 @@ package clickhousesink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -19,6 +20,13 @@ const insertQuery = `INSERT INTO ibex.evidence_events (
 	org_id, event_id, aggregate_id, aggregate_seq, schema_version, event_type,
 	redaction_class, resource_type, resource_id, resource_version, payload, received_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+// deleteProjectionQuery is an exact-key, idempotent compensation mutation.
+// It removes only the projection keyed by (org_id, event_id, aggregate_seq);
+// ClickHouse mutations are non-atomic and eventually applied, so retries may
+// observe residual rows briefly and re-run this cleanup. The authoritative
+// fence remains the lifecycle source of truth.
+const deleteProjectionQuery = `ALTER TABLE ibex.evidence_events DELETE WHERE org_id = ? AND event_id = ? AND aggregate_seq = ? SETTINGS mutations_sync = 1`
 
 // FenceChecker is implemented by the authoritative PostgreSQL lifecycle owner.
 // The ClickHouse sink refuses to project a row when this check is unavailable.
@@ -89,14 +97,35 @@ func (s *Sink) DeliverWithTombstoneFence(ctx context.Context, row evidenceoutbox
 		return err
 	}
 	if err := s.fences.CheckFence(ctx, row.OrgID, fence); err != nil {
-		return fmt.Errorf("clickhousesink: authoritative fence check: %w", err)
+		return s.handlePreWriteFenceError(ctx, row, err)
 	}
-
-	// Serialize this process's check+insert. Cross-process correctness remains
-	// eventual via the ReplacingMergeTree key and must not be mistaken for an
-	// atomic lifecycle transaction.
+	// Serialize this process's dedupe+insert+recheck+compensation. Cross-process
+	// correctness remains eventual via the ReplacingMergeTree key and idempotent
+	// exact-key compensation, not an atomic lifecycle transaction.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.projectIfAbsent(ctx, row, fence); err != nil {
+		return err
+	}
+	return s.recheckAfterWrite(ctx, row, fence)
+}
+
+// handlePreWriteFenceError compensates a terminal tombstone that may have been
+// projected by an earlier crashed attempt; other fence errors fail closed.
+func (s *Sink) handlePreWriteFenceError(ctx context.Context, row evidenceoutbox.OutboxRow, fenceErr error) error {
+	if !errors.Is(fenceErr, evidenceoutbox.ErrTombstonedResource) {
+		return fmt.Errorf("clickhousesink: authoritative fence check: %w", fenceErr)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if compErr := s.compensateProjection(ctx, row); compErr != nil {
+		return compensationFailureError("pre-write", fenceErr, compErr)
+	}
+	return fmt.Errorf("clickhousesink: authoritative fence check: %w", fenceErr)
+}
+
+// projectIfAbsent writes the projection unless this exact tenant key already exists.
+func (s *Sink) projectIfAbsent(ctx context.Context, row evidenceoutbox.OutboxRow, fence evidenceoutbox.TombstoneFence) error {
 	var count uint64
 	if err := s.conn.QueryRow(ctx, `SELECT count() FROM ibex.evidence_events WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?`, row.OrgID, row.EventID, row.AggregateSeq).Scan(&count); err != nil {
 		return fmt.Errorf("clickhousesink: dedupe lookup: %w", err)
@@ -111,6 +140,40 @@ func (s *Sink) DeliverWithTombstoneFence(ctx context.Context, row evidenceoutbox
 		return fmt.Errorf("clickhousesink: insert projection: %w", err)
 	}
 	return nil
+}
+
+// recheckAfterWrite closes the window where the fence flips after the pre-check
+// or before a dedupe hit on a crashed remnant.
+func (s *Sink) recheckAfterWrite(ctx context.Context, row evidenceoutbox.OutboxRow, fence evidenceoutbox.TombstoneFence) error {
+	if err := s.fences.CheckFence(ctx, row.OrgID, fence); err != nil {
+		if !errors.Is(err, evidenceoutbox.ErrTombstonedResource) {
+			return fmt.Errorf("clickhousesink: post-write authoritative fence check: %w", err)
+		}
+		if compErr := s.compensateProjection(ctx, row); compErr != nil {
+			return compensationFailureError("post-write", err, compErr)
+		}
+		return fmt.Errorf("clickhousesink: post-write authoritative fence check: %w", err)
+	}
+	return nil
+}
+
+// compensateProjection deletes the exact projection key with an idempotent
+// ClickHouse mutation. Callers must hold s.mu.
+func (s *Sink) compensateProjection(ctx context.Context, row evidenceoutbox.OutboxRow) error {
+	if err := validateIdentity(row); err != nil {
+		return err
+	}
+	if err := s.conn.Exec(ctx, deleteProjectionQuery, row.OrgID, row.EventID, row.AggregateSeq); err != nil {
+		return fmt.Errorf("clickhousesink: compensate projection: %w", err)
+	}
+	return nil
+}
+
+// compensationFailureError reports a failed cleanup as retryable. It must not
+// wrap the terminal tombstone sentinel; otherwise the relay would dead-letter
+// the row and leave an unacknowledged ClickHouse projection behind.
+func compensationFailureError(phase string, fenceErr, compErr error) error {
+	return fmt.Errorf("clickhousesink: %s tombstone compensation failed (retryable): %w; fence: %v", phase, compErr, fenceErr)
 }
 
 func validateRow(row evidenceoutbox.OutboxRow, fence evidenceoutbox.TombstoneFence) error {

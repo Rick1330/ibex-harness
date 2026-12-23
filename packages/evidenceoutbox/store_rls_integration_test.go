@@ -50,7 +50,10 @@ func TestIntegration_EvidenceRLS_CrossTenantIsolation(t *testing.T) {
 		t.Fatalf("persist orgA full run: %v", err)
 	}
 	seedEvidenceEvent(t, db, orgA, keysA)
-	persistMinimalRun(t, store, orgB, strings.ReplaceAll(uuid.NewString(), "-", ""))
+	agentB := seedAgent(t, db, orgB)
+	persistMinimalRun(
+		t, relayRunScope{store: store, orgID: orgB, agentID: agentB}, strings.ReplaceAll(uuid.NewString(), "-", ""),
+	)
 
 	ctx := context.Background()
 	assertAppRoleTableCount(t, ctx, appRoleCount{db: db, table: "evidence_runs", orgID: orgA, want: 1})
@@ -211,14 +214,20 @@ func TestIntegration_OutboxRelayExecute_DeniedForIbexApp(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	store := mustStore(t, db)
 	orgA := seedOrg(t, db)
-	persistMinimalRun(t, store, orgA, strings.ReplaceAll(uuid.NewString(), "-", ""))
+	agentA := seedAgent(t, db, orgA)
+	persistMinimalRun(
+		t, relayRunScope{store: store, orgID: orgA, agentID: agentA}, strings.ReplaceAll(uuid.NewString(), "-", ""),
+	)
 
 	ctx := context.Background()
 	err := withAppRole(ctx, db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgA.String()); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.evidence_outbox_claim_pending(8)`)
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id FROM ibex_core.evidence_outbox_claim_pending($1, $2, $3)`,
+			8, pq.Array([]string{orgA.String()}), pq.Array([]string{agentA.String()}),
+		)
 		if err != nil {
 			return err
 		}

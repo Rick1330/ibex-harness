@@ -16,6 +16,7 @@ import (
 
 	"github.com/Rick1330/ibex-harness/packages/canonicaljson"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 // Deliverer is the legacy single-row projection surface. Relay will not invoke
@@ -59,12 +60,14 @@ type Relay struct {
 	deliverer   Deliverer
 	batchSize   int
 	maxAttempts int
+	allowlist   RelayAllowlist
 }
 
-// RelayConfig configures Relay batching and poison thresholds.
+// RelayConfig configures Relay batching, poison thresholds, and allowlist.
 type RelayConfig struct {
 	BatchSize   int
 	MaxAttempts int
+	Allowlist   RelayAllowlist
 }
 
 const (
@@ -93,7 +96,16 @@ func NewRelay(db *sql.DB, deliverer Deliverer, cfg RelayConfig) (*Relay, error) 
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = defaultMaxAttempts
 	}
-	return &Relay{db: db, deliverer: deliverer, batchSize: cfg.BatchSize, maxAttempts: cfg.MaxAttempts}, nil
+	if err := cfg.Allowlist.Validate(); err != nil {
+		return nil, err
+	}
+	return &Relay{
+		db:          db,
+		deliverer:   deliverer,
+		batchSize:   cfg.BatchSize,
+		maxAttempts: cfg.MaxAttempts,
+		allowlist:   cfg.Allowlist.clone(),
+	}, nil
 }
 
 // RelayBatchResult summarizes one Relay.ProcessBatch invocation.
@@ -132,7 +144,7 @@ func (r *Relay) claimBatch(ctx context.Context) ([]OutboxRow, error) {
 	//nolint:errcheck
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := claimPending(ctx, tx, r.batchSize)
+	rows, err := r.claimPending(ctx, tx, r.batchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +350,8 @@ func (r *Relay) RecoverInFlight(ctx context.Context, olderThan time.Duration) (i
 	defer func() { _ = tx.Rollback() }()
 	var n int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT ibex_core.evidence_outbox_recover_in_flight($1)`, secs,
+		`SELECT ibex_core.evidence_outbox_recover_in_flight($1, $2, $3)`, secs,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("evidenceoutbox: recover in_flight: %w", err)
 	}
@@ -348,14 +361,15 @@ func (r *Relay) RecoverInFlight(ctx context.Context, olderThan time.Duration) (i
 	return n, nil
 }
 
-func claimPending(ctx context.Context, tx *sql.Tx, limit int) ([]OutboxRow, error) {
+func (r *Relay) claimPending(ctx context.Context, tx *sql.Tx, limit int) ([]OutboxRow, error) {
 	// payload::text preserves legacy digest bytes; the scheme column selects the verifier.
 	rs, err := tx.QueryContext(ctx,
 		`SELECT id, org_id, event_id, aggregate_id, aggregate_seq, schema_version,
 			event_type, payload::text, payload_digest, payload_digest_scheme,
 			delivery_status, attempts, available_at,
 			last_error, created_at, delivered_at
-		FROM ibex_core.evidence_outbox_claim_pending($1)`, limit)
+		FROM ibex_core.evidence_outbox_claim_pending($1, $2, $3)`, limit,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()))
 	if err != nil {
 		return nil, fmt.Errorf("evidenceoutbox: claim: %w", err)
 	}
@@ -402,8 +416,9 @@ func (r *Relay) markDelivered(ctx context.Context, row OutboxRow) error {
 	defer func() { _ = tx.Rollback() }()
 	var n int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT ibex_core.evidence_outbox_mark_delivered($1, $2)`,
+		`SELECT ibex_core.evidence_outbox_mark_delivered($1, $2, $3, $4)`,
 		row.ID, row.Attempts,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
 	).Scan(&n); err != nil {
 		return fmt.Errorf("evidenceoutbox: mark delivered: %w", err)
 	}
@@ -433,8 +448,9 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	}
 	var n int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT ibex_core.evidence_outbox_mark_failure($1, $2, $3, $4, $5)`,
+		`SELECT ibex_core.evidence_outbox_mark_failure($1, $2, $3, $4, $5, $6, $7)`,
 		row.ID, row.Attempts, status, truncErr(deliverErr), delaySecs,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
 	).Scan(&n); err != nil {
 		return fmt.Errorf("evidenceoutbox: mark failure: %w", err)
 	}

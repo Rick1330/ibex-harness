@@ -74,19 +74,24 @@ func seedOrg(t *testing.T, db *sql.DB) uuid.UUID {
 	return id
 }
 
-func seedSession(t *testing.T, db *sql.DB, orgID uuid.UUID) uuid.UUID {
+func seedAgent(t *testing.T, db *sql.DB, orgID uuid.UUID) uuid.UUID {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	// No app.is_service_account here: 000063 stopped every policy reading it.
-	// These rows are seeded as the owner login the test DSN provides, where RLS
-	// is not enforced.
+	agentID := insertUserAndAgent(t, tx, orgID)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return agentID
+}
 
-	var userID, agentID, sessionID uuid.UUID
+func insertUserAndAgent(t *testing.T, tx *sql.Tx, orgID uuid.UUID) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	var userID, agentID uuid.UUID
 	const insertUser = `
 INSERT INTO ibex_core.users (org_id, email, name)
 VALUES ($1, $2, $3) RETURNING id`
@@ -99,6 +104,23 @@ VALUES ($1, $2, $3, $4) RETURNING id`
 	if err := tx.QueryRowContext(ctx, insertAgent, orgID, userID, "a", uuid.NewString()[:8]).Scan(&agentID); err != nil {
 		t.Fatalf("agent: %v", err)
 	}
+	return agentID
+}
+
+func seedSession(t *testing.T, db *sql.DB, orgID uuid.UUID) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// No app.is_service_account here: 000063 stopped every policy reading it.
+	// These rows are seeded as the owner login the test DSN provides, where RLS
+	// is not enforced.
+
+	agentID := insertUserAndAgent(t, tx, orgID)
+	var sessionID uuid.UUID
 	const insertSession = `
 INSERT INTO ibex_core.sessions (org_id, agent_id, model, provider)
 VALUES ($1, $2, 'm', 'p') RETURNING id`
@@ -320,12 +342,14 @@ func TestIntegration_OutboxCrashReplay_NoLostOrDupDeliveredSemantics(t *testing.
 	db := openTestDB(t)
 	defer func() { _ = db.Close() }()
 	orgID := seedOrg(t, db)
+	agentID := seedAgent(t, db, orgID)
 	store := mustStore(t, db)
 	traceID := strings.ReplaceAll(uuid.NewString(), "-", "")
-	requestID := persistMinimalRun(t, store, orgID, traceID)
+	scope := relayRunScope{store: store, orgID: orgID, agentID: agentID}
+	requestID := persistMinimalRun(t, scope, traceID)
 
 	deliverer := &recordingDeliverer{}
-	relay := mustRelay(t, db, deliverer)
+	relay := mustRelay(t, db, deliverer, tenantScope{orgID: orgID, agentID: agentID})
 	forceStaleInFlight(t, db, orgID, requestID)
 	assertRecoveredAndDeliveredOnce(t, relay, deliverer)
 }
@@ -334,13 +358,17 @@ func TestIntegration_OutboxAckLoss_ReplaysWithIdempotentSinkEffect(t *testing.T)
 	db := openTestDB(t)
 	defer func() { _ = db.Close() }()
 	orgID := seedOrg(t, db)
+	agentID := seedAgent(t, db, orgID)
 	store := mustStore(t, db)
 	traceID := strings.ReplaceAll(uuid.NewString(), "-", "")
-	requestID := persistMinimalRun(t, store, orgID, traceID)
+	scope := relayRunScope{store: store, orgID: orgID, agentID: agentID}
+	requestID := persistMinimalRun(t, scope, traceID)
 	keepSinglePendingOutbox(t, db, orgID, requestID)
 
 	deliverer := &ackLossDeliverer{db: db}
-	relay, err := evidenceoutbox.NewRelay(db, deliverer, evidenceoutbox.RelayConfig{BatchSize: 1, MaxAttempts: 5})
+	relay, err := evidenceoutbox.NewRelay(db, deliverer, evidenceoutbox.RelayConfig{
+		BatchSize: 1, MaxAttempts: 5, Allowlist: allowlistFor(orgID, agentID),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,9 +397,11 @@ func TestIntegration_OutboxRetriesLegacyJSONBDigest(t *testing.T) {
 	db := openTestDB(t)
 	defer func() { _ = db.Close() }()
 	orgID := seedOrg(t, db)
+	agentID := seedAgent(t, db, orgID)
 	rowID, eventID := uuid.New(), uuid.New()
 	aggregateID := "legacy-retry-" + uuid.NewString()
 	payload := `{"redaction_class": "metadata", "tombstone_fence": {"resource_id": "mem-1", "resource_type": "memory", "resource_version": 1}}`
+	seedEvidenceRunForRelay(t, db, tenantScope{orgID: orgID, agentID: agentID}, aggregateID)
 	const insertLegacy = `
 INSERT INTO ibex_core.evidence_outbox (
 	id, org_id, event_id, aggregate_id, aggregate_seq, schema_version,
@@ -388,7 +418,7 @@ INSERT INTO ibex_core.evidence_outbox (
 	}
 
 	deliverer := &recordingDeliverer{}
-	relay := mustRelay(t, db, deliverer)
+	relay := mustRelay(t, db, deliverer, tenantScope{orgID: orgID, agentID: agentID})
 	result, err := relay.ProcessBatch(context.Background())
 	if err != nil {
 		t.Fatalf("process legacy retry: %v", err)
@@ -430,18 +460,21 @@ func TestIntegration_Relay_PoisonedValidationFailureIsPersisted(t *testing.T) {
 	db := openTestDB(t)
 	defer func() { _ = db.Close() }()
 	orgID := seedOrg(t, db)
+	agentID := seedAgent(t, db, orgID)
 	store := mustStore(t, db)
 	requestID := "req-poison-" + uuid.NewString()
 	traceID := strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := store.PersistRun(context.Background(), evidenceoutbox.RunInput{
-		OrgID: orgID, RequestID: requestID, TraceID: traceID,
+		OrgID: orgID, AgentID: &agentID, RequestID: requestID, TraceID: traceID,
 	}); err != nil {
 		t.Fatalf("persist unclassified run: %v", err)
 	}
 
 	deliverer := &recordingDeliverer{}
 	relay, err := evidenceoutbox.NewRelay(
-		db, deliverer, evidenceoutbox.RelayConfig{BatchSize: 1, MaxAttempts: 5},
+		db, deliverer, evidenceoutbox.RelayConfig{
+			BatchSize: 1, MaxAttempts: 5, Allowlist: allowlistFor(orgID, agentID),
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -486,6 +519,97 @@ LIMIT 1`
 	if status != string(evidenceoutbox.StatusPoison) || !strings.Contains(lastError, "unclassified") {
 		t.Fatalf("status=%q last_error=%q want persisted poison for unclassified row", status, lastError)
 	}
+}
+
+func TestIntegration_Relay_AllowlistScopesCrossTenant(t *testing.T) {
+	db := openTestDB(t)
+	defer func() { _ = db.Close() }()
+	orgA := seedOrg(t, db)
+	orgB := seedOrg(t, db)
+	agentA := seedAgent(t, db, orgA)
+	agentB := seedAgent(t, db, orgB)
+	store := mustStore(t, db)
+	requestA := persistMinimalRun(
+		t, relayRunScope{store: store, orgID: orgA, agentID: agentA}, strings.ReplaceAll(uuid.NewString(), "-", ""),
+	)
+	requestB := persistMinimalRun(
+		t, relayRunScope{store: store, orgID: orgB, agentID: agentB}, strings.ReplaceAll(uuid.NewString(), "-", ""),
+	)
+
+	deliverer := &recordingDeliverer{}
+	relay := mustRelay(t, db, deliverer, tenantScope{orgID: orgA, agentID: agentA})
+	res, err := relay.ProcessBatch(context.Background())
+	if err != nil {
+		t.Fatalf("process allowlisted batch: %v", err)
+	}
+	totalA := countOutboxTotal(t, db, orgA, requestA)
+	totalB := countOutboxTotal(t, db, orgB, requestB)
+	assertBothTenantsHaveOutboxRows(t, totalA, totalB)
+	assertAllowlistedBatchResult(t, res, totalA)
+	assertOutboxCount(t, db, outboxCountQuery{orgID: orgA, requestID: requestA, status: "delivered", attempts: 1}, totalA)
+	assertOutboxCount(t, db, outboxCountQuery{orgID: orgB, requestID: requestB, status: "pending", attempts: 0}, totalB)
+	assertOutboxCount(t, db, outboxCountQuery{orgID: orgB, requestID: requestB, status: "delivered", attempts: 1}, 0)
+}
+
+func assertBothTenantsHaveOutboxRows(t *testing.T, scoped, other int) {
+	t.Helper()
+	if scoped == 0 || other == 0 {
+		t.Fatalf("expected outbox rows for both tenants: a=%d b=%d", scoped, other)
+	}
+}
+
+func assertAllowlistedBatchResult(t *testing.T, res evidenceoutbox.RelayBatchResult, want int) {
+	t.Helper()
+	if res.Claimed != want || res.Delivered != want {
+		t.Fatalf("allowlisted result=%+v want claimed/delivered=%d", res, want)
+	}
+	if res.Failed != 0 || res.Poisoned != 0 {
+		t.Fatalf("allowlisted result=%+v want failed/poisoned=0", res)
+	}
+}
+
+func assertOutboxCount(t *testing.T, db *sql.DB, q outboxCountQuery, want int) {
+	t.Helper()
+	if got := countOutboxRows(t, db, q); got != want {
+		t.Fatalf("outbox rows org=%s request=%s status=%s attempts=%d = %d, want %d",
+			q.orgID, q.requestID, q.status, q.attempts, got, want)
+	}
+}
+
+func countOutboxTotal(t *testing.T, db *sql.DB, orgID uuid.UUID, requestID string) int {
+	t.Helper()
+	var n int
+	const q = `
+SELECT COUNT(*) FROM ibex_core.evidence_outbox
+WHERE org_id = $1 AND aggregate_id = $2`
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: q is a literal with $n placeholders and both flagged values are bound arguments.
+	if err := db.QueryRowContext(context.Background(), q, orgID, requestID).Scan(&n); err != nil {
+		t.Fatalf("count outbox rows: %v", err)
+	}
+	return n
+}
+
+// outboxCountQuery counts one tenant's outbox rows in a delivery state.
+type outboxCountQuery struct {
+	orgID     uuid.UUID
+	requestID string
+	status    string
+	attempts  int
+}
+
+func countOutboxRows(t *testing.T, db *sql.DB, q outboxCountQuery) int {
+	t.Helper()
+	var n int
+	const query = `
+SELECT COUNT(*) FROM ibex_core.evidence_outbox
+WHERE org_id = $1 AND aggregate_id = $2 AND delivery_status = $3 AND attempts = $4`
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: query is a literal with $n placeholders and all flagged values are bound arguments.
+	if err := db.QueryRowContext(
+		context.Background(), query, q.orgID, q.requestID, q.status, q.attempts,
+	).Scan(&n); err != nil {
+		t.Fatalf("count outbox rows status=%s attempts=%d: %v", q.status, q.attempts, err)
+	}
+	return n
 }
 
 // keepSinglePendingOutbox deletes sibling pending rows so ack-loss replay cannot
@@ -554,20 +678,57 @@ func mustStore(t *testing.T, db *sql.DB) *evidenceoutbox.Store {
 	return store
 }
 
-func mustRelay(t *testing.T, db *sql.DB, sink evidenceoutbox.Deliverer) *evidenceoutbox.Relay {
+// tenantScope is one org/agent allowlist pair under test.
+type tenantScope struct {
+	orgID   uuid.UUID
+	agentID uuid.UUID
+}
+
+func seedEvidenceRunForRelay(t *testing.T, db *sql.DB, tenant tenantScope, requestID string) {
 	t.Helper()
-	relay, err := evidenceoutbox.NewRelay(db, sink, evidenceoutbox.RelayConfig{BatchSize: 10, MaxAttempts: 5})
+	traceID := strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err := db.ExecContext(context.Background(), `
+INSERT INTO ibex_core.evidence_runs (org_id, agent_id, request_id, trace_id)
+VALUES ($1, $2, $3, $4)`, tenant.orgID, tenant.agentID, requestID, traceID)
+	if err != nil {
+		t.Fatalf("seed evidence run %s: %v", requestID, err)
+	}
+}
+
+func allowlistFor(orgID, agentID uuid.UUID) evidenceoutbox.RelayAllowlist {
+	return evidenceoutbox.RelayAllowlist{
+		OrgIDs:   []uuid.UUID{orgID},
+		AgentIDs: []uuid.UUID{agentID},
+	}
+}
+
+func mustRelay(
+	t *testing.T, db *sql.DB, sink evidenceoutbox.Deliverer, scope tenantScope,
+) *evidenceoutbox.Relay {
+	t.Helper()
+	relay, err := evidenceoutbox.NewRelay(db, sink, evidenceoutbox.RelayConfig{
+		BatchSize: 10, MaxAttempts: 5, Allowlist: allowlistFor(scope.orgID, scope.agentID),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return relay
 }
 
-func persistMinimalRun(t *testing.T, store *evidenceoutbox.Store, orgID uuid.UUID, traceID string) string {
+// relayRunScope groups the store and tenant identity a minimal relay run is
+// persisted for.
+type relayRunScope struct {
+	store   *evidenceoutbox.Store
+	orgID   uuid.UUID
+	agentID uuid.UUID
+}
+
+func persistMinimalRun(t *testing.T, scope relayRunScope, traceID string) string {
 	t.Helper()
 	requestID := "req-crash-" + uuid.NewString()
-	_, err := store.PersistRun(context.Background(), evidenceoutbox.RunInput{
-		OrgID:          orgID,
+	_, err := scope.store.PersistRun(context.Background(), evidenceoutbox.RunInput{
+		OrgID:          scope.orgID,
+		AgentID:        &scope.agentID,
 		RequestID:      requestID,
 		TraceID:        traceID,
 		RedactionClass: evidenceoutbox.RedactionClassMetadata,

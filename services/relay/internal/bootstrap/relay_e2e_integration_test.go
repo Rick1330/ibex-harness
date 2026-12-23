@@ -23,10 +23,11 @@ import (
 	"github.com/google/uuid"
 )
 
-func fencedRunInput(orgID, sessionID uuid.UUID, version int64) evidenceoutbox.RunInput {
+func fencedRunInput(orgID, agentID, sessionID uuid.UUID, version int64) evidenceoutbox.RunInput {
 	fenceRef := relaytest.NewFence(sessionID, version)
 	return evidenceoutbox.RunInput{
 		OrgID:          orgID,
+		AgentID:        &agentID,
 		RequestID:      "req-" + uuid.NewString(),
 		TraceID:        strings.ReplaceAll(uuid.NewString(), "-", ""),
 		RootSpanID:     "1111111111111111",
@@ -94,7 +95,14 @@ type relayHarness struct {
 	recorder *recordingFencedDeliverer
 }
 
-func newRelayHarness(t *testing.T, admin *sql.DB) *relayHarness {
+func relayAllowlist(orgID, agentID uuid.UUID) evidenceoutbox.RelayAllowlist {
+	return evidenceoutbox.RelayAllowlist{
+		OrgIDs:   []uuid.UUID{orgID},
+		AgentIDs: []uuid.UUID{agentID},
+	}
+}
+
+func newRelayHarness(t *testing.T, admin *sql.DB, allowlist evidenceoutbox.RelayAllowlist) *relayHarness {
 	t.Helper()
 	ctx := context.Background()
 	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
@@ -112,7 +120,7 @@ func newRelayHarness(t *testing.T, admin *sql.DB) *relayHarness {
 	}
 	recorder := &recordingFencedDeliverer{checker: checker}
 	relay, err := evidenceoutbox.NewRelay(pinned, integrationFencedDeliverer{inner: recorder},
-		evidenceoutbox.RelayConfig{BatchSize: 16, MaxAttempts: 3})
+		evidenceoutbox.RelayConfig{BatchSize: 16, MaxAttempts: 3, Allowlist: allowlist})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,11 +166,11 @@ func TestIntegration_OpenRelayDB_PinsRelayRole(t *testing.T) {
 
 func TestIntegration_RelayDeliversFencedRowAndPoisonsTombstoned(t *testing.T) {
 	admin := relaytest.OpenMigratedDB(t)
-	orgID, sessionID := relaytest.SeedOrgWithSession(t, admin, "relay-e2e")
+	orgID, agentID, sessionID := relaytest.SeedOrgWithSession(t, admin, "relay-e2e")
 	ctx := context.Background()
-	h := newRelayHarness(t, admin)
+	h := newRelayHarness(t, admin, relayAllowlist(orgID, agentID))
 
-	persisted, err := h.store.PersistRun(ctx, fencedRunInput(orgID, sessionID, 1))
+	persisted, err := h.store.PersistRun(ctx, fencedRunInput(orgID, agentID, sessionID, 1))
 	if err != nil {
 		t.Fatalf("persist: %v", err)
 	}
@@ -177,7 +185,7 @@ func TestIntegration_RelayDeliversFencedRowAndPoisonsTombstoned(t *testing.T) {
 	h.recorder.reset()
 
 	relaytest.SoftDeleteSession(t, admin, sessionID)
-	persisted2, err := h.store.PersistRun(ctx, fencedRunInput(orgID, sessionID, 1))
+	persisted2, err := h.store.PersistRun(ctx, fencedRunInput(orgID, agentID, sessionID, 1))
 	if err != nil {
 		t.Fatalf("persist after tombstone: %v", err)
 	}
@@ -223,11 +231,11 @@ func assertPoisonRows(t *testing.T, admin *sql.DB, want int) {
 
 func TestIntegration_RecoverInFlightWithPinnedRole(t *testing.T) {
 	admin := relaytest.OpenMigratedDB(t)
-	orgID, sessionID := relaytest.SeedOrgWithSession(t, admin, "relay-recover")
+	orgID, agentID, sessionID := relaytest.SeedOrgWithSession(t, admin, "relay-recover")
 	ctx := context.Background()
-	h := newRelayHarness(t, admin)
+	h := newRelayHarness(t, admin, relayAllowlist(orgID, agentID))
 
-	persisted, err := h.store.PersistRun(ctx, fencedRunInput(orgID, sessionID, 1))
+	persisted, err := h.store.PersistRun(ctx, fencedRunInput(orgID, agentID, sessionID, 1))
 	if err != nil {
 		t.Fatalf("persist: %v", err)
 	}
@@ -249,6 +257,95 @@ func TestIntegration_RecoverInFlightWithPinnedRole(t *testing.T) {
 	}
 }
 
+// relayRunTarget identifies the tenant subject a fenced run is persisted for.
+type relayRunTarget struct {
+	orgID     uuid.UUID
+	agentID   uuid.UUID
+	sessionID uuid.UUID
+}
+
+// persistFencedRun persists one fenced evidence run through the harness store.
+func (h *relayHarness) persistFencedRun(
+	t *testing.T, ctx context.Context, target relayRunTarget,
+) evidenceoutbox.PersistResult {
+	t.Helper()
+	persisted, err := h.store.PersistRun(ctx,
+		fencedRunInput(target.orgID, target.agentID, target.sessionID, 1))
+	if err != nil {
+		t.Fatalf("persist run for org %s: %v", target.orgID, err)
+	}
+	return persisted
+}
+
+// relayOutboxCounts is one organization's outbox row summary.
+type relayOutboxCounts struct {
+	total              int
+	delivered          int
+	pendingUnattempted int
+}
+
+func readOrgOutboxCounts(
+	t *testing.T, ctx context.Context, admin *sql.DB, orgID uuid.UUID,
+) relayOutboxCounts {
+	t.Helper()
+	var counts relayOutboxCounts
+	err := admin.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE delivery_status = 'delivered'),
+		       COUNT(*) FILTER (WHERE delivery_status = 'pending' AND attempts = 0)
+		FROM ibex_core.evidence_outbox WHERE org_id = $1`, orgID).
+		Scan(&counts.total, &counts.delivered, &counts.pendingUnattempted)
+	if err != nil {
+		t.Fatalf("query outbox counts for org %s: %v", orgID, err)
+	}
+	return counts
+}
+
+func requireOutboxCounts(t *testing.T, got, want relayOutboxCounts) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("outbox counts = %+v, want %+v", got, want)
+	}
+}
+
+// TestIntegration_RelayAllowlistBoundsClaimsAndDeliveries seeds two tenants,
+// persists fenced runs for both, and configures the relay for org/agent A only.
+// The batch must claim and deliver A's rows while leaving B's outbox rows
+// pending with attempts still zero.
+func TestIntegration_RelayAllowlistBoundsClaimsAndDeliveries(t *testing.T) {
+	admin := relaytest.OpenMigratedDB(t)
+	orgA, agentA, sessionA := relaytest.SeedOrgWithSession(t, admin, "relay-allowlist-a")
+	orgB, agentB, sessionB := relaytest.SeedOrgWithSession(t, admin, "relay-allowlist-b")
+	ctx := context.Background()
+	h := newRelayHarness(t, admin, relayAllowlist(orgA, agentA))
+
+	persistedA := h.persistFencedRun(t, ctx,
+		relayRunTarget{orgID: orgA, agentID: agentA, sessionID: sessionA})
+	persistedB := h.persistFencedRun(t, ctx,
+		relayRunTarget{orgID: orgB, agentID: agentB, sessionID: sessionB})
+	if len(persistedA.OutboxIDs) == 0 {
+		t.Fatal("expected outbox rows for org A")
+	}
+	if len(persistedB.OutboxIDs) == 0 {
+		t.Fatal("expected outbox rows for org B")
+	}
+
+	batch, err := h.relay.ProcessBatch(ctx)
+	if err != nil {
+		t.Fatalf("process: %v", err)
+	}
+	assertDelivered(t, batch, persistedA.OutboxIDs, h.recorder)
+
+	requireOutboxCounts(t, readOrgOutboxCounts(t, ctx, admin, orgB), relayOutboxCounts{
+		total:              len(persistedB.OutboxIDs),
+		pendingUnattempted: len(persistedB.OutboxIDs),
+	})
+	requireOutboxCounts(t, readOrgOutboxCounts(t, ctx, admin, orgA), relayOutboxCounts{
+		total:     len(persistedA.OutboxIDs),
+		delivered: len(persistedA.OutboxIDs),
+	})
+}
+
 // forceInFlightForOrg marks every outbox row for the org as an abandoned
 // in-flight claim. The migrated schema is reset per test, so the org's rows are
 // exactly those persisted by the test.
@@ -267,10 +364,13 @@ func forceInFlightForOrg(t *testing.T, admin *sql.DB, orgID uuid.UUID) {
 // unreachable. The success path needs a live ClickHouse and is not covered here.
 func TestIntegration_OpenRuntime_UnreachableClickHouseFailsClosed(t *testing.T) {
 	_ = relaytest.OpenMigratedDB(t)
+	orgIDs, agentIDs := testAllowedIDs()
 	cfg := config.Config{
 		PostgresDSN:      ibexconfig.Secret(relaytest.DSN()),
 		ClickHouseDSN:    ibexconfig.Secret("clickhouse://ibex:ibex@127.0.0.1:1/ibex"),
 		OperationTimeout: time.Second,
+		AllowedOrgIDs:    orgIDs,
+		AllowedAgentIDs:  agentIDs,
 	}
 	rt, err := openRuntime(context.Background(), cfg, ibexmetrics.NewRelay("test-relay"))
 	if err == nil {
@@ -279,11 +379,17 @@ func TestIntegration_OpenRuntime_UnreachableClickHouseFailsClosed(t *testing.T) 
 	}
 }
 
+func testAllowedIDs() ([]uuid.UUID, []uuid.UUID) {
+	return []uuid.UUID{uuid.MustParse("11111111-1111-4111-8111-111111111111")},
+		[]uuid.UUID{uuid.MustParse("22222222-2222-4222-8222-222222222222")}
+}
+
 // relayConfig builds the connected-runtime configuration for the success-path
 // cases: a long poll interval keeps the loop idle after its first cycle, and
 // Port "0" binds an ephemeral health/metrics surface.
 func relayConfig(t *testing.T) config.Config {
 	t.Helper()
+	orgIDs, agentIDs := testAllowedIDs()
 	return config.Config{
 		PostgresDSN:      ibexconfig.Secret(relaytest.DSN()),
 		ClickHouseDSN:    ibexconfig.Secret(relaytest.ClickHouseDSN(t)),
@@ -295,6 +401,8 @@ func relayConfig(t *testing.T) config.Config {
 		ErrorBackoff:     time.Second,
 		ShutdownTimeout:  10 * time.Second,
 		Port:             "0",
+		AllowedOrgIDs:    orgIDs,
+		AllowedAgentIDs:  agentIDs,
 	}
 }
 

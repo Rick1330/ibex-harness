@@ -12,6 +12,7 @@ import (
 	"github.com/Rick1330/ibex-harness/packages/logger"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/config"
+	"github.com/google/uuid"
 )
 
 func TestRun_GateOffReturnsZero(t *testing.T) {
@@ -32,9 +33,11 @@ func TestRunBootstrap_DisabledExitsCleanly(t *testing.T) {
 
 func TestRunBootstrap_FailsClosed(t *testing.T) {
 	enabledDSNs := map[string]string{
-		"IBEX_RELAY_ENABLED":        "true",
-		"IBEX_RELAY_POSTGRES_DSN":   "postgres://relay:pw@127.0.0.1:1/ibex?sslmode=disable",
-		"IBEX_RELAY_CLICKHOUSE_DSN": "clickhouse://ibex:ibex@127.0.0.1:1/ibex",
+		"IBEX_RELAY_ENABLED":           "true",
+		"IBEX_RELAY_POSTGRES_DSN":      "postgres://relay:pw@127.0.0.1:1/ibex?sslmode=disable",
+		"IBEX_RELAY_CLICKHOUSE_DSN":    "clickhouse://ibex:ibex@127.0.0.1:1/ibex",
+		"IBEX_RELAY_ALLOWED_ORG_IDS":   "11111111-1111-4111-8111-111111111111",
+		"IBEX_RELAY_ALLOWED_AGENT_IDS": "22222222-2222-4222-8222-222222222222",
 	}
 	cases := []struct {
 		name string
@@ -102,7 +105,14 @@ func TestServeRelay_StartsLoopAndShutsDownCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	relay, err := evidenceoutbox.NewRelay(db, noopDeliverer{}, evidenceoutbox.RelayConfig{BatchSize: 1, MaxAttempts: 1})
+	relay, err := evidenceoutbox.NewRelay(db, noopDeliverer{}, evidenceoutbox.RelayConfig{
+		BatchSize:   1,
+		MaxAttempts: 1,
+		Allowlist: evidenceoutbox.RelayAllowlist{
+			OrgIDs:   []uuid.UUID{uuid.MustParse("11111111-1111-4111-8111-111111111111")},
+			AgentIDs: []uuid.UUID{uuid.MustParse("22222222-2222-4222-8222-222222222222")},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
