@@ -74,6 +74,14 @@ set -euo pipefail
 # a safe default and the cookie jar, curl config and PAT envelope all land here.
 umask 077
 
+# Shared literals used across the journey (single definition avoids drift).
+CHUNK_A="chunk-A"
+STEP_IMAGES="images"
+STEP_DB_IDENTITY="db-identity"
+STEP_CHAT_SKIP="chat-skip"
+STEP_SECOND_ORG_WRITE="second-org-write"
+JSON_CONTENT_TYPE="Content-Type: application/json"
+
 # Narrow test hook: stop after chunk A (the private bootstrap bind and the PAT
 # the bootstrap writes there) so the ownership invariant can be proved without
 # starting the application plane.
@@ -93,8 +101,8 @@ while (( $# )); do
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
-if [[ -n "$THROUGH" && "$THROUGH" != "chunk-A" ]]; then
-  printf 'unsupported --through value: %s (only chunk-A is supported)\n' "$THROUGH" >&2
+if [[ -n "$THROUGH" && "$THROUGH" != "$CHUNK_A" ]]; then
+  printf 'unsupported --through value: %s (only %s is supported)\n' "$THROUGH" "$CHUNK_A" >&2
   exit 2
 fi
 if [[ -n "$RENDER_DIR" && -n "$THROUGH" ]]; then
@@ -148,7 +156,7 @@ TEI_MEASURED_PEAK_MIB=8460
 # `--through chunk-A` verifies the stateful services and bootstrap/PAT
 # ownership and exits before TEI starts, so it needs only the application-plane
 # reserve; a full run additionally reserves the measured TEI peak.
-if [[ "$THROUGH" == "chunk-A" ]]; then
+if [[ "$THROUGH" == "$CHUNK_A" ]]; then
   CAPACITY_TEI_MIB=0
 else
   CAPACITY_TEI_MIB="$TEI_MEASURED_PEAK_MIB"
@@ -226,7 +234,8 @@ export IBEX_V1_BOOTSTRAP_DIR="$JOURNEY_BOOTSTRAP_DIR"
 
 # image_exists REF reports whether the selected engine has the image locally.
 image_exists() {
-  "${ENGINE[@]}" image inspect "$1" >/dev/null 2>&1
+  local name="$1"
+  "${ENGINE[@]}" image inspect "$name" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -250,7 +259,7 @@ compact_utc() { date -u +%Y%m%dT%H%M%SZ; }
 
 uuid4() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
-json_str() { python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"; }
+json_str() { local value="$1"; python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$value"; }
 
 env_val() {
   local key="$1" fallback="${2:-}"
@@ -273,7 +282,8 @@ swap_used_kb() {
 # when absent. It never prints a whole document, so a response body's content
 # cannot reach the artifact by accident.
 json_get() {
-  python3 - "$1" "$2" <<'PY'
+  local file="$1" path="$2"
+  python3 - "$file" "$path" <<'PY'
 import json
 import sys
 
@@ -309,7 +319,8 @@ PY
 # parse and hope: the caller reports its status, content type and length and
 # stops, so a decode error never surfaces as a traceback.
 json_ok() {
-  python3 - "$1" <<'PY'
+  local file="$1"
+  python3 - "$file" <<'PY'
 import json
 import sys
 
@@ -392,7 +403,8 @@ journey_memory_body_matches() {
 
 # header_value FILE NAME -> last matching header value, case-insensitively.
 header_value() {
-  python3 - "$1" "$2" <<'PY'
+  local file="$1" name="$2"
+  python3 - "$file" "$name" <<'PY'
 import sys
 from pathlib import Path
 
@@ -414,7 +426,8 @@ PY
 # chat_body_ok FILE -> 0 when choices[0].message.role == assistant and content
 # is a non-empty string.
 chat_body_ok() {
-  python3 - "$1" <<'PY'
+  local file="$1"
+  python3 - "$file" <<'PY'
 import json
 import sys
 
@@ -434,7 +447,8 @@ PY
 }
 
 port_free() {
-  python3 - "$1" <<'PY'
+  local port="$1"
+  python3 - "$port" <<'PY'
 import socket
 import sys
 
@@ -467,7 +481,8 @@ LOG_FILE=""
 PASS_LINES=()
 
 artifact_set() {
-  python3 - "$STATE_FILE" "$1" "$2" <<'PY'
+  local path="$1" value="$2"
+  python3 - "$STATE_FILE" "$path" "$value" <<'PY'
 import json
 import sys
 
@@ -489,7 +504,8 @@ PY
 }
 
 artifact_append() {
-  python3 - "$STATE_FILE" "$1" "$2" <<'PY'
+  local path="$1" value="$2"
+  python3 - "$STATE_FILE" "$path" "$value" <<'PY'
 import json
 import os
 import sys
@@ -1212,9 +1228,10 @@ bounded_exec() {
     echo 'bounded_exec: timeout (coreutils) is required for bounded probes' >&2
     return 125
   }
-  if declare -F "$1" >/dev/null 2>&1; then
-    # shellcheck disable=SC2163  # export the function named by $1, not a variable named 1
-    export -f "$1"
+  local cmd="$1"
+  if declare -F "$cmd" >/dev/null 2>&1; then
+    # shellcheck disable=SC2163  # export the function named by $cmd, not a variable named cmd
+    export -f "$cmd"
     timeout --signal=TERM --kill-after=2 "$seconds" bash -c '"$@"' _ "$@"
   else
     timeout --signal=TERM --kill-after=2 "$seconds" "$@"
@@ -1373,7 +1390,7 @@ record_images() {
   # A failed `ps` is not "no containers": recording an empty table would publish
   # evidence that cannot say which images ran.
   if ! ids="$(dev_tool v1 ps -q 2>/dev/null)"; then
-    fail "images" "cannot list the project's containers; refusing to publish evidence without the image table"
+    fail "$STEP_IMAGES" "cannot list the project's containers; refusing to publish evidence without the image table"
   fi
   ids="${ids//$'\n'/ }"
   if [[ -z "${ids// /}" ]]; then
@@ -1382,22 +1399,22 @@ record_images() {
   fi
   read -r -a id_arr <<<"$ids"
   if ! inspect_out="$("${ENGINE[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Config.Image}}|{{.Image}}' "${id_arr[@]}" 2>/dev/null)"; then
-    fail "images" "cannot inspect the running containers; refusing to publish evidence without the image table"
+    fail "$STEP_IMAGES" "cannot inspect the running containers; refusing to publish evidence without the image table"
   fi
   if [[ -z "${inspect_out//[[:space:]]/}" ]]; then
-    fail "images" "the container inspection returned no rows; refusing to publish evidence without the image table"
+    fail "$STEP_IMAGES" "the container inspection returned no rows; refusing to publish evidence without the image table"
   fi
   local inspect_rows
   inspect_rows="$(printf '%s\n' "$inspect_out" | awk 'NF' | wc -l)"
   if (( inspect_rows != ${#id_arr[@]} )); then
-    fail "images" "the container inspection returned ${inspect_rows} row(s) for ${#id_arr[@]} container(s); refusing to publish evidence without the complete image table"
+    fail "$STEP_IMAGES" "the container inspection returned ${inspect_rows} row(s) for ${#id_arr[@]} container(s); refusing to publish evidence without the complete image table"
   fi
   while IFS='|' read -r service ref cid; do
     if [[ -z "$service" || -z "$ref" ]]; then
-      fail "images" "a container inspection row is missing its compose service or image reference; refusing to publish evidence without the image table"
+      fail "$STEP_IMAGES" "a container inspection row is missing its compose service or image reference; refusing to publish evidence without the image table"
     fi
     if [[ -z "$cid" ]]; then
-      fail "images" "a container inspection row is missing its container id; refusing to publish evidence without the image table"
+      fail "$STEP_IMAGES" "a container inspection row is missing its container id; refusing to publish evidence without the image table"
     fi
     image_detail="$("${ENGINE[@]}" image inspect --format '{{.Id}}|{{.Created}}' "$ref" 2>/dev/null || true)"
     image_id="${image_detail%%|*}"
@@ -1485,6 +1502,7 @@ record_embedding() {
         IBEX_EMBEDDING_PROFILE=*) profile="${line#*=}" ;;
         IBEX_EMBEDDING_MODEL=*) model="${line#*=}" ;;
         IBEX_EMBEDDING_DIM=*) dim="${line#*=}" ;;
+        *) ;;
       esac
     done < <(dev_tool v1 exec embedder python -c 'import os; print("IBEX_EMBEDDING_PROFILE=%s" % os.environ.get("IBEX_EMBEDDING_PROFILE", "")); print("IBEX_EMBEDDING_MODEL=%s" % os.environ.get("IBEX_EMBEDDING_MODEL", "")); print("IBEX_EMBEDDING_DIM=%s" % os.environ.get("IBEX_EMBEDDING_DIM", ""))' 2>/dev/null || true)
   fi
@@ -1602,7 +1620,8 @@ print(json.dumps({"mode": mode, "services": total, "built": names, "seconds": se
 # expected application-plane service (TEI excluded); a missing expected service
 # marks the sample incomplete and names it while preserving the measured rows.
 journey_plane_completeness() {
-  python3 - "$1" "$2" "$3" <<'PY'
+  local complete="$1" missing_json="$2" measured_json="$3"
+  python3 - "$complete" "$missing_json" "$measured_json" <<'PY'
 import json
 import sys
 
@@ -1910,12 +1929,13 @@ PY
 
 make_envelope() {
   local pat="$1" out="$2" mode="$3"; shift 3
+  local -a args=("$@")
   case "$mode" in
     write)
       # The PAT and the synthetic memory content travel on stdin, never argv.
-      printf '%s\n' "$pat" "$mode" "$1" "$2" | envelope_build >"$out" ;;
+      printf '%s\n' "$pat" "$mode" "${args[0]}" "${args[1]}" | envelope_build >"$out" ;;
     search)
-      printf '%s\n' "$pat" "$mode" "$1" "$2" "$3" "$4" "$5" | envelope_build >"$out" ;;
+      printf '%s\n' "$pat" "$mode" "${args[0]}" "${args[1]}" "${args[2]}" "${args[3]}" "${args[4]}" | envelope_build >"$out" ;;
     *)
       printf 'unknown envelope mode: %s\n' "$mode" >&2
       return 2 ;;
@@ -1949,7 +1969,7 @@ chat_send() {
     -H "X-IBEX-Agent-ID: $agent"
     -H "X-Request-ID: $CHAT_REQID"
     -H "Idempotency-Key: $CHAT_IDEM"
-    -H "Content-Type: application/json"
+    -H "$JSON_CONTENT_TYPE"
     -H "Accept: application/json"
     --data-binary "@$TMP_DIR/chat.req.json"
   )
@@ -2052,12 +2072,13 @@ print(json.dumps({
 # file for values that must cross a `sudo -n` boundary. The file is created and
 # kept 0600; the caller removes it. Values never appear in argv.
 journey_secret_env_file() {
-  local path="$1" key value
+  local path="$1"
   shift
   ( umask 077; : >"$path" ) || return 1
   chmod 0600 -- "$path" || return 1
   while (( $# >= 2 )); do
-    key="$1"; value="$2"; shift 2
+    local key="$1" value="$2"
+    shift 2
     printf '%s=%s\n' "$key" "$value" >>"$path" || return 1
   done
   return 0
@@ -2094,7 +2115,8 @@ journey_scrub_credentials() {
 # journey_network_rows NETWORK prints "container|project" for every container
 # attached to NETWORK. A failed engine call is returned, never read as empty.
 journey_network_rows() {
-  "${ENGINE[@]}" ps --filter "network=$1" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}'
+  local network="$1"
+  "${ENGINE[@]}" ps --filter "network=$network" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}'
 }
 
 # journey_network_projects reads rows and prints each distinct project label,
@@ -2140,19 +2162,19 @@ journey_assert_postgres_identity() {
   local network="$1" cid ip resolved bad
   cid="$(dev_tool v1 ps -q postgres 2>/dev/null | head -n1 || true)"
   if [[ -z "$cid" ]]; then
-    fail "db-identity" "the journey's postgres container is not running; cannot prove the database hostname identity"
+    fail "$STEP_DB_IDENTITY" "the journey's postgres container is not running; cannot prove the database hostname identity"
   fi
-  ip="$(journey_postgres_ip "$cid" "$network")" || fail "db-identity" "cannot read the journey's postgres container address on network ${network}"
+  ip="$(journey_postgres_ip "$cid" "$network")" || fail "$STEP_DB_IDENTITY" "cannot read the journey's postgres container address on network ${network}"
   if [[ -z "$ip" ]]; then
-    fail "db-identity" "cannot read the journey's postgres container address on network ${network}"
+    fail "$STEP_DB_IDENTITY" "cannot read the journey's postgres container address on network ${network}"
   fi
-  resolved="$(journey_postgres_resolved)" || fail "db-identity" "the postgres container could not resolve 'postgres'; the database hostname identity is unproven"
+  resolved="$(journey_postgres_resolved)" || fail "$STEP_DB_IDENTITY" "the postgres container could not resolve 'postgres'; the database hostname identity is unproven"
   if [[ -z "$resolved" ]]; then
-    fail "db-identity" "the postgres container could not resolve 'postgres'; the database hostname identity is unproven"
+    fail "$STEP_DB_IDENTITY" "the postgres container could not resolve 'postgres'; the database hostname identity is unproven"
   fi
   bad="$(printf '%s\n' "$resolved" | grep -vxF "$ip" || true)"
   if [[ -n "$bad" ]]; then
-    fail "db-identity" "postgres resolves to $(printf '%s' "$bad" | tr '\n' ' '); the journey's postgres is ${ip}. A mis-resolved hostname could reach another project's database."
+    fail "$STEP_DB_IDENTITY" "postgres resolves to $(printf '%s' "$bad" | tr '\n' ' '); the journey's postgres is ${ip}. A mis-resolved hostname could reach another project's database."
   fi
 }
 
@@ -2548,6 +2570,7 @@ while IFS=$'\t' read -r bind_target bind_source; do
     "$PROFILE_BOOTSTRAP_DIR/"*)
       block_probe "bootstrap-binds" "the /run/ibex bind source is inside the profile bootstrap directory (${PROFILE_BOOTSTRAP_DIR}); a journey must never write a profile PAT"
       ;;
+    *) ;;
   esac
 done <<<"$BOOTSTRAP_BINDS"
 journey_bootstrap_own
@@ -2594,7 +2617,7 @@ if (( PRE_EXISTING == 0 )); then
 
   # Chunk A: stateful dependencies and their one-shots.
   if ! run_v1 up -d postgres redis objectstore; then
-    fail "chunk-A" "compose up failed for postgres/redis/objectstore"
+    fail "$CHUNK_A" "compose up failed for postgres/redis/objectstore"
   fi
   wait_healthy postgres 180
   wait_healthy redis 120
@@ -2605,28 +2628,28 @@ if (( PRE_EXISTING == 0 )); then
   # bootstrap cannot reach another project's database before the mismatch is
   # detected.
   if ! journey_one_shot run --rm migrate; then
-    fail "chunk-A" "migrate one-shot failed"
+    fail "$CHUNK_A" "migrate one-shot failed"
   fi
   if ! journey_one_shot run --rm --no-deps provision; then
-    fail "chunk-A" "provision one-shot failed"
+    fail "$CHUNK_A" "provision one-shot failed"
   fi
   # The compose file's bootstrap service writes /run/ibex/bootstrap.pat. The
   # bind source is the journey's private directory (proven in preflight), so the
   # PAT lands there and never in the profile's bootstrap directory. No filename
   # override is passed: the compose file's own path is the only one used.
   if ! journey_one_shot run --rm --no-deps bootstrap; then
-    fail "chunk-A" "bootstrap one-shot failed"
+    fail "$CHUNK_A" "bootstrap one-shot failed"
   fi
   if [[ ! -s "$JOURNEY_BOOTSTRAP_DIR/bootstrap.pat" ]]; then
-    fail "chunk-A" "the bootstrap one-shot did not write ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat"
+    fail "$CHUNK_A" "the bootstrap one-shot did not write ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat"
   fi
   artifact_set bootstrap.pat_present true
   record_chunk "A" "postgres,redis,objectstore"
 
-  if [[ "$THROUGH" == "chunk-A" ]]; then
-    artifact_set stopped_after "$(json_str "chunk-A")"
+  if [[ "$THROUGH" == "$CHUNK_A" ]]; then
+    artifact_set stopped_after "$(json_str "$CHUNK_A")"
     artifact_set outcome '"stopped"'
-    log "stopping after chunk-A (--through chunk-A)"
+    log "stopping after ${CHUNK_A} (--through ${CHUNK_A})"
     exit 0
   fi
 
@@ -2642,7 +2665,7 @@ if (( PRE_EXISTING == 0 )); then
   record_chunk "B" "tei" 0
 
   TEI_EMBED_STATUS="$(bounded_exec "$TEI_WARMUP_TIMEOUT" dev_tool v1 exec tei curl -sS --max-time "$TEI_WARMUP_TIMEOUT" -o /dev/null -w '%{http_code}' \
-    -X POST -H 'Content-Type: application/json' \
+    -X POST -H "$JSON_CONTENT_TYPE" \
     --data-binary '{"inputs":"c2b-b2 embed warmup"}' \
     http://127.0.0.1:80/embed 2>>"$LOG_FILE" || true)"
   sleep 5
@@ -2726,19 +2749,19 @@ record_embedding
 # could read or write another project's database.
 PG_CID="$(dev_tool v1 ps -q postgres 2>/dev/null | head -n1 || true)"
 if [[ -z "$PG_CID" ]]; then
-  fail "db-identity" "the journey's postgres container is not running; cannot prove the database hostname identity"
+  fail "$STEP_DB_IDENTITY" "the journey's postgres container is not running; cannot prove the database hostname identity"
 fi
 PG_IP="$(journey_postgres_ip "$PG_CID" "$NETWORK_NAME")"
 if [[ -z "$PG_IP" ]]; then
-  fail "db-identity" "cannot read the journey's postgres container address on network ${NETWORK_NAME}"
+  fail "$STEP_DB_IDENTITY" "cannot read the journey's postgres container address on network ${NETWORK_NAME}"
 fi
 CLIENT_RESOLVED="$(dev_tool v1 exec memory python -c 'import socket; print("\n".join(sorted({ai[4][0] for ai in socket.getaddrinfo("postgres", 5432, socket.AF_INET, socket.SOCK_STREAM)})))' 2>/dev/null || true)"
 if [[ -z "$CLIENT_RESOLVED" ]]; then
-  fail "db-identity" "the memory container could not resolve 'postgres'; the database hostname identity is unproven"
+  fail "$STEP_DB_IDENTITY" "the memory container could not resolve 'postgres'; the database hostname identity is unproven"
 fi
 BAD_IPS="$(printf '%s\n' "$CLIENT_RESOLVED" | sed '/^$/d' | grep -vxF "$PG_IP" || true)"
 if [[ -n "$BAD_IPS" ]]; then
-  fail "db-identity" "postgres resolves from the memory container to $(printf '%s' "$BAD_IPS" | tr '\n' ' '); the journey's postgres is ${PG_IP}. A mis-resolved hostname could reach another project's database."
+  fail "$STEP_DB_IDENTITY" "postgres resolves from the memory container to $(printf '%s' "$BAD_IPS" | tr '\n' ' '); the journey's postgres is ${PG_IP}. A mis-resolved hostname could reach another project's database."
 fi
 artifact_set postgres_identity "$(python3 -c '
 import json, sys
@@ -2767,6 +2790,7 @@ while IFS= read -r line; do
     IBEX_LLM_MODE=*)
       PROXY_LLM="${line#IBEX_LLM_MODE=}"
       [[ -n "$PROXY_LLM" ]] || PROXY_LLM="unknown" ;;
+    *) ;;
   esac
 done <<<"$PROXY_POSTURE"
 if [[ -n "$PROXY_POSTURE" ]]; then
@@ -2787,7 +2811,7 @@ PAT_RC=0
 PAT="$(dev_tool v1 read-pat 2>>"$LOG_FILE")" || PAT_RC=$?
 if (( PAT_RC != 0 )); then
   if (( PAT_RC == 3 )); then
-    block_precondition "read-pat" "no readable bootstrap PAT at ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat; the one-time PAT is written by the first chunk-A bootstrap for project '${JOURNEY_PROJECT}'. Use a fresh IBEX_JOURNEY_PROJECT if this one predates the private bootstrap directory; the profile-wide bootstrap.pat is deliberately not read."
+    block_precondition "read-pat" "no readable bootstrap PAT at ${JOURNEY_BOOTSTRAP_DIR}/bootstrap.pat; the one-time PAT is written by the first ${CHUNK_A} bootstrap for project '${JOURNEY_PROJECT}'. Use a fresh IBEX_JOURNEY_PROJECT if this one predates the private bootstrap directory; the profile-wide bootstrap.pat is deliberately not read."
   fi
   block_probe "read-pat" "dev-tool v1 read-pat failed (exit ${PAT_RC}); the bootstrap PAT could not be read, so this is not the same as an absent PAT"
 fi
@@ -3033,15 +3057,15 @@ done
 chat_once 1 skip
 SKIP_REQID="$CHAT_REQID"
 SKIP_STATUS="$CHAT_STATUS"
-[[ "$SKIP_STATUS" == "200" ]] || fail "chat-skip" "skip-memory chat returned ${SKIP_STATUS:-<none>}, want 200"
-chat_body_ok "$TMP_DIR/skip.body" || fail "chat-skip" "skip-memory chat body is not one non-empty assistant message"
+[[ "$SKIP_STATUS" == "200" ]] || fail "$STEP_CHAT_SKIP" "skip-memory chat returned ${SKIP_STATUS:-<none>}, want 200"
+chat_body_ok "$TMP_DIR/skip.body" || fail "$STEP_CHAT_SKIP" "skip-memory chat body is not one non-empty assistant message"
 SKIP_HAS_HEADERS=false
 for header in X-IBEX-Context-Fallback X-IBEX-Memories-Injected X-IBEX-Context-Tokens; do
   if [[ -n "$(header_value "$TMP_DIR/skip.headers" "$header")" ]]; then
     SKIP_HAS_HEADERS=true
   fi
 done
-[[ "$SKIP_HAS_HEADERS" == "false" ]] || fail "chat-skip" "skip-memory response still carried a context header"
+[[ "$SKIP_HAS_HEADERS" == "false" ]] || fail "$STEP_CHAT_SKIP" "skip-memory response still carried a context header"
 
 # Headers alone are weak: an injection that omitted them would pass. The durable
 # proof is the candidate table. The proxy writes one evidence_runs row per chat
@@ -3068,10 +3092,10 @@ for (( second = 0; second < EVIDENCE_POLL_SECONDS; second++ )); do
   sleep 1
 done
 if (( SKIP_CANDIDATES > 0 )); then
-  fail "chat-skip" "skip-memory request ${SKIP_REQID} produced ${SKIP_CANDIDATES} evidence_score_candidates row(s); headers were absent but assembly evidence was not"
+  fail "$STEP_CHAT_SKIP" "skip-memory request ${SKIP_REQID} produced ${SKIP_CANDIDATES} evidence_score_candidates row(s); headers were absent but assembly evidence was not"
 fi
 if [[ "$SKIP_RUN_FOUND" != "true" ]]; then
-  fail "chat-skip" "no evidence_runs row for skip-memory request ${SKIP_REQID} within ${EVIDENCE_POLL_SECONDS}s; a missing run row is not proof that memory was skipped"
+  fail "$STEP_CHAT_SKIP" "no evidence_runs row for skip-memory request ${SKIP_REQID} within ${EVIDENCE_POLL_SECONDS}s; a missing run row is not proof that memory was skipped"
 fi
 
 # Evidence attribution: poll for the (org_id, request_id, memory_id) candidate
@@ -3138,7 +3162,7 @@ print(json.dumps({
 LOGIN_STATUS="$(printf '{"pat":"%s"}' "$PAT" | curl --cacert "$CA_FILE" -sS \
   --connect-timeout 5 --max-time 30 \
   -o "$TMP_DIR/login.body" -c "$TMP_DIR/cookies" -w '%{http_code}' \
-  -H 'Content-Type: application/json' --data-binary @- \
+  -H "$JSON_CONTENT_TYPE" --data-binary @- \
   "$BASE/api/operator/session/login" || true)"
 chmod 0600 "$TMP_DIR/cookies"
 [[ "$LOGIN_STATUS" == "200" ]] || fail "console-login" "POST /api/operator/session/login returned ${LOGIN_STATUS:-<none>}, want 200"
@@ -3285,24 +3309,24 @@ make_envelope "$ORG_B_PAT" "$TMP_DIR/orgb-write.env.json" write "$ORG_B_AGENT_ID
 ORG_B_WRITE_RC=0
 mem_exec "$TMP_DIR/orgb-write.env.json" "$TMP_DIR/orgb-write.result.json" || ORG_B_WRITE_RC=$?
 if (( ORG_B_WRITE_RC != 0 )); then
-  fail "second-org-write" "the in-container memory HTTP helper failed to run for org B (exit ${ORG_B_WRITE_RC}); see the journey log"
+  fail "$STEP_SECOND_ORG_WRITE" "the in-container memory HTTP helper failed to run for org B (exit ${ORG_B_WRITE_RC}); see the journey log"
 fi
 if ! json_ok "$TMP_DIR/orgb-write.result.json"; then
-  fail "second-org-write" "the in-container memory HTTP helper printed no parseable result for org B (exit ${ORG_B_WRITE_RC}); see the journey log"
+  fail "$STEP_SECOND_ORG_WRITE" "the in-container memory HTTP helper printed no parseable result for org B (exit ${ORG_B_WRITE_RC}); see the journey log"
 fi
 ORG_B_WRITE_STATUS="$(json_get "$TMP_DIR/orgb-write.result.json" write.status)"
 ORG_B_WRITE_CODE="$(json_get "$TMP_DIR/orgb-write.result.json" write.error_code)"
 ORG_B_WRITE_CT="$(json_get "$TMP_DIR/orgb-write.result.json" write.content_type)"
 ORG_B_WRITE_BYTES="$(json_get "$TMP_DIR/orgb-write.result.json" write.body_bytes)"
 record_second_org_step "org-b-write" "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CODE" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES"
-[[ "$ORG_B_WRITE_STATUS" == "201" ]] || fail "second-org-write" "org B POST /v1/memories did not return 201: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
+[[ "$ORG_B_WRITE_STATUS" == "201" ]] || fail "$STEP_SECOND_ORG_WRITE" "org B POST /v1/memories did not return 201: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
 ORG_B_MEM_ID="$(json_get "$TMP_DIR/orgb-write.result.json" write.data.id)"
 ORG_B_WRITE_ORG="$(json_get "$TMP_DIR/orgb-write.result.json" write.data.org_id)"
 ORG_B_WRITE_AGENT="$(json_get "$TMP_DIR/orgb-write.result.json" write.data.agent_id)"
-[[ -n "$ORG_B_MEM_ID" ]] || fail "second-org-write" "org B 201 response carried no data.id: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
-[[ -n "$ORG_B_WRITE_AGENT" ]] || fail "second-org-write" "org B 201 response carried no data.agent_id: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
-[[ "$ORG_B_WRITE_ORG" == "$ORG_B_ORG_ID" ]] || fail "second-org-write" "org B write response org_id ${ORG_B_WRITE_ORG:-<none>} != ${ORG_B_ORG_ID}"
-[[ "$ORG_B_WRITE_AGENT" == "$ORG_B_AGENT_ID" ]] || fail "second-org-write" "org B write response agent_id ${ORG_B_WRITE_AGENT:-<none>} != ${ORG_B_AGENT_ID}"
+[[ -n "$ORG_B_MEM_ID" ]] || fail "$STEP_SECOND_ORG_WRITE" "org B 201 response carried no data.id: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
+[[ -n "$ORG_B_WRITE_AGENT" ]] || fail "$STEP_SECOND_ORG_WRITE" "org B 201 response carried no data.agent_id: $(http_failure_detail "$ORG_B_WRITE_STATUS" "$ORG_B_WRITE_CT" "$ORG_B_WRITE_BYTES" "$ORG_B_WRITE_CODE")"
+[[ "$ORG_B_WRITE_ORG" == "$ORG_B_ORG_ID" ]] || fail "$STEP_SECOND_ORG_WRITE" "org B write response org_id ${ORG_B_WRITE_ORG:-<none>} != ${ORG_B_ORG_ID}"
+[[ "$ORG_B_WRITE_AGENT" == "$ORG_B_AGENT_ID" ]] || fail "$STEP_SECOND_ORG_WRITE" "org B write response agent_id ${ORG_B_WRITE_AGENT:-<none>} != ${ORG_B_AGENT_ID}"
 
 # Org B logs into the BFF and reads its own memory. The login body carries the
 # session's org id; the detail body carries the agent id (the metadata projection
@@ -3312,7 +3336,7 @@ ORG_B_LOGIN_META="$(printf '{"pat":"%s"}' "$ORG_B_PAT" | curl --cacert "$CA_FILE
   --connect-timeout 5 --max-time 30 \
   -o "$TMP_DIR/orgb-login.body" -c "$TMP_DIR/cookies-b" \
   -w '%{http_code}|%{content_type}|%{size_download}' \
-  -H 'Content-Type: application/json' -H 'Accept: application/json' --data-binary @- \
+  -H "$JSON_CONTENT_TYPE" -H 'Accept: application/json' --data-binary @- \
   "$BASE/api/operator/session/login" || true)"
 chmod 0600 "$TMP_DIR/cookies-b"
 parse_http_meta ORG_B_LOGIN "$ORG_B_LOGIN_META"
@@ -3337,7 +3361,7 @@ ORG_A_LOGIN_META="$(printf '{"pat":"%s"}' "$PAT" | curl --cacert "$CA_FILE" -sS 
   --connect-timeout 5 --max-time 30 \
   -o "$TMP_DIR/orga-login.body" -c "$TMP_DIR/cookies-a" \
   -w '%{http_code}|%{content_type}|%{size_download}' \
-  -H 'Content-Type: application/json' -H 'Accept: application/json' --data-binary @- \
+  -H "$JSON_CONTENT_TYPE" -H 'Accept: application/json' --data-binary @- \
   "$BASE/api/operator/session/login" || true)"
 chmod 0600 "$TMP_DIR/cookies-a"
 parse_http_meta ORG_A_LOGIN "$ORG_A_LOGIN_META"

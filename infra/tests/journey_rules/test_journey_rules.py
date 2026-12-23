@@ -12,7 +12,8 @@ import unittest
 
 _MODULE = pathlib.Path(__file__).resolve().parents[3] / "infra/scripts/lib/journey_rules.py"
 _spec = importlib.util.spec_from_file_location("journey_rules", _MODULE)
-assert _spec and _spec.loader
+assert _spec is not None
+assert _spec.loader is not None
 rules = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rules)
 

@@ -15,6 +15,8 @@ set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 JOURNEY="$ROOT_DIR/infra/scripts/v1-b2-journey.sh"
+EMPTY_TEARDOWN_STATE='{"teardown":{},"chunks":[]}'
+DOWN_CALL_REGEX='^down$'
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-journey-preflight.XXXXXX")"
 export WORK
 trap 'rm -rf "$WORK"' EXIT
@@ -1149,7 +1151,7 @@ finish_fixture "$missing_dir"
   finish
 ) >/dev/null 2>&1
 rc=$?
-down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+down_calls="$(grep -c "$DOWN_CALL_REGEX" "$WORK/down-calls.log" 2>/dev/null || true)"
 if (( rc == 1 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$missing_dir" \
   && [[ ! -e "$WORK/finish-missing-out/run.json" ]]; then
   pass '#21/#23: a missing state file still tears down once, scrubs credentials and skips publication'
@@ -1174,7 +1176,7 @@ finish_fixture "$missing_success_dir"
   finish
 ) >/dev/null 2>"$WORK/missing-success.err"
 rc=$?
-down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+down_calls="$(grep -c "$DOWN_CALL_REGEX" "$WORK/down-calls.log" 2>/dev/null || true)"
 if (( rc != 0 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$missing_success_dir" \
   && [[ ! -e "$WORK/finish-missing-success-out/run.json" ]] \
   && grep -q 'state metadata missing' "$WORK/missing-success.err" \
@@ -1187,7 +1189,7 @@ fi
 # B: an unwritable log must not suppress the teardown.
 logdir_case="$WORK/finish-log"
 finish_fixture "$logdir_case"
-printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-state.json"
+printf '%s' "$EMPTY_TEARDOWN_STATE" >"$WORK/finish-state.json"
 mkdir -p "$WORK/finish-out" "$WORK/log-dir"
 : >"$WORK/down-calls.log"
 (
@@ -1202,7 +1204,7 @@ mkdir -p "$WORK/finish-out" "$WORK/log-dir"
   finish
 ) >/dev/null 2>&1
 rc=$?
-down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+down_calls="$(grep -c "$DOWN_CALL_REGEX" "$WORK/down-calls.log" 2>/dev/null || true)"
 if (( rc == 1 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$logdir_case" \
   && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert "unwritable" in d["teardown"]["failure"], d' "$WORK/finish-state.json" \
   && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["down_clean"] is False and d["teardown"]["failure"] and d["exit_status"] == 1, d' "$WORK/finish-out/run.json"
@@ -1215,7 +1217,7 @@ fi
 # C: a failed teardown preserves the sanitized diagnostics, not the credentials.
 failed_dir="$WORK/finish-failed"
 finish_fixture "$failed_dir"
-printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-failed-state.json"
+printf '%s' "$EMPTY_TEARDOWN_STATE" >"$WORK/finish-failed-state.json"
 mkdir -p "$WORK/finish-failed-out"
 : >"$WORK/down-calls.log"
 (
@@ -1231,7 +1233,7 @@ mkdir -p "$WORK/finish-failed-out"
   finish
 ) >/dev/null 2>&1
 rc=$?
-down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+down_calls="$(grep -c "$DOWN_CALL_REGEX" "$WORK/down-calls.log" 2>/dev/null || true)"
 if (( rc == 1 )) && [[ "$down_calls" == 1 ]] && assert_scrubbed "$failed_dir" \
   && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["down_clean"] is False and d["teardown"]["failure"] and d["exit_status"] == 1, d' "$WORK/finish-failed-out/run.json"
 then
@@ -1244,7 +1246,7 @@ fi
 # D: a successful teardown removes the temp tree and records the clean result.
 success_dir="$WORK/finish-success"
 finish_fixture "$success_dir"
-printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-success-state.json"
+printf '%s' "$EMPTY_TEARDOWN_STATE" >"$WORK/finish-success-state.json"
 mkdir -p "$WORK/finish-success-out"
 : >"$WORK/down-calls.log"
 (
@@ -1258,7 +1260,7 @@ mkdir -p "$WORK/finish-success-out"
   finish
 ) >/dev/null 2>&1
 rc=$?
-down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+down_calls="$(grep -c "$DOWN_CALL_REGEX" "$WORK/down-calls.log" 2>/dev/null || true)"
 if (( rc == 0 )) && [[ "$down_calls" == 1 ]] && [[ ! -e "$success_dir" ]] \
   && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["performed"] is True and d["teardown"]["down_clean"] is True and d["exit_status"] == 0 and d.get("finished_at"), d' "$WORK/finish-success-out/run.json"
 then
@@ -1270,7 +1272,7 @@ fi
 # E: STARTED_BY_US=0 must not tear anything down.
 noown_dir="$WORK/finish-noown"
 finish_fixture "$noown_dir"
-printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-noown-state.json"
+printf '%s' "$EMPTY_TEARDOWN_STATE" >"$WORK/finish-noown-state.json"
 mkdir -p "$WORK/finish-noown-out"
 : >"$WORK/down-calls.log"
 (
@@ -1284,7 +1286,7 @@ mkdir -p "$WORK/finish-noown-out"
   finish
 ) >/dev/null 2>&1
 rc=$?
-down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+down_calls="$(grep -c "$DOWN_CALL_REGEX" "$WORK/down-calls.log" 2>/dev/null || true)"
 if (( rc == 0 )) && [[ "$down_calls" == 0 ]] \
   && python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["teardown"]["performed"] is False and d["teardown"]["preserved_volumes"] is True and d["exit_status"] == 0, d' "$WORK/finish-noown-out/run.json"
 then
@@ -1298,7 +1300,7 @@ early_dir="$WORK/finish-early"
 mkdir -p "$early_dir"
 printf 'diag\n' >"$early_dir/journey.log"
 printf 'keep\n' >"$early_dir/keep.txt"
-printf '{"teardown":{},"chunks":[]}' >"$WORK/finish-early-state.json"
+printf '%s' "$EMPTY_TEARDOWN_STATE" >"$WORK/finish-early-state.json"
 mkdir -p "$WORK/finish-early-out"
 : >"$WORK/down-calls.log"
 (
@@ -1313,7 +1315,7 @@ mkdir -p "$WORK/finish-early-out"
   finish
 ) >/dev/null 2>&1
 rc=$?
-down_calls="$(grep -c '^down$' "$WORK/down-calls.log" 2>/dev/null || true)"
+down_calls="$(grep -c "$DOWN_CALL_REGEX" "$WORK/down-calls.log" 2>/dev/null || true)"
 if (( rc == 1 )) && [[ "$down_calls" == 1 ]] \
   && { [[ ! -e "$early_dir" ]] || { [[ ! -e "$early_dir/write.env.json" && ! -e "$early_dir/orgb-write.env.json" ]]; }; }; then
   pass '#21/#26: an early failure with no credentials still tears down once and leaves no credential file'

@@ -9,6 +9,7 @@ set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB="$ROOT_DIR/infra/scripts/lib/journey-lock.sh"
+JOURNEY_PROJECT='ibex-b2-journey'
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-journey-lock.XXXXXX")"
 chmod 0700 "$WORK"
 PASSED=0
@@ -49,10 +50,10 @@ wait_ready() {
 state_a="$WORK/state-a"
 mkdir -p "$state_a"
 chmod 0700 "$state_a"
-hold "$state_a" "ibex-b2-journey" "$WORK/ready-a" "$WORK/stop-a"
+hold "$state_a" "$JOURNEY_PROJECT" "$WORK/ready-a" "$WORK/stop-a"
 wait_ready "$WORK/ready-a" || { kill "$HOLD_PID" 2>/dev/null; fail "the holder did not acquire the lock"; }
 
-if journey_lock_acquire "$state_a" "ibex-b2-journey" 2>"$WORK/contend.err"; then
+if journey_lock_acquire "$state_a" "$JOURNEY_PROJECT" 2>"$WORK/contend.err"; then
   kill "$HOLD_PID" 2>/dev/null
   fail "a second run for the same project acquired the lock while it was held"
 fi
@@ -72,7 +73,7 @@ fi
 lock_dir="$state_a/ibex/journey-locks"
 [[ -d "$lock_dir" ]] || { kill "$HOLD_PID" 2>/dev/null; fail "the lock directory was not created"; }
 [[ "$(stat -c %a "$lock_dir")" == "700" ]] || { kill "$HOLD_PID" 2>/dev/null; fail "the lock directory is not 0700"; }
-name="$(printf '%s' "ibex-b2-journey" | sha256sum | cut -c1-32)"
+name="$(printf '%s' "$JOURNEY_PROJECT" | sha256sum | cut -c1-32)"
 [[ -f "$lock_dir/$name.lock" ]] || { kill "$HOLD_PID" 2>/dev/null; fail "the lock file is not a regular file at the hashed name"; }
 [[ "$(stat -c %a "$lock_dir/$name.lock")" == "600" ]] || { kill "$HOLD_PID" 2>/dev/null; fail "the lock file is not 0600"; }
 pass "the lock is a persistent 0600 regular file under a 0700 directory"
@@ -83,7 +84,7 @@ wait "$HOLD_PID" 2>/dev/null
 pass "the lock file is never unlinked, so the inode cannot split"
 
 # --- released on exit ---------------------------------------------------------
-if journey_lock_acquire "$state_a" "ibex-b2-journey" 2>"$WORK/reacquire.err"; then
+if journey_lock_acquire "$state_a" "$JOURNEY_PROJECT" 2>"$WORK/reacquire.err"; then
   pass "the lock is released when the holding process exits"
 else
   fail "the lock was not released on exit: $(cat "$WORK/reacquire.err")"
@@ -95,7 +96,7 @@ mkdir -p "$WORK/link-target"
 chmod 0755 "$WORK/link-target"
 mkdir -p "$state_link/ibex"
 ln -s "$WORK/link-target" "$state_link/ibex/journey-locks"
-if journey_lock_acquire "$state_link" "ibex-b2-journey" 2>"$WORK/linkdir.err"; then
+if journey_lock_acquire "$state_link" "$JOURNEY_PROJECT" 2>"$WORK/linkdir.err"; then
   fail "a symlinked lock directory was accepted"
 fi
 grep -q 'not a private directory' "$WORK/linkdir.err" || fail "the symlinked directory was refused without the expected message"
@@ -104,7 +105,7 @@ pass "a symlinked lock directory is refused"
 state_loose="$WORK/state-loose"
 mkdir -p "$state_loose/ibex/journey-locks"
 chmod 0755 "$state_loose/ibex/journey-locks"
-if journey_lock_acquire "$state_loose" "ibex-b2-journey" 2>"$WORK/loosedir.err"; then
+if journey_lock_acquire "$state_loose" "$JOURNEY_PROJECT" 2>"$WORK/loosedir.err"; then
   fail "a group/world-readable lock directory was accepted"
 fi
 [[ "$(stat -c %a "$state_loose/ibex/journey-locks")" == "755" ]] ||
@@ -115,11 +116,11 @@ pass "a non-private lock directory is refused, not tightened"
 state_f="$WORK/state-file"
 mkdir -p "$state_f/ibex/journey-locks"
 chmod 0700 "$state_f/ibex/journey-locks"
-fname="$(printf '%s' "ibex-b2-journey" | sha256sum | cut -c1-32)"
+fname="$(printf '%s' "$JOURNEY_PROJECT" | sha256sum | cut -c1-32)"
 : >"$WORK/real.lock"
 chmod 0600 "$WORK/real.lock"
 ln -s "$WORK/real.lock" "$state_f/ibex/journey-locks/$fname.lock"
-if journey_lock_acquire "$state_f" "ibex-b2-journey" 2>"$WORK/linkfile.err"; then
+if journey_lock_acquire "$state_f" "$JOURNEY_PROJECT" 2>"$WORK/linkfile.err"; then
   fail "a symlinked lock file was accepted"
 fi
 grep -q 'symbolic link' "$WORK/linkfile.err" || fail "the symlinked lock file was refused without the expected message"
@@ -137,7 +138,7 @@ done
 state_nf="$WORK/state-no-flock"
 mkdir -p "$state_nf"
 chmod 0700 "$state_nf"
-if ( PATH="$no_flock_bin" bash -c 'source "$1"; journey_lock_acquire "$2" ibex-b2-journey' _ "$LIB" "$state_nf" ) 2>"$WORK/noflock.err"; then
+if ( PATH="$no_flock_bin" bash -c 'source "$1"; journey_lock_acquire "$2" "$3"' _ "$LIB" "$state_nf" "$JOURNEY_PROJECT" ) 2>"$WORK/noflock.err"; then
   fail "a missing flock was not refused"
 fi
 grep -q 'flock (util-linux) is required' "$WORK/noflock.err" ||
@@ -148,10 +149,10 @@ pass "a missing flock is refused with a clear message"
 state_mode="$WORK/state-mode"
 mkdir -p "$state_mode/ibex/journey-locks"
 chmod 0700 "$state_mode/ibex/journey-locks"
-mode_name="$(printf '%s' "ibex-b2-journey" | sha256sum | cut -c1-32)"
+mode_name="$(printf '%s' "$JOURNEY_PROJECT" | sha256sum | cut -c1-32)"
 : >"$state_mode/ibex/journey-locks/$mode_name.lock"
 chmod 0644 "$state_mode/ibex/journey-locks/$mode_name.lock"
-if journey_lock_acquire "$state_mode" "ibex-b2-journey" 2>"$WORK/modefile.err"; then
+if journey_lock_acquire "$state_mode" "$JOURNEY_PROJECT" 2>"$WORK/modefile.err"; then
   fail "an existing lock file with mode 0644 was accepted"
 fi
 grep -q 'expected .*600' "$WORK/modefile.err" ||
@@ -167,7 +168,7 @@ state_dir="$WORK/state-regular"
 mkdir -p "$state_dir/ibex/journey-locks"
 chmod 0700 "$state_dir/ibex/journey-locks"
 mkdir "$state_dir/ibex/journey-locks/$mode_name.lock"
-if journey_lock_acquire "$state_dir" "ibex-b2-journey" 2>"$WORK/dirfile.err"; then
+if journey_lock_acquire "$state_dir" "$JOURNEY_PROJECT" 2>"$WORK/dirfile.err"; then
   fail "a directory at the lock path was accepted"
 fi
 grep -q 'not a regular file' "$WORK/dirfile.err" ||
@@ -186,14 +187,15 @@ owner_lock="$state_owner/ibex/journey-locks/$mode_name.lock"
 chmod 0600 "$owner_lock"
 foreign_uid=$(( EUID == 4242 ? 4243 : 4242 ))
 if ( stat() {
-      if [[ "$1" == "-c" && "$2" == "%u" && "${3:-}" == "--" && "${4:-}" == "$owner_lock" ]]; then
+      local arg1="$1" arg2="$2" arg3="${3:-}" arg4="${4:-}"
+      if [[ "$arg1" == "-c" && "$arg2" == "%u" && "$arg3" == "--" && "$arg4" == "$owner_lock" ]]; then
         echo "$foreign_uid"
         return 0
       fi
       command stat "$@"
     }
     export -f stat
-    journey_lock_acquire "$state_owner" "ibex-b2-journey"
+    journey_lock_acquire "$state_owner" "$JOURNEY_PROJECT"
   ) 2>"$WORK/ownerfile.err"; then
   fail "a lock file owned by another uid was accepted"
 fi

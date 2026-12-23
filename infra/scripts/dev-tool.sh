@@ -182,7 +182,8 @@ compose_engine() {
 # shared dotenv reader owns Compose's grammar (export whitespace and multiline
 # quoted values), so a continuation line inside a value is never a key.
 v1_extra_env_keys() {
-  python3 - "$1" "$ROOT_DIR/infra/scripts/lib" <<'PY'
+  local env_file="$1"
+  python3 - "$env_file" "$ROOT_DIR/infra/scripts/lib" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[2])
@@ -808,6 +809,7 @@ v1_bootstrap_pat_read() {
       echo "refusing to read PAT '$name': a credential name is a plain file name, not a path" >&2
       return 1
       ;;
+    *) ;;
   esac
   if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "refusing to read PAT '$name': only letters, digits, '.', '_' and '-' are allowed" >&2

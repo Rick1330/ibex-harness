@@ -42,7 +42,8 @@ import unittest
 _REPO = pathlib.Path(__file__).resolve().parents[3]
 _MODULE = _REPO / "infra/scripts/lib/compose_image_plan.py"
 _spec = importlib.util.spec_from_file_location("compose_image_plan", _MODULE)
-assert _spec and _spec.loader
+assert _spec is not None
+assert _spec.loader is not None
 plan = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(plan)
 

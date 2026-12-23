@@ -30,6 +30,11 @@ FAILURES=0
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1" >&2; FAILURES=$((FAILURES + 1)); }
 
+EDGE_PORT_ENV='IBEX_EDGE_PORT=8443\n'
+EDGE_PORT_SEPARATOR_ENV='IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n'
+SUDO_ENV='sudo -n env'
+PODMAN_COMPOSE='podman compose'
+
 # Part 1 failures are recorded and the suite continues: a host whose installed
 # toolchain does not match infra/tool-versions.conf must still exercise the parts
 # it can run, and the exit status at the end is non-zero either way.
@@ -704,7 +709,7 @@ new_case() {
   cp "$ROOT_DIR/infra/scripts/lib/v1-bootstrap-dir.sh" "$FAKE/repo/infra/scripts/lib/v1-bootstrap-dir.sh"
   cp "$ROOT_DIR/infra/scripts/lib/compose_image_plan.py" "$FAKE/repo/infra/scripts/lib/compose_image_plan.py"
   cp "$ROOT_DIR/infra/tool-versions.conf" "$FAKE/repo/infra/tool-versions.conf"
-  printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+  printf '%b' "$EDGE_PORT_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
   # The same interpolation the profile uses, small enough for the real provider to
   # render in the live cases.
   cat >"$FAKE/repo/infra/compose/v1-single-node/compose.yml" <<'YAML'
@@ -1635,7 +1640,7 @@ echo 'gen-v1-tls.sh stub: gen-v1-secrets.sh must have refused before this ran' >
 exit 1
 SH
   chmod +x "$FAKE/repo/infra/scripts/gen-v1-tls.sh"
-  printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+  printf '%b' "$EDGE_PORT_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 }
 
 if ! command -v openssl >/dev/null 2>&1; then
@@ -1852,7 +1857,7 @@ if rendered="$(dev_tool v1 bootstrap-bind-source 2>/dev/null)" && [[ "$rendered"
 else
   fail "rootful: the rendered bind source '${rendered:-}' does not equal the resolved directory"
 fi
-if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'config'; then
+if log_line_matches "$SUDO_ENV" "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" "$PODMAN_COMPOSE" 'config'; then
   pass 'rootful: config carries the value as one explicit env argument'
 else
   fail 'rootful: config did not carry the value across the sudo boundary'
@@ -1864,7 +1869,7 @@ else
 fi
 : >"$FAKE/argv.log"
 if TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
-  if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'up -d'; then
+  if log_line_matches "$SUDO_ENV" "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" "$PODMAN_COMPOSE" 'up -d'; then
     pass 'rootful: up carries the value as one explicit env argument'
   else
     fail 'rootful: up did not carry the value across the sudo boundary'
@@ -1874,7 +1879,7 @@ else
 fi
 : >"$FAKE/argv.log"
 if TEST_V1_SKIP_BUILD=1 dev_tool v1 provision >/dev/null 2>&1; then
-  if log_line_matches 'sudo -n env' "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" 'podman compose' 'run --rm provision'; then
+  if log_line_matches "$SUDO_ENV" "IBEX_V1_BOOTSTRAP_DIR=$FAKE/tmp/rootful-boot" "$PODMAN_COMPOSE" 'run --rm provision'; then
     pass 'rootful: run carries the value as one explicit env argument'
   else
     fail 'rootful: run did not carry the value across the sudo boundary'
@@ -1974,7 +1979,7 @@ if rendered="$(dev_tool v1 bootstrap-bind-source 2>/dev/null)" && [[ "$rendered"
 else
   fail "rootful empty shell: inspection rendered '${rendered:-}', expected $DEFAULT_DIR"
 fi
-if log_line_matches 'sudo -n env' 'IBEX_V1_BOOTSTRAP_DIR= podman compose' 'config'; then
+if log_line_matches "$SUDO_ENV" 'IBEX_V1_BOOTSTRAP_DIR= podman compose' 'config'; then
   pass 'rootful empty shell: the default crosses the sudo boundary as an empty assignment so Compose uses its own ./bootstrap'
 else
   fail 'rootful empty shell: the default did not cross the sudo boundary as an empty assignment'
@@ -1986,7 +1991,7 @@ else
 fi
 : >"$FAKE/argv.log"
 if TEST_V1_SKIP_BUILD=1 dev_tool v1 up --no-build >/dev/null 2>&1; then
-  if log_line_matches 'sudo -n env' 'IBEX_V1_BOOTSTRAP_DIR= podman compose' 'up -d'; then
+  if log_line_matches "$SUDO_ENV" 'IBEX_V1_BOOTSTRAP_DIR= podman compose' 'up -d'; then
     pass 'rootful empty shell: a start leaves the default to the compose file, not the env-file value'
   else
     fail 'rootful empty shell: the start did not leave the default to the compose file'
@@ -2439,7 +2444,7 @@ else
   else
     fail "live provider ($LIVE_PROVIDER): the omitted teardown value did not render the default mount spec"
   fi
-  printf 'IBEX_EDGE_PORT=8443\n' >"$live_env"
+  printf '%b' "$EDGE_PORT_ENV" >"$live_env"
   # A real, deliberately wrong render: the compose file stops honouring the
   # variable and pins a host path inside WORK, so the render disagrees with the
   # resolver and up must be blocked before the provider is asked to start
@@ -2491,7 +2496,7 @@ fi
 # dev-tool needs and records a REFUSE for every mutating verb.
 new_case incapability-sentinel
 install_sentinel_engine "$FAKE/bin"
-printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 bypass_tool="$FAKE/repo/infra/scripts/dev-tool-no-render-guard.sh"
 python3 - "$DEV_TOOL_PATH" "$bypass_tool" <<'PY'
 import sys
@@ -2539,7 +2544,7 @@ IBEX_PODMAN_SUDO=1
 PROVIDER=podman
 : >"$FAKE/argv.log"
 if TEST_V1_SKIP_BUILD=1 dev_tool v1 ps >/dev/null 2>&1; then
-  if log_line_matches 'sudo -n env' 'podman compose' "-p $IBEX_TEST_COMPOSE_PROJECT" ' ps'; then
+  if log_line_matches "$SUDO_ENV" "$PODMAN_COMPOSE" "-p $IBEX_TEST_COMPOSE_PROJECT" ' ps'; then
     pass 'finding #20: the project name is passed explicitly through the rootful sudo boundary'
   else
     fail "finding #20: the project argument did not cross the sudo boundary: $(cat "$FAKE/argv.log")"
@@ -2721,7 +2726,7 @@ touch "$FAKE/bin/podman-no-compose-version"
 write_fake_podman_compose
 expected_dash="$(printf 'proxy\t%s-proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
 expected_under="$(printf 'proxy\t%s_proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_SEPARATOR_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a profile env-file PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT selects the provider dash separator'
 else
@@ -2739,13 +2744,13 @@ if out="$(SOME_OPERATOR_VAR=true dev_tool v1 image-plan)" && [[ "$out" == "$expe
 else
   fail "finding #2: rootless env-file interpolation did not see the operator process env (got '${out:-}' expected '$expected_dash')"
 fi
-printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a rootless process-env separator applies when the env file omits it'
 else
   fail "finding #2: rootless process-env separator was not applied (got '${out:-}' expected '$expected_dash')"
 fi
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_SEPARATOR_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a rootless env-file PODMAN_* value wins over the process-env value'
 else
@@ -2755,7 +2760,7 @@ fi
 # order, so a trailing extra file that omits the PODMAN key keeps the profile
 # env file's key over the rootless process value; one that defines the key
 # overrides the profile env file (later file wins).
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_SEPARATOR_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 extra_env="$FAKE/tmp/image-plan-extra.env"
 printf 'IBEX_MEMORY_API_TOKEN=extra-token\n' >"$extra_env"
 chmod 0600 "$extra_env"
@@ -2767,7 +2772,7 @@ else
 fi
 printf 'IBEX_MEMORY_API_TOKEN=extra-token\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false\n' >"$extra_env"
 chmod 0600 "$extra_env"
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_SEPARATOR_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
   pass 'finding #2: a trailing extra env file PODMAN key overrides the merged profile env-file key'
 else
@@ -2775,7 +2780,7 @@ else
 fi
 printf 'IBEX_MEMORY_API_TOKEN=extra-token\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$extra_env"
 chmod 0600 "$extra_env"
-printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a trailing extra env file PODMAN key applies when the profile layer omits it'
 else
@@ -2795,7 +2800,7 @@ new_case image-plan-rootful-env
 PROVIDER=podman
 IBEX_PODMAN_SUDO=1
 touch "$FAKE/bin/compose-yaml-only"
-printf 'IBEX_EDGE_PORT=8443\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 expected_dash="$(printf 'proxy\t%s-proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
 expected_under="$(printf 'proxy\t%s_proxy\t1' "$IBEX_TEST_COMPOSE_PROJECT")"
 if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && [[ "$out" == "$expected_under" ]]; then
@@ -2803,7 +2808,7 @@ if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true dev_tool v1 image-plan)" && 
 else
   fail "finding #2: rootful process-env separator was applied (got '${out:-}' expected '$expected_under')"
 fi
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_SEPARATOR_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=false dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a rootful sudo transport still applies the env-file separator'
 else
@@ -2819,7 +2824,7 @@ if out="$(SOME_OPERATOR_VAR=true dev_tool v1 image-plan)" && [[ "$out" == "$expe
 else
   fail "finding #2: rootful env-file interpolation leaked the operator process env (got '${out:-}' expected '$expected_under')"
 fi
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_SEPARATOR_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 if out="$(dev_tool v1 image-plan)" && [[ "$out" == "$expected_dash" ]]; then
   pass 'finding #2: a rootful literal env-file separator still selects dash'
 else
@@ -2828,7 +2833,7 @@ fi
 # Rootful drops the process env and loads only the last --env-file, so a
 # trailing extra file without the key ignores both the profile file and the
 # operator process value.
-printf 'IBEX_EDGE_PORT=8443\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n' >"$FAKE/repo/infra/compose/v1-single-node/.env"
+printf '%b' "$EDGE_PORT_SEPARATOR_ENV" >"$FAKE/repo/infra/compose/v1-single-node/.env"
 extra_env="$FAKE/tmp/image-plan-rootful-extra.env"
 printf 'IBEX_MEMORY_API_TOKEN=extra-token\n' >"$extra_env"
 chmod 0600 "$extra_env"
@@ -3069,7 +3074,7 @@ IBEX_PODMAN_SUDO=1
 PROVIDER=podman
 : >"$FAKE/argv.log"
 if TEST_V1_SKIP_BUILD=1 dev_tool v1 run --rm bootstrap >/dev/null 2>&1; then
-  if log_line_matches 'sudo -n env' 'podman compose' '--env-file' "$secret_env" 'run --rm bootstrap'; then
+  if log_line_matches "$SUDO_ENV" "$PODMAN_COMPOSE" '--env-file' "$secret_env" 'run --rm bootstrap'; then
     pass 'finding #8 (rootful): the private env file reaches Compose through sudo'
   else
     fail "finding #8 (rootful): the private env file did not reach Compose: $(cat "$FAKE/argv.log")"
@@ -3096,14 +3101,14 @@ IBEX_PODMAN_SUDO=1
 PROVIDER=podman
 : >"$FAKE/argv.log"
 if TEST_V1_SKIP_BUILD=1 dev_tool v1 down >/dev/null 2>&1 \
-  && log_line_matches 'sudo -n env' 'podman compose' "-p $IBEX_TEST_COMPOSE_PROJECT" ' down'; then
+  && log_line_matches "$SUDO_ENV" "$PODMAN_COMPOSE" "-p $IBEX_TEST_COMPOSE_PROJECT" ' down'; then
   pass 'finding #20: teardown carries the explicit project across sudo'
 else
   fail "finding #20: v1 down did not carry the project: $(cat "$FAKE/argv.log")"
 fi
 : >"$FAKE/argv.log"
 if dev_tool v1 exec -T postgres true >/dev/null 2>&1 \
-  && log_line_matches 'sudo -n env' 'podman compose' "-p $IBEX_TEST_COMPOSE_PROJECT" ' exec'; then
+  && log_line_matches "$SUDO_ENV" "$PODMAN_COMPOSE" "-p $IBEX_TEST_COMPOSE_PROJECT" ' exec'; then
   pass 'finding #20: exec carries the explicit project across sudo'
 else
   fail "finding #20: v1 exec did not carry the project: $(cat "$FAKE/argv.log")"
