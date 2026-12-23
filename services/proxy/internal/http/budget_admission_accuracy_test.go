@@ -48,7 +48,8 @@ type corpusFile struct {
 func corpusContentDigest(vectors []corpusVector) string {
 	digest := sha256.New()
 	for _, v := range vectors {
-		fmt.Fprintf(
+		// hash.Hash writes never fail.
+		_, _ = fmt.Fprintf(
 			digest,
 			"%s\n%s\n%s\n%d\n%d\n%d\n%d\n%d\n",
 			v.ID,
