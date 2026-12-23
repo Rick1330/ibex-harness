@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""GUC-write fixture table for ``check-tenant-pin.py`` regression tests."""
+
+from __future__ import annotations
+
+from tenant_pin_testkit import GO_PACKAGE, SQL_IMPORTS, go
+
+GUC_FIXTURES: dict[str, str] = {
+    "GUC_WRITE_SHAPES_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, r"""
+    func WriteUpperShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT SET_CONFIG('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteSpaceShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT set_config ('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteSchemaShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT pg_catalog.set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteBareShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteBareSchemaShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `pg_catalog.set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteCteShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS (SELECT set_config('app.current_org_id', 'acme', true)) SELECT 1`)
+        return err
+    }
+
+    func WriteValuesShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `VALUES (set_config('app.current_org_id', 'acme', true))`)
+        return err
+    }
+
+    func WriteStringCommentShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT '/*', set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteStringLineCommentShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT '--', set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteAfterEstringShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT E'it\'s -- x', set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteAfterEstringBlockShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT E'it\'s /* x', set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteMaterializedCteShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS MATERIALIZED (SELECT set_config('app.current_org_id', 'acme', true)) SELECT 1`)
+        return err
+    }
+
+    func WriteNotMaterializedCteShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS NOT MATERIALIZED (SELECT set_config('app.current_org_id', 'acme', true)) SELECT 1`)
+        return err
+    }
+
+    func WriteQuotedCteShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH "x" AS (SELECT set_config('app.current_org_id', 'acme', true)) SELECT 1`)
+        return err
+    }
+
+    func WriteNumericListShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT 1, set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteCountListShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT count(*), set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteDistinctShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT DISTINCT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteSetLocalShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SET LOCAL app.current_org_id = 'acme'`)
+        return err
+    }
+
+    func WriteCastShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true)::text`)
+        return err
+    }
+
+    func WriteParenExprShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT (set_config('app.current_org_id', 'acme', true))`)
+        return err
+    }
+
+    func WriteCoalesceShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT coalesce(set_config('app.current_org_id', 'acme', true), '')`)
+        return err
+    }
+
+    func WriteAliasNoAsShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) x`)
+        return err
+    }
+
+    func WriteDollarIdentifierShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT alias$$, set_config('app.current_org_id','acme',true) FROM (VALUES (1)) AS t(alias$$)`)
+        return err
+    }
+
+    func WriteTaggedDollarIdentifierShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT a$tag$, set_config('app.current_org_id', 'acme', true) FROM (VALUES (1)) AS v(a$tag$)`)
+        return err
+    }
+"""),
+
+    "GUC_EXPRESSION_TAILS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func WriteConcatTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || ''`)
+        return err
+    }
+
+    func WriteQuotedAliasShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS "org_id"`)
+        return err
+    }
+
+    func WriteIsNotNullShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) IS NOT NULL`)
+        return err
+    }
+
+    func WriteCaseTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT CASE WHEN set_config('app.current_org_id', 'acme', true) IS NOT NULL THEN 'x' ELSE 'y' END`)
+        return err
+    }
+
+    const constConcatTailSQL = `SELECT set_config('app.current_org_id', 'acme', true) || ''`
+
+    func WriteConstConcatTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, constConcatTailSQL)
+        return err
+    }
+
+    func WriteAliasSemicolonShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS org_id;`)
+        return err
+    }
+
+    func WriteAliasCommaShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS org_id, 1`)
+        return err
+    }
+
+    func WriteAliasNewlineShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true) AS
+org_id`)
+        return err
+    }
+
+    func WriteCteAliasShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS (SELECT set_config('app.current_org_id', 'acme', true) AS org_id) SELECT 1`)
+        return err
+    }
+
+    func WriteQuotedCastTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true)::"text"`)
+        return err
+    }
+
+    const constQuotedCastTailSQL = `SELECT set_config('app.current_org_id', 'acme', true)::"text"`
+
+    func WriteConstQuotedCastTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, constQuotedCastTailSQL)
+        return err
+    }
+
+    const constAliasSemicolonSQL = `SELECT set_config('app.current_org_id', 'acme', true) AS org_id;`
+
+    func WriteConstAliasSemicolonShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, constAliasSemicolonSQL)
+        return err
+    }
+"""),
+
+    "QUOTED_GUC_TEXT_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, r"""
+    func QuotedTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT 'set_config($$app.current_org_id$$'`)
+        return err
+    }
+
+    func DollarTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT $$SELECT set_config('app.current_org_id', 'acme', true)$$`)
+        return err
+    }
+
+    func TaggedDollarTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT $tag$SELECT set_config('app.current_org_id', 'acme', true)$tag$`)
+        return err
+    }
+
+    func IdentifierTextOnlyGuc(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `SELECT 1 AS "set_config('app.current_org_id', 'acme', true)"`)
+        return err
+    }
+"""),
+
+    "GUC_PROSE_TAILS_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ConcatTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || '' was ignored`)
+        return err
+    }
+
+    func ArithmeticTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) + 1 trailing prose`)
+        return err
+    }
+
+    func IsNullTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) IS NOT NULL was ignored`)
+        return err
+    }
+
+    func RepeatedIdentifierTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || foo bar`)
+        return err
+    }
+
+    func AliasTailProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) AS org_id was ignored`)
+        return err
+    }
+"""),
+
+    "GUC_WRITE_PINNED_SHAPES_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, r"""
+    func PinnedUpperShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT SET_CONFIG('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedSchemaShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT pg_catalog.set_config ('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedCommentValueShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', '/*', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedLineCommentValueShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', '--', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedEstringCommentShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        if _, err := tx.QueryContext(ctx, `SELECT E'it\'s' AS x -- set_config('app.current_org_id', $1, true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedOperatorTailShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', 'acme', true) || '' AS "org_id"`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedCteShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `WITH x AS (SELECT set_config('app.current_org_id', 'acme', true)) SELECT 1`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedValuesShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `VALUES (set_config('app.current_org_id', 'acme', true))`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedNumericListShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT 1, set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedDistinctShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT DISTINCT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedSetLocalShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SET LOCAL app.current_org_id = 'acme'`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedExpressionShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT coalesce(set_config('app.current_org_id', 'acme', true), '')`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+}

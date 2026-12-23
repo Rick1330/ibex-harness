@@ -292,6 +292,125 @@ var pinCases = []factCase{
 	},
 }
 
+var gucCases = []factCase{
+	{
+		name: "expanded GUC write forms",
+		source: `func schemaQualified(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT pg_catalog.set_config('app.current_org_id', $1, true)", "org")
+}
+func bareSchema(tx *sql.Tx) {
+	_, _ = tx.Exec("pg_catalog.set_config('app.current_org_id', $1, true)", "org")
+}
+func dollarArgument(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config($$app.current_org_id$$, $1, true)", "org")
+}
+func dollarSchema(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT pg_catalog.set_config($$app.current_org_id$$, $1, true)", "org")
+}
+func selectContainingCall(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT id, set_config('app.current_org_id', $1, true) FROM agents", "org")
+}
+func withCte(tx *sql.Tx) {
+	_, _ = tx.Exec("WITH recent AS (SELECT set_config('app.current_org_id', $1, true)) SELECT 1", "org")
+}
+func withRecursiveMaterialized(tx *sql.Tx) {
+	_, _ = tx.Exec("WITH RECURSIVE cte(id) AS MATERIALIZED (SELECT set_config('app.current_org_id', $1, true)) SELECT 1", "org")
+}
+func valuesCall(tx *sql.Tx) {
+	_, _ = tx.Exec("VALUES (set_config('app.current_org_id', $1, true))", "org")
+}
+func setLocalQuoted(tx *sql.Tx) {
+	_, _ = tx.Exec("SET LOCAL app.current_org_id = 'acme'")
+}
+func setSessionBind(tx *sql.Tx) {
+	_, _ = tx.Exec("SET SESSION app.current_org_id = $1", "org")
+}
+func setBare(tx *sql.Tx) {
+	_, _ = tx.Exec("SET app.current_org_id = 'acme'")
+}
+func setQuotedIdentifier(tx *sql.Tx) {
+	_, _ = tx.Exec("SET \"app.current_org_id\" = 'acme'")
+}
+func setLocalQuotedIdentifier(tx *sql.Tx) {
+	_, _ = tx.Exec("SET LOCAL \"app.current_org_id\" = $1", "org")
+}
+func selectStringThenCall(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT '--', set_config('app.current_org_id', $1, true)", "org")
+}
+func selectBlockStringThenCall(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT '/*', set_config('app.current_org_id', $1, true)", "org")
+}
+func selectEstringThenCall(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT E'it\\'s -- x', set_config('app.current_org_id', $1, true)", "org")
+}
+func selectCommentBeforeCall(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT /* tenant */ set_config('app.current_org_id', $1, true)", "org")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			names := []string{
+				"schemaQualified", "bareSchema", "dollarArgument", "dollarSchema",
+				"selectContainingCall", "withCte", "withRecursiveMaterialized",
+				"valuesCall", "setLocalQuoted", "setSessionBind", "setBare",
+				"setQuotedIdentifier", "setLocalQuotedIdentifier", "selectStringThenCall",
+				"selectBlockStringThenCall", "selectEstringThenCall", "selectCommentBeforeCall",
+			}
+			for _, name := range names {
+				if !unitNamed(t, facts, name).HasGUCWrite {
+					t.Fatalf("%s hasGucWrite = false, want true", name)
+				}
+			}
+		},
+	},
+	{
+		name: "quoted SQL text and comments are not GUC writes",
+		source: `func dollarText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT $$set_config('app.current_org_id', $1, true)$$")
+}
+func taggedDollarText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT $tag$set_config('app.current_org_id', $1, true)$tag$")
+}
+func unterminatedDollarText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT $tag$set_config('app.current_org_id', $1, true)")
+}
+func singleQuotedText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT 'set_config(''app.current_org_id'', $1, true)'")
+}
+func estringText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT E'set_config(\\'app.current_org_id\\', $1, true)'")
+}
+func doubleQuotedIdentifierText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT 1 AS \"set_config('app.current_org_id', $1, true)\"")
+}
+func blockCommentText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT 1 /* set_config('app.current_org_id', $1, true) */")
+}
+func lineCommentText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT 1 -- set_config('app.current_org_id', $1, true)")
+}
+func otherSchemaCall(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT app.set_config('app.current_org_id', $1, true)", "org")
+}
+func otherGUCArgument(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config('app.other_guc', $1, true)", "org")
+}
+func proseSQLArgument(tx *sql.Tx) {
+	_, _ = tx.Exec("failed to run set_config('app.current_org_id', $1, true)")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			names := []string{
+				"dollarText", "taggedDollarText", "unterminatedDollarText", "singleQuotedText", "estringText",
+				"doubleQuotedIdentifierText", "blockCommentText", "lineCommentText",
+				"otherSchemaCall", "otherGUCArgument", "proseSQLArgument",
+			}
+			for _, name := range names {
+				if unitNamed(t, facts, name).HasGUCWrite {
+					t.Fatalf("%s hasGucWrite = true, want false", name)
+				}
+			}
+		},
+	},
+}
+
 func TestDeclarationFacts(t *testing.T) {
 	t.Parallel()
 	runFactCases(t, declarationCases)
@@ -305,6 +424,11 @@ func TestCallFacts(t *testing.T) {
 func TestSQLFacts(t *testing.T) {
 	t.Parallel()
 	runFactCases(t, sqlCases)
+}
+
+func TestGUCFacts(t *testing.T) {
+	t.Parallel()
+	runFactCases(t, gucCases)
 }
 
 func TestPinFacts(t *testing.T) {

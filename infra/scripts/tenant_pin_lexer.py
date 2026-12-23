@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Lexing helpers for ``check-tenant-pin.py``.
 
-The guard is one file of parsing plus one file of policy. This module holds the
-context-free scanning: comments and string/rune literals are blanked so braces
-and keywords inside SQL or prose cannot steer the parser, while a second copy
-keeps string contents (the SQL lives there) and drops only comments. Balanced
-delimiters are matched here too, because every later parser step needs them.
+The guard keeps parsing, rule predicates, literal decoding, and SQL
+table-reference helpers in separate modules. This module holds the context-free
+scanning: comments and string/rune literals are blanked so braces and keywords
+inside SQL or prose cannot steer the parser, while a second copy keeps string
+contents (the SQL lives there) and drops only comments. Balanced delimiters are
+matched here too, because every later parser step needs them.
 
 Stdlib only. Imported by ``check-tenant-pin.py`` from the same directory.
 """
@@ -23,19 +24,36 @@ def _blank(chars: list[str], start: int, end: int) -> None:
 
 
 def lex(source: str) -> tuple[str, str]:
-    """Return (masked, nocomment).
+    """Return (masked, nocomment), without raw-string newline offsets."""
+    masked, nocomment, _ = lex_with_raw_newlines(source)
+    return masked, nocomment
+
+
+def lex_with_raw_newlines(source: str) -> tuple[str, str, frozenset[int]]:
+    """Return (masked, nocomment, raw_newline_offsets).
 
     ``masked`` has comments and every string/rune literal blanked, so braces and
     keywords inside SQL or prose cannot steer the parser. ``nocomment`` keeps
     string contents -- the SQL lives there -- while dropping comments, so a
-    commented-out query is not mistaken for a live read.
+    commented-out query is not mistaken for a live read. Raw-string newlines
+    remain newlines in both copies, so their offsets are recorded explicitly.
     """
     masked = list(source)
     nocomment = list(source)
+    raw_newlines: set[int] = set()
     index = 0
     while index < len(source):
-        index = _scan_token(source, index, masked, nocomment)
-    return "".join(masked), "".join(nocomment)
+        if source[index] == "`":
+            end = _scan_raw_string(source, index, masked)
+            raw_newlines.update(
+                position
+                for position in range(index + 1, end)
+                if source[position] == "\n"
+            )
+            index = end
+        else:
+            index = _scan_token(source, index, masked, nocomment)
+    return "".join(masked), "".join(nocomment), frozenset(raw_newlines)
 
 
 def _scan_token(source: str, index: int, masked: list[str], nocomment: list[str]) -> int:
@@ -95,6 +113,7 @@ def _scan_string(source: str, index: int, masked: list[str]) -> int:
             end += 1
             break
         end += 1
+    end = min(end, len(source))
     _blank(masked, index, end)
     return end
 
