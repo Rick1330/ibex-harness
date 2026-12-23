@@ -14,6 +14,7 @@ from app.authz import assert_operator_permission
 from app.config import Settings
 from app.deps import operator_org_session
 from app.operator_session_auth import OperatorSessionAuthorization, require_operator_session
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.schemas.operator_traces import (
     OperatorTraceDetailResponse,
     OperatorTraceListQuery,
@@ -25,7 +26,9 @@ from app.services.operator_traces import (
     list_operator_traces,
 )
 
-router = APIRouter(prefix="/v1/operator/traces", tags=["operator-traces"])
+router = APIRouter(
+    prefix="/v1/operator/traces", tags=["operator-traces"], responses=OPERATOR_ERROR_RESPONSES
+)
 OperatorSession = Annotated[OperatorSessionAuthorization, Depends(require_operator_session)]
 OperatorSessionDatabase = Annotated[AsyncSession, Depends(operator_org_session)]
 

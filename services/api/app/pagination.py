@@ -10,19 +10,21 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.response_base import OperatorResponseModel
+
 _INVALID_CURSOR_MSG = "invalid cursor"
 T = TypeVar("T")
 
 
-class PaginationMeta(BaseModel):
+class PaginationMeta(OperatorResponseModel):
     has_more: bool
-    next_cursor: str | None = None
-    prev_cursor: str | None = None
-    total_count: int | None = None
+    next_cursor: str | None = Field(default=None, max_length=2048)
+    prev_cursor: str | None = Field(default=None, max_length=2048)
+    total_count: int | None = Field(default=None, ge=0)
 
 
-class CursorPage[T](BaseModel):
-    data: list[T]
+class CursorPage[T](OperatorResponseModel):
+    data: list[T] = Field(max_length=100)
     pagination: PaginationMeta
 
 

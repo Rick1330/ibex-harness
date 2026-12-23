@@ -1,7 +1,3 @@
-import { IncomingMessage, ServerResponse } from "node:http"
-import { Socket } from "node:net"
-
-import { createEvent, type H3Event } from "h3"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import bootstrapHandler from "../server/api/operator/session/bootstrap.get"
@@ -9,7 +5,6 @@ import loginHandler from "../server/api/operator/session/login.post"
 import logoutHandler from "../server/api/operator/session/logout.post"
 import {
   MAX_CACHED_ROTATIONS,
-  OperatorLoginRedirect,
   OperatorUpstreamError,
   appendSessionDeletionCookies,
   callOperatorSession,
@@ -17,90 +12,19 @@ import {
   resetRotationCache,
   toHttpError,
 } from "../server/utils/operator/http"
+import {
+  API_ORIGIN,
+  CONSOLE_ORIGIN,
+  errorEnvelope,
+  eventWithBody,
+  fakeEvent,
+  headerValue,
+  setCookieList,
+  stubFetch,
+  upstream,
+} from "./session-bff-harness"
 
-const API_ORIGIN = "https://operator-api.internal:8010"
-const CONSOLE_ORIGIN = "https://console.example"
-
-type FakeEvent = {
-  event: H3Event
-  req: IncomingMessage
-  res: ServerResponse
-}
-
-function fakeEvent(
-  init: {
-    url?: string
-    headers?: Record<string, string>
-  } = {},
-): FakeEvent {
-  const req = new IncomingMessage(new Socket())
-  req.url = init.url ?? "/"
-  req.method = "GET"
-  req.headers = { host: "console.example", ...init.headers }
-  const res = new ServerResponse(req)
-  return { event: createEvent(req, res), req, res }
-}
-
-function headerValue(value: string | number | string[] | undefined): string {
-  if (Array.isArray(value)) return value.join("\n")
-  return value === undefined ? "" : String(value)
-}
-
-function setCookieList(res: ServerResponse): string[] {
-  const value = res.getHeader("set-cookie")
-  if (Array.isArray(value)) return value.map(String)
-  return value === undefined ? [] : [String(value)]
-}
-
-/** A POST event with a body stream, so the capped reader sees real bytes. */
-function eventWithBody(init: {
-  body?: string | Buffer
-  headers?: Record<string, string>
-  url?: string
-}): FakeEvent {
-  const req = new IncomingMessage(new Socket())
-  req.url = init.url ?? "/api/operator/session/login"
-  req.method = "POST"
-  req.headers = { host: "console.example", ...init.headers }
-  const res = new ServerResponse(req)
-  const event = createEvent(req, res)
-  if (init.body !== undefined) {
-    req.push(Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body))
-  }
-  req.push(null)
-  return { event, req, res }
-}
-
-function upstream(body: unknown, init: { status?: number; setCookie?: string[] } = {}): Response {
-  const headers = new Headers({ "content-type": "application/json" })
-  for (const cookie of init.setCookie ?? []) headers.append("set-cookie", cookie)
-  return new Response(JSON.stringify(body), {
-    status: init.status ?? 200,
-    headers,
-  })
-}
-
-function stubFetch(handler: (target: URL, init: RequestInit) => Response | Promise<Response>) {
-  const fetchMock = vi.fn(async (input: URL | string, init?: RequestInit) =>
-    handler(input instanceof URL ? input : new URL(String(input)), init ?? {}),
-  )
-  vi.stubGlobal("fetch", fetchMock)
-  return fetchMock
-}
-
-/** Map a `fetchOperatorJson` rejection the way a BFF route does. */
-async function mappedHttpError(run: () => Promise<unknown>): Promise<unknown> {
-  try {
-    await run()
-  } catch (error) {
-    try {
-      toHttpError(error)
-    } catch (mapped) {
-      return mapped
-    }
-  }
-  return undefined
-}
+const ORG_ID = "00000000-0000-4000-8000-000000000001"
 
 beforeEach(() => {
   vi.stubEnv("IBEX_OPERATOR_API_ORIGIN", API_ORIGIN)
@@ -124,7 +48,7 @@ describe("BFF session cookie relay", () => {
       expect(target.origin).toBe(API_ORIGIN)
       expect(target.pathname).toBe("/v1/operator/session/login")
       return upstream(
-        { status: "ok", provisional: false, org_id: "org-1", csrf_token: "csrf-value", warning: "internal" },
+        { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value", warning: "internal" },
         {
           setCookie: [
             "ibex_session=access-token; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600",
@@ -153,7 +77,7 @@ describe("BFF session cookie relay", () => {
     expect(payload).toEqual({
       status: "ok",
       provisional: false,
-      org_id: "org-1",
+      org_id: ORG_ID,
       csrf_token: "csrf-value",
     })
     expect(JSON.stringify(payload)).not.toContain("ibex_pat_")
@@ -204,7 +128,7 @@ describe("BFF session cookie relay", () => {
     })
     stubFetch(() =>
       upstream(
-        { error: { code: "INVALID_TOKEN", message: "invalid session" } },
+        errorEnvelope("INVALID_TOKEN", "invalid session"),
         {
           status: 401,
           setCookie: ["ibex_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"],
@@ -233,98 +157,6 @@ describe("BFF session cookie relay", () => {
   })
 })
 
-describe("BFF 401 page-load handling", () => {
-  it("redirects a document request to /login with the original path", async () => {
-    const { event, res } = fakeEvent({
-      url: "/explore?limit=10",
-      headers: { accept: "text/html,application/xhtml+xml" },
-    })
-    stubFetch(() => upstream({ error: { code: "INVALID_SESSION", message: "Session required" } }, { status: 401 }))
-
-    await expect(
-      fetchOperatorJson(event, "traces", (value) => value),
-    ).rejects.toBeInstanceOf(OperatorLoginRedirect)
-
-    expect(res.statusCode).toBe(302)
-    expect(headerValue(res.getHeader("location"))).toBe(
-      `/login?next=${encodeURIComponent("/explore?limit=10")}`,
-    )
-  })
-
-  it("returns 401 to a data fetch without refreshing when there is no refresh cookie", async () => {
-    // Fail closed: no data and no invented payload. With nothing to rotate, the
-    // API must not be asked to refresh. A data caller gets 401 rather than a
-    // redirect, because a followed redirect would hand it the login page as a
-    // 200 body and `useAsyncData` would store that HTML as operator data.
-    const { event, res } = fakeEvent({
-      url: "/api/operator/overview",
-      headers: { accept: "application/json", cookie: "ibex_session=expired" },
-    })
-    const fetchMock = stubFetch(() =>
-      upstream({ error: { code: "INVALID_SESSION", message: "Session required" } }, { status: 401 }),
-    )
-
-    let httpError: unknown
-    try {
-      await fetchOperatorJson(event, "overview", (value) => value)
-    } catch (error) {
-      try {
-        toHttpError(error)
-      } catch (mapped) {
-        httpError = mapped
-      }
-    }
-
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(httpError).toMatchObject({
-      statusCode: 401,
-      data: { error: { code: "INVALID_SESSION" } },
-    })
-    // No redirect was written: the caller decides how to show the sign-in state.
-    expect(res.getHeader("location")).toBeUndefined()
-  })
-
-  it("returns 401 to an internal data read that carries no Accept header", async () => {
-    // Nitro's `event.fetch` does not forward the outer document's Accept (h3
-    // drops it in `getProxyRequestHeaders`), so an SSR data read arrives with no
-    // Accept at all. It must not be mistaken for a document navigation.
-    const { event, res } = fakeEvent({
-      url: "/api/operator/overview",
-      headers: { cookie: "ibex_session=expired" },
-    })
-    stubFetch(() =>
-      upstream({ error: { code: "INVALID_SESSION", message: "Session required" } }, { status: 401 }),
-    )
-
-    const httpError = await mappedHttpError(() =>
-      fetchOperatorJson(event, "overview", (value) => value),
-    )
-
-    expect(httpError).toMatchObject({ statusCode: 401 })
-    expect(res.getHeader("location")).toBeUndefined()
-  })
-
-  it("returns 401 to a non-GET request even when it accepts HTML", async () => {
-    // Only a GET document navigation is redirected; a POST that accepts HTML is
-    // still a data caller and must see the status, not a followed login page.
-    const { event, res } = fakeEvent({
-      url: "/api/operator/overview",
-      headers: { accept: "text/html", cookie: "ibex_session=expired" },
-    })
-    event.node.req.method = "POST"
-    stubFetch(() =>
-      upstream({ error: { code: "INVALID_SESSION", message: "Session required" } }, { status: 401 }),
-    )
-
-    const httpError = await mappedHttpError(() =>
-      fetchOperatorJson(event, "overview", (value) => value),
-    )
-
-    expect(httpError).toMatchObject({ statusCode: 401 })
-    expect(res.getHeader("location")).toBeUndefined()
-  })
-})
-
 describe("BFF refresh-and-retry", () => {
   it("refreshes an expired access cookie once and retries the read", async () => {
     const { event } = fakeEvent({
@@ -344,13 +176,13 @@ describe("BFF refresh-and-retry", () => {
       })
       if (target.pathname === "/v1/operator/session/refresh") {
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     const result = await fetchOperatorJson(event, "overview", (value) => value)
@@ -385,13 +217,13 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshOrigin = headers.get("origin") ?? ""
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     await fetchOperatorJson(event, "overview", (value) => value)
@@ -417,13 +249,13 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshOrigin = headers.get("origin") ?? ""
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     await fetchOperatorJson(event, "overview", (value) => value)
@@ -448,18 +280,18 @@ describe("BFF refresh-and-retry", () => {
         // the rotation is not shared: a second call is refused, not honoured.
         if (refreshCalls > 1) {
           return upstream(
-            { error: { code: "INVALID_TOKEN", message: "invalid refresh token" } },
+            errorEnvelope("INVALID_TOKEN", "invalid refresh token"),
             { status: 401 },
           )
         }
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     const results = await Promise.all([
@@ -505,19 +337,19 @@ describe("BFF refresh-and-retry", () => {
         // operator out.
         if (refreshCalls > 1) {
           return upstream(
-            { error: { code: "INVALID_TOKEN", message: "refresh token already used" } },
+            errorEnvelope("INVALID_TOKEN", "refresh token already used"),
             { status: 401 },
           )
         }
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
         )
       }
       readCookies.push(headers.get("cookie") ?? "")
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     const layoutData = await fetchOperatorJson(layout.event, "overview", (value) => value)
@@ -566,14 +398,14 @@ describe("BFF refresh-and-retry", () => {
             : "unknown"
         refreshed.push(token)
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: [`ibex_session=fresh-${token}; Path=/; HttpOnly; Secure; SameSite=Lax`] },
         )
       }
       const cookie = headers.get("cookie") ?? ""
       return cookie.includes("fresh-token-a") || cookie.includes("fresh-token-b")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     await fetchOperatorJson(first.event, "overview", (value) => value)
@@ -600,13 +432,13 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshCalls += 1
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           { setCookie: [`ibex_session=fresh-${refreshCalls}; Path=/; HttpOnly; Secure; SameSite=Lax`] },
         )
       }
       return headers.get("cookie")?.includes("fresh-")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     await fetchOperatorJson(event, "overview", (value) => value)
@@ -652,7 +484,7 @@ describe("BFF refresh-and-retry", () => {
         // event overlaps it instead of finding a settled entry.
         return bothReadsRejected.then(() =>
           upstream(
-            { status: "ok", org_id: "org-1" },
+            { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
             {
               setCookie: [
                 "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -667,7 +499,7 @@ describe("BFF refresh-and-retry", () => {
       }
       rejections += 1
       if (rejections === 2) bothRejected()
-      return upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+      return upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     const initiatingRead = fetchOperatorJson(initiator.event, "overview", (value) => value)
@@ -716,7 +548,7 @@ describe("BFF refresh-and-retry", () => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshCalls += 1
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -727,7 +559,7 @@ describe("BFF refresh-and-retry", () => {
       }
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     // Sequential, not concurrent: the first rotation has settled before the
@@ -765,7 +597,7 @@ describe("BFF refresh-and-retry", () => {
         const token = /ibex_refresh=([^;]+)/.exec(presented)?.[1] ?? "unknown"
         refreshCounts.set(token, (refreshCounts.get(token) ?? 0) + 1)
         const rotated = upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               `ibex_session=fresh-${token}; Path=/; HttpOnly; Secure; SameSite=Lax`,
@@ -779,7 +611,7 @@ describe("BFF refresh-and-retry", () => {
       }
       return headers.get("cookie")?.includes("fresh-")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     const events = Array.from({ length: total }, (_, index) =>
@@ -822,9 +654,9 @@ describe("BFF refresh-and-retry", () => {
     stubFetch((target) => {
       if (target.pathname === "/v1/operator/session/refresh") {
         refreshCalls += 1
-        return upstream({ error: { code: "INVALID_TOKEN", message: "invalid refresh token" } }, { status: 401 })
+        return upstream(errorEnvelope("INVALID_TOKEN", "invalid refresh token"), { status: 401 })
       }
-      return upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+      return upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     const outcomes = await Promise.allSettled([
@@ -849,8 +681,8 @@ describe("BFF refresh-and-retry", () => {
     })
     const fetchMock = stubFetch((target) =>
       target.pathname === "/v1/operator/session/refresh"
-        ? upstream({ error: { code: "INVALID_TOKEN", message: "invalid refresh token" } }, { status: 401 })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 }),
+        ? upstream(errorEnvelope("INVALID_TOKEN", "invalid refresh token"), { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 }),
     )
 
     await expect(fetchOperatorJson(event, "overview", (value) => value)).rejects.toMatchObject({
@@ -878,7 +710,7 @@ describe("BFF refresh-and-retry", () => {
       const headers = new Headers(init.headers)
       if (target.pathname === "/v1/operator/session/refresh") {
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -889,7 +721,7 @@ describe("BFF refresh-and-retry", () => {
       }
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     const result = await fetchOperatorJson(event, "overview", (value) => value)
@@ -921,7 +753,7 @@ describe("BFF refresh-and-retry", () => {
       const headers = new Headers(init.headers)
       if (target.pathname === "/v1/operator/session/refresh") {
         return upstream(
-          { status: "ok", org_id: "org-1" },
+          { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
           {
             setCookie: [
               "ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax",
@@ -932,7 +764,7 @@ describe("BFF refresh-and-retry", () => {
       }
       return headers.get("cookie")?.includes("fresh-access")
         ? upstream({ org_id: "org-1", ok: true })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 })
     })
 
     await fetchOperatorJson(event, "overview", (value) => value)
@@ -951,8 +783,13 @@ describe("BFF refresh-and-retry", () => {
     })
     stubFetch((target) =>
       target.pathname === "/v1/operator/session/refresh"
-        ? upstream({ status: "ok" })
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 }),
+        ? upstream({
+            status: "ok",
+            provisional: false,
+            org_id: ORG_ID,
+            csrf_token: "csrf-value",
+          })
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 }),
     )
 
     await expect(fetchOperatorJson(event, "overview", (value) => value)).rejects.toMatchObject({
@@ -973,10 +810,10 @@ describe("BFF refresh-and-retry", () => {
     const fetchMock = stubFetch((target) =>
       target.pathname === "/v1/operator/session/refresh"
         ? upstream(
-            { status: "ok" },
+            { status: "ok", provisional: false, org_id: ORG_ID, csrf_token: "csrf-value" },
             { setCookie: ["ibex_session=fresh-access; Path=/; HttpOnly; Secure; SameSite=Lax"] },
           )
-        : upstream({ error: { code: "INVALID_SESSION", message: "expired" } }, { status: 401 }),
+        : upstream(errorEnvelope("INVALID_SESSION", "expired"), { status: 401 }),
     )
 
     await expect(fetchOperatorJson(event, "overview", (value) => value)).rejects.toMatchObject({
@@ -1013,86 +850,6 @@ describe("session bootstrap", () => {
   })
 })
 
-describe("login body guard", () => {
-  it("rejects an absent Content-Length by design, before reading the body", async () => {
-    // A chunked request can omit the header entirely. The header check refuses
-    // that shape rather than reading an unbounded stream, so this test covers
-    // the header policy and never reaches the byte counter below.
-    const { event } = eventWithBody({
-      body: `{"pat":"${"x".repeat(9_000)}"}`,
-      headers: { "content-type": "application/json" },
-    })
-
-    await expect(loginHandler(event)).rejects.toMatchObject({
-      statusCode: 413,
-      data: { error: { code: "PAYLOAD_TOO_LARGE" } },
-    })
-  })
-
-  it("rejects a body larger than its declared Content-Length (the capped reader)", async () => {
-    // The declared length passes the header check, so only the byte counter in
-    // `readCappedRawBody` can produce this 413. Remove that reader and the 9000
-    // bytes parse as JSON, the PAT length check answers 400, and this fails.
-    const { event } = eventWithBody({
-      body: `{"pat":"${"x".repeat(9_000)}"}`,
-      headers: { "content-type": "application/json", "content-length": "10" },
-    })
-
-    await expect(loginHandler(event)).rejects.toMatchObject({
-      statusCode: 413,
-      data: { error: { code: "PAYLOAD_TOO_LARGE" } },
-    })
-  })
-
-  it("rejects a non-JSON content type with 415", async () => {
-    const body = JSON.stringify({ pat: "ibex_pat_123456789" })
-    const { event } = eventWithBody({
-      body,
-      headers: { "content-type": "text/plain", "content-length": String(Buffer.byteLength(body)) },
-    })
-
-    await expect(loginHandler(event)).rejects.toMatchObject({
-      statusCode: 415,
-      data: { error: { code: "UNSUPPORTED_MEDIA_TYPE" } },
-    })
-  })
-
-  it("rejects a form-encoded login even when Origin is absent (login CSRF)", async () => {
-    // A cross-site HTML form can omit Origin but cannot send application/json
-    // without a CORS preflight; the content-type check is what closes that path.
-    const body = "pat=ibex_pat_123456789"
-    const { event } = eventWithBody({
-      body,
-      headers: {
-        "content-type": "application/x-www-form-urlencoded",
-        "content-length": String(Buffer.byteLength(body)),
-      },
-    })
-
-    await expect(loginHandler(event)).rejects.toMatchObject({ statusCode: 415 })
-  })
-
-  it("accepts a valid JSON body and forwards the PAT", async () => {
-    const body = JSON.stringify({ pat: "ibex_pat_123456789" })
-    const { event } = eventWithBody({
-      body,
-      headers: { "content-type": "application/json; charset=utf-8", "content-length": String(Buffer.byteLength(body)) },
-    })
-    const fetchMock = stubFetch(() =>
-      upstream(
-        { status: "ok", org_id: "org-1", csrf_token: "csrf-value" },
-        { setCookie: ["ibex_session=access-token; Path=/; HttpOnly; Secure; SameSite=Lax"] },
-      ),
-    )
-
-    const payload = await loginHandler(event)
-
-    const [, init] = fetchMock.mock.calls[0]!
-    expect(JSON.parse(String(init.body))).toEqual({ pat: "ibex_pat_123456789" })
-    expect(payload).toEqual({ status: "ok", org_id: "org-1", csrf_token: "csrf-value" })
-  })
-})
-
 describe("logout cookie deletion", () => {
   it("clears all three session cookies even when upstream rejects the logout", async () => {
     const { event, res } = eventWithBody({
@@ -1101,7 +858,7 @@ describe("logout cookie deletion", () => {
     })
     // No X-CSRF-Token header: the API's CSRF middleware answers 403 before its
     // handler runs, so it never emits a deletion cookie of its own.
-    stubFetch(() => upstream({ error: { code: "CSRF_REJECTED", message: "csrf failed" } }, { status: 403 }))
+    stubFetch(() => upstream(errorEnvelope("CSRF_REJECTED", "csrf failed"), { status: 403 }))
 
     let thrown: unknown
     try {

@@ -6,7 +6,7 @@ import type { OperatorTimeseries } from "../shared/operator/contracts"
 const FROM = "2026-11-02T12:00:00Z"
 const TO = "2026-11-02T15:00:00Z"
 
-function sessionsWindow(coversFrom: string | null = null): OperatorTimeseries {
+function sessionsWindow(coversFrom: string = FROM): OperatorTimeseries {
   return {
     schema_version: "operator.timeseries.read.v1",
     metric: "sessions",
@@ -20,7 +20,7 @@ function sessionsWindow(coversFrom: string | null = null): OperatorTimeseries {
       {
         key: "sessions",
         label: "Sessions",
-        unit: "sessions",
+        unit: "count",
         bucket: "1h",
         covers_from: coversFrom,
         points: [
