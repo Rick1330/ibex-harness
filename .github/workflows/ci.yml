@@ -287,6 +287,22 @@ jobs:
           bash infra/scripts/test-v1-backup-credentials.sh
           bash infra/scripts/test-v1-redis-rotation.sh
 
+      # C2b/B2 journey guards: the lock exclusion rules, call-site wiring, and
+      # preflight behavior tests run without Docker, and the pure journey/plan
+      # decisions run as stdlib-only unit tests.
+      - name: C2b/B2 journey lock, wiring and preflight guards
+        run: |
+          set -euo pipefail
+          bash infra/scripts/test-journey-lock.sh
+          bash infra/scripts/test-journey-wiring.sh
+          bash infra/scripts/test-journey-preflight.sh
+
+      - name: C2b/B2 journey Python decision unit tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s infra/tests/journey_rules -t infra/tests/journey_rules -q
+          python3 -m unittest discover -s infra/tests/compose_image_plan -t infra/tests/compose_image_plan -q
+
       - name: W8.5 launcher guards
         # Enumerated by hand, so an unlisted guard is invisible: the 80-case
         # launcher suite must run here or a reverted provider proof ships green.

@@ -217,7 +217,10 @@ model policy and the memory service token in one transaction, then writes the ad
 `infra/compose/v1-single-node/bootstrap/` by default, or to `IBEX_V1_BOOTSTRAP_DIR` when it is set (directory `0700`,
 file `0600`; inside the container `/run/ibex/bootstrap.pat`).
 Retrieve it with `make v1-bootstrap-pat`, store it, then delete the file. It is written once, never to the logs or to
-the process output, stored only as an Argon2id hash, and is not recoverable. `IBEX_BOOTSTRAP_PAT_FILE` is required
+the process output, stored only as an Argon2id hash, and is not recoverable. The bind directory is the profile
+`bootstrap/` directory by default; `IBEX_V1_BOOTSTRAP_DIR` selects another canonical directory under the operator's
+home, state or runtime directory for an isolated run, and the profile directory is refused as an override so a
+separate run cannot write the profile PAT. `IBEX_BOOTSTRAP_PAT_FILE` is required
 for a first install, so the command cannot fall back to printing the credential. The memory token is a separate
 scoped `service_token` (`MemoryRead|MemoryWrite`) used by context and worker; reconciliation binds it to an active
 owner and agent and fails closed when either is missing. The committed `seed_dev.sql` token is **not** used.
@@ -239,13 +242,18 @@ blocks `up`/`run` unless the provider agrees with the resolved value; the direct
 agrees, so the `build` a start runs first cannot create or tighten it ahead of that check. A PAT read is plan-only:
 `make v1-bootstrap-pat` and the smoke's internal read resolve the same directory but create and chmod nothing, so an
 absent credential returns the existing missing-PAT result instead of manufacturing a directory. Only `up`/`run` after
-their render proof and `gen-v1-secrets.sh` create the directory. The render is always
+their render proof, `gen-v1-secrets.sh`, and the explicit `v1 bootstrap-dir-create` command create the directory; the
+journey calls that command after its own rendered-bind proof and creates its private state-root parent first. The render is always
 performed with the resolved value passed explicitly, including the profile default, so a start and the PAT read agree
 for any combination.
 
 The two inspection commands are not the same check. `v1 bootstrap-dir` plans **and validates**: it applies the
 precedence, every override rule and the default leaf's refusals, so it applies every refusal a start applies before it
-creates anything; a start can still fail later, at creation or at its render proof.
+creates anything; a start can still fail later, at creation or at its render proof. `v1 bootstrap-dir-create` is the
+deliberate materialiser: it plans, then creates or tightens the leaf at `0700` (an operator override still refuses a
+missing parent; the journey creates its own state-root parent first). `v1 pg-env` prints the running postgres
+container's effective `POSTGRES_USER`/`POSTGRES_DB`, and `v1 pg-exec`/`v1 pg-exec-rows` run queries with those settings
+instead of trusting `.env`.
 `v1 bootstrap-bind-source` **only renders**: it prints the bind source the provider produces for the effective value
 without validating it, so an absolute override that exists with a foreign owner or a mode other than `0700` is printed
 there and refused by a start. It answers "what would be mounted", not "is this usable".
@@ -886,6 +894,59 @@ git worktree remove "$CHECKOUT"
 ```
 
 Do not reuse the install or its volumes for another run or for any other purpose.
+
+#### Integrated C2b/B2 journey (`make v1-journey`)
+
+`make v1-journey` runs `infra/scripts/v1-b2-journey.sh`, a self-contained journey that starts an isolated
+`v1-single-node` stack, drives the write → search → chat → console legs and a real second-organization tenant
+boundary, and writes an evidence directory. It creates its own Compose project — default `ibex-b2-journey`, override
+with `IBEX_JOURNEY_PROJECT` — and exports its own private bootstrap bind under the operator's state directory
+(`<state>/ibex/journey-bootstrap/<project>`, never the profile's `infra/compose/v1-single-node/bootstrap/`). The
+project name is validated and hashed for the project-scoped lock, which is acquired before the network, volume and
+bootstrap probes and the owner marker and held through startup, the legs, teardown and the evidence write. A target
+project with running or stopped containers is refused; a project that already has a Postgres volume is also refused
+unless it is the journey's own default
+project (reruns reuse that volume) or `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1` explicitly allows reuse. An existing
+`bootstrap.pat` or `org-b.pat` in the private bind is refused unless the `owner` marker names the same project. The
+journey revalidates the fixed network membership and Postgres identity before the start and before the second-org
+one-shot, and it refuses an existing stack it did not start.
+
+It builds only the project-prefixed images its build services are missing (`IBEX_JOURNEY_BUILD=1` forces a build of all
+build services), reusing a complete image set on rerun; `IBEX_V1_SKIP_BUILD=1` keeps `v1 up` from rebuilding behind
+that check. Before the journey lock, credential preconditions, Compose render or any container work, it gates host
+`MemAvailable` against the measured TEI peak (8,460 MiB, the cgroup peak recorded by the only full-profile pass,
+`8acb84d5`) plus the application-plane reserve (2,048 MiB by default): 10,508 MiB by default, or
+`IBEX_JOURNEY_MIN_AVAILABLE_MB`; the effective requirement, default and a possible override are recorded. A host
+below the requirement writes `blocked-capacity` with the measured available kB, required kB, TEI estimate, reserve and
+shortfall, and exits non-zero without taking the lock or starting a container; an unreadable `MemAvailable` writes
+`blocked-memory-probe`. `--through chunk-A` verifies the stateful services and bootstrap/PAT ownership and exits
+before TEI starts, so its pre-start requirement is the application-plane reserve alone (2,048 MiB by default; TEI
+0 MiB). Above it the profile starts in six gated chunks: each chunk waits for readiness, samples cgroup
+`memory.current`, and refuses to continue when available memory falls below the application-plane reserve (2048 MiB by
+default, `IBEX_JOURNEY_RESERVE_MB` raises it and `IBEX_JOURNEY_RESERVE_REASON` records why). Chunk F must measure
+every expected application-plane service (TEI excluded); a missing service marks the sample incomplete so the
+published plane total and headroom stay unknown. TEI must stay within its documented footprint cap (8900 MiB,
+`IBEX_V1_JOURNEY_TEI_MAX_MB`) and is forced through one real embed after startup.
+A blocked run writes a specific `blocked-*` outcome (such as `blocked-precondition`, `blocked-capacity`,
+`blocked-memory`, `blocked-network-plan`, `blocked-bootstrap-binds` or `blocked-evidence`) rather than a pass, and a
+failed teardown is recorded and makes the exit non-zero.
+
+`bash infra/scripts/v1-b2-journey.sh --through chunk-A` stops after the private bootstrap bind and PAT chunk for the
+ownership checks without starting the application plane. Evidence is written to a uniquely reserved directory under
+`engineering/evidence/c2b/<UTC>-<short-sha>-XXXXXX/` as `run.json` and `run.md`. `bash infra/scripts/v1-b2-journey.sh
+render <evidence-dir>` re-renders `run.md` from `run.json` without starting anything; it refuses to overwrite an
+existing `run.md` that differs from the current renderer unless `IBEX_EVIDENCE_REWRITE=1` is set. A partial or
+blocked run records only the legs it reached and claims no planned journey capability when no leg ran. The historical
+committed record `engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/` remains untouched as historical pre-merge
+evidence (its source commit is `8acb84d5`, not the merged head) and is kept byte-identical; it retains the legacy
+`services RSS (bytes)` label, while the renderer labels new runs `services memory.current (bytes)`. The journey tests
+pin that historical artifact's bytes and must not rewrite it. A harness-produced pre-start block at
+`engineering/evidence/c2b/20261223T044746Z-6845c2586ebe-KBQDUD/` (source `6845c258`, dirty false) records this host's
+`blocked-capacity` outcome without starting a stack. `engineering/evidence/c2b/README.md` lists the records and their
+limits.
+Aside from its temporary private directory, the host state it creates is the reserved evidence directory, the
+journey's Compose project and volumes, the private bootstrap bind, and the project-scoped lock file; teardown stops
+the journey's project and preserves its volumes.
 
 ---
 
