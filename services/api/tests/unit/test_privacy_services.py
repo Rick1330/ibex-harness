@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -306,7 +307,8 @@ async def test_set_hold_happy() -> None:
     row = _hold_row(org=org)
     session.execute = AsyncMock(
         side_effect=[
-            MagicMock(),  # advisory lock
+            MagicMock(),  # retention-sweep advisory lock
+            MagicMock(),  # per-org advisory lock
             _mappings_first(row),
         ]
     )
@@ -315,6 +317,32 @@ async def test_set_hold_happy() -> None:
     assert out.id == row["id"]
     assert out.reason == "investigation"
     session.commit.assert_awaited()
+    # Both locks are real statements, not unused mock entries: the shared
+    # retention key first, then the per-org key the purge path also takes.
+    sweep_lock, org_lock = session.execute.await_args_list[:2]
+    assert "pg_advisory_xact_lock" in str(sweep_lock.args[0])
+    assert sweep_lock.args[1] == {"key": hold_svc.RETENTION_SWEEP_LOCK_KEY}
+    assert "pg_advisory_xact_lock" in str(org_lock.args[0])
+    assert "org_id" in org_lock.args[1]
+
+
+def test_retention_sweep_lock_key_matches_the_migration() -> None:
+    """The Python constant and the SQL literal must not drift apart.
+
+    Hold creation and the sweep only serialize if both sides hash the same
+    string; a rename on either side would silently reopen the race.
+    """
+    migration = (
+        Path(__file__).resolve().parents[4]
+        / "infra"
+        / "migrations"
+        / "postgres"
+        / "000084_retention_sweep_legal_hold.up.sql"
+    )
+    assert (
+        f"hashtext('{hold_svc.RETENTION_SWEEP_LOCK_KEY}')"
+        in migration.read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.asyncio
@@ -325,7 +353,8 @@ async def test_set_hold_insert_no_row() -> None:
     user = uuid4()
     session.execute = AsyncMock(
         side_effect=[
-            MagicMock(),
+            MagicMock(),  # retention-sweep advisory lock
+            MagicMock(),  # per-org advisory lock
             _mappings_first(None),
         ]
     )

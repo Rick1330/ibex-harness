@@ -113,8 +113,7 @@
     "path": "/v1/agents/{agent_id}",
     "response_model": "None",
     "security": [
-      "app.authz.require_roles.<locals>._dep",
-      "app.deps.org_session"
+      "app.idempotency.require_idempotency"
     ],
     "source": "services/api/app/routers/agents.py"
   },
@@ -141,8 +140,7 @@
     "path": "/v1/agents/{agent_id}",
     "response_model": "<class 'app.schemas.agents.AgentResponse'>",
     "security": [
-      "app.authz.require_roles.<locals>._dep",
-      "app.deps.org_session"
+      "app.idempotency.require_idempotency"
     ],
     "source": "services/api/app/routers/agents.py"
   },
@@ -155,8 +153,7 @@
     "path": "/v1/agents/{agent_id}/activate",
     "response_model": "<class 'app.schemas.agents.AgentResponse'>",
     "security": [
-      "app.authz.require_roles.<locals>._dep",
-      "app.deps.org_session"
+      "app.idempotency.require_idempotency"
     ],
     "source": "services/api/app/routers/agents.py"
   },
@@ -169,8 +166,7 @@
     "path": "/v1/agents/{agent_id}/archive",
     "response_model": "<class 'app.schemas.agents.AgentResponse'>",
     "security": [
-      "app.authz.require_roles.<locals>._dep",
-      "app.deps.org_session"
+      "app.idempotency.require_idempotency"
     ],
     "source": "services/api/app/routers/agents.py"
   },
@@ -183,8 +179,7 @@
     "path": "/v1/agents/{agent_id}/pause",
     "response_model": "<class 'app.schemas.agents.AgentResponse'>",
     "security": [
-      "app.authz.require_roles.<locals>._dep",
-      "app.deps.org_session"
+      "app.idempotency.require_idempotency"
     ],
     "source": "services/api/app/routers/agents.py"
   },

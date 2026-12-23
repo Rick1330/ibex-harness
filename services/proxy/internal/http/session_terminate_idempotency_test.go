@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/idempotency"
+	"github.com/Rick1330/ibex-harness/packages/logger"
 	"github.com/Rick1330/ibex-harness/packages/session"
 	"github.com/google/uuid"
 )
@@ -70,6 +71,7 @@ func runTerminateKeyValidationBranches(t *testing.T) {
 			t.Fatalf("status=%d calls=%d", rec.Code, store.calls.Load())
 		}
 	})
+
 	t.Run("claim failure", func(t *testing.T) {
 		h, store := base(&terminateLedgerFake{claimErr: errors.New("ledger down")})
 		rec := httptest.NewRecorder()
@@ -126,6 +128,57 @@ func runTerminateLedgerOutcomeBranches(t *testing.T) {
 	})
 }
 
+func TestSessionTerminateKeyCountsCharacters(t *testing.T) {
+	// 256 multibyte characters is 768 bytes: the bound is characters, like
+	// the ledger column and every other runtime.
+	sid := uuid.New()
+	h := newTerminateHandler(t, terminateHandlerArgs{
+		store:  &terminateStoreFake{result: session.CompleteOK, sessionID: sid},
+		metric: "rune-boundary",
+		ledger: &terminateLedgerFake{},
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, terminateAuthedRequest(t, terminateReqParams{
+		org: uuid.New(), agent: uuid.New(), externalID: "rune-ext",
+		body: `{"status":"completed"}`, idempotencyKey: strings.Repeat("世", 256),
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSessionTerminateFingerprintBindsSessionAndBody(t *testing.T) {
+	id := terminateIdentity{externalID: "ext-1"}
+	body := terminateRequestBody{Status: "completed"}
+	first, err := terminateRequestFingerprint(id, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := terminateRequestFingerprint(id, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second || first == "" {
+		t.Fatalf("fingerprint unstable: %q %q", first, second)
+	}
+
+	otherSession, err := terminateRequestFingerprint(terminateIdentity{externalID: "ext-2"}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherSession == first {
+		t.Fatal("session id must change the fingerprint")
+	}
+
+	otherBody, err := terminateRequestFingerprint(id, terminateRequestBody{Reason: "reset", Status: "completed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherBody == first {
+		t.Fatal("body must change the fingerprint")
+	}
+}
+
 func TestSessionTerminateReplayRecoveryFailureBranches(t *testing.T) {
 	id := terminateIdentity{orgID: uuid.New(), agentID: uuid.New(), externalID: "recovery-ext"}
 	var nilHandler sessionTerminateHandler
@@ -134,4 +187,9 @@ func TestSessionTerminateReplayRecoveryFailureBranches(t *testing.T) {
 	errHandler.recoverReplayEnqueue(context.Background(), id)
 	notFoundHandler := sessionTerminateHandler{store: &terminateStoreFake{result: session.CompleteNotFound}}
 	notFoundHandler.recoverReplayEnqueue(context.Background(), id)
+	loggedErrHandler := sessionTerminateHandler{
+		store: &terminateStoreFake{err: errors.New("lookup failed")},
+		log:   logger.Discard("t"),
+	}
+	loggedErrHandler.recoverReplayEnqueue(context.Background(), id)
 }

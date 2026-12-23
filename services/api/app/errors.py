@@ -39,6 +39,11 @@ install_request_id_log_filter(logger)
 class ApiError(Exception):
     """Domain error that serializes as the IBEX envelope."""
 
+    # Extra response headers for this error (e.g. ``Retry-After`` on an
+    # idempotency claim that is still in progress). Set on the instance at the
+    # raise site; never X-Request-ID: ``envelope_response`` owns that header.
+    headers: tuple[tuple[str, str], ...] = ()
+
     def __init__(
         self,
         *,
@@ -113,6 +118,7 @@ def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
     headers: tuple[tuple[str, str], ...] = ()
     if isinstance(exc, RateLimitError):
         headers = (("Retry-After", str(exc.retry_after_seconds)),)
+    headers += exc.headers
     return envelope_response(
         code=exc.code,
         message=exc.message,

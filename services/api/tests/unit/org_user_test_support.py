@@ -58,6 +58,8 @@ class ManagedClientOpts:
     provider_credential_manager: FakeProviderCredentialManager | None = None
     environment: str = "development"
     operator_feature_enabled: bool = True
+    # Duck-typed ``PostgresIdempotencyLedger`` double for idempotency tests.
+    idempotency_ledger: object | None = None
 
 
 @contextmanager
@@ -75,6 +77,7 @@ def managed_org_client(
             provider_credential_manager=opts.provider_credential_manager,
             environment=opts.environment,
             operator_feature_enabled=opts.operator_feature_enabled,
+            idempotency_ledger=opts.idempotency_ledger,
         )
     ) as (client, res, pub):
         override_org_session(client.app)
@@ -131,6 +134,7 @@ class ApiClientOpts:
     provider_credential_manager: FakeProviderCredentialManager | None = None
     environment: str = "development"
     operator_feature_enabled: bool = True
+    idempotency_ledger: object | None = None
 
 
 @contextmanager
@@ -166,6 +170,7 @@ def api_client(
             org_suspend_publisher=pub,
             enqueue_org_deletion=_enqueue,
             rate_limiter=InMemoryRateLimiter(),
+            idempotency_ledger=cfg.idempotency_ledger,  # type: ignore[arg-type]
         ),
     )
     with TestClient(app) as client:

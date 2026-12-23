@@ -12,6 +12,7 @@ from pathlib import Path
 from apierror_py import BodyLimitMiddleware
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from ibex_idempotency import PostgresIdempotencyLedger
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -35,6 +36,7 @@ from app.errors import (
     unhandled_error_handler,
 )
 from app.http_metrics import HTTPMetricsMiddleware
+from app.idempotency import IDEMPOTENCY_HEADER, REPLAYED_HEADER
 from app.logutil import install_request_id_log_filter, request_id_for_log
 from app.middleware.csrf import CSRFMiddleware
 from app.middleware.deprecations import (
@@ -112,6 +114,9 @@ class ApiRuntimeOverrides:
     model_policy_publisher: ModelPolicyPublisher | None = None
     budget_publisher: BudgetPublisher | None = None
     enqueue_org_deletion: Callable[[str, str], None] | None = None
+    # Durable request-idempotency ledger for agent management mutations.
+    # Tests inject a fake; production builds it from the API session factory.
+    idempotency_ledger: PostgresIdempotencyLedger | None = None
     # Test/runtime wiring for the deprecation emitter: both default to the committed
     # ``engineering/architecture-v2/contracts/`` files. A test points them at a temporary
     # record so the committed one is never mutated.
@@ -138,6 +143,10 @@ class ApiAppState:
     model_policy_publisher: ModelPolicyPublisher | None = field(default=None, repr=False)
     budget_publisher: BudgetPublisher | None = field(default=None, repr=False)
     enqueue_org_deletion: Callable[[str, str], None] | None = field(default=None, repr=False)
+    idempotency_ledger: PostgresIdempotencyLedger | None = field(default=None, repr=False)
+    # Dedicated pool for the ledger: claims are short, while a request holds a
+    # connection from ``engine`` for its whole lifetime.
+    idempotency_ledger_engine: AsyncEngine | None = field(default=None, repr=False)
     drain: DrainState = field(default_factory=DrainState)
     operator_sse_hub: OperatorSSEHub | None = field(default=None, repr=False)
     _redis_fan_in_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -165,6 +174,7 @@ def create_app(
         model_policy_publisher=hooks.model_policy_publisher,
         budget_publisher=hooks.budget_publisher,
         enqueue_org_deletion=hooks.enqueue_org_deletion,
+        idempotency_ledger=hooks.idempotency_ledger,
     )
 
     @asynccontextmanager
@@ -266,6 +276,8 @@ def _mount_middleware(
             # header in its preflight, so leaving this out rejects the DELETE
             # before the handler can ask for the proof.
             "X-IBEX-Step-Up",
+            # An idempotent mutation names its key in this header.
+            IDEMPOTENCY_HEADER,
             "Last-Event-ID",
             "Accept",
         ],
@@ -275,6 +287,8 @@ def _mount_middleware(
             "Deprecation",
             "Sunset",
             "Retry-After",
+            # Set on a replayed idempotent response.
+            REPLAYED_HEADER,
         ],
         max_age=600,
     )
@@ -419,6 +433,8 @@ async def _close_runtime(state: ApiAppState, auth: TokenValidator) -> None:
         state.budget_publisher,
     ):
         await _aclose_optional(obj)
+    if state.idempotency_ledger_engine is not None:
+        await state.idempotency_ledger_engine.dispose()
     if state.engine is not None:
         await state.engine.dispose()
         logger.info("api service stopped request_id=%s", request_id_for_log())
@@ -435,6 +451,19 @@ async def _startup_database(
     engine = create_engine(cfg)
     state.engine = engine
     state.session_factory = create_session_factory(engine)
+    if state.idempotency_ledger is None:
+        # The ledger gets its own pool. A request holds one connection from
+        # ``engine`` for its whole lifetime (the auth role read opens the
+        # request session), so a claim checking out a second connection from
+        # that same pool can deadlock at full occupancy: every request holds one
+        # and waits for another. Claims are short, so a separate pool serves
+        # them without sharing that wait. The ledger still pins its own
+        # org-scoped session (ibex_app + org GUC) per claim.
+        ledger_engine = create_engine(cfg)
+        state.idempotency_ledger_engine = ledger_engine
+        state.idempotency_ledger = PostgresIdempotencyLedger(
+            create_session_factory(ledger_engine)
+        )
     await _refresh_readiness(state, auth=auth, engine=engine)
     if state.ready:
         # A wrong login starts silently and re-enables the RLS bypass the
