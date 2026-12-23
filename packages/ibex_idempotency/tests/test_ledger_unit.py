@@ -111,6 +111,28 @@ async def _claim(session: _FakeSession, *, key: str = "k", request_hash: str = _
 
 
 @pytest.mark.asyncio
+async def test_inspect_org_maps_state_counts() -> None:
+    org_id = uuid4()
+    session = _FakeSession(
+        [_Result(_Row(claimed=3, claimed_expired=1, finalized=4, unsupported=2))]
+    )
+    inspection = await _ledger(session).inspect_org(org_id)
+    assert inspection.claimed == 3
+    assert inspection.claimed_expired == 1
+    assert inspection.finalized == 4
+    assert inspection.unsupported == 2
+    assert "organization_id = :org_id" in session.executed[0]
+    assert session.calls[0][1] == {"org_id": org_id}
+
+
+@pytest.mark.asyncio
+async def test_inspect_org_maps_driver_failure_to_ledger_error() -> None:
+    session = _FailingSession(OperationalError("stmt", None, Exception("down")))
+    with pytest.raises(LedgerError):
+        await _ledger(session).inspect_org(uuid4())
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("results", "kind", "status", "response"),
     [
