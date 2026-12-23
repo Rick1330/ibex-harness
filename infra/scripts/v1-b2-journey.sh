@@ -118,6 +118,10 @@ DOTENV="$ROOT_DIR/infra/scripts/lib/dotenv.py"
 # class, not the plan's original 3 GiB. IBEX_JOURNEY_RESERVE_MB raises it on a
 # host with a larger plane and is recorded in the evidence as an override.
 RESERVE_MB="${IBEX_JOURNEY_RESERVE_MB:-2048}"
+if [[ ! "$RESERVE_MB" =~ ^[1-9][0-9]{0,6}$ ]]; then
+  printf 'invalid IBEX_JOURNEY_RESERVE_MB %q: expected a positive base-10 integer number of MiB (no leading zeros)\n' "$RESERVE_MB" >&2
+  exit 2
+fi
 RESERVE_KB=$((RESERVE_MB * 1024))
 # TEI (bge-m3 CPU) is documented at roughly 8 GB RSS (ADR-0097 and the
 # deployment doc). The cap is that documented footprint plus a small margin, so
@@ -125,25 +129,30 @@ RESERVE_KB=$((RESERVE_MB * 1024))
 # arbitrary number below it. Override with IBEX_V1_JOURNEY_TEI_MAX_MB only when
 # the documented footprint itself changes.
 TEI_CAP_MIB="${IBEX_V1_JOURNEY_TEI_MAX_MB:-8900}"
+if [[ ! "$TEI_CAP_MIB" =~ ^[1-9][0-9]{0,6}$ ]]; then
+  printf 'invalid IBEX_V1_JOURNEY_TEI_MAX_MB %q: expected a positive base-10 integer number of MiB (no leading zeros)\n' "$TEI_CAP_MIB" >&2
+  exit 2
+fi
 TEI_CAP_BYTES=$((TEI_CAP_MIB * 1024 * 1024))
 # Pre-start host capacity requirement. The only recorded full-profile pass
 # (8acb84d5f870: staging+mock, reused images) started with 10,834,436 kB
 # MemAvailable and measured a TEI cgroup peak of 8,869,998,592 bytes
-# (8,461 MiB, rounded up). Requiring that measured peak plus the
-# application-plane reserve before anything starts is 10,509 MiB (10,761,216
-# kB). A host below it cannot be shown to hold the documented profile, so the
-# journey blocks with outcome `blocked-capacity` without acquiring the lock or
-# touching a container. IBEX_JOURNEY_MIN_AVAILABLE_MB overrides the total when
-# an operator knowingly accepts a different capacity posture.
-TEI_MEASURED_PEAK_MIB=8461
+# (8,459.09 MiB, rounded up to 8,460 MiB). Requiring that measured peak plus
+# the application-plane reserve before anything starts is 10,508 MiB
+# (10,760,192 kB). A host below it cannot be shown to hold the documented
+# profile, so the journey blocks with outcome `blocked-capacity` without
+# acquiring the lock or touching a container.
+# IBEX_JOURNEY_MIN_AVAILABLE_MB overrides the total when an operator knowingly
+# accepts a different capacity posture.
+TEI_MEASURED_PEAK_MIB=8460
 CAPACITY_TEI_MIB="$TEI_MEASURED_PEAK_MIB"
 if (( TEI_CAP_MIB < CAPACITY_TEI_MIB )); then
   CAPACITY_TEI_MIB="$TEI_CAP_MIB"
 fi
 CAPACITY_REQUIRED_DEFAULT_MB=$((RESERVE_MB + CAPACITY_TEI_MIB))
 CAPACITY_REQUIRED_MB="${IBEX_JOURNEY_MIN_AVAILABLE_MB:-$CAPACITY_REQUIRED_DEFAULT_MB}"
-if [[ ! "$CAPACITY_REQUIRED_MB" =~ ^[0-9]+$ ]] || (( CAPACITY_REQUIRED_MB <= 0 )); then
-  printf 'invalid IBEX_JOURNEY_MIN_AVAILABLE_MB %q: expected a positive integer number of MiB\n' "$CAPACITY_REQUIRED_MB" >&2
+if [[ ! "$CAPACITY_REQUIRED_MB" =~ ^[1-9][0-9]{0,6}$ ]]; then
+  printf 'invalid IBEX_JOURNEY_MIN_AVAILABLE_MB %q: expected a positive base-10 integer number of MiB (no leading zeros)\n' "$CAPACITY_REQUIRED_MB" >&2
   exit 2
 fi
 CAPACITY_REQUIRED_KB=$((CAPACITY_REQUIRED_MB * 1024))
@@ -1063,6 +1072,20 @@ block_probe() {
   artifact_set failing_step "$(json_str "$probe")"
   artifact_set failure_message "$(json_str "$message")"
   exit 1
+}
+
+# journey_check_memory_probe TOTAL_AVAIL_SWAP_USED blocks on a missing or
+# non-numeric /proc/meminfo reading so the documented `blocked-memory-probe`
+# outcome is reachable instead of a Python int() traceback or an empty
+# comparison. Values are validated before the host artifact parses them.
+journey_check_memory_probe() {
+  local total="$1" avail="$2" swap_used="$3"
+  if [[ ! "$avail" =~ ^[0-9]+$ ]]; then
+    block_probe "memory-probe" "cannot read MemAvailable from /proc/meminfo; host capacity is unproven"
+  fi
+  if [[ ! "$total" =~ ^[0-9]+$ || ! "$swap_used" =~ ^[0-9]+$ ]]; then
+    block_probe "memory-probe" "cannot read MemTotal/SwapFree from /proc/meminfo; host capacity is unproven"
+  fi
 }
 
 # v1_probe assigns the stdout of CMD... to VAR. A non-zero exit is a failed probe
@@ -2336,17 +2359,9 @@ artifact_set source "$(python3 -c '
 import json, sys
 print(json.dumps({"commit": sys.argv[1], "dirty": sys.argv[2] == "1", "dirty_digest": sys.argv[3] or None}))
 ' "$SOURCE_COMMIT" "$DIRTY" "$DIRTY_DIGEST")"
-artifact_set host "$(python3 -c '
-import json, shutil, sys
-usage = shutil.disk_usage(sys.argv[4])
-print(json.dumps({
-  "mem_total_kb": int(sys.argv[1]),
-  "mem_available_kb": int(sys.argv[2]),
-  "swap_used_kb": int(sys.argv[3]),
-  "disk_free_bytes": usage.free,
-  "disk_total_bytes": usage.total,
-}))
-' "$(mem_total_kb)" "$(mem_available_kb)" "$(swap_used_kb)" "$ROOT_DIR")"
+# Ownership false before any probe or gate, so a pre-start block keeps the
+# explicit started_by_run=false marker on the record.
+artifact_set teardown '{"started_by_run": false, "performed": false, "preserved_volumes": true}'
 artifact_set reserve_mb "$RESERVE_MB"
 artifact_set reserve_mb_default 2048
 if (( RESERVE_MB != 2048 )); then
@@ -2364,10 +2379,21 @@ print(json.dumps({
   "reserve_mb": int(sys.argv[4]),
   "override": required != default,
 }))' "$CAPACITY_REQUIRED_MB" "$CAPACITY_REQUIRED_DEFAULT_MB" "$CAPACITY_TEI_MIB" "$RESERVE_MB")"
-PREFLIGHT_AVAIL_KB="$(mem_available_kb)"
-if [[ ! "$PREFLIGHT_AVAIL_KB" =~ ^[0-9]+$ ]]; then
-  block_probe "memory-probe" "cannot read MemAvailable from /proc/meminfo; host capacity is unproven"
-fi
+PREFLIGHT_MEM_TOTAL_KB="$(mem_total_kb 2>/dev/null || true)"
+PREFLIGHT_AVAIL_KB="$(mem_available_kb 2>/dev/null || true)"
+PREFLIGHT_SWAP_USED_KB="$(swap_used_kb 2>/dev/null || true)"
+journey_check_memory_probe "$PREFLIGHT_MEM_TOTAL_KB" "$PREFLIGHT_AVAIL_KB" "$PREFLIGHT_SWAP_USED_KB"
+artifact_set host "$(python3 -c '
+import json, shutil, sys
+usage = shutil.disk_usage(sys.argv[4])
+print(json.dumps({
+  "mem_total_kb": int(sys.argv[1]),
+  "mem_available_kb": int(sys.argv[2]),
+  "swap_used_kb": int(sys.argv[3]),
+  "disk_free_bytes": usage.free,
+  "disk_total_bytes": usage.total,
+}))
+' "$PREFLIGHT_MEM_TOTAL_KB" "$PREFLIGHT_AVAIL_KB" "$PREFLIGHT_SWAP_USED_KB" "$ROOT_DIR")"
 if (( PREFLIGHT_AVAIL_KB < CAPACITY_REQUIRED_KB )); then
   block_capacity "preflight-memory" "MemAvailable ${PREFLIGHT_AVAIL_KB} kB is below the ${CAPACITY_REQUIRED_KB} kB pre-start requirement (TEI ${CAPACITY_TEI_MIB} MiB + reserve ${RESERVE_MB} MiB); no stack was started" "$PREFLIGHT_AVAIL_KB"
 fi
@@ -2536,7 +2562,6 @@ BASE="https://localhost:${EDGE_PORT}"
 # A preserved volume with no containers is unaffected.
 journey_probe_ownership
 artifact_set project "$(python3 -c 'import json,sys; print(json.dumps({"pre_existing": sys.argv[1]=="1"}))' "$PRE_EXISTING")"
-artifact_set teardown '{"started_by_run": false, "performed": false, "preserved_volumes": true}'
 
 if (( PRE_EXISTING == 0 )); then
   if (( EDGE_PORT < 1024 )) && (( EUID != 0 )); then

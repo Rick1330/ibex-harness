@@ -194,7 +194,12 @@ lock_acquire_line="$(grep -n '^journey_lock_acquire ' "$JOURNEY" | head -n1 | cu
   fail "RQ2: the pre-start memory capacity gate is not before the env precondition and lock acquisition"
 grep -qF 'if (( PREFLIGHT_AVAIL_KB < CAPACITY_REQUIRED_KB ))' "$JOURNEY" ||
   fail "RQ2: the pre-start memory gate does not compare measured MemAvailable against the requirement"
-pass "RQ2: the pre-start memory capacity gate runs before env, engine probes, lock and any start"
+grep -qF 'journey_check_memory_probe "$PREFLIGHT_MEM_TOTAL_KB" "$PREFLIGHT_AVAIL_KB" "$PREFLIGHT_SWAP_USED_KB"' "$JOURNEY" ||
+  fail "RQ2: the /proc/meminfo values are not validated before the host artifact parses them"
+teardown_init_line="$(grep -nF "artifact_set teardown '{\"started_by_run\": false" "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ -n "$teardown_init_line" && "$teardown_init_line" -lt "$capacity_call_line" ]] ||
+  fail "RQ2: the teardown ownership marker is not initialized before the pre-start capacity gate can exit"
+pass "RQ2: the pre-start memory capacity gate runs before env, engine probes, lock and any start and keeps started_by_run=false"
 started_zero_line="$(grep -n '^STARTED_BY_US=0$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 trap_line="$(grep -n '^trap finish EXIT$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 [[ -n "$started_zero_line" && -n "$trap_line" && "$started_zero_line" -lt "$trap_line" ]] ||

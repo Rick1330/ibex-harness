@@ -1548,8 +1548,8 @@ fi
 
 # --- pre-start host capacity gate -------------------------------------------
 # The gate must block before env/engine/lock work with measured numbers and no
-# stack ownership. The default is the recorded TEI peak (8,461 MiB) plus the
-# 2,048 MiB application-plane reserve = 10,509 MiB.
+# stack ownership. The default is the recorded TEI peak (8,869,998,592 bytes =
+# 8,459.09 MiB, rounded up to 8,460 MiB) plus the 2,048 MiB reserve = 10,508 MiB.
 cap_state="$WORK/capacity-state.json"
 printf '{"chunks":[],"legs":{},"reserve_mb":2048}' >"$cap_state"
 ( STATE_FILE="$cap_state"; block_capacity "preflight-memory" "test capacity block" 1000 ) >/dev/null 2>&1
@@ -1561,10 +1561,10 @@ assert d["outcome"] == "blocked-capacity", d
 assert d["failing_step"] == "preflight-memory", d
 c = d["capacity_blocked"]
 assert c["mem_available_kb"] == 1000, c
-assert c["required_kb"] == 10761216, c
+assert c["required_kb"] == 10760192, c
 assert c["reserve_kb"] == 2097152, c
-assert c["tei_required_mib"] == 8461, c
-assert c["shortfall_bytes"] == (10761216 - 1000) * 1024, c
+assert c["tei_required_mib"] == 8460, c
+assert c["shortfall_bytes"] == (10760192 - 1000) * 1024, c
 PY
 then
   pass 'capacity gate: a short host writes blocked-capacity with measured, required and shortfall numbers'
@@ -1573,21 +1573,53 @@ else
 fi
 
 cap_override="$(IBEX_JOURNEY_MIN_AVAILABLE_MB=12000 bash -c 'journey="$1"; shift; source "$journey"; printf "%s|%s|%s|%s" "$CAPACITY_REQUIRED_MB" "$CAPACITY_REQUIRED_DEFAULT_MB" "$CAPACITY_REQUIRED_KB" "$CAPACITY_TEI_MIB"' _ "$JOURNEY" 2>/dev/null)"
-if [[ "$cap_override" == "12000|10509|12288000|8461" ]]; then
+if [[ "$cap_override" == "12000|10508|12288000|8460" ]]; then
   pass 'capacity gate: IBEX_JOURNEY_MIN_AVAILABLE_MB overrides the requirement and records the default'
 else
   failing "#capacity: the capacity override did not resolve as expected: $cap_override"
 fi
-cap_invalid_err="$(IBEX_JOURNEY_MIN_AVAILABLE_MB=not-a-number bash -c 'journey="$1"; shift; source "$journey"' _ "$JOURNEY" 2>&1 >/dev/null)"
-cap_invalid_rc=$?
-if (( cap_invalid_rc == 2 )) && [[ "$cap_invalid_err" == *'invalid IBEX_JOURNEY_MIN_AVAILABLE_MB'* ]]; then
-  pass 'capacity gate: a non-numeric override is refused with exit 2'
+for bad_setting in 'IBEX_JOURNEY_MIN_AVAILABLE_MB=not-a-number' 'IBEX_JOURNEY_MIN_AVAILABLE_MB=08' 'IBEX_JOURNEY_RESERVE_MB=08' 'IBEX_V1_JOURNEY_TEI_MAX_MB=0'; do
+  cap_invalid_err="$(env "$bad_setting" bash -c 'journey="$1"; shift; source "$journey"' _ "$JOURNEY" 2>&1 >/dev/null)"
+  cap_invalid_rc=$?
+  if (( cap_invalid_rc == 2 )) && [[ "$cap_invalid_err" == *'invalid IBEX_'* ]]; then
+    pass "capacity gate: invalid $bad_setting is refused with exit 2"
+  else
+    failing "#capacity: invalid $bad_setting was not refused (rc=$cap_invalid_rc err=$cap_invalid_err)"
+  fi
+done
+
+probe_state="$WORK/memory-probe-state.json"
+printf '{}' >"$probe_state"
+( STATE_FILE="$probe_state"; journey_check_memory_probe 15322296 "" 0 ) >/dev/null 2>&1
+probe_rc=$?
+if (( probe_rc == 1 )) && python3 - "$probe_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["outcome"] == "blocked-memory-probe", d
+assert d["failing_step"] == "memory-probe", d
+PY
+then
+  pass 'capacity gate: an unreadable MemAvailable writes blocked-memory-probe'
 else
-  failing "#capacity: an invalid override was not refused (rc=$cap_invalid_rc err=$cap_invalid_err)"
+  failing "#capacity: an unreadable MemAvailable did not write blocked-memory-probe (rc=$probe_rc)"
+fi
+( STATE_FILE="$probe_state"; journey_check_memory_probe "" 100 0 ) >/dev/null 2>&1
+probe2_rc=$?
+if (( probe2_rc == 1 )) && python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["outcome"] == "blocked-memory-probe"' "$probe_state"; then
+  pass 'capacity gate: an unreadable MemTotal also writes blocked-memory-probe'
+else
+  failing "#capacity: an unreadable MemTotal was not rejected as blocked-memory-probe (rc=$probe2_rc)"
+fi
+( STATE_FILE="$probe_state"; journey_check_memory_probe 15322296 5059696 4077196 )
+probe_ok_rc=$?
+if (( probe_ok_rc == 0 )); then
+  pass 'capacity gate: numeric memory readings pass the probe validation'
+else
+  failing "#capacity: numeric memory readings did not pass validation (rc=$probe_ok_rc)"
 fi
 
 cap_render_state="$WORK/capacity-render-state.json"
-printf '{"outcome":"blocked-capacity","reserve_mb":2048,"capacity_requirement":{"required_mb":10509,"default_mb":10509,"tei_required_mib":8461,"reserve_mb":2048,"override":false},"capacity_blocked":{"mem_available_kb":4801940,"required_kb":10761216,"reserve_kb":2097152,"tei_required_mib":8461,"shortfall_bytes":6117067264},"chunks":[],"legs":{}}' >"$cap_render_state"
+printf '{"outcome":"blocked-capacity","reserve_mb":2048,"teardown":{"started_by_run":false,"performed":false,"preserved_volumes":true},"capacity_requirement":{"required_mb":10508,"default_mb":10508,"tei_required_mib":8460,"reserve_mb":2048,"override":false},"capacity_blocked":{"mem_available_kb":5059696,"required_kb":10760192,"reserve_kb":2097152,"tei_required_mib":8460,"shortfall_bytes":5837307904},"chunks":[],"legs":{}}' >"$cap_render_state"
 saved_state="$STATE_FILE"
 saved_out="$OUT_DIR"
 saved_final="$ARTIFACT_FINALIZED"
@@ -1604,15 +1636,17 @@ if (( cap_render_rc == 0 )) && python3 - "$WORK/capacity-render-out/run.md" <<'P
 import sys
 md = open(sys.argv[1], encoding="utf-8").read()
 assert "**blocked-capacity**" in md, md
-assert "- host memory required before start: 10509 MiB (TEI 8461 MiB + reserve 2048 MiB)" in md, md
-assert "- capacity block before start: MemAvailable 4801940 kB vs required 10761216 kB (shortfall 6117067264 bytes); no stack was started" in md, md
+assert "- host memory required before start: 10508 MiB (TEI 8460 MiB + reserve 2048 MiB)" in md, md
+assert "- capacity block before start: MemAvailable 5059696 kB vs required 10760192 kB (shortfall 5837307904 bytes); no stack was started" in md, md
 assert "|---|---|---|\n\n- capacity block before start:" in md, md
 assert "TEI peak" not in md, md
 assert "No journey leg was reached; no leg observations are recorded." in md, md
 assert "match=True" not in md, md
+assert "started by this run: False" in md, md
+assert "started by this run: None" not in md, md
 PY
 then
-  pass 'capacity gate: the rendered run.md states the requirement and blocked-capacity shortfall without a TEI claim'
+  pass 'capacity gate: the rendered run.md states the requirement, ownership and blocked-capacity shortfall without a TEI claim'
 else
   failing "#capacity: rendering a blocked-capacity record did not include the capacity fields (rc=$cap_render_rc)"
 fi
