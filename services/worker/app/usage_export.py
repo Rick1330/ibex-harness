@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+import random
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import httpx
+from prometheus_client import Counter
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -24,11 +26,23 @@ from app.usage_fact_contract import (
 
 logger = logging.getLogger(__name__)
 
-DELIVERY_BATCH_SIZE = 100
+# 8 rows x 10s worst-case insert = 80s, leaving 40s of the 120s task soft limit
+# for PostgreSQL fencing, prune, and task overhead. Rows are claimed one at a
+# time so an interrupted run cannot burn retries on rows it never attempted.
+DELIVERY_BATCH_SIZE = 8
+DELIVERY_TASK_SOFT_TIME_LIMIT_SECONDS = 120
 DELIVERY_LEASE_SECONDS = 60.0
 MAX_DELIVERY_ATTEMPTS = 8
 POISON_RETENTION_DAYS = 30
 _CLICKHOUSE_TIMEOUT_SECONDS = 10.0
+_RETRY_JITTER_FRACTION = 0.25
+_RETRY_CAP_SECONDS = 300.0
+
+USAGE_EXPORT_OUTCOME_COUNTER = Counter(
+    "ibex_worker_usage_export_outcome_total",
+    "Worker usage-export outbox delivery outcomes by outcome",
+    ["outcome"],
+)
 
 _INSERT_SQL = (
     "INSERT INTO ibex.usage_fact_events ("
@@ -131,6 +145,12 @@ def _endpoint(dsn: str) -> tuple[str, tuple[str, str] | None]:
         raise UsageExportTransientError("clickhouse_dsn_invalid") from exc
 
 
+def validate_clickhouse_dsn(dsn: str) -> None:
+    """Validate a non-empty delivery DSN before claiming any outbox row."""
+    _require_dsn(dsn)
+    _endpoint(dsn)
+
+
 def _post_usage_row(
     url: str,
     auth: object,
@@ -183,13 +203,13 @@ def insert_usage_fact_event(
 
 
 async def _claim_rows(
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: async_sessionmaker[AsyncSession], *, limit: int = 1
 ) -> list[dict[str, Any]]:
     async with session_as_usage_export(session_factory) as session:
         result = await session.execute(
             text(_CLAIM_SQL),
             {
-                "limit": int(DELIVERY_BATCH_SIZE),
+                "limit": int(limit),
                 "lease_seconds": float(DELIVERY_LEASE_SECONDS),
             },
         )
@@ -205,8 +225,11 @@ async def _mark_failure(session: AsyncSession, mark: _FailureMark) -> None:
     await session.execute(text(_FAIL_SQL), params)
 
 
-def _retry_delay(attempts: int) -> float:
-    return float(min(300, max(1, 2 ** min(max(attempts, 1), 8))))
+def _retry_delay(attempts: int, rng: Callable[[], float] = random.random) -> float:
+    """Capped exponential delay with bounded jitter; ``rng`` is injectable."""
+    base = float(min(_RETRY_CAP_SECONDS, max(1, 2 ** min(max(attempts, 1), 8))))
+    jitter = _RETRY_JITTER_FRACTION * (2.0 * rng() - 1.0)
+    return max(1.0, min(_RETRY_CAP_SECONDS, base * (1.0 + jitter)))
 
 
 def _poison(claim: _OutboxClaim, error: str) -> _AttemptOutcome:
@@ -242,17 +265,46 @@ async def _attempt_delivery(
     except (KeyError, TypeError, ValueError):
         return _poison(claim, "validation_error")
     try:
-        await asyncio.to_thread(
-            insert_usage_fact_event,
-            dsn=ctx.clickhouse_dsn,
-            event=event,
-            client=ctx.client,
-        )
+        await _insert_with_fence(ctx, event)
     except UsageExportPermanentError as exc:
         return _poison(claim, str(exc))
     except UsageExportTransientError as exc:
         return _transient_outcome(claim, ctx.max_attempts, str(exc))
     return _AttemptOutcome(count_key="delivered")
+
+
+async def _wait_for_insert_task(task: asyncio.Task[None]) -> None:
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:  # noqa: BLE001 — preserve the original cancellation
+            break
+
+
+async def _insert_with_fence(ctx: _DeliveryContext, event: UsageFactEvent) -> None:
+    """Keep the PostgreSQL org fence held until the insert thread finishes."""
+    # _deliver_one runs inside a transaction whose begin_delivery call takes the
+    # org advisory lock shared with org deletion. Cancellation or a Celery
+    # soft-limit exception while the asyncio.to_thread insert is still pending
+    # must wait for that thread before the session context rolls back and
+    # releases the lock.
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            insert_usage_fact_event,
+            dsn=ctx.clickhouse_dsn,
+            event=event,
+            client=ctx.client,
+        )
+    )
+    try:
+        await asyncio.shield(task)
+    finally:
+        if not task.done():
+            await _wait_for_insert_task(task)
+        if task.done() and not task.cancelled():
+            task.exception()
 
 
 async def _begin_delivery(session: AsyncSession, claim: _OutboxClaim) -> bool:
@@ -279,13 +331,22 @@ async def _deliver_one(ctx: _DeliveryContext, row: Mapping[str, Any]) -> str:
         return "skipped"
 
 
-async def _prune_poison(
+def _record_outcome(outcome: str, count: int) -> None:
+    if count > 0:
+        USAGE_EXPORT_OUTCOME_COUNTER.labels(outcome=outcome).inc(count)
+
+
+async def prune_poison_usage_events(
     session_factory: async_sessionmaker[AsyncSession], *, now: datetime | None = None
 ) -> int:
+    """Prune terminal poison rows past the inspection window."""
+    # The PostgreSQL prune runs even when no ClickHouse DSN is configured.
     before = (now or datetime.now(UTC)) - timedelta(days=POISON_RETENTION_DAYS)
     async with session_as_usage_export(session_factory) as session:
         result = await session.execute(text(_PRUNE_SQL), {"before": before})
-        return int(result.scalar_one() or 0)
+        deleted = int(result.scalar_one() or 0)
+    _record_outcome("pruned_poison", deleted)
+    return deleted
 
 
 async def deliver_pending_usage_events(
@@ -298,6 +359,10 @@ async def deliver_pending_usage_events(
     """Claim, validate, deliver, and settle one bounded batch of usage events."""
     if not clickhouse_dsn or not clickhouse_dsn.strip():
         raise ValueError("clickhouse_dsn is required for usage export delivery")
+    # A malformed DSN is a configuration error, not a row failure: validate it
+    # before claiming so it cannot consume every row's retry budget and poison
+    # the durable worklist.
+    validate_clickhouse_dsn(clickhouse_dsn)
     ctx = _DeliveryContext(
         session_factory=session_factory,
         clickhouse_dsn=clickhouse_dsn,
@@ -305,7 +370,12 @@ async def deliver_pending_usage_events(
         max_attempts=max_attempts,
     )
     counts = {"delivered": 0, "failed": 0, "poisoned": 0, "skipped": 0}
-    for row in await _claim_rows(session_factory):
-        counts[await _deliver_one(ctx, row)] += 1
-    counts["pruned_poison"] = await _prune_poison(session_factory)
+    for _ in range(DELIVERY_BATCH_SIZE):
+        rows = await _claim_rows(session_factory, limit=1)
+        if not rows:
+            break
+        outcome = await _deliver_one(ctx, rows[0])
+        counts[outcome] += 1
+        _record_outcome(outcome, 1)
+    counts["pruned_poison"] = await prune_poison_usage_events(session_factory)
     return counts

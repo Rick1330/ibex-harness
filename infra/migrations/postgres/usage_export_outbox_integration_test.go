@@ -105,6 +105,55 @@ func TestUsageExportOutbox_CheckConstraints(t *testing.T) {
 	requireBudgetSQLState(t, err, "23514")
 }
 
+func TestUsageExportOutbox_EmptyDownRemovesObjects(t *testing.T) {
+	ctx, db := setupBillingDB(t)
+	t.Cleanup(func() {
+		resetSchema(t, db)
+		if err := Up(testDSN()); err != nil {
+			t.Errorf("restore migrated schema: %v", err)
+		}
+	})
+	if err := Down(testDSN()); err != nil {
+		t.Fatalf("Down() on empty outbox: %v", err)
+	}
+	var tableExists bool
+	if err := db.QueryRowContext(ctx,
+		`SELECT to_regclass('ibex_core.usage_export_outbox') IS NOT NULL`).Scan(&tableExists); err != nil {
+		t.Fatalf("check outbox table: %v", err)
+	}
+	if tableExists {
+		t.Fatal("usage_export_outbox survived rollback")
+	}
+	var functions int
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*) FROM pg_proc p
+		JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname = 'ibex_core'
+		  AND p.proname IN (
+		    'usage_export_outbox_claim_pending',
+		    'usage_export_outbox_begin_delivery',
+		    'usage_export_outbox_ack_delivered',
+		    'usage_export_outbox_mark_failure',
+		    'usage_export_outbox_prune_poison'
+		  )`).Scan(&functions); err != nil {
+		t.Fatalf("count outbox functions: %v", err)
+	}
+	if functions != 0 {
+		t.Fatalf("outbox functions survived rollback: %d", functions)
+	}
+	var columns int
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = 'ibex_core'
+		  AND table_name = 'budget_reservations'
+		  AND column_name IN ('provider', 'model', 'rate_card_version')`).Scan(&columns); err != nil {
+		t.Fatalf("count claim-time columns: %v", err)
+	}
+	if columns != 0 {
+		t.Fatalf("claim-time columns survived rollback: %d", columns)
+	}
+}
+
 func TestUsageExportOutbox_MigrationDownRefusesWhileRowsExist(t *testing.T) {
 	ctx, db := setupBillingDB(t)
 	t.Cleanup(func() {

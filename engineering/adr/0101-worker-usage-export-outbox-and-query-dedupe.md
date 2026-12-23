@@ -70,16 +70,17 @@ usage-facts `complete`. Reservation `estimated` (estimate fallback, including ab
 usage-facts `partial`. The mapping is explicit in the outbox and tested; no other value is accepted.
 
 **4. Finalize failure handling and legacy reservations.** In the worker extraction path, a retryable
-`BudgetLedgerUnavailableError` from finalize/outbox propagates as `ExtractionTransportError` so Celery retries the
-extraction rather than silently completing without durable settlement; a transient row remains reclaimable under
-the existing lease fence. Permanent claim-closed failures are logged with sanitized fields and leave the claim
-for the reaper. An invalid usage fact for a new claim fails the finalize transaction before commit: it raises a
-ledger error, rolls back both the reservation settlement and the outbox insert together, and leaves the claim
-unfinalized for the reaper rather than committing a settlement with no durable event. Atomic finalize takes the
-org advisory lock before locking the reservation row, serializing with the org-deletion purge so a concurrent
-finalize cannot commit an orphan outbox row after erasure or deadlock against the agent cascade. Tests cover the
-retryable failure that eventually exports usage, rollback on outbox insertion failure, invalid-payload rollback,
-and the permanent behavior. For legacy reservations whose durable `provider`/`model`/`rate_card_version` are NULL (claimed before
+`BudgetLedgerUnavailableError` from finalize/outbox is retried in place against the existing claim and completed
+provider result with bounded exponential delays; admission and the provider call are not repeated for that
+recovery path. Only after the bounded in-place retries are exhausted does it propagate as
+`ExtractionTransportError`, leaving the claim under the existing lease fence for the reaper/retry. Permanent
+claim-closed failures are logged with sanitized fields and leave the claim for the reaper. An invalid usage fact
+for a new claim fails the finalize transaction before commit: it raises a ledger error, rolls back both the
+reservation settlement and the outbox insert together, and leaves the claim unfinalized for the reaper rather than
+committing a settlement with no durable event. Atomic finalize takes the org advisory lock before locking the
+reservation row, serializing with the org-deletion purge so a concurrent finalize cannot commit an orphan outbox
+row after erasure or deadlock against the agent cascade. Tests cover in-place settlement retry with a live claim
+lease, rollback on outbox insertion failure, invalid-payload rollback, and the permanent behavior. For legacy reservations whose durable `provider`/`model`/`rate_card_version` are NULL (claimed before
 this migration), or pre-migration finalized rows, finalize settles/replays the reservation under the existing
 rules without emitting an outbox event and logs a sanitized `usage_export_legacy_skipped` marker; no payload is
 invented or backfilled. New claims persist all three claim-time fields and finalize emits an event unless the
@@ -101,7 +102,9 @@ deletes the outbox row in the locked delivery transaction, so no delivered-row b
 - `usage_export_outbox_claim_pending(p_limit, p_lease_seconds)` selects `pending`/`failed` rows whose
   `available_at <= NOW()`, plus stale `in_flight` rows whose lease expired (`locked_until <= NOW()`), **excludes
   cancelled/deleted organizations**, marks `in_flight`, increments `attempts`, sets `locked_until = NOW() + lease`,
-  and returns ordered events with `FOR UPDATE SKIP LOCKED`;
+  and returns at most `p_limit` ordered events with `FOR UPDATE SKIP LOCKED`; the delivery task calls it with
+  `p_limit = 1` once per row so a deadline or cancellation cannot mark unattempted rows `in_flight` or burn their
+  retry budget;
 - per event, `usage_export_outbox_begin_delivery(event_id, org_id, attempts)` runs in a transaction pinned to the
   event's org: it takes the same `pg_advisory_xact_lock(hashtext(org_id::text))` used by the org-deletion saga,
   locks the outbox row `FOR UPDATE`, verifies the organization is not cancelled/deleted (`organizations.deleted_at
@@ -109,35 +112,43 @@ deletes the outbox row in the locked delivery transaction, so no delivered-row b
   deletes any matching outbox row and returns false so no ClickHouse write occurs;
 - `usage_export_outbox_ack_delivered` deletes the row after a successful ClickHouse insert, guarded by
   `(event_id, org_id, attempts)` and `in_flight`; `usage_export_outbox_mark_failure` transitions to `failed` with
-  capped backoff or terminal `poison`, guarded the same way; a stale claim ack fails harmlessly (ClickHouse identity
-  dedupe prevents double-count);
+  bounded exponential jitter or terminal `poison`, guarded the same way; a stale claim ack fails harmlessly
+  (ClickHouse identity dedupe prevents double-count);
 - only HTTP `2xx` is accepted as delivery success. HTTP redirects (`3xx`), auth/rollout/timeout statuses
-  (`401/403/404/408`), `429`, and `5xx` are transient and retry to a bounded attempt count before becoming `poison`;
-  deterministic payload/schema rejection (for example `400`/`422`) becomes `poison` immediately. Malformed DSNs and
-  client URL errors are wrapped as sanitized transient failures so one row cannot spin `in_flight` indefinitely.
-  Poison rows are terminal, excluded from claims, observed via sanitized
-  logs/count/metric and pruned after a bounded 30-day inspection window by a maintenance prune function (before the
-  13-month retention class); org deletion removes poison rows immediately. Error storage is a short sanitized
-  code/reason only, never payload content or credentials.
+  (`401/403/404/408`), `429`, and `5xx` are transient and retry with bounded exponential jitter up to the
+  eight-attempt budget before becoming `poison`; deterministic payload/schema rejection (for example `400`/`422`)
+  becomes `poison` immediately. Malformed ClickHouse DSNs are validated before any row is claimed, so a
+  configuration error leaves committed rows pending and still runs poison pruning instead of poisoning the worklist;
+  per-row client URL and transport failures are sanitized transient failures so one row cannot spin `in_flight`
+  indefinitely. Poison rows are terminal, excluded from claims, surfaced through
+  sanitized failure/poison logs, an outcome counter, and a degraded task status, and pruned after a bounded 30-day
+  inspection window by a maintenance prune function (the SQL function clamps any cutoff to at least 30 days in the
+  past, before the 13-month retention class); the PostgreSQL prune runs independently of ClickHouse configuration,
+  and org deletion removes poison rows immediately. Error storage is a short sanitized code/reason only, never
+  payload content or credentials.
 
 A crash after commit leaves the event `pending`; a crash after a ClickHouse insert before ack leaves it `in_flight`
 until lease expiry, after which the same `event_id` is reclaimed and redelivered. Delivery is at-least-once, made
 non-double-counting by the ClickHouse query dedupe below; no exactly-once claim is made. The outbox has no FK to
 organizations/agents; org deletion explicitly deletes all of its rows for the org, preventing post-deletion
-resurrection.
+resurrection. The per-event transaction holds the org advisory lock through the ClickHouse insert; cancellation
+or a Celery soft-limit exception is delayed until the in-flight `asyncio.to_thread` insert finishes, so org
+deletion cannot complete its absence check while a delivery insert can still commit (tested against real
+PostgreSQL on Python 3.12).
 
 **6. ClickHouse migration/projection and exact query-level dedupe of worker events.** ClickHouse migration
 `000007_usage_fact_events` creates `ibex.usage_fact_events` with the `usage_facts` columns plus `event_id UUID` and
-`received_at`, stored as `ReplacingMergeTree(received_at)` with `PARTITION BY toYYYYMM(event_date)` and
-`ORDER BY (org_id, event_id, request_id)` so the stable `(org_id, event_id)` identity is the storage key. The legacy
-`ibex.usage_facts` table and proxy producer are unchanged; no rows are rewritten or backfilled, and the legacy table
-has no dedupe key. The client-supplied legacy `request_id` is therefore **not** used as a cross-row dedupe key: every
-legacy row remains visible unchanged in the effective view, including rows that reuse a client `request_id`, so
-legacy sums/counts are preserved. The view `ibex.usage_facts_effective` unions all legacy rows with deduplicated
-worker events; worker-event dedupe is exact by `(org_id, event_id)` with deterministic ranking over `FINAL` rows
-(`received_at DESC`, `occurred_at DESC`, then fixed tie-breakers over every projected UsageFact field), so the same
-row is picked on every replay. `actual_cost_cents` and every other usage column are preserved. The exact view
-expression validated against ClickHouse 24.8.14.39 is:
+`received_at`, stored as `ReplacingMergeTree(received_at)` with `PARTITION BY toYYYYMM(occurred_at)` and
+`ORDER BY (org_id, event_id)` so the stable `(org_id, event_id)` identity is both the storage key and the `FINAL`
+dedupe key. The legacy `ibex.usage_facts` table and proxy producer are unchanged; no rows are rewritten or
+backfilled, and the legacy table has no dedupe key. The client-supplied legacy `request_id` is therefore **not**
+used as a cross-row dedupe key: every legacy row remains visible unchanged in the effective view, including rows
+that reuse a client `request_id`, so legacy sums/counts are preserved. The view `ibex.usage_facts_effective`
+unions all legacy rows with worker events read through `FINAL`, which deduplicates exact `(org_id, event_id)`
+rows at query time without relying on background `ReplacingMergeTree` merges (including across partitions under
+the ClickHouse 24.8 default `do_not_merge_across_partitions_select_final = 0`); legacy rows are never collapsed.
+`actual_cost_cents` and every other usage column are preserved. The view expression validated against ClickHouse
+24.8.14.39 is:
 
 ```sql
 CREATE VIEW IF NOT EXISTS ibex.usage_facts_effective AS
@@ -155,34 +166,26 @@ SELECT
     input_tokens, output_tokens, total_tokens,
     estimated_cost_cents, actual_cost_cents, rate_card_version,
     completeness, occurred_at
-FROM (
-    SELECT request_id, org_id, agent_id, provider, model,
-           original_model, fallback_model, fallback_reason,
-           input_tokens, output_tokens, total_tokens,
-           estimated_cost_cents, actual_cost_cents, rate_card_version,
-           completeness, occurred_at, event_id, received_at
-    FROM ibex.usage_fact_events FINAL
-    ORDER BY org_id, event_id, received_at DESC, occurred_at DESC,
-        request_id, provider, model, ifNull(original_model, ''), ifNull(fallback_model, ''),
-        fallback_reason, agent_id, input_tokens, output_tokens, total_tokens,
-        estimated_cost_cents, ifNull(actual_cost_cents, -1), rate_card_version, completeness
-    LIMIT 1 BY org_id, event_id
-);
+FROM ibex.usage_fact_events FINAL
 ```
 
-The `FINAL` read of the new table plus `LIMIT 1 BY org_id, event_id` dedupes worker events exactly at query
-semantics and never relies on background `ReplacingMergeTree` merges; legacy rows are never collapsed. All affected
-reads use the view: the worker budget rollup, the API usage-query templates, platform ingestion lag, and the Go
-usage-query reference/golden fixtures. Every query keeps explicit `org_id` predicates (ClickHouse has no RLS). Tests
-cover redelivery, legacy rows with repeated request ids, legacy/worker request-id collisions, cross-partition worker
-duplicates, `actual_cost_cents` preservation, and cross-org isolation.
+A `LIMIT 1 BY org_id, event_id` subquery over `FINAL` was rejected during review: ClickHouse 24.8's analyzer does
+not push the outer tenant/time predicates below `LimitBy`, so an unrelated tenant's worker events consume the
+reader's `max_rows_to_read` budget (verified with `EXPLAIN indexes = 1` and a 20,000-row org-B workload). `FINAL`
+over the `(org_id, event_id)` sorting key and direct `occurred_at` partitioning keep exact dedupe while pruning
+both tenant and time predicates. All affected reads use the view: the worker budget rollup, the API usage-query
+templates, platform ingestion lag, and the Go usage-query reference/golden fixtures. Every query keeps explicit
+`org_id` predicates (ClickHouse has no RLS). Tests cover redelivery, legacy rows with repeated request ids,
+legacy/worker request-id collisions, cross-partition worker duplicates, `actual_cost_cents` preservation, cross-org
+isolation, and tenant/time read-budget pruning with 20,000 unrelated-org events.
 
 **7. Delivery worker, org deletion, and retention coverage.** A new maintenance Celery task
 (`ibex.worker.billing.deliver_usage_export`, recorded with the other billing maintenance names/routes/beat) connects
 with `session_as_usage_export`, claims bounded batches, uses the per-event begin/deliver/ack sequence, inserts
 validated events into `ibex.usage_fact_events` over the existing ClickHouse HTTP path with explicit `org_id`, and
 settles each event as deleted/failed/poison. Missing ClickHouse configuration leaves committed outbox rows in
-PostgreSQL for retry. `usage_fact_events` is added to the organization-deletion ClickHouse allowlists
+PostgreSQL for retry and still runs PostgreSQL poison pruning. Malformed ClickHouse DSNs are rejected before any
+outbox row is claimed, so a configuration error cannot poison the worklist. `usage_fact_events` is added to the organization-deletion ClickHouse allowlists
 (`services/worker/app/tasks/org_deletion_stores.py`) with exact `org_id` parameterized mutation/count-verification
 queries so tenant erasure removes worker usage facts alongside `usage_facts`; the org-deletion PostgreSQL purge
 also deletes `usage_export_outbox` rows for the org as `ibex_purge` (column-scoped `SELECT(org_id), DELETE` grant),
@@ -224,11 +227,15 @@ partition sweep.
   post-deletion delivery resurrection. The new ClickHouse table has no TTL, like `usage_facts`, and is covered by
   the same configured 13-month partition-retention sweep. Delivered outbox rows are removed on ack; terminal poison
   rows are inspected/logged and pruned after a bounded 30-day window, well inside the 13-month retention class.
-- GAP-006 remains `open`/`provisional`: actual provider cost reconciliation, broader operation rollout, hosted/HA
+- GAP-006 remains `open`/`provisional`: worker export covers eligible new `hard_cap` reservations with claim-time
+  provider/model/rate-card fields, while legacy rows without those fields produce no outbox event and incomplete
+  extraction export remains open. Actual provider cost reconciliation, broader operation rollout, hosted/HA
   evidence, and independent acceptance are not claimed by this slice. `actual_cost_cents` remains NULL.
-- ClickHouse 24.8.14.39 was verified to accept the `ReplacingMergeTree` table and ranked `FINAL` + `LIMIT 1 BY`
-  view expression above; if migration/integration tests cannot prove exact worker-event query-level dedupe and legacy
-  row preservation, this slice must stop before landing unsafe DDL and record the remaining technical blocker.
+- ClickHouse 24.8.14.39 was verified to accept the `ReplacingMergeTree` table, `FINAL` view, and direct
+  `occurred_at` partition pruning above; `EXPLAIN indexes = 1` and a 20,000-event unrelated-org read-budget
+  workload confirm tenant and time predicate pushdown. Migration/integration tests cover exact worker-event
+  query-level dedupe and legacy row preservation; if those proofs regress, this slice must stop before landing
+  unsafe DDL and record the remaining technical blocker.
 
 ## Rollout / Migration Plan
 

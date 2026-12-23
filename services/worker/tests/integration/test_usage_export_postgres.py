@@ -130,6 +130,22 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
         assert row["status"] == "failed"
         assert row["attempts"] == 1
         assert row["last_error"] == "clickhouse_status_503"
+        assert row["locked_until"] is None
+        assert row["available_at"] > row["updated_at"]
+        calls_before = len(fake.calls)
+        early = await deliver_pending_usage_events(
+            session_factory=worker_factory,
+            clickhouse_dsn=dsn,
+            client=fake,  # type: ignore[arg-type]
+        )
+        assert early == {
+            "delivered": 0,
+            "failed": 0,
+            "poisoned": 0,
+            "skipped": 0,
+            "pruned_poison": 0,
+        }
+        assert len(fake.calls) == calls_before
         await _age_outbox_row(owner_factory, org_id, available=True)
         out = await deliver_pending_usage_events(
             session_factory=worker_factory,
@@ -141,6 +157,12 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
         assert row["status"] == "poison"
         assert row["attempts"] == 2
         assert row["last_error"] == "clickhouse_status_400"
+        async with session_as_usage_export(worker_factory) as session:
+            protected = await session.execute(
+                _sql("SELECT ibex_core.usage_export_outbox_prune_poison(NOW())")
+            )
+            assert int(protected.scalar_one()) == 0
+        assert len(await _outbox_rows(owner_factory, org_id)) == 1
         out = await deliver_pending_usage_events(
             session_factory=worker_factory,
             clickhouse_dsn=dsn,
@@ -154,6 +176,40 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
             client=fake,  # type: ignore[arg-type]
         )
         assert out["pruned_poison"] == 1
+        assert await _outbox_rows(owner_factory, org_id) == []
+    finally:
+        await _cleanup_org(owner_factory, org_id, agent_id)
+
+
+@pytest.mark.asyncio
+async def test_delivery_retry_succeeds_after_backoff_elapses(
+    migrated_postgres: str, owner_factory: async_sessionmaker, worker_factory: async_sessionmaker
+) -> None:
+    del migrated_postgres
+    org_id, agent_id = await _seed_full_org(owner_factory)
+    try:
+        ledger = _AsyncBudgetLedger(owner_factory, lease_seconds=_LEASE_SECONDS)
+        claim = await _claim(ledger, org_id, agent_id)
+        assert claim is not None
+        assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
+        fake = _FakeCHClient([503, 200])
+        dsn = "clickhouse://localhost:8123/ibex"
+        out = await deliver_pending_usage_events(
+            session_factory=worker_factory,
+            clickhouse_dsn=dsn,
+            client=fake,  # type: ignore[arg-type]
+        )
+        assert out["failed"] == 1
+        row = (await _outbox_rows(owner_factory, org_id))[0]
+        assert row["status"] == "failed"
+        await _age_outbox_row(owner_factory, org_id, available=True)
+        out = await deliver_pending_usage_events(
+            session_factory=worker_factory,
+            clickhouse_dsn=dsn,
+            client=fake,  # type: ignore[arg-type]
+        )
+        assert out["delivered"] == 1
+        assert len(fake.calls) == 2
         assert await _outbox_rows(owner_factory, org_id) == []
     finally:
         await _cleanup_org(owner_factory, org_id, agent_id)
@@ -179,6 +235,10 @@ async def test_org_deletion_removes_pending_and_in_flight_outbox_and_blocks_deli
                 ),
                 {"org_id": org_id},
             )
+        await _insert_late_outbox_row(
+            owner_factory, org_id=org_id, agent_id=agent_id
+        )
+        assert len(await _outbox_rows(owner_factory, org_id)) == 2
         async with session_as_purge_org(worker_factory, str(org_id)) as session:
             await _stage_postgres(session, org_id=str(org_id))
         assert await _outbox_rows(owner_factory, org_id) == []

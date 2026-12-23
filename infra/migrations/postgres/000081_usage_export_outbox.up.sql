@@ -144,24 +144,26 @@ BEGIN
         RAISE EXCEPTION 'usage_export_outbox_claim_pending: p_lease_seconds must be in (0, 3600]';
     END IF;
     RETURN QUERY
+    WITH picked AS (
+        SELECT c.event_id
+          FROM ibex_core.usage_export_outbox c
+          JOIN ibex_core.organizations org ON org.id = c.org_id
+         WHERE c.status IN ('pending', 'failed', 'in_flight')
+           AND c.available_at <= NOW()
+           AND (c.locked_until IS NULL OR c.locked_until <= NOW())
+           AND org.deleted_at IS NULL
+           AND org.status <> 'cancelled'
+         ORDER BY c.available_at, c.occurred_at, c.event_id
+         FOR UPDATE OF c SKIP LOCKED
+         LIMIT p_limit
+    )
     UPDATE ibex_core.usage_export_outbox o
        SET status = 'in_flight',
            attempts = o.attempts + 1,
            locked_until = NOW() + make_interval(secs => p_lease_seconds),
            updated_at = NOW()
-     WHERE o.event_id IN (
-         SELECT c.event_id
-           FROM ibex_core.usage_export_outbox c
-           JOIN ibex_core.organizations org ON org.id = c.org_id
-          WHERE c.status IN ('pending', 'failed', 'in_flight')
-            AND c.available_at <= NOW()
-            AND (c.locked_until IS NULL OR c.locked_until <= NOW())
-            AND org.deleted_at IS NULL
-            AND org.status <> 'cancelled'
-          ORDER BY c.available_at, c.occurred_at, c.event_id
-          FOR UPDATE OF c SKIP LOCKED
-          LIMIT p_limit
-     )
+      FROM picked
+     WHERE o.event_id = picked.event_id
     RETURNING o.event_id, o.org_id, o.agent_id, o.request_id, o.provider, o.model,
               o.original_model, o.fallback_model, o.fallback_reason,
               o.input_tokens, o.output_tokens, o.total_tokens, o.estimated_cost_cents,
@@ -284,13 +286,17 @@ SET search_path = ibex_core, pg_temp
 AS $$
 DECLARE
     deleted INTEGER;
+    effective_before TIMESTAMPTZ;
 BEGIN
     IF p_before IS NULL OR p_before > NOW() THEN
         RAISE EXCEPTION 'usage_export_outbox_prune_poison: p_before must not be in the future';
     END IF;
+    -- The inspection window is enforced in SQL as well as by the caller: a
+    -- caller cannot pass a later cutoff to prune poison rows before 30 days.
+    effective_before := LEAST(p_before, NOW() - INTERVAL '30 days');
     DELETE FROM ibex_core.usage_export_outbox
      WHERE status = 'poison'
-       AND updated_at < p_before;
+       AND updated_at < effective_before;
     GET DIAGNOSTICS deleted = ROW_COUNT;
     RETURN deleted;
 END;

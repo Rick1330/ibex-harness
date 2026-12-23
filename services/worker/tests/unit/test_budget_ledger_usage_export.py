@@ -23,18 +23,27 @@ async def test_finalize_invalid_payload_raises_instead_of_silent_commit(org_sess
 
 
 @pytest.mark.asyncio
-async def test_finalize_legacy_row_without_claim_time_fields_skips_outbox(org_session) -> None:
+async def test_finalize_legacy_row_without_claim_time_fields_skips_outbox(
+    org_session, caplog: pytest.LogCaptureFixture
+) -> None:
     install, _ = org_session
     claim = _claim_token()
     legacy = _claim_row(claim, provider=None, model=None, rate_card_version=None)
     session = _Session(_Result(legacy), _Result(rowcount=1))
     install(session)
     ledger = mod._AsyncBudgetLedger(object())
-    assert (
-        await ledger.finalize(claim, input_tokens=100, output_tokens=200)
-        == mod.COMPLETENESS_COMPLETE
-    )
+    with caplog.at_level(logging.INFO, logger=mod.logger.name):
+        assert (
+            await ledger.finalize(claim, input_tokens=100, output_tokens=200)
+            == mod.COMPLETENESS_COMPLETE
+        )
     assert len(session.calls) == 3  # org lock + load + finalize update
+    assert any(
+        record.message == "usage_export_legacy_skipped"
+        and getattr(record, "org_id", None) == str(claim.org_id)
+        and getattr(record, "reason", None) == "missing_claim_time_fields"
+        for record in caplog.records
+    )
 
 
 

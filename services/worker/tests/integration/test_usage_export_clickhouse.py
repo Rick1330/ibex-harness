@@ -13,6 +13,7 @@ import pytest
 
 from app.budget_ledger import _AsyncBudgetLedger
 from app.config import Settings
+from app.db import session_unpinned
 from app.extraction.clickhouse_traces import _http_endpoint
 from app.tasks.billing_reconcile import (
     HttpClickHouseQuerier,
@@ -32,6 +33,7 @@ from tests.integration.usage_export_postgres_support import (
     _effective_usage_summary,
     _outbox_rows,
     _seed_full_org,
+    _sql,
 )
 
 pytestmark = pytest.mark.integration
@@ -260,14 +262,25 @@ async def test_clickhouse_delivery_reconciles_and_crash_after_insert_dedupes(
 
         http_client = httpx.Client()
         try:
-            # Simulate a crash after ClickHouse insert but before the outbox ack:
-            # the A event is inserted, while its outbox row stays pending.
+            # Simulate a crash after ClickHouse insert but before the outbox
+            # ack: the A event is already in ClickHouse while its outbox row is
+            # in_flight with an expired lease and must be reclaimed/redelivered.
             row_a = (await _outbox_rows(owner_factory, org_a))[0]
             insert_usage_fact_event(
                 dsn=clickhouse_http_dsn,
                 event=usage_fact_from_outbox_row(row_a),
                 client=http_client,
             )
+            async with session_unpinned(owner_factory) as session:
+                await session.execute(
+                    _sql(
+                        "UPDATE ibex_core.usage_export_outbox "
+                        "SET status = 'in_flight', attempts = 1, "
+                        "locked_until = NOW() - interval '1 minute' "
+                        "WHERE org_id = :org_id"
+                    ),
+                    {"org_id": org_a},
+                )
             counts = await deliver_pending_usage_events(
                 session_factory=worker_factory,
                 clickhouse_dsn=clickhouse_http_dsn,
@@ -299,3 +312,54 @@ async def test_clickhouse_delivery_reconciles_and_crash_after_insert_dedupes(
     finally:
         await _cleanup_org(owner_factory, org_a, agent_a)
         await _cleanup_org(owner_factory, org_b, agent_b)
+
+
+def test_usage_facts_effective_read_budget_prunes_org_and_time(
+    usage_clickhouse_dsn: str,
+) -> None:
+    dsn = usage_clickhouse_dsn
+    org_a, org_b = uuid4(), uuid4()
+    agent = uuid4()
+    columns = (
+        "event_id, request_id, org_id, agent_id, provider, model, original_model, "
+        "fallback_model, fallback_reason, input_tokens, output_tokens, total_tokens, "
+        "estimated_cost_cents, actual_cost_cents, rate_card_version, completeness, "
+        "occurred_at"
+    )
+
+    def _insert_select(org: object, when: str, count_expr: str) -> None:
+        _ch(
+            dsn,
+            f"""
+            INSERT INTO ibex.usage_fact_events ({columns})
+            SELECT generateUUIDv4(), toString(generateUUIDv4()), toUUID('{org}'),
+                   toUUID('{agent}'), 'openai', 'gpt-4o-mini', NULL, NULL, '',
+                   10, 20, 30, 5, NULL, '1', 'complete',
+                   toDateTime64('{when}', 3, 'UTC')
+            FROM {count_expr}
+            """,
+        )
+
+    try:
+        _ch(dsn, "ALTER TABLE ibex.usage_fact_events DROP PARTITION 209901")
+        _ch(dsn, "ALTER TABLE ibex.usage_fact_events DROP PARTITION 209903")
+        _insert_select(org_b, "2099-01-15 00:00:00.000", "numbers(20000)")
+        _insert_select(org_a, "2099-03-15 00:00:00.000", "numbers(20000)")
+        _insert_select(org_a, "2099-01-15 00:00:00.000", "numbers(1)")
+        result = _ch(
+            dsn,
+            f"""
+            SELECT count() AS requests, sum(estimated_cost_cents) AS s
+            FROM ibex.usage_facts_effective
+            WHERE org_id = '{org_a}'
+              AND occurred_at >= '2099-01-01 00:00:00.000'
+              AND occurred_at < '2099-02-01 00:00:00.000'
+            SETTINGS max_rows_to_read = 10000
+            """,
+        )
+        requests, cost = result.split("\t")
+        assert int(requests) == 1
+        assert int(cost) == 5
+    finally:
+        _ch(dsn, "ALTER TABLE ibex.usage_fact_events DROP PARTITION 209901")
+        _ch(dsn, "ALTER TABLE ibex.usage_fact_events DROP PARTITION 209903")

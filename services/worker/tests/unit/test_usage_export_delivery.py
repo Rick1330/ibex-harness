@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+import threading
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -79,11 +81,12 @@ async def _deliver(
     delivery_sessions: list[_Session],
     insert: object,
 ) -> dict[str, int]:
-    sessions = [
-        _Session(_Result(rows=rows)),
-        *delivery_sessions,
-        _Session(_Result(scalar=0)),
-    ]
+    sessions: list[_Session] = []
+    for row, delivery_session in zip(rows, delivery_sessions, strict=True):
+        sessions.append(_Session(_Result(rows=[row])))
+        sessions.append(delivery_session)
+    sessions.append(_Session(_Result(rows=[])))
+    sessions.append(_Session(_Result(scalar=0)))
     _install_sessions(monkeypatch, sessions)
     monkeypatch.setattr(mod, "insert_usage_fact_event", insert)
     return await mod.deliver_pending_usage_events(
@@ -190,3 +193,163 @@ async def test_deliver_rejects_blank_dsn(dsn: str) -> None:
             object(),  # type: ignore[arg-type]
             clickhouse_dsn=dsn,
         )
+
+
+@pytest.mark.asyncio
+async def test_deliver_rejects_invalid_dsn_before_claiming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claimed = False
+
+    async def _claim(*_args: object, **_kwargs: object) -> list[dict[str, Any]]:
+        nonlocal claimed
+        claimed = True
+        return []
+
+    monkeypatch.setattr(mod, "_claim_rows", _claim)
+    with pytest.raises(mod.UsageExportTransientError, match="clickhouse_dsn_invalid"):
+        await mod.deliver_pending_usage_events(
+            object(),  # type: ignore[arg-type]
+            clickhouse_dsn="localhost:8123",
+        )
+    assert not claimed, "a malformed DSN must not claim and poison outbox rows"
+
+
+@pytest.mark.asyncio
+async def test_deliver_claims_one_row_at_a_time_up_to_batch_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row() for _ in range(mod.DELIVERY_BATCH_SIZE + 1)]
+    claim_limits: list[int] = []
+
+    async def _claim(_factory: object, *, limit: int = 1) -> list[dict[str, Any]]:
+        claim_limits.append(limit)
+        return [rows.pop(0)] if rows else []
+
+    async def _deliver_one(_ctx: object, _row: dict[str, Any]) -> str:
+        return "delivered"
+
+    async def _prune(_factory: object) -> int:
+        return 0
+
+    monkeypatch.setattr(mod, "_claim_rows", _claim)
+    monkeypatch.setattr(mod, "_deliver_one", _deliver_one)
+    monkeypatch.setattr(mod, "prune_poison_usage_events", _prune)
+    out = await mod.deliver_pending_usage_events(
+        object(),  # type: ignore[arg-type]
+        clickhouse_dsn="clickhouse://localhost:8123/ibex",
+        client=object(),  # type: ignore[arg-type]
+    )
+    assert out["delivered"] == mod.DELIVERY_BATCH_SIZE
+    assert out["pruned_poison"] == 0
+    assert claim_limits == [1] * mod.DELIVERY_BATCH_SIZE
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_deliver_records_outcome_counters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outcomes = iter(["delivered", "failed", "poisoned", "skipped"])
+    rows = [_row(), _row(), _row(), _row()]
+
+    async def _claim(_factory: object, *, limit: int = 1) -> list[dict[str, Any]]:
+        assert limit == 1
+        return [rows.pop(0)] if rows else []
+
+    async def _deliver_one(_ctx: object, _row: dict[str, Any]) -> str:
+        return next(outcomes)
+
+    async def _prune(_factory: object) -> int:
+        return 1
+
+    labels = ("delivered", "failed", "poisoned", "skipped", "pruned_poison")
+    before = {
+        outcome: mod.USAGE_EXPORT_OUTCOME_COUNTER.labels(outcome=outcome)._value.get()  # type: ignore[attr-defined]
+        for outcome in labels
+    }
+    monkeypatch.setattr(mod, "_claim_rows", _claim)
+    monkeypatch.setattr(mod, "_deliver_one", _deliver_one)
+    monkeypatch.setattr(mod, "prune_poison_usage_events", _prune)
+    out = await mod.deliver_pending_usage_events(
+        object(),  # type: ignore[arg-type]
+        clickhouse_dsn="clickhouse://localhost:8123/ibex",
+        client=object(),  # type: ignore[arg-type]
+    )
+    assert out == {
+        "delivered": 1,
+        "failed": 1,
+        "poisoned": 1,
+        "skipped": 1,
+        "pruned_poison": 1,
+    }
+    for outcome, before_value in before.items():
+        after = mod.USAGE_EXPORT_OUTCOME_COUNTER.labels(outcome=outcome)._value.get()  # type: ignore[attr-defined]
+        assert after - before_value == 1
+
+
+@pytest.mark.asyncio
+async def test_insert_with_fence_waits_for_thread_on_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def _blocking_insert(
+        *, dsn: str, event: object, client: object
+    ) -> None:
+        del dsn, event, client
+        started.set()
+        release.wait(5)
+        finished.set()
+
+    monkeypatch.setattr(mod, "insert_usage_fact_event", _blocking_insert)
+    event = mod.usage_fact_from_outbox_row(_row())
+    ctx = mod._DeliveryContext(
+        session_factory=object(),  # type: ignore[arg-type]
+        clickhouse_dsn="clickhouse://localhost:8123/ibex",
+        client=object(),  # type: ignore[arg-type]
+        max_attempts=1,
+    )
+    task = asyncio.create_task(mod._insert_with_fence(ctx, event))
+    try:
+        await asyncio.wait_for(asyncio.to_thread(started.wait, 2), timeout=3)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=3)
+        assert finished.is_set()
+    finally:
+        release.set()
+        if not task.done():
+            with suppress(BaseException):
+                await asyncio.wait_for(task, timeout=3)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_insert_task_survives_waiter_cancellation() -> None:
+    insert_future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    waiter = asyncio.create_task(
+        mod._wait_for_insert_task(insert_future)  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0)
+    waiter.cancel()
+    await asyncio.sleep(0)
+    assert not waiter.done()
+    insert_future.set_result(None)
+    await asyncio.wait_for(waiter, timeout=3)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_insert_task_stops_when_insert_raises() -> None:
+    insert_future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    waiter = asyncio.create_task(
+        mod._wait_for_insert_task(insert_future)  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0)
+    insert_future.set_exception(RuntimeError("insert failed"))
+    await asyncio.wait_for(waiter, timeout=3)
+    assert isinstance(insert_future.exception(), RuntimeError)

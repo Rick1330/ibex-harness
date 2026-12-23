@@ -554,10 +554,12 @@ func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 	}
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
 	if err := Down(conn); err != nil {
 		t.Fatalf("down usage_fact_events: %v", err)
 	}
 	assertTableCount(t, db, "usage_fact_events", 0)
+	assertViewCount(t, db, "usage_facts_effective", 0)
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "evidence_events", 1)
 	if err := Down(conn); err != nil {
@@ -579,5 +581,6 @@ func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 	}
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
 	assertTableCount(t, db, "evidence_events", 1)
 }

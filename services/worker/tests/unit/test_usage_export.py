@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,8 @@ import pytest
 
 from app.tasks import usage_export as task_module
 from app.usage_export import (
+    DELIVERY_BATCH_SIZE,
+    DELIVERY_TASK_SOFT_TIME_LIMIT_SECONDS,
     MAX_DELIVERY_ATTEMPTS,
     POISON_RETENTION_DAYS,
     UsageExportPermanentError,
@@ -137,12 +140,13 @@ def test_insert_usage_fact_event_transport_and_missing_dsn() -> None:
 def test_insert_usage_fact_event_invalid_dsn_and_url_are_transient() -> None:
     event = _event()
     client = _Client()
-    with pytest.raises(UsageExportTransientError, match="clickhouse_dsn_invalid"):
+    with pytest.raises(UsageExportTransientError, match="clickhouse_dsn_invalid") as err:
         insert_usage_fact_event(
-            dsn="ftp://localhost:8123/ibex",
+            dsn="ftp://user:sup3r-secret@localhost:8123/ibex",
             event=event,
             client=client,  # type: ignore[arg-type]
         )
+    assert "sup3r-secret" not in str(err.value)
     bad_url = _Client(exc=httpx.InvalidURL("bad url"))
     with pytest.raises(UsageExportTransientError, match="clickhouse_transport"):
         insert_usage_fact_event(
@@ -155,9 +159,21 @@ def test_insert_usage_fact_event_invalid_dsn_and_url_are_transient() -> None:
 def test_delivery_constants_and_backoff_are_bounded() -> None:
     assert MAX_DELIVERY_ATTEMPTS == 8
     assert POISON_RETENTION_DAYS == 30
-    assert _retry_delay(1) == 2.0
-    assert _retry_delay(8) == 256.0
-    assert _retry_delay(99) == 256.0
+    assert DELIVERY_BATCH_SIZE == 8
+    assert DELIVERY_TASK_SOFT_TIME_LIMIT_SECONDS == 120
+    assert DELIVERY_BATCH_SIZE * 10.0 <= DELIVERY_TASK_SOFT_TIME_LIMIT_SECONDS - 30.0
+    assert _retry_delay(1, lambda: 0.5) == 2.0
+    assert _retry_delay(8, lambda: 0.5) == 256.0
+    assert _retry_delay(99, lambda: 0.5) == 256.0
+
+
+def test_retry_delay_has_bounded_injected_jitter() -> None:
+    assert _retry_delay(1, lambda: 0.0) == 1.5
+    assert _retry_delay(8, lambda: 0.0) == 192.0
+    assert _retry_delay(8, lambda: 1.0) == 300.0
+    assert _retry_delay(99, lambda: 1.0) == 300.0
+    draws = [_retry_delay(8, rng) for rng in (lambda: 0.1, lambda: 0.9)]
+    assert draws[0] != draws[1]
 
 
 def test_task_skips_without_dsns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,3 +217,155 @@ def test_task_runs_delivery_and_dispose_in_one_loop(monkeypatch: pytest.MonkeyPa
     assert result == {"status": "ok", "delivered": 1}
     assert [name for name, _loop in events] == ["deliver", "dispose"]
     assert events[0][1] is events[1][1]
+
+
+def test_task_prunes_poison_when_clickhouse_dsn_is_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    events: list[tuple[str, asyncio.AbstractEventLoop]] = []
+
+    class _Engine:
+        async def dispose(self) -> None:
+            events.append(("dispose", asyncio.get_running_loop()))
+
+    factory = object()
+
+    async def _prune(session_factory: object) -> int:
+        assert session_factory is factory
+        events.append(("prune", asyncio.get_running_loop()))
+        return 2
+
+    async def _unexpected_delivery(**kwargs: object) -> dict[str, int]:
+        del kwargs
+        raise AssertionError("delivery must not run without a ClickHouse DSN")
+
+    monkeypatch.setattr(
+        task_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            database_url="postgres://localhost/ibex",
+            clickhouse_dsn=None,
+        ),
+    )
+    monkeypatch.setattr(task_module, "create_engine", lambda _settings: _Engine())
+    monkeypatch.setattr(task_module, "create_session_factory", lambda _engine: factory)
+    monkeypatch.setattr(task_module, "prune_poison_usage_events", _prune)
+    monkeypatch.setattr(
+        task_module, "deliver_pending_usage_events", _unexpected_delivery
+    )
+
+    with caplog.at_level(logging.INFO, logger=task_module.logger.name):
+        result = task_module.deliver_usage_export.run()
+    assert result == {
+        "status": "skipped",
+        "reason": "missing_clickhouse_dsn",
+        "delivered": 0,
+        "failed": 0,
+        "poisoned": 0,
+        "skipped": 0,
+        "pruned_poison": 2,
+    }
+    assert [name for name, _loop in events] == ["prune", "dispose"]
+    assert events[0][1] is events[1][1]
+    assert any(
+        record.message == "usage_export_poison_pruned"
+        and getattr(record, "pruned_poison", None) == 2
+        for record in caplog.records
+    )
+
+
+def test_task_prunes_poison_when_clickhouse_dsn_is_invalid(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    events: list[str] = []
+
+    class _Engine:
+        async def dispose(self) -> None:
+            events.append("dispose")
+
+    async def _prune(_session_factory: object) -> int:
+        events.append("prune")
+        return 1
+
+    async def _unexpected_delivery(**_kwargs: object) -> dict[str, int]:
+        raise AssertionError("delivery must not run with a malformed ClickHouse DSN")
+
+    monkeypatch.setattr(
+        task_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            database_url="postgres://localhost/ibex",
+            clickhouse_dsn="localhost:8123",
+        ),
+    )
+    monkeypatch.setattr(task_module, "create_engine", lambda _settings: _Engine())
+    monkeypatch.setattr(task_module, "create_session_factory", lambda _engine: object())
+    monkeypatch.setattr(task_module, "prune_poison_usage_events", _prune)
+    monkeypatch.setattr(
+        task_module, "deliver_pending_usage_events", _unexpected_delivery
+    )
+
+    with caplog.at_level(logging.WARNING, logger=task_module.logger.name):
+        result = task_module.deliver_usage_export.run()
+    assert result == {
+        "status": "skipped",
+        "reason": "invalid_clickhouse_dsn",
+        "delivered": 0,
+        "failed": 0,
+        "poisoned": 0,
+        "skipped": 0,
+        "pruned_poison": 1,
+    }
+    assert events == ["prune", "dispose"]
+    assert any(
+        record.message == "usage_export_delivery_skipped_invalid_clickhouse"
+        and record.levelno == logging.WARNING
+        for record in caplog.records
+    )
+
+
+def test_task_reports_degraded_failures_with_sanitized_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class _Engine:
+        async def dispose(self) -> None:
+            return None
+
+    async def _deliver(**kwargs: object) -> dict[str, int]:
+        del kwargs
+        return {"delivered": 1, "failed": 2, "poisoned": 3, "skipped": 4, "pruned_poison": 0}
+
+    monkeypatch.setattr(
+        task_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            database_url="postgres://localhost/ibex",
+            clickhouse_dsn="clickhouse://localhost:8123/ibex",
+        ),
+    )
+    monkeypatch.setattr(task_module, "create_engine", lambda _settings: _Engine())
+    monkeypatch.setattr(
+        task_module, "create_session_factory", lambda _engine: object()
+    )
+    monkeypatch.setattr(task_module, "deliver_pending_usage_events", _deliver)
+
+    with caplog.at_level(logging.WARNING, logger=task_module.logger.name):
+        result = task_module.deliver_usage_export.run()
+    assert result == {
+        "status": "degraded",
+        "delivered": 1,
+        "failed": 2,
+        "poisoned": 3,
+        "skipped": 4,
+        "pruned_poison": 0,
+    }
+    record = next(
+        r for r in caplog.records if r.message == "usage_export_delivery_incomplete"
+    )
+    assert record.delivered == 1
+    assert record.failed == 2
+    assert record.poisoned == 3
+    assert record.skipped == 4
+    assert record.pruned_poison == 0
+    assert not hasattr(record, "org_id")
+    assert not hasattr(record, "event_id")

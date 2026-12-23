@@ -105,6 +105,20 @@ async def test_least_privilege_roles_cannot_read_or_update_outbox(
             )
             assert inserted.rowcount == 1
         assert len(await _outbox_rows(owner_factory, org_id)) == 2
+        with pytest.raises(
+            Exception, match="row-level security|42501|InsufficientPrivilege"
+        ):
+            async with session_as_app_org(worker_factory, str(org_id)) as session:
+                await session.execute(
+                    _sql(_OUTBOX_INSERT),
+                    {
+                        "org_id": str(uuid4()),
+                        "agent_id": str(agent_id),
+                        "event_id": str(uuid4()),
+                        "request_id": f"cross-org-{uuid4()}",
+                    },
+                )
+        assert len(await _outbox_rows(owner_factory, org_id)) == 2
 
         # ibex_usage_export holds EXECUTE on the definer functions only, and
         # the raw ibex_worker login does not inherit direct outbox access.

@@ -51,7 +51,8 @@ from app.extraction.clickhouse_traces import _http_endpoint, shared_clickhouse_c
 
 logger = logging.getLogger(__name__)
 
-# ClickHouse partition ids for `toYYYYMM(event_date)` are exactly six digits.
+# ClickHouse partition ids are six digits: `toYYYYMM(event_date)` for
+# `usage_facts` and `toYYYYMM(occurred_at)` for `usage_fact_events`.
 # Anything else is refused before it reaches DDL.
 _PARTITION_PATTERN = re.compile(r"^\d{6}$")
 _MONTHS_PER_YEAR = 12

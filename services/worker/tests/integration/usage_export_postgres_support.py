@@ -206,7 +206,8 @@ async def _outbox_rows(factory: async_sessionmaker, org_id: UUID) -> list[dict]:
                 "SELECT event_id, org_id, agent_id, request_id, provider, model, "
                 "original_model, fallback_model, fallback_reason, input_tokens, "
                 "output_tokens, total_tokens, estimated_cost_cents, rate_card_version, "
-                "completeness, occurred_at, status, attempts, locked_until, last_error "
+                "completeness, occurred_at, status, attempts, locked_until, last_error, "
+                "available_at, updated_at "
                 "FROM ibex_core.usage_export_outbox WHERE org_id = :org_id"
             ),
             {"org_id": org_id},

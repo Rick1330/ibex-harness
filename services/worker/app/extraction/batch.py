@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import html
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -39,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 MAX_TURNS_PER_BATCH = 50
 MAX_BATCH_CONTENT_BYTES = 500_000
+_SETTLEMENT_MAX_ATTEMPTS = 3
+_SETTLEMENT_RETRY_BASE_SECONDS = 0.2
 
 
 class TurnPayload(BaseModel):
@@ -202,17 +206,47 @@ def _admit_budget(
         raise
 
 
-def _settle_budget(job: BatchJob, claim: BudgetClaim | None, call: ExtractionCall) -> None:
+def _settlement_retry_delay(attempt: int) -> float:
+    return min(1.0, _SETTLEMENT_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
+
+
+def _finalize_with_retry(
+    ledger: BudgetLedger,
+    claim: BudgetClaim,
+    call: ExtractionCall,
+    *,
+    sleep: Callable[[float], None],
+) -> str:
+    """Retry finalize against the existing claim; never repeat admission or the call."""
+    for attempt in range(1, _SETTLEMENT_MAX_ATTEMPTS + 1):
+        try:
+            return ledger.finalize(
+                claim, input_tokens=call.input_tokens, output_tokens=call.output_tokens
+            )
+        except BudgetLedgerUnavailableError:
+            if attempt >= _SETTLEMENT_MAX_ATTEMPTS:
+                raise
+            sleep(_settlement_retry_delay(attempt))
+    raise AssertionError("settlement retry loop exhausted")
+
+
+def _settle_budget(
+    job: BatchJob,
+    claim: BudgetClaim | None,
+    call: ExtractionCall,
+    *,
+    sleep: Callable[[float], None] | None = None,
+) -> None:
     """Finalize the hold after the provider call; failures keep the audit row."""
     if claim is None or job.budget_ledger is None:
         return
     try:
-        completeness = job.budget_ledger.finalize(
-            claim, input_tokens=call.input_tokens, output_tokens=call.output_tokens
+        completeness = _finalize_with_retry(
+            job.budget_ledger, claim, call, sleep=sleep or time.sleep
         )
     except BudgetLedgerUnavailableError as exc:
-        # Retryable settlement/outbox failure: do not complete the extraction
-        # without a durable settlement attempt; Celery retries the task.
+        # Retryable settlement/outbox failure after the bounded in-place retry:
+        # raise a Celery-retryable failure rather than completing un-settled.
         raise ExtractionTransportError("budget settlement unavailable") from exc
     except BudgetLedgerError:
         # Permanent settlement failure: the lease keeps bounding capacity; the

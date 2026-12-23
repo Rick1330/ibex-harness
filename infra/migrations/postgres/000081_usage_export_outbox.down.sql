@@ -32,7 +32,6 @@ ALTER TABLE ibex_core.budget_reservations
     DROP COLUMN model,
     DROP COLUMN provider;
 
-REVOKE EXECUTE ON FUNCTION ibex_core.rls_org_visible(uuid) FROM ibex_usage_export;
 REVOKE USAGE ON SCHEMA ibex_core FROM ibex_usage_export;
 REVOKE ibex_usage_export FROM ibex_worker;
 DO $$

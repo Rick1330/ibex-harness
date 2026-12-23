@@ -44,8 +44,10 @@ class FakeBudgetLedger:
         self.claim_result = claim_result
         self.claim_error = claim_error
         self.finalize_error = finalize_error
+        self.finalize_errors: list[Exception] = []
         self.release_error = release_error
         self.claim_calls: list[BudgetClaimRequest] = []
+        self.finalize_attempts = 0
         self.finalize_calls: list[tuple[BudgetClaim, int, int]] = []
         self.released: list[BudgetClaim] = []
 
@@ -56,6 +58,9 @@ class FakeBudgetLedger:
         return self.claim_result
 
     def finalize(self, claim: BudgetClaim, *, input_tokens: int, output_tokens: int) -> str:
+        self.finalize_attempts += 1
+        if self.finalize_errors:
+            raise self.finalize_errors.pop(0)
         if self.finalize_error is not None:
             raise self.finalize_error
         self.finalize_calls.append((claim, input_tokens, output_tokens))
@@ -246,22 +251,58 @@ def test_settle_failure_does_not_lose_extraction() -> None:
     assert ledger.finalize_calls == []
 
 
-def test_transient_settle_failure_is_retryable_then_settles() -> None:
+def test_transient_settle_failure_retries_existing_claim_without_readmission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.extraction.batch as batch_mod
+
+    monkeypatch.setattr(batch_mod.time, "sleep", lambda _seconds: None)
+    ledger = FakeBudgetLedger(
+        claim_result=_claim_token(
+            org_id=uuid4(), agent_id=uuid4(), key="k", request_hash="h" * 64
+        ),
+    )
+    ledger.finalize_errors.append(BudgetLedgerUnavailableError("database down"))
+    provider = FakeProvider()
+    writer = RecordingWriter()
+    job = make_job(
+        JobParts(budget_ledger=ledger, provider=provider, writer=writer)
+    )
+    result = run_batch_extraction(job)
+    assert result.memories_written == 1
+    assert provider.calls == 1
+    assert len(ledger.claim_calls) == 1
+    assert ledger.finalize_attempts == 2
+    assert len(ledger.finalize_calls) == 1
+    assert ledger.released == []
+    assert len(writer.writes) == 1
+
+
+def test_transient_settle_failure_exhausts_bounded_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.extraction.batch as batch_mod
+
+    monkeypatch.setattr(batch_mod.time, "sleep", lambda _seconds: None)
     ledger = FakeBudgetLedger(
         claim_result=_claim_token(
             org_id=uuid4(), agent_id=uuid4(), key="k", request_hash="h" * 64
         ),
         finalize_error=BudgetLedgerUnavailableError("database down"),
     )
-    job = make_job(JobParts(budget_ledger=ledger))
+    provider = FakeProvider()
+    writer = RecordingWriter()
+    job = make_job(
+        JobParts(budget_ledger=ledger, provider=provider, writer=writer)
+    )
     with pytest.raises(ExtractionTransportError, match="budget settlement unavailable"):
         run_batch_extraction(job)
+    assert provider.calls == 1
+    assert len(ledger.claim_calls) == 1
+    assert ledger.finalize_attempts == 3
     assert ledger.finalize_calls == []
-
-    ledger.finalize_error = None
-    result = run_batch_extraction(job)
-    assert result.memories_written == 1
-    assert len(ledger.finalize_calls) == 1
+    assert ledger.released == []
+    assert writer.writes == []
 
 
 def test_release_failure_keeps_original_transport_error() -> None:
