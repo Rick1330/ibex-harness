@@ -331,3 +331,26 @@ def test_env_normalization_still_applies_the_bind_guard_and_profile() -> None:
     settings = Settings(enabled=False, env=" Production ", host="127.0.0.1")
     assert settings.env == "production"
     assert settings.protected_profile is True
+
+
+def test_body_cap_and_docs_url_defaults() -> None:
+    settings = Settings(enabled=False)
+    assert settings.max_request_body_bytes == 16_384
+    assert settings.docs_base_url == "https://docs.ibexharness.com"
+
+
+def test_body_cap_and_docs_url_read_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES", "2048")
+    monkeypatch.setenv("IBEX_MCP_OPERATOR_DOCS_BASE_URL", "https://docs.example.test")
+    settings = Settings(enabled=False)
+    assert settings.max_request_body_bytes == 2048
+    assert settings.docs_base_url == "https://docs.example.test"
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "not-an-int"])
+def test_body_cap_must_be_a_positive_integer(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES", raw)
+    with pytest.raises(ValueError):
+        Settings(enabled=False)

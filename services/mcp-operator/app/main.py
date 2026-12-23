@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from mcp_gateway import BitmapPolicyEvaluator, EnforcerOptions, GatewayEnforcer
+from mcp_runtime.body_limit import BodyLimitConfig, BodyLimitMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.audit import AsyncAuditEmitter, AuditSink, build_operator_audit_sink
@@ -104,6 +105,14 @@ def create_app(
     application.include_router(probe_router)
     if mcp is not None:
         application.mount("/", mcp.streamable_http_app())
+        # Auth wraps the body cap so unauthenticated oversized requests still get 401.
+        application.add_middleware(
+            BodyLimitMiddleware,
+            config=BodyLimitConfig(
+                max_body_bytes=cfg.max_request_body_bytes,
+                docs_base_url=cfg.docs_base_url,
+            ),
+        )
         application.add_middleware(
             BearerAuthMiddleware,
             config=BearerAuthConfig(
@@ -159,7 +168,8 @@ def _build_mcp_app(deps: _McpBuildConfig) -> Any | None:
             resource_url=deps.cfg.resource_url,
             allowed_hosts=deps.cfg.allowed_host_list,
             allowed_origins=deps.cfg.allowed_origin_list,
-        )
+        ),
+        max_request_body_size=deps.cfg.max_request_body_bytes,
     )
 
 

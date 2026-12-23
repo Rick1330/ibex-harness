@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from apierror_py.body_limit import BodyLimitConfig, BodyLimitMiddleware
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from ibex_idempotency import PostgresIdempotencyLedger
@@ -34,6 +35,7 @@ from app.probes import probe_router
 from app.read.hot_cache import MemoryHotCacheReader
 from app.read.lineage import MemoryLineageRepository
 from app.read.repository import MemoryReadRepository
+from app.reqid import require_current
 from app.routers.memories import router as memories_router
 from app.tracing import TracingMiddleware, configure_tracing, shutdown_tracing
 from app.vectorstore.pgvector_store import PgVectorStore
@@ -165,6 +167,16 @@ def create_app(
     application.add_exception_handler(Exception, unhandled_error_handler)
     application.include_router(probe_router)
     application.include_router(memories_router)
+    # BodyLimit sits inside RequestId/Tracing/HTTPMetrics so its envelopes carry the
+    # context request id and are measured like every other response.
+    application.add_middleware(
+        BodyLimitMiddleware,
+        config=BodyLimitConfig(
+            max_body_bytes=cfg.max_request_body_bytes,
+            docs_base_url=cfg.docs_base_url,
+            request_id=require_current,
+        ),
+    )
     application.add_middleware(HTTPMetricsMiddleware)
     application.add_middleware(TracingMiddleware)
     # Last added is outermost: the request id is set before routing, every

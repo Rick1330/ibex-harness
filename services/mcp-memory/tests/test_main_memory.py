@@ -55,12 +55,13 @@ def _settings(**overrides: object) -> Settings:
 
 
 def _capture_build_kwargs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Patch build_mcp_server so a test can assert the kwargs create_app forwards."""
+    """Patch build_mcp_server so a test can inspect the wiring and kwargs forwarded."""
     captured: dict[str, Any] = {}
     real_build = main.build_mcp_server
 
     def spy(wiring: Any, **kwargs: Any) -> Any:
         captured.update(kwargs)
+        captured["wiring"] = wiring
         return real_build(wiring, **kwargs)
 
     monkeypatch.setattr(main, "build_mcp_server", spy)
@@ -188,6 +189,20 @@ def test_create_app_keeps_dns_rebinding_protection_on_in_staging(
     with TestClient(application) as client:
         assert client.get("/health").status_code == 200
     assert captured["allow_test_hosts"] is False
+
+
+def test_create_app_passes_body_cap_in_the_mcp_server_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _capture_build_kwargs(monkeypatch)
+    application = create_app(
+        settings=_settings(max_request_body_bytes=4096, docs_base_url="https://docs.example.test"),
+        deps=_deps(),
+    )
+    with TestClient(application) as client:
+        assert client.get("/health").status_code == 200
+        assert application.state.mcp.mcp_app.settings.max_request_body_size == 4096
+    assert captured["wiring"].max_request_body_size == 4096
 
 
 def test_http_entrypoint_refuses_a_stdio_declaration() -> None:

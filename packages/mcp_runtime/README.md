@@ -4,6 +4,7 @@ Shared ASGI runtime primitives for the IBEX MCP memory and operator services:
 
 - golden-signal HTTP metrics (with route collapsing for `/mcp`)
 - fail-closed bearer authentication middleware
+- whole-request body size cap with the IBEX 413 error envelope (`apierror-py`)
 - org-scoped calendar-minute rate limiting (Redis Lua, fail-open only in development)
 
 The package is intentionally transport-agnostic and contains no service-specific

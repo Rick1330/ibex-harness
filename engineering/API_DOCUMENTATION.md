@@ -291,7 +291,7 @@ HTTP 405 - Method Not Allowed
   METHOD_NOT_ALLOWED       -- HTTP method not supported for route
 
 HTTP 413 - Payload Too Large
-  PAYLOAD_TOO_LARGE        -- Request body exceeds configured limit (proxy: 1 MiB default)
+  PAYLOAD_TOO_LARGE        -- Request body exceeds configured cap (proxy 1 MiB; API 128 KiB default / 2 MiB rate-card versions; memory 256 KiB; MCP memory 128 KiB; MCP operator 16 KiB)
 
 HTTP 415 - Unsupported Media Type
   UNSUPPORTED_MEDIA_TYPE   -- Content-Type not supported (proxy chat POST requires application/json)
@@ -342,6 +342,69 @@ HTTP 503 - Service Unavailable
 `PROVIDER_NOT_CONFIGURED` is the only `501` code `packages/apierror` defines (`packages/apierror/codes.go`:21-22). The
 chat route no longer returns `501` for anything else: a registered provider that fails before the response starts maps
 to `503 PROVIDER_UNAVAILABLE` or `504 PROVIDER_TIMEOUT`, as described under `POST /v1/chat/completions`.
+
+### Request body limits (413 PAYLOAD_TOO_LARGE)
+
+The shared ASGI request-body gate (`packages/apierror_py/src/apierror_py/body_limit.py`, re-exported by
+`packages/mcp_runtime`) runs **before request parsing** in the Management API, memory service, MCP memory server, and
+MCP operator gateway. The Go proxy keeps its existing `http.MaxBytesReader` limit. Defaults:
+
+| Surface / route family | Default cap | Environment variable | Docs base variable |
+| --- | --- | --- | --- |
+| Proxy chat/messages (`POST /proxy/v1/chat/completions`, `POST /proxy/v1/messages`) | 1 MiB (1,048,576 bytes) | `IBEX_MAX_REQUEST_BODY_BYTES` | `IBEX_ERROR_DOCS_BASE` |
+| Management API — all routes | 128 KiB (131,072 bytes) | `IBEX_API_MAX_REQUEST_BODY_BYTES` | `IBEX_API_DOCS_BASE_URL` |
+| Management API — `POST /v1/organizations/{org_id}/rate-cards/{card_id}/versions` | 2 MiB (2,097,152 bytes) | `IBEX_API_MAX_RATE_CARD_VERSION_REQUEST_BODY_BYTES` | `IBEX_API_DOCS_BASE_URL` |
+| Memory HTTP — all routes | 256 KiB (262,144 bytes) | `IBEX_MEMORY_MAX_REQUEST_BODY_BYTES` | `IBEX_MEMORY_DOCS_BASE_URL` |
+| MCP memory server — `/mcp` | 128 KiB (131,072 bytes) | `IBEX_MCP_MAX_REQUEST_BODY_BYTES` | `IBEX_MCP_DOCS_BASE_URL` |
+| MCP operator gateway — `/mcp` | 16 KiB (16,384 bytes) | `IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES` | `IBEX_MCP_OPERATOR_DOCS_BASE_URL` |
+
+**Supported maximum basis and headroom** (derived from the documented field bounds; these are not new field bounds):
+
+| Surface | Largest documented bounded request | Derived worst case (JSON escaped) | Headroom |
+| --- | --- | --- | --- |
+| Management API default | Provider upsert (`api_key` ≤8,192 chars, `base_url` ≤512 chars) | ~104,501 bytes | 26,571 bytes |
+| Management API rate-card version | 256 price rows with 19-digit BIGINT-sized cents plus `provider` / `model_pattern` bounds | ~1,013,772 bytes | 2.07× headroom into 2 MiB |
+| Memory | `POST /v1/memories` (`content` 10,000 chars, 20 tags × 64, metadata ≤8,192 bytes, labels) | ~152,508 bytes | 1.72× headroom into 256 KiB; all six HTTP routes fit |
+| MCP memory | `write_memory` JSON-RPC call (`content` 8,000 chars plus frame) | ~96,242 bytes | 34,830 bytes |
+| MCP operator | `evidence.query` JSON-RPC call | ~4,099 bytes | ~4× headroom for the JSON-RPC envelope |
+
+**Enforcement behavior:**
+
+- A declared `Content-Length` above the cap is rejected **without reading the body**.
+- Chunked/streamed bodies without `Content-Length` are counted as chunks arrive and rejected once they exceed the
+  same cap. An accepted body is replayed to the route unchanged.
+- Streaming responses (SSE) are untouched. Bodyless safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`) with no body
+  framing are passed through without buffering.
+- Invalid, negative, or conflicting `Content-Length` headers return `400 VALIDATION_ERROR` with message
+  `"Invalid Content-Length header"`.
+- An oversized body returns `413 PAYLOAD_TOO_LARGE` with message `"Request body too large"` and the standard envelope.
+  When the docs base is set, the envelope includes `docs_url` (`{base}/errors/PAYLOAD_TOO_LARGE`). The response
+  carries exactly one `X-Request-ID` header matching `error.request_id`; MCP responses inherit an inbound single
+  canonical UUID or generate one. No request body, content, or secret is logged.
+- On MCP memory and MCP operator, bearer authentication remains outside the body cap: an unauthenticated oversized
+  request returns `401`, while an authenticated oversized request returns `413`.
+
+```json
+{
+  "error": {
+    "code": "PAYLOAD_TOO_LARGE",
+    "message": "Request body too large",
+    "request_id": "019abc-def0-7890-abcd-ef1234567890",
+    "timestamp": "2026-12-23T00:00:00.000Z",
+    "docs_url": "https://docs.ibexharness.com/errors/PAYLOAD_TOO_LARGE"
+  }
+}
+```
+
+**Residual blockers (owner decisions, not invented field bounds):**
+
+- `PATCH /v1/organizations/{org_id}/rate-limits` `agent_overrides` has no `max_length`; the 128 KiB body cap
+  implicitly caps it at ~1,597 entries (compact `78 + 82N` bytes).
+- Management API rate-card `prices[].*_cents` integer fields have no upper digit bound; the 2 MiB cap supports up to
+  ~2,134 digits per value (worst-case escaped `1,004,044 + 512D` bytes). Field-level bounds remain an owner decision.
+- The MCP SDK protocol envelope (`initialize` metadata/`_meta`) is not bounded in this repository, so the published
+  MCP service caps are the supported maximums and larger requests receive `413`. SDK validation remains an owner
+  decision.
 
 ### Idempotency Keys
 
@@ -528,6 +591,9 @@ credential this route accepts.
 ---
 
 ## Memories API
+
+All memory HTTP routes share the 256 KiB whole-body cap (`IBEX_MEMORY_MAX_REQUEST_BODY_BYTES`) described under
+"Request body limits (413 PAYLOAD_TOO_LARGE)" above; oversized requests are rejected before parsing.
 
 ### POST /v1/memories
 
@@ -2515,6 +2581,9 @@ Org-scoped BYO LLM provider keys. Plaintext is accepted only on write, validated
 
 **Required permission:** `admin:org_manage` / OrgSettingsWrite (bit 35). Path `org_id` must match the bearer org (cross-tenant → `404 NOT_FOUND`).
 
+This family uses the Management API default 128 KiB body cap, whose verified worst case is the bounded provider
+upsert (~104,501 escaped bytes; 26,571 bytes headroom); see "Request body limits (413 PAYLOAD_TOO_LARGE)" above.
+
 ### GET /v1/organizations/{org_id}/providers
 
 **List** stored credentials (metadata only). This is a **bounded, non-paginated**
@@ -2583,6 +2652,10 @@ Org- and agent-scoped **RPM** overrides for the proxy hierarchical limiter. Toke
 - `PATCH` — owner/admin + `OrgSettingsWrite` (bit 35)
 
 Cross-tenant path org → `404 NOT_FOUND`.
+
+All rate-limit routes use the Management API default 128 KiB whole-body cap. `PATCH` body size is bounded by that
+cap; `agent_overrides` still has no field-level `max_length` (a documented residual in "Request body limits
+(413 PAYLOAD_TOO_LARGE)" above).
 
 Platform default RPM: `IBEX_API_RATE_LIMIT_DEFAULT_RPM` (default `60`). Live `current_minute_requests` reads Redis key `ratelimit:{org_id}:rpm:{unix_minute}`; when Redis is unset/unavailable the field is `0`.
 
@@ -2884,6 +2957,10 @@ All webhooks use this envelope:
 Drop-in replacement for OpenAI's chat completions endpoint. Context and memory injection happen transparently.
 
 **Service route (direct proxy):** `POST /v1/chat/completions` — same handler; `/proxy` is the external gateway path prefix.
+
+The proxy keeps its existing 1 MiB request body limit (`IBEX_MAX_REQUEST_BODY_BYTES`), enforced before JSON decode;
+streaming (SSE) responses are unaffected. See "Request body limits (413 PAYLOAD_TOO_LARGE)" above for the shared
+cross-service behavior and envelope.
 
 **Current behavior:** Authenticated requests with valid JSON are validated, matched to a registered provider, and forwarded (streaming and non-streaming). When no provider is registered for the requested model the response is **501 Not Implemented** with `PROVIDER_NOT_CONFIGURED`. A registered provider that fails before the response starts is mapped by `packages/provider.MapError`: an upstream **400** returns **400** `INVALID_REQUEST`, an upstream **429** returns **429** `RATE_LIMITED`, and every other upstream 4xx/5xx without a successful fallback returns **503** `PROVIDER_UNAVAILABLE`; a provider timeout returns **504** `PROVIDER_TIMEOUT`. Client-fault 4xx responses (including 429) never trigger provider fallback; a 5xx may fall back up to `IBEX_PROVIDER_FALLBACK_MAX_DEPTH` hops (default `1`) before the 503 is returned. Malformed JSON returns **400** with `INVALID_JSON`. Once an SSE stream has started the status line is already **200**; a provider failure mid-stream ends the stream without a `[DONE]` event, so **200 does not prove the stream completed**.
 

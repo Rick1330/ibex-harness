@@ -123,6 +123,7 @@ def test_login_middleware_is_mounted_inside_outer_middleware_stack() -> None:
         "HTTPMetricsMiddleware",
         "SecurityHeadersMiddleware",
         "LoginRateLimitMiddleware",
+        "BodyLimitMiddleware",
     ]
     indexes = [names.index(name) for name in expected_order]
     assert indexes == sorted(indexes)
