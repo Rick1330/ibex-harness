@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func TestContextProtoContract(t *testing.T) {
@@ -24,6 +25,29 @@ func TestContextProtoContract(t *testing.T) {
 	}
 	if svc.Methods().Len() != 3 {
 		t.Fatalf("ContextAssemblyService RPC count: got %d want 3", svc.Methods().Len())
+	}
+
+	req := findMessage(fd, "AssembleContextRequest")
+	if req == nil {
+		t.Fatal("AssembleContextRequest missing")
+	}
+	assertAssembleContextPolicySnapshotField(t, req)
+}
+
+func assertAssembleContextPolicySnapshotField(t *testing.T, req protoreflect.MessageDescriptor) {
+	t.Helper()
+	field := fieldByNumber(req, 14)
+	if field == nil {
+		t.Fatal("AssembleContextRequest field 14 missing")
+	}
+	if got := string(field.Name()); got != "policy_snapshot" {
+		t.Errorf("field 14 name: got %q want policy_snapshot", got)
+	}
+	if field.Kind() != protoreflect.MessageKind {
+		t.Errorf("field 14 kind: got %v want message", field.Kind())
+	}
+	if got := string(field.Message().FullName()); got != "ibex.auth.v1.PolicySnapshotEnvelope" {
+		t.Errorf("field 14 message type: got %q want ibex.auth.v1.PolicySnapshotEnvelope", got)
 	}
 }
 

@@ -1,0 +1,24 @@
+{
+  "now_unix": 1700000000,
+  "min_epoch": 1,
+  "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxuRG/wWNRgFEw2G/fZWn\nyqkhhmD385qDr8sddlqNXjpmtPDSq1Rdut4Wu1cZ1qMndHxr4cTZZP0h0dVoCGbd\nlmYYCtB8VJ0pDN6g3h5akoB2Pte9kBu9TbCfynO5/MBK0N5jsIl4oquxbbLyS8se\nNyI1U4W2WHEpiTsjgObMA3LY9FfnKDd/epM7WxcOY93R3bjsRsLJe/9lmDrauNZA\n7/+2FH4NAej0Jv0MjvFtCjfuF5AvF80nMecnvyoqh3hcYFSzFKxAeya1+khqWUca\naTWRX/4SnITP3oCKBPY/ibDP1CJUyKksw+bbBpzJAewA/W7QUeeeUJaYg+jN+YSb\ngQIDAQAB\n-----END PUBLIC KEY-----\n",
+  "envelope": {
+    "algorithm": "RS256",
+    "key_id": "policy-key-2026-01",
+    "payload": "eyJhZ2VudF9pZCI6IjEyMzQ1Njc4LTEyMzQtNGFiYy04ZGVmLTEyMzQ1Njc4OTBhYiIsImF1dGhvcml0eSI6IkF1dGhTZXJ2aWNlIiwiY29udHJhY3RfdmVyc2lvbiI6InBvbGljeS1zbmFwc2hvdC52MSIsImRpZ2VzdCI6IjU3N2JmNGI3ZDc1NDFkYzdjODc4ZWUyN2RiNTlmY2FjYjhkM2E3NDY1Y2RmMjAyZDJhNDIyYjgyYjY2ZTRkN2UiLCJlcG9jaCI6NywiZXhwaXJlc19hdCI6MTcwMDAwMDA2MCwiaXNzdWVkX2F0IjoxNzAwMDAwMDAwLCJvcmdfaWQiOiJhYWFhYWFhYS1iYmJiLTRjY2MtOGRkZC1lZWVlZWVlZWVlZWUiLCJwZXJtaXNzaW9ucyI6NDIsInNuYXBzaG90X2lkIjoiMTExMTExMTEtMjIyMi00MzMzLTg0NDQtNTU1NTU1NTU1NTU1Iiwic3ViamVjdF9pZCI6InVzZXItMTIzIn0=",
+    "signature": "ht97dupjsIe7YKTsPuqNihHR1FvN2udk8kdbW5clrXv7lTO9Fz+zmy6qAS5vsa6H0v4dxYWyuWB8YgG0/J77uqzJ8tLzgGBT4P2EUeLNFGcb2AALXUmyje7jzQlIij0XCc2cGp/fSP62V0QWPrmjs/JhvrOELIm2SgOOEQVUyhuMwf9tEj6umLVPOTExd9LMjFiXlkYJuMr+8j7HWeu3NBcMpz/0SpmiRMHPXeTvPyS41Ehm7Ekyvm/qsRv+3WIamyhzLFtkrBn3UxO0e9ciWXL73xTVgivjFzoDzBrC7G2cKu5+biy9O065AH6WZFNZZ9efW2/X+4tJ5A9Kg5GfGA=="
+  },
+  "claims": {
+    "contract_version": "policy-snapshot.v1",
+    "authority": "AuthService",
+    "org_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "subject_id": "user-123",
+    "agent_id": "12345678-1234-4abc-8def-1234567890ab",
+    "snapshot_id": "11111111-2222-4333-8444-555555555555",
+    "epoch": 7,
+    "permissions": 42,
+    "issued_at": 1700000000,
+    "expires_at": 1700000060,
+    "digest": "577bf4b7d7541dc7c878ee27db59fcacb8d3a7465cdf202d2a422b82b66e4d7e"
+  }
+}

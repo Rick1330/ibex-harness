@@ -32,6 +32,9 @@ type AssembleParams struct {
 	SpanID    string
 	// PrincipalContext is additive verified identity; nil preserves old callers.
 	PrincipalContext *authv1.PrincipalContext
+	// PolicySnapshot is the AuthService-signed policy snapshot binding the
+	// verified principal; nil preserves development/legacy callers.
+	PolicySnapshot *authv1.PolicySnapshotEnvelope
 }
 
 // MemoryUsed is one retrieval candidate returned by Assemble.

@@ -75,13 +75,13 @@ func (h *policySnapshotHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		h.writeUnavailable(req, nil)
 		return
 	}
-	claims, ok := h.mintAndVerify(req)
+	claims, envelope, ok := h.mintAndVerify(req)
 	if !ok {
 		return
 	}
 	h.record(policysnapshot.MetricIssued)
 
-	ctx := withVerifiedSnapshot(req.r.Context(), claims)
+	ctx := withVerifiedSnapshot(req.r.Context(), claims, envelope)
 	h.next.ServeHTTP(w, req.r.WithContext(ctx))
 }
 
@@ -109,12 +109,12 @@ func (req *policySnapshotRequest) loadScope() bool {
 	return true
 }
 
-func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (policysnapshot.Claims, bool) {
+func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (policysnapshot.Claims, *authv1.PolicySnapshotEnvelope, bool) {
 	bearer, err := auth.ParseAuthorizationHeader(req.r.Header.Get("Authorization"))
 	if err != nil {
 		h.record(policysnapshot.MetricInvalidToken)
 		req.failed(http.StatusUnauthorized, apierror.CodeInvalidToken, "Invalid Authorization header", "")
-		return policysnapshot.Claims{}, false
+		return policysnapshot.Claims{}, nil, false
 	}
 
 	orgID := req.auth.OrgID.String()
@@ -122,11 +122,11 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 	envelope, err := h.fetcher.Issue(req.r.Context(), bearer, agentID)
 	if err != nil {
 		h.writeIssueError(req, err, orgID, agentID)
-		return policysnapshot.Claims{}, false
+		return policysnapshot.Claims{}, nil, false
 	}
 	if envelope == nil {
 		h.writeUnavailable(req, nil)
-		return policysnapshot.Claims{}, false
+		return policysnapshot.Claims{}, nil, false
 	}
 	claims, err := h.verifier.Verify(policysnapshot.VerifyParams{
 		Envelope:        *envelope,
@@ -136,15 +136,29 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 	})
 	if err != nil {
 		h.writeVerifyError(req, err)
-		return policysnapshot.Claims{}, false
+		return policysnapshot.Claims{}, nil, false
 	}
-	return claims, true
+	return claims, verifiedProtoEnvelope(envelope), true
 }
 
-// withVerifiedSnapshot stores verified claims and stamps the snapshot id and
-// digest onto the additive principal context when present.
-func withVerifiedSnapshot(ctx context.Context, claims policysnapshot.Claims) context.Context {
+// verifiedProtoEnvelope converts a verified envelope to its proto wire form.
+// Payload and signature are deep-copied so the context holds only verified
+// bytes independent of the fetcher's backing slices.
+func verifiedProtoEnvelope(envelope *policysnapshot.Envelope) *authv1.PolicySnapshotEnvelope {
+	return &authv1.PolicySnapshotEnvelope{
+		Algorithm: envelope.Algorithm,
+		KeyId:     envelope.KeyID,
+		Payload:   append([]byte(nil), envelope.Payload...),
+		Signature: append([]byte(nil), envelope.Signature...),
+	}
+}
+
+// withVerifiedSnapshot stores verified claims and the exact verified proto
+// envelope, then stamps the snapshot id/digest and permissions onto the
+// additive principal context when present.
+func withVerifiedSnapshot(ctx context.Context, claims policysnapshot.Claims, envelope *authv1.PolicySnapshotEnvelope) context.Context {
 	ctx = WithPolicySnapshotClaims(ctx, claims)
+	ctx = WithPolicySnapshotEnvelope(ctx, envelope)
 	principal, ok := PrincipalContextFromContext(ctx)
 	if !ok {
 		return ctx
@@ -152,6 +166,7 @@ func withVerifiedSnapshot(ctx context.Context, claims policysnapshot.Claims) con
 	if enriched, ok := proto.Clone(principal).(*authv1.PrincipalContext); ok {
 		enriched.AuthzSnapshotId = claims.SnapshotID
 		enriched.AuthzSnapshotDigest = claims.Digest
+		enriched.Permissions = claims.Permissions
 		return WithPrincipalContext(ctx, enriched)
 	}
 	return ctx

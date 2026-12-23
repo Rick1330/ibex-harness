@@ -18,6 +18,12 @@ dependencies = [
   "grpcio>=1.62.0",
   "grpcio-health-checking>=1.62,<2",
   "protobuf>=7.36.2",
+  # RS256 verification of AuthService-issued policy-snapshot envelopes
+  # (PrincipalContext binding). Stdlib has no RSA PKCS#1 v1.5 verify;
+  # cryptography matches the memory/worker floor (>=50.0.0 for CVE-2026-69247/
+  # 69249), is already present across the services venv set (size impact: small),
+  # and avoids adding a JWT stack or hand-rolling RSA (AGENTS.md §11).
+  "cryptography>=50.0.0",
 ]
 
 [project.optional-dependencies]

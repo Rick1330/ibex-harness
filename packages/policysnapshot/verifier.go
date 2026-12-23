@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/canonicaljson"
@@ -58,9 +57,9 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 func normalizeRevokedKeyIDs(raw []string) (map[string]struct{}, error) {
 	revoked := make(map[string]struct{}, len(raw))
 	for _, entry := range raw {
-		keyID := strings.TrimSpace(entry)
-		if keyID == "" {
-			return nil, fmt.Errorf("policysnapshot: revoked key id must not be empty")
+		keyID, err := resolveKeyID(entry)
+		if err != nil {
+			return nil, err
 		}
 		revoked[keyID] = struct{}{}
 	}
@@ -98,9 +97,22 @@ func (v *Verifier) Verify(p VerifyParams) (Claims, error) {
 	return claims, nil
 }
 
+func requireEnvelopeKeyID(keyID string) error {
+	if keyID == "" {
+		return fmt.Errorf("%w: invalid key id", ErrMalformed)
+	}
+	if len(keyID) > MaxKeyIDLength {
+		return fmt.Errorf("%w: invalid key id", ErrMalformed)
+	}
+	return nil
+}
+
 func (v *Verifier) verifyEnvelopeStructure(env Envelope) (*rsa.PublicKey, error) {
 	if env.Algorithm != AlgorithmRS256 {
 		return nil, fmt.Errorf("%w: unsupported algorithm", ErrMalformed)
+	}
+	if err := requireEnvelopeKeyID(env.KeyID); err != nil {
+		return nil, err
 	}
 	if len(env.Payload) == 0 || len(env.Payload) > maxPayloadBytes {
 		return nil, fmt.Errorf("%w: invalid payload", ErrMalformed)

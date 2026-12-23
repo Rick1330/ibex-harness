@@ -97,4 +97,10 @@ func TestUnit_ProtectedAuthWrappers_PolicyStage(t *testing.T) {
 	if mw.policyMutation != nil || mw.policyRead != nil {
 		t.Fatal("expected nil policy middlewares without fetcher/verifier")
 	}
+	if !newChatCompletionHandler(wired).policySnapshotRequired {
+		t.Fatal("policySnapshotRequired=false with fetcher and verifier wired")
+	}
+	if newChatCompletionHandler(protectedRouteDeps{}).policySnapshotRequired {
+		t.Fatal("policySnapshotRequired=true without fetcher and verifier wired")
+	}
 }

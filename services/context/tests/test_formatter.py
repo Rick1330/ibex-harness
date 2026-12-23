@@ -121,10 +121,14 @@ class FormatterNonceTests(unittest.TestCase):
             fmt.format(request)
 
     def test_settings_default_nonce_bytes(self) -> None:
-        self.assertEqual(ContextSettings().formatter_nonce_bytes, 16)
+        settings = ContextSettings.model_construct(environment="development")
+        self.assertEqual(settings.formatter_nonce_bytes, 16)
 
     def test_settings_rejects_nonce_bytes_above_max(self) -> None:
-        payload = {"IBEX_CONTEXT_FORMATTER_NONCE_BYTES": MAX_NONCE_BYTES + 1}
+        payload = {
+            "IBEX_ENV": "development",
+            "IBEX_CONTEXT_FORMATTER_NONCE_BYTES": MAX_NONCE_BYTES + 1,
+        }
         with self.assertRaises(ValidationError):
             ContextSettings.model_validate(payload)
 

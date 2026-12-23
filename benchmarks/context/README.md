@@ -56,8 +56,8 @@ with `validate_published_context_assembly.py --strict`, and uploads it as
 ## Live 100K corpus
 
 1. Seed memories with `benchmarks/memory` HNSW tooling (`MEMORY_BENCH_SIZES=100000`).
-2. Run memory HTTP + context gRPC (`python -m app` in `services/context` with
-   `IBEX_CONTEXT_MEMORY_BASE_URL` / token / redis configured).
+2. Run memory HTTP + context gRPC (`IBEX_ENV=development python -m app` in
+   `services/context` with `IBEX_CONTEXT_MEMORY_BASE_URL` / token / redis configured).
 3. Measure:
 
 ```bash
@@ -68,3 +68,16 @@ PYTHONPATH=packages/proto/gen/python:services/context \
 
 Live profile prints percentiles and does **not** exit non-zero on p99 failure —
 document measured p99 in the PR if the success signal is missed.
+
+## Policy verification microbenchmark
+
+The protected-profile context verifier adds one RS256 check, strict JCS
+canonicalization, a SHA-256 digest, bindings, epoch, and freshness checks per
+`AssembleContext`. Measure that local cost with an ephemeral RSA-2048 key and
+fixed clock (microbenchmark only, not an end-to-end SLO claim):
+
+```bash
+PYTHONPATH=packages/proto/gen/python:services/context \
+  services/context/.venv/bin/python benchmarks/context/policy_verify_bench.py \
+  --iterations 1000
+```

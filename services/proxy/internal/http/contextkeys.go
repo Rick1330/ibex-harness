@@ -28,6 +28,7 @@ const (
 	ctxKeyProviderDurationMs
 	ctxKeyPolicySnapshot
 	ctxKeyBudgetReservation
+	ctxKeyPolicySnapshotEnvelope
 )
 
 // WithRequestID stores the request ID on the context.
@@ -116,6 +117,20 @@ func WithPolicySnapshotClaims(ctx context.Context, claims policysnapshot.Claims)
 func PolicySnapshotClaimsFromContext(ctx context.Context) (policysnapshot.Claims, bool) {
 	claims, ok := ctx.Value(ctxKeyPolicySnapshot).(policysnapshot.Claims)
 	return claims, ok
+}
+
+// WithPolicySnapshotEnvelope stores the verified proto policy snapshot
+// envelope on the request context. Present only after PolicySnapshotMiddleware
+// verified the exact envelope for this request.
+func WithPolicySnapshotEnvelope(ctx context.Context, envelope *authv1.PolicySnapshotEnvelope) context.Context {
+	return context.WithValue(ctx, ctxKeyPolicySnapshotEnvelope, envelope)
+}
+
+// PolicySnapshotEnvelopeFromContext returns the verified proto policy snapshot
+// envelope when PolicySnapshotMiddleware ran and verification succeeded.
+func PolicySnapshotEnvelopeFromContext(ctx context.Context) (*authv1.PolicySnapshotEnvelope, bool) {
+	envelope, ok := ctx.Value(ctxKeyPolicySnapshotEnvelope).(*authv1.PolicySnapshotEnvelope)
+	return envelope, ok && envelope != nil
 }
 
 // WithResolvedDirective stores a successfully resolved directive on the request

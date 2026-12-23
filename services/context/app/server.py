@@ -16,10 +16,8 @@ import asyncio
 import hmac
 import logging
 import signal
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
-from uuid import UUID
 
 import grpc
 from grpc import aio as grpc_aio
@@ -27,31 +25,35 @@ from grpc_health.v1 import health as grpc_health
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 from pydantic import SecretStr
 
-from app.assemble import (
-    AssembleRequest,
-    AssemblyOptions,
-    AssemblyResult,
-    ContextAssembler,
-)
-from app.budget import Message
+from app.assemble import AssembleRequest, AssemblyResult, ContextAssembler
 from app.clients.directive import EmptyDirectiveLookup, RedisDirectiveLookup
 from app.clients.memory import MemoryHttpClient, MemoryHttpConfig
-from app.config import MAX_ASSEMBLY_OPTION_MEMORIES, ContextSettings
+from app.config import (
+    ContextSettings,
+    load_process_settings,
+    require_explicit_environment,
+    validate_environment,
+)
 from app.grpc_auth import (
     guard_handler,
     require_service_token,
     secret_value,
     validate_service_token,
 )
+from app.policy_config import build_policy_snapshot_verifier
+from app.policy_snapshot import PolicySnapshotVerifier
 from app.principal import (
     PrincipalError,
     PrincipalInvalid,
     PrincipalMismatch,
     PrincipalMissing,
+    PrincipalProofInvalid,
+    PrincipalProofMissing,
     VerifiedPrincipal,
     bind_selectors,
     verify_principal,
 )
+from app.request_mapping import _request_from_proto, _response_to_proto
 from app.retrieval import ParallelRetriever
 
 logger = logging.getLogger(__name__)
@@ -70,15 +72,8 @@ _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "::1"})
 
 PRINCIPAL_REQUIRED_DETAILS = "verified principal context required"
 PRINCIPAL_INVALID_DETAILS = "principal context is invalid or expired"
+PRINCIPAL_PROOF_INVALID_DETAILS = "principal policy proof is required or invalid"
 SELECTOR_MISMATCH_DETAILS = "request tenant does not match verified principal"
-
-# Request-field bounds (AGENTS.md §5.2); transport limits remain defense in depth.
-_MAX_QUERY_CHARS = 8_192
-_MAX_MODEL_CHARS = 256
-_MAX_RECENT_MESSAGES = 100
-_MAX_ROLE_CHARS = 64
-_MAX_CONTENT_CHARS = 32_768
-
 
 def _load_pb2():
     """Import generated protobuf module (requires ``make proto-gen`` / CI script)."""
@@ -107,9 +102,17 @@ class ContextAssemblyServicer:
         assembler: ContextAssembler,
         *,
         service_token: SecretStr | str,
+        policy_verifier: PolicySnapshotVerifier | None = None,
+        require_policy_proof: bool = False,
     ) -> None:
+        if require_policy_proof and policy_verifier is None:
+            raise ValueError(
+                "require_policy_proof requires a policy snapshot verifier"
+            )
         self._assembler = assembler
         self._service_token = validate_service_token(service_token)
+        self._policy_verifier = policy_verifier
+        self._require_policy_proof = require_policy_proof
         self._pb2 = _load_pb2()
 
     async def assemble_context(
@@ -123,7 +126,12 @@ class ContextAssemblyServicer:
             self._service_token,
             method=_ASSEMBLE,
         )
-        verified = await _require_principal(request, context)
+        verified = await _require_principal(
+            request,
+            context,
+            policy_verifier=self._policy_verifier,
+            require_policy_proof=self._require_policy_proof,
+        )
         domain = await _parse_assemble_request(request, context, verified)
         result = await self._assemble_or_deadline(domain, context)
         await _abort_if_cancelled(context)
@@ -171,10 +179,19 @@ async def _abort_if_cancelled(
 async def _require_principal(
     request: object,
     context: grpc_aio.ServicerContext,
+    *,
+    policy_verifier: PolicySnapshotVerifier | None = None,
+    require_policy_proof: bool = False,
 ) -> VerifiedPrincipal:
     """Verify the principal and bind the selectors before any downstream call."""
+    if require_policy_proof and policy_verifier is None:
+        await _abort_principal(
+            context,
+            PrincipalProofInvalid("policy snapshot verifier is required"),
+        )
+        raise AssertionError("unreachable")  # pragma: no cover
     try:
-        verified = verify_principal(request)
+        verified = verify_principal(request, policy_verifier=policy_verifier)
         bind_selectors(request, verified)
     except PrincipalError as exc:
         await _abort_principal(context, exc)
@@ -190,12 +207,16 @@ async def _abort_principal(
     logger.warning(
         "context_assembly_principal_rejected reason=%s detail=%s",
         exc.reason,
-        str(exc),
+        details,
     )
     await context.abort(code, details)
 
 
 def _principal_abort(exc: PrincipalError) -> tuple[grpc.StatusCode, str]:
+    if isinstance(exc, PrincipalProofMissing):
+        return grpc.StatusCode.UNAUTHENTICATED, PRINCIPAL_PROOF_INVALID_DETAILS
+    if isinstance(exc, PrincipalProofInvalid):
+        return grpc.StatusCode.UNAUTHENTICATED, PRINCIPAL_PROOF_INVALID_DETAILS
     if isinstance(exc, PrincipalMismatch):
         return grpc.StatusCode.PERMISSION_DENIED, SELECTOR_MISMATCH_DETAILS
     if isinstance(exc, PrincipalMissing):
@@ -356,11 +377,17 @@ def build_server(
     ``set(service, status)`` readiness across the server lifecycle.
     """
     pb2 = _load_pb2()
-    cfg = settings or ContextSettings()
+    cfg = settings if settings is not None else load_process_settings()
     token = _startup_service_token(cfg)
+    policy_verifier = build_policy_snapshot_verifier(cfg)
     addr = listen_addr if listen_addr is not None else cfg.grpc_addr
     _require_loopback_bind(addr)
-    servicer = ContextAssemblyServicer(assembler, service_token=token)
+    servicer = ContextAssemblyServicer(
+        assembler,
+        service_token=token,
+        policy_verifier=policy_verifier,
+        require_policy_proof=(cfg.environment != "development"),
+    )
     server = grpc_aio.server(options=_SERVER_OPTIONS)
     server.add_generic_rpc_handlers((_generic_handler(servicer, pb2, token),))
     if health_servicer is None:
@@ -492,7 +519,13 @@ def build_assembler_from_settings(settings: ContextSettings) -> ContextAssembler
 
 async def serve_forever(settings: ContextSettings | None = None) -> None:
     """Entrypoint: build dependencies, start server, wait for termination."""
-    cfg = settings or ContextSettings()
+    if settings is None:
+        cfg = load_process_settings()
+    else:
+        cfg = settings
+        validate_environment(getattr(cfg, "environment", None))
+    # Fail closed on invalid policy configuration before wiring runtime/listener.
+    build_policy_snapshot_verifier(cfg)
     runtime = build_runtime_from_settings(cfg)
     loop = asyncio.get_running_loop()
     shutdown = asyncio.Event()
@@ -602,194 +635,8 @@ async def _cancel_tasks(tasks: set[asyncio.Task[Any]]) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _request_from_proto(
-    request: object,
-    verified: VerifiedPrincipal,
-) -> AssembleRequest:
-    """Build the domain request from the verified principal, never the selectors."""
-    model = _bounded_text(
-        getattr(request, "model", ""),
-        label="model",
-        max_chars=_MAX_MODEL_CHARS,
-        required=True,
-    )
-    query = _bounded_text(
-        getattr(request, "query", ""),
-        label="query",
-        max_chars=_MAX_QUERY_CHARS,
-        required=False,
-    )
-    raw_messages = getattr(request, "recent_messages", ()) or ()
-    if len(raw_messages) > _MAX_RECENT_MESSAGES:
-        raise ValueError(f"recent_messages exceeds {_MAX_RECENT_MESSAGES} items")
-    return AssembleRequest(
-        org_id=verified.org_id,
-        agent_id=verified.agent_id,
-        query=query,
-        model=model,
-        recent_messages=_messages_from_proto(raw_messages),
-        session_id=_optional_uuid(
-            getattr(request, "session_id", ""),
-            label="session_id",
-        ),
-        directive_version_id=_optional_uuid(
-            getattr(request, "directive_version_id", ""),
-            label="directive_version_id",
-        ),
-        request_id=_optional_uuid(
-            getattr(request, "request_id", ""),
-            label="request_id",
-        ),
-        trace_id=_optional_w3c_trace_id(getattr(request, "trace_id", "")),
-        span_id=_optional_w3c_span_id(getattr(request, "span_id", "")),
-        available_tokens=_available_tokens_from_proto(request),
-        options=_options_from_proto(getattr(request, "options", None)),
-    )
-
-
-def _available_tokens_from_proto(request: object) -> int:
-    raw = int(getattr(request, "available_tokens", 0) or 0)
-    if raw < 0:
-        raise ValueError(f"available_tokens must be >= 0, got {raw}")
-    # Bound to a sane upper ceiling (model windows are << this).
-    if raw > 10_000_000:
-        raise ValueError(f"available_tokens exceeds 10000000, got {raw}")
-    return raw
-
-
-def _bounded_text(
-    raw: object,
-    *,
-    label: str,
-    max_chars: int,
-    required: bool,
-) -> str:
-    text = str(raw or "").strip() if required else str(raw or "")
-    if required and not text:
-        raise ValueError(f"{label} is required")
-    if len(text) > max_chars:
-        raise ValueError(f"{label} exceeds {max_chars} characters")
-    return text
-
-
-def _options_from_proto(options_msg: object | None) -> AssemblyOptions:
-    if options_msg is None:
-        return AssemblyOptions()
-    max_memories = int(getattr(options_msg, "max_memories", 0) or 0)
-    if max_memories < 0 or max_memories > MAX_ASSEMBLY_OPTION_MEMORIES:
-        raise ValueError(
-            f"max_memories must be in 0..{MAX_ASSEMBLY_OPTION_MEMORIES}, "
-            f"got {max_memories}"
-        )
-    return AssemblyOptions(
-        skip_cold_memories=bool(getattr(options_msg, "skip_cold_memories", False)),
-        skip_hot_memories=bool(getattr(options_msg, "skip_hot_memories", False)),
-        max_memories=max_memories,
-    )
-
-
-def _messages_from_proto(raw: Sequence[object]) -> list[Message]:
-    out: list[Message] = []
-    for item in raw:
-        role = _bounded_text(
-            getattr(item, "role", ""),
-            label="message.role",
-            max_chars=_MAX_ROLE_CHARS,
-            required=False,
-        )
-        content = _bounded_text(
-            getattr(item, "content", ""),
-            label="message.content",
-            max_chars=_MAX_CONTENT_CHARS,
-            required=False,
-        )
-        out.append(Message(role=role, content=content))
-    return out
-
-
-def _response_to_proto(pb2: object, result: AssemblyResult) -> object:
-    metrics = result.metrics
-    memories = [
-        pb2.MemoryUsed(  # type: ignore[attr-defined]
-            memory_id=m.memory_id,
-            composite_score=m.composite_score,
-            relevance_score=m.relevance_score,
-            recency_score=m.recency_score,
-            usefulness_score=m.usefulness_score,
-            rank=m.rank,
-            category=m.category,
-            exclusion=m.exclusion,
-            similarity=m.similarity,
-            confidence=m.confidence,
-            token_estimate=m.token_estimate,
-        )
-        for m in result.memories_used
-    ]
-    return pb2.AssembleContextResponse(  # type: ignore[attr-defined]
-        assembled_context=result.formatted.assembled_context,
-        tokens_used=int(result.tokens_used),
-        memories_included=int(result.formatted.memories_included),
-        memories_used=memories,
-        directive_tokens=int(result.budget.directive_tokens),
-        history_tokens=int(result.budget.messages_tokens),
-        memory_tokens=int(result.packed.total_tokens),
-        metrics=pb2.AssemblyMetrics(  # type: ignore[attr-defined]
-            budget_calculation_ms=metrics.budget_calculation_ms,
-            directive_load_ms=metrics.directive_load_ms,
-            hot_memory_retrieval_ms=metrics.hot_memory_retrieval_ms,
-            cold_memory_retrieval_ms=metrics.cold_memory_retrieval_ms,
-            ranking_ms=metrics.ranking_ms,
-            packing_ms=metrics.packing_ms,
-            formatting_ms=metrics.formatting_ms,
-            total_ms=metrics.total_ms,
-            candidates_evaluated=metrics.candidates_evaluated,
-        ),
-        request_id=result.request_id,
-        trace_id=result.trace_id,
-        span_id=result.span_id,
-        score_schema=result.score_schema,
-    )
-
-
-def _optional_uuid(raw: object, *, label: str) -> str:
-    text = str(raw or "").strip()
-    if not text:
-        return ""
-    try:
-        return str(UUID(text))
-    except ValueError as exc:
-        raise ValueError(f"{label} must be a UUID") from exc
-
-
-_HEX = frozenset("0123456789abcdef")
-
-
-def _is_w3c_hex(text: str, length: int) -> bool:
-    return len(text) == length and all(c in _HEX for c in text)
-
-
-def _optional_w3c_trace_id(raw: object) -> str:
-    return _optional_w3c_hex_id(raw, label="trace_id", length=32)
-
-
-def _optional_w3c_span_id(raw: object) -> str:
-    return _optional_w3c_hex_id(raw, label="span_id", length=16)
-
-
-def _optional_w3c_hex_id(raw: object, *, label: str, length: int) -> str:
-    text = str(raw or "").strip().lower()
-    if not text:
-        return ""
-    if not _is_w3c_hex(text, length):
-        raise ValueError(
-            f"{label} must be a {length}-character hexadecimal W3C {label}"
-        )
-    if text == "0" * length:
-        raise ValueError(f"{label} must be nonzero")
-    return text
-
-
 def main() -> None:
+    require_explicit_environment()
     logging.basicConfig(level=logging.INFO)
     asyncio.run(serve_forever())
 
