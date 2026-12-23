@@ -52,12 +52,11 @@ from app.policy_errors import (
     PolicySnapshotError,
     fail_policy_snapshot,
 )
-from app.policy_keys import _normalize_keys, _normalize_revoked
+from app.policy_keys import MAX_KEY_ID_BYTES, _normalize_keys, _normalize_revoked
 
 ALGORITHM_RS256: Final[str] = "RS256"
 MAX_PAYLOAD_BYTES: Final[int] = 16 * 1024
 MAX_SIGNATURE_BYTES: Final[int] = 1024
-MAX_KEY_ID_CHARS: Final[int] = 128
 READ_MAX_AGE_SECONDS: Final[float] = 60.0
 CLOCK_SKEW_SECONDS: Final[float] = 5.0
 _INT64_MAX: Final[int] = (1 << 63) - 1
@@ -138,7 +137,7 @@ def _require_algorithm_and_key_id(algorithm: object, key_id: object) -> None:
         raise fail_policy_snapshot(REASON_MALFORMED)
     if not isinstance(key_id, str):
         raise fail_policy_snapshot(REASON_MALFORMED)
-    if not key_id or len(key_id) > MAX_KEY_ID_CHARS:
+    if not key_id or len(key_id.encode("utf-8")) > MAX_KEY_ID_BYTES:
         raise fail_policy_snapshot(REASON_MALFORMED)
 
 
@@ -300,6 +299,7 @@ __all__ = [
     "ALGORITHM_RS256",
     "CLOCK_SKEW_SECONDS",
     "CONTRACT_VERSION",
+    "MAX_KEY_ID_BYTES",
     "MAX_PAYLOAD_BYTES",
     "READ_MAX_AGE_SECONDS",
     "PolicySnapshotClaims",

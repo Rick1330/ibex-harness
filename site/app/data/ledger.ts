@@ -118,7 +118,7 @@ type GapRow = readonly [id: string, priority: Gap['priority'], title: string, di
 
 const gapRows: readonly GapRow[] = [
   ['GAP-001', 'P0', 'Cross-document status and claim conflicts', 'Partial', 'PostgreSQL claim/finalize paths exist for bounded proxy, worker, and memory writes. Management API, reconciliation, retention, and hosted evidence remain open.'],
-  ['GAP-002', 'P0', 'Runtime authority propagation and budgets', 'Partial', 'RS256 policy snapshots and typed failures exist locally; protected profiles verify and bind the forwarded snapshot in context assembly. Budget enforcement, async continuation, live revocation, replay defense, and hosted evidence remain open.'],
+  ['GAP-002', 'P0', 'Runtime authority propagation and budgets', 'Partial', 'RS256 policy snapshots and typed failures exist locally; protected profiles verify and bind the forwarded snapshot in context assembly. Budget enforcement, async continuation, live revocation, replay within the freshness window, and hosted evidence remain open.'],
   ['GAP-003', 'P0', 'Incomplete route, proto, event, and MCP registry', 'Open', 'Five G0 shapes and six proposals are registered. Remaining public and runtime surfaces are not complete.'],
   ['GAP-004', 'P0', 'Unmeasured latency SLOs', 'Partial', 'p99 ≤20 ms is a ratified warm target, not a measured hosted SLO. The PR-time Go gate is mean-based. No recent passing full-chat p99 run is published.'],
   ['GAP-005', 'P0', 'Tenant isolation, deletion, and evidence not proven end-to-end', 'Open', 'Response-bound durable acknowledgement, atomic delete-versus-projection fencing, production deployment, and full-store coverage remain open.'],

@@ -23,7 +23,7 @@ from policy_fixture_support import (
 )
 
 from app.policy_config import parse_revoked_csv
-from app.policy_keys import parse_key_set_json, parse_public_key_pem
+from app.policy_keys import MAX_KEY_ID_BYTES, parse_key_set_json, parse_public_key_pem
 from app.policy_snapshot import (
     PolicySnapshotError,
     PolicySnapshotVerifier,
@@ -138,6 +138,12 @@ def test_parse_key_set_json_rejects_non_string_and_duplicate_keys() -> None:
     padded_duplicate = f'{{"k":{pem_json}," k ":{pem_json}}}'
     with pytest.raises(ValueError):
         parse_key_set_json(padded_duplicate)
+
+
+def test_parse_key_set_json_rejects_overlong_key_ids() -> None:
+    key = cached_signing_key()
+    with pytest.raises(ValueError, match="exceeds"):
+        parse_key_set_json(key_set_json("k" * (MAX_KEY_ID_BYTES + 1), public_pem(key)))
 
 
 def test_verifier_rejects_invalid_key_sets_and_config() -> None:

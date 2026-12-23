@@ -148,7 +148,7 @@ verified envelope skips the RPC and keeps the directive-only fallback; the conte
 independently verifies the forwarded envelope against the same generated policy public key set
 (`IBEX_CONTEXT_POLICY_PUBLIC_KEYS`/`_FILE`, `IBEX_CONTEXT_POLICY_MIN_EPOCH >= 1`,
 `IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS`) and binds the principal's org/agent, snapshot id/digest, and
-permissions to the signed claims; the caller-declared identity fields must match the signed subject
+permissions to the signed claims; a user `principal_id` must match the signed subject, or a service `token_id` must match the signed subject and `principal_id` the signed agent (those caller-declared fields remain unsigned)
 (those fields themselves remain unsigned). Development without policy keys preserves the legacy
 unsigned compatibility path.
 

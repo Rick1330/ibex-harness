@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.policy_jcs import _loads_strict
 
+MAX_KEY_ID_BYTES: Final[int] = 128
 MIN_RSA_KEY_BITS: int = 2048
 _INVALID_PEM_ERROR: Final[str] = "invalid policy public key PEM"
 
@@ -61,6 +62,8 @@ def _normalize_key_id(raw: object) -> str:
     key_id = raw.strip()
     if not key_id:
         raise ValueError("policy signing key id must not be blank")
+    if len(key_id.encode("utf-8")) > MAX_KEY_ID_BYTES:
+        raise ValueError(f"policy signing key id exceeds {MAX_KEY_ID_BYTES} bytes")
     return key_id
 
 
@@ -171,10 +174,6 @@ def _revoked_entries(raw: object) -> list[object]:
 def _normalize_revoked(raw: object) -> frozenset[str]:
     revoked: set[str] = set()
     for entry in _revoked_entries(raw):
-        if not isinstance(entry, str):
-            raise ValueError("revoked key id must be a string")  # noqa: TRY004
-        key_id = entry.strip()
-        if not key_id:
-            raise ValueError("revoked key id must not be blank")
+        key_id = _normalize_key_id(entry)
         revoked.add(key_id)
     return frozenset(revoked)

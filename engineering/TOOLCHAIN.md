@@ -86,7 +86,7 @@ npm install --global pnpm@9.15.9
 
 Install Homebrew packages for Git, Go, Node, Python, Buf, Gitleaks, GNU Make, and either Docker Desktop or Podman. Activate the pinned pnpm with Corepack or npm, then run `make setup`.
 
-Apple Silicon (arm64) is required for native Python service setup: the Python services pin `cryptography>=50` for CVE-2026-69247/69249, whose macOS wheels are arm64-only. Intel Macs are not supported for the native Python services without a separately provisioned build toolchain (the sync scripts intentionally use wheels-only `--no-build`).
+Apple Silicon (arm64) is required for native Python service setup on macOS: the Python services pin `cryptography>=50` for CVE-2026-69247/69249, whose macOS wheels are arm64-only. Intel Macs are not supported for the native Python services without a separately provisioned build toolchain (the sync scripts intentionally use wheels-only `--no-build`). Linux x86-64 wheels remain supported.
 
 ### Linux
 

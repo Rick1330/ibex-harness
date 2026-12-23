@@ -26,7 +26,7 @@ from app.policy_keys import parse_key_set_json
 from app.policy_snapshot import (
     CLOCK_SKEW_SECONDS,
     CONTRACT_VERSION,
-    MAX_KEY_ID_CHARS,
+    MAX_KEY_ID_BYTES,
     MAX_PAYLOAD_BYTES,
     MAX_SIGNATURE_BYTES,
     READ_MAX_AGE_SECONDS,
@@ -188,7 +188,7 @@ def test_verifier_envelope_structure_failures() -> None:
         {**env, "algorithm": None},
         {**env, "key_id": 123},
         {**env, "key_id": ""},
-        {**env, "key_id": "k" * (MAX_KEY_ID_CHARS + 1)},
+        {**env, "key_id": "k" * (MAX_KEY_ID_BYTES + 1)},
         {**env, "payload": b""},
         {**env, "payload": b"a" * (MAX_PAYLOAD_BYTES + 1)},
         {**env, "payload": "not-bytes"},
