@@ -24,6 +24,7 @@ from mcp_runtime.middleware import (
 )
 from starlette.types import ASGIApp
 
+from app.access_token import set_access_token
 from app.audit import AsyncAuditEmitter
 from app.auth import TokenValidator, parse_authorization_header
 from app.config import Settings
@@ -59,13 +60,23 @@ def _shared_config(config: BearerAuthConfig) -> SharedBearerAuthConfig[GatewayPr
         resource_url=config.settings.resource_url,
         get_validator=config.get_validator,
         parse_token=parse_authorization_header,
-        bind_principal=lambda _token, principal: set_principal(principal),
-        clear_principal=lambda: set_principal(None),
+        bind_principal=_bind_token,
+        clear_principal=_clear_token,
         auth_failed_error=AuthFailedError,
         auth_unavailable_error=AuthUnavailableError,
         emit_deny=_deny_emitter(config.get_audit or (lambda: None)),
         protected_prefixes=config.protected_prefixes,
     )
+
+
+def _bind_token(token: str, principal: GatewayPrincipal) -> None:
+    set_principal(principal)
+    set_access_token(token)
+
+
+def _clear_token() -> None:
+    set_principal(None)
+    set_access_token(None)
 
 
 def _deny_emitter(get_audit: AuditProvider) -> Callable[[str, int], None]:

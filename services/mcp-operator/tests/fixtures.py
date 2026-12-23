@@ -21,6 +21,7 @@ from app.config import Settings
 from app.main import CreateAppDeps, create_app
 from app.ratelimit import OperatorRateLimiter, RateLimitOutcome
 from app.tools import build_registry
+from tests.policy_snapshot_support import StaticSnapshotFetcher, public_keys_json
 
 ORG = UUID("11111111-1111-1111-1111-111111111111")
 ORG_B = UUID("22222222-2222-2222-2222-222222222222")
@@ -131,23 +132,47 @@ def stub_executor(
     return executor
 
 
+STATIC_PRINCIPALS: dict[str, GatewayPrincipal] = {
+    TOKEN_A: GatewayPrincipal(
+        org_id=ORG,
+        permissions=ALL_SCOPES,
+        agent_id=AGENT,
+        principal_id="user-a",
+        token_id="token-a",
+    ),
+    TOKEN_B: GatewayPrincipal(
+        org_id=ORG_B,
+        permissions=ALL_SCOPES,
+        agent_id=AGENT,
+        principal_id="user-b",
+        token_id="token-b",
+    ),
+    TOKEN_NO_SCOPE: GatewayPrincipal(
+        org_id=ORG,
+        permissions=0,
+        agent_id=AGENT,
+        principal_id="user-none",
+        token_id="token-none",
+    ),
+    TOKEN_OPERATOR_ONLY: GatewayPrincipal(
+        org_id=ORG,
+        permissions=OPERATOR_METADATA_READ,
+        agent_id=AGENT,
+        principal_id="user-op",
+        token_id="token-op",
+    ),
+    TOKEN_READ_ALL: GatewayPrincipal(
+        org_id=ORG,
+        permissions=OPERATOR_METADATA_READ | TRACE_READ | OPERATOR_REDACTED_READ,
+        agent_id=AGENT,
+        principal_id="user-all",
+        token_id="token-all",
+    ),
+}
+
+
 def static_validator(*, available: bool = True) -> StaticTokenValidator:
-    return StaticTokenValidator(
-        {
-            TOKEN_A: GatewayPrincipal(org_id=ORG, permissions=ALL_SCOPES, agent_id=AGENT),
-            TOKEN_B: GatewayPrincipal(org_id=ORG_B, permissions=ALL_SCOPES, agent_id=AGENT),
-            TOKEN_NO_SCOPE: GatewayPrincipal(org_id=ORG, permissions=0, agent_id=AGENT),
-            TOKEN_OPERATOR_ONLY: GatewayPrincipal(
-                org_id=ORG, permissions=OPERATOR_METADATA_READ, agent_id=AGENT
-            ),
-            TOKEN_READ_ALL: GatewayPrincipal(
-                org_id=ORG,
-                permissions=OPERATOR_METADATA_READ | TRACE_READ | OPERATOR_REDACTED_READ,
-                agent_id=AGENT,
-            ),
-        },
-        available=available,
-    )
+    return StaticTokenValidator(dict(STATIC_PRINCIPALS), available=available)
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -160,6 +185,11 @@ def make_settings(**overrides: Any) -> Settings:
         "auth_grpc_addr": "127.0.0.1:1",
     }
     defaults.update(overrides)
+    if (
+        str(defaults.get("env", "")).strip().lower() in {"staging", "production"}
+        and "policy_public_keys" not in overrides
+    ):
+        defaults["policy_public_keys"] = public_keys_json()
     return Settings(**defaults)
 
 
@@ -180,12 +210,16 @@ class AppOptions:
     validator: Any | None = None
     rate_limiter: OperatorRateLimiter | None = None
     sink: CapturingAuditSink | None = None
+    snapshot_fetcher: Any | None = None
 
 
 def make_app(options: AppOptions | None = None) -> tuple[TestClient, CapturingAuditSink]:
     opts = options or AppOptions()
     cfg = opts.settings or make_settings()
     capture = opts.sink or CapturingAuditSink()
+    fetcher = opts.snapshot_fetcher
+    if fetcher is None and cfg.policy_public_keys.strip():
+        fetcher = StaticSnapshotFetcher(dict(STATIC_PRINCIPALS))
     application = create_app(
         settings=cfg,
         deps=CreateAppDeps(
@@ -193,6 +227,7 @@ def make_app(options: AppOptions | None = None) -> tuple[TestClient, CapturingAu
             rate_limiter=opts.rate_limiter,
             audit_sink=capture,
             executor=opts.executor if opts.executor is not None else stub_executor(),
+            snapshot_fetcher=fetcher,
         ),
     )
     return TestClient(application), capture

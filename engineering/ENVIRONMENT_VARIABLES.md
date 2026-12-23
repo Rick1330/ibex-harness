@@ -753,6 +753,35 @@ Used by: **`services/mcp-memory/`** — see [MCP_SERVER.md](MCP_SERVER.md) and [
 
 ---
 
+## 11c) MCP Operator Gateway Variables (GAP-009)
+
+Used by: **`services/mcp-operator/`** — see [MCP operator gateway](/docs/mcp/operator-gateway) and [ADR-0086](adr/0086-mcp-operator-gateway.md). Default-off; not launched by the `v1-single-node` profile.
+
+| Variable | Required | Default | Description | Notes |
+|----------|----------|---------|-------------|-------|
+| `IBEX_ENV` | No | `development` | Environment name: `development`, `staging`, or `production`; unknown values fail startup | `development` is refused for HTTP on a non-loopback `IBEX_MCP_OPERATOR_HOST`, even while default-off |
+| `IBEX_MCP_OPERATOR_ENABLED` | No | `false` | Enables the MCP surface | While false, only probes and metrics are served |
+| `IBEX_MCP_OPERATOR_HOST` | No | `127.0.0.1` | HTTP bind host | Container image defaults `0.0.0.0` and requires a protected `IBEX_ENV` |
+| `IBEX_MCP_OPERATOR_PORT` | No | `8091` | HTTP listen port | Streamable HTTP only |
+| `IBEX_MCP_OPERATOR_RESOURCE_URL` | No | `http://127.0.0.1:8091/mcp` | Advertised MCP resource URL | Production requires public HTTPS |
+| `IBEX_MCP_OPERATOR_AUTH_SERVER_URL` | No | `http://127.0.0.1:8080` | Advertised authorization server URL | Production requires public HTTPS |
+| `IBEX_AUTH_GRPC_ADDR` | Yes when enabled | `127.0.0.1:9091` | AuthService gRPC target | Used for `ValidateToken` and `IssuePolicySnapshot` |
+| `IBEX_AUTH_GRPC_CA_FILE` | Outside development when enabled | (empty) | PEM CA bundle for AuthService gRPC TLS | Development may omit it for the trust-gated plaintext path |
+| `IBEX_MCP_OPERATOR_AUTH_TIMEOUT_MS` | No | `50` | Per-call AuthService deadline | Fail closed on timeout |
+| `IBEX_MCP_OPERATOR_DATABASE_URL` | Yes when enabled | (empty) | Tenant-scoped read database | Alias `IBEX_DATABASE_URL`; runs as `ibex_app` with `app.current_org_id` |
+| `IBEX_MCP_OPERATOR_REDIS_URL` | Protected profiles when enabled | (empty) | Org rate-limit store | Alias `REDIS_URL`; fail closed on outage in protected profiles |
+| `IBEX_MCP_OPERATOR_RATE_LIMIT_RPM` | No | `120` | Org-wide requests per minute | Calendar-minute budget |
+| `IBEX_MCP_OPERATOR_RATE_LIMIT_ORG_OVERRIDES` | No | (empty) | `uuid=rpm,uuid2=rpm2` overrides | Validated at startup |
+| `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS` | Protected profiles when enabled | (empty; development bitmap fallback) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`) | Keys required in `staging`/`production`; verified against `policy-snapshot.v1`; never contains private keys |
+| `IBEX_MCP_OPERATOR_POLICY_REVOKED_KEY_IDS` | No | (empty) | Comma-separated policy key ids rejected even while present in the key set | Requires `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS`; blank entries ignored |
+| `IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH` | No | `0` | Minimum accepted snapshot epoch | Must be non-negative; `0` accepts any structurally valid epoch |
+| `IBEX_MCP_OPERATOR_CLICKHOUSE_URL` | No | (empty) | ClickHouse HTTP endpoint for `ibex.mcp_tool_calls` audit rows | Empty → structured logs only; rich fields persisted when set (migration `000007`) |
+| `IBEX_MCP_OPERATOR_AUDIT_QUEUE_SIZE` | No | `1024` | Async audit queue depth | Drops events when full |
+| `IBEX_MCP_OPERATOR_ALLOWED_HOSTS` / `IBEX_MCP_OPERATOR_ALLOWED_ORIGINS` | No | (empty) | Extra DNS-rebinding allow-list values | Aliases `IBEX_MCP_ALLOWED_HOSTS` / `IBEX_MCP_ALLOWED_ORIGINS` |
+| `IBEX_OTEL_EXPORTER_OTLP_ENDPOINT` | No | (empty) | OTLP HTTP tracing endpoint | Optional |
+
+---
+
 ## 12) Session Management Variables
 
 Used by: **api**, **proxy**, **workers**, **dashboard**

@@ -24,9 +24,16 @@ def _event() -> ToolAuditEvent:
         decision="allow",
         success=True,
         latency_ms=4,
+        tool_version="1.0.0",
         descriptor_hash="sha256:abc",
         scope="operator.read",
         scope_ok=True,
+        principal_id="user-1",
+        token_id="token-1",
+        policy_source="policy_snapshot",
+        policy_snapshot_id="snap-1",
+        policy_snapshot_digest="a" * 64,
+        policy_epoch=2,
     )
 
 
@@ -72,10 +79,46 @@ async def test_clickhouse_sink_posts_json_each_row() -> None:
 
     assert captured["url"] == "http://127.0.0.1:8123"
     assert "mcp_tool_calls" in str(captured["params"])
+    query = str(captured["params"])
+    for column in (
+        "tool_version",
+        "descriptor_hash",
+        "scope",
+        "scope_ok",
+        "decision",
+        "principal_id",
+        "token_id",
+        "policy_source",
+        "policy_snapshot_id",
+        "policy_snapshot_digest",
+        "policy_epoch",
+    ):
+        assert column in query
     row = captured["json"]
     assert isinstance(row, dict)
     assert row["tool_name"] == "session.get"
-    assert "content" not in row
+    assert row["tool_version"] == "1.0.0"
+    assert row["descriptor_hash"] == "sha256:abc"
+    assert row["scope"] == "operator.read"
+    assert row["scope_ok"] is True
+    assert row["decision"] == "allow"
+    assert row["principal_id"] == "user-1"
+    assert row["token_id"] == "token-1"
+    assert row["policy_source"] == "policy_snapshot"
+    assert row["policy_snapshot_id"] == "snap-1"
+    assert row["policy_snapshot_digest"] == "a" * 64
+    assert row["policy_epoch"] == 2
+    for forbidden in (
+        "content",
+        "query",
+        "arguments",
+        "argument",
+        "payload",
+        "prompt",
+        "result",
+        "memory_content",
+    ):
+        assert forbidden not in row
     assert captured["closed"] is True
 
 

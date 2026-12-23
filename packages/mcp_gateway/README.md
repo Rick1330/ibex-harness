@@ -16,9 +16,10 @@ transport.
   JSON-Schema descriptors with `additionalProperties: false`, and a canonical
   `sha256:` descriptor hash that binds the published surface to a stable digest.
 - **Policy seam** (`policy.py`) — `PolicyEvaluator` protocol with a
-  `BitmapPolicyEvaluator`. A configured-but-unavailable authority denies; it
-  never allows. This is the single point a future Python PolicySnapshot verifier
-  attaches to.
+  `BitmapPolicyEvaluator` and a transport-agnostic `PolicyResult` carrying the
+  decision, reason, scope outcome, and policy snapshot linkage. A
+  configured-but-unavailable authority denies; it never allows. The operator
+  service attaches its PolicySnapshot verifier/evaluator to this seam.
 - **Redaction** (`redaction.py`) — positive-list output sanitizer (schema
   allowlist plus a sensitive-name deny-list); a missing required field fails
   closed.
@@ -27,8 +28,10 @@ transport.
   → audit (never blocks the read). Rate limiting runs first so malformed or
   unauthorized calls cannot bypass the org budget. A rate-limit failure still
   records the requested tool name in the audit event.
-- **Audit** (`audit.py`) — metadata-only `ToolAuditEvent` plus a non-blocking
-  `AsyncAuditEmitter`. Contains no payload content.
+- **Audit** (`audit.py`) — metadata-only `ToolAuditEvent` (including descriptor
+  hash, scope, decision, and policy snapshot linkage) plus a non-blocking
+  `AsyncAuditEmitter`. Contains no payload content; `as_clickhouse_row()` emits
+  the rich non-content columns added by migration `000007_mcp_tool_calls_rich_audit`.
 
 ## Failure taxonomy
 

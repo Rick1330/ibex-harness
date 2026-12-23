@@ -96,8 +96,8 @@ func TestIntegration_Migrate_UpIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if dirty || v != 6 {
-		t.Fatalf("version=%d dirty=%v want 6/clean", v, dirty)
+	if dirty || v != 7 {
+		t.Fatalf("version=%d dirty=%v want 7/clean", v, dirty)
 	}
 }
 
@@ -286,6 +286,9 @@ func assertMCPRequiredColumns(t *testing.T, got map[string]struct{}) {
 	for _, col := range []string{
 		"request_id", "org_id", "agent_id", "tool_name",
 		"latency_ms", "success", "error_code", "requested_at", "event_date",
+		"tool_version", "descriptor_hash", "scope", "scope_ok", "decision",
+		"principal_id", "token_id", "policy_source", "policy_snapshot_id",
+		"policy_snapshot_digest", "policy_epoch",
 	} {
 		if _, ok := got[col]; !ok {
 			t.Errorf("mcp_tool_calls missing column %s", col)
@@ -295,7 +298,10 @@ func assertMCPRequiredColumns(t *testing.T, got map[string]struct{}) {
 
 func assertMCPForbiddenColumns(t *testing.T, got map[string]struct{}) {
 	t.Helper()
-	for _, forbidden := range []string{"content", "query", "arguments", "payload"} {
+	for _, forbidden := range []string{
+		"content", "query", "arguments", "argument", "payload",
+		"prompt", "result", "memory_content",
+	} {
 		if _, ok := got[forbidden]; ok {
 			t.Errorf("mcp_tool_calls must not store content column %s", forbidden)
 		}
@@ -551,6 +557,14 @@ func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 	}
 	assertTableCount(t, db, "usage_facts", 1)
 	if err := Down(conn); err != nil {
+		t.Fatalf("down mcp rich audit: %v", err)
+	}
+	cols := loadMCPToolCallColumns(t, db)
+	if _, ok := cols["descriptor_hash"]; ok {
+		t.Error("down 000007 left descriptor_hash column behind")
+	}
+	assertTableCount(t, db, "evidence_events", 1)
+	if err := Down(conn); err != nil {
 		t.Fatalf("down evidence_events: %v", err)
 	}
 	assertTableCount(t, db, "evidence_events", 0)
@@ -569,4 +583,5 @@ func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 	}
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "evidence_events", 1)
+	assertMCPRequiredColumns(t, loadMCPToolCallColumns(t, db))
 }
