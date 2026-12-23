@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Rick1330/ibex-harness/infra/testing/testutil"
 	"github.com/Rick1330/ibex-harness/services/auth/internal/repository"
@@ -67,5 +68,77 @@ func TestTokensRepository_RevokeToken_HappyPath(t *testing.T) {
 	_, err = repo.FindActiveByPrefix(context.Background(), prefix)
 	if !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("revoked token should not be active: %v", err)
+	}
+}
+
+func createTokenForAgent(t *testing.T, repo *repository.TokensRepository, orgID, agentID string) error {
+	t.Helper()
+	rowID := uuid.New()
+	_, err := repo.CreateToken(context.Background(), repository.CreateTokenParams{
+		ID: rowID.String(), OrgID: orgID, Name: "agent-bound", AgentID: &agentID,
+		Hash: "hash-" + rowID.String(), Prefix: "ibex_pat_" + rowID.String(), Permissions: 1,
+	})
+	return err
+}
+
+func TestTokensRepository_CreateTokenRejectsInactiveAgent(t *testing.T) {
+	repo, db := setupTokensRepo(t)
+	orgID := testutil.SeedOrganization(t, db, "Inactive Agent Org", "inactive-"+uuid.NewString()[:8])
+	userID := testutil.SeedUser(t, db, orgID, "inactive@example.com", "Inactive")
+	activeID := testutil.SeedAgent(t, db, orgID, userID, "Active", "active-"+uuid.NewString()[:8])
+	if err := createTokenForAgent(t, repo, orgID, activeID); err != nil {
+		t.Fatalf("active agent token: %v", err)
+	}
+	for _, status := range []string{"paused", "archived", "suspended"} {
+		agentID := testutil.SeedAgentWithStatus(t, db, orgID, userID, "Inactive", "inactive-"+status+"-"+uuid.NewString()[:6], status)
+		err := createTokenForAgent(t, repo, orgID, agentID)
+		if !errors.Is(err, repository.ErrTokenAgentInactive) {
+			t.Fatalf("%s agent token err = %v, want ErrTokenAgentInactive", status, err)
+		}
+	}
+}
+
+func TestTokensRepository_CreateTokenWaitsForAgentArchiveAndRejects(t *testing.T) {
+	repo, db := setupTokensRepo(t)
+	orgID := testutil.SeedOrganization(t, db, "Race Agent Org", "race-"+uuid.NewString()[:8])
+	userID := testutil.SeedUser(t, db, orgID, "race@example.com", "Race")
+	agentID := testutil.SeedAgent(t, db, orgID, userID, "Race", "race-"+uuid.NewString()[:8])
+
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin archive tx: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE ibex_core.agents SET status = 'archived'
+		WHERE id = $1::uuid AND org_id = $2::uuid`, agentID, orgID); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("archive update: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		rowID := uuid.New()
+		_, err := repo.CreateToken(ctx, repository.CreateTokenParams{
+			ID: rowID.String(), OrgID: orgID, Name: "race-agent-bound", AgentID: &agentID,
+			Hash: "hash-" + rowID.String(), Prefix: "ibex_pat_" + rowID.String(), Permissions: 1,
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		_ = tx.Rollback()
+		t.Fatalf("token create returned before archive commit: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit archive: %v", err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, repository.ErrTokenAgentInactive) {
+			t.Fatalf("race token err = %v, want ErrTokenAgentInactive", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("token create did not finish after archive commit")
 	}
 }

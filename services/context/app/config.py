@@ -99,6 +99,15 @@ class ContextSettings(BaseSettings):
             "MEMORY_API_TOKEN",
         ),
     )
+    memory_credentials: SecretStr = Field(
+        default_factory=lambda: SecretStr(""),
+        validation_alias=AliasChoices("IBEX_CONTEXT_MEMORY_CREDENTIALS"),
+        description=(
+            "Optional JSON list of per-org/per-agent memory service credentials "
+            "(org_id, agent_id, token). Selected by exact key; never logged "
+            "(ADR-0103 / #1148)."
+        ),
+    )
     grpc_service_token: SecretStr = Field(
         default_factory=lambda: SecretStr(""),
         validation_alias="IBEX_CONTEXT_GRPC_SERVICE_TOKEN",

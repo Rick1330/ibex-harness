@@ -1,0 +1,11 @@
+-- Rollback removes per-org AuthService credentials. A deployment that has not
+-- yet retired its static tokens cannot restore them from this migration; the
+-- down path is for a schema rollback in a test or pre-rollout environment only.
+SET lock_timeout = '5s';
+
+DROP FUNCTION IF EXISTS ibex_core.bootstrap_upsert_service_credential(UUID, TEXT, BYTEA);
+DROP FUNCTION IF EXISTS ibex_core.auth_find_service_credential_by_hash(BYTEA);
+
+DROP POLICY IF EXISTS service_credentials_isolation ON ibex_core.service_credentials;
+DROP TRIGGER IF EXISTS service_credentials_updated_at ON ibex_core.service_credentials;
+DROP TABLE IF EXISTS ibex_core.service_credentials;

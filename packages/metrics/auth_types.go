@@ -36,6 +36,7 @@ type DBQueryObservation struct {
 // DB operation names for ibex_db_query_duration_seconds.
 const (
 	DBOpFindTokenByPrefix        DBOperation = "find_token_by_prefix"
+	DBOpFindServiceCredential    DBOperation = "find_service_credential"
 	DBOpCreateToken              DBOperation = "create_token"
 	DBOpRevokeToken              DBOperation = "revoke_token"
 	DBOpListTokens               DBOperation = "list_tokens"

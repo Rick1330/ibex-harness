@@ -36,6 +36,7 @@ from app.assemble import (
 from app.budget import Message
 from app.clients.directive import EmptyDirectiveLookup, RedisDirectiveLookup
 from app.clients.memory import MemoryHttpClient, MemoryHttpConfig
+from app.clients.memory_credentials import parse_memory_credentials
 from app.config import MAX_ASSEMBLY_OPTION_MEMORIES, ContextSettings
 from app.grpc_auth import (
     guard_handler,
@@ -324,16 +325,22 @@ def _require_loopback_bind(addr: str) -> None:
 def _startup_service_token(settings: ContextSettings) -> str:
     """Validate the configured caller token (fail closed at startup)."""
     token = validate_service_token(settings.grpc_service_token)
-    memory_token = secret_value(settings.memory_api_token)
-    if memory_token and hmac.compare_digest(
-        token.encode("utf-8"),
-        memory_token.encode("utf-8"),
-    ):
-        msg = (
-            "IBEX_CONTEXT_GRPC_SERVICE_TOKEN must differ from "
-            "IBEX_CONTEXT_MEMORY_API_TOKEN (ADR-0096)"
-        )
-        raise ValueError(msg)
+    memory_tokens = []
+    legacy = secret_value(settings.memory_api_token)
+    if legacy.strip():
+        memory_tokens.append(legacy)
+    credentials = parse_memory_credentials(secret_value(settings.memory_credentials))
+    memory_tokens.extend(credentials.tokens())
+    for memory_token in memory_tokens:
+        if memory_token and hmac.compare_digest(
+            token.encode("utf-8"),
+            memory_token.encode("utf-8"),
+        ):
+            msg = (
+                "IBEX_CONTEXT_GRPC_SERVICE_TOKEN must differ from "
+                "IBEX_CONTEXT_MEMORY_API_TOKEN or a configured memory credential (ADR-0096)"
+            )
+            raise ValueError(msg)
     return token
 
 
@@ -464,6 +471,9 @@ def build_runtime_from_settings(settings: ContextSettings) -> AssemblyRuntime:
         MemoryHttpConfig(
             base_url=settings.memory_base_url,
             token=secret_value(settings.memory_api_token),
+            credentials=parse_memory_credentials(
+                secret_value(settings.memory_credentials)
+            ),
         )
     )
     redis_client: Any | None = None

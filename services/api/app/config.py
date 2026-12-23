@@ -6,8 +6,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, PrivateAttr, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.auth.credentials import (
+    MAX_SERVICE_CREDENTIAL_BYTES,
+    MIN_SERVICE_CREDENTIAL_BYTES,
+    OrgAuthCredentials,
+    parse_auth_credentials,
+)
 
 CookieSameSite = Literal["lax", "strict", "none"]
 _MIN_HMAC_SECRET_BYTES = 32
@@ -70,6 +77,15 @@ class Settings(BaseSettings):
         description="Dedicated API-to-AuthService credential for IssueOperatorSession. "
         "It cannot validate, revoke, or consume a step-up proof (finding S04).",
     )
+    auth_credentials_raw: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_API_AUTH_CREDENTIALS"),
+        description="Optional JSON list of per-org AuthService credential pairs "
+        "(org_id, lifecycle_token, issue_token). Selected by exact org id; "
+        "never logged or echoed in an error (ADR-0103).",
+    )
+
+    _auth_credentials: dict[str, OrgAuthCredentials] = PrivateAttr(default_factory=dict)
 
     redis_url: str | None = Field(
         default=None,
@@ -377,9 +393,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _operator_session_boundary(self) -> Settings:
+        self._auth_credentials = parse_auth_credentials(
+            secret_or_none(self.auth_credentials_raw) or ""
+        )
         _validate_operator_session_boundary(self)
         _validate_auth_ca_boundary(self)
         return self
+
+    @property
+    def auth_credentials(self) -> dict[str, OrgAuthCredentials]:
+        """Per-org AuthService credentials parsed from the environment."""
+        return self._auth_credentials
 
     def cors_origin_list(self) -> list[str]:
         return [part.strip() for part in self.allowed_origins.split(",") if part.strip()]
@@ -436,14 +460,6 @@ def _reject_hmac_outside_development(settings: Settings) -> None:
 def _require_non_dev_operator_material(settings: Settings) -> None:
     required = (
         (
-            secret_or_none(settings.auth_lifecycle_token),
-            "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled",
-        ),
-        (
-            secret_or_none(settings.auth_issue_token),
-            "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled",
-        ),
-        (
             settings.operator_cursor_secret,
             "IBEX_OPERATOR_CURSOR_SECRET is required outside development when operator sessions are enabled",
         ),
@@ -460,5 +476,47 @@ def _require_non_dev_operator_material(settings: Settings) -> None:
     for value, message in required:
         if not value:
             raise ValueError(message)
+    _validate_auth_service_credentials(settings)
     if not settings.cookie_secure:
         raise ValueError("DASHBOARD_COOKIE_SECURE must be true outside development")
+
+
+def _validate_auth_service_credentials(settings: Settings) -> None:
+    """Require either a complete legacy pair or the per-org credential map.
+
+    The per-org map is the stage-2 lookup (ADR-0103); the single env pair
+    remains the bootstrap-org compatibility path and is bound to one org by the
+    auth service's credential row. A partial legacy pair is refused because it
+    cannot satisfy both purposes.
+    """
+    lifecycle = secret_or_none(settings.auth_lifecycle_token)
+    issue = secret_or_none(settings.auth_issue_token)
+    credentials = settings.auth_credentials
+    if not credentials:
+        if not lifecycle:
+            raise ValueError(
+                "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled"
+            )
+        if not issue:
+            raise ValueError(
+                "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled"
+            )
+    elif (lifecycle is None) != (issue is None):
+        raise ValueError(
+            "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must be set together when either is set"
+        )
+    for label, value in (
+        ("IBEX_AUTH_LIFECYCLE_TOKEN", lifecycle),
+        ("IBEX_AUTH_ISSUE_TOKEN", issue),
+    ):
+        if value is None:
+            continue
+        size = len(value.encode("utf-8"))
+        if size < MIN_SERVICE_CREDENTIAL_BYTES or size > MAX_SERVICE_CREDENTIAL_BYTES:
+            raise ValueError(
+                f"{label} must be {MIN_SERVICE_CREDENTIAL_BYTES}-{MAX_SERVICE_CREDENTIAL_BYTES} bytes"
+            )
+    if lifecycle is not None and lifecycle == issue:
+        raise ValueError(
+            "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must differ; one value cannot hold both authorities"
+        )

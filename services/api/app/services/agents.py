@@ -133,6 +133,20 @@ _SOFT_DELETE_SQL = """
     RETURNING id
 """
 
+# Archiving or deleting an agent revokes every token bound to that agent in the
+# same transaction. The explicit org_id and agent_id predicates keep the update
+# scoped even without relying on RLS; org-level tokens (agent_id IS NULL) are
+# intentionally untouched, and a foreign org's agent id matches no row.
+_REVOKE_AGENT_TOKENS_SQL = """
+    UPDATE ibex_core.tokens
+    SET is_revoked = true,
+        revoked_at = NOW(),
+        revoke_reason = :reason
+    WHERE org_id = CAST(:org_id AS uuid)
+      AND agent_id = CAST(:agent_id AS uuid)
+      AND is_revoked = false
+"""
+
 _PATCH_AGENT_SQL = """
     UPDATE ibex_core.agents
     SET
@@ -471,6 +485,20 @@ async def _live_sessions_exist(session: AsyncSession, ids: dict[str, str]) -> bo
     return bool(result.scalar())
 
 
+async def _revoke_agent_tokens(
+    session: AsyncSession, org_id: UUID, agent_id: UUID, *, reason: str
+) -> None:
+    """Revoke every active token bound to one agent in the current org scope."""
+    await session.execute(
+        text(_REVOKE_AGENT_TOKENS_SQL),
+        {
+            "org_id": str(org_id),
+            "agent_id": str(agent_id),
+            "reason": reason,
+        },
+    )
+
+
 async def soft_delete_agent(session: AsyncSession, org_id: UUID, agent_id: UUID) -> None:
     ids = {"agent_id": str(agent_id), "org_id": str(org_id)}
     row = await _lock_agent_row(session, ids)
@@ -487,6 +515,7 @@ async def soft_delete_agent(session: AsyncSession, org_id: UUID, agent_id: UUID)
     result = await session.execute(text(_SOFT_DELETE_SQL), ids)
     if result.mappings().first() is None:
         raise ApiError(code=NOT_FOUND, message=AGENT_NOT_FOUND_MSG)
+    await _revoke_agent_tokens(session, org_id, agent_id, reason="agent deleted")
     await session.commit()
 
 
@@ -522,6 +551,8 @@ async def set_agent_status(
             code=AGENT_STATUS_CONFLICT,
             message="Agent status changed concurrently; retry the lifecycle transition",
         )
+    if action == "archive":
+        await _revoke_agent_tokens(session, org_id, agent_id, reason="agent archived")
     updated = await get_agent(session, org_id, agent_id)
     await session.commit()
     return updated

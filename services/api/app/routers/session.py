@@ -418,6 +418,7 @@ async def _refresh_pair_from_auth(settings: Settings, refresh_token: str):
                 # Issuance is the one lifecycle-adjacent call the split puts
                 # behind its own credential (finding S04).
                 issue_token=secret_or_none(settings.auth_issue_token) or "",
+                org_credentials=settings.auth_credentials,
             ),
             refresh_token=refresh_token,
         )
@@ -667,6 +668,7 @@ async def _revoke_logout_session(settings: Settings, proofs: _LogoutProofs) -> R
                 secret_or_none(settings.auth_lifecycle_token) or "",
                 max(settings.auth_timeout_ms / 1000.0, 0.2),
                 settings.auth_grpc_ca_file or "",
+                org_credentials=settings.auth_credentials,
             ),
             RevokeSessionParams(
                 session_id=proofs.claims.session_id,
@@ -766,6 +768,7 @@ async def _me_auth(request: Request, raw: str, settings: Settings) -> dict[str, 
                 secret_or_none(settings.auth_lifecycle_token) or "",
                 max(settings.auth_timeout_ms / 1000.0, 0.2),
                 settings.auth_grpc_ca_file or "",
+                org_credentials=settings.auth_credentials,
             ),
             access_token=raw,
         )

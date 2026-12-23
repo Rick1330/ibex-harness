@@ -173,11 +173,19 @@ async def test_soft_delete_ok() -> None:
             _MapResult({"id": agent_id, "total_sessions": 0}),
             _MapResult(None, scalar=False),
             _MapResult({"id": agent_id}),
+            _MapResult(None),
         ]
     )
     session.commit = AsyncMock()
-    await agent_service.soft_delete_agent(session, uuid4(), agent_id)
+    org_id = uuid4()
+    await agent_service.soft_delete_agent(session, org_id, agent_id)
     session.commit.assert_awaited()
+    token_revoke = _token_revoke_call(session)
+    assert token_revoke == {
+        "org_id": str(org_id),
+        "agent_id": str(agent_id),
+        "reason": "agent deleted",
+    }
 
 
 @pytest.mark.asyncio
@@ -346,12 +354,29 @@ async def test_activate_and_archive() -> None:
             _MapResult(active),
             _MapResult(active),
             _MapResult({"id": paused.id}),
+            _MapResult(None),
             _MapResult(archived),
         ]
     )
     session.commit = AsyncMock()
     assert (await agent_service.activate_agent(session, paused.org_id, paused.id)).status == "active"
     assert (await agent_service.archive_agent(session, paused.org_id, paused.id)).status == "archived"
+    assert _token_revoke_call(session) == {
+        "org_id": str(paused.org_id),
+        "agent_id": str(paused.id),
+        "reason": "agent archived",
+    }
+
+
+def _token_revoke_call(session) -> dict[str, str]:
+    """Return the params of the one agent-token revocation statement."""
+    matches = []
+    for call in session.execute.await_args_list:
+        statement = str(call.args[0])
+        if "UPDATE ibex_core.tokens" in statement:
+            matches.append(call.args[1])
+    assert len(matches) == 1, f"token revoke calls = {matches}"
+    return matches[0]
 
 
 @pytest.mark.asyncio

@@ -271,3 +271,94 @@ async def test_agent_has_sessions_blocks_delete(
             resp = client.delete(f"/v1/agents/{agent_id}", headers=_AUTH)
             assert resp.status_code == 409
             assert resp.json()["error"]["code"] == "AGENT_HAS_SESSIONS"
+
+
+async def _seed_agent_token(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: UUID,
+    agent_id: UUID | None,
+    token_type: str = "pat",
+) -> UUID:
+    token_id = uuid4()
+    await _sa(
+        factory,
+        "INSERT INTO ibex_core.tokens "
+        "(id, org_id, agent_id, type, hash, prefix, name, permissions, is_revoked) "
+        "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:agent AS uuid), :type, "
+        ":hash, :prefix, :name, 3, false)",
+        {
+            "id": str(token_id),
+            "org": str(org_id),
+            "agent": str(agent_id) if agent_id is not None else None,
+            "type": token_type,
+            "hash": f"hash-{token_id}",
+            "prefix": f"ibex_pat_{token_id}",
+            "name": "agent-token",
+        },
+    )
+    return token_id
+
+
+async def _token_state(
+    factory: async_sessionmaker[AsyncSession], token_id: UUID
+) -> tuple[bool, str | None]:
+    async with factory() as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT is_revoked, revoke_reason FROM ibex_core.tokens "
+                    "WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": str(token_id)},
+            )
+        ).first()
+    assert row is not None
+    return bool(row[0]), row[1]
+
+
+@pytest.mark.asyncio
+async def test_agent_archive_and_delete_revoke_only_bound_tokens(factory) -> None:
+    async with _tenants(factory, "token-archive-a", "token-archive-b") as tenants:
+        org_a, org_b = tenants
+        agent_a1 = await _insert_agent(
+            factory, _SeedAgent(org_a.org_id, "A1", f"a1-{org_a.org_id.hex[:6]}")
+        )
+        agent_a2 = await _insert_agent(
+            factory, _SeedAgent(org_a.org_id, "A2", f"a2-{org_a.org_id.hex[:6]}")
+        )
+        agent_b1 = await _insert_agent(
+            factory, _SeedAgent(org_b.org_id, "B1", f"b1-{org_b.org_id.hex[:6]}")
+        )
+        token_a1 = await _seed_agent_token(factory, org_id=org_a.org_id, agent_id=agent_a1)
+        token_a2 = await _seed_agent_token(factory, org_id=org_a.org_id, agent_id=agent_a2)
+        token_a2_service = await _seed_agent_token(
+            factory,
+            org_id=org_a.org_id,
+            agent_id=agent_a2,
+            token_type="service_token",
+        )
+        token_org = await _seed_agent_token(factory, org_id=org_a.org_id, agent_id=None)
+        token_b1 = await _seed_agent_token(factory, org_id=org_b.org_id, agent_id=agent_b1)
+
+        with _client(org_a.org_id, str(org_a.user_id)) as client:
+            archived = client.post(f"/v1/agents/{agent_a2}/archive", headers=_AUTH)
+            assert archived.status_code == 200, archived.text
+            assert await _token_state(factory, token_a2) == (True, "agent archived")
+            assert await _token_state(factory, token_a2_service) == (True, "agent archived")
+            assert await _token_state(factory, token_a1) == (False, None)
+            assert await _token_state(factory, token_org) == (False, None)
+            assert await _token_state(factory, token_b1) == (False, None)
+
+            # Reactivation does not resurrect the revoked token.
+            reactivated = client.post(f"/v1/agents/{agent_a2}/activate", headers=_AUTH)
+            assert reactivated.status_code == 200, reactivated.text
+            assert await _token_state(factory, token_a2) == (True, "agent archived")
+
+            deleted = client.delete(f"/v1/agents/{agent_a1}", headers=_AUTH)
+            assert deleted.status_code == 204, deleted.text
+            assert await _token_state(factory, token_a1) == (True, "agent deleted")
+            # A foreign agent id is not found and revokes nothing.
+            foreign = client.delete(f"/v1/agents/{agent_b1}", headers=_AUTH)
+            _assert_not_found(foreign)
+            assert await _token_state(factory, token_b1) == (False, None)

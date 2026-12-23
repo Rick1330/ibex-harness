@@ -51,12 +51,14 @@ type fakeSessionIssuer struct {
 	consumeErr      error
 	consumeCalls    int
 	consumeExpect   sessionjwt.StepUpExpectations
+	refreshCalls    int
 }
 
 func (f *fakeSessionIssuer) IssuePair(sessionjwt.IssuePairParams) (string, string, time.Time, time.Time, error) {
 	return f.access, f.refresh, f.aExp, f.rExp, f.issueErr
 }
 func (f *fakeSessionIssuer) RefreshPair(context.Context, sessionjwt.RefreshToken) (string, string, time.Time, time.Time, error) {
+	f.refreshCalls++
 	return f.access, f.refresh, f.aExp, f.rExp, f.refreshErr
 }
 
@@ -182,9 +184,13 @@ func requireCode(t *testing.T, err error, want codes.Code, label string) {
 func TestUnit_IssueOperatorSession_RefreshAndIssue(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	fi := &fakeSessionIssuer{access: "a", refresh: "r", aExp: now.Add(time.Minute), rExp: now.Add(time.Hour)}
+	fi := &fakeSessionIssuer{
+		access: "a", refresh: "r", aExp: now.Add(time.Minute), rExp: now.Add(time.Hour),
+		refreshProof: sessionjwt.Claims{OrgID: "org"},
+	}
 	srv := totpServer(t, nil, fi)
-	resp, err := srv.IssueOperatorSession(context.Background(), &authv1.IssueOperatorSessionRequest{RefreshToken: "old"})
+	refreshCtx := context.WithValue(context.Background(), expectedOrgContextKey{}, "org")
+	resp, err := srv.IssueOperatorSession(refreshCtx, &authv1.IssueOperatorSessionRequest{RefreshToken: "refresh-proof"})
 	if err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
@@ -192,9 +198,18 @@ func TestUnit_IssueOperatorSession_RefreshAndIssue(t *testing.T) {
 		t.Fatalf("refresh tokens: %+v", resp)
 	}
 	fi.refreshErr = sessionjwt.ErrInvalidToken
-	_, err = srv.IssueOperatorSession(context.Background(), &authv1.IssueOperatorSessionRequest{RefreshToken: "old"})
+	_, err = srv.IssueOperatorSession(refreshCtx, &authv1.IssueOperatorSessionRequest{RefreshToken: "refresh-proof"})
 	requireCode(t, err, codes.Unauthenticated, "bad refresh")
 	fi.refreshErr = nil
+	_, err = srv.IssueOperatorSession(context.Background(), &authv1.IssueOperatorSessionRequest{RefreshToken: "refresh-proof"})
+	requireCode(t, err, codes.PermissionDenied, "missing expected org")
+	otherOrgCtx := context.WithValue(context.Background(), expectedOrgContextKey{}, "other-org")
+	callsBefore := fi.refreshCalls
+	_, err = srv.IssueOperatorSession(otherOrgCtx, &authv1.IssueOperatorSessionRequest{RefreshToken: "refresh-proof"})
+	requireCode(t, err, codes.PermissionDenied, "wrong expected org")
+	if fi.refreshCalls != callsBefore {
+		t.Fatalf("wrong-org refresh rotated the pair: calls=%d want %d", fi.refreshCalls, callsBefore)
+	}
 	srvNil := totpServer(t, nil, nil)
 	_, err = srvNil.IssueOperatorSession(context.Background(), &authv1.IssueOperatorSessionRequest{})
 	requireCode(t, err, codes.FailedPrecondition, "nil issuer")

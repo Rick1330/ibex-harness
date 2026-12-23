@@ -307,6 +307,10 @@ services:
       # intended; it is false (guard armed) by default.
       IBEX_BOOTSTRAP_ALLOW_SECOND_ORG: ${IBEX_BOOTSTRAP_ALLOW_SECOND_ORG:-false}
       IBEX_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
+      # Per-org AuthService credentials (ADR-0103): bootstrap stores only their
+      # SHA-256 digests, bound to the bootstrapped organization and purpose.
+      IBEX_AUTH_LIFECYCLE_TOKEN: ${IBEX_AUTH_LIFECYCLE_TOKEN:?IBEX_AUTH_LIFECYCLE_TOKEN is required; run make v1-secrets}
+      IBEX_AUTH_ISSUE_TOKEN: ${IBEX_AUTH_ISSUE_TOKEN:?IBEX_AUTH_ISSUE_TOKEN is required; run make v1-secrets}
       # The PAT is written to a host bind mount (0700) so it survives the
       # one-shot's exit; a tmpfs would be discarded with the container and the
       # credential could never be recovered. The bootstrap never prints it.
@@ -344,8 +348,6 @@ services:
       POSTGRES_DSN: postgres://ibex_auth:${IBEX_AUTH_DB_PASSWORD:?IBEX_AUTH_DB_PASSWORD is required; run make v1-secrets}@postgres:5432/${POSTGRES_DB:-ibex}?sslmode=disable
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
       IBEX_CREDENTIALS_MASTER_KEY: ${IBEX_CREDENTIALS_MASTER_KEY:?IBEX_CREDENTIALS_MASTER_KEY is required; run make v1-secrets}
-      IBEX_AUTH_LIFECYCLE_TOKEN: ${IBEX_AUTH_LIFECYCLE_TOKEN:?IBEX_AUTH_LIFECYCLE_TOKEN is required; run make v1-secrets}
-      IBEX_AUTH_ISSUE_TOKEN: ${IBEX_AUTH_ISSUE_TOKEN:?IBEX_AUTH_ISSUE_TOKEN is required; run make v1-secrets}
       JWT_ISSUER: ibex-harness
       JWT_AUDIENCE: ibex-dashboard
       JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private.pem
@@ -367,6 +369,8 @@ services:
       start_period: 20s
     depends_on:
       provision:
+        condition: service_completed_successfully
+      bootstrap:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
@@ -449,6 +453,8 @@ services:
       IBEX_AUTH_GRPC_CA_FILE: /run/secrets/ca.crt
       IBEX_AUTH_LIFECYCLE_TOKEN: ${IBEX_AUTH_LIFECYCLE_TOKEN:?IBEX_AUTH_LIFECYCLE_TOKEN is required; run make v1-secrets}
       IBEX_AUTH_ISSUE_TOKEN: ${IBEX_AUTH_ISSUE_TOKEN:?IBEX_AUTH_ISSUE_TOKEN is required; run make v1-secrets}
+      # Optional JSON list of per-org AuthService credential pairs (ADR-0103).
+      IBEX_API_AUTH_CREDENTIALS: ${IBEX_API_AUTH_CREDENTIALS:-}
       IBEX_API_AUTH_TIMEOUT_MS: "2000"
       IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE: "${IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE:-30}"
       IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE: "${IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE:-600}"
@@ -648,6 +654,8 @@ services:
       IBEX_CONTEXT_GRPC_ADDR: 127.0.0.1:9092
       IBEX_CONTEXT_MEMORY_BASE_URL: http://memory:8005
       IBEX_CONTEXT_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
+      # Optional JSON list of per-org/per-agent memory credentials (#1148).
+      IBEX_CONTEXT_MEMORY_CREDENTIALS: ${IBEX_CONTEXT_MEMORY_CREDENTIALS:-}
       IBEX_CONTEXT_GRPC_SERVICE_TOKEN: ${IBEX_CONTEXT_GRPC_SERVICE_TOKEN:?IBEX_CONTEXT_GRPC_SERVICE_TOKEN is required; run make v1-secrets}
       # Keep server-side retrieval inside the proxy's 2 s client budget. The
       # cold branch embeds the query through CPU TEI, so it dominates.
