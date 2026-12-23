@@ -2176,7 +2176,7 @@ SETTINGS index_granularity = 8192;
 
 #### Phase 2.5 — `ibex.mcp_tool_calls` (G6.M1 / ADR-0050)
 
-Applied by migration `infra/migrations/clickhouse/000002_create_mcp_tool_calls`. Metadata only — no tool argument or memory content columns. Phase 3.5.E.4 must expand, not recreate.
+Applied by migration `infra/migrations/clickhouse/000002_create_mcp_tool_calls` and expanded by `infra/migrations/clickhouse/000008_mcp_tool_calls_rich_audit`. Metadata only — no tool argument, prompt, result, or memory content columns. Phase 3.5.E.4 must expand, not recreate.
 
 ```sql
 CREATE TABLE IF NOT EXISTS ibex.mcp_tool_calls
@@ -2189,7 +2189,20 @@ CREATE TABLE IF NOT EXISTS ibex.mcp_tool_calls
     success      Bool,
     error_code   LowCardinality(String),
     requested_at DateTime64(3, 'UTC'),
-    event_date   Date MATERIALIZED toDate(requested_at)
+    event_date   Date MATERIALIZED toDate(requested_at),
+
+    -- Added by 000008_mcp_tool_calls_rich_audit (all defaulted for existing writers)
+    tool_version          LowCardinality(String) DEFAULT '',
+    descriptor_hash       String DEFAULT '',
+    scope                 LowCardinality(String) DEFAULT '',
+    scope_ok              Bool DEFAULT false,
+    decision              LowCardinality(String) DEFAULT '',
+    principal_id          String DEFAULT '',
+    token_id              String DEFAULT '',
+    policy_source         LowCardinality(String) DEFAULT '',
+    policy_snapshot_id    String DEFAULT '',
+    policy_snapshot_digest String DEFAULT '',
+    policy_epoch          Int64 DEFAULT 0
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(event_date)

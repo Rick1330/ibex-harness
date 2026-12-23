@@ -41,13 +41,52 @@ def test_in_memory_emitter_normalizes() -> None:
 
 
 def test_log_fields_and_clickhouse_row() -> None:
-    event = _event(decision="deny", error_code="permission_denied", descriptor_hash="sha256:x")
+    event = _event(
+        decision="deny",
+        error_code="permission_denied",
+        descriptor_hash="sha256:x",
+        tool_version="1.0.0",
+        scope="operator.read",
+        scope_ok=True,
+        principal_id="user-1",
+        token_id="token-1",
+        policy_source="policy_snapshot",
+        policy_snapshot_id="snap-1",
+        policy_snapshot_digest="a" * 64,
+        policy_epoch=3,
+    )
     fields = event.as_log_fields()
     assert fields["decision"] == "deny"
     assert fields["descriptor_hash"] == "sha256:x"
+    assert fields["policy_source"] == "policy_snapshot"
+    assert fields["policy_snapshot_id"] == "snap-1"
+    assert fields["policy_snapshot_digest"] == "a" * 64
+    assert fields["policy_epoch"] == "3"
     row = event.as_clickhouse_row()
     assert row["tool_name"] == "sample.get"
     assert row["error_code"] == "permission_denied"
+    assert row["descriptor_hash"] == "sha256:x"
+    assert row["tool_version"] == "1.0.0"
+    assert row["scope"] == "operator.read"
+    assert row["scope_ok"] is True
+    assert row["decision"] == "deny"
+    assert row["principal_id"] == "user-1"
+    assert row["token_id"] == "token-1"
+    assert row["policy_source"] == "policy_snapshot"
+    assert row["policy_snapshot_id"] == "snap-1"
+    assert row["policy_snapshot_digest"] == "a" * 64
+    assert row["policy_epoch"] == 3
+    for forbidden in (
+        "content",
+        "query",
+        "arguments",
+        "argument",
+        "payload",
+        "prompt",
+        "result",
+        "memory_content",
+    ):
+        assert forbidden not in row
     assert isinstance(row["requested_at"], str)
 
 

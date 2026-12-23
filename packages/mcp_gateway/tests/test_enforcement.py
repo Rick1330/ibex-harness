@@ -257,6 +257,35 @@ async def test_policy_deny_maps_to_permission_denied() -> None:
         await enforcer.invoke(principal, "sample.get", {"resource_id": "r1"})
 
 
+async def test_policy_snapshot_linkage_reaches_audit_event() -> None:
+    class _SnapshotAllow:
+        async def evaluate(self, principal, spec):
+            return PolicyResult(
+                PolicyDecision.ALLOW,
+                "policy snapshot scope satisfied",
+                scope_satisfied=True,
+                policy_source="policy_snapshot",
+                snapshot_id="snap-1",
+                snapshot_digest="b" * 64,
+                policy_epoch=4,
+            )
+
+    audit = InMemoryAuditEmitter()
+    enforcer = _enforcer(audit=audit, policy=_SnapshotAllow())
+    await enforcer.invoke(_principal(), "sample.get", {"resource_id": "r1"})
+    event = audit.events[-1]
+    assert event.policy_source == "policy_snapshot"
+    assert event.policy_snapshot_id == "snap-1"
+    assert event.policy_snapshot_digest == "b" * 64
+    assert event.policy_epoch == 4
+    row = event.as_clickhouse_row()
+    assert row["policy_source"] == "policy_snapshot"
+    assert row["policy_snapshot_id"] == "snap-1"
+    assert row["policy_snapshot_digest"] == "b" * 64
+    assert row["policy_epoch"] == 4
+    assert row["descriptor_hash"] == event.descriptor_hash
+
+
 async def test_output_redaction_drops_unlisted_and_sensitive_keys() -> None:
     async def leaky(ctx, args):
         return {

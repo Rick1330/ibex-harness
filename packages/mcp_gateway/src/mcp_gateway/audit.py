@@ -41,6 +41,10 @@ class ToolAuditEvent:
     agent_id: UUID | None = None
     principal_id: str | None = None
     token_id: str | None = None
+    policy_source: str = ""
+    policy_snapshot_id: str = ""
+    policy_snapshot_digest: str = ""
+    policy_epoch: int = 0
     requested_at: datetime | None = None
 
     def normalized(self) -> ToolAuditEvent:
@@ -62,6 +66,10 @@ class ToolAuditEvent:
             agent_id=self.agent_id,
             principal_id=self.principal_id,
             token_id=self.token_id,
+            policy_source=self.policy_source,
+            policy_snapshot_id=self.policy_snapshot_id,
+            policy_snapshot_digest=self.policy_snapshot_digest,
+            policy_epoch=max(0, int(self.policy_epoch)),
             requested_at=when,
         )
 
@@ -79,6 +87,10 @@ class ToolAuditEvent:
             "scope": event.scope,
             "scope_ok": str(event.scope_ok),
             "decision": event.decision,
+            "policy_source": event.policy_source,
+            "policy_snapshot_id": event.policy_snapshot_id,
+            "policy_snapshot_digest": event.policy_snapshot_digest,
+            "policy_epoch": str(event.policy_epoch),
             "success": str(event.success),
             "error_code": event.error_code,
             "latency_ms": str(event.latency_ms),
@@ -87,9 +99,10 @@ class ToolAuditEvent:
     def as_clickhouse_row(self) -> dict[str, object]:
         """Metadata-only row for ``ibex.mcp_tool_calls`` (no content columns).
 
-        The rich fields (descriptor hash, scope, decision) are carried in
-        structured logs; the shared ClickHouse audit table keeps its fixed
-        schema. Durable rich-field persistence is a documented deferral.
+        Carries the rich, non-content decision fields (descriptor hash, scope,
+        decision, policy snapshot linkage) durably beside the original metadata
+        columns. The table's retained columns are fixed and reject content-like
+        names; no tool arguments, prompts, or result content are ever included.
         """
         event = self.normalized()
         when = event.requested_at
@@ -103,6 +116,17 @@ class ToolAuditEvent:
             "org_id": str(event.org_id),
             "agent_id": str(event.agent_id) if event.agent_id is not None else None,
             "tool_name": event.tool_name or "unknown",
+            "tool_version": event.tool_version,
+            "descriptor_hash": event.descriptor_hash,
+            "scope": event.scope,
+            "scope_ok": event.scope_ok,
+            "decision": event.decision,
+            "principal_id": event.principal_id or "",
+            "token_id": event.token_id or "",
+            "policy_source": event.policy_source,
+            "policy_snapshot_id": event.policy_snapshot_id,
+            "policy_snapshot_digest": event.policy_snapshot_digest,
+            "policy_epoch": event.policy_epoch,
             "latency_ms": event.latency_ms,
             "success": event.success,
             "error_code": effective_error,
