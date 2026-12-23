@@ -40,11 +40,14 @@ type ClaimKind string
 // LedgerInspection is a read-only snapshot of one org's ledger rows.
 // Unsupported counts every state the runtime does not handle (reconciling,
 // failed_terminal): the schema admits them but nothing writes or resolves them.
+// Held reports an active legal hold for the org, which the retention sweep
+// honours.
 type LedgerInspection struct {
 	Claimed        int64
 	ClaimedExpired int64
 	Finalized      int64
 	Unsupported    int64
+	Held           bool
 }
 
 const (
@@ -283,8 +286,21 @@ SELECT count(*) FILTER (WHERE state='claimed') AS claimed,
   FROM ibex_core.idempotency_ledger
  WHERE organization_id = $1`
 
-// Inspect reports one org's ledger state counts: claimed, claimed with an
-// expired lease, finalized, and unsupported states.
+// inspectLedgerHeldSQL reports whether the org has an active legal hold
+// (ibex_core.legal_holds: active while cleared_at IS NULL). The org predicate
+// is explicit and the read runs in the same org-pinned READ ONLY transaction as
+// the counts, so RLS applies on top.
+const inspectLedgerHeldSQL = `
+SELECT EXISTS (
+    SELECT 1
+      FROM ibex_core.legal_holds
+     WHERE org_id = $1
+       AND cleared_at IS NULL
+) AS held`
+
+// Inspect reports one org's ledger state counts (claimed, claimed with an
+// expired lease, finalized, unsupported) and whether the org is under an
+// active legal hold.
 //
 // It is strictly read-only. The transaction is pinned to the org through
 // pgtenant.PinOrg and runs READ ONLY, so it cannot delete or reconcile an
@@ -305,6 +321,9 @@ func (l *PostgresLedger) Inspect(ctx context.Context, principal Principal) (Ledg
 	var out LedgerInspection
 	if err := tx.QueryRowContext(ctx, inspectLedgerSQL, principal.OrgID).
 		Scan(&out.Claimed, &out.ClaimedExpired, &out.Finalized, &out.Unsupported); err != nil {
+		return LedgerInspection{}, err
+	}
+	if err := tx.QueryRowContext(ctx, inspectLedgerHeldSQL, principal.OrgID).Scan(&out.Held); err != nil {
 		return LedgerInspection{}, err
 	}
 	if err := tx.Commit(); err != nil {
