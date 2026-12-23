@@ -29,6 +29,19 @@ from app.services.agents import (
 )
 
 
+class _ScalarsResult:
+    """Result shape of UPDATE ... RETURNING id consumed through scalars()."""
+
+    def __init__(self, values):
+        self._values = values
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._values
+
+
 class _MapResult:
     def __init__(self, row, *, scalar=None):
         self._row = row
@@ -173,7 +186,7 @@ async def test_soft_delete_ok() -> None:
             _MapResult({"id": agent_id, "total_sessions": 0}),
             _MapResult(None, scalar=False),
             _MapResult({"id": agent_id}),
-            _MapResult(None),
+            _ScalarsResult([str(agent_id)]),
         ]
     )
     session.commit = AsyncMock()
@@ -354,7 +367,7 @@ async def test_activate_and_archive() -> None:
             _MapResult(active),
             _MapResult(active),
             _MapResult({"id": paused.id}),
-            _MapResult(None),
+            _ScalarsResult([str(paused.id)]),
             _MapResult(archived),
         ]
     )
@@ -433,3 +446,27 @@ def test_sessions_block_delete_helper() -> None:
     assert agent_service._sessions_block_delete(live_sessions=True, total_sessions=0) is True
     assert agent_service._sessions_block_delete(live_sessions=False, total_sessions=2) is True
     assert agent_service._sessions_block_delete(live_sessions=False, total_sessions=0) is False
+
+
+class _RecordingTokenPublisher:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self._fail = fail
+
+    async def publish_token_revoked(self, org_id: str, token_id: str) -> None:
+        self.calls.append((org_id, token_id))
+        if self._fail:
+            raise RuntimeError("redis down")
+
+
+@pytest.mark.asyncio
+async def test_publish_token_revocations_is_best_effort() -> None:
+    org_id = uuid4()
+    publisher = _RecordingTokenPublisher()
+    await agent_service._publish_token_revocations(publisher, org_id, ["tok-1", "tok-2"])
+    assert publisher.calls == [(str(org_id), "tok-1"), (str(org_id), "tok-2")]
+    # A publish failure is logged, not raised: the DB revoke already committed.
+    await agent_service._publish_token_revocations(
+        _RecordingTokenPublisher(fail=True), org_id, ["tok-3"]
+    )
+    await agent_service._publish_token_revocations(None, org_id, ["tok-4"])

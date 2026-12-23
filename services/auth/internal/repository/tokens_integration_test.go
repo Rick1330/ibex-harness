@@ -115,6 +115,7 @@ func beginAgentArchiveWithConcurrentToken(
 	if err != nil {
 		t.Fatalf("begin archive tx: %v", err)
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- parameterised UPDATE, $1/$2 bound arguments
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE ibex_core.agents SET status = 'archived'
 		WHERE id = $1::uuid AND org_id = $2::uuid`, target.agentID, target.orgID); err != nil {

@@ -12,3 +12,7 @@ DROP POLICY IF EXISTS service_credentials_isolation ON ibex_core.service_credent
 DROP TRIGGER IF EXISTS service_credentials_updated_at ON ibex_core.service_credentials;
 DROP TABLE IF EXISTS ibex_core.service_credentials;
 DROP TABLE IF EXISTS ibex_core.service_credential_revocations;
+
+-- The migration connection is reused for later steps: do not leak the
+-- five-second lock budget past this file (000080/000081 do the same).
+RESET lock_timeout;

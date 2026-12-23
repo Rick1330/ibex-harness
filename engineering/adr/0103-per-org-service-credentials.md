@@ -161,9 +161,9 @@ revoking tokens) and cannot commit a new live token for an archived/deleted agen
   use the single worker memory token (context retrieval is covered); bootstrap-managed
   per-agent `service_token` rows and automatic multi-org credential reconciliation are not
   included; a compromised multi-tenant process can still choose among the credentials it holds;
-  an already-cached token validation may authenticate for up to the validation-cache TTL (30 s
-  default) after an agent archive/delete revokes the row, because those paths do not publish a
-  cache-invalidation event yet (fresh lookups fail closed and the window is bounded and
+  agent archive/delete publishes one token-revocation event per revoked id after commit, but a
+  failed publish is only logged, so a cached validation can still live for the remaining
+  validation-cache TTL (30 s default; fresh lookups fail closed and the window is bounded and
   self-recovering); hosted/HA and status-ledger promotions remain out of scope.
 - **Evidence:** migration `000082_service_credentials`, definer/RLS grant matrix tests, auth
   validator/interceptor tests, API credential parser/lookup tests, context parser/client/retrieval

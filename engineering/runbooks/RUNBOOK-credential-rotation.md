@@ -290,9 +290,30 @@ Procedure:
    insert (`infra/migrations/postgres/000069_bootstrap_definers.up.sql`:545-574;
    `services/auth/internal/bootstrap/bootstrap.go`:640-690). An authorized
    operator/database recovery process must resolve the revoked managed row
-   before bootstrap is retried; this runbook does not define that recovery
-   procedure. After that process, retry bootstrap with the fresh PAT-shaped
-   value.
+   before bootstrap is retried; see "Recovering a revoked managed
+   memory-service row" below. After that process, retry bootstrap with the
+   fresh PAT-shaped value.
+
+### Recovering a revoked managed memory-service row
+
+`bootstrap_upsert_service_token` refuses an organization whose
+`ibex_core.tokens` row with `type = 'service_token'` and
+`name = 'memory-service'` is revoked, whatever value is supplied. Recovery is an
+explicit database action, not a token rotation:
+
+1. Take a verified database backup with `make v1-backup` (or the deployment's
+   backup tooling) before deleting anything.
+2. As the deployment's database owner, confirm there is exactly one managed row
+   for the organization and that it is revoked:
+   `SELECT id, org_id, is_revoked FROM ibex_core.tokens WHERE org_id = '<org-id>'::uuid AND type = 'service_token' AND name = 'memory-service';`
+3. If that is the only row and `is_revoked` is true, delete it by id:
+   `DELETE FROM ibex_core.tokens WHERE id = '<row-id>'::uuid AND is_revoked;`
+4. Rerun the profile with a fresh `IBEX_MEMORY_API_TOKEN` (`make v1-up`):
+   bootstrap inserts a new managed row for the organization.
+
+Never clear `is_revoked` on the row: that reactivates a credential the operator
+revoked. Deleting the revoked row discards the old grant and lets bootstrap mint
+a new one.
 
 Rollback: for a planned rotation of an uncompromised old value, restore the
 previous value on the bootstrap input and consumers, re-run bootstrap to write

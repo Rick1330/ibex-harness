@@ -292,3 +292,7 @@ $$;
 ALTER FUNCTION ibex_core.bootstrap_upsert_service_credential(UUID, TEXT, BYTEA) OWNER TO ibex_service;
 REVOKE ALL ON FUNCTION ibex_core.bootstrap_upsert_service_credential(UUID, TEXT, BYTEA) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ibex_core.bootstrap_upsert_service_credential(UUID, TEXT, BYTEA) TO ibex_bootstrap;
+
+-- The migration connection is reused for later steps: do not leak the
+-- five-second lock budget past this file (000080/000081 do the same).
+RESET lock_timeout;
