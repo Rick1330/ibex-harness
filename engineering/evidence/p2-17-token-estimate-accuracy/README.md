@@ -86,4 +86,12 @@ estimator/tokenizer decision. The following remain outside this slice and keep P
 
 - Claude measured error bound against Anthropic `count_tokens` or an equivalent ground-truth source
   (separate owner decision/credential path per ADR-0043).
-- The proxy budget-admission heuristic (`services/proxy/internal/http/budget_admission.go`).
+- The proxy budget-admission heuristic (`services/proxy/internal/http/budget_admission.go`). It is
+  now measured, not resolved: `services/proxy/internal/http/budget_admission_accuracy_test.go`
+  replays this corpus through `messageTokenHeuristic` (per-message `max(runes, bytes/4)` plus
+  framing) and pins the measured ratios. Against the tighter of the two exact counts it
+  over-reserves up to 5.45x for prose and 3.05x for code/JSON (safe but availability-costly), while
+  it under-reserves for dense non-ASCII: 1.33x reserve for CJK (ratio 1.333) and 0.697x for emoji
+  (a ~30% undercount against `cl100k_base`). Changing the heuristic changes durable hard-cap holds,
+  so the width and any buffer are an owner decision; the test fails if the heuristic gets less
+  conservative than the recorded undercount bound.
