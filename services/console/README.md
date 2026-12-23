@@ -96,7 +96,16 @@ Generated contracts preserve API strictness and parity:
 - Datetimes are timezone-aware offset datetimes, and the error envelope and provisional operator session response models
   are included.
 - The operator event stream (`GET /v1/operator/events/stream`) is generated as an SSE helper using the client `sse` API
-  rather than default response parsing.
+  rather than default response parsing. Its 200 `text/event-stream` schema documents each SSE `data` field as a JSON
+  object (`additionalProperties: true`); the legacy `application/json` media type stays in the snapshot only for the
+  additive API-breaking gate.
+- The generated SSE core helper (`shared/operator/generated/core/serverSentEvents.gen.ts`) is deterministically
+  post-processed by `scripts/postprocess-generated-contracts.mjs` to delegate to the repository hardened client
+  `shared/operator/sse-client.ts`. Upstream `@hey-api/openapi-ts@0.99.0` hides non-2xx status, error envelope, and
+  response headers, retries non-transient failures such as `401`, and lacks retry jitter. The hardened client preserves
+  status, `ErrorEnvelope`, and `X-IBEX-Drain` on `SseError`, and retries only transient failures with jittered
+  exponential backoff. `check:contracts` runs the same generation and post-processing pipeline before diffing against the
+  committed output.
 
 Console-specific privacy and projection rules stay separate at the BFF boundary, such as stripping `org_id` from D1
 payloads and the session payload allow-list, rather than copying field lists into generated contracts. Preview and

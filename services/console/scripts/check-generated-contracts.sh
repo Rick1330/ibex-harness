@@ -19,7 +19,7 @@ fi
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "${tmp_dir}"' EXIT
 
-IBEX_CONSOLE_GENERATED_OUTPUT="${tmp_dir}" pnpm --dir "${console_dir}" exec openapi-ts -f openapi-ts.config.ts
+IBEX_CONSOLE_GENERATED_OUTPUT="${tmp_dir}" pnpm --dir "${console_dir}" run generate:contracts
 
 if ! diff -ru "${baseline_dir}" "${tmp_dir}"; then
   echo "check-generated-contracts: generated Console contracts drifted from ${spec_path}." >&2

@@ -7103,7 +7103,9 @@
               },
               "text/event-stream": {
                 "schema": {
-                  "type": "string"
+                  "additionalProperties": true,
+                  "description": "JSON object carried by each SSE data field",
+                  "type": "object"
                 }
               }
             },
@@ -7111,7 +7113,7 @@
           },
           "default": {
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
                 }

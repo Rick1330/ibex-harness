@@ -1113,9 +1113,9 @@ export const zOperatorDirectiveDetailV1OperatorDirectivesDirectiveIdGetQuery = z
 export const zOperatorDirectiveDetailV1OperatorDirectivesDirectiveIdGetResponse = zOperatorDirectiveDetail;
 
 /**
- * Operator event stream (text/event-stream); application/json is retained as the legacy additive OpenAPI shape until its deprecation window closes
+ * JSON object carried by each SSE data field
  */
-export const zStreamEventsV1OperatorEventsStreamGetResponse = z.string();
+export const zStreamEventsV1OperatorEventsStreamGetResponse = z.record(z.string(), z.unknown());
 
 export const zOperatorEvidenceDeletionsV1OperatorEvidenceDeletionsGetQuery = z.object({
     range: z.enum([

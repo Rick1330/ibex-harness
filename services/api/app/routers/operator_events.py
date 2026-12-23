@@ -120,17 +120,28 @@ def _hub_or_503(request: Request) -> OperatorSSEHub:
     return hub
 
 
+# The handler returns OperatorEventStreamResponse directly for successful streams.
+# Omitting response_class keeps the inherited router-level error responses (401/403/503)
+# documented as application/json; responses[200] below documents the SSE stream itself.
 @router.get(
     "/stream",
     response_model=None,
-    response_class=OperatorEventStreamResponse,
     responses={
         200: {
             "description": (
                 "Operator event stream (text/event-stream); application/json is "
                 "retained as the legacy additive OpenAPI shape until its deprecation window closes"
             ),
-            "content": {"application/json": {"schema": {}}},
+            "content": {
+                "text/event-stream": {
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": True,
+                        "description": "JSON object carried by each SSE data field",
+                    }
+                },
+                "application/json": {"schema": {}},
+            },
         }
     },
 )

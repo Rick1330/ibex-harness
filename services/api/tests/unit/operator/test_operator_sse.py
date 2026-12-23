@@ -223,12 +223,25 @@ def _fake_redis_mod(messages: list[dict | None], stop: asyncio.Event):
 
 def test_sse_stream_openapi_documents_event_stream_with_legacy_json_media_type(app_client) -> None:
     app, _ = app_client
-    content = app.openapi()["paths"]["/v1/operator/events/stream"]["get"]["responses"]["200"][
-        "content"
-    ]
-    assert content["text/event-stream"] == {"schema": {"type": "string"}}
+    spec = app.openapi()
+    responses = spec["paths"]["/v1/operator/events/stream"]["get"]["responses"]
+    content = responses["200"]["content"]
+    assert content["text/event-stream"] == {
+        "schema": {
+            "type": "object",
+            "additionalProperties": True,
+            "description": "JSON object carried by each SSE data field",
+        }
+    }
     assert content["application/json"] == {"schema": {}}
-    assert len(content) == 2
+    assert set(content) == {"text/event-stream", "application/json"}
+
+    default_content = responses["default"]["content"]
+    assert set(default_content) == {"application/json"}
+    assert default_content["application/json"] == {
+        "schema": {"$ref": "#/components/schemas/ErrorEnvelope"}
+    }
+    assert "ErrorEnvelope" in spec["components"]["schemas"]
 
 
 def test_sse_stream_requires_session_cookie(app_client) -> None:
