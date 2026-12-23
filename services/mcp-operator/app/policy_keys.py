@@ -109,14 +109,29 @@ def _decode_key_set(raw: str) -> dict[str, Any]:
     return decoded
 
 
+class _DuplicateKeyError(ValueError):
+    """Duplicate JSON object property inside the key-set configuration."""
+
+
 def _load_json_object(raw: str) -> dict[str, Any]:
     try:
-        decoded = json.loads(raw)
-    except (json.JSONDecodeError, TypeError) as exc:
+        decoded = json.loads(raw, object_pairs_hook=_reject_duplicate_object_keys)
+    except _DuplicateKeyError as exc:
+        raise ValueError("duplicate policy snapshot key id") from exc
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
         raise ValueError("policy snapshot key set is not valid JSON") from exc
     if not isinstance(decoded, dict):
         raise TypeError("policy snapshot key set must be a JSON object")
     return decoded
+
+
+def _reject_duplicate_object_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKeyError()
+        result[key] = value
+    return result
 
 
 def _store_parsed_key(

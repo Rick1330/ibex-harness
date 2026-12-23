@@ -213,15 +213,25 @@ class GRPCPolicySnapshotFetcher(PolicySnapshotFetcher):
     async def issue(self, bearer: str, agent_id: str) -> PolicySnapshotEnvelopeWire:
         _require_bearer(bearer)
         _validate_agent_id(agent_id)
-        payload = await self._call(self._ensure_stub(), agent_id, bearer)
+        payload = await self._call(self._open_stub(), agent_id, bearer)
         return _decode_fetched_envelope(payload)
+
+    def _open_stub(self) -> _UnaryStub:
+        try:
+            return self._ensure_stub()
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.warning(
+                "policy snapshot grpc unavailable error_class=%s", type(exc).__name__
+            )
+            raise PolicySnapshotUnavailableError() from None
 
     def _ensure_stub(self) -> _UnaryStub:
         if self._stub is None:
-            self._channel = open_auth_channel(self._target, self._ca_file)
+            channel = open_auth_channel(self._target, self._ca_file)
+            self._channel = channel
             self._stub = cast(
                 _UnaryStub,
-                self._channel.unary_unary(
+                channel.unary_unary(
                     _ISSUE_POLICY_SNAPSHOT_METHOD,
                     request_serializer=encode_issue_policy_snapshot_request,
                     response_deserializer=None,

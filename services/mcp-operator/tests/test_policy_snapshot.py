@@ -183,6 +183,11 @@ def test_parse_policy_key_set_json_rejects_invalid_inputs() -> None:
     too_long = json.dumps({"k" * 129: valid_pem})
     with pytest.raises(ValueError, match="exceeds decoder limit"):
         parse_policy_key_set_json(too_long)
+    duplicate_entries = (
+        '{"v1":' + json.dumps(valid_pem) + ',"v1":' + json.dumps(valid_pem) + "}"
+    )
+    with pytest.raises(ValueError, match="duplicate policy snapshot key id"):
+        parse_policy_key_set_json(duplicate_entries)
     max_length = parse_policy_key_set_json(json.dumps({"k" * 128: valid_pem}))
     assert max_length.key_ids == ("k" * 128,)
 
@@ -636,3 +641,16 @@ async def test_grpc_policy_snapshot_fetcher_rejects_oversized_agent_id(monkeypat
     fetcher = GRPCPolicySnapshotFetcher("127.0.0.1:9091", 0.25, None)
     with pytest.raises(PolicySnapshotDeniedError):
         await fetcher.issue("tok-secret", "a" * 129)
+
+
+async def test_grpc_policy_snapshot_fetcher_maps_channel_open_failures(monkeypatch) -> None:
+    def fail_open(_target: str, _ca: str | None) -> _FakeChannel:
+        raise ValueError("unreadable policy CA /secret/path")
+
+    monkeypatch.setattr(ps_module, "open_auth_channel", fail_open)
+    fetcher = GRPCPolicySnapshotFetcher("127.0.0.1:9091", 0.25, "/secret/path")
+    with pytest.raises(PolicySnapshotUnavailableError) as exc:
+        await fetcher.issue("tok-secret", "")
+    assert exc.value.__cause__ is None
+    assert "secret" not in str(exc.value)
+    assert "tok-secret" not in str(exc.value)
