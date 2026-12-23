@@ -8,6 +8,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, secret_or_none
+from app.errors import ResponseOpts, envelope_response
 from app.session_stub import verify_csrf_token
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -42,7 +43,11 @@ def _path_is_csrf_exempt(path: str) -> bool:
 
 
 def _csrf_json(code: str, message: str, status_code: int) -> JSONResponse:
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status_code)
+    return envelope_response(
+        code=code,
+        message=message,
+        opts=ResponseOpts(status_code=status_code),
+    )
 
 
 class CSRFMiddleware:

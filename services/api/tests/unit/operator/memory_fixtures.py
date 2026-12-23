@@ -46,7 +46,10 @@ def memory_values(**overrides: Any) -> dict[str, Any]:
 
 
 def memory_record(**overrides: Any) -> OperatorMemory:
-    return OperatorMemory.model_validate(memory_values(**overrides))
+    values = memory_values(**overrides)
+    values.pop("superseded_by", None)
+    values.pop("merged_into", None)
+    return OperatorMemory.model_validate(values)
 
 
 def memory_row(**overrides: Any) -> SimpleNamespace:

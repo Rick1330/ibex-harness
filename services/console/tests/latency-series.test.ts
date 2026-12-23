@@ -6,7 +6,7 @@ import type { OperatorTimeseries } from "../shared/operator/contracts"
 const FROM = "2026-10-30T12:00:00Z"
 const TO = "2026-10-30T15:00:00Z"
 
-function latencyWindow(coversFrom: string | null): OperatorTimeseries {
+function latencyWindow(coversFrom: string = FROM): OperatorTimeseries {
   return {
     schema_version: "operator.timeseries.read.v1",
     metric: "latency",
@@ -45,7 +45,7 @@ function latencyWindow(coversFrom: string | null): OperatorTimeseries {
   }
 }
 
-function emptyWindow(coversFrom: string | null): OperatorTimeseries {
+function emptyWindow(coversFrom: string = FROM): OperatorTimeseries {
   const window = latencyWindow(coversFrom)
   return {
     ...window,
@@ -86,7 +86,7 @@ describe("latency empty state", () => {
   })
 
   it("has no empty state when a covered point was reported or the series did not resolve", () => {
-    expect(latencyEmptyState(foldLatencySeries(latencyWindow(null)))).toBeNull()
+    expect(latencyEmptyState(foldLatencySeries(latencyWindow(FROM)))).toBeNull()
     expect(latencyEmptyState(null)).toBeNull()
   })
 })

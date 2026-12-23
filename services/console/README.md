@@ -43,6 +43,8 @@ pnpm --filter @ibex/console dev
 pnpm --filter @ibex/console test
 pnpm --filter @ibex/console lint
 pnpm --filter @ibex/console typecheck
+pnpm --filter @ibex/console generate:contracts
+pnpm --filter @ibex/console check:contracts
 pnpm --filter @ibex/console build
 pnpm --filter @ibex/console test:e2e
 pnpm --filter @ibex/console test:e2e:live
@@ -59,6 +61,57 @@ pnpm --filter @ibex/console dev
 The API origin must be HTTPS whenever an operator session cookie is present. On operator data routes the BFF forwards
 only the configured access cookie; the refresh and CSRF cookies are forwarded only by the three session routes and by
 the server-side rotation a `401` read triggers, and unrelated cookies are never forwarded.
+
+## Generated operator contracts
+
+The live `/v1/operator/**` client, TypeScript types, SDK, and runtime Zod schemas are generated from
+[`services/api/openapi.snapshot.json`](../api/openapi.snapshot.json) into `shared/operator/generated/` and
+re-exported through the `shared/operator/contracts.ts` facade. `services/console/openapi-ts.config.ts` holds the
+generator configuration. `pnpm --filter @ibex/console check:contracts` regenerates into a temporary directory and
+diffs it against the committed output without mutating the repository; CI runs it in `console-quality`, and
+`.github/path-filters.yml` includes the API snapshot in the `console` filter so an API snapshot change runs that gate.
+
+The generator is the pinned dev dependency `@hey-api/openapi-ts@0.99.0` (exact pin). It provides the generated client,
+types, SDK, and runtime Zod validators from the committed snapshot for live `/v1/operator/**` operations with a drift
+gate in one maintained tool, checked for OpenAPI 3.1, Zod 4, TypeScript 5.9, and Node 22 compatibility. Its bundled
+client plugin means no `@hey-api/client-fetch` dependency is installed; the package requires Node >=22.18.0, satisfied
+by the workspace Node 22 and CI setup.
+
+Dependency justification (AGENTS.md §11): no OpenAPI generator exists in the workspace; hand-written Zod schemas
+duplicate the API contract and drift; `zod` alone is a validator, not a generator; and `openapi-typescript` converts
+OpenAPI to TypeScript types only, not runtime Zod schemas. The generator is dev-only and not shipped in the runtime
+bundle, with an exact lockfile pin. It adds a dev dependency that runs locally and in CI, with generation completing in
+roughly a second.
+
+Generated contracts preserve API strictness and parity:
+
+- Closed response DTOs (`additionalProperties: false`) generate `.strict()` and reject unknown keys rather than silently
+  stripping them.
+- Required response fields that have Pydantic defaults are emitted without a schema `default` and remain required, so
+  generated Zod rejects their omission rather than filling defaults; optional fields stay optional where the API allows
+  omission.
+- Open objects, such as request bodies without `additionalProperties: false`, follow OpenAPI default semantics and do not
+  reject unknown keys; record/map schemas remain records with their declared value schema.
+- String `minLength`/`maxLength` constraints are refined by Unicode code points to match Pydantic lengths.
+- Datetimes are timezone-aware offset datetimes, and the error envelope and provisional operator session response models
+  are included.
+- The operator event stream (`GET /v1/operator/events/stream`) is generated as an SSE helper using the client `sse` API
+  rather than default response parsing. Its 200 `text/event-stream` schema documents each SSE `data` field as a JSON
+  object (`additionalProperties: true`); the legacy `application/json` media type stays in the snapshot only for the
+  additive API-breaking gate.
+- The generated SSE core helper (`shared/operator/generated/core/serverSentEvents.gen.ts`) is deterministically
+  post-processed by `scripts/postprocess-generated-contracts.mjs` to delegate to the repository hardened client
+  `shared/operator/sse-client.ts`. Upstream `@hey-api/openapi-ts@0.99.0` hides non-2xx status, error envelope, and
+  response headers, retries non-transient failures such as `401`, and lacks retry jitter. The hardened client preserves
+  status, `ErrorEnvelope`, and `X-IBEX-Drain` on `SseError`, and retries only transient failures with jittered
+  exponential backoff. `check:contracts` runs the same generation and post-processing pipeline before diffing against the
+  committed output.
+
+Console-specific privacy and projection rules stay separate at the BFF boundary, such as stripping `org_id` from D1
+payloads and the session payload allow-list, rather than copying field lists into generated contracts. Preview and
+proposed surfaces with no live operator API route (Policies, Settings, Incidents, Drift, Audit log, Budgets, Analytics,
+Providers, MCP tools, Access) and fixture/UI types remain preview-only and are not generated from OpenAPI. Draining SSE streams use the API's shared
+`SERVICE_DEGRADED` IBEX error envelope (`services/api/app/routers/operator_events.py`).
 
 ## Surface status
 
@@ -148,7 +201,8 @@ holds no organization ID authority.
 
 ## Verification
 
-- `pnpm --filter @ibex/console test` covers contracts, query parsing, return-target safety, and surface status.
+- `pnpm --filter @ibex/console test` covers contracts including required-field omission and strictness, BFF error-envelope fallback, generated-contract drift (`tests/check-generated-contracts.test.ts`), query parsing, return-target safety, and surface status.
+- `pnpm --filter @ibex/console check:contracts` verifies committed generated contracts match `services/api/openapi.snapshot.json`; CI runs it in `console-quality`.
 - `pnpm --filter @ibex/console test:e2e` verifies fail-closed production behavior, legacy redirects, preview labelling, mobile navigation, and WCAG 2.2 AA checks.
 - `pnpm --filter @ibex/console test:e2e:live` runs a loopback HTTPS fixture API and the real Nuxt server path. It verifies D1/D2 rendering, access-cookie-only forwarding, SSE resume, hostile-event non-retention, and axe coverage, plus the clean-browser session journey (`e2e/login-journey.spec.ts`): login, live read, server-side rotation, logout, rejected token, refresh replay with family revocation, and the origin rule. The two-tenant journey (`e2e/tenant-journey.spec.ts`) runs there too, against the same loopback stand-in.
 
