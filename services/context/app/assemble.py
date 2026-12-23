@@ -114,6 +114,9 @@ class AssembleRequest:
     available_tokens: int = 0
     options: AssemblyOptions = AssemblyOptions()
     tool_schemas: Sequence[str] = ()
+    authz_snapshot_id: str = ""
+    authz_snapshot_digest: str = ""
+    policy_epoch: int = 0
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -118,9 +119,11 @@ func (m *recordingPolicyMetrics) last() string {
 }
 
 type policyTerminalCapture struct {
-	claims    policysnapshot.Claims
-	hasClaims bool
-	principal *authv1.PrincipalContext
+	claims      policysnapshot.Claims
+	hasClaims   bool
+	principal   *authv1.PrincipalContext
+	envelope    *authv1.PolicySnapshotEnvelope
+	hasEnvelope bool
 }
 
 // runPolicyChain runs agent verification -> policy snapshot -> terminal using a
@@ -140,6 +143,7 @@ func runPolicyChain(
 	})(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			capture.claims, capture.hasClaims = PolicySnapshotClaimsFromContext(r.Context())
+			capture.envelope, capture.hasEnvelope = PolicySnapshotEnvelopeFromContext(r.Context())
 			if principal, ok := PrincipalContextFromContext(r.Context()); ok {
 				capture.principal = principal
 			}
@@ -175,6 +179,10 @@ func TestUnit_PolicySnapshot_RoundTripEnrichesPrincipal(t *testing.T) {
 	iss := newPolicyIssuer(t, key, "v1", 1, nil)
 	ver := newPolicyVerifier(t, key, "v1", 1)
 	env := issuePolicyEnvelope(t, iss, agentTestOrgID(), agentTestAgentID())
+	original := policysnapshot.Envelope{
+		Algorithm: env.Algorithm, KeyID: env.KeyID,
+		Payload: append([]byte(nil), env.Payload...), Signature: append([]byte(nil), env.Signature...),
+	}
 	fetcher := &mockPolicyFetcher{envelope: &env}
 
 	rec, capture, metrics := runPolicyChain(t, fetcher, ver, policysnapshot.ClassMutation)
@@ -183,7 +191,12 @@ func TestUnit_PolicySnapshot_RoundTripEnrichesPrincipal(t *testing.T) {
 	}
 	assertFetcherCall(t, fetcher)
 	assertCapturedClaims(t, capture)
+	assertCapturedEnvelope(t, capture, original)
 	assertPrincipalEnriched(t, capture)
+	// Captured envelope bytes must be independent of the fetcher's slices.
+	env.Payload[0] ^= 0xFF
+	env.Signature[0] ^= 0xFF
+	assertCapturedEnvelope(t, capture, original)
 	if metrics.last() != policysnapshot.MetricIssued {
 		t.Fatalf("metric = %q want issued", metrics.last())
 	}
@@ -216,6 +229,28 @@ func assertPrincipalEnriched(t *testing.T, capture *policyTerminalCapture) {
 	}
 	if capture.principal.GetAuthzSnapshotDigest() != capture.claims.Digest {
 		t.Fatalf("principal snapshot digest = %q want %q", capture.principal.GetAuthzSnapshotDigest(), capture.claims.Digest)
+	}
+	if capture.principal.GetPermissions() != capture.claims.Permissions {
+		t.Fatalf("principal permissions = %d want %d from verified snapshot", capture.principal.GetPermissions(), capture.claims.Permissions)
+	}
+}
+
+func assertCapturedEnvelope(t *testing.T, capture *policyTerminalCapture, env policysnapshot.Envelope) {
+	t.Helper()
+	if !capture.hasEnvelope || capture.envelope == nil {
+		t.Fatal("policy snapshot envelope missing from context")
+	}
+	if got := capture.envelope.GetAlgorithm(); got != env.Algorithm {
+		t.Fatalf("envelope algorithm = %q want %q", got, env.Algorithm)
+	}
+	if got := capture.envelope.GetKeyId(); got != env.KeyID {
+		t.Fatalf("envelope key_id = %q want %q", got, env.KeyID)
+	}
+	if !bytes.Equal(capture.envelope.GetPayload(), env.Payload) {
+		t.Fatalf("envelope payload mismatch: got %q want %q", capture.envelope.GetPayload(), env.Payload)
+	}
+	if !bytes.Equal(capture.envelope.GetSignature(), env.Signature) {
+		t.Fatalf("envelope signature mismatch: got %q want %q", capture.envelope.GetSignature(), env.Signature)
 	}
 }
 
@@ -437,6 +472,13 @@ func TestUnit_PolicySnapshot_SucceedsWithoutPrincipalContext(t *testing.T) {
 			}
 			if _, ok := PolicySnapshotClaimsFromContext(r.Context()); !ok {
 				t.Error("claims missing from context")
+			}
+			gotEnv, ok := PolicySnapshotEnvelopeFromContext(r.Context())
+			if !ok {
+				t.Error("policy snapshot envelope missing from context")
+			} else if gotEnv.GetKeyId() != env.KeyID || !bytes.Equal(gotEnv.GetPayload(), env.Payload) ||
+				!bytes.Equal(gotEnv.GetSignature(), env.Signature) {
+				t.Errorf("policy snapshot envelope mismatch: got %v want key_id=%q", gotEnv, env.KeyID)
 			}
 			w.WriteHeader(http.StatusOK)
 		}),

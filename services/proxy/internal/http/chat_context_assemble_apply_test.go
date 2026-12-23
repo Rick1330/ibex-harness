@@ -8,9 +8,11 @@ import (
 
 	"github.com/Rick1330/ibex-harness/packages/contextclient"
 	"github.com/Rick1330/ibex-harness/packages/metrics"
+	authv1 "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/auth/v1"
 	"github.com/Rick1330/ibex-harness/packages/provider"
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/validation"
 	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestUnit_ApplyContextOrDirective_DisabledNoAssembleCall(t *testing.T) {
@@ -81,6 +83,59 @@ func TestUnit_ApplyContextOrDirective_MissingPrincipalSkipsAssemble(t *testing.T
 // finding N4: skipping the RPC without a verified principal is security-relevant,
 // so it must be counted with a bounded reason, while the response-header contract
 // stays unchanged (Attempted/Fallback remain false).
+func TestUnit_ApplyContextOrDirective_MissingPolicySnapshotSkipsAssemble(t *testing.T) {
+	t.Parallel()
+	fake := &fakeContextAssembler{result: contextclient.AssembleResult{AssembledContext: "assembled"}}
+	reg := metrics.NewProxy("missing-policy-snapshot-fallback-test")
+	h := contextHandler(true, fake)
+	h.metrics = reg
+	h.policySnapshotRequired = true
+	ctx := directiveCtx(contextTestAuthCtx(t))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	out := assertNoAssembleAttempt(t, noAssembleAttemptCheck{
+		h: h, fake: fake, ctx: ctx, req: req, reason: "verified policy snapshot missing",
+	})
+	if out.Meta.Attempted || out.Meta.Fallback {
+		t.Fatalf("skipped RPC must not change the header contract, meta=%+v", out.Meta)
+	}
+	assertDirectiveOnly(t, out.Messages)
+	assertOnlyAssembleFallbackReason(t, reg, policySnapshotMissingFallbackReason)
+}
+
+func TestUnit_ApplyContextOrDirective_PolicySnapshotForwarded(t *testing.T) {
+	t.Parallel()
+	env := &authv1.PolicySnapshotEnvelope{
+		Algorithm: "RS256", KeyId: "policy-key-v1",
+		Payload: []byte("canonical-claims"), Signature: []byte("rs256-signature"),
+	}
+	fake := &fakeContextAssembler{result: contextclient.AssembleResult{AssembledContext: "assembled blob"}}
+	h := contextHandler(true, fake)
+	h.policySnapshotRequired = true
+	ctx := WithPolicySnapshotEnvelope(directiveCtx(contextTestAuthCtx(t)), env)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	out := h.applyContextOrDirectiveInjection(ctx, req, "gpt-4o", []provider.Message{{Role: "user", Content: "hi"}})
+	if !out.Meta.Attempted {
+		t.Fatalf("Attempted=false, meta=%+v", out.Meta)
+	}
+	assertAssembleCallOnce(t, fake)
+	if !proto.Equal(fake.lastReq.PolicySnapshot, env) {
+		t.Fatalf("forwarded policy_snapshot=%v want %v", fake.lastReq.PolicySnapshot, env)
+	}
+}
+
+func TestUnit_ApplyContextOrDirective_NotRequiredWithoutEnvelopeStillAssembles(t *testing.T) {
+	t.Parallel()
+	fake := &fakeContextAssembler{result: contextclient.AssembleResult{AssembledContext: "assembled blob"}}
+	out := runApplyInjection(t, contextHandler(true, fake), []provider.Message{{Role: "user", Content: "hi"}})
+	if !out.Meta.Attempted {
+		t.Fatalf("Attempted=false, meta=%+v", out.Meta)
+	}
+	assertAssembleCallOnce(t, fake)
+	if fake.lastReq.PolicySnapshot != nil {
+		t.Fatalf("policy_snapshot=%v want nil without envelope", fake.lastReq.PolicySnapshot)
+	}
+}
+
 func TestUnit_ApplyContextOrDirective_MissingPrincipalRecordsFallbackReason(t *testing.T) {
 	t.Parallel()
 	fake := &fakeContextAssembler{result: contextclient.AssembleResult{AssembledContext: "assembled"}}

@@ -36,18 +36,27 @@ from app.assemble import (
 from app.budget import Message
 from app.clients.directive import EmptyDirectiveLookup, RedisDirectiveLookup
 from app.clients.memory import MemoryHttpClient, MemoryHttpConfig
-from app.config import MAX_ASSEMBLY_OPTION_MEMORIES, ContextSettings
+from app.config import (
+    MAX_ASSEMBLY_OPTION_MEMORIES,
+    ContextSettings,
+    load_process_settings,
+    require_explicit_environment,
+    validate_environment,
+)
 from app.grpc_auth import (
     guard_handler,
     require_service_token,
     secret_value,
     validate_service_token,
 )
+from app.policy_snapshot import PolicySnapshotVerifier, build_policy_snapshot_verifier
 from app.principal import (
     PrincipalError,
     PrincipalInvalid,
     PrincipalMismatch,
     PrincipalMissing,
+    PrincipalProofInvalid,
+    PrincipalProofMissing,
     VerifiedPrincipal,
     bind_selectors,
     verify_principal,
@@ -70,6 +79,7 @@ _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "::1"})
 
 PRINCIPAL_REQUIRED_DETAILS = "verified principal context required"
 PRINCIPAL_INVALID_DETAILS = "principal context is invalid or expired"
+PRINCIPAL_PROOF_INVALID_DETAILS = "principal policy proof is required or invalid"
 SELECTOR_MISMATCH_DETAILS = "request tenant does not match verified principal"
 
 # Request-field bounds (AGENTS.md §5.2); transport limits remain defense in depth.
@@ -107,9 +117,17 @@ class ContextAssemblyServicer:
         assembler: ContextAssembler,
         *,
         service_token: SecretStr | str,
+        policy_verifier: PolicySnapshotVerifier | None = None,
+        require_policy_proof: bool = False,
     ) -> None:
+        if require_policy_proof and policy_verifier is None:
+            raise ValueError(
+                "require_policy_proof requires a policy snapshot verifier"
+            )
         self._assembler = assembler
         self._service_token = validate_service_token(service_token)
+        self._policy_verifier = policy_verifier
+        self._require_policy_proof = require_policy_proof
         self._pb2 = _load_pb2()
 
     async def assemble_context(
@@ -123,7 +141,12 @@ class ContextAssemblyServicer:
             self._service_token,
             method=_ASSEMBLE,
         )
-        verified = await _require_principal(request, context)
+        verified = await _require_principal(
+            request,
+            context,
+            policy_verifier=self._policy_verifier,
+            require_policy_proof=self._require_policy_proof,
+        )
         domain = await _parse_assemble_request(request, context, verified)
         result = await self._assemble_or_deadline(domain, context)
         await _abort_if_cancelled(context)
@@ -171,10 +194,19 @@ async def _abort_if_cancelled(
 async def _require_principal(
     request: object,
     context: grpc_aio.ServicerContext,
+    *,
+    policy_verifier: PolicySnapshotVerifier | None = None,
+    require_policy_proof: bool = False,
 ) -> VerifiedPrincipal:
     """Verify the principal and bind the selectors before any downstream call."""
+    if require_policy_proof and policy_verifier is None:
+        await _abort_principal(
+            context,
+            PrincipalProofInvalid("policy snapshot verifier is required"),
+        )
+        raise AssertionError("unreachable")  # pragma: no cover
     try:
-        verified = verify_principal(request)
+        verified = verify_principal(request, policy_verifier=policy_verifier)
         bind_selectors(request, verified)
     except PrincipalError as exc:
         await _abort_principal(context, exc)
@@ -190,12 +222,16 @@ async def _abort_principal(
     logger.warning(
         "context_assembly_principal_rejected reason=%s detail=%s",
         exc.reason,
-        str(exc),
+        details,
     )
     await context.abort(code, details)
 
 
 def _principal_abort(exc: PrincipalError) -> tuple[grpc.StatusCode, str]:
+    if isinstance(exc, PrincipalProofMissing):
+        return grpc.StatusCode.UNAUTHENTICATED, PRINCIPAL_PROOF_INVALID_DETAILS
+    if isinstance(exc, PrincipalProofInvalid):
+        return grpc.StatusCode.UNAUTHENTICATED, PRINCIPAL_PROOF_INVALID_DETAILS
     if isinstance(exc, PrincipalMismatch):
         return grpc.StatusCode.PERMISSION_DENIED, SELECTOR_MISMATCH_DETAILS
     if isinstance(exc, PrincipalMissing):
@@ -356,11 +392,17 @@ def build_server(
     ``set(service, status)`` readiness across the server lifecycle.
     """
     pb2 = _load_pb2()
-    cfg = settings or ContextSettings()
+    cfg = settings if settings is not None else load_process_settings()
     token = _startup_service_token(cfg)
+    policy_verifier = build_policy_snapshot_verifier(cfg)
     addr = listen_addr if listen_addr is not None else cfg.grpc_addr
     _require_loopback_bind(addr)
-    servicer = ContextAssemblyServicer(assembler, service_token=token)
+    servicer = ContextAssemblyServicer(
+        assembler,
+        service_token=token,
+        policy_verifier=policy_verifier,
+        require_policy_proof=(cfg.environment != "development"),
+    )
     server = grpc_aio.server(options=_SERVER_OPTIONS)
     server.add_generic_rpc_handlers((_generic_handler(servicer, pb2, token),))
     if health_servicer is None:
@@ -492,7 +534,13 @@ def build_assembler_from_settings(settings: ContextSettings) -> ContextAssembler
 
 async def serve_forever(settings: ContextSettings | None = None) -> None:
     """Entrypoint: build dependencies, start server, wait for termination."""
-    cfg = settings or ContextSettings()
+    if settings is None:
+        cfg = load_process_settings()
+    else:
+        cfg = settings
+        validate_environment(getattr(cfg, "environment", None))
+    # Fail closed on invalid policy configuration before wiring runtime/listener.
+    build_policy_snapshot_verifier(cfg)
     runtime = build_runtime_from_settings(cfg)
     loop = asyncio.get_running_loop()
     shutdown = asyncio.Event()
@@ -644,6 +692,9 @@ def _request_from_proto(
         span_id=_optional_w3c_span_id(getattr(request, "span_id", "")),
         available_tokens=_available_tokens_from_proto(request),
         options=_options_from_proto(getattr(request, "options", None)),
+        authz_snapshot_id=verified.authz_snapshot_id,
+        authz_snapshot_digest=verified.authz_snapshot_digest,
+        policy_epoch=verified.policy_epoch,
     )
 
 
@@ -790,6 +841,7 @@ def _optional_w3c_hex_id(raw: object, *, label: str, length: int) -> str:
 
 
 def main() -> None:
+    require_explicit_environment()
     logging.basicConfig(level=logging.INFO)
     asyncio.run(serve_forever())
 

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package ibex.context.v1;
 
+import "ibex/auth/v1/auth.proto";
 import "ibex/auth/v1/principal_context.proto";
 
 option go_package = "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/context/v1;contextv1";
@@ -38,11 +39,17 @@ message AssembleContextRequest {
   string request_id = 10;
   string trace_id = 11;
   string span_id = 12;
-  // Mandatory verified identity binding (ADR-0096). `authority` must equal
-  // AuthService, but that is a consistency check only, never authentication:
-  // the binding is unsigned and the caller is authenticated by the gRPC service
+  // Caller-asserted, unsigned correlation and selector identity binding:
+  // `authority` must equal AuthService, but that is a consistency check only,
+  // never authentication. It is not authoritative unless bound by the signed
+  // policy_snapshot (field 14); the caller is authenticated by the gRPC service
   // token. Authorization and tenant isolation remain at the proxy.
   ibex.auth.v1.PrincipalContext principal_context = 13;
+  // AuthService-issued signed policy snapshot binding this request's verified
+  // principal to its org, agent, subject, permissions, snapshot id/digest and
+  // policy epoch. Required by context servers in protected profiles; additive
+  // for development/legacy callers.
+  ibex.auth.v1.PolicySnapshotEnvelope policy_snapshot = 14;
 }
 
 message AssemblyOptions {

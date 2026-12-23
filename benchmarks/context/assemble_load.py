@@ -341,6 +341,7 @@ async def _drive_open_loop(
 
 def _stub_settings(token: str) -> ContextSettings:
     return ContextSettings.model_construct(
+        environment="development",
         timeout_ms=45.0,
         deadline_ms=40.0,
         directive_timeout_ms=5.0,

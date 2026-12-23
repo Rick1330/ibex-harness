@@ -56,8 +56,8 @@ with `validate_published_context_assembly.py --strict`, and uploads it as
 ## Live 100K corpus
 
 1. Seed memories with `benchmarks/memory` HNSW tooling (`MEMORY_BENCH_SIZES=100000`).
-2. Run memory HTTP + context gRPC (`python -m app` in `services/context` with
-   `IBEX_CONTEXT_MEMORY_BASE_URL` / token / redis configured).
+2. Run memory HTTP + context gRPC (`IBEX_ENV=development python -m app` in
+   `services/context` with `IBEX_CONTEXT_MEMORY_BASE_URL` / token / redis configured).
 3. Measure:
 
 ```bash

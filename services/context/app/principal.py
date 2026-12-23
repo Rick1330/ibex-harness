@@ -1,8 +1,15 @@
-"""Verified principal binding for AssembleContext (ADR-0096).
+"""Verified principal binding for AssembleContext (ADR-0096, ADR-0102).
 
 ``PrincipalContext`` is caller-asserted and **unsigned**. The checks here are
 consistency checks, not authentication: the service token (``app.grpc_auth``)
 authenticates the caller, and per-user authorization stays at the proxy.
+
+When a policy-snapshot verifier is configured, the request must also carry the
+AuthService-signed ``policy-snapshot.v1`` envelope. Its verified claims bind
+org, agent, subject, permissions, snapshot id/digest, and policy epoch. The
+caller-declared ``principal_type`` only selects which unsigned identity field
+must match the signed subject (user ``principal_id`` or service ``token_id``);
+those fields themselves are not signed.
 
 What this module guarantees once a request reaches the assembler:
 
@@ -11,6 +18,8 @@ What this module guarantees once a request reaches the assembler:
   non-stale ``expires_at``, and in-range timestamp fractions);
 * the request's ``org_id`` / ``agent_id`` selectors are byte-identical to the
   verified principal, so a caller cannot steer retrieval into another tenant;
+* when configured, the signed policy-snapshot claims bind the principal's
+  org/agent, snapshot id/digest, permissions, and subject;
 * the domain request is built from the principal, never from the selectors.
 """
 
@@ -21,10 +30,22 @@ from dataclasses import dataclass
 from typing import Final
 from uuid import UUID
 
+from app.policy_snapshot import (
+    PolicySnapshotClaims,
+    PolicySnapshotError,
+    PolicySnapshotVerifier,
+)
+
 AUTHORITY_AUTH_SERVICE: Final[str] = "AuthService"
 MAX_PRINCIPAL_SKEW_SECONDS: Final[float] = 30.0
 MAX_PRINCIPAL_ID_CHARS: Final[int] = 256
 MAX_CORRELATION_CHARS: Final[int] = 128
+_MAX_AUTHZ_SNAPSHOT_ID_CHARS: Final[int] = 128
+_MAX_TOKEN_ID_CHARS: Final[int] = 128
+_MAX_SOURCE_CHARS: Final[int] = 128
+_DIGEST_CHARS: Final[int] = 64
+_HEX_LOWER: Final[frozenset[str]] = frozenset("0123456789abcdef")
+_INT64_MAX: Final[int] = (1 << 63) - 1
 # proto ``Timestamp.nanos`` is a non-negative fraction of a second.
 _MAX_TIMESTAMP_NANOS: Final[int] = 999_999_999
 
@@ -53,31 +74,110 @@ class PrincipalMismatch(PrincipalError):
     reason = "mismatch"
 
 
+class PrincipalProofMissing(PrincipalError):
+    """The signed policy snapshot proof was not supplied."""
+
+    reason = "proof_missing"
+
+
+class PrincipalProofInvalid(PrincipalError):
+    """The policy snapshot proof or its principal binding is invalid."""
+
+    reason = "proof_invalid"
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedPrincipal:
-    """Canonical identity the assembler is allowed to act on."""
+    """Canonical identity the assembler is allowed to act on.
+
+    ``org_id``/``agent_id`` are canonical request selectors. When a policy
+    verifier is configured, the snapshot fields below come from verified
+    AuthService-signed claims; ``principal_id``/``principal_type``/``token_id``
+    are caller-declared binding inputs and are never exposed as attested
+    identity fields here.
+    """
 
     org_id: UUID
     agent_id: UUID
     request_id: str = ""
     trace_id: str = ""
+    authz_snapshot_id: str = ""
+    authz_snapshot_digest: str = ""
+    policy_epoch: int = 0
+    permissions: int = 0
 
 
-def verify_principal(request: object, *, now: float | None = None) -> VerifiedPrincipal:
-    """Validate ``request.principal_context`` and return canonical identity."""
+@dataclass(frozen=True, slots=True)
+class _BindingFields:
+    """Additional PrincipalContext fields bound by the signed snapshot."""
+
+    principal_type: str
+    authz_snapshot_id: str
+    authz_snapshot_digest: str
+    permissions: int
+    token_id: str
+
+
+def verify_principal(
+    request: object,
+    *,
+    now: float | None = None,
+    policy_verifier: PolicySnapshotVerifier | None = None,
+) -> VerifiedPrincipal:
+    """Validate ``request.principal_context`` and return canonical identity.
+
+    When ``policy_verifier`` is supplied, ``request.policy_snapshot`` must be
+    present and verify, and the principal's binding fields must equal the
+    signed claims. Without a verifier the legacy structure-only checks remain
+    (development unconfigured compatibility).
+    """
     principal = _principal_message(request)
     _require_authority(principal)
     org_id = _canonical_uuid(_text_field(principal, "org_id"), label="org_id")
     agent_id = _canonical_uuid(_text_field(principal, "agent_id"), label="agent_id")
-    _require_principal_id(_text_field(principal, "principal_id"))
+    principal_id = _text_field(principal, "principal_id")
+    _require_principal_id(principal_id)
     current = time.time() if now is None else now
     _require_issued_at(principal, current)
     _require_not_expired(principal, current)
+    request_id = _correlation(_text_field(principal, "request_id"))
+    trace_id = _correlation(_text_field(principal, "trace_id"))
+    if policy_verifier is None:
+        return VerifiedPrincipal(
+            org_id=org_id,
+            agent_id=agent_id,
+            request_id=request_id,
+            trace_id=trace_id,
+        )
+    snapshot = _policy_snapshot_message(request)
+    fields = _binding_fields(principal)
+    org_text = str(org_id)
+    agent_text = str(agent_id)
+    try:
+        claims = policy_verifier.verify(
+            snapshot,
+            expected_org_id=org_text,
+            expected_agent_id=agent_text,
+            now=current,
+        )
+    except PolicySnapshotError:
+        raise PrincipalProofInvalid("policy snapshot proof is invalid") from None
+    _require_claim_binding(
+        fields,
+        claims,
+        principal_id=principal_id,
+        org_id=org_text,
+        agent_id=agent_text,
+    )
     return VerifiedPrincipal(
         org_id=org_id,
         agent_id=agent_id,
-        request_id=_correlation(_text_field(principal, "request_id")),
-        trace_id=_correlation(_text_field(principal, "trace_id")),
+        request_id=request_id,
+        trace_id=trace_id,
+        authz_snapshot_id=claims.snapshot_id,
+        authz_snapshot_digest=claims.digest,
+        policy_epoch=claims.epoch,
+        permissions=claims.permissions,
     )
 
 
@@ -89,6 +189,121 @@ def bind_selectors(request: object, verified: VerifiedPrincipal) -> None:
         raise PrincipalMismatch("request org_id does not match verified principal")
     if _text_field(request, "agent_id") != expected_agent:
         raise PrincipalMismatch("request agent_id does not match verified principal")
+
+
+def _policy_snapshot_message(request: object) -> object:
+    holder = getattr(request, "policy_snapshot", None)
+    if holder is None or not _has_field(request, "policy_snapshot"):
+        raise PrincipalProofMissing("policy snapshot proof is missing")
+    return holder
+
+
+def _binding_fields(principal: object) -> _BindingFields:
+    principal_type = _binding_text(
+        principal,
+        "principal_type",
+        max_chars=16,
+        required_nonempty=True,
+    )
+    if principal_type not in ("user", "service"):
+        raise PrincipalProofInvalid("principal_type is not supported")
+    authz_snapshot_id = _binding_text(
+        principal,
+        "authz_snapshot_id",
+        max_chars=_MAX_AUTHZ_SNAPSHOT_ID_CHARS,
+        required_nonempty=True,
+    )
+    digest = _binding_text(
+        principal,
+        "authz_snapshot_digest",
+        max_chars=_DIGEST_CHARS,
+        required_nonempty=True,
+    )
+    if len(digest) != _DIGEST_CHARS or any(c not in _HEX_LOWER for c in digest):
+        raise PrincipalProofInvalid("authz_snapshot_digest is invalid")
+    permissions = getattr(principal, "permissions", 0)
+    if (
+        isinstance(permissions, bool)
+        or not isinstance(permissions, int)
+        or permissions < 0
+        or permissions > _INT64_MAX
+    ):
+        raise PrincipalProofInvalid("principal permissions are invalid")
+    token_id = _binding_text(
+        principal,
+        "token_id",
+        max_chars=_MAX_TOKEN_ID_CHARS,
+        required_nonempty=False,
+    )
+    source = getattr(principal, "source", "")
+    if not isinstance(source, str) or len(source) > _MAX_SOURCE_CHARS:
+        raise PrincipalProofInvalid("principal source is invalid")
+    return _BindingFields(
+        principal_type=principal_type,
+        authz_snapshot_id=authz_snapshot_id,
+        authz_snapshot_digest=digest,
+        permissions=permissions,
+        token_id=token_id,
+    )
+
+
+def _binding_text(
+    principal: object,
+    name: str,
+    *,
+    max_chars: int,
+    required_nonempty: bool,
+) -> str:
+    value = getattr(principal, name, "")
+    if not isinstance(value, str):
+        raise PrincipalProofInvalid(f"{name} must be a string")
+    if required_nonempty and not value.strip():
+        raise PrincipalProofInvalid(f"{name} must be non-empty")
+    if len(value) > max_chars:
+        raise PrincipalProofInvalid(f"{name} exceeds {max_chars} characters")
+    return value
+
+
+def _require_claim_binding(
+    fields: _BindingFields,
+    claims: PolicySnapshotClaims,
+    *,
+    principal_id: str,
+    org_id: str,
+    agent_id: str,
+) -> None:
+    if claims.org_id != org_id or claims.agent_id != agent_id:
+        raise PrincipalProofInvalid("policy snapshot identity does not bind")
+    if fields.authz_snapshot_id != claims.snapshot_id:
+        raise PrincipalProofInvalid("authz_snapshot_id does not match proof")
+    if fields.authz_snapshot_digest != claims.digest:
+        raise PrincipalProofInvalid("authz_snapshot_digest does not match proof")
+    if fields.permissions != claims.permissions:
+        raise PrincipalProofInvalid("permissions do not match proof")
+    _require_subject_binding(
+        fields,
+        claims,
+        principal_id=principal_id,
+    )
+
+
+def _require_subject_binding(
+    fields: _BindingFields,
+    claims: PolicySnapshotClaims,
+    *,
+    principal_id: str,
+) -> None:
+    if fields.principal_type == "user":
+        if principal_id != claims.subject_id:
+            raise PrincipalProofInvalid("user principal_id does not match proof")
+        return
+    if fields.principal_type == "service":
+        if not fields.token_id or fields.token_id != claims.subject_id:
+            raise PrincipalProofInvalid("service token_id does not match proof")
+        if principal_id != claims.agent_id:
+            raise PrincipalProofInvalid("service principal_id does not match proof")
+        return
+    raise PrincipalProofInvalid("principal_type is not supported")  # pragma: no cover
 
 
 def _principal_message(request: object) -> object:
