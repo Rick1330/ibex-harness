@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/canonicaljson"
@@ -18,6 +19,9 @@ type VerifierConfig struct {
 	// MinEpoch rejects snapshots below the accepted effective epoch. Zero
 	// accepts any structurally valid epoch.
 	MinEpoch int64
+	// RevokedKeyIDs explicitly rejects signing key ids even when they remain in
+	// Keys during rotation. Entries are trimmed and deduplicated.
+	RevokedKeyIDs []string
 	// Clock is injectable for deterministic tests.
 	Clock func() time.Time
 }
@@ -25,6 +29,7 @@ type VerifierConfig struct {
 // Verifier validates signed snapshots against the authority key set.
 type Verifier struct {
 	keys     KeySet
+	revoked  map[string]struct{}
 	minEpoch int64
 	clock    func() time.Time
 }
@@ -37,11 +42,29 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	if cfg.MinEpoch < 0 {
 		return nil, fmt.Errorf("policysnapshot: min epoch must be >= 0")
 	}
+	revoked, err := normalizeRevokedKeyIDs(cfg.RevokedKeyIDs)
+	if err != nil {
+		return nil, err
+	}
 	clock := cfg.Clock
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
-	return &Verifier{keys: cfg.Keys, minEpoch: cfg.MinEpoch, clock: clock}, nil
+	return &Verifier{
+		keys: cfg.Keys, revoked: revoked, minEpoch: cfg.MinEpoch, clock: clock,
+	}, nil
+}
+
+func normalizeRevokedKeyIDs(raw []string) (map[string]struct{}, error) {
+	revoked := make(map[string]struct{}, len(raw))
+	for _, entry := range raw {
+		keyID := strings.TrimSpace(entry)
+		if keyID == "" {
+			return nil, fmt.Errorf("policysnapshot: revoked key id must not be empty")
+		}
+		revoked[keyID] = struct{}{}
+	}
+	return revoked, nil
 }
 
 // VerifyParams scopes verification to the request being authorized.
@@ -84,6 +107,9 @@ func (v *Verifier) verifyEnvelopeStructure(env Envelope) (*rsa.PublicKey, error)
 	}
 	if len(env.Signature) == 0 {
 		return nil, fmt.Errorf("%w: invalid signature", ErrMalformed)
+	}
+	if _, revoked := v.revoked[env.KeyID]; revoked {
+		return nil, fmt.Errorf("%w: key_id %q", ErrKeyRevoked, env.KeyID)
 	}
 	key, ok := v.keys.Lookup(env.KeyID)
 	if !ok {
