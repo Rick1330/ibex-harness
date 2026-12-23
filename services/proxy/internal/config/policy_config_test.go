@@ -94,3 +94,43 @@ func TestValidate_PolicySnapshotConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestValidate_PolicySnapshotRevokedKeyIDsWithKeysAccepted(t *testing.T) {
+	t.Parallel()
+	cfg := validProxyConfig()
+	cfg.PolicyPublicKeysJSON = proxyPolicyKeysJSON(t)
+	cfg.PolicyRevokedKeyIDs = []string{" v1 ", "v1"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("revoked policy key ids: %v", err)
+	}
+}
+
+func TestValidate_PolicySnapshotRevokedKeyIDsWithoutKeysRejected(t *testing.T) {
+	t.Parallel()
+	cfg := validProxyConfig()
+	cfg.PolicyRevokedKeyIDs = []string{"v1"}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected revoked key ids without policy keys to be rejected")
+	}
+	if !strings.Contains(err.Error(), "IBEX_PROXY_POLICY_REVOKED_KEY_IDS") {
+		t.Fatalf("err = %v, want IBEX_PROXY_POLICY_REVOKED_KEY_IDS", err)
+	}
+	if !strings.Contains(err.Error(), "IBEX_PROXY_POLICY_PUBLIC_KEYS") {
+		t.Fatalf("err = %v, want IBEX_PROXY_POLICY_PUBLIC_KEYS", err)
+	}
+}
+
+func TestValidate_PolicySnapshotRevokedKeyIDsBlankRejected(t *testing.T) {
+	t.Parallel()
+	cfg := validProxyConfig()
+	cfg.PolicyPublicKeysJSON = proxyPolicyKeysJSON(t)
+	cfg.PolicyRevokedKeyIDs = []string{"v1", "  "}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected blank revoked key id to be rejected")
+	}
+	if !strings.Contains(err.Error(), "IBEX_PROXY_POLICY_REVOKED_KEY_IDS") {
+		t.Fatalf("err = %v, want IBEX_PROXY_POLICY_REVOKED_KEY_IDS", err)
+	}
+}

@@ -139,7 +139,7 @@ func setupPolicySnapshot(
 		return nil, nil, fmt.Errorf("policy snapshot keys: %w", err)
 	}
 	verifier, err := policysnapshot.NewVerifier(policysnapshot.VerifierConfig{
-		Keys: keys, MinEpoch: cfg.PolicyMinEpoch,
+		Keys: keys, MinEpoch: cfg.PolicyMinEpoch, RevokedKeyIDs: cfg.PolicyRevokedKeyIDs,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("policy snapshot verifier: %w", err)
@@ -311,7 +311,7 @@ func probeContextCallerAuth(prober contextCallerAuthProber, log *logger.Logger) 
 	defer cancel()
 	err := prober.ProbeCallerAuth(ctx)
 	if err == nil {
-		log.InfoCtx(context.Background(), "context caller authentication probe passed",
+		log.InfoCtx(ctx, "context caller authentication probe passed",
 			"caller_auth", callerAuthServiceToken, "rpc", "SearchMemories")
 		return nil
 	}
@@ -322,13 +322,13 @@ func probeContextCallerAuth(prober contextCallerAuthProber, log *logger.Logger) 
 		)
 	}
 	if errors.Is(err, contextclient.ErrCallerAuthUnproven) {
-		log.WarnCtx(context.Background(),
+		log.WarnCtx(ctx,
 			"context caller authentication unproven; the SearchMemories stub returning UNIMPLEMENTED does not prove the caller guard is installed",
 			"caller_auth", callerAuthServiceToken, "rpc", "SearchMemories", "reason", err.Error())
 		return nil
 	}
 	// Stable class only: the wrapped error carries the gRPC code, never the token.
-	log.WarnCtx(context.Background(), "context caller authentication probe inconclusive; continuing",
+	log.WarnCtx(ctx, "context caller authentication probe inconclusive; continuing",
 		"caller_auth", callerAuthServiceToken, "reason", err.Error())
 	return nil
 }
@@ -518,7 +518,7 @@ func startRevocationSubscriber(
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go sub.Run(ctx)
-	log.InfoCtx(context.Background(), "revocation subscriber started", "channel", revocation.Channel)
+	log.InfoCtx(ctx, "revocation subscriber started", "channel", revocation.Channel)
 	return sub, cancel, nil
 }
 func rateLimitHierarchicalConfig(cfg config.Config) ratelimit.HierarchicalConfig {

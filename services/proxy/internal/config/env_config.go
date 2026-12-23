@@ -25,6 +25,7 @@ type envConfig struct {
 	AuthGRPCCACertFile        string            `env:"IBEX_AUTH_GRPC_CA_FILE" secret:"true"`
 	PolicyPublicKeysJSON      string            `env:"IBEX_PROXY_POLICY_PUBLIC_KEYS"`
 	PolicyPublicKeysFile      string            `env:"IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE"`
+	PolicyRevokedKeyIDs       string            `env:"IBEX_PROXY_POLICY_REVOKED_KEY_IDS"`
 	PolicyMinEpoch            int64             `env:"IBEX_PROXY_POLICY_MIN_EPOCH"`
 	DeprecationsFile          string            `env:"IBEX_PROXY_DEPRECATIONS_FILE"`
 	ContextGRPCTarget         string            `env:"IBEX_CONTEXT_GRPC_TARGET"`
@@ -233,19 +234,25 @@ func durationFromEnvSeconds(secs int) time.Duration {
 }
 
 func parseCSVModels(raw string) []string {
+	return parseCSVList(raw)
+}
+
+// parseCSVList parses a comma-separated list, trimming entries and dropping
+// empty or duplicate values.
+func parseCSVList(raw string) []string {
 	parts := strings.Split(raw, ",")
 	out := make([]string, 0, len(parts))
 	seen := make(map[string]struct{}, len(parts))
 	for _, p := range parts {
-		m := strings.TrimSpace(p)
-		if m == "" {
+		item := strings.TrimSpace(p)
+		if item == "" {
 			continue
 		}
-		if _, ok := seen[m]; ok {
+		if _, ok := seen[item]; ok {
 			continue
 		}
-		seen[m] = struct{}{}
-		out = append(out, m)
+		seen[item] = struct{}{}
+		out = append(out, item)
 	}
 	return out
 }
@@ -260,6 +267,7 @@ func baseProxyConfig(envCfg envConfig, level slog.Level) Config {
 		AuthGRPCAddr:            envCfg.AuthGRPCAddr,
 		AuthGRPCCACertFile:      strings.TrimSpace(envCfg.AuthGRPCCACertFile),
 		PolicyPublicKeysJSON:    strings.TrimSpace(envCfg.PolicyPublicKeysJSON),
+		PolicyRevokedKeyIDs:     parseCSVList(envCfg.PolicyRevokedKeyIDs),
 		DeprecationsFile:        strings.TrimSpace(envCfg.DeprecationsFile),
 		ContextGRPCTarget:       envCfg.ContextGRPCTarget,
 		ContextGRPCServiceToken: envCfg.ContextGRPCServiceToken.String(),
