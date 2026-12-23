@@ -378,11 +378,12 @@ func stripLeadingSQLComments(text string) string {
 
 // stripSQLComment removes one leading /* ... */ or -- line comment. It
 // reports false when the text does not open with a complete comment.
+// PostgreSQL block comments nest, so the body is scanned with a depth count.
 func stripSQLComment(text string) (string, bool) {
 	switch {
 	case strings.HasPrefix(text, "/*"):
-		if end := strings.Index(text[2:], "*/"); end >= 0 {
-			return text[2+end+2:], true
+		if end, ok := blockCommentEnd(text); ok {
+			return text[end:], true
 		}
 	case strings.HasPrefix(text, "--"):
 		if end := strings.IndexByte(text, '\n'); end >= 0 {
@@ -390,6 +391,29 @@ func stripSQLComment(text string) (string, bool) {
 		}
 	}
 	return text, false
+}
+
+// blockCommentEnd returns the offset just past the matching */ of the block
+// comment that starts at offset 0, or false when it is unterminated.
+func blockCommentEnd(text string) (int, bool) {
+	depth := 0
+	index := 0
+	for index < len(text) {
+		switch {
+		case strings.HasPrefix(text[index:], "/*"):
+			depth++
+			index += 2
+		case strings.HasPrefix(text[index:], "*/"):
+			depth--
+			index += 2
+			if depth == 0 {
+				return index, true
+			}
+		default:
+			index++
+		}
+	}
+	return len(text), false
 }
 
 type sqlTokenKind uint8
@@ -508,13 +532,16 @@ func (s *sqlScanner) skipIgnored() bool {
 	return false
 }
 
+// skipBlockComment skips a PostgreSQL block comment. Nesting is tracked
+// because PostgreSQL block comments nest, matching the Python guard.
 func (s *sqlScanner) skipBlockComment() {
-	closeOffset := strings.Index(s.text[s.index+2:], "*/")
-	if closeOffset < 0 {
+	rest := s.text[s.index:]
+	end, ok := blockCommentEnd(rest)
+	if !ok {
 		s.index = len(s.text)
 		return
 	}
-	s.index += 2 + closeOffset + 2
+	s.index += end
 }
 
 func (s *sqlScanner) skipLineComment() {

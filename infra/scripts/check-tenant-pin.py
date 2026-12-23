@@ -151,12 +151,11 @@ they stay visible; the rest are recorded here:
   An inline combined role+GUC literal with a bind placeholder is rejected as
   prose even when passed directly to ``ExecContext``; a resolved package const
   with the same text is trusted only because it is known to be a SQL argument.
-* The SQL tokenizer is bounded: it does not model nested PostgreSQL block
-  comments or dollar-quoted strings, and it does not handle non-standard string
-  escape forms such as ``U&'...'`` or ``standard_conforming_strings=off``. An
-  apostrophe inside a dollar-quoted string can desynchronise quote matching and
-  hide a later statement in the same literal. Ordinary SQL strings/comments are
-  opaque.
+* The SQL tokenizer is bounded: nested PostgreSQL block comments and
+  ``$tag$`` dollar-quoted strings are modelled, but non-standard string escape
+  forms such as ``U&'...'`` string constants or
+  ``standard_conforming_strings=off`` are not. Ordinary SQL strings/comments
+  are opaque.
 * The ``TABLE`` shorthand is recognised at statement start, after ``;``,
   ``(``, ``)``, or set/CTE operators, not every query-introducing context
   (``CREATE ... AS TABLE``, ``INSERT INTO t TABLE ...``, ``EXPLAIN ... TABLE``,
