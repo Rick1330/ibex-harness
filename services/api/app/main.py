@@ -141,6 +141,9 @@ class ApiAppState:
     budget_publisher: BudgetPublisher | None = field(default=None, repr=False)
     enqueue_org_deletion: Callable[[str, str], None] | None = field(default=None, repr=False)
     idempotency_ledger: PostgresIdempotencyLedger | None = field(default=None, repr=False)
+    # Dedicated pool for the ledger: claims are short, while a request holds a
+    # connection from ``engine`` for its whole lifetime.
+    idempotency_ledger_engine: AsyncEngine | None = field(default=None, repr=False)
     drain: DrainState = field(default_factory=DrainState)
     operator_sse_hub: OperatorSSEHub | None = field(default=None, repr=False)
     _redis_fan_in_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -418,6 +421,8 @@ async def _close_runtime(state: ApiAppState, auth: TokenValidator) -> None:
         state.budget_publisher,
     ):
         await _aclose_optional(obj)
+    if state.idempotency_ledger_engine is not None:
+        await state.idempotency_ledger_engine.dispose()
     if state.engine is not None:
         await state.engine.dispose()
         logger.info("api service stopped request_id=%s", request_id_for_log())
@@ -435,9 +440,18 @@ async def _startup_database(
     state.engine = engine
     state.session_factory = create_session_factory(engine)
     if state.idempotency_ledger is None:
-        # The ledger pins its own org-scoped session (ibex_app + org GUC) per
-        # claim, so the package's default scope is the API's tenancy contract.
-        state.idempotency_ledger = PostgresIdempotencyLedger(state.session_factory)
+        # The ledger gets its own pool. A request holds one connection from
+        # ``engine`` for its whole lifetime (the auth role read opens the
+        # request session), so a claim checking out a second connection from
+        # that same pool can deadlock at full occupancy: every request holds one
+        # and waits for another. Claims are short, so a separate pool serves
+        # them without sharing that wait. The ledger still pins its own
+        # org-scoped session (ibex_app + org GUC) per claim.
+        ledger_engine = create_engine(cfg)
+        state.idempotency_ledger_engine = ledger_engine
+        state.idempotency_ledger = PostgresIdempotencyLedger(
+            create_session_factory(ledger_engine)
+        )
     await _refresh_readiness(state, auth=auth, engine=engine)
     if state.ready:
         # A wrong login starts silently and re-enables the RLS bypass the

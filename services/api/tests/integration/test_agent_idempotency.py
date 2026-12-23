@@ -377,6 +377,19 @@ async def test_soft_deleted_foreign_agent_is_still_404_and_never_claimed(
 
 
 @pytest.mark.asyncio
+async def test_the_idempotency_ledger_uses_a_dedicated_pool(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A request holds one pooled connection; claims must not wait on it."""
+    async with _tenants(factory, "pool") as (org,):
+        with _client(org.org_id, str(org.user_id)) as client:
+            state = client.app.state.api
+            assert state.idempotency_ledger is not None
+            assert state.idempotency_ledger_engine is not None
+            assert state.idempotency_ledger_engine is not state.engine
+
+
+@pytest.mark.asyncio
 async def test_agent_target_exists_is_org_scoped_and_includes_soft_deleted(
     factory: async_sessionmaker[AsyncSession],
 ) -> None:
