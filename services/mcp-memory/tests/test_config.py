@@ -443,3 +443,28 @@ def test_env_normalization_still_applies_the_bind_guard_and_profiles() -> None:
         auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
     )
     assert settings.env == "staging"
+
+
+def test_body_cap_and_docs_url_defaults() -> None:
+    settings = Settings()
+    assert settings.max_request_body_bytes == 131_072
+    assert settings.docs_base_url == "https://docs.ibexharness.com"
+
+
+def test_body_cap_and_docs_url_read_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IBEX_MCP_MAX_REQUEST_BODY_BYTES", "4096")
+    monkeypatch.setenv("IBEX_MCP_DOCS_BASE_URL", "https://docs.example.test")
+    get_settings.cache_clear()
+    settings = get_settings()
+    assert settings.max_request_body_bytes == 4096
+    assert settings.docs_base_url == "https://docs.example.test"
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "not-an-int"])
+def test_body_cap_must_be_a_positive_integer(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("IBEX_MCP_MAX_REQUEST_BODY_BYTES", raw)
+    get_settings.cache_clear()
+    with pytest.raises(ValueError):
+        Settings()

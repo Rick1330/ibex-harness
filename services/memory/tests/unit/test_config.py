@@ -50,6 +50,35 @@ def test_empty_database_url_becomes_none() -> None:
     assert settings.database_url is None
 
 
+def test_body_limit_and_docs_url_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("IBEX_MEMORY_MAX_REQUEST_BODY_BYTES", raising=False)
+    monkeypatch.delenv("IBEX_MEMORY_DOCS_BASE_URL", raising=False)
+    settings = Settings()
+    assert settings.max_request_body_bytes == 262_144
+    assert settings.docs_base_url == "https://docs.ibexharness.com"
+
+
+def test_body_limit_and_docs_url_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IBEX_MEMORY_MAX_REQUEST_BODY_BYTES", "1024")
+    monkeypatch.setenv("IBEX_MEMORY_DOCS_BASE_URL", "https://docs.example.test/base/")
+    settings = Settings()
+    assert settings.max_request_body_bytes == 1024
+    assert settings.docs_base_url == "https://docs.example.test/base/"
+
+
+def test_max_request_body_bytes_accepts_minimum_of_one() -> None:
+    assert Settings(max_request_body_bytes=1).max_request_body_bytes == 1
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "not-an-int"])
+def test_max_request_body_bytes_rejects_invalid_values(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("IBEX_MEMORY_MAX_REQUEST_BODY_BYTES", value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_rank_weights_must_sum_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IBEX_RANK_WEIGHT_RELEVANCE", "0.50")
     monkeypatch.setenv("IBEX_RANK_WEIGHT_RECENCY", "0.50")

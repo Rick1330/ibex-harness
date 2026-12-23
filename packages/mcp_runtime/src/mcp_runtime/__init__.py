@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mcp_runtime.body_limit import BodyLimitConfig, BodyLimitMiddleware
 from mcp_runtime.http_metrics import (
     HttpMetricSet,
     HTTPMetricsMiddleware,
@@ -34,6 +35,8 @@ __all__ = [
     "KEY_TTL_SECONDS",
     "BearerAuthConfig",
     "BearerAuthMiddleware",
+    "BodyLimitConfig",
+    "BodyLimitMiddleware",
     "CalendarMinuteRateLimiter",
     "HTTPMetricsMiddleware",
     "HttpMetricSet",

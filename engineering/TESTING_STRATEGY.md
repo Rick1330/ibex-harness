@@ -376,6 +376,22 @@ session/directive (see `.github/workflows/integration-race.yml`).
 
 CI: required `security-integration` job (M1.5.1 SEC matrix in `proxy_security_sec*_test.go`); informational `proxy-auth-smoke` for broader proxy integration coverage.
 
+**Shared whole-body caps (Management API, memory, MCP memory, MCP operator — D-S8 / P2-09):**
+
+Unit coverage must assert a body just under the configured cap is accepted and one just over returns
+`413 PAYLOAD_TOO_LARGE` (`"Request body too large"`) with the standard envelope and exactly one `X-Request-ID` matching
+`error.request_id`; a declared `Content-Length` over the cap is rejected without reading the body; a chunked body with
+no `Content-Length` is counted and rejected at the same cap; accepted bodies are replayed unchanged; bodyless safe
+methods and SSE responses are unaffected; invalid/negative/conflicting `Content-Length` returns
+`400 VALIDATION_ERROR` (`"Invalid Content-Length header"`); no body/content is logged. MCP memory and enabled-operator tests
+must prove unauthenticated oversized requests on protected `/mcp` paths return `401` (BearerAuth outer) while
+authenticated oversized `/mcp` requests return `413`; probe routes are not bearer-protected and receive the body cap
+(always for MCP memory; for the operator only when enabled), while a disabled operator serves probes/metrics with no
+body cap. Config tests cover the defaults and overrides: API 128 KiB (`IBEX_API_MAX_REQUEST_BODY_BYTES`) with
+2 MiB for rate-card versions (`IBEX_API_MAX_RATE_CARD_VERSION_REQUEST_BODY_BYTES`), memory 256 KiB
+(`IBEX_MEMORY_MAX_REQUEST_BODY_BYTES`), MCP memory 128 KiB (`IBEX_MCP_MAX_REQUEST_BODY_BYTES`), MCP operator 16 KiB
+(`IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES`), and each docs-base variable for `docs_url`.
+
 ---
 
 ### 6.3 Memory Service (Python) — Data Integrity + Isolation

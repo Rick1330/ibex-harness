@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apierror_py import BodyLimitMiddleware
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import text
@@ -58,6 +59,7 @@ from app.rate_limit_publish import (
     RedisRateLimitConfigPublisher,
     RedisRateLimitCounter,
 )
+from app.request_body_limits import build_body_limit_config
 from app.revocation_publish import (
     NoopOrgSuspendPublisher,
     OrgSuspendPublisher,
@@ -236,6 +238,7 @@ def _mount_middleware(
     # today's empty record the stack is byte-for-byte what it was before this middleware.
     if deprecations.routes:
         application.add_middleware(DeprecationHeadersMiddleware, routes=deprecations.routes)
+    application.add_middleware(BodyLimitMiddleware, config=build_body_limit_config(cfg))
     application.add_middleware(
         LoginRateLimitMiddleware,
         state=application.state.api,

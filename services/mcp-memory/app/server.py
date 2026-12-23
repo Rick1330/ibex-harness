@@ -53,6 +53,7 @@ class McpServerWiring:
     memory_client: MemoryHttpClient | None
     agent_verifier: AgentVerifier | None = None
     rate_limiter: McpRateLimiter | None = None
+    max_request_body_size: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +84,9 @@ def build_mcp_server(
         agent_verifier=wiring.agent_verifier,
         rate_limiter=limiter,
     )
+    body_limit_kwargs: dict[str, Any] = {}
+    if wiring.max_request_body_size is not None:
+        body_limit_kwargs["max_request_body_size"] = wiring.max_request_body_size
     mcp = FastMCP(
         "ibex-mcp-memory",
         instructions=(
@@ -100,6 +104,7 @@ def build_mcp_server(
             allowed_hosts=allowed_hosts,
             allowed_origins=allowed_origins,
         ),
+        **body_limit_kwargs,
     )
     _register_search_tool(mcp, bound)
     _register_write_tool(mcp, bound)

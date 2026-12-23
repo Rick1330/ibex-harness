@@ -64,6 +64,15 @@ class Settings(BaseSettings):
     allow_stdio: bool = Field(default=False)
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=8090, ge=1, le=65535)
+    max_request_body_bytes: int = Field(
+        default=131_072,
+        ge=1,
+        description="Maximum whole HTTP request body size in bytes (IBEX_MCP_MAX_REQUEST_BODY_BYTES)",
+    )
+    docs_base_url: str = Field(
+        default="https://docs.ibexharness.com",
+        description="Base URL used for error docs_url links (IBEX_MCP_DOCS_BASE_URL)",
+    )
     resource_url: str = Field(default="http://127.0.0.1:8090/mcp")
     auth_server_url: str = Field(default="http://127.0.0.1:8080")
     auth_grpc_addr: str = Field(

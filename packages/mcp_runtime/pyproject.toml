@@ -10,6 +10,7 @@ description = "Shared ASGI runtime primitives for IBEX MCP services (metrics, be
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  "apierror-py",
   "prometheus-client>=0.20.0",
   "redis>=5.0.0",
   "starlette>=0.40.0",
@@ -34,3 +35,6 @@ asyncio_mode = "auto"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.uv.sources]
+apierror-py = { path = "../apierror_py" }
