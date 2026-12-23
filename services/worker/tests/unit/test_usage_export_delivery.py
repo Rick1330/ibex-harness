@@ -216,6 +216,30 @@ async def test_deliver_rejects_invalid_dsn_before_claiming(
 
 
 @pytest.mark.asyncio
+async def test_deliver_auth_error_prunes_without_marking_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim_session = _Session(_Result(rows=[_row()]))
+    delivery_session = _Session(_Result(scalar=True), _Result())
+    prune_session = _Session(_Result(scalar=2))
+    _install_sessions(monkeypatch, [claim_session, delivery_session, prune_session])
+    monkeypatch.setattr(
+        mod,
+        "insert_usage_fact_event",
+        _insert_raises(mod.UsageExportAuthError("clickhouse_status_401")),
+    )
+    with pytest.raises(mod.UsageExportAuthError, match="clickhouse_status_401"):
+        await mod.deliver_pending_usage_events(
+            object(),  # type: ignore[arg-type]
+            clickhouse_dsn="clickhouse://localhost:8123/ibex",
+            client=object(),  # type: ignore[arg-type]
+        )
+    assert len(claim_session.calls) == 1
+    assert len(delivery_session.calls) == 1  # begin_delivery only; no mark/ack
+    assert len(prune_session.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_deliver_claims_one_row_at_a_time_up_to_batch_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

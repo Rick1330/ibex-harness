@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import logging
+import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,6 +44,7 @@ MAX_TURNS_PER_BATCH = 50
 MAX_BATCH_CONTENT_BYTES = 500_000
 _SETTLEMENT_MAX_ATTEMPTS = 3
 _SETTLEMENT_RETRY_BASE_SECONDS = 0.2
+_SETTLEMENT_RETRY_JITTER_FRACTION = 0.25
 
 
 class TurnPayload(BaseModel):
@@ -206,8 +208,12 @@ def _admit_budget(
         raise
 
 
-def _settlement_retry_delay(attempt: int) -> float:
-    return min(1.0, _SETTLEMENT_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
+def _settlement_retry_delay(
+    attempt: int, rng: Callable[[], float] = random.random
+) -> float:
+    base = min(1.0, _SETTLEMENT_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
+    jitter = _SETTLEMENT_RETRY_JITTER_FRACTION * (2.0 * rng() - 1.0)
+    return max(0.05, min(1.0, base * (1.0 + jitter)))
 
 
 def _finalize_with_retry(

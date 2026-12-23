@@ -17,6 +17,7 @@ from app.budget_ledger import (
     fingerprint_extraction_call,
 )
 from app.extraction.batch import (
+    _settlement_retry_delay,
     format_batch_user_content,
     run_batch_extraction,
 )
@@ -249,6 +250,16 @@ def test_settle_failure_does_not_lose_extraction() -> None:
     assert result.skipped is None
     assert result.memories_written == 1
     assert ledger.finalize_calls == []
+
+
+def test_settlement_retry_delay_has_bounded_injected_jitter() -> None:
+    assert _settlement_retry_delay(1, lambda: 0.5) == pytest.approx(0.2)
+    assert _settlement_retry_delay(1, lambda: 0.0) == pytest.approx(0.15)
+    assert _settlement_retry_delay(1, lambda: 1.0) == pytest.approx(0.25)
+    assert _settlement_retry_delay(99, lambda: 0.0) == pytest.approx(0.75)
+    assert _settlement_retry_delay(99, lambda: 1.0) == pytest.approx(1.0)
+    draws = [_settlement_retry_delay(2, rng) for rng in (lambda: 0.1, lambda: 0.9)]
+    assert draws[0] != draws[1]
 
 
 def test_transient_settle_failure_retries_existing_claim_without_readmission(

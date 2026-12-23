@@ -19,6 +19,7 @@ from app.usage_export import (
     DELIVERY_TASK_SOFT_TIME_LIMIT_SECONDS,
     MAX_DELIVERY_ATTEMPTS,
     POISON_RETENTION_DAYS,
+    UsageExportAuthError,
     UsageExportPermanentError,
     UsageExportTransientError,
     _retry_delay,
@@ -100,11 +101,23 @@ def test_insert_usage_fact_event_accepts_2xx_statuses(status: int) -> None:
     assert len(client.calls) == 1
 
 
-@pytest.mark.parametrize("status", [301, 308, 401, 403, 404, 408, 429, 500, 503])
+@pytest.mark.parametrize("status", [301, 308, 404, 408, 429, 500, 503])
 def test_insert_usage_fact_event_transient_http_statuses(status: int) -> None:
     client = _Client(status_code=status)
     event = _event()
     with pytest.raises(UsageExportTransientError, match=f"clickhouse_status_{status}"):
+        insert_usage_fact_event(
+            dsn="clickhouse://localhost:8123/ibex",
+            event=event,
+            client=client,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_insert_usage_fact_event_auth_rejected_statuses(status: int) -> None:
+    client = _Client(status_code=status)
+    event = _event()
+    with pytest.raises(UsageExportAuthError, match=f"clickhouse_status_{status}"):
         insert_usage_fact_event(
             dsn="clickhouse://localhost:8123/ibex",
             event=event,
@@ -309,6 +322,48 @@ def test_task_prunes_poison_when_clickhouse_dsn_is_unusable(
     assert any(
         record.message == "usage_export_poison_pruned"
         and getattr(record, "pruned_poison", None) == pruned
+        for record in caplog.records
+    )
+
+
+def test_task_reports_auth_rejection_without_poisoning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class _Engine:
+        async def dispose(self) -> None:
+            return None
+
+    async def _deliver(**_kwargs: object) -> dict[str, int]:
+        raise UsageExportAuthError("clickhouse_status_401")
+
+    monkeypatch.setattr(
+        task_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            database_url="postgres://localhost/ibex",
+            clickhouse_dsn="clickhouse://localhost:8123/ibex",
+        ),
+    )
+    monkeypatch.setattr(task_module, "create_engine", lambda _settings: _Engine())
+    monkeypatch.setattr(
+        task_module, "create_session_factory", lambda _engine: object()
+    )
+    monkeypatch.setattr(task_module, "deliver_pending_usage_events", _deliver)
+
+    with caplog.at_level(logging.WARNING, logger=task_module.logger.name):
+        result = task_module.deliver_usage_export.run()
+    assert result == {
+        "status": "degraded",
+        "reason": "clickhouse_status_401",
+        "delivered": 0,
+        "failed": 0,
+        "poisoned": 0,
+        "skipped": 0,
+        "pruned_poison": 0,
+    }
+    assert any(
+        record.message == "usage_export_delivery_auth_rejected"
+        and getattr(record, "reason", None) == "clickhouse_status_401"
         for record in caplog.records
     )
 

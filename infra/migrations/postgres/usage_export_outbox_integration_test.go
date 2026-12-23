@@ -149,6 +149,9 @@ func TestUsageExportOutbox_EmptyDownRemovesObjects(t *testing.T) {
 		  AND table_name = 'budget_reservations'
 		  AND column_name IN ('provider', 'model', 'rate_card_version')`,
 		"claim-time column count")
+	assertQueryZero(t, db,
+		`SELECT count(*) FROM pg_roles WHERE rolname = 'ibex_usage_export'`,
+		"usage-export role count")
 }
 
 func TestUsageExportOutbox_MigrationDownRefusesWhileRowsExist(t *testing.T) {

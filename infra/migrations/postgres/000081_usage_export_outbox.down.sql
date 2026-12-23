@@ -33,15 +33,16 @@ ALTER TABLE ibex_core.budget_reservations
     DROP COLUMN provider;
 
 REVOKE USAGE ON SCHEMA ibex_core FROM ibex_usage_export;
-REVOKE ibex_usage_export FROM ibex_worker;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ibex_usage_export') THEN
         BEGIN
+            -- DROP ROLE removes memberships atomically on success. When
+            -- another database in the cluster still depends on the role the
+            -- drop fails; leave the membership intact so that database keeps
+            -- working instead of revoking it cluster-wide first.
             DROP ROLE ibex_usage_export;
         EXCEPTION WHEN dependent_objects_still_exist THEN
-            -- Another database in the cluster still grants the role; the
-            -- grants and memberships in this database are already revoked.
             NULL;
         END;
     END IF;

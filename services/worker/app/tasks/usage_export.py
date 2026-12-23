@@ -13,6 +13,7 @@ from app.task_names import TASK_DELIVER_USAGE_EXPORT
 from app.tasks.base import IbexTask
 from app.usage_export import (
     DELIVERY_TASK_SOFT_TIME_LIMIT_SECONDS,
+    UsageExportAuthError,
     UsageExportTransientError,
     deliver_pending_usage_events,
     prune_poison_usage_events,
@@ -107,7 +108,13 @@ def deliver_usage_export(self: IbexTask, **kwargs: Any) -> dict[str, Any]:
         }
     engine = create_engine(settings)
     factory = create_session_factory(engine)
-    counts = asyncio.run(_deliver_and_dispose(engine, factory, clickhouse_dsn))
+    try:
+        counts = asyncio.run(_deliver_and_dispose(engine, factory, clickhouse_dsn))
+    except UsageExportAuthError as exc:
+        logger.warning(
+            "usage_export_delivery_auth_rejected", extra={"reason": str(exc)}
+        )
+        return {"status": "degraded", "reason": str(exc), **_counts_view({})}
     _log_counts(counts)
     status = "degraded" if counts.get("failed") or counts.get("poisoned") else "ok"
     return {"status": status, **counts}

@@ -86,6 +86,11 @@ class UsageExportPermanentError(RuntimeError):  # noqa: D203, RUF100
     """A delivery failure that must become terminal poison."""
 
 
+# Prospector D203 conflicts with D211; repo class docstrings have no leading blank line.
+class UsageExportAuthError(RuntimeError):  # noqa: D203, RUF100
+    """ClickHouse rejected the delivery credentials; abort without poisoning rows."""
+
+
 @dataclass(frozen=True, slots=True)
 class _OutboxClaim:
     event_id: UUID
@@ -130,7 +135,8 @@ class _AttemptOutcome:
     failure: _FailureMark | None = None
 
 
-_RETRYABLE_STATUSES = frozenset({401, 403, 404, 408, 429})
+_AUTH_STATUSES = frozenset({401, 403})
+_RETRYABLE_STATUSES = frozenset({404, 408, 429})
 
 
 def _require_dsn(dsn: str) -> None:
@@ -183,6 +189,8 @@ def _raise_for_insert_status(response: httpx.Response) -> None:
     status_code = response.status_code
     if 200 <= status_code < 300:
         return
+    if status_code in _AUTH_STATUSES:
+        raise UsageExportAuthError(f"clickhouse_status_{status_code}")
     if _is_retryable_status(status_code):
         raise UsageExportTransientError(f"clickhouse_status_{status_code}")
     raise UsageExportPermanentError(f"clickhouse_status_{status_code}")
@@ -391,7 +399,11 @@ async def deliver_pending_usage_events(
         rows = await _claim_rows(session_factory, limit=1)
         if not rows:
             break
-        outcome = await _deliver_one(ctx, rows[0])
+        try:
+            outcome = await _deliver_one(ctx, rows[0])
+        except UsageExportAuthError:
+            counts["pruned_poison"] = await prune_poison_usage_events(session_factory)
+            raise
         counts[outcome] += 1
         _record_outcome(outcome, 1)
     counts["pruned_poison"] = await prune_poison_usage_events(session_factory)

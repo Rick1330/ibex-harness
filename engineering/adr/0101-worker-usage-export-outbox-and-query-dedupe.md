@@ -71,7 +71,7 @@ usage-facts `partial`. The mapping is explicit in the outbox and tested; no othe
 
 **4. Finalize failure handling and legacy reservations.** In the worker extraction path, a retryable
 `BudgetLedgerUnavailableError` from finalize/outbox is retried in place against the existing claim and completed
-provider result with bounded exponential delays; admission and the provider call are not repeated for that
+provider result with bounded exponential delays plus jitter; admission and the provider call are not repeated for that
 recovery path. Only after the bounded in-place retries are exhausted does it propagate as
 `ExtractionTransportError`, leaving the claim under the existing lease fence for the reaper/retry. Permanent
 claim-closed failures are logged with sanitized fields and leave the claim for the reaper. An invalid usage fact
@@ -114,13 +114,15 @@ deletes the outbox row in the locked delivery transaction, so no delivered-row b
   `(event_id, org_id, attempts)` and `in_flight`; `usage_export_outbox_mark_failure` transitions to `failed` with
   bounded exponential jitter or terminal `poison`, guarded the same way; a stale claim ack fails harmlessly
   (ClickHouse identity dedupe prevents double-count);
-- only HTTP `2xx` is accepted as delivery success. HTTP redirects (`3xx`), auth/rollout/timeout statuses
-  (`401/403/404/408`), `429`, and `5xx` are transient and retry with bounded exponential jitter up to the
-  eight-attempt budget before becoming `poison`; deterministic payload/schema rejection (for example `400`/`422`)
-  becomes `poison` immediately. Malformed ClickHouse DSNs are validated before any row is claimed, so a
-  configuration error leaves committed rows pending and still runs poison pruning instead of poisoning the worklist;
-  per-row client URL and transport failures are sanitized transient failures so one row cannot spin `in_flight`
-  indefinitely. Poison rows are terminal, excluded from claims, surfaced through
+- only HTTP `2xx` is accepted as delivery success. HTTP redirects (`3xx`), rollout/timeout statuses
+  (`404/408`), `429`, and `5xx` are transient and retry with bounded exponential jitter up to the
+  eight-attempt budget before becoming `poison`; rejected ClickHouse credentials (`401`/`403`) are a global
+  configuration error that aborts the delivery run as a sanitized auth failure without marking the row `failed` or
+  `poison` (the claimed row remains reclaimable after its lease so no usage data is deleted); deterministic
+  payload/schema rejection (for example `400`/`422`) becomes `poison` immediately. Malformed ClickHouse DSNs are
+  validated before any row is claimed, so a configuration error leaves committed rows pending and still runs poison
+  pruning instead of poisoning the worklist; per-row client URL and transport failures are sanitized transient
+  failures so one row cannot spin `in_flight` indefinitely. Poison rows are terminal, excluded from claims, surfaced through
   sanitized failure/poison logs, an outcome counter, and a degraded task status, and pruned after a bounded 30-day
   inspection window by a maintenance prune function (the SQL function clamps any cutoff to at least 30 days in the
   past, before the 13-month retention class); the PostgreSQL prune runs independently of ClickHouse configuration,
@@ -242,7 +244,9 @@ Apply PostgreSQL migration `000081` then ClickHouse migration `000007`; deploy t
 query templates. The new outbox is additive; existing proxy writes and existing `usage_facts` rows are untouched.
 Production rollback is the operational disable path (stop the delivery task, leave committed outbox rows for
 replay, and do not drop the outbox while undelivered or poison rows exist). The PostgreSQL down migration refuses
-while any `usage_export_outbox` row exists, using the repository's `row_security = off`/lock guard pattern. The
+while any `usage_export_outbox` row exists, using the repository's `row_security = off`/lock guard pattern. It
+leaves cluster-global role membership intact when `DROP ROLE` fails because another database still depends on
+`ibex_usage_export`, so rolling back one database does not break another. The
 ClickHouse migration follows the existing forward-only convention and its down file drops the view/table only in
 an empty development/test database; production data rollback is not a supported migration operation.
 
