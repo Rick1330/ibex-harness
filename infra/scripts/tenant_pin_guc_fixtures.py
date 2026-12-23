@@ -67,6 +67,18 @@ GUC_FIXTURES: dict[str, str] = {
         return err
     }
 
+    func WriteAfterDollarBlockShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT $q$ /* $q$; SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteAfterNestedCommentShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `/* outer /* inner */ -- */ SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
     func WriteMaterializedCteShape(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `WITH x AS MATERIALIZED (SELECT set_config('app.current_org_id', 'acme', true)) SELECT 1`)
@@ -277,6 +289,17 @@ org_id`)
 """),
 
     "GUC_WRITE_PINNED_SHAPES_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, r"""
+    func PinnedAfterNestedCommentShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `/* outer /* inner */ */ SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
     func PinnedUpperShape(ctx context.Context, tx *sql.Tx) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err
