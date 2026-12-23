@@ -548,6 +548,8 @@ async def test_grpc_policy_snapshot_fetcher_maps_rpc_errors(
     with pytest.raises(expected) as exc:
         await fetcher.issue("tok-secret", "")
     assert "tok-secret" not in str(exc.value)
+    assert exc.value.__cause__ is None
+    assert "grpc failure detail" not in str(exc.value)
 
 
 async def test_grpc_policy_snapshot_fetcher_rejects_incomplete_responses(

@@ -423,6 +423,7 @@ async def test_policy_denial_logs_do_not_include_the_bearer_token() -> None:
     assert denied.decision is PolicyDecision.DENY
     messages = "\n".join(record.getMessage() for record in handler.records)
     assert "mcp_operator_policy_snapshot_denied" in messages
+    assert str(ORG) in messages
     assert TOKEN_A not in messages
 
 

@@ -41,6 +41,7 @@ from mcp_gateway import (
     descriptor_hash,
     scope_granted,
 )
+from opentelemetry.trace import Status, StatusCode
 
 from app.access_token import require_access_token
 from app.config import Settings
@@ -123,7 +124,7 @@ class PolicySnapshotPolicyEvaluator:
         if spec.role != "read_only":
             return _deny("non-read-only tool cannot be authorized")
         current_hash = descriptor_hash(spec)
-        self._note_descriptor(spec.name, current_hash)
+        self._note_descriptor(spec.name, current_hash, principal.org_id)
         token = self._bearer_token()
         agent_id = str(principal.agent_id) if principal.agent_id is not None else ""
         subject_id = _caller_subject(principal)
@@ -190,12 +191,19 @@ class PolicySnapshotPolicyEvaluator:
         started = time.perf_counter()
         with get_tracer().start_as_current_span(
             "auth.policy_snapshot.issue",
-            attributes={"mcp.tool": evaluation.key.tool_name},
-        ):
+            attributes={
+                "mcp.tool": evaluation.key.tool_name,
+                "mcp.org_id": str(evaluation.principal.org_id),
+            },
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
             try:
                 return await self._fetcher.issue(evaluation.token, evaluation.agent_id)
-            except Exception:
+            except Exception as exc:
                 POLICY_SNAPSHOT_ERRORS.inc()
+                span.set_attribute("policy.snapshot.error", type(exc).__name__)
+                span.set_status(Status(StatusCode.ERROR))
                 raise
             finally:
                 POLICY_SNAPSHOT_DURATION.observe(time.perf_counter() - started)
@@ -208,7 +216,11 @@ class PolicySnapshotPolicyEvaluator:
         try:
             claims = self._verify(envelope, evaluation)
         except PolicySnapshotVerificationError as exc:
-            logger.info("mcp_operator_policy_snapshot_cache_invalid reason=%s", exc.code)
+            logger.info(
+                "mcp_operator_policy_snapshot_cache_invalid reason=%s org_id=%s",
+                exc.code,
+                evaluation.principal.org_id,
+            )
             self._cache.pop(evaluation.key, None)
             return None
         self._cache.move_to_end(evaluation.key)
@@ -226,8 +238,9 @@ class PolicySnapshotPolicyEvaluator:
             claims = self._verify(envelope, evaluation)
         except PolicySnapshotVerificationError as exc:
             logger.warning(
-                "mcp_operator_policy_snapshot_denied tool=%s reason=%s",
+                "mcp_operator_policy_snapshot_denied tool=%s org_id=%s reason=%s",
                 evaluation.key.tool_name,
+                evaluation.key.org_id,
                 exc.code,
             )
             return _ResolvedClaims(deny_reason=exc.reason)
@@ -252,13 +265,17 @@ class PolicySnapshotPolicyEvaluator:
         while len(self._cache) > self._max_cache_entries:
             self._cache.popitem(last=False)
 
-    def _note_descriptor(self, tool_name: str, current_hash: str) -> None:
+    def _note_descriptor(self, tool_name: str, current_hash: str, org_id: UUID) -> None:
         previous = self._observed_descriptors.get(tool_name)
         if previous == current_hash:
             return
         if previous is not None:
             self._purge_tool(tool_name)
-            logger.info("mcp_operator_descriptor_change_reverification tool=%s", tool_name)
+            logger.info(
+                "mcp_operator_descriptor_change_reverification tool=%s org_id=%s",
+                tool_name,
+                org_id,
+            )
         self._observed_descriptors[tool_name] = current_hash
 
     def _purge_tool(self, tool_name: str) -> None:

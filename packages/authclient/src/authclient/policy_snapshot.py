@@ -234,12 +234,12 @@ class GRPCPolicySnapshotFetcher(PolicySnapshotFetcher):
         try:
             return await stub(agent_id, timeout=self._timeout, metadata=metadata)
         except grpc.aio.AioRpcError as exc:
-            raise _map_rpc_error(exc) from exc
+            raise _map_rpc_error(exc) from None
         except OSError as exc:
             logger.warning(
                 "policy snapshot grpc unavailable error_class=%s", type(exc).__name__
             )
-            raise PolicySnapshotUnavailableError() from exc
+            raise PolicySnapshotUnavailableError() from None
 
     async def aclose(self) -> None:
         channel = self._channel
