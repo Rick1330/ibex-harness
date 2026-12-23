@@ -139,9 +139,22 @@ class IdempotencyGate:
         # Resolve the addressed agent under the caller's org *before* claiming:
         # the ledger FK sees only the agent id, so this is the check that keeps
         # a caller org from ever being paired with a foreign agent.
-        await self._resolve_target()
+        soft_deleted_error = await self._resolve_target()
+        ledger = self._require_ledger()
+        outcome = await self._claim(ledger, key, self._request_hash(payload))
+        if soft_deleted_error is not None:
+            await _reject_fresh_claim_on_soft_deleted(ledger, outcome, soft_deleted_error)
+        replay = _replay_response(outcome)
+        if replay is not None:
+            return replay
+        _raise_claim_rejection(outcome)
+        if outcome.kind != KIND_OWNED or outcome.claim is None:
+            raise _ledger_unavailable()
+        return await _run_owned(ledger, outcome.claim, mutate, _route_status(self.request))
+
+    def _request_hash(self, payload: Any) -> str:
         try:
-            request_hash = fingerprint_request(
+            return fingerprint_request(
                 contract=IDEMPOTENCY_CONTRACT,
                 method=self.request.method.upper(),
                 path=_route_template(self.request),
@@ -155,22 +168,13 @@ class IdempotencyGate:
                 code=VALIDATION_ERROR,
                 message="Request body cannot be canonicalized",
             ) from exc
-        ledger = self._require_ledger()
-        outcome = await self._claim(ledger, key, request_hash)
-        replay = _replay_response(outcome)
-        if replay is not None:
-            return replay
-        _raise_claim_rejection(outcome)
-        if outcome.kind != KIND_OWNED or outcome.claim is None:
-            raise _ledger_unavailable()
-        return await _run_owned(ledger, outcome.claim, mutate, _route_status(self.request))
 
     def _require_ledger(self) -> PostgresIdempotencyLedger:
         if self.ledger is None:
             raise _ledger_unavailable()
         return self.ledger
 
-    async def _resolve_target(self) -> None:
+    async def _resolve_target(self) -> ApiError | None:
         """404 unless the addressed agent exists in the caller's organization.
 
         ``get_agent`` is the management read and hides soft-deleted agents.
@@ -179,6 +183,9 @@ class IdempotencyGate:
         the read says 404 does an org-scoped existence check (soft-deleted rows
         included) decide whether the claim may proceed; a foreign or absent
         agent still returns the existing 404 and no claim is attempted.
+
+        Returns the 404 error when the agent is soft-deleted: a fresh claim
+        must then be released and the 404 raised, while a replay is served.
         """
         try:
             await agent_service.get_agent(
@@ -191,6 +198,8 @@ class IdempotencyGate:
                 self.session, self.token.org_id, self.agent_id
             ):
                 raise
+            return exc
+        return None
 
     async def _claim(
         self, ledger: PostgresIdempotencyLedger, key: str, request_hash: str
@@ -347,6 +356,24 @@ async def _run_owned(
         )
         raise _ledger_unavailable() from exc
     return result
+
+
+async def _reject_fresh_claim_on_soft_deleted(
+    ledger: PostgresIdempotencyLedger,
+    outcome: ClaimOutcome,
+    error: ApiError,
+) -> None:
+    """Serve a stored replay of a soft-deleted target; refuse a fresh claim.
+
+    A fresh claim would make a concurrent same-key retry see 409 IN_PROGRESS
+    instead of the handler's 404, so it is released and the 404 raised. Other
+    outcomes (replay, in-progress, conflict) keep their own handling.
+    """
+    if outcome.kind != KIND_OWNED:
+        return
+    if outcome.claim is not None:
+        await _release_quietly(ledger, outcome.claim)
+    raise error
 
 
 async def _release_quietly(

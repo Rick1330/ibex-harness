@@ -126,10 +126,14 @@ async def test_inspect_org_maps_state_counts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_inspect_org_maps_driver_failure_to_ledger_error() -> None:
-    session = _FailingSession(OperationalError("stmt", None, Exception("down")))
+@pytest.mark.parametrize(
+    "error",
+    [OperationalError("stmt", None, Exception("down")), OSError("pool exhausted")],
+    ids=["database", "os"],
+)
+async def test_inspect_org_maps_failure_to_ledger_error(error: Exception) -> None:
     with pytest.raises(LedgerError):
-        await _ledger(session).inspect_org(uuid4())
+        await _ledger(_FailingSession(error)).inspect_org(uuid4())
 
 
 @pytest.mark.asyncio

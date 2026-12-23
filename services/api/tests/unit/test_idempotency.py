@@ -323,6 +323,45 @@ def test_soft_deleted_target_still_replays_a_completed_delete() -> None:
     ledger.claim.assert_awaited_once()
 
 
+def test_soft_deleted_target_with_a_fresh_key_is_404_and_releases() -> None:
+    """The existence fallback may serve a replay, never a new claim."""
+    org_id = uuid4()
+    agent = _agent_response(org_id=org_id)
+    claim = _claim(org_id, agent.id)
+    ledger = _ledger(_owned(claim))
+    soft_delete = AsyncMock()
+    with (
+        _patch_client(org_id=org_id, ledger=ledger, mutation=AsyncMock()) as (
+            client,
+            _res,
+            _pub,
+        ),
+        patch(
+            "app.routers.agents.agent_service.get_agent",
+            new=AsyncMock(
+                side_effect=ApiError(code="NOT_FOUND", message="Agent not found")
+            ),
+        ),
+        patch(
+            "app.routers.agents.agent_service.agent_target_exists",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "app.routers.agents.agent_service.soft_delete_agent", new=soft_delete
+        ),
+    ):
+        response = client.delete(
+            f"/v1/agents/{agent.id}",
+            headers={**bearer_headers(), _KEY_HEADER: "unit-key"},
+        )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+    ledger.release.assert_awaited_once_with(claim)
+    ledger.finalize.assert_not_awaited()
+    soft_delete.assert_not_awaited()
+
+
 def test_unauthorized_caller_is_403_before_any_claim() -> None:
     org_id = uuid4()
     agent = _agent_response(org_id=org_id)
