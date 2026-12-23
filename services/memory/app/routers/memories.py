@@ -9,7 +9,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
-from ibex_idempotency import IDEMPOTENCY_CONTRACT, fingerprint_request
+from ibex_idempotency import (
+    IDEMPOTENCY_CONTRACT,
+    CanonicalizationError,
+    fingerprint_request,
+)
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth.client import ValidateResult
@@ -113,6 +117,7 @@ def get_forget_memory_context(
     status_code=201,
     summary="Create a memory",
     responses={
+        400: {"description": "Request body outside the canonical JSON domain"},
         403: {"description": "Agent-scoped token and a different agent_id"},
         404: {"description": "Agent not found in the caller's organization"},
     },
@@ -135,16 +140,29 @@ async def create_memory(
     """
     ensure_write_agent_authorized(ctx.token, request.agent_id)
     start = time.perf_counter()
-    idem = await begin_idempotency(
-        ledger=ctx.idempotency_ledger,
-        principal=Principal(org_id=ctx.token.org_id, agent_id=request.agent_id),
-        idempotency_key=ctx.idempotency_key,
-        request_hash=fingerprint_request(
+    try:
+        request_hash = fingerprint_request(
             contract=IDEMPOTENCY_CONTRACT,
             method="POST",
             path=CREATE_MEMORY_PATH,
             payload=request.model_dump(mode="json"),
-        ),
+        )
+    except CanonicalizationError as exc:
+        # The body is outside the I-JSON/JCS domain (for example an integer
+        # the double range cannot carry). Reject it; never fall back to a
+        # different serialization.
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": "Request body is outside the canonical JSON domain",
+            },
+        ) from exc
+    idem = await begin_idempotency(
+        ledger=ctx.idempotency_ledger,
+        principal=Principal(org_id=ctx.token.org_id, agent_id=request.agent_id),
+        idempotency_key=ctx.idempotency_key,
+        request_hash=request_hash,
     )
     if isinstance(idem, JSONResponse):
         return idem

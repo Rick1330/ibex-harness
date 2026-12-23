@@ -25,6 +25,9 @@ from app.schemas.legal_holds import LegalHoldCreate, LegalHoldResponse
 
 _NOT_FOUND = "Legal hold not found"
 _SCOPE_UNIQUE = "legal_holds_one_active_per_scope"
+# The advisory key the retention sweep holds in shared mode (migration
+# 000084, ibex_core.retention_sweep_lock_shared). Keep both literals in sync.
+RETENTION_SWEEP_LOCK_KEY = "ibex_core.retention_sweep"
 
 _LIST_ACTIVE_HOLDS_PAGINATED_SQL = """
 SELECT id, org_id, scope, reason, set_by, cleared_by, created_at, cleared_at
@@ -183,6 +186,14 @@ async def _insert_hold(
     *,
     set_by: UUID,
 ):
+    # Serialize with the retention sweep first: its functions take this key in
+    # shared mode, so a hold cannot commit while a sweep statement that would
+    # miss it is running. A hold committed before the sweep starts is visible
+    # to it.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": RETENTION_SWEEP_LOCK_KEY},
+    )
     # Same advisory key as org-deletion hold checks (serialize create vs purge).
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(CAST(:org_id AS text)))"),

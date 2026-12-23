@@ -173,12 +173,20 @@ func TestTenancyDownUpCycle(t *testing.T) {
 const preServiceModelVersion = 62
 
 // rewindToPreServiceModel rolls the suite back to preServiceModelVersion.
-// The step count is derived from the embedded set so a new migration in the
-// wave cannot silently leave 000064 applied underneath a test that expects to
-// re-run it.
+// The current version is read after every step instead of counting steps: the
+// embedded set can have gaps (a branch may carry a higher version than main),
+// and Down() applies the previous *existing* migration, not version-1. A step
+// count would overshoot by one per gap.
 func rewindToPreServiceModel(t *testing.T, f *tenancyFixture) {
 	t.Helper()
-	for version := maxEmbeddedMigrationVersion(t); version > preServiceModelVersion; version-- {
+	for {
+		version, _, err := Version(f.dsn)
+		if err != nil {
+			t.Fatalf("version: %v", err)
+		}
+		if version <= preServiceModelVersion {
+			break
+		}
 		if err := Down(f.dsn); err != nil {
 			t.Fatalf(downErrFormat, version, err)
 		}
