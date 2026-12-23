@@ -10,25 +10,24 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-from app.schemas.agents import AgentResponse, AgentStatus
+from app.schemas.agents import AgentResponse, AgentStatus, SlugStr, TagStr
+from app.schemas.response_base import OperatorResponseModel
 
 
-class OperatorAgent(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class OperatorAgent(OperatorResponseModel):
     id: UUID
-    slug: str
-    name: str
-    description: str | None = None
+    slug: SlugStr
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=4096)
     status: AgentStatus
-    default_provider: str | None = None
-    default_model: str | None = None
-    tags: list[str] = Field(default_factory=list)
-    total_sessions: int = 0
-    total_memories: int = 0
-    total_tokens_used: int = 0
+    default_provider: str | None = Field(default=None, min_length=1, max_length=64)
+    default_model: str | None = Field(default=None, min_length=1, max_length=128)
+    tags: list[TagStr] = Field(default_factory=list, max_length=32)
+    total_sessions: int = Field(default=0, ge=0)
+    total_memories: int = Field(default=0, ge=0)
+    total_tokens_used: int = Field(default=0, ge=0)
     last_active_at: datetime | None = None
     created_at: datetime
     updated_at: datetime

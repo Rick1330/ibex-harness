@@ -6,14 +6,14 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, Field
+
+from app.schemas.response_base import OperatorResponseModel
 
 OperatorRole = Literal["owner", "admin", "member", "viewer"]
 
 
-class OperatorContextResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class OperatorContextResponse(OperatorResponseModel):
     schema_version: Literal["operator.context.v1"] = "operator.context.v1"
     org_id: UUID
     role: OperatorRole | None
@@ -23,17 +23,13 @@ class OperatorContextResponse(BaseModel):
     observed_at: AwareDatetime
 
 
-class OperatorOverviewCounts(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class OperatorOverviewCounts(OperatorResponseModel):
     active_users: int = Field(ge=0)
     agents: int = Field(ge=0)
     active_agents: int = Field(ge=0)
 
 
-class OperatorOverviewResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class OperatorOverviewResponse(OperatorResponseModel):
     schema_version: Literal["operator.overview.v1"] = "operator.overview.v1"
     org_id: UUID
     org_name: str = Field(min_length=1, max_length=200)
@@ -44,10 +40,8 @@ class OperatorOverviewResponse(BaseModel):
     completeness: Literal["complete"] = "complete"
 
 
-class OperatorD1ReadModel(BaseModel):
+class OperatorD1ReadModel(OperatorResponseModel):
     """Internal composition model; never exposes organization settings or secrets."""
-
-    model_config = ConfigDict(extra="forbid")
 
     context: OperatorContextResponse
     overview: OperatorOverviewResponse

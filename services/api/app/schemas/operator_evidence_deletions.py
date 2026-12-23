@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.response_base import OperatorResponseModel
+
 DeletionRange = Literal["24h", "7d", "30d"]
 TombstoneEvent = Literal["forgotten", "expired", "purged"]
 ErasureStatus = Literal["pending", "running", "succeeded", "failed", "hold_blocked"]
@@ -21,13 +23,13 @@ ReceiptStatus = Literal["pending", "verified", "failed", "not_applicable"]
 JOBS_LIMIT = 20
 
 
-class TombstoneEventCounts(BaseModel):
+class TombstoneEventCounts(OperatorResponseModel):
     forgotten: int = Field(default=0, ge=0)
     expired: int = Field(default=0, ge=0)
     purged: int = Field(default=0, ge=0)
 
 
-class TombstoneSummary(BaseModel):
+class TombstoneSummary(OperatorResponseModel):
     """What was tombstoned in the window, and whether propagation finished."""
 
     events: TombstoneEventCounts
@@ -39,7 +41,7 @@ class TombstoneSummary(BaseModel):
     tombstoned_memories: int = Field(default=0, ge=0)
 
 
-class ErasureStatusCounts(BaseModel):
+class ErasureStatusCounts(OperatorResponseModel):
     pending: int = Field(default=0, ge=0)
     running: int = Field(default=0, ge=0)
     succeeded: int = Field(default=0, ge=0)
@@ -47,21 +49,21 @@ class ErasureStatusCounts(BaseModel):
     hold_blocked: int = Field(default=0, ge=0)
 
 
-class StoreReceipt(BaseModel):
+class StoreReceipt(OperatorResponseModel):
     store: DeletionStore
     status: ReceiptStatus
     verified_absent_at: datetime | None = None
 
 
-class ErasureJob(BaseModel):
-    id: str
+class ErasureJob(OperatorResponseModel):
+    id: str = Field(min_length=1)
     status: ErasureStatus
     created_at: datetime
     finished_at: datetime | None = None
-    receipts: list[StoreReceipt] = Field(default_factory=list)
+    receipts: list[StoreReceipt] = Field(default_factory=list, max_length=8)
 
 
-class AuditChainSummary(BaseModel):
+class AuditChainSummary(OperatorResponseModel):
     """Structural continuity of `privacy_audit_ledger`, not content verification.
 
     `continuity_ok` means `seq` has no gaps and every `prev_hash` equals the
@@ -70,6 +72,8 @@ class AuditChainSummary(BaseModel):
     """
 
     entries: int = Field(default=0, ge=0)
+    # Integrity fields are reported as observed so a corrupt or zero-start
+    # ledger serializes with continuity_ok=False instead of failing validation.
     first_seq: int | None = None
     last_seq: int | None = None
     continuity_ok: bool = True
@@ -77,7 +81,7 @@ class AuditChainSummary(BaseModel):
     last_row_hash: str | None = None
 
 
-class OperatorEvidenceDeletions(BaseModel):
+class OperatorEvidenceDeletions(OperatorResponseModel):
     schema_version: Literal["operator.evidence.deletions.v1"] = "operator.evidence.deletions.v1"
     range: DeletionRange
     window_start: datetime
@@ -85,7 +89,7 @@ class OperatorEvidenceDeletions(BaseModel):
     observed_at: datetime
     tombstones: TombstoneSummary
     erasures: ErasureStatusCounts
-    jobs: list[ErasureJob] = Field(default_factory=list)
+    jobs: list[ErasureJob] = Field(default_factory=list, max_length=JOBS_LIMIT)
     jobs_truncated: bool = False
     audit: AuditChainSummary
 

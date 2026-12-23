@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  ApiErrorSchema,
   OperatorAgentPageSchema,
   OperatorAgentSchema,
   OperatorContextSchema,
@@ -9,12 +10,17 @@ import {
   OperatorEvidenceDeletionsSchema,
   OperatorEvidenceSummarySchema,
   OperatorMemoryDetailSchema,
+  OperatorMemoryLineageSchema,
   OperatorMemoryPageSchema,
   OperatorMemorySchema,
   OperatorOverviewSchema,
+  OperatorSessionLoginResponseSchema,
+  OperatorSessionLogoutResponseSchema,
+  OperatorSessionMeResponseSchema,
   OperatorSessionRecordDetailSchema,
   OperatorSessionRecordPageSchema,
   OperatorSessionRecordSchema,
+  OperatorSessionRefreshResponseSchema,
   OperatorSessionSchema,
   OperatorTraceDetailSchema,
   OperatorTraceListSchema,
@@ -23,11 +29,15 @@ import {
   parseOperatorSession,
 } from "../shared/operator/contracts"
 
+function omitKey(value: object, key: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([name]) => name !== key))
+}
+
 const session = {
-  subject: "user-1",
+  auth: "cookie" as const,
   org_id: "11111111-1111-4111-8111-111111111111",
-  session_id: "session-1",
-  permissions: 4,
+  sub: "user-1",
+  provisional: false,
 }
 
 const health = {
@@ -279,6 +289,45 @@ const evidenceSummary = {
     expect(PlatformHealthSchema.parse(health).dependency_health.redis).toBe("ok")
   })
 
+  it("rejects omission of required response fields that previously had Pydantic defaults", () => {
+    expect(() => OperatorOverviewSchema.parse(omitKey(overview, "schema_version"))).toThrow()
+    expect(() => OperatorOverviewSchema.parse(omitKey(overview, "completeness"))).toThrow()
+    expect(() => PlatformHealthSchema.parse(omitKey(health, "degraded_mode"))).toThrow()
+    expect(() => PlatformHealthSchema.parse(omitKey(health, "retention_horizon_days"))).toThrow()
+  })
+
+  it("keeps optional response fields optional where the API allows omission", () => {
+    const login = {
+      status: "ok",
+      provisional: false,
+      org_id: session.org_id,
+      csrf_token: "csrf-token",
+    }
+    expect(OperatorSessionLoginResponseSchema.parse(login)).toEqual(login)
+    expect(() => OperatorSessionLoginResponseSchema.parse({ ...login, warning: null })).not.toThrow()
+    expect(() => OperatorSessionLoginResponseSchema.parse(omitKey(login, "csrf_token"))).toThrow()
+
+    const envelope = {
+      error: {
+        code: "INVALID_SESSION",
+        message: "Session required",
+        request_id: "req-1",
+        timestamp: "2026-11-23T12:00:00.000Z",
+      },
+    }
+    expect(ApiErrorSchema.parse(envelope)).toEqual(envelope)
+    expect(() =>
+      ApiErrorSchema.parse({
+        error: {
+          ...envelope.error,
+          detail: null,
+          docs_url: null,
+          field_errors: null,
+        },
+      }),
+    ).not.toThrow()
+  })
+
   it("accepts versioned D1 DTOs and rejects secrets or unsupported metrics", () => {
     expect(OperatorContextSchema.parse(context).role).toBe("admin")
     expect(OperatorOverviewSchema.parse(overview).counts.active_agents).toBe(4)
@@ -371,6 +420,7 @@ const evidenceSummary = {
     expect(parsed.lineage.replaced_by[0]?.relationship_type).toBe("supersedes")
     expect(parsed.lineage.tip?.id).toBe(target.id)
     expect(parsed.lineage.tip?.tombstoned).toBe(false)
+    expect(() => OperatorMemoryLineageSchema.parse(omitKey(lineage, "edges_truncated"))).toThrow()
     // Free-text notes and content must not be accepted.
     expect(() =>
       OperatorMemoryDetailSchema.parse({
@@ -513,6 +563,13 @@ const evidenceSummary = {
     const parsed = OperatorEvidenceDeletionsSchema.parse(deletions)
     expect(parsed.tombstones.events.forgotten).toBe(3)
     expect(parsed.audit.continuity_ok).toBe(true)
+    expect(() => OperatorEvidenceDeletionsSchema.parse(omitKey(deletions, "jobs_truncated"))).toThrow()
+    expect(() =>
+      OperatorEvidenceDeletionsSchema.parse({
+        ...deletions,
+        audit: omitKey(deletions.audit, "continuity_ok"),
+      }),
+    ).toThrow()
     // A ledger payload, a hold reason, or an unknown store must not pass.
     expect(() =>
       OperatorEvidenceDeletionsSchema.parse({ ...deletions, audit: { ...deletions.audit, payload: {} } }),
@@ -614,6 +671,45 @@ const evidenceSummary = {
   })
 })
 
+describe("session response contracts", () => {
+  const login = {
+    status: "ok",
+    provisional: false,
+    org_id: session.org_id,
+    csrf_token: "csrf-token",
+  }
+  const refresh = {
+    status: "ok",
+    provisional: false,
+    org_id: session.org_id,
+    csrf_token: "csrf-token",
+  }
+  const logout = { status: "ok" }
+
+  it("accepts valid generated login, refresh, logout, and me shapes", () => {
+    expect(OperatorSessionLoginResponseSchema.parse(login)).toEqual(login)
+    expect(OperatorSessionRefreshResponseSchema.parse(refresh)).toEqual(refresh)
+    expect(OperatorSessionLogoutResponseSchema.parse(logout)).toEqual(logout)
+    expect(OperatorSessionMeResponseSchema.parse(session)).toEqual(session)
+  })
+
+  it("rejects missing required fields and non-UUID organization IDs", () => {
+    expect(() => OperatorSessionLoginResponseSchema.parse(omitKey(login, "csrf_token"))).toThrow()
+    expect(() => OperatorSessionLoginResponseSchema.parse({ ...login, org_id: "org-a" })).toThrow()
+
+    expect(() =>
+      OperatorSessionRefreshResponseSchema.parse(omitKey(refresh, "provisional")),
+    ).toThrow()
+    expect(() => OperatorSessionRefreshResponseSchema.parse({ ...refresh, org_id: "org-a" })).toThrow()
+
+    expect(() => OperatorSessionLogoutResponseSchema.parse({})).toThrow()
+    expect(() => OperatorSessionLogoutResponseSchema.parse({ status: "signed_out" })).toThrow()
+
+    expect(() => OperatorSessionMeResponseSchema.parse(omitKey(session, "provisional"))).toThrow()
+    expect(() => OperatorSessionMeResponseSchema.parse({ ...session, org_id: "org-a" })).toThrow()
+  })
+})
+
 describe("timeseries contract", () => {
   const timeseries = {
     schema_version: "operator.timeseries.read.v1",
@@ -630,24 +726,25 @@ describe("timeseries contract", () => {
         label: "Runs",
         unit: "runs",
         bucket: "1h",
-        covers_from: null,
+        covers_from: "2026-11-23T12:00:00Z",
         points: [{ at: "2026-11-23T12:00:00Z", value: 12, n: 12, complete: true }],
       },
       {
         key: "errors",
         label: "Errored",
-        unit: "runs",
+        unit: "count",
         bucket: "1h",
+        covers_from: "2026-11-23T12:00:00Z",
         points: [{ at: "2026-11-23T12:00:00Z", value: 1, n: 1, complete: true }],
       },
     ],
   }
 
-  it("accepts the frozen shape, including an absent covers_from", () => {
+  it("accepts the frozen shape with the required covers_from timestamp", () => {
     const parsed = OperatorTimeseriesSchema.parse(timeseries)
     expect(parsed.metric).toBe("runs")
-    expect(parsed.series[0]?.covers_from).toBeNull()
-    expect(parsed.series[1]?.covers_from).toBeUndefined()
+    expect(parsed.series[0]?.covers_from).toBe("2026-11-23T12:00:00Z")
+    expect(parsed.series[1]?.covers_from).toBe("2026-11-23T12:00:00Z")
   })
 
   it("rejects an unknown metric, bucket, or schema version", () => {
@@ -659,6 +756,21 @@ describe("timeseries contract", () => {
     expect(() => OperatorTimeseriesSchema.parse({ ...timeseries, sample_reason: "" })).toThrow()
   })
 
+  it("rejects a series missing covers_from or with a null covers_from", () => {
+    expect(() =>
+      OperatorTimeseriesSchema.parse({
+        ...timeseries,
+        series: [omitKey(timeseries.series[0]!, "covers_from")],
+      }),
+    ).toThrow()
+    expect(() =>
+      OperatorTimeseriesSchema.parse({
+        ...timeseries,
+        series: [{ ...timeseries.series[0]!, covers_from: null }],
+      }),
+    ).toThrow()
+  })
+
   it("rejects a negative value and an extra field", () => {
     expect(() =>
       OperatorTimeseriesSchema.parse({
@@ -667,5 +779,20 @@ describe("timeseries contract", () => {
       }),
     ).toThrow()
     expect(() => OperatorTimeseriesSchema.parse({ ...timeseries, certified: true })).toThrow()
+  })
+
+  it("rejects a series above the 4096-point wire bound", () => {
+    const point = timeseries.series[0]!.points[0]!
+    expect(() =>
+      OperatorTimeseriesSchema.parse({
+        ...timeseries,
+        series: [
+          {
+            ...timeseries.series[0],
+            points: Array.from({ length: 4097 }, () => point),
+          },
+        ],
+      }),
+    ).toThrow()
   })
 })

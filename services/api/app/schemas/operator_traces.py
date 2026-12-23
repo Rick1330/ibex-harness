@@ -7,6 +7,8 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from app.schemas.response_base import OperatorResponseModel
+
 EvidenceState = Literal[
     "complete", "partial", "sampled", "late", "redacted", "expired", "deleted", "simulated"
 ]
@@ -20,9 +22,7 @@ UnavailableSection = Literal[
 ]
 
 
-class TraceEvidenceState(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class TraceEvidenceState(OperatorResponseModel):
     schema_version: str = Field(min_length=1, max_length=64)
     capture_mode: str = Field(min_length=1, max_length=32)
     completeness: EvidenceState
@@ -30,16 +30,16 @@ class TraceEvidenceState(BaseModel):
     freshness: FreshnessState
     retention: RetentionState
     source: Literal["postgres.evidence_runs"]
-    source_watermark: str = Field(min_length=1, max_length=128)
+    source_watermark: str = Field(
+        min_length=1, max_length=128, pattern=r"^(not_provided|outbox:[0-9]+)$"
+    )
     publication_state: PublicationState
     ingestion_lag_ms: int | None = Field(default=None, ge=0)
     policy_version: Literal["operator.trace-read.v1"] = "operator.trace-read.v1"
     observed_at: AwareDatetime
 
 
-class OperatorTraceListItem(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class OperatorTraceListItem(OperatorResponseModel):
     trace_id: str = Field(min_length=1, max_length=256)
     run_id: UUID
     request_id: str = Field(min_length=1, max_length=256)
@@ -54,9 +54,7 @@ class OperatorTraceListItem(BaseModel):
     evidence: TraceEvidenceState
 
 
-class OperatorTraceListResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class OperatorTraceListResponse(OperatorResponseModel):
     schema_version: Literal["operator.trace-list.v1"] = "operator.trace-list.v1"
     query_grammar_version: QueryGrammarVersion = "operator.trace-query.v1"
     items: list[OperatorTraceListItem] = Field(max_length=100)
@@ -89,8 +87,7 @@ class OperatorTraceListQuery(BaseModel):
     capture_mode: str | None = Field(default=None, min_length=1, max_length=32)
 
 
-class OperatorTraceSpan(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class OperatorTraceSpan(OperatorResponseModel):
 
     span_id: str = Field(min_length=1, max_length=64)
     parent_span_id: str | None = Field(default=None, max_length=64)
@@ -101,8 +98,7 @@ class OperatorTraceSpan(BaseModel):
     ended_at: AwareDatetime | None
 
 
-class OperatorTraceAssemblyMetrics(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class OperatorTraceAssemblyMetrics(OperatorResponseModel):
 
     budget_calculation_ms: int = Field(ge=0)
     directive_load_ms: int = Field(ge=0)
@@ -115,8 +111,7 @@ class OperatorTraceAssemblyMetrics(BaseModel):
     candidates_evaluated: int = Field(ge=0)
 
 
-class OperatorTraceCandidate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class OperatorTraceCandidate(OperatorResponseModel):
 
     memory_id: UUID
     retrieval_rank: int = Field(ge=0)
@@ -129,16 +124,14 @@ class OperatorTraceCandidate(BaseModel):
     composite_score: float | None = None
 
 
-class OperatorTraceDirectiveSnapshot(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class OperatorTraceDirectiveSnapshot(OperatorResponseModel):
 
     directive_version_id: UUID | None = None
     content_hash: str | None = Field(default=None, max_length=128)
     schema_version: str = Field(min_length=1, max_length=64)
 
 
-class OperatorTraceToolAudit(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class OperatorTraceToolAudit(OperatorResponseModel):
 
     tool_name: str = Field(min_length=1, max_length=128)
     status: str = Field(min_length=1, max_length=32)
