@@ -375,7 +375,9 @@ async def _claim_or_response(
         request_hash = fingerprint_enqueue(kwargs)
     except CanonicalizationError:
         # Outside the JCS/I-JSON domain: a client error, not a ledger outage.
-        logger.warning("worker_enqueue_payload_not_canonicalizable")
+        logger.warning(
+            "worker_enqueue_payload_not_canonicalizable org_id=%s", claim.org_id
+        )
         return None, JSONResponse({"error": "invalid_payload"}, status_code=400)
     try:
         # The verified claim, not the body, names the tenant. Verification has
