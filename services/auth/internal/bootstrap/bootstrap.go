@@ -413,12 +413,19 @@ func validateBootstrapAuthTokens(c bootstrapConfig) error {
 	return nil
 }
 
+// bootstrapAuthCredentialChars matches what gRPC text metadata can carry:
+// printable ASCII without spaces. The value is sent as x-ibex-service-token.
+var bootstrapAuthCredentialChars = regexp.MustCompile(`^[!-~]+$`)
+
 func checkBootstrapAuthCredentialSize(label, value string) error {
 	if len(value) < token.MinServiceCredentialBytes {
 		return fmt.Errorf("%s must be at least %d bytes", label, token.MinServiceCredentialBytes)
 	}
 	if len(value) > token.MaxServiceCredentialBytes {
 		return fmt.Errorf("%s must be at most %d bytes", label, token.MaxServiceCredentialBytes)
+	}
+	if !bootstrapAuthCredentialChars.MatchString(value) {
+		return fmt.Errorf("%s must be printable ASCII without spaces (gRPC metadata)", label)
 	}
 	return nil
 }

@@ -77,6 +77,14 @@ func TestLoadBootstrapConfigAuthCredentials_invalidPairs(t *testing.T) {
 			},
 			wantErr: "IBEX_AUTH_LIFECYCLE_TOKEN",
 		},
+		{
+			name: "metadata-unsafe lifecycle",
+			extra: map[string]string{
+				"IBEX_AUTH_LIFECYCLE_TOKEN": strings.Repeat("a", 31) + "\n",
+				"IBEX_AUTH_ISSUE_TOKEN":     testAuthIssueToken,
+			},
+			wantErr: "IBEX_AUTH_LIFECYCLE_TOKEN",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

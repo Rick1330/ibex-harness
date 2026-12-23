@@ -38,6 +38,58 @@ CREATE TABLE ibex_core.service_credentials (
 CREATE INDEX idx_service_credentials_org_id
     ON ibex_core.service_credentials(org_id);
 
+-- Permanent revocation history. The live row holds one digest per
+-- (org, purpose), so rotating a revoked value would otherwise forget that the
+-- old digest was revoked and a later bootstrap could re-mint it. The trigger
+-- below records every explicit revoke, and the upsert refuses any recorded
+-- digest for every organization and purpose.
+CREATE TABLE ibex_core.service_credential_revocations (
+    token_hash BYTEA PRIMARY KEY CHECK (octet_length(token_hash) = 32),
+    org_id     UUID NOT NULL REFERENCES ibex_core.organizations(id) ON DELETE CASCADE,
+    revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_service_credential_revocations_org_id
+    ON ibex_core.service_credential_revocations(org_id);
+
+ALTER TABLE ibex_core.service_credential_revocations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ibex_core.service_credential_revocations FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY service_credential_revocations_isolation
+    ON ibex_core.service_credential_revocations
+    USING (ibex_core.rls_org_visible(org_id))
+    WITH CHECK (ibex_core.rls_org_visible(org_id));
+
+REVOKE ALL ON TABLE ibex_core.service_credential_revocations FROM PUBLIC;
+GRANT SELECT, INSERT ON ibex_core.service_credential_revocations TO ibex_service;
+-- Org deletion removes the history with the organization; the purge role
+-- never reads a digest.
+GRANT SELECT (org_id), DELETE ON ibex_core.service_credential_revocations TO ibex_purge;
+
+-- Runs on every explicit revoke, as the definer, so an authorized revoker does
+-- not need INSERT on the history table.
+CREATE OR REPLACE FUNCTION ibex_core.record_service_credential_revocation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ibex_core, pg_temp
+AS $$
+BEGIN
+    IF NEW.is_revoked AND NOT OLD.is_revoked THEN
+        INSERT INTO ibex_core.service_credential_revocations (token_hash, org_id)
+        VALUES (OLD.token_hash, OLD.org_id)
+        ON CONFLICT (token_hash) DO NOTHING;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+ALTER FUNCTION ibex_core.record_service_credential_revocation() OWNER TO ibex_service;
+
+CREATE TRIGGER service_credentials_revocation_history
+    AFTER UPDATE ON ibex_core.service_credentials
+    FOR EACH ROW EXECUTE FUNCTION ibex_core.record_service_credential_revocation();
+
 CREATE TRIGGER service_credentials_updated_at
     BEFORE UPDATE ON ibex_core.service_credentials
     FOR EACH ROW EXECUTE FUNCTION ibex_core.set_updated_at();
@@ -174,6 +226,17 @@ BEGIN
      WHERE o.id = p_org_id;
     IF NOT FOUND OR v_org_active IS NOT TRUE THEN
         RETURN QUERY SELECT 'org_missing'::text, NULL::uuid;
+        RETURN;
+    END IF;
+
+    -- A digest that was ever explicitly revoked can never be minted again,
+    -- even after its live row was rotated to a fresh value.
+    IF EXISTS (
+        SELECT 1
+          FROM ibex_core.service_credential_revocations h
+         WHERE h.token_hash = p_hash
+    ) THEN
+        RETURN QUERY SELECT 'revoked_refused'::text, NULL::uuid;
         RETURN;
     END IF;
 

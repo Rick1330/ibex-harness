@@ -99,7 +99,10 @@ revokes every token bound to that `(org_id, agent_id)` in the same transaction, 
 types, so the next memory call fails closed; reactivation does not resurrect revoked tokens.
 Because the bootstrap PAT and the bootstrap-managed memory service token are bound to the default
 agent, archiving or deleting that agent also revokes them; an operator must issue a replacement
-token through the API/rotation path (bootstrap refuses to resurrect a revoked managed row).
+token through the API/rotation path, and a replacement does not clear the revoked managed
+`memory-service` row: resolve it through the managed-row recovery in
+`engineering/runbooks/RUNBOOK-credential-rotation.md` before rerunning bootstrap (bootstrap
+refuses to resurrect a revoked managed row).
 Agent-bound token creation locks the active agent row (`FOR SHARE`) inside the insert transaction,
 so it serializes against the archive/delete transaction (which updates the agent row before
 revoking tokens) and cannot commit a new live token for an archived/deleted agent.
@@ -158,7 +161,10 @@ revoking tokens) and cannot commit a new live token for an archived/deleted agen
   use the single worker memory token (context retrieval is covered); bootstrap-managed
   per-agent `service_token` rows and automatic multi-org credential reconciliation are not
   included; a compromised multi-tenant process can still choose among the credentials it holds;
-  hosted/HA and status-ledger promotions remain out of scope.
+  an already-cached token validation may authenticate for up to the validation-cache TTL (30 s
+  default) after an agent archive/delete revokes the row, because those paths do not publish a
+  cache-invalidation event yet (fresh lookups fail closed and the window is bounded and
+  self-recovering); hosted/HA and status-ledger promotions remain out of scope.
 - **Evidence:** migration `000082_service_credentials`, definer/RLS grant matrix tests, auth
   validator/interceptor tests, API credential parser/lookup tests, context parser/client/retrieval
   tests, and agent archive/delete revocation tests. `S04`, `S05`, and #1148 stay partial/open

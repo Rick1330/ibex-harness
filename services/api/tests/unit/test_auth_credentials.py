@@ -83,6 +83,7 @@ def test_parse_auth_credentials_rejects_invalid_and_duplicate_entries() -> None:
         json.dumps([_entry("not-a-uuid", LIFECYCLE, ISSUE)]),
         json.dumps([_entry(org_a, 123, ISSUE)]),
         json.dumps([_entry(123, LIFECYCLE, ISSUE)]),
+        json.dumps([_entry(org_a, "x" * 31 + "\n", ISSUE)]),
     ]
     for raw in cases:
         with pytest.raises(ValueError) as exc:
@@ -140,11 +141,16 @@ def test_settings_rejects_short_legacy_token() -> None:
         Settings(**kwargs)
 
 
-def test_settings_rejects_malformed_map_without_echoing_it() -> None:
-    kwargs = {"auth_credentials_raw": SecretStr("{not-json"), **_non_dev_kwargs()}
-    with pytest.raises(ValidationError) as exc:
-        Settings(**kwargs)
-    assert "{not-json" not in str(exc.value)
+def test_settings_rejects_malformed_map_without_echoing_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = json.dumps([_entry("not-a-uuid", LIFECYCLE, ISSUE)])
+    monkeypatch.setenv("IBEX_API_AUTH_CREDENTIALS", raw)
+    with pytest.raises(ValueError) as exc:
+        Settings(**_non_dev_kwargs())
+    assert LIFECYCLE not in str(exc.value)
+    assert ISSUE not in str(exc.value)
+    # A plain ValueError carries only the parser message; a ValidationError
+    # would serialize the raw environment input through exc.json().
+    assert not isinstance(exc.value, ValidationError)
 
 
 def test_settings_rejects_identical_legacy_pair() -> None:

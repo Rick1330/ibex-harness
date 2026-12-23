@@ -13,6 +13,7 @@ for org B. Nothing in this module logs or includes a secret value in an error.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -24,6 +25,9 @@ MAX_CREDENTIAL_ORGS = 256
 _MAX_RAW_BYTES = 256 * 1024
 
 _ENTRY_KEYS = frozenset({"org_id", "lifecycle_token", "issue_token"})
+# gRPC text metadata carries printable ASCII without spaces; a credential
+# outside that set would raise at send time instead of being refused here.
+_CREDENTIAL_RE = re.compile(r"^[!-~]+$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,10 +142,14 @@ def _credential_value(value: object, index: int, label: str) -> str:
             f"IBEX_API_AUTH_CREDENTIALS entry {index} {label} must be a string"
         )
     size = len(value.encode("utf-8"))
-    if size < MIN_SERVICE_CREDENTIAL_BYTES or size > MAX_SERVICE_CREDENTIAL_BYTES:
+    if not (
+        MIN_SERVICE_CREDENTIAL_BYTES <= size <= MAX_SERVICE_CREDENTIAL_BYTES
+        and _CREDENTIAL_RE.fullmatch(value)
+    ):
         raise ValueError(
             f"IBEX_API_AUTH_CREDENTIALS entry {index} {label} must be "
-            f"{MIN_SERVICE_CREDENTIAL_BYTES}-{MAX_SERVICE_CREDENTIAL_BYTES} bytes"
+            f"{MIN_SERVICE_CREDENTIAL_BYTES}-{MAX_SERVICE_CREDENTIAL_BYTES} bytes of "
+            "printable ASCII without spaces (gRPC metadata)"
         )
     return value
 

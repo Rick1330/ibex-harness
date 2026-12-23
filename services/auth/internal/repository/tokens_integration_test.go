@@ -140,6 +140,33 @@ func createAgentTokenConcurrently(
 	done <- err
 }
 
+// waitForBlockedTokenInsert proves the concurrent insert actually reached the
+// database and is waiting on the archive transaction's row lock, so a run
+// where the goroutine starts late cannot pass on the post-commit status alone.
+func waitForBlockedTokenInsert(t *testing.T, db *sql.DB, tx *sql.Tx) {
+	t.Helper()
+	ctx := context.Background()
+	var archivePID int
+	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&archivePID); err != nil {
+		t.Fatalf("read archive backend pid: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var blocked int
+		if err := db.QueryRowContext(ctx, `
+			SELECT count(*) FROM pg_locks
+			WHERE NOT granted AND $1::int = ANY(pg_blocking_pids(pid))`, archivePID).
+			Scan(&blocked); err != nil {
+			t.Fatalf("read pg_locks: %v", err)
+		}
+		if blocked > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("token insert never blocked on the archive transaction")
+}
+
 func assertTokenCreateRejectedAfterArchive(t *testing.T, done <-chan error) {
 	t.Helper()
 	select {
@@ -161,12 +188,7 @@ func TestTokensRepository_CreateTokenWaitsForAgentArchiveAndRejects(t *testing.T
 		agentID: testutil.SeedAgent(t, db, orgID, userID, "Race", "race-"+uuid.NewString()[:8]),
 	}
 	tx, done := beginAgentArchiveWithConcurrentToken(t, repo, db, target)
-	select {
-	case err := <-done:
-		_ = tx.Rollback()
-		t.Fatalf("token create returned before archive commit: %v", err)
-	case <-time.After(150 * time.Millisecond):
-	}
+	waitForBlockedTokenInsert(t, db, tx)
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit archive: %v", err)
 	}

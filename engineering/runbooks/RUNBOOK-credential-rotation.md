@@ -320,8 +320,11 @@ Scoped credential rotation (per-org/per-agent, `IBEX_CONTEXT_MEMORY_CREDENTIALS`
    `ORG_MISMATCH`/401. A missing map key with no legacy token reports
    `memory_credential_unavailable`.
 
-Rollback for a planned rotation restores the previous map entry and recreates
-context; never restore a value on suspected compromise.
+Rollback for a planned rotation, before step 3 revokes the previous token,
+restores the previous map entry and recreates context. After revocation the old
+token stays revoked, so restoring its map entry cannot restore access: mint a
+fresh token and update the map instead. Never restore a value on suspected
+compromise.
 
 ## 5. Session JWT signing key
 

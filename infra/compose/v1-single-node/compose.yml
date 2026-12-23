@@ -370,8 +370,6 @@ services:
     depends_on:
       provision:
         condition: service_completed_successfully
-      bootstrap:
-        condition: service_completed_successfully
       redis:
         condition: service_healthy
     networks:

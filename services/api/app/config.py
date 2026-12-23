@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -41,6 +41,9 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
         populate_by_name=True,
+        # Never echo the original environment input in a ValidationError: the
+        # per-org credential map and other secrets arrive as raw strings here.
+        hide_input_in_errors=True,
     )
 
     host: str = Field(default="127.0.0.1")
@@ -403,11 +406,21 @@ class Settings(BaseSettings):
             self.jwt_public_keys_pem = _read_pem_file(path, "DASHBOARD_JWT_PUBLIC_KEYS_FILE")
         return self
 
-    @model_validator(mode="after")
-    def _operator_session_boundary(self) -> Settings:
+    def __init__(self, **data: Any) -> None:
+        """Validate, then parse the per-org credential map outside pydantic.
+
+        A validator failure would attach the raw environment input to the
+        ValidationError, and ``error.json()`` would print the credential
+        values. Parsing after ``super().__init__`` keeps a malformed map a
+        plain ValueError with the sanitized parser message.
+        """
+        super().__init__(**data)
         self._auth_credentials = parse_auth_credentials(
             secret_or_none(self.auth_credentials_raw) or ""
         )
+
+    @model_validator(mode="after")
+    def _operator_session_boundary(self) -> Settings:
         _validate_operator_session_boundary(self)
         _validate_auth_ca_boundary(self)
         return self
@@ -509,7 +522,7 @@ def _validate_auth_service_credentials(settings: Settings) -> None:
     """
     lifecycle = secret_or_none(settings.auth_lifecycle_token)
     issue = secret_or_none(settings.auth_issue_token)
-    if not settings.auth_credentials:
+    if secret_or_none(settings.auth_credentials_raw) is None:
         _require_legacy_auth_credentials(lifecycle, issue)
     elif (lifecycle is None) != (issue is None):
         raise ValueError(

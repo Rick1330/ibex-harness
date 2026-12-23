@@ -103,19 +103,6 @@ func mustFindServiceCredential(
 	return row
 }
 
-func countServiceCredentialsFor(f *tenancyFixture, ctx context.Context, orgID string) int {
-	f.t.Helper()
-	var count int
-	if err := f.withRole(ctx, role("ibex_service"), func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM ibex_core.service_credentials WHERE org_id = $1::uuid`, orgID).
-			Scan(&count)
-	}); err != nil {
-		f.t.Fatalf("count service credentials: %v", err)
-	}
-	return count
-}
-
 func digestFor(value string) []byte {
 	sum := sha256.Sum256([]byte(value))
 	return sum[:]
@@ -185,7 +172,7 @@ func TestServiceCredentialDigestConflicts(t *testing.T) {
 	assertUpsertCredential(f, ctx,
 		credentialUpsert{orgID: orgID, purpose: "auth_issue", hash: lifecycleHash},
 		"hash_conflict")
-	if n := countServiceCredentialsFor(f, ctx, otherOrgID); n != 0 {
+	if n := countRowsFor(f, ctx, false, otherOrgID); n != 0 {
 		t.Fatalf("hash_conflict wrote %d rows for the other org", n)
 	}
 	if row := mustFindServiceCredential(f, ctx, lifecycleHash); row.orgID != orgID {
@@ -228,15 +215,7 @@ func TestServiceCredentialRevocationAndRevival(t *testing.T) {
 
 	in := credentialUpsert{orgID: orgID, purpose: "auth_lifecycle", hash: revokedHash}
 	assertUpsertCredential(f, ctx, in, "inserted")
-	if err := f.withRole(ctx, role("ibex_service"), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			UPDATE ibex_core.service_credentials
-			   SET is_revoked = true, revoked_at = NOW()
-			 WHERE org_id = $1::uuid AND purpose = 'auth_lifecycle'`, orgID)
-		return err
-	}); err != nil {
-		t.Fatalf("revoke row: %v", err)
-	}
+	revokeServiceCredential(f, ctx, orgID)
 	if _, err := findServiceCredentialErr(f, ctx, revokedHash); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("revoked digest still resolves: %v", err)
 	}
@@ -247,8 +226,33 @@ func TestServiceCredentialRevocationAndRevival(t *testing.T) {
 	if row := mustFindServiceCredential(f, ctx, replacementHash); row.orgID != orgID {
 		t.Fatalf("replacement row = %+v", row)
 	}
-	if _, err := findServiceCredentialErr(f, ctx, revokedHash); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("revoked digest resolves after replacement: %v", err)
+	assertRevokedDigestStaysRefused(f, ctx, credentialUpsert{
+		orgID: orgID, purpose: "auth_lifecycle", hash: revokedHash,
+	})
+}
+
+// assertRevokedDigestStaysRefused proves the revocation history outlives the
+// live row: after a rotation, the old digest is still refused and unresolved.
+func assertRevokedDigestStaysRefused(
+	f *tenancyFixture, ctx context.Context, in credentialUpsert,
+) {
+	f.t.Helper()
+	assertUpsertCredential(f, ctx, in, "revoked_refused")
+	if _, err := findServiceCredentialErr(f, ctx, in.hash); !errors.Is(err, sql.ErrNoRows) {
+		f.t.Fatalf("permanently revoked digest resolves: %v", err)
+	}
+}
+
+func revokeServiceCredential(f *tenancyFixture, ctx context.Context, orgID string) {
+	f.t.Helper()
+	if err := f.withRole(ctx, role("ibex_service"), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE ibex_core.service_credentials
+			   SET is_revoked = true, revoked_at = NOW()
+			 WHERE org_id = $1::uuid AND purpose = 'auth_lifecycle'`, orgID)
+		return err
+	}); err != nil {
+		f.t.Fatalf("revoke row: %v", err)
 	}
 }
 
@@ -298,15 +302,20 @@ func TestServiceCredentialInactiveOrgIsInvisible(t *testing.T) {
 func TestServiceCredentialTableHasNoCapabilityLoginGrant(t *testing.T) {
 	f := newTenancyFixture(t)
 	ctx := t.Context()
-	for _, login := range []string{"ibex_app", "ibex_runtime", "ibex_auth", "ibex_bootstrap", "ibex_worker"} {
-		var allowed bool
-		if err := f.db.QueryRowContext(ctx,
-			`SELECT has_table_privilege($1::name, 'ibex_core.service_credentials', 'SELECT')`,
-			login).Scan(&allowed); err != nil {
-			t.Fatalf("has_table_privilege %s: %v", login, err)
-		}
-		if allowed {
-			t.Fatalf("%s has SELECT on service_credentials", login)
+	for _, table := range []string{
+		"ibex_core.service_credentials",
+		"ibex_core.service_credential_revocations",
+	} {
+		for _, login := range []string{"ibex_app", "ibex_runtime", "ibex_auth", "ibex_bootstrap", "ibex_worker"} {
+			var allowed bool
+			if err := f.db.QueryRowContext(ctx,
+				`SELECT has_table_privilege($1::name, $2::text, 'SELECT')`,
+				login, table).Scan(&allowed); err != nil {
+				t.Fatalf("has_table_privilege %s on %s: %v", login, table, err)
+			}
+			if allowed {
+				t.Fatalf("%s has SELECT on %s", login, table)
+			}
 		}
 	}
 }
@@ -324,25 +333,67 @@ func TestServiceCredentialPurgeDeletesOnlyScopedOrg(t *testing.T) {
 		orgID: orgB, purpose: "auth_lifecycle",
 		hash: digestFor("purge-b-credential-0123456789abcdef0123456789"),
 	}, "inserted")
+	revokeServiceCredential(f, ctx, orgA)
+	revokeServiceCredential(f, ctx, orgB)
+	if deleted := purgeOrgServiceCredentials(f, ctx, orgA); deleted != 2 {
+		t.Fatalf("purge deleted %d rows, want 2 (credential + revocation history)", deleted)
+	}
+	if n := countRowsFor(f, ctx, false, orgA); n != 0 {
+		t.Fatalf("org A credentials remaining = %d", n)
+	}
+	if n := countRowsFor(f, ctx, false, orgB); n != 1 {
+		t.Fatalf("org B credentials remaining = %d, want 1", n)
+	}
+	if n := countRowsFor(f, ctx, true, orgA); n != 0 {
+		t.Fatalf("org A revocation history remaining = %d", n)
+	}
+	if n := countRowsFor(f, ctx, true, orgB); n != 1 {
+		t.Fatalf("org B revocation history remaining = %d, want 1", n)
+	}
+}
+
+func execDelete(ctx context.Context, tx *sql.Tx, statement, orgID string) (int64, error) {
+	res, err := tx.ExecContext(ctx, statement, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// countRowsFor counts the live credentials or the revocation history for one
+// org as the service owner. Two constant statements keep the SQL static.
+func countRowsFor(f *tenancyFixture, ctx context.Context, history bool, orgID string) int {
+	f.t.Helper()
+	statement := `SELECT COUNT(*) FROM ibex_core.service_credentials WHERE org_id = $1::uuid`
+	if history {
+		statement = `SELECT COUNT(*) FROM ibex_core.service_credential_revocations WHERE org_id = $1::uuid`
+	}
+	var count int
+	if err := f.withRole(ctx, role("ibex_service"), func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, statement, orgID).Scan(&count)
+	}); err != nil {
+		f.t.Fatalf("count service credentials history=%v: %v", history, err)
+	}
+	return count
+}
+
+// purgeOrgServiceCredentials mirrors the org-deletion saga: the history goes
+// before the live rows, under the purge role's org GUC.
+func purgeOrgServiceCredentials(f *tenancyFixture, ctx context.Context, orgID string) int64 {
+	f.t.Helper()
 	var deleted int64
-	if err := f.withRole(ctx, role("ibex_purge").withGUC(orgA), func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx,
-			`DELETE FROM ibex_core.service_credentials WHERE org_id = $1::uuid`, orgA)
+	if err := f.withRole(ctx, role("ibex_purge").withGUC(orgID), func(tx *sql.Tx) error {
+		history, err := execDelete(ctx, tx,
+			`DELETE FROM ibex_core.service_credential_revocations WHERE org_id = $1::uuid`, orgID)
 		if err != nil {
 			return err
 		}
-		deleted, err = res.RowsAffected()
+		live, err := execDelete(ctx, tx,
+			`DELETE FROM ibex_core.service_credentials WHERE org_id = $1::uuid`, orgID)
+		deleted = history + live
 		return err
 	}); err != nil {
-		t.Fatalf("purge delete: %v", err)
+		f.t.Fatalf("purge delete: %v", err)
 	}
-	if deleted != 1 {
-		t.Fatalf("purge deleted %d rows, want 1", deleted)
-	}
-	if n := countServiceCredentialsFor(f, ctx, orgA); n != 0 {
-		t.Fatalf("org A credentials remaining = %d", n)
-	}
-	if n := countServiceCredentialsFor(f, ctx, orgB); n != 1 {
-		t.Fatalf("org B credentials remaining = %d, want 1", n)
-	}
+	return deleted
 }
