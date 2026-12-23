@@ -456,6 +456,7 @@ dependencies = [
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
     { name = "httpx" },
+    { name = "ibex-credentials" },
     { name = "numpy" },
     { name = "protobuf" },
     { name = "pydantic" },
@@ -481,6 +482,7 @@ requires-dist = [
     { name = "grpcio-health-checking", specifier = ">=1.62,<2" },
     { name = "grpcio-tools", marker = "extra == 'stubs'", specifier = "==1.83.1" },
     { name = "httpx", specifier = ">=0.27.0" },
+    { name = "ibex-credentials", directory = "../../packages/ibex_credentials" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "protobuf", specifier = ">=7.36.2" },
     { name = "pydantic", specifier = ">=2.0.0" },
@@ -492,6 +494,18 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
 ]
 provides-extras = ["dev", "stubs"]
+
+[[package]]
+name = "ibex-credentials"
+version = "0.1.0"
+source = { directory = "../../packages/ibex_credentials" }
+
+[package.metadata]
+requires-dist = [
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
+]
+provides-extras = ["dev"]
 
 [[package]]
 name = "idna"
