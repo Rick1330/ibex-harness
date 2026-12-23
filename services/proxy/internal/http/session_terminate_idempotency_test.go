@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/idempotency"
+	"github.com/Rick1330/ibex-harness/packages/logger"
 	"github.com/Rick1330/ibex-harness/packages/session"
 	"github.com/google/uuid"
 )
@@ -186,4 +187,9 @@ func TestSessionTerminateReplayRecoveryFailureBranches(t *testing.T) {
 	errHandler.recoverReplayEnqueue(context.Background(), id)
 	notFoundHandler := sessionTerminateHandler{store: &terminateStoreFake{result: session.CompleteNotFound}}
 	notFoundHandler.recoverReplayEnqueue(context.Background(), id)
+	loggedErrHandler := sessionTerminateHandler{
+		store: &terminateStoreFake{err: errors.New("lookup failed")},
+		log:   logger.Discard("t"),
+	}
+	loggedErrHandler.recoverReplayEnqueue(context.Background(), id)
 }

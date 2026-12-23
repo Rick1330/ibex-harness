@@ -438,3 +438,72 @@ type ClaimCall struct {
 	Principal Principal
 	Key, Hash string
 }
+
+// TestPostgresLedgerInspectFailures surfaces each dependency error of Inspect
+// instead of returning a zero-value inspection: begin, org pinning, the count
+// scan, and commit.
+func TestPostgresLedgerInspectFailures(t *testing.T) {
+	org := uuid.New()
+	rows := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"claimed", "claimed_expired", "finalized", "unsupported"}).
+			AddRow(int64(1), int64(0), int64(2), int64(0))
+	}
+	cases := []struct {
+		name   string
+		expect func(sqlmock.Sqlmock)
+		want   string
+	}{
+		{
+			name: "begin failure",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin().WillReturnError(errors.New("begin failed"))
+			},
+			want: "begin failed",
+		},
+		{
+			name: "scope failure",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectRoleBegin(mock)
+				mock.ExpectExec(`SELECT set_config`).WithArgs(org.String()).WillReturnError(errors.New("scope failed"))
+			},
+			want: "scope failed",
+		},
+		{
+			name: "scan failure",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectScopedBegin(mock, org)
+				mock.ExpectQuery(`SELECT count\(\*\) FILTER`).WithArgs(org).WillReturnError(errors.New("scan failed"))
+			},
+			want: "scan failed",
+		},
+		{
+			name: "commit failure",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectScopedBegin(mock, org)
+				mock.ExpectQuery(`SELECT count\(\*\) FILTER`).WithArgs(org).WillReturnRows(rows())
+				mock.ExpectCommit().WillReturnError(errors.New("commit failed"))
+			},
+			want: "commit failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			ledger, err := NewPostgresLedger(db, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.expect(mock)
+			if _, err := ledger.Inspect(context.Background(), Principal{OrgID: org}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("inspect error=%v want %q", err, tc.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

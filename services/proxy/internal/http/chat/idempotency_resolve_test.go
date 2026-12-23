@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -568,4 +570,98 @@ func TestUnit_FinishCapture_CappedNilStore(t *testing.T) {
 	_, _ = cw.Write(big)
 	id := Idempotency{}
 	id.FinishCapture(&Claim{OrgID: uuid.New(), Key: "k", FP: "fp"}, cw)
+}
+
+func digestOfRawJSON(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// TestUnit_RawJSONDigest_CompactsAndFallsBack pins both halves of the digest:
+// valid raw JSON is compacted before hashing, and invalid raw bytes are hashed
+// exactly (deterministic, never a panic).
+func TestUnit_RawJSONDigest_CompactsAndFallsBack(t *testing.T) {
+	t.Parallel()
+
+	if got := rawJSONDigest(nil); got != "" {
+		t.Fatalf("empty raw digest=%q want empty", got)
+	}
+	if got, want := rawJSONDigest(json.RawMessage(`{ "a" : 1 }`)), digestOfRawJSON([]byte(`{"a":1}`)); got != want {
+		t.Fatalf("compacted digest=%q want %q", got, want)
+	}
+	invalid := json.RawMessage(`{"broken":`)
+	got := rawJSONDigest(invalid)
+	if want := digestOfRawJSON(invalid); got != want {
+		t.Fatalf("fallback digest=%q want exact-bytes digest %q", got, want)
+	}
+	if again := rawJSONDigest(invalid); again != got {
+		t.Fatalf("fallback digest not deterministic: %q %q", got, again)
+	}
+}
+
+// TestUnit_WriteFingerprintInvalid covers the direct writer: a canonicalization
+// failure is a 400 client error carrying the NOT_CANONICALIZABLE field code.
+func TestUnit_WriteFingerprintInvalid(t *testing.T) {
+	t.Parallel()
+
+	id := testIdempotency()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	id.writeFingerprintInvalid(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "NOT_CANONICALIZABLE") {
+		t.Fatalf("body=%s missing NOT_CANONICALIZABLE", rec.Body.String())
+	}
+}
+
+// TestUnit_Resolve_StorePathClaims covers the legacy Redis path delegation from
+// Resolve when no durable ledger is configured.
+func TestUnit_Resolve_StorePathClaims(t *testing.T) {
+	t.Parallel()
+
+	id := newIdForStore(idempotency.Noop())
+	rec := httptest.NewRecorder()
+	req := authReq(testChatOrgID)
+	req.Header.Set(idempotencyHeader, "resolve-store-key")
+	claim, cont := id.Resolve(rec, req, &llm.ChatCompletionRequest{
+		Model: "m", Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if claim == nil {
+		t.Fatal("store-path claim is nil")
+	}
+	if !cont {
+		t.Fatal("store-path request was not continued")
+	}
+	if claim.Replay {
+		t.Fatal("a fresh store key must not replay")
+	}
+}
+
+// TestUnit_FingerprintFailureWritesClientError forces the fingerprint marshal
+// to fail on both admission paths (durable ledger and Redis store): the request
+// is rejected with 400, not admitted with an empty fingerprint.
+func TestUnit_FingerprintFailureWritesClientError(t *testing.T) {
+	original := marshalFingerprintJSON
+	t.Cleanup(func() { marshalFingerprintJSON = original })
+	marshalFingerprintJSON = func(any) ([]byte, error) { return nil, errors.New("marshal failed") }
+
+	t.Run("ledger path", func(t *testing.T) {
+		id := durableChatID(t, &chatLedgerFake{})
+		rec := httptest.NewRecorder()
+		req, parsed := durableChatRequest(uuid.New(), uuid.New(), "fp-fail-ledger")
+		claim, cont := id.Resolve(rec, req, parsed)
+		assertClaimCont(t, claimContResult{claim: claim, cont: cont}, claimContWant{})
+		assertHTTPStatus(t, rec, http.StatusBadRequest)
+	})
+	t.Run("store path", func(t *testing.T) {
+		id := newIdForStore(idempotency.Noop())
+		rec := httptest.NewRecorder()
+		req := authReq(testChatOrgID)
+		req.Header.Set(idempotencyHeader, "fp-fail-store")
+		claim, cont := id.Resolve(rec, req, &llm.ChatCompletionRequest{Model: "m"})
+		assertClaimCont(t, claimContResult{claim: claim, cont: cont}, claimContWant{})
+		assertHTTPStatus(t, rec, http.StatusBadRequest)
+	})
 }

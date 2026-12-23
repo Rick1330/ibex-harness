@@ -3,6 +3,7 @@ package idempotency
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -107,6 +108,67 @@ func TestUnit_FingerprintRejectsUnsupportedPayloads(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+// TestUnit_FingerprintRequestRejectsMalformedPayloads exercises the streaming
+// walker through the public fingerprint entrypoint: a truncated member name,
+// a lossy number nested in an array, an unterminated container, and trailing
+// data each surface as an error instead of a fingerprint of a partial payload.
+func TestUnit_FingerprintRequestRejectsMalformedPayloads(t *testing.T) {
+	cases := map[string]string{
+		"invalid json":        `{"a":`,
+		"trailing data":       `{} {}`,
+		"unterminated key":    `{"a`,
+		"array bad number":    `[1e400]`,
+		"unterminated object": `{"a":1`,
+		"mismatched close":    `[}`,
+	}
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := FingerprintRequest("POST", "/p", json.RawMessage(payload)); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}
+
+// TestUnit_ValidateNumberRejectsLossyForms pins the number domain directly:
+// non-JSON spellings ParseFloat still accepts (Inf, NaN, hex floats) and
+// integers outside the exactly representable double range are rejected, while
+// the boundary value and ordinary decimals pass.
+func TestUnit_ValidateNumberRejectsLossyForms(t *testing.T) {
+	for _, raw := range []string{"1e400", "Inf", "NaN", "0x1p2", "9007199254740992"} {
+		assertNumberRejected(t, raw)
+	}
+	for _, raw := range []string{"0", "-0", "1.5", "1e10", "-9007199254740991", "9007199254740991"} {
+		assertNumberAccepted(t, raw)
+	}
+}
+
+func assertNumberRejected(t *testing.T, raw string) {
+	t.Helper()
+	if err := validateNumber(raw); err == nil {
+		t.Fatalf("validateNumber(%q) accepted a lossy number", raw)
+	}
+}
+
+func assertNumberAccepted(t *testing.T, raw string) {
+	t.Helper()
+	if err := validateNumber(raw); err != nil {
+		t.Fatalf("validateNumber(%q) = %v", raw, err)
+	}
+}
+
+// TestUnit_WalkContainerRejectsUnknownDelimiter covers the defensive default:
+// the walker only dispatches on an opening brace or bracket, so any other
+// delimiter is reported rather than silently consumed.
+func TestUnit_WalkContainerRejectsUnknownDelimiter(t *testing.T) {
+	for _, open := range []json.Delim{'}', ']'} {
+		err := walkContainer(json.NewDecoder(strings.NewReader("")), open, func() error { return nil })
+		if err == nil {
+			t.Fatalf("delimiter %q accepted", open)
+		}
 	}
 }
 
