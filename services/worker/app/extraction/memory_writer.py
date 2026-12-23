@@ -22,6 +22,7 @@ from uuid import UUID, uuid5
 
 import httpx
 
+from app.credentials.memory_credentials import MemoryCredentialLookup
 from app.extraction.provider import ExtractionLifecycleConflict, ExtractionTransportError
 from app.extraction.schema import ExtractedMemory
 
@@ -56,11 +57,28 @@ class MemoryWriteRequest:
     expected_session_revision: int
 
 
+class MemoryCredentialUnavailable(RuntimeError):
+    """No memory credential for the requested (org, agent) and no legacy token."""
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryHttpConfig:
     base_url: str
     token: str
     timeout_seconds: float = 30.0
+    credentials: MemoryCredentialLookup | None = None
+
+    def token_for(self, org_id: UUID, agent_id: UUID) -> str:
+        """Exact scoped token; legacy only for an unmapped pair."""
+        if self.credentials is not None:
+            token = self.credentials.resolve(org_id, agent_id)
+            if token is not None:
+                return token
+        if self.token.strip():
+            return self.token
+        raise MemoryCredentialUnavailable(
+            "memory credential unavailable for the requested org and agent"
+        )
 
 
 class MemoryWriter(Protocol):
@@ -104,17 +122,18 @@ class HttpMemoryWriter:
     ) -> None:
         if not config.base_url.strip():
             raise ValueError("memory_base_url is required for extraction writes")
-        if not config.token.strip():
-            raise ValueError("memory_api_token is required for extraction writes")
+        if not config.token.strip() and not config.credentials:
+            raise ValueError("memory_api_token or memory_credentials is required")
         self._config = config
         self._client = client or httpx.Client()
         self._owns_client = client is None
 
     def write(self, request: MemoryWriteRequest) -> None:
         payload = _memory_payload(request)
-        response = _post_memory(
-            self._client, self._config, payload, memory_idempotency_key(request)
+        headers = _memory_headers(
+            self._config, request, memory_idempotency_key(request)
         )
+        response = _post_memory(self._client, self._config, payload, headers)
         _raise_for_memory_status(response)
 
     def close(self) -> None:
@@ -142,20 +161,28 @@ def _memory_payload(request: MemoryWriteRequest) -> dict[str, object]:
     return payload
 
 
+def _memory_headers(
+    config: MemoryHttpConfig,
+    request: MemoryWriteRequest,
+    idempotency_key: str,
+) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {config.token_for(request.org_id, request.agent_id)}",
+        "Content-Type": "application/json",
+        "X-Idempotency-Key": idempotency_key,
+    }
+
+
 def _post_memory(
     client: httpx.Client,
     config: MemoryHttpConfig,
     payload: dict[str, object],
-    idempotency_key: str,
+    headers: dict[str, str],
 ) -> httpx.Response:
     try:
         return client.post(
             f"{config.base_url.rstrip('/')}/v1/memories",
-            headers={
-                "Authorization": f"Bearer {config.token}",
-                "Content-Type": "application/json",
-                "X-Idempotency-Key": idempotency_key,
-            },
+            headers=headers,
             json=payload,
             timeout=config.timeout_seconds,
         )

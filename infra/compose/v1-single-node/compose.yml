@@ -612,6 +612,9 @@ services:
       IBEX_WORKER_ENQUEUE_CLAIM_KEY: ${IBEX_WORKER_ENQUEUE_CLAIM_KEY:?IBEX_WORKER_ENQUEUE_CLAIM_KEY is required; run make v1-secrets}
       IBEX_WORKER_MEMORY_BASE_URL: http://memory:8005
       IBEX_WORKER_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
+      # Optional exact per-org/per-agent memory tokens for extraction writes
+      # (#1148); a mapped pair never falls back to the legacy token.
+      IBEX_WORKER_MEMORY_CREDENTIALS: ${IBEX_WORKER_MEMORY_CREDENTIALS:-}
       IBEX_ORG_DELETION_DEPLOYED_STORES: postgres,redis
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     healthcheck:
