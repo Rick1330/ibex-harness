@@ -89,19 +89,25 @@ type fingerprintMessage struct {
 	Name       string `json:"name,omitempty"`
 }
 
-// rawJSONDigest binds a raw forwarded JSON document by its exact bytes.
+// rawJSONDigest binds a raw forwarded JSON document by its compacted bytes.
 //
 // The document must not be fed to the JCS canonicalizer: Tools, ToolChoice,
 // and message ToolCalls are client-controlled up to the 1 MiB body cap, and the
 // canonicalizer sorts object keys with an insertion sort, so a single object
-// with tens of thousands of keys is quadratic CPU on the request path. A
-// SHA-256 digest is linear, preserves byte-level distinctness for replay
-// purposes, and needs no I-JSON validation of someone else's schema.
+// with tens of thousands of keys is quadratic CPU on the request path.
+// json.Marshal on a RawMessage compacts insignificant whitespace in linear
+// time (the normalization the pre-JCS code got for free), then SHA-256 binds
+// the result. Invalid raw bytes fall back to the exact bytes: deterministic,
+// never a panic.
 func rawJSONDigest(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	sum := sha256.Sum256(raw)
+	compact, err := json.Marshal(raw)
+	if err != nil {
+		compact = raw
+	}
+	sum := sha256.Sum256(compact)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 

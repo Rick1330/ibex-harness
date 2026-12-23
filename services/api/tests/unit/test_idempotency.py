@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import pytest
 from authclient.permissions import ADMIN
 from ibex_idempotency import (
     KIND_CONFLICT,
@@ -457,3 +458,145 @@ def test_admin_permission_is_the_only_permission_needed_by_the_gate() -> None:
         response = _patch_agent(client, agent)
 
     assert response.status_code == 200
+
+
+def test_unknown_claim_kind_fails_closed() -> None:
+    ledger = _ledger(ClaimOutcome(kind="unexpected"))
+    mutation = AsyncMock()
+    _, _, response = _run_patch(ledger=ledger, mutation=mutation)
+
+    assert response.status_code == 503
+    mutation.assert_not_awaited()
+
+
+def test_target_lookup_failure_that_is_not_404_propagates() -> None:
+    org_id = uuid4()
+    agent = _agent_response(org_id=org_id)
+    ledger = _ledger()
+    with _patch_client(org_id=org_id, ledger=ledger, mutation=AsyncMock()) as (
+        client,
+        _res,
+        _pub,
+    ), patch(
+        "app.routers.agents.agent_service.get_agent",
+        new=AsyncMock(
+            side_effect=ApiError(code="INSUFFICIENT_PERMISSIONS", message="no")
+        ),
+    ):
+        response = _patch_agent(client, agent, key="unit-key")
+
+    assert response.status_code == 403
+    ledger.claim.assert_not_awaited()
+
+
+def test_route_template_missing_is_an_internal_error() -> None:
+    from starlette.requests import Request
+
+    from app.idempotency import _route_template
+
+    request = Request({"type": "http", "method": "POST", "path": "/x", "headers": []})
+    with pytest.raises(ApiError) as caught:
+        _route_template(request)
+
+    assert caught.value.code == "INTERNAL_ERROR"
+
+
+def test_in_progress_without_retry_after_has_no_header() -> None:
+    org_id = uuid4()
+    agent = _agent_response(org_id=org_id)
+    ledger = _ledger(
+        ClaimOutcome(kind=KIND_IN_PROGRESS, claim=_claim(org_id, agent.id))
+    )
+    _, _, response = _run_patch(ledger=ledger, mutation=AsyncMock())
+
+    assert response.status_code == 409
+    assert "retry-after" not in response.headers
+
+
+def test_render_failure_releases_the_claim() -> None:
+    ledger = _ledger(_owned(_claim(uuid4(), uuid4())))
+    mutation = AsyncMock(return_value=_agent_response(org_id=uuid4()))
+    with (
+        patch("app.idempotency._render_result", side_effect=RuntimeError("boom")),
+        pytest.raises(RuntimeError),
+    ):
+        _run_patch(ledger=ledger, mutation=mutation)
+
+    ledger.release.assert_awaited_once()
+    ledger.finalize.assert_not_awaited()
+
+
+def test_non_2xx_owned_result_releases_and_returns_it() -> None:
+    from fastapi import Response
+
+    ledger = _ledger(_owned(_claim(uuid4(), uuid4())))
+    mutation = AsyncMock(return_value=Response(status_code=409))
+    _, _, response = _run_patch(ledger=ledger, mutation=mutation)
+
+    assert response.status_code == 409
+    ledger.release.assert_awaited_once()
+    ledger.finalize.assert_not_awaited()
+
+
+def test_release_failure_keeps_the_original_error() -> None:
+    ledger = _ledger(_owned(_claim(uuid4(), uuid4())))
+    ledger.release = AsyncMock(side_effect=LedgerError("release down"))
+    mutation = AsyncMock(
+        side_effect=ApiError(code="AGENT_HAS_SESSIONS", message="busy")
+    )
+    _, _, response = _run_patch(ledger=ledger, mutation=mutation)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "AGENT_HAS_SESSIONS"
+
+
+def test_owned_delete_finalizes_the_empty_204() -> None:
+    org_id = uuid4()
+    agent = _agent_response(org_id=org_id)
+    claim = _claim(org_id, agent.id)
+    ledger = _ledger(_owned(claim))
+    with _patch_client(
+        org_id=org_id, ledger=ledger, mutation=AsyncMock()
+    ) as (client, _res, _pub), patch(
+        "app.routers.agents.agent_service.get_agent",
+        new=AsyncMock(return_value=agent),
+    ), patch(
+        "app.routers.agents.agent_service.soft_delete_agent",
+        new=AsyncMock(return_value=None),
+    ):
+        response = client.delete(
+            f"/v1/agents/{agent.id}",
+            headers={**bearer_headers(), _KEY_HEADER: "unit-key"},
+        )
+
+    assert response.status_code == 204
+    ledger.finalize.assert_awaited_once_with(claim, status=204, response=b"")
+
+
+class _StubResult:
+    def __init__(self, row: object) -> None:
+        self._row = row
+
+    def first(self) -> object:
+        return self._row
+
+
+class _StubSession:
+    def __init__(self, row: object) -> None:
+        self._row = row
+        self.calls: list[tuple[str, dict]] = []
+
+    async def execute(self, statement: object, params: dict) -> _StubResult:
+        self.calls.append((str(statement), params))
+        return _StubResult(self._row)
+
+
+async def test_agent_target_exists_binds_org_and_reports_row() -> None:
+    from app.services.agents import agent_target_exists
+
+    org_id, agent_id = uuid4(), uuid4()
+    present = _StubSession(("x",))
+    assert await agent_target_exists(present, org_id, agent_id) is True
+    assert present.calls[0][1] == {"agent_id": str(agent_id), "org_id": str(org_id)}
+    assert "org_id = CAST(:org_id AS uuid)" in present.calls[0][0]
+    assert await agent_target_exists(_StubSession(None), org_id, agent_id) is False

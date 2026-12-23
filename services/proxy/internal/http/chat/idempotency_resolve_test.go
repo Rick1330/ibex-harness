@@ -22,6 +22,36 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestUnit_FingerprintIgnoresRawJSONWhitespace(t *testing.T) {
+	t.Parallel()
+	request := func(tools string) *llm.ChatCompletionRequest {
+		return &llm.ChatCompletionRequest{
+			Model:    "gpt-4o",
+			Messages: []llm.Message{{Role: "user", Content: "hi"}},
+			Tools:    json.RawMessage(tools),
+		}
+	}
+
+	first, err := FingerprintRequest(request(`[{"a":1}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := FingerprintRequest(request(`[ { "a" : 1 } ]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatalf("whitespace-only change altered the fingerprint: %q %q", first, second)
+	}
+	third, err := FingerprintRequest(request(`[{"a":2}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third == first {
+		t.Fatal("a content change must alter the fingerprint")
+	}
+}
+
 // BenchmarkFingerprintRequestLargeTools documents that binding raw client JSON
 // stays linear: the tools document is digested, never fed to the JCS key sort
 // (which is quadratic in an object's key count).

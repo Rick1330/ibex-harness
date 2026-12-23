@@ -107,19 +107,38 @@ func validatePayloadNumbers(payload []byte) error {
 }
 
 func walkContainer(decoder *json.Decoder, open json.Delim, walk func() error) error {
-	if open != '{' && open != '[' {
+	switch open {
+	case '{':
+		return walkObject(decoder, walk)
+	case '[':
+		return walkArray(decoder, walk)
+	default:
 		return fmt.Errorf("idempotency: unexpected JSON delimiter %q", open)
 	}
+}
+
+func walkObject(decoder *json.Decoder, walk func() error) error {
 	for decoder.More() {
-		if open == '{' {
-			if _, err := decoder.Token(); err != nil {
-				return fmt.Errorf("idempotency: payload is not valid JSON: %w", err)
-			}
+		if _, err := decoder.Token(); err != nil { // the member name
+			return fmt.Errorf("idempotency: payload is not valid JSON: %w", err)
 		}
 		if err := walk(); err != nil {
 			return err
 		}
 	}
+	return consumeClosing(decoder)
+}
+
+func walkArray(decoder *json.Decoder, walk func() error) error {
+	for decoder.More() {
+		if err := walk(); err != nil {
+			return err
+		}
+	}
+	return consumeClosing(decoder)
+}
+
+func consumeClosing(decoder *json.Decoder) error {
 	if _, err := decoder.Token(); err != nil {
 		return fmt.Errorf("idempotency: payload is not valid JSON: %w", err)
 	}

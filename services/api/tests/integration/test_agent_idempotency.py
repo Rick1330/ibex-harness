@@ -160,6 +160,15 @@ async def _ledger_rows(
     )
 
 
+_LEDGER_COUNT_SQL = """
+    SELECT count(*)
+    FROM ibex_core.idempotency_ledger
+    WHERE (CAST(:keys AS text[]) IS NULL OR dedupe_key = ANY(CAST(:keys AS text[])))
+      AND (CAST(:org AS uuid) IS NULL OR organization_id = CAST(:org AS uuid))
+      AND (CAST(:agent AS uuid) IS NULL OR agent_id = CAST(:agent AS uuid))
+"""
+
+
 async def _ledger_count(
     factory: async_sessionmaker[AsyncSession],
     *,
@@ -167,20 +176,14 @@ async def _ledger_count(
     org_id: UUID | None = None,
     agent_id: UUID | None = None,
 ) -> int:
-    keys = list(keys)
-    clauses, params = [], {}
-    if keys:
-        clauses.append("dedupe_key = ANY(CAST(:keys AS text[]))")
-        params["keys"] = keys
-    if org_id is not None:
-        clauses.append("organization_id = CAST(:org AS uuid)")
-        params["org"] = str(org_id)
-    if agent_id is not None:
-        clauses.append("agent_id = CAST(:agent AS uuid)")
-        params["agent"] = str(agent_id)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     count = await _scalar(
-        factory, f"SELECT count(*) FROM ibex_core.idempotency_ledger{where}", params
+        factory,
+        _LEDGER_COUNT_SQL,
+        {
+            "keys": list(keys) or None,
+            "org": str(org_id) if org_id is not None else None,
+            "agent": str(agent_id) if agent_id is not None else None,
+        },
     )
     return int(count)
 
