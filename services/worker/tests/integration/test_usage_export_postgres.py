@@ -28,6 +28,16 @@ from tests.integration.usage_export_postgres_support import (
 pytestmark = pytest.mark.integration
 
 
+async def _deliver(
+    worker_factory: async_sessionmaker, client: object
+) -> dict[str, int]:
+    return await deliver_pending_usage_events(
+        session_factory=worker_factory,
+        clickhouse_dsn="clickhouse://localhost:8123/ibex",
+        client=client,  # type: ignore[arg-type]
+    )
+
+
 @pytest.mark.asyncio
 async def test_finalize_writes_one_durable_outbox_event_and_replays_idempotently(
     migrated_postgres: str, owner_factory: async_sessionmaker
@@ -119,12 +129,7 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
         assert claim is not None
         assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         fake = _FakeCHClient([503, 400])
-        dsn = "clickhouse://localhost:8123/ibex"
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn=dsn,
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out["failed"] == 1
         row = (await _outbox_rows(owner_factory, org_id))[0]
         assert row["status"] == "failed"
@@ -133,11 +138,7 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
         assert row["locked_until"] is None
         assert row["available_at"] > row["updated_at"]
         calls_before = len(fake.calls)
-        early = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn=dsn,
-            client=fake,  # type: ignore[arg-type]
-        )
+        early = await _deliver(worker_factory, fake)
         assert early == {
             "delivered": 0,
             "failed": 0,
@@ -147,11 +148,7 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
         }
         assert len(fake.calls) == calls_before
         await _age_outbox_row(owner_factory, org_id, available=True)
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn=dsn,
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out["poisoned"] == 1
         row = (await _outbox_rows(owner_factory, org_id))[0]
         assert row["status"] == "poison"
@@ -163,18 +160,10 @@ async def test_delivery_retries_transient_poisons_permanent_and_prunes(
             )
             assert int(protected.scalar_one()) == 0
         assert len(await _outbox_rows(owner_factory, org_id)) == 1
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn=dsn,
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out == {"delivered": 0, "failed": 0, "poisoned": 0, "skipped": 0, "pruned_poison": 0}
         await _age_outbox_row(owner_factory, org_id, available=False)
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn=dsn,
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out["pruned_poison"] == 1
         assert await _outbox_rows(owner_factory, org_id) == []
     finally:
@@ -193,21 +182,12 @@ async def test_delivery_retry_succeeds_after_backoff_elapses(
         assert claim is not None
         assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         fake = _FakeCHClient([503, 200])
-        dsn = "clickhouse://localhost:8123/ibex"
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn=dsn,
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out["failed"] == 1
         row = (await _outbox_rows(owner_factory, org_id))[0]
         assert row["status"] == "failed"
         await _age_outbox_row(owner_factory, org_id, available=True)
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn=dsn,
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out["delivered"] == 1
         assert len(fake.calls) == 2
         assert await _outbox_rows(owner_factory, org_id) == []
@@ -254,11 +234,7 @@ async def test_org_deletion_removes_pending_and_in_flight_outbox_and_blocks_deli
         assert status[1] is not None
 
         fake = _FakeCHClient([200])
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn="clickhouse://localhost:8123/ibex",
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out["delivered"] == 0
         assert out["skipped"] == 0
         assert fake.calls == []
@@ -269,11 +245,7 @@ async def test_org_deletion_removes_pending_and_in_flight_outbox_and_blocks_deli
         late_event = await _insert_late_outbox_row(
             owner_factory, org_id=org_id, agent_id=agent_id
         )
-        out = await deliver_pending_usage_events(
-            session_factory=worker_factory,
-            clickhouse_dsn="clickhouse://localhost:8123/ibex",
-            client=fake,  # type: ignore[arg-type]
-        )
+        out = await _deliver(worker_factory, fake)
         assert out == {"delivered": 0, "failed": 0, "poisoned": 0, "skipped": 0, "pruned_poison": 0}
         assert fake.calls == []
         late_rows = await _outbox_rows(owner_factory, org_id)

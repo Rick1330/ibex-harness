@@ -22,16 +22,15 @@ func assertViewCount(t *testing.T, db *sql.DB, name string, want uint64) {
 	}
 }
 
-// assertUsageFactEventsDDL pins the ADR-0101 worker projection and effective
-// view shape so a DDL change cannot silently drop FINAL/partition pruning.
-func assertUsageFactEventsDDL(t *testing.T, db *sql.DB) {
+// assertUsageFactEventsTableDDL pins the ADR-0101 worker projection shape so
+// a DDL change cannot silently drop FINAL or partition pruning.
+func assertUsageFactEventsTableDDL(t *testing.T, db *sql.DB) {
 	t.Helper()
 	var createSQL string
 	if err := db.QueryRowContext(context.Background(), `SHOW CREATE TABLE ibex.usage_fact_events`).Scan(&createSQL); err != nil {
 		t.Fatalf("show create usage_fact_events: %v", err)
 	}
-	upper := strings.ToUpper(createSQL)
-	if strings.Contains(upper, " TTL ") {
+	if strings.Contains(strings.ToUpper(createSQL), " TTL ") {
 		t.Fatalf("usage_fact_events must have no TTL, got: %s", createSQL)
 	}
 	for _, want := range []string{
@@ -44,10 +43,14 @@ func assertUsageFactEventsDDL(t *testing.T, db *sql.DB) {
 	}
 	keys := orderByKeys(createSQL)
 	wantKeys := []string{"org_id", "event_id"}
-	if !orderKeysMatch(keys, wantKeys) || len(keys) != len(wantKeys) {
+	if len(keys) != len(wantKeys) || !orderKeysMatch(keys, wantKeys) {
 		t.Fatalf("usage_fact_events ORDER BY keys=%v want=%v", keys, wantKeys)
 	}
+}
 
+// assertUsageFactsEffectiveViewDDL pins the legacy-union and FINAL view.
+func assertUsageFactsEffectiveViewDDL(t *testing.T, db *sql.DB) {
+	t.Helper()
 	var createViewSQL string
 	if err := db.QueryRowContext(context.Background(), `SHOW CREATE VIEW ibex.usage_facts_effective`).Scan(&createViewSQL); err != nil {
 		t.Fatalf("show create usage_facts_effective: %v", err)
@@ -84,7 +87,8 @@ func TestIntegration_UsageFacts_NoTTLAndOrderBy(t *testing.T) {
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "usage_fact_events", 1)
 	assertViewCount(t, db, "usage_facts_effective", 1)
-	assertUsageFactEventsDDL(t, db)
+	assertUsageFactEventsTableDDL(t, db)
+	assertUsageFactsEffectiveViewDDL(t, db)
 
 	var createSQL string
 	if err := db.QueryRowContext(context.Background(), `SHOW CREATE TABLE ibex.usage_facts`).Scan(&createSQL); err != nil {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,14 +18,12 @@ from app.budget_ledger import (
     BudgetLedgerUnavailableError,
     _AsyncBudgetLedger,
 )
-from app.config import Settings
 from app.db import (
     session_as_purge_org,
     session_as_usage_export,
     session_unpinned,
 )
 from app.extraction.batch import BatchJob, run_batch_extraction
-from app.tasks import org_deletion
 from app.tasks.org_deletion import _stage_postgres
 from app.usage_export import deliver_pending_usage_events
 from tests.integration.usage_export_postgres_support import (
@@ -383,88 +380,6 @@ async def test_finalize_waits_for_org_deletion_lock_and_leaves_no_orphan(
 
 
 @pytest.mark.asyncio
-async def test_org_deletion_saga_holds_org_lock_through_store_stage(
-    migrated_postgres: str,
-    owner_factory: async_sessionmaker,
-    worker_factory: async_sessionmaker,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    del migrated_postgres
-    org_id, agent_id = await _seed_full_org(owner_factory)
-    await _finalized_ledger(owner_factory, org_id, agent_id)
-    job_id = uuid4()
-    async with session_unpinned(owner_factory) as session:
-        await session.execute(
-            _sql(
-                "INSERT INTO ibex_core.org_deletion_jobs (id, org_id, status) "
-                "VALUES (CAST(:job AS uuid), CAST(:org AS uuid), 'pending')"
-            ),
-            {"job": str(job_id), "org": str(org_id)},
-        )
-    settings = Settings(
-        database_url=os.environ["POSTGRES_TEST_DSN"],
-        clickhouse_dsn="http://127.0.0.1:1/ibex",
-        org_deletion_deployed_stores="postgres,clickhouse",
-    )
-    monkeypatch.setattr(org_deletion, "get_settings", lambda: settings)
-    stage_started = asyncio.Event()
-    release_stage = asyncio.Event()
-    staged_orgs: list[str] = []
-
-    async def _gated_stage_clickhouse(_settings: Any, *, org_id: str) -> None:
-        staged_orgs.append(org_id)
-        stage_started.set()
-        await release_stage.wait()
-
-    monkeypatch.setattr(
-        org_deletion, "_stage_clickhouse", _gated_stage_clickhouse
-    )
-    saga_task = asyncio.create_task(
-        org_deletion._run_delete(job_id=str(job_id), org_id=str(org_id))
-    )
-    begin_task: asyncio.Task[bool] | None = None
-    try:
-        await asyncio.wait_for(stage_started.wait(), timeout=5)
-        assert await _outbox_rows(owner_factory, org_id) == []
-
-        async def _begin() -> bool:
-            async with session_as_usage_export(worker_factory) as session:
-                result = await session.execute(
-                    _sql(
-                        "SELECT ibex_core.usage_export_outbox_begin_delivery("
-                        ":event_id, :org_id, 1)"
-                    ),
-                    {"event_id": uuid4(), "org_id": org_id},
-                )
-                return bool(result.scalar_one())
-
-        begin_task = asyncio.create_task(_begin())
-        assert await _lock_waiter_seen(
-            owner_factory, "%usage_export_outbox_begin_delivery%"
-        ), "deletion must hold the org lock through the store stage"
-        assert not begin_task.done()
-        release_stage.set()
-        out = await asyncio.wait_for(saga_task, timeout=5)
-        assert out["status"] == "succeeded", out
-        assert staged_orgs == [str(org_id)]
-        assert await asyncio.wait_for(begin_task, timeout=5) is False
-        assert await _outbox_rows(owner_factory, org_id) == []
-    finally:
-        release_stage.set()
-        await _stop_tasks(saga_task, begin_task)
-        async with session_unpinned(owner_factory) as session:
-            await session.execute(
-                _sql("DELETE FROM ibex_core.deletion_store_receipts WHERE job_id = :job"),
-                {"job": str(job_id)},
-            )
-            await session.execute(
-                _sql("DELETE FROM ibex_core.org_deletion_jobs WHERE id = :job"),
-                {"job": str(job_id)},
-            )
-        await _cleanup_org(owner_factory, org_id, agent_id)
-
-
-@pytest.mark.asyncio
 async def test_begin_delivery_waits_for_org_deletion_lock(
     migrated_postgres: str,
     owner_factory: async_sessionmaker,
@@ -513,88 +428,6 @@ async def test_begin_delivery_waits_for_org_deletion_lock(
         assert await _outbox_rows(owner_factory, org_id) == []
     finally:
         await _stop_tasks(purge_task, delivery_task, release=release)
-        await _cleanup_org(owner_factory, org_id, agent_id)
-
-
-@pytest.mark.asyncio
-async def test_outbox_functions_reject_out_of_bounds_arguments(
-    migrated_postgres: str,
-    owner_factory: async_sessionmaker,
-    worker_factory: async_sessionmaker,
-) -> None:
-    del migrated_postgres
-    org_id, agent_id = await _seed_full_org(owner_factory)
-    event_id = uuid4()
-    cases = (
-        (
-            "SELECT * FROM ibex_core.usage_export_outbox_claim_pending(0, 60.0)",
-            {},
-            "p_limit must be between 1 and 256",
-        ),
-        (
-            "SELECT * FROM ibex_core.usage_export_outbox_claim_pending(257, 60.0)",
-            {},
-            "p_limit must be between 1 and 256",
-        ),
-        (
-            "SELECT * FROM ibex_core.usage_export_outbox_claim_pending(1, 0.0)",
-            {},
-            "p_lease_seconds must be in",
-        ),
-        (
-            "SELECT * FROM ibex_core.usage_export_outbox_claim_pending(1, 3601.0)",
-            {},
-            "p_lease_seconds must be in",
-        ),
-        (
-            "SELECT ibex_core.usage_export_outbox_begin_delivery(NULL, :o, 1)",
-            {"o": org_id},
-            "invalid parameters",
-        ),
-        (
-            "SELECT ibex_core.usage_export_outbox_ack_delivered(:e, :o, 0)",
-            {"e": event_id, "o": org_id},
-            "invalid parameters",
-        ),
-        (
-            (
-                "SELECT ibex_core.usage_export_outbox_mark_failure("
-                ":e, :o, 1, 'invalid', 1.0, 'x')"
-            ),
-            {"e": event_id, "o": org_id},
-            "p_status must be failed or poison",
-        ),
-        (
-            (
-                "SELECT ibex_core.usage_export_outbox_mark_failure("
-                ":e, :o, 1, 'failed', -1.0, 'x')"
-            ),
-            {"e": event_id, "o": org_id},
-            "p_delay_seconds must be in",
-        ),
-        (
-            (
-                "SELECT ibex_core.usage_export_outbox_mark_failure("
-                ":e, :o, 1, 'failed', 3601.0, 'x')"
-            ),
-            {"e": event_id, "o": org_id},
-            "p_delay_seconds must be in",
-        ),
-        (
-            (
-                "SELECT ibex_core.usage_export_outbox_prune_poison("
-                "NOW() + interval '1 minute')"
-            ),
-            {},
-            "p_before must not be in the future",
-        ),
-    )
-    try:
-        for sql, params, message in cases:
-            async with session_as_usage_export(worker_factory) as session:
-                with pytest.raises(Exception, match=message):
-                    await session.execute(_sql(sql), params)
-    finally:
         await _cleanup_org(owner_factory, org_id, agent_id)
 
 

@@ -71,6 +71,97 @@ async def _execute_as_raw_worker(
     async with worker_factory() as session:
         await session.execute(_sql(statement), statement_params)
 
+_PERMISSION_DENIED = "permission denied|42501|InsufficientPrivilege"
+_RLS_DENIED = "row-level security|42501|InsufficientPrivilege"
+
+
+async def _assert_app_outbox_denied(
+    worker_factory: async_sessionmaker, org_id: str, params: dict
+) -> None:
+    for statement, statement_params in (
+        (_OUTBOX_SELECT, None),
+        (_OUTBOX_UPDATE, params),
+        (_OUTBOX_DELETE, params),
+    ):
+        with pytest.raises(Exception, match=_PERMISSION_DENIED):
+            await _execute_as_app(
+                worker_factory, org_id, statement, statement_params
+            )
+
+
+async def _insert_app_event(
+    worker_factory: async_sessionmaker, org_id: str, agent_id: str
+) -> None:
+    event_id = uuid4()
+    async with session_as_app_org(worker_factory, org_id) as session:
+        inserted = await session.execute(
+            _sql(_OUTBOX_INSERT),
+            {
+                "org_id": org_id,
+                "agent_id": agent_id,
+                "event_id": str(event_id),
+                "request_id": f"app-insert-{event_id}",
+            },
+        )
+        assert inserted.rowcount == 1
+
+
+async def _assert_cross_org_app_insert_denied(
+    worker_factory: async_sessionmaker, org_id: str, agent_id: str
+) -> None:
+    with pytest.raises(Exception, match=_RLS_DENIED):
+        async with session_as_app_org(worker_factory, org_id) as session:
+            await session.execute(
+                _sql(_OUTBOX_INSERT),
+                {
+                    "org_id": str(uuid4()),
+                    "agent_id": agent_id,
+                    "event_id": str(uuid4()),
+                    "request_id": f"cross-org-{uuid4()}",
+                },
+            )
+
+
+async def _assert_usage_export_and_worker_denied(
+    worker_factory: async_sessionmaker, params: dict
+) -> None:
+    for statement, statement_params in (
+        (_OUTBOX_SELECT, None),
+        (_OUTBOX_UPDATE, params),
+        (_OUTBOX_DELETE, params),
+        (_OUTBOX_INSERT, {**params, "request_id": "denied-write"}),
+    ):
+        with pytest.raises(Exception, match=_PERMISSION_DENIED):
+            await _execute_as_usage_export(
+                worker_factory, statement, statement_params
+            )
+        with pytest.raises(Exception, match=_PERMISSION_DENIED):
+            await _execute_as_raw_worker(
+                worker_factory, statement, statement_params
+            )
+
+
+async def _assert_purge_scope_and_delete(
+    worker_factory: async_sessionmaker, org_id: str, params: dict
+) -> None:
+    async with session_as_purge_org(worker_factory, org_id) as session:
+        visible = await session.execute(
+            _sql("SELECT count(org_id) FROM ibex_core.usage_export_outbox")
+        )
+        assert int(visible.scalar_one()) == 2
+    async with session_as_purge_org(worker_factory, org_id) as session:
+        with pytest.raises(Exception, match=_PERMISSION_DENIED):
+            await session.execute(
+                _sql(
+                    "SELECT provider FROM ibex_core.usage_export_outbox "
+                    "WHERE org_id = :org_id"
+                ),
+                params,
+            )
+    async with session_as_purge_org(worker_factory, org_id) as session:
+        deleted = await session.execute(_sql(_OUTBOX_DELETE), params)
+        assert deleted.rowcount == 2
+
 
 @pytest.mark.asyncio
 async def test_least_privilege_roles_cannot_read_or_update_outbox(
@@ -84,73 +175,19 @@ async def test_least_privilege_roles_cannot_read_or_update_outbox(
         assert claim is not None
         assert await ledger.finalize(claim, input_tokens=100, output_tokens=200) == "complete"
         params = {"org_id": str(org_id), "event_id": str(uuid4()), "agent_id": str(agent_id)}
-        # ibex_app may only INSERT (the atomic finalize path).
-        for statement, statement_params in (
-            (_OUTBOX_SELECT, None),
-            (_OUTBOX_UPDATE, params),
-            (_OUTBOX_DELETE, params),
-        ):
-            with pytest.raises(Exception, match="permission denied|42501|InsufficientPrivilege"):
-                await _execute_as_app(worker_factory, str(org_id), statement, statement_params)
-        extra_event = uuid4()
-        async with session_as_app_org(worker_factory, str(org_id)) as session:
-            inserted = await session.execute(
-                _sql(_OUTBOX_INSERT),
-                {
-                    "org_id": str(org_id),
-                    "agent_id": str(agent_id),
-                    "event_id": str(extra_event),
-                    "request_id": f"app-insert-{extra_event}",
-                },
-            )
-            assert inserted.rowcount == 1
+        # ibex_app may only INSERT its own org's row (the atomic finalize path).
+        await _assert_app_outbox_denied(worker_factory, str(org_id), params)
+        await _insert_app_event(worker_factory, str(org_id), str(agent_id))
         assert len(await _outbox_rows(owner_factory, org_id)) == 2
-        with pytest.raises(
-            Exception, match="row-level security|42501|InsufficientPrivilege"
-        ):
-            async with session_as_app_org(worker_factory, str(org_id)) as session:
-                await session.execute(
-                    _sql(_OUTBOX_INSERT),
-                    {
-                        "org_id": str(uuid4()),
-                        "agent_id": str(agent_id),
-                        "event_id": str(uuid4()),
-                        "request_id": f"cross-org-{uuid4()}",
-                    },
-                )
+        await _assert_cross_org_app_insert_denied(
+            worker_factory, str(org_id), str(agent_id)
+        )
         assert len(await _outbox_rows(owner_factory, org_id)) == 2
-
         # ibex_usage_export holds EXECUTE on the definer functions only, and
         # the raw ibex_worker login does not inherit direct outbox access.
-        for statement, statement_params in (
-            (_OUTBOX_SELECT, None),
-            (_OUTBOX_UPDATE, params),
-            (_OUTBOX_DELETE, params),
-            (_OUTBOX_INSERT, {**params, "request_id": "denied-write"}),
-        ):
-            with pytest.raises(Exception, match="permission denied|42501|InsufficientPrivilege"):
-                await _execute_as_usage_export(worker_factory, statement, statement_params)
-            with pytest.raises(Exception, match="permission denied|42501|InsufficientPrivilege"):
-                await _execute_as_raw_worker(worker_factory, statement, statement_params)
-
+        await _assert_usage_export_and_worker_denied(worker_factory, params)
         # ibex_purge can count/delete its org's rows but cannot read payload columns.
-        async with session_as_purge_org(worker_factory, str(org_id)) as session:
-            visible = await session.execute(
-                _sql("SELECT count(org_id) FROM ibex_core.usage_export_outbox")
-            )
-            assert int(visible.scalar_one()) == 2
-        async with session_as_purge_org(worker_factory, str(org_id)) as session:
-            with pytest.raises(Exception, match="permission denied|42501|InsufficientPrivilege"):
-                await session.execute(
-                    _sql(
-                        "SELECT provider FROM ibex_core.usage_export_outbox "
-                        "WHERE org_id = :org_id"
-                    ),
-                    params,
-                )
-        async with session_as_purge_org(worker_factory, str(org_id)) as session:
-            deleted = await session.execute(_sql(_OUTBOX_DELETE), params)
-            assert deleted.rowcount == 2
+        await _assert_purge_scope_and_delete(worker_factory, str(org_id), params)
         assert await _outbox_rows(owner_factory, org_id) == []
     finally:
         await _cleanup_org(owner_factory, org_id, agent_id)
