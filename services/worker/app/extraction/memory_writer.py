@@ -128,6 +128,10 @@ class HttpMemoryWriter:
         self._client = client or httpx.Client()
         self._owns_client = client is None
 
+    def require_credential(self, org_id: UUID, agent_id: UUID) -> None:
+        """Fail before provider work when the pair has no credential."""
+        self._config.token_for(org_id, agent_id)
+
     def write(self, request: MemoryWriteRequest) -> None:
         payload = _memory_payload(request)
         headers = _memory_headers(

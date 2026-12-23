@@ -127,6 +127,18 @@ def test_writer_missing_credential_without_legacy_fails_before_http() -> None:
     assert seen == []
 
 
+def test_writer_lookup_requires_both_org_and_agent() -> None:
+    org, agent, other_agent, other_org = uuid4(), uuid4(), uuid4(), uuid4()
+    scoped, legacy = _pat("s"), _pat("l")
+    seen: list[str] = []
+    writer = _scoped_writer(
+        _capture_auth(seen), legacy=legacy, entries=[(org, agent, scoped)]
+    )
+    writer.write(_request_for(org, other_agent))
+    writer.write(_request_for(other_org, agent))
+    assert seen == [f"Bearer {legacy}", f"Bearer {legacy}"]
+
+
 def test_writer_posts_labels_and_temporal_fields() -> None:
     captured: dict[str, object] = {}
 

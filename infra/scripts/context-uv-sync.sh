@@ -22,4 +22,5 @@ cd "$CONTEXT_DIR"
 # --no-install-project: tests import via pyproject pythonpath=["."].
 uv sync --frozen --no-build --extra dev --no-install-project \
   --find-links "$WHEEL_DIR" --no-install-package ibex-credentials
-uv pip install --no-deps --no-index --find-links "$WHEEL_DIR" "ibex-credentials==0.1.0"
+uv pip install --python "$CONTEXT_DIR/.venv/bin/python" --no-cache \
+  --no-deps --no-index --find-links "$WHEEL_DIR" "ibex-credentials==0.1.0"
