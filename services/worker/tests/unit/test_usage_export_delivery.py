@@ -330,7 +330,7 @@ async def test_insert_with_fence_waits_for_thread_on_cancellation(
 
 
 @pytest.mark.asyncio
-async def test_wait_for_insert_task_survives_waiter_cancellation() -> None:
+async def test_wait_for_insert_task_re_raises_cancellation_after_finish() -> None:
     insert_future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     waiter = asyncio.create_task(
         mod._wait_for_insert_task(insert_future)  # type: ignore[arg-type]
@@ -340,7 +340,8 @@ async def test_wait_for_insert_task_survives_waiter_cancellation() -> None:
     await asyncio.sleep(0)
     assert not waiter.done()
     insert_future.set_result(None)
-    await asyncio.wait_for(waiter, timeout=3)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(waiter, timeout=3)
 
 
 @pytest.mark.asyncio

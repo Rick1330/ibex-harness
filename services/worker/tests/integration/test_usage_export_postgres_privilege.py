@@ -109,8 +109,8 @@ async def _insert_app_event(
 async def _assert_cross_org_app_insert_denied(
     worker_factory: async_sessionmaker, org_id: str, agent_id: str
 ) -> None:
-    with pytest.raises(Exception, match=_RLS_DENIED):
-        async with session_as_app_org(worker_factory, org_id) as session:
+    async with session_as_app_org(worker_factory, org_id) as session:
+        with pytest.raises(Exception, match=_RLS_DENIED):
             await session.execute(
                 _sql(_OUTBOX_INSERT),
                 {

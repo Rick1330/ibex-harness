@@ -273,12 +273,29 @@ async def _attempt_delivery(
     return _AttemptOutcome(count_key="delivered")
 
 
+async def _finish_insert_task(task: asyncio.Task[None]) -> None:
+    """Wait for the insert thread even when the waiter is cancelled again."""
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # A second cancellation during cleanup must not release the org
+            # fence while the insert thread is still running; finish waiting
+            # and then re-raise.
+            await _finish_insert_task(task)
+            raise
+        except Exception:  # noqa: BLE001 — preserve the original cancellation
+            break
+
+
 async def _wait_for_insert_task(task: asyncio.Task[None]) -> None:
     while not task.done():
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:
-            continue
+            # Finish the cleanup before propagating the original cancellation.
+            await _finish_insert_task(task)
+            raise
         except Exception:  # noqa: BLE001 — preserve the original cancellation
             break
 
