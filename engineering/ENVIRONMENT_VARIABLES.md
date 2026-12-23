@@ -374,6 +374,7 @@ Used by: **auth** (`services/auth`)
 | `IBEX_SERVICE_NAME` | No | `auth` | Service name for logs/telemetry | |
 | `IBEX_LOG_LEVEL` | No | `INFO` | `DEBUG` \| `INFO` \| `WARN` \| `ERROR` | |
 | `IBEX_BOOTSTRAP_PAT_FILE` | Yes (bootstrap command) | (none) | File path for the one-time admin PAT, created atomically with mode `0600` before the transaction commits. The profile sets `/run/ibex/bootstrap.pat` on a host bind mount; retrieve it with `make v1-bootstrap-pat` | Secret-bearing file; the bootstrap process never logs or prints it. Required so the command cannot fall back to stdout. `make v1-bootstrap-pat` prints it to the operator's terminal: do not capture that output in CI or a job log |
+| `IBEX_V1_BOOTSTRAP_DIR` | No | `infra/compose/v1-single-node/bootstrap` | Host directory bind-mounted at `/run/ibex` for the v1 profile, resolved and created at mode `0700` by `infra/scripts/lib/v1-bootstrap-dir.sh`. Empty selects the profile default. An override must be a canonical absolute path inside `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` or `TMPDIR`, owned by the operator, with no symlink component; the profile directory is reserved for the ordinary install and refused as an override. `infra/scripts/dev-tool.sh v1 bootstrap-dir` prints it and `v1 bootstrap-binds` prints the rendered bind | Not a secret, but the directory holds `bootstrap.pat` (0600) until the operator consumes it. Isolated runs (the C2b/B2 journey) must use their own directory; a Compose mis-render cannot write the profile PAT |
 | `IBEX_BOOTSTRAP_ORG_NAME` / `_ORG_SLUG` / `_USER_EMAIL` / `_USER_NAME` / `_AGENT_NAME` / `_AGENT_SLUG` / `_PAT_NAME` | No | `IBEX Harness` / `ibex` / `owner@ibex.local` / `Owner` / `Default Agent` / `default` / `Bootstrap PAT` | First-run identity inputs for the one-shot `bootstrap` command | Non-secret; slug and email shapes are validated before SQL |
 
 ### Session RPC contract (API → AuthService)
@@ -1155,7 +1156,10 @@ created only once the render agrees, so a provider that would mount another sour
 `build` a start runs first cannot create or tighten it ahead of that check.
 A PAT read is plan-only: `bootstrap-pat` (and the smoke's internal read) resolves the same directory but creates and
 chmods nothing, so an absent credential returns the existing missing-PAT result; only `up`/`run` after their render
-proof and `gen-v1-secrets.sh` create the directory.
+proof, `gen-v1-secrets.sh`, and the explicit `bootstrap-dir-create` command create the directory. `bootstrap-dir-create`
+is the deliberate materialiser (an operator override still refuses a missing parent; the journey creates its own
+state-root parent first). `pg-env` prints the running postgres container's effective `POSTGRES_USER`/`POSTGRES_DB`, and
+`pg-exec`/`pg-exec-rows` run queries with those settings instead of trusting `.env`.
 
 Only that one path is read out of the render, never the expanded configuration. The render is always performed with
 the resolved decision passed explicitly: an override is exported unchanged, and the profile default is exported as an
@@ -1178,6 +1182,22 @@ override crosses unchanged and the profile default crosses as an empty assignmen
 `./bootstrap`. That rootful basis is **simulated** in the test suite: a fake `sudo -n` drops the environment and a fake
 engine records what arrived. No test invokes real `sudo`.
 
+A private `IBEX_COMPOSE_EXTRA_ENV_FILE` is passed to the v1 Compose invocation as the last `--env-file`, and each
+variable name it defines is unset from the inherited process environment by name only (never by value on argv) so its
+value wins over an operator export for ordinary Compose interpolation. Pinned podman-compose v1.6.0 parses
+`--env-file` as a single string, so only the last `--env-file` flag is loaded and earlier files are ignored. For the
+standalone `podman-compose` runtime, dev-tool therefore merges every env file in argument order (profile env file,
+optional default interpolation file, extra env file; later files override earlier assignments) into one private 0600
+temp file and passes only that merged path to the provider; the temp file is removed on every exit path and its
+contents never reach argv, stdout or stderr. Docker Compose and the `podman compose` provider still receive the
+separate `--env-file` flags in order. `v1 image-plan` computes the provider's effective
+`PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT` and `PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT` from the same effective layer: the
+merged env-file layer for standalone `podman-compose`, or the last env file for the other runtimes. That layer's
+`PODMAN_*` keys are then copied over the operator process environment on a rootless invocation, so an env-file value
+wins when defined and the process value remains when the layer omits the key; a rootful `sudo -n podman` transport
+drops the operator process environment and leaves only the effective env-file layer's values. Docker Compose's native
+config always names images with `-`, so the separator is only consulted for the non-native podman-compose render.
+
 `gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
 previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.
 Without that, the isolation a second consumer configured would be lost silently even though the private directory still
@@ -1199,6 +1219,27 @@ bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # renders only: prints
 
 `bootstrap-dir` is the command whose answer a start must agree with; `bootstrap-bind-source` answers what the provider
 would mount for the effective value and deliberately does not refuse an unusable one.
+
+## 15.3) C2b/B2 integrated journey (`make v1-journey`)
+
+Used by **`infra/scripts/v1-b2-journey.sh`** (host orchestration only; no service binary reads these). See
+[`DEPLOYMENT.md`](DEPLOYMENT.md) for the journey's isolation, build, reserve and evidence rules.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `IBEX_JOURNEY_PROJECT` | No | `ibex-b2-journey` | Compose project the journey owns and tears down; validated against Compose's project-name rule. A project with existing containers is refused, and an explicit project with an existing Postgres volume needs `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1` |
+| `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME` | No | `0` | Set to `1` to knowingly reuse an existing Postgres volume on the journey's project; the reuse is recorded in the evidence |
+| `IBEX_JOURNEY_BUILD` | No | `0` | Set to `1` to force a build of every build service under the journey project instead of building only missing project-prefixed images |
+| `IBEX_JOURNEY_RESERVE_MB` | No | `2048` | Application-plane reserve floor in MiB; the journey blocks when available memory falls below it after a chunk, and the pre-start requirement is this reserve plus the recorded 8,460 MiB TEI peak unless `IBEX_JOURNEY_MIN_AVAILABLE_MB` overrides it. A non-numeric, zero, negative or leading-zero value is refused (exit 2) |
+| `IBEX_JOURNEY_RESERVE_REASON` | No | (empty) | Non-secret reason recorded in the evidence when the reserve is overridden |
+| `IBEX_JOURNEY_MIN_AVAILABLE_MB` | No | `10508` (2,048 reserve + 8,460 measured TEI peak); `2048` with `--through chunk-A` | Minimum host `MemAvailable` in MiB before the journey starts; below it the run writes `blocked-capacity` before the lock or any container work. The default follows `IBEX_JOURNEY_RESERVE_MB` plus the recorded 8,460 MiB TEI peak (capped by `IBEX_V1_JOURNEY_TEI_MAX_MB`), or only the reserve when `--through chunk-A` exits before TEI starts; an override is recorded with the default. A non-numeric, non-positive or leading-zero value is refused (exit 2) |
+| `IBEX_JOURNEY_PROBE_TIMEOUT` | No | `15` | Seconds for one bounded readiness probe inside a service container |
+| `IBEX_JOURNEY_TEI_TIMEOUT` | No | `7200` | Overall TEI readiness deadline in seconds (checked between bounded probe attempts) |
+| `IBEX_JOURNEY_TEI_WARMUP_TIMEOUT` | No | `300` | Seconds for the forced TEI embed warm-up after readiness |
+| `IBEX_JOURNEY_CHAT_ATTEMPTS` | No | `5` | Attempt budget for a transient chat-context assembly fallback |
+| `IBEX_JOURNEY_EVIDENCE_POLL` | No | `20` | Seconds to poll the durable evidence row after a successful chat |
+| `IBEX_V1_JOURNEY_TEI_MAX_MB` | No | `8900` | TEI cgroup memory peak cap in MiB for the documented footprint; the pre-start requirement uses the lower of this cap and the recorded 8,460 MiB peak. A non-numeric, zero, negative or leading-zero value is refused (exit 2) |
+| `IBEX_EVIDENCE_REWRITE` | No | `0` | Set to `1` to let `v1-b2-journey.sh render <evidence-dir>` overwrite an existing `run.md` that differs from the current renderer; default refuses so committed evidence stays byte-identical |
 
 ## 16) Local development configuration
 

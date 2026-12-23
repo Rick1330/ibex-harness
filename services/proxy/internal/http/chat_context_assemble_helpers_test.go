@@ -101,7 +101,7 @@ func contextHandler(enabled bool, client contextAssembler) chatCompletionHandler
 
 func assertNoContextHeaders(t *testing.T, h http.Header) {
 	t.Helper()
-	for _, name := range []string{headerMemoriesInjected, headerContextTokens, headerContextFallback} {
+	for _, name := range []string{headerMemoriesInjected, headerContextTokens, headerContextFallback, headerContextFallbackReason} {
 		if got := h.Get(name); got != "" {
 			t.Fatalf("%s=%q want omitted", name, got)
 		}
@@ -167,7 +167,7 @@ type forwardChatOpts struct {
 	prov       provider.Provider
 }
 
-func runForwardChat(t *testing.T, h chatCompletionHandler, stream bool, skipMemory bool) (*httptest.ResponseRecorder, provider.Request) {
+func runForwardChat(t *testing.T, h chatCompletionHandler, stream, skipMemory bool) (*httptest.ResponseRecorder, provider.Request) {
 	t.Helper()
 	return runForwardChatTo(t, forwardChatOpts{
 		h: h, stream: stream, skipMemory: skipMemory, prov: &captureLLMProvider{},
