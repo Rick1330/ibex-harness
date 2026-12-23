@@ -107,8 +107,9 @@ def test_extract_task_rejects_missing_config(
         "app.tasks.extraction.get_settings",
         lambda: _task_settings(token=token, db_url=db_url)(),
     )
+    kwargs = _extract_kwargs()
     with pytest.raises(ValueError, match=match):
-        extract_session_memories.run(**_extract_kwargs())
+        extract_session_memories.run(**kwargs)
 
 
 @pytest.mark.parametrize(
@@ -127,8 +128,9 @@ def test_extract_task_credential_map_config(
         "app.tasks.extraction.get_settings",
         lambda: _task_settings(token=token, credentials=_credentials(scoped))(),
     )
+    kwargs = _extract_kwargs()
     with pytest.raises(ValueError, match=match):
-        extract_session_memories.run(**_extract_kwargs())
+        extract_session_memories.run(**kwargs)
 
 
 def test_missing_database_url_still_closes_memory_writer(

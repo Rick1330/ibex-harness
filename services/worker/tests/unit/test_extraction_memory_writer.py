@@ -121,8 +121,9 @@ def test_writer_missing_credential_without_legacy_fails_before_http() -> None:
     writer = _scoped_writer(
         _capture_auth(seen), legacy="", entries=[(uuid4(), uuid4(), _pat("x"))]
     )
+    request = _request_for(uuid4(), uuid4())
     with pytest.raises(MemoryCredentialUnavailable):
-        writer.write(_request_for(uuid4(), uuid4()))
+        writer.write(request)
     assert seen == []
 
 
