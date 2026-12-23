@@ -1,5 +1,5 @@
 {
-  "schema": "ibex.contract-registry.v2",
+  "schema": "ibex.contract-registry.v3",
   "routes": [
     {
       "key": "DELETE /v1/agents/{agent_id}",
@@ -884,5 +884,143 @@
       "reason": "MCP tool names are registered in the top-level mcp_tools array; their schemas are versioned descriptors, and the descriptor diff plus its deprecation record remain the gate for schema change (W5.5).",
       "tracked_by": "W5.5"
     }
-  }
+  },
+  "events": [
+    {
+      "key": "evidence-outbox/evidence.assembly_metrics",
+      "contract_id": "event.evidence-outbox.evidence-assembly-metrics.v1",
+      "owner": "evidence",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/evidenceoutbox/doc.go"
+    },
+    {
+      "key": "evidence-outbox/evidence.directive_snapshot",
+      "contract_id": "event.evidence-outbox.evidence-directive-snapshot.v1",
+      "owner": "evidence",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/evidenceoutbox/doc.go"
+    },
+    {
+      "key": "evidence-outbox/evidence.run.committed",
+      "contract_id": "event.evidence-outbox.evidence-run-committed.v1",
+      "owner": "evidence",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/evidenceoutbox/doc.go"
+    },
+    {
+      "key": "evidence-outbox/evidence.score_candidates",
+      "contract_id": "event.evidence-outbox.evidence-score-candidates.v1",
+      "owner": "evidence",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/evidenceoutbox/doc.go"
+    },
+    {
+      "key": "evidence-outbox/evidence.session_event",
+      "contract_id": "event.evidence-outbox.evidence-session-event.v1",
+      "owner": "evidence",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/evidenceoutbox/doc.go"
+    },
+    {
+      "key": "evidence-outbox/evidence.span.committed",
+      "contract_id": "event.evidence-outbox.evidence-span-committed.v1",
+      "owner": "evidence",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/evidenceoutbox/doc.go"
+    },
+    {
+      "key": "evidence-outbox/evidence.tool_audit",
+      "contract_id": "event.evidence-outbox.evidence-tool-audit.v1",
+      "owner": "evidence",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/evidenceoutbox/doc.go"
+    },
+    {
+      "key": "revocation/org_suspend",
+      "contract_id": "event.revocation.org-suspend.v1",
+      "owner": "auth",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/revocation/event.go"
+    },
+    {
+      "key": "revocation/token",
+      "contract_id": "event.revocation.token.v1",
+      "owner": "auth",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/revocation/event.go"
+    },
+    {
+      "key": "worker/ibex.worker.billing.budget_reservation_sweep",
+      "contract_id": "event.worker.ibex-worker-billing-budget-reservation-sweep.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
+      "key": "worker/ibex.worker.billing.budget_spent_rollup",
+      "contract_id": "event.worker.ibex-worker-billing-budget-spent-rollup.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
+      "key": "worker/ibex.worker.billing.deliver_usage_export",
+      "contract_id": "event.worker.ibex-worker-billing-deliver-usage-export.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
+      "key": "worker/ibex.worker.billing.reconcile_usage_actuals",
+      "contract_id": "event.worker.ibex-worker-billing-reconcile-usage-actuals.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
+      "key": "worker/ibex.worker.extraction.extract_session_memories",
+      "contract_id": "event.worker.ibex-worker-extraction-extract-session-memories.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
+      "key": "worker/ibex.worker.lifecycle.erase_memory",
+      "contract_id": "event.worker.ibex-worker-lifecycle-erase-memory.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
+      "key": "worker/ibex.worker.maintenance.retention_sweep",
+      "contract_id": "event.worker.ibex-worker-maintenance-retention-sweep.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
+      "key": "worker/ibex.worker.org.delete_organization",
+      "contract_id": "event.worker.ibex-worker-org-delete-organization.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    }
+  ]
 }
