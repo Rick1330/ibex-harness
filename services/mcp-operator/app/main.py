@@ -75,7 +75,8 @@ def create_app(
     # handler as every other startup line, not the last-resort stderr fallback.
     cfg.warn_if_env_defaulted(logger)
     configure_tracing(cfg.otel_endpoint)
-    state = AppState(enabled=cfg.enabled)
+    # False positive: repo-root Pylint resolves app.state to another service (no enabled field).
+    state = AppState(enabled=cfg.enabled)  # pylint: disable=unexpected-keyword-arg
     audit = AsyncAuditEmitter(
         injected.audit_sink or build_operator_audit_sink(cfg.clickhouse_url),
         maxsize=cfg.audit_queue_size,
