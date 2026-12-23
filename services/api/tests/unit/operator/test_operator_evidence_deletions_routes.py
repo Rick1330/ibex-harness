@@ -147,6 +147,29 @@ def test_deletion_evidence_defaults_to_a_24h_window(monkeypatch: pytest.MonkeyPa
     assert seen["range"] == "24h"
 
 
+@pytest.mark.parametrize(
+    ("first_seq", "last_row_hash"),
+    [(0, ""), (-2, ""), (2, "")],
+    ids=["zero_start", "negative_start", "missing_row_hash"],
+)
+def test_audit_chain_accepts_corrupt_integrity_fields(
+    first_seq: int, last_row_hash: str
+) -> None:
+    audit = AuditChainSummary(
+        entries=3,
+        first_seq=first_seq,
+        last_seq=4,
+        continuity_ok=False,
+        broken_at_seq=first_seq,
+        last_row_hash=last_row_hash,
+    )
+
+    assert audit.continuity_ok is False
+    assert audit.first_seq == first_seq
+    assert audit.broken_at_seq == first_seq
+    assert audit.last_row_hash == last_row_hash
+
+
 def test_deletion_evidence_rejects_an_unknown_range() -> None:
     with create_operator_app(validator=_validator(uuid4())) as (app, client):
         app.dependency_overrides[operator_org_session] = lambda: AsyncMock()

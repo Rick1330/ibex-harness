@@ -1,7 +1,8 @@
-"""Constrained usage_facts query execution (Python twin of packages/usagequery).
+"""Constrained usage_facts query execution.
 
-SQL templates are kept in sync with Go RenderSQL via golden fixtures under
-packages/usagequery/testdata/. Temporary until a dedicated query service exists.
+Every SQL template binds the requesting organization UUID and the service fails
+closed when a bound statement lacks it. Temporary until a dedicated query
+service exists.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ _MAX_CONCURRENT = 4
 _INFLIGHT_TTL_SECONDS = 120
 _REDIS_SOCKET_TIMEOUT_SECONDS = 1.0
 
-# Golden-compatible templates (org_id always first bind).
+# Tenant-scoped templates (org_id always first bind).
 _SQL_ORG_TIME = """
 SELECT
   toStartOfHour(occurred_at) AS bucket,
@@ -47,7 +48,7 @@ SELECT
   sum(estimated_cost_cents) AS estimated_cost_cents,
   count() AS requests,
   if(countIf(completeness != 'complete') = 0, 'complete', 'partial') AS completeness
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = {org_id:UUID}
   AND occurred_at >= {start:DateTime64(3)}
   AND occurred_at < {end:DateTime64(3)}
@@ -65,7 +66,7 @@ SELECT
   sum(estimated_cost_cents) AS estimated_cost_cents,
   count() AS requests,
   if(countIf(completeness != 'complete') = 0, 'complete', 'partial') AS completeness
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = {org_id:UUID}
   AND occurred_at >= {start:DateTime64(3)}
   AND occurred_at < {end:DateTime64(3)}
@@ -83,7 +84,7 @@ SELECT
   input_tokens, output_tokens, total_tokens,
   estimated_cost_cents, actual_cost_cents, rate_card_version,
   completeness, occurred_at
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = {org_id:UUID}
   AND request_id = {request_id:String}
   AND occurred_at >= {start:DateTime64(3)}
@@ -100,7 +101,7 @@ SELECT
   count() AS requests,
   sum(estimated_cost_cents) AS estimated_cost_cents,
   if(countIf(completeness != 'complete') = 0, 'complete', 'partial') AS completeness
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = {org_id:UUID}
   AND occurred_at >= {start:DateTime64(3)}
   AND occurred_at < {end:DateTime64(3)}
@@ -123,7 +124,7 @@ SELECT
   t.latency_ms,
   t.success,
   t.error_code
-FROM ibex.usage_facts AS f
+FROM ibex.usage_facts_effective AS f
 INNER JOIN ibex.mcp_tool_calls AS t
   ON t.org_id = f.org_id AND t.request_id = f.request_id
 WHERE f.org_id = {org_id:UUID}

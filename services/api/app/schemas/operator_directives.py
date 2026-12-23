@@ -15,28 +15,29 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.pagination import PaginationMeta
+from app.schemas.response_base import OperatorResponseModel
 
 DirectiveInjectionMode = Literal["system_first", "system_append", "user_prepend"]
 DirectiveStateFilter = Literal["all", "active", "inactive"]
 DirectiveUsageRange = Literal["24h", "7d", "30d"]
 
 
-class OperatorDirectiveSummary(BaseModel):
+class OperatorDirectiveSummary(OperatorResponseModel):
     """One row per agent directive; `active_version_num` is the live pointer."""
 
     id: UUID
     agent_id: UUID
-    agent_name: str
-    agent_slug: str
+    agent_name: str = Field(min_length=1)
+    agent_slug: str = Field(min_length=1)
     is_active: bool
     injection_mode: DirectiveInjectionMode
-    active_version_num: int | None = None
+    active_version_num: int | None = Field(default=None, ge=1)
     version_count: int = Field(ge=0)
     last_version_at: datetime | None = None
     updated_at: datetime
 
 
-class OperatorDirectiveVersion(BaseModel):
+class OperatorDirectiveVersion(OperatorResponseModel):
     """A version's identity, never its instruction text.
 
     `content_digest` is a 12-character prefix of the stored SHA-256: enough to
@@ -51,7 +52,7 @@ class OperatorDirectiveVersion(BaseModel):
     is_live: bool
 
 
-class OperatorDirectiveUsage(BaseModel):
+class OperatorDirectiveUsage(OperatorResponseModel):
     """Sessions that resolved to a version in the window, from the evidence snapshot."""
 
     version_num: int = Field(ge=1)
@@ -67,9 +68,9 @@ class OperatorDirectiveDetail(OperatorDirectiveSummary):
     long history. `versions_truncated` says the timeline is partial.
     """
 
-    versions: list[OperatorDirectiveVersion] = Field(default_factory=list)
+    versions: list[OperatorDirectiveVersion] = Field(default_factory=list, max_length=201)
     versions_truncated: bool = False
-    usage: list[OperatorDirectiveUsage] = Field(default_factory=list)
+    usage: list[OperatorDirectiveUsage] = Field(default_factory=list, max_length=201)
     # The table lists at most USAGE_LIMIT versions by session count; the total is
     # exact, so a truncated table never understates the window.
     usage_truncated: bool = False
@@ -82,10 +83,10 @@ class OperatorDirectiveDetail(OperatorDirectiveSummary):
     active_version_missing: bool = False
 
 
-class OperatorDirectivePage(BaseModel):
+class OperatorDirectivePage(OperatorResponseModel):
     """One keyset page plus the read time relative ages are measured against."""
 
-    data: list[OperatorDirectiveSummary]
+    data: list[OperatorDirectiveSummary] = Field(max_length=100)
     pagination: PaginationMeta
     observed_at: datetime
 

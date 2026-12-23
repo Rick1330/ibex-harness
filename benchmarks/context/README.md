@@ -30,6 +30,11 @@ Launches are **open-loop**: RPCs are scheduled on a monotonic interval so in-fli
 concurrency rises when individual calls exceed the inter-arrival gap (true 500 RPS
 issuance, not serial await-per-call).
 
+The stub benchmark records `complete_tokens_used` from
+`AssembleContextResponse.tokens_used` and gates that it exceeds
+`directive_tokens + history_tokens + memory_tokens` (formatter/tool overhead
+included), while the published JSON schema and payload stay unchanged.
+
 ```bash
 # from repo root
 bash infra/scripts/context-proto-gen.sh

@@ -6,4 +6,4 @@ from app.tasks import extraction as _extraction  # noqa: F401
 from app.tasks import lifecycle_erasure as _lifecycle_erasure  # noqa: F401
 from app.tasks import maintenance as _maintenance  # noqa: F401
 from app.tasks import org_deletion as _org_deletion  # noqa: F401
-from app.tasks import stubs as _stubs  # noqa: F401
+from app.tasks import usage_export as _usage_export  # noqa: F401

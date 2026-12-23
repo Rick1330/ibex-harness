@@ -4,9 +4,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from apierror_py import (
+    VALIDATION_ERROR,
+    EnvelopeOpts,
+    FieldError,
+    build_envelope,
+    field_error,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
+
+from app.reqid import require_current
 
 
 def _field_path(loc: tuple[Any, ...]) -> str:
@@ -19,23 +28,28 @@ def _field_path(loc: tuple[Any, ...]) -> str:
 
 
 def validation_error_response(exc: RequestValidationError) -> JSONResponse:
-    field_errors = [
-        {
-            "field": _field_path(tuple(err.get("loc", ()))),
-            "code": str(err.get("type", "validation_error")),
-            "message": str(err.get("msg", "invalid value")),
-        }
+    field_errors: list[FieldError] = [
+        field_error(
+            field=_field_path(tuple(err.get("loc", ()))),
+            code=f"{err.get('type', 'validation_error')}",
+            message=f"{err.get('msg', 'invalid value')}",
+        )
         for err in exc.errors()
     ]
+    request_id = require_current()
+    payload = build_envelope(
+        code=VALIDATION_ERROR,
+        message="Request validation failed",
+        request_id=request_id,
+        opts=EnvelopeOpts(
+            detail="One or more fields failed validation",
+            field_errors=field_errors,
+        ),
+    )
     return JSONResponse(
         status_code=400,
-        content={
-            "detail": {
-                "code": "VALIDATION_ERROR",
-                "message": "Request validation failed",
-                "field_errors": field_errors,
-            }
-        },
+        content=payload,
+        headers={"X-Request-ID": request_id},
     )
 
 

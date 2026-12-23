@@ -24,7 +24,7 @@ Python context-assembly library and gRPC service for Phase 3.5. The current impl
 - `app/retrieval.py` — three-branch fail-open retrieval: directive Redis plus hot/cold memory HTTP.
 - `app/packer.py` / `app/scoring.py` — bounded DP knapsack with greedy fallback and interim similarity/confidence scoring.
 - `app/formatter.py` — deterministic ordering and escaped nonce-delimited memory serialization.
-- `app/assemble.py` — retrieve → budget → score → pack → format (`L0–L2`).
+- `app/assemble.py` — retrieve → budget → score → pack → format (`L0–L2`); `AssemblyResult.tokens_used` reports the complete total: directive + recent messages + tool schemas + fixed formatter overhead + packed memory, each counted once.
 - `app/server.py` — gRPC `AssembleContext`; `SearchMemories` and `RecordMemoryFeedback` intentionally return `UNIMPLEMENTED`.
 
 ## Runtime settings

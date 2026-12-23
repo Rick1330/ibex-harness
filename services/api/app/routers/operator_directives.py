@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.authz import require_operator_metadata_session
 from app.deps import operator_org_session
 from app.operator_session_auth import OperatorSessionAuthorization
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.schemas.operator_directives import (
     OperatorDirectiveDetail,
     OperatorDirectiveDetailQuery,
@@ -20,7 +21,11 @@ from app.schemas.operator_directives import (
 from app.services import operator_directives as directive_service
 from app.services.operator_directives import DirectiveDetailArgs, DirectiveListArgs
 
-router = APIRouter(prefix="/v1/operator/directives", tags=["operator-directives"])
+router = APIRouter(
+    prefix="/v1/operator/directives",
+    tags=["operator-directives"],
+    responses=OPERATOR_ERROR_RESPONSES,
+)
 
 OperatorSessionAuth = Annotated[
     OperatorSessionAuthorization,

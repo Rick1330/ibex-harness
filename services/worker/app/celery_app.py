@@ -11,35 +11,25 @@ from app.logging import configure_logging
 from app.task_names import (
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
-    TASK_EMBEDDING_NOOP,
+    TASK_DELIVER_USAGE_EXPORT,
     TASK_EXTRACT_SESSION_MEMORIES,
-    TASK_EXTRACTION_NOOP,
     TASK_LIFECYCLE_ERASE_MEMORY,
-    TASK_MAINTENANCE_ALWAYS_FAIL,
-    TASK_MAINTENANCE_NOOP_SWEEP,
     TASK_MAINTENANCE_RETENTION_SWEEP,
-    TASK_MCP_AUDIT_NOOP,
     TASK_ORG_DELETE_ORGANIZATION,
     TASK_RECONCILE_USAGE_ACTUALS,
-    TASK_RESULT_PROBE,
 )
 
 EXTRACTION_MAX_PRIORITY = 10
 
 TASK_ROUTES: dict[str, dict[str, str]] = {
-    TASK_EXTRACTION_NOOP: {"queue": "extraction"},
     TASK_EXTRACT_SESSION_MEMORIES: {"queue": "extraction"},
-    TASK_EMBEDDING_NOOP: {"queue": "embedding"},
-    TASK_MCP_AUDIT_NOOP: {"queue": "mcp_audit"},
-    TASK_MAINTENANCE_NOOP_SWEEP: {"queue": "maintenance"},
-    TASK_MAINTENANCE_ALWAYS_FAIL: {"queue": "maintenance"},
     TASK_MAINTENANCE_RETENTION_SWEEP: {"queue": "maintenance"},
-    TASK_RESULT_PROBE: {"queue": "maintenance"},
     TASK_ORG_DELETE_ORGANIZATION: {"queue": "maintenance"},
     TASK_LIFECYCLE_ERASE_MEMORY: {"queue": "maintenance"},
     TASK_RECONCILE_USAGE_ACTUALS: {"queue": "maintenance"},
     TASK_BUDGET_SPENT_ROLLUP: {"queue": "maintenance"},
     TASK_BUDGET_RESERVATION_SWEEP: {"queue": "maintenance"},
+    TASK_DELIVER_USAGE_EXPORT: {"queue": "maintenance"},
 }
 
 DEFAULT_QUEUE_NAME = "celery"
@@ -91,11 +81,6 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
         },
         task_queue_max_priority=EXTRACTION_MAX_PRIORITY,
         beat_schedule={
-            "maintenance-noop-sweep": {
-                "task": TASK_MAINTENANCE_NOOP_SWEEP,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
             "reconcile-usage-actuals": {
                 "task": TASK_RECONCILE_USAGE_ACTUALS,
                 "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
@@ -108,6 +93,11 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
             },
             "budget-reservation-sweep": {
                 "task": TASK_BUDGET_RESERVATION_SWEEP,
+                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
+                "options": {"queue": "maintenance"},
+            },
+            "usage-export-delivery": {
+                "task": TASK_DELIVER_USAGE_EXPORT,
                 "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
                 "options": {"queue": "maintenance"},
             },

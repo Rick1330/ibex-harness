@@ -18,6 +18,8 @@
     "test:e2e:real:auth": "playwright test -c e2e/playwright.real-auth.config.ts",
     "test:e2e:real:unit": "node --test e2e/real-stack*.test.mjs",
     "check:surfaces": "vitest run tests/surface-status.test.ts tests/preview-policy.test.ts",
+    "generate:contracts": "openapi-ts -f openapi-ts.config.ts && node scripts/postprocess-generated-contracts.mjs",
+    "check:contracts": "bash scripts/check-generated-contracts.sh",
     "lint": "nuxt prepare && eslint .",
     "format": "prettier --write ."
   },
@@ -27,7 +29,6 @@
     "@lucide/vue": "1.62.0",
     "@nuxtjs/color-mode": "^3.5.2",
     "@tabler/icons-vue": "^3.55.0",
-    "@tanstack/vue-table": "^9.3.1",
     "@unovis/vue": "^1.7.1",
     "@vueuse/core": "^14.4.0",
     "class-variance-authority": "^0.7.1",
@@ -40,6 +41,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
     "@nuxt/eslint": "^1.17.0",
     "@playwright/test": "1.62.1",
     "@tailwindcss/vite": "4.3.3",

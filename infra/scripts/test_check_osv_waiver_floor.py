@@ -22,8 +22,7 @@ SPEC.loader.exec_module(check_osv_waiver_floor)
 
 # A lock shaped like pnpm 9: importer ranges, package records, and snapshot
 # records with peer suffixes. `nuxt` and `@nuxt/nitro-server` resolve 4.6.4
-# in both sections, exactly at their floor; `vue-i18n` resolves 11.4.22,
-# above its 11.4.14 floor.
+# in both sections, exactly at their floor.
 LOCK_AT_FLOOR = """
     lockfileVersion: '9.0'
 
@@ -43,9 +42,6 @@ LOCK_AT_FLOOR = """
       nuxt@4.6.4:
         resolution: {integrity: sha512-y}
 
-      vue-i18n@11.4.22:
-        resolution: {integrity: sha512-z}
-
     snapshots:
 
       '@nuxt/nitro-server@4.6.4(tnwh27lbj7gh4dedmnyo7k537e)':
@@ -55,9 +51,6 @@ LOCK_AT_FLOOR = """
       nuxt@4.6.4(@babel/core@7.29.7):
         dependencies:
           '@nuxt/nitro-server': 4.6.4
-
-      vue-i18n@11.4.22(vue@3.5.44):
-        dependencies: {}
 """
 
 
@@ -168,26 +161,6 @@ class CheckTests(unittest.TestCase):
         for fragment in ("nuxt", "3.25.0", "4.6.4", "GHSA-f3x9-2chm-73c8"):
             self.assertIn(fragment, problems[0])
 
-    def test_a_vue_i18n_below_the_floor_names_the_package_version_floor_and_waiver(
-        self,
-    ) -> None:
-        # Regression: the vue-i18n waiver cites 11.4.14, so a lock back on the
-        # vulnerable line (11.4.13) must fail here instead of staying green
-        # because the advisory is suppressed by id alone.
-        lock = LOCK_AT_FLOOR.replace("vue-i18n@11.4.22", "vue-i18n@11.4.13")
-        _, problems = check_osv_waiver_floor.check(resolutions(lock))
-        self.assertEqual(len(problems), 1)
-        for fragment in ("vue-i18n", "11.4.13", "11.4.14", "GHSA-mp7h-j8pr-w35w"):
-            self.assertIn(fragment, problems[0])
-
-    def test_a_vue_i18n_at_the_floor_passes(self) -> None:
-        notes, problems = check_osv_waiver_floor.check(resolutions(LOCK_AT_FLOOR))
-        self.assertEqual(problems, [])
-        self.assertTrue(
-            any("vue-i18n 11.4.22" in note for note in notes),
-            notes,
-        )
-
     def test_a_snapshot_only_below_floor_resolution_still_fails(self) -> None:
         # Regression: a scoped peer suffix (`(@babel/core@7.29.7)`) made the
         # parser split at the peer's `@`, drop the record, and pass a 3.x lock.
@@ -207,8 +180,8 @@ class CheckTests(unittest.TestCase):
         self.assertIn("nuxt 3.25.0", problems[0])
 
     def test_each_package_is_checked_independently(self) -> None:
-        # Only nuxt drops; @nuxt/nitro-server and vue-i18n still resolve at or
-        # above their floors. A passing package must not mask a failing one.
+        # Only nuxt drops; @nuxt/nitro-server still resolves at or above its
+        # floor. A passing package must not mask a failing one.
         nuxt_below = LOCK_AT_FLOOR.replace("nuxt@4.6.4:", "nuxt@3.25.0:")
         _, problems = check_osv_waiver_floor.check(resolutions(nuxt_below))
         self.assertEqual(len(problems), 1)

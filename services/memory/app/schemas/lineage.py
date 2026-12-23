@@ -56,12 +56,23 @@ class MemoryLineageResponse(BaseModel):
     data: MemoryLineageData
 
 
-class LineageErrorDetail(BaseModel):
+class LineageErrorField(BaseModel):
+    field: str
     code: str
     message: str
 
 
-class LineageErrorEnvelope(BaseModel):
-    """Stable HTTPException detail envelope for lineage error responses."""
+class LineageErrorDetail(BaseModel):
+    code: str
+    message: str
+    request_id: str
+    timestamp: str
+    detail: str | None = None
+    docs_url: str | None = None
+    field_errors: list[LineageErrorField] | None = None
 
-    detail: LineageErrorDetail
+
+class LineageErrorEnvelope(BaseModel):
+    """Stable IBEX error envelope for lineage error responses."""
+
+    error: LineageErrorDetail

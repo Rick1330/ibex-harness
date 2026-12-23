@@ -444,12 +444,12 @@ When upgrading embedding model (e.g., to larger, better model):
 3. **Session Token (JWT)**:
    - Short-lived (1 hour)
    - For dashboard and API sessions
-   - RS256 signed with key rotation support
+   - RS256 signed with a single active Auth signing key; the API-local verifier accepts concatenated PEM keys for matching `kid`, but replace the PEM with the single new key and do not append old keys as grace; rotation is a coordinated Auth+API container recreation with updated configuration and no supported previous-key grace (see [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md))
    - Includes claims: org_id, user_id, permissions
 
 4. **Service Token**:
    - Internal service-to-service
-   - Auto-rotated every 24 hours
+   - Shared per-install credential; rotation is a coordinated recreation of holder containers with updated configuration and no overlap window (ADR-0096); no automatic 24h rotation is implemented
    - Mutual TLS optional for extra security
 
 5. **Marketplace Token**:
@@ -1138,7 +1138,7 @@ audit_log.record(
 - Development: `.env` files (not committed)
 - Staging/Production: HashiCorp Vault or AWS Secrets Manager
 - Kubernetes: Sealed Secrets or External Secrets Operator
-- Rotation: Automated rotation for service tokens (24h), manual for others
+- Rotation: manual coordinated container recreation with updated configuration and no overlap window for shared service tokens; no automated rotation is implemented (see [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md))
 
 ---
 

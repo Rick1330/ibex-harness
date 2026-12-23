@@ -48,8 +48,10 @@ Every span carries resource attributes:
 
 | Condition | Behaviour |
 | --- | --- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` set | OTLP gRPC batch exporter |
+| `https://host:port[/path]` | OTLP gRPC batch exporter over TLS; endpoint normalizes to `host:port` |
+| `http://host:port[/path]` or schemeless `host:port` | OTLP gRPC batch exporter over cleartext; endpoint normalizes to `host:port` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` empty | No exporter — spans created for context propagation only (development/CI) |
+| Missing host or port, invalid port, malformed URL, userinfo, or non-`http(s)` scheme | `ConfigFromEnv` returns an error instead of stripping the scheme or falling back to cleartext (port is required in every supported form) |
 
 Phase 1 does not require an external collector. Unit tests use `sdktrace/tracetest` in-memory exporter.
 
@@ -89,15 +91,52 @@ Request ID (`packages/reqid`) remains the internal log correlation token.
 
 ## Environment variables
 
-| Variable | Required | Default |
-| --- | --- | --- |
-| `OTEL_SERVICE_NAME` | Yes* | `IBEX_SERVICE_NAME` |
-| `OTEL_SERVICE_VERSION` | No | `dev` |
-| `OTEL_DEPLOYMENT_ENVIRONMENT` | No | `IBEX_ENV` or `development` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (empty — noop) |
-| `OTEL_SAMPLE_RATIO` | No | `0.01` |
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `OTEL_SERVICE_NAME` | Yes* | `IBEX_SERVICE_NAME` | Resource `service.name` |
+| `OTEL_SERVICE_VERSION` | No | `dev` | Resource `service.version` |
+| `OTEL_DEPLOYMENT_ENVIRONMENT` | No | `IBEX_ENV` or `development` | Resource `deployment.environment` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (empty — noop) | `https://host:port[/path]`, `http://host:port[/path]`, or schemeless `host:port` (port required); scheme selects TLS or cleartext |
+| `OTEL_EXPORTER_OTLP_INSECURE` | No | not consulted for transport | Accepted by the OTel reader but cannot downgrade `https://` or upgrade `http://`/schemeless |
+| `OTEL_EXPORTER_OTLP_TRACES_INSECURE` | No | not consulted for transport | Trace-specific form; same scheme-authoritative behavior |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | No | system roots | PEM CA bundle used to verify an `https://` collector |
+| `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` | No | `OTEL_EXPORTER_OTLP_CERTIFICATE` | Trace-specific CA bundle; takes precedence when set |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | No | (none) | PEM client certificate for mTLS; requires the paired key |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE` | No | `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | Trace-specific client certificate; takes precedence when set |
+| `OTEL_EXPORTER_OTLP_CLIENT_KEY` | No | (none) | PEM private key paired with the client certificate |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY` | No | `OTEL_EXPORTER_OTLP_CLIENT_KEY` | Trace-specific client key; takes precedence when set |
+| `OTEL_SAMPLE_RATIO` | No | `0.01` | Root span sampling ratio |
 
 \*Required directly or via `IBEX_SERVICE_NAME` fallback.
+
+## Exporter transport and TLS
+
+The endpoint scheme is authoritative for the Go exporter, matching the worker
+and memory exporters' use of the scheme to select transport:
+
+- `https://` selects TLS. The client verifies the collector against system roots
+  by default or a configured CA bundle and sets a minimum of TLS 1.2. Optional
+  client certificates provide mTLS.
+- `http://` and schemeless endpoints select cleartext, preserving local and
+  development collector setups.
+- `OTEL_EXPORTER_OTLP_INSECURE` and `OTEL_EXPORTER_OTLP_TRACES_INSECURE` do not
+  change the transport in either direction. The exporter passes explicit
+  `WithTLSCredentials` for `https://` and explicit insecure dial credentials for
+  cleartext, so environment-derived certificate credentials cannot upgrade an
+  `http://`/schemeless endpoint and environment insecure flags cannot downgrade
+  an `https://` endpoint.
+- Certificate variables follow standard trace-specific precedence: for each of
+  CA, client certificate, and client key, the `..._TRACES_...` variable wins over
+  the generic variable when set. Client certificate and key must be configured
+  as a pair.
+- Certificate configuration is fail-closed in `ConfigFromEnv`: an unreadable,
+  empty, or malformed CA/client certificate/key file, an incomplete pair, or a
+  mismatched pair returns an error even when the endpoint is cleartext or empty.
+  The exporter revalidates when constructing TLS credentials and returns an
+  error rather than downgrading to cleartext.
+- Local loopback transport tests in `packages/telemetry` prove `https://` uses
+  TLS and `http://`/schemeless remains cleartext, including with certificate
+  environment variables and `INSECURE` flags set on the opposite intent.
 
 ## Consequences
 

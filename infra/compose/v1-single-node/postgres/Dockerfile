@@ -5,9 +5,11 @@
 # as the local cluster, so the archive command and the backup job use the same
 # config, the same repository, and the same credentials.
 #
-# The base image is pinned by digest only, matching every other Dockerfile in
-# this repository (a tag beside a digest is ignored by the runtime and can drift
-# from what is actually pulled). Readable identity: pgvector/pgvector:0.8.6-pg16.
+# The base image is pinned by digest only; this infra image is outside P2-25's
+# service Dockerfile Dependabot coverage. Service Dockerfiles carry the
+# ledger-matched tag beside the digest so Dependabot tracks the intended update
+# line, while the digest still pins immutable content. Readable identity:
+# pgvector/pgvector:0.8.6-pg16.
 # The pgBackRest package is pinned to the exact PGDG build Debian bookworm ships;
 # the PGDG repository is already configured by the upstream postgres image, so no
 # extra apt source is added here.

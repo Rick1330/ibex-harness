@@ -121,7 +121,8 @@ blank, or equal to the bearer; the worker's enqueue server does not start and `G
 An install created before this key existed must rerun
 `make v1-secrets` before `make v1-up`; the old token is no longer accepted as the claim key. Rotation has no grace
 period and only one claim key is active: edit `IBEX_WORKER_ENQUEUE_CLAIM_KEY` in `.env`, then run `make v1-up`, which
-restarts both `proxy` and `worker` together. Claims signed with the previous key are rejected with `403 claim_invalid`;
+recreates both `proxy` and `worker` containers with the updated environment together (plain `docker compose restart`
+does not apply env changes). Claims signed with the previous key are rejected with `403 claim_invalid`;
 an enqueue rejected during or after the switch fails open at the proxy with the session buffer retained. Never paste
 the key value into an issue, a pull request, or a chat.
 
@@ -145,9 +146,10 @@ profile `.env` and fails the transaction when one is missing, not printable ASCI
 distinct, or equal to the owner credential, because credential reuse would silently collapse two roles into one. It
 then asserts the postcondition before committing: every one of the four is a non-superuser login with `NOBYPASSRLS`,
 `NOINHERIT`, `NO CREATEDB`, `NO CREATEROLE`, `CONNECTION LIMIT -1` and no expired validity; `ibex_runtime` and
-`ibex_auth` reach `ibex_app`, `ibex_worker` reaches `ibex_app` and `ibex_purge`, `ibex_bootstrap` reaches nothing, and
-every login is refused any role it does not require (`ibex_service`, `ibex_purge`, `ibex_bootstrap`, `ibex_auth`). A
-stray `GRANT` fails provisioning instead of widening a login. `bootstrap` (the identity one-shot) runs last.
+`ibex_auth` reach `ibex_app`, `ibex_worker` reaches `ibex_app`, `ibex_purge` and the NOLOGIN `ibex_usage_export`
+delivery capability, `ibex_bootstrap` reaches nothing, and every login is refused any role it does not require
+(`ibex_service`, `ibex_purge`, `ibex_bootstrap`, `ibex_auth`, `ibex_usage_export`). A stray `GRANT` fails
+provisioning instead of widening a login. `bootstrap` (the identity one-shot) runs last.
 
 **A failed `provision` is a half-up profile, by design.** `bootstrap`, `auth`, `proxy`, `api`, `memory` and `worker`
 wait on `provision` completing rather than on `migrate` alone, so a non-zero exit leaves Postgres, Redis, the edge, the
@@ -276,17 +278,30 @@ profile starts on a clean host without an external LLM. The supported deployment
 `IBEX_LLM_MODE=live` with an operator-supplied provider key or self-hosted LLM; the example carries the commented
 production block. The mock LLM is a deterministic fixture, not a production provider.
 
-**Exclusions (verbatim from ADR-0097 §10).** Kubernetes, Helm and any HA topology; hosted or measured SLOs; response-bound
-evidence acknowledgement; the run envelope as a runtime artifact; `DecisionService`; MCP writes; the platform-tier
-Console surfaces; ClickHouse and MinIO/S3 projections, the reranker, and the observability stack (optional, default
-off); multi-user authentication.
+**Exclusions (verbatim from ADR-0097 §10).**
+
+- Kubernetes, Helm and any HA topology; no rolling upgrade; a restart is an outage.
+- Hosted or measured SLOs; no p99 claim, and no benchmark result is an SLO.
+- Response-bound evidence acknowledgement. Evidence is acknowledged post-response, on the durable outbox commit.
+- The run envelope as a runtime artifact: no persistence, replay, or approval consumption exists in the repository today, so 1.0 cannot claim it.
+- `DecisionService`, MCP writes (MCP memory is read-only and default-off; MCP operator is not published).
+- The platform-tier Console surfaces (ADR-0089). Only the `core` surfaces are in scope.
+- ClickHouse and MinIO/S3 projections, the reranker, and the observability stack: optional, default off.
+- Multi-user authentication. `PrincipalContext` is unsigned and confined to a loopback namespace, so per-user
+  authentication and any non-loopback deployment are unsupported.
 
 **Upgrade and rollback.** Upgrade is a stop-the-stack operation: stop the stack, take a database snapshot, run the
 one-shot migration and provisioning services, then start the new images by digest. Rollback restores the snapshot and
 starts the previous digests. Migrations are forward-only: starting an older image against the migrated schema is not a
 supported rollback. The capability verifiers live in the database (`pg_authid`), so a restore reverts them to their
 snapshot state: a start after a restore must let `provision` run again — `make v1-up` does — before a service
-authenticates with a credential rotated after that snapshot.
+authenticates with a credential rotated after that snapshot. The recorded rehearsal and its limits are in
+[`evidence/upgrade-rollback/README.md`](evidence/upgrade-rollback/README.md): it covers an isolated `v0.1.10`→head
+core slice (schema 76→80, pgBackRest snapshot, restore rollback with tombstone/outbox preservation), not a full
+profile or `v0.1.9`→1.0 closure — `v0.1.9` predates the profile and lifecycle columns, `TEI`, `embedder`,
+`memory`, `worker`, and `context` were not started on the 14 GB host and the chat/search paths were not exercised,
+the snapshot is an online full backup with application services stopped, no post-snapshot external ledger replay
+was modelled, and no RPO/RTO is claimed.
 
 #### Backup and point-in-time recovery (pgBackRest)
 
@@ -311,10 +326,11 @@ Hub and Quay, so no upstream image can be pulled, let alone pinned. Two one-shot
 chowns the data volume to the image's uid 65532 before the server starts, and `objectstore-init` creates the bucket with
 `mc mb --ignore-existing` and verifies it. MinIO allocates object storage on write and does not preallocate a repository
 file per volume, so the data volume holds only what the backups contain. The stanza config is vendor-neutral: pointing
-`repo1-s3-endpoint` at any other S3-compatible deployment changes nothing else in the profile. This store is the backup
-repository, not the S3 projection excluded by ADR-0097 §10 — the owner should confirm that reading against the ADR.
-`ibex-sessions` is not created because no service in this profile sets the worker's `S3_*` variables, so the worker never
-writes to object storage.
+`repo1-s3-endpoint` at any other S3-compatible deployment changes nothing else in the profile. This store is the
+pgBackRest backup repository, distinct from the optional MinIO/S3 projection ADR-0097 §10 leaves optional/default off
+(`engineering/adr/0097-v1-supported-profile.md`:215). `ibex-pgbackrest` is the only created bucket
+(`infra/compose/v1-single-node/compose.yml`:209-225). `ibex-sessions` is not created because no service in this profile
+sets worker `S3_*` variables, so the worker never writes to object storage (`compose.yml`:206-208).
 
 **Config and credentials are separate.** `make v1-secrets` writes `infra/backup/pgbackrest/pgbackrest.conf` (mode `0644`,
 no secrets) and adds `IBEX_OBJECTSTORE_ACCESS_KEY`, `IBEX_OBJECTSTORE_SECRET_KEY` and `PGBACKREST_REPO1_CIPHER_PASS` to
@@ -340,7 +356,7 @@ strict form that fails instead.
 | `make v1-backup-init` | Create/verify the stanza and repository; fails loudly if archiving cannot be armed |
 | `make v1-restore` | Restore the newest backup over the live volume; stops Postgres, restores with `--delta`, then starts and verifies the cluster |
 | `make v1-pitr TARGET=<ISO8601>` | Restore to a timestamp (`--type=time --target-action=promote`); same stop/verify sequence as `v1-restore` |
-| `make v1-pitr TARGET=… SCRATCH_VOLUME=<name>` | Same target, into a separate volume, leaving the live cluster running and untouched |
+| `make v1-pitr TARGET=… SCRATCH_VOLUME=<name>` | Same target, into a separate volume, leaving the live cluster running and untouched; verifies the recovery point and measures post-restore tenant isolation read-only |
 
 **What a destructive restore does, in order.** `infra/scripts/platform/pgbackrest-restore.sh` stops the `postgres`
 service through the profile's Compose file (the `stopping Postgres before restore` block), resolves the live volume from
@@ -384,7 +400,11 @@ directory (`infra/scripts/platform/pgbackrest-restore.sh`, the `SCRATCH_VOLUME` 
 `--delta` because the volume is empty. The restore runs the profile image as uid 999 so the restored files are readable
 by the server, and the printed next step starts the scratch cluster with `-c archive_mode=off` so the restored timeline
 cannot write into the live repository (the `archive_mode=off` in that printed `run` command); the scratch copy is left
-stopped until that command is run. Verify with
+stopped until that command is run. The script itself starts that verification container with `archive_mode=off`, reads
+`pg_is_in_recovery()` and `pg_last_xact_replay_timestamp()`, records the size and row counts, and — on the scratch branch
+only — measures post-restore tenant isolation read-only as `ibex_app` in one transaction (two active organizations, each
+visible under its own `app.current_org_id` and hidden under the other's), then removes the container. The destructive
+host/Compose branch does not measure isolation. Verify with
 `pg_is_in_recovery()`, `pg_last_xact_replay_timestamp()` and a row-level check around the target. A restore into the live
 volume must run as uid 999 as well; a root-owned restore leaves a data directory the server cannot read.
 
@@ -400,7 +420,9 @@ reason under `blocked_by` with the mechanism it actually used. The writer refuse
 reason, and refuses `rpo_pass` for any mechanism other than `pgbackrest_wal`, for a targeted restore, when the restore
 did not complete, when either frontier instant is missing or unreadable, when the number is not an integer or does not
 match the difference the two instants produce, or when it is above the 300 s target. A number carried without a pass is
-held to the same consistency rules. The report is written atomically, and a run whose report cannot be written exits
+held to the same consistency rules. A measured tenant-isolation failure is refused unconditionally; the scratch PITR
+branch passes its measured isolation result, while an unmeasured run records null with the residual. The report is
+written atomically, and a run whose report cannot be written exits
 non-zero: a run that cannot produce evidence must not look like one that did. A PITR report does not advance
 `ibex_restore_drill_last_success_unixtime`: that gauge means the scheduled drill ran, and a rehearsal must not mask a
 drill that stopped.
@@ -434,7 +456,7 @@ target must know that a quiet cluster can miss it with no archive fault at all.
 | `postgres.restored_row_counts` | `organizations` and `memories` read back from the restored cluster |
 | `postgres.rpo_pass` | True only for an **untargeted** `pgbackrest_wal` restore that completed, with an integer upper bound inside the target that the validator re-derives from the two instants. A targeted restore never carries it |
 | `postgres_rpo_residual` | Why no RPO claim is present: `pitr_unavailable`, `not_pitr_pg_dump_fallback_#869`, or `targeted_restore_proves_target_not_rpo` |
-| `tenant_isolation_post_restore` | Tri-state: `true` (measured, passed), `false` (the cross-tenant check ran and did not pass — a measured failure, refused first and unconditionally), or `null` (not measured in this run). A `null` is accepted in three cases only: a PITR rehearsal, which never queries restored tenant data under RLS and records `residual: "tenant_isolation_not_measured_pitr"`; a run whose `postgres.mechanism` is `unavailable`, which restored nothing and so has nothing to isolate, and which carries no tenant-isolation residual because its `blocked_by` already names the gap; and an `ALLOW_NO_DB` smoke, which prints `WARNING: tenant isolation not proven` and records `residual: "tenant_isolation_unproven_no_postgres"`. A `null` that is none of those three is refused with `tenant isolation was not measured` — a scheduled drill included, because the drill is where isolation is proven |
+| `tenant_isolation_post_restore` | Tri-state: `true` (measured, passed), `false` (the cross-tenant check ran and did not pass — a measured failure, refused first and unconditionally and never evidence-eligible), or `null` (not measured in this run). The scratch PITR branch measures post-restore isolation read-only and passes a measured `true` or `false`; a `false` exits non-zero. A `null` is accepted in three cases only: an unmeasured PITR run (the destructive host/Compose branch, or a scratch run with fewer than two active organizations or unreadable ids), which records `residual: "tenant_isolation_not_measured_pitr"`; a run whose `postgres.mechanism` is `unavailable`, which restored nothing and so has nothing to isolate, and which carries no tenant-isolation residual because its `blocked_by` already names the gap; and an `ALLOW_NO_DB` smoke, which prints `WARNING: tenant isolation not proven` and records `residual: "tenant_isolation_unproven_no_postgres"`. A `null` that is none of those three is refused with `tenant isolation was not measured` — a scheduled drill included, because the drill is where isolation is proven. This measurement does not change RPO claims or close P0-10 |
 
 **The drill's `--mechanism=pgbackrest` removes the fallback.** `infra/scripts/platform/restore-drill.sh` accepts
 `--mechanism=auto|pgbackrest|pg_dump` (or `IBEX_DRILL_MECHANISM`), and `--target=<ISO8601>` (or `IBEX_DRILL_TARGET`).
@@ -1184,9 +1206,11 @@ Deployments are paused if:
 
 ### 10.3 Rotation requirements
 
-- service-to-service tokens rotate every 24h with overlap
-- JWT signing key rotation requires keysets for verification (current + previous)
-- rotation must not require full cluster restart if avoidable
+The supported v1 model is **one active credential value at a time** with no overlap window. Rotation is a coordinated recreation of every holder container with the updated configuration; the old value is invalid immediately. In the v1-single-node profile, run `make v1-up` after changing the env file so Compose recreates changed containers; plain `docker compose restart` does not apply env changes. Other deployments must recreate affected containers through their deployment tooling. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
+
+- Service-to-service tokens (`IBEX_AUTH_LIFECYCLE_TOKEN`, `IBEX_AUTH_ISSUE_TOKEN`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_WORKER_ENQUEUE_API_TOKEN` / `IBEX_WORKER_ENQUEUE_CLAIM_KEY`, `IBEX_MEMORY_API_TOKEN`) are single active values; update all consumers and recreate their containers together with the updated configuration, and plan for rejected requests while the recreation is incomplete.
+- JWT signing keys: Auth has one active signing key and emits `kid=v1` today; Auth verifies only its single active public key. The API-local RS256 verifier checks `kid == JWT_KEY_ID` and accepts any matching key in a concatenated PEM, so **replace** the API public PEM with the single new public key and do **not append old keys** as a grace mechanism. There is no supported previous-key grace window or keyset; a coordinated Auth+API container recreation with the updated configuration is required, old tokens fail at Auth outside development, and existing sessions/refresh tokens require re-authentication. The supported v1-single-node profile configures JWT keys only as mounted file secrets (`infra/compose/v1-single-node/secrets/jwt_private.pem` and `jwt_public.pem`); its `.env` sets no inline JWT PEM variables. Mounted JWT key files need explicit recreation: `make v1-up` alone does not recreate on file-content changes; stop with `make v1-down` (volumes preserved), replace both files, then run `make v1-up` to create fresh containers. Other deployments whose container environment sets inline `JWT_PRIVATE_KEY_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_PEM` must update env/deployment config and recreate Auth and API through their own tooling; other deployments using file mounts must explicitly force-recreate after replacing files.
+- Automatic 24h rotation, overlapping rotation, and zero-downtime keyset grace are **not implemented**; treat them as future work, not current deployment behavior.
 
 ---
 
@@ -1246,6 +1270,13 @@ In environments where everything deploys together:
 7. `services/console` (canonical authenticated operator application; deploy only after its artifact, runtime owner, and promotion evidence are verified)
 
 The dashboard compatibility shell was retired by ADR-0090. `services/console` is the only operator deployment.
+
+**Memory error-envelope rollout (P1-42):** deploy extraction workers carrying the dual-shape
+409 reader (`services/worker/app/extraction/memory_writer.py`, which reads `error` first and
+falls back to legacy `detail`) before upgrading the memory service. During the transition,
+memory 409 responses retain the legacy top-level `detail` mirror alongside the canonical
+`error` envelope; non-409 responses do not include it. Do not upgrade memory ahead of its
+extraction workers.
 
 **Important:** Many services can start without their deps (but not be ready).
 Readiness probes control routing. Do not “hard fail” startup unless configuration is missing.

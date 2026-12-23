@@ -9,6 +9,66 @@ import (
 	"testing"
 )
 
+// assertViewCount checks whether a ClickHouse view exists.
+func assertViewCount(t *testing.T, db *sql.DB, name string, want uint64) {
+	t.Helper()
+	var n uint64
+	q := "SELECT count() FROM system.tables WHERE database = ? AND name = ? AND engine = 'View'"
+	if err := db.QueryRowContext(context.Background(), q, "ibex", name).Scan(&n); err != nil {
+		t.Fatalf("count view %s: %v", name, err)
+	}
+	if n != want {
+		t.Fatalf("view %s count=%d want=%d", name, n, want)
+	}
+}
+
+// assertUsageFactEventsTableDDL pins the ADR-0101 worker projection shape so
+// a DDL change cannot silently drop FINAL or partition pruning.
+func assertUsageFactEventsTableDDL(t *testing.T, db *sql.DB) {
+	t.Helper()
+	var createSQL string
+	if err := db.QueryRowContext(context.Background(), `SHOW CREATE TABLE ibex.usage_fact_events`).Scan(&createSQL); err != nil {
+		t.Fatalf("show create usage_fact_events: %v", err)
+	}
+	if strings.Contains(strings.ToUpper(createSQL), " TTL ") {
+		t.Fatalf("usage_fact_events must have no TTL, got: %s", createSQL)
+	}
+	for _, want := range []string{
+		"ReplacingMergeTree(received_at)",
+		"PARTITION BY toYYYYMM(occurred_at)",
+	} {
+		if !strings.Contains(createSQL, want) {
+			t.Fatalf("usage_fact_events DDL missing %q: %s", want, createSQL)
+		}
+	}
+	keys := orderByKeys(createSQL)
+	wantKeys := []string{"org_id", "event_id"}
+	if len(keys) != len(wantKeys) || !orderKeysMatch(keys, wantKeys) {
+		t.Fatalf("usage_fact_events ORDER BY keys=%v want=%v", keys, wantKeys)
+	}
+}
+
+// assertUsageFactsEffectiveViewDDL pins the legacy-union and FINAL view.
+func assertUsageFactsEffectiveViewDDL(t *testing.T, db *sql.DB) {
+	t.Helper()
+	var createViewSQL string
+	if err := db.QueryRowContext(context.Background(), `SHOW CREATE VIEW ibex.usage_facts_effective`).Scan(&createViewSQL); err != nil {
+		t.Fatalf("show create usage_facts_effective: %v", err)
+	}
+	view := strings.Join(strings.Fields(createViewSQL), " ")
+	for _, want := range []string{
+		"FROM ibex.usage_facts UNION ALL",
+		"FROM ibex.usage_fact_events FINAL",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("usage_facts_effective view missing %q: %s", want, createViewSQL)
+		}
+	}
+	if strings.Contains(strings.ToUpper(view), "LIMIT 1 BY") {
+		t.Fatalf("usage_facts_effective must not rank with LIMIT 1 BY: %s", createViewSQL)
+	}
+}
+
 func TestIntegration_UsageFacts_NoTTLAndOrderBy(t *testing.T) {
 	conn := testMigrateConn()
 	db := openTestCH(t)
@@ -25,6 +85,10 @@ func TestIntegration_UsageFacts_NoTTLAndOrderBy(t *testing.T) {
 		}
 	})
 	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
+	assertUsageFactEventsTableDDL(t, db)
+	assertUsageFactsEffectiveViewDDL(t, db)
 
 	var createSQL string
 	if err := db.QueryRowContext(context.Background(), `SHOW CREATE TABLE ibex.usage_facts`).Scan(&createSQL); err != nil {
@@ -48,6 +112,11 @@ func TestIntegration_UsageFacts_NoTTLAndOrderBy(t *testing.T) {
 
 func rollbackUsageFacts(t *testing.T, conn Conn, db *sql.DB) {
 	t.Helper()
+	if err := Down(conn); err != nil {
+		t.Fatalf("down usage_fact_events: %v", err)
+	}
+	assertTableCount(t, db, "usage_fact_events", 0)
+	assertViewCount(t, db, "usage_facts_effective", 0)
 	if err := Down(conn); err != nil {
 		t.Fatalf("down evidence_events: %v", err)
 	}

@@ -149,7 +149,7 @@ entries, which then recompute from the new weights rather than being served as i
 
 ### There is no re-embed path
 
-`ibex.worker.embedding.noop` is the only embedding task registered (`services/worker/app/task_names.py:5,18`). No
+No worker embedding, backfill, or re-embed task is registered (`services/worker/app/task_names.py:3-19`). No
 backfill task and no generation column exist, and search has no per-generation index: the optional model fence filters
 one HNSW candidate set rather than routing to a generation's own index
 (`services/memory/app/vectorstore/pgvector_store.py:98-119`). `engineering/runbooks/re-embed.md` is the procedure that

@@ -12,13 +12,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.authz import require_operator_metadata_session
 from app.deps import operator_org_session
 from app.operator_session_auth import OperatorSessionAuthorization
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.schemas.operator_timeseries import (
     OperatorTimeseriesQuery,
     OperatorTimeseriesResponse,
 )
 from app.services.operator_timeseries import read_operator_timeseries
 
-router = APIRouter(prefix="/v1/operator/timeseries", tags=["operator-timeseries"])
+router = APIRouter(
+    prefix="/v1/operator/timeseries",
+    tags=["operator-timeseries"],
+    responses=OPERATOR_ERROR_RESPONSES,
+)
 OperatorSession = Annotated[
     OperatorSessionAuthorization, Depends(require_operator_metadata_session)
 ]

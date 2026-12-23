@@ -1,4 +1,4 @@
-"""EmbeddingBackend ABC — async; mirrors packages/embedder.Embedder."""
+"""EmbeddingBackend ABC — async embedding backend interface."""
 
 from __future__ import annotations
 

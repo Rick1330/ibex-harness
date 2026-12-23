@@ -235,11 +235,14 @@ def _require_tenant_isolation(report: dict[str, Any], *, allow_no_db: bool, path
 
     ``tenant_isolation_post_restore`` is tri-state. ``false`` is a measured
     failure, which is never acceptable, so it is refused first and
-    unconditionally. ``true`` is a measured pass. ``null`` means this run did
-    not measure it: accepted only when the run could not have measured it (a
-    PITR rehearsal, an ``unavailable`` run that restored nothing, or an
-    ``ALLOW_NO_DB`` smoke). Two of those record a residual naming the gap — a
-    PITR rehearsal records ``tenant_isolation_not_measured_pitr``, and an
+    unconditionally. ``true`` is a measured pass; the scratch PITR branch
+    measures isolation read-only, so its reports carry ``true`` or ``false``.
+    ``null`` means this run did not measure it: accepted only when the run could
+    not have measured it (an unmeasured PITR run such as the destructive
+    host/Compose path or a scratch run with fewer than two active
+    organizations, an ``unavailable`` run that restored nothing, or an
+    ``ALLOW_NO_DB`` smoke). Two of those record a residual naming the gap — an
+    unmeasured PITR run records ``tenant_isolation_not_measured_pitr``, and an
     ``ALLOW_NO_DB`` smoke records ``tenant_isolation_unproven_no_postgres``
     after a warning. An ``unavailable`` run records no residual, because it
     restored nothing and its ``blocked_by`` already names the gap. The
@@ -272,8 +275,11 @@ def _require_tenant_isolation(report: dict[str, Any], *, allow_no_db: bool, path
         write_report(path, report)
         return
     if report.get("drill_kind") == "pitr":
-        # The PITR producer never runs a cross-tenant check, so it records that
-        # isolation was not measured rather than a failure it never observed.
+        # The scratch PITR branch measures isolation read-only and passes true
+        # or false. Null here means this run could not measure it (the
+        # destructive host/Compose path, or fewer than two active
+        # organizations), so it records the gap rather than a failure it never
+        # observed.
         report["residual"] = "tenant_isolation_not_measured_pitr"
         write_report(path, report)
         return

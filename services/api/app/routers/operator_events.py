@@ -19,13 +19,20 @@ from starlette.responses import JSONResponse, Response
 from app.authz import assert_operator_permission
 from app.config import Settings
 from app.drain import DrainState
-from app.errors import ApiError
+from app.errors import ApiError, ResponseOpts, envelope_response
 from app.operator_session_auth import OperatorSessionAuthorization, require_operator_session
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.sse.operator_events import SSE_SLOW_WRITES, SSE_WRITE_SECONDS, OperatorSSEHub
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1/operator/events", tags=["operator-events"])
+router = APIRouter(
+    prefix="/v1/operator/events", tags=["operator-events"], responses=OPERATOR_ERROR_RESPONSES
+)
+
+
+class OperatorEventStreamResponse(StreamingResponse):
+    media_type = "text/event-stream"
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,11 +63,15 @@ def _parse_last_event_id(request: Request) -> int | None:
     return None
 
 
-def _draining_response() -> JSONResponse:
-    return JSONResponse(
-        {"error": {"code": "draining", "message": "api is draining"}},
-        status_code=503,
-        headers={"X-IBEX-Drain": "1"},
+def _draining_response(settings: Settings) -> JSONResponse:
+    return envelope_response(
+        code=SERVICE_DEGRADED,
+        message="api is draining",
+        opts=ResponseOpts(
+            settings=settings,
+            status_code=503,
+            headers=(("X-IBEX-Drain", "1"),),
+        ),
     )
 
 
@@ -109,7 +120,31 @@ def _hub_or_503(request: Request) -> OperatorSSEHub:
     return hub
 
 
-@router.get("/stream", response_model=None)
+# The handler returns OperatorEventStreamResponse directly for successful streams.
+# Omitting response_class keeps the inherited router-level error responses (401/403/503)
+# documented as application/json; responses[200] below documents the SSE stream itself.
+@router.get(
+    "/stream",
+    response_model=None,
+    responses={
+        200: {
+            "description": (
+                "Operator event stream (text/event-stream); application/json is "
+                "retained as the legacy additive OpenAPI shape until its deprecation window closes"
+            ),
+            "content": {
+                "text/event-stream": {
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": True,
+                        "description": "JSON object carried by each SSE data field",
+                    }
+                },
+                "application/json": {"schema": {}},
+            },
+        }
+    },
+)
 async def stream_events(
     request: Request,
     claims: Annotated[OperatorSessionAuthorization, Depends(require_operator_event_session)],
@@ -118,7 +153,7 @@ async def stream_events(
     hub = _hub_or_503(request)
     drain = request.app.state.api.drain
     if drain.draining:
-        return _draining_response()
+        return _draining_response(settings)
     ctx = _StreamCtx(
         request=request,
         hub=hub,
@@ -127,9 +162,8 @@ async def stream_events(
         org_id=claims.org_id,
         last_id=_parse_last_event_id(request),
     )
-    return StreamingResponse(
+    return OperatorEventStreamResponse(
         _event_stream(ctx),
-        media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
             "Connection": "keep-alive",

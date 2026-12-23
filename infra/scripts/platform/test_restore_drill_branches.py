@@ -8,10 +8,11 @@ cluster. The scratch branch is covered in `test_restore_drill_mechanism`; this
 module drives the other two with the same stub-engine style, so a branch cannot
 regress to reporting a success it never proved.
 
-A host restore records `restore_target: host`. The PITR producer never measures
-tenant isolation, so its report records `tenant_isolation_post_restore: null`
-with a residual rather than a failure it never observed, and the run exits zero
-once the restore, the target and the frontier are proven.
+A host/Compose restore records `restore_target: host` and does not measure
+tenant isolation (only the scratch branch does, read-only), so its report
+records `tenant_isolation_post_restore: null` with a residual rather than a
+failure it never observed, and the run exits zero once the restore, the target
+and the frontier are proven.
 """
 
 from __future__ import annotations
@@ -223,8 +224,9 @@ class HostRestoreTargetTests(unittest.TestCase):
                 ),
             )
             output = proc.stdout + proc.stderr
-            # The restore and its target proof succeed. Isolation was never
-            # measured, so the report says so and the run still exits zero.
+            # The restore and its target proof succeed. The host branch does
+            # not measure isolation, so the report says so and the run still
+            # exits zero.
             self.assertEqual(proc.returncode, 0, output)
             self.assertIn("recovery target reached", output)
             calls = (root / "tools.log").read_text(encoding="utf-8")
@@ -285,8 +287,9 @@ class HostRestoreFrontierTests(unittest.TestCase):
             replay = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=60)
             proc, report, facts, replay = self._restore(root, target="", replay=replay)
             output = proc.stdout + proc.stderr
-            # The bound is demonstrated and written; isolation is recorded as
-            # not measured, and the run exits zero.
+            # The bound is demonstrated and written; the host branch does not
+            # measure isolation, so it is recorded as not measured and the run
+            # exits zero.
             self.assertEqual(proc.returncode, 0, output)
             self.assertIn("WAL archiving quiesced at", output)
             written = json.loads(report.read_text(encoding="utf-8"))

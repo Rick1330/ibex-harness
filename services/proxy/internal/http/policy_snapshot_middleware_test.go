@@ -313,6 +313,32 @@ func TestUnit_PolicySnapshot_VerifyFailures(t *testing.T) {
 	}
 }
 
+func TestUnit_PolicySnapshot_RevokedKeyMapsToKeyUnknown(t *testing.T) {
+	t.Parallel()
+	key := policyTestKeyPair(t)
+	iss := newPolicyIssuer(t, key, "v1", 1, nil)
+	env := issuePolicyEnvelope(t, iss, agentTestOrgID(), agentTestAgentID())
+	keys, err := policysnapshot.NewKeySet(map[string]*rsa.PublicKey{"v1": &key.PublicKey})
+	if err != nil {
+		t.Fatalf("NewKeySet: %v", err)
+	}
+	ver, err := policysnapshot.NewVerifier(policysnapshot.VerifierConfig{
+		Keys: keys, MinEpoch: 1, RevokedKeyIDs: []string{"v1"},
+	})
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+
+	rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, ver, policysnapshot.ClassMutation)
+	assertPolicyCode(t, rec, http.StatusForbidden, apierror.CodeSnapshotKeyUnknown)
+	if metrics.last() != policysnapshot.MetricKeyUnknown {
+		t.Fatalf("metric = %q want %q", metrics.last(), policysnapshot.MetricKeyUnknown)
+	}
+	if !strings.Contains(rec.Body.String(), "unknown or revoked signing key") {
+		t.Fatalf("body = %s, want revoked key message", rec.Body.String())
+	}
+}
+
 func TestUnit_PolicySnapshot_FailsClosedWhenUnconfigured(t *testing.T) {
 	t.Parallel()
 	rec, _, metrics := runPolicyChain(t, nil, nil, policysnapshot.ClassMutation)

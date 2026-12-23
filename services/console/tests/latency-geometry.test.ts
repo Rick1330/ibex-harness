@@ -25,7 +25,7 @@ function latencyWindow(readings: Reading[]): OperatorTimeseries {
         label: "p50",
         unit: "ms",
         bucket: "15m",
-        covers_from: null,
+        covers_from: FROM,
         points: readings.map(({ at, p50 }) => ({ at, value: p50, n: 2, complete: true })),
       },
       {
@@ -33,7 +33,7 @@ function latencyWindow(readings: Reading[]): OperatorTimeseries {
         label: "p95",
         unit: "ms",
         bucket: "15m",
-        covers_from: null,
+        covers_from: FROM,
         points: readings.map(({ at, p95 }) => ({ at, value: p95, n: 2, complete: true })),
       },
     ],

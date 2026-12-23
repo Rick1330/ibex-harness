@@ -12,6 +12,7 @@ from app.authz import require_operator_metadata_session
 from app.deps import operator_org_session
 from app.operator_session_auth import OperatorSessionAuthorization
 from app.pagination import CursorPage
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
 from app.schemas.operator_sessions import (
     OperatorSession,
     OperatorSessionDetail,
@@ -20,7 +21,9 @@ from app.schemas.operator_sessions import (
 from app.services import operator_sessions as session_service
 from app.services.operator_sessions import ListSessionsArgs, SessionListFilters
 
-router = APIRouter(prefix="/v1/operator/sessions", tags=["operator-sessions"])
+router = APIRouter(
+    prefix="/v1/operator/sessions", tags=["operator-sessions"], responses=OPERATOR_ERROR_RESPONSES
+)
 
 OperatorSessionAuth = Annotated[
     OperatorSessionAuthorization,

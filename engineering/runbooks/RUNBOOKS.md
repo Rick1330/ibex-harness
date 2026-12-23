@@ -236,7 +236,7 @@ drop (if timeouts occur).
 - attack (token guessing, brute force)
 - mass client misconfiguration (wrong token deployed)
 - token revocation or expiration bug
-- JWT key rotation misconfigured (verifiers missing new key)
+- JWT signing-key mismatch between Auth and API after a coordinated rotation (no supported previous-key grace window)
 - clock skew causing premature expiry validation
 
 ### Diagnosis
@@ -247,7 +247,8 @@ drop (if timeouts occur).
    - a single org (misconfigured deployment)
    - many IPs (attack)
 3. If JWT failures:
-   - check JWT `kid` present and matches keyset
+   - check JWT `kid` is present and matches the API's configured `JWT_KEY_ID` (default `v1`; Auth has a single active signing key, no supported previous-key grace)
+   - confirm the API public PEM was replaced with the single new public key and old keys were not appended as grace
    - check issuer/audience mismatch errors
 4. Check NTP/clock:
    - if multiple services disagree on time, expiry checks fail
@@ -258,9 +259,11 @@ drop (if timeouts occur).
   - tighten rate limits on auth endpoints
   - enforce IP allowlists for enterprise orgs
   - temporarily require MFA for more operations (if supported)
-- If key rotation bug:
-  - restore previous keyset (keyset must include previous keys)
-  - re-deploy verifiers with correct public keys
+- If signing-key mismatch after rotation:
+  - follow [RUNBOOK-credential-rotation.md](./RUNBOOK-credential-rotation.md)
+  - for a planned rotation of an uncompromised old key, restore the previous single active keypair on Auth and API (replace the API PEM, do not append old keys), then explicitly recreate both containers with the updated configuration: for the supported v1 profile's mounted JWT key files stop with `make v1-down` (volumes preserved), restore `infra/compose/v1-single-node/secrets/jwt_private.pem` and `jwt_public.pem`, then run `make v1-up` to create fresh containers (`make v1-up` alone does not recreate on file-content changes; the v1 profile has no inline JWT PEM env path); for other deployments whose container environment sets `JWT_PRIVATE_KEY_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_PEM`, restore env/deployment config and recreate Auth and API through their own tooling (plain Compose restart does not apply env changes); other deployments using file mounts must restore the files and explicitly force-recreate; or finish the coordinated recreation with the new keypair
+  - if compromise is suspected, never restore the previous key; issue a fresh keypair and complete the coordinated update
+  - there is no supported previous-key keyset or grace window; expect existing sessions to require re-authentication
 - If client misconfig:
   - notify impacted org(s)
   - allow a grace window only if safe (generally avoid)
@@ -521,6 +524,7 @@ drop (if timeouts occur).
 - [Context assembly failures/timeouts (P2)](./RUNBOOK-context-assembly.md)
 - [MinIO/S3 object store down (P2)](./RUNBOOK-object-store.md)
 - [Credentials master key lost/rotated (P1)](./RUNBOOK-master-key.md)
+- [Credential rotation (P1/P2)](./RUNBOOK-credential-rotation.md)
 - [TLS certificate expiry (P1/P2)](./RUNBOOK-tls-expiry.md)
 - [Restore PostgreSQL from backup (P1)](./RUNBOOK-restore.md)
 - [Re-embed the memory corpus onto a new embedding model](./re-embed.md) — procedure and prerequisites for switching the stored vector generation.

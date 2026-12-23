@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from typing import NoReturn
 from uuid import UUID
 
@@ -11,10 +13,41 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
+from app.pagination import (
+    CursorPage,
+    cursor_timestamp,
+    cursor_uuid,
+    decode_cursor,
+    encode_cursor,
+    page_from_rows,
+)
 from app.schemas.legal_holds import LegalHoldCreate, LegalHoldResponse
 
 _NOT_FOUND = "Legal hold not found"
 _SCOPE_UNIQUE = "legal_holds_one_active_per_scope"
+
+_LIST_ACTIVE_HOLDS_PAGINATED_SQL = """
+SELECT id, org_id, scope, reason, set_by, cleared_by, created_at, cleared_at
+FROM ibex_core.legal_holds
+WHERE org_id = CAST(:org_id AS uuid)
+  AND cleared_at IS NULL
+  AND (
+    CAST(:cursor_created_at AS timestamptz) IS NULL
+    OR created_at < CAST(:cursor_created_at AS timestamptz)
+    OR (
+      created_at = CAST(:cursor_created_at AS timestamptz)
+      AND id < CAST(:cursor_id AS uuid)
+    )
+  )
+ORDER BY created_at DESC, id DESC
+LIMIT :limit
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _ListCursor:
+    created_at: datetime
+    hold_id: UUID
 
 
 def _row(r) -> LegalHoldResponse:
@@ -58,7 +91,43 @@ def _reraise_hold_unique_violation(exc: IntegrityError) -> NoReturn:
     raise exc
 
 
-async def list_active_holds(session: AsyncSession, org_id: UUID) -> list[LegalHoldResponse]:
+def _parse_list_cursor(cursor: str | None) -> _ListCursor | None:
+    if not cursor:
+        return None
+    try:
+        payload = decode_cursor(cursor) or {}
+        return _ListCursor(
+            created_at=cursor_timestamp(payload),
+            hold_id=cursor_uuid(payload, "id"),
+        )
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ApiError(code=VALIDATION_ERROR, message="Invalid cursor") from exc
+
+
+def _list_params(org_id: UUID, cursor: _ListCursor | None, limit: int) -> dict[str, object]:
+    return {
+        "org_id": str(org_id),
+        "cursor_created_at": cursor.created_at if cursor else None,
+        "cursor_id": str(cursor.hold_id) if cursor else None,
+        "limit": limit + 1,
+    }
+
+
+def _next_cursor(rows: list[LegalHoldResponse], limit: int) -> str | None:
+    if len(rows) <= limit:
+        return None
+    last = rows[limit - 1]
+    return encode_cursor(
+        {
+            "created_at": last.created_at.isoformat(),
+            "id": str(last.id),
+        }
+    )
+
+
+async def list_active_holds(
+    session: AsyncSession, org_id: UUID
+) -> list[LegalHoldResponse]:
     result = await session.execute(
         text(
             """
@@ -71,6 +140,22 @@ async def list_active_holds(session: AsyncSession, org_id: UUID) -> list[LegalHo
         {"org_id": str(org_id)},
     )
     return [_row(m) for m in result.mappings().all()]
+
+
+async def list_active_holds_paginated(
+    session: AsyncSession,
+    org_id: UUID,
+    *,
+    cursor: str | None = None,
+    limit: int = 50,
+) -> CursorPage[LegalHoldResponse]:
+    list_cursor = _parse_list_cursor(cursor)
+    result = await session.execute(
+        text(_LIST_ACTIVE_HOLDS_PAGINATED_SQL),
+        _list_params(org_id, list_cursor, limit),
+    )
+    rows = [_row(m) for m in result.mappings().all()]
+    return page_from_rows(rows, limit=limit, next_cursor=_next_cursor(rows, limit))
 
 
 async def set_hold(

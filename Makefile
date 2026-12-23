@@ -404,7 +404,7 @@ worker-dev: ## Run Celery worker locally (all queues; needs Redis)
 		-n ibex-worker@%h \
 		-Q extraction,embedding,maintenance,mcp_audit --loglevel=info
 
-worker-beat-dev: ## Run Celery beat locally (maintenance noop sweep; needs Redis)
+worker-beat-dev: ## Run Celery beat locally (scheduled maintenance and billing sweeps; needs Redis)
 	@mkdir -p services/worker/.local/celerybeat
 	@cd services/worker && .venv/bin/celery -A app.celery_app:celery_app beat \
 		--loglevel=info --schedule=.local/celerybeat/celerybeat-schedule

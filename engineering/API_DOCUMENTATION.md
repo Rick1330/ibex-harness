@@ -21,7 +21,7 @@
 
 ### Contract ownership and validation
 
-The owning backend service is authoritative for each REST/gRPC/SSE contract. The console server-only DAL/BFF must authorize the session and organization, call the owner, validate responses at runtime, redact fields, and return minimal DTOs. CI must snapshot OpenAPI, generate the TypeScript client from the snapshot, fail on snapshot/client drift, and validate SSE envelopes including version, event ID, sequence, and `Last-Event-ID` resume semantics. Hand-maintained UI types and fixture routes are not API implementations.
+The owning backend service is authoritative for each REST/gRPC/SSE contract. The console server-only DAL/BFF must authorize the session and organization, call the owner, validate responses at runtime, redact fields, and return minimal DTOs. CI snapshots OpenAPI into `services/api/openapi.snapshot.json`, and the Console generates the TypeScript client, types, and runtime Zod schemas from that snapshot using the pinned `@hey-api/openapi-ts@0.99.0` (`services/console/openapi-ts.config.ts`, output `services/console/shared/operator/generated/`, facade `services/console/shared/operator/contracts.ts`); `console-quality` runs `pnpm --filter @ibex/console check:contracts` to fail on drift. Draining SSE streams are rejected with the shared `SERVICE_DEGRADED` IBEX error envelope and `X-IBEX-Drain: 1` (`services/api/app/routers/operator_events.py`). Hand-maintained UI types and fixture routes are not API implementations.
 
 ### D2 metadata trace reads (mounted, provisional)
 
@@ -32,7 +32,7 @@ The current D2 slice exposes only metadata from the canonical evidence read mode
 | `GET` | `/v1/operator/traces` | `limit`, `status`, `started_after`, `started_before`, and signed `cursor`; maximum seven-day range and 100 rows. |
 | `GET` | `/v1/operator/traces/{trace_id}` | Tenant-scoped metadata detail; cross-tenant and missing records use the same not-found boundary. |
 
-Both routes require an AuthService-backed operator session outside development, `OPERATOR_METADATA_READ`, an organization-bound database transaction, and `Cache-Control: no-store`. The response source is `postgres.evidence_runs`; `source_watermark` is currently `not_provided`, retention is `unknown`, and unavailable spans, candidates, score explanation, directives, tools, and content are explicit rather than fabricated. The contract is maintained by `services/api/openapi.snapshot.json`, `services/api/scripts/route_inventory.json`, and the Console runtime schemas. Local route/contract evidence is not hosted deployment or milestone acceptance evidence; see ADR-0082 and issue #905.
+Both routes require an AuthService-backed operator session outside development, `OPERATOR_METADATA_READ`, an organization-bound database transaction, and `Cache-Control: no-store`. The response source is `postgres.evidence_runs`; `source_watermark` is currently `not_provided`, retention is `unknown`, and unavailable spans, candidates, score explanation, directives, tools, and content are explicit rather than fabricated. The contract is maintained by `services/api/openapi.snapshot.json`, `services/api/scripts/route_inventory.json`, and the generated Console operator contracts (`services/console/shared/operator/generated/`, re-exported by `services/console/shared/operator/contracts.ts`). Local route/contract evidence is not hosted deployment or milestone acceptance evidence; see ADR-0082 and issue #905.
 
 ### Operator directive metadata reads (mounted, metadata-only)
 
@@ -238,6 +238,8 @@ Response:
 
 ### Error Response Format
 
+Operator routes declare `ErrorEnvelope` (`services/api/app/schemas/errors.py`) as the OpenAPI `default` error response; `code`, `message`, `request_id`, and `timestamp` are required, while `detail`, `docs_url`, and `field_errors` are optional. The operator CSRF middleware and SSE-drain error paths also emit this envelope with `request_id` and `timestamp`.
+
 Every error uses this structure:
 
 ```json
@@ -408,7 +410,7 @@ Both routes require an AuthService-backed operator session outside development, 
 The routes below are mounted in `services/api` and appear in `services/api/scripts/route_inventory.json`; each row's
 contract ID is the registry value, not a name chosen here. Every operator route requires the operator access cookie and
 is non-cacheable; `GET` reads additionally require `OPERATOR_METADATA_READ` and derive the organization from verified
-session claims. Request and response models are maintained in `services/api/openapi.snapshot.json`.
+session claims. Request and response models are maintained in `services/api/openapi.snapshot.json` and feed the generated Console client, types, and runtime Zod schemas; the provisional operator session endpoints are typed in `services/api/app/schemas/operator_session.py`.
 
 | Method | Path | Contract ID | Router |
 | --- | --- | --- | --- |
@@ -455,11 +457,13 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `POST` | `/v1/organizations/{org_id}/rate-cards/{card_id}/versions` | `management.rate-cards.versions.v1` | `billing.py` |
 | `POST` | `/v1/organizations/{org_id}/usage/query` | `management.usage.query.v1` | `usage_query.py` |
 | `GET` | `/v1/organizations/{org_id}/capture-policies` | `management.capture-policies.read.v1` | `capture_policies.py` |
+| `GET` | `/v1/organizations/{org_id}/capture-policies/paginated` | `management.capture-policies-paginated.read.v1` | `capture_policies.py` |
 | `POST` | `/v1/organizations/{org_id}/capture-policies` | `management.capture-policies.create.v1` | `capture_policies.py` |
 | `GET` | `/v1/organizations/{org_id}/capture-policies/resolved` | `management.capture-policies.resolved.v1` | `capture_policies.py` |
 | `PATCH` | `/v1/organizations/{org_id}/capture-policies/{policy_id}` | `management.capture-policies.update.v1` | `capture_policies.py` |
 | `DELETE` | `/v1/organizations/{org_id}/capture-policies/{policy_id}` | `management.capture-policies.delete.v1` | `capture_policies.py` |
 | `GET` | `/v1/organizations/{org_id}/legal-holds` | `management.legal-holds.read.v1` | `legal_holds.py` |
+| `GET` | `/v1/organizations/{org_id}/legal-holds/paginated` | `management.legal-holds-paginated.read.v1` | `legal_holds.py` |
 | `POST` | `/v1/organizations/{org_id}/legal-holds` | `management.legal-holds.create.v1` | `legal_holds.py` |
 | `POST` | `/v1/organizations/{org_id}/legal-holds/{hold_id}/clear` | `management.legal-holds.clear.v1` | `legal_holds.py` |
 | `GET` | `/v1/users` | `management.users.read.v1` | `users.py` |
@@ -481,6 +485,18 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `DELETE` | `/v1/tokens/{token_id}` | `management.tokens.delete.v1` | `tokens.py` |
 | `GET` | `/v1/tenant/ping` | `management.tenant.ping.v1` | `tenant.py` |
 | `POST` | `/v1/auth/step-up` | `management.auth.step-up.v1` | `step_up.py` |
+
+**Management list compatibility and pagination.** `GET /v1/organizations/{org_id}/capture-policies` and
+`GET /v1/organizations/{org_id}/legal-holds` remain compatible array responses. Paginated clients should use the
+additive sibling routes `GET /v1/organizations/{org_id}/capture-policies/paginated` and
+`GET /v1/organizations/{org_id}/legal-holds/paginated`, which return `CursorPage` responses (`data` plus `pagination`).
+Both sibling routes accept the opaque `cursor` query parameter and `limit` (1–100, default 50). Invalid query values or
+malformed/out-of-range cursors return `400 VALIDATION_ERROR` (`Invalid cursor` for cursor payloads). Capture policies are
+ordered by `priority ASC, created_at ASC, id ASC`; active legal holds are ordered by `created_at DESC, id DESC`.
+
+Existing clients stay on the legacy array routes. Clients that want pagination call the `/paginated` sibling routes, read
+`data` plus `pagination.has_more` / `pagination.next_cursor`, and follow `next_cursor` until `has_more` is false to
+obtain the complete result set.
 
 ### POST /v1/auth/step-up
 
@@ -749,17 +765,17 @@ Content-Type: application/json
 
 A fresh forget is always `pending`: erasure happens after the tombstone commits, in `ibex.worker.lifecycle.erase_memory`, and no route yet re-reads a settled erasure state for an already-forgotten memory. The block therefore states what is proven at the moment of the forget and does not promise more; the receipts and the outbox row are the durable record a future read can serve. If the proof cannot be read at all, the response reports `pending` rather than failing a forget that already committed.
 
-**Errors:** `401 MISSING_TOKEN` when authentication is absent or invalid; `403 INSUFFICIENT_PERMISSIONS` when the verified token lacks `memory:write`; `403 AGENT_SCOPE_REQUIRED` when it is not agent-scoped; `404 NOT_FOUND` for a missing or out-of-scope memory; `409 STALE_LIFECYCLE_REVISION` when the expected revision is stale or already tombstoned; `422` for an invalid UUID or request body / non-positive `expected_revision`; `503 SERVICE_DEGRADED` when authentication is unavailable; and `503 DATABASE_UNAVAILABLE` when the database transaction cannot be completed. No content, embedding, or other memory body is returned in the lifecycle event.
+**Errors:** `401 MISSING_TOKEN` when authentication is absent or invalid; `403 INSUFFICIENT_PERMISSIONS` when the verified token lacks `memory:write`; `403 AGENT_SCOPE_REQUIRED` when it is not agent-scoped; `404 NOT_FOUND` for a missing or out-of-scope memory; `409 STALE_LIFECYCLE_REVISION` when the expected revision is stale or already tombstoned; `400 VALIDATION_ERROR` for an invalid UUID or request body / non-positive `expected_revision`; `503 SERVICE_DEGRADED` when authentication is unavailable; and `503 DATABASE_UNAVAILABLE` when the database transaction cannot be completed. No content, embedding, or other memory body is returned in the lifecycle event.
 
-The erasure consumer is `ibex.worker.lifecycle.erase_memory` (`services/worker/app/tasks/lifecycle_erasure.py`), scheduled on the maintenance beat. It claims undelivered `memory_lifecycle_outbox` rows for the erasure event types (`forgotten`, `purged`, `expired`), deletes the memory's object-store objects and `session_events` rows by the locators in `ibex_core.memory_artifact_refs`, and writes one `ibex_core.erasure_store_receipts` row per store it proves. The `session_events` delete runs as `ibex_purge`, not as the request-path identity: `ibex_app` holds no `DELETE` on that append-only audit trail. If a ref names a ClickHouse event the consumer deletes and receipts that too, but no producer records one, so ClickHouse is not part of the proof. It is a per-memory erasure consumer only; no general lifecycle relay/subscriber exists.
+The erasure consumer is `ibex.worker.lifecycle.erase_memory` (`services/worker/app/tasks/lifecycle_erasure/`), scheduled on the maintenance beat. It claims undelivered `memory_lifecycle_outbox` rows for the erasure event types (`forgotten`, `purged`, `expired`), deletes the memory's object-store objects and `session_events` rows by the locators in `ibex_core.memory_artifact_refs`, and writes one `ibex_core.erasure_store_receipts` row per store it proves. The `session_events` delete runs as `ibex_purge`, not as the request-path identity: `ibex_app` holds no `DELETE` on that append-only audit trail. If a ref names a ClickHouse event the consumer deletes and receipts that too, but no producer records one, so ClickHouse is not part of the proof. It is a per-memory erasure consumer only; no general lifecycle relay/subscriber exists.
 
 Search and create responses include `lifecycle_revision` so a client can supply the revision precondition. `expires_at` is a soft visibility gate for ordinary retrieval and does not tombstone or erase a memory. The historical conflict-candidate mode remains internal and always excludes tombstones.
 
 ---
 
-### GET /v1/memories/{memory_id}
+### GET /v1/memories/{memory_id} (historical reference; not mounted by current memory service)
 
-**Get a single memory**
+The following memory-detail schema is legacy reference material, not a route in the current Python memory service.
 
 **Required Permission:** `memory:read`
 
@@ -811,8 +827,10 @@ Authorization: Bearer {token}
 ```json
 {
   "error": {
-    "code": "MEMORY_NOT_FOUND",
-    "message": "Memory 'a1b2c3d4-...' not found"
+    "code": "NOT_FOUND",
+    "message": "Memory not found",
+    "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "timestamp": "2026-01-15T10:30:45.123Z"
   }
 }
 ```
@@ -891,10 +909,28 @@ Authorization: Bearer {token}
 agent. Both cases are the same response on purpose: a distinguishable answer would leak existence.
 
 ```json
-{ "detail": { "code": "NOT_FOUND", "message": "Memory not found" } }
+{
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "Memory not found",
+    "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "timestamp": "2026-01-15T10:30:45.123Z"
+  }
+}
 ```
 
-**Errors:** `400` invalid `max_depth`, `401`/`403` auth, `404` not visible, `503` database unavailable.
+**Errors:** `400 VALIDATION_ERROR` invalid `max_depth`, `401`/`403` auth, `404 NOT_FOUND` not visible,
+`503 DATABASE_UNAVAILABLE` database unavailable. Memory error responses use the shared IBEX error envelope
+(`{"error": {code, message, request_id, timestamp, detail?, docs_url?, field_errors?}}`) and echo the
+`X-Request-ID` header. The exception is a failed `/ready` request, which keeps its `service_not_ready`
+503 body without `request_id` or `timestamp` while still echoing `X-Request-ID`.
+
+For rolling upgrades, memory `409` responses also include a legacy top-level `detail` mirror
+(`{"code", "message", ...extra}`, excluding `request_id` and `timestamp`) derived from the
+sanitized `error` payload, so extraction workers that read only `detail.code` keep working.
+Deploy workers with the dual-shape reader (`services/worker/app/extraction/memory_writer.py`)
+before upgrading the memory service. Non-`409` responses do not carry the legacy `detail`
+mirror.
 
 **Observability:** `ibex_memory_lineage_queries_total{result="found|empty|not_found|error"}` and the
 `ibex_memory_lineage_seconds` histogram.
@@ -2891,9 +2927,11 @@ X-IBEX-Session-ID: 7c9e6679-7425-40de-944b-e07fc1f90ae7
 | Header | When present | Description |
 |--------|--------------|-------------|
 | `X-IBEX-Memories-Injected` | Assemble attempted | Count of memories included in the assembly (`0` on fallback) |
-| `X-IBEX-Context-Tokens` | Assemble attempted | Tokens used by assembled context (`0` on fallback) |
+| `X-IBEX-Context-Tokens` | Assemble attempted | Complete assembled-context token total: directive + recent messages + tool schemas + fixed formatter overhead + packed memory (`0` on fallback) |
 | `X-IBEX-Context-Fallback` | Assemble attempted | `true` if assembly failed open (RPC/timeout/`empty` blob) and Phase 2 directive injection was used; `false` if assembled context was injected |
 | `X-IBEX-Context-Fallback-Reason` | Fallback is `true` | Stable reason for the fail-open (gRPC code such as `DeadlineExceeded`/`Unavailable`/`Canceled`, or `empty`); omitted when assembly succeeded or was not attempted |
+
+`X-IBEX-Context-Tokens` and `context_tokens_used` report the complete assembled-context total: directive tokens + recent-message (history) tokens + tool-schema tokens + fixed formatter overhead tokens + packed memory tokens, with each component counted once. The value is `0` on fallback.
 
 These four headers are **omitted** when context assembly was not attempted: `IBEX_CONTEXT_ENABLED=false`, nil context client (empty `IBEX_CONTEXT_GRPC_TARGET`), or request header `X-IBEX-Skip-Memory` truthy.
 
@@ -2904,7 +2942,7 @@ These four headers are **omitted** when context assembly was not attempted: `IBE
 | `trace_id` | string | OTEL trace id (same source as `X-Trace-ID`); empty when no active span |
 | `session_id` | string | Durable session UUID when available; otherwise sticky `X-IBEX-Session-ID` external id |
 | `memories_injected` | int | Same count as `X-IBEX-Memories-Injected` |
-| `context_tokens_used` | int | Same count as `X-IBEX-Context-Tokens` |
+| `context_tokens_used` | int | Same complete total as `X-IBEX-Context-Tokens` (directive + recent messages + tool schemas + fixed formatter overhead + packed memory; `0` on fallback) |
 | `context_assembly_ms` | int | Wall ms for the Assemble RPC on this request (`0` when not measured) |
 | `proxy_overhead_ms` | int | Request wall ms since start minus provider `Complete` duration |
 

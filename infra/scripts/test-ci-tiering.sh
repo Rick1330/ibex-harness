@@ -44,6 +44,133 @@ file_block() {
   ' "$file"
 }
 
+# Drop full-line YAML and shell comments (and blank lines) before asserting on
+# executable configuration, so a commented-out command or filter cannot satisfy
+# a guard that the active workflow does not.
+active_lines() {
+  awk '!/^[[:space:]]*#/ && NF { print }'
+}
+
+version_ge() {
+  local have="${1#v}" need="${2#v}"
+  [[ "$have" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  [[ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n1)" == "$need" ]]
+}
+
+# GHSA-fx35-mq7g-6g98: cosign verify-blob identity/issuer checks are bypassed
+# with a legacy bundle through v3.1.2, patched in v3.1.3. A cosign installer
+# step must be an immutable SHA pin with an explicit patched cosign-release.
+cosign_installer_gaps() {
+  local block="$1" line version saw=0 active installer_lines
+  active="$(active_lines <<<"$block")"
+  installer_lines="$(grep -E 'sigstore/cosign-installer@' <<<"$active" || true)"
+  if [[ -z "$installer_lines" ]]; then
+    printf 'cosign-installer is missing\n'
+  elif grep -Ev '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*sigstore/cosign-installer@[0-9a-f]{40}([[:space:]]|$)' <<<"$installer_lines"; then
+    printf 'cosign-installer is not pinned to a 40-hex commit\n'
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    saw=1
+    version="${line#*cosign-release:}"
+    version="$(sed -E "s/^[[:space:]]*['\"]?([^'\"[:space:]]+)['\"]?.*$/\\1/" <<<"$version")"
+    if ! version_ge "$version" "v3.1.3"; then
+      printf 'cosign-release %s is missing, malformed, or below v3.1.3\n' "${version:-<missing>}"
+    fi
+  done < <(grep -E '^[[:space:]]*cosign-release:' <<<"$active" || true)
+  if (( saw == 0 )); then
+    printf 'cosign-release is not pinned explicitly\n'
+  fi
+  return 0
+}
+
+release_image_verify_gaps() {
+  local workflow="$1" block order
+  block="$(file_block "$workflow" verify-published-images | active_lines)"
+  grep -Fq 'verify-release-images.sh' <<<"$block" ||
+    printf 'verify-release-images.sh is not active\n'
+  grep -Fq 'always()' <<<"$block" ||
+    printf 'verify-published-images is missing always()\n'
+  order="$(awk '
+    /cosign-installer@/ { print "installer" }
+    /verify-release-images\.sh/ { print "verify" }
+  ' <<<"$block")"
+  [[ "$order" == $'installer\nverify' ]] ||
+    printf 'cosign installer is missing or does not precede the image verifier\n'
+  grep -Fq -- '--tag "$TAG"' <<<"$block" ||
+    printf 'image verifier is missing --tag "$TAG"\n'
+  cosign_installer_gaps "$block"
+  return 0
+}
+
+release_sbom_verify_gaps() {
+  local workflow="$1" block order
+  block="$(file_block "$workflow" verify-release-sbom | active_lines)"
+  grep -Eq '^    needs: tagged-github-release' <<<"$block" ||
+    printf 'verify-release-sbom does not need tagged-github-release\n'
+  order="$(awk '
+    /cosign-installer@/ { print "installer" }
+    /verify-release-sbom\.sh/ { print "verify" }
+  ' <<<"$block")"
+  [[ "$order" == $'installer\nverify' ]] ||
+    printf 'cosign installer is missing or does not precede the SBOM verifier\n'
+  grep -Fq -- '--tag "$TAG"' <<<"$block" ||
+    printf 'SBOM verifier is missing --tag "$TAG"\n'
+  grep -Fq -- '--ref "$REF"' <<<"$block" ||
+    printf 'SBOM verifier is missing --ref "$REF"\n'
+  grep -Fq -- '--file "$asset_dir/sbom.spdx.json"' <<<"$block" ||
+    printf 'SBOM verifier is missing --file input\n'
+  grep -Fq -- '--bundle "$asset_dir/sbom.spdx.json.sigstore"' <<<"$block" ||
+    printf 'SBOM verifier is missing --bundle input\n'
+  cosign_installer_gaps "$block"
+  return 0
+}
+
+release_sbom_signing_gaps() {
+  local workflow="$1" block
+  block="$(file_block "$workflow" tagged-github-release | active_lines)"
+  grep -Fq 'cosign sign-blob' <<<"$block" ||
+    printf 'cosign sign-blob is not active\n'
+  grep -Fq -- '--bundle sbom.spdx.json.sigstore' <<<"$block" ||
+    printf 'cosign sign-blob is missing the SBOM bundle output\n'
+  cosign_installer_gaps "$block"
+  return 0
+}
+
+release_exclusions_gaps() {
+  local workflow="$1" block
+  block="$(file_block "$workflow" append-release-exclusions | active_lines)"
+  grep -Eq '^    needs: tagged-github-release' <<<"$block" ||
+    printf 'append-release-exclusions does not need tagged-github-release\n'
+  grep -Fq "if: \${{ always() && needs.tagged-github-release.result != 'cancelled' }}" <<<"$block" ||
+    printf 'append-release-exclusions does not run on non-cancelled upstream failure\n'
+  grep -Fq 'ref: ${{ github.event.repository.default_branch }}' <<<"$block" ||
+    printf 'append-release-exclusions does not run from the default branch\n'
+  grep -Fq 'append-release-exclusions.sh' <<<"$block" ||
+    printf 'append-release-exclusions.sh is not active\n'
+  grep -Fq -- '--tag "$TAG"' <<<"$block" ||
+    printf 'append-release-exclusions is missing --tag "$TAG"\n'
+  grep -Fq -- '--repo "$REPO"' <<<"$block" ||
+    printf 'append-release-exclusions is missing --repo "$REPO"\n'
+  grep -Fq 'TAG: ${{ needs.tagged-github-release.outputs.release_tag }}' <<<"$block" ||
+    printf 'append-release-exclusions TAG env is not bound to the resolved release tag\n'
+  grep -Fq 'REPO: ${{ github.repository }}' <<<"$block" ||
+    printf 'append-release-exclusions REPO env is not bound to github.repository\n'
+  grep -Fq 'GH_TOKEN: ${{ secrets.VERSION_RELEASE_TOKEN }}' <<<"$block" ||
+    printf 'append-release-exclusions is missing the release token\n'
+  return 0
+}
+
+repo_guards_release_test_gaps() {
+  local workflow="$1" block release_test
+  block="$(file_block "$workflow" repo-guards | active_lines)"
+  for release_test in test_verify_release_images.sh test_verify_release_sbom.sh test_append_release_exclusions.sh; do
+    grep -Fq "bash infra/scripts/${release_test}" <<<"$block" ||
+      printf '%s\n' "$release_test"
+  done
+  return 0
+}
+
 # --- schedule ownership ----------------------------------------------------
 if grep -Fq 'cron: "0 3 * * *"' "$CI"; then
   pass "ci.yml owns the daily 03:00 UTC schedule"
@@ -186,12 +313,36 @@ fi
 # A tag push must not report success when every publish job was skipped: the
 # called workflow's status is not evidence, so release-docker.yml asserts the
 # images, and docker-publish has a terminal gate for the same condition.
-verify_block="$(file_block "$release_docker" verify-published-images)"
-if grep -Fq 'verify-release-images.sh' <<<"$verify_block" &&
-  grep -Fq 'always()' <<<"$verify_block"; then
-  pass "tagged release asserts the published images even when publishing was skipped"
+image_gaps="$(release_image_verify_gaps "$release_docker")"
+if [[ -z "$image_gaps" ]]; then
+  pass "tagged release asserts and verifies signed published images with pinned cosign"
 else
-  bad "tagged release does not assert the published images"
+  bad "tagged release image verification guard: ${image_gaps//$'\n'/; }"
+fi
+release_wf="$ROOT/.github/workflows/release.yml"
+signing_gaps="$(release_sbom_signing_gaps "$release_wf")"
+if [[ -z "$signing_gaps" ]]; then
+  pass "tagged release SBOM signing installs explicit patched cosign"
+else
+  bad "tagged release SBOM signing cosign pin guard: ${signing_gaps//$'\n'/; }"
+fi
+sbom_gaps="$(release_sbom_verify_gaps "$release_wf")"
+if [[ -z "$sbom_gaps" ]]; then
+  pass "tagged release verifies the published SBOM bundle with pinned cosign and exact tag/ref inputs"
+else
+  bad "tagged release SBOM verification guard: ${sbom_gaps//$'\n'/; }"
+fi
+exclusions_gaps="$(release_exclusions_gaps "$release_wf")"
+if [[ -z "$exclusions_gaps" ]]; then
+  pass "tagged release appends the ADR-0097 1.0 exclusions to the published release body"
+else
+  bad "tagged release release-note exclusions guard: ${exclusions_gaps//$'\n'/; }"
+fi
+repo_guards_gaps="$(repo_guards_release_test_gaps "$CI")"
+if [[ -z "$repo_guards_gaps" ]]; then
+  pass "repo-guards runs the release regression suites offline"
+else
+  bad "repo-guards release test guard: ${repo_guards_gaps//$'\n'/; }"
 fi
 gate_block="$(file_block "$DOCKER" publish-gate)"
 if grep -Fq 'always()' <<<"$gate_block" &&
@@ -854,6 +1005,175 @@ if grep -Fq '.npmrc does not set run_docker' <<<"$fixture_gaps" &&
   pass "a continued COPY source with no trigger fails the assertion"
 else
   bad "the trigger check passed a continued COPY source with no trigger: ${fixture_gaps:-<no gap reported>}"
+fi
+
+# Release verifier scripts drive the repo-guards regression step and the tag
+# release workflows. The python filter already matches infra/scripts/**; keep
+# explicit entries so a later rewrite that narrows the wildcard cannot silently
+# drop the scripts' trigger coverage.
+release_verifier_paths=(
+  infra/scripts/verify-release-images.sh
+  infra/scripts/test_verify_release_images.sh
+  infra/scripts/verify-release-sbom.sh
+  infra/scripts/test_verify_release_sbom.sh
+  infra/scripts/append-release-exclusions.sh
+  infra/scripts/test_append_release_exclusions.sh
+)
+release_filter_gaps() {
+  local filters="$1" path
+  local python_block
+  python_block="$(filter_block "$filters" python | active_lines)"
+  for path in "${release_verifier_paths[@]}"; do
+    grep -Fq -- "- '${path}'" <<<"$python_block" || printf '%s\n' "$path"
+  done
+  return 0
+}
+mapfile -t release_filter_missing < <(release_filter_gaps "$FILTERS")
+if (( ${#release_filter_missing[@]} == 0 )); then
+  pass "release verifier and exclusion tooling scripts are explicit python-filter triggers"
+else
+  bad "release verifier and exclusion tooling scripts missing from the python filter: ${release_filter_missing[*]}"
+fi
+grep -Fv "  - 'infra/scripts/test_verify_release_sbom.sh'" "$FILTERS" >"$fixture_dir/release-filters-missing.yml"
+release_filter_dropped="$(release_filter_gaps "$fixture_dir/release-filters-missing.yml")"
+if [[ "$release_filter_dropped" == "infra/scripts/test_verify_release_sbom.sh" ]]; then
+  pass "dropping a release verifier path fails the filter trigger check"
+else
+  bad "dropping test_verify_release_sbom.sh from path filters was not reported: ${release_filter_dropped:-<nothing reported>}"
+fi
+sed "s|^  - 'infra/scripts/test_verify_release_sbom.sh'|  # - 'infra/scripts/test_verify_release_sbom.sh'|" \
+  "$FILTERS" >"$fixture_dir/release-filters-commented.yml"
+release_filter_commented="$(release_filter_gaps "$fixture_dir/release-filters-commented.yml")"
+if [[ "$release_filter_commented" == "infra/scripts/test_verify_release_sbom.sh" ]]; then
+  pass "commenting a release verifier path does not satisfy the filter trigger check"
+else
+  bad "commented-out test_verify_release_sbom.sh path was accepted: ${release_filter_commented:-<nothing reported>}"
+fi
+
+# Commented-out workflow configuration must not satisfy the release-verifier guards.
+awk '
+  /verify-release-images\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_docker" >"$fixture_dir/release-docker-commented.yml"
+release_image_commented="$(release_image_verify_gaps "$fixture_dir/release-docker-commented.yml")"
+if grep -Fq 'verify-release-images.sh is not active' <<<"$release_image_commented" &&
+  grep -Fq 'cosign installer is missing or does not precede the image verifier' <<<"$release_image_commented" &&
+  grep -Fq 'image verifier is missing --tag "$TAG"' <<<"$release_image_commented"; then
+  pass "commented-out image verifier command and continuation lines fail the guard"
+else
+  bad "commented-out image verifier was accepted: ${release_image_commented:-<nothing reported>}"
+fi
+
+awk '
+  /verify-release-sbom\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_wf" >"$fixture_dir/release-sbom-commented.yml"
+release_sbom_commented="$(release_sbom_verify_gaps "$fixture_dir/release-sbom-commented.yml")"
+if grep -Fq 'cosign installer is missing or does not precede the SBOM verifier' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --tag "$TAG"' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --ref "$REF"' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --file input' <<<"$release_sbom_commented" &&
+  grep -Fq 'SBOM verifier is missing --bundle input' <<<"$release_sbom_commented"; then
+  pass "commented-out SBOM verifier command and continuation lines fail the guard"
+else
+  bad "commented-out SBOM verifier was accepted: ${release_sbom_commented:-<nothing reported>}"
+fi
+
+awk '
+  /cosign sign-blob --yes sbom\.spdx\.json/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--bundle sbom\.spdx\.json\.sigstore/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_wf" >"$fixture_dir/release-sbom-signing-commented.yml"
+release_signing_commented="$(release_sbom_signing_gaps "$fixture_dir/release-sbom-signing-commented.yml")"
+if grep -Fq 'cosign sign-blob is not active' <<<"$release_signing_commented" &&
+  grep -Fq 'cosign sign-blob is missing the SBOM bundle output' <<<"$release_signing_commented"; then
+  pass "commented-out SBOM signing command and bundle output fail the guard"
+else
+  bad "commented-out SBOM signing command was accepted: ${release_signing_commented:-<nothing reported>}"
+fi
+
+awk '
+  /append-release-exclusions\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    in_cmd = 1
+    next
+  }
+  in_cmd && /^[[:space:]]+--/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { in_cmd = 0; print }
+' "$release_wf" >"$fixture_dir/release-exclusions-commented.yml"
+release_exclusions_commented="$(release_exclusions_gaps "$fixture_dir/release-exclusions-commented.yml")"
+if grep -Fq 'append-release-exclusions.sh is not active' <<<"$release_exclusions_commented" &&
+  grep -Fq 'append-release-exclusions is missing --tag "$TAG"' <<<"$release_exclusions_commented" &&
+  grep -Fq 'append-release-exclusions is missing --repo "$REPO"' <<<"$release_exclusions_commented"; then
+  pass "commented-out release-exclusion append command fails the guard"
+else
+  bad "commented-out release-exclusion append command was accepted: ${release_exclusions_commented:-<nothing reported>}"
+fi
+
+awk '
+  /bash infra\/scripts\/test_verify_release_sbom\.sh/ {
+    match($0, /^[[:space:]]*/)
+    printf "%s# %s\n", substr($0, 1, RLENGTH), substr($0, RLENGTH + 1)
+    next
+  }
+  { print }
+' "$CI" >"$fixture_dir/ci-commented-release-test.yml"
+repo_guards_commented="$(repo_guards_release_test_gaps "$fixture_dir/ci-commented-release-test.yml")"
+if [[ "$repo_guards_commented" == "test_verify_release_sbom.sh" ]]; then
+  pass "commenting out a release verifier regression step fails the repo-guards check"
+else
+  bad "commented-out release verifier regression step was accepted: ${repo_guards_commented:-<nothing reported>}"
+fi
+
+sed "s/cosign-release: 'v3.1.7'/cosign-release: 'v3.1.2'/" \
+  "$release_docker" >"$fixture_dir/release-docker-old-cosign.yml"
+release_old_cosign="$(release_image_verify_gaps "$fixture_dir/release-docker-old-cosign.yml")"
+if grep -Fq 'below v3.1.3' <<<"$release_old_cosign"; then
+  pass "a cosign-release below the GHSA-fx35-mq7g-6g98 patch floor fails the guard"
+else
+  bad "an unpatched cosign-release was accepted: ${release_old_cosign:-<nothing reported>}"
+fi
+sed "s/cosign-release: 'v3.1.7'/# cosign-release: 'v3.1.7'/" \
+  "$release_docker" >"$fixture_dir/release-docker-commented-cosign.yml"
+release_commented_cosign="$(release_image_verify_gaps "$fixture_dir/release-docker-commented-cosign.yml")"
+if grep -Fq 'cosign-release is not pinned explicitly' <<<"$release_commented_cosign"; then
+  pass "commenting out the explicit cosign-release pin fails the guard"
+else
+  bad "commented-out cosign-release pin was accepted: ${release_commented_cosign:-<nothing reported>}"
 fi
 
 # --- wildcard COPY sources resolve against the build context ----------------
@@ -2473,6 +2793,294 @@ if [[ "$smoke_rc" == 0 ]] &&
 else
   bad "a rate-limit 403 was classified permanent or stopped being retried (${ratelimit_lookups} lookups): ${ratelimit_out}"
 fi
+
+# --- security-integration-p35 refreshes memory dependencies ----------------
+# The memory dependency sync must be executable and unconditional, and must run
+# before the memory server starts. Guarding it behind any enclosing conditional
+# (if/for/while/case) or a same-line/continued &&, || or pipe lets a stale
+# services/memory/.venv skip the refresh and keep the previous apierror-py
+# wheel. The analyzer ignores comments, heredoc bodies and quoted strings, then
+# reports: missing (no executable sync), guarded (a conditional/control operator
+# encloses the call), unordered (no uvicorn app.main:app start follows the
+# call), or unguarded (executable, unconditional, and before memory starts).
+memory_sync_script_state() {
+  local script="$1"
+  awk '
+    function strip_comment(line,   i, n, c, quote, out) {
+      n = length(line); quote = ""; out = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (quote != "") {
+          out = out c
+          if (c == "\\" && quote == "\"" && i < n) {
+            i++; out = out substr(line, i, 1); continue
+          }
+          if (c == quote) quote = ""
+          continue
+        }
+        if (c == "\"" || c == "\047") { quote = c; out = out c; continue }
+        if (c == "\\") {
+          out = out c
+          if (i < n) { i++; out = out substr(line, i, 1) }
+          continue
+        }
+        if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[[:space:];&|()]/)) break
+        out = out c
+      }
+      return out
+    }
+    function lex(line,   i, n, c, two, cur, inword, quote) {
+      split("", TOK); NTOK = 0
+      cur = ""; inword = 0; quote = ""
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (quote != "") {
+          cur = cur c
+          if (c == "\\" && quote == "\"" && i < n) {
+            i++; cur = cur substr(line, i, 1); continue
+          }
+          if (c == quote) quote = ""
+          continue
+        }
+        if (c == "\"" || c == "\047") { quote = c; cur = cur c; inword = 1; continue }
+        if (c == "\\") {
+          if (i < n) { i++; cur = cur substr(line, i, 1); inword = 1 }
+          else { cur = cur c; inword = 1 }
+          continue
+        }
+        if (c ~ /[[:space:]]/) {
+          if (inword) { TOK[++NTOK] = cur; cur = ""; inword = 0 }
+          continue
+        }
+        if (c == "&" && (substr(line, i + 1, 1) ~ /[0-9-]/ ||
+            (i > 1 && substr(line, i - 1, 1) ~ /[<>]/))) {
+          cur = cur c; inword = 1; continue
+        }
+        if (c == ";" || c == "&" || c == "|" || c == "(" || c == ")") {
+          if (inword) { TOK[++NTOK] = cur; cur = ""; inword = 0 }
+          two = substr(line, i, 2)
+          if (two == "&&" || two == "||" || two == ";;") { TOK[++NTOK] = two; i++ }
+          else { TOK[++NTOK] = c }
+          continue
+        }
+        cur = cur c; inword = 1
+      }
+      if (inword) TOK[++NTOK] = cur
+    }
+    function unquote(token,   s) {
+      s = token
+      gsub(/^["\047]|["\047]$/, "", s)
+      return s
+    }
+    function heredoc_delimiter(code,   s) {
+      if (match(code, /<<-?[[:space:]]*["\047]?[A-Za-z_][A-Za-z0-9_]*["\047]?/)) {
+        s = substr(code, RSTART, RLENGTH)
+        sub(/^<<-?[[:space:]]*/, "", s)
+        gsub(/["\047]/, "", s)
+        return s
+      }
+      return ""
+    }
+    BEGIN {
+      depth = 0; at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""
+      group_sp = 0
+      carry = 0; sync_count = 0; sync_first_line = 0; sync_guarded = 0
+      uv_count = 0; in_heredoc = 0; heredoc_end = ""
+    }
+    {
+      if (in_heredoc) {
+        if ($0 == heredoc_end) in_heredoc = 0
+        next
+      }
+      code = strip_comment($0)
+      backslash_cont = (code ~ /\\[[:space:]]*$/)
+      if (backslash_cont) sub(/\\[[:space:]]*$/, "", code)
+      if (code ~ /^[[:space:]]*$/) {
+        if (!carry) { at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = "" }
+        next
+      }
+      if (!carry) { at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = "" }
+      if (code ~ /(^|[[:space:]\/])uvicorn[[:space:]]+app\.main:app([[:space:]]|$)/)
+        uvicorn_lines[++uv_count] = NR
+      lex(code)
+      for (i = 1; i <= NTOK; i++) {
+        tok = TOK[i]
+        if (tok == "if" || tok == "for" || tok == "while" ||
+            tok == "until" || tok == "case") {
+          depth++; at_cmd_start = 1; current_cmd = ""; continue
+        }
+        if (tok == "fi" || tok == "done" || tok == "esac") {
+          if (depth > 0) depth--
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == "then" || tok == "do" || tok == "else" || tok == "elif") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == ";" || tok == ";;") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == "&&" || tok == "||" || tok == "|") {
+          at_cmd_start = 1; cmd_pre_guarded = 1; current_cmd = ""; continue
+        }
+        if (tok == "&") {
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (tok == "(" || tok == "{") {
+          inherited_guard = (cmd_pre_guarded ||
+            (group_sp > 0 && group_stack[group_sp])) ? 1 : 0
+          group_sp++
+          group_type[group_sp] = tok
+          group_stack[group_sp] = inherited_guard
+          at_cmd_start = 1; current_cmd = ""; continue
+        }
+        if (tok == ")" || tok == "}") {
+          if (group_sp > 0 && group_type[group_sp] == tok) group_sp--
+          at_cmd_start = 1; cmd_pre_guarded = 0; current_cmd = ""; continue
+        }
+        if (at_cmd_start) {
+          if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+          current_cmd = tok; at_cmd_start = 0
+        }
+        path = unquote(tok)
+        if (path ~ /(^|\/)memory-uv-sync\.sh$/) {
+          cmd_base = unquote(current_cmd)
+          is_shell = (cmd_base ~ /(^|\/)(bash|sh|zsh)$/ ||
+            cmd_base == "source" || cmd_base == ".")
+          if (is_shell || tok == current_cmd) {
+            sync_count++
+            if (sync_first_line == 0) sync_first_line = NR
+            if (depth > 0 || cmd_pre_guarded) sync_guarded = 1
+            else if (group_sp > 0 && group_stack[group_sp]) sync_guarded = 1
+          }
+        }
+      }
+      last = (NTOK > 0) ? TOK[NTOK] : ""
+      ended_op = (last == "&&" || last == "||" || last == "|")
+      carry = backslash_cont || ended_op
+      delim = heredoc_delimiter(code)
+      if (delim != "") { heredoc_end = delim; in_heredoc = 1 }
+    }
+    END {
+      if (sync_count == 0) { print "missing"; exit }
+      if (sync_guarded) { print "guarded"; exit }
+      memory_line = 0
+      for (j = 1; j <= uv_count; j++) {
+        if (uvicorn_lines[j] > sync_first_line) { memory_line = uvicorn_lines[j]; break }
+      }
+      if (memory_line == 0) { print "unordered"; exit }
+      print "unguarded"
+    }
+  ' "$script"
+}
+security_p35="$ROOT/infra/scripts/security-integration-p35.sh"
+memory_sync_state="$(memory_sync_script_state "$security_p35")"
+if [[ "$memory_sync_state" == "unguarded" ]]; then
+  pass "security-integration-p35 runs memory-uv-sync.sh unconditionally before memory starts"
+else
+  bad "security-integration-p35 memory-uv-sync.sh is ${memory_sync_state} instead of unconditional before memory starts"
+fi
+
+# Fixtures proved against the guard: shapes a regression could hide behind.
+expect_memory_sync_state() {
+  local name="$1" expected="$2" state
+  local fixture="$fixture_dir/memory-sync-$name.sh"
+  cat >"$fixture"
+  state="$(memory_sync_script_state "$fixture")"
+  if [[ "$state" == "$expected" ]]; then
+    pass "memory-uv-sync guard reports $expected for $name"
+  else
+    bad "memory-uv-sync guard reported $state for $name instead of $expected"
+  fi
+}
+expect_memory_sync_state if_single_bracket_variable_e guarded <<'EOF'
+if [ -e "$MEMORY_DIR/.venv" ]
+then
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+fi
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state for_loop guarded <<'EOF'
+for _ in 1; do
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+done
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state while_loop guarded <<'EOF'
+while false; do
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+done
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state case_branch guarded <<'EOF'
+case "$mode" in
+  sync)
+    bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+    ;;
+esac
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state same_line_and guarded <<'EOF'
+[[ ! -d .venv ]] && bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state same_line_or guarded <<'EOF'
+[[ -d .venv ]] || bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state pipe guarded <<'EOF'
+printf x | bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state continued_and guarded <<'EOF'
+[[ ! -d .venv ]] &&
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state backslash_continued_and guarded <<'EOF'
+[[ ! -d .venv ]] \
+  && bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state multiline_and_subshell guarded <<'EOF'
+[[ ! -d .venv ]] && (
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+)
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state multiline_and_brace guarded <<'EOF'
+[[ ! -d .venv ]] && {
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+}
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state nested_groups_inherit_guard guarded <<'EOF'
+[[ ! -d .venv ]] && {
+  (
+    bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+  )
+}
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state unconditional_subshell unguarded <<'EOF'
+(
+  bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+)
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state commented_out_sync missing <<'EOF'
+# bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
+expect_memory_sync_state sync_after_memory_start unordered <<'EOF'
+uvicorn app.main:app --port "$MEMORY_PORT"
+bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+EOF
+expect_memory_sync_state comment_guard_ignored unguarded <<'EOF'
+# if [[ ! -d .venv ]]; then
+bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
+uvicorn app.main:app --port "$MEMORY_PORT"
+EOF
 
 if (( fail != 0 )); then
   echo "CI tiering policy tests failed" >&2

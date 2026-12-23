@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.response_base import OperatorResponseModel
+
 EvidenceRange = Literal["24h", "7d", "30d"]
 EvidenceCompleteness = Literal[
     "complete",
@@ -23,7 +25,7 @@ EvidenceDeliveryStatus = Literal["pending", "in_flight", "delivered", "failed", 
 EvidenceCaptureMode = Literal["none", "metadata_only", "redacted", "full"]
 
 
-class EvidenceCompletenessCounts(BaseModel):
+class EvidenceCompletenessCounts(OperatorResponseModel):
     """What the capture layer recorded, one bucket per `evidence_runs.completeness`."""
 
     complete: int = Field(default=0, ge=0)
@@ -36,7 +38,7 @@ class EvidenceCompletenessCounts(BaseModel):
     simulated: int = Field(default=0, ge=0)
 
 
-class EvidenceStatusCounts(BaseModel):
+class EvidenceStatusCounts(OperatorResponseModel):
     """Operation outcome, kept separate from capture completeness.
 
     Evidence of a failed operation is still complete evidence, so an `error` row
@@ -47,7 +49,7 @@ class EvidenceStatusCounts(BaseModel):
     error: int = Field(default=0, ge=0)
 
 
-class EvidenceDeliveryCounts(BaseModel):
+class EvidenceDeliveryCounts(OperatorResponseModel):
     """Relay health for the same window, grouped by `evidence_outbox.delivery_status`."""
 
     pending: int = Field(default=0, ge=0)
@@ -57,7 +59,7 @@ class EvidenceDeliveryCounts(BaseModel):
     poison: int = Field(default=0, ge=0)
 
 
-class EvidenceCapturePolicy(BaseModel):
+class EvidenceCapturePolicy(OperatorResponseModel):
     """The organization-level capture policy, plus its agent overrides.
 
     `mode` is the organization-wide row (`agent_id IS NULL`); `None` means no
@@ -70,14 +72,14 @@ class EvidenceCapturePolicy(BaseModel):
     agent_overrides: int = Field(default=0, ge=0)
 
 
-class EvidenceLegalHold(BaseModel):
+class EvidenceLegalHold(OperatorResponseModel):
     """An active hold preserves data; it is not a completeness claim."""
 
     active: bool
     since: datetime | None = None
 
 
-class OperatorEvidenceSummary(BaseModel):
+class OperatorEvidenceSummary(OperatorResponseModel):
     """`operator.evidence.summary.v1`.
 
     Every field states a fact this service can read. Nothing here is a verdict:

@@ -272,6 +272,7 @@ Used by: **proxy** (`services/proxy`)
 | `IBEX_PROXY_POLICY_PUBLIC_KEYS` | Staging/production yes (when protected routes mounted, GAP-002); optional in development | (empty; stage disabled) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`); verified before mutating chat/responses/session-terminate and auth-probe requests | Public keys only; staging/production construction fails closed without fetcher+verifier. See [Errors](/docs/api-reference/errors) `SNAPSHOT_*` |
 | `IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE` | No | (empty) | Path to the JSON policy key set, used when `IBEX_PROXY_POLICY_PUBLIC_KEYS` is empty | Inline JSON wins; a set-but-unreadable or invalid file fails startup. Exists because Compose `.env` cannot carry multi-line PEM JSON |
 | `IBEX_PROXY_POLICY_MIN_EPOCH` | No | `0` (accept any) | Minimum accepted signing-key epoch; snapshots below fail closed with `SNAPSHOT_EXPIRED` | Raise during key rotation; pair with the auth `IBEX_AUTH_POLICY_EPOCH` |
+| `IBEX_PROXY_POLICY_REVOKED_KEY_IDS` | No | (empty) | Comma-separated policy-signing key ids explicitly rejected even if still present in `IBEX_PROXY_POLICY_PUBLIC_KEYS`/`_FILE`; entries are trimmed, empty fields ignored, duplicates removed; requires policy keys configured (a non-empty list without keys fails startup) | Read at proxy startup from the process environment; changing it requires recreating the container with the new environment (for example `make v1-down && make v1-up` or `compose up -d --force-recreate`), because `docker compose restart` reuses the existing container environment. No live key-revocation propagation claimed. Rejected envelopes map to `403 SNAPSHOT_KEY_UNKNOWN` (same external code as an unknown key) |
 | `IBEX_PROXY_DEPRECATIONS_FILE` | No | (empty selects `engineering/architecture-v2/contracts/deprecations.json`, resolved upward from the working directory) | Committed deprecation record the proxy reads at startup. Only `surface: "proxy"` entries participate: each names one exact request `path` — a template, a trailing slash, a query, or whitespace is a startup error — and that path is the selector for which requests receive the headers. `buildDeprecationNotices` keeps an entry only when it is `announced` and has `headers_implemented: true`; the emitting middleware then sets `Deprecation` and `Sunset` only while the sunset date has not passed | A missing file means "no deprecated routes" and announces nothing. An unreadable file, invalid JSON, a foreign schema, or an entry the emitter cannot honour faithfully is a **startup error**, not a silent skip. Read-only path; never request input |
 | `IBEX_BUDGET_RESERVATION_LEASE` | No | `15m` | Lease TTL for hard-cap budget admission holds (`budget-reservation.v1`, GAP-006); an expired lease is reclaimable by the worker sweep after its grace window | Validated `1m`–`24h`; must cover the longest stream/retry window before a hold is reclaimed |
 | `IBEX_AUTH_CACHE_ENABLED` | No | `true` | Request bloom + LRU wrap for ValidateToken ([ADR-0028](adr/0028-auth-cache-design.md)). Wrap is **skipped** (WARN) when `REDIS_URL` is empty or Redis Ping fails — revoke must not rely on LRU TTL alone without the pub/sub channel ([ADR-0029](adr/0029-token-revocation-propagation.md)). | Set `false` to force every request through gRPC |
@@ -477,17 +478,24 @@ scheme for slash redirects and never changes peer/bucket identity or login respo
 
 ### JWT signing and verification
 
+The supported model has **one active Auth signing key and one active `kid`**; there is no supported previous-key grace window or keyset. Auth signs session JWTs with `JWT_PRIVATE_KEY_PEM`/`JWT_PRIVATE_KEY_FILE` and emits `kid=v1` today (Auth has no session-JWT key-id environment override), and Auth verifies only against its single active public key. The API verifies with `DASHBOARD_JWT_PUBLIC_KEYS_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_FILE` and requires the token header `kid` to equal `JWT_KEY_ID` (default `v1`); its local RS256 verifier tries each key in a concatenated PEM until a signature verifies, so operators must **replace** the PEM with the single new public key and must **not append old keys** as a grace mechanism. Outside development, API session validation delegates to Auth, so Auth's single active key is authoritative. Rotation is a coordinated Auth+API container recreation with updated configuration. The supported v1-single-node profile configures JWT keys only as mounted file secrets (`infra/compose/v1-single-node/secrets/jwt_private.pem` and `jwt_public.pem`, mounted as `/run/secrets/jwt_private.pem` and `/run/secrets/jwt_public.pem`); its `.env` does not set or interpolate `JWT_PRIVATE_KEY_PEM` or `DASHBOARD_JWT_PUBLIC_KEYS_PEM`. Replacing file contents does not change Compose configuration, so `make v1-up` alone does not recreate containers on file-content changes: stop with `make v1-down` (volumes preserved), replace both files, then run `make v1-up` to create fresh containers. The inline PEM variables apply only to other deployments whose container environment actually sets them; those deployments must update env/deployment config and recreate Auth and API through their own tooling (plain `docker compose restart` does not apply env changes), and deployments using file mounts must explicitly force-recreate after replacing files. Old tokens fail at Auth outside development, and existing sessions/refresh tokens require re-authentication. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
+
 | Variable | Required | Default | Description | Security Notes |
 |----------|----------|---------|-------------|----------------|
-| `JWT_ISSUER` | Yes | `ibex-harness` | Issuer claim | Must be stable |
-| `JWT_AUDIENCE` | Yes | `ibex-dashboard` | Audience claim | Strict in prod |
-| `JWT_ACCESS_TOKEN_TTL_SECONDS` | No | `3600` | 1 hour access tokens | Short-lived |
-| `JWT_REFRESH_TOKEN_TTL_SECONDS` | No | `2592000` | 30 days | Rotate refresh tokens |
-| `JWT_PRIVATE_KEY_PEM` | Yes (auth only) | (none) | RS256 signing key | Secret; only auth service |
-| `JWT_PRIVATE_KEY_FILE` | Yes (auth only; file form) | (empty) | Path to the RS256 signing PEM, used when `JWT_PRIVATE_KEY_PEM` is empty | **Secret.** Inline PEM wins; a set-but-unreadable file fails startup |
-| `JWT_PUBLIC_KEYS_PEM` | Yes (verifiers) | (none) | Keyset for verification | Public but protected |
-| `JWT_KEY_ID_CURRENT` | Yes | (none) | Current key ID | Needed for rotation |
-| `JWT_KEYSET_GRACE_SECONDS` | No | `3600` | Previous key grace window | Avoid token rejection |
+| `JWT_ISSUER` | Yes | `ibex-harness` | Issuer claim (Auth and API) | Must be stable |
+| `JWT_AUDIENCE` | Yes | `ibex-dashboard` | Audience claim (Auth and API) | Strict in prod |
+| `JWT_ACCESS_TOKEN_TTL` | No (Auth) | `15m` | Auth access-token TTL (Go duration string) | Short-lived |
+| `JWT_REFRESH_TOKEN_TTL` | No (Auth) | `168h` (7 days) | Auth refresh-token TTL (Go duration string) | Rotate refresh tokens |
+| `JWT_STEP_UP_TOKEN_TTL` | No (Auth) | `5m` | Auth step-up-token TTL (Go duration string) | Short-lived |
+| `JWT_ACCESS_TOKEN_TTL_SECONDS` | No (API) | `3600` | API access-token TTL (seconds) | Short-lived |
+| `JWT_REFRESH_TOKEN_TTL_SECONDS` | No (API) | `2592000` | API refresh-token TTL (seconds) | Rotate refresh tokens |
+| `JWT_PRIVATE_KEY_PEM` | Yes (auth only) | (none) | RS256 signing key (other deployments only; v1-single-node uses `JWT_PRIVATE_KEY_FILE`) | Secret; only auth service |
+| `JWT_PRIVATE_KEY_FILE` | Yes (auth only; file form) | (empty) | Path to the RS256 signing PEM, used when `JWT_PRIVATE_KEY_PEM` is empty; replace the file then explicitly recreate Auth (in v1-single-node stop with `make v1-down`, replace the file, run `make v1-up`; `make v1-up` alone does not recreate on file-content changes) | **Secret.** Inline PEM wins; a set-but-unreadable file fails startup |
+| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 (API) | (none) | Public key PEM for verifying Auth-issued session/step-up JWTs (other deployments only; v1-single-node uses `DASHBOARD_JWT_PUBLIC_KEYS_FILE`); local verifier accepts concatenated keys for matching `kid`, but replace with the single new key and do not append old keys as grace | Server-only; no supported previous-key grace; outside development API delegates to Auth's single active key |
+| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (API; file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty; replace the file contents with the single new public key then explicitly recreate API (in v1-single-node stop with `make v1-down`, replace the file, run `make v1-up`; `make v1-up` alone does not recreate on file-content changes) | Inline PEM wins; a set-but-unreadable or empty file fails startup. Server-only; do not append old keys as grace |
+| `JWT_KEY_ID` | No (API) | `v1` | Expected `kid` in Auth-issued JWTs; alias `IBEX_API_JWT_KEY_ID` | Must match Auth's active `kid`; mismatch rejects the token; no supported previous-key grace |
+
+**Not read by any service (unsupported; do not configure):** `JWT_PUBLIC_KEYS_PEM`, `JWT_KEY_ID_CURRENT`, `JWT_KEYSET_GRACE_SECONDS`. They were documented as a multi-key grace keyset that is not implemented. The API-local verifier may load a concatenated PEM and tries each key after checking `kid == JWT_KEY_ID`, but there is no supported previous-key grace: replace the PEM with the single new public key and do not append old keys. Auth verifies only its single active public key.
 
 ### OIDC / Keycloak (Enterprise SSO)
 
@@ -620,7 +628,7 @@ Preferred starting models in the roadmap: **GPU/prod** `bge-m3` (1024-dim); **CP
 | `IBEX_MEMORY_RERANK_MAX_RETRIES` | No | `0` | Retries inside the rerank budget | `0` keeps the read path inside its deadline |
 | `IBEX_MEMORY_RERANK_MAX_CANDIDATES` | No | `50` | Upper bound on documents sent to the reranker per search (`1..50`) | The reranker never sees the corpus |
 | `IBEX_MEMORY_RERANK_CLIENT_BATCH_SIZE` | No | `32` | Documents per `POST /rerank` request (`1..64`); larger windows are split into concurrent requests | Must not exceed the TEI server's `--max-client-batch-size` (default `32`). Above it, a search whose window holds more documents than the server limit gets `413` and degrades to the fused order; windows at or below the limit still succeed. Startup warns when the largest possible request would exceed `32` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP/HTTP collector endpoint (e.g. `http://collector:4318/v1/traces`); empty disables span export while keeping context propagation. `https://c.example?tenant=memory` becomes `https://c.example/v1/traces?tenant=memory`; a non-`http(s)` scheme disables export | Alias: `IBEX_OTEL_EXPORTER_OTLP_ENDPOINT`. Transport follows the scheme: `https://` is TLS and `http://` is cleartext, as it does for the worker. The Go exporter is the exception: it strips the scheme and exports cleartext unless a certificate variable loads (P1-16, §14) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP/HTTP collector endpoint (e.g. `http://collector:4318/v1/traces`); empty disables span export while keeping context propagation. `https://c.example?tenant=memory` becomes `https://c.example/v1/traces?tenant=memory`; a non-`http(s)` scheme disables export | Alias: `IBEX_OTEL_EXPORTER_OTLP_ENDPOINT`. Transport follows the scheme: `https://` is TLS and `http://` is cleartext, matching the worker and the Go gRPC exporter (ADR-0019, §14) |
 | `OTEL_SAMPLE_RATIO` | No | `0.01` | Root span sampling ratio (`0.0..1.0`) via `ParentBased(TraceIdRatioBased)`; invalid or out-of-range values fall back to `0.01` | Subordinate spans continue the parent sampling decision |
 | `OTEL_SERVICE_NAME` | No | `IBEX_SERVICE_NAME`, then `ibex-memory` | `service.name` resource attribute | ADR-0019 §2 fallback chain |
 | `OTEL_SERVICE_VERSION` | No | `dev` | `service.version` resource attribute | |
@@ -640,11 +648,11 @@ worker unless explicitly aliased in a future milestone.
 | `IBEX_WORKER_RESULT_BACKEND` | Conditional | derived | Full Celery result-backend URL | Result-only override |
 | `IBEX_EXTRACTION_REDIS_URL` | No | falls back to `REDIS_URL` | Shared Redis base for **both** derived broker and result URLs | Not broker-only |
 | `IBEX_WORKER_REDIS_URL` | No | falls back to `REDIS_URL` | Alias of shared Redis base | Same derivation as `REDIS_URL` |
-| `IBEX_WORKER_MAINTENANCE_BEAT_SECONDS` | No | `300` | Beat interval for maintenance noop sweep | Tunable in tests |
+| `IBEX_WORKER_MAINTENANCE_BEAT_SECONDS` | No | `300` | Beat interval for scheduled maintenance and billing sweeps | Tunable in tests |
 | `IBEX_WORKER_FAILED_TASKS_SCRUB_DAYS` | No | `7` | Age at which `failed_tasks` payload columns (`args`, `kwargs`, `exception_message`, `traceback`) are overwritten with `[scrubbed]`/`[]`/`{}` (P1-21) | Row keeps its forensic shape; must be less than the retention window |
 | `IBEX_WORKER_FAILED_TASKS_RETENTION_DAYS` | No | `30` | Age at which the `failed_tasks` row is deleted (P1-21) | |
 | `IBEX_WORKER_IDEMPOTENCY_LEDGER_RETENTION_HOURS` | No | `24` | Age after finalize at which an `idempotency_ledger` row is deleted (P2-12) | Only `state='finalized'` rows are removed; a live claim is never pruned |
-| `IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS` | No | `13` | Whole calendar months of `ibex.usage_facts` kept before the month partition is dropped (P2-15) | Needs `CLICKHOUSE_DSN`; the Postgres windows run without it, and this window runs without PostgreSQL |
+| `IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS` | No | `13` | Whole calendar months of `ibex.usage_facts` and `ibex.usage_fact_events` kept before each month partition is dropped (P2-15, ADR-0101) | Needs `CLICKHOUSE_DSN`; the Postgres windows run without it, and this window runs without PostgreSQL |
 | `IBEX_WORKER_RESULT_EXPIRES_SECONDS` | No | `3600` | Result TTL when `ignore_result=False` | Global default ignores results |
 | `IBEX_WORKER_WORKER_CONCURRENCY` | No | `4` | Worker concurrency | Compose/Makefile may override |
 | `IBEX_WORKER_WORKER_HOSTNAME` | No | `ibex-worker@%h` | Celery nodename for inspect/health | `%h` = hostname |
@@ -665,7 +673,7 @@ worker unless explicitly aliased in a future milestone.
 | `IBEX_WORKER_MEMORY_API_TOKEN` | Conditional | (none) | Bearer token with `memory:write` | Alias: `MEMORY_API_TOKEN` |
 | `CLICKHOUSE_DSN` | No | (none) | HTTP DSN for `ibex.llm_traces` | Empty → skip insert (fail-open) + metric. Alias: `IBEX_WORKER_CLICKHOUSE_DSN` |
 | `POSTGRES_DSN` | Conditional | (none) | Alias for worker dead-letter DSN | Required when dead-letter persistence enabled |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector endpoint | Same semantics as Go services (ADR-0019), but **the transport follows the endpoint scheme**: `https://host:4317` exports over TLS (system root CAs, or `OTEL_EXPORTER_OTLP_CERTIFICATE`), while `http://host:4317` and a schemeless `host:4317` export cleartext. `insecure=True` is passed but the exporter overrides it for an `https` endpoint (P1-16, §14) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector endpoint | Same scheme semantics as Go services (ADR-0019): `https://host:4317` exports over TLS (system root CAs, or `OTEL_EXPORTER_OTLP_CERTIFICATE`), while `http://host:4317` and a schemeless `host:4317` export cleartext. `insecure=True` is passed but the exporter overrides it for an `https` endpoint (P1-16, §14) |
 | `OTEL_EXPORTER_OTLP_HEADERS` | No | (none) | Collector auth headers as gRPC metadata (`Authorization=Bearer%20<token>`) | A credential: sent with every export, readable on the wire whenever the endpoint is not `https://`. See §14 |
 | `OTEL_SAMPLE_RATIO` | No | `0.01` | Trace sampling ratio (0–1) | Worker reads directly (no `IBEX_WORKER_` prefix) |
 | `OTEL_SERVICE_NAME` | No | `ibex-worker` | OTel resource `service.name` | Fallback when unset |
@@ -724,13 +732,15 @@ Used by: **`services/mcp-memory/`** — see [MCP_SERVER.md](MCP_SERVER.md) and [
 
 | Variable | Required | Default | Description | Notes |
 |----------|----------|---------|-------------|-------|
-| `IBEX_ENV` | No | `development` | Environment name | `production` forbids stdio |
+| `IBEX_ENV` | No | `development` | Environment name: `development`, `staging`, or `production`; unknown values are rejected at startup | `development` is refused for HTTP on a non-loopback `IBEX_MCP_HOST`; `production` forbids stdio |
 | `IBEX_MCP_TRANSPORT` | No | `streamable_http` | `streamable_http` \| `stdio` | `stdio` is dev-only |
 | `IBEX_MCP_ALLOW_STDIO` | No | `false` | Explicit stdio gate | Required with `stdio` |
-| `IBEX_MCP_HOST` | No | `127.0.0.1` | HTTP bind host | Containers must set `0.0.0.0` explicitly |
+| `IBEX_MCP_HOST` | No | `127.0.0.1` | HTTP bind host | Non-loopback bind refuses `development`; containers set `0.0.0.0` only with `staging` or `production` |
 | `IBEX_MCP_PORT` | No | `8090` | HTTP listen port | |
 | `IBEX_MCP_RESOURCE_URL` | No | `http://127.0.0.1:8090/mcp` | Public MCP resource URL | Used in auth challenge metadata; production requires non-loopback HTTPS |
 | `IBEX_MCP_AUTH_SERVER_URL` | No | `http://127.0.0.1:8080` | AS URL advertised in protected-resource metadata | Discovery hook only; production requires non-loopback HTTPS |
+| `IBEX_MCP_ALLOWED_HOSTS` | No | (empty) | Comma-separated exact Host allow-list for DNS-rebinding protection (`host`, `host:port`, or wildcard port `host:*`); alias `IBEX_MCP_ALLOWED_HOSTS_CSV` | Outside development, an empty list rejects `/mcp` with 421 (fail closed; no default host — service optional/default-off and not launched by the supported `v1-single-node` profile). Bearer auth runs before transport validation. For POST requests the SDK first requires `Content-Type: application/json` (missing or invalid returns 400); Host 421 and Origin 403 checks apply only after it passes, and GET/non-POST requests have no Content-Type precheck. Development disables DNS-rebinding protection entirely, so allow-lists are not enforced there (the separate loopback bind rule still applies). Only the raw `Host` header is checked; `X-Forwarded-Host` is not trusted |
+| `IBEX_MCP_ALLOWED_ORIGINS` | No | (empty) | Comma-separated Origin allow-list for DNS-rebinding protection; alias `IBEX_MCP_ALLOWED_ORIGINS_CSV` | When DNS-rebinding protection is enabled, requests with no `Origin` header or an empty `Origin` value pass the Origin check; any nonempty `Origin` must match an entry, and an empty list rejects a nonempty/unlisted Origin with 403. Raw request header only; forwarded headers are not trusted |
 | `IBEX_AUTH_GRPC_ADDR` | Yes (HTTP mode) | `127.0.0.1:9091` | Auth `ValidateToken` target | TLS 1.2+ outside development with the required CA; development may use plaintext only for loopback/private IP or mesh short name (e.g. `auth`) |
 | `IBEX_AUTH_GRPC_CA_FILE` | Outside development | (empty) | PEM CA bundle used to verify the AuthService gRPC certificate | Required outside development; the MCP memory Auth channel uses TLS 1.2+ with that CA. Development may omit it for the trust-gated plaintext path |
 | `IBEX_MCP_AUTH_TIMEOUT_MS` | No | `50` | Per-call auth deadline | Fail closed on timeout |
@@ -814,8 +824,16 @@ Used by: **all services**
 | `OTEL_SERVICE_NAME` | Yes* | from `IBEX_SERVICE_NAME` | OTel service name |
 | `OTEL_SERVICE_VERSION` | No | `dev` | Binary version tag |
 | `OTEL_DEPLOYMENT_ENVIRONMENT` | No | from `IBEX_ENV` | `development`, `staging`, `production` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector as `host:port` (e.g. `127.0.0.1:4317`); empty = noop. `http://` / `https://` prefixes are stripped (ADR-0051 local LGTM: `make observability-up`) | **The export is cleartext, including for a pasted `https://` endpoint** — the scheme is stripped and `WithInsecure()` is passed unconditionally. `OTEL_EXPORTER_OTLP_INSECURE` cannot re-enable TLS; only a certificate variable that actually loads from disk can, and no profile sets one — a certificate path that names a missing or unparseable file logs one line and leaves the export in cleartext. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
-| `OTEL_EXPORTER_OTLP_HEADERS` | No | (none) | Collector auth headers sent as gRPC metadata on every export (`key=value` pairs, comma-separated, URL-encoded) | A credential, not a label: readable on the wire wherever the export is cleartext — every Go service unless a certificate variable loads, and the worker on an `http://` or schemeless endpoint. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (none) | OTLP gRPC collector as `host:port` (e.g. `127.0.0.1:4317`); empty = noop. Port is required in every supported form: `https://host:port[/path]` normalizes to `host:port` with TLS; `http://host:port[/path]` and schemeless `host:port` normalize to `host:port` and export cleartext. Missing host or port, invalid ports, URL userinfo, malformed URLs, and non-`http(s)` schemes (e.g. `ftp://`) return a `ConfigFromEnv` error instead of being stripped or passed through (ADR-0051 local LGTM: `make observability-up`) | **The scheme is authoritative.** `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_EXPORTER_OTLP_TRACES_INSECURE` cannot downgrade `https://` or upgrade `http://`/schemeless. `https://` verifies with system roots by default or the configured CA file; Go sets minimum TLS 1.2. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
+| `OTEL_EXPORTER_OTLP_HEADERS` | No | (none) | Collector auth headers sent as gRPC metadata on every export (`key=value` pairs, comma-separated, URL-encoded) | A credential, not a label: readable on the wire whenever the export is cleartext (`http://` or schemeless endpoints), and carried inside TLS for `https://` endpoints. See [Export transport and collector credentials](#export-transport-and-collector-credentials-p1-16) |
+| `OTEL_EXPORTER_OTLP_INSECURE` | No | (not consulted for transport) | Accepted by the OTel environment reader but does not change IBEX's transport decision | Scheme is authoritative: `true` cannot downgrade an `https://` endpoint and `false` cannot upgrade an `http://` or schemeless endpoint |
+| `OTEL_EXPORTER_OTLP_TRACES_INSECURE` | No | (not consulted for transport) | Trace-specific alias for `OTEL_EXPORTER_OTLP_INSECURE`; same scheme-authoritative behavior | Takes precedence over the generic variable only in the OTel reader; neither can override the endpoint scheme |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | No | system roots | Path to a PEM CA bundle used to verify the collector on `https://` endpoints | Unreadable, empty, or malformed files make `ConfigFromEnv` return an error (fail closed), even when the endpoint is cleartext or empty |
+| `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` | No | falls back to `OTEL_EXPORTER_OTLP_CERTIFICATE` | Trace-specific CA bundle path; takes precedence over the generic variable when set | Same fail-closed validation; a trace-specific path that is invalid is an error even if the generic path is valid |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | No | (none) | Path to a PEM client certificate for mTLS | Must be paired with `OTEL_EXPORTER_OTLP_CLIENT_KEY`; an incomplete pair, unreadable/empty/malformed file, or mismatched key returns a `ConfigFromEnv` error |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE` | No | falls back to `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | Trace-specific client certificate path; takes precedence over the generic variable when set | Same pairing and fail-closed rules |
+| `OTEL_EXPORTER_OTLP_CLIENT_KEY` | No | (none) | Path to the PEM private key for `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | Must be paired with a client certificate; validated fail-closed |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY` | No | falls back to `OTEL_EXPORTER_OTLP_CLIENT_KEY` | Trace-specific client key path; takes precedence over the generic variable when set | Same pairing and fail-closed rules |
 | `OTEL_SAMPLE_RATIO` | No | `0.01` | Fraction of root spans sampled (`ParentBased` + `TraceIDRatio`) |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | No | `grpc` | Reserved; Phase 1 uses gRPC only |
 | `OTEL_PROPAGATORS` | No | `tracecontext,baggage` | Fixed in `packages/telemetry` (ADR-0019) |
@@ -824,44 +842,46 @@ Used by: **all services**
 
 #### Export transport and collector credentials (P1-16)
 
-The two gRPC exporters behave differently, and the difference decides whether a
-span is readable on the wire.
+The endpoint scheme is authoritative for every IBEX OTLP exporter, and the
+scheme decides whether spans are encrypted on the wire.
 
-**Is this traffic encrypted?** For a Go service, no — not unless a certificate
-variable names a file that loads, which no profile in this repository does. For
-the worker, yes if and only if the endpoint starts with `https://`. Setting
-`OTEL_EXPORTER_OTLP_INSECURE=false` changes nothing in either case.
+**Is this traffic encrypted?** Yes for an `https://` endpoint; no for `http://`
+or a schemeless `host:port` endpoint. For the Go services, set only the scheme:
+`OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_EXPORTER_OTLP_TRACES_INSECURE` do not
+change the result in either direction.
 
-- **Go (`packages/telemetry`): the endpoint scheme means nothing, and the export
-  is cleartext unless a certificate variable loads.** `normalizeOTLPEndpoint`
-  strips any `http://` or `https://` prefix before the value reaches
-  `otlptracegrpc.WithEndpoint`, and `otlptracegrpc.WithInsecure()` is passed
-  unconditionally (`packages/telemetry/env.go:36-47`,
-  `packages/telemetry/exporter.go:19-22`). A pasted `https://collector:4317`
-  therefore exports **unencrypted** to `collector:4317`, and
-  `OTEL_EXPORTER_OTLP_INSECURE=false` cannot change that: the explicit
-  `WithInsecure()` is applied after the exporter's environment handling, and
-  the scheme has no say in the transport.
-  One variable does outrank `WithInsecure()`, but only when it **loads**: the
-  pinned `otlptracegrpc` v1.47.0 reads `OTEL_EXPORTER_OTLP_CERTIFICATE` (and its
-  `…_TRACES_CERTIFICATE` alias, plus the `…_CLIENT_CERTIFICATE` / `…_CLIENT_KEY`
-  pair) from the environment itself
-  (`internal/otlpconfig/envconfig.go:84-96` in that module), and a
-  certificate that parses becomes a gRPC transport credential the exporter
-  prefers over `Insecure` (`internal/otlpconfig/options.go:145-149`). With one
-  configured the connection is TLS to the stripped `host:port` — the endpoint
-  scheme still has no say, so even a pasted `http://` endpoint exports over TLS.
-  **The failure path is the part to watch.** If the variable names a file that
-  cannot be read, or whose contents are not a PEM certificate, the exporter logs
-  one line through its internal logger (`read tls ca cert file …` or
-  `create tls cert pool …`), installs no credentials
-  (`internal/envconfig/envconfig.go:107-124`), leaves `withTLSConfig` with
-  nothing to apply (`internal/otlpconfig/envconfig.go:181-188`), and exports
-  **cleartext**. `otlptracegrpc.New` still returns no error, so a mistyped path
-  produces an unencrypted export that looks configured. A certificate that does
-  load is not opportunistic either: if the handshake fails, the export fails and
-  is retried on TLS rather than downgraded to cleartext. No profile in this
-  repository sets any of these variables, and no test covers them.
+- **Go (`packages/telemetry`): the endpoint scheme decides.**
+  `parseOTLPEndpoint` (`packages/telemetry/env.go`) preserves the URL scheme
+  instead of stripping it. Port is required in every supported form:
+  `https://host:port[/path]` normalizes to
+  `host:port` with `Config.OTLPTLS = true`, while `http://host:port[/path]` and
+  schemeless `host:port` normalize to `host:port` with `OTLPTLS` false. Empty
+  disables the exporter. Missing host/port, invalid ports, URL userinfo,
+  malformed URLs, and non-`http(s)` schemes return an error from `ConfigFromEnv`
+  instead of silently changing transport.
+  For `https://`, `newTraceProvider` passes explicit
+  `otlptracegrpc.WithTLSCredentials(credentials.NewTLS(...))`; verification uses
+  the system roots by default, or `OTEL_EXPORTER_OTLP_CERTIFICATE` /
+  `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` when configured (`TRACES_` wins per
+  variable). Optional mTLS uses `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` /
+  `OTEL_EXPORTER_OTLP_CLIENT_KEY` (with the `TRACES_` variants taking
+  precedence); both members of the pair are required. The Go client sets a
+  minimum of TLS 1.2. For `http://` and schemeless endpoints, the exporter
+  passes `WithInsecure()` plus an explicit insecure dial credential so it stays
+  cleartext.
+  The explicit options override `otlptracegrpc`'s own environment handling:
+  environment-derived certificate credentials cannot upgrade an `http://` or
+  schemeless endpoint to TLS, and `OTEL_EXPORTER_OTLP_INSECURE` /
+  `OTEL_EXPORTER_OTLP_TRACES_INSECURE` (including `true` on `https://` or
+  `false` on `http://`) cannot override the scheme in either direction.
+  Certificate paths are validated while building config: a configured CA,
+  client certificate, or client key that is unreadable, empty, malformed, or an
+  incomplete/mismatched pair makes `ConfigFromEnv` return an error (fail closed)
+  even if the endpoint is cleartext or unset, and the exporter fails closed if a
+  file changes or becomes invalid before `Init`. The local transport tests in
+  `packages/telemetry/exporter_transport_test.go` cover both cleartext and TLS
+  collectors, including environment certificate variables on an `http://`
+  endpoint and `INSECURE=true` on an `https://` endpoint.
 - **The worker (`services/worker/app/telemetry.py`): the endpoint scheme decides.**
   It passes `insecure=True`, but the OTLP gRPC exporter overrides that flag when
   the scheme is `https` (`opentelemetry-exporter-otlp-proto-grpc` 1.45.2,
@@ -871,24 +891,25 @@ the worker, yes if and only if the endpoint starts with `https://`. Setting
   Only `http://host:4317` and a schemeless `host:4317` export cleartext, and
   `OTEL_EXPORTER_OTLP_INSECURE` cannot change either case, because the worker
   passes `insecure` explicitly.
+- **The memory service** uses the OTLP/HTTP exporter, which derives TLS from the
+  endpoint scheme too: an `https://` endpoint there is encrypted, `http://` is
+  not, and a non-`http(s)` scheme disables export rather than downgrading it.
 
 **What leaves the process.** When the endpoint is set, every export carries the
 span names and attributes the sending service records — for the Go services the
 `{method} {route_template}` span name plus the HTTP method, status code, and
 request id — along with the resource attributes `service.name`,
 `service.version`, and `deployment.environment`. On a cleartext channel anyone on
-the path can read and modify them.
+the path can read and modify them; an `https://` channel protects them in transit.
 
-**Collector credentials travel with them.** Both exporters attach an
+**Collector credentials travel with them.** The gRPC exporters attach an
 `OTEL_EXPORTER_OTLP_HEADERS` value — for example
 `Authorization=Bearer%20<token>` — as gRPC metadata on every `Export` RPC. Over a
-cleartext channel, which is every Go export with no loadable certificate, and a
-worker export to `http://` or a schemeless endpoint, anyone on the path can read
-that token and replay it against the collector. Only a worker export to an
-`https://` endpoint, or a Go export with a loadable certificate, carries it
-inside TLS. The redaction the services apply to logs and to the exporter's own
-failure records does not encrypt the wire, and it does not reach the RPC
-metadata at all.
+cleartext channel (`http://` or a schemeless endpoint), anyone on the path can
+read that token and replay it against the collector. An `https://` endpoint
+carries it inside TLS. The redaction the services apply to logs and to the
+exporter's own failure records does not encrypt the wire, and it does not reach
+the RPC metadata at all.
 
 **Where it is a no-op.** The supported deployment profile, `v1-single-node`
 (ADR-0097), sets no `OTEL_EXPORTER_OTLP_ENDPOINT`, so no exporter is built and
@@ -896,21 +917,17 @@ no span leaves the process. `infra/compose/test` leaves it unset too. Only
 `infra/compose/dev` defaults it to `http://host.docker.internal:4317`, which is
 a container-to-host hop on a developer machine.
 
-**The memory service** uses the OTLP/HTTP exporter, which derives TLS from the
-endpoint scheme too: an `https://` endpoint there is encrypted, `http://` is
-not, and a non-`http(s)` scheme disables export rather than downgrading it.
-
-**How to treat it until this changes.** For the Go services, point the endpoint at
-a collector on the same host or a trusted network only, and do not enable export
-across a network boundary as a secure configuration. For the worker, an `https://`
-endpoint is a real TLS channel and the only encrypted path any IBEX service
-configures today. The Go client can be driven to TLS only through a certificate
-variable that no profile sets and no test covers, so treat that variable on a Go
-service as unsupported, not as a working switch: nothing verifies it, and a path
-that does not load leaves the export in cleartext with only one log line to say
-so. Making TLS a first-class, tested option of the Go exporter is `P1-16`'s
-remaining work, and it would need a CA setting, a fail-closed check that the
-configured file loaded, and a documented default.
+**How to treat it.** Use an `https://` endpoint with collector certificates
+trusted by the system roots or by the configured CA file whenever spans or
+collector headers cross a network boundary. Treat `http://` and schemeless
+endpoints as cleartext: they are appropriate only for loopback or a trusted
+development network (for example `infra/compose/dev`'s
+`http://host.docker.internal:4317` and local LGTM `make observability-up`).
+Do not put `OTEL_EXPORTER_OTLP_HEADERS` credentials on a cleartext endpoint.
+Setting `OTEL_EXPORTER_OTLP_INSECURE` or `OTEL_EXPORTER_OTLP_TRACES_INSECURE`
+does not force TLS on a cleartext endpoint or downgrade an `https://` endpoint;
+change the endpoint scheme and configure a trusted CA and client certificate
+pair as needed.
 
 **Sampling policy recommendation:**
 
@@ -977,9 +994,10 @@ The Console has one public, non-secret browser setting: `NUXT_PUBLIC_IBEX_ENV`, 
 | `JWT_ACCESS_TOKEN_TTL_SECONDS` | No | `3600` | Access TTL | Short-lived |
 | `JWT_REFRESH_TOKEN_TTL_SECONDS` | No | `2592000` | Refresh TTL | |
 | `JWT_HMAC_SECRET` | Yes when feature on (HS256 path) | (none) | Provisional HS256 secret (≥32 bytes) | **No** `JWT_PRIVATE_KEY_PEM` alias; dual-verify logs `provisional_hs256_verify=1` |
-| `JWT_PRIVATE_KEY_PEM` | Yes (auth RS256) | (none) | Auth-only RS256 signing key | Never load on the API or Console |
-| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 | (none) | API verifies Auth-issued RS256 session/step-up JWTs | Keep server-only |
-| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty | Inline PEM wins; a set-but-unreadable/empty file fails startup. Keep server-only |
+| `JWT_PRIVATE_KEY_PEM` | Yes (auth RS256) | (none) | Auth-only RS256 signing key (other deployments only; v1-single-node uses `JWT_PRIVATE_KEY_FILE`) | Never load on the API or Console |
+| `DASHBOARD_JWT_PUBLIC_KEYS_PEM` | Yes when verifying RS256 | (none) | API verifies Auth-issued RS256 session/step-up JWTs (other deployments only; v1-single-node uses `DASHBOARD_JWT_PUBLIC_KEYS_FILE`); local verifier accepts concatenated PEM keys for matching `kid`, but replace with the single new key and do not append old keys as grace | Keep server-only; outside development API delegates to Auth's single active key |
+| `DASHBOARD_JWT_PUBLIC_KEYS_FILE` | Yes when verifying RS256 (file form) | (empty) | Path to the public-key PEM, used when the inline PEM is empty; replace the file contents with the single new public key then explicitly recreate API (in v1-single-node stop with `make v1-down`, replace the file, run `make v1-up`; `make v1-up` alone does not recreate on file-content changes) | Inline PEM wins; a set-but-unreadable/empty file fails startup. Keep server-only; do not append old keys as grace |
+| `JWT_KEY_ID` | No | `v1` | Expected `kid` in Auth-issued RS256 JWTs (alias `IBEX_API_JWT_KEY_ID`) | Must match Auth's active `kid`; mismatch rejects the token; no supported previous-key grace |
 | `IBEX_ENV` / `IBEX_API_ENV` | Yes when operator sessions are enabled | `development` only when feature is off | Explicit API profile: `development`, `staging`, or `production` | Missing explicit profile is rejected at startup when operator sessions are enabled; HMAC sessions are development-only |
 | `IBEX_OPERATOR_FEATURE_ENABLED` | No | `false` | Enables provisional `/v1/operator/session` + SSE | Default off until 4.P.1 |
 | `IBEX_OPERATOR_ALLOW_RAW_READ` | No | `false` | API per-action kill switch | See global table |

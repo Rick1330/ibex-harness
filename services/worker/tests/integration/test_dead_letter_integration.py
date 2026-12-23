@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from celery import Celery
 from celery.result import AsyncResult
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.db import create_engine, create_session_factory, session_unpinned
@@ -16,7 +19,8 @@ from app.observability import (
     dead_letter_persist_failed_total_for_task,
     dead_letter_total_for_task,
 )
-from app.task_names import TASK_MAINTENANCE_ALWAYS_FAIL
+from tests.integration.task_probes import TEST_FAILURE_PROBE
+from tests.integration.tenant_pinning_support import seed_org
 
 pytestmark = pytest.mark.integration
 
@@ -55,21 +59,32 @@ async def _fetch_failed_task_row(postgres_dsn: str, task_id: str) -> tuple[str, 
         await engine.dispose()
 
 
+@pytest_asyncio.fixture
+async def dead_letter_org_id(
+    owner_factory: async_sessionmaker[AsyncSession],
+) -> UUID:
+    """Organization referenced by the failure probe's ``org_id`` kwarg."""
+    org_id = uuid4()
+    await seed_org(owner_factory, org_id)
+    return org_id
+
+
 @pytest.mark.usefixtures("truncate_failed_tasks")
 def test_dead_letter_persisted_after_retries_exhausted(
     eager_celery_app: Celery,
     postgres_dsn: str,
+    dead_letter_org_id: UUID,
 ) -> None:
-    baseline = dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
-    task = eager_celery_app.tasks[TASK_MAINTENANCE_ALWAYS_FAIL]
-    result: AsyncResult = task.apply_async()
+    baseline = dead_letter_total_for_task(TEST_FAILURE_PROBE)
+    task = eager_celery_app.tasks[TEST_FAILURE_PROBE]
+    result: AsyncResult = task.apply_async(kwargs={"org_id": str(dead_letter_org_id)})
     _wait_for_failure(result, timeout=5.0)
-    assert dead_letter_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL) == baseline + 1
+    assert dead_letter_total_for_task(TEST_FAILURE_PROBE) == baseline + 1
 
     task_name, retry_count, traceback_prefix = asyncio.run(
         _fetch_failed_task_row(postgres_dsn, result.id)
     )
-    assert task_name == TASK_MAINTENANCE_ALWAYS_FAIL
+    assert task_name == TEST_FAILURE_PROBE
     assert retry_count == 3
     assert traceback_prefix == "[redacted]"
 
@@ -78,19 +93,20 @@ def test_dead_letter_persisted_after_retries_exhausted(
 def test_dead_letter_counter_increments_when_db_unavailable(
     eager_celery_app: Celery,
     monkeypatch: pytest.MonkeyPatch,
+    dead_letter_org_id: UUID,
 ) -> None:
     from sqlalchemy.exc import SQLAlchemyError
 
-    baseline = dead_letter_persist_failed_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+    baseline = dead_letter_persist_failed_total_for_task(TEST_FAILURE_PROBE)
 
     def _raise_db_error(*_args: object, **_kwargs: object) -> None:
         raise SQLAlchemyError("simulated db outage")
 
     monkeypatch.setattr("app.observability._persist_dead_letter", _raise_db_error)
-    task = eager_celery_app.tasks[TASK_MAINTENANCE_ALWAYS_FAIL]
-    result: AsyncResult = task.apply_async()
+    task = eager_celery_app.tasks[TEST_FAILURE_PROBE]
+    result: AsyncResult = task.apply_async(kwargs={"org_id": str(dead_letter_org_id)})
     _wait_for_failure(result, timeout=5.0)
     assert (
-        dead_letter_persist_failed_total_for_task(TASK_MAINTENANCE_ALWAYS_FAIL)
+        dead_letter_persist_failed_total_for_task(TEST_FAILURE_PROBE)
         == baseline + 1
     )

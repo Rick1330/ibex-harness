@@ -1,6 +1,6 @@
 """Minimal S3-compatible helpers for org-deletion / capture archive (4.P.3).
 
-AES-256-GCM envelope matches Go packages/crypto + objectstore.ArchivedBlob.
+AES-256-GCM envelope matches the archived-blob wire format.
 """
 
 from __future__ import annotations
