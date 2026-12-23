@@ -458,10 +458,10 @@ def test_duplicate_key_fails(tmp_path: Path, registry_check: ModuleType) -> None
 def test_unknown_schema_fails(tmp_path: Path, registry_check: ModuleType) -> None:
     """The registry declares its own schema version; a different one is not read as this format."""
     paths, registry = workspace_with_registry(tmp_path)
-    registry["schema"] = "ibex.contract-registry.v3"
+    registry["schema"] = "ibex.contract-registry.v2"
     save_registry(paths, registry)
     assert registry_check.check(paths) == [
-        (f"unknown-enum: registry schema is 'ibex.contract-registry.v3'; expected {model.SCHEMA!r}")
+        (f"unknown-enum: registry schema is 'ibex.contract-registry.v2'; expected {model.SCHEMA!r}")
     ]
 
 

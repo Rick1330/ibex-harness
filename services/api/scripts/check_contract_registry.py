@@ -6,15 +6,18 @@ Every contract surface shipped in this tree must have exactly one row in
 - ``routes`` — every route mounted by ``services/api`` (REST);
 - ``grpc_methods`` — every ``rpc`` declared under ``packages/proto/proto``;
 - ``mcp_tools`` — every tool published by the two MCP services and recorded in
-  their committed ``mcp_tools.json``.
+  their committed ``mcp_tools.json``;
+- ``events`` — every event name declared as a constant by a registered event
+  source (the evidence-outbox event types, the revocation event types, and the
+  stable worker task names).
 
 The registry records ownership, compatibility class, and status only;
 authentication and permission data stays in
 ``services/api/app/route_policy_data.py``.
 
-The registry schema is ``ibex.contract-registry.v2``. Adding the two required
-arrays changed the file shape, so the version moved with it; a v1 file is
-rejected rather than read with a missing-array failure.
+The registry schema is ``ibex.contract-registry.v3``. Each added required array
+changed the file shape, so the version moved with it; an older file is rejected
+rather than read with a missing-array failure.
 
 REST contract ID derivation (one rule, applied mechanically)::
 
@@ -77,10 +80,26 @@ The row ``key`` is ``<server>/<tool>``, and the ``server`` field repeats the
 server, so a row cannot attach a tool to the wrong surface. Examples:
 ``mcp.operator.budget-get.v1``, ``mcp.memory.search-memory.v1``.
 
-A REST row must also appear in the contract document (``--doc``). gRPC and MCP
-rows are not required to: their authoritative source is the proto tree and the
-committed descriptor record, which this check reads directly, and documenting
-them in ``03-contract-registry.md`` is a separate change.
+Event contract ID derivation (``events``)::
+
+    event.<source>.<event-kebab>.v1
+
+- ``source``: the registered event source name — ``evidence-outbox`` for
+  ``packages/evidenceoutbox``, ``revocation`` for ``packages/revocation``, and
+  ``worker`` for ``services/worker/app/task_names.py``.
+- ``event-kebab``: the declared constant value with every run of ``.``, ``_``,
+  and whitespace folded to one ``-`` and lowercased.
+
+The row ``key`` is ``<source>/<event name>``. Examples:
+``event.evidence-outbox.evidence-run-committed.v1``,
+``event.revocation.org-suspend.v1``,
+``event.worker.ibex-worker-billing-budget-spent-rollup.v1``.
+
+A REST row must also appear in the contract document (``--doc``). gRPC, MCP, and
+event rows are not required to: their authoritative source is the proto tree,
+the committed descriptor record, or the declared event constants, which this
+check reads directly, and documenting them in ``03-contract-registry.md`` is a
+separate change.
 
 ``--check`` (the default; it can also be spelled explicitly, and it is mutually
 exclusive with ``--write``) fails on: a mounted route with no row, a row whose key
@@ -137,6 +156,7 @@ keeps the CLI and the orchestration; the rules live beside it, split by surface:
     contract_registry_out_of_scope.py   the ``out_of_scope`` service index
     contract_registry_grpc.py           ``grpc_methods`` rows and cross-checks
     contract_registry_mcp.py            descriptor records and ``mcp_tools`` rows
+    contract_registry_events.py         declared event constants and ``events`` rows
     contract_registry_write.py          ``--write`` scaffolding, atomic write
 
 The contract-ID grammar (candidate validation and document extraction) lives in
@@ -151,6 +171,11 @@ from pathlib import Path
 from typing import Final, cast
 
 from contract_ids import documented_contract_ids
+from contract_registry_events import (
+    event_coverage_failures,
+    event_row_failures,
+    load_event_sources,
+)
 from contract_registry_grpc import grpc_method_failures
 from contract_registry_mcp import load_mcp_surfaces, mcp_tool_failures
 from contract_registry_model import (
@@ -172,18 +197,19 @@ from contract_registry_rest import (
 from contract_registry_rows import duplicate_contract_failures, unsorted_failures
 from contract_registry_write import scaffold
 
-REGISTRY_ARRAYS: Final = ("routes", "grpc_methods", "mcp_tools")
+REGISTRY_ARRAYS: Final = ("routes", "grpc_methods", "mcp_tools", "events")
 # The wording is part of the checked contract: the unit tests assert these exact
 # strings, so each array keeps the message it has always produced.
 MISSING_ARRAY_MESSAGES: Final = {
     "routes": 'missing-field: registry needs a "routes" array',
     "grpc_methods": 'missing-field: registry needs a "grpc_methods" array',
     "mcp_tools": 'missing-field: registry needs an "mcp_tools" array',
+    "events": 'missing-field: registry needs an "events" array',
 }
 
 
 def _missing_array_failure(registry: dict[str, object]) -> str:
-    """Name the first required array that is absent, or ``""`` when all three are arrays."""
+    """Name the first required array that is absent, or ``""`` when all are arrays."""
     for field in REGISTRY_ARRAYS:
         if not isinstance(registry.get(field), list):
             return MISSING_ARRAY_MESSAGES[field]
@@ -192,12 +218,13 @@ def _missing_array_failure(registry: dict[str, object]) -> str:
 
 def _registry_arrays(
     registry: dict[str, object],
-) -> tuple[list[object], list[object], list[object]]:
-    """The three required arrays; call only after ``_missing_array_failure`` returned ``""``."""
+) -> tuple[list[object], list[object], list[object], list[object]]:
+    """The required arrays; call only after ``_missing_array_failure`` returned ``""``."""
     return (
         cast(list[object], registry["routes"]),
         cast(list[object], registry["grpc_methods"]),
         cast(list[object], registry["mcp_tools"]),
+        cast(list[object], registry["events"]),
     )
 
 
@@ -220,8 +247,9 @@ def _check_context(
     paths: RegistryPaths,
     mcp_surfaces: dict[str, tuple[Path, frozenset[str]]],
     document: tuple[frozenset[str], str],
+    event_sources: dict[str, tuple[Path, frozenset[str]]],
 ) -> CheckContext:
-    """Resolve the proto and descriptor surfaces once per run."""
+    """Resolve the proto, descriptor, and event surfaces once per run."""
     doc_ids, doc_label = document
     return CheckContext(
         doc_ids=doc_ids,
@@ -230,6 +258,7 @@ def _check_context(
         services=proto_services(paths.proto_root),
         rpcs=proto_rpc_methods(paths.proto_root),
         mcp_surfaces=mcp_surfaces,
+        event_sources=event_sources,
     )
 
 
@@ -243,22 +272,34 @@ def check(paths: RegistryPaths = DEFAULT_PATHS) -> list[str]:
     missing = _missing_array_failure(registry)
     if missing:
         return sorted([*schema, missing])
-    routes, grpc_methods, mcp_tools = _registry_arrays(registry)
+    routes, grpc_methods, mcp_tools, events = _registry_arrays(registry)
     mcp_surfaces, mcp_failures = load_mcp_surfaces(paths.mcp_records)
-    context = _check_context(paths, mcp_surfaces, document)
+    event_sources, event_failures = load_event_sources(paths.event_sources)
+    context = _check_context(paths, mcp_surfaces, document, event_sources)
     rows_by_key, row_failures = route_row_failures(routes, context)
     failures = [
         *schema,
         *mcp_failures,
+        *event_failures,
         *row_failures,
+        *(_event_row_failures(events, context)),
         *unsorted_failures(routes),
-        *duplicate_contract_failures([*routes, *grpc_methods, *mcp_tools]),
+        *unsorted_failures(events, "events"),
+        *duplicate_contract_failures([*routes, *grpc_methods, *mcp_tools, *events]),
         *coverage_failures(mounted_keys(inventory), rows_by_key),
         *out_of_scope_failures(registry, context),
         *grpc_method_failures(registry, context),
         *mcp_tool_failures(registry, context),
+        *event_coverage_failures(registry, event_sources),
     ]
     return sorted(failures)
+
+
+def _event_row_failures(events: list[object], context: CheckContext) -> list[str]:
+    failures: list[str] = []
+    for index, row in enumerate(events):
+        failures.extend(event_row_failures(row, index, context))
+    return failures
 
 
 def main(argv: list[str] | None = None) -> int:
