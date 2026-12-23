@@ -374,7 +374,9 @@ during parse currently returns `400 INVALID_JSON` (not `413`), still capped by t
 
 On the shared ASGI services, a declared `Content-Length` above the cap is rejected without reading the body;
 chunked/streamed bodies are counted as they arrive and rejected with **413** at the same cap; accepted bodies are
-replayed unchanged; SSE responses and bodyless `GET`/`HEAD`/`OPTIONS`/`TRACE` requests with no framing are untouched.
+replayed unchanged. Independently of byte size, the shared ASGI body gate also rejects a request requiring more
+than 16,384 `http.request` ASGI messages with `413 PAYLOAD_TOO_LARGE` (a fail-closed ASGI-message count bound, not an
+HTTP chunk count). SSE responses and bodyless `GET`/`HEAD`/`OPTIONS`/`TRACE` requests with no framing are untouched.
 Oversized ASGI requests return **413** `PAYLOAD_TOO_LARGE` (`"Request body too large"`) with the standard envelope,
 one `X-Request-ID` matching `error.request_id`, and `docs_url` when the service docs-base variable is set. Invalid,
 negative, or conflicting `Content-Length` returns **400** `VALIDATION_ERROR` (`"Invalid Content-Length header"`).

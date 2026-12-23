@@ -379,6 +379,9 @@ although the read remains capped. Defaults:
 - On the shared ASGI services, a declared `Content-Length` above the cap is rejected **without reading the body**.
 - On the shared ASGI services, chunked/streamed bodies without `Content-Length` are counted as chunks arrive and
   rejected once they exceed the same cap. An accepted body is replayed to the route unchanged.
+- Independently of byte size, the shared ASGI body gate also rejects a request requiring more than 16,384
+  `http.request` ASGI messages with `413 PAYLOAD_TOO_LARGE` (a fail-closed ASGI-message count bound, not an HTTP
+  chunk count).
 - On the Go proxy, a declared `Content-Length` above the 1 MiB cap is rejected with `413` before parsing. A
   streamed/under-declared body that exceeds the cap while parsing remains capped by `http.MaxBytesReader`, but the
   chat/messages and responses parse paths currently return `400 INVALID_JSON` rather than `413`.

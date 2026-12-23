@@ -47,7 +47,10 @@ When `IBEX_MCP_OPERATOR_ENABLED=true`, a shared ASGI `BodyLimitMiddleware` caps
 every HTTP request body at **16 KiB** (`IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES=16384`)
 before parsing. A declared `Content-Length` over the cap is rejected without
 reading the body; chunked bodies are counted and rejected at the same cap; an
-accepted body is replayed unchanged. On protected `/mcp`, bearer authentication
+accepted body is replayed unchanged. Independently of byte size, the shared
+ASGI body gate also rejects a request requiring more than 16,384 `http.request`
+ASGI messages with `413 PAYLOAD_TOO_LARGE` (a fail-closed ASGI-message count
+bound, not an HTTP chunk count). On protected `/mcp`, bearer authentication
 stays outside the cap: an unauthenticated oversized `/mcp` request returns `401`,
 while an authenticated oversized request returns `413 PAYLOAD_TOO_LARGE`
 (`"Request body too large"`) with the standard envelope, one `X-Request-ID`,

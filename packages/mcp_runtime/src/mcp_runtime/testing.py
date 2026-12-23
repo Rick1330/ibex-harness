@@ -7,18 +7,56 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-import httpx
 from starlette.types import ASGIApp
 
 _PAYLOAD_CODE = "PAYLOAD_TOO_LARGE"
 
 
+@dataclass(frozen=True, slots=True)
+class RecordedResponse:
+    status_code: int
+    headers: tuple[tuple[str, str], ...]
+    body: bytes
+
+    @property
+    def text(self) -> str:
+        return self.body.decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(self.body)
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise AssertionError(message)
+
+
+def _response_header_values(response: Any, name: str) -> tuple[str, ...]:
+    headers = response.headers
+    get_list = getattr(headers, "get_list", None)
+    if callable(get_list):
+        return tuple(get_list(name))
+    target = name.lower()
+    return tuple(
+        value
+        for header_name, value in headers
+        if header_name.lower() == target
+    )
+
+
+def _response_header(response: Any, name: str) -> str | None:
+    headers = response.headers
+    get = getattr(headers, "get", None)
+    if callable(get):
+        return get(name)
+    values = _response_header_values(response, name)
+    if not values:
+        return None
+    return ", ".join(values)
 
 
 def mcp_headers(
@@ -63,7 +101,7 @@ def padded_json_body(payload: Mapping[str, Any], *, pad_to: int | None = None) -
 
 
 def assert_payload_too_large(
-    response: httpx.Response,
+    response: Any,
     *,
     docs_base_url: str,
     expected_request_id: str | None = None,
@@ -72,12 +110,12 @@ def assert_payload_too_large(
         response.status_code == 413,
         f"expected 413 Payload Too Large, got {response.status_code}",
     )
-    content_type = response.headers.get("content-type")
+    content_type = _response_header(response, "content-type")
     _require(
         content_type == "application/json",
         f"expected application/json content type, got {content_type!r}",
     )
-    request_ids = response.headers.get_list("x-request-id")
+    request_ids = _response_header_values(response, "x-request-id")
     _require(
         len(request_ids) == 1,
         f"expected exactly one x-request-id header, got {request_ids!r}",
@@ -131,7 +169,7 @@ async def chunked_mcp_post(
     body: bytes,
     *,
     headers: Mapping[str, str],
-) -> httpx.Response:
+) -> RecordedResponse:
     sent: list[dict[str, Any]] = []
     mid = len(body) // 2
     chunks = [body[:mid], body[mid:]]
@@ -180,9 +218,12 @@ async def chunked_mcp_post(
         for message in sent
         if message["type"] == "http.response.body"
     )
-    return httpx.Response(
-        status_code=start["status"],
-        headers=start["headers"],
-        content=response_body,
-        request=httpx.Request("POST", "http://testserver/mcp"),
+    response_headers = tuple(
+        (name.decode("latin-1").lower(), value.decode("latin-1"))
+        for name, value in start.get("headers", [])
+    )
+    return RecordedResponse(
+        status_code=int(start["status"]),
+        headers=response_headers,
+        body=response_body,
     )
