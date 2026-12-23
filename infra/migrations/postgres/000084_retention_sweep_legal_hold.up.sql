@@ -68,6 +68,33 @@ ALTER FUNCTION ibex_core.retention_sweep_lock_shared() OWNER TO ibex_service;
 REVOKE ALL ON FUNCTION ibex_core.retention_sweep_lock_shared() FROM PUBLIC;
 
 -- ================================================================
+-- retention_require_cutoff
+-- One validation for the three windows: the cutoff is required and never in
+-- the future. A future cutoff would delete or scrub rows the window has not
+-- reached.
+-- ================================================================
+CREATE OR REPLACE FUNCTION ibex_core.retention_require_cutoff(p_before timestamptz, p_label text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ibex_core, pg_temp
+AS $$
+BEGIN
+    IF p_before IS NULL THEN
+        RAISE EXCEPTION '%: before is required', p_label
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF p_before > NOW() THEN
+        RAISE EXCEPTION '%: before must be <= NOW()', p_label
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+END;
+$$;
+
+ALTER FUNCTION ibex_core.retention_require_cutoff(timestamptz, text) OWNER TO ibex_service;
+REVOKE ALL ON FUNCTION ibex_core.retention_require_cutoff(timestamptz, text) FROM PUBLIC;
+
+-- ================================================================
 -- retention_scrub_failed_tasks
 -- Overwrites the payload-bearing columns of every dead-letter row older than
 -- the scrub window, except rows whose org has an active legal hold. The
@@ -82,26 +109,19 @@ SET search_path = ibex_core, pg_temp
 AS $$
 DECLARE
     v_rows bigint;
+    v_scrubbed constant text := '[scrubbed]';
 BEGIN
-    IF p_before IS NULL THEN
-        RAISE EXCEPTION 'retention_scrub_failed_tasks: before is required'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF p_before > NOW() THEN
-        RAISE EXCEPTION 'retention_scrub_failed_tasks: before must be <= NOW()'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-
+    PERFORM ibex_core.retention_require_cutoff(p_before, 'retention_scrub_failed_tasks');
     PERFORM ibex_core.retention_sweep_lock_shared();
 
     WITH scrubbed AS (
         UPDATE ibex_core.failed_tasks AS ft
         SET args = '[]'::jsonb,
             kwargs = '{}'::jsonb,
-            exception_message = '[scrubbed]',
-            traceback = '[scrubbed]'
+            exception_message = v_scrubbed,
+            traceback = v_scrubbed
         WHERE ft.failed_at < p_before
-          AND (ft.exception_message <> '[scrubbed]' OR ft.traceback <> '[scrubbed]')
+          AND (ft.exception_message <> v_scrubbed OR ft.traceback <> v_scrubbed)
           AND (
               ft.org_id IS NULL
               OR NOT EXISTS (
@@ -136,15 +156,7 @@ AS $$
 DECLARE
     v_rows bigint;
 BEGIN
-    IF p_before IS NULL THEN
-        RAISE EXCEPTION 'retention_delete_failed_tasks: before is required'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF p_before > NOW() THEN
-        RAISE EXCEPTION 'retention_delete_failed_tasks: before must be <= NOW()'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-
+    PERFORM ibex_core.retention_require_cutoff(p_before, 'retention_delete_failed_tasks');
     PERFORM ibex_core.retention_sweep_lock_shared();
 
     DELETE FROM ibex_core.failed_tasks AS ft
@@ -183,15 +195,7 @@ AS $$
 DECLARE
     v_rows bigint;
 BEGIN
-    IF p_before IS NULL THEN
-        RAISE EXCEPTION 'retention_delete_finalized_idempotency: before is required'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF p_before > NOW() THEN
-        RAISE EXCEPTION 'retention_delete_finalized_idempotency: before must be <= NOW()'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-
+    PERFORM ibex_core.retention_require_cutoff(p_before, 'retention_delete_finalized_idempotency');
     PERFORM ibex_core.retention_sweep_lock_shared();
 
     DELETE FROM ibex_core.idempotency_ledger AS ledger

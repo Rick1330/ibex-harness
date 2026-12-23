@@ -67,6 +67,7 @@ from app.auth.client import ValidateResult
 from app.authz import RequireOrgSettings
 from app.deps import org_session
 from app.errors import ApiError
+from app.ledger_metrics import observed_ledger
 from app.services import agents as agent_service
 
 logger = logging.getLogger(__name__)
@@ -205,11 +206,14 @@ class IdempotencyGate:
         self, ledger: PostgresIdempotencyLedger, key: str, request_hash: str
     ) -> ClaimOutcome:
         try:
-            return await ledger.claim(
-                org_id=self.token.org_id,
-                agent_id=self.agent_id,
-                key=key,
-                request_hash=request_hash,
+            return await observed_ledger(
+                "claim",
+                ledger.claim(
+                    org_id=self.token.org_id,
+                    agent_id=self.agent_id,
+                    key=key,
+                    request_hash=request_hash,
+                ),
             )
         except LedgerError as exc:
             logger.warning(
@@ -344,7 +348,10 @@ async def _run_owned(
         await _release_quietly(ledger, claim)
         return result
     try:
-        await ledger.finalize(claim, status=status_code, response=body)
+        await observed_ledger(
+            "finalize",
+            ledger.finalize(claim, status=status_code, response=body),
+        )
     except LedgerError as exc:
         # The mutation is already committed. Returning the success would leave
         # a claim that can neither be replayed nor retried, so fail closed.
@@ -381,7 +388,7 @@ async def _release_quietly(
 ) -> None:
     """Release a claim on a failed mutation; a release outage only expires the lease."""
     try:
-        await ledger.release(claim)
+        await observed_ledger("release", ledger.release(claim))
     except LedgerError as exc:
         logger.warning(
             "idempotency release failed error_class=%s org_id=%s",

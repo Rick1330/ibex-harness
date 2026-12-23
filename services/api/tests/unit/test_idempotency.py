@@ -413,6 +413,22 @@ def test_failed_mutation_releases_the_claim_and_is_not_finalized() -> None:
     ledger.finalize.assert_not_awaited()
 
 
+def test_ledger_calls_are_measured() -> None:
+    from prometheus_client import REGISTRY
+
+    name = "ibex_api_idempotency_ledger_requests_total"
+    labels = {"operation": "claim", "outcome": "ok"}
+    before = REGISTRY.get_sample_value(name, labels) or 0.0
+
+    ledger = _ledger(_owned(_claim(uuid4(), uuid4())))
+    _run_patch(
+        ledger=ledger,
+        mutation=AsyncMock(return_value=_agent_response(org_id=uuid4())),
+    )
+
+    assert REGISTRY.get_sample_value(name, labels) == before + 1
+
+
 def test_successful_mutation_finalizes_the_claim() -> None:
     org_id = uuid4()
     agent = _agent_response(org_id=org_id)

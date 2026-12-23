@@ -96,3 +96,4 @@ $$;
 -- The serialization helper exists only for the up migration's hold predicate;
 -- the restored 000076 bodies do not call it.
 DROP FUNCTION IF EXISTS ibex_core.retention_sweep_lock_shared();
+DROP FUNCTION IF EXISTS ibex_core.retention_require_cutoff(timestamptz, text);

@@ -132,8 +132,9 @@ async def test_inspect_org_maps_state_counts() -> None:
     ids=["database", "os"],
 )
 async def test_inspect_org_maps_failure_to_ledger_error(error: Exception) -> None:
+    ledger = _ledger(_FailingSession(error))
     with pytest.raises(LedgerError):
-        await _ledger(_FailingSession(error)).inspect_org(uuid4())
+        await ledger.inspect_org(uuid4())
 
 
 @pytest.mark.asyncio
