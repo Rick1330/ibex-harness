@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -323,6 +324,25 @@ async def test_set_hold_happy() -> None:
     assert sweep_lock.args[1] == {"key": hold_svc.RETENTION_SWEEP_LOCK_KEY}
     assert "pg_advisory_xact_lock" in str(org_lock.args[0])
     assert "org_id" in org_lock.args[1]
+
+
+def test_retention_sweep_lock_key_matches_the_migration() -> None:
+    """The Python constant and the SQL literal must not drift apart.
+
+    Hold creation and the sweep only serialize if both sides hash the same
+    string; a rename on either side would silently reopen the race.
+    """
+    migration = (
+        Path(__file__).resolve().parents[4]
+        / "infra"
+        / "migrations"
+        / "postgres"
+        / "000084_retention_sweep_legal_hold.up.sql"
+    )
+    assert (
+        f"hashtext('{hold_svc.RETENTION_SWEEP_LOCK_KEY}')"
+        in migration.read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.asyncio

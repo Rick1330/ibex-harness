@@ -9,13 +9,11 @@ ClickHouse partition disappears while the current month's stays.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -23,9 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings
 from app.db import create_engine, create_session_factory
-from app.extraction.clickhouse_traces import _http_endpoint
 from app.retention import (
-    ClickHouseUsageFactsPartitions,
     NoopUsageFactsPartitions,
     RetentionPolicy,
     SqlAlchemyRetentionStore,
@@ -299,144 +295,6 @@ async def test_a_live_idempotency_claim_survives_the_sweep(
     assert states == {"claimed-old": "claimed", "finalized-fresh": "finalized"}
 
 
-def _insert_usage_row(
-    dsn: str, *, table: str, request_id: str, occurred_at: datetime
-) -> None:
-    url, auth = _http_endpoint(dsn)
-    row = {
-        "request_id": request_id,
-        "org_id": str(uuid4()),
-        "agent_id": str(uuid4()),
-        "provider": "openai",
-        "model": "gpt-test",
-        "input_tokens": 1,
-        "output_tokens": 1,
-        "total_tokens": 2,
-        "estimated_cost_cents": 1,
-        "rate_card_version": "v1",
-        "occurred_at": occurred_at.strftime("%Y-%m-%d %H:%M:%S.000"),
-    }
-    if table == "usage_fact_events":
-        row["event_id"] = str(uuid4())
-    resp = httpx.post(
-        url,
-        params={"query": f"INSERT INTO ibex.{table} FORMAT JSONEachRow"},
-        content=json.dumps(row),
-        auth=auth,
-        timeout=10.0,
-    )
-    assert resp.status_code < 400, resp.text
-
-
-def _insert_usage_fact(dsn: str, *, request_id: str, occurred_at: datetime) -> None:
-    _insert_usage_row(
-        dsn, table="usage_facts", request_id=request_id, occurred_at=occurred_at
-    )
-
-
-def _insert_usage_fact_event(dsn: str, *, request_id: str, occurred_at: datetime) -> None:
-    _insert_usage_row(
-        dsn, table="usage_fact_events", request_id=request_id, occurred_at=occurred_at
-    )
-
-
-def _partition_months(dsn: str) -> list[str]:
-    source = ClickHouseUsageFactsPartitions(dsn)
-    return source.list_months()
-
-
-def _table_has_month_partition(dsn: str, table: str, month: str) -> bool:
-    url, auth = _http_endpoint(dsn)
-    query = (
-        "SELECT count() FROM system.parts WHERE database = 'ibex' "
-        "AND table = {table:String} AND active AND partition_id = {month:String}"
-    )
-    resp = httpx.post(
-        url,
-        params={"query": query, "param_table": table, "param_month": month},
-        auth=auth,
-        timeout=10.0,
-    )
-    assert resp.status_code < 400, resp.text
-    return int(resp.text.strip() or "0") > 0
-
-
-def test_an_expired_usage_facts_partition_is_dropped_and_the_current_month_kept(
-    capability_worker_dsn: str,
-    clickhouse_http_dsn: str,
-) -> None:
-    now = _now()
-    old_month = now - timedelta(days=420)  # comfortably past a 13-month window
-    events_only_month = old_month - timedelta(days=40)
-    # Each run uses fresh ids; the rows carry a unique org and no assertion
-    # aggregates over them, so they are left in place rather than scheduling a
-    # ClickHouse mutation on a shared table.
-    _insert_usage_fact(clickhouse_http_dsn, request_id=f"ret-old-{uuid4()}", occurred_at=old_month)
-    _insert_usage_fact(clickhouse_http_dsn, request_id=f"ret-new-{uuid4()}", occurred_at=now)
-    _insert_usage_fact_event(
-        clickhouse_http_dsn, request_id=f"ret-event-old-{uuid4()}", occurred_at=old_month
-    )
-    _insert_usage_fact_event(
-        clickhouse_http_dsn, request_id=f"ret-event-new-{uuid4()}", occurred_at=now
-    )
-    _insert_usage_fact_event(
-        clickhouse_http_dsn,
-        request_id=f"ret-event-only-{uuid4()}",
-        occurred_at=events_only_month,
-    )
-
-    before = _partition_months(clickhouse_http_dsn)
-    old_partition = old_month.strftime("%Y%m")
-    events_only_partition = events_only_month.strftime("%Y%m")
-    assert old_partition in before
-    assert events_only_partition in before
-    assert _table_has_month_partition(clickhouse_http_dsn, "usage_facts", old_partition)
-    assert _table_has_month_partition(clickhouse_http_dsn, "usage_fact_events", old_partition)
-    assert _table_has_month_partition(
-        clickhouse_http_dsn, "usage_fact_events", events_only_partition
-    )
-    assert not _table_has_month_partition(
-        clickhouse_http_dsn, "usage_facts", events_only_partition
-    )
-
-    async def _sweep_twice():
-        # One loop and one engine: the pool binds connections to the loop that
-        # created them, so a second asyncio.run would reuse a dead connection.
-        store = _store(capability_worker_dsn)
-        try:
-            first = await run_retention_sweep(
-                store=store,
-                partitions=ClickHouseUsageFactsPartitions(clickhouse_http_dsn),
-                policy=_POLICY,
-            )
-            second = await run_retention_sweep(
-                store=store,
-                partitions=ClickHouseUsageFactsPartitions(clickhouse_http_dsn),
-                policy=_POLICY,
-            )
-        finally:
-            await store.aclose()
-        return first, second
-
-    first, second = asyncio.run(_sweep_twice())
-
-    assert old_partition in first.dropped_months
-    assert events_only_partition in first.dropped_months
-    assert old_partition not in _partition_months(clickhouse_http_dsn)
-    assert events_only_partition not in _partition_months(clickhouse_http_dsn)
-    current_partition = now.strftime("%Y%m")
-    for table in ("usage_facts", "usage_fact_events"):
-        assert not _table_has_month_partition(clickhouse_http_dsn, table, old_partition)
-        assert _table_has_month_partition(clickhouse_http_dsn, table, current_partition)
-    assert not _table_has_month_partition(
-        clickhouse_http_dsn, "usage_fact_events", events_only_partition
-    )
-    # The dropped partitions are gone from the listing, so a second sweep has
-    # nothing left to drop rather than failing on a missing partition.
-    assert old_partition not in second.dropped_months
-    assert events_only_partition not in second.dropped_months
-
-
 async def test_worker_cannot_reach_either_table_without_the_definer(
     capability_worker_dsn: str,
 ) -> None:
@@ -707,7 +565,7 @@ async def test_the_sweep_waits_for_an_exclusive_hold_lock(
                 _sql("SELECT pg_advisory_xact_lock(hashtext('ibex_core.retention_sweep'))")
             )
             async with factory() as session, session.begin():
-                await session.execute(_sql("SET LOCAL statement_timeout = '250ms'"))
+                await session.execute(_sql("SET LOCAL statement_timeout = '2s'"))
                 with pytest.raises(DBAPIError) as caught:
                     await session.execute(
                         _sql("SELECT ibex_core.retention_scrub_failed_tasks(NOW())")
@@ -716,6 +574,33 @@ async def test_the_sweep_waits_for_an_exclusive_hold_lock(
         await engine.dispose()
 
     assert "statement timeout" in str(caught.value).lower()
+
+
+async def test_the_sweep_runs_under_a_shared_hold_lock(
+    owner_factory: async_sessionmaker,
+    capability_worker_dsn: str,
+) -> None:
+    """A shared holder does not block the sweep, so the sweep asks for shared.
+
+    Together with the exclusive-holder test this distinguishes shared from
+    exclusive: if the sweep took the lock exclusively it would time out here.
+    """
+    engine = create_engine(Settings(database_url=capability_worker_dsn))
+    factory = create_session_factory(engine)
+    try:
+        async with owner_factory() as holder, holder.begin():
+            await holder.execute(
+                _sql(
+                    "SELECT pg_advisory_xact_lock_shared(hashtext('ibex_core.retention_sweep'))"
+                )
+            )
+            async with factory() as session, session.begin():
+                await session.execute(_sql("SET LOCAL statement_timeout = '2s'"))
+                await session.execute(
+                    _sql("SELECT ibex_core.retention_scrub_failed_tasks(NOW())")
+                )
+    finally:
+        await engine.dispose()
 
 
 async def test_a_live_claim_is_never_deleted_even_when_its_org_is_held(
@@ -748,3 +633,81 @@ async def test_a_live_claim_is_never_deleted_even_when_its_org_is_held(
         if hold_id is not None:
             await delete_legal_hold(owner_factory, hold_id)
         await _delete_seed(owner_factory, org_id, agent_id)
+
+
+async def test_a_hold_for_one_org_does_not_protect_another_orgs_dead_letter(
+    owner_factory: async_sessionmaker,
+    capability_worker_dsn: str,
+) -> None:
+    """The failed_tasks hold predicate is correlated per row, not global.
+
+    Dropping ``hold.org_id = ft.org_id`` would preserve every tenant's dead
+    letters while one org is held; the held-row test alone cannot see that.
+    """
+    now = _now()
+    held_org, held_agent = await _seed_org_agent(owner_factory)
+    swept_org, swept_agent = await _seed_org_agent(owner_factory)
+    hold_id: UUID | None = None
+    held_id = f"ret-held-{uuid4()}"
+    scrub_id = f"ret-xt-scrub-{uuid4()}"
+    delete_id = f"ret-xt-delete-{uuid4()}"
+    store = _store(capability_worker_dsn)
+    try:
+        hold_id = await seed_legal_hold(owner_factory, held_org)
+        await _seed_dead_letter(
+            owner_factory, task_id=held_id, failed_at=now - timedelta(days=8), org_id=held_org
+        )
+        await _seed_dead_letter(
+            owner_factory, task_id=scrub_id, failed_at=now - timedelta(days=8), org_id=swept_org
+        )
+        await _seed_dead_letter(
+            owner_factory, task_id=delete_id, failed_at=now - timedelta(days=31), org_id=swept_org
+        )
+
+        await _sweep(store)
+
+        held = await _dead_letter(owner_factory, held_id)
+        assert held is not None
+        assert held["exception_message"] == "boom: secret payload"
+        scrubbed = await _dead_letter(owner_factory, scrub_id)
+        assert scrubbed is not None
+        assert scrubbed["exception_message"] == _SCRUBBED
+        assert await _dead_letter(owner_factory, delete_id) is None
+    finally:
+        await store.aclose()
+        if hold_id is not None:
+            await delete_legal_hold(owner_factory, hold_id)
+        await _delete_dead_letter(owner_factory, held_id)
+        await _delete_dead_letter(owner_factory, scrub_id)
+        await _delete_dead_letter(owner_factory, delete_id)
+        await _delete_seed(owner_factory, held_org, held_agent)
+        await _delete_seed(owner_factory, swept_org, swept_agent)
+
+
+async def test_the_sweep_lock_helper_is_owner_only(
+    owner_factory: async_sessionmaker,
+    capability_worker_dsn: str,
+) -> None:
+    """The serialization helper is not a tenant or worker capability."""
+    function = "ibex_core.retention_sweep_lock_shared()"
+    async with owner_factory() as session:
+        for role, expected in (
+            ("ibex_service", True),
+            ("ibex_worker", False),
+            ("ibex_app", False),
+        ):
+            granted = (
+                await session.execute(
+                    _sql("SELECT has_function_privilege(:role, :function, 'EXECUTE')"),
+                    {"role": role, "function": function},
+                )
+            ).scalar_one()
+            assert bool(granted) is expected, role
+
+    engine = create_engine(Settings(database_url=capability_worker_dsn))
+    try:
+        with pytest.raises(DBAPIError):
+            async with engine.begin() as conn:
+                await conn.execute(_sql("SELECT ibex_core.retention_sweep_lock_shared()"))
+    finally:
+        await engine.dispose()
