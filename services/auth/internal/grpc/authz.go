@@ -123,19 +123,49 @@ func authorizeServiceCall(
 	if !present {
 		return ctx, false, nil
 	}
-	if credentials == nil {
-		return nil, false, status.Error(codes.Unauthenticated, errMsgInvalidServiceCredential)
-	}
-	credential, err := credentials.Validate(ctx, raw)
+	credential, err := validateServiceCredential(ctx, credentials, raw)
 	if err != nil {
-		if errors.Is(err, token.ErrInvalidServiceCredential) {
-			return nil, false, status.Error(codes.Unauthenticated, errMsgInvalidServiceCredential)
-		}
-		return nil, false, status.Error(codes.Unavailable, "service credential lookup unavailable")
+		return nil, false, err
 	}
 	if credential.Purpose != requiredPurpose {
 		return nil, false, status.Error(codes.PermissionDenied, errMsgForbidden)
 	}
+	return bindServiceCredentialOrg(ctx, credential)
+}
+
+// validateServiceCredential resolves the presented service token to its
+// credential authority, mapping a rejected value and a store failure to
+// distinct gRPC statuses.
+func validateServiceCredential(
+	ctx context.Context,
+	credentials serviceCredentialValidator,
+	raw string,
+) (token.ServiceCredential, error) {
+	if credentials == nil {
+		return token.ServiceCredential{}, status.Error(
+			codes.Unauthenticated, errMsgInvalidServiceCredential,
+		)
+	}
+	credential, err := credentials.Validate(ctx, raw)
+	if err == nil {
+		return credential, nil
+	}
+	if errors.Is(err, token.ErrInvalidServiceCredential) {
+		return token.ServiceCredential{}, status.Error(
+			codes.Unauthenticated, errMsgInvalidServiceCredential,
+		)
+	}
+	return token.ServiceCredential{}, status.Error(
+		codes.Unavailable, "service credential lookup unavailable",
+	)
+}
+
+// bindServiceCredentialOrg requires the caller's asserted organization to match
+// the credential's organization and pins it on the handler context.
+func bindServiceCredentialOrg(
+	ctx context.Context,
+	credential token.ServiceCredential,
+) (context.Context, bool, error) {
 	expectedOrg, err := expectedOrgFromMetadata(ctx)
 	if err != nil {
 		return nil, false, err

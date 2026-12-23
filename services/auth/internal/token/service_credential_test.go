@@ -151,41 +151,50 @@ func TestServiceCredentialValidator_RejectsInactiveOrMismatchedRow(t *testing.T)
 	}
 }
 
-func TestServiceCredentialValidator_MissAndStoreFailure(t *testing.T) {
+func newTestServiceCredentialValidator(
+	t *testing.T,
+	lookup ServiceCredentialLookup,
+) *ServiceCredentialValidator {
+	t.Helper()
+	validator, err := NewServiceCredentialValidator(lookup)
+	if err != nil {
+		t.Fatalf("validator: %v", err)
+	}
+	return validator
+}
+
+func TestServiceCredentialValidator_MissIsInvalid(t *testing.T) {
 	t.Parallel()
-	t.Run("miss is invalid", func(t *testing.T) {
-		t.Parallel()
-		validator, err := NewServiceCredentialValidator(&stubServiceCredentialLookup{err: sql.ErrNoRows})
-		if err != nil {
-			t.Fatalf("validator: %v", err)
-		}
-		_, err = validator.Validate(context.Background(), testServiceCredential)
-		if !errors.Is(err, ErrInvalidServiceCredential) {
-			t.Fatalf("err=%v", err)
-		}
-	})
-	t.Run("store failure is distinguishable", func(t *testing.T) {
-		t.Parallel()
-		storeErr := errors.New("database unavailable")
-		validator, err := NewServiceCredentialValidator(&stubServiceCredentialLookup{err: storeErr})
-		if err != nil {
-			t.Fatalf("validator: %v", err)
-		}
-		_, err = validator.Validate(context.Background(), testServiceCredential)
-		if err == nil || errors.Is(err, ErrInvalidServiceCredential) {
-			t.Fatalf("err=%v", err)
-		}
-		if !errors.Is(err, storeErr) {
-			t.Fatalf("store failure not wrapped: %v", err)
-		}
-		if strings.Contains(err.Error(), testServiceCredential) {
-			t.Fatal("store failure echoed the credential value")
-		}
-	})
-	t.Run("nil lookup refused", func(t *testing.T) {
-		t.Parallel()
-		if _, err := NewServiceCredentialValidator(nil); err == nil {
-			t.Fatal("expected nil lookup error")
-		}
-	})
+	validator := newTestServiceCredentialValidator(
+		t, &stubServiceCredentialLookup{err: sql.ErrNoRows},
+	)
+	_, err := validator.Validate(context.Background(), testServiceCredential)
+	if !errors.Is(err, ErrInvalidServiceCredential) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestServiceCredentialValidator_StoreFailureIsWrapped(t *testing.T) {
+	t.Parallel()
+	storeErr := errors.New("database unavailable")
+	validator := newTestServiceCredentialValidator(
+		t, &stubServiceCredentialLookup{err: storeErr},
+	)
+	_, err := validator.Validate(context.Background(), testServiceCredential)
+	if err == nil || errors.Is(err, ErrInvalidServiceCredential) {
+		t.Fatalf("err=%v", err)
+	}
+	if !errors.Is(err, storeErr) {
+		t.Fatalf("store failure not wrapped: %v", err)
+	}
+	if strings.Contains(err.Error(), testServiceCredential) {
+		t.Fatal("store failure echoed the credential value")
+	}
+}
+
+func TestServiceCredentialValidator_NilLookupRefused(t *testing.T) {
+	t.Parallel()
+	if _, err := NewServiceCredentialValidator(nil); err == nil {
+		t.Fatal("expected nil lookup error")
+	}
 }

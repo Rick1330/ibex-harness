@@ -56,38 +56,63 @@ def parse_memory_credentials(raw: str) -> MemoryCredentialLookup:
     Raises ``ValueError`` naming only the entry index and field; raw JSON and
     secret values never appear in the message.
     """
+    entries: dict[tuple[UUID, UUID], str] = {}
+    seen_tokens: set[str] = set()
+    for index, item in enumerate(_decode_credential_list(raw)):
+        org_id, agent_id, token = _parse_entry(item, index)
+        _record_entry(entries, seen_tokens, index, ((org_id, agent_id), token))
+    return MemoryCredentialLookup(entries)
+
+
+def _decode_credential_list(raw: str) -> list[object]:
     text = raw.strip()
     if not text:
-        return MemoryCredentialLookup.empty()
+        return []
+    _require_raw_size(text)
+    payload = _decode_json_list(text)
+    _require_entry_count(payload)
+    return payload
+
+
+def _require_raw_size(text: str) -> None:
     if len(text.encode("utf-8", errors="replace")) > _MAX_RAW_BYTES:
         raise ValueError("IBEX_CONTEXT_MEMORY_CREDENTIALS exceeds the maximum size")
+
+
+def _decode_json_list(text: str) -> list[object]:
     try:
         payload = json.loads(text)
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise ValueError("IBEX_CONTEXT_MEMORY_CREDENTIALS must be valid JSON") from None
     if not isinstance(payload, list):
         raise ValueError("IBEX_CONTEXT_MEMORY_CREDENTIALS must be a JSON list")  # noqa: TRY004 - callers catch ValueError for config/startup errors
+    return payload
+
+
+def _require_entry_count(payload: list[object]) -> None:
     if len(payload) > MAX_CREDENTIAL_ENTRIES:
         raise ValueError(
             f"IBEX_CONTEXT_MEMORY_CREDENTIALS must contain at most {MAX_CREDENTIAL_ENTRIES} entries"
         )
 
-    entries: dict[tuple[UUID, UUID], str] = {}
-    seen_tokens: set[str] = set()
-    for index, item in enumerate(payload):
-        org_id, agent_id, token = _parse_entry(item, index)
-        key = (org_id, agent_id)
-        if key in entries:
-            raise ValueError(
-                f"IBEX_CONTEXT_MEMORY_CREDENTIALS entry {index} repeats an org_id/agent_id pair"
-            )
-        if token in seen_tokens:
-            raise ValueError(
-                f"IBEX_CONTEXT_MEMORY_CREDENTIALS entry {index} repeats a token value"
-            )
-        seen_tokens.add(token)
-        entries[key] = token
-    return MemoryCredentialLookup(entries)
+
+def _record_entry(
+    entries: dict[tuple[UUID, UUID], str],
+    seen_tokens: set[str],
+    index: int,
+    key_and_token: tuple[tuple[UUID, UUID], str],
+) -> None:
+    key, token = key_and_token
+    if key in entries:
+        raise ValueError(
+            f"IBEX_CONTEXT_MEMORY_CREDENTIALS entry {index} repeats an org_id/agent_id pair"
+        )
+    if token in seen_tokens:
+        raise ValueError(
+            f"IBEX_CONTEXT_MEMORY_CREDENTIALS entry {index} repeats a token value"
+        )
+    seen_tokens.add(token)
+    entries[key] = token
 
 
 def _parse_entry(item: object, index: int) -> tuple[UUID, UUID, str]:
@@ -98,15 +123,21 @@ def _parse_entry(item: object, index: int) -> tuple[UUID, UUID, str]:
         )
     org_id = _parse_uuid(item["org_id"], index, "org_id")
     agent_id = _parse_uuid(item["agent_id"], index, "agent_id")
-    token = item["token"]
-    if not isinstance(token, str):
-        raise ValueError(f"IBEX_CONTEXT_MEMORY_CREDENTIALS entry {index} token must be a string")  # noqa: TRY004 - callers catch ValueError for config/startup errors
-    if len(token.encode("utf-8")) > MAX_CREDENTIAL_TOKEN_BYTES or not _PAT_RE.fullmatch(token):
+    token = _parse_token(item["token"], index)
+    return org_id, agent_id, token
+
+
+def _parse_token(value: object, index: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(  # noqa: TRY004 - callers catch ValueError for config/startup errors
+            f"IBEX_CONTEXT_MEMORY_CREDENTIALS entry {index} token must be a string"
+        )
+    if len(value.encode("utf-8")) > MAX_CREDENTIAL_TOKEN_BYTES or not _PAT_RE.fullmatch(value):
         raise ValueError(
             f"IBEX_CONTEXT_MEMORY_CREDENTIALS entry {index} token must be a PAT-shaped "
             "ibex_pat_<uuid>_<secret> value"
         )
-    return org_id, agent_id, token
+    return value
 
 
 def _parse_uuid(value: object, index: int, label: str) -> UUID:

@@ -501,32 +501,42 @@ def _validate_auth_service_credentials(settings: Settings) -> None:
     """
     lifecycle = secret_or_none(settings.auth_lifecycle_token)
     issue = secret_or_none(settings.auth_issue_token)
-    credentials = settings.auth_credentials
-    if not credentials:
-        if not lifecycle:
-            raise ValueError(
-                "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled"
-            )
-        if not issue:
-            raise ValueError(
-                "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled"
-            )
+    if not settings.auth_credentials:
+        _require_legacy_auth_credentials(lifecycle, issue)
     elif (lifecycle is None) != (issue is None):
         raise ValueError(
             "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must be set together when either is set"
         )
+    _validate_service_credential_pair(lifecycle, issue)
+
+
+def _require_legacy_auth_credentials(lifecycle: str | None, issue: str | None) -> None:
+    if not lifecycle:
+        raise ValueError(
+            "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled"
+        )
+    if not issue:
+        raise ValueError(
+            "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled"
+        )
+
+
+def _validate_service_credential_pair(lifecycle: str | None, issue: str | None) -> None:
     for label, value in (
         ("IBEX_AUTH_LIFECYCLE_TOKEN", lifecycle),
         ("IBEX_AUTH_ISSUE_TOKEN", issue),
     ):
-        if value is None:
-            continue
-        size = len(value.encode("utf-8"))
-        if size < MIN_SERVICE_CREDENTIAL_BYTES or size > MAX_SERVICE_CREDENTIAL_BYTES:
-            raise ValueError(
-                f"{label} must be {MIN_SERVICE_CREDENTIAL_BYTES}-{MAX_SERVICE_CREDENTIAL_BYTES} bytes"
-            )
+        if value is not None:
+            _validate_service_credential_size(label, value)
     if lifecycle is not None and lifecycle == issue:
         raise ValueError(
             "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must differ; one value cannot hold both authorities"
+        )
+
+
+def _validate_service_credential_size(label: str, value: str) -> None:
+    size = len(value.encode("utf-8"))
+    if size < MIN_SERVICE_CREDENTIAL_BYTES or size > MAX_SERVICE_CREDENTIAL_BYTES:
+        raise ValueError(
+            f"{label} must be {MIN_SERVICE_CREDENTIAL_BYTES}-{MAX_SERVICE_CREDENTIAL_BYTES} bytes"
         )

@@ -13,69 +13,210 @@ import (
 	"github.com/google/uuid"
 )
 
+// credentialUpsert identifies one bootstrap upsert of a per-org,
+// purpose-bound AuthService credential digest.
+type credentialUpsert struct {
+	orgID   string
+	purpose string
+	hash    []byte
+}
+
+type credentialUpsertResult struct {
+	outcome string
+	hasID   bool
+}
+
+func (in credentialUpsert) upsert(
+	f *tenancyFixture, ctx context.Context,
+) (credentialUpsertResult, error) {
+	var result credentialUpsertResult
+	var id sql.NullString
+	err := f.withRole(ctx, role("ibex_bootstrap"), func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx,
+			`SELECT outcome, credential_id::text
+			   FROM ibex_core.bootstrap_upsert_service_credential($1::uuid, $2, $3::bytea)`,
+			in.orgID, in.purpose, in.hash).Scan(&result.outcome, &id); err != nil {
+			return err
+		}
+		result.hasID = id.Valid
+		return nil
+	})
+	return result, err
+}
+
+func credentialOutcomeHasID(outcome string) bool {
+	switch outcome {
+	case "inserted", "unchanged", "rotated":
+		return true
+	default:
+		return false
+	}
+}
+
+// assertUpsertCredential asserts one bootstrap upsert outcome and that an
+// outcome which wrote or found a row returned its credential_id.
+func assertUpsertCredential(
+	f *tenancyFixture,
+	ctx context.Context,
+	in credentialUpsert,
+	wantOutcome string,
+) {
+	f.t.Helper()
+	result, err := in.upsert(f, ctx)
+	if err != nil {
+		f.t.Fatalf("upsert %s/%s: %v", in.purpose, wantOutcome, err)
+	}
+	if result.outcome != wantOutcome {
+		f.t.Fatalf("outcome = %q, want %q", result.outcome, wantOutcome)
+	}
+	if credentialOutcomeHasID(result.outcome) && !result.hasID {
+		f.t.Fatalf("outcome %q returned no credential_id", result.outcome)
+	}
+}
+
+type serviceCredentialLookup struct {
+	orgID, orgStatus, purpose string
+	tokenHash                 []byte
+}
+
+func findServiceCredentialErr(
+	f *tenancyFixture, ctx context.Context, hash []byte,
+) (serviceCredentialLookup, error) {
+	var row serviceCredentialLookup
+	err := f.withRole(ctx, role("ibex_auth"), func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx,
+			`SELECT org_id, org_status, purpose, token_hash
+			   FROM ibex_core.auth_find_service_credential_by_hash($1::bytea)`, hash).
+			Scan(&row.orgID, &row.orgStatus, &row.purpose, &row.tokenHash)
+	})
+	return row, err
+}
+
+func mustFindServiceCredential(
+	f *tenancyFixture, ctx context.Context, hash []byte,
+) serviceCredentialLookup {
+	f.t.Helper()
+	row, err := findServiceCredentialErr(f, ctx, hash)
+	if err != nil {
+		f.t.Fatalf("find service credential: %v", err)
+	}
+	return row
+}
+
+func countServiceCredentialsFor(f *tenancyFixture, ctx context.Context, orgID string) int {
+	f.t.Helper()
+	var count int
+	if err := f.withRole(ctx, role("ibex_service"), func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM ibex_core.service_credentials WHERE org_id = $1::uuid`, orgID).
+			Scan(&count)
+	}); err != nil {
+		f.t.Fatalf("count service credentials: %v", err)
+	}
+	return count
+}
+
+func digestFor(value string) []byte {
+	sum := sha256.Sum256([]byte(value))
+	return sum[:]
+}
+
 // TestServiceCredentialLifecycle proves the per-org, purpose-bound AuthService
-// credential store (000082): insert, idempotent rerun, rotation invalidates the
-// previous digest, duplicate digests across orgs/purposes are refused without
-// naming the other authority, and revoked rows are invisible to the lookup.
+// credential store (000082): insert, idempotent rerun, rotation invalidating
+// the previous digest, and the active row shape seen by the auth lookup.
 func TestServiceCredentialLifecycle(t *testing.T) {
 	f := newTenancyFixture(t)
 	ctx := t.Context()
 	orgID := f.seedEmptyOrg(ctx, "svc-cred-lifecycle")
-	otherOrgID := f.seedEmptyOrg(ctx, "svc-cred-other")
-
 	lifecycleHash := digestFor("lifecycle-credential-0123456789abcdef0123456789")
-	issueHash := digestFor("issue-credential-0123456789abcdef0123456789abcd")
 	rotatedHash := digestFor("rotated-credential-0123456789abcdef0123456789")
+	in := credentialUpsert{orgID: orgID, purpose: "auth_lifecycle", hash: lifecycleHash}
 
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", lifecycleHash, "inserted")
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", lifecycleHash, "unchanged")
+	assertUpsertCredential(f, ctx, in, "inserted")
+	assertUpsertCredential(f, ctx, in, "unchanged")
 
-	row := findServiceCredential(f, ctx, lifecycleHash)
-	if row.orgID != orgID || row.purpose != "auth_lifecycle" || row.orgStatus != "active" {
-		t.Fatalf("lookup row = %+v", row)
-	}
+	row := mustFindServiceCredential(f, ctx, lifecycleHash)
+	assertCredentialRowOrg(t, row, orgID, "auth_lifecycle")
 	if !bytes.Equal(row.tokenHash, lifecycleHash) {
 		t.Fatal("lookup token hash mismatch")
 	}
 
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", rotatedHash, "rotated")
+	in.hash = rotatedHash
+	assertUpsertCredential(f, ctx, in, "rotated")
 	if _, err := findServiceCredentialErr(f, ctx, lifecycleHash); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("previous digest still resolves: %v", err)
 	}
-	row = findServiceCredential(f, ctx, rotatedHash)
-	if row.orgID != orgID || row.purpose != "auth_lifecycle" {
-		t.Fatalf("rotated row = %+v", row)
-	}
+	row = mustFindServiceCredential(f, ctx, rotatedHash)
+	assertCredentialRowOrg(t, row, orgID, "auth_lifecycle")
+}
 
-	// Same digest in another org, and in another purpose of the same org, is
-	// refused with the named outcome and cannot create a second row.
-	assertUpsertCredential(f, ctx, otherOrgID, "auth_lifecycle", rotatedHash, "hash_conflict")
-	assertUpsertCredential(f, ctx, orgID, "auth_issue", rotatedHash, "hash_conflict")
-	if _, err := findServiceCredentialErr(f, ctx, rotatedHash); err != nil {
-		t.Fatalf("hash_conflict changed the original row's resolution: %v", err)
+func assertCredentialRowOrg(
+	t *testing.T, row serviceCredentialLookup, orgID, purpose string,
+) {
+	t.Helper()
+	if row.orgID != orgID {
+		t.Fatalf("lookup org_id = %s, want %s", row.orgID, orgID)
 	}
+	if row.purpose != purpose {
+		t.Fatalf("lookup purpose = %s, want %s", row.purpose, purpose)
+	}
+	if row.orgStatus != "active" {
+		t.Fatalf("lookup org_status = %s, want active", row.orgStatus)
+	}
+}
+
+// TestServiceCredentialDigestConflicts proves one digest cannot be minted for
+// two organizations or two purposes, and a refused write leaves the original
+// row untouched.
+func TestServiceCredentialDigestConflicts(t *testing.T) {
+	f := newTenancyFixture(t)
+	ctx := t.Context()
+	orgID := f.seedEmptyOrg(ctx, "svc-cred-conflict-a")
+	otherOrgID := f.seedEmptyOrg(ctx, "svc-cred-conflict-b")
+	lifecycleHash := digestFor("lifecycle-credential-0123456789abcdef0123456789")
+	issueHash := digestFor("issue-credential-0123456789abcdef0123456789abcd")
+	assertUpsertCredential(f, ctx,
+		credentialUpsert{orgID: orgID, purpose: "auth_lifecycle", hash: lifecycleHash},
+		"inserted")
+
+	assertUpsertCredential(f, ctx,
+		credentialUpsert{orgID: otherOrgID, purpose: "auth_lifecycle", hash: lifecycleHash},
+		"hash_conflict")
+	assertUpsertCredential(f, ctx,
+		credentialUpsert{orgID: orgID, purpose: "auth_issue", hash: lifecycleHash},
+		"hash_conflict")
 	if n := countServiceCredentialsFor(f, ctx, otherOrgID); n != 0 {
 		t.Fatalf("hash_conflict wrote %d rows for the other org", n)
 	}
+	if row := mustFindServiceCredential(f, ctx, lifecycleHash); row.orgID != orgID {
+		t.Fatalf("hash_conflict changed the original row: %+v", row)
+	}
 
-	// A second purpose in the same org is independent and visible by digest.
-	assertUpsertCredential(f, ctx, orgID, "auth_issue", issueHash, "inserted")
-	if row := findServiceCredential(f, ctx, issueHash); row.purpose != "auth_issue" {
+	assertUpsertCredential(f, ctx,
+		credentialUpsert{orgID: orgID, purpose: "auth_issue", hash: issueHash}, "inserted")
+	if row := mustFindServiceCredential(f, ctx, issueHash); row.purpose != "auth_issue" {
 		t.Fatalf("issue row = %+v", row)
 	}
+}
 
-	// Missing org and out-of-range parameters are refused.
-	assertUpsertCredential(f, ctx, uuid.NewString(), "auth_lifecycle", lifecycleHash, "org_missing")
-	if err := upsertServiceCredential(f, ctx, orgID, "other", lifecycleHash); err == nil {
-		t.Fatal("unsupported purpose accepted")
-	} else {
-		f.requireSQLSTATE(err, sqlState{code: "22023"})
-	}
-	if err := upsertServiceCredential(f, ctx, orgID, "auth_lifecycle", []byte("short")); err == nil {
-		t.Fatal("short digest accepted")
-	} else {
-		f.requireSQLSTATE(err, sqlState{code: "22023"})
-	}
+// TestServiceCredentialInputValidation proves a missing organization and
+// out-of-range purpose/digest arguments are refused.
+func TestServiceCredentialInputValidation(t *testing.T) {
+	f := newTenancyFixture(t)
+	ctx := t.Context()
+	orgID := f.seedEmptyOrg(ctx, "svc-cred-validation")
+	hash := digestFor("validation-credential-0123456789abcdef0123456")
+
+	assertUpsertCredential(f, ctx,
+		credentialUpsert{orgID: uuid.NewString(), purpose: "auth_lifecycle", hash: hash},
+		"org_missing")
+
+	_, err := credentialUpsert{orgID: orgID, purpose: "other", hash: hash}.upsert(f, ctx)
+	f.requireSQLSTATE(err, sqlState{code: "22023"})
+	_, err = credentialUpsert{
+		orgID: orgID, purpose: "auth_lifecycle", hash: []byte("short"),
+	}.upsert(f, ctx)
+	f.requireSQLSTATE(err, sqlState{code: "22023"})
 }
 
 func TestServiceCredentialRevocationAndRevival(t *testing.T) {
@@ -85,7 +226,8 @@ func TestServiceCredentialRevocationAndRevival(t *testing.T) {
 	revokedHash := digestFor("revoked-credential-0123456789abcdef0123456789ab")
 	replacementHash := digestFor("replacement-credential-0123456789abcdef0123456")
 
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", revokedHash, "inserted")
+	in := credentialUpsert{orgID: orgID, purpose: "auth_lifecycle", hash: revokedHash}
+	assertUpsertCredential(f, ctx, in, "inserted")
 	if err := f.withRole(ctx, role("ibex_service"), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			UPDATE ibex_core.service_credentials
@@ -98,10 +240,11 @@ func TestServiceCredentialRevocationAndRevival(t *testing.T) {
 	if _, err := findServiceCredentialErr(f, ctx, revokedHash); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("revoked digest still resolves: %v", err)
 	}
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", revokedHash, "revoked_refused")
+	assertUpsertCredential(f, ctx, in, "revoked_refused")
 	// A fresh digest replaces the revoked one and is active again.
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", replacementHash, "rotated")
-	if row := findServiceCredential(f, ctx, replacementHash); row.orgID != orgID {
+	in.hash = replacementHash
+	assertUpsertCredential(f, ctx, in, "rotated")
+	if row := mustFindServiceCredential(f, ctx, replacementHash); row.orgID != orgID {
 		t.Fatalf("replacement row = %+v", row)
 	}
 	if _, err := findServiceCredentialErr(f, ctx, revokedHash); !errors.Is(err, sql.ErrNoRows) {
@@ -109,20 +252,47 @@ func TestServiceCredentialRevocationAndRevival(t *testing.T) {
 	}
 }
 
-func TestServiceCredentialDeletedOrgIsInvisible(t *testing.T) {
-	f := newTenancyFixture(t)
-	ctx := t.Context()
-	orgID := f.seedEmptyOrg(ctx, "svc-cred-deleted")
-	hash := digestFor("deleted-org-credential-0123456789abcdef012345678")
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", hash, "inserted")
-	if _, err := f.db.ExecContext(ctx, `
-		UPDATE ibex_core.organizations SET deleted_at = NOW() WHERE id = $1::uuid`, orgID); err != nil {
-		t.Fatalf("soft delete org: %v", err)
+func TestServiceCredentialInactiveOrgIsInvisible(t *testing.T) {
+	cases := []struct {
+		name       string
+		slug       string
+		credential string
+		updateSQL  string
+		wantUpsert string
+	}{
+		{
+			name:       "deleted org",
+			slug:       "svc-cred-deleted",
+			credential: "deleted-org-credential-0123456789abcdef012345678",
+			updateSQL:  `UPDATE ibex_core.organizations SET deleted_at = NOW() WHERE id = $1::uuid`,
+			wantUpsert: "org_missing",
+		},
+		{
+			name:       "suspended org",
+			slug:       "svc-cred-suspended",
+			credential: "suspended-org-credential-0123456789abcdef0123456",
+			updateSQL:  `UPDATE ibex_core.organizations SET status = 'suspended' WHERE id = $1::uuid`,
+			wantUpsert: "unchanged",
+		},
 	}
-	if _, err := findServiceCredentialErr(f, ctx, hash); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("deleted organization credential resolves: %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTenancyFixture(t)
+			ctx := t.Context()
+			orgID := f.seedEmptyOrg(ctx, tc.slug)
+			in := credentialUpsert{
+				orgID: orgID, purpose: "auth_lifecycle", hash: digestFor(tc.credential),
+			}
+			assertUpsertCredential(f, ctx, in, "inserted")
+			if _, err := f.db.ExecContext(ctx, tc.updateSQL, orgID); err != nil {
+				t.Fatalf("update organization: %v", err)
+			}
+			if _, err := findServiceCredentialErr(f, ctx, in.hash); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("%s credential resolves: %v", tc.name, err)
+			}
+			assertUpsertCredential(f, ctx, in, tc.wantUpsert)
+		})
 	}
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", hash, "org_missing")
 }
 
 func TestServiceCredentialTableHasNoCapabilityLoginGrant(t *testing.T) {
@@ -141,118 +311,19 @@ func TestServiceCredentialTableHasNoCapabilityLoginGrant(t *testing.T) {
 	}
 }
 
-func digestFor(value string) []byte {
-	sum := sha256.Sum256([]byte(value))
-	return sum[:]
-}
-
-func upsertServiceCredential(f *tenancyFixture, ctx context.Context, orgID, purpose string, hash []byte) error {
-	return f.withRole(ctx, role("ibex_bootstrap"), func(tx *sql.Tx) error {
-		var outcome string
-		var id sql.NullString
-		return tx.QueryRowContext(ctx,
-			`SELECT outcome, credential_id::text
-			   FROM ibex_core.bootstrap_upsert_service_credential($1::uuid, $2, $3::bytea)`,
-			orgID, purpose, hash).Scan(&outcome, &id)
-	})
-}
-
-func assertUpsertCredential(
-	f *tenancyFixture, ctx context.Context, orgID, purpose string, hash []byte, wantOutcome string,
-) {
-	f.t.Helper()
-	if err := f.withRole(ctx, role("ibex_bootstrap"), func(tx *sql.Tx) error {
-		var outcome string
-		var id sql.NullString
-		if err := tx.QueryRowContext(ctx,
-			`SELECT outcome, credential_id::text
-			   FROM ibex_core.bootstrap_upsert_service_credential($1::uuid, $2, $3::bytea)`,
-			orgID, purpose, hash).Scan(&outcome, &id); err != nil {
-			return err
-		}
-		if outcome != wantOutcome {
-			f.t.Fatalf("outcome = %q, want %q", outcome, wantOutcome)
-		}
-		if (outcome == "inserted" || outcome == "unchanged" || outcome == "rotated") && !id.Valid {
-			f.t.Fatalf("outcome %q returned no credential_id", outcome)
-		}
-		return nil
-	}); err != nil {
-		f.t.Fatalf("upsert %s/%s: %v", purpose, wantOutcome, err)
-	}
-}
-
-type serviceCredentialLookup struct {
-	orgID, orgStatus, purpose string
-	tokenHash                 []byte
-}
-
-func findServiceCredential(f *tenancyFixture, ctx context.Context, hash []byte) serviceCredentialLookup {
-	f.t.Helper()
-	var row serviceCredentialLookup
-	if err := f.withRole(ctx, role("ibex_auth"), func(tx *sql.Tx) error {
-		return scanServiceCredential(tx.QueryRowContext(ctx,
-			`SELECT org_id, org_status, purpose, token_hash
-			   FROM ibex_core.auth_find_service_credential_by_hash($1::bytea)`, hash),
-			&row)
-	}); err != nil {
-		f.t.Fatalf("find service credential: %v", err)
-	}
-	return row
-}
-
-func findServiceCredentialErr(f *tenancyFixture, ctx context.Context, hash []byte) (serviceCredentialLookup, error) {
-	var row serviceCredentialLookup
-	err := f.withRole(ctx, role("ibex_auth"), func(tx *sql.Tx) error {
-		return scanServiceCredential(tx.QueryRowContext(ctx,
-			`SELECT org_id, org_status, purpose, token_hash
-			   FROM ibex_core.auth_find_service_credential_by_hash($1::bytea)`, hash),
-			&row)
-	})
-	return row, err
-}
-
-func scanServiceCredential(row *sql.Row, out *serviceCredentialLookup) error {
-	return row.Scan(&out.orgID, &out.orgStatus, &out.purpose, &out.tokenHash)
-}
-
-func countServiceCredentialsFor(f *tenancyFixture, ctx context.Context, orgID string) int {
-	f.t.Helper()
-	var count int
-	if err := f.withRole(ctx, role("ibex_service"), func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM ibex_core.service_credentials WHERE org_id = $1::uuid`, orgID).
-			Scan(&count)
-	}); err != nil {
-		f.t.Fatalf("count service credentials: %v", err)
-	}
-	return count
-}
-
-func TestServiceCredentialSuspendedOrgIsInvisible(t *testing.T) {
-	f := newTenancyFixture(t)
-	ctx := t.Context()
-	orgID := f.seedEmptyOrg(ctx, "svc-cred-suspended")
-	hash := digestFor("suspended-org-credential-0123456789abcdef0123456")
-	assertUpsertCredential(f, ctx, orgID, "auth_lifecycle", hash, "inserted")
-	if _, err := f.db.ExecContext(ctx, `
-		UPDATE ibex_core.organizations SET status = 'suspended' WHERE id = $1::uuid`, orgID); err != nil {
-		t.Fatalf("suspend org: %v", err)
-	}
-	if _, err := findServiceCredentialErr(f, ctx, hash); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("suspended organization credential resolves: %v", err)
-	}
-}
-
 func TestServiceCredentialPurgeDeletesOnlyScopedOrg(t *testing.T) {
 	f := newTenancyFixture(t)
 	ctx := t.Context()
 	orgA := f.seedEmptyOrg(ctx, "svc-cred-purge-a")
 	orgB := f.seedEmptyOrg(ctx, "svc-cred-purge-b")
-	hashA := digestFor("purge-a-credential-0123456789abcdef0123456789")
-	hashB := digestFor("purge-b-credential-0123456789abcdef0123456789")
-	assertUpsertCredential(f, ctx, orgA, "auth_lifecycle", hashA, "inserted")
-	assertUpsertCredential(f, ctx, orgB, "auth_lifecycle", hashB, "inserted")
+	assertUpsertCredential(f, ctx, credentialUpsert{
+		orgID: orgA, purpose: "auth_lifecycle",
+		hash: digestFor("purge-a-credential-0123456789abcdef0123456789"),
+	}, "inserted")
+	assertUpsertCredential(f, ctx, credentialUpsert{
+		orgID: orgB, purpose: "auth_lifecycle",
+		hash: digestFor("purge-b-credential-0123456789abcdef0123456789"),
+	}, "inserted")
 	var deleted int64
 	if err := f.withRole(ctx, role("ibex_purge").withGUC(orgA), func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,

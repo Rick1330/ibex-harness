@@ -402,16 +402,23 @@ func validateBootstrapAuthTokens(c bootstrapConfig) error {
 	if lifecycle == issue {
 		return errors.New("IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must differ; one value cannot hold both authorities")
 	}
-	for label, value := range map[string]string{
-		"IBEX_AUTH_LIFECYCLE_TOKEN": lifecycle,
-		"IBEX_AUTH_ISSUE_TOKEN":     issue,
+	for _, credential := range []struct{ label, value string }{
+		{"IBEX_AUTH_LIFECYCLE_TOKEN", lifecycle},
+		{"IBEX_AUTH_ISSUE_TOKEN", issue},
 	} {
-		if len(value) < token.MinServiceCredentialBytes {
-			return fmt.Errorf("%s must be at least %d bytes", label, token.MinServiceCredentialBytes)
+		if err := checkBootstrapAuthCredentialSize(credential.label, credential.value); err != nil {
+			return err
 		}
-		if len(value) > token.MaxServiceCredentialBytes {
-			return fmt.Errorf("%s must be at most %d bytes", label, token.MaxServiceCredentialBytes)
-		}
+	}
+	return nil
+}
+
+func checkBootstrapAuthCredentialSize(label, value string) error {
+	if len(value) < token.MinServiceCredentialBytes {
+		return fmt.Errorf("%s must be at least %d bytes", label, token.MinServiceCredentialBytes)
+	}
+	if len(value) > token.MaxServiceCredentialBytes {
+		return fmt.Errorf("%s must be at most %d bytes", label, token.MaxServiceCredentialBytes)
 	}
 	return nil
 }
@@ -491,19 +498,51 @@ func reconcileExisting(
 	cfg bootstrapConfig,
 	result bootstrapResult,
 ) (bootstrapResult, error) {
-	if cfg.MemoryToken != "" {
-		if err := reconcileServiceToken(ctx, tx, result.OrgID, cfg.MemoryToken); err != nil {
-			return bootstrapResult{}, err
-		}
-		result.MemoryTokenManaged = true
+	memoryManaged, err := reconcileOptionalMemoryToken(ctx, tx, cfg, result.OrgID)
+	if err != nil {
+		return bootstrapResult{}, err
 	}
-	if cfg.AuthLifecycleToken != "" {
-		if err := reconcileAuthCredentials(ctx, tx, result.OrgID, cfg); err != nil {
-			return bootstrapResult{}, err
-		}
-		result.AuthCredsManaged = true
+	authManaged, err := reconcileOptionalAuthCredentials(ctx, tx, cfg, result.OrgID)
+	if err != nil {
+		return bootstrapResult{}, err
 	}
+	result.MemoryTokenManaged = memoryManaged
+	result.AuthCredsManaged = authManaged
 	return result, nil
+}
+
+// reconcileOptionalMemoryToken reconciles the memory token only when the
+// operator supplied one.
+func reconcileOptionalMemoryToken(
+	ctx context.Context,
+	tx *sql.Tx,
+	cfg bootstrapConfig,
+	orgID uuid.UUID,
+) (bool, error) {
+	if cfg.MemoryToken == "" {
+		return false, nil
+	}
+	if err := reconcileServiceToken(ctx, tx, orgID, cfg.MemoryToken); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reconcileOptionalAuthCredentials writes the per-org auth credential digests
+// only when the operator supplied them.
+func reconcileOptionalAuthCredentials(
+	ctx context.Context,
+	tx *sql.Tx,
+	cfg bootstrapConfig,
+	orgID uuid.UUID,
+) (bool, error) {
+	if cfg.AuthLifecycleToken == "" {
+		return false, nil
+	}
+	if err := reconcileAuthCredentials(ctx, tx, orgID, cfg); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // guardSecondOrganization refuses to mint an owner credential for a slug the
@@ -627,25 +666,36 @@ func createIdentity(
 	if err != nil {
 		return bootstrapResult{}, err
 	}
-	memoryManaged := false
-	if cfg.MemoryToken != "" {
-		in := serviceTokenInput{orgID: orgID, bearer: cfg.MemoryToken}
-		if err := writeServiceToken(ctx, tx, in); err != nil {
-			return bootstrapResult{}, err
-		}
-		memoryManaged = true
+	memoryManaged, err := writeOptionalMemoryToken(ctx, tx, cfg, orgID)
+	if err != nil {
+		return bootstrapResult{}, err
 	}
-	authManaged := false
-	if cfg.AuthLifecycleToken != "" {
-		if err := reconcileAuthCredentials(ctx, tx, orgID, cfg); err != nil {
-			return bootstrapResult{}, err
-		}
-		authManaged = true
+	authManaged, err := reconcileOptionalAuthCredentials(ctx, tx, cfg, orgID)
+	if err != nil {
+		return bootstrapResult{}, err
 	}
 	return bootstrapResult{
 		OrgID: orgID, UserID: userID, AgentID: agentID,
 		PAT: plaintext, MemoryTokenManaged: memoryManaged, AuthCredsManaged: authManaged,
 	}, nil
+}
+
+// writeOptionalMemoryToken writes the scoped memory token only when the
+// operator supplied one.
+func writeOptionalMemoryToken(
+	ctx context.Context,
+	tx *sql.Tx,
+	cfg bootstrapConfig,
+	orgID uuid.UUID,
+) (bool, error) {
+	if cfg.MemoryToken == "" {
+		return false, nil
+	}
+	in := serviceTokenInput{orgID: orgID, bearer: cfg.MemoryToken}
+	if err := writeServiceToken(ctx, tx, in); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // reconcileServiceToken resolves the existing owner and agent and writes the
@@ -760,33 +810,35 @@ func serviceTokenOutcome(outcome string, orgID uuid.UUID) error {
 // values are never logged or printed. A rotation replaces the stored digest,
 // so the previous value stops validating immediately.
 func reconcileAuthCredentials(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, cfg bootstrapConfig) error {
-	credentials := []struct {
-		purpose string
-		value   string
-		label   string
-	}{
-		{"auth_lifecycle", cfg.AuthLifecycleToken, "lifecycle"},
-		{"auth_issue", cfg.AuthIssueToken, "issue"},
+	credentials := []serviceCredentialSpec{
+		{purpose: token.ServiceCredentialPurposeLifecycle, value: cfg.AuthLifecycleToken, label: "lifecycle"},
+		{purpose: token.ServiceCredentialPurposeIssue, value: cfg.AuthIssueToken, label: "issue"},
 	}
 	for _, credential := range credentials {
-		if err := writeServiceCredential(ctx, tx, orgID, credential.purpose, credential.value, credential.label); err != nil {
+		if err := writeServiceCredential(ctx, tx, orgID, credential); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+type serviceCredentialSpec struct {
+	purpose string
+	value   string
+	label   string
+}
+
 // writeServiceCredential upserts one per-org AuthService credential digest and
 // maps the definer outcome to an operator-facing error without echoing the
 // value.
-func writeServiceCredential(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, purpose, value, label string) error {
-	digest := stdcrypto.Sum256([]byte(value))
+func writeServiceCredential(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, spec serviceCredentialSpec) error {
+	digest := stdcrypto.Sum256([]byte(spec.value))
 	var outcome string
 	var credentialID sql.NullString
 	if err := tx.QueryRowContext(ctx, upsertServiceCredentialSQL,
-		orgID.String(), purpose, digest[:],
+		orgID.String(), spec.purpose, digest[:],
 	).Scan(&outcome, &credentialID); err != nil {
-		return fmt.Errorf("write %s service credential: %w", label, err)
+		return fmt.Errorf("write %s service credential: %w", spec.label, err)
 	}
 	switch outcome {
 	case credentialOutcomeInserted, credentialOutcomeUnchanged, credentialOutcomeRotated:
@@ -795,20 +847,20 @@ func writeServiceCredential(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, pu
 		return fmt.Errorf(
 			"%s auth service credential is already bound to another organization or purpose; "+
 				"use a distinct value",
-			label,
+			spec.label,
 		)
 	case credentialOutcomeRevokedRefused:
 		return fmt.Errorf(
 			"%s auth service credential for org %s is revoked; issue a new value to rotate it",
-			label, orgID,
+			spec.label, orgID,
 		)
 	case credentialOutcomeOrgMissing:
 		return fmt.Errorf(
 			"%s auth service credential: organization %s is missing or soft-deleted",
-			label, orgID,
+			spec.label, orgID,
 		)
 	default:
-		return fmt.Errorf("write %s service credential: unrecognised outcome %q", label, outcome)
+		return fmt.Errorf("write %s service credential: unrecognised outcome %q", spec.label, outcome)
 	}
 }
 

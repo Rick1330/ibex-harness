@@ -70,18 +70,29 @@ func (v *ServiceCredentialValidator) Validate(ctx context.Context, raw string) (
 	digest := sha256.Sum256([]byte(raw))
 	row, err := v.lookup.FindServiceCredentialByHash(ctx, digest[:])
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ServiceCredential{}, ErrInvalidServiceCredential
-		}
-		return ServiceCredential{}, fmt.Errorf("service credential lookup: %w", err)
+		return ServiceCredential{}, classifyServiceCredentialLookupError(err)
 	}
-	if len(row.TokenHash) != serviceCredentialDigestBytes ||
-		subtle.ConstantTimeCompare(row.TokenHash, digest[:]) != 1 {
+	if !serviceCredentialRowMatches(row, digest[:]) {
 		return ServiceCredential{}, ErrInvalidServiceCredential
 	}
-	if row.OrgStatus != "active" || row.OrgID == "" {
-		return ServiceCredential{}, ErrInvalidServiceCredential
+	return serviceCredentialFromRow(row)
+}
+
+func classifyServiceCredentialLookupError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidServiceCredential
 	}
+	return fmt.Errorf("service credential lookup: %w", err)
+}
+
+func serviceCredentialRowMatches(row repository.ServiceCredentialRow, digest []byte) bool {
+	return len(row.TokenHash) == serviceCredentialDigestBytes &&
+		subtle.ConstantTimeCompare(row.TokenHash, digest) == 1 &&
+		row.OrgStatus == "active" &&
+		row.OrgID != ""
+}
+
+func serviceCredentialFromRow(row repository.ServiceCredentialRow) (ServiceCredential, error) {
 	switch row.Purpose {
 	case ServiceCredentialPurposeLifecycle, ServiceCredentialPurposeIssue:
 		return ServiceCredential{OrgID: row.OrgID, Purpose: row.Purpose}, nil

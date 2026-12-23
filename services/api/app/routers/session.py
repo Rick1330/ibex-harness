@@ -149,10 +149,8 @@ def require_session_me(request: Request) -> SessionMeGate:
     settings = _settings(request)
     _require_operator_enabled(settings)
     _require_me_verify_material(settings)
-    return SessionMeGate(
-        settings=settings,
-        access_cookie=request.cookies.get(settings.dashboard_session_cookie_name),
-    )
+    access_cookie = request.cookies.get(settings.dashboard_session_cookie_name)
+    return SessionMeGate(settings=settings, access_cookie=access_cookie)
 
 
 def require_session_refresh(request: Request) -> SessionRefreshGate:

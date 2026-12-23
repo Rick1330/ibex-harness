@@ -40,46 +40,76 @@ def parse_auth_credentials(raw: str) -> dict[str, OrgAuthCredentials]:
     Raises ``ValueError`` with a message that names only the field or entry
     index, never a secret value or a fragment of the raw input.
     """
+    credentials: dict[str, OrgAuthCredentials] = {}
+    seen_tokens: set[str] = set()
+    for index, item in enumerate(_decode_credential_list(raw)):
+        entry = _parse_credential_entry(item, index)
+        _record_credential(credentials, seen_tokens, index, entry)
+    return credentials
+
+
+def _decode_credential_list(raw: str) -> list[object]:
     text = raw.strip()
     if not text:
-        return {}
+        return []
+    _require_raw_size(text)
+    payload = _decode_json_list(text)
+    _require_entry_count(payload)
+    return payload
+
+
+def _require_raw_size(text: str) -> None:
     if len(text.encode("utf-8", errors="replace")) > _MAX_RAW_BYTES:
         raise ValueError("IBEX_API_AUTH_CREDENTIALS exceeds the maximum size")
+
+
+def _decode_json_list(text: str) -> list[object]:
     try:
         payload = json.loads(text)
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise ValueError("IBEX_API_AUTH_CREDENTIALS must be valid JSON") from None
     if not isinstance(payload, list):
         raise ValueError("IBEX_API_AUTH_CREDENTIALS must be a JSON list")  # noqa: TRY004 - Settings wraps it in ValidationError
+    return payload
+
+
+def _require_entry_count(payload: list[object]) -> None:
     if len(payload) > MAX_CREDENTIAL_ORGS:
         raise ValueError(
             f"IBEX_API_AUTH_CREDENTIALS must contain at most {MAX_CREDENTIAL_ORGS} organizations"
         )
 
-    credentials: dict[str, OrgAuthCredentials] = {}
-    seen_tokens: set[str] = set()
-    for index, item in enumerate(payload):
-        org_id, lifecycle_token, issue_token = _parse_credential_entry(item, index)
-        if org_id in credentials:
-            raise ValueError(
-                f"IBEX_API_AUTH_CREDENTIALS entry {index} repeats an organization"
-            )
-        if lifecycle_token == issue_token:
-            raise ValueError(
-                f"IBEX_API_AUTH_CREDENTIALS entry {index} must use distinct "
-                "lifecycle and issue credentials"
-            )
-        for token in (lifecycle_token, issue_token):
-            if token in seen_tokens:
-                raise ValueError(
-                    f"IBEX_API_AUTH_CREDENTIALS entry {index} repeats a credential value"
-                )
-            seen_tokens.add(token)
-        credentials[org_id] = OrgAuthCredentials(
-            lifecycle_token=lifecycle_token,
-            issue_token=issue_token,
+
+def _record_credential(
+    credentials: dict[str, OrgAuthCredentials],
+    seen_tokens: set[str],
+    index: int,
+    entry: tuple[str, str, str],
+) -> None:
+    org_id, lifecycle_token, issue_token = entry
+    if org_id in credentials:
+        raise ValueError(
+            f"IBEX_API_AUTH_CREDENTIALS entry {index} repeats an organization"
         )
-    return credentials
+    if lifecycle_token == issue_token:
+        raise ValueError(
+            f"IBEX_API_AUTH_CREDENTIALS entry {index} must use distinct "
+            "lifecycle and issue credentials"
+        )
+    _claim_tokens(seen_tokens, index, (lifecycle_token, issue_token))
+    credentials[org_id] = OrgAuthCredentials(
+        lifecycle_token=lifecycle_token,
+        issue_token=issue_token,
+    )
+
+
+def _claim_tokens(seen_tokens: set[str], index: int, tokens: tuple[str, str]) -> None:
+    for token in tokens:
+        if token in seen_tokens:
+            raise ValueError(
+                f"IBEX_API_AUTH_CREDENTIALS entry {index} repeats a credential value"
+            )
+        seen_tokens.add(token)
 
 
 def _parse_credential_entry(item: object, index: int) -> tuple[str, str, str]:

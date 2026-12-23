@@ -327,13 +327,9 @@ func initAuthTokenCore(
 	if err != nil {
 		return authTokenCore{}, fmt.Errorf("token validator: %w", err)
 	}
-	credRepo, err := repository.NewServiceCredentialsRepository(db, reg)
+	serviceCredValidator, err := newServiceCredentialValidator(db, reg)
 	if err != nil {
-		return authTokenCore{}, fmt.Errorf("service credentials repository: %w", err)
-	}
-	serviceCredValidator, err := token.NewServiceCredentialValidator(credRepo)
-	if err != nil {
-		return authTokenCore{}, fmt.Errorf("service credential validator: %w", err)
+		return authTokenCore{}, err
 	}
 	redisClient, publisher, err := setupRevocationPublisher(cfg, log, reg)
 	if err != nil {
@@ -352,6 +348,23 @@ func initAuthTokenCore(
 		validator: validator, serviceCredValidator: serviceCredValidator, tokenSvc: tokenSvc, agentsRepo: agentsRepo,
 		redisClient: redisClient, validateLimiter: validateLimiter,
 	}, nil
+}
+
+// newServiceCredentialValidator wires the per-org, purpose-bound service
+// credential lookup (ADR-0103).
+func newServiceCredentialValidator(
+	db *sql.DB,
+	reg *ibexmetrics.AuthRegistry,
+) (*token.ServiceCredentialValidator, error) {
+	credRepo, err := repository.NewServiceCredentialsRepository(db, reg)
+	if err != nil {
+		return nil, fmt.Errorf("service credentials repository: %w", err)
+	}
+	validator, err := token.NewServiceCredentialValidator(credRepo)
+	if err != nil {
+		return nil, fmt.Errorf("service credential validator: %w", err)
+	}
+	return validator, nil
 }
 
 func newProviderCredentialService(

@@ -195,14 +195,8 @@ func TestServiceTokenSplit_CrossOrgCredentialIsRefused(t *testing.T) {
 	}
 }
 
-func TestServiceTokenSplit_InvalidOrUnavailableCredential(t *testing.T) {
+func TestServiceTokenSplit_InvalidCredential(t *testing.T) {
 	t.Parallel()
-
-	makeCreds := func(err error) *stubServiceCredentialValidator {
-		return &stubServiceCredentialValidator{fn: func(context.Context, string) (token.ServiceCredential, error) {
-			return token.ServiceCredential{}, err
-		}}
-	}
 	t.Run("unknown credential is unauthenticated", func(t *testing.T) {
 		t.Parallel()
 		ic := AuthzUnaryInterceptorWithServiceCredentials(noPATValidator(t), splitServiceTokens())
@@ -232,37 +226,41 @@ func TestServiceTokenSplit_InvalidOrUnavailableCredential(t *testing.T) {
 			t.Fatalf("code=%v called=%v", status.Code(err), called)
 		}
 	})
-	t.Run("lookup failure is unavailable", func(t *testing.T) {
-		t.Parallel()
-		ic := AuthzUnaryInterceptorWithServiceCredentials(
-			noPATValidator(t),
-			makeCreds(errors.New("database down")),
-		)
-		called, err := runInterceptor(ic,
-			metadataContext(
-				serviceTokenMetadataKey, testLifecycleToken,
-				expectedOrgMetadataKey, testOrgID,
-			),
-			orgScopedMethods[0],
-		)
-		if status.Code(err) != codes.Unavailable || called {
-			t.Fatalf("code=%v called=%v", status.Code(err), called)
-		}
-	})
-	t.Run("no service validator refuses a service header", func(t *testing.T) {
-		t.Parallel()
-		ic := AuthzUnaryInterceptor(noPATValidator(t))
-		called, err := runInterceptor(ic,
-			metadataContext(
-				serviceTokenMetadataKey, testLifecycleToken,
-				expectedOrgMetadataKey, testOrgID,
-			),
-			orgScopedMethods[0],
-		)
-		if status.Code(err) != codes.Unauthenticated || called {
-			t.Fatalf("code=%v called=%v", status.Code(err), called)
-		}
-	})
+}
+
+func TestServiceTokenSplit_UnavailableCredential(t *testing.T) {
+	t.Parallel()
+	ic := AuthzUnaryInterceptorWithServiceCredentials(
+		noPATValidator(t),
+		&stubServiceCredentialValidator{fn: func(context.Context, string) (token.ServiceCredential, error) {
+			return token.ServiceCredential{}, errors.New("database down")
+		}},
+	)
+	called, err := runInterceptor(ic,
+		metadataContext(
+			serviceTokenMetadataKey, testLifecycleToken,
+			expectedOrgMetadataKey, testOrgID,
+		),
+		orgScopedMethods[0],
+	)
+	if status.Code(err) != codes.Unavailable || called {
+		t.Fatalf("code=%v called=%v", status.Code(err), called)
+	}
+}
+
+func TestServiceTokenSplit_NoServiceValidatorRefusesHeader(t *testing.T) {
+	t.Parallel()
+	ic := AuthzUnaryInterceptor(noPATValidator(t))
+	called, err := runInterceptor(ic,
+		metadataContext(
+			serviceTokenMetadataKey, testLifecycleToken,
+			expectedOrgMetadataKey, testOrgID,
+		),
+		orgScopedMethods[0],
+	)
+	if status.Code(err) != codes.Unauthenticated || called {
+		t.Fatalf("code=%v called=%v", status.Code(err), called)
+	}
 }
 
 func TestServiceTokenSplit_OrgScopedCallRequiresOrgAssertion(t *testing.T) {

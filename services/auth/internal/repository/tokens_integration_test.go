@@ -98,12 +98,18 @@ func TestTokensRepository_CreateTokenRejectsInactiveAgent(t *testing.T) {
 	}
 }
 
-func TestTokensRepository_CreateTokenWaitsForAgentArchiveAndRejects(t *testing.T) {
-	repo, db := setupTokensRepo(t)
-	orgID := testutil.SeedOrganization(t, db, "Race Agent Org", "race-"+uuid.NewString()[:8])
-	userID := testutil.SeedUser(t, db, orgID, "race@example.com", "Race")
-	agentID := testutil.SeedAgent(t, db, orgID, userID, "Race", "race-"+uuid.NewString()[:8])
+type agentTokenTarget struct {
+	orgID   string
+	agentID string
+}
 
+func beginAgentArchiveWithConcurrentToken(
+	t *testing.T,
+	repo *repository.TokensRepository,
+	db *sql.DB,
+	target agentTokenTarget,
+) (*sql.Tx, <-chan error) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -111,19 +117,50 @@ func TestTokensRepository_CreateTokenWaitsForAgentArchiveAndRejects(t *testing.T
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE ibex_core.agents SET status = 'archived'
-		WHERE id = $1::uuid AND org_id = $2::uuid`, agentID, orgID); err != nil {
+		WHERE id = $1::uuid AND org_id = $2::uuid`, target.agentID, target.orgID); err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("archive update: %v", err)
 	}
 	done := make(chan error, 1)
-	go func() {
-		rowID := uuid.New()
-		_, err := repo.CreateToken(ctx, repository.CreateTokenParams{
-			ID: rowID.String(), OrgID: orgID, Name: "race-agent-bound", AgentID: &agentID,
-			Hash: "hash-" + rowID.String(), Prefix: "ibex_pat_" + rowID.String(), Permissions: 1,
-		})
-		done <- err
-	}()
+	go createAgentTokenConcurrently(ctx, repo, target, done)
+	return tx, done
+}
+
+func createAgentTokenConcurrently(
+	ctx context.Context,
+	repo *repository.TokensRepository,
+	target agentTokenTarget,
+	done chan<- error,
+) {
+	rowID := uuid.New()
+	_, err := repo.CreateToken(ctx, repository.CreateTokenParams{
+		ID: rowID.String(), OrgID: target.orgID, Name: "race-agent-bound", AgentID: &target.agentID,
+		Hash: "hash-" + rowID.String(), Prefix: "ibex_pat_" + rowID.String(), Permissions: 1,
+	})
+	done <- err
+}
+
+func assertTokenCreateRejectedAfterArchive(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if !errors.Is(err, repository.ErrTokenAgentInactive) {
+			t.Fatalf("race token err = %v, want ErrTokenAgentInactive", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("token create did not finish after archive commit")
+	}
+}
+
+func TestTokensRepository_CreateTokenWaitsForAgentArchiveAndRejects(t *testing.T) {
+	repo, db := setupTokensRepo(t)
+	orgID := testutil.SeedOrganization(t, db, "Race Agent Org", "race-"+uuid.NewString()[:8])
+	userID := testutil.SeedUser(t, db, orgID, "race@example.com", "Race")
+	target := agentTokenTarget{
+		orgID:   orgID,
+		agentID: testutil.SeedAgent(t, db, orgID, userID, "Race", "race-"+uuid.NewString()[:8]),
+	}
+	tx, done := beginAgentArchiveWithConcurrentToken(t, repo, db, target)
 	select {
 	case err := <-done:
 		_ = tx.Rollback()
@@ -133,12 +170,5 @@ func TestTokensRepository_CreateTokenWaitsForAgentArchiveAndRejects(t *testing.T
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit archive: %v", err)
 	}
-	select {
-	case err := <-done:
-		if !errors.Is(err, repository.ErrTokenAgentInactive) {
-			t.Fatalf("race token err = %v, want ErrTokenAgentInactive", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("token create did not finish after archive commit")
-	}
+	assertTokenCreateRejectedAfterArchive(t, done)
 }

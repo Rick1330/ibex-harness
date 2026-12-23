@@ -16,20 +16,20 @@ const (
 	testAuthIssueToken     = "auth-issue-0123456789abcdef0123456789abcdefabcd"
 )
 
-func TestLoadBootstrapConfigAuthCredentials(t *testing.T) {
-	t.Run("accepts a valid pair", func(t *testing.T) {
-		cfg, err := loadBootstrapConfig(mapGetenv(patFileEnv(t, map[string]string{
-			"IBEX_AUTH_LIFECYCLE_TOKEN": testAuthLifecycleToken,
-			"IBEX_AUTH_ISSUE_TOKEN":     testAuthIssueToken,
-		})))
-		if err != nil {
-			t.Fatalf("loadBootstrapConfig: %v", err)
-		}
-		if cfg.AuthLifecycleToken != testAuthLifecycleToken || cfg.AuthIssueToken != testAuthIssueToken {
-			t.Fatal("auth service credentials were not loaded")
-		}
-	})
+func TestLoadBootstrapConfigAuthCredentials_validPair(t *testing.T) {
+	cfg, err := loadBootstrapConfig(mapGetenv(patFileEnv(t, map[string]string{
+		"IBEX_AUTH_LIFECYCLE_TOKEN": testAuthLifecycleToken,
+		"IBEX_AUTH_ISSUE_TOKEN":     testAuthIssueToken,
+	})))
+	if err != nil {
+		t.Fatalf("loadBootstrapConfig: %v", err)
+	}
+	if cfg.AuthLifecycleToken != testAuthLifecycleToken || cfg.AuthIssueToken != testAuthIssueToken {
+		t.Fatal("auth service credentials were not loaded")
+	}
+}
 
+func TestLoadBootstrapConfigAuthCredentials_invalidPairs(t *testing.T) {
 	cases := []struct {
 		name    string
 		extra   map[string]string
@@ -73,29 +73,36 @@ func TestLoadBootstrapConfigAuthCredentials(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := loadBootstrapConfig(mapGetenv(patFileEnv(t, tc.extra)))
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("error = %v, want %q", err, tc.wantErr)
-			}
-			for _, secret := range []string{testAuthLifecycleToken, testAuthIssueToken} {
-				if err != nil && strings.Contains(err.Error(), secret) {
-					t.Fatal("validation error echoed a credential value")
-				}
-			}
+			requireBootstrapAuthCredentialError(t, err, tc.wantErr)
 		})
 	}
 }
 
+func requireBootstrapAuthCredentialError(t *testing.T, err error, wantErr string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("error = %v, want %q", err, wantErr)
+	}
+	for _, secret := range []string{testAuthLifecycleToken, testAuthIssueToken} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatal("validation error echoed a credential value")
+		}
+	}
+}
+
+type writeCredentialCase struct {
+	name    string
+	f       faultConfig
+	wantErr string
+}
+
 func TestWriteServiceCredentialOutcomes(t *testing.T) {
 	orgID := uuid.New()
-	tests := []struct {
-		name    string
-		f       faultConfig
-		wantErr string
-	}{
+	tests := []writeCredentialCase{
 		{
-			name: "query fails",
-			f:    faultConfig{query: errInjected},
-			// write error text is verified separately below
+			name:    "query fails",
+			f:       faultConfig{query: errInjected},
+			wantErr: "write lifecycle service credential",
 		},
 		{
 			name:    "scan fails",
@@ -140,22 +147,25 @@ func TestWriteServiceCredentialOutcomes(t *testing.T) {
 			db := openFaultDB(t, tc.f)
 			tx := beginFaultTx(t, db)
 			err := writeServiceCredential(context.Background(), tx, orgID,
-				"auth_lifecycle", testAuthLifecycleToken, "lifecycle")
-			if tc.name == "query fails" {
-				if err == nil || !strings.Contains(err.Error(), "write lifecycle service credential") {
-					t.Fatalf("error = %v, want write failure", err)
-				}
-			} else if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("error = %v, want %q", err, tc.wantErr)
-			}
-			if err != nil && strings.Contains(err.Error(), testAuthLifecycleToken) {
-				t.Fatal("write error echoed the credential value")
-			}
+				serviceCredentialSpec{purpose: "auth_lifecycle", value: testAuthLifecycleToken, label: "lifecycle"})
+			assertWriteServiceCredentialOutcome(t, err, tc)
 		})
+	}
+}
+
+func assertWriteServiceCredentialOutcome(t *testing.T, err error, tc writeCredentialCase) {
+	t.Helper()
+	if tc.wantErr == "" {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+		t.Fatalf("error = %v, want %q", err, tc.wantErr)
+	}
+	if strings.Contains(err.Error(), testAuthLifecycleToken) {
+		t.Fatal("write error echoed the credential value")
 	}
 }
 
@@ -173,7 +183,7 @@ func TestWriteServiceCredentialBindsPurposeAndExpectedDigest(t *testing.T) {
 			}})
 			tx := beginFaultTx(t, db)
 			if err := writeServiceCredential(context.Background(), tx, orgID,
-				tc.purpose, tc.value, "label"); err != nil {
+				serviceCredentialSpec{purpose: tc.purpose, value: tc.value, label: "label"}); err != nil {
 				t.Fatalf("writeServiceCredential: %v", err)
 			}
 			if len(lastQueryValues) != 3 {
