@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from tenant_pin_lexer import _blank
 from tenant_pin_literals import _string_literal_value
 from tenant_pin_consts import _local_binding, _resolved_consts
-from tenant_pin_sql import _tenant_table_refs
+from tenant_pin_sql import _block_comment_end, _tenant_table_refs
 from tenant_pin_prefix import _guc_call_has_sql_prefix  # noqa: E402
 from tenant_pin_tail import _open_case_depth, _tail_fragment_status  # noqa: E402
 
@@ -53,12 +53,13 @@ def _comment_end(text: str, index: int) -> int:
     """Offset just past the SQL comment at ``index``; ``index`` when none.
 
     Both comment forms are recognised: a block comment (``/* ... */``) and a
-    line comment (``-- ...``) that runs to the newline. An unterminated comment
-    runs to the end of the text, which is how SQL's lexer treats it.
+    line comment (``-- ...``) that runs to the newline. PostgreSQL block
+    comments nest, so the body is scanned with a depth count (the same scanner
+    the table-reference tokenizer uses). An unterminated comment runs to the
+    end of the text, which is how SQL's lexer treats it.
     """
     if text.startswith("/*", index):
-        close = text.find("*/", index + 2)
-        return len(text) if close == -1 else close + 2
+        return _block_comment_end(text, index)
     if text.startswith("--", index):
         newline = text.find("\n", index + 2)
         return len(text) if newline == -1 else newline + 1
@@ -141,8 +142,9 @@ def _strip_comments(text: str) -> str:
     a commented-out ``pgtenant.PinOrg`` or ``SET LOCAL ROLE ibex_app`` must not
     satisfy the pin. One space, not an empty string, keeps tokens a comment
     separated from fusing into a token SQL would not have (``SE/*x*/T`` is not
-    ``SET``). Quoted strings and identifiers are copied verbatim so a ``/*`` or
-    ``--`` inside a SQL string value is not treated as a comment. Linear: each
+    ``SET``). Quoted strings and identifiers -- including ``$tag$`` dollar-quoted
+    bodies -- are copied verbatim so a ``/*`` or ``--`` inside a SQL string value
+    is not treated as a comment, and block comments nest. Linear: each
     character is copied once and each comment span is found once.
     """
     parts: list[str] = []
@@ -150,12 +152,9 @@ def _strip_comments(text: str) -> str:
     last = 0
     length = len(text)
     while index < length:
-        if _is_sql_estring_start(text, index):
-            index = _skip_sql_estring(text, index)
-            continue
-        char = text[index]
-        if char in ("'", '"'):
-            index = _skip_sql_quoted(text, index, char)
+        opaque_end = _opaque_sql_end(text, index)
+        if opaque_end != index:
+            index = opaque_end
             continue
         end = _comment_end(text, index)
         if end == index:
