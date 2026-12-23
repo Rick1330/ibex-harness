@@ -103,6 +103,8 @@ def test_parse_dlq_depth(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _parse_dlq_depth() is None
     monkeypatch.setenv("IBEX_DLQ_DEPTH", "7")
     assert _parse_dlq_depth() == 7
+    monkeypatch.setenv("IBEX_DLQ_DEPTH", "-3")
+    assert _parse_dlq_depth() is None
     monkeypatch.setenv("IBEX_DLQ_DEPTH", "nope")
     assert _parse_dlq_depth() is None
 
@@ -142,6 +144,20 @@ async def test_platform_health_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     # No session factory: the outbox probe cannot run, so it is not "ok".
     assert out.dependency_health["outbox"] == "unavailable"
     assert out.degraded_mode is True
+
+
+@pytest.mark.asyncio
+async def test_platform_health_ignores_negative_dlq_depth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IBEX_DLQ_DEPTH", "-3")
+    req = _authed_request()
+    with (
+        patch.object(platform_mod, "_require_operator_session", return_value=_claims()),
+        patch.object(platform_mod, "_redis_status", AsyncMock(return_value="ok")),
+    ):
+        out = await platform_health(req, _claims())
+    assert out.dlq_depth is None
 
 
 @pytest.mark.asyncio
@@ -555,7 +571,9 @@ async def test_ingestion_lag_query_carries_the_org_filter(
     sql = str(calls[0]["content"])
     assert "org_id = toUUID(" in sql, "the lag query must filter on org_id"
     assert f"toUUID('{org_id}')" in sql, "the caller's org must be the bound tenant"
-    assert "ibex.usage_facts" in sql
+    assert "ibex.usage_facts_effective" in sql
+    legacy_sql = sql.replace("ibex.usage_facts_effective", "")
+    assert "ibex.usage_facts" not in legacy_sql, "legacy usage_facts bypasses exact dedupe"
     assert "FORMAT JSONEachRow" in sql
 
 

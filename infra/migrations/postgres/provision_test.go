@@ -365,12 +365,34 @@ func TestRedaction(t *testing.T) {
 // the control. The integration drift cases prove `provision` rejects both.
 func TestProvisionTargetsForbidPrivilegedForAuth(t *testing.T) {
 	target := provisionTargetFor(t, "ibex_auth")
-	for _, forbidden := range []string{"ibex_runtime", "ibex_evidence_relay"} {
+	for _, forbidden := range []string{"ibex_runtime", "ibex_evidence_relay", "ibex_usage_export"} {
 		if !containsRole(target.forbiddenRoles, forbidden) {
 			t.Fatalf("ibex_auth forbiddenRoles = %v, want %s present", target.forbiddenRoles, forbidden)
 		}
 		if containsRole(target.requiredRoles, forbidden) {
 			t.Fatalf("ibex_auth requiredRoles = %v must not contain %s", target.requiredRoles, forbidden)
+		}
+	}
+}
+
+// TestProvisionTargetsModelUsageExportCapability locks the ADR-0101 role into
+// provisioning: ibex_worker must reach ibex_usage_export for delivery, and no
+// other login may assume the cross-tenant delivery capability.
+func TestProvisionTargetsModelUsageExportCapability(t *testing.T) {
+	worker := provisionTargetFor(t, "ibex_worker")
+	if !containsRole(worker.requiredRoles, "ibex_usage_export") {
+		t.Fatalf("ibex_worker requiredRoles = %v, want ibex_usage_export present", worker.requiredRoles)
+	}
+	if containsRole(worker.forbiddenRoles, "ibex_usage_export") {
+		t.Fatalf("ibex_worker forbiddenRoles = %v must not forbid its usage-export capability", worker.forbiddenRoles)
+	}
+	for _, login := range []string{"ibex_runtime", "ibex_bootstrap", "ibex_auth"} {
+		target := provisionTargetFor(t, login)
+		if !containsRole(target.forbiddenRoles, "ibex_usage_export") {
+			t.Fatalf("%s forbiddenRoles = %v, want ibex_usage_export present", login, target.forbiddenRoles)
+		}
+		if containsRole(target.requiredRoles, "ibex_usage_export") {
+			t.Fatalf("%s requiredRoles = %v must not contain ibex_usage_export", login, target.requiredRoles)
 		}
 	}
 }

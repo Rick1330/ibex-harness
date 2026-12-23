@@ -31,6 +31,7 @@ from app.db import (
     session_as_app_org,
     session_as_erasure_org,
     session_as_purge_org,
+    session_as_usage_export,
     session_unpinned,
 )
 
@@ -262,6 +263,16 @@ async def test_session_as_app_rolls_back_when_the_body_raises() -> None:
             raise _BodyError("body failed")
     _assert_rolled_back(session)
     assert session.events[-1] == "session_close"
+
+
+@pytest.mark.asyncio
+async def test_session_as_usage_export_pins_the_capability_role() -> None:
+    session = _FakeSession()
+    async with session_as_usage_export(_factory(session)) as scoped:  # type: ignore[arg-type]
+        assert scoped is session
+        assert session.statements == ["SET LOCAL ROLE ibex_usage_export"]
+    assert "commit" in session.events
+    assert "rollback" not in session.events
 
 
 # ---------------------------------------------------------------------------

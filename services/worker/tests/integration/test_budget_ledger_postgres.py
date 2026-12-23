@@ -139,6 +139,12 @@ async def _seed_rate_card(factory: async_sessionmaker, org_id: UUID) -> None:
 
 async def _delete_seed(factory: async_sessionmaker, org_id: UUID, agent_id: UUID) -> None:
     async with session_unpinned(factory) as session:
+        # Finalize now emits a durable usage-export event (ADR-0101); remove it
+        # so shared worklist tests do not claim another test's row.
+        await session.execute(
+            _sql("DELETE FROM ibex_core.usage_export_outbox WHERE org_id = :org_id"),
+            {"org_id": org_id},
+        )
         await session.execute(
             _sql("DELETE FROM ibex_core.budget_reservations WHERE organization_id = :org_id"),
             {"org_id": org_id},

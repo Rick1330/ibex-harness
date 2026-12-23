@@ -28,7 +28,7 @@ function series(overrides: Partial<OperatorTimeseries> = {}): OperatorTimeseries
         label: "Runs",
         unit: "runs",
         bucket: "1h",
-        covers_from: null,
+        covers_from: FROM,
         points: [
           { at: "2026-11-23T12:00:00Z", value: 10, n: 10, complete: true },
           { at: "2026-11-23T13:00:00Z", value: 6, n: 6, complete: true },
@@ -40,7 +40,7 @@ function series(overrides: Partial<OperatorTimeseries> = {}): OperatorTimeseries
         label: "Errored",
         unit: "runs",
         bucket: "1h",
-        covers_from: null,
+        covers_from: FROM,
         points: [
           { at: "2026-11-23T12:00:00Z", value: 1, n: 1, complete: true },
           { at: "2026-11-23T13:00:00Z", value: 0, n: 0, complete: true },
@@ -106,7 +106,7 @@ describe("run series fold", () => {
             label: "Runs",
             unit: "runs",
             bucket: "1h",
-            covers_from: null,
+            covers_from: FROM,
             points: [{ at: "2026-11-23T12:00:00Z", value: 3, n: 3, complete: false }],
           },
           {
@@ -114,7 +114,7 @@ describe("run series fold", () => {
             label: "Errored",
             unit: "runs",
             bucket: "1h",
-            covers_from: null,
+            covers_from: FROM,
             points: [{ at: "2026-11-23T12:00:00Z", value: 1, n: 1, complete: false }],
           },
         ],
@@ -151,7 +151,7 @@ describe("run series fold", () => {
             label: "Runs",
             unit: "runs",
             bucket: "1h",
-            covers_from: null,
+            covers_from: FROM,
             points: [{ at: FROM, value: 2, n: 2, complete: true }],
           },
           {
@@ -159,7 +159,7 @@ describe("run series fold", () => {
             label: "Errored",
             unit: "runs",
             bucket: "1h",
-            covers_from: null,
+            covers_from: FROM,
             points: [{ at: FROM, value: 5, n: 5, complete: true }],
           },
         ],

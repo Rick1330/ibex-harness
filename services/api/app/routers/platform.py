@@ -15,24 +15,28 @@ import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 import httpx
 from authclient.permissions import OPERATOR_METADATA_READ
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.authz import assert_operator_permission
 from app.db import session_with_org
 from app.operator_session_auth import OperatorSessionAuthorization, require_operator_session
+from app.schemas.errors import OPERATOR_ERROR_RESPONSES
+from app.schemas.response_base import OperatorResponseModel
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1/operator/platform", tags=["operator-platform"])
+router = APIRouter(
+    prefix="/v1/operator/platform", tags=["operator-platform"], responses=OPERATOR_ERROR_RESPONSES
+)
 
 _DEFAULT_RETENTION_DAYS = 90
 _DEP_TIMEOUT_SEC = 2.0
@@ -56,27 +60,33 @@ _INGESTION_LAG_QUERY = """
 SELECT
   count() AS event_count,
   dateDiff('millisecond', maxOrNull(occurred_at), now64(3)) / 1000.0 AS lag_seconds
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = toUUID('{org_id}')
 """.strip()
 
 
-class PlatformHealthResponse(BaseModel):
-    dependency_health: dict[str, str] = Field(description="ok|degraded|unavailable per dependency")
+DependencyState = Literal["ok", "degraded", "unavailable"]
+
+
+class PlatformHealthResponse(OperatorResponseModel):
+    dependency_health: dict[str, DependencyState] = Field(
+        description="ok|degraded|unavailable per dependency"
+    )
     last_backup_at: datetime | None = None
     last_restore_drill: dict[str, Any] | None = None
-    retention_horizon_days: int = _DEFAULT_RETENTION_DAYS
+    retention_horizon_days: int = Field(default=_DEFAULT_RETENTION_DAYS, ge=0)
     ingestion_lag_seconds: float | None = Field(
         default=None,
+        ge=0,
         description=(
             "Seconds since the newest ingested event for this organization; "
             "null when ClickHouse is unavailable or the org has no events"
         ),
     )
-    dlq_depth: int | None = None
+    dlq_depth: int | None = Field(default=None, ge=0)
     degraded_mode: bool = False
-    outbox_max_aggregate_seq: int | None = None
-    deploy_image_digest: str | None = None
+    outbox_max_aggregate_seq: int | None = Field(default=None, ge=0)
+    deploy_image_digest: str | None = Field(default=None, min_length=1)
     observed_at: datetime
 
 
@@ -213,9 +223,10 @@ def _parse_dlq_depth() -> int | None:
     if raw is None:
         return None
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError:
         return None
+    return value if value >= 0 else None
 
 
 def _clickhouse_dsn(settings: Any) -> str | None:

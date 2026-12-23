@@ -11,6 +11,7 @@ import pytest
 from authclient.permissions import OPERATOR_METADATA_READ
 
 from app.drain import DrainState
+from app.schemas.errors import ErrorEnvelope
 from app.sse.operator_events import OperatorSSEHub, redis_fan_in_loop, write_sse_chunk
 from tests.unit.operator.conftest import operator_settings
 
@@ -220,6 +221,29 @@ def _fake_redis_mod(messages: list[dict | None], stop: asyncio.Event):
     return FakeRedisMod
 
 
+def test_sse_stream_openapi_documents_event_stream_with_legacy_json_media_type(app_client) -> None:
+    app, _ = app_client
+    spec = app.openapi()
+    responses = spec["paths"]["/v1/operator/events/stream"]["get"]["responses"]
+    content = responses["200"]["content"]
+    assert content["text/event-stream"] == {
+        "schema": {
+            "type": "object",
+            "additionalProperties": True,
+            "description": "JSON object carried by each SSE data field",
+        }
+    }
+    assert content["application/json"] == {"schema": {}}
+    assert set(content) == {"text/event-stream", "application/json"}
+
+    default_content = responses["default"]["content"]
+    assert set(default_content) == {"application/json"}
+    assert default_content["application/json"] == {
+        "schema": {"$ref": "#/components/schemas/ErrorEnvelope"}
+    }
+    assert "ErrorEnvelope" in spec["components"]["schemas"]
+
+
 def test_sse_stream_requires_session_cookie(app_client) -> None:
     _, client = app_client
     resp = client.get("/v1/operator/events/stream")
@@ -301,6 +325,11 @@ def _assert_drain_envelope(resp, inbound_request_id: str | None, settings) -> No
     assert timestamp.endswith("Z")
     parsed = datetime.fromisoformat(timestamp)
     assert parsed.utcoffset() == timedelta(0)
+    envelope = ErrorEnvelope.model_validate(body)
+    assert envelope.error.code == "SERVICE_DEGRADED"
+    assert envelope.error.message == "api is draining"
+    assert envelope.error.request_id == error["request_id"]
+    assert envelope.error.timestamp is not None
 
 
 @pytest.mark.parametrize("send_inbound", [False, True])

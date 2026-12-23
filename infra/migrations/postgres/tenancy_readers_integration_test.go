@@ -20,10 +20,11 @@ type readerGrant struct {
 	allowed   []string
 }
 
-// capabilityRoles is every least-privilege login plus the two NOLOGIN roles, so
-// a grant that leaks to one of them fails the matrix instead of being missed.
+// capabilityRoles is every least-privilege login plus the NOLOGIN roles, so a
+// grant that leaks to one of them fails the matrix instead of being missed.
 var capabilityRoles = []string{
 	"ibex_app", "ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_purge", "ibex_auth",
+	"ibex_erasure", "ibex_evidence_relay", "ibex_usage_export",
 }
 
 // bootstrapDefiners are the SECURITY DEFINER functions 000069 creates, plus the
@@ -55,6 +56,26 @@ func bootstrapDefinerGrants() []readerGrant {
 	return grants
 }
 
+// usageExportDefiners are the ADR-0101 outbox functions: only the dedicated
+// ibex_usage_export capability role may execute them.
+var usageExportDefiners = []string{
+	"ibex_core.usage_export_outbox_claim_pending(integer, double precision)",
+	"ibex_core.usage_export_outbox_begin_delivery(uuid, uuid, integer)",
+	"ibex_core.usage_export_outbox_ack_delivered(uuid, uuid, integer)",
+	"ibex_core.usage_export_outbox_mark_failure(uuid, uuid, integer, text, double precision, text)",
+	"ibex_core.usage_export_outbox_prune_poison(timestamptz)",
+}
+
+func usageExportDefinerGrants() []readerGrant {
+	grants := make([]readerGrant, 0, len(usageExportDefiners))
+	for _, signature := range usageExportDefiners {
+		grants = append(grants, readerGrant{
+			name: signature, signature: signature, allowed: []string{"ibex_usage_export"},
+		})
+	}
+	return grants
+}
+
 // readerGrants is the complete function→role grant matrix.
 func readerGrants() []readerGrant {
 	return append([]readerGrant{
@@ -63,7 +84,7 @@ func readerGrants() []readerGrant {
 		{"session sweep", "ibex_core.sessions_abandon_idle(timestamptz, integer)", []string{"ibex_runtime"}},
 		{"budget sweep", "ibex_core.budget_reservations_expire_stale(interval, integer)", []string{"ibex_worker"}},
 		{"active periods", "ibex_billing.active_periods()", []string{"ibex_worker"}},
-	}, bootstrapDefinerGrants()...)
+	}, append(bootstrapDefinerGrants(), usageExportDefinerGrants()...)...)
 }
 
 // grantQuery is a role and a function signature for a privilege check.
@@ -128,16 +149,29 @@ func TestTenancyBootstrapDefinerAttributes(t *testing.T) {
 	f := newTenancyFixture(t)
 	ctx := t.Context()
 	for _, signature := range bootstrapDefiners {
-		attributes := f.loadDefinerAttributes(ctx, functionRef{signature: signature})
-		if attributes.owner != "ibex_service" {
-			t.Fatalf("%s owner = %s, want ibex_service", signature, attributes.owner)
-		}
-		if !attributes.definer {
-			t.Fatalf("%s is not SECURITY DEFINER", signature)
-		}
-		if attributes.searchPath != "search_path=ibex_core, pg_temp" {
-			t.Fatalf("%s proconfig = %q, want the pinned search_path", signature, attributes.searchPath)
-		}
+		assertDefinerAttributes(ctx, t, f, signature)
+	}
+}
+
+func TestTenancyUsageExportDefinerAttributes(t *testing.T) {
+	f := newTenancyFixture(t)
+	ctx := t.Context()
+	for _, signature := range usageExportDefiners {
+		assertDefinerAttributes(ctx, t, f, signature)
+	}
+}
+
+func assertDefinerAttributes(ctx context.Context, t *testing.T, f *tenancyFixture, signature string) {
+	t.Helper()
+	attributes := f.loadDefinerAttributes(ctx, functionRef{signature: signature})
+	if attributes.owner != "ibex_service" {
+		t.Fatalf("%s owner = %s, want ibex_service", signature, attributes.owner)
+	}
+	if !attributes.definer {
+		t.Fatalf("%s is not SECURITY DEFINER", signature)
+	}
+	if attributes.searchPath != "search_path=ibex_core, pg_temp" {
+		t.Fatalf("%s proconfig = %q, want the pinned search_path", signature, attributes.searchPath)
 	}
 }
 
@@ -434,13 +468,15 @@ func TestTenancyBudgetSweepValidation(t *testing.T) {
 // ================================================================
 
 // capabilityIdentities is every role that carries a capability in the model:
-// the four LOGIN roles a process connects as, plus the three NOLOGIN identities
-// they act through (the purge saga, the service-owned definers and the evidence
-// relay). A privilege that leaks to a NOLOGIN identity is still a privilege a
-// caller can reach with SET ROLE, so all seven are on the attribute matrix.
+// the four LOGIN roles a process connects as, plus the NOLOGIN identities
+// they act through (the purge saga, the service-owned definers, the evidence
+// relay, the erasure proof writer and the ADR-0101 usage-export delivery
+// capability). A privilege that leaks to a NOLOGIN identity is still a
+// privilege a caller can reach with SET ROLE, so all of them are on the matrix.
 var capabilityIdentities = []string{
 	"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth",
 	"ibex_purge", "ibex_service", "ibex_evidence_relay",
+	"ibex_erasure", "ibex_usage_export",
 }
 
 // capabilityLogins is the LOGIN subset: the roles a process in the v1 profile
@@ -519,14 +555,14 @@ func (f *tenancyFixture) loadCapabilityFlags(ctx context.Context, name string) c
 // capabilityMemberships is the membership half of the model, read from the
 // migrations rather than assumed: 000064 grants ibex_app to the runtime and
 // worker logins and ibex_purge to the worker, 000068 grants ibex_app to the
-// auth login, 000075 grants ibex_erasure to the worker, and ibex_bootstrap is
-// created with no membership at all. The rows are the direct pg_auth_members
-// rows; every capability role is NOINHERIT, so a membership is usable only
-// through SET ROLE.
+// auth login, 000075 grants ibex_erasure to the worker, 000081 grants
+// ibex_usage_export to the worker, and ibex_bootstrap is created with no
+// membership at all. The rows are the direct pg_auth_members rows; every
+// capability role is NOINHERIT, so a membership is usable only through SET ROLE.
 func capabilityMemberships() []membershipSpec {
 	return []membershipSpec{
 		{role: "ibex_runtime", want: []string{"ibex_app"}},
-		{role: "ibex_worker", want: []string{"ibex_app", "ibex_erasure", "ibex_purge"}},
+		{role: "ibex_worker", want: []string{"ibex_app", "ibex_erasure", "ibex_purge", "ibex_usage_export"}},
 		{role: "ibex_auth", want: []string{"ibex_app"}},
 		{role: "ibex_bootstrap"},
 	}
@@ -539,6 +575,7 @@ func capabilityMemberships() []membershipSpec {
 var serviceMemberDenials = []string{
 	"ibex_app", "ibex_runtime", "ibex_worker", "ibex_bootstrap",
 	"ibex_auth", "ibex_purge", "ibex_erasure", "ibex_evidence_relay",
+	"ibex_usage_export",
 }
 
 // TestTenancyCapabilityLoginMemberships asserts each login holds exactly the
@@ -672,6 +709,9 @@ func loginDefinerGrants() []loginDefinerGrant {
 	}
 	for _, signature := range bootstrapDefiners {
 		grants = append(grants, loginDefinerGrant{"ibex_bootstrap", "ibex_core", signature})
+	}
+	for _, signature := range usageExportDefiners {
+		grants = append(grants, loginDefinerGrant{"ibex_usage_export", "ibex_core", signature})
 	}
 	return grants
 }
