@@ -118,7 +118,7 @@ def _load_json_object(raw: str) -> dict[str, Any]:
         decoded = json.loads(raw, object_pairs_hook=_reject_duplicate_object_keys)
     except _DuplicateKeyError as exc:
         raise ValueError("duplicate policy snapshot key id") from exc
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+    except (TypeError, ValueError) as exc:
         raise ValueError("policy snapshot key set is not valid JSON") from exc
     if not isinstance(decoded, dict):
         raise TypeError("policy snapshot key set must be a JSON object")

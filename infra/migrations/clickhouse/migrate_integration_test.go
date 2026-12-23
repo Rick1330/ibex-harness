@@ -566,8 +566,14 @@ func mustMigrateDown(t *testing.T, conn Conn, label string) {
 func assertMCPRichAuditRolledBack(t *testing.T, db *sql.DB) {
 	t.Helper()
 	cols := loadMCPToolCallColumns(t, db)
-	if _, ok := cols["descriptor_hash"]; ok {
-		t.Error("down 000008 left descriptor_hash column behind")
+	for _, col := range []string{
+		"tool_version", "descriptor_hash", "scope", "scope_ok", "decision",
+		"principal_id", "token_id", "policy_source", "policy_snapshot_id",
+		"policy_snapshot_digest", "policy_epoch",
+	} {
+		if _, ok := cols[col]; ok {
+			t.Errorf("down 000008 left %s column behind", col)
+		}
 	}
 }
 
