@@ -173,7 +173,7 @@ async def create_memory(
         403: {"description": "Agent-scoped token and memory:write permission required"},
         404: {"description": "Memory not found in caller scope"},
         409: {"description": "Expected lifecycle revision is stale"},
-        422: {"description": "Invalid memory UUID or expected_revision body"},
+        400: {"description": "Invalid memory UUID or expected_revision body"},
         503: {"description": "Authentication or database service unavailable"},
     },
 )

@@ -174,7 +174,7 @@ not push the outer tenant/time predicates below `LimitBy`, so an unrelated tenan
 reader's `max_rows_to_read` budget (verified with `EXPLAIN indexes = 1` and a 20,000-row org-B workload). `FINAL`
 over the `(org_id, event_id)` sorting key and direct `occurred_at` partitioning keep exact dedupe while pruning
 both tenant and time predicates. All affected reads use the view: the worker budget rollup, the API usage-query
-templates, platform ingestion lag, and the Go usage-query reference/golden fixtures. Every query keeps explicit
+templates, and platform ingestion lag. Every query keeps explicit
 `org_id` predicates (ClickHouse has no RLS). Tests cover redelivery, legacy rows with repeated request ids,
 legacy/worker request-id collisions, cross-partition worker duplicates, `actual_cost_cents` preservation, cross-org
 isolation, and tenant/time read-budget pruning with 20,000 unrelated-org events.
@@ -198,8 +198,7 @@ it (table names remain literal allowlisted constants). Tests cover both tables d
 partition on one table, exact org-scoped deletion/count verification for both usage tables, and pending/in-flight
 outbox rows across org deletion and post-deletion delivery attempts. All runtime `usage_facts` surfaces are
 accounted for: legacy proxy writer (unchanged), new worker outbox projection, worker budget rollup, API usage-query
-templates, platform ingestion lag, Go usage-query reference/golden fixtures, organization deletion, and retention
-partition sweep.
+templates, platform ingestion lag, organization deletion, and retention partition sweep.
 
 ## Options Considered
 

@@ -1,7 +1,8 @@
-"""Constrained usage_facts query execution (Python twin of packages/usagequery).
+"""Constrained usage_facts query execution.
 
-SQL templates are kept in sync with Go RenderSQL via golden fixtures under
-packages/usagequery/testdata/. Temporary until a dedicated query service exists.
+Every SQL template binds the requesting organization UUID and the service fails
+closed when a bound statement lacks it. Temporary until a dedicated query
+service exists.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ _MAX_CONCURRENT = 4
 _INFLIGHT_TTL_SECONDS = 120
 _REDIS_SOCKET_TIMEOUT_SECONDS = 1.0
 
-# Golden-compatible templates (org_id always first bind).
+# Tenant-scoped templates (org_id always first bind).
 _SQL_ORG_TIME = """
 SELECT
   toStartOfHour(occurred_at) AS bucket,

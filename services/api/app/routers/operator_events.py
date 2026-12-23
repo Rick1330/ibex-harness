@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse, Response
 from app.authz import assert_operator_permission
 from app.config import Settings
 from app.drain import DrainState
-from app.errors import ApiError
+from app.errors import ApiError, ResponseOpts, envelope_response
 from app.operator_session_auth import OperatorSessionAuthorization, require_operator_session
 from app.sse.operator_events import SSE_SLOW_WRITES, SSE_WRITE_SECONDS, OperatorSSEHub
 
@@ -56,11 +56,15 @@ def _parse_last_event_id(request: Request) -> int | None:
     return None
 
 
-def _draining_response() -> JSONResponse:
-    return JSONResponse(
-        {"error": {"code": "draining", "message": "api is draining"}},
-        status_code=503,
-        headers={"X-IBEX-Drain": "1"},
+def _draining_response(settings: Settings) -> JSONResponse:
+    return envelope_response(
+        code=SERVICE_DEGRADED,
+        message="api is draining",
+        opts=ResponseOpts(
+            settings=settings,
+            status_code=503,
+            headers=(("X-IBEX-Drain", "1"),),
+        ),
     )
 
 
@@ -118,7 +122,7 @@ async def stream_events(
     hub = _hub_or_503(request)
     drain = request.app.state.api.drain
     if drain.draining:
-        return _draining_response()
+        return _draining_response(settings)
     ctx = _StreamCtx(
         request=request,
         hub=hub,

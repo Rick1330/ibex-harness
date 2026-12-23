@@ -314,9 +314,7 @@ start_stack() {
   echo "security-p35: starting memory on :${MEMORY_PORT}..."
   (
     cd "$MEMORY_DIR"
-    if [[ ! -d .venv ]]; then
-      bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
-    fi
+    bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
     # shellcheck disable=SC1091
     source .venv/bin/activate
     exec env \

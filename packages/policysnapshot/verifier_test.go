@@ -224,6 +224,100 @@ func TestVerifyFreshnessBoundaries(t *testing.T) {
 	}
 }
 
+func TestVerifyAsyncFreshnessBoundaries(t *testing.T) {
+	key := mustRSAPrivate(t)
+	set := keySetFrom(t, key, testKeyID)
+	issuer := mustIssuer(t, key, testIssuerOpts{now: baseTime, ttl: 10 * time.Minute})
+	envelope := mustIssue(t, issuer, "org-1", "agent-1")
+
+	cases := []struct {
+		name    string
+		offset  time.Duration
+		wantErr bool
+	}{
+		{"async at max age plus skew accepted", 5*time.Minute + 5*time.Second, false},
+		{"async beyond max age plus skew rejected", 5*time.Minute + 6*time.Second, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireExpiredOutcome(t, verifyAt(t, verifyAtCase{
+				set: set, now: baseTime.Add(tc.offset), envelope: envelope, class: ClassAsync,
+			}), tc.wantErr)
+		})
+	}
+}
+
+func TestVerifyAsyncExpiryRemainsAuthoritative(t *testing.T) {
+	key := mustRSAPrivate(t)
+	set := keySetFrom(t, key, testKeyID)
+	issuer := mustIssuer(t, key, testIssuerOpts{now: baseTime, ttl: 3 * time.Minute})
+	envelope := mustIssue(t, issuer, "org-1", "agent-1")
+
+	err := verifyAt(t, verifyAtCase{
+		set: set, now: baseTime.Add(4 * time.Minute), envelope: envelope, class: ClassAsync,
+	})
+	if !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired async envelope err = %v, want ErrExpired", err)
+	}
+}
+
+func TestVerifyRejectsRevokedKey(t *testing.T) {
+	key := mustRSAPrivate(t)
+	set := keySetFrom(t, key, testKeyID)
+	issuer := mustIssuer(t, key, testIssuerOpts{now: baseTime})
+	envelope := mustIssue(t, issuer, "org-1", "agent-1")
+
+	_, err := mustVerify(t, set, verifyOpts{now: baseTime, revoked: []string{testKeyID}}, VerifyParams{
+		Envelope: envelope, ExpectedOrgID: "org-1", Class: ClassMutation,
+	})
+	if !errors.Is(err, ErrKeyRevoked) {
+		t.Fatalf("revoked key err = %v, want ErrKeyRevoked", err)
+	}
+
+	unknown := envelope
+	unknown.KeyID = "v2"
+	_, err = mustVerify(t, set, verifyOpts{now: baseTime, revoked: []string{testKeyID}}, VerifyParams{
+		Envelope: unknown, ExpectedOrgID: "org-1", Class: ClassMutation,
+	})
+	if !errors.Is(err, ErrKeyUnknown) {
+		t.Fatalf("non-revoked unknown key err = %v, want ErrKeyUnknown", err)
+	}
+}
+
+func TestVerifyRevokedKeyRotationOverlap(t *testing.T) {
+	oldKey := mustRSAPrivate(t)
+	newKey := mustRSAPrivate(t)
+	oldIssuer := mustIssuer(t, oldKey, testIssuerOpts{now: baseTime, keyID: "v1"})
+	newIssuer := mustIssuer(t, newKey, testIssuerOpts{now: baseTime, keyID: "v2", epoch: 2})
+	rotating, err := NewKeySet(map[string]*rsa.PublicKey{
+		"v1": &oldKey.PublicKey,
+		"v2": &newKey.PublicKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := verifyOpts{now: baseTime, revoked: []string{" v1 ", "v1"}}
+
+	oldEnvelope := mustIssue(t, oldIssuer, "org-1", "agent-1")
+	_, err = mustVerify(t, rotating, opts, VerifyParams{
+		Envelope: oldEnvelope, ExpectedOrgID: "org-1", Class: ClassMutation,
+	})
+	if !errors.Is(err, ErrKeyRevoked) {
+		t.Fatalf("revoked v1 err = %v, want ErrKeyRevoked", err)
+	}
+
+	newEnvelope := mustIssue(t, newIssuer, "org-1", "agent-1")
+	claims, err := mustVerify(t, rotating, opts, VerifyParams{
+		Envelope: newEnvelope, ExpectedOrgID: "org-1", Class: ClassMutation,
+	})
+	if err != nil {
+		t.Fatalf("non-revoked v2 verify: %v", err)
+	}
+	if claims.OrgID != "org-1" || claims.AgentID != "agent-1" {
+		t.Fatalf("claims = %+v", claims)
+	}
+}
+
 func TestVerifyFutureIssuedBoundaries(t *testing.T) {
 	_, envelope, set := baseMutationFixture(t)
 
@@ -316,6 +410,12 @@ func TestClassMaxAge(t *testing.T) {
 	}
 	if ClassRead.MaxAge() != 60*time.Second {
 		t.Fatalf("read max age = %s", ClassRead.MaxAge())
+	}
+	if ClassAsync.MaxAge() != 5*time.Minute {
+		t.Fatalf("async max age = %s", ClassAsync.MaxAge())
+	}
+	if Class(99).MaxAge() != 30*time.Second {
+		t.Fatalf("unknown class max age = %s, want mutation default", Class(99).MaxAge())
 	}
 }
 
