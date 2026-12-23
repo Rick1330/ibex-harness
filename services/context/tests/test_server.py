@@ -40,6 +40,7 @@ from app.assemble import (
 from app.budget import Message
 from app.config import MAX_ASSEMBLY_OPTION_MEMORIES
 from app.grpc_auth import CALLER_AUTH_HEADER, UNAUTHENTICATED_DETAILS
+from app.request_mapping import _options_from_proto
 from app.retrieval import ParallelRetriever
 from app.server import (
     _SERVICE_NAME,
@@ -47,7 +48,6 @@ from app.server import (
     PRINCIPAL_REQUIRED_DETAILS,
     SELECTOR_MISMATCH_DETAILS,
     ContextAssemblyServicer,
-    _options_from_proto,
     _response_to_proto,
     build_server,
 )

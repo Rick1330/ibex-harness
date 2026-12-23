@@ -10,16 +10,31 @@
 # Run (binds loopback only — ADR-0096; reach it from a sidecar sharing the
 # network namespace, not from the host or another container):
 #   podman run --rm \
+#     -e IBEX_ENV=development \
 #     -e IBEX_CONTEXT_MEMORY_BASE_URL=http://memory:8005 \
 #     -e IBEX_CONTEXT_MEMORY_API_TOKEN=<memory API token> \
 #     -e IBEX_CONTEXT_GRPC_SERVICE_TOKEN=<32-512 char token> \
 #     ibex-context:local
 #
 # Required env at startup:
+#   IBEX_ENV                       explicit deployment profile: development,
+#                                  staging, or production (never silently
+#                                  defaults; unknown/missing fails startup)
 #   IBEX_CONTEXT_MEMORY_BASE_URL    memory service base URL (required)
 #   IBEX_CONTEXT_MEMORY_API_TOKEN   memory API token (required for retrieval)
 #   IBEX_CONTEXT_GRPC_SERVICE_TOKEN shared caller token (required, 32-512 chars;
 #                                   must differ from the memory token)
+# Protected-profile (staging/production) policy verification:
+#   IBEX_CONTEXT_POLICY_PUBLIC_KEYS / _FILE
+#                                   policy-snapshot public key set JSON (inline
+#                                   wins; protected profiles fail startup
+#                                   without keys). Development without keys
+#                                   preserves legacy unsigned compatibility;
+#                                   development with keys always verifies.
+#   IBEX_CONTEXT_POLICY_MIN_EPOCH   minimum accepted snapshot epoch; staging
+#                                   and production require >= 1
+#   IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS
+#                                   comma-separated revoked signing key ids
 # Optional:
 #   IBEX_CONTEXT_GRPC_ADDR          loopback host:port (default 127.0.0.1:9092)
 
@@ -60,6 +75,7 @@ RUN mkdir -p /gen \
       --python_out=/gen \
       --grpc_python_out=/gen \
       /src/packages/proto/proto/ibex/context/v1/context.proto \
+      /src/packages/proto/proto/ibex/auth/v1/auth.proto \
       /src/packages/proto/proto/ibex/auth/v1/principal_context.proto
 
 # --------------------------------------------------------------------------- #

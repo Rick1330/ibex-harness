@@ -14,7 +14,7 @@ Go service for IBEX Harness authentication. Exposes HTTP health/metrics and gRPC
 | gRPC `CreateToken` / `RevokeToken` / `ListTokens` | PAT lifecycle (caller bearer required) |
 | gRPC `CreateProviderCredential` / `GetProviderCredential` / `DeleteProviderCredential` / `ListProviderCredentials` | Organization-scoped BYO-provider credential lifecycle; secrets are sealed at rest and responses expose metadata, not plaintext |
 | Operator session/TOTP methods | Session issuance/refresh/logout and TOTP primitives owned by AuthService; API/Console integration remains a separate readiness gate |
-| gRPC `IssuePolicySnapshot` | Mints an RS256 `policy-snapshot.v1` envelope binding caller org/subject, selected agent, permissions, epoch, and issue/expiry times (GAP-002); fails closed with `FailedPrecondition` when `IBEX_AUTH_POLICY_SIGNING_KEY_PEM` is unset |
+| gRPC `IssuePolicySnapshot` | Mints an RS256 `policy-snapshot.v1` envelope binding caller org/subject, selected agent, permissions, epoch, and issue/expiry times (GAP-002); fails closed with `FailedPrecondition` when `IBEX_AUTH_POLICY_SIGNING_KEY_PEM` is unset. The proxy verifies the envelope and forwards it unchanged to context assembly, which independently verifies it in protected profiles against the same generated public key set (`policy_public_keys.json`; no second keyset) and binds the principal fields (ADR-0102) |
 
 ## Configuration
 
@@ -34,7 +34,7 @@ See [.env.example](.env.example) and [ENVIRONMENT_VARIABLES.md](../../engineerin
 | `IBEX_GRPC_PORT` | No | `9091` |
 | `IBEX_ARGON2_*` | No | see docs |
 
-Provider credentials are implemented in the proto, gRPC handler, service, repository, Python authclient, and API facade. They require the configured master key/sealing provider, caller authorization, and tenant ownership. The proxy/API must never return plaintext credentials; retrieve only non-secret metadata after authorization. Full env registry: [ENVIRONMENT_VARIABLES.md](../../engineering/ENVIRONMENT_VARIABLES.md).
+Provider credentials are implemented in the proto, gRPC handler, service, repository, Python authclient, and API facade. They require the configured master key/sealing provider, caller authorization, and tenant ownership. The proxy/API must never return plaintext credentials; retrieve only non-secret metadata after authorization. The policy-signing public key set is consumed by both the proxy (`IBEX_PROXY_POLICY_PUBLIC_KEYS`/`_FILE`) and context assembly (`IBEX_CONTEXT_POLICY_PUBLIC_KEYS`/`_FILE`, same generated `policy_public_keys.json`, no live key-revocation propagation). Full env registry: [ENVIRONMENT_VARIABLES.md](../../engineering/ENVIRONMENT_VARIABLES.md).
 
 ## Testing
 

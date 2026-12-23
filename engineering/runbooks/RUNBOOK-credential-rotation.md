@@ -56,9 +56,16 @@ uncompromised old value.
 **Out of scope.** The policy-snapshot signing keyset is distinct
 (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM` / `_FILE`,
 `IBEX_AUTH_POLICY_SIGNING_KEY_ID`, `IBEX_AUTH_POLICY_EPOCH`,
-`IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE`, `IBEX_PROXY_POLICY_MIN_EPOCH`) and is not
-covered here. Per-org credential lookup, S04 per-org identity, and S05 per-org
-lookup are deferred and out of scope.
+`IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE`, `IBEX_PROXY_POLICY_MIN_EPOCH`,
+`IBEX_PROXY_POLICY_REVOKED_KEY_IDS`) and is not covered here. Context assembly
+is a co-verifier of the same public key set (`policy_public_keys.json` mounted as
+`IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE`, `IBEX_CONTEXT_POLICY_MIN_EPOCH`,
+`IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS`, `IBEX_CONTEXT_POLICY_PUBLIC_KEYS`);
+rotating the signing key or revoking a key id requires recreating both the
+proxy and context containers together, from a coordinated `IBEX_ENV=staging`
+or `production` configuration. Live key-revocation propagation is not claimed;
+policy-keyset rotation remains out of scope here. Per-org credential lookup,
+S04 per-org identity, and S05 per-org lookup are deferred and out of scope.
 
 ## Preflight
 
