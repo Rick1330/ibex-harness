@@ -16,6 +16,11 @@ from starlette.types import ASGIApp
 _PAYLOAD_CODE = "PAYLOAD_TOO_LARGE"
 
 
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
 def mcp_headers(
     *,
     token: str | None,
@@ -63,24 +68,62 @@ def assert_payload_too_large(
     docs_base_url: str,
     expected_request_id: str | None = None,
 ) -> None:
-    assert response.status_code == 413
-    assert response.headers["content-type"] == "application/json"
+    _require(
+        response.status_code == 413,
+        f"expected 413 Payload Too Large, got {response.status_code}",
+    )
+    content_type = response.headers.get("content-type")
+    _require(
+        content_type == "application/json",
+        f"expected application/json content type, got {content_type!r}",
+    )
     request_ids = response.headers.get_list("x-request-id")
-    assert len(request_ids) == 1
+    _require(
+        len(request_ids) == 1,
+        f"expected exactly one x-request-id header, got {request_ids!r}",
+    )
     request_id = request_ids[0]
     if expected_request_id is not None:
-        assert request_id == expected_request_id
+        _require(
+            request_id == expected_request_id,
+            f"expected x-request-id {expected_request_id!r}, got {request_id!r}",
+        )
     else:
-        assert UUID(request_id).version == 4
+        _require(
+            UUID(request_id).version == 4,
+            f"expected x-request-id to be a UUID4, got {request_id!r}",
+        )
     payload = response.json()
-    assert set(payload) == {"error"}
+    _require(
+        set(payload) == {"error"},
+        f"expected payload keys {{'error'}}, got {sorted(payload)!r}",
+    )
     error = payload["error"]
-    assert error["code"] == _PAYLOAD_CODE
-    assert error["message"] == "Request body too large"
-    assert error["request_id"] == request_id
-    assert error["docs_url"] == f"{docs_base_url}/errors/{_PAYLOAD_CODE}"
-    assert error["timestamp"].endswith("Z")
-    assert response.text != "Request body too large"
+    _require(
+        error["code"] == _PAYLOAD_CODE,
+        f"expected error code {_PAYLOAD_CODE!r}, got {error['code']!r}",
+    )
+    _require(
+        error["message"] == "Request body too large",
+        f"expected error message 'Request body too large', got {error['message']!r}",
+    )
+    _require(
+        error["request_id"] == request_id,
+        f"expected error request_id {request_id!r}, got {error['request_id']!r}",
+    )
+    expected_docs_url = f"{docs_base_url}/errors/{_PAYLOAD_CODE}"
+    _require(
+        error["docs_url"] == expected_docs_url,
+        f"expected docs_url {expected_docs_url!r}, got {error['docs_url']!r}",
+    )
+    _require(
+        error["timestamp"].endswith("Z"),
+        f"expected UTC Z timestamp suffix, got {error['timestamp']!r}",
+    )
+    _require(
+        response.text != "Request body too large",
+        "response body must be the JSON error envelope, not plain text",
+    )
 
 
 async def chunked_mcp_post(

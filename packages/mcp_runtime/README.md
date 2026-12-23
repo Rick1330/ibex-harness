@@ -12,3 +12,14 @@ configuration or audit event schemas; services inject those through callbacks.
 
 `mcp_runtime.testing` is test-only support shared by the MCP service suites and
 must not be imported by runtime code.
+
+## Dependencies
+
+The package depends on the first-party, in-repo `apierror-py` path package
+(already used by the API and memory services). It is needed so the API, memory,
+and MCP services share one reviewed pure-ASGI 413 IBEX error-envelope and
+body-limit parser: the Python standard library does not provide the IBEX
+envelope, and duplicating the security-critical parser would let the
+implementations drift. No new third-party runtime or transitive dependencies are
+added; the wheel is built in-repo, and maintenance is shared with the API and
+memory services.
