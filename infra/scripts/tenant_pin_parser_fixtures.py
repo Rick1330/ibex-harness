@@ -1351,4 +1351,61 @@ suffix` +
         return err
     }
 """),
+
+    "METHOD_PARAM_SHADOW_PIN_BYPASS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type methodStore struct{}
+    type fakePinner struct{}
+    func (fakePinner) PinOrg(ctx context.Context, tx *sql.Tx, org string) error { return nil }
+
+    func (s *methodStore) MethodPgtenantShadow(ctx context.Context, tx *sql.Tx, pgtenant fakePinner) error {
+        if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s *methodStore) MethodOrgRLSShadow(ctx context.Context, tx *sql.Tx, setOrgRLS func(context.Context, *sql.Tx, string) error) error {
+        if err := setOrgRLS(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s *methodStore) MethodOrgScopeShadow(ctx context.Context, tx *sql.Tx, setOrgScope func(context.Context, *sql.Tx, string) error) error {
+        if err := setOrgScope(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s *methodStore) MethodHelperShadow(ctx context.Context, db *sql.DB, withTenant func(context.Context, *sql.DB, func(*sql.Tx) error) error) error {
+        return withTenant(ctx, db, func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+"""),
+
+    "METHOD_PARAM_SHADOW_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type methodStore struct { db *sql.DB }
+
+    func (s *methodStore) PinnedMethod(ctx context.Context, tx *sql.Tx, _ *pgtenant.Client) error {
+        if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (*methodStore) UnnamedReceiverPinned(ctx context.Context, tx *sql.Tx, _ *pgtenant.Client) error {
+        if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
 }

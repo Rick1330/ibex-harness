@@ -340,6 +340,29 @@ def _skip_optional_group(masked: str, index: int, opening: str, closing: str) ->
     return _skip_group(masked, index, opening, closing)
 
 
+def _parameter_list(receiver: str, params: str) -> str:
+    """A declaration's receiver and parameters as one valid parameter list.
+
+    The receiver is carried with the parameters so a method on a transaction-
+    carrying wrapper is recognized like one taking a ``*sql.Tx``. Concatenating
+    the two parenthesized groups, ``(s *S)(ctx context.Context)``, is not a
+    parameter list: only the first outer pair is stripped, so the first item
+    spans both groups and every parameter after the receiver is hidden from
+    shadow checks. Merging their contents keeps receiver type information
+    visible to the transaction predicates.
+    """
+    if not receiver:
+        return params
+    items: list[str] = []
+    for group in (receiver, params):
+        body = group.strip()
+        if body.startswith("(") and body.endswith(")"):
+            body = body[1:-1]
+        if body.strip():
+            items.append(body.strip())
+    return f"({', '.join(items)})"
+
+
 def _parse_decl(masked: str, start: int) -> Unit | None:
     """Parse a top-level ``func`` declaration starting at ``start``."""
     index = _skip_space(masked, start + len("func"), len(masked))
@@ -359,7 +382,12 @@ def _parse_decl(masked: str, start: int) -> Unit | None:
         return None
     # The receiver joins the params so a method on a transaction-carrying
     # wrapper is recognized like a *sql.Tx parameter.
-    return Unit(name=name, kind="decl", params=receiver + params, body=body)
+    return Unit(
+        name=name,
+        kind="decl",
+        params=_parameter_list(receiver, params),
+        body=body,
+    )
 
 
 def _parse_signature(masked: str, index: int) -> tuple[str, str, int] | None:

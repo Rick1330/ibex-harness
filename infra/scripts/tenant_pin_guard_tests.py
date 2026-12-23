@@ -184,3 +184,20 @@ class TenantPinParserRegressionTests(FixtureCase):
 
     def test_package_qualified_parameter_type_is_not_a_shadow(self) -> None:
         self.assert_fixture("PARAM_SHADOW_CLEAN", 0)
+
+    def test_method_parameter_shadows_do_not_pin_or_trust_callbacks(self) -> None:
+        result = self.assert_fixture(
+            "METHOD_PARAM_SHADOW_PIN_BYPASS_UNPINNED", 1,
+            functions=(
+                "MethodPgtenantShadow",
+                "MethodOrgRLSShadow",
+                "MethodOrgScopeShadow",
+            ),
+            messages=(READ_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count(READ_MESSAGE), 4, report(result))
+        self.assertEqual(result.stderr.count(FUNC_LITERAL), 1, report(result))
+
+    def test_method_receiver_normalization_keeps_real_pins_trusted(self) -> None:
+        result = self.assert_fixture("METHOD_PARAM_SHADOW_CLEAN", 0)
+        self.assertNotIn(READ_MESSAGE, result.stderr)
