@@ -87,6 +87,9 @@ func resolveKeyID(raw string) (string, error) {
 	if keyID == "" {
 		return "", fmt.Errorf("policysnapshot: empty key id")
 	}
+	if len(keyID) > MaxKeyIDLength {
+		return "", fmt.Errorf("policysnapshot: key id exceeds %d bytes", MaxKeyIDLength)
+	}
 	return keyID, nil
 }
 

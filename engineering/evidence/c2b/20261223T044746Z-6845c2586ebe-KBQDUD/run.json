@@ -1,0 +1,62 @@
+{
+  "capacity_blocked": {
+    "mem_available_kb": 4787468,
+    "required_kb": 10760192,
+    "reserve_kb": 2097152,
+    "shortfall_bytes": 6116069376,
+    "tei_required_mib": 8460
+  },
+  "capacity_requirement": {
+    "default_mb": 10508,
+    "override": false,
+    "required_mb": 10508,
+    "reserve_mb": 2048,
+    "tei_required_mib": 8460
+  },
+  "exit_status": 1,
+  "failing_step": "preflight-memory",
+  "failure_message": "MemAvailable 4787468 kB is below the 10760192 kB pre-start requirement (TEI 8460 MiB + reserve 2048 MiB); no stack was started",
+  "finished_at": "2026-12-23T04:47:47Z",
+  "host": {
+    "disk_free_bytes": 181798744064,
+    "disk_total_bytes": 982240026624,
+    "mem_available_kb": 4787468,
+    "mem_total_kb": 15322296,
+    "swap_used_kb": 4192128
+  },
+  "outcome": "blocked-capacity",
+  "reserve_mb": 2048,
+  "reserve_mb_default": 2048,
+  "reserve_reconciliation": {
+    "applied_mb": 2048,
+    "default_mb": 2048,
+    "headroom_bytes": null,
+    "measured_application_plane_bytes": null,
+    "note": "The plan reserved 3 GiB. The measured application plane on this host class is ~1.2-1.4 GiB, so the 2 GiB default is a measured floor with headroom above that plane, not the plan's original 3 GiB. The reference 16 GB host keeps several GiB free above it.",
+    "plan_mb": 3072,
+    "sample_complete": false
+  },
+  "schema": "ibex.c2b.b2-journey.v1",
+  "scope": {
+    "does_not_establish": [
+      "LLM model quality or answer quality",
+      "production readiness, capacity, latency SLOs or HA/failover behaviour",
+      "real-provider cost, rate limits or vendor behaviour",
+      "cross-tenant isolation against a real second organization: the second-org leg did not complete"
+    ],
+    "establishes": [],
+    "llm_mode": "unknown",
+    "statement": "This run did not reach any journey leg; it establishes none of the planned journey capabilities."
+  },
+  "source": {
+    "commit": "6845c2586ebe71a5f9e1560cb1edf15a6004192a",
+    "dirty": false,
+    "dirty_digest": null
+  },
+  "started_at": "2026-12-23T04:47:46Z",
+  "teardown": {
+    "performed": false,
+    "preserved_volumes": true,
+    "started_by_run": false
+  }
+}

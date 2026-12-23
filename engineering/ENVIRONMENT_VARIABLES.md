@@ -98,7 +98,7 @@ These apply across services, or are read by most services.
 
 | Variable | Required | Default | Description | Security Notes |
 |----------|----------|---------|-------------|----------------|
-| `IBEX_ENV` | Yes | Service-specific; Proxy and Auth have no loader default | `development` \| `staging` \| `production` | Proxy and Auth must explicitly set this value; an unset/empty value is rejected so a deployment cannot silently become development and serve plaintext gRPC |
+| `IBEX_ENV` | Yes | Service-specific; Proxy, Auth, and Context have no process-startup default | `development` \| `staging` \| `production` | Proxy, Auth, and Context must explicitly set this value; an unset/empty or unknown value is rejected so a deployment cannot silently become development, serve plaintext gRPC, or inherit the development-only unsigned context compatibility path |
 | `IBEX_SERVICE_NAME` | Yes | (none) | Name of service (e.g., `proxy`, `auth`, `memory`) | Used for logs/metrics; not secret |
 | `IBEX_LOG_LEVEL` | No | `INFO` | `DEBUG` \| `INFO` \| `WARN` \| `ERROR` | `DEBUG` may expose sensitive details; never enable in prod broadly |
 | `IBEX_LOG_FORMAT` | No | `json` | `json` only in production | Human-readable may be okay locally |
@@ -269,10 +269,10 @@ Used by: **proxy** (`services/proxy`)
 | `IBEX_REQUEST_ID_HEADER` | No | `X-Request-ID` | Inbound request ID header | |
 | `IBEX_TRACE_ID_HEADER` | No | `X-Trace-ID` | Trace ID response header | |
 | `IBEX_AUTH_VALIDATE_TIMEOUT` | No | `50ms` (code); `2s` in `services/proxy/.env.example` for local dev | Per-request auth validate budget (`ValidateToken` / `ValidateAgent`); also bounds `IssuePolicySnapshot` (GAP-002) | Code default per [ADR-0011](../engineering/adr/0011-proxy-auth-client.md); use `2s` locally when Argon2 verify exceeds 50ms — see [TROUBLESHOOTING.md](TROUBLESHOOTING.md) §3.3 |
-| `IBEX_PROXY_POLICY_PUBLIC_KEYS` | Staging/production yes (when protected routes mounted, GAP-002); optional in development | (empty; stage disabled) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`); verified before mutating chat/responses/session-terminate and auth-probe requests | Public keys only; staging/production construction fails closed without fetcher+verifier. See [Errors](/docs/api-reference/errors) `SNAPSHOT_*` |
-| `IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE` | No | (empty) | Path to the JSON policy key set, used when `IBEX_PROXY_POLICY_PUBLIC_KEYS` is empty | Inline JSON wins; a set-but-unreadable or invalid file fails startup. Exists because Compose `.env` cannot carry multi-line PEM JSON |
-| `IBEX_PROXY_POLICY_MIN_EPOCH` | No | `0` (accept any) | Minimum accepted signing-key epoch; snapshots below fail closed with `SNAPSHOT_EXPIRED` | Raise during key rotation; pair with the auth `IBEX_AUTH_POLICY_EPOCH` |
-| `IBEX_PROXY_POLICY_REVOKED_KEY_IDS` | No | (empty) | Comma-separated policy-signing key ids explicitly rejected even if still present in `IBEX_PROXY_POLICY_PUBLIC_KEYS`/`_FILE`; entries are trimmed, empty fields ignored, duplicates removed; requires policy keys configured (a non-empty list without keys fails startup) | Read at proxy startup from the process environment; changing it requires recreating the container with the new environment (for example `make v1-down && make v1-up` or `compose up -d --force-recreate`), because `docker compose restart` reuses the existing container environment. No live key-revocation propagation claimed. Rejected envelopes map to `403 SNAPSHOT_KEY_UNKNOWN` (same external code as an unknown key) |
+| `IBEX_PROXY_POLICY_PUBLIC_KEYS` | Staging/production yes (when protected routes mounted, GAP-002); optional in development | (empty; stage disabled) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`); verified before mutating chat/responses/session-terminate and auth-probe requests. The same generated key set (`policy_public_keys.json`) is independently consumed by context assembly as `IBEX_CONTEXT_POLICY_PUBLIC_KEYS`/`_FILE`; no second keyset is generated | Public keys only; staging/production construction fails closed without fetcher+verifier. The proxy retains and forwards the exact verified envelope in `AssembleContextRequest.policy_snapshot` (field 14, ADR-0102) and a protected-profile context server verifies it again. See [Errors](/docs/api-reference/errors) `SNAPSHOT_*` |
+| `IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE` | No | (empty) | Path to the JSON policy key set, used when `IBEX_PROXY_POLICY_PUBLIC_KEYS` is empty | Inline JSON wins; a set-but-unreadable or invalid file fails startup. Exists because Compose `.env` cannot carry multi-line PEM JSON. The v1 profile mounts the same generated `policy_public_keys.json` into context as `IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE` |
+| `IBEX_PROXY_POLICY_MIN_EPOCH` | No | `0` (accept any) | Minimum accepted signing-key epoch; snapshots below fail closed with `SNAPSHOT_EXPIRED` | Raise during key rotation; pair with the auth `IBEX_AUTH_POLICY_EPOCH` and the context `IBEX_CONTEXT_POLICY_MIN_EPOCH` (>= 1 in protected profiles) |
+| `IBEX_PROXY_POLICY_REVOKED_KEY_IDS` | No | (empty) | Comma-separated policy-signing key ids explicitly rejected even if still present in `IBEX_PROXY_POLICY_PUBLIC_KEYS`/`_FILE`; entries are trimmed, empty fields ignored, duplicates removed; requires policy keys configured (a non-empty list without keys fails startup). Context independently reads its own list as `IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS` | Read at proxy startup from the process environment; changing it requires recreating the proxy container with the new environment (for example `make v1-down && make v1-up` or `compose up -d --force-recreate`), because `docker compose restart` reuses the existing container environment. Context revocation is separate and requires recreating the context container too; no live key-revocation propagation is claimed. Rejected envelopes map to `403 SNAPSHOT_KEY_UNKNOWN` (same external code as an unknown key) |
 | `IBEX_PROXY_DEPRECATIONS_FILE` | No | (empty selects `engineering/architecture-v2/contracts/deprecations.json`, resolved upward from the working directory) | Committed deprecation record the proxy reads at startup. Only `surface: "proxy"` entries participate: each names one exact request `path` — a template, a trailing slash, a query, or whitespace is a startup error — and that path is the selector for which requests receive the headers. `buildDeprecationNotices` keeps an entry only when it is `announced` and has `headers_implemented: true`; the emitting middleware then sets `Deprecation` and `Sunset` only while the sunset date has not passed | A missing file means "no deprecated routes" and announces nothing. An unreadable file, invalid JSON, a foreign schema, or an entry the emitter cannot honour faithfully is a **startup error**, not a silent skip. Read-only path; never request input |
 | `IBEX_BUDGET_RESERVATION_LEASE` | No | `15m` | Lease TTL for hard-cap budget admission holds (`budget-reservation.v1`, GAP-006); an expired lease is reclaimable by the worker sweep after its grace window | Validated `1m`–`24h`; must cover the longest stream/retry window before a hold is reclaimed |
 | `IBEX_AUTH_CACHE_ENABLED` | No | `true` | Request bloom + LRU wrap for ValidateToken ([ADR-0028](adr/0028-auth-cache-design.md)). Wrap is **skipped** (WARN) when `REDIS_URL` is empty or Redis Ping fails — revoke must not rely on LRU TTL alone without the pub/sub channel ([ADR-0029](adr/0029-token-revocation-propagation.md)). | Set `false` to force every request through gRPC |
@@ -346,7 +346,7 @@ Used by: **proxy** (`services/proxy`)
 - `IBEX_CONTEXT_ENABLED=true` with a non-empty target is rejected outside `IBEX_ENV=development` unless `IBEX_CONTEXT_COLOCATED=true`. The context server serves plaintext only, so any other profile must assert co-location (shared network namespace, loopback IP literal, ADR-0097 §4). The opt-in never relaxes the loopback-target rule.
 - The proxy probes the server's caller authentication at startup and fails closed when the token is rejected. A rejected or unreachable context server still fails open per request: chat proceeds with directive-only context and `X-IBEX-Context-Fallback: true`.
 
-This closes unauthenticated reachability, not per-user identity: the token is a shared secret and the asserted principal is unsigned, so a token holder can still assert any principal. Tenant isolation remains a proxy-side property.
+This closes unauthenticated reachability, not per-user identity: the token is a shared secret and authenticates only the hop. Protected profiles also independently verify the proxy-forwarded signed policy snapshot (ADR-0102) and bind the principal fields; `PrincipalContext` itself remains unsigned and development without keys keeps the legacy unsigned compatibility path, where a token holder can still assert any principal. There is no TLS, per-user token validation, live revocation propagation, or replay within the freshness window; tenant isolation remains a proxy-side property.
 
 **BYOK (Bring your own key) — Phase 4:**
 
@@ -374,6 +374,7 @@ Used by: **auth** (`services/auth`)
 | `IBEX_SERVICE_NAME` | No | `auth` | Service name for logs/telemetry | |
 | `IBEX_LOG_LEVEL` | No | `INFO` | `DEBUG` \| `INFO` \| `WARN` \| `ERROR` | |
 | `IBEX_BOOTSTRAP_PAT_FILE` | Yes (bootstrap command) | (none) | File path for the one-time admin PAT, created atomically with mode `0600` before the transaction commits. The profile sets `/run/ibex/bootstrap.pat` on a host bind mount; retrieve it with `make v1-bootstrap-pat` | Secret-bearing file; the bootstrap process never logs or prints it. Required so the command cannot fall back to stdout. `make v1-bootstrap-pat` prints it to the operator's terminal: do not capture that output in CI or a job log |
+| `IBEX_V1_BOOTSTRAP_DIR` | No | `infra/compose/v1-single-node/bootstrap` | Host directory bind-mounted at `/run/ibex` for the v1 profile, resolved and created at mode `0700` by `infra/scripts/lib/v1-bootstrap-dir.sh`. Empty selects the profile default. An override must be a canonical absolute path inside `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` or `TMPDIR`, owned by the operator, with no symlink component; the profile directory is reserved for the ordinary install and refused as an override. `infra/scripts/dev-tool.sh v1 bootstrap-dir` prints it and `v1 bootstrap-binds` prints the rendered bind | Not a secret, but the directory holds `bootstrap.pat` (0600) until the operator consumes it. Isolated runs (the C2b/B2 journey) must use their own directory; a Compose mis-render cannot write the profile PAT |
 | `IBEX_BOOTSTRAP_ORG_NAME` / `_ORG_SLUG` / `_USER_EMAIL` / `_USER_NAME` / `_AGENT_NAME` / `_AGENT_SLUG` / `_PAT_NAME` | No | `IBEX Harness` / `ibex` / `owner@ibex.local` / `Owner` / `Default Agent` / `default` / `Bootstrap PAT` | First-run identity inputs for the one-shot `bootstrap` command | Non-secret; slug and email shapes are validated before SQL |
 
 ### Session RPC contract (API → AuthService)
@@ -410,7 +411,7 @@ A call to `ValidateOperatorSession`, `RevokeOperatorSession` or `ConsumeStepUp` 
 |----------|----------|---------|-------------|----------------|
 | `IBEX_CREDENTIALS_MASTER_KEY` | Conditional | (empty) | Base64-encoded 32-byte AES-256 KEK for sealing org provider API keys | **Secret.** Required when `IBEX_ENV=production`. Auth-only; never ship to API/proxy |
 | `IBEX_CREDENTIALS_MASTER_KEY_ID` | No | `v1` | Logical KEK version stored with each sealed blob | Rotation metadata only |
-| `IBEX_AUTH_POLICY_SIGNING_KEY_PEM` | Conditional | (empty; issuance fails closed with `FailedPrecondition`) | PEM RSA private key (PKCS#1 or PKCS#8, ≥2048 bits) minting `policy-snapshot.v1` envelopes for `IssuePolicySnapshot` (GAP-002). Required outside development; matching public key ships to the proxy as `IBEX_PROXY_POLICY_PUBLIC_KEYS` | **Secret.** Auth-only; never log or ship to proxy/console |
+| `IBEX_AUTH_POLICY_SIGNING_KEY_PEM` | Conditional | (empty; issuance fails closed with `FailedPrecondition`) | PEM RSA private key (PKCS#1 or PKCS#8, ≥2048 bits) minting `policy-snapshot.v1` envelopes for `IssuePolicySnapshot` (GAP-002). Required outside development; matching public key ships to the proxy as `IBEX_PROXY_POLICY_PUBLIC_KEYS`/`_FILE` and to context as `IBEX_CONTEXT_POLICY_PUBLIC_KEYS`/`_FILE` (same generated `policy_public_keys.json`; no new keyset) | **Secret.** Auth-only; never log or ship to proxy/context/console |
 | `IBEX_AUTH_POLICY_SIGNING_KEY_FILE` | Conditional | (empty) | Path to the policy-signing PEM, used when `IBEX_AUTH_POLICY_SIGNING_KEY_PEM` is empty | **Secret.** Inline PEM wins; a set-but-unreadable file fails startup. File mode 0600 |
 | `IBEX_AUTH_POLICY_SIGNING_KEY_ID` | No | `v1` | Policy-signing key id stamped into the envelope `key_id` for rotation | Public metadata |
 | `IBEX_AUTH_POLICY_EPOCH` | No | `1` | Effective policy epoch stamped into snapshots; consumers reject below `IBEX_PROXY_POLICY_MIN_EPOCH` | Raise on authority/policy-generation change |
@@ -693,6 +694,7 @@ Production (`IBEX_ENV=production`): require `IBEX_WORKER_BROKER_URL` or one of
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
+| `IBEX_ENV` | Yes | (none; required explicitly) | Context runtime profile: `development`, `staging`, or `production`. Missing, empty, or unknown values fail startup. Staging/production require a policy public key set and `IBEX_CONTEXT_POLICY_MIN_EPOCH >= 1`, and every `AssembleContext` call requires a valid signed `policy_snapshot`. Development with keys verifies them; development without keys preserves the explicit legacy unsigned compatibility path |
 | `IBEX_CONTEXT_TIMEOUT` | No | `45ms` | Outer retrieval deadline (also in §9); shared by context library |
 | `IBEX_CONTEXT_DIRECTIVE_TIMEOUT_MS` | No | `5` | Directive Redis GET branch budget |
 | `IBEX_CONTEXT_HOT_TIMEOUT_MS` | No | `15` | Hot-memory HTTP branch budget |
@@ -706,6 +708,10 @@ Production (`IBEX_ENV=production`): require `IBEX_WORKER_BROKER_URL` or one of
 | `IBEX_CONTEXT_DEADLINE_MS` | No | `40` | Server-side retrieval wall for AssembleContext; effective wait `min(IBEX_CONTEXT_TIMEOUT, deadline)` ([ADR-0071](../engineering/adr/0071-context-grpc-degradation-deadline.md)) |
 | `IBEX_CONTEXT_GRPC_ADDR` | No | `127.0.0.1:9092` | ContextAssemblyService bind address (`python -m app`); must be a loopback IP literal (`127.0.0.1` or `::1`) — hostnames are rejected rather than resolved — or the server refuses to start ([ADR-0096](adr/0096-context-grpc-caller-authentication.md)) |
 | `IBEX_CONTEXT_GRPC_SERVICE_TOKEN` | Yes | (none) | Shared caller token compared against the `x-ibex-context-service-token` metadata entry on every RPC; 32–512 characters of `[A-Za-z0-9_-]`. Secret; never logged. The server refuses to start without it and refuses a value equal to `IBEX_CONTEXT_MEMORY_API_TOKEN` |
+| `IBEX_CONTEXT_POLICY_PUBLIC_KEYS` | Staging/production yes (GAP-002); optional in development | (empty) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`), the same generated set the proxy uses (`policy_public_keys.json`); wins over `_FILE`. Context verifies the forwarded `AssembleContextRequest.policy_snapshot` envelope and binds org/agent/snapshot id/digest/permissions to the signed claims while binding a user `principal_id` to the signed subject, or a service `token_id` to the signed subject and `principal_id` to the signed agent (those caller-declared fields remain unsigned) (ADR-0102). Staging/production startup fails closed without keys; development without keys keeps the legacy unsigned path |
+| `IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE` | No | (empty) | Path to the JSON policy key set, used when `IBEX_CONTEXT_POLICY_PUBLIC_KEYS` is empty. Inline JSON wins; a set-but-unreadable, empty, or invalid file fails startup. The v1 profile mounts `/run/secrets/policy_public_keys.json` here |
+| `IBEX_CONTEXT_POLICY_MIN_EPOCH` | No | `0` | Minimum accepted policy-snapshot epoch; snapshots below it fail closed. Staging/production require an explicit floor `>= 1` at startup. Raise with `IBEX_AUTH_POLICY_EPOCH` and `IBEX_PROXY_POLICY_MIN_EPOCH` when rotating policy authority |
+| `IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS` | No | (empty) | Comma-separated policy-signing key ids rejected before key lookup even if still present in the key set; entries trimmed, empty fields ignored, duplicates removed; requires policy keys configured. Read at context startup only; changing it requires recreating the context container with the new environment in addition to the proxy when revoking globally. No live key-revocation propagation claimed |
 | `IBEX_CONTEXT_P95_TARGET_MS` | No | `50` | Target p95 | Alerting/benchmarks |
 | `IBEX_CONTEXT_MAX_MEMORIES` | No | `20` | Memories injected per assembly when the request sets no `max_memories`; a request cap (1–100) wins, `0` disables the server cap (unlimited) |
 | `IBEX_CONTEXT_RESPONSE_RESERVE_RATIO` | No | `0.15` | Reserve for model output |
@@ -714,7 +720,7 @@ Production (`IBEX_ENV=production`): require `IBEX_WORKER_BROKER_URL` or one of
 
 Proxy client switches for assembly live in §9 (`IBEX_CONTEXT_ENABLED`, `IBEX_CONTEXT_GRPC_TARGET`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_CONTEXT_ASSEMBLE_TIMEOUT`, …).
 
-Caller authentication here is a shared-secret check, not per-user identity: `principal_context` must be present and its `org_id`/`agent_id` must equal the request selectors, the directive key and memory hits are derived from that principal, and the bind is loopback-only. Unauthenticated access is closed; a token holder can still assert any principal, and tenant isolation remains a proxy-side property. There is no TLS and no principal signing at this boundary ([ADR-0096](adr/0096-context-grpc-caller-authentication.md)).
+Caller authentication here is a shared-secret check on the hop, not per-user identity. `principal_context` must be present and its `org_id`/`agent_id` must equal the request selectors, the directive key and memory hits are derived from that principal, and the bind is loopback-only. Protected profiles (`staging`/`production`) additionally require the proxy-forwarded AuthService-signed `policy-snapshot.v1` envelope (`IBEX_CONTEXT_POLICY_PUBLIC_KEYS`/`_FILE`, `IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS`, `IBEX_CONTEXT_POLICY_MIN_EPOCH >= 1`) and bind org/agent, snapshot id/digest, and permissions to the signed claims and bind a user `principal_id` to the signed subject, or a service `token_id` to the signed subject and `principal_id` to the signed agent (those caller-declared fields remain unsigned) before retrieval (ADR-0102); development without keys keeps the explicit legacy unsigned compatibility path. Even with the signed binding there is no TLS, no per-user token validation, no live revocation, and a valid snapshot can be replayed within its freshness window. A shared token holder in an unconfigured development process can still assert any principal. Tenant isolation remains a proxy-side property, and the owner D6 decision, completion-matrix/ledger promotion, and S08 guard limits remain separate ([ADR-0096](adr/0096-context-grpc-caller-authentication.md), [ADR-0102](adr/0102-principal-context-policy-snapshot-binding.md)).
 
 ### Ranking weights (defaults)
 
@@ -1157,7 +1163,10 @@ created only once the render agrees, so a provider that would mount another sour
 `build` a start runs first cannot create or tighten it ahead of that check.
 A PAT read is plan-only: `bootstrap-pat` (and the smoke's internal read) resolves the same directory but creates and
 chmods nothing, so an absent credential returns the existing missing-PAT result; only `up`/`run` after their render
-proof and `gen-v1-secrets.sh` create the directory.
+proof, `gen-v1-secrets.sh`, and the explicit `bootstrap-dir-create` command create the directory. `bootstrap-dir-create`
+is the deliberate materialiser (an operator override still refuses a missing parent; the journey creates its own
+state-root parent first). `pg-env` prints the running postgres container's effective `POSTGRES_USER`/`POSTGRES_DB`, and
+`pg-exec`/`pg-exec-rows` run queries with those settings instead of trusting `.env`.
 
 Only that one path is read out of the render, never the expanded configuration. The render is always performed with
 the resolved decision passed explicitly: an override is exported unchanged, and the profile default is exported as an
@@ -1180,6 +1189,22 @@ override crosses unchanged and the profile default crosses as an empty assignmen
 `./bootstrap`. That rootful basis is **simulated** in the test suite: a fake `sudo -n` drops the environment and a fake
 engine records what arrived. No test invokes real `sudo`.
 
+A private `IBEX_COMPOSE_EXTRA_ENV_FILE` is passed to the v1 Compose invocation as the last `--env-file`, and each
+variable name it defines is unset from the inherited process environment by name only (never by value on argv) so its
+value wins over an operator export for ordinary Compose interpolation. Pinned podman-compose v1.6.0 parses
+`--env-file` as a single string, so only the last `--env-file` flag is loaded and earlier files are ignored. For the
+standalone `podman-compose` runtime, dev-tool therefore merges every env file in argument order (profile env file,
+optional default interpolation file, extra env file; later files override earlier assignments) into one private 0600
+temp file and passes only that merged path to the provider; the temp file is removed on every exit path and its
+contents never reach argv, stdout or stderr. Docker Compose and the `podman compose` provider still receive the
+separate `--env-file` flags in order. `v1 image-plan` computes the provider's effective
+`PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT` and `PODMAN_COMPOSE_DOCKER_COMPOSE_COMPAT` from the same effective layer: the
+merged env-file layer for standalone `podman-compose`, or the last env file for the other runtimes. That layer's
+`PODMAN_*` keys are then copied over the operator process environment on a rootless invocation, so an env-file value
+wins when defined and the process value remains when the layer omits the key; a rootful `sudo -n podman` transport
+drops the operator process environment and leaves only the effective env-file layer's values. Docker Compose's native
+config always names images with `-`, so the separator is only consulted for the non-native podman-compose render.
+
 `gen-v1-secrets.sh --force` rewrites `.env` from `.env.example`, so it carries `IBEX_V1_BOOTSTRAP_DIR` across from the
 previous `.env` when that file set it, and reports the private bootstrap directory among the values it preserved.
 Without that, the isolation a second consumer configured would be lost silently even though the private directory still
@@ -1201,6 +1226,27 @@ bash infra/scripts/dev-tool.sh v1 bootstrap-bind-source   # renders only: prints
 
 `bootstrap-dir` is the command whose answer a start must agree with; `bootstrap-bind-source` answers what the provider
 would mount for the effective value and deliberately does not refuse an unusable one.
+
+## 15.3) C2b/B2 integrated journey (`make v1-journey`)
+
+Used by **`infra/scripts/v1-b2-journey.sh`** (host orchestration only; no service binary reads these). See
+[`DEPLOYMENT.md`](DEPLOYMENT.md) for the journey's isolation, build, reserve and evidence rules.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `IBEX_JOURNEY_PROJECT` | No | `ibex-b2-journey` | Compose project the journey owns and tears down; validated against Compose's project-name rule. A project with existing containers is refused, and an explicit project with an existing Postgres volume needs `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1` |
+| `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME` | No | `0` | Set to `1` to knowingly reuse an existing Postgres volume on the journey's project; the reuse is recorded in the evidence |
+| `IBEX_JOURNEY_BUILD` | No | `0` | Set to `1` to force a build of every build service under the journey project instead of building only missing project-prefixed images |
+| `IBEX_JOURNEY_RESERVE_MB` | No | `2048` | Application-plane reserve floor in MiB; the journey blocks when available memory falls below it after a chunk, and the pre-start requirement is this reserve plus the recorded 8,460 MiB TEI peak unless `IBEX_JOURNEY_MIN_AVAILABLE_MB` overrides it. A non-numeric, zero, negative or leading-zero value is refused (exit 2) |
+| `IBEX_JOURNEY_RESERVE_REASON` | No | (empty) | Non-secret reason recorded in the evidence when the reserve is overridden |
+| `IBEX_JOURNEY_MIN_AVAILABLE_MB` | No | `10508` (2,048 reserve + 8,460 measured TEI peak); `2048` with `--through chunk-A` | Minimum host `MemAvailable` in MiB before the journey starts; below it the run writes `blocked-capacity` before the lock or any container work. The default follows `IBEX_JOURNEY_RESERVE_MB` plus the recorded 8,460 MiB TEI peak (capped by `IBEX_V1_JOURNEY_TEI_MAX_MB`), or only the reserve when `--through chunk-A` exits before TEI starts; an override is recorded with the default. A non-numeric, non-positive or leading-zero value is refused (exit 2) |
+| `IBEX_JOURNEY_PROBE_TIMEOUT` | No | `15` | Seconds for one bounded readiness probe inside a service container |
+| `IBEX_JOURNEY_TEI_TIMEOUT` | No | `7200` | Overall TEI readiness deadline in seconds (checked between bounded probe attempts) |
+| `IBEX_JOURNEY_TEI_WARMUP_TIMEOUT` | No | `300` | Seconds for the forced TEI embed warm-up after readiness |
+| `IBEX_JOURNEY_CHAT_ATTEMPTS` | No | `5` | Attempt budget for a transient chat-context assembly fallback |
+| `IBEX_JOURNEY_EVIDENCE_POLL` | No | `20` | Seconds to poll the durable evidence row after a successful chat |
+| `IBEX_V1_JOURNEY_TEI_MAX_MB` | No | `8900` | TEI cgroup memory peak cap in MiB for the documented footprint; the pre-start requirement uses the lower of this cap and the recorded 8,460 MiB peak. A non-numeric, zero, negative or leading-zero value is refused (exit 2) |
+| `IBEX_EVIDENCE_REWRITE` | No | `0` | Set to `1` to let `v1-b2-journey.sh render <evidence-dir>` overwrite an existing `run.md` that differs from the current renderer; default refuses so committed evidence stays byte-identical |
 
 ## 16) Local development configuration
 

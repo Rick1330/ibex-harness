@@ -11,7 +11,10 @@ import (
 
 	"github.com/Rick1330/ibex-harness/packages/contextclient"
 	"github.com/Rick1330/ibex-harness/packages/metrics"
+	authv1 "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/auth/v1"
 	"github.com/Rick1330/ibex-harness/packages/provider"
+	"github.com/Rick1330/ibex-harness/services/proxy/internal/llm"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestUnit_ForwardChat_ContextDisabled_Phase2Regression(t *testing.T) {
@@ -48,6 +51,29 @@ func TestUnit_ForwardChat_AssembleFallback_HeadersAndDirective(t *testing.T) {
 	rec, last := runForwardChat(t, contextHandler(true, fake), false, false)
 	assertPhase2ProviderMessages(t, last.Messages)
 	assertContextHeaders(t, rec.Header(), wantContextHeaders{memories: "0", tokens: "0", fallback: "true"})
+}
+
+func TestUnit_ForwardChat_ForwardsPolicySnapshotEnvelope(t *testing.T) {
+	t.Parallel()
+	env := &authv1.PolicySnapshotEnvelope{
+		Algorithm: "RS256", KeyId: "policy-key-v1",
+		Payload: []byte("canonical-claims"), Signature: []byte("rs256-signature"),
+	}
+	fake := &fakeContextAssembler{result: contextclient.AssembleResult{AssembledContext: "assembled blob"}}
+	h := contextHandler(true, fake)
+	h.policySnapshotRequired = true
+	ctx := WithPolicySnapshotEnvelope(directiveCtx(contextTestAuthCtx(t)), env)
+	parsed := &llm.ChatCompletionRequest{Model: "gpt-4o", Messages: baseChatMessages()}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	h.forwardChatCompletion(chatForwardParams{w: rec, r: req, parsed: parsed, prov: &captureLLMProvider{}})
+
+	if fake.calls.Load() != 1 {
+		t.Fatalf("Assemble calls=%d want 1", fake.calls.Load())
+	}
+	if !proto.Equal(fake.lastReq.PolicySnapshot, env) {
+		t.Fatalf("forwarded policy_snapshot=%v want %v", fake.lastReq.PolicySnapshot, env)
+	}
 }
 
 func TestUnit_ForwardChat_ProviderFailure_EmitsAssembleHeaders(t *testing.T) {

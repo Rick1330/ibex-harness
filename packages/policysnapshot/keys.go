@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// MaxKeyIDLength bounds configured, issued, and accepted policy-signing key ids.
+const MaxKeyIDLength = 128
+
 // KeySet is an authority-owned set of policy-signing public keys, keyed by
 // key_id. Rotation publishes a new key id before issuing with it and keeps the
 // previous key until the maximum accepted snapshot age plus clock skew has
@@ -29,6 +32,9 @@ func NewKeySet(keys map[string]*rsa.PublicKey) (KeySet, error) {
 		trimmed := strings.TrimSpace(id)
 		if trimmed == "" {
 			return KeySet{}, fmt.Errorf("policysnapshot: empty key id")
+		}
+		if len(trimmed) > MaxKeyIDLength {
+			return KeySet{}, fmt.Errorf("policysnapshot: key id exceeds %d bytes", MaxKeyIDLength)
 		}
 		if key == nil {
 			return KeySet{}, fmt.Errorf("policysnapshot: nil public key for %q", trimmed)

@@ -20,9 +20,10 @@ import (
 
 // Header names for context-assembly outcome (3.5.D.2). Embedded ibex JSON is 3.5.D.3.
 const (
-	headerMemoriesInjected = "X-IBEX-Memories-Injected"
-	headerContextTokens    = "X-IBEX-Context-Tokens"
-	headerContextFallback  = "X-IBEX-Context-Fallback"
+	headerMemoriesInjected      = "X-IBEX-Memories-Injected"
+	headerContextTokens         = "X-IBEX-Context-Tokens"
+	headerContextFallback       = "X-IBEX-Context-Fallback"
+	headerContextFallbackReason = "X-IBEX-Context-Fallback-Reason"
 )
 
 // contextAssembler is satisfied by *contextclient.Client; tests supply fakes.
@@ -53,6 +54,7 @@ type contextAssembleMeta struct {
 	MemoriesInjected int32
 	ContextTokens    int32
 	Fallback         bool
+	FallbackReason   string
 	AssemblyMs       int64
 	ScoreSchema      string
 	EvidenceExtras   httpsession.EvidenceExtras
@@ -87,6 +89,15 @@ func (h chatCompletionHandler) applyContextOrDirectiveInjection(
 		h.warnMissingPrincipal(ctx)
 		h.recordAssembleFallback(principalMissingFallbackReason)
 		return h.phase2Outcome(ctx, messages)
+	}
+	if h.policySnapshotRequired {
+		if _, ok := PolicySnapshotEnvelopeFromContext(assembleCtx); !ok {
+			// Protected profiles require the signed snapshot binding; skip the
+			// RPC and keep the directive-only Phase 2 response contract.
+			h.warnMissingPolicySnapshot(ctx)
+			h.recordAssembleFallback(policySnapshotMissingFallbackReason)
+			return h.phase2Outcome(ctx, messages)
+		}
 	}
 	params, ok := assembleParamsFromRequest(assembleCtx, model, messages)
 	if !ok {
@@ -125,6 +136,15 @@ func (h chatCompletionHandler) warnMissingPrincipal(ctx context.Context) {
 	h.log.WarnCtx(ctx, "context assemble skipped; verified principal context unavailable")
 }
 
+// warnMissingPolicySnapshot logs the skipped assemble when the policy snapshot
+// stage requires a verified envelope that is absent from the request context.
+func (h chatCompletionHandler) warnMissingPolicySnapshot(ctx context.Context) {
+	if h.log == nil {
+		return
+	}
+	h.log.WarnCtx(ctx, "context assemble skipped; verified policy snapshot unavailable")
+}
+
 func (h chatCompletionHandler) injectAssembledOrDirective(
 	ctx, assembleCtx context.Context,
 	messages []provider.Message,
@@ -141,6 +161,7 @@ func (h chatCompletionHandler) injectAssembledOrDirective(
 		MemoriesInjected: result.MemoriesIncluded,
 		ContextTokens:    result.TokensUsed,
 		Fallback:         result.Fallback,
+		FallbackReason:   result.FallbackReason,
 		AssemblyMs:       assembleElapsed.Milliseconds(),
 		ScoreSchema:      result.ScoreSchema,
 		EvidenceExtras:   extras,
@@ -150,6 +171,9 @@ func (h chatCompletionHandler) injectAssembledOrDirective(
 		if !meta.Fallback {
 			meta.Fallback = true
 			h.recordAssembleFallback(emptyAssembleFallbackReason)
+		}
+		if meta.FallbackReason == "" {
+			meta.FallbackReason = emptyAssembleFallbackReason
 		}
 		return messageInjectionOutcome{
 			Messages: applyDirectiveInjection(ctx, messages),
@@ -282,6 +306,11 @@ const emptyAssembleFallbackReason = "empty"
 // constant, so it cannot grow metric cardinality.
 const principalMissingFallbackReason = "principal_missing"
 
+// policySnapshotMissingFallbackReason labels the handler-side skip of Assemble
+// when the policy snapshot stage is configured but no verified envelope is
+// bound to the request. Bounded label: a constant, no claim content.
+const policySnapshotMissingFallbackReason = "policy_snapshot_missing"
+
 func (h chatCompletionHandler) recordAssembleFallback(reason string) {
 	if h.metrics == nil {
 		return
@@ -322,6 +351,7 @@ func assembleParamsFromRequest(ctx context.Context, model string, messages []pro
 	if !ok {
 		return contextclient.AssembleParams{}, false
 	}
+	policySnapshot, _ := PolicySnapshotEnvelopeFromContext(ctx)
 	return contextclient.AssembleParams{
 		OrgID:              orgID.String(),
 		AgentID:            agentID.String(),
@@ -333,6 +363,7 @@ func assembleParamsFromRequest(ctx context.Context, model string, messages []pro
 		TraceID:            traceID,
 		SpanID:             spanID,
 		PrincipalContext:   principal,
+		PolicySnapshot:     policySnapshot,
 		RecentMessages:     toAssembleMessages(messages),
 	}, true
 }
@@ -364,6 +395,9 @@ func setContextAssembleResponseHeaders(w http.ResponseWriter, ctx context.Contex
 	w.Header().Set(headerMemoriesInjected, strconv.FormatInt(int64(meta.MemoriesInjected), 10))
 	w.Header().Set(headerContextTokens, strconv.FormatInt(int64(meta.ContextTokens), 10))
 	if meta.Fallback {
+		if meta.FallbackReason != "" {
+			w.Header().Set(headerContextFallbackReason, meta.FallbackReason)
+		}
 		w.Header().Set(headerContextFallback, "true")
 		return
 	}

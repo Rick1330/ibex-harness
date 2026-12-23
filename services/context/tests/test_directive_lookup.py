@@ -88,7 +88,9 @@ async def test_redis_directive_null_content_and_mode() -> None:
 
 
 def test_config_parses_timeout_ms_suffix() -> None:
-    settings = ContextSettings.model_validate({"IBEX_CONTEXT_TIMEOUT": "45ms"})
+    settings = ContextSettings.model_validate(
+        {"IBEX_ENV": "development", "IBEX_CONTEXT_TIMEOUT": "45ms"}
+    )
     assert settings.timeout_ms == 45.0
 
 

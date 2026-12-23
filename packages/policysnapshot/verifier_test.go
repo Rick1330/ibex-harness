@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -117,6 +118,8 @@ func TestVerifyRejectsMalformedEnvelopes(t *testing.T) {
 		mutate func(*Envelope)
 	}{
 		{"unsupported algorithm", func(e *Envelope) { e.Algorithm = "none" }},
+		{"empty key id", func(e *Envelope) { e.KeyID = "" }},
+		{"oversized key id", func(e *Envelope) { e.KeyID = strings.Repeat("k", MaxKeyIDLength+1) }},
 		{"empty payload", func(e *Envelope) { e.Payload = nil }},
 		{"empty signature", func(e *Envelope) { e.Signature = nil }},
 		{"oversized payload", func(e *Envelope) { e.Payload = make([]byte, maxPayloadBytes+1) }},
