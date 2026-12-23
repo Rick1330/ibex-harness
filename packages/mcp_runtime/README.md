@@ -9,3 +9,6 @@ Shared ASGI runtime primitives for the IBEX MCP memory and operator services:
 
 The package is intentionally transport-agnostic and contains no service-specific
 configuration or audit event schemas; services inject those through callbacks.
+
+`mcp_runtime.testing` is test-only support shared by the MCP service suites and
+must not be imported by runtime code.
