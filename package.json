@@ -21,7 +21,7 @@
     "sharp": "0.35.5",
     "turbo": "^2.10.9",
     "undici": "8.12.3",
-    "wrangler": "4.151.3"
+    "wrangler": "4.176.0"
   },
   "pnpm": {
     "overrides": {
