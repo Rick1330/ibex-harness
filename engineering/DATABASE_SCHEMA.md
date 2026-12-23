@@ -2088,6 +2088,26 @@ A memory forget tombstones PostgreSQL and writes a `memory_lifecycle_outbox` row
 
 ---
 
+#### Per-org service credentials (migration `000082`)
+
+##### `ibex_core.service_credentials` (migration `000082`)
+
+**Purpose.** Per-org, purpose-bound API-to-AuthService credentials (ADR-0103, S04 residual). One row per `(org_id, purpose)`: `auth_lifecycle` for `ValidateOperatorSession`, `RevokeOperatorSession` and `ConsumeStepUp`; `auth_issue` for `IssueOperatorSession`. The stored digest is SHA-256 of a high-entropy (≥ 32 bytes) machine secret, never the plaintext; user PATs remain Argon2id in `ibex_core.tokens`.
+
+**Key columns.** `id`, `org_id` (FK `organizations` `ON DELETE CASCADE`), `purpose` (`auth_lifecycle` / `auth_issue`), `token_hash` (32-byte SHA-256, globally unique), `is_revoked`, `revoked_at`, `created_at`, `updated_at`. `UNIQUE (org_id, purpose)` gives one row per org and purpose (rotation replaces the digest atomically); `idx_service_credentials_org_id` serves tenant-scoped inspection; the partial check enforces the revoked/revoked_at pair.
+
+**Tenancy.** RLS enabled and forced; policy `service_credentials_isolation` calls `ibex_core.rls_org_visible(org_id)` with `USING` and `WITH CHECK`. Only `ibex_service` holds table privileges (`SELECT, INSERT, UPDATE`) and `ibex_purge` holds `SELECT (org_id), DELETE` for the org-deletion purge; `PUBLIC` and the other capability logins have no table grant. `auth_find_service_credential_by_hash(bytea)` is a `SECURITY DEFINER` reader owned by `ibex_service` with `SET search_path = ibex_core, pg_temp`, validates a 32-byte digest, returns active non-revoked rows whose organization is active and not soft-deleted (the Go validator also rejects a non-active org), and grants `EXECUTE` only to `ibex_auth`. `bootstrap_upsert_service_credential(uuid, text, bytea)` is the bootstrap-only definer with a purpose allowlist, named outcomes (`inserted`, `unchanged`, `rotated`, `hash_conflict`, `revoked_refused`, `org_missing`), organization/hash advisory locks and a global hash-conflict guard that never names another authority; its caller (`ibex_bootstrap`) is an installation-level trust boundary that can rotate any existing organization's rows and must be protected accordingly.
+
+##### `ibex_core.service_credential_revocations` (migration `000082`)
+
+**Purpose.** Permanent revocation history for service-credential digests (ADR-0103). The live table keeps one digest per `(org_id, purpose)`, so without this record a rotation would forget that the previous digest was revoked and a later bootstrap could re-mint it. The `service_credentials_revocation_history` trigger records the old digest on every explicit `is_revoked` false → true update, and `bootstrap_upsert_service_credential` refuses any recorded digest with `revoked_refused` for every organization and purpose.
+
+**Key columns.** `token_hash` (32-byte SHA-256 primary key, globally unique), `org_id` (FK `organizations` `ON DELETE CASCADE`), `revoked_at`. `idx_service_credential_revocations_org_id` serves the org-deletion purge.
+
+**Tenancy.** RLS enabled and forced with `USING`/`WITH CHECK` on `rls_org_visible(org_id)`. `ibex_service` holds `SELECT, INSERT`; `ibex_purge` holds `SELECT (org_id), DELETE` for org deletion; `PUBLIC` and the capability logins have no grant. `record_service_credential_revocation()` is a `SECURITY DEFINER` trigger function owned by `ibex_service` with `SET search_path = ibex_core, pg_temp`, so an authorized revoker needs no INSERT grant on the history table.
+
+---
+
 #### Usage export outbox (migration `000081`)
 
 ##### `ibex_core.usage_export_outbox` (migration `000081`)

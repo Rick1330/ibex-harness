@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.client import ValidateResult
@@ -106,44 +106,64 @@ async def patch_agent(
 @router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_agent(
     agent_id: UUID,
+    request: Request,
     token: RequireOrgSettings,
     session: Annotated[AsyncSession, Depends(org_session)],
 ) -> Response:
-    await agent_service.soft_delete_agent(session, token.org_id, agent_id)
+    await agent_service.soft_delete_agent(
+        session, token.org_id, agent_id, _token_publisher(request)
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _token_publisher(request: Request):
+    return request.app.state.api.token_revocation_publisher
+
+
+@dataclass(frozen=True)
+class _LifecycleCall:
+    request: Request
+    agent_id: UUID
+    token: RequireOrgSettings
+    session: AsyncSession
+
+
 async def _lifecycle(
-    agent_id: UUID,
-    action: Literal["activate", "pause", "archive"],
-    token: RequireOrgSettings,
-    session: AsyncSession,
+    call: _LifecycleCall, action: Literal["activate", "pause", "archive"]
 ) -> AgentResponse:
-    return await agent_service.set_agent_status(session, token.org_id, agent_id, action)
+    return await agent_service.set_agent_status(
+        call.session,
+        agent_service.AgentRef(call.token.org_id, call.agent_id),
+        action,
+        _token_publisher(call.request),
+    )
 
 
 @router.post("/{agent_id}/activate")
 async def activate_agent(
     agent_id: UUID,
+    request: Request,
     token: RequireOrgSettings,
     session: Annotated[AsyncSession, Depends(org_session)],
 ) -> AgentResponse:
-    return await _lifecycle(agent_id, "activate", token, session)
+    return await _lifecycle(_LifecycleCall(request, agent_id, token, session), "activate")
 
 
 @router.post("/{agent_id}/pause")
 async def pause_agent(
     agent_id: UUID,
+    request: Request,
     token: RequireOrgSettings,
     session: Annotated[AsyncSession, Depends(org_session)],
 ) -> AgentResponse:
-    return await _lifecycle(agent_id, "pause", token, session)
+    return await _lifecycle(_LifecycleCall(request, agent_id, token, session), "pause")
 
 
 @router.post("/{agent_id}/archive")
 async def archive_agent(
     agent_id: UUID,
+    request: Request,
     token: RequireOrgSettings,
     session: Annotated[AsyncSession, Depends(org_session)],
 ) -> AgentResponse:
-    return await _lifecycle(agent_id, "archive", token, session)
+    return await _lifecycle(_LifecycleCall(request, agent_id, token, session), "archive")

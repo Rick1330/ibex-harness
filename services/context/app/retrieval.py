@@ -48,6 +48,7 @@ from app.clients.directive import (
 )
 from app.clients.memory import (
     HotMemoriesRequest,
+    MemoryCredentialUnavailable,
     MemoryHitPayload,
     MemoryHttpClient,
     MemoryHttpError,
@@ -70,6 +71,11 @@ MEMORY_TENANT_MISMATCH: str = "memory_tenant_mismatch"
 # memory:read. Either way the branch produced no usable answer, and reporting it
 # as an error is what turns silent under-retrieval into a visible one.
 MEMORY_FORBIDDEN: str = "memory_forbidden"
+
+# Branch detail for a retrieval call with no credential configured for the
+# requested org/agent. Raised before any request is sent; never a generic error
+# class name.
+MEMORY_CREDENTIAL_UNAVAILABLE: str = "memory_credential_unavailable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +306,12 @@ class ParallelRetriever:
             # both derive directly from ``MemoryHttpError`` and neither derives
             # from the other, so the order of the checks below cannot shadow an
             # outcome.
+            if isinstance(exc, MemoryCredentialUnavailable):
+                # Log the branch and source label only: no org id, agent id,
+                # token, or memory content. The response detail keeps the
+                # specific ``memory_credential_unavailable`` reason.
+                logger.warning("context_memory_unavailable source=%s reason=unresolved_token", name)
+                return _error_memories(name, started, MEMORY_CREDENTIAL_UNAVAILABLE)
             if isinstance(exc, MemoryHttpForbidden):
                 # Memory refused the call for this org: the assembly would
                 # otherwise look successful with zero hits, which is the

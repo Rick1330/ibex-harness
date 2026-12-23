@@ -13,6 +13,7 @@ from apierror_py import (
     INVALID_TOKEN,
     NOT_FOUND,
     PERMISSION_ELEVATION_DENIED,
+    VALIDATION_ERROR,
 )
 from authclient.errors import (
     AuthFailedError,
@@ -95,7 +96,14 @@ async def create_token(
             message="Cannot grant permissions the caller does not hold",
         )
     if body.agent_id is not None:
-        await agent_service.get_agent(session, access.token.org_id, body.agent_id)
+        agent = await agent_service.get_agent(session, access.token.org_id, body.agent_id)
+        if agent.status != "active":
+            # Archiving revokes existing agent-bound tokens; do not let a new
+            # token be minted for an archived/paused/suspended agent.
+            raise ApiError(
+                code=VALIDATION_ERROR,
+                message="Cannot issue a token for an agent that is not active",
+            )
 
     created = await _call_auth(
         lambda: access.manager.create(
