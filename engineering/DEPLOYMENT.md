@@ -908,15 +908,21 @@ one-shot, and it refuses an existing stack it did not start.
 
 It builds only the project-prefixed images its build services are missing (`IBEX_JOURNEY_BUILD=1` forces a build of all
 build services), reusing a complete image set on rerun; `IBEX_V1_SKIP_BUILD=1` keeps `v1 up` from rebuilding behind
-that check. The profile starts in six gated chunks: each chunk waits for readiness, samples cgroup
+that check. Before the journey lock, credential preconditions, Compose render or any container work, it gates host
+`MemAvailable` against the measured TEI peak (8,461 MiB, the cgroup peak recorded by the only full-profile pass,
+`8acb84d5`) plus the application-plane reserve (2,048 MiB by default): 10,509 MiB by default, or
+`IBEX_JOURNEY_MIN_AVAILABLE_MB`; the effective requirement, default and a possible override are recorded. A host
+below the requirement writes `blocked-capacity` with the measured available kB, required kB, TEI estimate, reserve and
+shortfall, and exits non-zero without taking the lock or starting a container; an unreadable `MemAvailable` writes
+`blocked-memory-probe`. Above it the profile starts in six gated chunks: each chunk waits for readiness, samples cgroup
 `memory.current`, and refuses to continue when available memory falls below the application-plane reserve (2048 MiB by
 default, `IBEX_JOURNEY_RESERVE_MB` raises it and `IBEX_JOURNEY_RESERVE_REASON` records why). Chunk F must measure
 every expected application-plane service (TEI excluded); a missing service marks the sample incomplete so the
 published plane total and headroom stay unknown. TEI must stay within its documented footprint cap (8900 MiB,
 `IBEX_V1_JOURNEY_TEI_MAX_MB`) and is forced through one real embed after startup.
-A blocked run writes a specific `blocked-*` outcome (such as `blocked-precondition`, `blocked-memory`,
-`blocked-network-plan`, `blocked-bootstrap-binds` or `blocked-evidence`) rather than a pass, and a failed teardown is
-recorded and makes the exit non-zero.
+A blocked run writes a specific `blocked-*` outcome (such as `blocked-precondition`, `blocked-capacity`,
+`blocked-memory`, `blocked-network-plan`, `blocked-bootstrap-binds` or `blocked-evidence`) rather than a pass, and a
+failed teardown is recorded and makes the exit non-zero.
 
 `bash infra/scripts/v1-b2-journey.sh --through chunk-A` stops after the private bootstrap bind and PAT chunk for the
 ownership checks without starting the application plane. Evidence is written to a uniquely reserved directory under

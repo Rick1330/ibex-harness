@@ -187,6 +187,14 @@ pass "#29: evidence, probe and URL share one effective port"
 
 grep -qF '{"started_by_run": false' "$JOURNEY" ||
   fail "#33: the teardown artifact does not start with started_by_run=false"
+capacity_call_line="$(grep -n '^  block_capacity "preflight-memory"' "$JOURNEY" | head -n1 | cut -d: -f1)"
+env_preflight_line="$(grep -n 'block_precondition "preflight-env"' "$JOURNEY" | head -n1 | cut -d: -f1)"
+lock_acquire_line="$(grep -n '^journey_lock_acquire ' "$JOURNEY" | head -n1 | cut -d: -f1)"
+[[ -n "$capacity_call_line" && "$capacity_call_line" -lt "$env_preflight_line" && "$capacity_call_line" -lt "$lock_acquire_line" ]] ||
+  fail "RQ2: the pre-start memory capacity gate is not before the env precondition and lock acquisition"
+grep -qF 'if (( PREFLIGHT_AVAIL_KB < CAPACITY_REQUIRED_KB ))' "$JOURNEY" ||
+  fail "RQ2: the pre-start memory gate does not compare measured MemAvailable against the requirement"
+pass "RQ2: the pre-start memory capacity gate runs before env, engine probes, lock and any start"
 started_zero_line="$(grep -n '^STARTED_BY_US=0$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 trap_line="$(grep -n '^trap finish EXIT$' "$JOURNEY" | head -n1 | cut -d: -f1)"
 [[ -n "$started_zero_line" && -n "$trap_line" && "$started_zero_line" -lt "$trap_line" ]] ||

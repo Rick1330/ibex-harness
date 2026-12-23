@@ -44,9 +44,15 @@
 # revision is exactly what the gate wants to measure. The harness never deletes
 # it.
 #
-# The host this runs on is memory-tight, so the profile is started in six gated
-# chunks and the run refuses to continue below the application-plane reserve
-# (2048 MiB by default). TEI (the CPU embedding server) is the largest consumer:
+# The host this runs on is memory-tight, so before anything starts the journey
+# checks host MemAvailable against the measured TEI peak plus the
+# application-plane reserve (10,509 MiB by default, overridable with
+# IBEX_JOURNEY_MIN_AVAILABLE_MB). Below it the run writes outcome
+# `blocked-capacity` with the measured/required/shortfall numbers and exits
+# non-zero without taking the lock or touching a container. Above it the
+# profile is started in six gated chunks and the run refuses to continue below
+# the application-plane reserve (2048 MiB by default). TEI (the CPU embedding
+# server) is the largest consumer:
 # after it is healthy it is forced through one real embed request and its cgroup
 # memory peak must stay under the documented-footprint cap (8,900 MiB). If it
 # cannot fit, the run stops, writes outcome `blocked-memory` with the measured
@@ -120,6 +126,27 @@ RESERVE_KB=$((RESERVE_MB * 1024))
 # the documented footprint itself changes.
 TEI_CAP_MIB="${IBEX_V1_JOURNEY_TEI_MAX_MB:-8900}"
 TEI_CAP_BYTES=$((TEI_CAP_MIB * 1024 * 1024))
+# Pre-start host capacity requirement. The only recorded full-profile pass
+# (8acb84d5f870: staging+mock, reused images) started with 10,834,436 kB
+# MemAvailable and measured a TEI cgroup peak of 8,869,998,592 bytes
+# (8,461 MiB, rounded up). Requiring that measured peak plus the
+# application-plane reserve before anything starts is 10,509 MiB (10,761,216
+# kB). A host below it cannot be shown to hold the documented profile, so the
+# journey blocks with outcome `blocked-capacity` without acquiring the lock or
+# touching a container. IBEX_JOURNEY_MIN_AVAILABLE_MB overrides the total when
+# an operator knowingly accepts a different capacity posture.
+TEI_MEASURED_PEAK_MIB=8461
+CAPACITY_TEI_MIB="$TEI_MEASURED_PEAK_MIB"
+if (( TEI_CAP_MIB < CAPACITY_TEI_MIB )); then
+  CAPACITY_TEI_MIB="$TEI_CAP_MIB"
+fi
+CAPACITY_REQUIRED_DEFAULT_MB=$((RESERVE_MB + CAPACITY_TEI_MIB))
+CAPACITY_REQUIRED_MB="${IBEX_JOURNEY_MIN_AVAILABLE_MB:-$CAPACITY_REQUIRED_DEFAULT_MB}"
+if [[ ! "$CAPACITY_REQUIRED_MB" =~ ^[0-9]+$ ]] || (( CAPACITY_REQUIRED_MB <= 0 )); then
+  printf 'invalid IBEX_JOURNEY_MIN_AVAILABLE_MB %q: expected a positive integer number of MiB\n' "$CAPACITY_REQUIRED_MB" >&2
+  exit 2
+fi
+CAPACITY_REQUIRED_KB=$((CAPACITY_REQUIRED_MB * 1024))
 TEI_TIMEOUT="${IBEX_JOURNEY_TEI_TIMEOUT:-7200}"
 # A single readiness attempt and the one forced embed are bounded; the overall
 # TEI readiness deadline remains TEI_TIMEOUT, checked between bounded attempts.
@@ -556,6 +583,15 @@ reserve_line = f"- application-plane reserve: {doc.get('reserve_mb')} MiB"
 if doc.get("reserve_mb_override") is not None:
     reserve_line += f" (override; default {doc.get('reserve_mb_default')} MiB; reason: {doc.get('reserve_override_reason')})"
 header.append(reserve_line)
+capacity = doc.get("capacity_requirement") or {}
+if capacity:
+    capacity_line = (
+        f"- host memory required before start: {capacity.get('required_mb')} MiB "
+        f"(TEI {capacity.get('tei_required_mib')} MiB + reserve {capacity.get('reserve_mb')} MiB)"
+    )
+    if capacity.get("override"):
+        capacity_line += f" (override; default {capacity.get('default_mb')} MiB)"
+    header.append(capacity_line)
 reconciliation = doc.get("reserve_reconciliation") or {}
 if reconciliation:
     plane_text = reconciliation.get("measured_application_plane_bytes")
@@ -595,12 +631,20 @@ for chunk in doc.get("chunks", []):
         missing = chunk.get("services_rss_missing") or []
         rss_text += " (incomplete" + (": missing " + ", ".join(missing) if missing else "") + ")"
     memory.append(f"| {chunk.get('name')} | {chunk.get('mem_available_kb')} | {rss_text} |")
-tei = doc.get("tei", {})
-memory += [
-    "",
-    f"- TEI peak: {tei.get('peak_bytes')} bytes (cap {tei.get('cap_bytes')}), "
-    f"embed status {tei.get('embed_status')}, reserve held: {tei.get('reserve_held')}",
-]
+tei = doc.get("tei") or {}
+if tei:
+    memory += [
+        "",
+        f"- TEI peak: {tei.get('peak_bytes')} bytes (cap {tei.get('cap_bytes')}), "
+        f"embed status {tei.get('embed_status')}, reserve held: {tei.get('reserve_held')}",
+    ]
+capacity_block = doc.get("capacity_blocked")
+if capacity_block:
+    memory.append(
+        f"- capacity block before start: MemAvailable {capacity_block.get('mem_available_kb')} kB "
+        f"vs required {capacity_block.get('required_kb')} kB "
+        f"(shortfall {capacity_block.get('shortfall_bytes')} bytes); no stack was started"
+    )
 reserve_block = doc.get("reserve_blocked")
 if reserve_block:
     memory.append(
@@ -1056,6 +1100,34 @@ print(json.dumps({
   "tei_cap_bytes": int(sys.argv[4]),
   "required_headroom_bytes": int(sys.argv[5]),
 }))' "$avail" "$RESERVE_KB" "${TEI_PEAK_BYTES:-0}" "$TEI_CAP_BYTES" "$extra")"
+  exit 1
+}
+
+# block_capacity is the pre-start host memory gate. It runs before the journey
+# lock, credentials, network/volume probes and any container operation: a host
+# that cannot hold the documented TEI footprint plus the application-plane
+# reserve cannot run the supported profile, and starting it risks the kernel
+# OOM killer taking other work. The outcome is blocked-capacity; the artifact
+# records the measurement, the requirement and the shortfall, and no stack was
+# started.
+block_capacity() {
+  local step="$1" message="$2" avail="${3:-}"
+  [[ -n "$avail" ]] || avail="$(mem_available_kb)"
+  log "BLOCKED-CAPACITY [$step]: $message"
+  artifact_set outcome '"blocked-capacity"'
+  artifact_set failing_step "$(json_str "$step")"
+  artifact_set failure_message "$(json_str "$message")"
+  artifact_set capacity_blocked "$(python3 -c '
+import json, sys
+avail = int(sys.argv[1])
+required = int(sys.argv[2])
+print(json.dumps({
+  "mem_available_kb": avail,
+  "required_kb": required,
+  "reserve_kb": int(sys.argv[3]),
+  "tei_required_mib": int(sys.argv[4]),
+  "shortfall_bytes": max(0, (required - avail) * 1024),
+}))' "$avail" "$CAPACITY_REQUIRED_KB" "$RESERVE_KB" "$CAPACITY_TEI_MIB")"
   exit 1
 }
 
@@ -2271,6 +2343,24 @@ artifact_set reserve_mb_default 2048
 if (( RESERVE_MB != 2048 )); then
   artifact_set reserve_mb_override "$RESERVE_MB"
   artifact_set reserve_override_reason "$(json_str "${IBEX_JOURNEY_RESERVE_REASON:-}")"
+fi
+artifact_set capacity_requirement "$(python3 -c '
+import json, sys
+required = int(sys.argv[1])
+default = int(sys.argv[2])
+print(json.dumps({
+  "required_mb": required,
+  "default_mb": default,
+  "tei_required_mib": int(sys.argv[3]),
+  "reserve_mb": int(sys.argv[4]),
+  "override": required != default,
+}))' "$CAPACITY_REQUIRED_MB" "$CAPACITY_REQUIRED_DEFAULT_MB" "$CAPACITY_TEI_MIB" "$RESERVE_MB")"
+PREFLIGHT_AVAIL_KB="$(mem_available_kb)"
+if [[ ! "$PREFLIGHT_AVAIL_KB" =~ ^[0-9]+$ ]]; then
+  block_probe "memory-probe" "cannot read MemAvailable from /proc/meminfo; host capacity is unproven"
+fi
+if (( PREFLIGHT_AVAIL_KB < CAPACITY_REQUIRED_KB )); then
+  block_capacity "preflight-memory" "MemAvailable ${PREFLIGHT_AVAIL_KB} kB is below the ${CAPACITY_REQUIRED_KB} kB pre-start requirement (TEI ${CAPACITY_TEI_MIB} MiB + reserve ${RESERVE_MB} MiB); no stack was started" "$PREFLIGHT_AVAIL_KB"
 fi
 PREFLIGHT_ENVIRONMENT="${IBEX_ENV:-$(env_val IBEX_ENV "")}"
 PREFLIGHT_LLM="${IBEX_LLM_MODE:-$(env_val IBEX_LLM_MODE "")}"

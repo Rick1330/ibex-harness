@@ -1546,5 +1546,73 @@ else
   failing '#18: the committed evidence differs from HEAD'
 fi
 
+# --- pre-start host capacity gate -------------------------------------------
+# The gate must block before env/engine/lock work with measured numbers and no
+# stack ownership. The default is the recorded TEI peak (8,461 MiB) plus the
+# 2,048 MiB application-plane reserve = 10,509 MiB.
+cap_state="$WORK/capacity-state.json"
+printf '{"chunks":[],"legs":{},"reserve_mb":2048}' >"$cap_state"
+( STATE_FILE="$cap_state"; block_capacity "preflight-memory" "test capacity block" 1000 ) >/dev/null 2>&1
+cap_rc=$?
+if (( cap_rc == 1 )) && python3 - "$cap_state" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["outcome"] == "blocked-capacity", d
+assert d["failing_step"] == "preflight-memory", d
+c = d["capacity_blocked"]
+assert c["mem_available_kb"] == 1000, c
+assert c["required_kb"] == 10761216, c
+assert c["reserve_kb"] == 2097152, c
+assert c["tei_required_mib"] == 8461, c
+assert c["shortfall_bytes"] == (10761216 - 1000) * 1024, c
+PY
+then
+  pass 'capacity gate: a short host writes blocked-capacity with measured, required and shortfall numbers'
+else
+  failing "#capacity: block_capacity did not record blocked-capacity (rc=$cap_rc)"
+fi
+
+cap_override="$(IBEX_JOURNEY_MIN_AVAILABLE_MB=12000 bash -c 'journey="$1"; shift; source "$journey"; printf "%s|%s|%s|%s" "$CAPACITY_REQUIRED_MB" "$CAPACITY_REQUIRED_DEFAULT_MB" "$CAPACITY_REQUIRED_KB" "$CAPACITY_TEI_MIB"' _ "$JOURNEY" 2>/dev/null)"
+if [[ "$cap_override" == "12000|10509|12288000|8461" ]]; then
+  pass 'capacity gate: IBEX_JOURNEY_MIN_AVAILABLE_MB overrides the requirement and records the default'
+else
+  failing "#capacity: the capacity override did not resolve as expected: $cap_override"
+fi
+cap_invalid_err="$(IBEX_JOURNEY_MIN_AVAILABLE_MB=not-a-number bash -c 'journey="$1"; shift; source "$journey"' _ "$JOURNEY" 2>&1 >/dev/null)"
+cap_invalid_rc=$?
+if (( cap_invalid_rc == 2 )) && [[ "$cap_invalid_err" == *'invalid IBEX_JOURNEY_MIN_AVAILABLE_MB'* ]]; then
+  pass 'capacity gate: a non-numeric override is refused with exit 2'
+else
+  failing "#capacity: an invalid override was not refused (rc=$cap_invalid_rc err=$cap_invalid_err)"
+fi
+
+cap_render_state="$WORK/capacity-render-state.json"
+printf '{"outcome":"blocked-capacity","reserve_mb":2048,"capacity_requirement":{"required_mb":10509,"default_mb":10509,"tei_required_mib":8461,"reserve_mb":2048,"override":false},"capacity_blocked":{"mem_available_kb":4801940,"required_kb":10761216,"reserve_kb":2097152,"tei_required_mib":8461,"shortfall_bytes":6117067264},"chunks":[],"legs":{}}' >"$cap_render_state"
+saved_state="$STATE_FILE"
+saved_out="$OUT_DIR"
+saved_final="$ARTIFACT_FINALIZED"
+STATE_FILE="$cap_render_state"
+OUT_DIR="$WORK/capacity-render-out"
+mkdir -p "$OUT_DIR"
+ARTIFACT_FINALIZED=0
+finalize_artifact
+cap_render_rc=$?
+ARTIFACT_FINALIZED="$saved_final"
+STATE_FILE="$saved_state"
+OUT_DIR="$saved_out"
+if (( cap_render_rc == 0 )) && python3 - "$WORK/capacity-render-out/run.md" <<'PY'
+import sys
+md = open(sys.argv[1], encoding="utf-8").read()
+assert "**blocked-capacity**" in md, md
+assert "- host memory required before start: 10509 MiB (TEI 8461 MiB + reserve 2048 MiB)" in md, md
+assert "- capacity block before start: MemAvailable 4801940 kB vs required 10761216 kB (shortfall 6117067264 bytes); no stack was started" in md, md
+assert "TEI peak" not in md, md
+PY
+then
+  pass 'capacity gate: the rendered run.md states the requirement and blocked-capacity shortfall without a TEI claim'
+else
+  failing "#capacity: rendering a blocked-capacity record did not include the capacity fields (rc=$cap_render_rc)"
+fi
+
 echo "journey preflight tests: $PASSED passed, $FAILED failed"
 (( FAILED == 0 ))
