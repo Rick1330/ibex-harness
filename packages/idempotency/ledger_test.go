@@ -20,6 +20,16 @@ func TestHashRequestIsStableAndSized(t *testing.T) {
 	}
 }
 
+func TestValidClaimCountsKeyCharacters(t *testing.T) {
+	principal := Principal{OrgID: uuid.New(), AgentID: uuid.New()}
+	if !validClaim(principal, strings.Repeat("世", 256), "hash") {
+		t.Fatal("256 multibyte characters must be a valid key")
+	}
+	if validClaim(principal, strings.Repeat("世", 257), "hash") {
+		t.Fatal("257 characters must be rejected")
+	}
+}
+
 func TestPostgresLedgerRejectsUnscopedClaims(t *testing.T) {
 	db, _, err := sqlmock.New()
 	if err != nil {

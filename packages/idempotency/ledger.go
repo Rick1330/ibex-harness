@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rick1330/ibex-harness/packages/pgtenant"
 	"github.com/google/uuid"
@@ -108,7 +109,10 @@ func scanLedgerRow(s rowScanner) (ledgerRow, error) {
 }
 
 func validClaim(p Principal, key, requestHash string) bool {
-	return p.OrgID != uuid.Nil && p.AgentID != uuid.Nil && strings.TrimSpace(key) != "" && strings.TrimSpace(requestHash) != "" && len(key) <= 256
+	// Characters, not bytes: the column is char_length-bounded and the Python
+	// ledger bounds code points, so a byte bound would reject a valid
+	// multibyte key in Go only.
+	return p.OrgID != uuid.Nil && p.AgentID != uuid.Nil && strings.TrimSpace(key) != "" && strings.TrimSpace(requestHash) != "" && utf8.RuneCountInString(key) <= 256
 }
 
 func (l *PostgresLedger) Claim(ctx context.Context, p Principal, key, requestHash string) (ClaimOutcome, error) {

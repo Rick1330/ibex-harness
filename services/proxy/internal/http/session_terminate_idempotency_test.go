@@ -70,6 +70,7 @@ func runTerminateKeyValidationBranches(t *testing.T) {
 			t.Fatalf("status=%d calls=%d", rec.Code, store.calls.Load())
 		}
 	})
+
 	t.Run("claim failure", func(t *testing.T) {
 		h, store := base(&terminateLedgerFake{claimErr: errors.New("ledger down")})
 		rec := httptest.NewRecorder()
@@ -124,6 +125,25 @@ func runTerminateLedgerOutcomeBranches(t *testing.T) {
 			t.Fatalf("status=%d calls=%d", rec.Code, store.calls.Load())
 		}
 	})
+}
+
+func TestSessionTerminateKeyCountsCharacters(t *testing.T) {
+	// 256 multibyte characters is 768 bytes: the bound is characters, like
+	// the ledger column and every other runtime.
+	sid := uuid.New()
+	h := newTerminateHandler(t, terminateHandlerArgs{
+		store:  &terminateStoreFake{result: session.CompleteOK, sessionID: sid},
+		metric: "rune-boundary",
+		ledger: &terminateLedgerFake{},
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, terminateAuthedRequest(t, terminateReqParams{
+		org: uuid.New(), agent: uuid.New(), externalID: "rune-ext",
+		body: `{"status":"completed"}`, idempotencyKey: strings.Repeat("世", 256),
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestSessionTerminateFingerprintBindsSessionAndBody(t *testing.T) {

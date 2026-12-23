@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	apierror "github.com/Rick1330/ibex-harness/packages/apierror"
 	"github.com/Rick1330/ibex-harness/packages/idempotency"
@@ -152,9 +153,11 @@ func (h sessionTerminateHandler) admitTermination(w http.ResponseWriter, r *http
 		return idempotency.ClaimOutcome{}, false
 	}
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if key == "" || len(key) > 256 {
+	// Runes, not bytes: the ledger column and every other runtime bound the
+	// key by characters, so a 256-character multibyte key is valid here too.
+	if key == "" || utf8.RuneCountInString(key) > 256 {
 		detail := "Idempotency-Key is required for session termination"
-		if len(key) > 256 {
+		if utf8.RuneCountInString(key) > 256 {
 			detail = "Idempotency-Key must be 256 characters or fewer"
 		}
 		apierror.WriteStatus(w, http.StatusBadRequest, apierror.CodeValidationError, sessionTerminateValidationMessage, id.requestID,
