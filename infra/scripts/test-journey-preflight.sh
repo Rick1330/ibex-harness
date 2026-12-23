@@ -1578,6 +1578,12 @@ if [[ "$cap_override" == "12000|10508|12288000|8460" ]]; then
 else
   failing "#capacity: the capacity override did not resolve as expected: $cap_override"
 fi
+cap_chunka="$(bash -c 'journey="$1"; shift; source "$journey" --through chunk-A; printf "%s|%s|%s|%s" "$CAPACITY_REQUIRED_MB" "$CAPACITY_REQUIRED_DEFAULT_MB" "$CAPACITY_REQUIRED_KB" "$CAPACITY_TEI_MIB"' _ "$JOURNEY" 2>/dev/null)"
+if [[ "$cap_chunka" == "2048|2048|2097152|0" ]]; then
+  pass 'capacity gate: --through chunk-A requires only the application-plane reserve, not the TEI peak'
+else
+  failing "#capacity: the chunk-A capacity default did not exclude TEI: $cap_chunka"
+fi
 for bad_setting in 'IBEX_JOURNEY_MIN_AVAILABLE_MB=not-a-number' 'IBEX_JOURNEY_MIN_AVAILABLE_MB=08' 'IBEX_JOURNEY_RESERVE_MB=08' 'IBEX_V1_JOURNEY_TEI_MAX_MB=0'; do
   cap_invalid_err="$(env "$bad_setting" bash -c 'journey="$1"; shift; source "$journey"' _ "$JOURNEY" 2>&1 >/dev/null)"
   cap_invalid_rc=$?

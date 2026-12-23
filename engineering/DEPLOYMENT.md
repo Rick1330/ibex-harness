@@ -914,7 +914,9 @@ that check. Before the journey lock, credential preconditions, Compose render or
 `IBEX_JOURNEY_MIN_AVAILABLE_MB`; the effective requirement, default and a possible override are recorded. A host
 below the requirement writes `blocked-capacity` with the measured available kB, required kB, TEI estimate, reserve and
 shortfall, and exits non-zero without taking the lock or starting a container; an unreadable `MemAvailable` writes
-`blocked-memory-probe`. Above it the profile starts in six gated chunks: each chunk waits for readiness, samples cgroup
+`blocked-memory-probe`. `--through chunk-A` verifies the stateful services and bootstrap/PAT ownership and exits
+before TEI starts, so its pre-start requirement is the application-plane reserve alone (2,048 MiB by default; TEI
+0 MiB). Above it the profile starts in six gated chunks: each chunk waits for readiness, samples cgroup
 `memory.current`, and refuses to continue when available memory falls below the application-plane reserve (2048 MiB by
 default, `IBEX_JOURNEY_RESERVE_MB` raises it and `IBEX_JOURNEY_RESERVE_REASON` records why). Chunk F must measure
 every expected application-plane service (TEI excluded); a missing service marks the sample incomplete so the

@@ -21,10 +21,12 @@ requirement is the measured TEI peak recorded by the only full-profile pass
 application-plane reserve (2,048 MiB): **10,508 MiB = 10,760,192 kB**. If TEI's
 cap is configured lower, the smaller cap is used;
 `IBEX_JOURNEY_MIN_AVAILABLE_MB` overrides the total and the default stays
-recorded in `capacity_requirement`. Numeric overrides must be positive base-10
-integers without leading zeros; `IBEX_JOURNEY_RESERVE_MB`,
-`IBEX_V1_JOURNEY_TEI_MAX_MB` and `IBEX_JOURNEY_MIN_AVAILABLE_MB` are validated
-before arithmetic and refused with exit 2 otherwise.
+recorded in `capacity_requirement`. `--through chunk-A` exits before TEI starts
+and requires only the application-plane reserve (2,048 MiB by default, TEI
+0 MiB). Numeric overrides must be positive base-10 integers without leading
+zeros; `IBEX_JOURNEY_RESERVE_MB`, `IBEX_V1_JOURNEY_TEI_MAX_MB` and
+`IBEX_JOURNEY_MIN_AVAILABLE_MB` are validated before arithmetic and refused
+with exit 2 otherwise.
 
 - Below the requirement the run writes `outcome: blocked-capacity`,
   `failing_step: preflight-memory`, `capacity_requirement`, and

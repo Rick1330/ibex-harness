@@ -145,9 +145,16 @@ TEI_CAP_BYTES=$((TEI_CAP_MIB * 1024 * 1024))
 # IBEX_JOURNEY_MIN_AVAILABLE_MB overrides the total when an operator knowingly
 # accepts a different capacity posture.
 TEI_MEASURED_PEAK_MIB=8460
-CAPACITY_TEI_MIB="$TEI_MEASURED_PEAK_MIB"
-if (( TEI_CAP_MIB < CAPACITY_TEI_MIB )); then
-  CAPACITY_TEI_MIB="$TEI_CAP_MIB"
+# `--through chunk-A` verifies the stateful services and bootstrap/PAT
+# ownership and exits before TEI starts, so it needs only the application-plane
+# reserve; a full run additionally reserves the measured TEI peak.
+if [[ "$THROUGH" == "chunk-A" ]]; then
+  CAPACITY_TEI_MIB=0
+else
+  CAPACITY_TEI_MIB="$TEI_MEASURED_PEAK_MIB"
+  if (( TEI_CAP_MIB < CAPACITY_TEI_MIB )); then
+    CAPACITY_TEI_MIB="$TEI_CAP_MIB"
+  fi
 fi
 CAPACITY_REQUIRED_DEFAULT_MB=$((RESERVE_MB + CAPACITY_TEI_MIB))
 CAPACITY_REQUIRED_MB="${IBEX_JOURNEY_MIN_AVAILABLE_MB:-$CAPACITY_REQUIRED_DEFAULT_MB}"
