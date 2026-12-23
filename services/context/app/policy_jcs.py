@@ -18,6 +18,7 @@ from typing import Any, Final
 _INT64_MIN: Final[int] = -(1 << 63)
 _INT64_MAX: Final[int] = (1 << 63) - 1
 _MAX_JSON_NUMBER_CHARS: Final[int] = 32
+_NON_FINITE_ERROR: Final[str] = "non-finite JSON number"
 _CONTROL_ESCAPES: Final[dict[str, str]] = {
     "\b": "\\b",
     "\t": "\\t",
@@ -33,7 +34,7 @@ _ESCAPE_MAP: Final[dict[str, str]] = {
 
 
 def _reject_constant(_text: str) -> object:
-    raise ValueError("non-finite JSON number")
+    raise ValueError(_NON_FINITE_ERROR)
 
 
 def _reject_long_number(text: str) -> None:
@@ -59,7 +60,7 @@ def _decimal_from_text(text: str) -> Decimal:
 
 def _require_finite_decimal(parsed: Decimal) -> None:
     if not parsed.is_finite():
-        raise ValueError("non-finite JSON number")
+        raise ValueError(_NON_FINITE_ERROR)
 
 
 def _require_integral_decimal(parsed: Decimal) -> None:
@@ -107,7 +108,7 @@ def _loads_strict(raw: bytes) -> object:
             parse_float=_parse_json_float,
             parse_constant=_reject_constant,
         )
-    except (json.JSONDecodeError, TypeError, RecursionError, ValueError) as exc:
+    except (TypeError, RecursionError, ValueError) as exc:
         raise ValueError("invalid JSON") from exc
 
 
@@ -152,7 +153,7 @@ def _encode_int(value: int) -> bytes:
 
 def _encode_float(value: float) -> bytes:
     if not math.isfinite(value):
-        raise ValueError("non-finite JSON number")
+        raise ValueError(_NON_FINITE_ERROR)
     if not value.is_integer():
         raise ValueError("non-integer JSON number")
     return _encode_int(int(value))

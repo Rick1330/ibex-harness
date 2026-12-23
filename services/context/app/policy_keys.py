@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from typing import Final
 
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -12,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from app.policy_jcs import _loads_strict
 
 MIN_RSA_KEY_BITS: int = 2048
+_INVALID_PEM_ERROR: Final[str] = "invalid policy public key PEM"
 
 
 def _pem_bytes(pem_data: object) -> bytes:
@@ -19,14 +21,14 @@ def _pem_bytes(pem_data: object) -> bytes:
         return pem_data.encode("utf-8")
     if isinstance(pem_data, (bytes, bytearray)):
         return bytes(pem_data)
-    raise ValueError("invalid policy public key PEM")
+    raise ValueError(_INVALID_PEM_ERROR)
 
 
 def _public_key_from_certificate(data: bytes) -> object:
     try:
         cert = x509.load_pem_x509_certificate(data)
     except (ValueError, TypeError, UnsupportedAlgorithm):
-        raise ValueError("invalid policy public key PEM") from None
+        raise ValueError(_INVALID_PEM_ERROR) from None
     return cert.public_key()
 
 
@@ -49,7 +51,7 @@ def parse_public_key_pem(pem_data: object) -> rsa.RSAPublicKey:
     """Parse one RSA public key (PKIX) or RSA X.509 certificate PEM."""
     data = _pem_bytes(pem_data)
     if not data.strip():
-        raise ValueError("invalid policy public key PEM")
+        raise ValueError(_INVALID_PEM_ERROR)
     return _require_rsa_public_key(_load_public_key(data))
 
 
@@ -73,7 +75,7 @@ def _require_json_object_text(raw: object) -> str:
 def _decode_key_set_json(raw: str) -> object:
     try:
         return _loads_strict(raw.encode("utf-8"))
-    except (ValueError, UnicodeEncodeError):
+    except ValueError:
         raise ValueError("policy key set is not valid JSON") from None
 
 
@@ -156,13 +158,13 @@ def _normalize_keys(keys: object) -> dict[str, rsa.RSAPublicKey]:
     return out
 
 
-def _revoked_entries(raw: object) -> Iterable[object]:
+def _revoked_entries(raw: object) -> list[object]:
     if raw is None:
-        return ()
+        return []
     if isinstance(raw, str):
-        return (raw,)
+        return [raw]
     if isinstance(raw, Iterable):
-        return raw
+        return list(raw)
     raise ValueError("revoked key ids must be a sequence")
 
 

@@ -68,7 +68,7 @@ def test_parse_public_key_pem_rejects_non_key_material() -> None:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode("ascii")
-    ec_key = ec.generate_private_key(ec.SECP256R1())
+    ec_key = ec.generate_private_key(ec.SECP384R1())
     ec_pem = ec_key.public_key().public_bytes(
         serialization.Encoding.PEM,
         serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -85,7 +85,7 @@ def test_parse_public_key_pem_rejects_non_key_material() -> None:
 
 
 def test_parse_public_key_pem_rejects_ec_certificate() -> None:
-    ec_key = ec.generate_private_key(ec.SECP256R1())
+    ec_key = ec.generate_private_key(ec.SECP384R1())
     cert = (
         x509.CertificateBuilder()
         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ec")]))
@@ -94,10 +94,11 @@ def test_parse_public_key_pem_rejects_ec_certificate() -> None:
         .serial_number(x509.random_serial_number())
         .not_valid_before(datetime(2020, 1, 1, tzinfo=UTC))
         .not_valid_after(datetime(2030, 1, 1, tzinfo=UTC))
-        .sign(ec_key, hashes.SHA256())
+        .sign(ec_key, hashes.SHA384())
     )
+    pem = cert.public_bytes(serialization.Encoding.PEM)
     with pytest.raises(ValueError):
-        parse_public_key_pem(cert.public_bytes(serialization.Encoding.PEM))
+        parse_public_key_pem(pem)
 
 
 def test_parse_key_set_json_accepts_valid_object() -> None:
@@ -142,7 +143,7 @@ def test_parse_key_set_json_rejects_non_string_and_duplicate_keys() -> None:
 def test_verifier_rejects_invalid_key_sets_and_config() -> None:
     key = cached_signing_key()
     public = key.public_key()
-    ec_public = ec.generate_private_key(ec.SECP256R1()).public_key()
+    ec_public = ec.generate_private_key(ec.SECP384R1()).public_key()
     weak_public = generate_signing_key(1024).public_key()
     for keys in (
         {},

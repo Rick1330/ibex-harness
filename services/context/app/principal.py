@@ -44,6 +44,7 @@ _MAX_AUTHZ_SNAPSHOT_ID_CHARS: Final[int] = 128
 _MAX_TOKEN_ID_CHARS: Final[int] = 128
 _MAX_SOURCE_CHARS: Final[int] = 128
 _DIGEST_CHARS: Final[int] = 64
+_INVALID_PERMISSIONS: Final[str] = "principal permissions are invalid"
 _HEX_LOWER: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _INT64_MAX: Final[int] = (1 << 63) - 1
 # proto ``Timestamp.nanos`` is a non-negative fraction of a second.
@@ -234,9 +235,9 @@ def _snapshot_digest_field(principal: object) -> str:
 
 def _require_int_permissions(value: object) -> None:
     if isinstance(value, bool):
-        raise PrincipalProofInvalid("principal permissions are invalid")
+        raise PrincipalProofInvalid(_INVALID_PERMISSIONS)
     if not isinstance(value, int):
-        raise PrincipalProofInvalid("principal permissions are invalid")
+        raise PrincipalProofInvalid(_INVALID_PERMISSIONS)
 
 
 def _permissions_field(principal: object) -> int:
@@ -244,9 +245,9 @@ def _permissions_field(principal: object) -> int:
     _require_int_permissions(permissions)
     value = cast(int, permissions)
     if value < 0:
-        raise PrincipalProofInvalid("principal permissions are invalid")
+        raise PrincipalProofInvalid(_INVALID_PERMISSIONS)
     if value > _INT64_MAX:
-        raise PrincipalProofInvalid("principal permissions are invalid")
+        raise PrincipalProofInvalid(_INVALID_PERMISSIONS)
     return value
 
 

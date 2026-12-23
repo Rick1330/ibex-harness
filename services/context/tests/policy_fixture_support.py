@@ -27,6 +27,7 @@ KEY_ID = "policy-test-key"
 
 @lru_cache(maxsize=1)
 def cached_signing_key() -> rsa.RSAPrivateKey:
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test fixture mirrors the generated 2048-bit v1 policy key; the verifier floor is 2048 and rejects weaker keys
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 

@@ -63,7 +63,8 @@ async def test_signed_user_principal_succeeds_and_populates_domain_request(pb2) 
     assert ctx.aborts == []
     assert response.assembled_context
     assert assembler.calls == 1
-    assert directive.calls and memory.hot_calls >= 1
+    assert directive.calls
+    assert memory.hot_calls >= 1
     domain = assembler.last_request
     assert domain.org_id == ORG  # type: ignore[union-attr]
     assert domain.agent_id == AGENT  # type: ignore[union-attr]

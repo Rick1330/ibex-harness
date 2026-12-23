@@ -401,8 +401,9 @@ def test_verifier_clock_validation_and_datetime_clock() -> None:
         env, expected_org_id=ORG_ID, expected_agent_id=AGENT_ID
     ).org_id == ORG_ID
     for bad_clock in [lambda: "soon", lambda: True, lambda: float("nan")]:
+        bad_verifier = _verifier(key.public_key(), now=bad_clock)
         with pytest.raises(ValueError):
-            _verifier(key.public_key(), now=bad_clock).verify(
+            bad_verifier.verify(
                 env, expected_org_id=ORG_ID, expected_agent_id=AGENT_ID
             )
     assert _verifier(key.public_key(), now=None).verify(
