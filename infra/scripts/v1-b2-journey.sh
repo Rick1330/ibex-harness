@@ -46,7 +46,7 @@
 #
 # The host this runs on is memory-tight, so before anything starts the journey
 # checks host MemAvailable against the measured TEI peak plus the
-# application-plane reserve (10,509 MiB by default, overridable with
+# application-plane reserve (10,508 MiB by default, overridable with
 # IBEX_JOURNEY_MIN_AVAILABLE_MB). Below it the run writes outcome
 # `blocked-capacity` with the measured/required/shortfall numbers and exits
 # non-zero without taking the lock or touching a container. Above it the

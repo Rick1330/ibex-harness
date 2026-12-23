@@ -2,19 +2,19 @@
 
 - outcome: **blocked-capacity**
 - failing step: `preflight-memory`
-- started: 2026-12-23T04:24:28Z
-- finished: 2026-12-23T04:24:28Z
-- source commit: `97818c61912440b3ef6fb9e34dea4069f60e6bf1` (dirty: False)
+- started: 2026-12-23T04:47:46Z
+- finished: 2026-12-23T04:47:47Z
+- source commit: `6845c2586ebe71a5f9e1560cb1edf15a6004192a` (dirty: False)
 - compose digest: `None`
 - .env digest: `None`
 - edge port: None
 - journey project: `None` (default `None`, explicit override: None)
 - posture: None, LLM `None` (source: None)
 - application-plane reserve: 2048 MiB
-- host memory required before start: 10509 MiB (TEI 8461 MiB + reserve 2048 MiB)
+- host memory required before start: 10508 MiB (TEI 8460 MiB + reserve 2048 MiB)
 - reserve reconciliation: the plan reserved 3072 MiB; applied 2048 MiB; measured application plane n/a bytes with n/a bytes headroom at the applied value
 - reserve note: The plan reserved 3 GiB. The measured application plane on this host class is ~1.2-1.4 GiB, so the 2 GiB default is a measured floor with headroom above that plane, not the plan's original 3 GiB. The reference 16 GB host keeps several GiB free above it.
-- project pre-existing: None; started by this run: None
+- project pre-existing: None; started by this run: False
 
 ## Scope
 
@@ -31,7 +31,7 @@ Does not establish:
 | chunk | MemAvailable (kB) | services memory.current (bytes) |
 |---|---|---|
 
-- capacity block before start: MemAvailable 5059696 kB vs required 10761216 kB (shortfall 5838356480 bytes); no stack was started
+- capacity block before start: MemAvailable 4787468 kB vs required 10760192 kB (shortfall 6116069376 bytes); no stack was started
 
 ## Legs
 

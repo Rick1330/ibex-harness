@@ -1,28 +1,28 @@
 {
   "capacity_blocked": {
-    "mem_available_kb": 5059696,
-    "required_kb": 10761216,
+    "mem_available_kb": 4787468,
+    "required_kb": 10760192,
     "reserve_kb": 2097152,
-    "shortfall_bytes": 5838356480,
-    "tei_required_mib": 8461
+    "shortfall_bytes": 6116069376,
+    "tei_required_mib": 8460
   },
   "capacity_requirement": {
-    "default_mb": 10509,
+    "default_mb": 10508,
     "override": false,
-    "required_mb": 10509,
+    "required_mb": 10508,
     "reserve_mb": 2048,
-    "tei_required_mib": 8461
+    "tei_required_mib": 8460
   },
   "exit_status": 1,
   "failing_step": "preflight-memory",
-  "failure_message": "MemAvailable 5059696 kB is below the 10761216 kB pre-start requirement (TEI 8461 MiB + reserve 2048 MiB); no stack was started",
-  "finished_at": "2026-12-23T04:24:28Z",
+  "failure_message": "MemAvailable 4787468 kB is below the 10760192 kB pre-start requirement (TEI 8460 MiB + reserve 2048 MiB); no stack was started",
+  "finished_at": "2026-12-23T04:47:47Z",
   "host": {
-    "disk_free_bytes": 182361149440,
+    "disk_free_bytes": 181798744064,
     "disk_total_bytes": 982240026624,
-    "mem_available_kb": 5055524,
+    "mem_available_kb": 4787468,
     "mem_total_kb": 15322296,
-    "swap_used_kb": 4077196
+    "swap_used_kb": 4192128
   },
   "outcome": "blocked-capacity",
   "reserve_mb": 2048,
@@ -49,13 +49,14 @@
     "statement": "This run did not reach any journey leg; it establishes none of the planned journey capabilities."
   },
   "source": {
-    "commit": "97818c61912440b3ef6fb9e34dea4069f60e6bf1",
+    "commit": "6845c2586ebe71a5f9e1560cb1edf15a6004192a",
     "dirty": false,
     "dirty_digest": null
   },
-  "started_at": "2026-12-23T04:24:28Z",
+  "started_at": "2026-12-23T04:47:46Z",
   "teardown": {
     "performed": false,
-    "preserved_volumes": true
+    "preserved_volumes": true,
+    "started_by_run": false
   }
 }

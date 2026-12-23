@@ -909,8 +909,8 @@ one-shot, and it refuses an existing stack it did not start.
 It builds only the project-prefixed images its build services are missing (`IBEX_JOURNEY_BUILD=1` forces a build of all
 build services), reusing a complete image set on rerun; `IBEX_V1_SKIP_BUILD=1` keeps `v1 up` from rebuilding behind
 that check. Before the journey lock, credential preconditions, Compose render or any container work, it gates host
-`MemAvailable` against the measured TEI peak (8,461 MiB, the cgroup peak recorded by the only full-profile pass,
-`8acb84d5`) plus the application-plane reserve (2,048 MiB by default): 10,509 MiB by default, or
+`MemAvailable` against the measured TEI peak (8,460 MiB, the cgroup peak recorded by the only full-profile pass,
+`8acb84d5`) plus the application-plane reserve (2,048 MiB by default): 10,508 MiB by default, or
 `IBEX_JOURNEY_MIN_AVAILABLE_MB`; the effective requirement, default and a possible override are recorded. A host
 below the requirement writes `blocked-capacity` with the measured available kB, required kB, TEI estimate, reserve and
 shortfall, and exits non-zero without taking the lock or starting a container; an unreadable `MemAvailable` writes
@@ -934,7 +934,7 @@ committed record `engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/` remai
 evidence (its source commit is `8acb84d5`, not the merged head) and is kept byte-identical; it retains the legacy
 `services RSS (bytes)` label, while the renderer labels new runs `services memory.current (bytes)`. The journey tests
 pin that historical artifact's bytes and must not rewrite it. A harness-produced pre-start block at
-`engineering/evidence/c2b/20261223T042427Z-97818c619124-hB9WZC/` (source `97818c61`, dirty false) records this host's
+`engineering/evidence/c2b/20261223T044746Z-6845c2586ebe-KBQDUD/` (source `6845c258`, dirty false) records this host's
 `blocked-capacity` outcome without starting a stack. `engineering/evidence/c2b/README.md` lists the records and their
 limits.
 Aside from its temporary private directory, the host state it creates is the reserved evidence directory, the

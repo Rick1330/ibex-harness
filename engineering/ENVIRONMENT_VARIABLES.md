@@ -1169,15 +1169,15 @@ Used by **`infra/scripts/v1-b2-journey.sh`** (host orchestration only; no servic
 | `IBEX_JOURNEY_PROJECT` | No | `ibex-b2-journey` | Compose project the journey owns and tears down; validated against Compose's project-name rule. A project with existing containers is refused, and an explicit project with an existing Postgres volume needs `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME=1` |
 | `IBEX_JOURNEY_ALLOW_EXISTING_VOLUME` | No | `0` | Set to `1` to knowingly reuse an existing Postgres volume on the journey's project; the reuse is recorded in the evidence |
 | `IBEX_JOURNEY_BUILD` | No | `0` | Set to `1` to force a build of every build service under the journey project instead of building only missing project-prefixed images |
-| `IBEX_JOURNEY_RESERVE_MB` | No | `2048` | Application-plane reserve floor in MiB; the journey blocks when available memory falls below it after a chunk, and the pre-start requirement is this reserve plus the recorded 8,461 MiB TEI peak unless `IBEX_JOURNEY_MIN_AVAILABLE_MB` overrides it |
+| `IBEX_JOURNEY_RESERVE_MB` | No | `2048` | Application-plane reserve floor in MiB; the journey blocks when available memory falls below it after a chunk, and the pre-start requirement is this reserve plus the recorded 8,460 MiB TEI peak unless `IBEX_JOURNEY_MIN_AVAILABLE_MB` overrides it. A non-numeric, zero, negative or leading-zero value is refused (exit 2) |
 | `IBEX_JOURNEY_RESERVE_REASON` | No | (empty) | Non-secret reason recorded in the evidence when the reserve is overridden |
-| `IBEX_JOURNEY_MIN_AVAILABLE_MB` | No | `10509` (2,048 reserve + 8,461 measured TEI peak) | Minimum host `MemAvailable` in MiB before the journey starts; below it the run writes `blocked-capacity` before the lock or any container work. The default follows `IBEX_JOURNEY_RESERVE_MB` plus the recorded 8,461 MiB TEI peak (capped by `IBEX_V1_JOURNEY_TEI_MAX_MB`); an override is recorded with the default. A non-numeric or non-positive value is refused (exit 2) |
+| `IBEX_JOURNEY_MIN_AVAILABLE_MB` | No | `10508` (2,048 reserve + 8,460 measured TEI peak) | Minimum host `MemAvailable` in MiB before the journey starts; below it the run writes `blocked-capacity` before the lock or any container work. The default follows `IBEX_JOURNEY_RESERVE_MB` plus the recorded 8,460 MiB TEI peak (capped by `IBEX_V1_JOURNEY_TEI_MAX_MB`); an override is recorded with the default. A non-numeric, non-positive or leading-zero value is refused (exit 2) |
 | `IBEX_JOURNEY_PROBE_TIMEOUT` | No | `15` | Seconds for one bounded readiness probe inside a service container |
 | `IBEX_JOURNEY_TEI_TIMEOUT` | No | `7200` | Overall TEI readiness deadline in seconds (checked between bounded probe attempts) |
 | `IBEX_JOURNEY_TEI_WARMUP_TIMEOUT` | No | `300` | Seconds for the forced TEI embed warm-up after readiness |
 | `IBEX_JOURNEY_CHAT_ATTEMPTS` | No | `5` | Attempt budget for a transient chat-context assembly fallback |
 | `IBEX_JOURNEY_EVIDENCE_POLL` | No | `20` | Seconds to poll the durable evidence row after a successful chat |
-| `IBEX_V1_JOURNEY_TEI_MAX_MB` | No | `8900` | TEI cgroup memory peak cap in MiB for the documented footprint |
+| `IBEX_V1_JOURNEY_TEI_MAX_MB` | No | `8900` | TEI cgroup memory peak cap in MiB for the documented footprint; the pre-start requirement uses the lower of this cap and the recorded 8,460 MiB peak. A non-numeric, zero, negative or leading-zero value is refused (exit 2) |
 | `IBEX_EVIDENCE_REWRITE` | No | `0` | Set to `1` to let `v1-b2-journey.sh render <evidence-dir>` overwrite an existing `run.md` that differs from the current renderer; default refuses so committed evidence stays byte-identical |
 
 ## 16) Local development configuration
