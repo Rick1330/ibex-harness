@@ -197,6 +197,27 @@ async def test_a_chain_that_does_not_start_at_one_is_broken_at_its_start() -> No
 
 
 @pytest.mark.asyncio
+async def test_corrupt_zero_start_and_empty_hash_report_broken_instead_of_500() -> None:
+    session = _session(
+        [],
+        _backlog(),
+        _Result(scalar=0),
+        [],
+        [],
+        _Result(),
+        _audit_row(AuditRow(3, 0, 2, head="")),
+    )
+
+    summary = await deletion_service.get_evidence_deletions(session, _args(), now=NOW)
+
+    assert summary.audit.entries == 3
+    assert summary.audit.continuity_ok is False
+    assert summary.audit.first_seq == 0
+    assert summary.audit.broken_at_seq == 0
+    assert summary.audit.last_row_hash == ""
+
+
+@pytest.mark.asyncio
 async def test_a_first_row_that_does_not_link_to_genesis_is_broken() -> None:
     session = _session(
         [],
@@ -283,3 +304,43 @@ async def test_more_than_twenty_jobs_is_marked_truncated() -> None:
 
     assert len(summary.jobs) == 20
     assert summary.jobs_truncated is True
+
+
+def test_duplicate_receipts_collapse_to_the_latest_row_per_store() -> None:
+    job = _job_row("succeeded")
+    job_id = job["id"]
+    latest = NOW
+    stale = NOW - timedelta(hours=1)
+    # Rows arrive in the statement's store-ascending, latest-first-per-store order.
+    receipt_rows = [
+        {"job_id": job_id, "store": "clickhouse", "status": "verified", "verified_absent_at": latest},
+        {"job_id": job_id, "store": "clickhouse", "status": "failed", "verified_absent_at": stale},
+        {"job_id": job_id, "store": "clickhouse", "status": "pending", "verified_absent_at": stale},
+        {"job_id": job_id, "store": "objectstore", "status": "verified", "verified_absent_at": latest},
+        {"job_id": job_id, "store": "objectstore", "status": "pending", "verified_absent_at": stale},
+        {"job_id": job_id, "store": "postgres", "status": "verified", "verified_absent_at": latest},
+        {"job_id": job_id, "store": "postgres", "status": "failed", "verified_absent_at": stale},
+        {"job_id": job_id, "store": "redis", "status": "verified", "verified_absent_at": latest},
+        {"job_id": job_id, "store": "redis", "status": "pending", "verified_absent_at": stale},
+    ]
+
+    jobs, truncated = deletion_service._erasure_jobs([job], receipt_rows)
+
+    assert truncated is False
+    assert len(jobs) == 1
+    receipts = jobs[0].receipts
+    assert len(receipts) == 4
+    assert [(receipt.store, receipt.status) for receipt in receipts] == [
+        ("clickhouse", "verified"),
+        ("objectstore", "verified"),
+        ("postgres", "verified"),
+        ("redis", "verified"),
+    ]
+
+
+def test_receipts_query_orders_latest_first_per_store() -> None:
+    compiled = str(deletion_service._receipts_statement([uuid4()]).compile())
+
+    assert "ORDER BY ibex_core.deletion_store_receipts.store ASC" in compiled
+    assert "ibex_core.deletion_store_receipts.updated_at DESC" in compiled
+    assert "ibex_core.deletion_store_receipts.id DESC" in compiled

@@ -127,7 +127,7 @@ function runsWindow(overrides: Partial<OperatorTimeseries> = {}): OperatorTimese
         label: "Runs",
         unit: "runs",
         bucket: "1h",
-        covers_from: null,
+        covers_from: "2026-10-30T12:00:00Z",
         points: [
           { at: "2026-10-30T12:00:00Z", value: 10, n: 10, complete: true },
           { at: "2026-10-30T13:00:00Z", value: 6, n: 6, complete: true },
@@ -139,7 +139,7 @@ function runsWindow(overrides: Partial<OperatorTimeseries> = {}): OperatorTimese
         label: "Errored",
         unit: "runs",
         bucket: "1h",
-        covers_from: null,
+        covers_from: "2026-10-30T12:00:00Z",
         points: [
           { at: "2026-10-30T12:00:00Z", value: 1, n: 1, complete: true },
           { at: "2026-10-30T13:00:00Z", value: 0, n: 0, complete: true },
@@ -151,7 +151,7 @@ function runsWindow(overrides: Partial<OperatorTimeseries> = {}): OperatorTimese
   }
 }
 
-function latencyWindow(coversFrom: string | null = null): OperatorTimeseries {
+function latencyWindow(coversFrom: string = "2026-10-30T12:00:00Z"): OperatorTimeseries {
   return {
     schema_version: "operator.timeseries.read.v1",
     metric: "latency",
@@ -203,6 +203,7 @@ function staleLatencyWindow(): OperatorTimeseries {
     to: "2026-10-30T12:00:00Z",
     series: window.series.map((entry) => ({
       ...entry,
+      covers_from: "2026-10-30T00:00:00Z",
       points: [
         {
           at: "2026-10-30T03:00:00Z",
@@ -226,6 +227,7 @@ function longLatencyWindow(): OperatorTimeseries {
     series: window.series.map((entry) => ({
       ...entry,
       bucket: "1d",
+      covers_from: "2026-10-01T00:00:00Z",
       points: [
         {
           at: "2026-10-20T00:00:00Z",
@@ -460,7 +462,7 @@ describe("overview verdict and figures", () => {
           label: "Runs",
           unit: "runs",
           bucket: "1h",
-          covers_from: null,
+          covers_from: "2026-10-30T12:00:00Z",
           points: [{ at: "2026-10-30T12:00:00Z", value: 0, n: 0, complete: true }],
         },
         {
@@ -468,7 +470,7 @@ describe("overview verdict and figures", () => {
           label: "Errored",
           unit: "runs",
           bucket: "1h",
-          covers_from: null,
+          covers_from: "2026-10-30T12:00:00Z",
           points: [{ at: "2026-10-30T12:00:00Z", value: 0, n: 0, complete: true }],
         },
       ],

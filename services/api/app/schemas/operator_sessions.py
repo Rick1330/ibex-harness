@@ -12,6 +12,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.response_base import OperatorResponseModel
+
 SessionStatus = Literal["active", "completed", "abandoned", "error"]
 EvidenceCompleteness = Literal[
     "complete", "partial", "sampled", "late", "redacted", "expired", "deleted", "simulated"
@@ -21,7 +23,7 @@ EvidenceStatus = Literal["ok", "error"]
 MAX_SESSION_TURNS = 500
 
 
-class SessionTurnEvidence(BaseModel):
+class SessionTurnEvidence(OperatorResponseModel):
     trace_id: str = Field(min_length=1, max_length=256)
     run_id: UUID
     completeness: EvidenceCompleteness
@@ -31,7 +33,7 @@ class SessionTurnEvidence(BaseModel):
     ended_at: datetime | None = None
 
 
-class OperatorSessionTurn(BaseModel):
+class OperatorSessionTurn(OperatorResponseModel):
     id: UUID
     turn_index: int = Field(ge=0)
     request_id: str = Field(min_length=1, max_length=256)
@@ -48,7 +50,7 @@ class OperatorSessionTurn(BaseModel):
     trace: SessionTurnEvidence | None = None
 
 
-class OperatorSession(BaseModel):
+class OperatorSession(OperatorResponseModel):
     id: UUID
     agent_id: UUID
     external_id: str | None = Field(default=None, max_length=128)

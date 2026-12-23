@@ -21,7 +21,7 @@
 
 ### Contract ownership and validation
 
-The owning backend service is authoritative for each REST/gRPC/SSE contract. The console server-only DAL/BFF must authorize the session and organization, call the owner, validate responses at runtime, redact fields, and return minimal DTOs. CI must snapshot OpenAPI, generate the TypeScript client from the snapshot, fail on snapshot/client drift, and validate SSE envelopes including version, event ID, sequence, and `Last-Event-ID` resume semantics. Hand-maintained UI types and fixture routes are not API implementations.
+The owning backend service is authoritative for each REST/gRPC/SSE contract. The console server-only DAL/BFF must authorize the session and organization, call the owner, validate responses at runtime, redact fields, and return minimal DTOs. CI snapshots OpenAPI into `services/api/openapi.snapshot.json`, and the Console generates the TypeScript client, types, and runtime Zod schemas from that snapshot using the pinned `@hey-api/openapi-ts@0.99.0` (`services/console/openapi-ts.config.ts`, output `services/console/shared/operator/generated/`, facade `services/console/shared/operator/contracts.ts`); `console-quality` runs `pnpm --filter @ibex/console check:contracts` to fail on drift. Draining SSE streams are rejected with the shared `SERVICE_DEGRADED` IBEX error envelope and `X-IBEX-Drain: 1` (`services/api/app/routers/operator_events.py`). Hand-maintained UI types and fixture routes are not API implementations.
 
 ### D2 metadata trace reads (mounted, provisional)
 
@@ -32,7 +32,7 @@ The current D2 slice exposes only metadata from the canonical evidence read mode
 | `GET` | `/v1/operator/traces` | `limit`, `status`, `started_after`, `started_before`, and signed `cursor`; maximum seven-day range and 100 rows. |
 | `GET` | `/v1/operator/traces/{trace_id}` | Tenant-scoped metadata detail; cross-tenant and missing records use the same not-found boundary. |
 
-Both routes require an AuthService-backed operator session outside development, `OPERATOR_METADATA_READ`, an organization-bound database transaction, and `Cache-Control: no-store`. The response source is `postgres.evidence_runs`; `source_watermark` is currently `not_provided`, retention is `unknown`, and unavailable spans, candidates, score explanation, directives, tools, and content are explicit rather than fabricated. The contract is maintained by `services/api/openapi.snapshot.json`, `services/api/scripts/route_inventory.json`, and the Console runtime schemas. Local route/contract evidence is not hosted deployment or milestone acceptance evidence; see ADR-0082 and issue #905.
+Both routes require an AuthService-backed operator session outside development, `OPERATOR_METADATA_READ`, an organization-bound database transaction, and `Cache-Control: no-store`. The response source is `postgres.evidence_runs`; `source_watermark` is currently `not_provided`, retention is `unknown`, and unavailable spans, candidates, score explanation, directives, tools, and content are explicit rather than fabricated. The contract is maintained by `services/api/openapi.snapshot.json`, `services/api/scripts/route_inventory.json`, and the generated Console operator contracts (`services/console/shared/operator/generated/`, re-exported by `services/console/shared/operator/contracts.ts`). Local route/contract evidence is not hosted deployment or milestone acceptance evidence; see ADR-0082 and issue #905.
 
 ### Operator directive metadata reads (mounted, metadata-only)
 
@@ -237,6 +237,8 @@ Response:
 - Cursor is efficient: no COUNT(*) needed (expensive at scale)
 
 ### Error Response Format
+
+Operator routes declare `ErrorEnvelope` (`services/api/app/schemas/errors.py`) as the OpenAPI `default` error response; `code`, `message`, `request_id`, and `timestamp` are required, while `detail`, `docs_url`, and `field_errors` are optional. The operator CSRF middleware and SSE-drain error paths also emit this envelope with `request_id` and `timestamp`.
 
 Every error uses this structure:
 
@@ -471,7 +473,7 @@ Both routes require an AuthService-backed operator session outside development, 
 The routes below are mounted in `services/api` and appear in `services/api/scripts/route_inventory.json`; each row's
 contract ID is the registry value, not a name chosen here. Every operator route requires the operator access cookie and
 is non-cacheable; `GET` reads additionally require `OPERATOR_METADATA_READ` and derive the organization from verified
-session claims. Request and response models are maintained in `services/api/openapi.snapshot.json`.
+session claims. Request and response models are maintained in `services/api/openapi.snapshot.json` and feed the generated Console client, types, and runtime Zod schemas; the provisional operator session endpoints are typed in `services/api/app/schemas/operator_session.py`.
 
 | Method | Path | Contract ID | Router |
 | --- | --- | --- | --- |

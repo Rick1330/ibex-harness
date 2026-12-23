@@ -18,6 +18,8 @@
     "test:e2e:real:auth": "playwright test -c e2e/playwright.real-auth.config.ts",
     "test:e2e:real:unit": "node --test e2e/real-stack*.test.mjs",
     "check:surfaces": "vitest run tests/surface-status.test.ts tests/preview-policy.test.ts",
+    "generate:contracts": "openapi-ts -f openapi-ts.config.ts && node scripts/postprocess-generated-contracts.mjs",
+    "check:contracts": "bash scripts/check-generated-contracts.sh",
     "lint": "nuxt prepare && eslint .",
     "format": "prettier --write ."
   },
@@ -39,6 +41,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
     "@nuxt/eslint": "^1.17.0",
     "@playwright/test": "1.62.1",
     "@tailwindcss/vite": "4.3.3",
