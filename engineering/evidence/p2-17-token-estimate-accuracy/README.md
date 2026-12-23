@@ -2,9 +2,9 @@
 
 > **Status: partial evidence for P2-17; P2-17 remains `open/partial`.** This study covers only the
 > `services/context` `o200k_base` and `cl100k_base` heuristics against the repository's existing
-> offline exact Go tokenizer. Claude counts and the proxy budget-admission heuristic are explicitly
-> outside this slice, and no universal error bound is claimed beyond this finite deterministic
-> corpus.
+> offline exact Go tokenizer. Claude counts are explicitly outside this slice; the proxy
+> budget-admission heuristic is measured (not resolved) below and its width stays an owner
+> decision. No universal error bound is claimed beyond this finite deterministic corpus.
 
 ## Scope and method
 
@@ -82,18 +82,20 @@ supported bound for longer dense inputs. With the configured buffers, an 11-repe
 (968 characters / 2,750 bytes) undercounts `cl100k_base` by 825 tokens (> 819), and a 59-repeat CJK
 sample (5,192 characters / 14,750 bytes) undercounts `o200k_base` by 2,596 tokens (> 2,560). Those
 lengths are outside the committed corpus and show that larger dense prompts require a separate
-estimator/tokenizer decision. The following remain outside this slice and keep P2-17 `open/partial`:
+estimator/tokenizer decision. The following remains outside this slice and keeps P2-17
+`open/partial`:
 
 - Claude measured error bound against Anthropic `count_tokens` or an equivalent ground-truth source
   (separate owner decision/credential path per ADR-0043).
-- The proxy budget-admission heuristic (`services/proxy/internal/http/budget_admission.go`). It is
-  now measured, not resolved: `services/proxy/internal/http/budget_admission_accuracy_test.go`
-  replays this corpus through `messageTokenHeuristic` (per-message content estimate
-  `max(runes, bytes/4)`; the separate per-message framing constant is not part of the measured
-  ratio) and pins the ratio against **each** tokenizer family. Over-reservation is bounded by the
-  prose and code shapes (up to 5.45x for long prose, 3.05x for code/JSON against `cl100k_base`,
-  2.91x against `o200k_base`). Under-reservation is real for dense non-ASCII: CJK is 0.907x of
-  `cl100k_base` (over-reserved 1.333x against `o200k_base`), and emoji is 0.451x of `cl100k_base`
-  (~55% low; 0.697x against `o200k_base`). Changing the heuristic changes durable hard-cap holds,
-  so the width and any buffer are an owner decision; the test fails if any family gets less
-  conservative than the recorded 0.450 undercount bound.
+
+The proxy budget-admission heuristic (`services/proxy/internal/http/budget_admission.go`) is
+measured, not resolved: `services/proxy/internal/http/budget_admission_accuracy_test.go`
+replays this corpus through `messageTokenHeuristic` (per-message content estimate
+`max(runes, bytes/4)`; the separate per-message framing constant is not part of the measured
+ratio) and pins the ratio against **each** tokenizer family. Over-reservation is bounded by the
+prose and code shapes (up to 5.45x for long prose, 3.05x for code/JSON against `cl100k_base`,
+2.91x against `o200k_base`). Under-reservation is real for dense non-ASCII: CJK is 0.907x of
+`cl100k_base` (over-reserved 1.333x against `o200k_base`), and emoji is 0.451x of `cl100k_base`
+(~55% low; 0.697x against `o200k_base`). Changing the heuristic changes durable hard-cap holds,
+so the width and any buffer are an owner decision; the test fails if any family gets less
+conservative than the recorded 0.450 undercount bound.
