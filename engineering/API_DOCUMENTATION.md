@@ -3021,10 +3021,11 @@ X-IBEX-Session-ID: 7c9e6679-7425-40de-944b-e07fc1f90ae7
 | `X-IBEX-Memories-Injected` | Assemble attempted | Count of memories included in the assembly (`0` on fallback) |
 | `X-IBEX-Context-Tokens` | Assemble attempted | Complete assembled-context token total: directive + recent messages + tool schemas + fixed formatter overhead + packed memory (`0` on fallback) |
 | `X-IBEX-Context-Fallback` | Assemble attempted | `true` if assembly failed open (RPC/timeout/`empty` blob) and Phase 2 directive injection was used; `false` if assembled context was injected |
+| `X-IBEX-Context-Fallback-Reason` | Fallback is `true` | Stable reason for the fail-open (gRPC code such as `DeadlineExceeded`/`Unavailable`/`Canceled`, or `empty`); omitted when assembly succeeded or was not attempted |
 
 `X-IBEX-Context-Tokens` and `context_tokens_used` report the complete assembled-context total: directive tokens + recent-message (history) tokens + tool-schema tokens + fixed formatter overhead tokens + packed memory tokens, with each component counted once. The value is `0` on fallback.
 
-These three headers are **omitted** when context assembly was not attempted: `IBEX_CONTEXT_ENABLED=false`, nil context client (empty `IBEX_CONTEXT_GRPC_TARGET`), or request header `X-IBEX-Skip-Memory` truthy.
+These four headers are **omitted** when context assembly was not attempted: `IBEX_CONTEXT_ENABLED=false`, nil context client (empty `IBEX_CONTEXT_GRPC_TARGET`), or request header `X-IBEX-Skip-Memory` truthy.
 
 **Embedded `ibex` JSON** (non-streaming only; Phase 3.5.D.3): when `IBEX_CONTEXT_EMBED_METADATA=true` **and** Assemble was attempted for the request, the response body gains a top-level `ibex` object with the fields below. Omitted entirely (verbatim upstream body) when the flag is off, Assemble was not attempted, or the response is streaming (SSE remains headers-only).
 

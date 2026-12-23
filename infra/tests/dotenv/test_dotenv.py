@@ -96,6 +96,21 @@ class InterpolationTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PORT": "8443"}, clear=False):
             self.assertEqual(read("PORT=443\nA=${PORT}\n", "A"), "8443")
 
+    def test_explicit_environ_is_used_for_interpolation(self):
+        with mock.patch.dict(os.environ, {"IBEX_EXPLICIT_VAR": "from-process"}, clear=False):
+            values = dotenv.read_values(
+                io.StringIO("A=${IBEX_EXPLICIT_VAR:-unset}\n"),
+                environ={"IBEX_EXPLICIT_VAR": "from-argument"},
+            )
+        self.assertEqual(values["A"], "from-argument")
+
+    def test_explicit_empty_environ_hides_the_process_environment(self):
+        with mock.patch.dict(os.environ, {"IBEX_EXPLICIT_VAR": "from-process"}, clear=False):
+            values = dotenv.read_values(
+                io.StringIO("A=${IBEX_EXPLICIT_VAR:-unset}\n"), environ={}
+            )
+        self.assertEqual(values["A"], "unset")
+
     def test_required_operator_returns_value_when_present(self):
         self.assertEqual(read("PORT=8443\nA=${PORT:?missing}\n", "A"), "8443")
 
@@ -279,6 +294,107 @@ class InterpolationTests(unittest.TestCase):
 
     def test_known_escapes_still_decode(self):
         self.assertEqual(read('A="a\\\\b"\n', "A"), "a\\b")
+
+
+class MultilineTests(unittest.TestCase):
+    """Quoted values can span lines without exposing continuation keys."""
+
+    def test_multiline_double_quoted_value_keeps_newlines_and_hides_keys(self):
+        text = (
+            'MULTI="first line\n'
+            "PATH=/not-a-key\n"
+            "PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\n"
+            'last line"\n'
+            "AFTER=ok\n"
+        )
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(
+            values["MULTI"],
+            "first line\nPATH=/not-a-key\nPODMAN_COMPOSE_NAME_SEPARATOR_COMPAT=true\nlast line",
+        )
+        self.assertNotIn("PATH", values)
+        self.assertNotIn("PODMAN_COMPOSE_NAME_SEPARATOR_COMPAT", values)
+        self.assertEqual(values["AFTER"], "ok")
+
+    def test_multiline_single_quoted_value_is_literal_and_hides_keys(self):
+        text = "MULTI='first $BASE\nSECRET=not-a-key\nlast'\nBASE=changed\n"
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], "first $BASE\nSECRET=not-a-key\nlast")
+        self.assertNotIn("SECRET", values)
+        self.assertEqual(values["BASE"], "changed")
+
+    def test_multiline_double_quoted_value_interpolates_and_decodes_escapes(self):
+        text = 'BASE=9443\nMULTI="origin=https://localhost:${BASE}\\nPATH=/x\nlast"\n'
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], "origin=https://localhost:9443\nPATH=/x\nlast")
+
+    def test_escaped_quote_inside_multiline_does_not_close_early(self):
+        text = 'MULTI="say \\"hi\\"\nPATH=/not-a-key\nend"\nAFTER=1\n'
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], 'say "hi"\nPATH=/not-a-key\nend')
+        self.assertNotIn("PATH", values)
+        self.assertEqual(values["AFTER"], "1")
+
+    def test_single_line_quoted_assignment_after_multiline_still_parses(self):
+        text = "MULTI='a\nB=not-a-key\nb'\nQUOTED='literal'\nPLAIN=value\n"
+        values = dotenv.read_values(io.StringIO(text))
+        self.assertEqual(values["MULTI"], "a\nB=not-a-key\nb")
+        self.assertEqual(values["QUOTED"], "literal")
+        self.assertEqual(values["PLAIN"], "value")
+        self.assertNotIn("B", values)
+
+    def test_unterminated_quote_in_values_raises_without_echoing_content(self):
+        text = 'MULTI="secret-value\nPATH=/x\n'
+        with self.assertRaises(dotenv.DotenvError) as raised:
+            dotenv.read_values(io.StringIO(text))
+        self.assertNotIn("secret-value", str(raised.exception))
+
+
+class ReadKeysTests(unittest.TestCase):
+    """Key-only scanning must not mistake quoted continuation lines for keys."""
+
+    def test_emits_plain_keys_and_skips_comments_and_blanks(self):
+        text = "# A=commented\n\nA=1\nexport B=2\n  C = 3\n# export D=4\n"
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["A", "B", "C"])
+
+    def test_export_followed_by_tab_is_accepted(self):
+        text = "export\tIBEX_MEMORY_API_TOKEN=secret\nA=1\n"
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["IBEX_MEMORY_API_TOKEN", "A"])
+
+    def test_multiline_quoted_value_does_not_emit_continuation_keys(self):
+        text = (
+            "MULTI=\"first line\n"
+            "PATH=/x\n"
+            "last line\"\n"
+            "AFTER=1\n"
+            "SINGLE='a\n"
+            "SECRET=not-a-key\n"
+            "b'\n"
+            "FINAL=2\n"
+        )
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["MULTI", "AFTER", "SINGLE", "FINAL"])
+
+    def test_escaped_quote_inside_multiline_does_not_close_early(self):
+        text = 'MULTI="say \\"hi\\"\nPATH=/x\nend"\nAFTER=1\n'
+        self.assertEqual(dotenv.read_keys(io.StringIO(text)), ["MULTI", "AFTER"])
+
+    def test_duplicate_key_is_emitted_once(self):
+        self.assertEqual(dotenv.read_keys(io.StringIO("A=1\nA=2\n")), ["A"])
+
+    def test_invalid_key_name_is_ignored(self):
+        self.assertEqual(dotenv.read_keys(io.StringIO("A B=1\n1A=2\nOK=3\n")), ["OK"])
+
+    def test_non_ascii_key_name_is_ignored(self):
+        self.assertEqual(dotenv.read_keys(io.StringIO("KÉY=1\nA\u00b2=2\nOK=3\n")), ["OK"])
+
+    def test_export_tab_is_accepted_by_value_reader(self):
+        self.assertEqual(read("export\tA=exported\n", "A"), "exported")
+
+    def test_unterminated_quote_raises_without_echoing_content(self):
+        text = 'MULTI="secret-value\nPATH=/x\n'
+        with self.assertRaises(dotenv.DotenvError) as raised:
+            dotenv.read_keys(io.StringIO(text))
+        self.assertNotIn("secret-value", str(raised.exception))
 
 
 class MatchingBraceTests(unittest.TestCase):
