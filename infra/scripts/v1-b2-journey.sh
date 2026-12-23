@@ -640,6 +640,8 @@ if tei:
     ]
 capacity_block = doc.get("capacity_blocked")
 if capacity_block:
+    if memory[-1] != "":
+        memory.append("")
     memory.append(
         f"- capacity block before start: MemAvailable {capacity_block.get('mem_available_kb')} kB "
         f"vs required {capacity_block.get('required_kb')} kB "
@@ -647,6 +649,8 @@ if capacity_block:
     )
 reserve_block = doc.get("reserve_blocked")
 if reserve_block:
+    if memory[-1] != "":
+        memory.append("")
     memory.append(
         f"- reserve block: MemAvailable {reserve_block.get('mem_available_kb')} kB "
         f"vs reserve {reserve_block.get('reserve_kb')} kB "
