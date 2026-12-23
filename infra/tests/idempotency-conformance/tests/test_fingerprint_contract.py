@@ -54,5 +54,6 @@ def test_canonical_bytes_and_fingerprint_vector(vector: dict) -> None:
     "vector", _DOCUMENT["rejected"], ids=[v["name"] for v in _DOCUMENT["rejected"]]
 )
 def test_out_of_domain_vectors_are_rejected(vector: dict) -> None:
+    params = _request_params(vector)
     with pytest.raises(CanonicalizationError):
-        canonical_request_bytes(**_request_params(vector))
+        canonical_request_bytes(**params)

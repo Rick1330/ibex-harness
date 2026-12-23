@@ -221,7 +221,7 @@ class IdempotencyTarget:
     agent_id: UUID
 
 
-async def require_idempotency_target(
+def require_idempotency_target(
     request: Request,
     agent_id: UUID,
     token: RequireOrgSettings,
@@ -238,7 +238,7 @@ async def require_idempotency_target(
     )
 
 
-async def require_idempotency(
+def require_idempotency(
     target: Annotated[IdempotencyTarget, Depends(require_idempotency_target)],
     ledger: Annotated[
         PostgresIdempotencyLedger | None, Depends(get_idempotency_ledger)

@@ -566,10 +566,9 @@ async def test_the_sweep_waits_for_an_exclusive_hold_lock(
             )
             async with factory() as session, session.begin():
                 await session.execute(_sql("SET LOCAL statement_timeout = '2s'"))
+                scrub_now = _sql("SELECT ibex_core.retention_scrub_failed_tasks(NOW())")
                 with pytest.raises(DBAPIError) as caught:
-                    await session.execute(
-                        _sql("SELECT ibex_core.retention_scrub_failed_tasks(NOW())")
-                    )
+                    await session.execute(scrub_now)
     finally:
         await engine.dispose()
 
@@ -705,9 +704,10 @@ async def test_the_sweep_lock_helper_is_owner_only(
             assert bool(granted) is expected, role
 
     engine = create_engine(Settings(database_url=capability_worker_dsn))
+    take_lock = _sql("SELECT ibex_core.retention_sweep_lock_shared()")
     try:
-        with pytest.raises(DBAPIError):
-            async with engine.begin() as conn:
-                await conn.execute(_sql("SELECT ibex_core.retention_sweep_lock_shared()"))
+        async with engine.connect() as conn:
+            with pytest.raises(DBAPIError):
+                await conn.execute(take_lock)
     finally:
         await engine.dispose()

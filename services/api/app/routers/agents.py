@@ -95,14 +95,13 @@ async def get_agent(
 
 
 @router.patch("/{agent_id}")
-async def patch_agent(body: AgentPatch, idempotency: Idempotency) -> AgentResponse:
+async def patch_agent(
+    agent_id: UUID, body: AgentPatch, idempotency: Idempotency
+) -> AgentResponse:
     return await idempotency.execute(
         payload=body.model_dump(mode="json", exclude_unset=True),
         mutate=lambda: agent_service.patch_agent(
-            idempotency.session,
-            idempotency.token.org_id,
-            idempotency.agent_id,
-            body,
+            idempotency.session, idempotency.token.org_id, agent_id, body
         ),
     )
 
@@ -113,40 +112,38 @@ async def _soft_delete(session: AsyncSession, org_id: UUID, agent_id: UUID) -> R
 
 
 @router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
-async def delete_agent(idempotency: Idempotency) -> Response:
+async def delete_agent(agent_id: UUID, idempotency: Idempotency) -> Response:
     return await idempotency.execute(
         payload={},
         mutate=lambda: _soft_delete(
-            idempotency.session, idempotency.token.org_id, idempotency.agent_id
+            idempotency.session, idempotency.token.org_id, agent_id
         ),
     )
 
 
 async def _lifecycle(
+    agent_id: UUID,
     idempotency: IdempotencyGate,
     action: Literal["activate", "pause", "archive"],
 ) -> AgentResponse:
     return await idempotency.execute(
         payload={},
         mutate=lambda: agent_service.set_agent_status(
-            idempotency.session,
-            idempotency.token.org_id,
-            idempotency.agent_id,
-            action,
+            idempotency.session, idempotency.token.org_id, agent_id, action
         ),
     )
 
 
 @router.post("/{agent_id}/activate")
-async def activate_agent(idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(idempotency, "activate")
+async def activate_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(agent_id, idempotency, "activate")
 
 
 @router.post("/{agent_id}/pause")
-async def pause_agent(idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(idempotency, "pause")
+async def pause_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(agent_id, idempotency, "pause")
 
 
 @router.post("/{agent_id}/archive")
-async def archive_agent(idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(idempotency, "archive")
+async def archive_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(agent_id, idempotency, "archive")

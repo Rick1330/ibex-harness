@@ -117,6 +117,7 @@ def get_forget_memory_context(
     status_code=201,
     summary="Create a memory",
     responses={
+        400: {"description": "Request body outside the canonical JSON domain"},
         403: {"description": "Agent-scoped token and a different agent_id"},
         404: {"description": "Agent not found in the caller's organization"},
     },
