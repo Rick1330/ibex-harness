@@ -22,12 +22,14 @@ const (
 	// corpusExpectedSHA256 pins the committed corpus provenance.
 	corpusExpectedSHA256 = "30cfd4057130df4f838b92778cc8729c9fc829abc701bc00f36eb7dc4dc251dd"
 	// heuristicWorstUnderRatio is the smallest heuristic/exact ratio measured
-	// across the corpus (emoji, cl100k_base: 230/330 = 0.6969...). A lower value
-	// means a denser undercount than recorded and fails the test.
-	heuristicWorstUnderRatio = 0.696
+	// across the corpus and every tokenizer family (emoji, cl100k_base:
+	// 230/510 = 0.4509...). A lower value means a denser undercount than
+	// recorded and fails the test.
+	heuristicWorstUnderRatio = 0.450
 	// heuristicWorstOverRatio is the largest heuristic/exact ratio measured
-	// across the corpus (long near-window prose: 102351/18781 = 5.4497...). A
-	// higher value means more over-reservation than recorded.
+	// across the corpus and every tokenizer family (long near-window prose:
+	// 102351/18781 = 5.4497...). A higher value means more over-reservation
+	// than recorded.
 	heuristicWorstOverRatio = 5.451
 )
 
@@ -92,40 +94,34 @@ func vectorText(v corpusVector) string {
 	return strings.Repeat(v.Unit, v.Repeat)
 }
 
-func minExact(v corpusVector) int64 {
-	worst := int64(1<<62 - 1)
-	for _, tokens := range v.ExactTokens {
-		if int64(tokens) < worst {
-			worst = int64(tokens)
-		}
-	}
-	return worst
-}
-
-func measureRatio(t *testing.T, v corpusVector) float64 {
+func measureRatios(t *testing.T, v corpusVector) []float64 {
 	t.Helper()
 	text := vectorText(v)
 	if utf8.RuneCountInString(text) != v.CharCount || len(text) != v.ByteCount {
 		t.Fatalf("%s: corpus counts disagree with the unit text", v.ID)
 	}
 	heuristic := float64(messageTokenHeuristic(text))
-	exact := float64(minExact(v))
-	ratio := heuristic / exact
-	t.Logf("%s category=%s heuristic=%.0f exact_min=%.0f ratio=%.3f",
-		v.ID, v.Category, heuristic, exact, ratio)
-	return ratio
+	ratios := make([]float64, 0, len(v.ExactTokens))
+	for family, tokens := range v.ExactTokens {
+		ratio := heuristic / float64(tokens)
+		t.Logf("%s category=%s family=%s heuristic=%.0f exact=%d ratio=%.3f",
+			v.ID, v.Category, family, heuristic, tokens, ratio)
+		ratios = append(ratios, ratio)
+	}
+	return ratios
 }
 
 func ratioBounds(t *testing.T, corpus corpusFile) (float64, float64) {
 	t.Helper()
 	lowest, highest := 0.0, 0.0
 	for _, v := range corpus.Vectors {
-		ratio := measureRatio(t, v)
-		if lowest == 0.0 || ratio < lowest {
-			lowest = ratio
-		}
-		if ratio > highest {
-			highest = ratio
+		for _, ratio := range measureRatios(t, v) {
+			if lowest == 0.0 || ratio < lowest {
+				lowest = ratio
+			}
+			if ratio > highest {
+				highest = ratio
+			}
 		}
 	}
 	return lowest, highest
