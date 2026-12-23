@@ -273,3 +273,71 @@ func TestIntegration_PostgresLedger_RLSCrossOrgIsolation(t *testing.T) {
 	assertSharedKeyVisible(t, db, orgA.OrgID, 1)
 	assertSharedKeyVisible(t, db, orgB.OrgID, 1)
 }
+
+// cleanupLedgerOrgs removes a test's fixture rows so repeated runs against one
+// database do not accumulate orgs.
+func cleanupLedgerOrgs(t *testing.T, db *sql.DB, principals ...Principal) {
+	t.Helper()
+	for _, p := range principals {
+		for _, stmt := range []string{
+			`DELETE FROM ibex_core.idempotency_ledger WHERE organization_id=$1`,
+			`DELETE FROM ibex_core.agents WHERE org_id=$1`,
+			`DELETE FROM ibex_core.organizations WHERE id=$1`,
+		} {
+			if _, err := db.Exec(stmt, p.OrgID); err != nil {
+				t.Errorf("cleanup %q: %v", stmt, err)
+			}
+		}
+	}
+}
+
+// TestIntegration_PostgresLedger_InspectClassifiesStates proves Inspect reports
+// live claims, expired claims, finalized rows, and unsupported states per org,
+// and sees nothing for another tenant.
+func TestIntegration_PostgresLedger_InspectClassifiesStates(t *testing.T) {
+	db := openLedgerDB(t)
+	orgA, orgB := seedPrincipal(t, db)
+	t.Cleanup(func() { cleanupLedgerOrgs(t, db, orgA, orgB) })
+	ctx := context.Background()
+
+	long := newLedgerFixtureFor(t, db, orgA, 2*time.Minute)
+	long.requireKind(long.claim("inspect-owned", HashRequest([]byte("owned"))), ClaimOwned)
+	done := long.claim("inspect-finalized", HashRequest([]byte("finalized")))
+	long.finalize(done.Claim, 200, `{"ok":true}`)
+
+	short := newLedgerFixtureFor(t, db, orgA, 150*time.Millisecond)
+	short.requireKind(short.claim("inspect-expiring", HashRequest([]byte("expiring"))), ClaimOwned)
+	time.Sleep(250 * time.Millisecond)
+
+	// No adapter writes 'reconciling'; insert it as the owner to model a row a
+	// future reconciler would leave behind.
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO ibex_core.idempotency_ledger
+		 (organization_id, agent_id, dedupe_key, request_hash, state)
+		 VALUES ($1, $2, $3, $4, 'reconciling')`,
+		orgA.OrgID, orgA.AgentID, "inspect-reconciling", HashRequest([]byte("reconciling")),
+	); err != nil {
+		t.Fatalf("insert reconciling row: %v", err)
+	}
+
+	inspect := newTestLedger(t, db, time.Minute)
+	want := LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 1, Unsupported: 1}
+	got, err := inspect.Inspect(ctx, orgA)
+	if err != nil {
+		t.Fatalf("inspect org A: %v", err)
+	}
+	if got != want {
+		t.Fatalf("org A inspection = %+v, want %+v", got, want)
+	}
+	if again, err := inspect.Inspect(ctx, orgA); err != nil || again != want {
+		t.Fatalf("second org A inspection = %+v err=%v, want %+v", again, err, want)
+	}
+	empty, err := inspect.Inspect(ctx, orgB)
+	if err != nil {
+		t.Fatalf("inspect org B: %v", err)
+	}
+	if empty != (LedgerInspection{}) {
+		t.Fatalf("org B inspection = %+v, want zero counts", empty)
+	}
+}

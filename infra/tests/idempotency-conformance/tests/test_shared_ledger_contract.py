@@ -25,6 +25,7 @@ from ibex_idempotency import (
     KIND_OWNED,
     KIND_REPLAY,
     LedgerConflictError,
+    LedgerInspection,
     LedgerValidationError,
     PostgresIdempotencyLedger,
 )
@@ -212,3 +213,73 @@ async def test_agent_scope_is_part_of_key(ledger, session_factory, principal) ->
     )
     assert first.kind == KIND_OWNED
     assert second.kind == KIND_OWNED
+
+
+@pytest.mark.asyncio
+async def test_inspect_org_classifies_states_and_isolates_tenants(
+    session_factory: async_sessionmaker[AsyncSession], principal, second_principal
+) -> None:
+    """Inspection counts each state per org and never mutates the rows.
+
+    Seeds all four buckets: a live claim, a finalized row, an expired claim
+    (short lease + sleep), and a ``reconciling`` row inserted directly because
+    no adapter writes that state.
+    """
+    org_a, agent_a = principal
+    org_b, _agent_b = second_principal
+    long_lease = PostgresIdempotencyLedger(session_factory, lease_seconds=120.0)
+    short_lease = PostgresIdempotencyLedger(session_factory, lease_seconds=1.0)
+    expected = LedgerInspection(claimed=2, claimed_expired=1, finalized=1, unsupported=1)
+    try:
+        owned = await long_lease.claim(
+            org_id=org_a, agent_id=agent_a, key="inspect-owned", request_hash=_hash("a")
+        )
+        assert owned.kind == KIND_OWNED
+        done = await long_lease.claim(
+            org_id=org_a, agent_id=agent_a, key="inspect-finalized", request_hash=_hash("b")
+        )
+        assert done.claim is not None
+        await long_lease.finalize(done.claim, status=200, response=b"{}")
+        expiring = await short_lease.claim(
+            org_id=org_a, agent_id=agent_a, key="inspect-expiring", request_hash=_hash("c")
+        )
+        assert expiring.kind == KIND_OWNED
+        await asyncio.sleep(1.5)
+        async with session_factory() as session, session.begin():
+            await session.execute(
+                text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                    "INSERT INTO ibex_core.idempotency_ledger "
+                    "(organization_id, agent_id, dedupe_key, request_hash, state) "
+                    "VALUES (:org, :agent, 'inspect-reconciling', :hash, 'reconciling')"
+                ),
+                {"org": org_a, "agent": agent_a, "hash": _hash("d")},
+            )
+
+        assert await long_lease.inspect_org(org_a) == expected
+        # RLS plus the explicit predicate hide org A's rows from org B.
+        assert await long_lease.inspect_org(org_b) == LedgerInspection(
+            claimed=0, claimed_expired=0, finalized=0, unsupported=0
+        )
+        # A second read returns the same counts: inspection does not mutate.
+        assert await long_lease.inspect_org(org_a) == expected
+    finally:
+        async with session_factory() as session, session.begin():
+            for org_id in (org_a, org_b):
+                await session.execute(
+                    text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                        "DELETE FROM ibex_core.idempotency_ledger WHERE organization_id = :org"
+                    ),
+                    {"org": org_id},
+                )
+                await session.execute(
+                    text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                        "DELETE FROM ibex_core.agents WHERE org_id = :org"
+                    ),
+                    {"org": org_id},
+                )
+                await session.execute(
+                    text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                        "DELETE FROM ibex_core.organizations WHERE id = :org"
+                    ),
+                    {"org": org_id},
+                )

@@ -393,6 +393,37 @@ func TestPostgresLedgerFinalizeFailures(t *testing.T) {
 	}
 }
 
+func TestPostgresLedgerInspect(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ledger, err := NewPostgresLedger(db, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Inspect(context.Background(), Principal{}); !errors.Is(err, ErrInvalidLedgerClaim) {
+		t.Fatalf("unscoped inspect error=%v want ErrInvalidLedgerClaim", err)
+	}
+	org := uuid.New()
+	expectScopedBegin(mock, org)
+	mock.ExpectQuery(`SELECT count\(\*\) FILTER`).WithArgs(org).
+		WillReturnRows(sqlmock.NewRows([]string{"claimed", "claimed_expired", "finalized", "unsupported"}).
+			AddRow(int64(2), int64(1), int64(3), int64(1)))
+	mock.ExpectCommit()
+	got, err := ledger.Inspect(context.Background(), Principal{OrgID: org})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 3, Unsupported: 1}); got != want {
+		t.Fatalf("inspection=%+v want %+v", got, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type ClaimCall struct {
 	Principal Principal
 	Key, Hash string

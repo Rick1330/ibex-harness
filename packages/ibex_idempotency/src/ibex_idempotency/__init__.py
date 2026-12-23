@@ -17,6 +17,7 @@ from ibex_idempotency.ledger import (
     ClaimToken,
     LedgerConflictError,
     LedgerError,
+    LedgerInspection,
     LedgerValidationError,
     PostgresIdempotencyLedger,
 )
@@ -40,6 +41,7 @@ __all__ = [
     "ClaimToken",
     "LedgerConflictError",
     "LedgerError",
+    "LedgerInspection",
     "LedgerValidationError",
     "PostgresIdempotencyLedger",
     "ProbeScope",
