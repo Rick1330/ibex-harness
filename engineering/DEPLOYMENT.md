@@ -933,7 +933,10 @@ blocked run records only the legs it reached and claims no planned journey capab
 committed record `engineering/evidence/c2b/20261208T033335Z-8acb84d5f870/` remains untouched as historical pre-merge
 evidence (its source commit is `8acb84d5`, not the merged head) and is kept byte-identical; it retains the legacy
 `services RSS (bytes)` label, while the renderer labels new runs `services memory.current (bytes)`. The journey tests
-pin that historical artifact's bytes and must not rewrite it.
+pin that historical artifact's bytes and must not rewrite it. A harness-produced pre-start block at
+`engineering/evidence/c2b/20261223T042427Z-97818c619124-hB9WZC/` (source `97818c61`, dirty false) records this host's
+`blocked-capacity` outcome without starting a stack. `engineering/evidence/c2b/README.md` lists the records and their
+limits.
 Aside from its temporary private directory, the host state it creates is the reserved evidence directory, the
 journey's Compose project and volumes, the private bootstrap bind, and the project-scoped lock file; teardown stops
 the journey's project and preserves its volumes.
