@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -34,10 +35,26 @@ def _extract_kwargs(**overrides: object) -> dict[str, object]:
     return payload
 
 
+def _pat(seed: str) -> str:
+    return f"ibex_pat_{uuid4()}_{(seed * 43)[:43]}"
+
+
+def _credentials(*tokens: str) -> SecretStr:
+    return SecretStr(
+        json.dumps(
+            [
+                {"org_id": str(uuid4()), "agent_id": str(uuid4()), "token": token}
+                for token in tokens
+            ]
+        )
+    )
+
+
 def _task_settings(
     *,
     token: SecretStr | None | str = "tok",
     db_url: str | None = None,
+    credentials: SecretStr | None = None,
 ) -> type:
     token_value: SecretStr | None
     if token is None:
@@ -50,6 +67,7 @@ def _task_settings(
     class _Settings:
         memory_base_url = "http://memory.example"
         memory_api_token = token_value
+        memory_credentials = credentials
         database_url = db_url
         clickhouse_dsn = None
 
@@ -74,9 +92,9 @@ def test_extract_task_rejects_bad_ids(kwargs_mutator, match: str) -> None:
 @pytest.mark.parametrize(
     ("token", "db_url", "match"),
     [
-        ("   ", None, "memory_api_token is required"),
+        ("   ", None, "memory_api_token or memory_credentials is required"),
         ("tok", None, "database_url is required"),
-        (None, None, "memory_base_url and memory_api_token"),
+        (None, None, "memory_api_token or memory_credentials is required"),
     ],
 )
 def test_extract_task_rejects_missing_config(
@@ -88,6 +106,26 @@ def test_extract_task_rejects_missing_config(
     monkeypatch.setattr(
         "app.tasks.extraction.get_settings",
         lambda: _task_settings(token=token, db_url=db_url)(),
+    )
+    with pytest.raises(ValueError, match=match):
+        extract_session_memories.run(**_extract_kwargs())
+
+
+@pytest.mark.parametrize(
+    ("use_legacy_token", "match"),
+    [
+        (False, "database_url is required"),
+        (True, "must differ"),
+    ],
+)
+def test_extract_task_credential_map_config(
+    monkeypatch: pytest.MonkeyPatch, use_legacy_token: bool, match: str
+) -> None:
+    scoped = _pat("d")
+    token = scoped if use_legacy_token else None
+    monkeypatch.setattr(
+        "app.tasks.extraction.get_settings",
+        lambda: _task_settings(token=token, credentials=_credentials(scoped))(),
     )
     with pytest.raises(ValueError, match=match):
         extract_session_memories.run(**_extract_kwargs())

@@ -301,6 +301,13 @@ class Settings(BaseSettings):
         ),
         description="Bearer token with memory:write for extraction writes",
     )
+    memory_credentials: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_WORKER_MEMORY_CREDENTIALS"),
+        description="Optional JSON list of per-org/per-agent memory tokens; "
+        "a mapped (org, agent) pair never falls back to the legacy token "
+        "(ADR-0103 / #1148).",
+    )
     clickhouse_dsn: str | None = Field(
         default=None,
         validation_alias=AliasChoices(
