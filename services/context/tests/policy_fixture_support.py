@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 
-from app.policy_snapshot import canonicalize
+from app.policy_jcs import canonicalize
 
 FIXED_NOW = 1_700_000_000
 KEY_ID = "policy-test-key"
@@ -66,32 +66,25 @@ def key_set_json(key_id: str, pem: str) -> str:
     return json.dumps({key_id: pem})
 
 
-def make_claims(
-    *,
-    org_id: str,
-    agent_id: str,
-    subject_id: str = "user-1",
-    snapshot_id: str = "snapshot-1",
-    epoch: int = 3,
-    permissions: int = 7,
-    issued_at: int = FIXED_NOW,
-    expires_at: int | None = None,
-) -> dict[str, object]:
+def make_claims(org_id: str, agent_id: str, **overrides: object) -> dict[str, object]:
+    issued_at = overrides.get("issued_at", FIXED_NOW)
+    default_expires = (
+        issued_at + 60 if isinstance(issued_at, int) else FIXED_NOW + 60
+    )
     claims: dict[str, object] = {
         "contract_version": "policy-snapshot.v1",
         "authority": "AuthService",
         "org_id": org_id,
-        "subject_id": subject_id,
+        "subject_id": "user-1",
         "agent_id": agent_id,
-        "snapshot_id": snapshot_id,
-        "epoch": epoch,
-        "permissions": permissions,
+        "snapshot_id": "snapshot-1",
+        "epoch": 3,
+        "permissions": 7,
         "issued_at": issued_at,
-        "expires_at": (
-            issued_at + 60 if expires_at is None else expires_at
-        ),
+        "expires_at": default_expires,
         "digest": "",
     }
+    claims.update(overrides)
     claims["digest"] = digest_for_claims(claims)
     return claims
 
@@ -113,33 +106,22 @@ def sign_payload(key: rsa.RSAPrivateKey, payload: bytes) -> bytes:
 
 def make_envelope(
     key: rsa.RSAPrivateKey,
-    *,
     claims: dict[str, object],
-    key_id: str = KEY_ID,
-    algorithm: str = "RS256",
-    signature: bytes | None = None,
+    **overrides: object,
 ) -> dict[str, object]:
     payload = canonical_claims_payload(claims)
-    return make_envelope_for_payload(
-        key,
-        payload,
-        key_id=key_id,
-        algorithm=algorithm,
-        signature=signature,
-    )
+    return make_envelope_for_payload(key, payload, **overrides)
 
 
 def make_envelope_for_payload(
     key: rsa.RSAPrivateKey,
     payload: bytes,
-    *,
-    key_id: str = KEY_ID,
-    algorithm: str = "RS256",
-    signature: bytes | None = None,
+    **overrides: object,
 ) -> dict[str, object]:
+    signature = overrides.get("signature")
     return {
-        "algorithm": algorithm,
-        "key_id": key_id,
+        "algorithm": overrides.get("algorithm", "RS256"),
+        "key_id": overrides.get("key_id", KEY_ID),
         "payload": payload,
         "signature": sign_payload(key, payload) if signature is None else signature,
     }

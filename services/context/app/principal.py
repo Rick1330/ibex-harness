@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast
 from uuid import UUID
 
 from app.policy_snapshot import (
@@ -162,12 +162,11 @@ def verify_principal(
         )
     except PolicySnapshotError:
         raise PrincipalProofInvalid("policy snapshot proof is invalid") from None
+    _require_scope_binding(claims, org_text, agent_text)
     _require_claim_binding(
         fields,
         claims,
         principal_id=principal_id,
-        org_id=org_text,
-        agent_id=agent_text,
     )
     return VerifiedPrincipal(
         org_id=org_id,
@@ -198,53 +197,86 @@ def _policy_snapshot_message(request: object) -> object:
     return holder
 
 
-def _binding_fields(principal: object) -> _BindingFields:
+def _principal_type(principal: object) -> str:
     principal_type = _binding_text(
         principal,
         "principal_type",
         max_chars=16,
         required_nonempty=True,
     )
-    if principal_type not in ("user", "service"):
-        raise PrincipalProofInvalid("principal_type is not supported")
-    authz_snapshot_id = _binding_text(
+    if principal_type in ("user", "service"):
+        return principal_type
+    raise PrincipalProofInvalid("principal_type is not supported")
+
+
+def _snapshot_id_field(principal: object) -> str:
+    return _binding_text(
         principal,
         "authz_snapshot_id",
         max_chars=_MAX_AUTHZ_SNAPSHOT_ID_CHARS,
         required_nonempty=True,
     )
+
+
+def _snapshot_digest_field(principal: object) -> str:
     digest = _binding_text(
         principal,
         "authz_snapshot_digest",
         max_chars=_DIGEST_CHARS,
         required_nonempty=True,
     )
-    if len(digest) != _DIGEST_CHARS or any(c not in _HEX_LOWER for c in digest):
+    if len(digest) != _DIGEST_CHARS:
         raise PrincipalProofInvalid("authz_snapshot_digest is invalid")
-    permissions = getattr(principal, "permissions", 0)
-    if (
-        isinstance(permissions, bool)
-        or not isinstance(permissions, int)
-        or permissions < 0
-        or permissions > _INT64_MAX
-    ):
+    if any(char not in _HEX_LOWER for char in digest):
+        raise PrincipalProofInvalid("authz_snapshot_digest is invalid")
+    return digest
+
+
+def _require_int_permissions(value: object) -> None:
+    if isinstance(value, bool):
         raise PrincipalProofInvalid("principal permissions are invalid")
-    token_id = _binding_text(
-        principal,
-        "token_id",
-        max_chars=_MAX_TOKEN_ID_CHARS,
-        required_nonempty=False,
-    )
+    if not isinstance(value, int):
+        raise PrincipalProofInvalid("principal permissions are invalid")
+
+
+def _permissions_field(principal: object) -> int:
+    permissions = getattr(principal, "permissions", 0)
+    _require_int_permissions(permissions)
+    value = cast(int, permissions)
+    if value < 0:
+        raise PrincipalProofInvalid("principal permissions are invalid")
+    if value > _INT64_MAX:
+        raise PrincipalProofInvalid("principal permissions are invalid")
+    return value
+
+
+def _require_source(principal: object) -> None:
     source = getattr(principal, "source", "")
-    if not isinstance(source, str) or len(source) > _MAX_SOURCE_CHARS:
+    if not isinstance(source, str):
         raise PrincipalProofInvalid("principal source is invalid")
+    if len(source) > _MAX_SOURCE_CHARS:
+        raise PrincipalProofInvalid("principal source is invalid")
+
+
+def _binding_fields(principal: object) -> _BindingFields:
+    _require_source(principal)
     return _BindingFields(
-        principal_type=principal_type,
-        authz_snapshot_id=authz_snapshot_id,
-        authz_snapshot_digest=digest,
-        permissions=permissions,
-        token_id=token_id,
+        principal_type=_principal_type(principal),
+        authz_snapshot_id=_snapshot_id_field(principal),
+        authz_snapshot_digest=_snapshot_digest_field(principal),
+        permissions=_permissions_field(principal),
+        token_id=_binding_text(
+            principal,
+            "token_id",
+            max_chars=_MAX_TOKEN_ID_CHARS,
+            required_nonempty=False,
+        ),
     )
+
+
+def _require_nonempty(value: str, name: str) -> None:
+    if not value.strip():
+        raise PrincipalProofInvalid(f"{name} must be non-empty")
 
 
 def _binding_text(
@@ -257,11 +289,34 @@ def _binding_text(
     value = getattr(principal, name, "")
     if not isinstance(value, str):
         raise PrincipalProofInvalid(f"{name} must be a string")
-    if required_nonempty and not value.strip():
-        raise PrincipalProofInvalid(f"{name} must be non-empty")
+    if required_nonempty:
+        _require_nonempty(value, name)
     if len(value) > max_chars:
         raise PrincipalProofInvalid(f"{name} exceeds {max_chars} characters")
     return value
+
+
+def _require_scope_binding(
+    claims: PolicySnapshotClaims,
+    org_id: str,
+    agent_id: str,
+) -> None:
+    if claims.org_id != org_id:
+        raise PrincipalProofInvalid("policy snapshot identity does not bind")
+    if claims.agent_id != agent_id:
+        raise PrincipalProofInvalid("policy snapshot identity does not bind")
+
+
+def _require_snapshot_claim_binding(
+    fields: _BindingFields,
+    claims: PolicySnapshotClaims,
+) -> None:
+    if fields.authz_snapshot_id != claims.snapshot_id:
+        raise PrincipalProofInvalid("authz_snapshot_id does not match proof")
+    if fields.authz_snapshot_digest != claims.digest:
+        raise PrincipalProofInvalid("authz_snapshot_digest does not match proof")
+    if fields.permissions != claims.permissions:
+        raise PrincipalProofInvalid("permissions do not match proof")
 
 
 def _require_claim_binding(
@@ -269,17 +324,8 @@ def _require_claim_binding(
     claims: PolicySnapshotClaims,
     *,
     principal_id: str,
-    org_id: str,
-    agent_id: str,
 ) -> None:
-    if claims.org_id != org_id or claims.agent_id != agent_id:
-        raise PrincipalProofInvalid("policy snapshot identity does not bind")
-    if fields.authz_snapshot_id != claims.snapshot_id:
-        raise PrincipalProofInvalid("authz_snapshot_id does not match proof")
-    if fields.authz_snapshot_digest != claims.digest:
-        raise PrincipalProofInvalid("authz_snapshot_digest does not match proof")
-    if fields.permissions != claims.permissions:
-        raise PrincipalProofInvalid("permissions do not match proof")
+    _require_snapshot_claim_binding(fields, claims)
     _require_subject_binding(
         fields,
         claims,
@@ -294,16 +340,40 @@ def _require_subject_binding(
     principal_id: str,
 ) -> None:
     if fields.principal_type == "user":
-        if principal_id != claims.subject_id:
-            raise PrincipalProofInvalid("user principal_id does not match proof")
+        _require_user_subject_binding(principal_id, claims)
         return
     if fields.principal_type == "service":
-        if not fields.token_id or fields.token_id != claims.subject_id:
-            raise PrincipalProofInvalid("service token_id does not match proof")
-        if principal_id != claims.agent_id:
-            raise PrincipalProofInvalid("service principal_id does not match proof")
+        _require_service_subject_binding(fields, principal_id, claims)
         return
     raise PrincipalProofInvalid("principal_type is not supported")  # pragma: no cover
+
+
+def _require_user_subject_binding(
+    principal_id: str,
+    claims: PolicySnapshotClaims,
+) -> None:
+    if principal_id != claims.subject_id:
+        raise PrincipalProofInvalid("user principal_id does not match proof")
+
+
+def _require_service_token_binding(
+    token_id: str,
+    claims: PolicySnapshotClaims,
+) -> None:
+    if not token_id:
+        raise PrincipalProofInvalid("service token_id does not match proof")
+    if token_id != claims.subject_id:
+        raise PrincipalProofInvalid("service token_id does not match proof")
+
+
+def _require_service_subject_binding(
+    fields: _BindingFields,
+    principal_id: str,
+    claims: PolicySnapshotClaims,
+) -> None:
+    _require_service_token_binding(fields.token_id, claims)
+    if principal_id != claims.agent_id:
+        raise PrincipalProofInvalid("service principal_id does not match proof")
 
 
 def _principal_message(request: object) -> object:

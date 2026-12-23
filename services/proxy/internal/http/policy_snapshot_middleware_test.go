@@ -454,6 +454,32 @@ func TestUnit_PolicySnapshot_NilEnvelopeFailsClosed(t *testing.T) {
 	}
 }
 
+func assertSnapshotEnvelopeMatches(t *testing.T, r *http.Request, env policysnapshot.Envelope) {
+	t.Helper()
+	if _, ok := PrincipalContextFromContext(r.Context()); ok {
+		t.Error("principal context unexpectedly present")
+	}
+	if _, ok := PolicySnapshotClaimsFromContext(r.Context()); !ok {
+		t.Error("claims missing from context")
+	}
+	gotEnv, ok := PolicySnapshotEnvelopeFromContext(r.Context())
+	if !ok {
+		t.Error("policy snapshot envelope missing from context")
+		return
+	}
+	if gotEnv.GetKeyId() != env.KeyID {
+		t.Errorf("policy snapshot key id = %q want %q", gotEnv.GetKeyId(), env.KeyID)
+		return
+	}
+	if !bytes.Equal(gotEnv.GetPayload(), env.Payload) {
+		t.Error("policy snapshot payload mismatch")
+		return
+	}
+	if !bytes.Equal(gotEnv.GetSignature(), env.Signature) {
+		t.Error("policy snapshot signature mismatch")
+	}
+}
+
 func TestUnit_PolicySnapshot_SucceedsWithoutPrincipalContext(t *testing.T) {
 	t.Parallel()
 	key := policyTestKeyPair(t)
@@ -467,19 +493,7 @@ func TestUnit_PolicySnapshot_SucceedsWithoutPrincipalContext(t *testing.T) {
 		class: policysnapshot.ClassMutation, metrics: metrics, logger: logger.Discard("proxy"),
 	})(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, ok := PrincipalContextFromContext(r.Context()); ok {
-				t.Error("principal context unexpectedly present")
-			}
-			if _, ok := PolicySnapshotClaimsFromContext(r.Context()); !ok {
-				t.Error("claims missing from context")
-			}
-			gotEnv, ok := PolicySnapshotEnvelopeFromContext(r.Context())
-			if !ok {
-				t.Error("policy snapshot envelope missing from context")
-			} else if gotEnv.GetKeyId() != env.KeyID || !bytes.Equal(gotEnv.GetPayload(), env.Payload) ||
-				!bytes.Equal(gotEnv.GetSignature(), env.Signature) {
-				t.Errorf("policy snapshot envelope mismatch: got %v want key_id=%q", gotEnv, env.KeyID)
-			}
+			assertSnapshotEnvelopeMatches(t, r, env)
 			w.WriteHeader(http.StatusOK)
 		}),
 	)
