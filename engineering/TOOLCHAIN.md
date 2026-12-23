@@ -22,7 +22,7 @@ The checker compares installed tools with the manifest and prints remediation gu
 | Python | `PYTHON_VERSION` |
 | uv | `UV_VERSION` |
 
-`go.mod`, `package.json`, `.nvmrc`, and the CI installation blocks remain authoritative for their respective ecosystems. If those files change, update `infra/tool-versions.conf` in the same change.
+`go.mod`, `package.json`, `.nvmrc`, and the CI installation blocks remain authoritative for their respective ecosystems. If those files change, update `infra/tool-versions.conf` in the same change; for Go, `infra/scripts/check-go-toolchain-pin.py` fails `repo-guards` when `GO_VERSION` is not the version that `go.mod` selects.
 
 ## Fast path
 

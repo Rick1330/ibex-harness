@@ -170,7 +170,7 @@ func newTerminateHandler(t *testing.T, a terminateHandlerArgs) sessionTerminateH
 	t.Helper()
 	return sessionTerminateHandler{
 		store: a.store, buffer: a.buf,
-		enqueue: extractionenqueue.New(extractionenqueue.Config{BaseURL: a.srvURL, Token: "tok"}),
+		enqueue: extractionenqueue.New(extractionenqueue.Config{BaseURL: a.srvURL, Token: "tok", ClaimKey: "claim-tok"}),
 		log:     logger.Discard("t"), metrics: metrics.NewProxy(a.metric),
 		ledger:        a.ledger,
 		enqueueFlight: newTerminateEnqueueFlight(),

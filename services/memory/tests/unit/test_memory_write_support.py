@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+import traceback
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+import respx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
+from httpx import Response
 from ibex_idempotency import (
     KIND_CONFLICT,
     KIND_IN_PROGRESS,
@@ -21,8 +24,16 @@ from ibex_idempotency import (
 )
 
 from app.auth.client import ValidateResult
+from app.clients.embedding import EmbeddingClient, EmbeddingClientConfig
 from app.erased_response import ERASED_MARKER_BODY, is_erased_marker
-from app.exceptions import DuplicateMemoryError, StaleLifecycleError, ValidationError
+from app.exceptions import (
+    DuplicateMemoryError,
+    MemoryOrganizationUnavailableError,
+    StaleLifecycleError,
+    StaleMemoryRevisionError,
+    ValidationError,
+)
+from app.pipeline import EmbedStage, WritePipeline
 from app.routers.memory_write_authz import ensure_write_agent_authorized
 from app.routers.memory_write_errors import (
     http_error_for_unknown_agent,
@@ -39,6 +50,10 @@ from app.routers.memory_write_idempotency import (
     erased_create_prepare,
     release_idempotency,
 )
+from app.routers.memory_write_support import create_memory_outcome
+from app.write.factory import build_embedding_callable
+from app.write.models import CreateMemoryCommand
+from app.write.orchestrator import MemoryWriteOrchestrator
 from tests.unit.memory_test_support import (
     AgentFkViolationOpts,
     LedgerFkViolationOpts,
@@ -293,6 +308,58 @@ def test_http_error_for_write_maps_stale_lifecycle() -> None:
     exc = http_error_for_write(StaleLifecycleError("stale"))
     assert exc.status_code == 409
     assert exc.detail["code"] == "STALE_LIFECYCLE_REVISION"
+    assert exc.detail["message"] == "Lifecycle revision is stale"
+
+
+def test_http_error_for_write_maps_stale_memory_revision() -> None:
+    exc = http_error_for_write(StaleMemoryRevisionError("stale"))
+    assert exc.status_code == 409
+    assert exc.detail["code"] == "STALE_MEMORY_REVISION"
+    assert exc.detail["message"] == "Lifecycle revision is stale"
+
+
+def test_http_error_for_write_maps_org_unavailable() -> None:
+    exc = http_error_for_write(MemoryOrganizationUnavailableError())
+    assert exc.status_code == 409
+    assert exc.detail["code"] == "ORG_UNAVAILABLE"
+    assert exc.detail["message"] == "Organization no longer accepts memory writes"
+
+
+def test_http_error_for_write_duplicate_id_is_runtime_checked() -> None:
+    memory_id = uuid4()
+    mapped = http_error_for_write(DuplicateMemoryError(memory_id))
+    assert mapped.detail["existing_memory_id"] == str(memory_id)
+    sentinel = "S14-SENTINEL-DUPLICATE-ID"
+    mapped_bad = http_error_for_write(DuplicateMemoryError(sentinel))
+    assert mapped_bad.detail["existing_memory_id"] == "unknown"
+    assert sentinel not in str(mapped_bad.detail)
+
+
+@pytest.mark.parametrize(
+    ("field_code", "expected_message"),
+    [
+        ("content_empty", "Content must not be empty"),
+        ("content_too_long", "Content exceeds maximum length"),
+        ("agent_id_required", "agent_id is required"),
+        ("embedding_required", "Embedding is required"),
+        ("invalid_label", "Invalid label"),
+        ("confidence_out_of_range", "Confidence must be between 0.0 and 1.0"),
+        ("labels_required", "At least one label is required"),
+        ("too_many_labels", "At most 5 labels allowed"),
+        ("duplicate_label", "Duplicate label in request"),
+        (None, "Invalid memory request"),
+        ("unexpected_code", "Invalid memory request"),
+    ],
+)
+def test_http_error_for_write_maps_validation_messages(
+    field_code: str | None, expected_message: str
+) -> None:
+    sentinel = "S14-SENTINEL-VALIDATION-TEXT"
+    exc = http_error_for_write(ValidationError(sentinel, field_code=field_code))
+    assert exc.status_code == 400
+    assert exc.detail["code"] == "VALIDATION_ERROR"
+    assert exc.detail["message"] == expected_message
+    assert sentinel not in str(exc.detail)
 
 
 def test_parse_idempotency_key_rejects_too_long() -> None:
@@ -403,3 +470,57 @@ def test_is_unknown_agent_ledger_rejection_ignores_a_non_fk_cause() -> None:
 def test_is_unknown_agent_ledger_rejection_ignores_a_wrong_sqlstate() -> None:
     exc = ledger_validation_error(LedgerFkViolationOpts(sqlstate="23505"))
     assert is_unknown_agent_ledger_rejection(exc) is False
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_memory_outcome_dimensions_marker_absent_from_500_and_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sentinel = "S14-SENTINEL-DIMS"
+    respx.post("https://embedder.test/v1/embed").mock(
+        return_value=Response(
+            200,
+            json={
+                "vectors": [[]],
+                "model_id": "m",
+                "dimensions": sentinel,
+                "backend": "tei",
+            },
+        )
+    )
+    client = EmbeddingClient(
+        "https://embedder.test",
+        "test-token",
+        config=EmbeddingClientConfig(connect_timeout=1.0, read_timeout=1.0, max_retries=0),
+    )
+    org_id = uuid4()
+    agent_id = uuid4()
+    ledger = AsyncMock()
+    handle = active_idempotency_handle(ledger=ledger)
+    try:
+        pipeline = WritePipeline([EmbedStage(build_embedding_callable(client))])
+        orchestrator = MemoryWriteOrchestrator(pipeline, MagicMock())
+        command = CreateMemoryCommand(org_id=org_id, agent_id=agent_id, content="hello")
+        with caplog.at_level("ERROR"), pytest.raises(HTTPException) as excinfo:
+            await create_memory_outcome(orchestrator, command, handle, org_id)
+    finally:
+        await client.aclose()
+
+    err = excinfo.value
+    assert err.status_code == 500
+    assert err.detail == {"code": "INTERNAL_ERROR", "message": "Memory write failed"}
+    assert sentinel not in str(err.detail)
+    ledger.release.assert_awaited_once()
+
+    records = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert len(records) == 1
+    assert "error_class=EmbeddingInvalidResponseError" in records[0].getMessage()
+    formatted = "".join(
+        "".join(traceback.format_exception(*record.exc_info))
+        for record in records
+        if record.exc_info is not None
+    )
+    assert "EmbeddingInvalidResponseError" in formatted
+    assert sentinel not in formatted
+    assert sentinel not in caplog.text

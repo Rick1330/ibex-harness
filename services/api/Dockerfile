@@ -8,9 +8,9 @@
 #     -e IBEX_API_DATABASE_URL=postgresql+asyncpg://ibex:ibex@postgres:5432/ibex \
 #     ibex-api:local
 
-FROM ghcr.io/astral-sh/uv@sha256:2fd1b38e3398a256d6af3f71f0e2ba6a517b249998726a64d8cfbe55ab34af5e AS uv
+FROM ghcr.io/astral-sh/uv:0.7.20@sha256:2fd1b38e3398a256d6af3f71f0e2ba6a517b249998726a64d8cfbe55ab34af5e AS uv
 
-FROM python@sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0 AS deps
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS deps
 
 # UV_HTTP_TIMEOUT bounds a slow registry fetch; it does not change what is installed.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -35,9 +35,9 @@ COPY services/api/pyproject.toml services/api/uv.lock ./
 RUN uv sync --frozen --no-build --no-install-project --find-links /wheels \
     --no-install-package authclient --no-install-package ibex-async-db --no-install-package apierror-py \
     && uv pip install --no-cache --force-reinstall --no-index --find-links /wheels \
-    "authclient==0.1.5" "ibex-async-db==0.1.0" "apierror-py==0.1.2"
+    "authclient==0.1.5" "ibex-async-db==0.1.0" "apierror-py==0.1.3"
 
-FROM python@sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0 AS runtime
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
@@ -82,6 +82,15 @@ COPY engineering/architecture-v2/contracts/deprecations.json \
 COPY engineering/architecture-v2/contracts/rest-route-registry.json \
      /app/engineering/architecture-v2/contracts/rest-route-registry.json
 
+# The management API validates model patterns against the shared golden corpus.
+# app/schemas/model_pattern_normalize.py resolves it from the repository root,
+# four parents above app/schemas: /app/services/api/app/schemas -> /app, so the
+# image needs /app/packages/modelpolicy/testdata/model_pattern_golden.json.
+# Copy that one file: the rest of the Go package is never imported here, and a
+# missing copy fails model-policy creation at runtime, not at build time.
+COPY packages/modelpolicy/testdata/model_pattern_golden.json \
+     /app/packages/modelpolicy/testdata/model_pattern_golden.json
+
 USER 10001:10001
 
 EXPOSE 8010
@@ -89,4 +98,4 @@ EXPOSE 8010
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health')"]
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8010"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8010", "--no-proxy-headers"]

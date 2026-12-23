@@ -173,7 +173,7 @@ async def create_memory(
         403: {"description": "Agent-scoped token and memory:write permission required"},
         404: {"description": "Memory not found in caller scope"},
         409: {"description": "Expected lifecycle revision is stale"},
-        422: {"description": "Invalid memory UUID or expected_revision body"},
+        400: {"description": "Invalid memory UUID or expected_revision body"},
         503: {"description": "Authentication or database service unavailable"},
     },
 )
@@ -420,6 +420,14 @@ async def record_memory_feedback(
     )
 
 
+def _feedback_validation_message(field_code: str | None) -> str:
+    if field_code == "MISSING_AGENT_ID":
+        return "agent-scoped token required for feedback"
+    if field_code == "INVALID_ENUM":
+        return "feedback must be positive, negative, or neutral"
+    return "Invalid feedback request"
+
+
 def http_error_for_feedback(exc: BaseException) -> HTTPException:
     if isinstance(exc, MemoryNotFoundError):
         return HTTPException(
@@ -429,7 +437,10 @@ def http_error_for_feedback(exc: BaseException) -> HTTPException:
     if isinstance(exc, ValidationError):
         return HTTPException(
             status_code=400,
-            detail={"code": exc.code, "message": exc.message},
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": _feedback_validation_message(exc.field_code),
+            },
         )
     raise exc
 

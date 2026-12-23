@@ -60,11 +60,18 @@ async def _seed_org_memory(
     return org_id, agent_id, memory_id, job_id
 
 
-async def _service_scope(session: AsyncSession, org_id: str) -> None:
+async def _tenant_scope(session: AsyncSession, org_id: str) -> None:
+    """Pin the org selector for this transaction.
+
+    No app.is_service_account here: 000063 stopped every policy reading it, and
+    the documented worker integration DSN is the migration owner
+    (``infra/scripts/worker-integration-test-ci.sh``), so this fixture had
+    nothing to bypass. A capability login would skip these tests earlier, at the
+    ``failed_tasks`` probe, rather than seed them.
+    """
     await session.execute(
         text("SELECT set_config('app.current_org_id', :org, true)"), {"org": org_id}
     )
-    await session.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
 
 
 @pytest.mark.asyncio
@@ -78,7 +85,7 @@ async def test_org_postgres_purge_emits_redacted_lifecycle_event(
             factory, with_hold=False
         )
         async with factory() as session, session.begin():
-            await _service_scope(session, org_id)
+            await _tenant_scope(session, org_id)
             await org_deletion._stage_postgres(session, org_id=org_id)
         async with factory() as session:
             event = (
@@ -120,7 +127,7 @@ async def test_active_legal_hold_defers_org_purge(
     try:
         org_id, _agent_id, memory_id, job_id = await _seed_org_memory(factory, with_hold=True)
         async with factory() as session, session.begin():
-            await _service_scope(session, org_id)
+            await _tenant_scope(session, org_id)
             result = await org_deletion._finish_if_hold_blocked(
                 org_deletion._StageCtx(
                     job_id=job_id,
@@ -181,11 +188,11 @@ async def test_org_postgres_purge_clears_idempotency_ledger(
             )
 
         async with factory() as session, session.begin():
-            await _service_scope(session, org_id)
+            await _tenant_scope(session, org_id)
             await org_deletion._stage_postgres(session, org_id=org_id)
 
         async with factory() as session, session.begin():
-            await _service_scope(session, org_id)
+            await _tenant_scope(session, org_id)
             ledger = (
                 await session.execute(
                     text(

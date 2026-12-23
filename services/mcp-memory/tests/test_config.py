@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import pathlib
 
 import pytest
 
@@ -67,13 +68,20 @@ def test_stdio_requires_flag(monkeypatch: pytest.MonkeyPatch) -> None:
         get_settings()
 
 
-def test_stdio_forbidden_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("IBEX_ENV", "production")
-    monkeypatch.setenv("IBEX_MCP_TRANSPORT", "stdio")
-    monkeypatch.setenv("IBEX_MCP_ALLOW_STDIO", "true")
-    get_settings.cache_clear()
-    with pytest.raises(ValueError, match="production"):
-        get_settings()
+def test_stdio_forbidden_in_production() -> None:
+    # Build a production-valid profile first, then exercise the transport policy
+    # itself: through get_settings() an earlier rule (HTTPS discovery URL, Redis)
+    # raises first and a loose `match=` would pass for the wrong reason.
+    settings = Settings(
+        env="production",
+        transport="stdio",
+        allow_stdio=True,
+        resource_url="https://mcp.example.com/mcp",
+        auth_server_url="https://auth.example.com",
+        redis_url="redis://redis.example.com:6379/0",
+    )
+    with pytest.raises(ValueError, match="stdio MCP transport is forbidden"):
+        settings.validate_transport_policy()
 
 
 def test_stdio_allowed_in_dev(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,3 +256,190 @@ def test_allowed_hosts_parse_as_a_comma_separated_list() -> None:
     assert Settings(allowed_origins="https://console.example.com").allowed_origin_list == (
         "https://console.example.com",
     )
+
+
+def _clear_allowlist_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove all allow-list env names so a canonical value cannot mask a CSV alias."""
+    for name in (
+        "IBEX_MCP_ALLOWED_HOSTS",
+        "IBEX_MCP_ALLOWED_HOSTS_CSV",
+        "IBEX_MCP_ALLOWED_ORIGINS",
+        "IBEX_MCP_ALLOWED_ORIGINS_CSV",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_allowed_hosts_canonical_and_origins_csv_read_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_allowlist_env(monkeypatch)
+    monkeypatch.setenv("IBEX_MCP_ALLOWED_HOSTS", " mcp.example.com , mcp.example.com:8443 ,")
+    monkeypatch.setenv(
+        "IBEX_MCP_ALLOWED_ORIGINS_CSV",
+        "https://console.example.com, https://console.example.com:8443 ",
+    )
+    get_settings.cache_clear()
+    settings = get_settings()
+    assert settings.allowed_host_list == ("mcp.example.com", "mcp.example.com:8443")
+    assert settings.allowed_origin_list == (
+        "https://console.example.com",
+        "https://console.example.com:8443",
+    )
+
+
+def test_allowed_hosts_csv_and_origins_canonical_read_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_allowlist_env(monkeypatch)
+    monkeypatch.setenv("IBEX_MCP_ALLOWED_HOSTS_CSV", " mcp.internal , mcp.internal:9443 ")
+    monkeypatch.setenv("IBEX_MCP_ALLOWED_ORIGINS", "https://admin.example.com")
+    get_settings.cache_clear()
+    settings = get_settings()
+    assert settings.allowed_host_list == ("mcp.internal", "mcp.internal:9443")
+    assert settings.allowed_origin_list == ("https://admin.example.com",)
+
+
+def _unset_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove every name IBEX_ENV can arrive under, so the default applies."""
+    monkeypatch.delenv("IBEX_ENV", raising=False)
+    monkeypatch.delenv("IBEX_MCP_ENV", raising=False)
+
+
+def test_development_cannot_bind_wildcard_when_env_is_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # S11: the default stays development for loopback, but it must not decide the
+    # posture for a bind another host can reach. The Dockerfile sets exactly this
+    # host, so a bare container without IBEX_ENV now refuses to start.
+    _unset_env(monkeypatch)
+    with pytest.raises(ValueError, match="IBEX_MCP_HOST") as exc:
+        Settings(host="0.0.0.0")
+    assert "IBEX_ENV=staging or production" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "0.0.0.0",  # the image default: a wildcard bind
+        "::",  # IPv6 wildcard
+        "[::1]",  # URL form, not a bindable host; uvicorn cannot open it
+        "10.0.0.5",
+        "2001:db8::1",
+        "mcp.internal",
+        "mcp.svc.cluster.local",
+        "127.example.com",  # lookalike, not a loopback literal
+        "localhost.example.com",
+        "127.0.0.1.nip.io",
+        "",  # empty expands to a wildcard bind in the shell CMD
+    ],
+)
+def test_explicit_development_cannot_bind_an_external_address(host: str) -> None:
+    with pytest.raises(ValueError, match="IBEX_MCP_HOST"):
+        Settings(env="development", host=host)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "localhost", "localhost.", "::1"])
+def test_development_still_binds_loopback(host: str) -> None:
+    settings = Settings(env="development", host=host)
+    assert settings.env == "development"
+    # A validator that quietly rewrote the host would still pass without this.
+    assert settings.host == host
+
+
+def test_loopback_development_keeps_the_relaxation_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The binding rule must not remove the signal the default relies on.
+    _unset_env(monkeypatch)
+    settings = Settings(host="localhost")
+    assert settings.env == "development"
+    records = _warn_records(settings)
+    assert [record.levelno for record in records] == [logging.WARNING]
+    assert "IBEX_ENV is not set" in records[0].getMessage()
+
+
+def test_staging_binds_externally_with_its_dependencies() -> None:
+    settings = Settings(
+        env="staging",
+        host="0.0.0.0",
+        redis_url="redis://redis:6379/0",
+        auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+    )
+    assert settings.env == "staging"
+    assert settings.host == "0.0.0.0"
+
+
+def test_staging_external_bind_still_requires_its_dependencies() -> None:
+    # Pin the dependency empty: the check reads redis_url, so an ambient
+    # IBEX_MCP_REDIS_URL in the environment (as CI exports) would satisfy it and
+    # the test would pass for the wrong reason.
+    with pytest.raises(ValueError, match="IBEX_MCP_REDIS_URL"):
+        Settings(
+            env="staging",
+            host="0.0.0.0",
+            redis_url="",
+            auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+        )
+
+
+def test_stdio_ignores_the_http_bind_host() -> None:
+    # stdio has no HTTP bind, so the host field cannot make it reachable.
+    settings = Settings(env="development", transport="stdio", allow_stdio=True, host="0.0.0.0")
+    assert settings.transport == "stdio"
+    settings.validate_transport_policy()
+
+
+def test_image_entrypoint_requires_the_bind_host_to_be_set() -> None:
+    # Unset must fail in the launcher: an empty --host expands to a wildcard
+    # bind, which would bypass the posture rule the settings object enforces.
+    service = pathlib.Path(__file__).resolve().parents[1]
+    entrypoint = (service / "docker-entrypoint.sh").read_text(encoding="utf-8")
+    assert "${IBEX_MCP_HOST:?" in entrypoint
+    assert "exec uvicorn" in entrypoint
+    dockerfile = (service / "Dockerfile").read_text(encoding="utf-8")
+    assert "IBEX_MCP_HOST=0.0.0.0" in dockerfile
+    assert 'CMD ["/usr/local/bin/mcp-memory-entrypoint"]' in dockerfile
+
+
+def test_startup_refuses_wildcard_without_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    _unset_env(monkeypatch)
+    monkeypatch.setenv("IBEX_MCP_HOST", "0.0.0.0")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="IBEX_MCP_HOST"):
+        get_settings()
+
+
+@pytest.mark.parametrize("raw", ["dev", "prod", "stg", "productionn", "test", "qa"])
+def test_invalid_env_is_rejected_at_construction(raw: str) -> None:
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        Settings(env=raw)
+
+
+def test_invalid_env_cannot_bypass_the_bind_guard() -> None:
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        Settings(
+            env="prod",
+            host="0.0.0.0",
+            redis_url="redis://redis:6379/0",
+            auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+        )
+
+
+@pytest.mark.parametrize("name", ["IBEX_ENV", "IBEX_MCP_ENV"])
+def test_startup_rejects_invalid_env_alias(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    _unset_env(monkeypatch)
+    monkeypatch.setenv(name, "prod")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="must be development, staging, or production"):
+        get_settings()
+
+
+def test_env_normalization_still_applies_the_bind_guard_and_profiles() -> None:
+    with pytest.raises(ValueError, match="IBEX_MCP_HOST"):
+        Settings(env=" DEVELOPMENT ", host="0.0.0.0")
+    settings = Settings(
+        env=" Staging ",
+        redis_url="redis://redis:6379/0",
+        auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+    )
+    assert settings.env == "staging"

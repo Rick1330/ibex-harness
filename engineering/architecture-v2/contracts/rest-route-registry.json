@@ -306,6 +306,14 @@
       "evidence": "services/api/app/routers/capture_policies.py"
     },
     {
+      "key": "GET /v1/organizations/{org_id}/capture-policies/paginated",
+      "contract_id": "management.capture-policies-paginated.read.v1",
+      "owner": "api",
+      "stability": "stable",
+      "status": "shipped",
+      "evidence": "services/api/app/routers/capture_policies.py"
+    },
+    {
       "key": "GET /v1/organizations/{org_id}/capture-policies/resolved",
       "contract_id": "management.capture-policies.resolved.v1",
       "owner": "api",
@@ -324,6 +332,14 @@
     {
       "key": "GET /v1/organizations/{org_id}/legal-holds",
       "contract_id": "management.legal-holds.read.v1",
+      "owner": "api",
+      "stability": "stable",
+      "status": "shipped",
+      "evidence": "services/api/app/routers/legal_holds.py"
+    },
+    {
+      "key": "GET /v1/organizations/{org_id}/legal-holds/paginated",
+      "contract_id": "management.legal-holds-paginated.read.v1",
       "owner": "api",
       "stability": "stable",
       "status": "shipped",

@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+import respx
 from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy.exc import DBAPIError
 
 from app.auth.client import StaticTokenValidator, ValidateResult
-from app.clients.embedding import EmbeddingClientError
+from app.clients.embedding import (
+    EmbeddingClient,
+    EmbeddingClientConfig,
+    EmbeddingClientError,
+    EmbeddingInvalidResponseError,
+)
 from app.config import Settings
 from app.deps import get_embedding_client, get_read_repository
 from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.read.models import MemorySearchResult
+from tests.envelope_assertions import assert_error_envelope
 from tests.unit.memory_test_support import sample_memory_row
 
 ORG = uuid4()
@@ -128,7 +137,7 @@ def test_search_memories_403_agent_mismatch() -> None:
             },
         )
     assert resp.status_code == 403
-    assert resp.json()["detail"]["code"] == "AGENT_NOT_AUTHORIZED"
+    assert_error_envelope(resp, "AGENT_NOT_AUTHORIZED")
 
 
 def test_search_memories_503_embedding_failure(client) -> None:
@@ -138,7 +147,48 @@ def test_search_memories_503_embedding_failure(client) -> None:
     with http:
         resp = _search(http)
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "EMBEDDING_FAILED"
+    assert_error_envelope(resp, "EMBEDDING_FAILED")
+
+
+def _actual_dimensions_error() -> EmbeddingInvalidResponseError:
+    async def _run() -> EmbeddingInvalidResponseError:
+        client = EmbeddingClient(
+            "https://embedder.test",
+            "unit-test-token",
+            config=EmbeddingClientConfig(connect_timeout=1.0, read_timeout=1.0, max_retries=0),
+        )
+        with respx.mock:
+            respx.post("https://embedder.test/v1/embed").mock(
+                return_value=Response(
+                    200,
+                    json={
+                        "vectors": [[]],
+                        "model_id": "m",
+                        "dimensions": "S14-SENTINEL-DIMS",
+                        "backend": "tei",
+                    },
+                )
+            )
+            try:
+                await client.embed(["dark mode"], org_id=ORG)
+            except EmbeddingInvalidResponseError as exc:
+                return exc
+            finally:
+                await client.aclose()
+        raise AssertionError("expected dimensions parser error")
+
+    return asyncio.run(_run())
+
+
+def test_search_memories_503_dimensions_marker_absent_from_response(client) -> None:
+    http, mock_repo, mock_embed = client
+    mock_repo.find_similar = AsyncMock(return_value=[])
+    mock_embed.embed = AsyncMock(side_effect=_actual_dimensions_error())
+    with http:
+        resp = _search(http)
+    assert resp.status_code == 503
+    assert_error_envelope(resp, "EMBEDDING_FAILED")
+    assert "S14-SENTINEL-DIMS" not in resp.text
 
 
 def test_search_memories_503_database_failure(client) -> None:
@@ -149,4 +199,4 @@ def test_search_memories_503_database_failure(client) -> None:
     with http:
         resp = _search(http)
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "DATABASE_UNAVAILABLE"
+    assert_error_envelope(resp, "DATABASE_UNAVAILABLE")

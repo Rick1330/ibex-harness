@@ -83,7 +83,7 @@ const (
 	CodeSnapshotOrgMismatch Code = "SNAPSHOT_ORG_MISMATCH"
 	// CodeSnapshotAgentMismatch tells clients the policy snapshot is bound to a different agent.
 	CodeSnapshotAgentMismatch Code = "SNAPSHOT_AGENT_MISMATCH"
-	// CodeSnapshotKeyUnknown tells clients the policy snapshot names an unknown signing key.
+	// CodeSnapshotKeyUnknown tells clients the policy snapshot names an unknown or revoked signing key.
 	CodeSnapshotKeyUnknown Code = "SNAPSHOT_KEY_UNKNOWN"
 )
 

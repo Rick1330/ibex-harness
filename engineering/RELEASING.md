@@ -154,31 +154,60 @@ After downloading release assets from [GitHub Releases](https://github.com/Rick1
 ### Integrity (OSPS-DO-03.01)
 
 1. Download `sbom.spdx.json` and `sbom.spdx.json.sigstore` for tag `vX.Y.Z`.
-2. Install [cosign](https://docs.sigstore.dev/cosign/system_install/) (v2+).
+2. Install [cosign](https://docs.sigstore.dev/cosign/system_install/) (v3.1.3 or newer; the release workflows pin
+   `v3.1.7` explicitly).
 3. Verify the signature bundle:
 
 ```bash
 # Tag push / tag-associated signing (replace TAG, e.g. v0.1.0)
 cosign verify-blob \
   --bundle sbom.spdx.json.sigstore \
-  --certificate-oidc-issuer-regexp='https://token\.actions\.githubusercontent\.com' \
-  --certificate-identity-regexp="https://github\.com/Rick1330/ibex-harness/\.github/workflows/release\.yml@refs/tags/${TAG}" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/Rick1330/ibex-harness/.github/workflows/release.yml@refs/tags/${TAG}" \
   sbom.spdx.json
 
 # Documented repair only: workflow_dispatch of release.yml from main
 # (use only when re-attaching assets to an existing tag)
 cosign verify-blob \
   --bundle sbom.spdx.json.sigstore \
-  --certificate-oidc-issuer-regexp='https://token\.actions\.githubusercontent\.com' \
-  --certificate-identity-regexp='https://github\.com/Rick1330/ibex-harness/\.github/workflows/release\.yml@refs/heads/main' \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/Rick1330/ibex-harness/.github/workflows/release.yml@refs/heads/main" \
   sbom.spdx.json
 ```
 
-Signatures from other workflows or refs must not match. Replace `TAG` with the release tag under verification.
+The exact `--certificate-identity` and `--certificate-oidc-issuer` values ensure signatures from other workflows or refs
+do not match. Replace `TAG` with the release tag under verification.
+
+`Tagged Release` also runs `verify-release-sbom` after uploading the assets: it downloads the published
+`sbom.spdx.json` and `sbom.spdx.json.sigstore` and runs `infra/scripts/verify-release-sbom.sh` against the exact
+`release.yml@refs/tags/<TAG>` identity (or `release.yml@refs/heads/main` for the documented workflow_dispatch repair).
+The script uses the exact `--certificate-identity` and `--certificate-oidc-issuer` values, not a broad regexp.
 
 4. Optionally compare the file SHA-256 with the digest listed in the GitHub Release asset metadata.
 
-Container images published to GHCR include GitHub artifact attestations (see `docker-publish.yml` / `release-docker.yml`).
+### Container image signatures
+
+`Tagged Release Docker` runs `verify-published-images` after publishing and before generating the release manifest. For
+every one of the ten published release images it resolves the tag to an immutable digest and runs
+`infra/scripts/verify-release-images.sh`, which checks the keyless signature on that digest with:
+
+- issuer `https://token.actions.githubusercontent.com`;
+- identity `https://github.com/Rick1330/ibex-harness/.github/workflows/docker-publish.yml@refs/tags/${TAG}` — the
+  reusable workflow's Fulcio SAN (`job_workflow_ref`) is `docker-publish.yml` at the caller's tag ref, not
+  `release-docker.yml`.
+
+To verify a published image manually, resolve its digest first and pass the digest reference:
+
+```bash
+cosign verify "ghcr.io/rick1330/ibex-harness/auth@sha256:<digest>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/Rick1330/ibex-harness/.github/workflows/docker-publish.yml@refs/tags/${TAG}"
+```
+
+All ten published images (`auth`, `proxy`, `embedder`, `mcp-memory`, `memory`, `api`, `worker`, `context`, `console`,
+`relay`) carry these keyless signatures and GitHub artifact attestations (see `docker-publish.yml` /
+`release-docker.yml`). The ten per-image SPDX SBOMs (`<service>.sbom.spdx.json`) are bound to the manifest digest by
+`release-docker.yml` but are **not** signed; no signature-verification claim is made for them.
 
 ### Release author / process (OSPS-DO-03.02)
 
@@ -216,7 +245,7 @@ Revisit this only when something verifies the tag itself: a `git verify-tag` gat
 - **What an operator should assume.** Treat a release as supported only at the version you are running. Pin the tag you deployed, upgrade deliberately, rehearse the upgrade and the rollback before running either against data you care about, and do not promise a customer a maintenance or upgrade window on this repository's behalf. The deployment guide states the same absence for operators: [`site/content/docs/12.deployment/06.upgrade.md`](../site/content/docs/12.deployment/06.upgrade.md) §Support window.
 - **What would have to change to make a promise.** A support window is an owner decision recorded as an ADR, not a sentence added here. It needs a named owner, the support duration per release line, which backports are committed, the release cadence that window assumes, and the process that would actually deliver a backport on time — a window promised without that last part is the same promise this section exists to avoid. Until that record exists, this section states the absence. The item is tracked as `P1-46` in [`35-v1-remaining-gaps-staged-2026-11-13.md`](architecture-v2/35-v1-remaining-gaps-staged-2026-11-13.md) §3.
 
-Where the release is proposed, the absence travels as far as the PR and no further: `version-release.config.json` sets a `pull-request-footer` carrying the sentence, so it appears on every Version Release PR before the tag exists. Release-please publishes the **extracted release notes** — the `CHANGELOG.md` section for that version — as the GitHub Release body, and the PR footer is not part of it. **A published release therefore neither repeats the sentence nor links here:** its body is the changelog entry alone, carrying that entry's commit and PR links. This section is the record of the absence, not a page the release notes point back to. Making the release body carry a guaranteed line would need a step in `.github/workflows/release.yml` that appends it after release-please writes the body; that is recorded as an open gap rather than claimed here.
+Where the release is proposed, the absence travels as far as the PR and no further: `version-release.config.json` sets a `pull-request-footer` carrying the sentence, so it appears on every Version Release PR before the tag exists. Release-please publishes the **extracted release notes** — the `CHANGELOG.md` section for that version — as the GitHub Release body, and the PR footer is not part of it. **A published release therefore does not repeat the support-window sentence:** its body is the changelog entry, carrying that entry's commit and PR links. For `v1.*` releases, the `append-release-exclusions` job in `.github/workflows/release.yml` appends the verbatim ADR-0097 §10 1.0 exclusion list with `infra/scripts/append-release-exclusions.sh` after release-please writes the body; the HTML marker makes reruns idempotent, and non-v1 release tags are left untouched. This section remains the record of the support-window absence, not a page the release notes point back to; making the release body carry the support-window sentence itself would need a separate step and the P1-46 owner record.
 
 ## License on releases
 

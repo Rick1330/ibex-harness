@@ -87,11 +87,37 @@ def _parse_uuid(raw: object, field: str) -> UUID:
         raise ValueError(f"{field} must be a UUID") from exc
 
 
-def _claim_secret(settings: Settings) -> str:
+def _enqueue_token(settings: Settings) -> str:
     token = getattr(settings, "enqueue_api_token", None)
     if token is None:
         return ""
     return token.get_secret_value().strip()
+
+
+def _enqueue_claim_key(settings: Settings) -> str:
+    key = getattr(settings, "enqueue_claim_key", None)
+    if key is None:
+        return ""
+    return key.get_secret_value().strip()
+
+
+def _claim_key_error(settings: Settings) -> str | None:
+    """Return a fixed reason when the bearer or claim key is unusable, else None."""
+    token = _enqueue_token(settings)
+    claim_key = _enqueue_claim_key(settings)
+    if not token:
+        return "missing_IBEX_WORKER_ENQUEUE_API_TOKEN"
+    if not claim_key:
+        return "missing_IBEX_WORKER_ENQUEUE_CLAIM_KEY"
+    if hmac.compare_digest(token.encode("utf-8"), claim_key.encode("utf-8")):
+        return "IBEX_WORKER_ENQUEUE_CLAIM_KEY_matches_api_token"
+    return None
+
+
+def _claim_secret(settings: Settings) -> str:
+    if _claim_key_error(settings) is not None:
+        return ""
+    return _enqueue_claim_key(settings)
 
 
 def _claim_mac(secret: str, payload: str) -> str:
@@ -165,22 +191,24 @@ def _verify_claim(
     """Verify the proxy's tenant claim and bind it to the request body (S01).
 
     The claim is ``v1:<org_id>:<agent_id>:<session_id>:<jti>:<exp>:<mac_hex>``
-    with ``mac_hex`` the HMAC-SHA256, under the enqueue secret, of everything
-    before it. A symmetric key is acceptable here: the worker already reads every
-    tenant's rows, so the claim is not a capability it lacks — it is proof that
-    the proxy, which did authenticate the caller, named this tenant. Without it
-    the static bearer would let any token holder act for any tenant.
+    with ``mac_hex`` the HMAC-SHA256, under ``IBEX_WORKER_ENQUEUE_CLAIM_KEY``, of
+    everything before it. A symmetric key is acceptable here: the worker already
+    reads every tenant's rows, so the claim is not a capability it lacks — it is
+    proof that the proxy, which did authenticate the caller, named this tenant.
+    Without it the static bearer would let any token holder act for any tenant.
+
+    The claim key is distinct from the bearer (``IBEX_WORKER_ENQUEUE_API_TOKEN``),
+    so a leaked bearer alone cannot forge a claim. Missing, blank, or
+    bearer-equal claim-key configuration fails closed and refuses the claim.
 
     The claim is bounded in time (``exp``) rather than single-use. A replay store
     would need new durable state for no extra protection: a replayed claim can
     only re-assert the same (org, agent, session) tuple, and the worker already
     dedupes that tuple by Idempotency-Key.
 
-    Known limit: the key is the same secret as the bearer (one env value today),
-    so a leaked bearer can still forge a claim. What the claim buys is that the
-    tenant is no longer an unsigned body field and is bound to the agent, session,
-    and a short expiry. Giving the claim its own secret would make it a second
-    factor; that is a config change, not a contract change.
+    Rotation contract: exactly one claim key is active and there is no grace
+    period. Proxy and worker must switch to the new key together; a claim signed
+    with the previous key is rejected.
     """
     secret = _claim_secret(settings)
     if not secret:
@@ -232,10 +260,7 @@ async def ready(request: Request) -> Response:
 
 
 def _enqueue_auth_ready(settings: Settings) -> bool:
-    token = getattr(settings, "enqueue_api_token", None)
-    if token is None:
-        return False
-    return bool(token.get_secret_value().strip())
+    return _claim_key_error(settings) is None
 
 
 def _broker_url(settings: Settings) -> str | None:
@@ -506,11 +531,11 @@ def start_enqueue_server(settings: Settings) -> None:
     with _enqueue_lock:
         if _enqueue_started:
             return
-        token = settings.enqueue_api_token
-        if token is None or not token.get_secret_value().strip():
+        reason = _claim_key_error(settings)
+        if reason is not None:
             logger.warning(
                 "worker_enqueue_http_disabled",
-                extra={"reason": "missing_IBEX_WORKER_ENQUEUE_API_TOKEN"},
+                extra={"reason": reason},
             )
             return
         thread = threading.Thread(

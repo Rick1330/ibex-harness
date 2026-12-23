@@ -40,7 +40,6 @@ async def _insert_org(factory: async_sessionmaker[AsyncSession], name: str) -> U
     org_id = uuid4()
     slug = f"{name}-{org_id.hex[:8]}"
     async with factory() as session, session.begin():
-        await session.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         await session.execute(
             text(
                 "INSERT INTO ibex_core.organizations (id, name, slug) VALUES "
@@ -53,7 +52,6 @@ async def _insert_org(factory: async_sessionmaker[AsyncSession], name: str) -> U
 
 async def _cleanup_org(factory: async_sessionmaker[AsyncSession], org_id: UUID) -> None:
     async with factory() as session, session.begin():
-        await session.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
         await session.execute(
             text("DELETE FROM ibex_core.organizations WHERE id = CAST(:id AS uuid)"),
             {"id": str(org_id)},

@@ -31,7 +31,13 @@ from server_test_support import (
     settings as _settings,
 )
 
-from app.assemble import AssemblyOptions, ContextAssembler
+from app.assemble import (
+    AssembleRequest,
+    AssemblyOptions,
+    AssemblyResult,
+    ContextAssembler,
+)
+from app.budget import Message
 from app.config import MAX_ASSEMBLY_OPTION_MEMORIES
 from app.grpc_auth import CALLER_AUTH_HEADER, UNAUTHENTICATED_DETAILS
 from app.retrieval import ParallelRetriever
@@ -42,6 +48,7 @@ from app.server import (
     SELECTOR_MISMATCH_DETAILS,
     ContextAssemblyServicer,
     _options_from_proto,
+    _response_to_proto,
     build_server,
 )
 
@@ -55,6 +62,17 @@ class _SlowAssembler(ContextAssembler):
     async def assemble(self, request):  # type: ignore[no-untyped-def]
         await asyncio.sleep(0.2)
         return await super().assemble(request)
+
+
+class _CaptureAssembler(ContextAssembler):
+    """Assembler that retains its last domain result for response assertions."""
+
+    last_result: AssemblyResult | None = None
+
+    async def assemble(self, request):  # type: ignore[no-untyped-def]
+        result = await super().assemble(request)
+        self.last_result = result
+        return result
 
 
 @pytest.fixture
@@ -178,6 +196,83 @@ async def test_assemble_context_rpc_l0(pb2) -> None:
         assert resp.memories_included >= 1
         assert resp.metrics.candidates_evaluated >= 1
         assert resp.metrics.total_ms >= 0
+
+
+@pytest.mark.asyncio
+async def test_assemble_context_rpc_reports_complete_tokens_used(pb2) -> None:
+    settings = _settings()
+    assembler = _CaptureAssembler(
+        settings=settings,
+        retriever=ParallelRetriever(
+            settings=settings,
+            memory=StubMemory(),  # type: ignore[arg-type]
+            directive=StubDirective(),
+        ),
+    )
+    async with _rpc_channel(assembler) as channel:
+        stub = _unary_stub(channel, "AssembleContext", _assemble_codec(pb2))
+        resp = await stub(
+            _assemble_req(
+                pb2,
+                query="theme",
+                recent_messages=[pb2.Message(role="user", content="hello")],
+            ),
+            timeout=2.0,
+            metadata=_metadata(),
+        )
+    result = assembler.last_result
+    assert result is not None
+    budget = result.budget
+    assert budget.tool_schemas_tokens == 0
+    assert budget.formatter_overhead_tokens > 0
+    assert result.packed.total_tokens > 0
+    expected = (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.tool_schemas_tokens
+        + budget.formatter_overhead_tokens
+        + result.packed.total_tokens
+    )
+    assert resp.tokens_used == result.tokens_used == expected
+    assert resp.directive_tokens == budget.directive_tokens
+    assert resp.history_tokens == budget.messages_tokens
+    assert resp.memory_tokens == result.packed.total_tokens
+    assert resp.tokens_used > (
+        resp.directive_tokens + resp.history_tokens + resp.memory_tokens
+    )
+
+
+@pytest.mark.asyncio
+async def test_response_to_proto_reports_tool_and_formatter_overhead(pb2) -> None:
+    result = await _assembler().assemble(
+        AssembleRequest(
+            org_id=ORG,
+            agent_id=AGENT,
+            query="theme",
+            model=MODEL,
+            recent_messages=[Message(role="user", content="hello")],
+            tool_schemas=['{"name":"search","parameters":{"type":"object"}}'],
+        )
+    )
+    budget = result.budget
+    assert budget.tool_schemas_tokens > 0
+    assert budget.formatter_overhead_tokens > 0
+    assert result.packed.total_tokens > 0
+    resp = _response_to_proto(pb2, result)
+    expected = (
+        budget.directive_tokens
+        + budget.messages_tokens
+        + budget.tool_schemas_tokens
+        + budget.formatter_overhead_tokens
+        + result.packed.total_tokens
+    )
+    assert resp.tokens_used == result.tokens_used == expected
+    assert resp.directive_tokens == budget.directive_tokens
+    assert resp.history_tokens == budget.messages_tokens
+    assert resp.memory_tokens == result.packed.total_tokens
+    assert resp.tokens_used > (
+        resp.directive_tokens + resp.history_tokens + resp.memory_tokens
+    )
 
 
 @pytest.mark.asyncio

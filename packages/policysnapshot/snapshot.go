@@ -30,6 +30,9 @@ const (
 	ClassMutationMaxAge = 30 * time.Second
 	// ClassReadMaxAge bounds protected reads and context assembly.
 	ClassReadMaxAge = 60 * time.Second
+	// ClassAsyncMaxAge bounds asynchronous worker continuations from the
+	// durable claim (decision record 21 §2.2).
+	ClassAsyncMaxAge = 5 * time.Minute
 	// ClockSkew is the accepted bounded clock skew for age and expiry checks.
 	ClockSkew = 5 * time.Second
 	// DefaultTTL is the issuer-side snapshot lifetime when unset.
@@ -60,14 +63,22 @@ const (
 	ClassMutation Class = iota
 	// ClassRead covers protected reads and context assembly (60s).
 	ClassRead
+	// ClassAsync covers asynchronous worker continuations from the durable
+	// claim (5m). No runtime async producer/consumer uses it yet.
+	ClassAsync
 )
 
-// MaxAge returns the accepted maximum age for the class.
+// MaxAge returns the accepted maximum age for the class. Unknown classes fail
+// closed to the mutation bound.
 func (c Class) MaxAge() time.Duration {
-	if c == ClassRead {
+	switch c {
+	case ClassRead:
 		return ClassReadMaxAge
+	case ClassAsync:
+		return ClassAsyncMaxAge
+	default:
+		return ClassMutationMaxAge
 	}
-	return ClassMutationMaxAge
 }
 
 // Typed verification failures. Callers map these to stable API error codes and
@@ -79,6 +90,9 @@ var (
 	ErrSignatureInvalid = errors.New("policy snapshot signature invalid")
 	// ErrKeyUnknown indicates the envelope key_id is not in the trusted key set.
 	ErrKeyUnknown = errors.New("policy snapshot key unknown")
+	// ErrKeyRevoked indicates the envelope key_id is explicitly revoked, even
+	// when it is still present in the trusted key set.
+	ErrKeyRevoked = errors.New("policy snapshot key revoked")
 	// ErrExpired indicates the snapshot is expired, stale for its class, or
 	// issued in the future beyond the accepted clock skew.
 	ErrExpired = errors.New("policy snapshot expired or stale")

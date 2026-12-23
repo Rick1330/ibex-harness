@@ -160,7 +160,6 @@ async def test_operator_traces_are_tenant_scoped_with_publication_and_404_bounda
     run_b = uuid4()
     try:
         async with session_factory() as admin, admin.begin():
-            await admin.execute(text("SELECT set_config('app.is_service_account', 'true', true)"))
             await _seed_org(admin, org_a, "D2 RLS A")
             await _seed_org(admin, org_b, "D2 RLS B")
             await _seed_run(admin, SeedRun(org_a, run_a, "trace-a", "req-a"))

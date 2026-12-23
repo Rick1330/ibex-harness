@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import UTC, datetime
 from typing import Any, TypeVar
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+_INVALID_CURSOR_MSG = "invalid cursor"
 T = TypeVar("T")
 
 
@@ -35,12 +38,32 @@ def decode_cursor(cursor: str | None) -> dict[str, Any] | None:
     try:
         raw = base64.urlsafe_b64decode(cursor + pad)
         data = json.loads(raw.decode("utf-8"))
-    except ValueError as exc:
-        raise ValueError("invalid cursor") from exc
+    except (RecursionError, ValueError) as exc:
+        raise ValueError(_INVALID_CURSOR_MSG) from exc
     if not isinstance(data, dict):
         # Prefer TypeError for wrong JSON shape (ruff TRY004); decode errors above stay ValueError.
-        raise TypeError("invalid cursor")
+        raise TypeError(_INVALID_CURSOR_MSG)
     return data
+
+
+def cursor_string(payload: dict[str, Any], key: str) -> str:
+    value = payload.get(key)
+    if type(value) is not str:
+        raise TypeError(_INVALID_CURSOR_MSG)
+    return value
+
+
+def cursor_timestamp(payload: dict[str, Any]) -> datetime:
+    created_at = datetime.fromisoformat(cursor_string(payload, "created_at"))
+    if created_at.tzinfo is None:
+        raise ValueError("cursor timestamp must be timezone-aware")
+    if created_at.utcoffset() is None:
+        raise ValueError("cursor timestamp must be timezone-aware")
+    return created_at.astimezone(UTC)
+
+
+def cursor_uuid(payload: dict[str, Any], key: str) -> UUID:
+    return UUID(cursor_string(payload, key))
 
 
 def page_from_rows[T](

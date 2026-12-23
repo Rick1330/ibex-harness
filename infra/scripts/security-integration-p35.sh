@@ -167,7 +167,6 @@ wait_http() {
 seed_stack() {
   bash "$ROOT/infra/scripts/db-seed.sh" >/dev/null
   run_psql <<SQL
-SELECT set_config('app.is_service_account', 'true', true);
 
 INSERT INTO ibex_core.organizations (id, name, slug, tier, status)
 VALUES (
@@ -315,9 +314,7 @@ start_stack() {
   echo "security-p35: starting memory on :${MEMORY_PORT}..."
   (
     cd "$MEMORY_DIR"
-    if [[ ! -d .venv ]]; then
-      bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
-    fi
+    bash "$ROOT/infra/scripts/memory-uv-sync.sh" >/dev/null
     # shellcheck disable=SC1091
     source .venv/bin/activate
     exec env \

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -11,9 +12,12 @@ from fastapi import HTTPException
 from app.auth.client import StaticTokenValidator, ValidateResult, parse_authorization_header
 from app.auth.errors import AuthFailedError
 from app.deps import (
+    _require_app_settings,
     get_embedding_client,
     get_feedback_service,
+    get_hot_cache_reader,
     get_idempotency_ledger,
+    get_lineage_repository,
     get_memory_cache_writer,
     get_read_repository,
     get_redis,
@@ -38,28 +42,37 @@ def test_parse_authorization_header_missing() -> None:
         parse_authorization_header(None)
 
 
-def test_get_validator_missing_returns_503() -> None:
+
+
+
+
+
+
+@pytest.mark.parametrize(
+    ("getter", "expected_message"),
+    [
+        (get_validator, "Auth not configured"),
+        (get_write_orchestrator, "Write path not configured"),
+        (get_session_factory, "Database not configured"),
+        (get_read_repository, "Read path not configured"),
+        (get_embedding_client, "Embedding client not configured"),
+        (get_feedback_service, "Feedback path not configured"),
+        (get_lineage_repository, "Lineage read path not configured"),
+        (get_hot_cache_reader, "Hot cache read path not configured"),
+    ],
+)
+def test_memory_getter_missing_returns_fixed_503(
+    getter, expected_message: str
+) -> None:
     request = MagicMock()
     request.app.state.memory = MemoryAppState()
     with pytest.raises(HTTPException) as exc:
-        get_validator(request)
+        getter(request)
     assert exc.value.status_code == 503
-
-
-def test_get_write_orchestrator_missing_returns_503() -> None:
-    request = MagicMock()
-    request.app.state.memory = MemoryAppState()
-    with pytest.raises(HTTPException) as exc:
-        get_write_orchestrator(request)
-    assert exc.value.status_code == 503
-
-
-def test_get_session_factory_missing_returns_503() -> None:
-    request = MagicMock()
-    request.app.state.memory = MemoryAppState()
-    with pytest.raises(HTTPException) as exc:
-        get_session_factory(request)
-    assert exc.value.status_code == 503
+    assert exc.value.detail == {
+        "code": "SERVICE_DEGRADED",
+        "message": expected_message,
+    }
 
 
 @pytest.mark.asyncio
@@ -78,6 +91,32 @@ async def test_require_token_auth_failed() -> None:
     with pytest.raises(HTTPException) as exc:
         await require_token("Bearer bad", validator)
     assert exc.value.status_code == 401
+    assert exc.value.detail == {"code": "MISSING_TOKEN", "message": "Authentication required"}
+
+
+@pytest.mark.asyncio
+async def test_require_token_missing_header_is_fixed_401() -> None:
+    validator = StaticTokenValidator({})
+    with pytest.raises(HTTPException) as exc:
+        await require_token(None, validator)
+    assert exc.value.status_code == 401
+    assert exc.value.detail == {"code": "MISSING_TOKEN", "message": "Authentication required"}
+
+
+@pytest.mark.asyncio
+async def test_require_token_rejects_sentinel_auth_exception_text() -> None:
+    sentinel = "S14-SENTINEL-AUTH"
+
+    class _SentinelValidator:
+        async def validate(self, _token: str) -> ValidateResult:
+            raise AuthFailedError(sentinel)
+
+    validator = _SentinelValidator()
+    with pytest.raises(HTTPException) as exc:
+        await require_token("Bearer tok", validator)  # type: ignore[arg-type]
+    assert exc.value.status_code == 401
+    assert exc.value.detail == {"code": "MISSING_TOKEN", "message": "Authentication required"}
+    assert sentinel not in str(exc.value.detail)
 
 
 @pytest.mark.asyncio
@@ -127,28 +166,10 @@ def test_require_memory_read_for_org_malformed_header_is_400() -> None:
     assert exc.value.detail["code"] == "INVALID_ORG_HEADER"
 
 
-def test_get_read_repository_missing_returns_503() -> None:
-    request = MagicMock()
-    request.app.state.memory = MemoryAppState()
-    with pytest.raises(HTTPException) as exc:
-        get_read_repository(request)
-    assert exc.value.status_code == 503
 
 
-def test_get_embedding_client_missing_returns_503() -> None:
-    request = MagicMock()
-    request.app.state.memory = MemoryAppState()
-    with pytest.raises(HTTPException) as exc:
-        get_embedding_client(request)
-    assert exc.value.status_code == 503
 
 
-def test_get_feedback_service_missing_returns_503() -> None:
-    request = MagicMock()
-    request.app.state.memory = MemoryAppState()
-    with pytest.raises(HTTPException) as exc:
-        get_feedback_service(request)
-    assert exc.value.status_code == 503
 
 
 def test_get_feedback_service_from_state() -> None:
@@ -180,6 +201,34 @@ def test_get_idempotency_and_redis_from_state() -> None:
     request.app.state.memory = state
     assert get_idempotency_ledger(request) is sentinel_ledger
     assert get_redis(request) is sentinel_redis
+
+
+
+
+def test_get_lineage_repository_from_state() -> None:
+    state = MemoryAppState()
+    sentinel = object()
+    state.lineage_repository = sentinel  # type: ignore[assignment]
+    request = MagicMock()
+    request.app.state.memory = state
+    assert get_lineage_repository(request) is sentinel
+
+
+
+
+def test_get_hot_cache_reader_from_state() -> None:
+    state = MemoryAppState()
+    sentinel = object()
+    state.hot_cache_reader = sentinel  # type: ignore[assignment]
+    request = MagicMock()
+    request.app.state.memory = state
+    assert get_hot_cache_reader(request) is sentinel
+
+
+def test_require_app_settings_missing_raises_runtime_error() -> None:
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    with pytest.raises(RuntimeError, match="application settings are not configured"):
+        _require_app_settings(request)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

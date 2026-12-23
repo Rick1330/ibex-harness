@@ -29,13 +29,14 @@ below is later fixed or the reason stops holding, delete its row and say so in t
 
 | Tool | Findings | Disposition |
 |---|---|---|
-| SonarQube | 15 | Accepted — see `plsql:S1192` below |
+| SonarQube | 45 | Accepted — 30 `docker:S8431` and 15 `plsql:S1192`; see both sections below |
 | Codacy (Opengrep and Pylint) | 42 | 42 suppressed at the call site (41 Opengrep, 1 Pylint) — see "Codacy `Error` findings" below |
 
 The Codacy set closes as **42 suppressed at the call site** — 41 Opengrep findings and the Pylint `E1120` disable.
 **Zero** were fixed at the cause and **zero** files were excluded, so the 42 is accounted for without claiming a code
 change that did not happen. Each suppression names one rule at one call site and carries its reason in the comment;
-the reason for choosing that form over a file exclusion is recorded in that section.
+the reason for choosing that form over a file exclusion is recorded in that section. The sections after it
+cover other findings and are not in the count.
 
 ---
 
@@ -47,7 +48,7 @@ not exist in the language context or would require rewriting an artefact that mu
 ### 1. Declarative DDL/DML has no constant mechanism
 
 `infra/migrations/postgres/000004_rls.up.sql:7` repeats `'app.current_org_id'` across `CREATE POLICY` statements, and
-`infra/scripts/seed_dev.sql:18,22,27` repeats values across `INSERT … VALUES`. Outside a `BEGIN … END` block there is
+`infra/scripts/seed_dev.sql:17,21,26` repeats values across `INSERT … VALUES`. Outside a `BEGIN … END` block there is
 no `DECLARE`, no variable, no constant: the literal is the only way to write it. The rule's remedy does not exist in
 this language context.
 
@@ -97,9 +98,9 @@ reports; "Seen" is the occurrence count measured in the file.
 | 9 | `000043_idempotency_ledger.up.sql:8` | `'finalized'` | 3x | 3 | 1 | `CHECK (state IN (…))` in a top-level `CREATE TABLE` |
 | 10 | `000020_memory_conflict_escalation_status_enum.up.sql:9` | `'pending'` | 3x | 3 | 1 | enum label in `CREATE TYPE` inside a `DO` block; DDL cannot take a variable |
 | 11 | `000019_create_memory_conflict_escalations.up.sql:13` | `'pending'` | 3x | 3 | 1 | `DEFAULT` in a top-level `CREATE TABLE` |
-| 12 | `infra/scripts/seed_dev.sql:18` | `'00000000-0000-0000-0000-000000000001'` | 6x | 6 | 1 | dev org UUID in `INSERT … VALUES` |
-| 13 | `infra/scripts/seed_dev.sql:22` | `'active'` | 3x | 3 | 1 | `INSERT … VALUES` |
-| 14 | `infra/scripts/seed_dev.sql:27` | `'00000000-0000-0000-0000-000000000002'` | 3x | 3 | 1 | dev user UUID in `INSERT … VALUES` |
+| 12 | `infra/scripts/seed_dev.sql:17` | `'00000000-0000-0000-0000-000000000001'` | 6x | 6 | 1 | dev org UUID in `INSERT … VALUES` |
+| 13 | `infra/scripts/seed_dev.sql:21` | `'active'` | 3x | 3 | 1 | `INSERT … VALUES` |
+| 14 | `infra/scripts/seed_dev.sql:26` | `'00000000-0000-0000-0000-000000000002'` | 3x | 3 | 1 | dev user UUID in `INSERT … VALUES` |
 | 15 | `000004_rls.up.sql:7` | `'app.current_org_id'` | 4x | 4 | 1 | `current_setting(…)` inside `CREATE POLICY … USING` |
 
 Notes on the list:
@@ -146,9 +147,55 @@ remaining rows should be re-checked against the rewritten files; in the second t
 
 ---
 
+## `docker:S8431` — tag plus digest on service Dockerfile `FROM` lines (30 open findings)
+
+`services/api/Dockerfile:13,40` and 28 other `FROM` lines across the 11 service Dockerfiles carry both a
+ledger-matched version tag and a digest, for example `python:3.12-slim-bookworm@sha256:44cf1793…`. The tag
+selects the intended Dependabot update line; Dependabot resolves a digest-only reference against `latest`,
+which would propose wrong-version base updates. The digest remains the immutable content pin, so dropping
+the tag restores that Dependabot defect while dropping the digest loses content integrity. Both are
+intentional; the findings stay visible in the scanner and are accepted here rather than suppressed inline
+or by a whole-rule disable.
+
+### Finding list (30 findings)
+
+All 30 are `docker:S8431` — "Use either the version tag or the digest for the image instead of both."
+(`MAJOR`, `MAINTAINABILITY=MEDIUM`), observed by the local SonarQube MCP `analyze_code_snippet`
+(server `1.32.0.5118`, IaC plugin `2.30.0.25322`), one per tagged `FROM` line:
+
+| File | `FROM` lines | Image tags (digests unchanged) |
+|---|---|---|
+| `services/api/Dockerfile` | 11, 13, 40 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+| `services/auth/Dockerfile` | 3, 16 | `golang:1.26.12-alpine3.24`; `debian:trixie-slim` |
+| `services/console/Dockerfile` | 45, 70 | `node:22-bookworm-slim` ×2 |
+| `services/context/Dockerfile` | 29, 39, 68, 90 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×3 |
+| `services/embedder/Dockerfile` | 17, 22, 44 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+| `services/mcp-memory/Dockerfile` | 15, 20, 56 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.13-slim-bookworm` ×2 |
+| `services/mcp-operator/Dockerfile` | 22, 27, 73 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.13-slim-bookworm` ×2 |
+| `services/memory/Dockerfile` | 11, 13, 42 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+| `services/proxy/Dockerfile` | 3, 17 | `golang:1.26.12-alpine3.24`; `debian:trixie-slim` |
+| `services/relay/Dockerfile` | 21, 32 | `golang:1.26.12-alpine3.24`; `debian:trixie-slim` |
+| `services/worker/Dockerfile` | 13, 15, 39 | `ghcr.io/astral-sh/uv:0.7.20`; `python:3.12-slim-bookworm` ×2 |
+
+SonarSource staff confirmed that `docker:S8431` false-positives in PR analysis when an unchanged
+Renovate/Dependabot config is omitted from the analysis context, and the SonarQube Cloud fix went live
+2026-11-20 in the [SonarSource community thread](https://community.sonarsource.com/t/false-positive-in-docker-s8431-during-pr-analysis-when-renovate-json-is-unchanged/190393).
+The local MCP image (built 2026-11-10) predates that Cloud fix and snippet analysis has no repository or
+Dependabot config context, so these 30 local findings are recorded as accepted, not fixed or suppressed.
+A fresh PR SonarCloud analysis on the pushed tree is still required.
+
+### Re-evaluation trigger
+
+Remove this section and its 30 findings from the disposition summary once a fresh PR SonarCloud analysis
+on or after 2026-11-20 no longer reports them (the Cloud fix sees `.github/dependabot.yml` in context), or
+if the service Dockerfiles stop carrying both tag and digest, or if `docker:S8431` changes its scope. Do
+not add inline or whole-rule suppression; the finding stays visible in the scanner instead.
+
+---
+
 ## Codacy `Error` findings (42 findings: 42 suppressed at the call site)
 
-Codacy reports 42 `Error`-severity findings on `main`. Grouped by rule:
+Codacy reported 42 `Error`-severity findings on `main` when this set was triaged. Grouped by rule:
 
 | Rule | Tool | Findings |
 |---|---|---|
@@ -262,19 +309,19 @@ becoming reachable from a production caller.
 - Each suppression is tied to the rule id string in its comment. If Opengrep renames a rule, the
   comment silently stops suppressing and the finding returns. That is the intended failure mode — it
   is visible, not silent — and the fix is to update the id here and at the call sites together.
-- No file is excluded for Opengrep, so a *new* finding in any of these 21 files is still reported.
+- None of these 21 files is excluded for Opengrep, so a *new* finding in any of them is still reported.
   That is the property a file-level exclude would have destroyed.
 - Whether Codacy honours `nosemgrep` in-source is confirmed by the next Codacy analysis on the pull
   request, not by this record. If a finding persists with the correct rule id in place, the fallback is
   to retain that finding with a written justification (as this section did before) rather than re-add a
   file exclusion.
-- Two further `concat-sqli` sinks are unsuppressed under the exact rule:
-  `infra/migrations/postgres/migrate_relay_fence_checker_integration_test.go:61` (the agents insert,
-  same `orgID` taint from `"Org "+slug`) and
-  `packages/idempotency/ledger_postgres_integration_test.go:71` (the agents insert,
-  `"ledger-it-agent-"+suffix`). Codacy does not report either, so no suppression was added — adding one
-  would exceed the reported set — and if Codacy reports them the identical one-line
-  `// nosemgrep: go_sql_rule-concat-sqli` applies with the same reason.
+- Codacy's Opengrep wrapper passes `--taint-intrafile`. Run locally with that flag, Opengrep 2.1.0 also
+  flags `concat-sqli` calls that Codacy does not report on `main` at `eb406b30`. The files it analyses that
+  contain them are `restore_replay_integration_test.go` and `tenancy_provision_integration_test.go`
+  under `infra/migrations/postgres/`, and `packages/idempotency/ledger.go`. They are not suppressed,
+  because that would exceed the reported set. Codacy reported one such call, in
+  `migrate_relay_fence_checker_integration_test.go`, only when it analysed that file again for a pull
+  request that changed it (the sixth finding in the last section).
 
 ### Re-audit trigger
 
@@ -283,3 +330,65 @@ Revisit this record if Opengrep's `concat-sqli` source list changes — it curre
 `representative_nonce` stops being the only source of the framing nonce, if `capability_dsn` gains a
 caller that passes a literal password, or if any of the 42 suppressed call sites is edited so that the
 suppression no longer sits next to the flagged expression.
+
+---
+
+## `b2_probe` subprocess executions (2 Opengrep, 2 Bandit — PR #1387)
+
+The v1 B2 probe helper is the only place the probe starts a process. Four findings are suppressed at the call site
+rather than fixed, because no honest code change makes a variable-but-trusted argv static, and Codacy can only exclude
+whole files:
+
+| Rule | Tool | Site | Reason |
+|---|---|---|---|
+| `Bandit_B404` | Bandit | `infra/scripts/probes/b2_provenance.py:14`, `infra/scripts/probes/b2_transports.py:20` | `subprocess` is required to run `git` (source identity) and `dev-tool.sh v1 memory-http` (the adapter). No argv element is user input; neither call uses a shell. |
+| `Bandit_B603` | Bandit | `infra/scripts/probes/b2_transports.py:465` | `SubprocessExecutor.run` is the single execution point. argv is the repository's own dev-tool script plus the static subcommand `v1 memory-http`; the request body travels on stdin. |
+| `dangerous-subprocess-use-audit` | Opengrep | `infra/scripts/probes/b2_transports.py:464-465` | Fires on any `subprocess.run` whose first argument is not a literal. The argument is built from module constants and the repository's own script path. |
+| `subprocess-injection` | Opengrep | `infra/scripts/probes/b2_transports.py:465` | The taint source is the `argv` parameter itself. No request, environment value, or response body reaches it. |
+
+The call is at `b2_transports.py:465`, with the `nosemgrep` comment on the line above it at 464 and the `nosec` on the call line itself.
+
+The Opengrep suppression is the rule id without the tool prefix, on the line immediately above the multi-line call;
+`# nosec B603 B607` sits on the call line itself, so Bandit and Opengrep are each satisfied at the one site.
+
+What would change the answer: any argv element derived from probe input, the environment, or a response body; or a
+second caller of `SubprocessExecutor.run` that passes a different command.
+
+### `b2_probe` unused imports (2 Prospector F401 — same PR)
+
+`infra/scripts/probes/b2_probe.py` imported `b2_transports`, `Response`, and `SubprocessExecutor` without using them.
+All three are **fixed at the cause**: the imports were removed and `infra/tests/b2_probe/test_transports.py` now imports
+`b2_transports` directly. Fixed findings are not recorded as accepted findings, which is why this is a note rather than
+a row in the table above.
+
+---
+
+## Five findings from the analysis of `main` at `2470c335` (3 Opengrep, 1 Trivy, 1 ESLint), and a sixth
+
+The five are selected findings, not everything open at that commit. Four are false positives. Three of them are
+suppressed by a comment on the line above the call:
+
+| Rule | Site | Reason |
+|---|---|---|
+| `go_sql_rule-concat-sqli` | `infra/migrations/postgres/migrate_relay_fence_checker_integration_test.go:62` | The agents insert is a literal with `$1`–`$4`. The tainted value is `orgID`, from `"Org "+slug`, bound as `$1`. |
+| `go_sql_rule-concat-sqli` | `packages/idempotency/ledger_postgres_integration_test.go:69` | The agents insert is a literal with `$1`–`$3`. The tainted value, `"ledger-it-agent-"+suffix`, is bound as `$3`. |
+| `dangerous-subprocess-use-audit` | `infra/scripts/check-license-map.py:51` | Fires because argv starts with a variable. That variable is the `git` path from `shutil.which`; the other arguments are literals, there is no shell, and no file content reaches argv. |
+
+Opengrep 2.1.0, the version Codacy's wrapper pins, reports all three without the comments, none with them, and all three
+again when the comment names another rule. Codacy's own status is confirmed only by its next analysis of `main`.
+
+What would change the answer: a value formatted into one of the Go statements instead of bound, or an argv element other
+than the resolved `git` path that is not a literal.
+
+The fourth, `xss/no-mixed-html` in `site/app/components/BenchmarkGraphModal.vue`, took the type name `HTMLElement` in a
+cast for markup. It is removed by a type-only change rather than a comment, because the site's own ESLint does not load
+that plugin and a disable directive that names the rule would fail the site's lint. The identical finding at
+`site/app/components/DiagramViewer.vue:137` is unchanged and still open.
+
+The fifth was real and is **fixed at the cause**: `.github/tools/go.mod` declared Go 1.26.9, which CVE-2026-111943
+affects, and now declares the root `go.mod` version.
+
+The sixth is another `go_sql_rule-concat-sqli` false positive, at
+`infra/migrations/postgres/migrate_relay_fence_checker_integration_test.go:92`, suppressed the same way. The statement is
+the constant `relayFenceCall` with `$1`–`$3`, and every value is bound. It is not one of the five because Codacy did not
+list it on `main`: it appeared in the analysis of the pull request that suppressed the call at line 62 of that file.

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"crypto/x509"
 	"fmt"
 	"net"
@@ -45,7 +46,27 @@ func (c Config) Validate() error {
 		c.validateIdempotency,
 		c.validatePolicySnapshot,
 		c.validateAuthGRPCCACert,
+		c.validateWorkerEnqueue,
 	)
+}
+
+// validateWorkerEnqueue enforces the proxy→worker claim-key contract whenever
+// the enqueue client would be enabled. Error messages name only environment
+// variables, never their values.
+func (c Config) validateWorkerEnqueue() error {
+	base := strings.TrimSpace(c.WorkerEnqueueBaseURL)
+	token := strings.TrimSpace(c.WorkerEnqueueAPIToken)
+	claimKey := strings.TrimSpace(c.WorkerEnqueueClaimKey)
+	if base == "" || token == "" {
+		return nil
+	}
+	if claimKey == "" {
+		return fmt.Errorf("IBEX_WORKER_ENQUEUE_CLAIM_KEY is required when IBEX_WORKER_ENQUEUE_BASE_URL and IBEX_WORKER_ENQUEUE_API_TOKEN are set")
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(claimKey)) == 1 {
+		return fmt.Errorf("IBEX_WORKER_ENQUEUE_CLAIM_KEY must differ from IBEX_WORKER_ENQUEUE_API_TOKEN")
+	}
+	return nil
 }
 
 // validateAuthGRPCCACert checks the per-install CA bundle used to verify the
@@ -75,17 +96,27 @@ func (c Config) validateAuthGRPCCACert() error {
 }
 
 // validatePolicySnapshot validates the optional GAP-002 policy snapshot key
-// set. Empty keys disable the stage; when set, keys must parse.
+// set. Empty keys disable the stage; when set, keys must parse. Explicitly
+// revoked key ids require the stage to be configured and must not be blank.
 func (c Config) validatePolicySnapshot() error {
 	if c.PolicyMinEpoch < 0 {
 		return fmt.Errorf("IBEX_PROXY_POLICY_MIN_EPOCH must be non-negative")
 	}
 	raw := strings.TrimSpace(c.PolicyPublicKeysJSON)
 	if raw == "" {
+		if len(c.PolicyRevokedKeyIDs) > 0 {
+			return fmt.Errorf("IBEX_PROXY_POLICY_REVOKED_KEY_IDS requires IBEX_PROXY_POLICY_PUBLIC_KEYS or IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE")
+		}
 		return nil
 	}
-	if _, err := policysnapshot.ParseKeySetJSON(raw); err != nil {
+	keys, err := policysnapshot.ParseKeySetJSON(raw)
+	if err != nil {
 		return fmt.Errorf("IBEX_PROXY_POLICY_PUBLIC_KEYS: %w", err)
+	}
+	if _, err := policysnapshot.NewVerifier(policysnapshot.VerifierConfig{
+		Keys: keys, MinEpoch: c.PolicyMinEpoch, RevokedKeyIDs: c.PolicyRevokedKeyIDs,
+	}); err != nil {
+		return fmt.Errorf("IBEX_PROXY_POLICY_REVOKED_KEY_IDS: %w", err)
 	}
 	return nil
 }

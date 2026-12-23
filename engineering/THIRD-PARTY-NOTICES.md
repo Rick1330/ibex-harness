@@ -192,9 +192,10 @@ base images and the installed packages; see §7 for which artifact carries which
 
 ## 6. Base images and operating-system packages
 
-The images build on `alpine:3.24.x` (auth, proxy, relay) and `python:3.12.16-slim-bookworm` /
-`python:3.13.18-slim-bookworm` / `node:22.23.4-bookworm-slim` (the rest). Debian-based images
-already carry `/usr/share/common-licenses/*` and `/usr/share/doc/*/copyright`. Alpine images
+The images build on `debian:trixie-slim` (auth, proxy, relay), `alpine:3.24.x` (migrations),
+`python:3.12.16-slim-bookworm` / `python:3.13.18-slim-bookworm` / `node:22.23.4-bookworm-slim` (the
+remaining service images), and `pgvector/pgvector:0.8.6-pg16` (the v1 PostgreSQL image). Debian-based
+images already carry `/usr/share/common-licenses/*` and `/usr/share/doc/*/copyright`. Alpine images
 carry SPDX identifiers in the apk database but no license texts.
 
 Each Dockerfile must attach the license label and copy `LICENSE`, `NOTICE` and this file into
@@ -240,8 +241,8 @@ build.
 |---|---|---|
 | `github.com/apache/thrift` | v0.16.0 | NOTICE |
 | `github.com/aws/aws-sdk-go` | v1.49.6 | NOTICE.txt |
-| `github.com/aws/aws-sdk-go-v2` | v1.47.0 | NOTICE.txt |
-| `github.com/aws/smithy-go` | v1.28.1 | NOTICE |
+| `github.com/aws/aws-sdk-go-v2` | v1.16.16 | NOTICE.txt |
+| `github.com/aws/smithy-go` | v1.13.3 | NOTICE |
 | `github.com/docker/docker` | v28.3.3+incompatible | NOTICE |
 | `github.com/go-openapi/jsonpointer` | v1.0.0 | NOTICE |
 | `github.com/go-openapi/jsonreference` | v1.0.0 | NOTICE |
@@ -277,7 +278,7 @@ Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 Copyright 2014-2015 Stripe, Inc.
 ```
 
-### github.com/aws/aws-sdk-go-v2 v1.47.0
+### github.com/aws/aws-sdk-go-v2 v1.16.16
 
 ```text
 AWS SDK for Go
@@ -285,7 +286,7 @@ Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 Copyright 2014-2015 Stripe, Inc.
 ```
 
-### github.com/aws/smithy-go v1.28.1
+### github.com/aws/smithy-go v1.13.3
 
 ```text
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.

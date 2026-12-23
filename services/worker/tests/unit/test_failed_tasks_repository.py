@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.db import create_engine, create_session_factory, session_unpinned
 from app.repositories.failed_tasks import FailedTaskRecord, insert_failed_task
-from app.task_names import TASK_MAINTENANCE_ALWAYS_FAIL
+from app.task_names import TASK_MAINTENANCE_RETENTION_SWEEP
 
 pytestmark = pytest.mark.usefixtures("migrated_postgres")
 
@@ -49,11 +49,11 @@ async def test_insert_failed_task_persists_row(
     inserted = await insert_failed_task(
         pg_session_factory,
         FailedTaskRecord(
-            task_name=TASK_MAINTENANCE_ALWAYS_FAIL,
+            task_name=TASK_MAINTENANCE_RETENTION_SWEEP,
             task_id="celery-task-abc",
             args=["x"],
             kwargs={},
-            exception_type="ForcedFailureError",
+            exception_type="RuntimeError",
             exception_message="forced failure",
             traceback_text="Traceback (most recent call last):\n  ...",
             retry_count=3,
@@ -75,7 +75,7 @@ async def test_insert_failed_task_persists_row(
                 {"task_id": "celery-task-abc"},
             )
         ).one()
-    assert row.task_name == TASK_MAINTENANCE_ALWAYS_FAIL
+    assert row.task_name == TASK_MAINTENANCE_RETENTION_SWEEP
     assert row.retry_count == 3
     assert row.org_id is None
 
@@ -87,7 +87,7 @@ async def test_insert_failed_task_idempotent_on_duplicate_task_id(
     first = await insert_failed_task(
         pg_session_factory,
         FailedTaskRecord(
-            task_name=TASK_MAINTENANCE_ALWAYS_FAIL,
+            task_name=TASK_MAINTENANCE_RETENTION_SWEEP,
             task_id="dup-id",
             args=[],
             kwargs={},
@@ -101,7 +101,7 @@ async def test_insert_failed_task_idempotent_on_duplicate_task_id(
     second = await insert_failed_task(
         pg_session_factory,
         FailedTaskRecord(
-            task_name=TASK_MAINTENANCE_ALWAYS_FAIL,
+            task_name=TASK_MAINTENANCE_RETENTION_SWEEP,
             task_id="dup-id",
             args=[],
             kwargs={},
@@ -123,7 +123,7 @@ async def test_insert_failed_task_propagates_unknown_org_fk(
     # A random id: a fixed one can exist in a long-lived dev database.
     unknown_org = uuid4()
     record = FailedTaskRecord(
-        task_name=TASK_MAINTENANCE_ALWAYS_FAIL,
+        task_name=TASK_MAINTENANCE_RETENTION_SWEEP,
         task_id="unknown-org-task",
         args=[],
         kwargs={},

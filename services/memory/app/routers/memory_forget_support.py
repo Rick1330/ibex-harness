@@ -17,7 +17,7 @@ so the erasure ledger answers "is anything still cached for this memory?" from
 the database and the worker's sweep retries the eviction from the artifact refs
 the forget transaction recorded. Only a transient failure is retried: a Redis
 authentication, permission, or wrong-type error cannot succeed on the next
-attempt, so it is recorded immediately with its reason.
+attempt, so it is recorded immediately with its exception type as the reason.
 
 Who may write what is deliberate. 000075 revoked receipt writes from the tenant
 identity: a request path that can write a receipt can forge ``verified`` for a
@@ -60,7 +60,15 @@ from app.cache.memory_keys import (
     memory_object_key,
 )
 from app.db import session_with_org
-from app.exceptions import ConflictError, MemoryNotFoundError
+from app.exceptions import (
+    ConflictError,
+    DuplicateMemoryError,
+    LegalHoldActiveError,
+    MemoryNotFoundError,
+    MemoryOrganizationUnavailableError,
+    StaleLifecycleError,
+    StaleMemoryRevisionError,
+)
 from app.lifecycle import ForgetCacheScope, ForgetMemory, forget_memory_session
 from app.schemas.memories import ErasureStatus, ErasureStores
 
@@ -204,6 +212,118 @@ def forget_cache_scope(address: ForgetAddress) -> ForgetCacheScope:
     )
 
 
+def _forget_not_found_error() -> HTTPException:
+    return HTTPException(
+        status_code=404,
+        detail={"code": "NOT_FOUND", "message": "Memory not found"},
+    )
+
+
+def _stale_lifecycle_message_extra(message: object) -> str:
+    if message == "expected memory lifecycle revision must be positive":
+        return "expected memory lifecycle revision must be positive"
+    if message == "memory lifecycle revision is stale":
+        return "memory lifecycle revision is stale"
+    if message == "memory lifecycle revision changed during forget":
+        return "memory lifecycle revision changed during forget"
+    return "Lifecycle revision is stale"
+
+
+def _stale_lifecycle_message(exc: BaseException) -> str:
+    message = getattr(exc, "message", None)
+    if message == "session revision supplied without session_id":
+        return "session revision supplied without session_id"
+    if message == "expected session lifecycle revision is required":
+        return "expected session lifecycle revision is required"
+    if message == "source session lifecycle revision is stale or ineligible":
+        return "source session lifecycle revision is stale or ineligible"
+    return _stale_lifecycle_message_extra(message)
+
+
+def _stale_memory_message(exc: BaseException) -> str:
+    message = getattr(exc, "message", None)
+    if (
+        message
+        == "Supersession target is missing, tombstoned, or no longer at the expected lifecycle revision"
+    ):
+        return (
+            "Supersession target is missing, tombstoned, or no longer at the expected lifecycle revision"
+        )
+    if (
+        message
+        == "Memory is missing, tombstoned, or no longer at the expected lifecycle revision"
+    ):
+        return "Memory is missing, tombstoned, or no longer at the expected lifecycle revision"
+    if message == "Missing observed lifecycle revision for a supersession target":
+        return "Missing observed lifecycle revision for a supersession target"
+    return "Lifecycle revision is stale"
+
+
+def _forget_stale_error(exc: BaseException) -> HTTPException | None:
+    if isinstance(exc, StaleMemoryRevisionError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "STALE_MEMORY_REVISION",
+                "message": _stale_memory_message(exc),
+            },
+        )
+    if isinstance(exc, StaleLifecycleError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "STALE_LIFECYCLE_REVISION",
+                "message": _stale_lifecycle_message(exc),
+            },
+        )
+    if isinstance(exc, MemoryOrganizationUnavailableError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "ORG_UNAVAILABLE",
+                "message": "Organization no longer accepts memory writes",
+            },
+        )
+    return None
+
+
+def _forget_other_conflict_error(exc: BaseException) -> HTTPException:
+    if isinstance(exc, LegalHoldActiveError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "LEGAL_HOLD_ACTIVE",
+                "message": "A legal hold is active for this organization",
+            },
+        )
+    if isinstance(exc, DuplicateMemoryError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "DUPLICATE_CONTENT",
+                "message": "Memory with identical content exists",
+            },
+        )
+    return HTTPException(
+        status_code=409,
+        detail={"code": "CONFLICT", "message": "Memory conflict"},
+    )
+
+
+def _forget_conflict_error(exc: BaseException) -> HTTPException:
+    stale = _forget_stale_error(exc)
+    if stale is not None:
+        return stale
+    return _forget_other_conflict_error(exc)
+
+
+def _forget_database_error() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"code": "DATABASE_UNAVAILABLE", "message": "Database unavailable"},
+    )
+
+
 async def forget_memory_with_error_mapping(
     *,
     session_factory: Any,
@@ -217,20 +337,11 @@ async def forget_memory_with_error_mapping(
                 session, command, cache_scope=cache_scope or ForgetCacheScope()
             )
     except MemoryNotFoundError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "NOT_FOUND", "message": "Memory not found"},
-        ) from exc
+        raise _forget_not_found_error() from exc
     except ConflictError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise _forget_conflict_error(exc) from exc
     except SQLAlchemyError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "DATABASE_UNAVAILABLE", "message": "Database unavailable"},
-        ) from exc
+        raise _forget_database_error() from exc
 
 
 async def invalidate_forgotten_memory(
@@ -346,15 +457,16 @@ def _cache_backoff_seconds(attempt: int, retry: CacheRetryPolicy) -> float:
 
 
 def _error_reason(exc: BaseException | None) -> str | None:
-    """Content-free reason: an exception type and text, never memory content.
+    """Bounded classification of a cache failure: the exception type only.
 
-    The text is truncated and the writer's message is fixed, but the truncation
-    is the guard: this value is stored in the outbox and read by operators, and
-    no exception message may become an unbounded field.
+    The value is stored in the outbox and read by operators, so it must not
+    carry exception text: a pydantic or driver message can echo request or row
+    content, and truncation is not sanitization. The type name is stable and
+    bounded, and the caller already has the attempt state and revision.
     """
     if exc is None:
         return None
-    return f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_CHARS]
+    return type(exc).__name__[:_ERROR_MAX_CHARS]
 
 
 async def _record_cache_eviction(

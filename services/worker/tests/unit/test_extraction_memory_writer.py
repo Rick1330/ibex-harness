@@ -149,9 +149,21 @@ def test_writer_sends_same_key_on_retry_with_different_wording() -> None:
 
 
 def _409(code: str, **extra: object) -> httpx.Response:
+    error: dict[str, object] = {"code": code, "message": code}
+    error.update(extra)
+    return httpx.Response(409, json={"error": error})
+
+
+def _legacy_409(code: str, **extra: object) -> httpx.Response:
     detail: dict[str, object] = {"code": code, "message": code}
     detail.update(extra)
     return httpx.Response(409, json={"detail": detail})
+
+
+def _dual_409(code: str, **extra: object) -> httpx.Response:
+    error: dict[str, object] = {"code": code, "message": code}
+    error.update(extra)
+    return httpx.Response(409, json={"error": error, "detail": dict(error)})
 
 
 @pytest.mark.parametrize(
@@ -166,21 +178,120 @@ def test_writer_treats_definitive_409_as_success(code: str) -> None:
 
 def test_writer_retries_idempotency_in_progress() -> None:
     writer = _writer(lambda _r: _409("IDEMPOTENCY_IN_PROGRESS"))
+    request = _request()
     with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
-        writer.write(_request())
+        writer.write(request)
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["IDEMPOTENCY_CONFLICT", "DUPLICATE_CONTENT"],
+)
+def test_writer_treats_legacy_definitive_409_as_success(code: str) -> None:
+    extra = {"existing_memory_id": str(uuid4())} if code == "DUPLICATE_CONTENT" else {}
+    writer = _writer(lambda _r: _legacy_409(code, **extra))
+    writer.write(_request())
+
+
+def test_writer_retries_legacy_idempotency_in_progress() -> None:
+    writer = _writer(lambda _r: _legacy_409("IDEMPOTENCY_IN_PROGRESS"))
+    request = _request()
+    with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
+        writer.write(request)
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["IDEMPOTENCY_CONFLICT", "DUPLICATE_CONTENT"],
+)
+def test_writer_treats_dual_shape_definitive_409_as_success(code: str) -> None:
+    extra = {"existing_memory_id": str(uuid4())} if code == "DUPLICATE_CONTENT" else {}
+    writer = _writer(lambda _r: _dual_409(code, **extra))
+    writer.write(_request())
+
+
+def test_writer_retries_dual_shape_idempotency_in_progress() -> None:
+    writer = _writer(lambda _r: _dual_409("IDEMPOTENCY_IN_PROGRESS"))
+    request = _request()
+    with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
+        writer.write(request)
+
+
+def test_writer_dual_shape_prefers_canonical_error_code() -> None:
+    response = httpx.Response(
+        409,
+        json={
+            "error": {"code": "IDEMPOTENCY_IN_PROGRESS", "message": "in progress"},
+            "detail": {"code": "DUPLICATE_CONTENT", "message": "duplicate"},
+        },
+    )
+    writer = _writer(lambda _r: response)
+    request = _request()
+    with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
+        writer.write(request)
+
+
+def test_writer_dual_shape_falls_back_when_error_detail_is_malformed() -> None:
+    response = httpx.Response(
+        409,
+        json={
+            "error": {"message": "missing code"},
+            "detail": {"code": "IDEMPOTENCY_IN_PROGRESS", "message": "in progress"},
+        },
+    )
+    writer = _writer(lambda _r: response)
+    request = _request()
+    with pytest.raises(ExtractionTransportError, match="IDEMPOTENCY_IN_PROGRESS"):
+        writer.write(request)
+
+
+def test_writer_dual_shape_falls_back_when_error_code_is_not_a_string() -> None:
+    response = httpx.Response(
+        409,
+        json={
+            "error": {"code": 123, "message": "bad code type"},
+            "detail": {"code": "DUPLICATE_CONTENT", "message": "duplicate"},
+        },
+    )
+    writer = _writer(lambda _r: response)
+    writer.write(_request())
+
+
+@pytest.mark.parametrize(
+    ("code", "legacy_response"),
+    [
+        ("STALE_LIFECYCLE_REVISION", True),
+        ("STALE_LIFECYCLE_REVISION", False),
+        ("STALE_MEMORY_REVISION", True),
+        ("STALE_MEMORY_REVISION", False),
+    ],
+)
+def test_writer_stale_409_shapes_map_to_expected_errors(
+    code: str, legacy_response: bool
+) -> None:
+    build = _legacy_409 if legacy_response else _dual_409
+    writer = _writer(lambda _r: build(code))
+    request = _request()
+    if code == "STALE_LIFECYCLE_REVISION":
+        with pytest.raises(ExtractionLifecycleConflict, match="stale session revision"):
+            writer.write(request)
+    else:
+        with pytest.raises(ExtractionTransportError, match="fresh candidates"):
+            writer.write(request)
 
 
 @pytest.mark.parametrize(
     "response",
     [
-        httpx.Response(409, json={"detail": {"code": "OTHER", "message": "nope"}}),
+        httpx.Response(409, json={"error": {"code": "OTHER", "message": "nope"}}),
         httpx.Response(409, text="not-json"),
     ],
 )
 def test_writer_unknown_or_unparsed_409_is_hard_failure(response: httpx.Response) -> None:
     writer = _writer(lambda _r: response)
+    request = _request()
     with pytest.raises(ValueError, match="409"):
-        writer.write(_request())
+        writer.write(request)
 
 
 def test_writer_rejects_empty_base_url() -> None:

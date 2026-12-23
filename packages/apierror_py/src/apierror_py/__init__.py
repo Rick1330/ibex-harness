@@ -16,6 +16,7 @@ from apierror_py.codes import (
     INVALID_CREDENTIAL,
     LAST_OWNER_PROTECTED,
     MISSING_TOKEN,
+    METHOD_NOT_ALLOWED,
     MODEL_NOT_ALLOWED,
     MODEL_POLICY_PATTERN_CONFLICT,
     LEGAL_HOLD_SCOPE_CONFLICT,
@@ -27,7 +28,13 @@ from apierror_py.codes import (
     SERVICE_DEGRADED,
     VALIDATION_ERROR,
 )
-from apierror_py.envelope import EnvelopeOpts, FieldError, build_envelope, http_status_for_code
+from apierror_py.envelope import (
+    EnvelopeOpts,
+    FieldError,
+    build_envelope,
+    field_error,
+    http_status_for_code,
+)
 
 __all__ = [
     "AGENT_HAS_SESSIONS",
@@ -46,6 +53,7 @@ __all__ = [
     "LEGAL_HOLD_ACTIVE",
     "CAPTURE_POLICY_CONFLICT",
     "MISSING_TOKEN",
+    "METHOD_NOT_ALLOWED",
     "MODEL_NOT_ALLOWED",
     "MODEL_POLICY_PATTERN_CONFLICT",
     "NOT_FOUND",
@@ -56,5 +64,6 @@ __all__ = [
     "EnvelopeOpts",
     "FieldError",
     "build_envelope",
+    "field_error",
     "http_status_for_code",
 ]

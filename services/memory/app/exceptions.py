@@ -84,6 +84,19 @@ class ExternalServiceError(IBEXError):
 class EmbeddingServiceError(ExternalServiceError):
     code = "EMBEDDING_FAILED"
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        field: str | None = None,
+        reason: str | None = None,
+        status_code: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.field = field
+        self.reason = reason
+        self.status_code = status_code
+
 
 class MemoryDatabaseError(ExternalServiceError):
     code = "DATABASE_UNAVAILABLE"

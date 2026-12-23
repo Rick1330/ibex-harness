@@ -20,6 +20,7 @@ from app.read.lineage import (
     LineageResult,
     LineageRoot,
 )
+from tests.envelope_assertions import assert_error_envelope
 
 TOKEN = "test-lineage-token"
 ORG = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
@@ -137,7 +138,7 @@ def test_unknown_memory_is_not_found() -> None:
         response = _get(http)
 
     assert response.status_code == 404
-    assert response.json()["detail"]["code"] == "NOT_FOUND"
+    assert_error_envelope(response, "NOT_FOUND")
 
 
 def test_database_failure_is_service_unavailable() -> None:
@@ -158,7 +159,7 @@ def test_lineage_requires_memory_read() -> None:
         response = _get(http)
 
     assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "INSUFFICIENT_PERMISSIONS"
+    assert_error_envelope(response, "INSUFFICIENT_PERMISSIONS")
     repo.get_lineage.assert_not_awaited()
 
 

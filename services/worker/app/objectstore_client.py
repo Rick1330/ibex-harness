@@ -1,6 +1,6 @@
 """Minimal S3-compatible helpers for org-deletion / capture archive (4.P.3).
 
-AES-256-GCM envelope matches Go packages/crypto + objectstore.ArchivedBlob.
+AES-256-GCM envelope matches the archived-blob wire format.
 """
 
 from __future__ import annotations
@@ -249,8 +249,9 @@ def _object_scope(
 def _require_tenant_prefix(key: str, org_id: str) -> None:
     """Refuse a key outside ``<org_id>/``. The message never echoes the key.
 
-    A fixed message matters: this exception text reaches the erasure receipt's
-    ``error`` column and the worker log, and the key is attacker-influenced.
+    A fixed message matters: the key is attacker-influenced. The erasure receipt
+    and worker log retain only the bounded exception type, so the fixed message is
+    defense-in-depth rather than the only guard.
     """
     if not org_id:
         raise ValueError("tenant id required for object-store access")

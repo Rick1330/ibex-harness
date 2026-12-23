@@ -18,6 +18,7 @@ from app.feedback.models import ApplyFeedbackResult, FeedbackKind
 from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.routers.memories import http_error_for_feedback
+from tests.envelope_assertions import assert_error_envelope
 
 TOKEN = "test-feedback-token"
 ORG = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
@@ -94,7 +95,7 @@ def test_feedback_request_gates(case: _GateCase) -> None:
     with http:
         response = _post_feedback(http, body=case.body)
     assert response.status_code == case.expected_status
-    assert response.json()["detail"]["code"] == case.expected_code
+    assert_error_envelope(response, case.expected_code)
     mock.apply.assert_not_called()
 
 
@@ -125,15 +126,33 @@ def test_feedback_not_found_maps_404() -> None:
     with http:
         response = _post_feedback(http, body={"feedback": "negative"})
     assert response.status_code == 404
-    assert response.json()["detail"]["code"] == "NOT_FOUND"
+    assert_error_envelope(response, "NOT_FOUND")
 
 
-def test_feedback_validation_error_maps_400() -> None:
+
+
+@pytest.mark.parametrize(
+    ("field_code", "expected_message"),
+    [
+        ("MISSING_AGENT_ID", "agent-scoped token required for feedback"),
+        ("INVALID_ENUM", "feedback must be positive, negative, or neutral"),
+        (None, "Invalid feedback request"),
+    ],
+)
+def test_feedback_validation_error_keeps_fixed_diagnostics(
+    field_code: str | None, expected_message: str
+) -> None:
+    sentinel = "S14-SENTINEL-FEEDBACK-FIELD"
     http, mock = _client()
-    mock.apply.side_effect = ValidationError("bad", field="feedback")
+    mock.apply.side_effect = ValidationError(
+        sentinel, field="feedback", field_code=field_code
+    )
     with http:
         response = _post_feedback(http, memory_id=uuid4())
     assert response.status_code == 400
+    error = assert_error_envelope(response, "VALIDATION_ERROR")
+    assert error["message"] == expected_message
+    assert sentinel not in response.text
 
 
 def test_feedback_database_error_maps_503() -> None:
@@ -142,7 +161,7 @@ def test_feedback_database_error_maps_503() -> None:
     with http:
         response = _post_feedback(http)
     assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "DATABASE_UNAVAILABLE"
+    assert_error_envelope(response, "DATABASE_UNAVAILABLE")
 
 
 def test_http_error_for_feedback_passthrough() -> None:

@@ -181,8 +181,9 @@ def _cache_key(store: str, locator: str, *, org_id: str) -> str:
     """Refuse a cache locator outside this store's tenant namespace.
 
     The message is fixed and never echoes the locator: a ref row is
-    caller-written, so the value is attacker-influenced and it reaches both the
-    receipt's ``error`` column and the worker log.
+    caller-written, so the value is attacker-influenced. The receipt and log now
+    retain only the bounded exception type, so the fixed message is
+    defense-in-depth rather than the only guard.
     """
     if not org_id:
         raise PermanentErasureFailure("tenant id required for cache access")

@@ -119,6 +119,7 @@ required_inputs=(
   infra/scripts/memory-bench.sh
   infra/scripts/db-migrate.sh
   infra/scripts/memory-uv-sync.sh
+  infra/scripts/build-apierror-py-wheel.sh
   infra/scripts/build-authclient-wheel.sh
   infra/scripts/build-ibex-async-db-wheel.sh
   infra/scripts/build-ibex-idempotency-wheel.sh
@@ -126,6 +127,7 @@ required_inputs=(
   infra/migrations/postgres/cmd/migrate/main.go
   go.mod
   go.sum
+  packages/apierror_py/pyproject.toml
   packages/authclient/pyproject.toml
   packages/ibex_async_db/uv.lock
   packages/ibex_idempotency/pyproject.toml
@@ -155,5 +157,49 @@ for path in services/proxy/cmd/proxy/main.go README.md; do
   fi
   printf 'PASS: filter stays inactive on %s\n' "$path"
 done
+
+# --- memory integration path-filter coverage --------------------------------
+# ci.yml's memory job installs through memory-uv-sync, which builds the shared
+# apierror wheel. A change to that builder or package must activate the `memory`
+# path filter in path-filters.yml, not only the memory benchmark workflow filter.
+PATH_FILTERS="${ROOT}/.github/path-filters.yml"
+filter_patterns="$(
+  awk '
+    /^memory:$/ { inside = 1; next }
+    !inside { next }
+    /^  - / {
+      line = $0
+      sub(/^  - /, "", line)
+      gsub(/^'"'"'/, "", line)
+      gsub(/'"'"'$/, "", line)
+      print line
+      next
+    }
+    { exit }
+  ' "$PATH_FILTERS"
+)"
+if [[ -z "$filter_patterns" ]]; then
+  printf 'FAIL: no memory path-filter patterns parsed from %s\n' "$PATH_FILTERS" >&2
+  exit 1
+fi
+for path in \
+  services/memory/uv.lock \
+  packages/apierror_py/pyproject.toml \
+  infra/scripts/build-apierror-py-wheel.sh; do
+  if [[ ! -e "$ROOT/$path" ]]; then
+    printf 'FAIL: memory path-filter coverage test names %s, which does not exist\n' "$path" >&2
+    exit 1
+  fi
+  if ! matches_any_pattern "$path"; then
+    printf 'FAIL: memory path filter does not activate on %s\n' "$path" >&2
+    exit 1
+  fi
+  printf 'PASS: memory path filter activates on %s\n' "$path"
+done
+if matches_any_pattern "README.md"; then
+  printf 'FAIL: memory path filter is over-broad; README.md must not activate it\n' >&2
+  exit 1
+fi
+printf 'PASS: memory path filter stays inactive on README.md\n'
 
 printf 'All memory benchmark gate regression cases passed.\n'

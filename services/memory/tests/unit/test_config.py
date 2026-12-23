@@ -56,8 +56,9 @@ def test_rank_weights_must_sum_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IBEX_RANK_WEIGHT_USEFULNESS", "0.50")
     monkeypatch.setenv("IBEX_RANK_WEIGHT_CONFIDENCE", "0.0")
     monkeypatch.setenv("IBEX_RANK_WEIGHT_FREQUENCY", "0.0")
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc:
         Settings()
+    assert "rank weights must sum to 1.0" in str(exc.value)
 
 
 def test_auth_grpc_default_targets_auth_grpc_not_its_http_port(

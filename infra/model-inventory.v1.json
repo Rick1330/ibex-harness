@@ -337,9 +337,9 @@
     },
     {
       "id": "no-reembed-path",
-      "summary": "ibex.worker.embedding.noop is still the only embedding task: there is no backfill task and no generation column, so switching an embedding model requires the manual, resumable-by-rerun procedure in engineering/runbooks/re-embed.md. The model fence shipped, but a fence is not a re-embed.",
+      "summary": "No worker embedding, backfill, or re-embed task is registered: there is no backfill task and no generation column, so switching an embedding model requires the manual, resumable-by-rerun procedure in engineering/runbooks/re-embed.md. The model fence shipped, but a fence is not a re-embed.",
       "sources": [
-        "services/worker/app/task_names.py:5,18",
+        "services/worker/app/task_names.py",
         "engineering/runbooks/re-embed.md"
       ]
     },

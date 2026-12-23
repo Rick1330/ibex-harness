@@ -113,6 +113,10 @@ type Config struct {
 	// public keys (IBEX_PROXY_POLICY_PUBLIC_KEYS, JSON object). Empty disables
 	// the GAP-002 policy snapshot stage.
 	PolicyPublicKeysJSON string
+	// PolicyRevokedKeyIDs lists policy-signing key ids explicitly rejected even
+	// when still present in PolicyPublicKeysJSON during rotation
+	// (IBEX_PROXY_POLICY_REVOKED_KEY_IDS). Read at startup; no live propagation.
+	PolicyRevokedKeyIDs []string
 	// PolicyMinEpoch is the minimum accepted signing-key epoch (0 accepts any).
 	PolicyMinEpoch int64
 	// DeprecationsFile is the committed deprecation record read at startup
@@ -189,6 +193,7 @@ type Config struct {
 	ExtractionTurnsTTL     time.Duration
 	WorkerEnqueueBaseURL   string
 	WorkerEnqueueAPIToken  string
+	WorkerEnqueueClaimKey  string
 }
 
 // ApplyDefaults fills zero-valued fields so httptest and partial Config literals behave like Load().

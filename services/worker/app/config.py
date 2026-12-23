@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     maintenance_beat_seconds: float = Field(
         default=300.0,
         gt=0,
-        description="Interval for maintenance noop beat sweep",
+        description="Interval for scheduled maintenance and billing sweeps",
     )
     failed_tasks_scrub_days: int = Field(
         default=7,
@@ -218,6 +218,11 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("IBEX_WORKER_ENQUEUE_API_TOKEN"),
         description="Static Bearer token for proxy→worker extraction enqueue",
+    )
+    enqueue_claim_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_WORKER_ENQUEUE_CLAIM_KEY"),
+        description="HMAC key for proxy→worker x-ibex-claim; must differ from bearer",
     )
     extraction_provider: str = Field(
         default="openai",
@@ -331,7 +336,7 @@ class Settings(BaseSettings):
             "OBJECTSTORE_MASTER_KEY_B64",
             "IBEX_WORKER_S3_MASTER_KEY_B64",
         ),
-        description="32-byte base64 KEK for AES-256-GCM envelope (matches Go objectstore)",
+        description="32-byte base64 KEK for the AES-256-GCM archived-blob envelope",
     )
     s3_encryption_key_id: str = Field(
         default="v1",

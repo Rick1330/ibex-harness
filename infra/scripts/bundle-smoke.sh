@@ -135,7 +135,6 @@ check_migrations() {
 seed_second_tenant() {
   psql_scalar "
     BEGIN;
-    SELECT set_config('app.is_service_account', 'true', true);
     INSERT INTO ibex_core.organizations (id, name, slug, tier, status)
     VALUES ('$ORG_B', 'Bundle Smoke Org B', 'bundle-smoke-org-b', 'free', 'active')
     ON CONFLICT (id) DO NOTHING;
@@ -203,8 +202,8 @@ import json
 import sys
 
 body = json.load(open(sys.argv[1], encoding="utf-8"))
-detail = body.get("detail") or body.get("error") or {}
-if not isinstance(detail, dict) or detail.get("code") != "DUPLICATE_CONTENT":
+error = body.get("error") or body.get("detail") or {}
+if not isinstance(error, dict) or error.get("code") != "DUPLICATE_CONTENT":
     raise SystemExit(f"unexpected duplicate error: {body}")
 PY
   pass "duplicate content returns 409 DUPLICATE_CONTENT"

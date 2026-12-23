@@ -16,11 +16,11 @@ _MIN_HMAC_SECRET_BYTES = 32
 def secret_or_none(value: SecretStr | None) -> str | None:
     """Return an optional secret field's plaintext, or None when unset.
 
-    A `SecretStr` is an object, so `if not settings.jwt_hmac_secret` is always
-    false once the field is set, even when the environment supplied an empty
-    string. Every call site that used to test the `str | None` for truthiness
-    goes through this function instead, which keeps the "unset or empty means
-    unconfigured" behaviour the pre-`SecretStr` code had.
+    `SecretStr` implements `__len__`, so an empty secret is falsy while a
+    whitespace-only one is truthy. That matches the pre-`SecretStr` `str` field,
+    where "" meant unconfigured. This helper unwraps the plaintext and maps an
+    empty value to None so "unset or empty means unconfigured" is explicit at
+    every call site instead of depending on object truthiness.
     """
     if value is None:
         return None
@@ -56,7 +56,7 @@ class Settings(BaseSettings):
         "unset keeps the trust-gated plaintext dial",
     )
     auth_timeout_ms: int = Field(default=50, ge=1)
-    auth_lifecycle_token: str | None = Field(
+    auth_lifecycle_token: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices(
             "IBEX_AUTH_LIFECYCLE_TOKEN", "IBEX_API_AUTH_LIFECYCLE_TOKEN"
@@ -64,7 +64,7 @@ class Settings(BaseSettings):
         description="Dedicated API-to-AuthService credential for validate, revoke and "
         "consume-step-up. It cannot issue sessions (finding S04).",
     )
-    auth_issue_token: str | None = Field(
+    auth_issue_token: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("IBEX_AUTH_ISSUE_TOKEN", "IBEX_API_AUTH_ISSUE_TOKEN"),
         description="Dedicated API-to-AuthService credential for IssueOperatorSession. "
@@ -74,7 +74,11 @@ class Settings(BaseSettings):
     redis_url: str | None = Field(
         default=None,
         validation_alias=AliasChoices("IBEX_API_REDIS_URL", "REDIS_URL"),
-        description="Redis URL for org_suspend + rate-limit config pub/sub (optional; best-effort). "
+        description="Redis URL for org_suspend + rate-limit config pub/sub, operator SSE "
+        "fan-in, and shared login/management rate limiting. Required outside development "
+        "for login and management rate limiting (requests fail closed with 503 when the "
+        "store is absent or unavailable; readiness fails). Development uses a per-process "
+        "in-memory limiter when unset. The URL may contain a password and is never logged. "
         "IBEX_API_REDIS_URL is the API-specific name; REDIS_URL is the shared alias.",
     )
     rate_limit_default_rpm: int = Field(
@@ -82,6 +86,24 @@ class Settings(BaseSettings):
         ge=1,
         le=1_000_000,
         description="Platform default org/agent RPM when no override row exists",
+    )
+    rate_limit_login_per_minute: int = Field(
+        default=30,
+        ge=1,
+        le=1_000_000,
+        description="Per-peer login attempts per fixed 60-second window (POST /v1/operator/session/login)",
+    )
+    rate_limit_management_per_minute: int = Field(
+        default=600,
+        ge=1,
+        le=1_000_000,
+        description="Per-organization authenticated management requests per fixed 60-second window",
+    )
+    rate_limit_redis_timeout_ms: int = Field(
+        default=250,
+        ge=10,
+        le=5000,
+        description="Deadline in milliseconds for each Redis rate-limit script call",
     )
     celery_broker_url: str | None = Field(
         default=None,
@@ -414,11 +436,11 @@ def _reject_hmac_outside_development(settings: Settings) -> None:
 def _require_non_dev_operator_material(settings: Settings) -> None:
     required = (
         (
-            settings.auth_lifecycle_token,
+            secret_or_none(settings.auth_lifecycle_token),
             "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled",
         ),
         (
-            settings.auth_issue_token,
+            secret_or_none(settings.auth_issue_token),
             "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled",
         ),
         (

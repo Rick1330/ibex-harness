@@ -6,11 +6,11 @@
 // including a claim-signing failure, is returned as an error for metrics and
 // logging only and never fails the caller's request.
 //
-// Known limit: the signing key is the same secret as the bearer, so a leaked
-// bearer can still forge a claim. The claim's value is that the tenant is no
-// longer an unsigned body field and is bound to the agent, session, and a short
-// expiry. A separate claim secret would make it a second factor; that is a config
-// change, not a contract change.
+// The claim is signed with a shared claim key distinct from the bearer token
+// (Config.ClaimKey), so a leaked bearer alone cannot forge a claim. The proxy
+// and worker each hold exactly one active claim key: rotating it requires
+// updating both sides together, there is no grace period, and claims signed
+// with the previous key are rejected.
 package extractionenqueue
 
 import (
@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -68,8 +69,9 @@ const (
 )
 
 // Claim is the tenant binding for one enqueue request. It is signed with the
-// shared enqueue secret, so the worker can reject a body that names a different
-// org, agent, or session than the one the proxy validated.
+// shared claim key (distinct from the bearer token), so the worker can reject a
+// body that names a different org, agent, or session than the one the proxy
+// validated.
 type Claim struct {
 	OrgID     uuid.UUID
 	AgentID   uuid.UUID
@@ -158,20 +160,26 @@ type Request struct {
 type Client struct {
 	baseURL    string
 	token      string
+	claimKey   string
 	httpClient *http.Client
-	// initErr records a transport that could not be constructed. It is immutable
-	// after construction, so it needs no synchronization.
+	// initErr records a configuration or transport problem found at
+	// construction. It is immutable after construction, so it needs no
+	// synchronization.
 	initErr error
 }
 
-// Config wires the enqueue client.
+// Config wires the enqueue client. Token is the bearer transport credential;
+// ClaimKey signs the tenant claim and must be a distinct secret. Rotation has
+// no grace period: proxy and worker must switch to the same new ClaimKey.
 type Config struct {
-	BaseURL string
-	Token   string
-	Timeout time.Duration
+	BaseURL  string
+	Token    string
+	ClaimKey string
+	Timeout  time.Duration
 }
 
-// New returns a Client. Empty BaseURL or Token means the client is disabled.
+// New returns a Client. Empty BaseURL, Token, or ClaimKey means the client is
+// disabled.
 func New(cfg Config) *Client {
 	return newClient(cfg, http.DefaultTransport)
 }
@@ -179,11 +187,30 @@ func New(cfg Config) *Client {
 // newClient is New with the base transport injected, so the construction
 // failure path is reachable from a test without a mutable package-level hook.
 // These tests run in parallel, and a shared variable would be a data race.
+func missingEnqueueConfig(base, token, claimKey string) bool {
+	if base == "" {
+		return true
+	}
+	if token == "" {
+		return true
+	}
+	return claimKey == ""
+}
+
 func newClient(cfg Config, baseTransport http.RoundTripper) *Client {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	token := strings.TrimSpace(cfg.Token)
-	if base == "" || token == "" {
+	claimKey := strings.TrimSpace(cfg.ClaimKey)
+	if missingEnqueueConfig(base, token, claimKey) {
 		return &Client{}
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(claimKey)) == 1 {
+		return &Client{
+			baseURL:  base,
+			token:    token,
+			claimKey: claimKey,
+			initErr:  fmt.Errorf("extractionenqueue: claim key must differ from bearer token"),
+		}
 	}
 	to := cfg.Timeout
 	if to <= 0 {
@@ -194,11 +221,12 @@ func newClient(cfg Config, baseTransport http.RoundTripper) *Client {
 		// Do not fall back to http.DefaultTransport: sharing the process-global
 		// pool is the defect this client avoids. Keep the config so Enqueue can
 		// report the precise cause instead of a generic "disabled".
-		return &Client{baseURL: base, token: token, initErr: err}
+		return &Client{baseURL: base, token: token, claimKey: claimKey, initErr: err}
 	}
 	return &Client{
-		baseURL: base,
-		token:   token,
+		baseURL:  base,
+		token:    token,
+		claimKey: claimKey,
 		httpClient: &http.Client{
 			Timeout:   to,
 			Transport: tr,
@@ -225,9 +253,10 @@ func newTransport(base http.RoundTripper) (*http.Transport, error) {
 	return tr, nil
 }
 
-// configured reports whether the client has the base URL and token an enqueue
-// needs. It is separate from Enabled so a client whose transport could not be
-// built still reports a precise error instead of the generic disabled one.
+// configured reports whether the client has the base URL, token, and claim key
+// an enqueue needs. It is separate from Enabled so a client whose configuration
+// or transport could not be accepted still reports a precise error instead of
+// the generic disabled one.
 func (c *Client) configured() bool {
 	if c == nil {
 		return false
@@ -235,7 +264,7 @@ func (c *Client) configured() bool {
 	if c.baseURL == "" {
 		return false
 	}
-	return c.token != ""
+	return c.token != "" && c.claimKey != ""
 }
 
 // Enabled reports whether enqueue calls will be attempted.
@@ -260,7 +289,7 @@ func (c *Client) newEnqueueHTTPRequest(ctx context.Context, req Request) (*http.
 	if err != nil {
 		return nil, err
 	}
-	claim, err := NewClaim(req, time.Now()).Sign(c.token)
+	claim, err := NewClaim(req, time.Now()).Sign(c.claimKey)
 	if err != nil {
 		return nil, err
 	}

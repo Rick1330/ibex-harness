@@ -471,8 +471,8 @@ pass "step 1: PII redacted in data.content"
 # --- Step 2: exact dedup 409 ---
 do_http -X POST "$MEMORY_ADDR/v1/memories" "${AUTH_HEADER[@]}" -d "$STEP1_PAYLOAD"
 expect_http "$CODE" "409" "step 2: duplicate content 409" "step 2: expected 409 got $CODE"
-DUP_CODE="$(jq -r '.detail.code // .error.code // empty' "$BODY_FILE")"
-EXISTING_ID="$(jq -r '.detail.existing_memory_id // empty' "$BODY_FILE")"
+DUP_CODE="$(jq -r '.error.code // .detail.code // empty' "$BODY_FILE")"
+EXISTING_ID="$(jq -r '.error.existing_memory_id // .detail.existing_memory_id // empty' "$BODY_FILE")"
 [[ "$DUP_CODE" == "DUPLICATE_CONTENT" ]] || fail "step 2: expected DUPLICATE_CONTENT got ${DUP_CODE:-<none>}"
 [[ "$EXISTING_ID" == "$PII_MEMORY_ID" ]] || fail "step 2: existing_memory_id mismatch"
 pass "step 2: exact dedup returns existing id"
@@ -530,7 +530,6 @@ memory_seed redis-cache-check --org-id "$DEV_ORG" --agent-id "$DEV_AGENT" \
 pass "step 5: Redis object cache + hot ZSET populated after HTTP create"
 run_psql <<SQL
 BEGIN;
-SELECT set_config('app.is_service_account', 'true', true);
 SELECT set_config('app.current_org_id', '${DEV_ORG}', true);
 DELETE FROM ibex_core.memories WHERE id = '${PII_MEMORY_ID}' AND org_id = '${DEV_ORG}';
 COMMIT;

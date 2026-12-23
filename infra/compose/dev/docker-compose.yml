@@ -14,7 +14,7 @@
 # (see infra/compose/v1-single-node/gen-v1-secrets.sh).
 services:
   postgres:
-    image: docker.io/pgvector/pgvector:pg16
+    image: docker.io/pgvector/pgvector:0.8.6-pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
     container_name: ibex-dev-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ibex}
@@ -32,12 +32,12 @@ services:
       start_period: 10s
 
   redis:
-    image: docker.io/redis/redis-stack:7.4.0-v1
+    image: docker.io/library/redis:7.4.2@sha256:fbdbaea47b9ae4ecc2082ecdb4e1cea81e32176ffb1dcf643d422ad07427e5d9
     container_name: ibex-dev-redis
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
-      - ibex_redis_data:/data
+      - ibex_redis_plain_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -46,7 +46,7 @@ services:
       start_period: 10s
 
   clickhouse:
-    image: docker.io/clickhouse/clickhouse-server:24.8.14.39
+    image: docker.io/clickhouse/clickhouse-server:24.8.14.39@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
     container_name: ibex-dev-clickhouse
     environment:
       CLICKHOUSE_DB: ${CLICKHOUSE_DB:-ibex}
@@ -163,6 +163,7 @@ services:
       IBEX_WORKER_ENQUEUE_PORT: "8007"
       IBEX_WORKER_ENQUEUE_HOST: "0.0.0.0"
       IBEX_WORKER_ENQUEUE_API_TOKEN: ${IBEX_WORKER_ENQUEUE_API_TOKEN:-dev-enqueue-token}
+      IBEX_WORKER_ENQUEUE_CLAIM_KEY: ${IBEX_WORKER_ENQUEUE_CLAIM_KEY:-dev-enqueue-claim-key}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://host.docker.internal:4317}
     depends_on:
       redis:
@@ -208,6 +209,6 @@ services:
 
 volumes:
   ibex_postgres_data:
-  ibex_redis_data:
+  ibex_redis_plain_data:
   ibex_clickhouse_data:
   ibex_minio_data:

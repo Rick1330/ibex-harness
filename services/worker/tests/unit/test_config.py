@@ -30,6 +30,27 @@ def test_config_broker_url_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.resolved_broker_url == "redis://broker:6379/9"
 
 
+def test_config_enqueue_token_and_claim_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IBEX_WORKER_ENQUEUE_API_TOKEN", "bearer-secret-value")
+    monkeypatch.setenv("IBEX_WORKER_ENQUEUE_CLAIM_KEY", "claim-secret-value")
+    settings = Settings(_env_file=None)
+    assert settings.enqueue_api_token is not None
+    assert settings.enqueue_api_token.get_secret_value() == "bearer-secret-value"
+    assert settings.enqueue_claim_key is not None
+    assert settings.enqueue_claim_key.get_secret_value() == "claim-secret-value"
+    rendered = repr(settings)
+    assert "bearer-secret-value" not in rendered
+    assert "claim-secret-value" not in rendered
+
+
+def test_config_enqueue_missing_claim_key_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IBEX_WORKER_ENQUEUE_API_TOKEN", "bearer-secret-value")
+    monkeypatch.delenv("IBEX_WORKER_ENQUEUE_CLAIM_KEY", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.enqueue_api_token is not None
+    assert settings.enqueue_claim_key is None
+
+
 def test_config_derives_queue_db_index(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IBEX_WORKER_BROKER_URL", raising=False)
     monkeypatch.delenv("IBEX_WORKER_RESULT_BACKEND", raising=False)

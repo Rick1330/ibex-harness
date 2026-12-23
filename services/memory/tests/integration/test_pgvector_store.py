@@ -244,11 +244,6 @@ async def test_search_relaxed_order_returns_descending_similarity(
     async with session_factory() as session, session.begin():
         await session.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 """
                 INSERT INTO ibex_core.memories (
                     id, org_id, agent_id, content, content_hash, content_tokens
@@ -310,11 +305,6 @@ async def _insert_memory_in_tenant(
     """Second memory in an existing org/agent, so a fence cannot be confused with RLS."""
     memory_id = uuid4()
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.is_service_account', 'true', true)"
-            )
-        )
         await session.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 """

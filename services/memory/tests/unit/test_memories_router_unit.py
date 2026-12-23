@@ -30,17 +30,21 @@ from app.deps import (
 )
 from app.erased_response import ERASED_MARKER_BODY
 from app.exceptions import (
+    ConflictError,
     DuplicateMemoryError,
     EmbeddingServiceError,
+    LegalHoldActiveError,
     MemoryNotFoundError,
     MemoryOrganizationUnavailableError,
     StaleLifecycleError,
+    StaleMemoryRevisionError,
     ValidationError,
 )
 from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.routers import memory_forget_support
 from app.write.models import WriteOutcome, WriteOutcomeKind
+from tests.envelope_assertions import assert_error_envelope, normalized_error
 from tests.unit.memory_test_support import (
     LedgerFkViolationOpts,
     agent_fk_violation_integrity_error,
@@ -180,8 +184,8 @@ def test_create_memory_rejects_agent_id_mismatch_for_agent_scoped_token(client) 
     with http:
         resp = _post_memory(http, agent_id=uuid4())
     assert resp.status_code == 403
-    assert resp.json()["detail"]["code"] == "AGENT_NOT_AUTHORIZED"
-    assert resp.json()["detail"]["message"] == "Token is not authorized for the requested agent"
+    error = assert_error_envelope(resp, "AGENT_NOT_AUTHORIZED")
+    assert error["message"] == "Token is not authorized for the requested agent"
     mock_orch.create.assert_not_called()
 
 
@@ -196,8 +200,8 @@ def test_create_memory_unknown_agent_id_is_404(client) -> None:
     with http:
         resp = _post_memory(http, agent_id=uuid4())
     assert resp.status_code == 404
-    assert resp.json()["detail"]["code"] == "NOT_FOUND"
-    assert resp.json()["detail"]["message"] == "Agent not found"
+    error = assert_error_envelope(resp, "NOT_FOUND")
+    assert error["message"] == "Agent not found"
 
 
 def _org_scoped_write_token(http: TestClient) -> None:
@@ -231,7 +235,7 @@ def test_create_memory_keyed_unknown_agent_is_the_same_404_as_unkeyed(client) ->
         keyed = _post_memory(http, agent_id=unknown, idempotency_key="key-1")
     assert unkeyed.status_code == 404
     assert keyed.status_code == 404
-    assert keyed.json() == unkeyed.json()
+    assert normalized_error(keyed, "NOT_FOUND") == normalized_error(unkeyed, "NOT_FOUND")
     mock_orch.create.assert_not_called()
 
 
@@ -251,7 +255,10 @@ def test_create_memory_keyed_foreign_agent_is_404(client) -> None:
     with http:
         resp = _post_memory(http, agent_id=uuid4(), idempotency_key="key-1")
     assert resp.status_code == 404
-    assert resp.json()["detail"] == {"code": "NOT_FOUND", "message": "Agent not found"}
+    assert normalized_error(resp, "NOT_FOUND") == {
+        "code": "NOT_FOUND",
+        "message": "Agent not found",
+    }
     # The slot is released, so a retry can re-claim it.
     assert len(ledger.released) == 1
 
@@ -270,7 +277,7 @@ def test_create_memory_keyed_unknown_org_keeps_its_400(client) -> None:
     with http:
         resp = _post_memory(http, idempotency_key="key-1")
     assert resp.status_code == 400
-    assert resp.json()["detail"]["code"] == "VALIDATION_ERROR"
+    assert_error_envelope(resp, "VALIDATION_ERROR")
     mock_orch.create.assert_not_called()
 
 
@@ -365,6 +372,7 @@ def test_create_memory_409_duplicate(client) -> None:
     with http:
         resp = _post_memory(http, content="dup")
     assert resp.status_code == 409
+    assert_error_envelope(resp, "DUPLICATE_CONTENT")
     assert resp.json()["detail"]["code"] == "DUPLICATE_CONTENT"
 
 
@@ -382,7 +390,7 @@ def test_create_memory_503_embedding(client) -> None:
     with http:
         resp = _post_memory(http, content="x")
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "EMBEDDING_FAILED"
+    assert_error_envelope(resp, "EMBEDDING_FAILED")
 
 
 def test_create_memory_409_org_unavailable(client) -> None:
@@ -391,7 +399,7 @@ def test_create_memory_409_org_unavailable(client) -> None:
     with http:
         resp = _post_memory(http, content="x")
     assert resp.status_code == 409
-    assert resp.json()["detail"]["code"] == "ORG_UNAVAILABLE"
+    assert_error_envelope(resp, "ORG_UNAVAILABLE")
 
 
 def _post_validation(http: TestClient, payload: dict) -> object:
@@ -416,7 +424,7 @@ def test_create_memory_request_validation_errors(client, payload) -> None:
     with http:
         resp = _post_validation(http, payload)
     assert resp.status_code == 400
-    assert resp.json()["detail"]["code"] == "VALIDATION_ERROR"
+    assert_error_envelope(resp, "VALIDATION_ERROR")
     mock_orch.create.assert_not_called()
 
 
@@ -430,7 +438,7 @@ def test_create_memory_request_validation_metadata_depth(client) -> None:
     with http:
         resp = _post_validation(http, {"agent_id": str(AGENT), "content": "hello", "metadata": nested})
     assert resp.status_code == 400
-    assert resp.json()["detail"]["code"] == "VALIDATION_ERROR"
+    assert_error_envelope(resp, "VALIDATION_ERROR")
     mock_orch.create.assert_not_called()
 
 
@@ -447,7 +455,7 @@ def test_create_memory_duplicate_release_error_still_returns_domain_error(client
     with http:
         resp = _post_memory(http, content="dup", idempotency_key="key-1")
     assert resp.status_code == 409
-    assert resp.json()["detail"]["code"] == "DUPLICATE_CONTENT"
+    assert_error_envelope(resp, "DUPLICATE_CONTENT")
 
 
 def test_create_memory_finalize_failure_fails_closed(client) -> None:
@@ -467,7 +475,7 @@ def test_create_memory_finalize_failure_fails_closed(client) -> None:
     # A committed write must not be reported as completed while its ledger
     # claim is still open: the endpoint fails closed instead of returning 201.
     assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "IDEMPOTENCY_UNAVAILABLE"
+    assert_error_envelope(resp, "IDEMPOTENCY_UNAVAILABLE")
 
 
 def test_create_memory_idempotency_hit(client) -> None:
@@ -487,7 +495,7 @@ def test_create_memory_idempotency_conflict(client) -> None:
     with http:
         resp = _post_memory(http, idempotency_key="key-1")
     assert resp.status_code == 409
-    assert resp.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
+    assert_error_envelope(resp, "IDEMPOTENCY_CONFLICT")
 
 
 def test_create_memory_idempotency_in_progress(client) -> None:
@@ -498,7 +506,9 @@ def test_create_memory_idempotency_in_progress(client) -> None:
     with http:
         resp = _post_memory(http, idempotency_key="key-1")
     assert resp.status_code == 409
+    assert_error_envelope(resp, "IDEMPOTENCY_IN_PROGRESS")
     assert resp.json()["detail"]["code"] == "IDEMPOTENCY_IN_PROGRESS"
+    assert resp.headers["Retry-After"] == "5"
 
 
 @pytest.mark.parametrize(
@@ -536,9 +546,8 @@ def test_create_memory_unexpected_error_releases_idempotency(client) -> None:
             json={"agent_id": str(AGENT), "content": "x"},
         )
     assert resp.status_code == 500
-    detail = resp.json()["detail"]
-    assert detail["code"] == "INTERNAL_ERROR"
-    assert detail["message"] == "Memory write failed"
+    error = assert_error_envelope(resp, "INTERNAL_ERROR")
+    assert error["message"] == "Memory write failed"
     assert len(ledger.released) == 1
 
 
@@ -647,7 +656,106 @@ def test_forget_requires_agent_scoped_token(client) -> None:
             json={"expected_revision": 1},
         )
     assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "AGENT_SCOPE_REQUIRED"
+    assert_error_envelope(response, "AGENT_SCOPE_REQUIRED")
+
+
+@pytest.mark.parametrize(
+    ("memory_id", "body", "field"),
+    [
+        ("not-a-uuid", {"expected_revision": 1}, "memory_id"),
+        (str(uuid4()), {"expected_revision": 0}, "expected_revision"),
+    ],
+    ids=["invalid-uuid", "non-positive-revision"],
+)
+def test_forget_validation_returns_400(
+    client, memory_id, body, field
+) -> None:
+    http, _mock_orch = client
+    with http:
+        response = http.post(
+            f"/v1/memories/{memory_id}/forget",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            json=body,
+        )
+    assert response.status_code == 400
+    error = assert_error_envelope(response, "VALIDATION_ERROR")
+    assert any(item["field"] == field for item in error["field_errors"])
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "message"),
+    [
+        (
+            StaleLifecycleError("session revision supplied without session_id"),
+            "STALE_LIFECYCLE_REVISION",
+            "session revision supplied without session_id",
+        ),
+        (
+            StaleLifecycleError("expected session lifecycle revision is required"),
+            "STALE_LIFECYCLE_REVISION",
+            "expected session lifecycle revision is required",
+        ),
+        (
+            StaleLifecycleError("source session lifecycle revision is stale or ineligible"),
+            "STALE_LIFECYCLE_REVISION",
+            "source session lifecycle revision is stale or ineligible",
+        ),
+        (
+            StaleLifecycleError("expected memory lifecycle revision must be positive"),
+            "STALE_LIFECYCLE_REVISION",
+            "expected memory lifecycle revision must be positive",
+        ),
+        (
+            StaleLifecycleError("memory lifecycle revision is stale"),
+            "STALE_LIFECYCLE_REVISION",
+            "memory lifecycle revision is stale",
+        ),
+        (
+            StaleLifecycleError("memory lifecycle revision changed during forget"),
+            "STALE_LIFECYCLE_REVISION",
+            "memory lifecycle revision changed during forget",
+        ),
+        (
+            StaleMemoryRevisionError(
+                "Supersession target is missing, tombstoned, or no longer at the expected lifecycle revision"
+            ),
+            "STALE_MEMORY_REVISION",
+            "Supersession target is missing, tombstoned, or no longer at the expected lifecycle revision",
+        ),
+        (
+            StaleMemoryRevisionError(
+                "Memory is missing, tombstoned, or no longer at the expected lifecycle revision"
+            ),
+            "STALE_MEMORY_REVISION",
+            "Memory is missing, tombstoned, or no longer at the expected lifecycle revision",
+        ),
+        (
+            StaleMemoryRevisionError(
+                "Missing observed lifecycle revision for a supersession target"
+            ),
+            "STALE_MEMORY_REVISION",
+            "Missing observed lifecycle revision for a supersession target",
+        ),
+        (
+            StaleLifecycleError("raw sentinel"),
+            "STALE_LIFECYCLE_REVISION",
+            "Lifecycle revision is stale",
+        ),
+        (
+            StaleMemoryRevisionError("raw sentinel"),
+            "STALE_MEMORY_REVISION",
+            "Lifecycle revision is stale",
+        ),
+    ],
+)
+def test_forget_stale_messages_preserve_closed_diagnostics(
+    error: BaseException, code: str, message: str
+) -> None:
+    from app.routers.memory_forget_support import _forget_conflict_error
+
+    mapped = _forget_conflict_error(error)
+    assert mapped.detail == {"code": code, "message": message}
+    assert "raw sentinel" not in str(mapped.detail)
 
 
 def test_forget_requires_memory_write_permission(client) -> None:
@@ -663,8 +771,8 @@ def test_forget_requires_memory_write_permission(client) -> None:
             json={"expected_revision": 1},
         )
     assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "INSUFFICIENT_PERMISSIONS"
-    assert response.json()["detail"]["message"] == "Permission required: memory:write"
+    error = assert_error_envelope(response, "INSUFFICIENT_PERMISSIONS")
+    assert error["message"] == "Permission required: memory:write"
 
 
 def test_forget_succeeds_with_write_permission(client, monkeypatch) -> None:
@@ -699,16 +807,49 @@ def test_forget_succeeds_with_write_permission(client, monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("side_effect", "expected"),
     [
-        (MemoryNotFoundError(), (404, "NOT_FOUND")),
-        (StaleLifecycleError("stale"), (409, "STALE_LIFECYCLE_REVISION")),
-        (MemoryOrganizationUnavailableError(), (409, "ORG_UNAVAILABLE")),
-        (SQLAlchemyError("down"), (503, "DATABASE_UNAVAILABLE")),
+        (MemoryNotFoundError(), (404, "NOT_FOUND", "Memory not found")),
+        (
+            StaleLifecycleError("raw sentinel"),
+            (409, "STALE_LIFECYCLE_REVISION", "Lifecycle revision is stale"),
+        ),
+        (
+            StaleMemoryRevisionError("raw sentinel"),
+            (409, "STALE_MEMORY_REVISION", "Lifecycle revision is stale"),
+        ),
+        (
+            MemoryOrganizationUnavailableError(),
+            (409, "ORG_UNAVAILABLE", "Organization no longer accepts memory writes"),
+        ),
+        (
+            LegalHoldActiveError(),
+            (409, "LEGAL_HOLD_ACTIVE", "A legal hold is active for this organization"),
+        ),
+        (
+            DuplicateMemoryError(uuid4()),
+            (409, "DUPLICATE_CONTENT", "Memory with identical content exists"),
+        ),
+        (ConflictError("raw sentinel"), (409, "CONFLICT", "Memory conflict")),
+        (
+            SQLAlchemyError("raw sentinel"),
+            (503, "DATABASE_UNAVAILABLE", "Database unavailable"),
+        ),
     ],
-    ids=["not_found", "stale_lifecycle", "org_unavailable", "database_unavailable"],
+    ids=[
+        "not_found",
+        "stale_lifecycle",
+        "stale_memory_revision",
+        "org_unavailable",
+        "legal_hold",
+        "duplicate",
+        "conflict",
+        "database_unavailable",
+    ],
 )
-def test_forget_maps_domain_errors(client, monkeypatch, side_effect, expected) -> None:
+def test_forget_maps_domain_errors(
+    client, monkeypatch, side_effect, expected
+) -> None:
     http, _mock_orch = client
-    expected_status, expected_code = expected
+    expected_status, expected_code, expected_message = expected
 
     async def _forget(_session, _request, *, cache_scope=None):
         raise side_effect
@@ -723,4 +864,6 @@ def test_forget_maps_domain_errors(client, monkeypatch, side_effect, expected) -
             json={"expected_revision": 1},
         )
     assert response.status_code == expected_status
-    assert response.json()["detail"]["code"] == expected_code
+    error = assert_error_envelope(response, expected_code)
+    assert error["message"] == expected_message
+    assert "raw sentinel" not in response.text

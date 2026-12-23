@@ -59,4 +59,15 @@ regexes = [
   # different value and is still reported. This is a value, not a path: a real
   # credential written into that file later is still reported.
   '''^sk-live-abc123$''',
+  # C5b upgrade/rollback evidence records immutable container image IDs (64-hex
+  # image digests) keyed by service name. Commit 4d21158d used JSON keys `auth`
+  # and `api`, so gitleaks' generic-api-key rule read the service key as a
+  # credential name and reported those four image IDs from history. The current
+  # report uses `{service, image_id}` entries and the four exact values below are
+  # container image IDs, not secrets. Anchored to the whole extracted value so a
+  # longer credential containing one of these strings is still reported.
+  '''^156e238ec4518649b31a41f04e01a4db7cbf815fecdd9a6207225944dea05981$''',
+  '''^f5c329d8866918c71d6e3363b04a40673d50627bd28e4d9361cb906b66691a16$''',
+  '''^6e6b80d72475daef325089ef2162983c31faa3e1ec51d565e348bb3eaf268b97$''',
+  '''^49ed39d2ec80ff932a6f6baaf7baef9ac2158a461097b308a54e2847f10a4445$''',
 ]

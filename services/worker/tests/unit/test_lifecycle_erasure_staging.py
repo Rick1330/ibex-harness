@@ -42,8 +42,8 @@ async def test_unknown_store_fails_closed_instead_of_falling_through() -> None:
 async def test_session_event_locator_must_be_a_row_id() -> None:
     """A locator that is not a bigint cannot name a session_events row.
 
-    The refusal is fixed text: the locator is caller-written, and anything it
-    carries would otherwise reach the receipt's ``error`` column and the log.
+    The refusal is fixed text: the locator is caller-written, and the receipt and
+    log retain only the bounded exception type.
     """
     locator = "not-a-row-id"
     with pytest.raises(RuntimeError, match="not a row id") as refused:

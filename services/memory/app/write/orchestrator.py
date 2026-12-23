@@ -49,12 +49,20 @@ from app.write.persist import (
 
 logger = logging.getLogger(__name__)
 
-_VALIDATION_ERRORS: dict[str, tuple[str, str | None]] = {
-    "content_empty": ("Content must not be empty", "content"),
-    "content_too_long": ("Content exceeds maximum length", "content"),
-    "agent_id_required": ("agent_id is required", "agent_id"),
-    "embedding_required": ("Embedding is required", None),
-}
+def _pipeline_validation_error(error: str) -> ValidationError:
+    if error == "content_empty":
+        return ValidationError(
+            "Content must not be empty", field="content", field_code=error
+        )
+    if error == "content_too_long":
+        return ValidationError(
+            "Content exceeds maximum length", field="content", field_code=error
+        )
+    if error == "agent_id_required":
+        return ValidationError("agent_id is required", field="agent_id", field_code=error)
+    if error == "embedding_required":
+        return ValidationError("Embedding is required", field=None, field_code=error)
+    return ValidationError("Invalid request", field=None, field_code=error)
 
 
 class MemoryWriteOrchestrator:
@@ -119,8 +127,7 @@ class MemoryWriteOrchestrator:
     def _raise_for_pipeline_ctx(self, ctx: WriteContext) -> None:
         if ctx.error is None:
             return
-        message, field = _VALIDATION_ERRORS.get(ctx.error, ("Invalid request", None))
-        raise ValidationError(message, field=field, field_code=ctx.error)
+        raise _pipeline_validation_error(ctx.error)
 
     async def _run_after_commit(self, outcome: WriteOutcome) -> None:
         if self._after_commit is None:

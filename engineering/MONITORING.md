@@ -289,7 +289,6 @@ Every service must publish these metrics:
   - type: `access|refresh`
 - `ibex_auth_jwt_verification_failures_total{reason}`
   - reason: `bad_signature|expired|aud_mismatch|iss_mismatch|unknown_kid`
-- `ibex_auth_key_rotation_events_total{result}`
 - `ibex_auth_mfa_challenges_total{result}`
   - result: `verified|failed|expired`
 - `ibex_auth_revocations_total{type}`

@@ -10,6 +10,16 @@ python:
   - 'infra/release-manifest.schema.json'
   - 'infra/scripts/release-manifest-test.in'
   - 'infra/scripts/release-manifest-test-requirements.txt'
+  # Release signature verifiers and release-note tooling run in repo-guards
+  # (unconditional) and the tag release workflows; keep explicit entries beside
+  # the release-manifest scripts so a path-filter edit cannot silently drop
+  # their trigger coverage.
+  - 'infra/scripts/verify-release-images.sh'
+  - 'infra/scripts/test_verify_release_images.sh'
+  - 'infra/scripts/verify-release-sbom.sh'
+  - 'infra/scripts/test_verify_release_sbom.sh'
+  - 'infra/scripts/append-release-exclusions.sh'
+  - 'infra/scripts/test_append_release_exclusions.sh'
   - 'infra/scripts/verify_phase3_memory_e2e.sh'
   - 'infra/scripts/verify_phase3_memory_e2e_seed.py'
   - 'infra/scripts/memory-e2e-test-ci.sh'
@@ -151,6 +161,10 @@ docker:
   - 'engineering/THIRD-PARTY-NOTICES.md'
   - 'engineering/licenses/**'
 
+security:
+  # Rules and their fixtures must activate the scanner that consumes them.
+  - '.semgrep/**'
+
 workflows:
   - '.github/workflows/**'
   - '.github/actions/**'
@@ -169,6 +183,10 @@ benchmarks:
   - 'site/public/benchmarks/**'
   - '.github/workflows/benchmark.yml'
   - '.github/workflows/memory-benchmark.yml'
+  # benchmark-gate installs this lock and runs the corpus transaction test, so a
+  # PR that edits the lock alone must still run the job that consumes it.
+  - '.github/requirements/bench-corpus-test.in'
+  - '.github/requirements/bench-corpus-test.txt'
   - 'services/auth/**'
   - 'services/proxy/**'
   - 'services/memory/**'
@@ -263,6 +281,8 @@ v1:
 # Heavy Postgres PgVectorStore integration (memory-integration job).
 memory:
   - 'services/memory/**'
+  - 'packages/apierror_py/**'
   - 'infra/migrations/postgres/**'
   - 'infra/scripts/memory-*.sh'
+  - 'infra/scripts/build-apierror-py-wheel.sh'
   - 'infra/scripts/db-migrate.sh'

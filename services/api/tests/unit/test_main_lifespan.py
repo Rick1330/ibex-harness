@@ -237,6 +237,21 @@ async def test_api_lifespan_floors_the_token_validator_deadline(
     assert captured["validator"]["timeout_seconds"] == expected_seconds
 
 
+def test_close_runtime_closes_rate_limiter_once() -> None:
+    from app.main import ApiRuntimeOverrides
+
+    limiter = MagicMock()
+    limiter.aclose = AsyncMock()
+    app = create_app(
+        settings=Settings(database_url=None),
+        validator=StaticTokenValidator({}, available=True),
+        runtime=ApiRuntimeOverrides(rate_limiter=limiter),
+    )
+    with TestClient(app):
+        pass
+    limiter.aclose.assert_awaited_once()
+
+
 def test_wire_publishers_budget_redis_and_preset() -> None:
     from app.budget_publish import NoopBudgetPublisher, RedisBudgetPublisher
     from app.main import ApiAppState, _wire_publishers

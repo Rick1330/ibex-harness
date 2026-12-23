@@ -9,6 +9,19 @@ enforcement pipeline in [`packages/mcp_gateway`](../../packages/mcp_gateway). Se
 until `IBEX_MCP_OPERATOR_ENABLED=true`. Transport is Streamable HTTP only; stdio
 is not implemented by this service.
 
+`IBEX_ENV` defaults to `development` for loopback local runs and accepts only
+`development`, `staging`, or `production`; unknown values fail startup.
+Development is refused when `IBEX_MCP_OPERATOR_HOST` is not loopback, even while
+default-off, because probes and metrics still bind that host. A container must
+set `IBEX_ENV=staging` or `production` (and, when enabled,
+`IBEX_MCP_OPERATOR_DATABASE_URL`, `IBEX_MCP_OPERATOR_REDIS_URL`, and a mounted
+`IBEX_AUTH_GRPC_CA_FILE`). The image defaults `IBEX_MCP_OPERATOR_HOST=0.0.0.0`
+and its CMD refuses an empty override (`${IBEX_MCP_OPERATOR_HOST:?...}`); a
+non-loopback container bind requires a protected `IBEX_ENV`. For local
+development bind `127.0.0.1`, `::1`, or `localhost`. The settings check validates
+the configured host; a manual `uvicorn --host` override is outside it and must
+stay loopback for development.
+
 ## Tools
 
 | Tool | Scope | Permission bit | Returns |

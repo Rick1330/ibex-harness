@@ -1,0 +1,15 @@
+# Test dependencies for benchmarks/memory/test_corpus_transaction.py.
+# Target: Python 3.12 (matches the setup-python step in ci.yml's benchmark-gate).
+#
+# Versions track the runtime the benchmark actually uses: services/memory/uv.lock
+# pins SQLAlchemy 2.0.52 and pytest 9.1.1, and corpus.py runs under that venv when
+# the benchmark executes. Pin them here so the CI test cannot drift to a major
+# version the benchmark never sees.
+#
+# Maintenance: regenerate bench-corpus-test.txt with Python 3.12:
+#   python3.12 -m venv /tmp/bench-corpus-compile && \
+#   /tmp/bench-corpus-compile/bin/pip install pip-tools && \
+#   /tmp/bench-corpus-compile/bin/pip-compile --generate-hashes \
+#     --output-file=.github/requirements/bench-corpus-test.txt .github/requirements/bench-corpus-test.in
+pytest==9.1.1
+sqlalchemy[asyncio]==2.0.52

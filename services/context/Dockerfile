@@ -26,7 +26,7 @@
 # --------------------------------------------------------------------------- #
 # Stage 1 — copy pinned uv binary (no pip install / setup.py execution)       #
 # --------------------------------------------------------------------------- #
-FROM ghcr.io/astral-sh/uv@sha256:2fd1b38e3398a256d6af3f71f0e2ba6a517b249998726a64d8cfbe55ab34af5e AS uv
+FROM ghcr.io/astral-sh/uv:0.7.20@sha256:2fd1b38e3398a256d6af3f71f0e2ba6a517b249998726a64d8cfbe55ab34af5e AS uv
 
 # --------------------------------------------------------------------------- #
 # Stage 2 — generate the Python protobuf stubs from the repository protos.    #
@@ -36,7 +36,7 @@ FROM ghcr.io/astral-sh/uv@sha256:2fd1b38e3398a256d6af3f71f0e2ba6a517b249998726a6
 # come from the lockfile instead of resolving at build time. The stubs are    #
 # generated here because packages/proto/gen/ is gitignored and not vendored.  #
 # --------------------------------------------------------------------------- #
-FROM python@sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0 AS stubs
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS stubs
 
 # UV_HTTP_TIMEOUT bounds a slow registry fetch; it does not change what is installed.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -65,7 +65,7 @@ RUN mkdir -p /gen \
 # --------------------------------------------------------------------------- #
 # Stage 3 — dependency install (wheels only; no sdist setup.py execution)     #
 # --------------------------------------------------------------------------- #
-FROM python@sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0 AS deps
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS deps
 
 # UV_HTTP_TIMEOUT bounds a slow registry fetch; it does not change what is installed.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -87,7 +87,7 @@ RUN uv sync --frozen --no-build --no-install-project
 # --------------------------------------------------------------------------- #
 # Stage 4 — runtime image                                                      #
 # --------------------------------------------------------------------------- #
-FROM python@sha256:da54eb86849fe19be7584d8b3f291fcf0c53c196760ab3d70dc6382f681ef9c0 AS runtime
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
