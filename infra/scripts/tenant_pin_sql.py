@@ -16,12 +16,12 @@ from tenant_pin_literals import _unicode_quoted_value
 _TENANT_SCHEMAS = frozenset({"ibex_core", "ibex_billing"})
 _SQL_TOKEN_PATTERNS = (
     ("space", re.compile(r"\s+")),
-    ("comment", re.compile(r"--[^\n]*|/\*.*?\*/|/\*.*", re.DOTALL)),
     ("estring", re.compile(r"[eE]'(?:[^'\\]|\\.|'')*'")),
     ("string", re.compile(r"'(?:[^']|'')*'")),
     ("quoted", re.compile(r'(?:[uU]&\s*)?\\?"(?:[^"\\]|""|\\(?!"))*\\?"')),
     ("word", re.compile(r"[^\W\d][\w$]*")),
 )
+_DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _SQL_PUNCT = frozenset("(),.*;")
 _SQL_QUERY_STARTS = frozenset({"select", "with", "values"})
 _FROM_TERMINATORS = frozenset(
@@ -72,9 +72,62 @@ def _unicode_escape_clause(
     return value, 2
 
 
+def _block_comment_end(sql: str, index: int) -> int:
+    """Offset just past the matching ``*/``; PostgreSQL block comments nest."""
+    depth = 1
+    cursor = index + 2
+    while cursor < len(sql) and depth:
+        if sql.startswith("/*", cursor):
+            depth += 1
+            cursor += 2
+        elif sql.startswith("*/", cursor):
+            depth -= 1
+            cursor += 2
+        else:
+            cursor += 1
+    return cursor
+
+
+def _dollar_quote_end(sql: str, index: int) -> int | None:
+    """Offset just past a ``$tag$...$tag$`` string, or None when not one."""
+    opener = _DOLLAR_TAG.match(sql, index)
+    if opener is None:
+        return None
+    tag = opener.group()
+    close = sql.find(tag, opener.end())
+    return len(sql) if close == -1 else close + len(tag)
+
+
+def _comment_end(sql: str, index: int) -> int | None:
+    """End offset of the SQL comment at ``index``, or None when not one."""
+    if sql.startswith("--", index):
+        end = sql.find("\n", index)
+        return len(sql) if end == -1 else end
+    if sql.startswith("/*", index):
+        return _block_comment_end(sql, index)
+    return None
+
+
+def _comment_or_dollar_string(
+    sql: str, index: int
+) -> tuple[str, str, int] | None:
+    comment_end = _comment_end(sql, index)
+    if comment_end is not None:
+        return "comment", sql[index:comment_end], comment_end
+    if sql[index] != "$":
+        return None
+    dollar_end = _dollar_quote_end(sql, index)
+    if dollar_end is None:
+        return None
+    return "string", sql[index:dollar_end], dollar_end
+
+
 def _next_raw_sql_token(
     sql: str, index: int
 ) -> tuple[str, str, int]:
+    special = _comment_or_dollar_string(sql, index)
+    if special is not None:
+        return special
     for kind, pattern in _SQL_TOKEN_PATTERNS:
         match = pattern.match(sql, index)
         if match is not None:

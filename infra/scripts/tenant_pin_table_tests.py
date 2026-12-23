@@ -126,6 +126,21 @@ class TenantPinTableTests(FixtureCase):
     def test_e_string_literal_is_opaque(self) -> None:
         self.assert_fixture("E_STRING_LITERAL_CLEAN", 0)
 
+    def test_dollar_quoted_strings_are_opaque(self) -> None:
+        self.assert_fixture(
+            "DOLLAR_QUOTED_APOSTROPHE_READ_UNPINNED", 1,
+            functions=("ReadAfterDollarQuoteShape",),
+            messages=(READ_MESSAGE,),
+        )
+        self.assert_fixture("DOLLAR_QUOTED_CONTENT_CLEAN", 0)
+
+    def test_nested_block_comments_are_opaque(self) -> None:
+        self.assert_fixture(
+            "NESTED_BLOCK_COMMENT_READ_UNPINNED", 1,
+            functions=("ReadAfterNestedCommentShape",),
+            messages=(READ_MESSAGE,),
+        )
+
     def test_other_table_bearing_commands_are_tenant_references(self) -> None:
         self.assert_fixture(
             "OTHER_TABLE_COMMANDS_UNPINNED", 1,
