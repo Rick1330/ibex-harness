@@ -34,6 +34,7 @@ def agent_id_text(*, agent_id: object = None) -> str:
 
 def settings(**overrides: object) -> ContextSettings:
     base: dict[str, object] = {
+        "environment": "development",
         "timeout_ms": 45.0,
         "deadline_ms": 40.0,
         "directive_timeout_ms": 5.0,
@@ -47,6 +48,10 @@ def settings(**overrides: object) -> ContextSettings:
         "memory_api_token": SecretStr(""),
         "grpc_service_token": SecretStr(SERVICE_TOKEN),
         "redis_url": "",
+        "policy_public_keys": "",
+        "policy_public_keys_file": "",
+        "policy_revoked_key_ids": "",
+        "policy_min_epoch": 0,
     }
     base.update(overrides)
     return ContextSettings.model_construct(**base)

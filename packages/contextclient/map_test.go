@@ -1,6 +1,7 @@
 package contextclient
 
 import (
+	"bytes"
 	"testing"
 
 	authv1 "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/auth/v1"
@@ -44,6 +45,39 @@ func assertMaxMemories(t *testing.T, pb *contextv1.AssembleContextRequest, want 
 	t.Helper()
 	if pb.GetOptions().GetMaxMemories() != want {
 		t.Fatalf("max_memories=%d want %d", pb.GetOptions().GetMaxMemories(), want)
+	}
+}
+
+func TestUnit_ToProto_PolicySnapshotMapsExactly(t *testing.T) {
+	t.Parallel()
+	env := &authv1.PolicySnapshotEnvelope{
+		Algorithm: "RS256",
+		KeyId:     "policy-key-v1",
+		Payload:   []byte(`{"contract_version":"policy-snapshot.v1"}`),
+		Signature: []byte("rs256-signature"),
+	}
+	got := toProto(AssembleParams{PolicySnapshot: env}).GetPolicySnapshot()
+	if got == nil {
+		t.Fatal("policy_snapshot missing from AssembleContextRequest")
+	}
+	if got.GetAlgorithm() != env.GetAlgorithm() {
+		t.Fatalf("algorithm=%q want %q", got.GetAlgorithm(), env.GetAlgorithm())
+	}
+	if got.GetKeyId() != env.GetKeyId() {
+		t.Fatalf("key_id=%q want %q", got.GetKeyId(), env.GetKeyId())
+	}
+	if !bytes.Equal(got.GetPayload(), env.GetPayload()) {
+		t.Fatalf("payload=%q want %q", got.GetPayload(), env.GetPayload())
+	}
+	if !bytes.Equal(got.GetSignature(), env.GetSignature()) {
+		t.Fatalf("signature=%q want %q", got.GetSignature(), env.GetSignature())
+	}
+}
+
+func TestUnit_ToProto_NilPolicySnapshotStaysNil(t *testing.T) {
+	t.Parallel()
+	if got := toProto(AssembleParams{}).GetPolicySnapshot(); got != nil {
+		t.Fatalf("policy_snapshot=%v want nil", got)
 	}
 }
 

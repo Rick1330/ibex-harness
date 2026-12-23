@@ -315,6 +315,7 @@ type chatCompletionHandler struct {
 	idempotencyCommitTimeout time.Duration
 	contextClient            contextAssembler
 	contextEnabled           bool
+	policySnapshotRequired   bool
 	turnBuffer               *extractionbuffer.Buffer
 	credentialResolver       credentialResolver
 	modelRouter              ProviderResolver

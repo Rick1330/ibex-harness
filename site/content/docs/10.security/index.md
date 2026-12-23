@@ -47,7 +47,7 @@ Security is an invariant of the request path, not a feature flag. This section d
 
 - Hosted HA and restore drills are not evidenced.
 - The ClickHouse guard is narrower than older documentation implied: there is no global enforcement switch. Some packages reject empty org IDs or require org predicates; every query still needs an explicit filter.
-- Context assembly has no caller-auth interceptor.
+- Context assembly requires a shared caller token and, in protected profiles, independently verifies the forwarded signed policy snapshot; per-user authentication, TLS, and live revocation remain open.
 - Operator policy evaluation is partially wired.
 - Console MFA, secure cookie deployment, CSRF, and origin controls remain readiness gates.
 

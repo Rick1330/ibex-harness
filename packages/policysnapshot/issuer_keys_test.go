@@ -26,6 +26,7 @@ func TestNewIssuerValidation(t *testing.T) {
 		{"empty pem", IssuerConfig{KeyID: "v1", Epoch: 1}},
 		{"invalid pem", IssuerConfig{PrivateKeyPEM: "not-a-pem", KeyID: "v1", Epoch: 1}},
 		{"empty key id", IssuerConfig{PrivateKeyPEM: validPEM, Epoch: 1}},
+		{"overlong key id", IssuerConfig{PrivateKeyPEM: validPEM, KeyID: strings.Repeat("k", MaxKeyIDLength+1), Epoch: 1}},
 		{"zero epoch", IssuerConfig{PrivateKeyPEM: validPEM, KeyID: "v1"}},
 		{"unknown authority", IssuerConfig{PrivateKeyPEM: validPEM, KeyID: "v1", Epoch: 1, Authority: "rogue"}},
 		{"sub-second ttl", IssuerConfig{PrivateKeyPEM: validPEM, KeyID: "v1", Epoch: 1, TTL: 500 * time.Millisecond}},
@@ -193,6 +194,11 @@ func TestNewKeySetValidation(t *testing.T) {
 	}
 	if _, err := NewKeySet(map[string]*rsa.PublicKey{"v1": nil}); err == nil {
 		t.Fatal("NewKeySet accepted nil key")
+	}
+	if _, err := NewKeySet(map[string]*rsa.PublicKey{
+		strings.Repeat("k", MaxKeyIDLength+1): &key.PublicKey,
+	}); err == nil {
+		t.Fatal("NewKeySet accepted overlong key id")
 	}
 }
 

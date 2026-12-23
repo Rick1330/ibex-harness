@@ -651,7 +651,14 @@ services:
     restart: unless-stopped
     network_mode: "service:edge"
     environment:
+      IBEX_ENV: ${IBEX_ENV:-staging}
       IBEX_CONTEXT_GRPC_ADDR: 127.0.0.1:9092
+      # Protected profiles require signed policy-snapshot verification: the
+      # key set is generated from AuthService's signing public key (key id
+      # "v1"), and the server fails closed without it outside development.
+      IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE: /run/secrets/policy_public_keys.json
+      IBEX_CONTEXT_POLICY_MIN_EPOCH: "1"
+      IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS: ${IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS:-}
       IBEX_CONTEXT_MEMORY_BASE_URL: http://memory:8005
       IBEX_CONTEXT_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
       # Optional JSON list of per-org/per-agent memory credentials (#1148).
@@ -665,6 +672,9 @@ services:
       IBEX_CONTEXT_HOT_TIMEOUT_MS: "500"
       IBEX_CONTEXT_COLD_TIMEOUT_MS: "1500"
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+    # File secrets are read-only 0444 and readable by the image's uid 10001.
+    secrets:
+      - policy_public_keys.json
     healthcheck:
       # Standard grpc.health.v1 check against the empty (server-wide) service.
       # grpcio-health-checking is a context image dependency.

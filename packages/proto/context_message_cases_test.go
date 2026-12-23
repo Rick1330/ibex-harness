@@ -1,6 +1,7 @@
 package proto_test
 
 import (
+	authv1 "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/auth/v1"
 	contextv1 "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/context/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -24,6 +25,10 @@ func contextAssembleMessageCases() []contextMessageCase {
 				Options: &contextv1.AssemblyOptions{
 					SkipColdMemories: true, SkipHotMemories: false,
 					RecencyWeight: 0.1, RelevanceWeight: 0.2, UsefulnessWeight: 0.3, ConfidenceWeight: 0.4, MaxMemories: 10,
+				},
+				PolicySnapshot: &authv1.PolicySnapshotEnvelope{
+					Algorithm: "RS256", KeyId: "policy-key-v1",
+					Payload: []byte(`{"contract_version":"policy-snapshot.v1"}`), Signature: []byte("sig-bytes"),
 				},
 			},
 		},

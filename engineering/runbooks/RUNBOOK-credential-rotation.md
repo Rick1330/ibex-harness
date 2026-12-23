@@ -57,12 +57,20 @@ uncompromised old value.
 **Out of scope.** The policy-snapshot signing keyset is distinct
 (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM` / `_FILE`,
 `IBEX_AUTH_POLICY_SIGNING_KEY_ID`, `IBEX_AUTH_POLICY_EPOCH`,
-`IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE`, `IBEX_PROXY_POLICY_MIN_EPOCH`) and is not
-covered here. Per-org AuthService credentials (`ibex_core.service_credentials`,
-`IBEX_API_AUTH_CREDENTIALS`) and scoped memory lookup
-(`IBEX_CONTEXT_MEMORY_CREDENTIALS`) are in scope below (ADR-0103); per-agent
-bootstrap-managed `service_token` rows, worker extraction writes for secondary
-agents, and hosted/HA are not part of the v1 profile and remain out of scope.
+`IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE`, `IBEX_PROXY_POLICY_MIN_EPOCH`,
+`IBEX_PROXY_POLICY_REVOKED_KEY_IDS`) and is not covered here. Context assembly
+is a co-verifier of the same public key set (`policy_public_keys.json` mounted as
+`IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE`, `IBEX_CONTEXT_POLICY_MIN_EPOCH`,
+`IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS`, `IBEX_CONTEXT_POLICY_PUBLIC_KEYS`);
+rotating the signing key or revoking a key id requires recreating both the
+proxy and context containers together, from a coordinated `IBEX_ENV=staging`
+or `production` configuration. Live key-revocation propagation is not claimed;
+policy-keyset rotation remains out of scope here. Per-org AuthService
+credentials (`ibex_core.service_credentials`, `IBEX_API_AUTH_CREDENTIALS`) and
+scoped memory lookup (`IBEX_CONTEXT_MEMORY_CREDENTIALS`) are in scope below
+(ADR-0103); per-agent bootstrap-managed `service_token` rows, worker extraction
+writes for secondary agents, and hosted/HA are not part of the v1 profile and
+remain out of scope.
 
 ## Preflight
 

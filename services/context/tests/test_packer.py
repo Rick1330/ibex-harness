@@ -400,9 +400,10 @@ class PackerDeterminismAndRepairTests(unittest.TestCase):
         n = 70
         buckets = 100_000 // BUCKET_SIZE  # 6250
         cells = n * (buckets + 1)
+        settings = ContextSettings.model_construct(environment="development")
         self.assertEqual(DEFAULT_DP_CELL_CEILING, 70 * 6251)
-        self.assertEqual(ContextSettings().packer_dp_cell_ceiling, DEFAULT_DP_CELL_CEILING)
-        self.assertLessEqual(cells, ContextSettings().packer_dp_cell_ceiling)
+        self.assertEqual(settings.packer_dp_cell_ceiling, DEFAULT_DP_CELL_CEILING)
+        self.assertLessEqual(cells, settings.packer_dp_cell_ceiling)
 
         items = [
             _scored(_content_for_tokens(16), 0.5 + (i % 10) * 0.01, memory_id=f"id-{i:03d}")
