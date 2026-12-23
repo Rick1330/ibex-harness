@@ -1,0 +1,488 @@
+"""PolicySnapshot evaluator tests: fail-closed, bindings, escalation, descriptor change."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from authclient.policy_snapshot import (
+    PolicySnapshotDeniedError,
+    PolicySnapshotUnavailableError,
+)
+from mcp_gateway import (
+    BitmapPolicyEvaluator,
+    GatewayPrincipal,
+    PolicyDecision,
+    PolicyUnavailableError,
+    Scope,
+)
+
+from app.access_token import get_access_token, set_access_token
+from app.policy import (
+    POLICY_SOURCE_SNAPSHOT,
+    PolicySnapshotPolicyEvaluator,
+    build_policy_evaluator,
+)
+from app.policy_snapshot import (
+    PolicySnapshotVerifier,
+    PolicySnapshotVerifierConfig,
+    parse_policy_key_set_json,
+)
+from app.principal import get_principal
+from app.tools import build_registry
+from tests.fixtures import AGENT, ORG, ORG_B, STATIC_PRINCIPALS, TOKEN_A, make_settings
+from tests.policy_snapshot_support import (
+    TEST_KEY_ID,
+    StaticSnapshotFetcher,
+    envelope_for_principal,
+    public_keys_json,
+    sign_claims,
+    signed_claims,
+)
+
+SUBJECT_A = "user-a"
+
+
+@pytest.fixture(autouse=True)
+def _token_context() -> None:
+    set_access_token(TOKEN_A)
+    yield
+    set_access_token(None)
+
+
+def _spec(name: str = "session.get"):
+    spec = build_registry().get(name)
+    assert spec is not None
+    return spec
+
+
+def _principal(**overrides: object) -> GatewayPrincipal:
+    values: dict[str, object] = {
+        "org_id": ORG,
+        "permissions": STATIC_PRINCIPALS[TOKEN_A].permissions,
+        "agent_id": AGENT,
+        "principal_id": SUBJECT_A,
+        "token_id": "token-a",
+    }
+    values.update(overrides)
+    return GatewayPrincipal(**values)  # type: ignore[arg-type]
+
+
+def _verifier(**overrides: object) -> PolicySnapshotVerifier:
+    config: dict[str, object] = {
+        "keys": parse_policy_key_set_json(public_keys_json()),
+    }
+    config.update(overrides)
+    return PolicySnapshotVerifier(PolicySnapshotVerifierConfig(**config))  # type: ignore[arg-type]
+
+
+def _evaluator(
+    fetcher: StaticSnapshotFetcher,
+    *,
+    verifier: PolicySnapshotVerifier | None = None,
+    max_cache_entries: int = 256,
+) -> PolicySnapshotPolicyEvaluator:
+    return PolicySnapshotPolicyEvaluator(
+        verifier=verifier or _verifier(),
+        fetcher=fetcher,
+        max_cache_entries=max_cache_entries,
+    )
+
+
+async def test_policy_snapshot_allows_and_reports_linkage() -> None:
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    result = await _evaluator(fetcher).evaluate(principal, _spec())
+    assert result.decision is PolicyDecision.ALLOW
+    assert result.scope_satisfied is True
+    assert result.policy_source == POLICY_SOURCE_SNAPSHOT
+    assert result.snapshot_id
+    assert len(result.snapshot_digest) == 64
+    assert result.policy_epoch == 1
+    assert fetcher.calls == [(TOKEN_A, str(AGENT))]
+
+
+async def test_snapshot_is_the_authority_when_it_narrows_token_permissions() -> None:
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(p, agent, permissions=0),
+    )
+    result = await _evaluator(fetcher).evaluate(principal, _spec())
+    assert result.decision is PolicyDecision.DENY
+    assert result.reason == "missing required scope operator.read"
+    assert result.scope_satisfied is False
+    assert result.snapshot_id
+    assert len(result.snapshot_digest) == 64
+    assert result.policy_epoch == 1
+
+
+async def test_snapshot_cannot_widen_token_permissions() -> None:
+    principal = _principal(permissions=0)
+    fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(
+            p, agent, permissions=p.permissions | (1 << 19)
+        ),
+    )
+    result = await _evaluator(fetcher).evaluate(principal, _spec())
+    assert result.decision is PolicyDecision.DENY
+    assert "widens caller permissions" in result.reason
+    assert result.snapshot_id
+    assert len(result.snapshot_digest) == 64
+    assert result.policy_epoch == 1
+
+
+async def test_cross_tenant_org_mismatch_denies_without_leaking_ids() -> None:
+    principal = _principal(org_id=ORG)
+    fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(
+            GatewayPrincipal(org_id=ORG_B, permissions=p.permissions, principal_id=SUBJECT_A),
+            agent,
+        ),
+    )
+    result = await _evaluator(fetcher).evaluate(principal, _spec())
+    assert result.decision is PolicyDecision.DENY
+    assert result.reason == "policy snapshot org mismatch"
+    assert str(ORG_B) not in result.reason
+
+
+async def test_agent_and_subject_bindings_are_enforced() -> None:
+    principal = _principal()
+    wrong_agent = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, _agent, p: envelope_for_principal(p, "some-other-agent"),
+    )
+    denied = await _evaluator(wrong_agent).evaluate(principal, _spec())
+    assert denied.decision is PolicyDecision.DENY
+    assert denied.reason == "policy snapshot agent mismatch"
+
+    wrong_subject = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(
+            GatewayPrincipal(
+                org_id=p.org_id,
+                permissions=p.permissions,
+                principal_id="user-other",
+            ),
+            agent,
+        ),
+    )
+    denied = await _evaluator(wrong_subject).evaluate(principal, _spec())
+    assert denied.decision is PolicyDecision.DENY
+    assert denied.reason == "policy snapshot subject mismatch"
+
+
+async def test_org_scoped_principal_binds_empty_agent_and_token_id_subject() -> None:
+    principal = _principal(agent_id=None, principal_id=None, token_id="token-a")
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    result = await _evaluator(fetcher).evaluate(principal, _spec())
+    assert result.decision is PolicyDecision.ALLOW
+    assert fetcher.calls == [(TOKEN_A, "")]
+
+
+async def test_expired_revoked_and_unknown_key_snapshots_deny() -> None:
+    principal = _principal()
+    expired_fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(
+            p, agent, issued_at=int((datetime.now(UTC) - timedelta(minutes=5)).timestamp())
+        ),
+    )
+    denied = await _evaluator(expired_fetcher).evaluate(principal, _spec())
+    assert denied.decision is PolicyDecision.DENY
+    assert denied.reason == "policy snapshot expired or stale"
+
+    revoked = _evaluator(
+        StaticSnapshotFetcher({TOKEN_A: principal}),
+        verifier=_verifier(revoked_key_ids=(TEST_KEY_ID,)),
+    )
+    denied = await revoked.evaluate(principal, _spec())
+    assert denied.decision is PolicyDecision.DENY
+    assert denied.reason == "policy snapshot key revoked"
+
+    unknown_fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: sign_claims(
+            signed_claims(
+                org_id=str(p.org_id),
+                subject_id=SUBJECT_A,
+                agent_id=agent,
+                permissions=p.permissions,
+                issued_at=int(datetime.now(UTC).timestamp()),
+                expires_at=int(datetime.now(UTC).timestamp()) + 60,
+            ),
+            key_id="unknown-key",
+        ),
+    )
+    denied = await _evaluator(unknown_fetcher).evaluate(principal, _spec())
+    assert denied.decision is PolicyDecision.DENY
+    assert denied.reason == "policy snapshot key unknown"
+
+
+async def test_issuance_denied_denies_and_outage_is_policy_unavailable() -> None:
+    principal = _principal()
+    denied_fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal}, error=PolicySnapshotDeniedError()
+    )
+    result = await _evaluator(denied_fetcher).evaluate(principal, _spec())
+    assert result.decision is PolicyDecision.DENY
+    assert result.reason == "policy snapshot issuance denied"
+
+    down_fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal}, error=PolicySnapshotUnavailableError()
+    )
+    down_evaluator = _evaluator(down_fetcher)
+    session_spec = _spec()
+    with pytest.raises(PolicyUnavailableError):
+        await down_evaluator.evaluate(principal, session_spec)
+
+
+async def test_missing_request_token_fails_closed_as_policy_unavailable() -> None:
+    principal = _principal()
+    set_access_token(None)
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    session_spec = _spec()
+    with pytest.raises(PolicyUnavailableError):
+        await evaluator.evaluate(principal, session_spec)
+    assert fetcher.calls == []
+    assert get_access_token() is None
+
+
+async def test_non_read_only_spec_denied_without_issuance() -> None:
+    class _WriteSpec:
+        name = "write.tool"
+        role = "write"
+
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    result = await _evaluator(fetcher).evaluate(principal, _WriteSpec())  # type: ignore[arg-type]
+    assert result.decision is PolicyDecision.DENY
+    assert result.reason == "non-read-only tool cannot be authorized"
+    assert fetcher.calls == []
+
+
+async def test_same_descriptor_reuses_cached_snapshot_after_reverification() -> None:
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    first = await evaluator.evaluate(principal, _spec())
+    second = await evaluator.evaluate(principal, _spec())
+    assert first.decision is second.decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 1
+
+
+async def test_descriptor_change_forces_a_fresh_snapshot_before_use() -> None:
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    original = _spec()
+    changed = replace(original, description="changed descriptor description")
+
+    assert (await evaluator.evaluate(principal, original)).decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 1
+    assert (await evaluator.evaluate(principal, changed)).decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 2
+    assert (await evaluator.evaluate(principal, changed)).decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 2
+    # Reverting the descriptor is another change: the earlier cached envelope
+    # for that tool was purged, so policy is re-checked again.
+    assert (await evaluator.evaluate(principal, original)).decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 3
+
+
+async def test_changed_descriptor_is_denied_when_new_scope_is_not_granted() -> None:
+    principal = _principal(permissions=1 << 19)
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    original = _spec()
+    changed_scope = replace(original, scope=Scope.RUNS_READ)
+
+    assert (await evaluator.evaluate(principal, original)).decision is PolicyDecision.ALLOW
+    denied = await evaluator.evaluate(principal, changed_scope)
+    assert denied.decision is PolicyDecision.DENY
+    assert denied.reason == "missing required scope runs.read"
+    assert len(fetcher.calls) == 2
+    # A repeated denied descriptor uses the cached verified snapshot (scope is
+    # still re-checked) instead of re-issuing on every call.
+    repeated = await evaluator.evaluate(principal, changed_scope)
+    assert repeated.decision is PolicyDecision.DENY
+    assert len(fetcher.calls) == 2
+
+
+async def test_missing_request_token_on_cache_hit_still_fails_closed() -> None:
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    session_spec = _spec()
+    assert (await evaluator.evaluate(principal, session_spec)).decision is PolicyDecision.ALLOW
+    set_access_token(None)
+    with pytest.raises(PolicyUnavailableError):
+        await evaluator.evaluate(principal, session_spec)
+    assert len(fetcher.calls) == 1
+
+
+async def test_cache_hit_reverifies_freshness_and_reissues_when_stale() -> None:
+    principal = _principal()
+    clock = [int(datetime.now(UTC).timestamp())]
+    verifier = _verifier(
+        clock=lambda: datetime.fromtimestamp(clock[0], tz=UTC),
+    )
+    fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(
+            p, agent, issued_at=clock[0], ttl_seconds=60
+        ),
+    )
+    evaluator = _evaluator(fetcher, verifier=verifier)
+    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 1
+    clock[0] += 120
+    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 2
+
+
+async def test_cache_hit_with_only_expired_snapshot_denies() -> None:
+    principal = _principal()
+    clock = [int(datetime.now(UTC).timestamp())]
+    verifier = _verifier(
+        clock=lambda: datetime.fromtimestamp(clock[0], tz=UTC),
+    )
+    stale_issue = clock[0]
+    fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(
+            p, agent, issued_at=stale_issue, ttl_seconds=60
+        ),
+    )
+    evaluator = _evaluator(fetcher, verifier=verifier)
+    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    clock[0] += 120
+    denied = await evaluator.evaluate(principal, _spec())
+    assert denied.decision is PolicyDecision.DENY
+    assert denied.reason == "policy snapshot expired or stale"
+    assert len(fetcher.calls) == 2
+
+
+async def test_cache_is_isolated_across_tenants_on_one_evaluator() -> None:
+    principal_a = _principal()
+    principal_b = _principal(
+        org_id=ORG_B,
+        principal_id="user-b",
+        token_id="token-b",
+    )
+    fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal_a, "tok-org-b": principal_b}
+    )
+    evaluator = _evaluator(fetcher)
+    set_access_token("tok-org-b")
+    try:
+        denied_for_a = await evaluator.evaluate(principal_a, _spec())
+        assert denied_for_a.decision is PolicyDecision.DENY
+        allowed_b = await evaluator.evaluate(principal_b, _spec())
+        assert allowed_b.decision is PolicyDecision.ALLOW
+        set_access_token(TOKEN_A)
+        allowed_a = await evaluator.evaluate(principal_a, _spec())
+        assert allowed_a.decision is PolicyDecision.ALLOW
+    finally:
+        set_access_token(TOKEN_A)
+    assert len(fetcher.calls) == 3
+
+
+class _CaptureHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+async def test_policy_denial_logs_do_not_include_the_bearer_token() -> None:
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher(
+        {TOKEN_A: principal},
+        mint=lambda _token, agent, p: envelope_for_principal(
+            p, agent, issued_at=int((datetime.now(UTC) - timedelta(minutes=5)).timestamp())
+        ),
+    )
+    logger = logging.getLogger("app.policy")
+    handler = _CaptureHandler()
+    previous_propagate = logger.propagate
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
+        denied = await _evaluator(fetcher).evaluate(principal, _spec())
+    finally:
+        logger.removeHandler(handler)
+        logger.propagate = previous_propagate
+    assert denied.decision is PolicyDecision.DENY
+    messages = "\n".join(record.getMessage() for record in handler.records)
+    assert "mcp_operator_policy_snapshot_denied" in messages
+    assert str(ORG) in messages
+    assert TOKEN_A not in messages
+
+
+async def test_policy_snapshot_cache_records_hit_and_miss_metrics() -> None:
+    from prometheus_client import REGISTRY
+
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher)
+    name = "ibex_mcp_operator_policy_snapshot_cache_total"
+    miss_before = REGISTRY.get_sample_value(name, {"result": "miss"}) or 0.0
+    hit_before = REGISTRY.get_sample_value(name, {"result": "hit"}) or 0.0
+    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    assert (await evaluator.evaluate(principal, _spec())).decision is PolicyDecision.ALLOW
+    assert (REGISTRY.get_sample_value(name, {"result": "miss"}) or 0.0) == miss_before + 1
+    assert (REGISTRY.get_sample_value(name, {"result": "hit"}) or 0.0) == hit_before + 1
+
+
+async def test_snapshot_cache_is_bounded() -> None:
+    principal = _principal()
+    fetcher = StaticSnapshotFetcher({TOKEN_A: principal})
+    evaluator = _evaluator(fetcher, max_cache_entries=1)
+    first = _spec("session.get")
+    second = _spec("budget.get")
+    assert (await evaluator.evaluate(principal, first)).decision is PolicyDecision.ALLOW
+    assert (await evaluator.evaluate(principal, second)).decision is PolicyDecision.ALLOW
+    assert (await evaluator.evaluate(principal, first)).decision is PolicyDecision.ALLOW
+    assert len(fetcher.calls) == 3
+
+
+def test_build_policy_evaluator_selects_by_profile_configuration() -> None:
+    fetcher = StaticSnapshotFetcher(dict(STATIC_PRINCIPALS))
+    dev_no_keys = make_settings()
+    assert isinstance(build_policy_evaluator(dev_no_keys, None), BitmapPolicyEvaluator)
+
+    dev_with_keys = make_settings(policy_public_keys=public_keys_json())
+    snapshot = build_policy_evaluator(dev_with_keys, fetcher)
+    assert isinstance(snapshot, PolicySnapshotPolicyEvaluator)
+
+    staging = make_settings(
+        env="staging",
+        redis_url="redis://redis:6379/0",
+        auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
+    )
+    assert isinstance(build_policy_evaluator(staging, fetcher), PolicySnapshotPolicyEvaluator)
+    with pytest.raises(RuntimeError, match="fetcher is required"):
+        build_policy_evaluator(dev_with_keys, None)
+
+
+def test_middleware_binds_and_clears_the_access_token_with_the_principal() -> None:
+    from app.middleware import BearerAuthConfig, _shared_config
+
+    shared = _shared_config(BearerAuthConfig(settings=make_settings(), get_validator=lambda: None))
+    principal = _principal()
+    shared.bind_principal("tok-request-secret", principal)
+    try:
+        assert get_access_token() == "tok-request-secret"
+        assert get_principal() == principal
+    finally:
+        shared.clear_principal()
+    assert get_access_token() is None
+    assert get_principal() is None

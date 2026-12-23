@@ -30,6 +30,10 @@ class PolicyResult:
     decision: PolicyDecision
     reason: str
     scope_satisfied: bool = False
+    policy_source: str = ""
+    snapshot_id: str = ""
+    snapshot_digest: str = ""
+    policy_epoch: int = 0
 
     @property
     def allowed(self) -> bool:
@@ -53,17 +57,20 @@ class BitmapPolicyEvaluator:
                 decision=PolicyDecision.DENY,
                 reason="non-read-only tool cannot be authorized",
                 scope_satisfied=False,
+                policy_source="bitmap",
             )
         if scope_granted(principal.permissions, spec.scope):
             return PolicyResult(
                 decision=PolicyDecision.ALLOW,
                 reason=f"scope {spec.scope.value} satisfied",
                 scope_satisfied=True,
+                policy_source="bitmap",
             )
         return PolicyResult(
             decision=PolicyDecision.DENY,
             reason=f"missing required scope {spec.scope.value}",
             scope_satisfied=False,
+            policy_source="bitmap",
         )
 
 
