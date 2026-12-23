@@ -10,6 +10,7 @@ Python MCP resource server for tenant-scoped memory tools. The current surface u
 - **Failure codes:** `unauthorized`, `auth_unavailable`, `permission_denied`, `invalid_params`, `rate_limited`, `rate_limit_unavailable`, `backend_unavailable`, `not_found`, `backend_error`. A memory-service `404` (entity outside the caller's org or agent) maps to `not_found` for every memory tool; it is never an empty success.
 - **Rate limit:** org-wide Redis calendar-minute budget; over-limit returns `isError` / `rate_limited`. Development may use the explicit no-Redis exception; staging and production require Redis and return `rate_limit_unavailable` rather than admitting calls when Redis fails.
 - **Probes:** `/health`, `/ready`, `/metrics`, and `/.well-known/oauth-protected-resource`.
+- **Request body cap:** a shared ASGI `BodyLimitMiddleware` caps every HTTP request body at **128 KiB** (`IBEX_MCP_MAX_REQUEST_BODY_BYTES=131072`) before parsing. A declared `Content-Length` over the cap is rejected without reading the body; chunked bodies are counted and rejected at the same cap; an accepted body is replayed unchanged. Independently of byte size, the shared ASGI body gate also rejects a request requiring more than 16,384 `http.request` ASGI messages with `413 PAYLOAD_TOO_LARGE` (a fail-closed ASGI-message count bound, not an HTTP chunk count). On protected `/mcp`, bearer authentication stays outside the cap: an unauthenticated oversized request returns `401`, while an authenticated oversized request returns `413 PAYLOAD_TOO_LARGE` (`"Request body too large"`) with the standard envelope, one `X-Request-ID`, and `docs_url` from `IBEX_MCP_DOCS_BASE_URL` when set. Probe routes (`/health`, `/ready`, `/metrics`, and discovery) are not bearer-protected and receive the body cap. Invalid, negative, or conflicting `Content-Length` returns `400 VALIDATION_ERROR` (`"Invalid Content-Length header"`). No request body or content is logged. Worst-case `write_memory` JSON-RPC call is ~96,242 escaped bytes (34,830 bytes headroom); the MCP SDK protocol envelope is not bounded in this repo, so larger requests receive `413`.
 
 ## Audit durability boundary
 
@@ -21,6 +22,8 @@ Audit emission is asynchronous and fire-and-forget. When `IBEX_MCP_CLICKHOUSE_UR
 | --- | --- |
 | `IBEX_AUTH_GRPC_ADDR` | AuthService target |
 | `IBEX_MEMORY_HTTP_URL` | Memory service origin |
+| `IBEX_MCP_MAX_REQUEST_BODY_BYTES` | Whole HTTP request body cap for `/mcp`; default 131072 (128 KiB), enforced before parsing |
+| `IBEX_MCP_DOCS_BASE_URL` | Base URL for `413` error `docs_url` links; default `https://docs.ibexharness.com` |
 | `IBEX_MCP_REDIS_URL` / `IBEX_MCP_RATE_LIMIT_RPM` | Org rate limiting; Redis is required in staging/production |
 | `IBEX_AUTH_GRPC_CA_FILE` | AuthService gRPC CA bundle; required in staging/production (ADR-0097 §4) |
 | `IBEX_MCP_CLICKHOUSE_URL` | Optional durable audit sink |

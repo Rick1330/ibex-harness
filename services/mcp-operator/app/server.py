@@ -39,7 +39,14 @@ class McpServerWiring:
     allowed_origins: tuple[str, ...] = ()
 
 
-def build_mcp_server(wiring: McpServerWiring) -> FastMCP:
+def build_mcp_server(
+    wiring: McpServerWiring,
+    *,
+    max_request_body_size: int | None = None,
+) -> FastMCP:
+    body_limit_kwargs: dict[str, Any] = {}
+    if max_request_body_size is not None:
+        body_limit_kwargs["max_request_body_size"] = max_request_body_size
     mcp = FastMCP(
         "ibex-mcp-operator",
         instructions=_SERVER_INSTRUCTIONS,
@@ -51,6 +58,7 @@ def build_mcp_server(wiring: McpServerWiring) -> FastMCP:
             allowed_hosts=wiring.allowed_hosts,
             allowed_origins=wiring.allowed_origins,
         ),
+        **body_limit_kwargs,
     )
     _register_tools(mcp, wiring.enforcer)
     bind_declared_schemas(mcp, wiring.registry)

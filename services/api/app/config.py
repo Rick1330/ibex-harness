@@ -114,6 +114,16 @@ class Settings(BaseSettings):
         default="https://docs.ibexharness.com",
         description="Base URL for error docs_url links",
     )
+    max_request_body_bytes: int = Field(
+        default=131_072,
+        ge=1,
+        description="Default maximum accepted request body size in bytes",
+    )
+    max_rate_card_version_request_body_bytes: int = Field(
+        default=2_097_152,
+        ge=1,
+        description="Maximum accepted body size in bytes for rate-card version publishes",
+    )
 
     # --- 4.P.0 operator topology (shared env names; see ENVIRONMENT_VARIABLES.md) ---
     allowed_origins: str = Field(
