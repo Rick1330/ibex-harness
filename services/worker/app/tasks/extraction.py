@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from typing import Any
 from uuid import UUID
 
@@ -58,10 +59,18 @@ def _configured_memory_credentials(settings: Settings):
 def _require_distinct_memory_tokens(token, credentials) -> None:
     if not token and not credentials:
         raise ValueError("memory_api_token or memory_credentials is required")
-    if token and token in credentials.tokens():
+    if token and _matches_any(token, credentials.tokens()):
         raise ValueError(
             "memory_api_token must differ from every IBEX_WORKER_MEMORY_CREDENTIALS token"
         )
+
+
+def _matches_any(value: str, candidates) -> bool:
+    encoded = value.encode("utf-8")
+    return any(
+        hmac.compare_digest(encoded, candidate.encode("utf-8"))
+        for candidate in candidates
+    )
 
 
 def _require_session_store(
