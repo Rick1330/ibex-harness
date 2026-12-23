@@ -116,7 +116,7 @@ class HttpClickHouseQuerier:
         # Explicit org_id required (ClickHouse has no RLS). Named params avoid B608.
         sql = (
             "SELECT coalesce(sum(estimated_cost_cents), 0) AS spent_cents "
-            "FROM ibex.usage_facts "
+            "FROM ibex.usage_facts_effective "
             "WHERE org_id = {org_id:UUID} "
             "AND occurred_at >= {period_start:DateTime64(3, 'UTC')} "
             "AND occurred_at < {period_end:DateTime64(3, 'UTC')} "

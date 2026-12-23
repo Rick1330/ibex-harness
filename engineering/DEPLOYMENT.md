@@ -146,9 +146,10 @@ profile `.env` and fails the transaction when one is missing, not printable ASCI
 distinct, or equal to the owner credential, because credential reuse would silently collapse two roles into one. It
 then asserts the postcondition before committing: every one of the four is a non-superuser login with `NOBYPASSRLS`,
 `NOINHERIT`, `NO CREATEDB`, `NO CREATEROLE`, `CONNECTION LIMIT -1` and no expired validity; `ibex_runtime` and
-`ibex_auth` reach `ibex_app`, `ibex_worker` reaches `ibex_app` and `ibex_purge`, `ibex_bootstrap` reaches nothing, and
-every login is refused any role it does not require (`ibex_service`, `ibex_purge`, `ibex_bootstrap`, `ibex_auth`). A
-stray `GRANT` fails provisioning instead of widening a login. `bootstrap` (the identity one-shot) runs last.
+`ibex_auth` reach `ibex_app`, `ibex_worker` reaches `ibex_app`, `ibex_purge` and the NOLOGIN `ibex_usage_export`
+delivery capability, `ibex_bootstrap` reaches nothing, and every login is refused any role it does not require
+(`ibex_service`, `ibex_purge`, `ibex_bootstrap`, `ibex_auth`, `ibex_usage_export`). A stray `GRANT` fails
+provisioning instead of widening a login. `bootstrap` (the identity one-shot) runs last.
 
 **A failed `provision` is a half-up profile, by design.** `bootstrap`, `auth`, `proxy`, `api`, `memory` and `worker`
 wait on `provision` completing rather than on `migrate` alone, so a non-zero exit leaves Postgres, Redis, the edge, the

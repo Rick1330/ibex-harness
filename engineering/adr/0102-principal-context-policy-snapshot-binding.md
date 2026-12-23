@@ -18,8 +18,8 @@ authors: "Elshaday Mengesha (@Rick1330)"
 - **Depends on:** [ADR-0084](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0084-g0-principal-agent-binding-and-idempotency.md),
   [ADR-0096](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0096-context-grpc-caller-authentication.md),
   [ADR-0097](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0097-v1-supported-profile.md)
-- **Numbering note:** ADR-0101 is reserved for the in-flight GAP-006 budget-reservation slice and
-  is not present on `main`; this record uses ADR-0102 to avoid colliding when that slice lands.
+- **Numbering note:** ADR-0101 is the GAP-006 worker usage-export outbox record merged on `main`;
+  this record follows it as ADR-0102.
 
 ## Context
 
