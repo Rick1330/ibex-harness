@@ -204,9 +204,10 @@ class IdempotencyGate:
             )
         except LedgerError as exc:
             logger.warning(
-                "idempotency claim failed error_class=%s key_length=%d",
+                "idempotency claim failed error_class=%s key_length=%d org_id=%s",
                 type(exc).__name__,
                 len(key),
+                self.token.org_id,
             )
             raise _ledger_unavailable() from exc
 
@@ -339,8 +340,10 @@ async def _run_owned(
         # The mutation is already committed. Returning the success would leave
         # a claim that can neither be replayed nor retried, so fail closed.
         logger.warning(
-            "idempotency finalize failed after the mutation committed error_class=%s",
+            "idempotency finalize failed after the mutation committed "
+            "error_class=%s org_id=%s",
             type(exc).__name__,
+            claim.org_id,
         )
         raise _ledger_unavailable() from exc
     return result
@@ -354,7 +357,9 @@ async def _release_quietly(
         await ledger.release(claim)
     except LedgerError as exc:
         logger.warning(
-            "idempotency release failed error_class=%s", type(exc).__name__
+            "idempotency release failed error_class=%s org_id=%s",
+            type(exc).__name__,
+            claim.org_id,
         )
 
 
