@@ -8,6 +8,8 @@ import (
 	"time"
 
 	ibexconfig "github.com/Rick1330/ibex-harness/packages/config"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
+	"github.com/google/uuid"
 )
 
 const (
@@ -48,6 +50,8 @@ type envConfig struct {
 	OperationTimeout   time.Duration     `env:"IBEX_RELAY_OPERATION_TIMEOUT"`
 	ErrorBackoff       time.Duration     `env:"IBEX_RELAY_ERROR_BACKOFF"`
 	ShutdownTimeoutRaw string            `env:"IBEX_SHUTDOWN_TIMEOUT"`
+	AllowedOrgIDsRaw   string            `env:"IBEX_RELAY_ALLOWED_ORG_IDS"`
+	AllowedAgentIDsRaw string            `env:"IBEX_RELAY_ALLOWED_AGENT_IDS"`
 }
 
 func loadEnvConfig() (envConfig, error) {
@@ -83,6 +87,10 @@ func buildConfig(envCfg envConfig) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	allowedOrgIDs, allowedAgentIDs, err := parseAllowlists(envCfg)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		Environment:      envCfg.Environment,
 		ServiceName:      envCfg.ServiceName,
@@ -98,6 +106,8 @@ func buildConfig(envCfg envConfig) (Config, error) {
 		OperationTimeout: withDefaultDuration(envCfg.OperationTimeout, defaultOperationTimeout),
 		ErrorBackoff:     withDefaultDuration(envCfg.ErrorBackoff, defaultErrorBackoff),
 		ShutdownTimeout:  shutdownTimeout,
+		AllowedOrgIDs:    allowedOrgIDs,
+		AllowedAgentIDs:  allowedAgentIDs,
 	}
 	if err := validateConfig(cfg); err != nil {
 		return Config{}, err
@@ -109,7 +119,92 @@ func validateConfig(cfg Config) error {
 	if err := validateBounds(cfg); err != nil {
 		return err
 	}
-	return validateEnabledDependencies(cfg)
+	if err := validateEnabledDependencies(cfg); err != nil {
+		return err
+	}
+	return validateAllowlistPresence(cfg)
+}
+
+// parseAllowlists parses both relay allowlists, failing closed on the first
+// invalid list.
+func parseAllowlists(envCfg envConfig) ([]uuid.UUID, []uuid.UUID, error) {
+	orgIDs, err := parseAllowlistUUIDs("IBEX_RELAY_ALLOWED_ORG_IDS", envCfg.AllowedOrgIDsRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	agentIDs, err := parseAllowlistUUIDs("IBEX_RELAY_ALLOWED_AGENT_IDS", envCfg.AllowedAgentIDsRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return orgIDs, agentIDs, nil
+}
+
+// parseAllowlistUUIDs parses a comma-separated canonical UUID list. Empty raw
+// input yields nil so the disabled default stays empty; any present value is
+// validated even while the relay is disabled.
+func parseAllowlistUUIDs(envName, raw string) ([]uuid.UUID, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, ",")
+	if len(parts) > evidenceoutbox.MaxRelayAllowlistEntries {
+		return nil, fmt.Errorf("%s must contain between 1 and %d ids",
+			envName, evidenceoutbox.MaxRelayAllowlistEntries)
+	}
+	ids := make([]uuid.UUID, 0, len(parts))
+	seen := make(map[uuid.UUID]struct{}, len(parts))
+	for i, part := range parts {
+		parsed, err := parseAllowlistEntry(envName, i, strings.TrimSpace(part), seen)
+		if err != nil {
+			return nil, err
+		}
+		seen[parsed] = struct{}{}
+		ids = append(ids, parsed)
+	}
+	return ids, nil
+}
+
+// parseAllowlistEntry validates one canonical, non-nil, unique UUID token.
+func parseAllowlistEntry(envName string, index int, token string, seen map[uuid.UUID]struct{}) (uuid.UUID, error) {
+	if token == "" {
+		return uuid.Nil, fmt.Errorf("%s element %d must not be empty", envName, index)
+	}
+	parsed, err := uuid.Parse(token)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("%s element %d is not a valid UUID", envName, index)
+	}
+	if token != parsed.String() {
+		return uuid.Nil, fmt.Errorf("%s element %d must be a canonical lower-case hyphenated UUID", envName, index)
+	}
+	if parsed == uuid.Nil {
+		return uuid.Nil, fmt.Errorf("%s element %d must not be the nil UUID", envName, index)
+	}
+	if _, dup := seen[parsed]; dup {
+		return uuid.Nil, fmt.Errorf("%s element %d duplicates %s", envName, index, parsed)
+	}
+	return parsed, nil
+}
+
+func validateAllowlistPresence(cfg Config) error {
+	hasOrg := len(cfg.AllowedOrgIDs) > 0
+	hasAgent := len(cfg.AllowedAgentIDs) > 0
+	if cfg.Enabled {
+		if !hasOrg {
+			return fmt.Errorf("IBEX_RELAY_ALLOWED_ORG_IDS is required when IBEX_RELAY_ENABLED=true")
+		}
+		if !hasAgent {
+			return fmt.Errorf("IBEX_RELAY_ALLOWED_AGENT_IDS is required when IBEX_RELAY_ENABLED=true")
+		}
+		return nil
+	}
+	if hasOrg == hasAgent {
+		return nil
+	}
+	if !hasOrg {
+		return fmt.Errorf("IBEX_RELAY_ALLOWED_ORG_IDS must be set when IBEX_RELAY_ALLOWED_AGENT_IDS is set")
+	}
+	return fmt.Errorf("IBEX_RELAY_ALLOWED_AGENT_IDS must be set when IBEX_RELAY_ALLOWED_ORG_IDS is set")
 }
 
 func validateBounds(cfg Config) error {

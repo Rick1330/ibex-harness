@@ -29,6 +29,8 @@ is the process wrapper, fence authority client, and operational surface.
 - When `IBEX_RELAY_ENABLED=false` (default) the daemon logs a reason and exits `0` without connecting to anything. Configuration is still validated first, so a missing or invalid `IBEX_ENV` fails closed (exit `1`) before the disabled fast path.
 - When enabled it requires both `IBEX_RELAY_POSTGRES_DSN` and `IBEX_RELAY_CLICKHOUSE_DSN`; a missing or unreachable dependency is a fatal startup error (exit `1`).
 - Each cycle recovers stale in-flight rows, claims a batch, and for each row: validates redaction class/fence/digest, checks the authoritative session fence, delivers through the fence-aware sink hook, then marks delivered or (on failure) failed/poison.
+- Claim, recovery, and mark helpers are allowlist-filtered: a row is processed only when its org is allowed **and** its `evidence_runs` row binds the same org/request to an allowed, non-null agent that belongs to that org. Rows with no matching run/agent are never claimed, recovered, or marked.
+- The ClickHouse sink rechecks the authoritative fence after a projection write (or dedupe hit). A terminal tombstone/stale/not-found result triggers an idempotent exact-key `ALTER TABLE … DELETE` compensation and is never acknowledged as success; a compensation failure stays retryable. This narrows the race but is not a cross-store transaction.
 - Fence `alive` delivers; `tombstoned`, `stale_version`, or `not_found` poisons the row (`ErrTombstonedResource`); a non-`session`/malformed fence poisons without retry (`ErrUnsupportedFenceResource`); database errors stay retryable.
 - Shutdown sets draining, cancels the loop, waits for the in-flight batch, then closes the HTTP surface and dependencies. Claims abandoned by an interrupted batch are recovered by the next cycle's stale-recovery window (`IBEX_RELAY_RECOVER_AFTER`) rather than released at shutdown, which would also reset other instances' claims.
 
@@ -39,6 +41,8 @@ is the process wrapper, fence authority client, and operational surface.
 | `IBEX_RELAY_ENABLED` | `false` | `1/true/yes/on` or `0/false/no/off` | Gate; enabling requires both DSNs. |
 | `IBEX_RELAY_POSTGRES_DSN` | — | — | Secret. Pool is role-pinned at connect time. |
 | `IBEX_RELAY_CLICKHOUSE_DSN` | — | — | Secret. Projection pilot sink. |
+| `IBEX_RELAY_ALLOWED_ORG_IDS` | Required when enabled | Canonical UUID CSV, 1–256 | Tenant allowlist. Validated even while disabled; both allowlists must be set together. |
+| `IBEX_RELAY_ALLOWED_AGENT_IDS` | Required when enabled | Canonical UUID CSV, 1–256 | Agent allowlist. A claimed row must bind to an evidence run in the same org with an allowed, non-null agent. |
 | `IBEX_RELAY_POLL_INTERVAL` | `2s` | `500ms`–`5m` | Idle poll interval. |
 | `IBEX_RELAY_BATCH_SIZE` | `32` | `1`–`256` | Rows claimed per cycle. |
 | `IBEX_RELAY_MAX_ATTEMPTS` | `8` | `1`–`100` | Attempts before a row is poisoned. |
@@ -57,7 +61,9 @@ PostgreSQL startup option `-c role=ibex_evidence_relay` (URL and keyword DSN for
 supported). It asserts `current_user = ibex_evidence_relay` at startup and fails closed
 otherwise. Deployment must grant membership of `ibex_evidence_relay` to that login role;
 `ibex_evidence_relay` stays `NOLOGIN` and is not granted to `ibex_app`. Migration `000047`
-grants it `EXECUTE` only on the session fence helper.
+grants it `EXECUTE` on the session fence helper; migration `000083` grants it `EXECUTE` on the
+allowlist-filtered outbox helpers and revokes the unfiltered/legacy ones. It still has no direct
+table access.
 
 ## Metrics
 
@@ -84,7 +90,11 @@ plus the shared race, lint, coverage, govulncheck, and license jobs.
 ## Known limitations
 
 - ClickHouse remains a non-production projection pilot (G4-gated); there is no production sink or hosted/HA recovery evidence.
-- No relay-level tenant/agent allowlist, request-auth layer, or operator/admin endpoint.
-- The fence read, outbox write, and projection are not a single atomic transaction.
+- No request-auth credential or operator/admin endpoint exists. `/health`, `/ready`, and `/metrics` are operational endpoints for the trusted network and must not be publicly exposed; this absence of a separate request-auth layer is a GAP-011 owner-decision residual.
+- The allowlist is supplied by the relay process: it bounds a buggy daemon, but it is not an authentication boundary against a compromised relay role or database credential, which can supply its own list.
+- A row whose run binding or allowlist entry disappears after claim can remain `in_flight` until operator intervention. The binding ignores agent soft-deletion so evidence for a deleted agent can still drain rather than strand.
+- The fence read, outbox write, projection, and post-write compensation are not a single atomic transaction. Compensation is best effort: a concurrent tombstone after the final recheck, a crash or ClickHouse outage between insert and compensation, and ClickHouse's asynchronous mutation can still leave a stale projection.
 - Chat acknowledgement is not response-bound, so durable-before-ack is not yet proven end to end.
+- Rollout ordering: `000083` must be applied **after** `000082_service_credentials`; applying it first records a higher schema version and strands `000082` for future `migrate up` runs.
+- Stop or disable the relay while `000083` applies. The migration revokes the pre-`000083` relay-callable helpers, so an old binary fails with `42883` until it is upgraded; a database rollback restores those helpers for the old binary, and binaries must not be mixed across that rollback.
 - GAP-005 and GAP-011 remain open; see the [gap register](../../engineering/architecture-v2/18-gap-register.md).

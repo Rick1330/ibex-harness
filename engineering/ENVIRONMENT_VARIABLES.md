@@ -533,14 +533,16 @@ Used by: **relay** (`services/relay`). Default-off evidence relay daemon. See
 | `IBEX_RELAY_ENABLED` | No | `false` | Explicit gate. Disabled exits `0` without connecting. Accepts `1/true/yes/on` or `0/false/no/off` | Enabling requires both DSNs; fail closed otherwise |
 | `IBEX_RELAY_POSTGRES_DSN` | When enabled | (empty) | Outbox authority; pool is pinned to `ibex_evidence_relay` per connection and `current_user` is asserted at startup | **Secret.** Login role must be a member of `ibex_evidence_relay` (deployment prerequisite) |
 | `IBEX_RELAY_CLICKHOUSE_DSN` | When enabled | (empty) | Projection sink (non-production pilot; G4-gated) | **Secret.** |
+| `IBEX_RELAY_ALLOWED_ORG_IDS` | When enabled | (empty) | Tenant allowlist for outbox claim/recover/mark, canonical comma-separated UUIDs, 1–256 distinct non-nil IDs; bound through the `000083` filtered helpers | Validated even while disabled; both allowlists must be set together. Rows outside the list are never claimed or mutated. A least-privilege bound, not an authentication boundary: a compromised relay credential can supply its own list |
+| `IBEX_RELAY_ALLOWED_AGENT_IDS` | When enabled | (empty) | Agent allowlist; a row must bind to an `evidence_runs` row in the same org with a non-null allowed agent that belongs to that org | Validated even while disabled; missing/mismatched run or agent fails closed (not claimed) |
 | `IBEX_RELAY_POLL_INTERVAL` | No | `2s` | Idle poll interval | Bounds `500ms`–`5m` |
 | `IBEX_RELAY_BATCH_SIZE` | No | `32` | Rows claimed per cycle | Bounds `1`–`256` |
 | `IBEX_RELAY_MAX_ATTEMPTS` | No | `8` | Attempts before a row is poisoned | Bounds `1`–`100` |
 | `IBEX_RELAY_RECOVER_AFTER` | No | `60s` | Stale in-flight recovery age | Bounds `1s`–`1h` |
 | `IBEX_RELAY_OPERATION_TIMEOUT` | No | `30s` | Per-cycle dependency deadline | Bounds `1s`–`5m` |
 | `IBEX_RELAY_ERROR_BACKOFF` | No | `5s` | Error backoff base (doubles, capped at `1m`) | Bounds `500ms`–`1m` |
-| `IBEX_PORT` | No | `8081` | HTTP listen port (`/health`, `/ready`, `/metrics`) | |
-| `IBEX_SHUTDOWN_TIMEOUT` | No | `30s` | Graceful shutdown drain; releases in-flight claims before exit | |
+| `IBEX_PORT` | No | `8081` | HTTP listen port (`/health`, `/ready`, `/metrics`) | Operational endpoints for the trusted network; do not expose publicly. No separate request-auth credential exists (GAP-011 owner decision) |
+| `IBEX_SHUTDOWN_TIMEOUT` | No | `30s` | Graceful shutdown drain | Abandoned in-flight claims are left to the next cycle's stale recovery (`IBEX_RELAY_RECOVER_AFTER`), not released at shutdown |
 
 ---
 

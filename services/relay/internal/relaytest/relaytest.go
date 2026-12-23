@@ -82,8 +82,8 @@ func ResetSchema(t *testing.T, db *sql.DB) {
 }
 
 // SeedOrgWithSession inserts an org, user, agent, and session as the service
-// account and returns the org and session IDs.
-func SeedOrgWithSession(t *testing.T, db *sql.DB, slug string) (orgID, sessionID uuid.UUID) {
+// account and returns the org, agent, and session IDs.
+func SeedOrgWithSession(t *testing.T, db *sql.DB, slug string) (orgID, agentID, sessionID uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
@@ -102,7 +102,6 @@ func SeedOrgWithSession(t *testing.T, db *sql.DB, slug string) (orgID, sessionID
 		orgID, uuid.NewString()+"@example.com", "relay-test-user").Scan(&userID); err != nil {
 		t.Fatalf("user: %v", err)
 	}
-	var agentID uuid.UUID
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO ibex_core.agents (org_id, created_by, name, slug) VALUES ($1, $2, $3, $4) RETURNING id`,
 		orgID, userID, "relay-test-agent", uuid.NewString()[:8]).Scan(&agentID); err != nil {
@@ -116,7 +115,7 @@ func SeedOrgWithSession(t *testing.T, db *sql.DB, slug string) (orgID, sessionID
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	return orgID, sessionID
+	return orgID, agentID, sessionID
 }
 
 // SoftDeleteSession tombstones a session as the service account.

@@ -306,7 +306,7 @@ func assertRecoverReturnsZero(t *testing.T, f *tenancyFixture, ctx context.Conte
 	var n int64
 	err := f.withRole(ctx, role("ibex_service").withGUC(guc.value), func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx,
-			`SELECT ibex_core.evidence_outbox_recover_in_flight(1.0)`).Scan(&n)
+			`SELECT ibex_core.evidence_outbox_recover_in_flight(1.0, ARRAY['11111111-1111-1111-1111-111111111111']::text[], ARRAY['22222222-2222-2222-2222-222222222222']::text[])`).Scan(&n)
 	})
 	if err != nil {
 		t.Fatalf("recover with guc=%q: %v", guc.value, err)
@@ -326,7 +326,7 @@ func assertRecoverAfterClearing(t *testing.T, f *tenancyFixture, ctx context.Con
 			return err
 		}
 		return tx.QueryRowContext(ctx,
-			`SELECT ibex_core.evidence_outbox_recover_in_flight(1.0)`).Scan(&n)
+			`SELECT ibex_core.evidence_outbox_recover_in_flight(1.0, ARRAY['11111111-1111-1111-1111-111111111111']::text[], ARRAY['22222222-2222-2222-2222-222222222222']::text[])`).Scan(&n)
 	})
 	if err != nil {
 		t.Fatalf("recover after clearing the GUC: %v", err)

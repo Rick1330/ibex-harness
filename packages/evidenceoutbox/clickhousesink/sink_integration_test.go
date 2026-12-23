@@ -4,7 +4,9 @@ package clickhousesink
 
 import (
 	"context"
+	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,23 @@ func (integrationFence) CheckFence(context.Context, uuid.UUID, evidenceoutbox.To
 	return nil
 }
 
+type mutableFence struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (f *mutableFence) CheckFence(context.Context, uuid.UUID, evidenceoutbox.TombstoneFence) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
+}
+
+func (f *mutableFence) setError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
 func TestIntegration_DeliverDedupesPerTenant(t *testing.T) {
 	ctx, conn, sink, cleanup := openIntegrationSink(t)
 	defer cleanup()
@@ -29,6 +48,33 @@ func TestIntegration_DeliverDedupesPerTenant(t *testing.T) {
 	row := integrationRow(event)
 	deliverIntegrationRows(t, ctx, integrationDelivery{sink: sink, row: row, fence: fence})
 	assertIntegrationTenantRows(t, ctx, conn, event)
+}
+
+func TestIntegration_DeliverCompensatesExactKeyAfterFenceFlipsToTombstone(t *testing.T) {
+	ctx, conn, _, cleanup := openIntegrationSink(t)
+	defer cleanup()
+
+	fences := &mutableFence{}
+	sink, err := New(conn, fences)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := evidenceoutbox.TombstoneFence{ResourceType: "evidence_run", ResourceID: "run-1", ResourceVersion: 1}
+	row := integrationRow(uuid.New())
+
+	if err := sink.DeliverWithTombstoneFence(ctx, row, fence); err != nil {
+		t.Fatalf("initial delivery: %v", err)
+	}
+	assertIntegrationExactKeyCount(t, ctx, exactKeyCount{conn: conn, row: row, want: 1})
+
+	// Flip the mutable fence to terminal tombstone before redelivery.
+	fences.setError(evidenceoutbox.ErrTombstonedResource)
+
+	err = sink.DeliverWithTombstoneFence(ctx, row, fence)
+	if !errors.Is(err, evidenceoutbox.ErrTombstonedResource) {
+		t.Fatalf("second delivery err=%v want ErrTombstonedResource", err)
+	}
+	assertIntegrationExactKeyCount(t, ctx, exactKeyCount{conn: conn, row: row, want: 0})
 }
 
 func openIntegrationSink(t *testing.T) (context.Context, driver.Conn, *Sink, func()) {
@@ -99,5 +145,31 @@ func assertIntegrationTenantRows(t *testing.T, ctx context.Context, conn driver.
 	}
 	if count != 2 {
 		t.Fatalf("event rows=%d want two tenant-scoped rows", count)
+	}
+}
+
+// exactKeyCount is one exact-key row-count probe against the projection table.
+type exactKeyCount struct {
+	conn driver.Conn
+	row  evidenceoutbox.OutboxRow
+	want uint64
+}
+
+func assertIntegrationExactKeyCount(t *testing.T, ctx context.Context, probe exactKeyCount) {
+	t.Helper()
+	const query = "SELECT count() FROM ibex.evidence_events WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?"
+	deadline := time.Now().Add(5 * time.Second)
+	var last uint64
+	for {
+		if err := probe.conn.QueryRow(ctx, query, probe.row.OrgID, probe.row.EventID, probe.row.AggregateSeq).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		if last == probe.want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("exact-key rows=%d want %d after compensation", last, probe.want)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

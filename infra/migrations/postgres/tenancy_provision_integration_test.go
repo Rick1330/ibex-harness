@@ -178,11 +178,10 @@ const preServiceModelVersion = 62
 // re-run it.
 func rewindToPreServiceModel(t *testing.T, f *tenancyFixture) {
 	t.Helper()
-	for version := maxEmbeddedMigrationVersion(t); version > preServiceModelVersion; version-- {
-		if err := Down(f.dsn); err != nil {
-			t.Fatalf(downErrFormat, version, err)
-		}
-	}
+	// Step by actual applied version: the migration sequence is not contiguous
+	// (a version can be absent while a later one exists), so counting down from
+	// the head would overshoot.
+	downToVersion(t, f.dsn, preServiceModelVersion)
 	f.assertVersion(t.Context(), versionCheck{want: preServiceModelVersion})
 }
 
@@ -247,6 +246,10 @@ func TestProvisionedLoginSurvivesReRun(t *testing.T) {
 		t.Fatalf("Provision: %v", err)
 	}
 	f.assertConnLimit(ctx, connLimitCheck{spec: role("ibex_runtime"), want: -1})
+	// Head moves as migrations land; step to 000065 so Down/Up exercises a normal
+	// cycle above the service-role model without dropping and recreating the roles
+	// (000064's down would reset ibex_runtime to CONNECTION LIMIT 0).
+	downToVersion(t, f.dsn, 65)
 	if err := Down(f.dsn); err != nil {
 		t.Fatalf("down: %v", err)
 	}
