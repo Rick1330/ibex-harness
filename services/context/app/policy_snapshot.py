@@ -56,6 +56,8 @@ from app.policy_keys import _normalize_keys, _normalize_revoked
 
 ALGORITHM_RS256: Final[str] = "RS256"
 MAX_PAYLOAD_BYTES: Final[int] = 16 * 1024
+MAX_SIGNATURE_BYTES: Final[int] = 1024
+MAX_KEY_ID_CHARS: Final[int] = 128
 READ_MAX_AGE_SECONDS: Final[float] = 60.0
 CLOCK_SKEW_SECONDS: Final[float] = 5.0
 _INT64_MAX: Final[int] = (1 << 63) - 1
@@ -136,15 +138,27 @@ def _require_algorithm_and_key_id(algorithm: object, key_id: object) -> None:
         raise fail_policy_snapshot(REASON_MALFORMED)
     if not isinstance(key_id, str):
         raise fail_policy_snapshot(REASON_MALFORMED)
+    if not key_id or len(key_id) > MAX_KEY_ID_CHARS:
+        raise fail_policy_snapshot(REASON_MALFORMED)
 
 
-def _require_payload_and_signature(payload: bytes, signature: bytes) -> None:
+def _require_payload_bounds(payload: bytes) -> None:
     if not payload:
         raise fail_policy_snapshot(REASON_MALFORMED)
     if len(payload) > MAX_PAYLOAD_BYTES:
         raise fail_policy_snapshot(REASON_MALFORMED)
+
+
+def _require_signature_bounds(signature: bytes) -> None:
     if not signature:
         raise fail_policy_snapshot(REASON_MALFORMED)
+    if len(signature) > MAX_SIGNATURE_BYTES:
+        raise fail_policy_snapshot(REASON_MALFORMED)
+
+
+def _require_payload_and_signature(payload: bytes, signature: bytes) -> None:
+    _require_payload_bounds(payload)
+    _require_signature_bounds(signature)
 
 
 def _require_envelope_shape(

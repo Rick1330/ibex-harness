@@ -127,8 +127,12 @@ configuration, while local development without keys still needs an explicit comp
   `services/proxy/internal/http/chat_context_assemble.go`
 - `services/context/app/policy_snapshot.py`, `services/context/app/principal.py`,
   `services/context/app/config.py`, `services/context/app/server.py`
-- `services/context/tests/test_policy_snapshot.py`,
-  `services/context/tests/test_principal_proof.py`, `services/context/tests/test_config.py`
+- `services/context/tests/test_policy_verifier.py`,
+  `services/context/tests/test_policy_jcs.py`,
+  `services/context/tests/test_policy_keys.py`,
+  `services/context/tests/test_policy_config.py`,
+  `services/context/tests/test_principal_proof.py`,
+  `services/context/tests/test_config.py`
 - `infra/compose/v1-single-node/compose.yml`, `infra/scripts/w85-tenancy-profile.sh`
 - `engineering/architecture-v2/03-contract-registry.md`,
   `engineering/architecture-v2/00-status-and-evidence.md`,

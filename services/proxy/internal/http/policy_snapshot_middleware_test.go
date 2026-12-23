@@ -480,6 +480,50 @@ func assertSnapshotEnvelopeMatches(t *testing.T, r *http.Request, env policysnap
 	}
 }
 
+func BenchmarkUnit_PolicySnapshotVerifiedEnvelopePath(b *testing.B) {
+	envelope := policysnapshot.Envelope{
+		Algorithm: policysnapshot.AlgorithmRS256,
+		KeyID:     "v1",
+		Payload:   bytes.Repeat([]byte("p"), 4096),
+		Signature: bytes.Repeat([]byte("s"), 256),
+	}
+	claims := policysnapshot.Claims{
+		SnapshotID: "snapshot-1", Digest: "digest-1", Permissions: 7,
+	}
+	base := WithPrincipalContext(context.Background(), &authv1.PrincipalContext{
+		OrgId:       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		AgentId:     "12345678-1234-4abc-8def-1234567890ab",
+		Permissions: 1,
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		protoEnvelope := verifiedProtoEnvelope(&envelope)
+		ctx := withVerifiedSnapshot(base, claims, protoEnvelope)
+		if got, ok := PolicySnapshotEnvelopeFromContext(ctx); !ok || got.GetKeyId() != envelope.KeyID {
+			b.Fatal("policy snapshot envelope context mismatch")
+		}
+	}
+}
+
+func BenchmarkUnit_PolicySnapshotEnvelopeContext(b *testing.B) {
+	envelope := &authv1.PolicySnapshotEnvelope{
+		Algorithm: policysnapshot.AlgorithmRS256,
+		KeyId:     "v1",
+		Payload:   bytes.Repeat([]byte("p"), 4096),
+		Signature: bytes.Repeat([]byte("s"), 256),
+	}
+	base := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ctx := WithPolicySnapshotEnvelope(base, envelope)
+		if got, ok := PolicySnapshotEnvelopeFromContext(ctx); !ok || got.GetKeyId() != envelope.KeyId {
+			b.Fatal("policy snapshot envelope context mismatch")
+		}
+	}
+}
+
 func TestUnit_PolicySnapshot_SucceedsWithoutPrincipalContext(t *testing.T) {
 	t.Parallel()
 	key := policyTestKeyPair(t)
