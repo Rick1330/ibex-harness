@@ -2101,7 +2101,7 @@ journey_discard_secrets() {
 journey_scrub_credentials() {
   local file
   if [[ -n "${TMP_DIR:-}" ]]; then
-    for file in write.env.json search.env.json orgb-write.env.json org-b-bootstrap.env \
+    for file in write.env.json search.env.json orgb-write.env.json org-b-bootstrap.env org-b-api.env \
     cookies cookies-a cookies-b login.body orga-login.body orgb-login.body; do
       rm -f -- "$TMP_DIR/$file" 2>/dev/null || true
     done
@@ -3218,6 +3218,11 @@ ORG_B_PAT_NAME="Second Org PAT"
 # printed, logged, or recorded.
 ORG_B_MEMORY_TOKEN="$(python3 -c 'import base64, os, uuid; print("ibex_pat_%s_%s" % (uuid.uuid4(), base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()))')"
 
+# Org B needs its own AuthService pair: the credential store refuses one digest
+# for two organizations. These stay in this shell and the private env file only.
+ORG_B_AUTH_LIFECYCLE_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+ORG_B_AUTH_ISSUE_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+
 # Provision org B through the product's bootstrap, in the journey's private bind
 # directory. This is a data-writing one-shot that runs minutes after preflight,
 # so revalidate the network and postgres identity immediately before it too.
@@ -3230,7 +3235,9 @@ ORG_B_BOOTSTRAP_RC=0
 SECRET_ENV_FILE="$TMP_DIR/org-b-bootstrap.env"
 if ! journey_secret_env_file "$SECRET_ENV_FILE" \
   IBEX_V1_BOOTSTRAP_DIR "$JOURNEY_BOOTSTRAP_DIR" \
-  IBEX_MEMORY_API_TOKEN "$ORG_B_MEMORY_TOKEN"; then
+  IBEX_MEMORY_API_TOKEN "$ORG_B_MEMORY_TOKEN" \
+  IBEX_AUTH_LIFECYCLE_TOKEN "$ORG_B_AUTH_LIFECYCLE_TOKEN" \
+  IBEX_AUTH_ISSUE_TOKEN "$ORG_B_AUTH_ISSUE_TOKEN"; then
   fail "second-org-bootstrap" "cannot write the private env file for the second-org bootstrap"
 fi
 export IBEX_COMPOSE_EXTRA_ENV_FILE="$SECRET_ENV_FILE"
@@ -3284,6 +3291,31 @@ v1_probe ORG_B_AGENT_ID second-org-agent dev_tool v1 pg-exec \
 if [[ ! "$ORG_B_AGENT_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
   fail "second-org-agent" "the second organization's '${ORG_B_AGENT_SLUG}' agent was not found after bootstrap (got '${ORG_B_AGENT_ID}')"
 fi
+
+# The API selects credentials per org from IBEX_API_AUTH_CREDENTIALS. Org B
+# needs its own pair; org A stays on the legacy fallback. The map is a secret,
+# so it travels in a private 0600 env file and the API is recreated with it.
+ORG_B_API_ENV_FILE="$TMP_DIR/org-b-api.env"
+# printf is a shell builtin, so the tokens never appear in an exec'd argv.
+ORG_B_AUTH_MAP="$(printf '[{"org_id":"%s","lifecycle_token":"%s","issue_token":"%s"}]' \
+  "$ORG_B_ORG_ID" "$ORG_B_AUTH_LIFECYCLE_TOKEN" "$ORG_B_AUTH_ISSUE_TOKEN")"
+if ! journey_secret_env_file "$ORG_B_API_ENV_FILE" \
+  IBEX_API_AUTH_CREDENTIALS "$ORG_B_AUTH_MAP"; then
+  fail "second-org-api-credentials" "cannot write the private env file for the org B API credentials"
+fi
+PREV_EXTRA_ENV_FILE="${IBEX_COMPOSE_EXTRA_ENV_FILE:-}"
+export IBEX_COMPOSE_EXTRA_ENV_FILE="$ORG_B_API_ENV_FILE"
+if ! run_v1 up -d --no-deps api; then
+  unset IBEX_COMPOSE_EXTRA_ENV_FILE
+  fail "second-org-api-credentials" "could not recreate api with the org B credential map"
+fi
+if [[ -n "$PREV_EXTRA_ENV_FILE" ]]; then
+  export IBEX_COMPOSE_EXTRA_ENV_FILE="$PREV_EXTRA_ENV_FILE"
+else
+  unset IBEX_COMPOSE_EXTRA_ENV_FILE
+fi
+rm -f -- "$ORG_B_API_ENV_FILE" 2>/dev/null || true
+wait_healthy api 120
 
 # Read org B's one-time PAT from the private bind directory, in place. It is not
 # copied, moved, or restored; the same file is read for the proof and then left

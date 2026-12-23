@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.auth.credentials import (
+    MAX_SERVICE_CREDENTIAL_BYTES,
+    MIN_SERVICE_CREDENTIAL_BYTES,
+    OrgAuthCredentials,
+    parse_auth_credentials,
+)
 
 CookieSameSite = Literal["lax", "strict", "none"]
 _MIN_HMAC_SECRET_BYTES = 32
@@ -34,6 +41,9 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
         populate_by_name=True,
+        # Never echo the original environment input in a ValidationError: the
+        # per-org credential map and other secrets arrive as raw strings here.
+        hide_input_in_errors=True,
     )
 
     host: str = Field(default="127.0.0.1")
@@ -70,6 +80,17 @@ class Settings(BaseSettings):
         description="Dedicated API-to-AuthService credential for IssueOperatorSession. "
         "It cannot validate, revoke, or consume a step-up proof (finding S04).",
     )
+    auth_credentials_raw: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_API_AUTH_CREDENTIALS"),
+        description="Optional JSON list of per-org AuthService credential pairs "
+        "(org_id, lifecycle_token, issue_token). Selected by exact org id; "
+        "never logged or echoed in an error (ADR-0103).",
+    )
+
+    # Set by the operator-session boundary validator; a private attribute, so
+    # it never appears in the model repr or dump.
+    _auth_credentials: dict[str, OrgAuthCredentials]
 
     redis_url: str | None = Field(
         default=None,
@@ -385,11 +406,35 @@ class Settings(BaseSettings):
             self.jwt_public_keys_pem = _read_pem_file(path, "DASHBOARD_JWT_PUBLIC_KEYS_FILE")
         return self
 
+    def __init__(self, **data: Any) -> None:
+        """Validate, then parse the per-org credential map outside pydantic.
+
+        A validator failure would attach the raw environment input to the
+        ValidationError, and ``error.json()`` would print the credential
+        values. Parsing after ``super().__init__`` keeps a malformed map a
+        plain ValueError with the sanitized parser message.
+        """
+        super().__init__(**data)
+        self._auth_credentials = parse_auth_credentials(
+            secret_or_none(self.auth_credentials_raw) or ""
+        )
+
     @model_validator(mode="after")
     def _operator_session_boundary(self) -> Settings:
         _validate_operator_session_boundary(self)
         _validate_auth_ca_boundary(self)
         return self
+
+    @property
+    def auth_credentials(self) -> dict[str, OrgAuthCredentials]:
+        """Per-org AuthService credentials parsed from the environment.
+
+        Normal construction fills the private attribute in the boundary
+        validator. An instance built with ``model_construct`` (tests) skips
+        validators, so the lookup is empty unless the private attribute was
+        supplied explicitly.
+        """
+        return getattr(self, "_auth_credentials", {})
 
     def cors_origin_list(self) -> list[str]:
         return [part.strip() for part in self.allowed_origins.split(",") if part.strip()]
@@ -446,14 +491,6 @@ def _reject_hmac_outside_development(settings: Settings) -> None:
 def _require_non_dev_operator_material(settings: Settings) -> None:
     required = (
         (
-            secret_or_none(settings.auth_lifecycle_token),
-            "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled",
-        ),
-        (
-            secret_or_none(settings.auth_issue_token),
-            "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled",
-        ),
-        (
             settings.operator_cursor_secret,
             "IBEX_OPERATOR_CURSOR_SECRET is required outside development when operator sessions are enabled",
         ),
@@ -470,5 +507,73 @@ def _require_non_dev_operator_material(settings: Settings) -> None:
     for value, message in required:
         if not value:
             raise ValueError(message)
+    _validate_auth_service_credentials(settings)
     if not settings.cookie_secure:
         raise ValueError("DASHBOARD_COOKIE_SECURE must be true outside development")
+
+
+def _validate_auth_service_credentials(settings: Settings) -> None:
+    """Require either a complete legacy pair or the per-org credential map.
+
+    The per-org map is the stage-2 lookup (ADR-0103); the single env pair
+    remains the bootstrap-org compatibility path and is bound to one org by the
+    auth service's credential row. A partial legacy pair is refused because it
+    cannot satisfy both purposes.
+    """
+    lifecycle = secret_or_none(settings.auth_lifecycle_token)
+    issue = secret_or_none(settings.auth_issue_token)
+    if not _auth_credential_map_configured(secret_or_none(settings.auth_credentials_raw)):
+        _require_legacy_auth_credentials(lifecycle, issue)
+    elif (lifecycle is None) != (issue is None):
+        raise ValueError(
+            "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must be set together when either is set"
+        )
+    _validate_service_credential_pair(lifecycle, issue)
+
+
+def _auth_credential_map_configured(raw: str | None) -> bool:
+    """Whether the raw map carries at least one usable org entry.
+
+    An empty list is not a configured map: without this, ``IBEX_API_AUTH_CREDENTIALS=[]``
+    would skip the legacy-pair requirement and the API would start with no
+    credential at all. Malformed JSON counts as configured here; the post-init
+    parser reports it as a plain, input-free ValueError.
+    """
+    if raw is None:
+        return False
+    try:
+        return bool(parse_auth_credentials(raw))
+    except ValueError:
+        return True
+
+
+def _require_legacy_auth_credentials(lifecycle: str | None, issue: str | None) -> None:
+    if not lifecycle:
+        raise ValueError(
+            "IBEX_AUTH_LIFECYCLE_TOKEN is required outside development when operator sessions are enabled"
+        )
+    if not issue:
+        raise ValueError(
+            "IBEX_AUTH_ISSUE_TOKEN is required outside development when operator sessions are enabled"
+        )
+
+
+def _validate_service_credential_pair(lifecycle: str | None, issue: str | None) -> None:
+    for label, value in (
+        ("IBEX_AUTH_LIFECYCLE_TOKEN", lifecycle),
+        ("IBEX_AUTH_ISSUE_TOKEN", issue),
+    ):
+        if value is not None:
+            _validate_service_credential_size(label, value)
+    if lifecycle is not None and lifecycle == issue:
+        raise ValueError(
+            "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must differ; one value cannot hold both authorities"
+        )
+
+
+def _validate_service_credential_size(label: str, value: str) -> None:
+    size = len(value.encode("utf-8"))
+    if size < MIN_SERVICE_CREDENTIAL_BYTES or size > MAX_SERVICE_CREDENTIAL_BYTES:
+        raise ValueError(
+            f"{label} must be {MIN_SERVICE_CREDENTIAL_BYTES}-{MAX_SERVICE_CREDENTIAL_BYTES} bytes"
+        )

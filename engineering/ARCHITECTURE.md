@@ -449,7 +449,7 @@ When upgrading embedding model (e.g., to larger, better model):
 
 4. **Service Token**:
    - Internal service-to-service
-   - Shared per-install credential; rotation is a coordinated recreation of holder containers with updated configuration and no overlap window (ADR-0096); no automatic 24h rotation is implemented
+   - Operator-session authority is per-org and per-purpose: `ibex_core.service_credentials` stores SHA-256 digests selected by `IBEX_API_AUTH_CREDENTIALS` (bootstrap-org fallback env pair is bound to its org row); rotation is an atomic replace with coordinated holder recreation and no overlap window; context memory lookup selects exact per-org/per-agent tokens (ADR-0103); no automatic 24h rotation is implemented
    - Mutual TLS optional for extra security
 
 5. **Marketplace Token**:

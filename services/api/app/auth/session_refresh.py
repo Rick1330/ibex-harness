@@ -6,7 +6,7 @@ import asyncio
 import base64
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,6 +16,7 @@ from authclient.channel import AuthCAError, open_auth_channel
 from authclient.codec import AuthCodecError, encode_varint
 from authclient.errors import AuthFailedError, AuthUnavailableError
 
+from app.auth.credentials import OrgAuthCredentials, auth_credential_for
 from app.auth.session_refresh_codec import (
     decode_int64_field,
     decode_string_field,
@@ -70,6 +71,9 @@ class AuthRPC:
     timeout_seconds: float = 5.0
     ca_file: str = ""
     issue_token: str = field(default="", kw_only=True, repr=False)
+    org_credentials: Mapping[str, OrgAuthCredentials] = field(
+        default_factory=dict, kw_only=True, repr=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,12 +180,34 @@ async def _unary_with_channel(
         raise AuthUnavailableError(timeout_message) from exc
 
 
+def _service_token_for(rpc: AuthRPC, expected_org: str, purpose: str) -> str:
+    """Select the per-org credential, or the legacy single-org fallback.
+
+    A mapped org uses its own token. An org absent from the map falls back to
+    the legacy single-org pair when one is configured (bootstrap-org
+    compatibility); when no legacy value exists the call fails closed with the
+    same generic AuthFailedError an invalid session produces, so a member-only
+    check on /me is not an org-configuration oracle. The auth service still
+    binds the legacy value to its own org row, so it cannot act for another org.
+    """
+    if not expected_org:
+        raise AuthFailedError("missing expected org")
+    if rpc.org_credentials:
+        entry = auth_credential_for(rpc.org_credentials, expected_org)
+        if entry is not None:
+            return entry.lifecycle_token if purpose == "lifecycle" else entry.issue_token
+    token = rpc.lifecycle_token if purpose == "lifecycle" else rpc.issue_token
+    if not token:
+        raise AuthFailedError("invalid session credential")
+    return token
+
+
 def _lifecycle_metadata(rpc: AuthRPC, expected_org: str) -> _Metadata:
     """Name the org the lifecycle call acts for; refuse a call that names none."""
     if not expected_org:
         raise AuthFailedError("missing expected org")
     return (
-        (_SERVICE_TOKEN_HEADER, rpc.lifecycle_token),
+        (_SERVICE_TOKEN_HEADER, _service_token_for(rpc, expected_org, "lifecycle")),
         (_EXPECTED_ORG_HEADER, expected_org),
     )
 
@@ -427,13 +453,18 @@ async def issue_operator_session(rpc: AuthRPC, *, pat: str) -> RefreshedSession:
     return _parse_refreshed_session(raw)
 
 
-async def _call_issue_operator_session(rpc: AuthRPC, *, refresh_token: str) -> bytes:
+async def _call_issue_operator_session(
+    rpc: AuthRPC, *, refresh_token: str, expected_org: str
+) -> bytes:
     try:
         payload = encode_issue_with_refresh(refresh_token)
         call = _UnaryCall(
             method=_ISSUE_METHOD,
             payload=payload,
-            metadata=((_SERVICE_TOKEN_HEADER, rpc.issue_token),),
+            metadata=(
+                (_SERVICE_TOKEN_HEADER, _service_token_for(rpc, expected_org, "issue")),
+                (_EXPECTED_ORG_HEADER, expected_org),
+            ),
         )
         return await _unary_with_channel(rpc, call, timeout_message="auth refresh timeout")
     except grpc.aio.AioRpcError as exc:
@@ -442,7 +473,17 @@ async def _call_issue_operator_session(rpc: AuthRPC, *, refresh_token: str) -> b
         raise AuthUnavailableError("auth refresh codec error") from exc
 
 
-async def refresh_operator_session(rpc: AuthRPC, *, refresh_token: str) -> RefreshedSession:
-    """Call Auth IssueOperatorSession with refresh_token (no PAT bearer)."""
-    raw = await _call_issue_operator_session(rpc, refresh_token=refresh_token)
+async def refresh_operator_session(
+    rpc: AuthRPC, *, refresh_token: str, expected_org: str | None = None
+) -> RefreshedSession:
+    """Call Auth IssueOperatorSession with refresh_token (no PAT bearer).
+
+    The asserted org selects the per-org issue credential and must equal the
+    refresh token's org; AuthService verifies the token and compares both
+    before rotating the pair.
+    """
+    org_id = expected_org if expected_org is not None else _session_org_claim(refresh_token)
+    raw = await _call_issue_operator_session(
+        rpc, refresh_token=refresh_token, expected_org=org_id
+    )
     return _parse_refreshed_session(raw)

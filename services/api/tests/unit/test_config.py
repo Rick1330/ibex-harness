@@ -53,27 +53,27 @@ def test_non_development_operator_sessions_require_auth_service_token() -> None:
     # One credential cannot hold both authorities (finding S04): the issue
     # token is a separate requirement, not a fallback.
     with pytest.raises(ValidationError, match="IBEX_AUTH_ISSUE_TOKEN"):
-        Settings(auth_lifecycle_token="lifecycle-token", **kwargs)
+        Settings(auth_lifecycle_token="test-auth-lifecycle-token-0123456789abcdef0123", **kwargs)
 
 
 def test_auth_tokens_are_masked_and_cross_the_wire_exactly() -> None:
     kwargs = _non_dev_kwargs()
     configured = Settings(
-        auth_lifecycle_token="lifecycle-token", auth_issue_token="issue-token", **kwargs
+        auth_lifecycle_token="test-auth-lifecycle-token-0123456789abcdef0123", auth_issue_token="test-auth-issue-token-0123456789abcdef01234567", **kwargs
     )
     assert configured.auth_lifecycle_token is not None
-    assert configured.auth_lifecycle_token.get_secret_value() == "lifecycle-token"
+    assert configured.auth_lifecycle_token.get_secret_value() == "test-auth-lifecycle-token-0123456789abcdef0123"
     assert configured.auth_issue_token is not None
-    assert configured.auth_issue_token.get_secret_value() == "issue-token"
+    assert configured.auth_issue_token.get_secret_value() == "test-auth-issue-token-0123456789abcdef01234567"
 
     rendered = repr(configured)
-    assert "lifecycle-token" not in rendered
-    assert "issue-token" not in rendered
-    assert "lifecycle-token" not in str(configured)
-    assert "issue-token" not in str(configured)
+    assert "test-auth-lifecycle-token-0123456789abcdef0123" not in rendered
+    assert "test-auth-issue-token-0123456789abcdef01234567" not in rendered
+    assert "test-auth-lifecycle-token-0123456789abcdef0123" not in str(configured)
+    assert "test-auth-issue-token-0123456789abcdef01234567" not in str(configured)
     dumped = configured.model_dump_json()
-    assert "lifecycle-token" not in dumped
-    assert "issue-token" not in dumped
+    assert "test-auth-lifecycle-token-0123456789abcdef0123" not in dumped
+    assert "test-auth-issue-token-0123456789abcdef01234567" not in dumped
 
     # The wire boundary receives the exact plaintext, not the SecretStr object.
     rpc = AuthRPC(
@@ -82,32 +82,35 @@ def test_auth_tokens_are_masked_and_cross_the_wire_exactly() -> None:
         issue_token=secret_or_none(configured.auth_issue_token) or "",
     )
     assert isinstance(rpc.lifecycle_token, str)
-    assert rpc.lifecycle_token == "lifecycle-token"
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token-0123456789abcdef0123"
     assert isinstance(rpc.issue_token, str)
-    assert rpc.issue_token == "issue-token"
-    assert "lifecycle-token" not in repr(rpc)
-    assert "issue-token" not in repr(rpc)
+    assert rpc.issue_token == "test-auth-issue-token-0123456789abcdef01234567"
+    assert "test-auth-lifecycle-token-0123456789abcdef0123" not in repr(rpc)
+    assert "test-auth-issue-token-0123456789abcdef01234567" not in repr(rpc)
 
     # Whitespace is a configured value, exactly as it was for the old str field.
-    whitespace = Settings(auth_lifecycle_token="   ", auth_issue_token="   ", **kwargs)
+    ws_lifecycle = " " * 32
+    ws_issue = "\t" * 32
+    whitespace = Settings(auth_lifecycle_token=ws_lifecycle, auth_issue_token=ws_issue, **kwargs)
     assert whitespace.auth_lifecycle_token is not None
-    assert whitespace.auth_lifecycle_token.get_secret_value() == "   "
+    assert whitespace.auth_lifecycle_token.get_secret_value() == ws_lifecycle
     assert whitespace.auth_issue_token is not None
-    assert whitespace.auth_issue_token.get_secret_value() == "   "
+    assert whitespace.auth_issue_token.get_secret_value() == ws_issue
 
     # The plaintext crosses the boundary byte for byte: surrounding whitespace
     # and punctuation a shell or file reader can leave in place are not trimmed.
-    exact = " tok/+=:with space\n\t "
-    precise = Settings(auth_lifecycle_token=exact, auth_issue_token=exact, **kwargs)
+    exact = " tok/+=:with space\n\t " * 2
+    exact_issue = " tok/+=:with space\n\t " + "x" * 32
+    precise = Settings(auth_lifecycle_token=exact, auth_issue_token=exact_issue, **kwargs)
     assert secret_or_none(precise.auth_lifecycle_token) == exact
-    assert secret_or_none(precise.auth_issue_token) == exact
+    assert secret_or_none(precise.auth_issue_token) == exact_issue
     precise_rpc = AuthRPC(
         "auth:9091",
         secret_or_none(precise.auth_lifecycle_token) or "",
         issue_token=secret_or_none(precise.auth_issue_token) or "",
     )
     assert precise_rpc.lifecycle_token == exact
-    assert precise_rpc.issue_token == exact
+    assert precise_rpc.issue_token == exact_issue
 
 
 def test_empty_auth_tokens_are_unconfigured_outside_development() -> None:

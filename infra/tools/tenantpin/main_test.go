@@ -345,6 +345,9 @@ func selectEstringThenCall(tx *sql.Tx) {
 }
 func selectCommentBeforeCall(tx *sql.Tx) {
 	_, _ = tx.Exec("SELECT /* tenant */ set_config('app.current_org_id', $1, true)", "org")
+}
+func nestedBlockCommentThenCall(tx *sql.Tx) {
+	_, _ = tx.Exec("/* outer /* inner */ -- */ SELECT set_config('app.current_org_id', $1, true)", "org")
 }`,
 		check: func(t *testing.T, facts []fact) {
 			names := []string{
@@ -353,6 +356,7 @@ func selectCommentBeforeCall(tx *sql.Tx) {
 				"valuesCall", "setLocalQuoted", "setSessionBind", "setBare",
 				"setQuotedIdentifier", "setLocalQuotedIdentifier", "selectStringThenCall",
 				"selectBlockStringThenCall", "selectEstringThenCall", "selectCommentBeforeCall",
+				"nestedBlockCommentThenCall",
 			}
 			for _, name := range names {
 				if !unitNamed(t, facts, name).HasGUCWrite {
@@ -384,6 +388,9 @@ func doubleQuotedIdentifierText(tx *sql.Tx) {
 func blockCommentText(tx *sql.Tx) {
 	_, _ = tx.Exec("SELECT 1 /* set_config('app.current_org_id', $1, true) */")
 }
+func nestedBlockCommentText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT 1 /* outer /* inner */ set_config('app.current_org_id', $1, true) */")
+}
 func lineCommentText(tx *sql.Tx) {
 	_, _ = tx.Exec("SELECT 1 -- set_config('app.current_org_id', $1, true)")
 }
@@ -399,7 +406,7 @@ func proseSQLArgument(tx *sql.Tx) {
 		check: func(t *testing.T, facts []fact) {
 			names := []string{
 				"dollarText", "taggedDollarText", "unterminatedDollarText", "singleQuotedText", "estringText",
-				"doubleQuotedIdentifierText", "blockCommentText", "lineCommentText",
+				"doubleQuotedIdentifierText", "blockCommentText", "nestedBlockCommentText", "lineCommentText",
 				"otherSchemaCall", "otherGUCArgument", "proseSQLArgument",
 			}
 			for _, name := range names {

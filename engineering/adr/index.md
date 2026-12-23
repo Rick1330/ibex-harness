@@ -6,11 +6,13 @@ audience: contributor
 
 # Architecture Decision Records
 
-Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0102.
+Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0103.
 
 Decision records are not implementation evidence. A record can be **Proposed**, **Accepted**, **Rejected**, or **Superseded** while the runtime remains provisional or absent. The authoritative runtime claim is the [status ledger](../architecture-v2/00-status-and-evidence.md).
 
 Notable records:
+
+- [ADR-0103](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0103-per-org-service-credentials.md) — per-org, purpose-bound AuthService credentials and exact per-org/per-agent memory credential lookup. **Accepted**.
 
 - [ADR-0102](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0102-principal-context-policy-snapshot-binding.md) — bind context assembly to the AuthService-signed `policy-snapshot.v1` envelope forwarded in `AssembleContextRequest.policy_snapshot` (field 14) instead of adding a second principal-signing contract; protected profiles verify and fail closed. **Proposed**; owner D6 decision, completion-matrix/ledger promotion, and S08 guard limits remain separate.
 - [ADR-0101](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0101-worker-usage-export-outbox-and-query-dedupe.md) — settle worker extraction usage and a dedicated PostgreSQL usage-export outbox event atomically; deliver through a least-privilege reconciler; deduplicate ClickHouse usage facts exactly at query semantics. **Accepted**.

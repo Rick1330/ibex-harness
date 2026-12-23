@@ -159,9 +159,9 @@ def test_rs256_refresh_success_sets_cookies() -> None:
     assert refresh_fn.await_args.kwargs["refresh_token"] == token
     rpc = refresh_fn.await_args.args[0]
     assert isinstance(rpc.lifecycle_token, str)
-    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token-0123456789abcdef0123"
     assert isinstance(rpc.issue_token, str)
-    assert rpc.issue_token == "test-auth-issue-token"
+    assert rpc.issue_token == "test-auth-issue-token-0123456789abcdef01234567"
 
 
 def test_rs256_refresh_auth_failed_maps_401() -> None:
@@ -317,7 +317,7 @@ def _assert_expired_access_logout(key, settings) -> None:
     revoke.assert_awaited_once()
     rpc = revoke.await_args.args[0]
     assert isinstance(rpc.lifecycle_token, str)
-    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token-0123456789abcdef0123"
     params = revoke.await_args.args[1]
     assert params.session_id == "sid-expired"
     assert params.family_id == "fid-expired"
@@ -451,7 +451,7 @@ def test_production_me_delegates_cookie_validation_to_authservice(
     validate.assert_awaited_once()
     rpc = validate.await_args.args[0]
     assert isinstance(rpc.lifecycle_token, str)
-    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token-0123456789abcdef0123"
     assert validate.await_args.kwargs["access_token"] == "opaque-auth-owned-token"
     if expected_status == 200:
         assert response.json() == {
@@ -537,7 +537,7 @@ def test_production_login_uses_authservice_and_sets_opaque_session_cookies() -> 
     assert response.json()["provisional"] is False
     rpc = issue.await_args.args[0]
     assert isinstance(rpc.lifecycle_token, str)
-    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token-0123456789abcdef0123"
     assert issue.await_args.kwargs["pat"] == "ibex_pat_test_secret"
     cookies = response.headers.get_list("set-cookie")
     assert any(value.startswith("ibex_session=opaque-access") for value in cookies)

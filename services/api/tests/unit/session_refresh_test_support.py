@@ -29,8 +29,15 @@ def _proto_varint(field_num: int, value: int) -> bytes:
     return encode_varint((field_num << 3) | 0) + encode_varint(value)
 
 
+TEST_SERVICE_TOKEN = "test-service-token-0123456789abcdef0123456789abcdef"
+
+
 def _rpc(addr: str = "127.0.0.1:50051", token: str = "", timeout: float = 5.0) -> AuthRPC:
-    return AuthRPC(addr, token, timeout)
+    # The lifecycle client now refuses an unconfigured credential locally; these
+    # tests exercise transport mapping, so a missing placeholder uses the test
+    # credential rather than an empty string.
+    resolved = token or TEST_SERVICE_TOKEN
+    return AuthRPC(addr, resolved, timeout, issue_token=resolved)
 
 
 def _session_token(org_id: str = "org") -> str:

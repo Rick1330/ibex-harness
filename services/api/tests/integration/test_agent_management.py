@@ -42,7 +42,7 @@ async def factory() -> async_sessionmaker[AsyncSession]:
         await engine.dispose()
 
 
-def _client(org_id: UUID, user_id: str) -> TestClient:
+def _client(org_id: UUID, user_id: str, token_publisher=None) -> TestClient:
     settings = Settings(
         # The app under test boots on the capability login; `factory` above
         # keeps the owner DSN for seeding and assertions.
@@ -65,6 +65,7 @@ def _client(org_id: UUID, user_id: str) -> TestClient:
         runtime=ApiRuntimeOverrides(
             token_revoker=NoopTokenRevoker(),
             org_suspend_publisher=RecordingOrgSuspendPublisher(),
+            token_revocation_publisher=token_publisher,
         ),
     )
     return TestClient(app)
@@ -157,6 +158,10 @@ async def _tenants(
         yield seeded
     finally:
         await _cleanup_orgs(factory, *[t.org_id for t in seeded])
+
+
+def _published_token_ids(publisher: RecordingOrgSuspendPublisher) -> set[str]:
+    return {str(event["token_id"]) for event in publisher.token_events}
 
 
 def _assert_not_found(resp) -> None:
@@ -271,3 +276,103 @@ async def test_agent_has_sessions_blocks_delete(
             resp = client.delete(f"/v1/agents/{agent_id}", headers=_AUTH)
             assert resp.status_code == 409
             assert resp.json()["error"]["code"] == "AGENT_HAS_SESSIONS"
+
+
+async def _seed_agent_token(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: UUID,
+    agent_id: UUID | None,
+    token_type: str = "pat",
+) -> UUID:
+    token_id = uuid4()
+    await _sa(
+        factory,
+        "INSERT INTO ibex_core.tokens "
+        "(id, org_id, agent_id, type, hash, prefix, name, permissions, is_revoked) "
+        "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:agent AS uuid), :type, "
+        ":hash, :prefix, :name, 3, false)",
+        {
+            "id": str(token_id),
+            "org": str(org_id),
+            "agent": str(agent_id) if agent_id is not None else None,
+            "type": token_type,
+            "hash": f"hash-{token_id}",
+            "prefix": f"ibex_pat_{token_id}",
+            "name": "agent-token",
+        },
+    )
+    return token_id
+
+
+async def _token_state(
+    factory: async_sessionmaker[AsyncSession], token_id: UUID
+) -> tuple[bool, str | None]:
+    async with factory() as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT is_revoked, revoke_reason FROM ibex_core.tokens "
+                    "WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": str(token_id)},
+            )
+        ).first()
+    assert row is not None
+    return bool(row[0]), row[1]
+
+
+@pytest.mark.asyncio
+async def test_agent_archive_and_delete_revoke_only_bound_tokens(factory) -> None:
+    async with _tenants(factory, "token-archive-a", "token-archive-b") as tenants:
+        org_a, org_b = tenants
+        agent_a1 = await _insert_agent(
+            factory, _SeedAgent(org_a.org_id, "A1", f"a1-{org_a.org_id.hex[:6]}")
+        )
+        agent_a2 = await _insert_agent(
+            factory, _SeedAgent(org_a.org_id, "A2", f"a2-{org_a.org_id.hex[:6]}")
+        )
+        agent_b1 = await _insert_agent(
+            factory, _SeedAgent(org_b.org_id, "B1", f"b1-{org_b.org_id.hex[:6]}")
+        )
+        token_a1 = await _seed_agent_token(factory, org_id=org_a.org_id, agent_id=agent_a1)
+        token_a2 = await _seed_agent_token(factory, org_id=org_a.org_id, agent_id=agent_a2)
+        token_a2_service = await _seed_agent_token(
+            factory,
+            org_id=org_a.org_id,
+            agent_id=agent_a2,
+            token_type="service_token",
+        )
+        token_org = await _seed_agent_token(factory, org_id=org_a.org_id, agent_id=None)
+        token_b1 = await _seed_agent_token(factory, org_id=org_b.org_id, agent_id=agent_b1)
+
+        publisher = RecordingOrgSuspendPublisher()
+        with _client(org_a.org_id, str(org_a.user_id), publisher) as client:
+            archived = client.post(f"/v1/agents/{agent_a2}/archive", headers=_AUTH)
+            assert archived.status_code == 200, archived.text
+            assert await _token_state(factory, token_a2) == (True, "agent archived")
+            assert await _token_state(factory, token_a2_service) == (True, "agent archived")
+            assert await _token_state(factory, token_a1) == (False, None)
+            assert await _token_state(factory, token_org) == (False, None)
+            assert await _token_state(factory, token_b1) == (False, None)
+            assert _published_token_ids(publisher) == {str(token_a2), str(token_a2_service)}
+
+            # Reactivation does not resurrect the revoked token.
+            reactivated = client.post(f"/v1/agents/{agent_a2}/activate", headers=_AUTH)
+            assert reactivated.status_code == 200, reactivated.text
+            assert await _token_state(factory, token_a2) == (True, "agent archived")
+            assert _published_token_ids(publisher) == {str(token_a2), str(token_a2_service)}
+
+            deleted = client.delete(f"/v1/agents/{agent_a1}", headers=_AUTH)
+            assert deleted.status_code == 204, deleted.text
+            assert await _token_state(factory, token_a1) == (True, "agent deleted")
+            assert _published_token_ids(publisher) == {
+                str(token_a1), str(token_a2), str(token_a2_service)
+            }
+            # A foreign agent id is not found and revokes nothing.
+            foreign = client.delete(f"/v1/agents/{agent_b1}", headers=_AUTH)
+            _assert_not_found(foreign)
+            assert await _token_state(factory, token_b1) == (False, None)
+            assert _published_token_ids(publisher) == {
+                str(token_a1), str(token_a2), str(token_a2_service)
+            }
