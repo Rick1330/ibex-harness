@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/metrics"
@@ -12,6 +13,11 @@ import (
 
 // ErrNotFound is returned when a token row does not exist for the given org scope.
 var ErrNotFound = errors.New("token not found")
+
+// ErrTokenAgentInactive is returned when an agent-bound token is created after
+// the agent was archived, paused, suspended, or deleted, or during the same
+// transaction window as that lifecycle change.
+var ErrTokenAgentInactive = errors.New("token agent is not active")
 
 // TokenRow is a token record used for validation.
 type TokenRow struct {
@@ -120,6 +126,9 @@ func (r *TokensRepository) CreateToken(ctx context.Context, p CreateTokenParams)
 
 	var id string
 	err := withTenant(ctx, r.db, p.OrgID, func(tx *sql.Tx) error {
+		if err := lockActiveTokenAgent(ctx, tx, p.OrgID, p.AgentID); err != nil {
+			return err
+		}
 		var exp any
 		if p.ExpiresAt != nil {
 			exp = *p.ExpiresAt
@@ -142,6 +151,35 @@ func (r *TokensRepository) CreateToken(ctx context.Context, p CreateTokenParams)
 		).Scan(&id)
 	})
 	return id, err
+}
+
+// lockActiveTokenAgent serializes an agent-bound token insert against the
+// agent's archive/delete transaction. The archive/delete transaction updates
+// the agent row before revoking its tokens and holds that row lock until
+// commit; FOR SHARE waits for that commit and then re-reads the updated status
+// (or lets the archive's revoke see this committed token), so a token cannot
+// commit non-revoked for an archived/deleted agent.
+func lockActiveTokenAgent(ctx context.Context, tx *sql.Tx, orgID string, agentID *string) error {
+	if agentID == nil {
+		return nil
+	}
+	var status string
+	var deletedAt sql.NullTime
+	err := tx.QueryRowContext(ctx, `
+		SELECT status, deleted_at
+		FROM ibex_core.agents
+		WHERE id = $1::uuid AND org_id = $2::uuid
+		FOR SHARE`, *agentID, orgID).Scan(&status, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTokenAgentInactive
+	}
+	if err != nil {
+		return fmt.Errorf("lock agent for token: %w", err)
+	}
+	if status != "active" || deletedAt.Valid {
+		return ErrTokenAgentInactive
+	}
+	return nil
 }
 
 // RevokeTokenInput scopes a revoke operation to one org token.

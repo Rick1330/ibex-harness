@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 import httpx
+
+from app.clients.memory_credentials import MemoryCredentialLookup
 
 # Header carrying the org the assembly is scoped to; memory compares it to the
 # token's org and answers 403 on a mismatch (never a silent re-scope).
@@ -52,10 +54,22 @@ class MemoryHttpForbidden(MemoryHttpError):
     """
 
 
+class MemoryCredentialUnavailable(MemoryHttpError):
+    """No credential is configured for the requested (org, agent).
+
+    Raised before any HTTP request is sent, so the branch reports a typed
+    ``memory_credential_unavailable`` outcome instead of a memory 401/403.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryHttpConfig:
     base_url: str
-    token: str
+    token: str = field(repr=False)
+    credentials: MemoryCredentialLookup = field(
+        default_factory=MemoryCredentialLookup.empty,
+        repr=False,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +116,8 @@ class SearchMemoriesRequest:
 class _MemoryCall:
     method: str
     path: str
-    org_id: str
+    org_id: UUID
+    agent_id: UUID
     params: Mapping[str, Any] | None = None
     json: Mapping[str, Any] | None = None
 
@@ -112,7 +127,8 @@ def _build_memory_call(request: HotMemoriesRequest | SearchMemoriesRequest) -> _
         return _MemoryCall(
             method="GET",
             path="/v1/memories/hot",
-            org_id=str(request.org_id),
+            org_id=request.org_id,
+            agent_id=request.agent_id,
             params={
                 "agent_id": str(request.agent_id),
                 "limit": request.limit,
@@ -122,7 +138,8 @@ def _build_memory_call(request: HotMemoriesRequest | SearchMemoriesRequest) -> _
     return _MemoryCall(
         method="POST",
         path="/v1/memories/search",
-        org_id=str(request.org_id),
+        org_id=request.org_id,
+        agent_id=request.agent_id,
         json={
             "agent_id": str(request.agent_id),
             "query": request.query,
@@ -142,8 +159,10 @@ class MemoryHttpClient:
     ) -> None:
         if not config.base_url.strip():
             raise ValueError("memory_base_url is required for retrieval")
-        if not config.token.strip():
-            raise ValueError("memory_api_token is required for retrieval")
+        if not config.token.strip() and not config.credentials:
+            raise ValueError(
+                "memory_api_token or memory_credentials is required for retrieval"
+            )
         self._config = config
         self._client = client or httpx.AsyncClient()
         self._owns_client = client is None
@@ -163,16 +182,33 @@ class MemoryHttpClient:
         )
 
     async def _execute(self, call: _MemoryCall, timeout_seconds: float) -> list[MemoryHitPayload]:
+        token = self._resolve_token(call)
         url = f"{self._config.base_url.rstrip('/')}{call.path}"
-        response = await self._send(call, url, timeout_seconds)
+        response = await self._send(call, url, timeout_seconds, token)
         return _hits_from_search_response(response)
 
-    def _headers(self, call: _MemoryCall) -> dict[str, str]:
+    def _resolve_token(self, call: _MemoryCall) -> str:
+        """Select the exact scoped token, else the legacy single token.
+
+        A mapped (org, agent) pair never falls back after a miss; only an
+        unmapped pair may use the legacy token, preserving single-org
+        installations. No credential raises before the request is sent.
+        """
+        token = self._config.credentials.resolve(call.org_id, call.agent_id)
+        if token is None:
+            token = self._config.token if self._config.token.strip() else None
+        if not token:
+            raise MemoryCredentialUnavailable(
+                "memory credential unavailable for the requested org and agent"
+            )
+        return token
+
+    def _headers(self, call: _MemoryCall, token: str) -> dict[str, str]:
         """Auth, accept, and the org this call is scoped to."""
         headers = {
-            "Authorization": f"Bearer {self._config.token}",
+            "Authorization": f"Bearer {token}",
             "Accept": "application/json",
-            ORG_HEADER: call.org_id,
+            ORG_HEADER: str(call.org_id),
         }
         if call.json is not None:
             headers["Content-Type"] = "application/json"
@@ -183,8 +219,9 @@ class MemoryHttpClient:
         call: _MemoryCall,
         url: str,
         timeout_seconds: float,
+        token: str,
     ) -> httpx.Response:
-        response = await self._request(call, url, timeout_seconds)
+        response = await self._request(call, url, timeout_seconds, token)
         _raise_for_status(response)
         return response
 
@@ -193,12 +230,13 @@ class MemoryHttpClient:
         call: _MemoryCall,
         url: str,
         timeout_seconds: float,
+        token: str,
     ) -> httpx.Response:
         try:
             return await self._client.request(
                 call.method,
                 url,
-                headers=self._headers(call),
+                headers=self._headers(call, token),
                 params=call.params,
                 json=call.json,
                 timeout=timeout_seconds,

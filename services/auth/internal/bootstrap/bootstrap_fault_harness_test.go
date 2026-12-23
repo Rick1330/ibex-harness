@@ -55,9 +55,10 @@ type faultConfig struct {
 }
 
 var (
-	fault      faultConfig
-	execCalls  int
-	queryCalls int
+	fault           faultConfig
+	execCalls       int
+	queryCalls      int
+	lastQueryValues []driver.NamedValue
 )
 
 func init() { sql.Register("ibex-fault", faultDriver{}) }
@@ -96,8 +97,9 @@ func (faultConn) ExecContext(context.Context, string, []driver.NamedValue) (driv
 	return faultResult{}, nil
 }
 
-func (faultConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (faultConn) QueryContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
 	queryCalls++
+	lastQueryValues = append([]driver.NamedValue(nil), args...)
 	if fault.query != nil && queryCalls > fault.queryAfter {
 		return nil, fault.query
 	}
@@ -157,10 +159,12 @@ func openFaultDB(t *testing.T, cfg faultConfig) *sql.DB {
 	fault = cfg
 	execCalls = 0
 	queryCalls = 0
+	lastQueryValues = nil
 	t.Cleanup(func() {
 		fault = faultConfig{}
 		execCalls = 0
 		queryCalls = 0
+		lastQueryValues = nil
 	})
 
 	db, err := sql.Open("ibex-fault", "")
@@ -290,6 +294,18 @@ func serviceTokenRow(outcome, tokenID string) faultRow {
 	}
 	return faultRow{
 		columns: []string{"outcome", "token_id"},
+		values:  []driver.Value{outcome, id},
+	}
+}
+
+// serviceCredentialRow is the bootstrap_upsert_service_credential result.
+func serviceCredentialRow(outcome, credentialID string) faultRow {
+	var id driver.Value
+	if credentialID != "" {
+		id = credentialID
+	}
+	return faultRow{
+		columns: []string{"outcome", "credential_id"},
 		values:  []driver.Value{outcome, id},
 	}
 }

@@ -708,7 +708,10 @@ $ENGINE compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
 #    directory, so org A's credential is not touched. IBEX_MEMORY_API_TOKEN is
 #    cleared for this run on purpose: the installation has one memory service
 #    token, already bound to org A, and the bootstrap refuses to bind one prefix
-#    to a second organization. Org B needs no memory credential for this probe.
+#    to a second organization. The AuthService credentials are cleared too
+#    (ADR-0103): a service credential digest is globally unique and bound to one
+#    organization, so org B must not reuse org A's values; this probe gives
+#    org B its own probe PAT and needs no service credential.
 install -d -m 700 "$STATE/org-b-bootstrap"
 # A rootful engine (`sudo -n podman`) resets the environment at the sudo
 # boundary, so the bootstrap override goes through the command sudo runs; the
@@ -722,6 +725,8 @@ fi
 "${tenant_b[@]}" -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
   run --rm --no-deps \
     -e IBEX_MEMORY_API_TOKEN= \
+    -e IBEX_AUTH_LIFECYCLE_TOKEN= \
+    -e IBEX_AUTH_ISSUE_TOKEN= \
     -e IBEX_BOOTSTRAP_ALLOW_SECOND_ORG=true \
     -e IBEX_BOOTSTRAP_ORG_SLUG=c2b-probe-b \
     -e IBEX_BOOTSTRAP_ORG_NAME="C2B Probe B" \
@@ -1222,7 +1227,7 @@ Deployments are paused if:
 
 The supported v1 model is **one active credential value at a time** with no overlap window. Rotation is a coordinated recreation of every holder container with the updated configuration; the old value is invalid immediately. In the v1-single-node profile, run `make v1-up` after changing the env file so Compose recreates changed containers; plain `docker compose restart` does not apply env changes. Other deployments must recreate affected containers through their deployment tooling. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
 
-- Service-to-service tokens (`IBEX_AUTH_LIFECYCLE_TOKEN`, `IBEX_AUTH_ISSUE_TOKEN`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_WORKER_ENQUEUE_API_TOKEN` / `IBEX_WORKER_ENQUEUE_CLAIM_KEY`, `IBEX_MEMORY_API_TOKEN`) are single active values; update all consumers and recreate their containers together with the updated configuration, and plan for rejected requests while the recreation is incomplete.
+- Service-to-service tokens (`IBEX_AUTH_LIFECYCLE_TOKEN`, `IBEX_AUTH_ISSUE_TOKEN`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_WORKER_ENQUEUE_API_TOKEN` / `IBEX_WORKER_ENQUEUE_CLAIM_KEY`, `IBEX_MEMORY_API_TOKEN`) are single active values; update all consumers and recreate their containers together with the updated configuration, and plan for rejected requests while the recreation is incomplete. Per-org AuthService credentials are stored only as SHA-256 digests in `ibex_core.service_credentials` (one active row per `(org, purpose)`; `IBEX_AUTH_*_TOKEN` is held by bootstrap and API, never Auth); rotate by updating the pair, rerunning bootstrap for that org, and recreating API/Auth together, and add per-org entries through `IBEX_API_AUTH_CREDENTIALS` when serving more than the bootstrap org. Per-agent context credentials in `IBEX_CONTEXT_MEMORY_CREDENTIALS` are looked up by exact `(org, agent)`; rotate by minting a fresh agent-bound token, updating the map and recreating context, then revoking the old token; missing keys without a legacy token fail closed with `memory_credential_unavailable`. Agent archive/delete revokes tokens bound to that agent in the same transaction. See `runbooks/RUNBOOK-credential-rotation.md`.
 - JWT signing keys: Auth has one active signing key and emits `kid=v1` today; Auth verifies only its single active public key. The API-local RS256 verifier checks `kid == JWT_KEY_ID` and accepts any matching key in a concatenated PEM, so **replace** the API public PEM with the single new public key and do **not append old keys** as a grace mechanism. There is no supported previous-key grace window or keyset; a coordinated Auth+API container recreation with the updated configuration is required, old tokens fail at Auth outside development, and existing sessions/refresh tokens require re-authentication. The supported v1-single-node profile configures JWT keys only as mounted file secrets (`infra/compose/v1-single-node/secrets/jwt_private.pem` and `jwt_public.pem`); its `.env` sets no inline JWT PEM variables. Mounted JWT key files need explicit recreation: `make v1-up` alone does not recreate on file-content changes; stop with `make v1-down` (volumes preserved), replace both files, then run `make v1-up` to create fresh containers. Other deployments whose container environment sets inline `JWT_PRIVATE_KEY_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_PEM` must update env/deployment config and recreate Auth and API through their own tooling; other deployments using file mounts must explicitly force-recreate after replacing files.
 - Automatic 24h rotation, overlapping rotation, and zero-downtime keyset grace are **not implemented**; treat them as future work, not current deployment behavior.
 

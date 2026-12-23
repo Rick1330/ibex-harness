@@ -9,6 +9,7 @@ package bootstrap
 
 import (
 	"context"
+	stdcrypto "crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -77,6 +78,12 @@ type bootstrapConfig struct {
 	// accepts for internal context/worker calls. It is inserted as a
 	// type=service_token row with MemoryRead|MemoryWrite.
 	MemoryToken string
+	// AuthLifecycleToken and AuthIssueToken are the per-org API-to-AuthService
+	// service credentials (ADR-0103). When set, both are required, distinct, and
+	// at least token.MinServiceCredentialBytes; only their SHA-256 digests are
+	// written, one row per purpose bound to the bootstrapped organization.
+	AuthLifecycleToken string
+	AuthIssueToken     string
 	// AllowSecondOrg is the operator's explicit statement that a second owner
 	// credential on an installation that already has an organization is
 	// intended. Without it the command refuses, because a rerun with a different
@@ -93,6 +100,7 @@ type bootstrapResult struct {
 	PAT                 string
 	PATPath             string
 	MemoryTokenManaged  bool
+	AuthCredsManaged    bool
 }
 
 // The input structs keep the SQL helpers below four arguments (including the
@@ -166,6 +174,19 @@ const (
 	upsertServiceTokenSQL = `
 		SELECT outcome, token_id
 		FROM ibex_core.bootstrap_upsert_service_token($1, $2, $3, $4)`
+	upsertServiceCredentialSQL = `
+		SELECT outcome, credential_id::text
+		FROM ibex_core.bootstrap_upsert_service_credential($1::uuid, $2, $3::bytea)`
+)
+
+// The named outcomes bootstrap_upsert_service_credential reports.
+const (
+	credentialOutcomeInserted       = "inserted"
+	credentialOutcomeUnchanged      = "unchanged"
+	credentialOutcomeRotated        = "rotated"
+	credentialOutcomeHashConflict   = "hash_conflict"
+	credentialOutcomeRevokedRefused = "revoked_refused"
+	credentialOutcomeOrgMissing     = "org_missing"
 )
 
 // The named outcomes bootstrap_upsert_service_token reports.
@@ -298,16 +319,18 @@ func writeRestrictedFile(path, value string) error {
 // loadBootstrapConfig reads and validates the bootstrap inputs.
 func loadBootstrapConfig(getenv func(string) string) (bootstrapConfig, error) {
 	cfg := bootstrapConfig{
-		PostgresDSN: strings.TrimSpace(getenv("POSTGRES_DSN")),
-		OrgName:     envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_NAME", defaultOrgName),
-		OrgSlug:     envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_SLUG", defaultOrgSlug),
-		UserEmail:   envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_EMAIL", defaultUserEmail),
-		UserName:    envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_NAME", defaultUserName),
-		AgentName:   envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_NAME", defaultAgentName),
-		AgentSlug:   envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_SLUG", defaultAgentSlug),
-		PATName:     envOrDefault(getenv, "IBEX_BOOTSTRAP_PAT_NAME", defaultPATName),
-		PATFile:     strings.TrimSpace(getenv("IBEX_BOOTSTRAP_PAT_FILE")),
-		MemoryToken: strings.TrimSpace(getenv("IBEX_MEMORY_API_TOKEN")),
+		PostgresDSN:        strings.TrimSpace(getenv("POSTGRES_DSN")),
+		OrgName:            envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_NAME", defaultOrgName),
+		OrgSlug:            envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_SLUG", defaultOrgSlug),
+		UserEmail:          envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_EMAIL", defaultUserEmail),
+		UserName:           envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_NAME", defaultUserName),
+		AgentName:          envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_NAME", defaultAgentName),
+		AgentSlug:          envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_SLUG", defaultAgentSlug),
+		PATName:            envOrDefault(getenv, "IBEX_BOOTSTRAP_PAT_NAME", defaultPATName),
+		PATFile:            strings.TrimSpace(getenv("IBEX_BOOTSTRAP_PAT_FILE")),
+		MemoryToken:        strings.TrimSpace(getenv("IBEX_MEMORY_API_TOKEN")),
+		AuthLifecycleToken: strings.TrimSpace(getenv("IBEX_AUTH_LIFECYCLE_TOKEN")),
+		AuthIssueToken:     strings.TrimSpace(getenv("IBEX_AUTH_ISSUE_TOKEN")),
 
 		AllowSecondOrg: envBool(getenv, "IBEX_BOOTSTRAP_ALLOW_SECOND_ORG"),
 	}
@@ -352,14 +375,57 @@ func (c bootstrapConfig) validateIdentity() error {
 	if !emailPattern.MatchString(c.UserEmail) {
 		return fmt.Errorf("IBEX_BOOTSTRAP_USER_EMAIL %q must match %s", c.UserEmail, emailPattern)
 	}
-	if c.MemoryToken == "" {
+	if c.MemoryToken != "" {
+		if _, err := token.ParsePAT(c.MemoryToken); err != nil {
+			return fmt.Errorf(
+				"IBEX_MEMORY_API_TOKEN must be a PAT-shaped ibex_pat_<uuid>_<secret> value: %w",
+				err,
+			)
+		}
+	}
+	return validateBootstrapAuthTokens(c)
+}
+
+// validateBootstrapAuthTokens enforces the per-org AuthService credential
+// contract before any row is written: both values or neither, distinct, and
+// each a high-entropy value of at least the credential entropy floor. The
+// values are never included in the error.
+func validateBootstrapAuthTokens(c bootstrapConfig) error {
+	lifecycle := strings.TrimSpace(c.AuthLifecycleToken)
+	issue := strings.TrimSpace(c.AuthIssueToken)
+	if lifecycle == "" && issue == "" {
 		return nil
 	}
-	if _, err := token.ParsePAT(c.MemoryToken); err != nil {
-		return fmt.Errorf(
-			"IBEX_MEMORY_API_TOKEN must be a PAT-shaped ibex_pat_<uuid>_<secret> value: %w",
-			err,
-		)
+	if lifecycle == "" || issue == "" {
+		return errors.New("IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must be set together")
+	}
+	if lifecycle == issue {
+		return errors.New("IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must differ; one value cannot hold both authorities")
+	}
+	for _, credential := range []struct{ label, value string }{
+		{"IBEX_AUTH_LIFECYCLE_TOKEN", lifecycle},
+		{"IBEX_AUTH_ISSUE_TOKEN", issue},
+	} {
+		if err := checkBootstrapAuthCredentialSize(credential.label, credential.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// bootstrapAuthCredentialChars matches what gRPC text metadata can carry:
+// printable ASCII without spaces. The value is sent as x-ibex-service-token.
+var bootstrapAuthCredentialChars = regexp.MustCompile(`^[!-~]+$`)
+
+func checkBootstrapAuthCredentialSize(label, value string) error {
+	if len(value) < token.MinServiceCredentialBytes {
+		return fmt.Errorf("%s must be at least %d bytes", label, token.MinServiceCredentialBytes)
+	}
+	if len(value) > token.MaxServiceCredentialBytes {
+		return fmt.Errorf("%s must be at most %d bytes", label, token.MaxServiceCredentialBytes)
+	}
+	if !bootstrapAuthCredentialChars.MatchString(value) {
+		return fmt.Errorf("%s must be printable ASCII without spaces (gRPC metadata)", label)
 	}
 	return nil
 }
@@ -431,21 +497,59 @@ func bootstrapInTx(ctx context.Context, tx *sql.Tx, cfg bootstrapConfig) (bootst
 	return createIdentity(ctx, tx, cfg, orgID)
 }
 
-// reconcileExisting updates the memory token for an already-bootstrapped organization.
+// reconcileExisting updates the memory token and per-org auth credentials for
+// an already-bootstrapped organization without touching its PAT.
 func reconcileExisting(
 	ctx context.Context,
 	tx *sql.Tx,
 	cfg bootstrapConfig,
 	result bootstrapResult,
 ) (bootstrapResult, error) {
-	if cfg.MemoryToken == "" {
-		return result, nil
-	}
-	if err := reconcileServiceToken(ctx, tx, result.OrgID, cfg.MemoryToken); err != nil {
+	memoryManaged, err := reconcileOptionalMemoryToken(ctx, tx, cfg, result.OrgID)
+	if err != nil {
 		return bootstrapResult{}, err
 	}
-	result.MemoryTokenManaged = true
+	authManaged, err := reconcileOptionalAuthCredentials(ctx, tx, cfg, result.OrgID)
+	if err != nil {
+		return bootstrapResult{}, err
+	}
+	result.MemoryTokenManaged = memoryManaged
+	result.AuthCredsManaged = authManaged
 	return result, nil
+}
+
+// reconcileOptionalMemoryToken reconciles the memory token only when the
+// operator supplied one.
+func reconcileOptionalMemoryToken(
+	ctx context.Context,
+	tx *sql.Tx,
+	cfg bootstrapConfig,
+	orgID uuid.UUID,
+) (bool, error) {
+	if cfg.MemoryToken == "" {
+		return false, nil
+	}
+	if err := reconcileServiceToken(ctx, tx, orgID, cfg.MemoryToken); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reconcileOptionalAuthCredentials writes the per-org auth credential digests
+// only when the operator supplied them.
+func reconcileOptionalAuthCredentials(
+	ctx context.Context,
+	tx *sql.Tx,
+	cfg bootstrapConfig,
+	orgID uuid.UUID,
+) (bool, error) {
+	if cfg.AuthLifecycleToken == "" {
+		return false, nil
+	}
+	if err := reconcileAuthCredentials(ctx, tx, orgID, cfg); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // guardSecondOrganization refuses to mint an owner credential for a slug the
@@ -569,18 +673,36 @@ func createIdentity(
 	if err != nil {
 		return bootstrapResult{}, err
 	}
-	memoryManaged := false
-	if cfg.MemoryToken != "" {
-		in := serviceTokenInput{orgID: orgID, bearer: cfg.MemoryToken}
-		if err := writeServiceToken(ctx, tx, in); err != nil {
-			return bootstrapResult{}, err
-		}
-		memoryManaged = true
+	memoryManaged, err := writeOptionalMemoryToken(ctx, tx, cfg, orgID)
+	if err != nil {
+		return bootstrapResult{}, err
+	}
+	authManaged, err := reconcileOptionalAuthCredentials(ctx, tx, cfg, orgID)
+	if err != nil {
+		return bootstrapResult{}, err
 	}
 	return bootstrapResult{
 		OrgID: orgID, UserID: userID, AgentID: agentID,
-		PAT: plaintext, MemoryTokenManaged: memoryManaged,
+		PAT: plaintext, MemoryTokenManaged: memoryManaged, AuthCredsManaged: authManaged,
 	}, nil
+}
+
+// writeOptionalMemoryToken writes the scoped memory token only when the
+// operator supplied one.
+func writeOptionalMemoryToken(
+	ctx context.Context,
+	tx *sql.Tx,
+	cfg bootstrapConfig,
+	orgID uuid.UUID,
+) (bool, error) {
+	if cfg.MemoryToken == "" {
+		return false, nil
+	}
+	in := serviceTokenInput{orgID: orgID, bearer: cfg.MemoryToken}
+	if err := writeServiceToken(ctx, tx, in); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // reconcileServiceToken resolves the existing owner and agent and writes the
@@ -690,6 +812,65 @@ func serviceTokenOutcome(outcome string, orgID uuid.UUID) error {
 	}
 }
 
+// reconcileAuthCredentials writes the SHA-256 digest of each per-org
+// AuthService credential for orgID. Only the digests reach the database; the
+// values are never logged or printed. A rotation replaces the stored digest,
+// so the previous value stops validating immediately.
+func reconcileAuthCredentials(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, cfg bootstrapConfig) error {
+	credentials := []serviceCredentialSpec{
+		{purpose: token.ServiceCredentialPurposeLifecycle, value: cfg.AuthLifecycleToken, label: "lifecycle"},
+		{purpose: token.ServiceCredentialPurposeIssue, value: cfg.AuthIssueToken, label: "issue"},
+	}
+	for _, credential := range credentials {
+		if err := writeServiceCredential(ctx, tx, orgID, credential); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type serviceCredentialSpec struct {
+	purpose string
+	value   string
+	label   string
+}
+
+// writeServiceCredential upserts one per-org AuthService credential digest and
+// maps the definer outcome to an operator-facing error without echoing the
+// value.
+func writeServiceCredential(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, spec serviceCredentialSpec) error {
+	digest := stdcrypto.Sum256([]byte(spec.value))
+	var outcome string
+	var credentialID sql.NullString
+	if err := tx.QueryRowContext(ctx, upsertServiceCredentialSQL,
+		orgID.String(), spec.purpose, digest[:],
+	).Scan(&outcome, &credentialID); err != nil {
+		return fmt.Errorf("write %s service credential: %w", spec.label, err)
+	}
+	switch outcome {
+	case credentialOutcomeInserted, credentialOutcomeUnchanged, credentialOutcomeRotated:
+		return nil
+	case credentialOutcomeHashConflict:
+		return fmt.Errorf(
+			"%s auth service credential is already bound to another organization or purpose; "+
+				"use a distinct value",
+			spec.label,
+		)
+	case credentialOutcomeRevokedRefused:
+		return fmt.Errorf(
+			"%s auth service credential for org %s is revoked; issue a new value to rotate it",
+			spec.label, orgID,
+		)
+	case credentialOutcomeOrgMissing:
+		return fmt.Errorf(
+			"%s auth service credential: organization %s is missing or soft-deleted",
+			spec.label, orgID,
+		)
+	default:
+		return fmt.Errorf("write %s service credential: unrecognised outcome %q", spec.label, outcome)
+	}
+}
+
 // insertOrganization upserts by slug so two concurrent bootstraps cannot create
 // a second organization. On the created branch the same definer writes the
 // allow-all model policy and epoch 1: the policy is part of the creation, so a
@@ -784,6 +965,9 @@ func writeAlreadyBootstrapped(b *strings.Builder, result bootstrapResult) {
 	if result.MemoryTokenManaged {
 		writef(b, "memory service token: service_token row updated from IBEX_MEMORY_API_TOKEN\n")
 	}
+	if result.AuthCredsManaged {
+		writef(b, "auth service credentials: per-org lifecycle and issue rows updated\n")
+	}
 }
 
 // writeBootstrapComplete writes the first-run summary.
@@ -797,6 +981,9 @@ func writeBootstrapComplete(b *strings.Builder, result bootstrapResult) {
 	writef(b, " Agent:        %s\n", result.AgentID)
 	if result.MemoryTokenManaged {
 		writef(b, " Memory token: service_token row created or updated from IBEX_MEMORY_API_TOKEN\n")
+	}
+	if result.AuthCredsManaged {
+		writef(b, " Auth credentials: per-org service credential rows created or updated\n")
 	}
 	writef(b, "%s", bootstrapRule)
 	writePATSection(b, result)

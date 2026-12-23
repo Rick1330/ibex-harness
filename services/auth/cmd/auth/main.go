@@ -151,17 +151,17 @@ func loadAuthBootstrap() (config.Config, *logger.Logger, bool) {
 }
 
 type authServiceDeps struct {
-	validator       *token.Validator
-	serviceTokens   grpcserver.ServiceTokens
-	tokenSvc        *service.TokenService
-	credSvc         *service.ProviderCredentialService
-	totpSvc         *service.TotpService
-	sessionIssuer   *sessionjwt.Issuer
-	policyIssuer    *policysnapshot.Issuer
-	agentsRepo      *repository.AgentsRepository
-	redisClient     redis.UniversalClient
-	validateLimiter ratelimit.KeyedLimiter
-	log             *logger.Logger
+	validator            *token.Validator
+	serviceCredValidator *token.ServiceCredentialValidator
+	tokenSvc             *service.TokenService
+	credSvc              *service.ProviderCredentialService
+	totpSvc              *service.TotpService
+	sessionIssuer        *sessionjwt.Issuer
+	policyIssuer         *policysnapshot.Issuer
+	agentsRepo           *repository.AgentsRepository
+	redisClient          redis.UniversalClient
+	validateLimiter      ratelimit.KeyedLimiter
+	log                  *logger.Logger
 }
 
 func initAuthServices(
@@ -187,7 +187,7 @@ func initAuthServices(
 		return authServiceDeps{}, err
 	}
 	return authServiceDeps{
-		validator: core.validator, serviceTokens: grpcserver.ServiceTokens{Lifecycle: cfg.AuthLifecycleToken, Issue: cfg.AuthIssueToken}, tokenSvc: core.tokenSvc, credSvc: credSvc,
+		validator: core.validator, serviceCredValidator: core.serviceCredValidator, tokenSvc: core.tokenSvc, credSvc: credSvc,
 		totpSvc: totpSvc, sessionIssuer: sessionIssuer, policyIssuer: policyIssuer,
 		agentsRepo: core.agentsRepo, redisClient: core.redisClient,
 		validateLimiter: core.validateLimiter, log: log,
@@ -299,11 +299,12 @@ func newTotpService(cfg config.Config, db *sql.DB, jwt *sessionjwt.Issuer) (*ser
 }
 
 type authTokenCore struct {
-	validator       *token.Validator
-	tokenSvc        *service.TokenService
-	agentsRepo      *repository.AgentsRepository
-	redisClient     redis.UniversalClient
-	validateLimiter ratelimit.KeyedLimiter
+	validator            *token.Validator
+	serviceCredValidator *token.ServiceCredentialValidator
+	tokenSvc             *service.TokenService
+	agentsRepo           *repository.AgentsRepository
+	redisClient          redis.UniversalClient
+	validateLimiter      ratelimit.KeyedLimiter
 }
 
 func initAuthTokenCore(
@@ -326,6 +327,10 @@ func initAuthTokenCore(
 	if err != nil {
 		return authTokenCore{}, fmt.Errorf("token validator: %w", err)
 	}
+	serviceCredValidator, err := newServiceCredentialValidator(db, reg)
+	if err != nil {
+		return authTokenCore{}, err
+	}
 	redisClient, publisher, err := setupRevocationPublisher(cfg, log, reg)
 	if err != nil {
 		return authTokenCore{}, err
@@ -340,9 +345,26 @@ func initAuthTokenCore(
 	}
 	tokenSvc := service.NewTokenService(repo, cfg.Argon2, log, publisher).WithSubjectLookup(subjects)
 	return authTokenCore{
-		validator: validator, tokenSvc: tokenSvc, agentsRepo: agentsRepo,
+		validator: validator, serviceCredValidator: serviceCredValidator, tokenSvc: tokenSvc, agentsRepo: agentsRepo,
 		redisClient: redisClient, validateLimiter: validateLimiter,
 	}, nil
+}
+
+// newServiceCredentialValidator wires the per-org, purpose-bound service
+// credential lookup (ADR-0103).
+func newServiceCredentialValidator(
+	db *sql.DB,
+	reg *ibexmetrics.AuthRegistry,
+) (*token.ServiceCredentialValidator, error) {
+	credRepo, err := repository.NewServiceCredentialsRepository(db, reg)
+	if err != nil {
+		return nil, fmt.Errorf("service credentials repository: %w", err)
+	}
+	validator, err := token.NewServiceCredentialValidator(credRepo)
+	if err != nil {
+		return nil, fmt.Errorf("service credential validator: %w", err)
+	}
+	return validator, nil
 }
 
 func newProviderCredentialService(
@@ -404,7 +426,7 @@ func newAuthGRPCServer(cfg config.Config, deps authServiceDeps, reg *ibexmetrics
 				Limiter: deps.validateLimiter,
 				Log:     deps.log,
 			}),
-			grpcserver.AuthzUnaryInterceptorWithServiceTokens(deps.validator, deps.serviceTokens),
+			grpcserver.AuthzUnaryInterceptorWithServiceCredentials(deps.validator, deps.serviceCredValidator),
 		),
 	}
 	if transport != nil {

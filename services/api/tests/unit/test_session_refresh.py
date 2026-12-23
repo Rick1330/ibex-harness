@@ -30,6 +30,7 @@ from app.auth.session_refresh_codec import (
     encode_string_fields,
 )
 from tests.unit.session_refresh_test_support import (
+    TEST_SERVICE_TOKEN,
     _assert_rpc_raises,
     _patch_channel,
     _proto_string,
@@ -96,13 +97,17 @@ async def test_refresh_operator_session_success() -> None:
         pair = await refresh_operator_session(
             AuthRPC("127.0.0.1:50051", "lifecycle-token", issue_token="issue-token"),
             refresh_token="old-refresh",
+            expected_org="org",
         )
     assert pair.access_token == "access-rs"
     assert pair.refresh_token == "refresh-rs"
     stub.assert_awaited_once()
     # Issuance presents only its own credential: the lifecycle token is refused
     # on IssueOperatorSession, and the reverse (finding S04).
-    assert stub.await_args.kwargs["metadata"] == (("x-ibex-service-token", "issue-token"),)
+    assert stub.await_args.kwargs["metadata"] == (
+        ("x-ibex-service-token", "issue-token"),
+        ("x-ibex-expected-org", "org"),
+    )
 
 
 @pytest.mark.asyncio
@@ -110,7 +115,7 @@ async def test_refresh_operator_session_timeout() -> None:
     stub = AsyncMock(side_effect=TimeoutError())
     await _assert_rpc_raises(
         stub,
-        refresh_operator_session(_rpc("localhost:50051", "", 0.01), refresh_token="r"),
+        refresh_operator_session(_rpc("localhost:50051", "", 0.01), refresh_token="r", expected_org="org"),
         AuthUnavailableError,
         "timeout",
     )
@@ -131,7 +136,7 @@ async def test_refresh_operator_session_rpc_errors(code, exc_type, match) -> Non
     stub = AsyncMock(side_effect=grpc.aio.AioRpcError(code, details="boom"))
     await _assert_rpc_raises(
         stub,
-        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r"),
+        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r", expected_org="org"),
         exc_type,
         match,
     )
@@ -142,7 +147,7 @@ async def test_refresh_operator_session_incomplete_response() -> None:
     stub = AsyncMock(return_value=_proto_string(1, "access-only"))
     await _assert_rpc_raises(
         stub,
-        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r"),
+        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r", expected_org="org"),
         AuthUnavailableError,
         "incomplete",
     )
@@ -153,7 +158,7 @@ async def test_refresh_operator_session_codec_error_maps_unavailable() -> None:
     stub = AsyncMock(return_value=bytes([0x0F]))
     await _assert_rpc_raises(
         stub,
-        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r"),
+        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r", expected_org="org"),
         AuthUnavailableError,
         "codec",
     )
@@ -216,7 +221,7 @@ async def test_refresh_operator_session_empty_tokens() -> None:
     stub = AsyncMock(return_value=_proto_string(1, "") + _proto_string(2, ""))
     await _assert_rpc_raises(
         stub,
-        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r"),
+        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r", expected_org="org"),
         AuthUnavailableError,
         "incomplete",
     )
@@ -227,7 +232,7 @@ async def test_refresh_operator_session_auth_codec_error_from_rpc() -> None:
     stub = AsyncMock(side_effect=AuthCodecError("boom"))
     await _assert_rpc_raises(
         stub,
-        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r"),
+        refresh_operator_session(_rpc("127.0.0.1:50051"), refresh_token="r", expected_org="org"),
         AuthUnavailableError,
         "codec",
     )
@@ -501,12 +506,13 @@ async def test_issue_operator_session_timeout_maps_to_unavailable() -> None:
 async def test_missing_ca_file_maps_to_auth_unavailable() -> None:
     rpc = AuthRPC(
         "127.0.0.1:50051",
-        "",
+        TEST_SERVICE_TOKEN,
         1.0,
         ca_file="/nonexistent/ibex-auth-ca.pem",
+        issue_token=TEST_SERVICE_TOKEN,
     )
     with pytest.raises(AuthUnavailableError, match="CA"):
-        await refresh_operator_session(rpc, refresh_token="refresh")
+        await refresh_operator_session(rpc, refresh_token="refresh", expected_org="org")
 
 
 @pytest.mark.asyncio
