@@ -12,6 +12,8 @@ MAX_LIST_MESSAGE_BYTES = 512 * 1024
 MAX_STRING_BYTES = 512
 MAX_TOKEN_BYTES = 8192
 MAX_SUBMESSAGE_BYTES = 4096
+# Maximum UTF-8 byte length of a policy-signing key id accepted by the codec.
+MAX_KEY_ID_BYTES = 128
 
 TOKEN_TYPE_PAT = 1
 

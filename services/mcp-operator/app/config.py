@@ -17,6 +17,7 @@ from uuid import UUID
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.policy_snapshot import build_policy_snapshot_verifier
 from app.ratelimit import parse_org_rpm_overrides
 
 _LOOPBACK_DNS = frozenset({"localhost"})
@@ -106,6 +107,19 @@ class Settings(BaseSettings):
     )
     clickhouse_url: str = Field(default="")
     audit_queue_size: int = Field(default=1024, ge=1, le=100_000)
+    # GAP-009 PolicySnapshot evaluation. Empty keys keep the development bitmap
+    # fallback; protected profiles require the key set when enabled.
+    policy_public_keys: str = Field(
+        default="",
+        description="JSON object mapping policy-signing key ids to PEM RSA public keys "
+        "from AuthService (IBEX_AUTH_POLICY_SIGNING_KEY_PEM)",
+    )
+    policy_revoked_key_ids: str = Field(
+        default="",
+        description="Comma-separated policy-signing key ids rejected even while present "
+        "in policy_public_keys; requires policy_public_keys",
+    )
+    policy_min_epoch: int = Field(default=0, ge=0)
     otel_endpoint: str = Field(
         default="",
         validation_alias=AliasChoices(
@@ -116,6 +130,10 @@ class Settings(BaseSettings):
     @property
     def rate_limit_org_override_map(self) -> dict[UUID, int]:
         return parse_org_rpm_overrides(self.rate_limit_org_overrides)
+
+    @property
+    def policy_revoked_key_id_list(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(parse_name_list(self.policy_revoked_key_ids)))
 
     @property
     def protected_profile(self) -> bool:
@@ -172,6 +190,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_requirements(self) -> Settings:
+        self._validate_policy_snapshot_config()
         self._reject_development_on_external_bind()
         if not self.enabled:
             # A disabled gateway exposes no surface, so no dependency is required.
@@ -184,11 +203,38 @@ class Settings(BaseSettings):
         self._require_public_https("IBEX_MCP_OPERATOR_AUTH_SERVER_URL", self.auth_server_url)
         return self
 
+    def _validate_policy_snapshot_config(self) -> None:
+        raw_keys = self.policy_public_keys.strip()
+        revoked = self.policy_revoked_key_id_list
+        if not raw_keys:
+            if revoked:
+                raise ValueError(
+                    "IBEX_MCP_OPERATOR_POLICY_REVOKED_KEY_IDS requires "
+                    "IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS"
+                )
+            return
+        try:
+            build_policy_snapshot_verifier(
+                raw_keys,
+                revoked_key_ids=revoked,
+                min_epoch=self.policy_min_epoch,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS: {exc}") from exc
+
     def _require_dependencies(self) -> None:
         if not self.database_url.strip():
             raise ValueError("IBEX_MCP_OPERATOR_DATABASE_URL is required when enabled")
-        if self.protected_profile and not self.redis_url.strip():
+        if self.protected_profile:
+            self._require_protected_dependencies()
+
+    def _require_protected_dependencies(self) -> None:
+        if not self.redis_url.strip():
             raise ValueError("IBEX_MCP_OPERATOR_REDIS_URL is required in protected profiles")
+        if not self.policy_public_keys.strip():
+            raise ValueError(
+                "IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS is required in protected profiles"
+            )
 
     def _reject_development_on_external_bind(self) -> None:
         """Refuse a development posture on a bind another host can reach (S11).
