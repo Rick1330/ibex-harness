@@ -10,6 +10,7 @@ from pydantic import SecretStr
 
 from app.celery_app import celery_app
 from app.extraction.batch import BatchJob
+from app.extraction.memory_writer import MemoryCredentialUnavailable
 from app.extraction.provider import ExtractionTransportError
 from app.task_names import TASK_EXTRACT_SESSION_MEMORIES
 from app.tasks.extraction import extract_session_memories
@@ -107,7 +108,7 @@ def _credential_task_settings(
         ("   ", None, "http://memory.example", "memory_api_token or memory_credentials is required"),
         ("tok", None, "http://memory.example", "database_url is required"),
         (None, None, "http://memory.example", "memory_api_token or memory_credentials is required"),
-        (None, "scoped", "http://memory.example", "database_url is required"),
+        (None, "scoped", "http://memory.example", "memory credential unavailable"),
         ("same", "same", "http://memory.example", "must differ"),
         ("tok", None, None, "memory_base_url is required"),
     ],
@@ -124,7 +125,7 @@ def test_extract_task_rejects_missing_config(
         lambda: _credential_task_settings(token, scoped_mode, base_url),
     )
     kwargs = _extract_kwargs()
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises((ValueError, MemoryCredentialUnavailable), match=match):
         extract_session_memories.run(**kwargs)
 
 
@@ -135,6 +136,9 @@ def test_missing_database_url_still_closes_memory_writer(
     closed = {"n": 0}
 
     class _Writer:
+        def require_credential(self, org_id, agent_id) -> None:
+            del org_id, agent_id
+
         def close(self) -> None:
             closed["n"] += 1
 
@@ -157,6 +161,9 @@ def test_extract_task_runs_with_injected_dependencies(monkeypatch: pytest.Monkey
     closed = {"n": 0}
 
     class _Writer:
+        def require_credential(self, org_id, agent_id) -> None:
+            del org_id, agent_id
+
         def close(self) -> None:
             closed["n"] += 1
 
@@ -208,6 +215,9 @@ def test_extract_task_closes_writer_on_error(monkeypatch: pytest.MonkeyPatch) ->
     closed = {"n": 0}
 
     class _Writer:
+        def require_credential(self, org_id, agent_id) -> None:
+            del org_id, agent_id
+
         def close(self) -> None:
             closed["n"] += 1
 
@@ -242,6 +252,9 @@ def test_extract_task_requires_session_store_from_database(
     disposed = {"n": 0}
 
     class _Writer:
+        def require_credential(self, org_id, agent_id) -> None:
+            del org_id, agent_id
+
         def close(self) -> None:
             return None
 

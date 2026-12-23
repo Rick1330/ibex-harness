@@ -111,6 +111,7 @@ def extract_session_memories(self: IbexTask, **kwargs: Any) -> dict[str, Any]:
     turns = parse_turns(kwargs.get("turns"))
     settings = get_settings()
     writer = _memory_writer(settings)
+    writer.require_credential(org_id, agent_id)
     engine: AsyncEngine | None = None
     try:
         # SessionStore setup stays inside try so writer.close() always runs.

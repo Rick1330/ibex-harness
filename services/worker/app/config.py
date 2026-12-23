@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
+from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.credentials.memory_credentials import parse_memory_credentials
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/0"
 
@@ -69,6 +72,16 @@ class Settings(BaseSettings):
         extra="ignore",
         populate_by_name=True,
     )
+
+    def __init__(self, **data: Any) -> None:
+        """Validate the credential map at startup, outside ValidationError.
+
+        A field validator's error would serialize the raw secret map; a plain
+        ValueError from here names only the entry index and field.
+        """
+        super().__init__(**data)
+        raw = self.memory_credentials.get_secret_value() if self.memory_credentials else ""
+        parse_memory_credentials(raw)
 
     env: str = Field(
         default="development",

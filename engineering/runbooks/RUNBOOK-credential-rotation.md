@@ -337,11 +337,16 @@ and `IBEX_WORKER_MEMORY_CREDENTIALS`):
    (management API `POST /v1/tokens` with `agent_id` and `MemoryRead|MemoryWrite`;
    the plaintext is returned once and never logged).
 2. Add the new `{org_id, agent_id, token}` entry to the deployment env (or
-   replace the existing entry for that key) in `IBEX_CONTEXT_MEMORY_CREDENTIALS`
-   for reads and/or `IBEX_WORKER_MEMORY_CREDENTIALS` for extraction writes, then
-   recreate context and worker with `make v1-up` after changing `.env`. The
-   legacy `IBEX_CONTEXT_MEMORY_API_TOKEN` / `IBEX_WORKER_MEMORY_API_TOKEN` values
-   are not changed unless the bootstrap default token itself is being rotated.
+   replace the existing entry for that key) in **every** map that holds the old
+   token: `IBEX_CONTEXT_MEMORY_CREDENTIALS` for reads and
+   `IBEX_WORKER_MEMORY_CREDENTIALS` for extraction writes. Do not revoke a token
+   that any consumer still selects; both consumers must be updated before step
+   3. Then recreate context and worker with `make v1-up` after changing `.env`.
+   The legacy `IBEX_CONTEXT_MEMORY_API_TOKEN` / `IBEX_WORKER_MEMORY_API_TOKEN`
+   values are not changed unless the bootstrap default token itself is being
+   rotated. An exported `IBEX_CONTEXT_MEMORY_CREDENTIALS` or
+   `IBEX_WORKER_MEMORY_CREDENTIALS` in the operator shell overrides `.env` in
+   Compose: `unset` both (or start from a clean shell) before `make v1-up`.
 3. Revoke the previous agent-bound token (or let agent archive/delete revoke all
    agent tokens) and verify the new token resolves only the target org/agent;
    a token for another agent is `AGENT_NOT_AUTHORIZED` and another org is

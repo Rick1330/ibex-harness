@@ -76,7 +76,7 @@ def test_parser_rejects_size_count_and_malformed_entries() -> None:
         (json.dumps([{**entry, "token": 123}]), "token must be a string"),
         (json.dumps([{**entry, "org_id": 123}]), "org_id must be a canonical UUID"),
         (json.dumps([{**entry, "org_id": "not-a-uuid"}]), "org_id must be a canonical UUID"),
-        (json.dumps([{**entry, "org_id": str(org).upper()}]), "org_id must be a canonical UUID"),
+        (json.dumps([{**entry, "org_id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"}]), "org_id must be a canonical UUID"),
     ]
     for raw, match in cases:
         with pytest.raises(ValueError, match=match):
