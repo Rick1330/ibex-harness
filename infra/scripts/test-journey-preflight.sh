@@ -1620,8 +1620,11 @@ fi
 
 cap_render_state="$WORK/capacity-render-state.json"
 printf '{"outcome":"blocked-capacity","reserve_mb":2048,"teardown":{"started_by_run":false,"performed":false,"preserved_volumes":true},"capacity_requirement":{"required_mb":10508,"default_mb":10508,"tei_required_mib":8460,"reserve_mb":2048,"override":false},"capacity_blocked":{"mem_available_kb":5059696,"required_kb":10760192,"reserve_kb":2097152,"tei_required_mib":8460,"shortfall_bytes":5837307904},"chunks":[],"legs":{}}' >"$cap_render_state"
+# shellcheck disable=SC2031  # STATE_FILE is set in intentional per-case subshells above and restored for this render fixture
 saved_state="$STATE_FILE"
+# shellcheck disable=SC2031  # OUT_DIR is set in intentional per-case subshells above and restored for this render fixture
 saved_out="$OUT_DIR"
+# shellcheck disable=SC2031  # ARTIFACT_FINALIZED is exercised by the per-case finalize fixture and restored here
 saved_final="$ARTIFACT_FINALIZED"
 STATE_FILE="$cap_render_state"
 OUT_DIR="$WORK/capacity-render-out"
