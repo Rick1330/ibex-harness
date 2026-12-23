@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import pathlib
 from uuid import UUID
@@ -9,6 +10,7 @@ from uuid import UUID
 import pytest
 
 from app.config import Settings, get_settings
+from tests.policy_snapshot_support import other_public_key_pem, public_keys_json
 
 ORG = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 
@@ -93,6 +95,8 @@ def _production_settings(**overrides: object) -> Settings:
         # Present so the URL-validation cases reach the URL checks instead of
         # failing on the ADR-0097 §4 client CA requirement.
         "auth_grpc_ca_file": "/etc/ibex/auth-grpc-ca.pem",
+        # Protected profiles require PolicySnapshot verification keys (GAP-009).
+        "policy_public_keys": public_keys_json(),
     }
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
@@ -135,6 +139,7 @@ def test_enabled_protected_profile_requires_auth_ca() -> None:
         "env": "staging",
         "database_url": "postgresql://ibex@postgres/ibex",
         "redis_url": "redis://redis:6379/0",
+        "policy_public_keys": public_keys_json(),
     }
     with pytest.raises(ValueError, match="IBEX_AUTH_GRPC_CA_FILE"):
         Settings(**kwargs)
@@ -262,16 +267,76 @@ def test_staging_enabled_external_bind_requires_dependencies() -> None:
         "database_url": "postgresql+asyncpg://u:p@db/ibex",
         "redis_url": "redis://redis:6379/0",
         "auth_grpc_ca_file": "/etc/ibex/auth-grpc-ca.pem",
+        "policy_public_keys": public_keys_json(),
     }
     for field, message in (
         ("database_url", "IBEX_MCP_OPERATOR_DATABASE_URL"),
         ("redis_url", "IBEX_MCP_OPERATOR_REDIS_URL"),
+        ("policy_public_keys", "IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS"),
         ("auth_grpc_ca_file", "IBEX_AUTH_GRPC_CA_FILE"),
     ):
         with pytest.raises(ValueError, match=message):
             Settings(**(base | {field: ""}))  # type: ignore[arg-type]
     settings = Settings(**base)  # type: ignore[arg-type]
     assert settings.host == "0.0.0.0"
+
+
+def test_protected_profile_requires_policy_snapshot_keys() -> None:
+    base: dict[str, object] = {
+        "enabled": True,
+        "env": "staging",
+        "host": "127.0.0.1",
+        "database_url": "postgresql+asyncpg://u:p@db/ibex",
+        "redis_url": "redis://redis:6379/0",
+        "auth_grpc_ca_file": "/etc/ibex/auth-grpc-ca.pem",
+    }
+    with pytest.raises(ValueError, match="POLICY_PUBLIC_KEYS is required in protected"):
+        Settings(**base)  # type: ignore[arg-type]
+    settings = Settings(**base, policy_public_keys=public_keys_json())
+    assert settings.protected_profile is True
+
+
+def test_policy_key_configuration_is_validated_at_construction() -> None:
+    with pytest.raises(ValueError, match="key set is not valid JSON"):
+        Settings(enabled=False, policy_public_keys="{not json")
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        Settings(enabled=False, policy_public_keys="[]")
+    with pytest.raises(ValueError, match="is invalid"):
+        Settings(enabled=False, policy_public_keys='{"v1": "not-a-pem"}')
+    with pytest.raises(ValueError, match="REVOKED_KEY_IDS requires"):
+        Settings(enabled=False, policy_revoked_key_ids="v1")
+    with pytest.raises(ValueError):
+        Settings(enabled=False, policy_min_epoch=-1)
+    valid = Settings(
+        enabled=False,
+        policy_public_keys=public_keys_json(),
+        policy_revoked_key_ids=" v1 , v1 , ",
+        policy_min_epoch=3,
+    )
+    assert valid.policy_revoked_key_id_list == ("v1",)
+    assert valid.policy_min_epoch == 3
+
+
+def test_policy_key_set_accepts_a_second_key_and_rejects_duplicate_ids() -> None:
+    keys = json.dumps({"v1": other_public_key_pem(), "v2": other_public_key_pem()})
+    settings = Settings(enabled=False, policy_public_keys=keys)
+    assert settings.policy_public_keys == keys
+    duplicate = json.dumps(
+        {"v1": other_public_key_pem(), " v1 ": other_public_key_pem()}
+    )
+    with pytest.raises(ValueError, match="duplicate policy snapshot key id"):
+        Settings(enabled=False, policy_public_keys=duplicate)
+
+
+def test_development_enabled_keeps_the_bitmap_fallback_without_policy_keys() -> None:
+    settings = Settings(
+        enabled=True,
+        env="development",
+        database_url="postgresql+asyncpg://u:p@db/ibex",
+        host="127.0.0.1",
+    )
+    assert settings.policy_public_keys == ""
+    assert settings.protected_profile is False
 
 
 def test_disabled_staging_external_bind_allows_no_dependencies() -> None:

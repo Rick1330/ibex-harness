@@ -1,9 +1,11 @@
 """Audit sinks for the operator gateway (metadata only, never content).
 
-Reuses the shared ``ibex.mcp_tool_calls`` ClickHouse table (same schema as
-``services/mcp-memory``). The rich fields (descriptor hash, scope, decision) are
-carried in structured logs; durable rich-field persistence is a documented
-deferral. The default sink is logging-only unless a ClickHouse URL is configured.
+Reuses the shared ``ibex.mcp_tool_calls`` ClickHouse table (same table as
+``services/mcp-memory``). The rich decision fields (tool version, descriptor
+hash, scope, decision, policy snapshot linkage) are persisted durably by
+migration ``000008_mcp_tool_calls_rich_audit`` and mirrored in structured logs;
+no arguments, prompts, or result content are ever written. The default sink is
+logging-only unless a ClickHouse URL is configured.
 """
 
 from __future__ import annotations
@@ -19,7 +21,10 @@ logger = logging.getLogger(__name__)
 
 _INSERT_QUERY = (
     "INSERT INTO ibex.mcp_tool_calls "
-    "(request_id, org_id, agent_id, tool_name, latency_ms, success, error_code, requested_at) "
+    "(request_id, org_id, agent_id, tool_name, tool_version, descriptor_hash, "
+    "scope, scope_ok, decision, latency_ms, success, error_code, principal_id, "
+    "token_id, policy_source, policy_snapshot_id, policy_snapshot_digest, "
+    "policy_epoch, requested_at) "
     "FORMAT JSONEachRow"
 )
 

@@ -4,11 +4,11 @@ description: Tenant-scoped memory tools and the default-off read-only operator g
 audience: integrator
 status: PROVISIONAL
 scope: provisional
-verifiedDate: "2026-10-21"
+verifiedDate: "2026-12-23"
 sourceOfTruth: services/mcp-memory; services/mcp-operator; packages/mcp_gateway
 ---
 
-::page-status{status="PROVISIONAL" verified="2026-10-21" note="Memory MCP audit is provisional; operator gateway is default-off"}
+::page-status{status="PROVISIONAL" verified="2026-12-23" note="Memory MCP audit is provisional; operator gateway is default-off"}
 ::
 
 IBEX exposes two MCP servers with deliberately different risk profiles:
@@ -19,7 +19,7 @@ IBEX exposes two MCP servers with deliberately different risk profiles:
 ## Pages
 
 - [Memory server](/docs/mcp/memory-server) — Streamable HTTP, auth, tools, rate limits, audit boundary.
-- [Operator gateway](/docs/mcp/operator-gateway) — read-only tools, enforcement order, and the policy-evaluator gap.
+- [Operator gateway](/docs/mcp/operator-gateway) — read-only tools, enforcement order, PolicySnapshot evaluation, and audit.
 
 ## Shared rules
 
@@ -46,4 +46,4 @@ IBEX exposes two MCP servers with deliberately different risk profiles:
 | Server | Transport | Status | Boundary |
 | --- | --- | --- | --- |
 | Memory MCP | Streamable HTTP | PROVISIONAL | Audit is logging-first; rate limiting requires Redis in staging/production |
-| Operator MCP | Streamable HTTP | IMPLEMENTED | Default-off; PolicySnapshot resource evaluation is not wired |
+| Operator MCP | Streamable HTTP | IMPLEMENTED | Default-off; PolicySnapshot evaluation requires configured signing keys (protected profiles; development bitmap fallback); no policy store or hosted support |

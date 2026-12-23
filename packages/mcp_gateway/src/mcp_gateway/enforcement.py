@@ -110,6 +110,10 @@ class _AuditState:
     scope_ok: bool = False
     success: bool = False
     error_code: str = ""
+    policy_source: str = ""
+    snapshot_id: str = ""
+    snapshot_digest: str = ""
+    policy_epoch: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +217,10 @@ class GatewayEnforcer:
         policy_result = await self._evaluate_policy(principal, spec)
         audit.decision = policy_result.decision.value
         audit.scope_ok = policy_result.scope_satisfied
+        audit.policy_source = policy_result.policy_source
+        audit.snapshot_id = policy_result.snapshot_id
+        audit.snapshot_digest = policy_result.snapshot_digest
+        audit.policy_epoch = policy_result.policy_epoch
         if not policy_result.allowed:
             raise PermissionDeniedError(policy_result.reason)
 
@@ -260,6 +268,10 @@ class GatewayEnforcer:
                 scope=spec.scope.value if spec is not None else "",
                 scope_ok=audit.scope_ok,
                 decision=audit.decision,
+                policy_source=audit.policy_source,
+                policy_snapshot_id=audit.snapshot_id,
+                policy_snapshot_digest=audit.snapshot_digest,
+                policy_epoch=audit.policy_epoch,
                 success=audit.success,
                 error_code=audit.error_code,
                 latency_ms=latency_ms,
