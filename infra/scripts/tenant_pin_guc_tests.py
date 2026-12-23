@@ -41,6 +41,8 @@ class TenantPinGucTests(FixtureCase):
                 "WriteStringLineCommentShape",
                 "WriteAfterEstringShape",
                 "WriteAfterEstringBlockShape",
+                "WriteAfterDollarBlockShape",
+                "WriteAfterNestedCommentShape",
                 "WriteMaterializedCteShape",
                 "WriteNotMaterializedCteShape",
                 "WriteQuotedCteShape",
