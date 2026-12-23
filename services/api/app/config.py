@@ -522,13 +522,29 @@ def _validate_auth_service_credentials(settings: Settings) -> None:
     """
     lifecycle = secret_or_none(settings.auth_lifecycle_token)
     issue = secret_or_none(settings.auth_issue_token)
-    if secret_or_none(settings.auth_credentials_raw) is None:
+    if not _auth_credential_map_configured(secret_or_none(settings.auth_credentials_raw)):
         _require_legacy_auth_credentials(lifecycle, issue)
     elif (lifecycle is None) != (issue is None):
         raise ValueError(
             "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must be set together when either is set"
         )
     _validate_service_credential_pair(lifecycle, issue)
+
+
+def _auth_credential_map_configured(raw: str | None) -> bool:
+    """Whether the raw map carries at least one usable org entry.
+
+    An empty list is not a configured map: without this, ``IBEX_API_AUTH_CREDENTIALS=[]``
+    would skip the legacy-pair requirement and the API would start with no
+    credential at all. Malformed JSON counts as configured here; the post-init
+    parser reports it as a plain, input-free ValueError.
+    """
+    if raw is None:
+        return False
+    try:
+        return bool(parse_auth_credentials(raw))
+    except ValueError:
+        return True
 
 
 def _require_legacy_auth_credentials(lifecycle: str | None, issue: str | None) -> None:

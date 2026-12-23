@@ -109,6 +109,13 @@ def test_service_token_for_requires_expected_org() -> None:
         _service_token_for(AuthRPC("127.0.0.1:1"), "", "lifecycle")
 
 
+@pytest.mark.parametrize("raw", ["[]", "[ ]"])
+def test_settings_rejects_empty_map_without_legacy_tokens(raw: str) -> None:
+    kwargs = {"auth_credentials_raw": SecretStr(raw), **_non_dev_kwargs()}
+    with pytest.raises(ValidationError, match="IBEX_AUTH_LIFECYCLE_TOKEN"):
+        Settings(**kwargs)
+
+
 def test_settings_per_org_map_validates_without_legacy_tokens() -> None:
     org = str(uuid4())
     raw = json.dumps([_entry(org, LIFECYCLE, ISSUE)])

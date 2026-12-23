@@ -119,7 +119,9 @@ Holders in the supported v1 profile: API (`IBEX_AUTH_LIFECYCLE_TOKEN`,
 `services/api/app/config.py`, `app/auth/session_refresh.py`, `app/routers/session.py`,
 `app/step_up.py`, `app/operator_session_auth.py`) and bootstrap (same two values;
 `infra/compose/v1-single-node/compose.yml`). The Auth container no longer
-receives either value and `bootstrap` is ordered before `auth`.
+receives either value. Auth does not wait for `bootstrap`: it validates each
+credential by digest lookup and fails closed until bootstrap has written the
+row, so bootstrap must seed before operator-session calls are served.
 
 Procedure:
 

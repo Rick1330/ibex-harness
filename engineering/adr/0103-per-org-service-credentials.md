@@ -146,9 +146,10 @@ revoking tokens) and cannot commit a new live token for an archived/deleted agen
 - **Ops:** `IBEX_AUTH_LIFECYCLE_TOKEN` and `IBEX_AUTH_ISSUE_TOKEN` move from the Auth container to
   the bootstrap container; the Auth container no longer receives them. Auth startup no longer
   fails on missing static tokens, so the rollout order is migration → bootstrap seed → API/Auth
-  recreate. The v1 profile orders `bootstrap` before `auth`; other deployments must do the same.
-  A deployment that skips the seed has no valid service credentials and fails closed on operator
-  session calls.
+  recreate. Auth does not depend on `bootstrap` completing (`depends_on` no longer gates it);
+  bootstrap must still seed the rows before operator-session calls are served. A deployment
+  that skips the seed has no valid service credentials and fails closed on operator session
+  calls.
 - **Provisioning:** rerunning `ibex-bootstrap` for an existing org slug (with the new env values)
   rotates/replaces that org's two credential rows without touching its PAT; the bootstrap writer
   refuses the same digest for another org or purpose. Additional orgs are provisioned by running
