@@ -66,6 +66,7 @@ from app.revocation_publish import (
     NoopOrgSuspendPublisher,
     OrgSuspendPublisher,
     RedisOrgSuspendPublisher,
+    TokenRevocationPublisher,
 )
 from app.routers.agents import router as agents_router
 from app.routers.billing import router as billing_router
@@ -106,6 +107,7 @@ class ApiRuntimeOverrides:
     token_manager: object | None = None
     provider_credential_manager: object | None = None
     org_suspend_publisher: OrgSuspendPublisher | None = None
+    token_revocation_publisher: TokenRevocationPublisher | None = None
     rate_limit_config_publisher: RateLimitConfigPublisher | None = None
     rate_limit_counter: RedisRateLimitCounter | None = None
     rate_limiter: RateLimiter | None = None
@@ -134,6 +136,7 @@ class ApiAppState:
     token_manager: object | None = field(default=None, repr=False)
     provider_credential_manager: object | None = field(default=None, repr=False)
     org_suspend_publisher: OrgSuspendPublisher | None = field(default=None, repr=False)
+    token_revocation_publisher: TokenRevocationPublisher | None = field(default=None, repr=False)
     rate_limit_config_publisher: RateLimitConfigPublisher | None = field(default=None, repr=False)
     rate_limit_counter: RedisRateLimitCounter | None = field(default=None, repr=False)
     rate_limiter: RateLimiter | None = field(default=None, repr=False)
@@ -164,6 +167,7 @@ def create_app(
         token_manager=hooks.token_manager,
         provider_credential_manager=hooks.provider_credential_manager,
         org_suspend_publisher=hooks.org_suspend_publisher,
+        token_revocation_publisher=hooks.token_revocation_publisher,
         rate_limit_config_publisher=hooks.rate_limit_config_publisher,
         rate_limit_counter=hooks.rate_limit_counter,
         rate_limiter=hooks.rate_limiter,
@@ -355,6 +359,13 @@ def _wire_publishers(state: ApiAppState, cfg: Settings) -> None:
             if cfg.redis_url
             else NoopOrgSuspendPublisher()
         )
+    if state.token_revocation_publisher is None:
+        publisher = state.org_suspend_publisher
+        state.token_revocation_publisher = (
+            publisher
+            if isinstance(publisher, TokenRevocationPublisher)
+            else NoopOrgSuspendPublisher()
+        )
     if state.rate_limit_config_publisher is None:
         state.rate_limit_config_publisher = (
             RedisRateLimitConfigPublisher(cfg.redis_url)
@@ -414,6 +425,7 @@ async def _close_runtime(state: ApiAppState, auth: TokenValidator) -> None:
         state.token_manager,
         state.provider_credential_manager,
         state.org_suspend_publisher,
+        state.token_revocation_publisher,
         state.rate_limit_config_publisher,
         state.rate_limit_counter,
         state.rate_limiter,

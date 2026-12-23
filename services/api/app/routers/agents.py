@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.client import ValidateResult
@@ -14,6 +14,7 @@ from app.authz import RequireMetadataRead, RequireOrgSettings
 from app.deps import org_session, require_token
 from app.idempotency import Idempotency, IdempotencyGate
 from app.pagination import CursorPage
+from app.revocation_publish import TokenRevocationPublisher
 from app.schemas.agents import (
     AgentCreate,
     AgentListQuery,
@@ -106,44 +107,58 @@ async def patch_agent(
     )
 
 
-async def _soft_delete(session: AsyncSession, org_id: UUID, agent_id: UUID) -> Response:
-    await agent_service.soft_delete_agent(session, org_id, agent_id)
+async def _soft_delete(
+    session: AsyncSession,
+    org_id: UUID,
+    agent_id: UUID,
+    token_publisher: TokenRevocationPublisher | None,
+) -> Response:
+    await agent_service.soft_delete_agent(session, org_id, agent_id, token_publisher)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _token_publisher(request: Request) -> TokenRevocationPublisher | None:
+    return request.app.state.api.token_revocation_publisher
+
+
 @router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
-async def delete_agent(agent_id: UUID, idempotency: Idempotency) -> Response:
+async def delete_agent(agent_id: UUID, request: Request, idempotency: Idempotency) -> Response:
     return await idempotency.execute(
         payload={},
         mutate=lambda: _soft_delete(
-            idempotency.session, idempotency.token.org_id, agent_id
+            idempotency.session,
+            idempotency.token.org_id,
+            agent_id,
+            _token_publisher(request),
         ),
     )
 
 
 async def _lifecycle(
-    agent_id: UUID,
     idempotency: IdempotencyGate,
     action: Literal["activate", "pause", "archive"],
 ) -> AgentResponse:
     return await idempotency.execute(
         payload={},
         mutate=lambda: agent_service.set_agent_status(
-            idempotency.session, idempotency.token.org_id, agent_id, action
+            idempotency.session,
+            agent_service.AgentRef(idempotency.token.org_id, idempotency.agent_id),
+            action,
+            _token_publisher(idempotency.request),
         ),
     )
 
 
 @router.post("/{agent_id}/activate")
-async def activate_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(agent_id, idempotency, "activate")
+async def activate_agent(idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(idempotency, "activate")
 
 
 @router.post("/{agent_id}/pause")
-async def pause_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(agent_id, idempotency, "pause")
+async def pause_agent(idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(idempotency, "pause")
 
 
 @router.post("/{agent_id}/archive")
-async def archive_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(agent_id, idempotency, "archive")
+async def archive_agent(idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(idempotency, "archive")

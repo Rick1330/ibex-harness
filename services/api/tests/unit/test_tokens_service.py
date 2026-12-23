@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from apierror_py import (
     INVALID_TOKEN,
     NOT_FOUND,
     PERMISSION_ELEVATION_DENIED,
+    VALIDATION_ERROR,
 )
 from authclient.errors import (
     AuthFailedError,
@@ -96,6 +98,25 @@ async def test_create_elevation_denied() -> None:
     with pytest.raises(ApiError) as raised:
         await create_token(session, access, body)
     assert raised.value.code == PERMISSION_ELEVATION_DENIED
+
+
+@pytest.mark.asyncio
+async def test_create_token_rejects_inactive_agent() -> None:
+    session = AsyncMock()
+    mgr = FakeTokenManager()
+    access = _access(mgr)
+    body = TokenCreateRequest(name="t", permissions=["memory:read"], agent_id=uuid4())
+    archived = SimpleNamespace(status="archived")
+    with (
+        patch(
+            "app.services.tokens.agent_service.get_agent",
+            new=AsyncMock(return_value=archived),
+        ),
+        pytest.raises(ApiError) as raised,
+    ):
+        await create_token(session, access, body)
+    assert raised.value.code == VALIDATION_ERROR
+    assert mgr.created == []
 
 
 @pytest.mark.asyncio

@@ -170,14 +170,22 @@ func TestAuthzUnaryInterceptor_invalidBearer(t *testing.T) {
 func TestAuthzUnaryInterceptor_serviceTokenIsLimitedToLifecycleMethods(t *testing.T) {
 	t.Parallel()
 
+	const serviceSecret = "service-secret-0123456789abcdef0123456789"
 	called := false
-	ic := AuthzUnaryInterceptorWithServiceTokens(&stubTokenValidator{fn: func(context.Context, string) (*authv1.ValidateTokenResponse, error) {
-		t.Fatal("PAT validator must not run for a valid service-token lifecycle call")
-		return nil, nil
-	}}, ServiceTokens{Lifecycle: "service-secret", Issue: "issue-secret"})
-	tokenOnlyCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(serviceTokenMetadataKey, "service-secret"))
+	ic := AuthzUnaryInterceptorWithServiceCredentials(
+		noPATValidator(t),
+		&stubServiceCredentialValidator{fn: func(_ context.Context, raw string) (token.ServiceCredential, error) {
+			if raw != serviceSecret {
+				return token.ServiceCredential{}, token.ErrInvalidServiceCredential
+			}
+			return token.ServiceCredential{
+				OrgID: "org-1", Purpose: token.ServiceCredentialPurposeLifecycle,
+			}, nil
+		}},
+	)
+	tokenOnlyCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(serviceTokenMetadataKey, serviceSecret))
 	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(
-		serviceTokenMetadataKey, "service-secret",
+		serviceTokenMetadataKey, serviceSecret,
 		expectedOrgMetadataKey, "org-1",
 	))
 	_, err := ic(ctx, &authv1.ValidateOperatorSessionRequest{}, &grpc.UnaryServerInfo{FullMethod: "/ibex.auth.v1.AuthService/ValidateOperatorSession"}, func(context.Context, any) (any, error) {

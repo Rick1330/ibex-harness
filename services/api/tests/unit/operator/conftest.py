@@ -22,8 +22,8 @@ def operator_settings(**kwargs: object) -> Settings:
     base: dict[str, object] = {
         "database_url": "postgresql+asyncpg://ibex:ibex@127.0.0.1:5432/ibex",
         "allowed_origins": "http://localhost:3100,https://operator.ibexharness.com",
-        "auth_lifecycle_token": "test-auth-lifecycle-token",
-        "auth_issue_token": "test-auth-issue-token",
+        "auth_lifecycle_token": "test-auth-lifecycle-token-0123456789abcdef0123",
+        "auth_issue_token": "test-auth-issue-token-0123456789abcdef01234567",
         "jwt_hmac_secret": HMAC_SECRET,
         "operator_cursor_secret": "cursor-secret-for-tests-32-bytes-min!!",
         "dashboard_csrf_secret": CSRF_SECRET,

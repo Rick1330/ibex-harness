@@ -275,6 +275,7 @@ def test_cascade_includes_soft_delete_org() -> None:
     pre = "\n".join(org_deletion._PG_PRE_CASCADE)
     assert "evidence_outbox" in pre
     assert "org_model_policies" in pre
+    assert "service_credentials" in pre
 
 
 def test_task_time_limits() -> None:

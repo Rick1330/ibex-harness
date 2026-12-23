@@ -42,11 +42,12 @@ func TestTenancyPolicyInvariants(t *testing.T) {
 		WHERE p.prokind = 'f' AND pg_get_functiondef(p.oid) ~ $1`, forgeableGUCPattern)
 	f.assertProsecdef(ctx, []string{"rls_org_visible", "rls_evidence_visible", "rls_privacy_visible"}, false)
 	f.assertProsecdef(ctx, []string{
-		"auth_find_token_by_prefix", "rate_limit_overrides_snapshot", "sessions_abandon_idle",
+		"auth_find_token_by_prefix", "auth_find_service_credential_by_hash",
+		"rate_limit_overrides_snapshot", "sessions_abandon_idle",
 		"budget_reservations_expire_stale", "active_periods",
 		"bootstrap_upsert_organization", "bootstrap_lock_organization", "bootstrap_lookup_subjects",
 		"bootstrap_create_identity", "bootstrap_insert_pat",
-		"bootstrap_upsert_service_token",
+		"bootstrap_upsert_service_token", "bootstrap_upsert_service_credential",
 	}, true)
 }
 

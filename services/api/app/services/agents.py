@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -21,9 +22,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.authz import AGENT_NOT_FOUND_MSG
 from app.errors import ApiError
 from app.pagination import CursorPage, decode_cursor, encode_cursor, page_from_rows
+from app.revocation_publish import TokenRevocationPublisher
 from app.schemas.agents import AgentCreate, AgentPatch, AgentResponse, AgentStatus
 
+logger = logging.getLogger(__name__)
+
 _AGENT_SLUG_UNIQUE = "agents_org_id_slug_key"
+
+
+@dataclass(frozen=True)
+class AgentRef:
+    """One agent addressed inside its organization."""
+
+    org_id: UUID
+    agent_id: UUID
 
 _GET_AGENT_SQL = """
     SELECT
@@ -138,6 +150,21 @@ _SOFT_DELETE_SQL = """
       AND org_id = CAST(:org_id AS uuid)
       AND deleted_at IS NULL
     RETURNING id
+"""
+
+# Archiving or deleting an agent revokes every token bound to that agent in the
+# same transaction. The explicit org_id and agent_id predicates keep the update
+# scoped even without relying on RLS; org-level tokens (agent_id IS NULL) are
+# intentionally untouched, and a foreign org's agent id matches no row.
+_REVOKE_AGENT_TOKENS_SQL = """
+    UPDATE ibex_core.tokens
+    SET is_revoked = true,
+        revoked_at = NOW(),
+        revoke_reason = :reason
+    WHERE org_id = CAST(:org_id AS uuid)
+      AND agent_id = CAST(:agent_id AS uuid)
+      AND is_revoked = false
+    RETURNING id::text
 """
 
 _PATCH_AGENT_SQL = """
@@ -498,7 +525,51 @@ async def _live_sessions_exist(session: AsyncSession, ids: dict[str, str]) -> bo
     return bool(result.scalar())
 
 
-async def soft_delete_agent(session: AsyncSession, org_id: UUID, agent_id: UUID) -> None:
+async def _revoke_agent_tokens(
+    session: AsyncSession, org_id: UUID, agent_id: UUID, *, reason: str
+) -> list[str]:
+    """Revoke every active token bound to one agent in the current org scope."""
+    result = await session.execute(
+        text(_REVOKE_AGENT_TOKENS_SQL),
+        {
+            "org_id": str(org_id),
+            "agent_id": str(agent_id),
+            "reason": reason,
+        },
+    )
+    return [str(token_id) for token_id in result.scalars().all()]
+
+
+async def _publish_token_revocations(
+    publisher: TokenRevocationPublisher | None,
+    org_id: UUID,
+    token_ids: list[str],
+) -> None:
+    """Invalidate cached validations after the durable revoke committed.
+
+    A publish failure is logged, not raised: the database revoke is the
+    authority and the cache entry expires on its own short TTL.
+    """
+    if publisher is None:
+        return
+    for token_id in token_ids:
+        try:
+            await publisher.publish_token_revoked(str(org_id), token_id)
+        except Exception as exc:  # noqa: BLE001 - cache invalidation is best effort
+            logger.warning(
+                "cache invalidation publish failed org_id=%s revoked_id=%s error_class=%s",
+                org_id,
+                token_id,
+                type(exc).__name__,
+            )
+
+
+async def soft_delete_agent(
+    session: AsyncSession,
+    org_id: UUID,
+    agent_id: UUID,
+    publisher: TokenRevocationPublisher | None = None,
+) -> None:
     ids = {"agent_id": str(agent_id), "org_id": str(org_id)}
     row = await _lock_agent_row(session, ids)
     total = int(row["total_sessions"] or 0)
@@ -514,7 +585,9 @@ async def soft_delete_agent(session: AsyncSession, org_id: UUID, agent_id: UUID)
     result = await session.execute(text(_SOFT_DELETE_SQL), ids)
     if result.mappings().first() is None:
         raise ApiError(code=NOT_FOUND, message=AGENT_NOT_FOUND_MSG)
+    revoked = await _revoke_agent_tokens(session, org_id, agent_id, reason="agent deleted")
     await session.commit()
+    await _publish_token_revocations(publisher, org_id, revoked)
 
 
 def _assert_lifecycle_transition(current: AgentStatus, action: LifecycleAction) -> AgentStatus:
@@ -529,17 +602,17 @@ def _assert_lifecycle_transition(current: AgentStatus, action: LifecycleAction) 
 
 async def set_agent_status(
     session: AsyncSession,
-    org_id: UUID,
-    agent_id: UUID,
+    ref: AgentRef,
     action: LifecycleAction,
+    publisher: TokenRevocationPublisher | None = None,
 ) -> AgentResponse:
-    current = await get_agent(session, org_id, agent_id)
+    current = await get_agent(session, ref.org_id, ref.agent_id)
     new_status = _assert_lifecycle_transition(current.status, action)
     result = await session.execute(
         text(_STATUS_CAS_SQL),
         {
-            "agent_id": str(agent_id),
-            "org_id": str(org_id),
+            "agent_id": str(ref.agent_id),
+            "org_id": str(ref.org_id),
             "new_status": new_status,
             "expected_status": current.status,
         },
@@ -549,18 +622,39 @@ async def set_agent_status(
             code=AGENT_STATUS_CONFLICT,
             message="Agent status changed concurrently; retry the lifecycle transition",
         )
-    updated = await get_agent(session, org_id, agent_id)
+    revoked: list[str] = []
+    if action == "archive":
+        revoked = await _revoke_agent_tokens(
+            session, ref.org_id, ref.agent_id, reason="agent archived"
+        )
+    updated = await get_agent(session, ref.org_id, ref.agent_id)
     await session.commit()
+    await _publish_token_revocations(publisher, ref.org_id, revoked)
     return updated
 
 
-async def activate_agent(session: AsyncSession, org_id: UUID, agent_id: UUID) -> AgentResponse:
-    return await set_agent_status(session, org_id, agent_id, "activate")
+async def activate_agent(
+    session: AsyncSession,
+    org_id: UUID,
+    agent_id: UUID,
+    publisher: TokenRevocationPublisher | None = None,
+) -> AgentResponse:
+    return await set_agent_status(session, AgentRef(org_id, agent_id), "activate", publisher)
 
 
-async def pause_agent(session: AsyncSession, org_id: UUID, agent_id: UUID) -> AgentResponse:
-    return await set_agent_status(session, org_id, agent_id, "pause")
+async def pause_agent(
+    session: AsyncSession,
+    org_id: UUID,
+    agent_id: UUID,
+    publisher: TokenRevocationPublisher | None = None,
+) -> AgentResponse:
+    return await set_agent_status(session, AgentRef(org_id, agent_id), "pause", publisher)
 
 
-async def archive_agent(session: AsyncSession, org_id: UUID, agent_id: UUID) -> AgentResponse:
-    return await set_agent_status(session, org_id, agent_id, "archive")
+async def archive_agent(
+    session: AsyncSession,
+    org_id: UUID,
+    agent_id: UUID,
+    publisher: TokenRevocationPublisher | None = None,
+) -> AgentResponse:
+    return await set_agent_status(session, AgentRef(org_id, agent_id), "archive", publisher)

@@ -46,7 +46,7 @@ func (s scriptedUserFinder) Find(context.Context, uuid.UUID, uuid.UUID) (*reposi
 type valueAgentLookup struct{}
 
 func (valueAgentLookup) GetByIDAndOrg(context.Context, uuid.UUID, uuid.UUID) (*repository.AgentRecord, error) {
-	return &repository.AgentRecord{ID: "a"}, nil
+	return &repository.AgentRecord{ID: "a", Status: "active"}, nil
 }
 
 type subjectBindIDs struct {
@@ -192,13 +192,30 @@ func TestUnit_RepoTokenSubjects_BelongsHit(t *testing.T) {
 	userID := uuid.New()
 	orgID := uuid.New()
 	subjects := mustRepoSubjects(t,
-		scriptedAgentLookup{rec: &repository.AgentRecord{ID: agentID.String()}},
+		scriptedAgentLookup{rec: &repository.AgentRecord{ID: agentID.String(), Status: "active"}},
 		scriptedUserFinder{rec: &repository.UserRecord{ID: userID.String()}},
 	)
 	ok, err := subjects.AgentBelongsToOrg(context.Background(), agentID, orgID)
 	assertBelongsOK(t, ok, err)
 	ok, err = subjects.UserBelongsToOrg(context.Background(), userID, orgID)
 	assertBelongsOK(t, ok, err)
+}
+
+func TestUnit_RepoTokenSubjects_InactiveAgentIsNotBound(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"paused", "suspended", "archived", ""} {
+		subjects := mustRepoSubjects(t,
+			scriptedAgentLookup{rec: &repository.AgentRecord{ID: uuid.NewString(), Status: status}},
+			scriptedUserFinder{rec: &repository.UserRecord{ID: "u"}},
+		)
+		ok, err := subjects.AgentBelongsToOrg(context.Background(), uuid.New(), uuid.New())
+		if err != nil {
+			t.Fatalf("status %q: err=%v", status, err)
+		}
+		if ok {
+			t.Fatalf("status %q: inactive agent must not be bound to a new token", status)
+		}
+	}
 }
 
 func TestUnit_RepoTokenSubjects_BelongsMiss(t *testing.T) {
