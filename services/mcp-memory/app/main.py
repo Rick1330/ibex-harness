@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI
+from mcp_runtime.body_limit import BodyLimitConfig, BodyLimitMiddleware
 
 from app.agent_verifier import AgentVerifier, GRPCAgentVerifier
 from app.audit import AsyncAuditEmitter, AuditSink, build_audit_sink
@@ -85,6 +86,7 @@ def create_app(
             memory_client=mem,
             agent_verifier=verifier,
             rate_limiter=limiter,
+            max_request_body_size=cfg.max_request_body_bytes,
         ),
         allow_test_hosts=cfg.env == "development",
         allowed_hosts=cfg.allowed_host_list,
@@ -113,17 +115,34 @@ def create_app(
     application.include_router(probe_router)
     # Mount at root: FastMCP exposes /mcp; FastAPI routes (/health, /ready) win first.
     application.mount("/", mcp.streamable_http_app())
-    # Inner auth first, then metrics outermost so 401s are counted.
+    # Auth wraps the body cap so unauthenticated oversized requests still get 401.
+    # Inner auth then body cap, then metrics outermost so 401s/413s are counted.
+    application.add_middleware(BodyLimitMiddleware, config=_body_limit_config(cfg))
     application.add_middleware(
         BearerAuthMiddleware,
-        config=BearerAuthConfig(
-            settings=cfg,
-            get_validator=lambda: state.validator or injected.validator,
-            get_audit=lambda: state.audit,
-        ),
+        config=_bearer_auth_config(cfg, state, injected),
     )
     application.add_middleware(HTTPMetricsMiddleware)
     return application
+
+
+def _body_limit_config(cfg: Settings) -> BodyLimitConfig:
+    return BodyLimitConfig(
+        max_body_bytes=cfg.max_request_body_bytes,
+        docs_base_url=cfg.docs_base_url,
+    )
+
+
+def _bearer_auth_config(
+    cfg: Settings,
+    state: AppState,
+    injected: CreateAppDeps,
+) -> BearerAuthConfig:
+    return BearerAuthConfig(
+        settings=cfg,
+        get_validator=lambda: state.validator or injected.validator,
+        get_audit=lambda: state.audit,
+    )
 
 
 def _build_lifespan(

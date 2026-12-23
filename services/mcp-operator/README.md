@@ -43,6 +43,26 @@ cannot bypass the org budget; the tradeoff is that unknown or under-scoped calls
 consume rate-limit budget. Rate-limit audit events retain the requested tool
 name.
 
+When `IBEX_MCP_OPERATOR_ENABLED=true`, a shared ASGI `BodyLimitMiddleware` caps
+every HTTP request body at **16 KiB** (`IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES=16384`)
+before parsing. A declared `Content-Length` over the cap is rejected without
+reading the body; chunked bodies are counted and rejected at the same cap; an
+accepted body is replayed unchanged. Independently of byte size, the shared
+ASGI body gate also rejects a request requiring more than 16,384 `http.request`
+ASGI messages with `413 PAYLOAD_TOO_LARGE` (a fail-closed ASGI-message count
+bound, not an HTTP chunk count). On protected `/mcp`, bearer authentication
+stays outside the cap: an unauthenticated oversized `/mcp` request returns `401`,
+while an authenticated oversized request returns `413 PAYLOAD_TOO_LARGE`
+(`"Request body too large"`) with the standard envelope, one `X-Request-ID`,
+and `docs_url` from `IBEX_MCP_OPERATOR_DOCS_BASE_URL` when set. Probe routes
+(`/health`, `/ready`, `/metrics`) are not bearer-protected and receive the body
+cap when the gateway is enabled. When disabled, only `/health`, `/ready`, and
+`/metrics` are served and there is no body cap. Invalid, negative, or
+conflicting `Content-Length` returns `400 VALIDATION_ERROR`
+(`"Invalid Content-Length header"`). No request body or content is logged.
+Worst-case `evidence.query` JSON-RPC call is ~4,099 escaped bytes (~4× headroom);
+the MCP SDK protocol envelope is not bounded in this repo.
+
 Every failure maps to a typed code (`rate_limited`, `rate_limit_unavailable`,
 `tool_not_found`, `permission_denied`, `policy_unavailable`, `invalid_params`,
 `backend_unavailable`, …). Unknown or cross-tenant resources return

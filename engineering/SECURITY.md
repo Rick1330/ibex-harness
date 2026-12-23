@@ -355,6 +355,41 @@ Middleware order: `auth → agentVerify → rateLimit → handler`.
 
 Body size is enforced with `http.MaxBytesReader` **before** JSON decode. Semantic failures return **400** `VALIDATION_ERROR` with `field_errors` (not **501**).
 
+**Shared whole-body caps (Management API, memory, MCP memory, MCP operator — D-S8 / P2-09):**
+
+The Python HTTP services use the shared ASGI `BodyLimitMiddleware`
+(`packages/apierror_py/src/apierror_py/body_limit.py`, re-exported by `packages/mcp_runtime`) before request parsing;
+the MCP operator installs it only when `IBEX_MCP_OPERATOR_ENABLED=true` (disabled serves probes/metrics with no body
+cap). The Go proxy keeps `http.MaxBytesReader`: a declared `Content-Length` over its 1 MiB cap returns `413` before
+parsing, while on the chat/messages and responses parse paths a streamed or under-declared body that trips the reader
+during parse currently returns `400 INVALID_JSON` (not `413`), still capped by the reader. On the shared ASGI services:
+
+| Surface | Default cap | Environment variable |
+| --- | --- | --- |
+| Management API — all routes | 128 KiB (131,072 bytes) | `IBEX_API_MAX_REQUEST_BODY_BYTES` |
+| Management API — `POST /v1/organizations/{org_id}/rate-cards/{card_id}/versions` | 2 MiB (2,097,152 bytes) | `IBEX_API_MAX_RATE_CARD_VERSION_REQUEST_BODY_BYTES` |
+| Memory HTTP — all routes | 256 KiB (262,144 bytes) | `IBEX_MEMORY_MAX_REQUEST_BODY_BYTES` |
+| MCP memory server — `/mcp` | 128 KiB (131,072 bytes) | `IBEX_MCP_MAX_REQUEST_BODY_BYTES` |
+| MCP operator gateway — `/mcp` | 16 KiB (16,384 bytes) | `IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES` |
+
+On the shared ASGI services, a declared `Content-Length` above the cap is rejected without reading the body;
+chunked/streamed bodies are counted as they arrive and rejected with **413** at the same cap; accepted bodies are
+replayed unchanged. Independently of byte size, the shared ASGI body gate also rejects a request requiring more
+than 16,384 `http.request` ASGI messages with `413 PAYLOAD_TOO_LARGE` (a fail-closed ASGI-message count bound, not an
+HTTP chunk count). SSE responses and bodyless `GET`/`HEAD`/`OPTIONS`/`TRACE` requests with no framing are untouched.
+Oversized ASGI requests return **413** `PAYLOAD_TOO_LARGE` (`"Request body too large"`) with the standard envelope,
+one `X-Request-ID` matching `error.request_id`, and `docs_url` when the service docs-base variable is set. Invalid,
+negative, or conflicting `Content-Length` returns **400** `VALIDATION_ERROR` (`"Invalid Content-Length header"`).
+On MCP memory, bearer authentication remains outer on protected `/mcp`, so an unauthenticated oversized `/mcp` request
+returns 401 while an authenticated oversized request returns 413; probe routes are not bearer-protected and receive
+the body cap. The MCP operator installs both bearer auth and the body cap only when `IBEX_MCP_OPERATOR_ENABLED=true`:
+when enabled, protected `/mcp` keeps auth outer (401 unauthenticated oversized, 413 authenticated) and probes receive
+the body cap; when disabled, only probes/metrics are served and there is no body cap. No request body, content, or
+secret is logged. The body caps limit aggregate wire size only, not fixed entry counts or per-value digits; residuals
+recorded in `engineering/API_DOCUMENTATION.md` (not body-cap bypasses): the API rate-limits `agent_overrides` lacks a
+field-level `max_length`; rate-card `prices[].*_cents` has no field-level digit bound; the MCP SDK protocol envelope
+is not bounded in this repository.
+
 ### 8.2 Rate Limiting (current contract: ADR-0081)
 
 Protected Proxy routes enforce the shared rate limiter before provider work. The runtime profile controls whether Redis may be omitted:
@@ -597,7 +632,7 @@ The following invariants are enforced by the `security-integration` CI job (`Tes
 | Configured Redis outage returns 503 before protected route/provider work | SEC-4.6 |
 | Permission bitmap enforced on protected routes | SEC-5.1–SEC-5.3 |
 | All error responses use stable JSON envelope | SEC-6.1–SEC-6.5 (parametrized sweep) |
-| Oversized chat body returns 413 `PAYLOAD_TOO_LARGE` with envelope | SEC-7.1 |
+| Oversized bodies return 413 `PAYLOAD_TOO_LARGE` with envelope: proxy chat (1 MiB, SEC-7.1) and shared Python body caps (API 128 KiB / 2 MiB rate-card versions, memory 256 KiB, MCP memory 128 KiB, MCP operator 16 KiB; MCP auth stays outer) | SEC-7.1; P2-09 service body-limit tests |
 | Auth cache warm path still rejects revoked tokens within SLA | SEC-7.2 |
 | Auth cache flag without Redis does not wrap; revoke is immediate 401 | SEC-7.3 |
 

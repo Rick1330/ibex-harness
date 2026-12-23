@@ -68,6 +68,16 @@ class Settings(BaseSettings):
         description="Async Postgres DSN (postgresql+asyncpg://...); required for VectorStore",
     )
 
+    max_request_body_bytes: int = Field(
+        default=262_144,
+        ge=1,
+        description="Whole-body request size cap in bytes; larger bodies get 413 PAYLOAD_TOO_LARGE",
+    )
+    docs_base_url: str = Field(
+        default="https://docs.ibexharness.com",
+        description="Base URL for error docs_url links",
+    )
+
     vector_search_min_similarity: float = Field(
         default=0.70,
         ge=0.0,
