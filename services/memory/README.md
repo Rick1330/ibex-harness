@@ -29,6 +29,15 @@ validation errors and unhandled failures. Every response echoes exactly one `X-R
 an inbound canonical UUID is accepted and echoed (lowercased), otherwise a UUID v4 is generated. The `/ready` probe
 failure body keeps its documented `service_not_ready` shape and only gains the request id header.
 
+All memory HTTP routes share a **256 KiB** whole-body cap (`IBEX_MEMORY_MAX_REQUEST_BODY_BYTES=262144`), enforced
+before parsing by the shared ASGI `BodyLimitMiddleware`. Declared `Content-Length` over the cap is rejected without
+reading; chunked bodies are counted and rejected at the same cap; accepted bodies are replayed unchanged and streaming
+responses are untouched. Oversized requests return `413 PAYLOAD_TOO_LARGE` (`"Request body too large"`) with the standard
+envelope and one `X-Request-ID`; `docs_url` uses `IBEX_MEMORY_DOCS_BASE_URL` (`{base}/errors/PAYLOAD_TOO_LARGE`) when
+set. Invalid, negative, or conflicting `Content-Length` returns `400 VALIDATION_ERROR` (`"Invalid Content-Length
+header"`). No request body or content is logged. The largest documented route (`POST /v1/memories`) has a derived
+worst-case escaped size of ~152,508 bytes (1.72× headroom), and all six HTTP routes fit the cap.
+
 For rolling-upgrade compatibility, every `409` response also carries a legacy top-level `detail`
 mirror (`{"code", "message", ...extra}` without `request_id` or `timestamp`) derived from the
 sanitized `error` payload, so extraction workers that predate the unified envelope can still read

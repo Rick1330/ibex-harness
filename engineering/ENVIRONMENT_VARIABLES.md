@@ -432,7 +432,9 @@ Auth stores ciphertext only. Management API validate-before-store then calls `Cr
 | `IBEX_API_RATE_LIMIT_REDIS_TIMEOUT_MS` | No | `250` | Per-call deadline (ms) for the Redis rate-limit Lua script; range 10–5000 | Redis errors/timeouts fail closed outside development with 503 `SERVICE_DEGRADED` (no `Retry-After`). Fixed-window Lua `INCR` + `EXPIRE` on first increment mirrors `packages/ratelimit/window.go`; key TTL is 90 s (window + 30 s) |
 | `IBEX_API_CELERY_BROKER_URL` | for org DELETE | (none) | Celery broker for org deletion enqueue | |
 | `IBEX_API_HOST` / `IBEX_API_PORT` | No | `127.0.0.1` / `8010` | Bind address | |
-| `IBEX_API_DOCS_BASE_URL` | No | `https://docs.ibexharness.com` | Error `docs_url` prefix | |
+| `IBEX_API_DOCS_BASE_URL` | No | `https://docs.ibexharness.com` | Error `docs_url` prefix; shared body-limit `413` uses `{base}/errors/PAYLOAD_TOO_LARGE` | |
+| `IBEX_API_MAX_REQUEST_BODY_BYTES` | No | `131072` | Default whole-body request cap for Management API routes (128 KiB), enforced before parsing by the shared ASGI `BodyLimitMiddleware` | Oversized body → `413 PAYLOAD_TOO_LARGE` (`"Request body too large"`) with standard envelope and one `X-Request-ID`; invalid/negative/conflicting `Content-Length` → `400 VALIDATION_ERROR` (`"Invalid Content-Length header"`); body/content not logged. See `engineering/API_DOCUMENTATION.md` "Request body limits (413 PAYLOAD_TOO_LARGE)" |
+| `IBEX_API_MAX_RATE_CARD_VERSION_REQUEST_BODY_BYTES` | No | `2097152` | Whole-body cap for `POST /v1/organizations/{org_id}/rate-cards/{card_id}/versions` (2 MiB) | Overrides the API default on that route; 2.07× headroom over the largest documented rate-card payload (~1,013,772 escaped bytes) |
 
 Login and management rate limiting share one fixed 60-second calendar window implementation (Lua `INCR` plus
 `EXPIRE` on the first increment; 90-second key TTL, mirroring `packages/ratelimit/window.go`). Login keys are
@@ -597,6 +599,8 @@ Preferred starting models in the roadmap: **GPU/prod** `bge-m3` (1024-dim); **CP
 | `IBEX_MEMORY_DATABASE_URL` | Conditional | (none) | Postgres DSN for memory service | Required when vector store is used (`Settings.database_url`) |
 | `IBEX_AUTH_GRPC_CA_FILE` | Outside development | (empty) | PEM CA bundle used to verify the AuthService gRPC certificate (`IBEX_AUTH_GRPC_ADDR`) | Required outside development; the memory ValidateToken channel uses TLS 1.2+ with that CA. Development may omit it for the trust-gated plaintext path |
 | `IBEX_MEMORY_MAX_CONTENT_CHARS` | No | `10000` | Max memory size | |
+| `IBEX_MEMORY_MAX_REQUEST_BODY_BYTES` | No | `262144` | Whole-body request cap for all memory HTTP routes (256 KiB), enforced before parsing by the shared ASGI `BodyLimitMiddleware` | Oversized body → `413 PAYLOAD_TOO_LARGE` (`"Request body too large"`) with standard envelope and one `X-Request-ID`; declared `Content-Length` over cap rejected without reading; chunked bodies counted and rejected at the same cap; invalid/negative/conflicting `Content-Length` → `400 VALIDATION_ERROR` (`"Invalid Content-Length header"`). 1.72× headroom over `POST /v1/memories` (~152,508 escaped bytes); all six routes fit |
+| `IBEX_MEMORY_DOCS_BASE_URL` | No | `https://docs.ibexharness.com` | Base URL for error `docs_url` links | Shared body-limit `413` uses `{base}/errors/PAYLOAD_TOO_LARGE` when set |
 | `IBEX_MEMORY_MAX_TAGS` | No | `20` | Max tags | |
 | `IBEX_MEMORY_QUARANTINE_INJECTION_THRESHOLD` | No | `0.70` | Quarantine if injection risk > threshold | Prompt-injection only — not PII |
 | `IBEX_MEMORY_PII_REDACT_MIN_CONFIDENCE` | No | `0.70` | PII findings at/above score are redacted; any below → `quarantined` | ADR-0054; distinct from injection threshold |
@@ -736,6 +740,8 @@ Used by: **`services/mcp-memory/`** — see [MCP_SERVER.md](MCP_SERVER.md) and [
 | `IBEX_MCP_ALLOW_STDIO` | No | `false` | Explicit stdio gate | Required with `stdio` |
 | `IBEX_MCP_HOST` | No | `127.0.0.1` | HTTP bind host | Non-loopback bind refuses `development`; containers set `0.0.0.0` only with `staging` or `production` |
 | `IBEX_MCP_PORT` | No | `8090` | HTTP listen port | |
+| `IBEX_MCP_MAX_REQUEST_BODY_BYTES` | No | `131072` | Whole HTTP request body cap for `/mcp` (128 KiB), enforced before parsing by the shared ASGI `BodyLimitMiddleware`; applies to all HTTP routes including probes | On protected `/mcp`, oversized authenticated request → `413 PAYLOAD_TOO_LARGE` (`"Request body too large"`) with standard envelope and one `X-Request-ID`; unauthenticated oversized `/mcp` request still returns `401` because BearerAuth stays outer there; probe routes (`/health`, `/ready`, `/metrics`, discovery) are not bearer-protected and receive the body cap; chunked bodies counted; invalid/negative/conflicting `Content-Length` → `400 VALIDATION_ERROR` (`"Invalid Content-Length header"`). 34,830 bytes headroom over worst-case `write_memory` (~96,242 escaped bytes) |
+| `IBEX_MCP_DOCS_BASE_URL` | No | `https://docs.ibexharness.com` | Base URL for error `docs_url` links | Shared body-limit `413` uses `{base}/errors/PAYLOAD_TOO_LARGE` when set |
 | `IBEX_MCP_RESOURCE_URL` | No | `http://127.0.0.1:8090/mcp` | Public MCP resource URL | Used in auth challenge metadata; production requires non-loopback HTTPS |
 | `IBEX_MCP_AUTH_SERVER_URL` | No | `http://127.0.0.1:8080` | AS URL advertised in protected-resource metadata | Discovery hook only; production requires non-loopback HTTPS |
 | `IBEX_MCP_ALLOWED_HOSTS` | No | (empty) | Comma-separated exact Host allow-list for DNS-rebinding protection (`host`, `host:port`, or wildcard port `host:*`); alias `IBEX_MCP_ALLOWED_HOSTS_CSV` | Outside development, an empty list rejects `/mcp` with 421 (fail closed; no default host — service optional/default-off and not launched by the supported `v1-single-node` profile). Bearer auth runs before transport validation. For POST requests the SDK first requires `Content-Type: application/json` (missing or invalid returns 400); Host 421 and Origin 403 checks apply only after it passes, and GET/non-POST requests have no Content-Type precheck. Development disables DNS-rebinding protection entirely, so allow-lists are not enforced there (the separate loopback bind rule still applies). Only the raw `Host` header is checked; `X-Forwarded-Host` is not trusted |
@@ -750,6 +756,32 @@ Used by: **`services/mcp-memory/`** — see [MCP_SERVER.md](MCP_SERVER.md) and [
 | `IBEX_MCP_RATE_LIMIT_ORG_OVERRIDES` | No | (empty) | `uuid=rpm,uuid2=rpm2` per-org MCP RPM overrides | Same parse shape as `IBEX_RATE_LIMIT_ORG_OVERRIDES` |
 | `IBEX_MEMORY_HTTP_URL` | Yes for 3.5.E.2 tools | (none) | Memory service base URL for `search_memory` / `write_memory` (`POST /v1/memories/search`, `POST /v1/memories`); alias `IBEX_MCP_MEMORY_HTTP_URL` | Empty → tool calls fail closed |
 | `IBEX_MCP_MEMORY_TIMEOUT_MS` | No | `5000` | Per-call timeout for memory HTTP from mcp-memory | Fail closed on timeout |
+
+### MCP Operator Gateway Variables (GAP-009)
+
+Used by: **`services/mcp-operator/`** — read-only MCP operator gateway (default off; see [ADR-0086](../engineering/adr/0086-mcp-operator-gateway.md)).
+
+| Variable | Required | Default | Description | Notes |
+|----------|----------|---------|-------------|-------|
+| `IBEX_ENV` | No | `development` | Environment name: `development`, `staging`, or `production`; alias `IBEX_MCP_OPERATOR_ENV`; blank treated as unset; unknown values fail startup | `development` is refused on a non-loopback `IBEX_MCP_OPERATOR_HOST` even while disabled; an unset value logs a relaxed-posture warning |
+| `IBEX_MCP_OPERATOR_ENABLED` | No | `false` | Enables the MCP surface; disabled serves only `/health`, `/ready`, `/metrics` | Dependencies are not required while disabled |
+| `IBEX_MCP_OPERATOR_HOST` / `IBEX_MCP_OPERATOR_PORT` | No | `127.0.0.1` / `8091` | Bind settings | Image defaults host to `0.0.0.0`; a non-loopback bind requires a protected `IBEX_ENV` |
+| `IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES` | No | `16384` | Whole HTTP request body cap for `/mcp` (16 KiB) when `IBEX_MCP_OPERATOR_ENABLED=true`, enforced before parsing by the shared ASGI `BodyLimitMiddleware`; disabled serves probes/metrics only with no body cap | When enabled, on protected `/mcp` oversized authenticated request → `413 PAYLOAD_TOO_LARGE` (`"Request body too large"`) with standard envelope and one `X-Request-ID`; unauthenticated oversized `/mcp` request still returns `401` because BearerAuth stays outer there; probe routes (`/health`, `/ready`, `/metrics`) are not bearer-protected and receive the body cap when enabled; chunked bodies counted; ~4× headroom over worst-case `evidence.query` (~4,099 escaped bytes) |
+| `IBEX_MCP_OPERATOR_DOCS_BASE_URL` | No | `https://docs.ibexharness.com` | Base URL for error `docs_url` links | Shared body-limit `413` uses `{base}/errors/PAYLOAD_TOO_LARGE` when set |
+| `IBEX_MCP_OPERATOR_RESOURCE_URL` | No | `http://127.0.0.1:8091/mcp` | Advertised MCP resource URL | Public HTTPS in production |
+| `IBEX_MCP_OPERATOR_AUTH_SERVER_URL` | No | `http://127.0.0.1:8080` | Advertised authorization-server URL | Public HTTPS in production |
+| `IBEX_AUTH_GRPC_ADDR` / `IBEX_MCP_OPERATOR_AUTH_GRPC_ADDR` | When enabled | `127.0.0.1:9091` | Auth `ValidateToken` target | TLS 1.2+ outside development with the required CA |
+| `IBEX_AUTH_GRPC_CA_FILE` | Outside development when enabled | (empty) | PEM CA bundle used to verify the AuthService gRPC certificate | Required outside development (ADR-0097 §4) |
+| `IBEX_MCP_OPERATOR_AUTH_TIMEOUT_MS` | No | `50` | Per-call auth deadline | Fail closed on timeout |
+| `IBEX_MCP_OPERATOR_DATABASE_URL` / `IBEX_DATABASE_URL` | When enabled | (empty) | Tenant-scoped read database DSN | Reads run with `app.current_org_id` bound (RLS) |
+| `IBEX_MCP_OPERATOR_REDIS_URL` / `REDIS_URL` | Protected profiles when enabled | (empty) | Redis for org rate limiting | Empty in development disables limiting (Noop) |
+| `IBEX_MCP_OPERATOR_RATE_LIMIT_RPM` | No | `120` | Org-wide requests per minute | |
+| `IBEX_MCP_OPERATOR_RATE_LIMIT_ORG_OVERRIDES` | No | (empty) | `uuid=rpm,uuid2=rpm2` per-org overrides | Same parse shape as `IBEX_RATE_LIMIT_ORG_OVERRIDES` |
+| `IBEX_MCP_ALLOWED_HOSTS` / `IBEX_MCP_OPERATOR_ALLOWED_HOSTS` | No | (empty) | Comma-separated extra Host values for DNS-rebinding protection | |
+| `IBEX_MCP_ALLOWED_ORIGINS` / `IBEX_MCP_OPERATOR_ALLOWED_ORIGINS` | No | (empty) | Comma-separated Origin values for DNS-rebinding protection | |
+| `IBEX_MCP_OPERATOR_CLICKHOUSE_URL` | No | (empty) | ClickHouse HTTP base for metadata-only audit inserts | Empty → logging sink only |
+| `IBEX_MCP_OPERATOR_AUDIT_QUEUE_SIZE` | No | `1024` | Async audit queue depth | Drops + metric when full |
+| `IBEX_OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` | No | (empty) | Optional OTLP tracing export endpoint | |
 
 ---
 
