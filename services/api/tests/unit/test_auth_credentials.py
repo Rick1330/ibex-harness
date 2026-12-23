@@ -100,7 +100,7 @@ def test_settings_per_org_map_validates_without_legacy_tokens() -> None:
     assert LIFECYCLE not in settings.model_dump_json()
 
 
-def test_settings_rejects_partial_legacy_pair_and_short_legacy_token() -> None:
+def test_settings_rejects_partial_legacy_pair() -> None:
     org = str(uuid4())
     raw = json.dumps([_entry(org, LIFECYCLE, ISSUE)])
     with pytest.raises(ValidationError, match="must be set together"):
@@ -109,12 +109,18 @@ def test_settings_rejects_partial_legacy_pair_and_short_legacy_token() -> None:
             auth_credentials_raw=SecretStr(raw),
             **_non_dev_kwargs(),
         )
+
+
+def test_settings_rejects_short_legacy_token() -> None:
     with pytest.raises(ValidationError, match="32-512 bytes"):
         Settings(
             auth_lifecycle_token="short",
             auth_issue_token=ISSUE,
             **_non_dev_kwargs(),
         )
+
+
+def test_settings_rejects_malformed_map_without_echoing_it() -> None:
     with pytest.raises(ValidationError) as exc:
         Settings(auth_credentials_raw=SecretStr("{not-json"), **_non_dev_kwargs())
     assert "{not-json" not in str(exc.value)

@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, PrivateAttr, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.auth.credentials import (
@@ -85,7 +85,9 @@ class Settings(BaseSettings):
         "never logged or echoed in an error (ADR-0103).",
     )
 
-    _auth_credentials: dict[str, OrgAuthCredentials] = PrivateAttr(default_factory=dict)
+    # Set by the operator-session boundary validator; a private attribute, so
+    # it never appears in the model repr or dump.
+    _auth_credentials: dict[str, OrgAuthCredentials]
 
     redis_url: str | None = Field(
         default=None,
@@ -412,8 +414,14 @@ class Settings(BaseSettings):
 
     @property
     def auth_credentials(self) -> dict[str, OrgAuthCredentials]:
-        """Per-org AuthService credentials parsed from the environment."""
-        return self._auth_credentials
+        """Per-org AuthService credentials parsed from the environment.
+
+        Normal construction fills the private attribute in the boundary
+        validator. An instance built with ``model_construct`` (tests) skips
+        validators, so the lookup is empty unless the private attribute was
+        supplied explicitly.
+        """
+        return getattr(self, "_auth_credentials", {})
 
     def cors_origin_list(self) -> list[str]:
         return [part.strip() for part in self.allowed_origins.split(",") if part.strip()]

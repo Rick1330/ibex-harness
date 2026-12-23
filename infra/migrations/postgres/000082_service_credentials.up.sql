@@ -81,11 +81,13 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ibex_core, pg_temp
 AS $$
+DECLARE
+    c_invalid_parameter CONSTANT TEXT := 'invalid_parameter_value';
 BEGIN
     IF p_hash IS NULL OR octet_length(p_hash) <> 32 THEN
         RAISE EXCEPTION
             'auth_find_service_credential_by_hash: token hash must be 32 bytes'
-            USING ERRCODE = 'invalid_parameter_value';
+            USING ERRCODE = c_invalid_parameter;
     END IF;
 
     RETURN QUERY
@@ -143,6 +145,7 @@ SECURITY DEFINER
 SET search_path = ibex_core, pg_temp
 AS $$
 DECLARE
+    c_invalid_parameter CONSTANT TEXT := 'invalid_parameter_value';
     v_id         UUID;
     v_hash       BYTEA;
     v_revoked    BOOLEAN;
@@ -151,12 +154,12 @@ BEGIN
     IF p_purpose IS NULL OR p_purpose NOT IN ('auth_lifecycle', 'auth_issue') THEN
         RAISE EXCEPTION
             'bootstrap_upsert_service_credential: purpose must be auth_lifecycle or auth_issue'
-            USING ERRCODE = 'invalid_parameter_value';
+            USING ERRCODE = c_invalid_parameter;
     END IF;
     IF p_hash IS NULL OR octet_length(p_hash) <> 32 THEN
         RAISE EXCEPTION
             'bootstrap_upsert_service_credential: token hash must be 32 bytes'
-            USING ERRCODE = 'invalid_parameter_value';
+            USING ERRCODE = c_invalid_parameter;
     END IF;
 
     -- Lock order: organization, then digest, in every caller of this function.
