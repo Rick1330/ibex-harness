@@ -18,6 +18,7 @@ from app.clients.memory import (
     SearchMemoriesRequest,
 )
 from app.clients.memory_credentials import (
+    MAX_CREDENTIAL_ENTRIES,
     MemoryCredentialLookup,
     parse_memory_credentials,
 )
@@ -82,6 +83,30 @@ def test_parse_memory_credentials_rejects_duplicates_and_malformed_values() -> N
             parse_memory_credentials(raw)
         assert token not in str(exc.value)
         assert raw not in str(exc.value)
+
+
+def test_parse_memory_credentials_rejects_oversized_input() -> None:
+    with pytest.raises(ValueError, match="maximum size"):
+        parse_memory_credentials("[" + " " * (512 * 1024) + "]")
+
+
+def test_parse_memory_credentials_rejects_too_many_entries() -> None:
+    payload = [{} for _ in range(MAX_CREDENTIAL_ENTRIES + 1)]
+    with pytest.raises(ValueError, match="at most"):
+        parse_memory_credentials(json.dumps(payload))
+
+
+def test_parse_memory_credentials_rejects_non_string_fields() -> None:
+    org, agent, token = uuid4(), uuid4(), _pat("z")
+    cases = [
+        json.dumps([{"org_id": 123, "agent_id": str(agent), "token": token}]),
+        json.dumps([{"org_id": str(org), "agent_id": 123, "token": token}]),
+        json.dumps([_entry(org, agent, 123)]),
+        json.dumps([_entry("not-a-uuid", agent, token)]),
+    ]
+    for raw in cases:
+        with pytest.raises(ValueError):
+            parse_memory_credentials(raw)
 
 
 def test_memory_credentials_is_masked_in_settings() -> None:

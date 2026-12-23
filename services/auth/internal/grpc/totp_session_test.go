@@ -231,6 +231,21 @@ func TestUnit_IssueOperatorSession_RefreshAndIssue(t *testing.T) {
 	requireCode(t, err, codes.Internal, "issue fail")
 }
 
+func TestUnit_IssueOperatorSession_RefreshProofGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.WithValue(context.Background(), expectedOrgContextKey{}, "org")
+	srv := totpServer(t, nil, &refreshOnlyIssuer{sessionIssuerPort: &fakeSessionIssuer{}})
+	_, err := srv.IssueOperatorSession(ctx, &authv1.IssueOperatorSessionRequest{RefreshToken: "refresh-proof"})
+	requireCode(t, err, codes.FailedPrecondition, "issuer without refresh proof")
+	srv = totpServer(t, nil, &fakeSessionIssuer{refreshProofErr: sessionjwt.ErrInvalidToken})
+	_, err = srv.IssueOperatorSession(ctx, &authv1.IssueOperatorSessionRequest{RefreshToken: "refresh-proof"})
+	requireCode(t, err, codes.Unauthenticated, "invalid refresh proof")
+}
+
+// refreshOnlyIssuer exposes only the base session issuer methods, so the
+// server's optional refresh-proof port assertion fails for it.
+type refreshOnlyIssuer struct{ sessionIssuerPort }
+
 func TestUnit_TotpHandlers_NilServiceAndAuthz(t *testing.T) {
 	t.Parallel()
 	srvNil := totpServer(t, nil, nil)

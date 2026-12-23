@@ -11,6 +11,7 @@ from authclient.errors import AuthFailedError
 from pydantic import SecretStr, ValidationError
 
 from app.auth.credentials import (
+    MAX_CREDENTIAL_ORGS,
     OrgAuthCredentials,
     auth_credential_for,
     parse_auth_credentials,
@@ -81,6 +82,7 @@ def test_parse_auth_credentials_rejects_invalid_and_duplicate_entries() -> None:
         json.dumps([{**_entry(org_a, LIFECYCLE, ISSUE), "extra": "x"}]),
         json.dumps([_entry("not-a-uuid", LIFECYCLE, ISSUE)]),
         json.dumps([_entry(org_a, 123, ISSUE)]),
+        json.dumps([_entry(123, LIFECYCLE, ISSUE)]),
     ]
     for raw in cases:
         with pytest.raises(ValueError) as exc:
@@ -88,6 +90,22 @@ def test_parse_auth_credentials_rejects_invalid_and_duplicate_entries() -> None:
         assert LIFECYCLE not in str(exc.value)
         assert ISSUE not in str(exc.value)
         assert raw not in str(exc.value)
+
+
+def test_parse_auth_credentials_rejects_oversized_input() -> None:
+    with pytest.raises(ValueError, match="maximum size"):
+        parse_auth_credentials("[" + " " * (256 * 1024) + "]")
+
+
+def test_parse_auth_credentials_rejects_too_many_organizations() -> None:
+    payload = [{} for _ in range(MAX_CREDENTIAL_ORGS + 1)]
+    with pytest.raises(ValueError, match="at most"):
+        parse_auth_credentials(json.dumps(payload))
+
+
+def test_service_token_for_requires_expected_org() -> None:
+    with pytest.raises(AuthFailedError, match="missing expected org"):
+        _service_token_for(AuthRPC("127.0.0.1:1"), "", "lifecycle")
 
 
 def test_settings_per_org_map_validates_without_legacy_tokens() -> None:
@@ -103,27 +121,40 @@ def test_settings_per_org_map_validates_without_legacy_tokens() -> None:
 def test_settings_rejects_partial_legacy_pair() -> None:
     org = str(uuid4())
     raw = json.dumps([_entry(org, LIFECYCLE, ISSUE)])
+    kwargs = {
+        "auth_lifecycle_token": LIFECYCLE,
+        "auth_credentials_raw": SecretStr(raw),
+        **_non_dev_kwargs(),
+    }
     with pytest.raises(ValidationError, match="must be set together"):
-        Settings(
-            auth_lifecycle_token=LIFECYCLE,
-            auth_credentials_raw=SecretStr(raw),
-            **_non_dev_kwargs(),
-        )
+        Settings(**kwargs)
 
 
 def test_settings_rejects_short_legacy_token() -> None:
+    kwargs = {
+        "auth_lifecycle_token": "short",
+        "auth_issue_token": ISSUE,
+        **_non_dev_kwargs(),
+    }
     with pytest.raises(ValidationError, match="32-512 bytes"):
-        Settings(
-            auth_lifecycle_token="short",
-            auth_issue_token=ISSUE,
-            **_non_dev_kwargs(),
-        )
+        Settings(**kwargs)
 
 
 def test_settings_rejects_malformed_map_without_echoing_it() -> None:
+    kwargs = {"auth_credentials_raw": SecretStr("{not-json"), **_non_dev_kwargs()}
     with pytest.raises(ValidationError) as exc:
-        Settings(auth_credentials_raw=SecretStr("{not-json"), **_non_dev_kwargs())
+        Settings(**kwargs)
     assert "{not-json" not in str(exc.value)
+
+
+def test_settings_rejects_identical_legacy_pair() -> None:
+    kwargs = {
+        "auth_lifecycle_token": LIFECYCLE,
+        "auth_issue_token": LIFECYCLE,
+        **_non_dev_kwargs(),
+    }
+    with pytest.raises(ValidationError, match="must differ"):
+        Settings(**kwargs)
 
 
 def test_settings_reads_environment_map(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -69,6 +69,14 @@ func TestLoadBootstrapConfigAuthCredentials_invalidPairs(t *testing.T) {
 			},
 			wantErr: "IBEX_AUTH_ISSUE_TOKEN",
 		},
+		{
+			name: "oversized lifecycle",
+			extra: map[string]string{
+				"IBEX_AUTH_LIFECYCLE_TOKEN": strings.Repeat("a", 513),
+				"IBEX_AUTH_ISSUE_TOKEN":     testAuthIssueToken,
+			},
+			wantErr: "IBEX_AUTH_LIFECYCLE_TOKEN",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,6 +264,29 @@ func TestCreateIdentityReconcilesAuthCredentials(t *testing.T) {
 	}
 	if queryCalls != 4 {
 		t.Fatalf("queries = %d, want 4 (identity, memory token, two credentials)", queryCalls)
+	}
+}
+
+func TestWriteSummariesReportManagedAuthCredentials(t *testing.T) {
+	result := bootstrapResult{OrgID: uuid.New(), AuthCredsManaged: true}
+	var already strings.Builder
+	writeAlreadyBootstrapped(&already, result)
+	if !strings.Contains(already.String(), "auth service credentials") {
+		t.Fatalf("already-bootstrapped summary = %q", already.String())
+	}
+	var complete strings.Builder
+	writeBootstrapComplete(&complete, result)
+	if !strings.Contains(complete.String(), "Auth credentials") {
+		t.Fatalf("completion summary = %q", complete.String())
+	}
+}
+
+func TestWriteOptionalMemoryTokenSkipsWhenUnset(t *testing.T) {
+	db := openFaultDB(t, faultConfig{})
+	tx := beginFaultTx(t, db)
+	managed, err := writeOptionalMemoryToken(context.Background(), tx, bootstrapConfig{}, uuid.New())
+	if err != nil || managed {
+		t.Fatalf("managed=%v err=%v", managed, err)
 	}
 }
 
