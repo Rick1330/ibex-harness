@@ -63,6 +63,8 @@ func resetClickHouse(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	drops := []string{
+		`DROP VIEW IF EXISTS ibex.usage_facts_effective`,
+		`DROP TABLE IF EXISTS ibex.usage_fact_events`,
 		`DROP TABLE IF EXISTS ibex.evidence_events`,
 		`DROP TABLE IF EXISTS ibex.usage_facts`,
 		`DROP TABLE IF EXISTS ibex.evidence_assembly_metrics`,
@@ -96,8 +98,8 @@ func TestIntegration_Migrate_UpIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if dirty || v != 7 {
-		t.Fatalf("version=%d dirty=%v want 7/clean", v, dirty)
+	if dirty || v != 8 {
+		t.Fatalf("version=%d dirty=%v want 8/clean", v, dirty)
 	}
 }
 
@@ -376,6 +378,7 @@ func assertTableCount(t *testing.T, db *sql.DB, name string, want uint64) {
 		"evidence_assembly_metrics": {},
 		"evidence_events":           {},
 		"usage_facts":               {},
+		"usage_fact_events":         {},
 	}
 	if _, ok := allowed[name]; !ok {
 		t.Fatalf("unknown table %s", name)
@@ -546,42 +549,61 @@ func stringifyScan(v any) string {
 	}
 }
 
+func mustMigrateUp(t *testing.T, conn Conn) {
+	t.Helper()
+	if err := Up(conn); err != nil {
+		t.Fatalf("up: %v", err)
+	}
+}
+
+func mustMigrateDown(t *testing.T, conn Conn, label string) {
+	t.Helper()
+	if err := Down(conn); err != nil {
+		t.Fatalf("down %s: %v", label, err)
+	}
+}
+
+func assertMCPRichAuditRolledBack(t *testing.T, db *sql.DB) {
+	t.Helper()
+	cols := loadMCPToolCallColumns(t, db)
+	if _, ok := cols["descriptor_hash"]; ok {
+		t.Error("down 000008 left descriptor_hash column behind")
+	}
+}
+
 func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 	conn := testMigrateConn()
 	db := openTestCH(t)
 	defer db.Close()
 	resetClickHouse(t, db)
 
-	if err := Up(conn); err != nil {
-		t.Fatalf("up: %v", err)
-	}
+	mustMigrateUp(t, conn)
 	assertTableCount(t, db, "usage_facts", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down mcp rich audit: %v", err)
-	}
-	cols := loadMCPToolCallColumns(t, db)
-	if _, ok := cols["descriptor_hash"]; ok {
-		t.Error("down 000007 left descriptor_hash column behind")
-	}
+	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
+	mustMigrateDown(t, conn, "mcp rich audit")
+	assertMCPRichAuditRolledBack(t, db)
+	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
 	assertTableCount(t, db, "evidence_events", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down evidence_events: %v", err)
-	}
+	mustMigrateDown(t, conn, "usage_fact_events")
+	assertTableCount(t, db, "usage_fact_events", 0)
+	assertViewCount(t, db, "usage_facts_effective", 0)
+	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "evidence_events", 1)
+	mustMigrateDown(t, conn, "evidence_events")
 	assertTableCount(t, db, "evidence_events", 0)
 	assertTableCount(t, db, "usage_facts", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down usage_facts: %v", err)
-	}
+	mustMigrateDown(t, conn, "usage_facts")
 	assertTableCount(t, db, "usage_facts", 0)
 	assertTableCount(t, db, "llm_traces", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down evidence_plane: %v", err)
-	}
+	mustMigrateDown(t, conn, "evidence_plane")
 	assertTableCount(t, db, "evidence_spans", 0)
-	if err := Up(conn); err != nil {
-		t.Fatalf("up after down: %v", err)
-	}
+	mustMigrateUp(t, conn)
 	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
 	assertTableCount(t, db, "evidence_events", 1)
 	assertMCPRequiredColumns(t, loadMCPToolCallColumns(t, db))
 }

@@ -3,7 +3,7 @@
 Reuses the shared ``ibex.mcp_tool_calls`` ClickHouse table (same table as
 ``services/mcp-memory``). The rich decision fields (tool version, descriptor
 hash, scope, decision, policy snapshot linkage) are persisted durably by
-migration ``000007_mcp_tool_calls_rich_audit`` and mirrored in structured logs;
+migration ``000008_mcp_tool_calls_rich_audit`` and mirrored in structured logs;
 no arguments, prompts, or result content are ever written. The default sink is
 logging-only unless a ClickHouse URL is configured.
 """

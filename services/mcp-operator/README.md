@@ -87,7 +87,7 @@ hits. A changed descriptor whose scope is not granted is denied.
 
 Audit is metadata-only and never blocks the read. `ibex.mcp_tool_calls` gained
 rich, non-content columns in ClickHouse migration
-`000007_mcp_tool_calls_rich_audit`: `tool_version`, `descriptor_hash`, `scope`,
+`000008_mcp_tool_calls_rich_audit`: `tool_version`, `descriptor_hash`, `scope`,
 `scope_ok`, `decision`, `principal_id`, `token_id`, `policy_source`,
 `policy_snapshot_id`, `policy_snapshot_digest`, and `policy_epoch` (all with
 defaults so `services/mcp-memory` inserts keep working). Without a ClickHouse URL

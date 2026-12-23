@@ -651,7 +651,7 @@ worker unless explicitly aliased in a future milestone.
 | `IBEX_WORKER_FAILED_TASKS_SCRUB_DAYS` | No | `7` | Age at which `failed_tasks` payload columns (`args`, `kwargs`, `exception_message`, `traceback`) are overwritten with `[scrubbed]`/`[]`/`{}` (P1-21) | Row keeps its forensic shape; must be less than the retention window |
 | `IBEX_WORKER_FAILED_TASKS_RETENTION_DAYS` | No | `30` | Age at which the `failed_tasks` row is deleted (P1-21) | |
 | `IBEX_WORKER_IDEMPOTENCY_LEDGER_RETENTION_HOURS` | No | `24` | Age after finalize at which an `idempotency_ledger` row is deleted (P2-12) | Only `state='finalized'` rows are removed; a live claim is never pruned |
-| `IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS` | No | `13` | Whole calendar months of `ibex.usage_facts` kept before the month partition is dropped (P2-15) | Needs `CLICKHOUSE_DSN`; the Postgres windows run without it, and this window runs without PostgreSQL |
+| `IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS` | No | `13` | Whole calendar months of `ibex.usage_facts` and `ibex.usage_fact_events` kept before each month partition is dropped (P2-15, ADR-0101) | Needs `CLICKHOUSE_DSN`; the Postgres windows run without it, and this window runs without PostgreSQL |
 | `IBEX_WORKER_RESULT_EXPIRES_SECONDS` | No | `3600` | Result TTL when `ignore_result=False` | Global default ignores results |
 | `IBEX_WORKER_WORKER_CONCURRENCY` | No | `4` | Worker concurrency | Compose/Makefile may override |
 | `IBEX_WORKER_WORKER_HOSTNAME` | No | `ibex-worker@%h` | Celery nodename for inspect/health | `%h` = hostname |
@@ -775,7 +775,7 @@ Used by: **`services/mcp-operator/`** — see [MCP operator gateway](/docs/mcp/o
 | `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS` | Protected profiles when enabled | (empty; development bitmap fallback) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`) | Keys required in `staging`/`production`; verified against `policy-snapshot.v1`; never contains private keys |
 | `IBEX_MCP_OPERATOR_POLICY_REVOKED_KEY_IDS` | No | (empty) | Comma-separated policy key ids rejected even while present in the key set | Requires `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS`; blank entries ignored |
 | `IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH` | No | `0` | Minimum accepted snapshot epoch | Must be non-negative; `0` accepts any structurally valid epoch |
-| `IBEX_MCP_OPERATOR_CLICKHOUSE_URL` | No | (empty) | ClickHouse HTTP endpoint for `ibex.mcp_tool_calls` audit rows | Empty → structured logs only; rich fields persisted when set (migration `000007`) |
+| `IBEX_MCP_OPERATOR_CLICKHOUSE_URL` | No | (empty) | ClickHouse HTTP endpoint for `ibex.mcp_tool_calls` audit rows | Empty → structured logs only; rich fields persisted when set (migration `000008`) |
 | `IBEX_MCP_OPERATOR_AUDIT_QUEUE_SIZE` | No | `1024` | Async audit queue depth | Drops events when full |
 | `IBEX_MCP_OPERATOR_ALLOWED_HOSTS` / `IBEX_MCP_OPERATOR_ALLOWED_ORIGINS` | No | (empty) | Extra DNS-rebinding allow-list values | Aliases `IBEX_MCP_ALLOWED_HOSTS` / `IBEX_MCP_ALLOWED_ORIGINS` |
 | `IBEX_OTEL_EXPORTER_OTLP_ENDPOINT` | No | (empty) | OTLP HTTP tracing endpoint | Optional |

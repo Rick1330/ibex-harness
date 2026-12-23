@@ -31,7 +31,7 @@ transport.
 - **Audit** (`audit.py`) — metadata-only `ToolAuditEvent` (including descriptor
   hash, scope, decision, and policy snapshot linkage) plus a non-blocking
   `AsyncAuditEmitter`. Contains no payload content; `as_clickhouse_row()` emits
-  the rich non-content columns added by migration `000007_mcp_tool_calls_rich_audit`.
+  the rich non-content columns added by migration `000008_mcp_tool_calls_rich_audit`.
 
 ## Failure taxonomy
 

@@ -15,6 +15,7 @@ CH_TABLES = (
     "evidence_spans",
     "evidence_assembly_metrics",
     "usage_facts",
+    "usage_fact_events",
     "evidence_events",
 )
 CH_DELETE_QUERIES: dict[str, str] = {
@@ -25,6 +26,9 @@ CH_DELETE_QUERIES: dict[str, str] = {
         "ALTER TABLE ibex.evidence_assembly_metrics DELETE WHERE org_id = {org_id:UUID}"
     ),
     "usage_facts": "ALTER TABLE ibex.usage_facts DELETE WHERE org_id = {org_id:UUID}",
+    "usage_fact_events": (
+        "ALTER TABLE ibex.usage_fact_events DELETE WHERE org_id = {org_id:UUID}"
+    ),
     "evidence_events": "ALTER TABLE ibex.evidence_events DELETE WHERE org_id = {org_id:UUID}",
 }
 CH_COUNT_QUERIES: dict[str, str] = {
@@ -35,6 +39,9 @@ CH_COUNT_QUERIES: dict[str, str] = {
         "SELECT count() FROM ibex.evidence_assembly_metrics WHERE org_id = {org_id:UUID}"
     ),
     "usage_facts": "SELECT count() FROM ibex.usage_facts WHERE org_id = {org_id:UUID}",
+    "usage_fact_events": (
+        "SELECT count() FROM ibex.usage_fact_events WHERE org_id = {org_id:UUID}"
+    ),
     "evidence_events": "SELECT count() FROM ibex.evidence_events WHERE org_id = {org_id:UUID}",
 }
 REDIS_PREFIX_TEMPLATES = (
