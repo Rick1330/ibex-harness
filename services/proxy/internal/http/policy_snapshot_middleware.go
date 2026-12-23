@@ -193,10 +193,10 @@ func (h *policySnapshotHandler) writeVerifyError(req *policySnapshotRequest, err
 		h.record(policysnapshot.MetricAgentMismatch)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotAgentMismatch,
 			"The policy snapshot is not valid for this agent.", "")
-	case errors.Is(err, policysnapshot.ErrKeyUnknown):
+	case errors.Is(err, policysnapshot.ErrKeyUnknown), errors.Is(err, policysnapshot.ErrKeyRevoked):
 		h.record(policysnapshot.MetricKeyUnknown)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotKeyUnknown,
-			"The policy snapshot names an unknown signing key.", "")
+			"The policy snapshot names an unknown or revoked signing key.", "")
 	case errors.Is(err, policysnapshot.ErrSignatureInvalid), errors.Is(err, policysnapshot.ErrMalformed):
 		h.record(policysnapshot.MetricSignatureInvalid)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotSignatureInvalid,
