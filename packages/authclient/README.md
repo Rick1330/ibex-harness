@@ -6,8 +6,9 @@ Shared helpers for calling `AuthService.ValidateToken` from IBEX Python services
 - insecure gRPC dial-target trust checks for local/mesh deployments
 - one AuthService channel factory (`authclient.channel`): TLS 1.2+ with the CA bundle in `IBEX_AUTH_GRPC_CA_FILE`, otherwise the trust-gated insecure dial (ADR-0097 §4)
 - async `GRPCTokenValidator` dial client (`authclient.validate`) — management API and memory re-export it; mcp-memory wraps it to preserve MCPServiceError + `to_principal` (#779)
+- `IssuePolicySnapshot` wire codec and `GRPCPolicySnapshotFetcher` (`authclient.policy_snapshot`) — forward the caller's bearer as gRPC metadata for a short-lived `policy-snapshot.v1` envelope; never logs the bearer
 
-Consumers: `services/api`, `services/memory`, `services/mcp-memory`.
+Consumers: `services/api`, `services/memory`, `services/mcp-memory`, `services/mcp-operator` (policy snapshots).
 
 ## Layout
 
@@ -23,6 +24,7 @@ packages/authclient/
       target.py
       permissions.py
       errors.py
+      policy_snapshot.py # IssuePolicySnapshot codec + GRPCPolicySnapshotFetcher
       validate.py         # GRPCTokenValidator / StaticTokenValidator
 ```
 

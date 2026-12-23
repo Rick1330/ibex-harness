@@ -98,8 +98,8 @@ func TestIntegration_Migrate_UpIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if dirty || v != 7 {
-		t.Fatalf("version=%d dirty=%v want 7/clean", v, dirty)
+	if dirty || v != 8 {
+		t.Fatalf("version=%d dirty=%v want 8/clean", v, dirty)
 	}
 }
 
@@ -288,6 +288,9 @@ func assertMCPRequiredColumns(t *testing.T, got map[string]struct{}) {
 	for _, col := range []string{
 		"request_id", "org_id", "agent_id", "tool_name",
 		"latency_ms", "success", "error_code", "requested_at", "event_date",
+		"tool_version", "descriptor_hash", "scope", "scope_ok", "decision",
+		"principal_id", "token_id", "policy_source", "policy_snapshot_id",
+		"policy_snapshot_digest", "policy_epoch",
 	} {
 		if _, ok := got[col]; !ok {
 			t.Errorf("mcp_tool_calls missing column %s", col)
@@ -297,7 +300,10 @@ func assertMCPRequiredColumns(t *testing.T, got map[string]struct{}) {
 
 func assertMCPForbiddenColumns(t *testing.T, got map[string]struct{}) {
 	t.Helper()
-	for _, forbidden := range []string{"content", "query", "arguments", "payload"} {
+	for _, forbidden := range []string{
+		"content", "query", "arguments", "argument", "payload",
+		"prompt", "result", "memory_content",
+	} {
 		if _, ok := got[forbidden]; ok {
 			t.Errorf("mcp_tool_calls must not store content column %s", forbidden)
 		}
@@ -543,44 +549,67 @@ func stringifyScan(v any) string {
 	}
 }
 
+func mustMigrateUp(t *testing.T, conn Conn) {
+	t.Helper()
+	if err := Up(conn); err != nil {
+		t.Fatalf("up: %v", err)
+	}
+}
+
+func mustMigrateDown(t *testing.T, conn Conn, label string) {
+	t.Helper()
+	if err := Down(conn); err != nil {
+		t.Fatalf("down %s: %v", label, err)
+	}
+}
+
+func assertMCPRichAuditRolledBack(t *testing.T, db *sql.DB) {
+	t.Helper()
+	cols := loadMCPToolCallColumns(t, db)
+	for _, col := range []string{
+		"tool_version", "descriptor_hash", "scope", "scope_ok", "decision",
+		"principal_id", "token_id", "policy_source", "policy_snapshot_id",
+		"policy_snapshot_digest", "policy_epoch",
+	} {
+		if _, ok := cols[col]; ok {
+			t.Errorf("down 000008 left %s column behind", col)
+		}
+	}
+}
+
 func TestIntegration_Migrate_DownUpRoundTrip(t *testing.T) {
 	conn := testMigrateConn()
 	db := openTestCH(t)
 	defer db.Close()
 	resetClickHouse(t, db)
 
-	if err := Up(conn); err != nil {
-		t.Fatalf("up: %v", err)
-	}
+	mustMigrateUp(t, conn)
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "usage_fact_events", 1)
 	assertViewCount(t, db, "usage_facts_effective", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down usage_fact_events: %v", err)
-	}
+	mustMigrateDown(t, conn, "mcp rich audit")
+	assertMCPRichAuditRolledBack(t, db)
+	assertTableCount(t, db, "usage_facts", 1)
+	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
+	assertTableCount(t, db, "evidence_events", 1)
+	mustMigrateDown(t, conn, "usage_fact_events")
 	assertTableCount(t, db, "usage_fact_events", 0)
 	assertViewCount(t, db, "usage_facts_effective", 0)
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "evidence_events", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down evidence_events: %v", err)
-	}
+	mustMigrateDown(t, conn, "evidence_events")
 	assertTableCount(t, db, "evidence_events", 0)
 	assertTableCount(t, db, "usage_facts", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down usage_facts: %v", err)
-	}
+	mustMigrateDown(t, conn, "usage_facts")
 	assertTableCount(t, db, "usage_facts", 0)
 	assertTableCount(t, db, "llm_traces", 1)
-	if err := Down(conn); err != nil {
-		t.Fatalf("down evidence_plane: %v", err)
-	}
+	mustMigrateDown(t, conn, "evidence_plane")
 	assertTableCount(t, db, "evidence_spans", 0)
-	if err := Up(conn); err != nil {
-		t.Fatalf("up after down: %v", err)
-	}
+	mustMigrateUp(t, conn)
 	assertTableCount(t, db, "usage_facts", 1)
 	assertTableCount(t, db, "usage_fact_events", 1)
 	assertViewCount(t, db, "usage_facts_effective", 1)
 	assertTableCount(t, db, "evidence_events", 1)
+	assertMCPRequiredColumns(t, loadMCPToolCallColumns(t, db))
 }

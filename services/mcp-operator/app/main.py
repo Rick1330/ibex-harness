@@ -13,8 +13,9 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from authclient.policy_snapshot import GRPCPolicySnapshotFetcher
 from fastapi import FastAPI
-from mcp_gateway import BitmapPolicyEvaluator, EnforcerOptions, GatewayEnforcer
+from mcp_gateway import EnforcerOptions, GatewayEnforcer
 from mcp_runtime.body_limit import BodyLimitConfig, BodyLimitMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -30,6 +31,7 @@ from app.db import create_engine, create_session_factory
 from app.http_metrics import HTTPMetricsMiddleware
 from app.logging import configure_logging
 from app.middleware import BearerAuthConfig, BearerAuthMiddleware
+from app.policy import SnapshotFetcher, build_policy_evaluator
 from app.probes import probe_router
 from app.ratelimit import OperatorRateLimiter, RedisOperatorLimiter, build_operator_rate_limiter
 from app.server import McpServerWiring, build_mcp_server
@@ -48,6 +50,7 @@ class CreateAppDeps:
     rate_limiter: OperatorRateLimiter | None = None
     audit_sink: AuditSink | None = None
     executor: Any | None = None
+    snapshot_fetcher: SnapshotFetcher | None = None
 
 
 @dataclass(slots=True)
@@ -61,6 +64,7 @@ class _Runtime:
     limiter: OperatorRateLimiter
     owned_limiter: bool
     mcp: Any | None
+    snapshot_fetcher: SnapshotFetcher | None = None
 
 
 def create_app(
@@ -83,7 +87,10 @@ def create_app(
     )
     engine, owned_engine = _resolve_engine(cfg, injected)
     limiter, owned_limiter = _resolve_rate_limiter(cfg, injected.rate_limiter)
-    mcp = _build_mcp_app(_McpBuildConfig(cfg, injected, limiter, audit, engine))
+    snapshot_fetcher = _resolve_snapshot_fetcher(cfg, injected)
+    mcp = _build_mcp_app(
+        _McpBuildConfig(cfg, injected, limiter, audit, engine, snapshot_fetcher)
+    )
 
     runtime = _Runtime(
         state=state,
@@ -95,6 +102,7 @@ def create_app(
         limiter=limiter,
         owned_limiter=owned_limiter,
         mcp=mcp,
+        snapshot_fetcher=snapshot_fetcher,
     )
     application = FastAPI(
         title="IBEX MCP Operator Gateway",
@@ -141,6 +149,21 @@ class _McpBuildConfig:
     limiter: OperatorRateLimiter
     audit: AsyncAuditEmitter
     engine: AsyncEngine | None
+    snapshot_fetcher: SnapshotFetcher | None = None
+
+
+def _resolve_snapshot_fetcher(
+    cfg: Settings, injected: CreateAppDeps
+) -> SnapshotFetcher | None:
+    if injected.snapshot_fetcher is not None:
+        return injected.snapshot_fetcher
+    if not cfg.enabled or not cfg.policy_public_keys.strip():
+        return None
+    return GRPCPolicySnapshotFetcher(
+        cfg.auth_grpc_addr,
+        timeout_seconds=cfg.auth_timeout_ms / 1000.0,
+        ca_file=cfg.auth_grpc_ca_file,
+    )
 
 
 def _build_mcp_app(deps: _McpBuildConfig) -> Any | None:
@@ -156,7 +179,7 @@ def _build_mcp_app(deps: _McpBuildConfig) -> Any | None:
         registry,
         executor,
         options=EnforcerOptions(
-            policy=BitmapPolicyEvaluator(),
+            policy=build_policy_evaluator(deps.cfg, deps.snapshot_fetcher),
             rate_limiter=deps.limiter,
             audit=deps.audit,
         ),
@@ -205,6 +228,8 @@ def _build_lifespan(
             create_session_factory(runtime.engine) if runtime.engine is not None else None
         )
         try:
+            if isinstance(runtime.snapshot_fetcher, GRPCPolicySnapshotFetcher):
+                runtime.snapshot_fetcher.prepare()
             await _mark_readiness(runtime.state, validator, runtime.cfg)
             async with runtime.mcp.session_manager.run():
                 yield
@@ -219,6 +244,8 @@ async def _shutdown(runtime: _Runtime, validator: TokenValidator | None) -> None
     await runtime.audit.aclose()
     if validator is not None:
         await validator.aclose()
+    if runtime.snapshot_fetcher is not None:
+        await runtime.snapshot_fetcher.aclose()
     if runtime.owned_limiter and isinstance(runtime.limiter, RedisOperatorLimiter):
         await runtime.limiter.aclose()
     if runtime.owned_engine and runtime.engine is not None:

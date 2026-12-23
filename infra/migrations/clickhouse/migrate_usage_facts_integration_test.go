@@ -113,6 +113,11 @@ func TestIntegration_UsageFacts_NoTTLAndOrderBy(t *testing.T) {
 func rollbackUsageFacts(t *testing.T, conn Conn, db *sql.DB) {
 	t.Helper()
 	if err := Down(conn); err != nil {
+		t.Fatalf("down mcp rich audit: %v", err)
+	}
+	assertTableCount(t, db, "usage_fact_events", 1)
+	assertViewCount(t, db, "usage_facts_effective", 1)
+	if err := Down(conn); err != nil {
 		t.Fatalf("down usage_fact_events: %v", err)
 	}
 	assertTableCount(t, db, "usage_fact_events", 0)

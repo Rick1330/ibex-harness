@@ -10,6 +10,7 @@
 #     -e IBEX_MCP_OPERATOR_ENABLED=true \
 #     -e IBEX_MCP_OPERATOR_DATABASE_URL=postgresql+asyncpg://ibex_app:...@postgres:5432/ibex \
 #     -e IBEX_MCP_OPERATOR_REDIS_URL=redis://redis:6379/0 \
+#     -e IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS='{"v1":"-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n"}' \
 #     -e IBEX_AUTH_GRPC_ADDR=auth:9091 \
 #     -e IBEX_AUTH_GRPC_CA_FILE=/etc/ibex/auth-grpc-ca.pem \
 #     -v /etc/ibex/auth-grpc-ca.pem:/etc/ibex/auth-grpc-ca.pem:ro \
