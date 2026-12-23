@@ -55,6 +55,7 @@ def _task_settings(
     token: SecretStr | None | str = "tok",
     db_url: str | None = None,
     credentials: SecretStr | None = None,
+    base_url: str | None = "http://memory.example",
 ) -> type:
     token_value: SecretStr | None
     if token is None:
@@ -65,7 +66,7 @@ def _task_settings(
         token_value = SecretStr(token)
 
     class _Settings:
-        memory_base_url = "http://memory.example"
+        memory_base_url = base_url
         memory_api_token = token_value
         memory_credentials = credentials
         database_url = db_url
@@ -89,32 +90,38 @@ def test_extract_task_rejects_bad_ids(kwargs_mutator, match: str) -> None:
         extract_session_memories.run(**kwargs)
 
 
-def _credential_task_settings(token: str | None, scoped_mode: str | None) -> object:
+def _credential_task_settings(
+    token: str | None, scoped_mode: str | None, base_url: str | None
+) -> object:
     scoped = _pat("d") if scoped_mode else None
     effective = scoped if scoped_mode == "same" else token
     credentials = _credentials(scoped) if scoped else None
-    return _task_settings(token=effective, credentials=credentials)()
+    return _task_settings(
+        token=effective, credentials=credentials, base_url=base_url
+    )()
 
 
 @pytest.mark.parametrize(
-    ("token", "scoped_mode", "match"),
+    ("token", "scoped_mode", "base_url", "match"),
     [
-        ("   ", None, "memory_api_token or memory_credentials is required"),
-        ("tok", None, "database_url is required"),
-        (None, None, "memory_api_token or memory_credentials is required"),
-        (None, "scoped", "database_url is required"),
-        ("same", "same", "must differ"),
+        ("   ", None, "http://memory.example", "memory_api_token or memory_credentials is required"),
+        ("tok", None, "http://memory.example", "database_url is required"),
+        (None, None, "http://memory.example", "memory_api_token or memory_credentials is required"),
+        (None, "scoped", "http://memory.example", "database_url is required"),
+        ("same", "same", "http://memory.example", "must differ"),
+        ("tok", None, None, "memory_base_url is required"),
     ],
 )
 def test_extract_task_rejects_missing_config(
     monkeypatch: pytest.MonkeyPatch,
     token: str | None,
     scoped_mode: str | None,
+    base_url: str | None,
     match: str,
 ) -> None:
     monkeypatch.setattr(
         "app.tasks.extraction.get_settings",
-        lambda: _credential_task_settings(token, scoped_mode),
+        lambda: _credential_task_settings(token, scoped_mode, base_url),
     )
     kwargs = _extract_kwargs()
     with pytest.raises(ValueError, match=match):

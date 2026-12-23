@@ -68,10 +68,10 @@ proxy and context containers together, from a coordinated `IBEX_ENV=staging`
 or `production` configuration. Live key-revocation propagation is not claimed;
 policy-keyset rotation remains out of scope here. Per-org AuthService
 credentials (`ibex_core.service_credentials`, `IBEX_API_AUTH_CREDENTIALS`) and
-scoped memory lookup (`IBEX_CONTEXT_MEMORY_CREDENTIALS`) are in scope below
-(ADR-0103); per-agent bootstrap-managed `service_token` rows, worker extraction
-writes for secondary agents, and hosted/HA are not part of the v1 profile and
-remain out of scope.
+scoped memory lookup (`IBEX_CONTEXT_MEMORY_CREDENTIALS`) and worker extraction
+writes (`IBEX_WORKER_MEMORY_CREDENTIALS`) are in scope below (ADR-0103);
+per-agent bootstrap-managed `service_token` rows and hosted/HA are not part of
+the v1 profile and remain out of scope.
 
 ## Preflight
 
@@ -268,8 +268,9 @@ memory permissions) and returns the plaintext once; memory validates them and
 refuses a different agent with `AGENT_NOT_AUTHORIZED` and a different org with
 `ORG_MISMATCH`. Archiving or soft-deleting an agent revokes all tokens bound to
 that `(org, agent)` in the same transaction; reactivation does not resurrect
-them. Worker extraction writes for secondary agents still use the single
-worker token and remain out of scope for this rotation model.
+them. Worker extraction writes select the same exact per-agent token from
+`IBEX_WORKER_MEMORY_CREDENTIALS` (an unmapped pair may use the legacy worker
+token), so rotate both maps together.
 
 Procedure:
 
@@ -349,7 +350,7 @@ and `IBEX_WORKER_MEMORY_CREDENTIALS`):
    before the HTTP request (worker).
 
 Rollback for a planned rotation, before step 3 revokes the previous token,
-restores the previous map entry and recreates context. After revocation the old
+restores the previous map entry and recreates context and worker. After revocation the old
 token stays revoked, so restoring its map entry cannot restore access: mint a
 fresh token and update the map instead. Never restore a value on suspected
 compromise.
