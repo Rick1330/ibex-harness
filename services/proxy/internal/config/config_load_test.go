@@ -261,6 +261,70 @@ func TestLoad_RejectsRemovedModelPolicyPassthrough(t *testing.T) {
 	}
 }
 
+func TestLoad_PolicyRevokedKeyIDs(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		withKeys  bool
+		wantCount int
+		wantCSV   string
+	}{
+		{
+			name:      "trims deduplicates and ignores blank fields",
+			raw:       " v1 , v2,v1, ",
+			withKeys:  true,
+			wantCount: 2,
+			wantCSV:   "v1,v2",
+		},
+		{
+			name:      "blank-only fields ignored without policy keys",
+			raw:       " , , ",
+			wantCount: 0,
+			wantCSV:   "",
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"IBEX_ENV":                          "development",
+				"IBEX_PROXY_POLICY_REVOKED_KEY_IDS": tc.raw,
+			}
+			if tc.withKeys {
+				env["IBEX_PROXY_POLICY_PUBLIC_KEYS"] = proxyPolicyKeysJSON(t)
+			}
+			withProxyEnv(t, env)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if len(cfg.PolicyRevokedKeyIDs) != tc.wantCount {
+				t.Fatalf("PolicyRevokedKeyIDs = %v, want %d entries", cfg.PolicyRevokedKeyIDs, tc.wantCount)
+			}
+			if strings.Join(cfg.PolicyRevokedKeyIDs, ",") != tc.wantCSV {
+				t.Fatalf("PolicyRevokedKeyIDs = %v, want CSV %q", cfg.PolicyRevokedKeyIDs, tc.wantCSV)
+			}
+		})
+	}
+}
+
+func TestLoad_PolicyRevokedKeyIDsWithoutPolicyKeysRejected(t *testing.T) {
+	withProxyEnv(t, map[string]string{
+		"IBEX_ENV":                          "development",
+		"IBEX_PROXY_POLICY_REVOKED_KEY_IDS": "v1",
+	})
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected Load to reject revoked ids without policy keys")
+	}
+	if !strings.Contains(err.Error(), "IBEX_PROXY_POLICY_REVOKED_KEY_IDS") {
+		t.Fatalf("Load() error=%v, want IBEX_PROXY_POLICY_REVOKED_KEY_IDS", err)
+	}
+	if !strings.Contains(err.Error(), "IBEX_PROXY_POLICY_PUBLIC_KEYS") {
+		t.Fatalf("Load() error=%v, want IBEX_PROXY_POLICY_PUBLIC_KEYS", err)
+	}
+}
+
 func TestLoad_RejectsInvalidContextColocated(t *testing.T) {
 	t.Setenv("IBEX_ENV", "development")
 	t.Setenv("IBEX_CONTEXT_COLOCATED", "maybe")

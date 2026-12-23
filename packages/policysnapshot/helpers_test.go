@@ -91,11 +91,14 @@ func mustIssuer(t *testing.T, key *rsa.PrivateKey, opts testIssuerOpts) *Issuer 
 type verifyOpts struct {
 	minEpoch int64
 	now      time.Time
+	revoked  []string
 }
 
 func mustVerify(t *testing.T, set KeySet, opts verifyOpts, params VerifyParams) (Claims, error) {
 	t.Helper()
-	verifier, err := NewVerifier(VerifierConfig{Keys: set, MinEpoch: opts.minEpoch, Clock: fixedClock(opts.now)})
+	verifier, err := NewVerifier(VerifierConfig{
+		Keys: set, MinEpoch: opts.minEpoch, RevokedKeyIDs: opts.revoked, Clock: fixedClock(opts.now),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

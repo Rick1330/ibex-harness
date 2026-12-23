@@ -394,6 +394,7 @@ services:
       # public key (key id "v1").
       IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE: /run/secrets/policy_public_keys.json
       IBEX_PROXY_POLICY_MIN_EPOCH: "1"
+      IBEX_PROXY_POLICY_REVOKED_KEY_IDS: ${IBEX_PROXY_POLICY_REVOKED_KEY_IDS:-}
       IBEX_CONTEXT_ENABLED: "true"
       IBEX_CONTEXT_COLOCATED: "true"
       IBEX_CONTEXT_GRPC_TARGET: 127.0.0.1:9092
