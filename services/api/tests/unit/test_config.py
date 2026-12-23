@@ -218,3 +218,41 @@ def test_non_development_requires_auth_ca() -> None:
         auth_grpc_ca_file="/etc/ibex/auth-grpc-ca.pem",
         jwt_hmac_secret=None,
     )
+
+
+def test_request_body_limit_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "IBEX_API_MAX_REQUEST_BODY_BYTES",
+        "IBEX_API_MAX_RATE_CARD_VERSION_REQUEST_BODY_BYTES",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    defaults = Settings()
+    assert defaults.max_request_body_bytes == 131_072
+    assert defaults.max_rate_card_version_request_body_bytes == 2_097_152
+
+    monkeypatch.setenv("IBEX_API_MAX_REQUEST_BODY_BYTES", "4096")
+    monkeypatch.setenv("IBEX_API_MAX_RATE_CARD_VERSION_REQUEST_BODY_BYTES", "8192")
+    configured = Settings()
+    assert configured.max_request_body_bytes == 4096
+    assert configured.max_rate_card_version_request_body_bytes == 8192
+
+
+def test_request_body_limits_must_be_positive() -> None:
+    with pytest.raises(ValidationError):
+        Settings(max_request_body_bytes=0)
+    with pytest.raises(ValidationError):
+        Settings(max_request_body_bytes=-1)
+    with pytest.raises(ValidationError):
+        Settings(max_rate_card_version_request_body_bytes=0)
+    with pytest.raises(ValidationError):
+        Settings(max_rate_card_version_request_body_bytes=-1)
+
+
+def test_docs_base_url_default_and_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("IBEX_API_DOCS_BASE_URL", raising=False)
+    assert Settings().docs_base_url == "https://docs.ibexharness.com"
+
+    monkeypatch.setenv("IBEX_API_DOCS_BASE_URL", "https://docs.example.test")
+    assert Settings().docs_base_url == "https://docs.example.test"
