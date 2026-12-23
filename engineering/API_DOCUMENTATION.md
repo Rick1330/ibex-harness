@@ -349,7 +349,11 @@ to `503 PROVIDER_UNAVAILABLE` or `504 PROVIDER_TIMEOUT`, as described under `POS
 
 The shared ASGI request-body gate (`packages/apierror_py/src/apierror_py/body_limit.py`, re-exported by
 `packages/mcp_runtime`) runs **before request parsing** in the Management API, memory service, MCP memory server, and
-MCP operator gateway. The Go proxy keeps its existing `http.MaxBytesReader` limit. Defaults:
+enabled MCP operator gateway; when `IBEX_MCP_OPERATOR_ENABLED=false`, the operator serves only probes/metrics and
+installs no body gate. The Go proxy keeps its existing `http.MaxBytesReader` limit: a declared `Content-Length` over
+the cap returns `413` before parsing, while on the chat/messages and responses parse paths a streamed or
+under-declared body that trips `http.MaxBytesReader` during parse currently returns `400 INVALID_JSON` (not `413`),
+although the read remains capped. Defaults:
 
 | Surface / route family | Default cap | Environment variable | Docs base variable |
 | --- | --- | --- | --- |
@@ -372,9 +376,12 @@ MCP operator gateway. The Go proxy keeps its existing `http.MaxBytesReader` limi
 
 **Enforcement behavior:**
 
-- A declared `Content-Length` above the cap is rejected **without reading the body**.
-- Chunked/streamed bodies without `Content-Length` are counted as chunks arrive and rejected once they exceed the
-  same cap. An accepted body is replayed to the route unchanged.
+- On the shared ASGI services, a declared `Content-Length` above the cap is rejected **without reading the body**.
+- On the shared ASGI services, chunked/streamed bodies without `Content-Length` are counted as chunks arrive and
+  rejected once they exceed the same cap. An accepted body is replayed to the route unchanged.
+- On the Go proxy, a declared `Content-Length` above the 1 MiB cap is rejected with `413` before parsing. A
+  streamed/under-declared body that exceeds the cap while parsing remains capped by `http.MaxBytesReader`, but the
+  chat/messages and responses parse paths currently return `400 INVALID_JSON` rather than `413`.
 - Streaming responses (SSE) are untouched. Bodyless safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`) with no body
   framing are passed through without buffering.
 - Invalid, negative, or conflicting `Content-Length` headers return `400 VALIDATION_ERROR` with message
@@ -383,8 +390,11 @@ MCP operator gateway. The Go proxy keeps its existing `http.MaxBytesReader` limi
   When the docs base is set, the envelope includes `docs_url` (`{base}/errors/PAYLOAD_TOO_LARGE`). The response
   carries exactly one `X-Request-ID` header matching `error.request_id`; MCP responses inherit an inbound single
   canonical UUID or generate one. No request body, content, or secret is logged.
-- On MCP memory and MCP operator, bearer authentication remains outside the body cap: an unauthenticated oversized
-  request returns `401`, while an authenticated oversized request returns `413`.
+- On MCP memory and enabled MCP operator, bearer authentication guards `/mcp` and remains outside the body cap
+  there: an unauthenticated oversized `/mcp` request returns `401`, while an authenticated oversized request returns
+  `413`. Probe routes (`/health`, `/ready`, `/metrics`, discovery) are not bearer-protected and receive the body cap
+  when installed (always for MCP memory; for the operator only when enabled); with the operator disabled only
+  probes/metrics are served and there is no body cap.
 
 ```json
 {
@@ -400,10 +410,12 @@ MCP operator gateway. The Go proxy keeps its existing `http.MaxBytesReader` limi
 
 **Residual blockers (owner decisions, not invented field bounds):**
 
-- `PATCH /v1/organizations/{org_id}/rate-limits` `agent_overrides` has no `max_length`; the 128 KiB body cap
-  implicitly caps it at ~1,597 entries (compact `78 + 82N` bytes).
-- Management API rate-card `prices[].*_cents` integer fields have no upper digit bound; the 2 MiB cap supports up to
-  ~2,134 digits per value (worst-case escaped `1,004,044 + 512D` bytes). Field-level bounds remain an owner decision.
+- `PATCH /v1/organizations/{org_id}/rate-limits` `agent_overrides` has no field-level `max_length`; the 128 KiB
+  cap limits aggregate wire size, not a fixed entry count. Entries omitting `requests_per_minute` are valid clears
+  and may be much smaller, so many small UUID-only entries can fit; no fixed entry count is implied.
+- Management API rate-card `prices[].*_cents` integer fields have no field-level upper digit bound; the 2 MiB cap
+  limits aggregate wire size, not per-value digits. Later validation or the database may reject an oversized value.
+  Field-level bounds remain an owner decision.
 - The MCP SDK protocol envelope (`initialize` metadata/`_meta`) is not bounded in this repository, so the published
   MCP service caps are the supported maximums and larger requests receive `413`. SDK validation remains an owner
   decision.

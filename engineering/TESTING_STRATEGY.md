@@ -383,9 +383,11 @@ Unit coverage must assert a body just under the configured cap is accepted and o
 `error.request_id`; a declared `Content-Length` over the cap is rejected without reading the body; a chunked body with
 no `Content-Length` is counted and rejected at the same cap; accepted bodies are replayed unchanged; bodyless safe
 methods and SSE responses are unaffected; invalid/negative/conflicting `Content-Length` returns
-`400 VALIDATION_ERROR` (`"Invalid Content-Length header"`); no body/content is logged. MCP memory and operator tests
-must prove unauthenticated oversized requests return `401` (BearerAuth outer) while authenticated oversized requests
-return `413`. Config tests cover the defaults and overrides: API 128 KiB (`IBEX_API_MAX_REQUEST_BODY_BYTES`) with
+`400 VALIDATION_ERROR` (`"Invalid Content-Length header"`); no body/content is logged. MCP memory and enabled-operator tests
+must prove unauthenticated oversized requests on protected `/mcp` paths return `401` (BearerAuth outer) while
+authenticated oversized `/mcp` requests return `413`; probe routes are not bearer-protected and receive the body cap
+(always for MCP memory; for the operator only when enabled), while a disabled operator serves probes/metrics with no
+body cap. Config tests cover the defaults and overrides: API 128 KiB (`IBEX_API_MAX_REQUEST_BODY_BYTES`) with
 2 MiB for rate-card versions (`IBEX_API_MAX_RATE_CARD_VERSION_REQUEST_BODY_BYTES`), memory 256 KiB
 (`IBEX_MEMORY_MAX_REQUEST_BODY_BYTES`), MCP memory 128 KiB (`IBEX_MCP_MAX_REQUEST_BODY_BYTES`), MCP operator 16 KiB
 (`IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES`), and each docs-base variable for `docs_url`.

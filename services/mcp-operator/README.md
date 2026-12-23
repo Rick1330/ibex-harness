@@ -43,16 +43,19 @@ cannot bypass the org budget; the tradeoff is that unknown or under-scoped calls
 consume rate-limit budget. Rate-limit audit events retain the requested tool
 name.
 
-A shared ASGI `BodyLimitMiddleware` caps every HTTP request body at **16 KiB**
-(`IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES=16384`) before parsing. A declared
-`Content-Length` over the cap is rejected without reading the body; chunked
-bodies are counted and rejected at the same cap; an accepted body is replayed
-unchanged. Oversized authenticated requests return `413 PAYLOAD_TOO_LARGE`
+When `IBEX_MCP_OPERATOR_ENABLED=true`, a shared ASGI `BodyLimitMiddleware` caps
+every HTTP request body at **16 KiB** (`IBEX_MCP_OPERATOR_MAX_REQUEST_BODY_BYTES=16384`)
+before parsing. A declared `Content-Length` over the cap is rejected without
+reading the body; chunked bodies are counted and rejected at the same cap; an
+accepted body is replayed unchanged. On protected `/mcp`, bearer authentication
+stays outside the cap: an unauthenticated oversized `/mcp` request returns `401`,
+while an authenticated oversized request returns `413 PAYLOAD_TOO_LARGE`
 (`"Request body too large"`) with the standard envelope, one `X-Request-ID`,
-and `docs_url` from `IBEX_MCP_OPERATOR_DOCS_BASE_URL` when set. Bearer
-authentication stays outside the cap, so an unauthenticated oversized request
-still returns `401`, not `413`. Invalid, negative, or conflicting
-`Content-Length` returns `400 VALIDATION_ERROR`
+and `docs_url` from `IBEX_MCP_OPERATOR_DOCS_BASE_URL` when set. Probe routes
+(`/health`, `/ready`, `/metrics`) are not bearer-protected and receive the body
+cap when the gateway is enabled. When disabled, only `/health`, `/ready`, and
+`/metrics` are served and there is no body cap. Invalid, negative, or
+conflicting `Content-Length` returns `400 VALIDATION_ERROR`
 (`"Invalid Content-Length header"`). No request body or content is logged.
 Worst-case `evidence.query` JSON-RPC call is ~4,099 escaped bytes (~4× headroom);
 the MCP SDK protocol envelope is not bounded in this repo.
