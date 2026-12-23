@@ -306,7 +306,8 @@ async def test_set_hold_happy() -> None:
     row = _hold_row(org=org)
     session.execute = AsyncMock(
         side_effect=[
-            MagicMock(),  # advisory lock
+            MagicMock(),  # retention-sweep advisory lock
+            MagicMock(),  # per-org advisory lock
             _mappings_first(row),
         ]
     )
@@ -315,6 +316,13 @@ async def test_set_hold_happy() -> None:
     assert out.id == row["id"]
     assert out.reason == "investigation"
     session.commit.assert_awaited()
+    # Both locks are real statements, not unused mock entries: the shared
+    # retention key first, then the per-org key the purge path also takes.
+    sweep_lock, org_lock = session.execute.await_args_list[:2]
+    assert "pg_advisory_xact_lock" in str(sweep_lock.args[0])
+    assert sweep_lock.args[1] == {"key": hold_svc.RETENTION_SWEEP_LOCK_KEY}
+    assert "pg_advisory_xact_lock" in str(org_lock.args[0])
+    assert "org_id" in org_lock.args[1]
 
 
 @pytest.mark.asyncio
@@ -325,7 +333,8 @@ async def test_set_hold_insert_no_row() -> None:
     user = uuid4()
     session.execute = AsyncMock(
         side_effect=[
-            MagicMock(),
+            MagicMock(),  # retention-sweep advisory lock
+            MagicMock(),  # per-org advisory lock
             _mappings_first(None),
         ]
     )

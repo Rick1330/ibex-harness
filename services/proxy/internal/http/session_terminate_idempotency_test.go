@@ -126,6 +126,38 @@ func runTerminateLedgerOutcomeBranches(t *testing.T) {
 	})
 }
 
+func TestSessionTerminateFingerprintBindsSessionAndBody(t *testing.T) {
+	id := terminateIdentity{externalID: "ext-1"}
+	body := terminateRequestBody{Status: "completed"}
+	first, err := terminateRequestFingerprint(id, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := terminateRequestFingerprint(id, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second || first == "" {
+		t.Fatalf("fingerprint unstable: %q %q", first, second)
+	}
+
+	otherSession, err := terminateRequestFingerprint(terminateIdentity{externalID: "ext-2"}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherSession == first {
+		t.Fatal("session id must change the fingerprint")
+	}
+
+	otherBody, err := terminateRequestFingerprint(id, terminateRequestBody{Reason: "reset", Status: "completed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherBody == first {
+		t.Fatal("body must change the fingerprint")
+	}
+}
+
 func TestSessionTerminateReplayRecoveryFailureBranches(t *testing.T) {
 	id := terminateIdentity{orgID: uuid.New(), agentID: uuid.New(), externalID: "recovery-ext"}
 	var nilHandler sessionTerminateHandler

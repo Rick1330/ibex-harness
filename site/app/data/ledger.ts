@@ -117,7 +117,7 @@ export interface Gap {
 type GapRow = readonly [id: string, priority: Gap['priority'], title: string, disposition: Gap['disposition'], detail: string]
 
 const gapRows: readonly GapRow[] = [
-  ['GAP-001', 'P0', 'Cross-document status and claim conflicts', 'Partial', 'PostgreSQL claim/finalize paths exist for bounded proxy, worker, and memory writes. Management API, reconciliation, retention, and hosted evidence remain open.'],
+  ['GAP-001', 'P0', 'Cross-document status and claim conflicts', 'Partial', 'PostgreSQL claim/finalize paths cover bounded proxy, worker, memory, and agent-scoped management-API mutations, with one cross-language JCS request fingerprint and legal-hold-aware retention. A reconciliation/expiry worker, hosted evidence, and broader lifecycle paths remain open.'],
   ['GAP-002', 'P0', 'Runtime authority propagation and budgets', 'Partial', 'RS256 policy snapshots and typed failures exist locally. Budget enforcement, context propagation, async continuation, and hosted evidence remain open.'],
   ['GAP-003', 'P0', 'Incomplete route, proto, event, and MCP registry', 'Open', 'Five G0 shapes and six proposals are registered. Remaining public and runtime surfaces are not complete.'],
   ['GAP-004', 'P0', 'Unmeasured latency SLOs', 'Partial', 'p99 ≤20 ms is a ratified warm target, not a measured hosted SLO. The PR-time Go gate is mean-based. No recent passing full-chat p99 run is published.'],

@@ -1,0 +1,211 @@
+{
+  "format": "request-idempotency-core.v1",
+  "canonicalization": "jcs/v1 (RFC 8785)",
+  "hash": "sha256",
+  "contract": "request-idempotency-core.v1",
+  "vectors": [
+    {
+      "name": "sorted-ascii-keys",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "post",
+        "path": "/v1/memories",
+        "payload": {
+          "b": 2,
+          "a": 1
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"a\":1,\"b\":2}}",
+      "sha256": "27af4a62332ca814f9d97a88110de11037c5df40e713f2365c836725cfce10ac"
+    },
+    {
+      "name": "unicode-and-control-escapes",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "z": "é",
+          "a": "\u0001",
+          "quote": "\"",
+          "backslash": "\\",
+          "slash": "/",
+          "controls": "\b\t\n\f\r",
+          "del": "\u007f",
+          "line-separator": "\u2028"
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"a\":\"\\u0001\",\"backslash\":\"\\\\\",\"controls\":\"\\b\\t\\n\\f\\r\",\"del\":\"\u007f\",\"line-separator\":\"\u2028\",\"quote\":\"\\\"\",\"slash\":\"/\",\"z\":\"é\"}}",
+      "sha256": "21cc6b0d75ec41adfa3b1b0845150d4fd3046be4d544270813d1d0268f9c9847"
+    },
+    {
+      "name": "utf16-key-order",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "￿": 1,
+          "😀": 2
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"😀\":2,\"￿\":1}}",
+      "sha256": "cd42bd9cefa8457d2941ac13ad496f7c6625b30450a5fb068099e2ab6b872580"
+    },
+    {
+      "name": "number-normalization",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "n": 1.0,
+          "m": -0.0,
+          "p": 0.1,
+          "big": 1e+21,
+          "tiny": 1e-07,
+          "e20": 1e+20
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"big\":1e+21,\"e20\":100000000000000000000,\"m\":0,\"n\":1,\"p\":0.1,\"tiny\":1e-7}}",
+      "sha256": "fea362ae82377e99cf925be45b0c8a4a6f39c963984cfe0e27147fc7d7e12d98"
+    },
+    {
+      "name": "max-safe-integers",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "max": 9007199254740991,
+          "min": -9007199254740991
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"max\":9007199254740991,\"min\":-9007199254740991}}",
+      "sha256": "cb0f81f5586a412cd0a90f0244253d3a6719f2e565b0a7b230e9b352fe88c134"
+    },
+    {
+      "name": "nested-and-null",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "obj": {
+            "b": null,
+            "a": true
+          },
+          "arr": [
+            3,
+            2,
+            1
+          ],
+          "empty": {},
+          "none": null
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"arr\":[3,2,1],\"empty\":{},\"none\":null,\"obj\":{\"a\":true,\"b\":null}}}",
+      "sha256": "4fedaee5c2575a07b3b498635a91533095692350f23288485b4fd160e4b36c18"
+    },
+    {
+      "name": "absent-vs-null",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "a": null
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"a\":null}}",
+      "sha256": "74a3bfd4e1b25924b7197926c022ca4f7fb41142b3ffef5b0d0719732585cecd"
+    },
+    {
+      "name": "null-payload",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": null
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":null}",
+      "sha256": "f40db6676004f99857c971f0f722dae492f0e821faedb2dd2fe78894539d5855"
+    },
+    {
+      "name": "memory-create-operation",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "org_id": "00000000-0000-0000-0000-000000000001",
+          "agent_id": "00000000-0000-0000-0000-000000000002",
+          "session_id": "00000000-0000-0000-0000-000000000003",
+          "turns": [
+            {
+              "turn_index": 0,
+              "role": "user",
+              "content": "café"
+            }
+          ]
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"agent_id\":\"00000000-0000-0000-0000-000000000002\",\"org_id\":\"00000000-0000-0000-0000-000000000001\",\"session_id\":\"00000000-0000-0000-0000-000000000003\",\"turns\":[{\"content\":\"café\",\"role\":\"user\",\"turn_index\":0}]}}",
+      "sha256": "1cb0a24ae33b907b3d777dbbb8692586b6fb3439a83a20b147a42eca8ac478ab"
+    },
+    {
+      "name": "session-terminate-operation",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/sessions/{session_id}/terminate",
+        "payload": {
+          "session_id": "ext-1",
+          "reason": "",
+          "status": "completed"
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/sessions/{session_id}/terminate\",\"payload\":{\"reason\":\"\",\"session_id\":\"ext-1\",\"status\":\"completed\"}}",
+      "sha256": "f8c50bd171090578bb67d66aa600296099c59035584ab90560ec35c75059fd45"
+    },
+    {
+      "name": "float-extremes",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "subnormal": 5e-324,
+          "max": 1.7976931348623157e+308,
+          "min-normal": 2.2250738585072014e-308
+        }
+      },
+      "canonical_utf8": "{\"contract\":\"request-idempotency-core.v1\",\"method\":\"POST\",\"path\":\"/v1/memories\",\"payload\":{\"max\":1.7976931348623157e+308,\"min-normal\":2.2250738585072014e-308,\"subnormal\":5e-324}}",
+      "sha256": "d04f2844a9cabde3cd1e366543ab85bc60615e179a7fe775d174cda911c14ea8"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "integer-above-ijson-range",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "n": 9007199254740992
+        }
+      }
+    },
+    {
+      "name": "integer-below-ijson-range",
+      "request": {
+        "contract": "request-idempotency-core.v1",
+        "method": "POST",
+        "path": "/v1/memories",
+        "payload": {
+          "n": -9007199254740992
+        }
+      }
+    }
+  ]
+}

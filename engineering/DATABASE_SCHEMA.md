@@ -2042,7 +2042,9 @@ These four tables use `ibex_core.rls_privacy_visible(org_id)`, which accepts onl
 
 **Key columns.** `id`, `organization_id`, `agent_id`, `dedupe_key` (1–256 chars), `request_hash` (64 lowercase hex), `state` (`claimed` / `finalized` / `reconciling` / `failed_terminal`), `status_code`, `response_payload` (BYTEA), `lease_expires_at`, `version`, `created_at`, `updated_at`.
 
-**Tenancy.** The column is named `organization_id`, not `org_id`; the policy is `organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`, with RLS enabled and forced. `UNIQUE (organization_id, agent_id, dedupe_key)` is the idempotency key; `idx_idempotency_ledger_lease` is partial on `state = 'claimed'` for the reaper. A finalized row must carry both `status_code` and `response_payload`.
+**Tenancy.** The column is named `organization_id`, not `org_id`; RLS is enabled and forced. Since migration `000063` the policy is `ibex_core.rls_org_visible(organization_id)` (the tenant GUC or the `ibex_service` definer identity), replacing the original inline `NULLIF(current_setting('app.current_org_id', true), '')::uuid` predicate. `UNIQUE (organization_id, agent_id, dedupe_key)` is the idempotency key; `idx_idempotency_ledger_lease` is partial on `state = 'claimed'` and no reaper consumes it. A finalized row must carry both `status_code` and `response_payload`.
+
+**Retention.** Migration `000076` deletes finalized rows after 24 hours through `ibex_core.retention_delete_finalized_idempotency`; migration `000084` makes that function preserve rows whose organization has an active `legal_holds` row (`cleared_at IS NULL`) until the hold is cleared. A `claimed` row is in-flight work and is never eligible, held or not.
 
 ##### `ibex_core.memory_lifecycle_outbox` (migration `000045`, extended by `000074`)
 
@@ -2130,7 +2132,9 @@ CREATE UNIQUE INDEX idx_failed_tasks_task_id
     ON ibex_core.failed_tasks (task_id);
 ```
 
-**RLS:** disabled (same rationale as the audit-log pattern — cross-org forensics during incidents). Application layer restricts reads to operators; inserts use `app.is_service_account = true`.
+**RLS:** disabled (same rationale as the audit-log pattern — cross-org forensics during incidents). Application layer restricts reads to operators; inserts run as `ibex_app` (the former `app.is_service_account` GUC writes were retired by migration `000063`).
+
+**Retention:** migration `000076` scrubs the payload columns at 7 days and deletes rows at 30 days through SECURITY DEFINER functions owned by `ibex_service`; migration `000084` makes both windows preserve rows whose `org_id` has an active legal hold. A row with `org_id IS NULL` belongs to no tenant and stays on the ordinary window.
 
 **Idempotency:** `UNIQUE (task_id)` — duplicate `task_failure` signal delivery does not create duplicate rows.
 

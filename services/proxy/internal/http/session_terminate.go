@@ -161,15 +161,35 @@ func (h sessionTerminateHandler) admitTermination(w http.ResponseWriter, r *http
 			apierror.WriteOpts{Detail: detail, DocsBase: h.docsBase})
 		return idempotency.ClaimOutcome{}, true
 	}
-	canonicalBody, _ := json.Marshal(body)
-	requestHash := idempotency.HashRequest(append(append([]byte(id.externalID+"\x00terminate\x00"), canonicalBody...), 0))
-	claim, err := h.ledger.Claim(r.Context(), idempotency.Principal{OrgID: id.orgID, AgentID: id.agentID}, key, requestHash)
+	requestHash, err := terminateRequestFingerprint(id, body)
+	if err != nil {
+		apierror.WriteStatus(w, http.StatusInternalServerError, apierror.CodeInternalError,
+			msgInternalError, id.requestID, apierror.WriteOpts{DocsBase: h.docsBase})
+		return idempotency.ClaimOutcome{}, true
+	}
+	claim, err := h.ledger.Claim(r.Context(), idempotency.Principal{OrgID: id.orgID, AgentID: id.agentID}, key, string(requestHash))
 	if err != nil {
 		apierror.WriteStatus(w, http.StatusServiceUnavailable, apierror.CodeServiceDegraded, "Idempotency ledger unavailable", id.requestID,
 			apierror.WriteOpts{DocsBase: h.docsBase})
 		return idempotency.ClaimOutcome{}, true
 	}
 	return claim, false
+}
+
+// terminateRequestFingerprint binds one termination request to the shared
+// request-idempotency-core.v1 envelope. The external session id is part of the
+// payload, not the path, so two sessions terminated under the same key with the
+// same body still conflict.
+func terminateRequestFingerprint(id terminateIdentity, body terminateRequestBody) (idempotency.Fingerprint, error) {
+	payload, err := json.Marshal(struct {
+		SessionID string `json:"session_id"`
+		Reason    string `json:"reason"`
+		Status    string `json:"status"`
+	}{SessionID: id.externalID, Reason: body.Reason, Status: body.Status})
+	if err != nil {
+		return "", err
+	}
+	return idempotency.FingerprintRequest(http.MethodPost, "/v1/sessions/{session_id}/terminate", payload)
 }
 
 func (h sessionTerminateHandler) writeClaimOutcome(w http.ResponseWriter, r *http.Request, id terminateIdentity, claim idempotency.ClaimOutcome) bool {

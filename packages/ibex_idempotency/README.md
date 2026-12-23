@@ -16,10 +16,12 @@ packages/ibex_idempotency/
   src/
     ibex_idempotency/
       __init__.py         # public surface
+      jcs.py              # RFC 8785 canonicalization (shared JCS contract)
       fingerprint.py      # canonical request hashing
       ledger.py           # PostgresIdempotencyLedger (claim/finalize/release)
       sessions.py         # tenant-scoped SQLAlchemy session helpers
   tests/
+    test_jcs.py
     test_fingerprint.py
     test_ledger_unit.py
     test_sessions_rls_integration.py   # real-DB proof of the ibex_app pin
@@ -27,14 +29,37 @@ packages/ibex_idempotency/
 
 ## Consumers
 
-`services/worker` (extraction enqueue) and `services/memory` (`POST /v1/memories`).
-Both pin the package via a path dependency and build a trusted wheel in CI and
-Docker images (`infra/scripts/build-ibex-idempotency-wheel.sh`).
+`services/worker` (extraction enqueue), `services/memory` (`POST /v1/memories`),
+and `services/api` (agent-scoped management mutations). Each pins the package
+via a path dependency and builds a trusted wheel in CI and Docker images
+(`infra/scripts/build-ibex-idempotency-wheel.sh`).
 
 ```toml
 [tool.uv.sources]
 ibex-idempotency = { path = "../../packages/ibex_idempotency" }
 ```
+
+## Request fingerprint (`request-idempotency-core.v1`)
+
+`fingerprint_request` hashes one canonical envelope with SHA-256:
+
+```text
+{"contract":"request-idempotency-core.v1","method":"POST","path":"/v1/memories","payload":{...}}
+```
+
+- The canonical form is RFC 8785 JCS (`jcs/v1`): object keys sorted by UTF-16
+  code units, ES6 string escaping, ES6 number formatting (see `jcs.py`).
+- `path` is the registered route template, never a caller-built string, so the
+  operation scope is server-assigned.
+- The payload must be I-JSON. Integers outside `±(2^53-1)`, non-finite numbers,
+  lone surrogates, and non-string object keys raise `CanonicalizationError`;
+  callers fail closed instead of falling back to a different serialization.
+- Duplicate object names are rejected where raw JSON is parsed (the Go
+  canonicalizer); Python callers hand in an already-parsed mapping.
+- Golden vectors shared with the Go implementation
+  (`packages/idempotency/fingerprint.go`) live in
+  `engineering/architecture-v2/contracts/request-idempotency-core-v1-vectors.json`
+  and are read by the conformance suite and the Go package test.
 
 ## Semantics
 

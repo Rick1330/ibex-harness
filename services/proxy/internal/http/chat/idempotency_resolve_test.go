@@ -2,7 +2,9 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +21,32 @@ import (
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/validation"
 	"github.com/google/uuid"
 )
+
+// BenchmarkFingerprintRequestLargeTools documents that binding raw client JSON
+// stays linear: the tools document is digested, never fed to the JCS key sort
+// (which is quadratic in an object's key count).
+func BenchmarkFingerprintRequestLargeTools(b *testing.B) {
+	var tools strings.Builder
+	tools.WriteString(`[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{`)
+	entries := make([]string, 20000)
+	for i := range entries {
+		entries[i] = fmt.Sprintf(`"k%d":{"type":"string"}`, i)
+	}
+	tools.WriteString(strings.Join(entries, ","))
+	tools.WriteString(`}}}}]`)
+	parsed := &llm.ChatCompletionRequest{
+		Model:    "gpt-4o",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		Tools:    json.RawMessage(tools.String()),
+	}
+	b.SetBytes(int64(tools.Len()))
+	b.ResetTimer()
+	for range b.N {
+		if _, err := FingerprintRequest(parsed); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func testIdempotency() Idempotency {
 	return Idempotency{

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.client import ValidateResult
 from app.authz import RequireMetadataRead, RequireOrgSettings
 from app.deps import org_session, require_token
+from app.idempotency import Idempotency, IdempotencyGate
 from app.pagination import CursorPage
 from app.schemas.agents import (
     AgentCreate,
@@ -94,56 +95,58 @@ async def get_agent(
 
 
 @router.patch("/{agent_id}")
-async def patch_agent(
-    agent_id: UUID,
-    body: AgentPatch,
-    token: RequireOrgSettings,
-    session: Annotated[AsyncSession, Depends(org_session)],
-) -> AgentResponse:
-    return await agent_service.patch_agent(session, token.org_id, agent_id, body)
+async def patch_agent(body: AgentPatch, idempotency: Idempotency) -> AgentResponse:
+    return await idempotency.execute(
+        payload=body.model_dump(mode="json", exclude_unset=True),
+        mutate=lambda: agent_service.patch_agent(
+            idempotency.session,
+            idempotency.token.org_id,
+            idempotency.agent_id,
+            body,
+        ),
+    )
 
 
-@router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
-async def delete_agent(
-    agent_id: UUID,
-    token: RequireOrgSettings,
-    session: Annotated[AsyncSession, Depends(org_session)],
-) -> Response:
-    await agent_service.soft_delete_agent(session, token.org_id, agent_id)
+async def _soft_delete(session: AsyncSession, org_id: UUID, agent_id: UUID) -> Response:
+    await agent_service.soft_delete_agent(session, org_id, agent_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_agent(idempotency: Idempotency) -> Response:
+    return await idempotency.execute(
+        payload={},
+        mutate=lambda: _soft_delete(
+            idempotency.session, idempotency.token.org_id, idempotency.agent_id
+        ),
+    )
+
+
 async def _lifecycle(
-    agent_id: UUID,
+    idempotency: IdempotencyGate,
     action: Literal["activate", "pause", "archive"],
-    token: RequireOrgSettings,
-    session: AsyncSession,
 ) -> AgentResponse:
-    return await agent_service.set_agent_status(session, token.org_id, agent_id, action)
+    return await idempotency.execute(
+        payload={},
+        mutate=lambda: agent_service.set_agent_status(
+            idempotency.session,
+            idempotency.token.org_id,
+            idempotency.agent_id,
+            action,
+        ),
+    )
 
 
 @router.post("/{agent_id}/activate")
-async def activate_agent(
-    agent_id: UUID,
-    token: RequireOrgSettings,
-    session: Annotated[AsyncSession, Depends(org_session)],
-) -> AgentResponse:
-    return await _lifecycle(agent_id, "activate", token, session)
+async def activate_agent(idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(idempotency, "activate")
 
 
 @router.post("/{agent_id}/pause")
-async def pause_agent(
-    agent_id: UUID,
-    token: RequireOrgSettings,
-    session: Annotated[AsyncSession, Depends(org_session)],
-) -> AgentResponse:
-    return await _lifecycle(agent_id, "pause", token, session)
+async def pause_agent(idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(idempotency, "pause")
 
 
 @router.post("/{agent_id}/archive")
-async def archive_agent(
-    agent_id: UUID,
-    token: RequireOrgSettings,
-    session: Annotated[AsyncSession, Depends(org_session)],
-) -> AgentResponse:
-    return await _lifecycle(agent_id, "archive", token, session)
+async def archive_agent(idempotency: Idempotency) -> AgentResponse:
+    return await _lifecycle(idempotency, "archive")

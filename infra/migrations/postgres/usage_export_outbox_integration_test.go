@@ -117,6 +117,29 @@ func assertQueryZero(t *testing.T, db *sql.DB, query, label string) {
 	}
 }
 
+// downUntilOutboxGone steps down from the current head until 000081's down
+// migration has run. One Down() call only unwinds the newest migration, and
+// this test is about 000081, not about whichever migration is currently last.
+func downUntilOutboxGone(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for range 10 {
+		var present sql.NullString
+		if err := db.QueryRowContext(
+			context.Background(),
+			"SELECT to_regclass('ibex_core.usage_export_outbox')::text",
+		).Scan(&present); err != nil {
+			t.Fatalf("probe outbox table: %v", err)
+		}
+		if !present.Valid {
+			return
+		}
+		if err := Down(testDSN()); err != nil {
+			t.Fatalf("Down(): %v", err)
+		}
+	}
+	t.Fatal("usage_export_outbox still present after 10 down steps")
+}
+
 func TestUsageExportOutbox_EmptyDownRemovesObjects(t *testing.T) {
 	_, db := setupBillingDB(t)
 	t.Cleanup(func() {
@@ -125,9 +148,7 @@ func TestUsageExportOutbox_EmptyDownRemovesObjects(t *testing.T) {
 			t.Errorf("restore migrated schema: %v", err)
 		}
 	})
-	if err := Down(testDSN()); err != nil {
-		t.Fatalf("Down() on empty outbox: %v", err)
-	}
+	downUntilOutboxGone(t, db)
 	assertQueryZero(t, db,
 		`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		 WHERE n.nspname = 'ibex_core' AND c.relname = 'usage_export_outbox'`,
@@ -171,7 +192,14 @@ func TestUsageExportOutbox_MigrationDownRefusesWhileRowsExist(t *testing.T) {
 	if err := insertUsageExportFixture(ctx, t, db, seed); err != nil {
 		t.Fatalf("seed usage export row: %v", err)
 	}
-	err := Down(testDSN())
+	// Down applies exactly one migration and later migrations sit above
+	// 000081, so step down until the 000081 guard refuses.
+	var err error
+	for range 10 {
+		if err = Down(testDSN()); err != nil {
+			break
+		}
+	}
 	if err == nil || !strings.Contains(err.Error(), "refusing destructive 000081 rollback") {
 		t.Fatalf("Down() error = %v, want refusing destructive 000081 rollback", err)
 	}

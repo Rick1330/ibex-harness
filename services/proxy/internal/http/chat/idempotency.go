@@ -79,32 +79,72 @@ func FingerprintRequest(parsed *llm.ChatCompletionRequest) (idempotency.Fingerpr
 	return fingerprintRequest(parsed, "", false)
 }
 
+// fingerprintMessage is the message projection the fingerprint binds. Raw
+// forwarded JSON is replaced by its digest (see rawJSONDigest).
+type fingerprintMessage struct {
+	Role       string `json:"role"`
+	Content    string `json:"content"`
+	ToolCalls  string `json:"tool_calls,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+}
+
+// rawJSONDigest binds a raw forwarded JSON document by its exact bytes.
+//
+// The document must not be fed to the JCS canonicalizer: Tools, ToolChoice,
+// and message ToolCalls are client-controlled up to the 1 MiB body cap, and the
+// canonicalizer sorts object keys with an insertion sort, so a single object
+// with tens of thousands of keys is quadratic CPU on the request path. A
+// SHA-256 digest is linear, preserves byte-level distinctness for replay
+// purposes, and needs no I-JSON validation of someone else's schema.
+func rawJSONDigest(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func fingerprintMessages(messages []llm.Message) []fingerprintMessage {
+	projected := make([]fingerprintMessage, len(messages))
+	for i, message := range messages {
+		projected[i] = fingerprintMessage{
+			Role:       message.Role,
+			Content:    message.Content,
+			ToolCalls:  rawJSONDigest(message.ToolCalls),
+			ToolCallID: message.ToolCallID,
+			Name:       message.Name,
+		}
+	}
+	return projected
+}
+
 func fingerprintRequest(parsed *llm.ChatCompletionRequest, operation string, skipMemory bool) (idempotency.Fingerprint, error) {
 	payload := struct {
-		Operation   string        `json:"operation,omitempty"`
-		Model       string        `json:"model"`
-		Messages    []llm.Message `json:"messages"`
-		Stream      bool          `json:"stream"`
-		Temperature *float64      `json:"temperature"`
-		MaxTokens   *int          `json:"max_tokens"`
-		SkipMemory  bool          `json:"skip_memory,omitempty"`
+		Operation   string               `json:"operation,omitempty"`
+		Model       string               `json:"model"`
+		Messages    []fingerprintMessage `json:"messages"`
+		Stream      bool                 `json:"stream"`
+		Temperature *float64             `json:"temperature"`
+		MaxTokens   *int                 `json:"max_tokens"`
+		SkipMemory  bool                 `json:"skip_memory,omitempty"`
 		// Tools and ToolChoice change the upstream request, so they must change the
 		// fingerprint: a reused Idempotency-Key with a different tool set would otherwise
-		// replay a response that calls a tool the client no longer offers.
-		Tools      json.RawMessage `json:"tools,omitempty"`
-		ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+		// replay a response that calls a tool the client no longer offers. They are
+		// bound by digest, not canonicalized (rawJSONDigest).
+		Tools      string `json:"tools,omitempty"`
+		ToolChoice string `json:"tool_choice,omitempty"`
 	}{
 		Operation: operation,
-		Model:     parsed.Model, Messages: parsed.Messages, Stream: parsed.Stream,
+		Model:     parsed.Model, Messages: fingerprintMessages(parsed.Messages), Stream: parsed.Stream,
 		Temperature: parsed.Temperature, MaxTokens: parsed.MaxTokens, SkipMemory: skipMemory,
-		Tools: parsed.Tools, ToolChoice: parsed.ToolChoice,
+		Tools: rawJSONDigest(parsed.Tools), ToolChoice: rawJSONDigest(parsed.ToolChoice),
 	}
 	raw, err := marshalFingerprintJSON(payload)
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(raw)
-	return idempotency.Fingerprint(hex.EncodeToString(sum[:])), nil
+	return idempotency.FingerprintRequest(http.MethodPost, "/v1/chat/completions", raw)
 }
 
 // Resolve claims or replays an idempotency key. cont=false means a response was written.
@@ -170,7 +210,7 @@ func (id Idempotency) claimLedger(w http.ResponseWriter, r *http.Request, parsed
 	}
 	fp, err := fingerprintRequest(parsed, "chat", validation.SkipMemoryRequested(r.Header))
 	if err != nil {
-		apierror.WriteStatus(w, http.StatusInternalServerError, apierror.CodeInternalError, msgInternalError, reqID(r.Context()), apierror.WriteOpts{Detail: "idempotency fingerprint failed", DocsBase: id.DocsBase})
+		id.writeFingerprintInvalid(w, r)
 		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), id.Timeout)
@@ -194,6 +234,16 @@ func ledgerPrincipal(r *http.Request) (idempotency.Principal, bool) {
 		return idempotency.Principal{}, false
 	}
 	return idempotency.Principal{OrgID: orgID, AgentID: result.AgentID}, true
+}
+
+// writeFingerprintInvalid classifies a canonicalization failure as a request
+// error: only client input can put the parsed request outside the canonical
+// domain, so a 500 would invite retries that can never succeed.
+func (id Idempotency) writeFingerprintInvalid(w http.ResponseWriter, r *http.Request) {
+	writeValidation(validationWrite{w: w, r: r, docsBase: id.DocsBase,
+		fields: []apierror.FieldError{{Field: "body", Code: "NOT_CANONICALIZABLE",
+			Message: "Request body is outside the canonical JSON domain"}},
+		detail: "Request body cannot be canonicalized"})
 }
 
 func (id Idempotency) writeLedgerUnavailable(w http.ResponseWriter, r *http.Request) {
@@ -237,9 +287,7 @@ func (id Idempotency) claim(
 	}
 	fp, err := FingerprintRequest(parsed)
 	if err != nil {
-		apierror.WriteStatus(w, http.StatusInternalServerError, apierror.CodeInternalError,
-			msgInternalError, reqID(r.Context()),
-			apierror.WriteOpts{Detail: "idempotency fingerprint failed", DocsBase: id.DocsBase})
+		id.writeFingerprintInvalid(w, r)
 		return nil, false
 	}
 	out, err := id.claimWithTimeout(r.Context(), orgID, key, fp)
