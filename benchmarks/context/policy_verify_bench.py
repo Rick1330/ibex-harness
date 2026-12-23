@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import time
 from statistics import median
 
@@ -73,9 +74,10 @@ def _verifier_and_envelope() -> tuple[PolicySnapshotVerifier, dict[str, object]]
 
 
 def _percentile(samples: list[float], pct: float) -> float:
+    """Nearest-rank percentile: the smallest sample covering ``pct`` of the run."""
     ordered = sorted(samples)
-    index = min(len(ordered) - 1, max(0, int(len(ordered) * pct) - 1))
-    return ordered[index]
+    rank = max(1, math.ceil(pct * len(ordered)))
+    return ordered[min(len(ordered), rank) - 1]
 
 
 def main() -> None:
