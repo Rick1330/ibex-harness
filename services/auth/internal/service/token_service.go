@@ -119,6 +119,9 @@ func buildCreateTokenParams(in CreateTokenInput, argon2 token.Argon2Params) (pla
 func (s *TokenService) persistToken(ctx context.Context, params repository.CreateTokenParams, plaintext, prefix string) (CreateTokenResult, error) {
 	id, err := s.repo.CreateToken(ctx, params)
 	if err != nil {
+		if errors.Is(err, repository.ErrTokenAgentInactive) {
+			return CreateTokenResult{}, ErrTokenSubjectForbidden
+		}
 		return CreateTokenResult{}, fmt.Errorf("create token org_id=%s: %w", params.OrgID, err)
 	}
 	s.logger.InfoCtx(ctx, "token_created",

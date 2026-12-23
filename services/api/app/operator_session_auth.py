@@ -106,6 +106,7 @@ async def _validate_remote_session(raw: str, settings: Settings) -> ValidatedSes
                 secret_or_none(settings.auth_lifecycle_token) or "",
                 max(settings.auth_timeout_ms / 1000.0, 0.2),
                 settings.auth_grpc_ca_file or "",
+                org_credentials=settings.auth_credentials,
             ),
             access_token=raw,
         )

@@ -51,8 +51,8 @@ def _settings(**overrides: object) -> Settings:
         # model_construct skips validation, so the fixture supplies the field's
         # declared type: a plain str would reach secret_or_none un-wrapped.
         "jwt_hmac_secret": SecretStr("h" * 32),
-        "auth_lifecycle_token": SecretStr("test-auth-lifecycle-token"),
-        "auth_issue_token": SecretStr("test-auth-issue-token"),
+        "auth_lifecycle_token": SecretStr("test-auth-lifecycle-token-0123456789abcdef0123"),
+        "auth_issue_token": SecretStr("test-auth-issue-token-0123456789abcdef01234567"),
         "jwt_public_keys_pem": None,
         "jwt_issuer": "ibex-harness",
         "jwt_audience": "ibex-dashboard",
@@ -99,7 +99,7 @@ def test_authservice_operator_session_rejects_incomplete_verified_claims() -> No
     assert exc.value.message == "incomplete session claims"
     rpc = validate.await_args.args[0]
     assert isinstance(rpc.lifecycle_token, str)
-    assert rpc.lifecycle_token == "test-auth-lifecycle-token"
+    assert rpc.lifecycle_token == "test-auth-lifecycle-token-0123456789abcdef0123"
 
 
 def test_local_operator_session_binds_verified_identity_to_request_state() -> None:

@@ -61,17 +61,24 @@ func TestValidateOperatorSession_MapsNonAuthErrorsUnavailable(t *testing.T) {
 
 func TestIssueOperatorSession_RefreshErrorMapping(t *testing.T) {
 	t.Parallel()
-	expired := &fakeSessionIssuer{refreshErr: sessionjwt.ErrExpired}
+	ctx := context.WithValue(context.Background(), expectedOrgContextKey{}, "org")
+	expired := &fakeSessionIssuer{
+		refreshProof: sessionjwt.Claims{OrgID: "org"},
+		refreshErr:   sessionjwt.ErrExpired,
+	}
 	srv := totpServer(t, nil, expired)
-	if _, err := srv.IssueOperatorSession(context.Background(), &authv1.IssueOperatorSessionRequest{
-		RefreshToken: "old",
+	if _, err := srv.IssueOperatorSession(ctx, &authv1.IssueOperatorSessionRequest{
+		RefreshToken: "refresh-proof",
 	}); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("expired refresh: %v", err)
 	}
-	boom := &fakeSessionIssuer{refreshErr: errors.New("boom")}
+	boom := &fakeSessionIssuer{
+		refreshProof: sessionjwt.Claims{OrgID: "org"},
+		refreshErr:   errors.New("boom"),
+	}
 	srv = totpServer(t, nil, boom)
-	if _, err := srv.IssueOperatorSession(context.Background(), &authv1.IssueOperatorSessionRequest{
-		RefreshToken: "old",
+	if _, err := srv.IssueOperatorSession(ctx, &authv1.IssueOperatorSessionRequest{
+		RefreshToken: "refresh-proof",
 	}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("internal refresh: %v", err)
 	}

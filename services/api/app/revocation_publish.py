@@ -7,7 +7,7 @@ import json
 import logging
 import secrets
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -21,24 +21,40 @@ class OrgSuspendPublisher(Protocol):
     async def publish_org_suspend(self, org_id: str) -> None: ...
 
 
+@runtime_checkable
+class TokenRevocationPublisher(Protocol):
+    """Invalidate one cached token after its durable PostgreSQL revoke."""
+
+    async def publish_token_revoked(self, org_id: str, token_id: str) -> None: ...
+
+
 class NoopOrgSuspendPublisher:
     async def publish_org_suspend(self, org_id: str) -> None:
         del org_id
         await asyncio.sleep(0)
 
+    async def publish_token_revoked(self, org_id: str, token_id: str) -> None:
+        del org_id, token_id
+        await asyncio.sleep(0)
+
 
 class RecordingOrgSuspendPublisher:
-    """Test double that records published org IDs and payloads."""
+    """Test double that records published org and token events."""
 
     def __init__(self) -> None:
         self.org_ids: list[str] = []
         self.payloads: list[dict[str, object]] = []
+        self.token_events: list[dict[str, object]] = []
 
     async def publish_org_suspend(self, org_id: str) -> None:
         await asyncio.sleep(0)
         payload = org_suspend_payload(org_id)
         self.org_ids.append(org_id)
         self.payloads.append(payload)
+
+    async def publish_token_revoked(self, org_id: str, token_id: str) -> None:
+        await asyncio.sleep(0)
+        self.token_events.append(token_revoked_payload(org_id, token_id))
 
 
 def _publish_backoff_seconds(attempt: int) -> float:
@@ -59,7 +75,12 @@ class RedisOrgSuspendPublisher:
         return self._client
 
     async def publish_org_suspend(self, org_id: str) -> None:
-        payload = org_suspend_payload(org_id)
+        await self._publish(org_suspend_payload(org_id), "org_suspend", org_id)
+
+    async def publish_token_revoked(self, org_id: str, token_id: str) -> None:
+        await self._publish(token_revoked_payload(org_id, token_id), "token_revoked", org_id)
+
+    async def _publish(self, payload: dict[str, object], label: str, org_id: str) -> None:
         last_exc: Exception | None = None
         for attempt in range(_PUBLISH_MAX_ATTEMPTS):
             try:
@@ -71,7 +92,8 @@ class RedisOrgSuspendPublisher:
             except Exception as exc:
                 last_exc = exc
                 logger.warning(
-                    "org_suspend publish failed org_id=%s attempt=%s error_class=%s",
+                    "%s publish failed org_id=%s attempt=%s error_class=%s",
+                    label,
                     org_id,
                     attempt + 1,
                     type(exc).__name__,
@@ -88,10 +110,25 @@ class RedisOrgSuspendPublisher:
             self._client = None
 
 
+def _revoked_at() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
 def org_suspend_payload(org_id: str) -> dict[str, object]:
     return {
         "v": 1,
         "event_type": "org_suspend",
         "org_id": org_id,
-        "revoked_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "revoked_at": _revoked_at(),
+    }
+
+
+def token_revoked_payload(org_id: str, token_id: str) -> dict[str, object]:
+    """Shape consumed by packages/revocation.RevocationEvent (event_type token)."""
+    return {
+        "v": 1,
+        "event_type": "token",
+        "token_id": token_id,
+        "org_id": org_id,
+        "revoked_at": _revoked_at(),
     }

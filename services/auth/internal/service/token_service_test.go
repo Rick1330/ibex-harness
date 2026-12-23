@@ -108,6 +108,23 @@ func TestTokenService_CreateToken_repoError(t *testing.T) {
 	}
 }
 
+type inactiveAgentTokenRepo struct{ errTokenRepo }
+
+func (inactiveAgentTokenRepo) CreateToken(context.Context, repository.CreateTokenParams) (string, error) {
+	return "", repository.ErrTokenAgentInactive
+}
+
+func TestTokenService_CreateToken_inactiveAgentRaceMapsForbidden(t *testing.T) {
+	t.Parallel()
+	svc := testTokenService(inactiveAgentTokenRepo{})
+	_, err := svc.CreateToken(context.Background(), CreateTokenInput{
+		OrgID: uuid.NewString(), Name: "x", TokenType: TokenTypePAT,
+	})
+	if !errors.Is(err, ErrTokenSubjectForbidden) {
+		t.Fatalf("CreateToken err = %v, want ErrTokenSubjectForbidden", err)
+	}
+}
+
 func TestTokenService_RevokeToken(t *testing.T) {
 	t.Parallel()
 	orgID := uuid.New().String()

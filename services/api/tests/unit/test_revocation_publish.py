@@ -11,6 +11,7 @@ from app.revocation_publish import (
     RecordingOrgSuspendPublisher,
     RedisOrgSuspendPublisher,
     org_suspend_payload,
+    token_revoked_payload,
 )
 
 
@@ -30,6 +31,24 @@ async def test_recording_publisher() -> None:
     await pub.publish_org_suspend("org-1")
     assert pub.org_ids == ["org-1"]
     assert pub.payloads[0]["event_type"] == "org_suspend"
+
+
+@pytest.mark.asyncio
+async def test_token_revoked_payload_shape() -> None:
+    payload = token_revoked_payload("org-1", "tok-1")
+    assert payload["v"] == 1
+    assert payload["event_type"] == "token"
+    assert payload["token_id"] == "tok-1"
+    assert payload["org_id"] == "org-1"
+    assert str(payload["revoked_at"]).endswith("Z")
+
+
+@pytest.mark.asyncio
+async def test_recording_publisher_records_token_events() -> None:
+    pub = RecordingOrgSuspendPublisher()
+    await pub.publish_token_revoked("org-1", "tok-1")
+    assert pub.token_events[0]["token_id"] == "tok-1"
+    assert pub.token_events[0]["event_type"] == "token"
 
 
 @pytest.mark.asyncio
