@@ -1607,6 +1607,8 @@ assert "**blocked-capacity**" in md, md
 assert "- host memory required before start: 10509 MiB (TEI 8461 MiB + reserve 2048 MiB)" in md, md
 assert "- capacity block before start: MemAvailable 4801940 kB vs required 10761216 kB (shortfall 6117067264 bytes); no stack was started" in md, md
 assert "TEI peak" not in md, md
+assert "No journey leg was reached; no leg observations are recorded." in md, md
+assert "match=True" not in md, md
 PY
 then
   pass 'capacity gate: the rendered run.md states the requirement and blocked-capacity shortfall without a TEI claim'

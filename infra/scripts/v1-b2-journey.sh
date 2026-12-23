@@ -732,6 +732,11 @@ if second:
         f"cross-org agent {second.get('cross_org_chat_status')} {second.get('cross_org_chat_code')} / "
         f"own agent {second.get('own_agent_chat_status')}",
     ))
+if not legs:
+    legs_lines = [
+        "## Legs", "",
+        "No journey leg was reached; no leg observations are recorded.",
+    ]
 sections.append(block(*legs_lines))
 
 provenance = ["## Provenance", ""]
