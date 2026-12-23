@@ -25,32 +25,42 @@ type ResponseObject = {
   [key: string]: unknown
 }
 
+function normalizeResponseMediaTypes(response: ResponseObject): ResponseObject {
+  const content = response?.content
+  if (
+    typeof content !== "object" ||
+    content === null ||
+    !("text/event-stream" in content)
+  ) {
+    return response
+  }
+  // Drop legacy JSON content for generator input only when the response
+  // also documents an SSE media type, so the generated SDK keeps using
+  // SSE instead of JSON parsing. The committed snapshot retains the
+  // legacy media type for the additive api-breaking gate.
+  response.content = Object.fromEntries(
+    Object.entries(content).filter(
+      ([mediaType]) => mediaType === "text/event-stream",
+    ),
+  )
+  return response
+}
+
+function normalizeOperationResponses(operation: Record<string, unknown>): void {
+  const responses = operation?.responses
+  if (typeof responses !== "object" || responses === null) return
+  const responseEntries = responses as Record<string, ResponseObject>
+  for (const [status, response] of Object.entries(responseEntries)) {
+    responseEntries[status] = normalizeResponseMediaTypes(response)
+  }
+}
+
 function normalizeStreamingMediaTypes(spec: {
   paths?: Record<string, Record<string, Record<string, unknown>>>
 }) {
   for (const item of Object.values(spec.paths ?? {})) {
     for (const operation of Object.values(item ?? {})) {
-      const responses = operation?.responses
-      if (typeof responses !== "object" || responses === null) continue
-      for (const response of Object.values(responses as Record<string, ResponseObject>)) {
-        const content = response?.content
-        if (
-          typeof content !== "object" ||
-          content === null ||
-          !("text/event-stream" in content)
-        ) {
-          continue
-        }
-        // Drop legacy JSON content for generator input only when the response
-        // also documents an SSE media type, so the generated SDK keeps using
-        // SSE instead of JSON parsing. The committed snapshot retains the
-        // legacy media type for the additive api-breaking gate.
-        response.content = Object.fromEntries(
-          Object.entries(content).filter(
-            ([mediaType]) => mediaType === "text/event-stream",
-          ),
-        )
-      }
+      normalizeOperationResponses(operation)
     }
   }
   return spec
