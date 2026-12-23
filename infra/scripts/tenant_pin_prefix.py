@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Bounded SQL-context recognition for GUC-write calls."""
+
+from __future__ import annotations
+
+import re
+
+from tenant_pin_tail import _tail_tokens
+from tenant_pin_tail_expr import _parse_expr_from_operand
+
+_PREFIX_FINAL_WORDS = frozenset(
+    {
+        "select", "distinct", "all", "case", "when", "then", "else", "and",
+        "or", "not", "between", "in", "like", "ilike", "similar", "to",
+        "where", "having", "returning", "values", "set", "local", "session",
+        "by", "on", "limit", "offset", "union", "except", "intersect",
+    }
+)
+_PREFIX_OPERATOR_PUNCT = frozenset(
+    {"(", ",", "[", "=", "<", ">", "<=", ">=", "<>", "!=", "||", "+", "-",
+     "*", "/", "%", "^", "&", "|", "<<", ">>", "::", "->", "->>", "?", "@",
+     "!", "~"}
+)
+_PREFIX_WORD_PAIRS = frozenset(
+    {
+        ("select", "distinct"), ("select", "all"), ("distinct", "on"),
+        ("case", "when"), ("order", "by"), ("group", "by"),
+        ("partition", "by"), ("union", "all"), ("union", "distinct"),
+        ("not", "materialized"), ("not", "in"), ("not", "like"),
+        ("not", "ilike"), ("not", "between"), ("not", "similar"),
+        ("is", "not"), ("is", "null"), ("is", "true"), ("is", "false"),
+        ("is", "distinct"), ("similar", "to"), ("with", "recursive"),
+        ("insert", "into"), ("delete", "from"), ("left", "join"),
+        ("right", "join"), ("inner", "join"), ("full", "join"),
+        ("cross", "join"), ("natural", "join"), ("outer", "join"),
+        ("nulls", "first"), ("nulls", "last"), ("grouping", "sets"),
+        ("within", "group"), ("tablesample", "system"),
+        ("tablesample", "bernoulli"),
+    }
+)
+_PREFIX_WORD_LEADS = frozenset(
+    {
+        "select", "from", "join", "where", "having", "on", "and", "or",
+        "not", "when", "then", "else", "by", "as", "case", "distinct",
+        "using", "values", "set", "local", "session", "returning", "limit",
+        "offset", "update", "into", "delete", "left", "right", "inner",
+        "full", "cross", "natural", "outer", "with", "recursive",
+        "materialized", "exists", "any", "all", "some", "between", "in",
+        "like", "ilike", "similar", "window", "tablesample", "collate",
+        "over",
+    }
+)
+_PREFIX_WORD_FOLLOWS = frozenset(
+    {
+        "from", "where", "group", "order", "having", "limit", "offset",
+        "union", "except", "intersect", "returning", "join", "inner",
+        "left", "right", "full", "cross", "natural", "outer", "on",
+        "using", "as", "when", "then", "else", "and", "or", "not",
+        "is", "like", "ilike", "between", "in", "similar", "nulls",
+        "asc", "desc", "window", "tablesample", "collate",
+    }
+)
+_PREFIX_ATOM_WORDS = frozenset({"null", "true", "false", "unknown"})
+_PREFIX_ALIAS_FOLLOW_PUNCT = frozenset({",", ")"})
+_PREFIX_ALIAS_FOLLOW_WORDS = frozenset(
+    {
+        "from", "where", "group", "order", "having", "limit", "offset",
+        "union", "except", "intersect", "returning", "join", "inner",
+        "left", "right", "full", "cross", "natural", "outer", "on",
+        "using", "set", "window",
+    }
+)
+_PREFIX_NOT_POSTFIX_WORDS = frozenset(
+    {"in", "like", "ilike", "between", "similar"}
+)
+_PREFIX_ALIAS_RESERVED = (
+    _PREFIX_ATOM_WORDS
+    | _PREFIX_FINAL_WORDS
+    | _PREFIX_WORD_LEADS
+    | _PREFIX_WORD_FOLLOWS
+)
+
+
+def _word_pair(
+    tokens: list[tuple[str, str]], index: int
+) -> tuple[str, str] | None:
+    left, right = tokens[index], tokens[index + 1]
+    if left[0] != "word":
+        return None
+    if right[0] != "word":
+        return None
+    return left[1], right[1]
+
+
+def _alias_follow_ok(token: tuple[str, str]) -> bool:
+    kind, text = token
+    if kind == "punct":
+        return text in _PREFIX_ALIAS_FOLLOW_PUNCT
+    return kind == "word" and text in _PREFIX_ALIAS_FOLLOW_WORDS
+
+
+def _in_alias_position(
+    tokens: list[tuple[str, str]], index: int, depth: int
+) -> bool:
+    """True when a word pair is a bare SQL alias followed by a clause/separator."""
+    if depth != 0:
+        return False
+    if index + 2 >= len(tokens):
+        return False
+    pair = _word_pair(tokens, index)
+    if pair is None:
+        return False
+    if pair[1] in _PREFIX_ALIAS_RESERVED:
+        return False
+    return _alias_follow_ok(tokens[index + 2])
+
+
+def _pair_allowed(left: tuple[str, str], right: tuple[str, str]) -> bool:
+    if (left[1], right[1]) in _PREFIX_WORD_PAIRS:
+        return True
+    if left[1] in _PREFIX_WORD_LEADS:
+        return True
+    return right[1] in _PREFIX_WORD_FOLLOWS
+
+
+def _pair_depth(
+    left: tuple[str, str], right: tuple[str, str], depth: int
+) -> int:
+    if left == ("punct", "("):
+        return depth + 1
+    if right == ("punct", ")"):
+        return max(0, depth - 1)
+    return depth
+
+
+def _negative_not_ok(
+    tokens: list[tuple[str, str]], index: int, left: tuple[str, str]
+) -> bool:
+    if left[1] in _PREFIX_WORD_LEADS:
+        return True
+    if (left[1], "not") in _PREFIX_WORD_PAIRS:
+        return True
+    if index + 2 >= len(tokens):
+        return False
+    following = tokens[index + 2]
+    return following[0] == "word" and following[1] in _PREFIX_NOT_POSTFIX_WORDS
+
+
+def _prefix_pair_ok(
+    tokens: list[tuple[str, str]], index: int, depth: int
+) -> bool:
+    left, right = tokens[index], tokens[index + 1]
+    if left[0] != "word":
+        return True
+    if right[0] != "word":
+        return True
+    if right[1] == "not":
+        return _negative_not_ok(tokens, index, left)
+    if _pair_allowed(left, right):
+        return True
+    return _in_alias_position(tokens, index, depth)
+
+
+_DISTINCT_ON_PREFIX = (
+    ("word", "distinct"),
+    ("word", "on"),
+    ("punct", "("),
+)
+
+
+def _is_distinct_on_start(tokens: list[tuple[str, str]], index: int) -> bool:
+    return tuple(tokens[index:index + 3]) == _DISTINCT_ON_PREFIX
+
+
+def _group_depth(token: tuple[str, str], depth: int) -> int:
+    if token == ("punct", "("):
+        return depth + 1
+    if token == ("punct", ")"):
+        return depth - 1
+    return depth
+
+
+def _group_ends_at_last(tokens: list[tuple[str, str]], start: int) -> bool:
+    depth = 0
+    for cursor in range(start, len(tokens)):
+        depth = _group_depth(tokens[cursor], depth)
+        if depth == 0:
+            return cursor == len(tokens) - 1
+    return False
+
+
+def _distinct_on_end(tokens: list[tuple[str, str]]) -> bool:
+    starts = (
+        index for index in range(len(tokens) - 2)
+        if _is_distinct_on_start(tokens, index)
+    )
+    start = next(starts, None)
+    if start is None:
+        return False
+    return _group_ends_at_last(tokens, start + 2)
+
+
+def _prefix_pairs_sql(tokens: list[tuple[str, str]]) -> bool:
+    depth = 0
+    for index in range(len(tokens) - 1):
+        left, right = tokens[index], tokens[index + 1]
+        depth = _pair_depth(left, right, depth)
+        if not _prefix_pair_ok(tokens, index, depth):
+            return False
+    return True
+
+
+def _final_by_ok(tokens: list[tuple[str, str]]) -> bool:
+    if len(tokens) < 2:
+        return False
+    return tokens[-2] in {("word", "order"), ("word", "group"), ("word", "partition")}
+
+
+def _final_on_ok(tokens: list[tuple[str, str]]) -> bool:
+    return any(token == ("word", "join") for token in tokens[:-1])
+
+
+def _final_not_ok(tokens: list[tuple[str, str]]) -> bool:
+    if len(tokens) < 2:
+        return False
+    previous = tokens[-2]
+    return previous[0] == "word" and previous[1] in _PREFIX_WORD_LEADS
+
+
+def _boolean_left_operand_ok(previous: tuple[str, str]) -> bool:
+    if previous[0] in ("string", "number"):
+        return True
+    if previous == ("punct", ")"):
+        return True
+    if previous[0] != "word":
+        return False
+    if previous[1] in _PREFIX_ATOM_WORDS:
+        return True
+    if previous[1] in _PREFIX_FINAL_WORDS:
+        return False
+    if previous[1] in _PREFIX_WORD_LEADS:
+        return False
+    return previous[1] not in _PREFIX_WORD_FOLLOWS
+
+
+def _final_boolean_ok(tokens: list[tuple[str, str]]) -> bool:
+    if len(tokens) < 2:
+        return False
+    if tokens[-1] == ("word", "not"):
+        return _final_not_ok(tokens)
+    return _boolean_left_operand_ok(tokens[-2])
+_CASE_TOKEN = ("word", "case")
+_END_TOKEN = ("word", "end")
+_WHEN_TOKEN = ("word", "when")
+
+
+def _case_depth_step(token: tuple[str, str], depth: int) -> int:
+    if token == _END_TOKEN:
+        return depth + 1
+    if token == _CASE_TOKEN:
+        return depth - 1
+    return depth
+
+
+def _open_case_index(tokens: list[tuple[str, str]]) -> int:
+    depth = 0
+    for index in range(len(tokens) - 1, -1, -1):
+        depth = _case_depth_step(tokens[index], depth)
+        if depth < 0:
+            return index
+    return -1
+
+
+def _expression_consumes_all(tokens: list[tuple[str, str]]) -> bool:
+    if not tokens:
+        return False
+    try:
+        cursor = _parse_expr_from_operand(tokens, 0, 0)
+    except RecursionError:
+        return False
+    return cursor == len(tokens)
+
+
+def _final_in_ok(tokens: list[tuple[str, str]]) -> bool:
+    """A terminal ``IN`` is invalid until its parenthesized operand opens."""
+    return False
+
+
+def _final_case_when_ok(prefix: list[tuple[str, str]], case_index: int) -> bool:
+    between = prefix[case_index + 1:]
+    if not between:
+        return True
+    if _WHEN_TOKEN in between and ("word", "then") in between:
+        return True
+    return _expression_consumes_all(between)
+
+
+def _final_case_context_ok(tokens: list[tuple[str, str]]) -> bool:
+    prefix = tokens[:-1]
+    case_index = _open_case_index(prefix)
+    if case_index == -1:
+        return False
+    if tokens[-1] == _WHEN_TOKEN:
+        return _final_case_when_ok(prefix, case_index)
+    between = prefix[case_index + 1:]
+    if _WHEN_TOKEN not in between:
+        return False
+    if tokens[-1][1] == "then":
+        return True
+    return ("word", "then") in between
+
+
+_PREFIX_FINAL_HANDLERS = {
+    "by": _final_by_ok,
+    "on": _final_on_ok,
+    "and": _final_boolean_ok,
+    "or": _final_boolean_ok,
+    "not": _final_boolean_ok,
+    "in": _final_in_ok,
+    "when": _final_case_context_ok,
+    "then": _final_case_context_ok,
+    "else": _final_case_context_ok,
+}
+
+
+def _prefix_final_word_ok(tokens: list[tuple[str, str]]) -> bool:
+    word = tokens[-1][1]
+    if word not in _PREFIX_FINAL_WORDS:
+        return False
+    handler = _PREFIX_FINAL_HANDLERS.get(word)
+    return True if handler is None else handler(tokens)
+
+
+def _prefix_last_token_ok(tokens: list[tuple[str, str]]) -> bool:
+    kind, text = tokens[-1]
+    if kind == "punct":
+        if text in _PREFIX_OPERATOR_PUNCT:
+            return True
+        if text == ")":
+            return _distinct_on_end(tokens)
+        return False
+    if kind == "word":
+        return _prefix_final_word_ok(tokens)
+    return False
+
+
+def _guc_call_has_sql_prefix(text: str, call: re.Match[str]) -> bool:
+    """Accept only a bounded, recognizable SQL prefix before the call."""
+    prefix = text[:call.start()].strip()
+    if not prefix:
+        return True
+    tokens = _tail_tokens(prefix)
+    if not tokens:
+        return True
+    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
