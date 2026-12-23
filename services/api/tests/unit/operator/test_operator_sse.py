@@ -221,6 +221,16 @@ def _fake_redis_mod(messages: list[dict | None], stop: asyncio.Event):
     return FakeRedisMod
 
 
+def test_sse_stream_openapi_documents_event_stream_with_legacy_json_media_type(app_client) -> None:
+    app, _ = app_client
+    content = app.openapi()["paths"]["/v1/operator/events/stream"]["get"]["responses"]["200"][
+        "content"
+    ]
+    assert content["text/event-stream"] == {"schema": {"type": "string"}}
+    assert content["application/json"] == {"schema": {}}
+    assert len(content) == 2
+
+
 def test_sse_stream_requires_session_cookie(app_client) -> None:
     _, client = app_client
     resp = client.get("/v1/operator/events/stream")

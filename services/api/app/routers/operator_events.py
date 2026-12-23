@@ -31,6 +31,10 @@ router = APIRouter(
 )
 
 
+class OperatorEventStreamResponse(StreamingResponse):
+    media_type = "text/event-stream"
+
+
 @dataclass(frozen=True, slots=True)
 class _StreamCtx:
     request: Request
@@ -116,7 +120,20 @@ def _hub_or_503(request: Request) -> OperatorSSEHub:
     return hub
 
 
-@router.get("/stream", response_model=None)
+@router.get(
+    "/stream",
+    response_model=None,
+    response_class=OperatorEventStreamResponse,
+    responses={
+        200: {
+            "description": (
+                "Operator event stream (text/event-stream); application/json is "
+                "retained as the legacy additive OpenAPI shape until its deprecation window closes"
+            ),
+            "content": {"application/json": {"schema": {}}},
+        }
+    },
+)
 async def stream_events(
     request: Request,
     claims: Annotated[OperatorSessionAuthorization, Depends(require_operator_event_session)],
@@ -134,9 +151,8 @@ async def stream_events(
         org_id=claims.org_id,
         last_id=_parse_last_event_id(request),
     )
-    return StreamingResponse(
+    return OperatorEventStreamResponse(
         _event_stream(ctx),
-        media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
             "Connection": "keep-alive",

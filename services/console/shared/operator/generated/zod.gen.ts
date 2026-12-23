@@ -1112,6 +1112,11 @@ export const zOperatorDirectiveDetailV1OperatorDirectivesDirectiveIdGetQuery = z
  */
 export const zOperatorDirectiveDetailV1OperatorDirectivesDirectiveIdGetResponse = zOperatorDirectiveDetail;
 
+/**
+ * Operator event stream (text/event-stream); application/json is retained as the legacy additive OpenAPI shape until its deprecation window closes
+ */
+export const zStreamEventsV1OperatorEventsStreamGetResponse = z.string();
+
 export const zOperatorEvidenceDeletionsV1OperatorEvidenceDeletionsGetQuery = z.object({
     range: z.enum([
         '24h',

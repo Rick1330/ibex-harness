@@ -20,7 +20,7 @@ function sessionsWindow(coversFrom: string = FROM): OperatorTimeseries {
       {
         key: "sessions",
         label: "Sessions",
-        unit: "sessions",
+        unit: "count",
         bucket: "1h",
         covers_from: coversFrom,
         points: [

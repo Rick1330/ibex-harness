@@ -19,7 +19,46 @@ const outputPath = path.resolve(
   process.env.IBEX_CONSOLE_GENERATED_OUTPUT ??
     path.join(here, "shared/operator/generated"),
 )
-const spec = JSON.parse(readFileSync(specPath, "utf8"))
+type SchemaObject = Record<string, unknown>
+type ResponseObject = {
+  content?: Record<string, SchemaObject>
+  [key: string]: unknown
+}
+
+function normalizeStreamingMediaTypes(spec: {
+  paths?: Record<string, Record<string, Record<string, unknown>>>
+}) {
+  for (const item of Object.values(spec.paths ?? {})) {
+    for (const operation of Object.values(item ?? {})) {
+      const responses = operation?.responses
+      if (typeof responses !== "object" || responses === null) continue
+      for (const response of Object.values(responses as Record<string, ResponseObject>)) {
+        const content = response?.content
+        if (
+          typeof content !== "object" ||
+          content === null ||
+          !("text/event-stream" in content)
+        ) {
+          continue
+        }
+        // Drop legacy JSON content for generator input only when the response
+        // also documents an SSE media type, so the generated SDK keeps using
+        // SSE instead of JSON parsing. The committed snapshot retains the
+        // legacy media type for the additive api-breaking gate.
+        response.content = Object.fromEntries(
+          Object.entries(content).filter(
+            ([mediaType]) => mediaType === "text/event-stream",
+          ),
+        )
+      }
+    }
+  }
+  return spec
+}
+
+const spec = normalizeStreamingMediaTypes(
+  JSON.parse(readFileSync(specPath, "utf8")),
+)
 
 // Only the live operator endpoints consumed by the Console are generated. The
 // filter names every method/path pair rather than restating schemas so the

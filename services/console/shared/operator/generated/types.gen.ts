@@ -2245,10 +2245,12 @@ export type StreamEventsV1OperatorEventsStreamGetError = StreamEventsV1OperatorE
 
 export type StreamEventsV1OperatorEventsStreamGetResponses = {
     /**
-     * Successful Response
+     * Operator event stream (text/event-stream); application/json is retained as the legacy additive OpenAPI shape until its deprecation window closes
      */
-    200: unknown;
+    200: string;
 };
+
+export type StreamEventsV1OperatorEventsStreamGetResponse = StreamEventsV1OperatorEventsStreamGetResponses[keyof StreamEventsV1OperatorEventsStreamGetResponses];
 
 export type OperatorEvidenceDeletionsV1OperatorEvidenceDeletionsGetData = {
     body?: never;

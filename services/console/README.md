@@ -95,6 +95,8 @@ Generated contracts preserve API strictness and parity:
 - String `minLength`/`maxLength` constraints are refined by Unicode code points to match Pydantic lengths.
 - Datetimes are timezone-aware offset datetimes, and the error envelope and provisional operator session response models
   are included.
+- The operator event stream (`GET /v1/operator/events/stream`) is generated as an SSE helper using the client `sse` API
+  rather than default response parsing.
 
 Console-specific privacy and projection rules stay separate at the BFF boundary, such as stripping `org_id` from D1
 payloads and the session payload allow-list, rather than copying field lists into generated contracts. Preview and
