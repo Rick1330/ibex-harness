@@ -209,8 +209,11 @@ console, and context, so the browser-credential hops are loopback plaintext and 
 AuthService gRPC carries TLS 1.2+ with the per-install CA. Context binds `127.0.0.1:9092` in that namespace and the
 profile bounds assembly at 2 s on both sides because CPU TEI query embedding cannot fit the 45 ms development default.
 The proxy verifies signed policy snapshots with the generated `policy_public_keys.json` (key id `v1`); staging and
-production refuse to mount protected routes without a verifier. Internal shared-token HTTP and the Redis password on
-the host-local bridge are recorded limitations, not a public interface.
+production refuse to mount protected routes without a verifier. Protected-profile context assembly verifies the same
+generated key set (`IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE` mounted from `policy_public_keys.json`, with
+`IBEX_CONTEXT_POLICY_MIN_EPOCH=1`) and binds the signed snapshot fields to the principal; `IBEX_ENV` is explicit for
+the context process, and development without keys keeps the legacy unsigned compatibility path (ADR-0102). Internal
+shared-token HTTP and the Redis password on the host-local bridge are recorded limitations, not a public interface.
 
 **Identity bootstrap.** The one-shot `bootstrap` service creates the organization, owner user, default agent, allow-all
 model policy and the memory service token in one transaction, then writes the admin PAT to the host bind mount

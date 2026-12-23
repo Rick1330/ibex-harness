@@ -3,10 +3,39 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Final
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ALLOWED_ENVIRONMENTS: Final[frozenset[str]] = frozenset(
+    {"development", "staging", "production"}
+)
+_ENVIRONMENT_ERROR = "IBEX_ENV must be one of development, staging, production"
+
+
+def validate_environment(value: object) -> str:
+    """Accept only the explicit lowercase deployment profiles (fail closed)."""
+    if not isinstance(value, str) or value not in ALLOWED_ENVIRONMENTS:
+        raise ValueError(_ENVIRONMENT_ERROR)
+    return value
+
+
+def require_explicit_environment() -> str:
+    """Process startup must set IBEX_ENV; never silently default development."""
+    raw = os.environ.get("IBEX_ENV")
+    if raw is None or not raw.strip():
+        raise ValueError(
+            "IBEX_ENV must be set explicitly to development, staging, or production"
+        )
+    return validate_environment(raw)
+
+
+def load_process_settings() -> ContextSettings:
+    """Load environment-backed settings only with an explicit IBEX_ENV."""
+    require_explicit_environment()
+    return ContextSettings()
 
 # Hard cap for AssembleContextRequest.options.max_memories. A request value of 0
 # means "no request preference": the server default from IBEX_CONTEXT_MAX_MEMORIES
@@ -51,6 +80,14 @@ class ContextSettings(BaseSettings):
 
     model_config = SettingsConfigDict(extra="ignore")
 
+    environment: str = Field(
+        validation_alias="IBEX_ENV",
+        description=(
+            "Deployment profile: development, staging, or production. Must be "
+            "set explicitly at process startup; protected profiles require "
+            "signed policy snapshots and an explicit epoch floor."
+        ),
+    )
     timeout_ms: float = Field(
         default=45.0,
         gt=0,
@@ -156,6 +193,50 @@ class ContextSettings(BaseSettings):
             "0 disables the server-side cap (unlimited)."
         ),
     )
+    policy_public_keys: str = Field(
+        default="",
+        validation_alias="IBEX_CONTEXT_POLICY_PUBLIC_KEYS",
+        description=(
+            "Inline JSON object of key_id -> PEM RSA public keys used to verify "
+            "AuthService-issued policy snapshots; wins over the *_FILE path."
+        ),
+    )
+    policy_public_keys_file: str = Field(
+        default="",
+        validation_alias="IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE",
+        description="Path to the policy-snapshot public key set JSON file.",
+    )
+    policy_revoked_key_ids: str = Field(
+        default="",
+        validation_alias="IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS",
+        description=(
+            "Comma-separated revoked policy-signing key ids; rejected before "
+            "key lookup even while still present in the key set."
+        ),
+    )
+    policy_min_epoch: int = Field(
+        default=0,
+        ge=0,
+        validation_alias="IBEX_CONTEXT_POLICY_MIN_EPOCH",
+        description=(
+            "Minimum accepted policy-snapshot epoch. Protected profiles require "
+            "an explicit floor >= 1."
+        ),
+    )
+
+    @field_validator("environment", mode="before")
+    @classmethod
+    def _validate_environment(cls, value: object) -> str:
+        return validate_environment(value)
+
+    @field_validator("policy_min_epoch", mode="before")
+    @classmethod
+    def _validate_policy_min_epoch(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError(  # noqa: TRY004
+                "IBEX_CONTEXT_POLICY_MIN_EPOCH must be an integer >= 0"
+            )
+        return value
 
     @property
     def retrieval_wall_ms(self) -> float:

@@ -421,6 +421,7 @@ def test_main_invokes_serve_forever(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(server_mod, "serve_forever", _fake_serve)
     monkeypatch.setattr(server_mod.logging, "basicConfig", lambda **_: None)
+    monkeypatch.setenv("IBEX_ENV", "development")
     server_mod.main()
     assert called == [True]
 

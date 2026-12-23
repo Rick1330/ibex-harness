@@ -227,6 +227,7 @@ func newChatCompletionHandler(deps protectedRouteDeps) chatCompletionHandler {
 		idempotencyCommitTimeout: idempotencyCASHTimeout(deps.idempotencyTimeout),
 		contextClient:            deps.contextClient,
 		contextEnabled:           deps.contextEnabled,
+		policySnapshotRequired:   deps.policyFetcher != nil && deps.policyVerifier != nil,
 		turnBuffer:               deps.turnBuffer,
 		credentialResolver:       deps.credentialResolver,
 		modelRouter:              deps.modelRouter,

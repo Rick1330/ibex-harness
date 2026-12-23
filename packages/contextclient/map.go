@@ -21,6 +21,7 @@ func toProto(req AssembleParams) *contextv1.AssembleContextRequest {
 		TraceId:            req.TraceID,
 		SpanId:             req.SpanID,
 		PrincipalContext:   req.PrincipalContext,
+		PolicySnapshot:     req.PolicySnapshot,
 		RecentMessages:     msgs,
 		Options: &contextv1.AssemblyOptions{
 			SkipColdMemories: req.Options.SkipColdMemories,

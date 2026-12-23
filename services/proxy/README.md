@@ -59,9 +59,10 @@ See [.env.example](.env.example).
 | `IBEX_AUTH_GRPC_ADDR` | `127.0.0.1:9091` | Auth gRPC target |
 | `IBEX_AUTH_GRPC_CA_FILE` | (empty; required outside development) | PEM CA bundle used to verify AuthService TLS (ADR-0097 §4). Outside development the proxy pins this CA and fails startup if it is missing; development may omit it for the plaintext local AuthService |
 | `IBEX_AUTH_VALIDATE_TIMEOUT` | `50ms` | Per-request validate budget (also bounds `IssuePolicySnapshot`) |
-| `IBEX_PROXY_POLICY_PUBLIC_KEYS` | (empty; stage disabled) | JSON `key_id` → PEM RSA public keys for `policy-snapshot.v1` verification (GAP-002); required outside development when protected routes are mounted |
-| `IBEX_PROXY_POLICY_MIN_EPOCH` | `0` | Minimum accepted policy-signing epoch |
-| `IBEX_PROXY_POLICY_REVOKED_KEY_IDS` | (empty) | Comma-separated policy-signing key ids trimmed, empty fields ignored, duplicates removed; rejected even if present in the public key set; requires policy keys configured (non-empty list without keys fails startup); rejected envelopes return `403 SNAPSHOT_KEY_UNKNOWN`. Read at proxy startup from the process environment; changing it requires recreating the container with the new environment (for example `make v1-down && make v1-up` or `compose up -d --force-recreate`), not just `docker compose restart`, which reuses the existing container environment. No live propagation |
+| `IBEX_PROXY_POLICY_PUBLIC_KEYS` | (empty; stage disabled) | JSON `key_id` → PEM RSA public keys for `policy-snapshot.v1` verification (GAP-002); required outside development when protected routes are mounted. The same generated public key set is consumed independently by context assembly as `IBEX_CONTEXT_POLICY_PUBLIC_KEYS`/`_FILE`; no new keyset is generated |
+| `IBEX_PROXY_POLICY_PUBLIC_KEYS_FILE` | (empty) | Path to the JSON policy key set, used when `IBEX_PROXY_POLICY_PUBLIC_KEYS` is empty; inline JSON wins and an unreadable/invalid file fails startup |
+| `IBEX_PROXY_POLICY_MIN_EPOCH` | `0` | Minimum accepted policy-signing epoch; pair with auth epoch and context `IBEX_CONTEXT_POLICY_MIN_EPOCH` (>= 1 in protected profiles) |
+| `IBEX_PROXY_POLICY_REVOKED_KEY_IDS` | (empty) | Comma-separated policy-signing key ids trimmed, empty fields ignored, duplicates removed; rejected even if present in the public key set; requires policy keys configured (non-empty list without keys fails startup); rejected envelopes return `403 SNAPSHOT_KEY_UNKNOWN`. Read at proxy startup from the process environment; changing it requires recreating the container with the new environment (for example `make v1-down && make v1-up` or `compose up -d --force-recreate`), not just `docker compose restart`, which reuses the existing container environment. Context has its own `IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS` and must be recreated too when revoking; no live propagation is claimed |
 | `IBEX_CONTEXT_ENABLED` | `false` | Master switch for Assemble on chat path; `false` = Phase 2 directive-only. With a target set, rejected outside `IBEX_ENV=development` unless `IBEX_CONTEXT_COLOCATED=true` (the context server has no TLS) |
 | `IBEX_CONTEXT_COLOCATED` | `false` | Fail-closed opt-in (ADR-0097 §4): the context process shares the proxy's network namespace and binds a loopback IP literal. It never relaxes the loopback-target rule |
 | `IBEX_CONTEXT_EMBED_METADATA` | `false` | Embed top-level `ibex` JSON in non-streaming responses (3.5.D.3) |
@@ -140,9 +141,24 @@ loopback (the token is cleartext metadata), and rejects context enabled outside
 process shares the proxy's network namespace and binds a loopback IP literal (ADR-0097 §4).
 The opt-in never relaxes the loopback rule: a non-loopback target is still rejected.
 
-This authenticates the caller, not the user: the token is a shared secret and the asserted
-`PrincipalContext` is unsigned, so a token holder can still assert any principal, and tenant
-isolation remains a proxy-side property of the verified auth claims.
+The proxy also verifies signed `policy-snapshot.v1` envelopes on protected routes and, once
+verified, retains the exact envelope in request context and forwards it unchanged in
+`AssembleContextRequest.policy_snapshot` (field 14, ADR-0102). In staging/production a missing
+verified envelope skips the RPC and keeps the directive-only fallback; the context server
+independently verifies the forwarded envelope against the same generated policy public key set
+(`IBEX_CONTEXT_POLICY_PUBLIC_KEYS`/`_FILE`, `IBEX_CONTEXT_POLICY_MIN_EPOCH >= 1`,
+`IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS`) and binds the principal's org/agent, snapshot id/digest, and
+permissions to the signed claims; a user `principal_id` must match the signed subject, or a service `token_id` must match the signed subject and `principal_id` the signed agent (those caller-declared fields remain unsigned)
+(those fields themselves remain unsigned). Development without policy keys preserves the legacy
+unsigned compatibility path.
+
+The shared caller token authenticates the hop, not an end user. `PrincipalContext` itself
+remains unsigned: only the fields bound by the verified signed snapshot gain cryptographic
+authority, while correlation fields (`request_id`, `trace_id`, `source`, etc.) and selector
+fields remain non-authority. The hop is still loopback-only plaintext with a shared secret, no
+per-user token validation, no live key-revocation propagation (restart/recreate both containers),
+and a valid snapshot can be replayed within its freshness window. Tenant isolation remains a
+proxy-side property of the verified auth claims.
 
 ## Next (Phase 2.5+) — remaining planning baseline
 
