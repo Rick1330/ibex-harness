@@ -6,8 +6,6 @@ here the async sessions are faked so the core logic is covered without a DSN.
 
 from __future__ import annotations
 
-import json
-from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
@@ -17,7 +15,6 @@ from app import budget_ledger as mod
 from app.budget_ledger import (
     BudgetAdmissionDeniedError,
     BudgetClaim,
-    BudgetClaimRequest,
     BudgetLedgerClaimClosedError,
     BudgetLedgerError,
     BudgetLedgerUnavailableError,
@@ -30,184 +27,19 @@ from app.budget_ledger import (
     estimate_prompt_tokens,
     fingerprint_extraction_call,
 )
-
-
-class _Result:
-    def __init__(
-        self,
-        row: dict | None = None,
-        *,
-        scalar: object | None = None,
-        rowcount: int = 1,
-        all_rows: list | None = None,
-    ) -> None:
-        self._row = row
-        self._scalar = scalar
-        self._rowcount = rowcount
-        self._all_rows = all_rows or []
-
-    def mappings(self) -> _Result:
-        return self
-
-    def first(self) -> dict | None:
-        return self._row
-
-    def one(self) -> dict:
-        assert self._row is not None
-        return self._row
-
-    def scalar_one(self) -> object | None:
-        return self._scalar
-
-    @property
-    def rowcount(self) -> int:
-        return self._rowcount
-
-    def fetchall(self) -> list:
-        return self._all_rows
-
-
-class _NullTransaction:
-    async def __aenter__(self) -> None:
-        return None
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _Session:
-    def __init__(self, *results: _Result) -> None:
-        self.results = list(results)
-        self.calls: list[tuple[object, object]] = []
-
-    def begin(self) -> _NullTransaction:
-        return _NullTransaction()
-
-    async def execute(self, statement: object, params: object = None) -> _Result:
-        self.calls.append((statement, params))
-        return self.results.pop(0)
-
-
-class _FailingSession:
-    def __init__(self, error: Exception) -> None:
-        self.error = error
-
-    def begin(self) -> _NullTransaction:
-        return _NullTransaction()
-
-    async def execute(self, statement: object, params: object = None) -> _Result:
-        del statement, params
-        raise self.error
-
-
-def _factory_for(session: object):
-    """Factory double for the sweep, which opens its own session."""
-
-    @asynccontextmanager
-    async def _cm():
-        yield session
-
-    return _cm
-
-
-@pytest.fixture
-def org_session(monkeypatch: pytest.MonkeyPatch):
-    sessions: list[object] = []
-
-    def install(session: object) -> None:
-        sessions.append(session)
-
-        @asynccontextmanager
-        async def context(_factory, _org):
-            yield session
-
-        monkeypatch.setattr(mod, "session_as_app_org", context)
-
-    return install, sessions
-
-
-@pytest.fixture
-def app_session(monkeypatch: pytest.MonkeyPatch):
-    sessions: list[object] = []
-
-    def install(session: object) -> None:
-        sessions.append(session)
-
-        @asynccontextmanager
-        async def context(_factory):
-            yield session
-
-        monkeypatch.setattr(mod, "session_as_app", context)
-
-    return install, sessions
-
-
-_CARD_JSON = json.dumps(
-    [
-        {
-            "provider": "openai",
-            "model_pattern": "gpt-4o*",
-            "input_cents_per_1k": 10,
-            "output_cents_per_1k": 30,
-        }
-    ]
+from tests.unit._budget_ledger_support import (  # noqa: F401
+    _CARD_JSON,
+    _card_row,
+    _claim_request,
+    _claim_row,
+    _claim_token,
+    _factory_for,
+    _FailingSession,
+    _NullTransaction,
+    _period_row,
+    _Result,
+    _Session,
 )
-
-
-def _period_row(*, cap_cents: int = 10_000, spent_cents: int = 0) -> _Result:
-    return _Result(
-        {"id": uuid4(), "cap_cents": cap_cents, "spent_cents_cached": spent_cents}
-    )
-
-
-def _card_row() -> _Result:
-    return _Result({"version": "3", "prices": _CARD_JSON})
-
-
-def _claim_request(**overrides) -> BudgetClaimRequest:
-    base = {
-        "org_id": uuid4(),
-        "agent_id": uuid4(),
-        "key": "extraction:00000000-0000-0000-0000-000000000001:3",
-        "request_hash": "a" * 64,
-        "provider": "openai",
-        "model": "gpt-4o-mini",
-        "input_tokens": 100,
-        "output_tokens": 200,
-    }
-    base.update(overrides)
-    return BudgetClaimRequest(**base)
-
-
-def _claim_row(claim: BudgetClaim, **overrides) -> dict:
-    base = {
-        "id": claim.claim_id,
-        "state": "claimed",
-        "amount_estimated_cents": 5,
-        "amount_final_cents": None,
-        "finalized_completeness": None,
-        "version": claim.version,
-        "price_input_cents_per_1k": 10,
-        "price_output_cents_per_1k": 30,
-    }
-    base.update(overrides)
-    return base
-
-
-def _claim_token(**overrides) -> BudgetClaim:
-    base = {
-        "claim_id": uuid4(),
-        "org_id": uuid4(),
-        "agent_id": uuid4(),
-        "key": "extraction:key",
-        "request_hash": "a" * 64,
-        "period_id": uuid4(),
-        "provider": "openai",
-        "model": "gpt-4o-mini",
-        "version": 1,
-    }
-    base.update(overrides)
-    return BudgetClaim(**base)
 
 
 def test_reservation_key_and_fingerprint_stability() -> None:
@@ -448,8 +280,18 @@ async def test_finalize_measured_complete(org_session) -> None:
     ledger = mod._AsyncBudgetLedger(object())
     completeness = await ledger.finalize(claim, input_tokens=100, output_tokens=200)
     assert completeness == mod.COMPLETENESS_COMPLETE
-    # Claim-time rates (10/30 per 1k) price 100/200 tokens at 1 + 6 cents.
-    assert session.calls[-1][1]["amount"] == 7  # type: ignore[index]
+    # Call 0 takes the org advisory lock; 1 loads the claim, 2 finalizes,
+    # 3 inserts the outbox row. Claim-time rates (10/30 per 1k) price 100/200
+    # tokens at 1 + 6 cents.
+    assert session.calls[2][1]["amount"] == 7  # type: ignore[index]
+    outbox_params = session.calls[3][1]  # type: ignore[index]
+    assert outbox_params["estimated_cost_cents"] == 7
+    assert outbox_params["input_tokens"] == 100
+    assert outbox_params["output_tokens"] == 200
+    assert outbox_params["total_tokens"] == 300
+    assert outbox_params["rate_card_version"] == "3"
+    assert outbox_params["completeness"] == "complete"
+    assert outbox_params["request_id"] == str(outbox_params["event_id"])
 
 
 @pytest.mark.asyncio
@@ -465,8 +307,9 @@ async def test_finalize_uses_stored_rate_columns(org_session) -> None:
         == mod.COMPLETENESS_COMPLETE
     )
     # 100@50/1k -> 5, 200@100/1k -> 20; no rate-card reload participates.
-    assert session.calls[-1][1]["amount"] == 25  # type: ignore[index]
-    assert len(session.calls) == 2
+    assert session.calls[2][1]["amount"] == 25  # type: ignore[index]
+    assert len(session.calls) == 4
+    assert session.calls[3][1]["estimated_cost_cents"] == 25  # type: ignore[index]
 
 
 @pytest.mark.asyncio

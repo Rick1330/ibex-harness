@@ -11,10 +11,11 @@ Three windows, one sweep, because they share a schedule and a failure mode:
 * ``idempotency_ledger`` — a replay record only needs to outlive the retry
   window it protects. Only ``finalized`` rows are removed; a live claim is
   in-flight work, and deleting it would let the caller's retry run twice.
-* ``usage_facts`` (ClickHouse) — financial facts, kept by month. The sweep drops
-  whole partitions rather than deleting rows: a partition is the physical unit,
-  a row-level delete rewrites parts, and a partition covers every tenant, so
-  this is a recorded exception to "every ClickHouse statement names org_id".
+* ``usage_facts`` and ``usage_fact_events`` (ClickHouse) — financial usage facts,
+  kept by month. The sweep drops whole partitions rather than deleting rows: a
+  partition is the physical unit, a row-level delete rewrites parts, and a
+  partition covers every tenant, so this is a recorded exception to "every
+  ClickHouse statement names org_id". Both tables share this window (ADR-0101).
 
 The Postgres side calls one SECURITY DEFINER function per window (migration
 000076). ``ibex_worker`` holds no grant on either table and is NOINHERIT, so the
@@ -50,7 +51,8 @@ from app.extraction.clickhouse_traces import _http_endpoint, shared_clickhouse_c
 
 logger = logging.getLogger(__name__)
 
-# ClickHouse partition ids for `toYYYYMM(event_date)` are exactly six digits.
+# ClickHouse partition ids are six digits: `toYYYYMM(event_date)` for
+# `usage_facts` and `toYYYYMM(occurred_at)` for `usage_fact_events`.
 # Anything else is refused before it reaches DDL.
 _PARTITION_PATTERN = re.compile(r"^\d{6}$")
 _MONTHS_PER_YEAR = 12
@@ -60,10 +62,16 @@ _SCRUB_SQL = "SELECT ibex_core.retention_scrub_failed_tasks(:before)"
 _DELETE_TASKS_SQL = "SELECT ibex_core.retention_delete_failed_tasks(:before)"
 _DELETE_LEDGER_SQL = "SELECT ibex_core.retention_delete_finalized_idempotency(:before)"
 
+_USAGE_FACT_TABLES = ("usage_facts", "usage_fact_events")
 _LIST_PARTITIONS_SQL = (
     "SELECT DISTINCT partition_id AS month FROM system.parts "
-    "WHERE database = 'ibex' AND table = 'usage_facts' AND active "
-    "FORMAT JSONEachRow"
+    "WHERE database = 'ibex' AND table IN ('usage_facts', 'usage_fact_events') "
+    "AND active FORMAT JSONEachRow"
+)
+_MONTH_TABLES_SQL = (
+    "SELECT DISTINCT table FROM system.parts "
+    "WHERE database = 'ibex' AND table IN ('usage_facts', 'usage_fact_events') "
+    "AND active AND partition_id = '{month}' FORMAT JSONEachRow"
 )
 
 
@@ -77,8 +85,9 @@ class RetentionStore(Protocol):
     async def delete_finalized_ledger(self, before: datetime) -> int: ...
 
 
-class UsageFactsPartitions(Protocol):
-    """Month partitions of ``ibex.usage_facts``."""
+# Prospector D203 conflicts with D211; repo class docstrings have no leading blank line.
+class UsageFactsPartitions(Protocol):  # noqa: D203, RUF100
+    """Month partitions of the usage-fact ClickHouse tables."""
 
     def list_months(self) -> list[str]: ...
 
@@ -158,15 +167,16 @@ class SqlAlchemyRetentionStore:
         await self._engine.dispose()
 
 
-class ClickHouseUsageFactsPartitions:
-    """Lists and drops ``ibex.usage_facts`` month partitions over HTTP."""
+# Prospector D203 conflicts with D211; repo class docstrings have no leading blank line.
+class ClickHouseUsageFactsPartitions:  # noqa: D203, RUF100
+    """Lists and drops usage-fact table month partitions over HTTP."""
 
     def __init__(self, dsn: str, client: httpx.Client | None = None) -> None:
         self._dsn = dsn
         self._client = client or shared_clickhouse_client()
 
     def list_months(self) -> list[str]:
-        months: list[str] = []
+        months: set[str] = set()
         for raw in self._query(_LIST_PARTITIONS_SQL).splitlines():
             line = raw.strip()
             if not line:
@@ -174,17 +184,33 @@ class ClickHouseUsageFactsPartitions:
             month = str(json.loads(line).get("month"))
             if not _PARTITION_PATTERN.match(month):
                 raise ValueError(f"unexpected usage_facts partition id: {month!r}")
-            months.append(month)
+            months.add(month)
         return sorted(months)
 
     def drop_month(self, month: str) -> None:
         # The partition id is an identifier in DDL, so ClickHouse cannot bind it
         # as a parameter; the six-digit check is what keeps it from being code.
+        # Only tables that actually carry the partition are mutated, so one
+        # table lacking a month does not fail the other table's retention.
         if not _PARTITION_PATTERN.match(month):
             raise ValueError(f"unexpected usage_facts partition id: {month!r}")
-        self._query(
-            f"ALTER TABLE ibex.usage_facts DROP PARTITION ID '{month}'"  # nosec B608
-        )
+        tables = self._tables_for_month(month)
+        for table in tables:
+            self._query(
+                f"ALTER TABLE ibex.{table} DROP PARTITION ID '{month}'"  # nosec B608
+            )
+
+    def _tables_for_month(self, month: str) -> list[str]:
+        tables: set[str] = set()
+        for raw in self._query(_MONTH_TABLES_SQL.format(month=month)).splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            table = str(json.loads(line).get("table"))
+            if table not in _USAGE_FACT_TABLES:
+                raise ValueError(f"unexpected usage-fact table: {table!r}")
+            tables.add(table)
+        return sorted(tables)
 
     def _query(self, sql: str) -> str:
         url, auth = _http_endpoint(self._dsn)

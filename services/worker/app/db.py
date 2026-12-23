@@ -58,6 +58,7 @@ _PINNED_ROLE_SQL: dict[str, str] = {
     "ibex_app": "SET LOCAL ROLE ibex_app",
     "ibex_purge": "SET LOCAL ROLE ibex_purge",
     "ibex_erasure": "SET LOCAL ROLE ibex_erasure",
+    "ibex_usage_export": "SET LOCAL ROLE ibex_usage_export",
 }
 _SET_ORG_SQL = "SELECT set_config('app.current_org_id', :org_id, true)"
 
@@ -80,6 +81,7 @@ __all__ = [
     "session_as_app_org",
     "session_as_erasure_org",
     "session_as_purge_org",
+    "session_as_usage_export",
     "session_unpinned",
 ]
 
@@ -212,6 +214,19 @@ async def session_as_purge_org(
     async with _transaction(factory) as session:
         await _pin_role(session, "ibex_purge")
         await _bind_org(session, org_id)
+        yield session
+
+
+@asynccontextmanager
+async def session_as_usage_export(
+    factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
+    """Transactional session pinned to ``ibex_usage_export`` (ADR-0101)."""
+    # The delivery task claims across tenants through SECURITY DEFINER functions
+    # owned by ibex_service; this role has no direct table access, only EXECUTE
+    # on the bounded outbox functions.
+    async with _transaction(factory) as session:
+        await _pin_role(session, "ibex_usage_export")
         yield session
 
 

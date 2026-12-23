@@ -11,6 +11,7 @@ from app.logging import configure_logging
 from app.task_names import (
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
+    TASK_DELIVER_USAGE_EXPORT,
     TASK_EXTRACT_SESSION_MEMORIES,
     TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_MAINTENANCE_RETENTION_SWEEP,
@@ -28,6 +29,7 @@ TASK_ROUTES: dict[str, dict[str, str]] = {
     TASK_RECONCILE_USAGE_ACTUALS: {"queue": "maintenance"},
     TASK_BUDGET_SPENT_ROLLUP: {"queue": "maintenance"},
     TASK_BUDGET_RESERVATION_SWEEP: {"queue": "maintenance"},
+    TASK_DELIVER_USAGE_EXPORT: {"queue": "maintenance"},
 }
 
 DEFAULT_QUEUE_NAME = "celery"
@@ -91,6 +93,11 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
             },
             "budget-reservation-sweep": {
                 "task": TASK_BUDGET_RESERVATION_SWEEP,
+                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
+                "options": {"queue": "maintenance"},
+            },
+            "usage-export-delivery": {
+                "task": TASK_DELIVER_USAGE_EXPORT,
                 "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
                 "options": {"queue": "maintenance"},
             },
