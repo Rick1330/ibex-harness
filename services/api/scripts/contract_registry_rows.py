@@ -63,21 +63,34 @@ def _field_value_failures(row: dict[str, object], label: str, fields: tuple[str,
     return failures
 
 
+def _enum_failure(
+    value: object, allowed: frozenset[str], label: str, key: str
+) -> str | None:
+    """One unknown-enum message for a string value; non-strings are shape failures."""
+    if not isinstance(value, str):
+        return None
+    if value in allowed:
+        return None
+    return f"unknown-enum: {key} has {label} {value!r}; expected one of {sorted(allowed)}"
+
+
 def row_enum_failures(
     row: dict[str, object], key: str, *, check_stability: bool = True
 ) -> list[str]:
-    """The closed vocabularies a row must draw from."""
+    """The closed vocabularies a row must draw from.
+
+    Only string values are tested for membership: a mistyped enum (a list or an
+    object) is already an ``invalid-field`` shape failure, and hashing it here
+    would raise instead of returning the collected failures.
+    """
     failures: list[str] = []
-    stability = row.get("stability")
-    if check_stability and stability not in STABILITIES:
-        failures.append(
-            f"unknown-enum: {key} has stability {stability!r}; expected one of {sorted(STABILITIES)}"
-        )
-    status = row.get("status")
-    if status not in STATUSES:
-        failures.append(
-            f"unknown-enum: {key} has status {status!r}; expected one of {sorted(STATUSES)}"
-        )
+    if check_stability:
+        stability = _enum_failure(row.get("stability"), STABILITIES, "stability", key)
+        if stability:
+            failures.append(stability)
+    status = _enum_failure(row.get("status"), STATUSES, "status", key)
+    if status:
+        failures.append(status)
     return failures
 
 

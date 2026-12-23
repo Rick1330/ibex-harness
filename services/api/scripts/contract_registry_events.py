@@ -38,8 +38,21 @@ from contract_registry_rows import (
 )
 
 EVENT_KEY_SEPARATOR: Final = "/"
-_GO_EVENT_CONST: Final = re.compile(r'^\s*EventType[A-Za-z0-9_]*\s*=\s*"([^"]+)"', re.MULTILINE)
-_PY_EVENT_CONST: Final = re.compile(r'^(TASK_[A-Z0-9_]*)\s*=\s*"([^"]+)"', re.MULTILINE)
+# Declaration-aware: an optional `const`, an optional `string` type, and any
+# whitespace must not hide a declaration from the coverage check.
+_GO_EVENT_CONST: Final = re.compile(
+    r'^\s*(?:const\s+)?EventType[A-Za-z0-9_]*(?:\s+string)?\s*=\s*"([^"]+)"',
+    re.MULTILINE,
+)
+# Python: an optional annotation and single- or double-quoted values; the value
+# is group 2 (double quotes) or group 3 (single quotes).
+_PY_EVENT_CONST: Final = re.compile(
+    r"^(TASK_[A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*(?:\"([^\"]*)\"|'([^']*)')",
+    re.MULTILINE,
+)
+_GO_BLOCK_COMMENT: Final = re.compile(r"/\*.*?\*/", re.DOTALL)
+_GO_LINE_COMMENT: Final = re.compile(r"^\s*//[^\n]*$", re.MULTILINE)
+_PY_LINE_COMMENT: Final = re.compile(r"^\s*#[^\n]*$", re.MULTILINE)
 
 
 def event_key(source: str, event: str) -> str:
@@ -67,11 +80,36 @@ def event_contract_id(source: str, event: str) -> str:
     return f"event.{source}.{_event_kebab(event)}.v1"
 
 
-def _declared_in(path: Path, pattern: re.Pattern[str]) -> frozenset[str]:
-    text = path.read_text(encoding="utf-8")
-    if path.suffix == ".py":
-        return frozenset(match.group(2) for match in pattern.finditer(text))
+def _strip_source_comments(text: str, suffix: str) -> str:
+    """Drop commented-out declarations so a retired constant reads as retired.
+
+    Event names never contain comment markers, so a textual strip is exact for
+    these sources; only line-leading line comments and Go block comments count,
+    which is where a commented-out declaration lives.
+    """
+    if suffix == ".go":
+        return _GO_LINE_COMMENT.sub("", _GO_BLOCK_COMMENT.sub("", text))
+    if suffix == ".py":
+        return _PY_LINE_COMMENT.sub("", text)
+    return text
+
+
+def _py_declared(text: str, pattern: re.Pattern[str]) -> frozenset[str]:
+    return frozenset(
+        match.group(2) if match.group(2) is not None else match.group(3)
+        for match in pattern.finditer(text)
+    )
+
+
+def _go_declared(text: str, pattern: re.Pattern[str]) -> frozenset[str]:
     return frozenset(match.group(1) for match in pattern.finditer(text))
+
+
+def _declared_in(path: Path, pattern: re.Pattern[str]) -> frozenset[str]:
+    text = _strip_source_comments(path.read_text(encoding="utf-8"), path.suffix)
+    if path.suffix == ".py":
+        return _py_declared(text, pattern)
+    return _go_declared(text, pattern)
 
 
 def _pattern_for(path: Path) -> re.Pattern[str] | None:

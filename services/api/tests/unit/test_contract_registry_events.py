@@ -165,6 +165,64 @@ def test_missing_event_source_fails(tmp_path: Path, registry_check: ModuleType) 
     assert any(failure.startswith("missing-event-source: ") for failure in failures), failures
 
 
+def test_declaration_forms_are_all_recognized(tmp_path: Path) -> None:
+    go_source = tmp_path / "events.go"
+    go_source.write_text(
+        'package event\n\nconst (\n'
+        '\tEventTypeBlock = "block.event"\n'
+        '\tEventTypeTyped string = "typed.event"\n'
+        ')\n'
+        'const EventTypeStandalone = "standalone.event"\n',
+        encoding="utf-8",
+    )
+    py_source = tmp_path / "tasks.py"
+    py_source.write_text(
+        'TASK_ANNOTATED: str = "ibex.worker.test.annotated"\n'
+        "TASK_SINGLE = 'ibex.worker.test.single'\n"
+        'TASK_DOUBLE = "ibex.worker.test.double"\n',
+        encoding="utf-8",
+    )
+    sources, failures = events.load_event_sources(
+        (("go", go_source), ("py", py_source))
+    )
+    assert failures == []
+    assert sources["go"][1] == {"block.event", "typed.event", "standalone.event"}
+    assert sources["py"][1] == {
+        "ibex.worker.test.annotated",
+        "ibex.worker.test.single",
+        "ibex.worker.test.double",
+    }
+
+
+def test_commented_out_declaration_is_not_declared(
+    tmp_path: Path, registry_check: ModuleType
+) -> None:
+    paths = workspace(tmp_path, [("GET", "/v1/agents")])
+    source = dict(paths.event_sources)[EVENT_SOURCE]
+    source.write_text(
+        'package event\n\n/*\nEventTypeThing = "test.happened"\n*/\n',
+        encoding="utf-8",
+    )
+    failures = registry_check.check(paths)
+    assert any(
+        failure.startswith(f"stale-registration: event {EVENT_KEY} ")
+        for failure in failures
+    ), failures
+
+
+def test_mistyped_enum_values_report_shape_failures_without_raising(
+    tmp_path: Path, registry_check: ModuleType
+) -> None:
+    rows = [
+        event_row(EVENT_KEY, stability=[]),  # type: ignore[arg-type]
+        event_row(WORKER_KEY, status={}),  # type: ignore[arg-type]
+    ]
+    paths = workspace(tmp_path, [("GET", "/v1/agents")], WorkspaceSpec(events=rows))
+    failures = registry_check.check(paths)
+    assert any(failure.startswith(f"invalid-field: {EVENT_KEY}.stability") for failure in failures), failures
+    assert any(failure.startswith(f"invalid-field: {WORKER_KEY}.status") for failure in failures), failures
+
+
 def test_unsupported_event_source_suffix_fails(
     tmp_path: Path, registry_check: ModuleType
 ) -> None:
