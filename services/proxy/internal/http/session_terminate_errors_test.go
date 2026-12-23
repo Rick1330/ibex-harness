@@ -3,6 +3,7 @@ package http
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -102,4 +103,25 @@ func terminateUnauthedRequest(t *testing.T, spec terminateErrorSpec) *http.Reque
 		OrgID: uuid.New(), Permissions: int64(permissions.SessionTerminate),
 	})
 	return req.WithContext(ctx)
+}
+
+// terminateFailingBody is a request body whose read fails mid-stream.
+type terminateFailingBody struct{}
+
+func (terminateFailingBody) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+func (terminateFailingBody) Close() error             { return nil }
+
+// TestUnit_SessionTerminate_BodyReadError covers the transport failure branch:
+// a body read error is a 400 INVALID_JSON, not a panic or an empty success.
+func TestUnit_SessionTerminate_BodyReadError(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/x/terminate", nil)
+	req.Body = terminateFailingBody{}
+	rec := httptest.NewRecorder()
+	if _, ok := parseTerminateBody(rec, req, "req-1", ""); ok {
+		t.Fatal("expected a read failure")
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d want 400", rec.Code)
+	}
 }

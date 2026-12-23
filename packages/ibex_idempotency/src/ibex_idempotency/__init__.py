@@ -2,9 +2,11 @@
 
 from ibex_idempotency.fingerprint import (
     IDEMPOTENCY_CONTRACT,
+    CanonicalizationError,
     canonical_request_bytes,
     fingerprint_request,
 )
+from ibex_idempotency.jcs import MAX_SAFE_INTEGER, canonicalize_json
 from ibex_idempotency.ledger import (
     KIND_CONFLICT,
     KIND_IN_PROGRESS,
@@ -15,6 +17,7 @@ from ibex_idempotency.ledger import (
     ClaimToken,
     LedgerConflictError,
     LedgerError,
+    LedgerInspection,
     LedgerValidationError,
     PostgresIdempotencyLedger,
 )
@@ -32,15 +35,19 @@ __all__ = [
     "KIND_OWNED",
     "KIND_REPLAY",
     "LEDGER_LEASE_SECONDS",
+    "MAX_SAFE_INTEGER",
+    "CanonicalizationError",
     "ClaimOutcome",
     "ClaimToken",
     "LedgerConflictError",
     "LedgerError",
+    "LedgerInspection",
     "LedgerValidationError",
     "PostgresIdempotencyLedger",
     "ProbeScope",
     "SessionScope",
     "canonical_request_bytes",
+    "canonicalize_json",
     "fingerprint_request",
     "service_account_session",
     "service_org_session",

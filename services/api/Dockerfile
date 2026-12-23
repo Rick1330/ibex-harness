@@ -25,17 +25,20 @@ WORKDIR /app/services/api
 
 COPY packages/authclient /app/packages/authclient
 COPY packages/ibex_async_db /app/packages/ibex_async_db
+COPY packages/ibex_idempotency /app/packages/ibex_idempotency
 COPY packages/apierror_py /app/packages/apierror_py
 # Trusted monorepo wheel only — UV_NO_BUILD=1 blocks uv build globally (Sonar S8541).
 RUN mkdir -p /wheels && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/authclient \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_async_db \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_idempotency \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/apierror_py
 COPY services/api/pyproject.toml services/api/uv.lock ./
 
 RUN uv sync --frozen --no-build --no-install-project --find-links /wheels \
-    --no-install-package authclient --no-install-package ibex-async-db --no-install-package apierror-py \
-    && uv pip install --no-cache --force-reinstall --no-index --find-links /wheels \
-    "authclient==0.1.5" "ibex-async-db==0.1.0" "apierror-py==0.1.3"
+    --no-install-package authclient --no-install-package ibex-async-db \
+    --no-install-package ibex-idempotency --no-install-package apierror-py \
+    && uv pip install --no-cache --force-reinstall --no-deps --no-index --find-links /wheels \
+    "authclient==0.1.5" "ibex-async-db==0.1.0" "ibex-idempotency==0.1.0" "apierror-py==0.1.3"
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 LABEL org.opencontainers.image.licenses="Apache-2.0" \

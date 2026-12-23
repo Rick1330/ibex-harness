@@ -22,7 +22,12 @@ from starlette.routing import Route
 from app.config import Settings, get_settings
 from app.db import app_org_scope, app_probe_scope, create_engine, create_session_factory
 from app.extraction.batch import TurnPayload, parse_turns
-from app.idempotency_ledger import ClaimOutcome, PostgresIdempotencyLedger, fingerprint_enqueue
+from app.idempotency_ledger import (
+    CanonicalizationError,
+    ClaimOutcome,
+    PostgresIdempotencyLedger,
+    fingerprint_enqueue,
+)
 from app.task_names import TASK_EXTRACT_SESSION_MEMORIES
 from app.tasks.extraction import extract_session_memories
 
@@ -367,13 +372,21 @@ async def _claim_or_response(
     ledger: Any, kwargs: dict[str, Any], idem_key: str, claim: _Claim
 ) -> tuple[ClaimOutcome | None, Response | None]:
     try:
+        request_hash = fingerprint_enqueue(kwargs)
+    except CanonicalizationError:
+        # Outside the JCS/I-JSON domain: a client error, not a ledger outage.
+        logger.warning(
+            "worker_enqueue_payload_not_canonicalizable org_id=%s", claim.org_id
+        )
+        return None, JSONResponse({"error": "invalid_payload"}, status_code=400)
+    try:
         # The verified claim, not the body, names the tenant. Verification has
         # already proved the two agree, so a body org can never reach the scope.
         outcome: ClaimOutcome = await ledger.claim(
             org_id=UUID(claim.org_id),
             agent_id=UUID(claim.agent_id),
             key=idem_key,
-            request_hash=fingerprint_enqueue(kwargs),
+            request_hash=request_hash,
         )
     except Exception:
         logger.exception("worker_enqueue_idempotency_claim_failed")

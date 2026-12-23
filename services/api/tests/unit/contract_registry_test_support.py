@@ -33,6 +33,7 @@ if str(SCRIPTS) not in sys.path:
 cli = importlib.import_module("check_contract_registry")
 derive = importlib.import_module("contract_registry_derive")
 ids = importlib.import_module("contract_ids")
+events = importlib.import_module("contract_registry_events")
 mcp = importlib.import_module("contract_registry_mcp")
 model = importlib.import_module("contract_registry_model")
 proto = importlib.import_module("contract_registry_proto")
@@ -54,6 +55,14 @@ MCP_TOOL = "budget.get"
 MCP_TOOL_KEY = f"{MCP_SERVER}/{MCP_TOOL}"
 MCP_RECORD_SCHEMA = "ibex.mcp-tool-descriptor.v1"
 EVIDENCE_ID = "principal-context.v1"
+EVENT_SOURCE = "test-source"
+EVENT_NAME = "test.happened"
+EVENT_KEY = f"{EVENT_SOURCE}/{EVENT_NAME}"
+EVENT_SOURCE_FILE = "packages/event/doc.go"
+WORKER_SOURCE = "worker"
+WORKER_TASK = "ibex.worker.test.thing"
+WORKER_KEY = f"{WORKER_SOURCE}/{WORKER_TASK}"
+WORKER_SOURCE_FILE = "services/worker/app/task_names.py"
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,7 @@ class WorkspaceSpec:
     grpc_methods: list[dict[str, str]] | None = None
     mcp_tools: list[dict[str, str]] | None = None
     recorded_tools: list[str] | None = None
+    events: list[dict[str, str]] | None = None
 
 
 def route_row(spec: RowSpec) -> dict[str, str]:
@@ -119,6 +129,23 @@ def mcp_row(key: str = MCP_TOOL_KEY, **overrides: str) -> dict[str, str]:
         "owner": "api",
         "status": "shipped",
         "evidence": "mcp_tools.json",
+    }
+    row.update(overrides)
+    return row
+
+
+def event_row(key: str = EVENT_KEY, **overrides: str) -> dict[str, str]:
+    """An events row whose contract ID comes from the key's source and event."""
+    parts = events.event_parts(key)
+    assert parts is not None
+    source, event = parts
+    row = {
+        "key": key,
+        "contract_id": events.event_contract_id(source, event),
+        "owner": "api",
+        "stability": "internal",
+        "status": "shipped",
+        "evidence": WORKER_SOURCE_FILE if source == WORKER_SOURCE else EVENT_SOURCE_FILE,
     }
     row.update(overrides)
     return row
@@ -213,12 +240,19 @@ def _mcp_rows(spec: WorkspaceSpec) -> list[dict[str, str]]:
     return [mcp_row()]
 
 
+def _event_rows(spec: WorkspaceSpec) -> list[dict[str, str]]:
+    if spec.events is not None:
+        return _sorted_rows(spec.events)
+    return _sorted_rows([event_row(EVENT_KEY), event_row(WORKER_KEY)])
+
+
 def _write_registry(tmp_path: Path, rows: list[dict[str, str]], spec: WorkspaceSpec) -> Path:
     registry = {
         "schema": model.SCHEMA,
         "routes": rows,
         "grpc_methods": _grpc_rows(spec),
         "mcp_tools": _mcp_rows(spec),
+        "events": _event_rows(spec),
         "out_of_scope": _out_of_scope(),
     }
     path = tmp_path / "rest-route-registry.json"
@@ -231,6 +265,22 @@ def _write_evidence(tmp_path: Path) -> None:
     evidence_file = tmp_path / ROUTER_SOURCE
     evidence_file.parent.mkdir(parents=True, exist_ok=True)
     evidence_file.write_text("", encoding="utf-8")
+    _write_event_sources(tmp_path)
+
+
+def _write_event_sources(tmp_path: Path) -> None:
+    go_source = tmp_path / EVENT_SOURCE_FILE
+    go_source.parent.mkdir(parents=True, exist_ok=True)
+    go_source.write_text(
+        'package event\n\nconst (\n\tEventTypeThing = "test.happened"\n)\n',
+        encoding="utf-8",
+    )
+    worker_source = tmp_path / WORKER_SOURCE_FILE
+    worker_source.parent.mkdir(parents=True, exist_ok=True)
+    worker_source.write_text(
+        'TASK_THING = "ibex.worker.test.thing"\n',
+        encoding="utf-8",
+    )
 
 
 def workspace(
@@ -253,6 +303,7 @@ def workspace(
         doc=doc,
         proto_root=proto_root,
         mcp_records=((MCP_SERVER, mcp_record_path),),
+        event_sources=((EVENT_SOURCE, tmp_path / EVENT_SOURCE_FILE), (WORKER_SOURCE, tmp_path / WORKER_SOURCE_FILE)),
         root=tmp_path,
     )
 

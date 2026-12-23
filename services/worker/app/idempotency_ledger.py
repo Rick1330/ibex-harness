@@ -13,6 +13,7 @@ from typing import Any
 from ibex_idempotency import (
     IDEMPOTENCY_CONTRACT,
     LEDGER_LEASE_SECONDS,
+    CanonicalizationError,
     ClaimOutcome,
     ClaimToken,
     LedgerConflictError,
@@ -39,6 +40,7 @@ __all__ = [
     "ENQUEUE_PATH",
     "IDEMPOTENCY_CONTRACT",
     "LEDGER_LEASE_SECONDS",
+    "CanonicalizationError",
     "ClaimOutcome",
     "ClaimToken",
     "LedgerConflictError",

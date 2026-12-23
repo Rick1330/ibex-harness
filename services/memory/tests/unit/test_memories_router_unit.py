@@ -442,6 +442,23 @@ def test_create_memory_request_validation_metadata_depth(client) -> None:
     mock_orch.create.assert_not_called()
 
 
+def test_create_memory_out_of_jcs_domain_is_400(client) -> None:
+    """A body the canonical fingerprint cannot carry is rejected before a write."""
+    http, mock_orch = client
+    with http:
+        resp = _post_validation(
+            http,
+            {
+                "agent_id": str(AGENT),
+                "content": "hello",
+                "metadata": {"too_large": 1 << 53},
+            },
+        )
+    assert resp.status_code == 400
+    assert_error_envelope(resp, "VALIDATION_ERROR")
+    mock_orch.create.assert_not_called()
+
+
 def test_create_memory_duplicate_release_error_still_returns_domain_error(client) -> None:
     http, mock_orch = client
 
