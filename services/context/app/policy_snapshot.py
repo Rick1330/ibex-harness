@@ -52,6 +52,7 @@ from app.policy_errors import (
     PolicySnapshotError,
     fail_policy_snapshot,
 )
+from app.policy_jcs import MAX_SAFE_INTEGER
 from app.policy_keys import MAX_KEY_ID_BYTES, _normalize_keys, _normalize_revoked
 
 ALGORITHM_RS256: Final[str] = "RS256"
@@ -59,7 +60,6 @@ MAX_PAYLOAD_BYTES: Final[int] = 16 * 1024
 MAX_SIGNATURE_BYTES: Final[int] = 1024
 READ_MAX_AGE_SECONDS: Final[float] = 60.0
 CLOCK_SKEW_SECONDS: Final[float] = 5.0
-_INT64_MAX: Final[int] = (1 << 63) - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +85,7 @@ def _validate_non_negative_int(value: object, label: str) -> int:
     parsed = _require_int_not_bool(value, message)
     if parsed < 0:
         raise ValueError(message)
-    if parsed > _INT64_MAX:
+    if parsed > MAX_SAFE_INTEGER:
         raise ValueError(f"{label} is out of range")
     return parsed
 

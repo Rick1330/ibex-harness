@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Final
 
 from app.config import ContextSettings, validate_environment
+from app.policy_jcs import MAX_SAFE_INTEGER
 from app.policy_keys import parse_key_set_json
 from app.policy_snapshot import (
     PolicySnapshotVerifier,
@@ -16,7 +17,6 @@ ENV_PUBLIC_KEYS: Final[str] = "IBEX_CONTEXT_POLICY_PUBLIC_KEYS"
 ENV_PUBLIC_KEYS_FILE: Final[str] = "IBEX_CONTEXT_POLICY_PUBLIC_KEYS_FILE"
 ENV_REVOKED_KEY_IDS: Final[str] = "IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS"
 ENV_MIN_EPOCH: Final[str] = "IBEX_CONTEXT_POLICY_MIN_EPOCH"
-_INT64_MAX: Final[int] = (1 << 63) - 1
 
 
 def parse_revoked_csv(raw: str) -> list[str]:
@@ -97,7 +97,7 @@ def _configured_epoch_value(raw: object) -> int:
     value = _require_epoch_int(raw)
     if value < 0:
         raise ValueError(f"{ENV_MIN_EPOCH} must be an integer >= 0")
-    if value > _INT64_MAX:
+    if value > MAX_SAFE_INTEGER:
         raise ValueError(f"{ENV_MIN_EPOCH} is out of range")
     return value
 

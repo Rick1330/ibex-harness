@@ -15,9 +15,10 @@ from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
-_INT64_MIN: Final[int] = -(1 << 63)
-_INT64_MAX: Final[int] = (1 << 63) - 1
+MAX_SAFE_INTEGER: Final[int] = (1 << 53) - 1
+_MIN_SAFE_INTEGER: Final[int] = -MAX_SAFE_INTEGER
 _MAX_JSON_NUMBER_CHARS: Final[int] = 32
+_SAFE_INTEGER_ERROR: Final[str] = "JSON number is outside RFC 8785 exact integer range"
 _NON_FINITE_ERROR: Final[str] = "non-finite JSON number"
 _CONTROL_ESCAPES: Final[dict[str, str]] = {
     "\b": "\\b",
@@ -42,10 +43,18 @@ def _reject_long_number(text: str) -> None:
         raise ValueError("JSON number is too long")
 
 
+def _require_safe_integer(value: int) -> int:
+    if value < _MIN_SAFE_INTEGER:
+        raise ValueError(_SAFE_INTEGER_ERROR)
+    if value > MAX_SAFE_INTEGER:
+        raise ValueError(_SAFE_INTEGER_ERROR)
+    return value
+
+
 def _parse_json_int(text: str) -> int:
     _reject_long_number(text)
     try:
-        return int(text)
+        return _require_safe_integer(int(text))
     except ValueError as exc:  # pragma: no cover - json already validated digits
         raise ValueError("invalid JSON integer") from exc
 
@@ -68,17 +77,17 @@ def _require_integral_decimal(parsed: Decimal) -> None:
         raise ValueError("non-integer JSON number")
 
 
-def _require_int64_decimal(parsed: Decimal) -> None:
-    if parsed < _INT64_MIN:
-        raise ValueError("JSON number is out of int64 range")
-    if parsed > _INT64_MAX:
-        raise ValueError("JSON number is out of int64 range")
+def _require_safe_integer_decimal(parsed: Decimal) -> None:
+    if parsed < _MIN_SAFE_INTEGER:
+        raise ValueError(_SAFE_INTEGER_ERROR)
+    if parsed > MAX_SAFE_INTEGER:
+        raise ValueError(_SAFE_INTEGER_ERROR)
 
 
 def _decimal_to_int(parsed: Decimal) -> int:
     _require_finite_decimal(parsed)
     _require_integral_decimal(parsed)
-    _require_int64_decimal(parsed)
+    _require_safe_integer_decimal(parsed)
     return int(parsed)
 
 
@@ -148,7 +157,7 @@ def _encode_bool(value: bool) -> bytes:
 
 
 def _encode_int(value: int) -> bytes:
-    return str(value).encode("ascii")
+    return str(_require_safe_integer(value)).encode("ascii")
 
 
 def _encode_float(value: float) -> bytes:

@@ -45,6 +45,7 @@ _MAX_TOKEN_ID_CHARS: Final[int] = 128
 _MAX_SOURCE_CHARS: Final[int] = 128
 _DIGEST_CHARS: Final[int] = 64
 _INVALID_PERMISSIONS: Final[str] = "principal permissions are invalid"
+_MAX_SAFE_INTEGER: Final[int] = (1 << 53) - 1
 _HEX_LOWER: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _INT64_MAX: Final[int] = (1 << 63) - 1
 # proto ``Timestamp.nanos`` is a non-negative fraction of a second.
@@ -246,7 +247,7 @@ def _permissions_field(principal: object) -> int:
     value = cast(int, permissions)
     if value < 0:
         raise PrincipalProofInvalid(_INVALID_PERMISSIONS)
-    if value > _INT64_MAX:
+    if value > _MAX_SAFE_INTEGER:
         raise PrincipalProofInvalid(_INVALID_PERMISSIONS)
     return value
 

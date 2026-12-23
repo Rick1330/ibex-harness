@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from app.policy_jcs import canonicalize
+from app.policy_jcs import MAX_SAFE_INTEGER, canonicalize
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 VECTORS_PATH = REPO_ROOT / "engineering/architecture-v2/contracts/jcs-test-vectors.json"
@@ -90,6 +90,15 @@ def test_canonicalizer_rejects_unbounded_numeric_exponents_quickly() -> None:
         with pytest.raises(ValueError):
             canonicalize(raw)
     assert time.perf_counter() - started < 0.5
+
+
+def test_canonicalizer_rejects_integers_outside_rfc8785_safe_range() -> None:
+    for value in (MAX_SAFE_INTEGER + 1, -(MAX_SAFE_INTEGER + 1)):
+        with pytest.raises(ValueError):
+            canonicalize({"value": value})
+    raw = f'{{"value":{MAX_SAFE_INTEGER + 1}}}'.encode()
+    with pytest.raises(ValueError):
+        canonicalize(raw)
 
 
 def test_canonicalizer_sorts_utf16_code_units() -> None:

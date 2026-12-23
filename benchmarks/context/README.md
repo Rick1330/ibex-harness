@@ -68,3 +68,16 @@ PYTHONPATH=packages/proto/gen/python:services/context \
 
 Live profile prints percentiles and does **not** exit non-zero on p99 failure —
 document measured p99 in the PR if the success signal is missed.
+
+## Policy verification microbenchmark
+
+The protected-profile context verifier adds one RS256 check, strict JCS
+canonicalization, a SHA-256 digest, bindings, epoch, and freshness checks per
+`AssembleContext`. Measure that local cost with an ephemeral RSA-2048 key and
+fixed clock (microbenchmark only, not an end-to-end SLO claim):
+
+```bash
+PYTHONPATH=packages/proto/gen/python:services/context \
+  services/context/.venv/bin/python benchmarks/context/policy_verify_bench.py \
+  --iterations 1000
+```

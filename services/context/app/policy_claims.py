@@ -15,11 +15,10 @@ from app.policy_errors import (
     PolicySnapshotError,
     fail_policy_snapshot,
 )
-from app.policy_jcs import _loads_strict, canonicalize
+from app.policy_jcs import MAX_SAFE_INTEGER, _loads_strict, canonicalize
 
 CONTRACT_VERSION: Final[str] = "policy-snapshot.v1"
 AUTHORITY_AUTH_SERVICE: Final[str] = "AuthService"
-_INT64_MAX: Final[int] = (1 << 63) - 1
 _HEX_LOWER: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _CLAIM_KEYS: Final[frozenset[str]] = frozenset(
     {
@@ -66,9 +65,9 @@ def _require_claim_int(raw: Mapping[str, object], name: str) -> int:
     if not _is_int_not_bool(value):
         raise fail_policy_snapshot(REASON_MALFORMED)
     parsed = cast(int, value)
-    if parsed < -(1 << 63):
+    if parsed < -MAX_SAFE_INTEGER:
         raise fail_policy_snapshot(REASON_MALFORMED)
-    if parsed > _INT64_MAX:
+    if parsed > MAX_SAFE_INTEGER:
         raise fail_policy_snapshot(REASON_MALFORMED)
     return parsed
 

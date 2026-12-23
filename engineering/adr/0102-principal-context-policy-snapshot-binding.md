@@ -58,6 +58,11 @@ configuration, while local development without keys still needs an explicit comp
    (`IBEX_CONTEXT_POLICY_MIN_EPOCH`). It performs the same RS256, JCS-exact-payload, schema,
    digest, key-id/revocation, epoch, org/agent, and freshness checks as the proxy. The context
    server consumes the same generated `policy_public_keys.json`; no new keyset is generated.
+   The operator gateway already verifies the same `policy-snapshot.v1` contract in
+   `services/mcp-operator/app/policy_jcs.py`, `policy_keys.py`, and `policy_snapshot.py`. The
+   context verifier mirrors the accepted Go `packages/policysnapshot` semantics and the same RFC
+   8785 exact-integer claim bound (±(2^53-1)) as that operator verifier; no shared Python policy
+   package exists yet, so extracting one is a follow-up refactor rather than a prerequisite here.
 4. **Bind the principal fields to verified claims.** On top of the structural checks,
    `principal_context.org_id` and `agent_id` must equal the signed claims; `authz_snapshot_id` and
    `authz_snapshot_digest` must equal the signed `snapshot_id` and `digest`; `permissions` must
@@ -127,6 +132,9 @@ configuration, while local development without keys still needs an explicit comp
   `services/proxy/internal/http/chat_context_assemble.go`
 - `services/context/app/policy_snapshot.py`, `services/context/app/principal.py`,
   `services/context/app/config.py`, `services/context/app/server.py`
+- `services/mcp-operator/app/policy_jcs.py`, `services/mcp-operator/app/policy_keys.py`,
+  `services/mcp-operator/app/policy_snapshot.py`
+- `benchmarks/context/policy_verify_bench.py`
 - `services/context/tests/test_policy_verifier.py`,
   `services/context/tests/test_policy_jcs.py`,
   `services/context/tests/test_policy_keys.py`,

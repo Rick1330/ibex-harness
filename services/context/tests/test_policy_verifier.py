@@ -365,7 +365,6 @@ _CLAIM_MUTATIONS = [
     ("epoch_zero", lambda c: c.__setitem__("epoch", 0)),
     ("epoch_string", lambda c: c.__setitem__("epoch", "3")),
     ("epoch_bool", lambda c: c.__setitem__("epoch", True)),
-    ("epoch_too_large", lambda c: c.__setitem__("epoch", 1 << 63)),
     ("permissions_negative", lambda c: c.__setitem__("permissions", -1)),
     ("permissions_bool", lambda c: c.__setitem__("permissions", True)),
     ("permissions_string", lambda c: c.__setitem__("permissions", "7")),
@@ -393,6 +392,17 @@ def test_verifier_rejects_invalid_claim_schemas(mutate) -> None:  # type: ignore
     env = make_envelope_for_payload(key, payload)
     err = _verify_error(_verifier(key.public_key()), env)
     assert err.reason == "malformed"
+
+
+def test_verifier_rejects_out_of_safe_range_integer_claims() -> None:
+    key = cached_signing_key()
+    verifier = _verifier(key.public_key())
+    for epoch in (1 << 53, 1 << 63):
+        claims = _claims()
+        claims["epoch"] = epoch
+        payload = json.dumps(claims, separators=(",", ":")).encode("utf-8")
+        env = make_envelope_for_payload(key, payload)
+        assert _verify_error(verifier, env).reason == "malformed"
 
 
 def test_verifier_clock_validation_and_datetime_clock() -> None:
