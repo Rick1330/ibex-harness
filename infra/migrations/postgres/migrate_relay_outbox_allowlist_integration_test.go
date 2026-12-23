@@ -243,6 +243,7 @@ func (f *relayAllowlistFixture) insertOutbox(t *testing.T, seed relayAllowlistOu
 	t.Helper()
 	outboxID := uuid.NewString()
 	err := withServiceAccount(f.ctx, f.db, func(tx *sql.Tx) error {
+		// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every flagged value is a bound argument.
 		_, err := tx.ExecContext(f.ctx, `
 			INSERT INTO ibex_core.evidence_outbox (
 				id, org_id, event_id, aggregate_id, aggregate_seq, schema_version,
@@ -322,6 +323,7 @@ type relayAllowlistOutboxUpdate struct {
 func (f *relayAllowlistFixture) updateOutbox(t *testing.T, update relayAllowlistOutboxUpdate) {
 	t.Helper()
 	err := withServiceAccount(f.ctx, f.db, func(tx *sql.Tx) error {
+		// nosemgrep: go_sql_rule-concat-sqli -- test fixture: update.query is a literal constant and every value is a bound parameter.
 		_, err := tx.ExecContext(f.ctx, update.query, update.args...)
 		return err
 	})
@@ -808,6 +810,7 @@ type relayAllowlistBoolProbe struct {
 func (f *relayAllowlistFixture) requireBool(t *testing.T, probe relayAllowlistBoolProbe) {
 	t.Helper()
 	var got bool
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: probe.query is a literal constant and every value is a bound parameter.
 	err := f.db.QueryRowContext(f.ctx, probe.query, probe.args...).Scan(&got)
 	if err != nil {
 		t.Fatalf("%s: %v", probe.what, err)

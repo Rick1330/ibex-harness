@@ -87,11 +87,7 @@ func buildConfig(envCfg envConfig) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	allowedOrgIDs, err := parseAllowlistUUIDs("IBEX_RELAY_ALLOWED_ORG_IDS", envCfg.AllowedOrgIDsRaw)
-	if err != nil {
-		return Config{}, err
-	}
-	allowedAgentIDs, err := parseAllowlistUUIDs("IBEX_RELAY_ALLOWED_AGENT_IDS", envCfg.AllowedAgentIDsRaw)
+	allowedOrgIDs, allowedAgentIDs, err := parseAllowlists(envCfg)
 	if err != nil {
 		return Config{}, err
 	}
@@ -127,6 +123,20 @@ func validateConfig(cfg Config) error {
 		return err
 	}
 	return validateAllowlistPresence(cfg)
+}
+
+// parseAllowlists parses both relay allowlists, failing closed on the first
+// invalid list.
+func parseAllowlists(envCfg envConfig) ([]uuid.UUID, []uuid.UUID, error) {
+	orgIDs, err := parseAllowlistUUIDs("IBEX_RELAY_ALLOWED_ORG_IDS", envCfg.AllowedOrgIDsRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	agentIDs, err := parseAllowlistUUIDs("IBEX_RELAY_ALLOWED_AGENT_IDS", envCfg.AllowedAgentIDsRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return orgIDs, agentIDs, nil
 }
 
 // parseAllowlistUUIDs parses a comma-separated canonical UUID list. Empty raw

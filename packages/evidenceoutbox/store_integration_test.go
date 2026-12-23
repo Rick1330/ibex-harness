@@ -687,6 +687,7 @@ type tenantScope struct {
 func seedEvidenceRunForRelay(t *testing.T, db *sql.DB, tenant tenantScope, requestID string) {
 	t.Helper()
 	traceID := strings.ReplaceAll(uuid.NewString(), "-", "")
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every flagged value is a bound argument.
 	_, err := db.ExecContext(context.Background(), `
 INSERT INTO ibex_core.evidence_runs (org_id, agent_id, request_id, trace_id)
 VALUES ($1, $2, $3, $4)`, tenant.orgID, tenant.agentID, requestID, traceID)
