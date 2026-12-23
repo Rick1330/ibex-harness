@@ -3296,7 +3296,8 @@ fi
 # needs its own pair; org A stays on the legacy fallback. The map is a secret,
 # so it travels in a private 0600 env file and the API is recreated with it.
 ORG_B_API_ENV_FILE="$TMP_DIR/org-b-api.env"
-ORG_B_AUTH_MAP="$(python3 -c 'import json,sys; print(json.dumps([{"org_id": sys.argv[1], "lifecycle_token": sys.argv[2], "issue_token": sys.argv[3]}]))' \
+# printf is a shell builtin, so the tokens never appear in an exec'd argv.
+ORG_B_AUTH_MAP="$(printf '[{"org_id":"%s","lifecycle_token":"%s","issue_token":"%s"}]' \
   "$ORG_B_ORG_ID" "$ORG_B_AUTH_LIFECYCLE_TOKEN" "$ORG_B_AUTH_ISSUE_TOKEN")"
 if ! journey_secret_env_file "$ORG_B_API_ENV_FILE" \
   IBEX_API_AUTH_CREDENTIALS "$ORG_B_AUTH_MAP"; then
