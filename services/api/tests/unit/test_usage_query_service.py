@@ -222,6 +222,24 @@ async def test_run_clickhouse_fails_without_dsn() -> None:
     assert "ClickHouse" in str(exc.value)
 
 
+@pytest.mark.parametrize("shape", sorted(uq.TEMPLATES))
+def test_templates_use_effective_usage_view(shape: str) -> None:
+    sql = uq.TEMPLATES[shape]
+    assert "ibex.usage_facts_effective" in sql
+    legacy_sql = sql.replace("ibex.usage_facts_effective", "")
+    assert "ibex.usage_facts" not in legacy_sql, f"{shape} reads legacy usage_facts"
+
+
+def test_all_five_shapes_are_registered() -> None:
+    assert set(uq.TEMPLATES) == {
+        "org_time_aggregate",
+        "agent_session_breakdown",
+        "request_point_lookup",
+        "fallback_attribution",
+        "tool_correlation",
+    }
+
+
 def test_bind_literals_always_scopes_org() -> None:
     org = uuid4()
     start, end = _fixed_window()

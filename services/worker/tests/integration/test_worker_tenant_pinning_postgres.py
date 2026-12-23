@@ -173,26 +173,37 @@ async def test_budget_claim_finalize_release_pin_the_org_as_worker_login(
     await seed_rate_card(owner_factory, org_id, card_id)
 
     ledger = _AsyncBudgetLedger(worker_factory)
-    claim = await ledger.claim(budget_request(org_id, agent_id, key="pinned-claim"))
-    assert claim is not None
-    assert claim.org_id == org_id
-    assert (
-        await ledger.finalize(claim, input_tokens=100, output_tokens=200)
-        == COMPLETENESS_COMPLETE
-    )
-
-    released = await ledger.claim(budget_request(org_id, agent_id, key="pinned-release"))
-    assert released is not None
-    await ledger.release(released)
-
-    state = (
-        await fetch_one(
-            owner_factory,
-            "SELECT state FROM ibex_core.budget_reservations WHERE id = :id",
-            id=released.claim_id,
+    try:
+        claim = await ledger.claim(budget_request(org_id, agent_id, key="pinned-claim"))
+        assert claim is not None
+        assert claim.org_id == org_id
+        assert (
+            await ledger.finalize(claim, input_tokens=100, output_tokens=200)
+            == COMPLETENESS_COMPLETE
         )
-    )[0]
-    assert state == "released"
+
+        released = await ledger.claim(
+            budget_request(org_id, agent_id, key="pinned-release")
+        )
+        assert released is not None
+        await ledger.release(released)
+
+        state = (
+            await fetch_one(
+                owner_factory,
+                "SELECT state FROM ibex_core.budget_reservations WHERE id = :id",
+                id=released.claim_id,
+            )
+        )[0]
+        assert state == "released"
+    finally:
+        # Finalize inserts the ADR-0101 outbox row; remove it so the shared
+        # cross-tenant delivery worklist tests do not claim this seed.
+        async with owner_factory() as session, session.begin():
+            await session.execute(
+                sql_text("DELETE FROM ibex_core.usage_export_outbox WHERE org_id = :org"),
+                {"org": org_id},
+            )
 
 
 @pytest.mark.asyncio

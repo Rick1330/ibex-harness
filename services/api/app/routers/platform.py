@@ -60,7 +60,7 @@ _INGESTION_LAG_QUERY = """
 SELECT
   count() AS event_count,
   dateDiff('millisecond', maxOrNull(occurred_at), now64(3)) / 1000.0 AS lag_seconds
-FROM ibex.usage_facts
+FROM ibex.usage_facts_effective
 WHERE org_id = toUUID('{org_id}')
 """.strip()
 

@@ -571,7 +571,9 @@ async def test_ingestion_lag_query_carries_the_org_filter(
     sql = str(calls[0]["content"])
     assert "org_id = toUUID(" in sql, "the lag query must filter on org_id"
     assert f"toUUID('{org_id}')" in sql, "the caller's org must be the bound tenant"
-    assert "ibex.usage_facts" in sql
+    assert "ibex.usage_facts_effective" in sql
+    legacy_sql = sql.replace("ibex.usage_facts_effective", "")
+    assert "ibex.usage_facts" not in legacy_sql, "legacy usage_facts bypasses exact dedupe"
     assert "FORMAT JSONEachRow" in sql
 
 
