@@ -125,8 +125,7 @@ func TestUsageExportOutbox_EmptyDownRemovesObjects(t *testing.T) {
 			t.Errorf("restore migrated schema: %v", err)
 		}
 	})
-	// Head moves as migrations land; step to 000081 so this exercises its down.
-	downToVersion(t, testDSN(), 81)
+	rewindToVersion(t, testDSN(), 81)
 	if err := Down(testDSN()); err != nil {
 		t.Fatalf("Down() on empty outbox: %v", err)
 	}
@@ -173,8 +172,7 @@ func TestUsageExportOutbox_MigrationDownRefusesWhileRowsExist(t *testing.T) {
 	if err := insertUsageExportFixture(ctx, t, db, seed); err != nil {
 		t.Fatalf("seed usage export row: %v", err)
 	}
-	// Head moves as migrations land; step to 000081 so this exercises its guard.
-	downToVersion(t, testDSN(), 81)
+	rewindToVersion(t, testDSN(), 81)
 	err := Down(testDSN())
 	if err == nil || !strings.Contains(err.Error(), "refusing destructive 000081 rollback") {
 		t.Fatalf("Down() error = %v, want refusing destructive 000081 rollback", err)

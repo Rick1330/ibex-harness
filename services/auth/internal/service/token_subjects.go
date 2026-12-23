@@ -84,7 +84,9 @@ func (s *repoTokenSubjects) AgentBelongsToOrg(ctx context.Context, agentID, orgI
 	if err != nil {
 		return false, err
 	}
-	return rec != nil, nil
+	// Only an active agent may receive a new agent-bound token: archived,
+	// paused, or suspended agents must not be re-armed after archive revocation.
+	return rec != nil && rec.Status == "active", nil
 }
 
 func (s *repoTokenSubjects) UserBelongsToOrg(ctx context.Context, userID, orgID uuid.UUID) (bool, error) {

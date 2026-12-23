@@ -42,6 +42,7 @@ var bootstrapDefiners = []string{
 	"ibex_core.bootstrap_create_identity(uuid, uuid, text, text, uuid, text, text)",
 	"ibex_core.bootstrap_insert_pat(uuid, uuid, uuid, uuid, text, text, text, bigint)",
 	"ibex_core.bootstrap_upsert_service_token(uuid, text, text, bigint)",
+	"ibex_core.bootstrap_upsert_service_credential(uuid, text, bytea)",
 }
 
 // bootstrapDefinerGrants is the matrix rows for every bootstrap definer: only
@@ -80,6 +81,7 @@ func usageExportDefinerGrants() []readerGrant {
 func readerGrants() []readerGrant {
 	return append([]readerGrant{
 		{"auth token lookup", "ibex_core.auth_find_token_by_prefix(text)", []string{"ibex_auth"}},
+		{"auth service credential lookup", "ibex_core.auth_find_service_credential_by_hash(bytea)", []string{"ibex_auth"}},
 		{"rate-limit snapshot", "ibex_core.rate_limit_overrides_snapshot()", []string{"ibex_runtime"}},
 		{"session sweep", "ibex_core.sessions_abandon_idle(timestamptz, integer)", []string{"ibex_runtime"}},
 		{"budget sweep", "ibex_core.budget_reservations_expire_stale(interval, integer)", []string{"ibex_worker"}},
@@ -151,6 +153,12 @@ func TestTenancyBootstrapDefinerAttributes(t *testing.T) {
 	for _, signature := range bootstrapDefiners {
 		assertDefinerAttributes(ctx, t, f, signature)
 	}
+}
+
+func TestTenancyAuthReaderDefinerAttributes(t *testing.T) {
+	f := newTenancyFixture(t)
+	assertDefinerAttributes(t.Context(), t, f,
+		"ibex_core.auth_find_service_credential_by_hash(bytea)")
 }
 
 func TestTenancyUsageExportDefinerAttributes(t *testing.T) {
@@ -702,6 +710,7 @@ type loginDefinerGrant struct {
 func loginDefinerGrants() []loginDefinerGrant {
 	grants := []loginDefinerGrant{
 		{"ibex_auth", "ibex_core", "ibex_core.auth_find_token_by_prefix(text)"},
+		{"ibex_auth", "ibex_core", "ibex_core.auth_find_service_credential_by_hash(bytea)"},
 		{"ibex_runtime", "ibex_core", "ibex_core.rate_limit_overrides_snapshot()"},
 		{"ibex_runtime", "ibex_core", "ibex_core.sessions_abandon_idle(timestamptz, integer)"},
 		{"ibex_worker", "ibex_billing", "ibex_billing.active_periods()"},

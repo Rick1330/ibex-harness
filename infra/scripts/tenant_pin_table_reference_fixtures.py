@@ -462,6 +462,32 @@ TABLE_REFERENCE_FIXTURES: dict[str, str] = {
     }
 """),
 
+# An apostrophe inside a dollar-quoted string must not open a string that
+# swallows the following statement (PostgreSQL ``$tag$...$tag$`` strings).
+    "DOLLAR_QUOTED_APOSTROPHE_READ_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadAfterDollarQuoteShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `SELECT $q$don't$q$; SELECT id FROM ibex_core.agents WHERE name = 'x'`)
+        return err
+    }
+"""),
+
+# Control: a tenant-looking phrase inside a dollar-quoted string is opaque.
+    "DOLLAR_QUOTED_CONTENT_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadDollarQuotedProseShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `SELECT $q$FROM ibex_core.agents$q$ FROM local_scratch`)
+        return err
+    }
+"""),
+
+# PostgreSQL block comments nest: the read after the outer ``*/`` is live even
+# though a line comment starts inside the nested body.
+    "NESTED_BLOCK_COMMENT_READ_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ReadAfterNestedCommentShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `/* outer /* inner */ -- */ SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
     "GO_ESCAPED_NEWLINE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, r"""
     func ReadEscapedNewlineCommentShape(ctx context.Context, db *sql.DB) error {
         _, err := db.QueryContext(ctx, "SELECT * FROM local -- note\nFROM ibex_core.agents")

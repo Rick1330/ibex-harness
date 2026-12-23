@@ -354,6 +354,14 @@ PARSER_FIXTURES: dict[str, str] = {
         return err
     }
 
+    func NestedCommentPinBypass(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `/* outer /* inner */ SET LOCAL ROLE ibex_app */`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
     func QuotedIdentifierGucBypass(ctx context.Context, tx *sql.Tx) error {
         if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
             return err

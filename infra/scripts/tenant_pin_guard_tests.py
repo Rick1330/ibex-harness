@@ -69,6 +69,7 @@ class TenantPinParserRegressionTests(FixtureCase):
                 "FakeWrapperPin",
                 "TextOnlyGucBypass",
                 "DollarTextOnlyGucBypass",
+                "NestedCommentPinBypass",
                 "QuotedIdentifierGucBypass",
             ),
             messages=(READ_MESSAGE,),

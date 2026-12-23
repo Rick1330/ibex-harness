@@ -3,10 +3,11 @@
 **Scope.** Shared service credentials and the session-JWT signing key in the
 supported v1 profile:
 
-- `IBEX_AUTH_LIFECYCLE_TOKEN` and `IBEX_AUTH_ISSUE_TOKEN`
+- `IBEX_AUTH_LIFECYCLE_TOKEN` and `IBEX_AUTH_ISSUE_TOKEN` (plus per-org
+  `IBEX_API_AUTH_CREDENTIALS` entries)
 - `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`
 - `IBEX_WORKER_ENQUEUE_API_TOKEN` and `IBEX_WORKER_ENQUEUE_CLAIM_KEY`
-- `IBEX_MEMORY_API_TOKEN`
+- `IBEX_MEMORY_API_TOKEN` and scoped `IBEX_CONTEXT_MEMORY_CREDENTIALS` entries
 - JWT signing keys (`JWT_PRIVATE_KEY_PEM` / `JWT_PRIVATE_KEY_FILE` on Auth;
   `DASHBOARD_JWT_PUBLIC_KEYS_PEM` / `DASHBOARD_JWT_PUBLIC_KEYS_FILE` and
   `JWT_KEY_ID` on the API)
@@ -64,8 +65,12 @@ is a co-verifier of the same public key set (`policy_public_keys.json` mounted a
 rotating the signing key or revoking a key id requires recreating both the
 proxy and context containers together, from a coordinated `IBEX_ENV=staging`
 or `production` configuration. Live key-revocation propagation is not claimed;
-policy-keyset rotation remains out of scope here. Per-org credential lookup,
-S04 per-org identity, and S05 per-org lookup are deferred and out of scope.
+policy-keyset rotation remains out of scope here. Per-org AuthService
+credentials (`ibex_core.service_credentials`, `IBEX_API_AUTH_CREDENTIALS`) and
+scoped memory lookup (`IBEX_CONTEXT_MEMORY_CREDENTIALS`) are in scope below
+(ADR-0103); per-agent bootstrap-managed `service_token` rows, worker extraction
+writes for secondary agents, and hosted/HA are not part of the v1 profile and
+remain out of scope.
 
 ## Preflight
 
@@ -91,41 +96,73 @@ S04 per-org identity, and S05 per-org lookup are deferred and out of scope.
    bootstrap directory; `infra/scripts/gen-v1-secrets.sh`:330-353). It does not
    rotate the TLS CA or leaves. Rotate only the value you intend to change.
 
-## 1. Auth lifecycle and issue tokens
+## 1. Per-org AuthService credentials
 
 `IBEX_AUTH_LIFECYCLE_TOKEN` authenticates `ValidateOperatorSession`,
 `RevokeOperatorSession`, and `ConsumeStepUp`; `IBEX_AUTH_ISSUE_TOKEN`
-authenticates `IssueOperatorSession` only. They are distinct credentials:
-outside development, Auth requires both tokens when operator sessions are
-enabled, which `requiresAuthServiceToken` defines as `TOTPEnabled ||
-JWTPrivateKeyPEM != ""`, and refuses startup when either is missing or when
-they are equal (`services/auth/internal/config/config.go`:93-104,212-217;
-`services/auth/internal/grpc/authz.go`:39-61). Holders: Auth
-(`services/auth/internal/config/env_config.go`:40-41) and API
-(`services/api/app/config.py`:59-69; callers in
-`services/api/app/auth/session_refresh.py`, `services/api/app/routers/session.py`,
-and `services/api/app/step_up.py`).
+authenticates `IssueOperatorSession` only. Since ADR-0103 the values are held
+by the **API** and the **bootstrap one-shot** only; AuthService does not receive
+the plaintext (`services/auth/internal/config/config.go` no longer reads them).
+Bootstrap stores their SHA-256 digests as the organization's `auth_lifecycle`
+and `auth_issue` rows in `ibex_core.service_credentials` (migration
+`000082`; `bootstrap_upsert_service_credential`). `requiresAuthServiceToken`
+and the static token comparison were removed from AuthService; the interceptor
+validates `x-ibex-service-token` through
+`auth_find_service_credential_by_hash`, requires `x-ibex-expected-org` on all
+four service-path methods, and binds the credential's org and purpose to the
+call. The API selects an org-specific pair from `IBEX_API_AUTH_CREDENTIALS` when
+configured; the legacy env pair is the bootstrap-org fallback and is also
+bound to one org by its row.
+
+Holders in the supported v1 profile: API (`IBEX_AUTH_LIFECYCLE_TOKEN`,
+`IBEX_AUTH_ISSUE_TOKEN`, optional `IBEX_API_AUTH_CREDENTIALS`;
+`services/api/app/config.py`, `app/auth/session_refresh.py`, `app/routers/session.py`,
+`app/step_up.py`, `app/operator_session_auth.py`) and bootstrap (same two values;
+`infra/compose/v1-single-node/compose.yml`). The Auth container no longer
+receives either value. Auth does not wait for `bootstrap`: it validates each
+credential by digest lookup and fails closed until bootstrap has written the
+row, so bootstrap must seed before operator-session calls are served.
 
 Procedure:
 
-1. Generate two new distinct values, one for each credential.
-2. Update both values in Auth and API configuration together.
-3. Recreate the Auth and API containers together with the updated configuration.
-   In the supported v1 profile, run `make v1-up` after changing the profile
-   `.env`; plain `docker compose restart` does not apply env changes. Other
-   deployments must recreate the affected containers through their deployment
-   tooling.
+1. Generate two new distinct values of at least 32 bytes (the profile generator
+   uses 32 random bytes as hex). Each value must differ from the other and from
+   every other org's credential.
+2. Update `IBEX_AUTH_LIFECYCLE_TOKEN` and `IBEX_AUTH_ISSUE_TOKEN` for the
+   bootstrap org in the profile `.env`, and update any matching
+   `IBEX_API_AUTH_CREDENTIALS` entry for the API. For another org, run the
+   bootstrap one-shot with that org's slug and its own pair, and add that pair's
+   exact values to `IBEX_API_AUTH_CREDENTIALS` — never reuse one pair across
+   orgs (`bootstrap_upsert_service_credential` returns `hash_conflict`).
+3. In the supported v1 profile run `make v1-up` after changing the profile
+   `.env`; bootstrap recreates and replaces the stored digest, and the auth and
+   API containers recreate with the new configuration. Plain
+   `docker compose restart` does not apply env changes. Other deployments must
+   run the bootstrap seed/reconcile and recreate Auth + API through their
+   deployment tooling. Rotation is an atomic replace of the single active row
+   per `(org, purpose)`; there is no overlap window.
 4. Verify operator session login, refresh, `/me`, logout, and step-up flows;
-   confirm an old value is rejected (`UNAUTHENTICATED` on the Auth gRPC path or
-   the API's session error) and that neither value appears in logs.
+   confirm the old value is rejected (`UNAUTHENTICATED`/`PermissionDenied` on the
+   Auth gRPC path or the API's session error) and neither value appears in
+   logs. An org absent from `IBEX_API_AUTH_CREDENTIALS` uses the legacy
+   bootstrap-org pair when configured, and otherwise fails closed with a generic
+   invalid-session refusal rather than borrowing another org's credential.
+
+Revocation: set the row's `is_revoked = true` / `revoked_at = now()` through an
+authorized database maintenance action or replace the value with a fresh one;
+the lookup returns active non-revoked rows only, and replacing a revoked value
+with a new digest is allowed while the revoked value itself is never
+reactivated. Suspending the organization also makes its credentials ineligible.
+Use a fresh value on suspected compromise; never restore a leaked value.
 
 Rollback: for a planned rotation of an uncompromised old value, restore the
-previous pair on both Auth and API, then recreate both containers together with
-the updated configuration (`make v1-up` in the supported v1 profile; plain
-Compose restart does not apply env changes). A partial rollback leaves one side
-on a value the other rejects. If the rotation was triggered by suspected
-compromise, never restore the previous pair; issue a fresh pair and complete the
-coordinated update.
+previous pair on bootstrap and API (and the `IBEX_API_AUTH_CREDENTIALS` entry),
+rerun bootstrap to write the previous digest, and recreate the affected
+containers together with the updated configuration (`make v1-up` in the
+supported v1 profile; plain Compose restart does not apply env changes). A
+partial rollback leaves one holder on a value the AuthService no longer accepts.
+If rotation was triggered by suspected compromise, never restore the previous
+pair; issue fresh values and complete the coordinated update.
 
 ## 2. Context gRPC service token
 
@@ -204,7 +241,7 @@ is no old-key fallback. If the rotation was triggered by suspected compromise,
 never restore the previous values; issue a fresh bearer and claim key and
 complete the coordinated update.
 
-## 4. Memory service token
+## 4. Memory service and scoped agent credentials
 
 `IBEX_MEMORY_API_TOKEN` is a PAT-shaped (`ibex_pat_<uuid>_<secret>`) service
 credential with `MemoryRead|MemoryWrite`. Auth bootstrap stores only its
@@ -219,6 +256,19 @@ validates the bearer through AuthService `ValidateToken`
 (`IBEX_CONTEXT_MEMORY_API_TOKEN`), and worker (`IBEX_WORKER_MEMORY_API_TOKEN`);
 the v1-single-node profile wires context and worker from the same
 `IBEX_MEMORY_API_TOKEN` value (`infra/compose/v1-single-node/compose.yml`:309,609,649).
+
+Scoped per-org/per-agent credentials are optional in context
+(`IBEX_CONTEXT_MEMORY_CREDENTIALS`, strict JSON list of `(org_id, agent_id,
+token)`; ADR-0103). They are selected by exact `(org, agent)`; a mapped pair
+never falls back to the legacy token, and an unmapped pair with no legacy token
+fails locally with branch detail `memory_credential_unavailable`. The
+management API creates agent-bound tokens (`POST /v1/tokens` with `agent_id` and
+memory permissions) and returns the plaintext once; memory validates them and
+refuses a different agent with `AGENT_NOT_AUTHORIZED` and a different org with
+`ORG_MISMATCH`. Archiving or soft-deleting an agent revokes all tokens bound to
+that `(org, agent)` in the same transaction; reactivation does not resurrect
+them. Worker extraction writes for secondary agents still use the single
+worker token and remain out of scope for this rotation model.
 
 Procedure:
 
@@ -242,9 +292,30 @@ Procedure:
    insert (`infra/migrations/postgres/000069_bootstrap_definers.up.sql`:545-574;
    `services/auth/internal/bootstrap/bootstrap.go`:640-690). An authorized
    operator/database recovery process must resolve the revoked managed row
-   before bootstrap is retried; this runbook does not define that recovery
-   procedure. After that process, retry bootstrap with the fresh PAT-shaped
-   value.
+   before bootstrap is retried; see "Recovering a revoked managed
+   memory-service row" below. After that process, retry bootstrap with the
+   fresh PAT-shaped value.
+
+### Recovering a revoked managed memory-service row
+
+`bootstrap_upsert_service_token` refuses an organization whose
+`ibex_core.tokens` row with `type = 'service_token'` and
+`name = 'memory-service'` is revoked, whatever value is supplied. Recovery is an
+explicit database action, not a token rotation:
+
+1. Take a verified database backup with `make v1-backup` (or the deployment's
+   backup tooling) before deleting anything.
+2. As the deployment's database owner, confirm there is exactly one managed row
+   for the organization and that it is revoked:
+   `SELECT id, org_id, is_revoked FROM ibex_core.tokens WHERE org_id = '<org-id>'::uuid AND type = 'service_token' AND name = 'memory-service';`
+3. If that is the only row and `is_revoked` is true, delete it by id:
+   `DELETE FROM ibex_core.tokens WHERE id = '<row-id>'::uuid AND is_revoked;`
+4. Rerun the profile with a fresh `IBEX_MEMORY_API_TOKEN` (`make v1-up`):
+   bootstrap inserts a new managed row for the organization.
+
+Never clear `is_revoked` on the row: that reactivates a credential the operator
+revoked. Deleting the revoked row discards the old grant and lets bootstrap mint
+a new one.
 
 Rollback: for a planned rotation of an uncompromised old value, restore the
 previous value on the bootstrap input and consumers, re-run bootstrap to write
@@ -256,6 +327,27 @@ does not recover it: resolve the revoked managed row through the authorized
 recovery process before retrying bootstrap with a fresh PAT-shaped value. If
 the rotation was triggered by suspected compromise, never restore the previous
 value; issue a fresh PAT-shaped value and complete the coordinated update.
+
+Scoped credential rotation (per-org/per-agent, `IBEX_CONTEXT_MEMORY_CREDENTIALS`):
+
+1. Mint a fresh PAT-shaped, agent-bound token for the target `(org_id, agent_id)`
+   (management API `POST /v1/tokens` with `agent_id` and `MemoryRead|MemoryWrite`;
+   the plaintext is returned once and never logged).
+2. Add the new `{org_id, agent_id, token}` entry to the deployment env (or
+   replace the existing entry for that key), then recreate context with
+   `make v1-up` after changing `.env`. Legacy `IBEX_CONTEXT_MEMORY_API_TOKEN` is
+   not changed unless the bootstrap default token itself is being rotated.
+3. Revoke the previous agent-bound token (or let agent archive/delete revoke all
+   agent tokens) and verify the new token resolves only the target org/agent;
+   a token for another agent is `AGENT_NOT_AUTHORIZED` and another org is
+   `ORG_MISMATCH`/401. A missing map key with no legacy token reports
+   `memory_credential_unavailable`.
+
+Rollback for a planned rotation, before step 3 revokes the previous token,
+restores the previous map entry and recreates context. After revocation the old
+token stays revoked, so restoring its map entry cannot restore access: mint a
+fresh token and update the map instead. Never restore a value on suspected
+compromise.
 
 ## 5. Session JWT signing key
 

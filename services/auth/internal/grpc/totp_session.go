@@ -306,6 +306,20 @@ func mapSessionValidationErr(err error) error {
 }
 
 func (s *Server) issueFromRefresh(ctx context.Context, refreshToken string) (*authv1.IssueOperatorSessionResponse, error) {
+	if _, ok := ExpectedOrgFromContext(ctx); !ok {
+		return nil, status.Error(codes.PermissionDenied, errMsgMissingExpectedOrg)
+	}
+	issuer, ok := s.sessionIssuer.(lifecycleIssuerPort)
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, errMsgLifecycleNotReady)
+	}
+	claims, err := issuer.VerifyRefreshProof(sessionjwt.RefreshToken(refreshToken))
+	if err != nil {
+		return nil, mapRefreshPairErr(err)
+	}
+	if err := assertExpectedOrg(ctx, claims.OrgID); err != nil {
+		return nil, err
+	}
 	access, refresh, accessExp, refreshExp, err := s.sessionIssuer.RefreshPair(ctx, sessionjwt.RefreshToken(refreshToken))
 	if err != nil {
 		return nil, mapRefreshPairErr(err)
