@@ -89,44 +89,32 @@ def test_extract_task_rejects_bad_ids(kwargs_mutator, match: str) -> None:
         extract_session_memories.run(**kwargs)
 
 
+def _credential_task_settings(token: str | None, scoped_mode: str | None) -> object:
+    scoped = _pat("d") if scoped_mode else None
+    effective = scoped if scoped_mode == "same" else token
+    credentials = _credentials(scoped) if scoped else None
+    return _task_settings(token=effective, credentials=credentials)()
+
+
 @pytest.mark.parametrize(
-    ("token", "db_url", "match"),
+    ("token", "scoped_mode", "match"),
     [
         ("   ", None, "memory_api_token or memory_credentials is required"),
         ("tok", None, "database_url is required"),
         (None, None, "memory_api_token or memory_credentials is required"),
+        (None, "scoped", "database_url is required"),
+        ("same", "same", "must differ"),
     ],
 )
 def test_extract_task_rejects_missing_config(
     monkeypatch: pytest.MonkeyPatch,
     token: str | None,
-    db_url: str | None,
+    scoped_mode: str | None,
     match: str,
 ) -> None:
     monkeypatch.setattr(
         "app.tasks.extraction.get_settings",
-        lambda: _task_settings(token=token, db_url=db_url)(),
-    )
-    kwargs = _extract_kwargs()
-    with pytest.raises(ValueError, match=match):
-        extract_session_memories.run(**kwargs)
-
-
-@pytest.mark.parametrize(
-    ("use_legacy_token", "match"),
-    [
-        (False, "database_url is required"),
-        (True, "must differ"),
-    ],
-)
-def test_extract_task_credential_map_config(
-    monkeypatch: pytest.MonkeyPatch, use_legacy_token: bool, match: str
-) -> None:
-    scoped = _pat("d")
-    token = scoped if use_legacy_token else None
-    monkeypatch.setattr(
-        "app.tasks.extraction.get_settings",
-        lambda: _task_settings(token=token, credentials=_credentials(scoped))(),
+        lambda: _credential_task_settings(token, scoped_mode),
     )
     kwargs = _extract_kwargs()
     with pytest.raises(ValueError, match=match):
