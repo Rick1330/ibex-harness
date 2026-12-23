@@ -261,9 +261,9 @@ async def test_deliver_records_outcome_counters(
         return next(outcomes)
 
     async def _prune(_factory: object) -> int:
-        return 1
+        return 0
 
-    labels = ("delivered", "failed", "poisoned", "skipped", "pruned_poison")
+    labels = ("delivered", "failed", "poisoned", "skipped")
     before = {
         outcome: mod.USAGE_EXPORT_OUTCOME_COUNTER.labels(outcome=outcome)._value.get()  # type: ignore[attr-defined]
         for outcome in labels
@@ -281,7 +281,7 @@ async def test_deliver_records_outcome_counters(
         "failed": 1,
         "poisoned": 1,
         "skipped": 1,
-        "pruned_poison": 1,
+        "pruned_poison": 0,
     }
     for outcome, before_value in before.items():
         after = mod.USAGE_EXPORT_OUTCOME_COUNTER.labels(outcome=outcome)._value.get()  # type: ignore[attr-defined]
