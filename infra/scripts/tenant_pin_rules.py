@@ -23,10 +23,30 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from tenant_pin_lexer import _blank, _match_pair, _nesting_delta
+from tenant_pin_lexer import _blank
+from tenant_pin_literals import _string_literal_value
+from tenant_pin_consts import _local_binding, _resolved_consts
+from tenant_pin_sql import _tenant_table_refs
+from tenant_pin_prefix import _guc_call_has_sql_prefix  # noqa: E402
+from tenant_pin_tail import _open_case_depth, _tail_fragment_status  # noqa: E402
 
 
-GUC_WRITE = re.compile(r"set_config\(\s*'app\.current_org_id'")
+_SET_CONFIG_GUC = re.compile(
+    r"(?i)(?<![\w.])(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
+    r"(?:'app\.current_org_id'|\$\$app\.current_org_id\$\$)"
+)
+_SET_LOCAL_GUC = re.compile(
+    r"(?i)(?<![\w.])SET\s+(?:LOCAL\s+|SESSION\s+)?"
+    r"app\.current_org_id\s*=\s*(?:'[^']*'|\$\d+)"
+)
+GUC_WRITE = re.compile(
+    r"(?i)(?<![\w.])(?:"
+    r"(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
+    r"(?:'app\.current_org_id'|\$\$app\.current_org_id\$\$)"
+    r"|SET\s+(?:LOCAL\s+|SESSION\s+)?"
+    r"app\.current_org_id\s*=\s*(?:'[^']*'|\$\d+)"
+    r")"
+)
 
 
 def _comment_end(text: str, index: int) -> int:
@@ -68,6 +88,52 @@ def _strip_leading_comments(text: str) -> int:
     return index
 
 
+def _skip_sql_quoted(text: str, index: int, quote: str) -> int:
+    """Offset just past a doubled-quote SQL string starting at ``index``."""
+    index += 1
+    length = len(text)
+    while index < length:
+        if text[index] != quote:
+            index += 1
+            continue
+        if index + 1 < length and text[index + 1] == quote:
+            index += 2
+            continue
+        return index + 1
+    return length
+
+
+def _skip_sql_estring(text: str, index: int) -> int:
+    """Offset just past a PostgreSQL ``E'...'`` string starting at ``index``."""
+    index += 2
+    length = len(text)
+    while index < length:
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] != "'":
+            index += 1
+            continue
+        if index + 1 < length and text[index + 1] == "'":
+            index += 2
+            continue
+        return index + 1
+    return length
+
+
+def _is_sql_estring_start(text: str, index: int) -> bool:
+    """True when ``E'`` or ``e'`` opens an escape string at ``index``."""
+    if text[index] not in ("E", "e"):
+        return False
+    if index + 1 >= len(text):
+        return False
+    if text[index + 1] != "'":
+        return False
+    if index == 0:
+        return True
+    return not (text[index - 1].isalnum() or text[index - 1] == "_")
+
+
 def _strip_comments(text: str) -> str:
     """Remove SQL comments, replacing each with a single space.
 
@@ -75,14 +141,22 @@ def _strip_comments(text: str) -> str:
     a commented-out ``pgtenant.PinOrg`` or ``SET LOCAL ROLE ibex_app`` must not
     satisfy the pin. One space, not an empty string, keeps tokens a comment
     separated from fusing into a token SQL would not have (``SE/*x*/T`` is not
-    ``SET``). Linear: each character is copied once and each comment span is
-    found once, never re-scanned.
+    ``SET``). Quoted strings and identifiers are copied verbatim so a ``/*`` or
+    ``--`` inside a SQL string value is not treated as a comment. Linear: each
+    character is copied once and each comment span is found once.
     """
     parts: list[str] = []
     index = 0
     last = 0
     length = len(text)
     while index < length:
+        if _is_sql_estring_start(text, index):
+            index = _skip_sql_estring(text, index)
+            continue
+        char = text[index]
+        if char in ("'", '"'):
+            index = _skip_sql_quoted(text, index, char)
+            continue
         end = _comment_end(text, index)
         if end == index:
             index += 1
@@ -107,37 +181,35 @@ def _statement_text(literal: str) -> str:
     return _strip_comments(literal[start:])
 
 
-# A literal is a GUC write only when it *is* the call, not prose that names it.
-# A log or error line ("failed to run set_config('app.current_org_id', $1, true)")
-# carries the same substring but does not open with the statement, so matching
-# the substring alone would fail a function that executes no SQL. The optional
-# SELECT is the form that carries the call in a query. SQL keywords are
-# case-insensitive, so SELECT matches in any case; the trailing clause (an
-# ``AS`` alias, say) is irrelevant because the match is not end-anchored.
-GUC_WRITE_STATEMENT = re.compile(r"^\s*(?:(?i:SELECT)\s+)?set_config\s*\(")
+# A literal is a GUC write only when it opens as SQL and the call is not
+# followed by prose. The statement test is deliberately linear: the call itself
+# is checked separately, and the tail is inspected with a small scanner.
+GUC_WRITE_STATEMENT = re.compile(
+    r"(?is)^\s*(?:"
+    r"SELECT\b|"
+    r"WITH\s+(?:RECURSIVE\s+)?(?:\"[^\"]+\"|[^\W\d]\w*)"
+    r"(?:\s*\([^)]*\))?\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(|"
+    r"VALUES\s*\(|"
+    r"SET\s+(?:LOCAL\s+|SESSION\s+)?(?:app\.current_org_id|\"app\.current_org_id\")\s*=|"
+    r"(?:pg_catalog\s*\.\s*)?set_config\s*\()"
+)
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
+PIN_ROLE_STATEMENT = re.compile(
+    r"(?is)(?:^|\x00)\s*SET\s+LOCAL\s+ROLE\s+ibex_app\b"
+)
 # ``pgtenant.PinOrg`` pins only when it is *called*. A discarded function
 # value (``_ = pgtenant.PinOrg``) or a bare reference is not a pin, so the call
 # must open an argument list with at least one non-empty argument.
-PIN_ORG = re.compile(r"pgtenant\.PinOrg\s*\(\s*[^)\s]")
+PIN_ORG = re.compile(
+    r"(?<![\w.])pgtenant\.PinOrg\s*\(\s*[^)\s]"
+)
 # The package-local wrappers around pgtenant.PinOrg. A call to one pins the
 # transaction exactly as the direct call does; listing them keeps the few
-# packages that wrap the pin from needing a separate allowlist entry.
-PIN_WRAPPER = re.compile(r"\b(?:setOrgRLS|setOrgScope)\s*\(")
-# A tenant table after FROM or JOIN. The negative lookahead excludes
-# ``ibex_core.some_definer(...)``, which is a function call and not a table read.
-TENANT_READ = re.compile(
-    r"(?is)\b(?:FROM|JOIN)\s+ibex_core\.([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()"
-)
-# A DML target. A column list may follow the table name
-# (``INSERT INTO ibex_core.agents (id, ...)``), so a following ``(`` is not a
-# function call here and the table is still a tenant write.
-TENANT_WRITE = re.compile(
-    r"(?is)\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"
-    r"ibex_core\.([A-Za-z_][A-Za-z0-9_]*)\b"
-)
+# packages that wrap the pin from needing a separate allowlist entry. A
+# selector call such as ``other.setOrgRLS`` is not the package wrapper.
+PIN_WRAPPER = re.compile(r"(?<![\w.])(?:setOrgRLS|setOrgScope)\s*\(")
 # Helpers whose bodies were read and confirmed to issue a tenant pin before
 # invoking the func literal. Only these exempt a literal:
 #   withTenant     services/auth/internal/repository/tenant.go:25  (ROLE ibex_app + GUC)
@@ -151,15 +223,6 @@ TENANT_WRITE = re.compile(
 PINNING_HELPERS = frozenset(
     {"withTenant", "withOrgReadTx", "withOrgTx", "withClaimTx", "settle"}
 )
-# A query/exec call whose SQL argument is a bare identifier. For the
-# ``*Context`` forms the SQL is the second argument and the first may itself be
-# a call (``context.Background()``), so the first argument is any run of
-# non-comma, non-paren text with at most one parenthesized group.
-CONTEXT_SQL_ARG = re.compile(
-    r"\b(?:QueryContext|QueryRowContext|ExecContext)\s*\(\s*"
-    r"(?:[^(),]|\([^()]*\))*,\s*([A-Za-z_]\w*)\s*[,)]"
-)
-PLAIN_SQL_ARG = re.compile(r"\b(?:Query|QueryRow|Exec)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
 # A string literal is evidence only when it is a *full pin statement*. A log or
 # error line that merely names both symbols (``expected SET LOCAL ROLE ibex_app;
 # set_config('app.current_org_id', $1, true) first``) is prose, not SQL, so it is
@@ -178,23 +241,25 @@ PIN_SET_VALUE = (
 PIN_SQL_STATEMENT = re.compile(
     r"(?is)^\s*(?:"
     r"SET\s+LOCAL\s+ROLE\s+ibex_app\s*;?"
-    r"(?:\s*(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
+    r"(?:\s*(?:SELECT\s+)?(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
+    r"'app\.current_org_id'\s*,"
     rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?)?"
-    r"|(?:SELECT\s+)?set_config\(\s*'app\.current_org_id'\s*,"
+    r"|(?:SELECT\s+)?(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
+    r"'app\.current_org_id'\s*,"
     rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?"
     r")\s*$"
 )
-PROSE_LITERAL = re.compile(r"%[-+ #0-9.*]*[a-zA-Z]|\{\}")
-BIND_PLACEHOLDER = re.compile(r"\$\d+")
-STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`')
-CONST_DECL = re.compile(
-    r'^[ \t]*(?:const[ \t]+|var[ \t]+)?([A-Za-z_]\w*)[ \t]*(?:string[ \t]*)?=[ \t]*'
-    r'("(?:[^"\\]|\\.)*"|`[^`]*`)',
-    re.MULTILINE,
+PROSE_LITERAL = re.compile(
+    r"%(?:\[\d+\]|[-+ #0-9.*])*[a-zA-Z]|\{\}"
 )
-GROUPED_DECL = re.compile(r"\b(?:var|const)\s*\(")
-
-
+BIND_PLACEHOLDER = re.compile(r"\$\d+")
+_GO_RUNE = (
+    r"'(?:\\[abfnrtv\\'\"]|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}"
+    r"|\\U[0-9A-Fa-f]{8}|\\[0-7]{3}|[^'\\\n])'"
+)
+STRING_LITERAL = re.compile(
+    r"""(?s)""" + _GO_RUNE + r'''|"(?:[^"\\]|\\.)*"|`[^`]*`'''
+)
 @dataclass
 class Unit:
     """One function or func literal, with its own body span and children."""
@@ -205,6 +270,18 @@ class Unit:
     body: tuple[int, int]
     callee: str | None = None
     children: list["Unit"] = field(default_factory=list)
+    callee_selector: bool = False
+    enclosing_bodies: tuple[tuple[int, int], ...] = ()
+    enclosing_params: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _UnitTexts:
+    """The three derived views of one unit used by the rule predicates."""
+
+    pin: str
+    guc: str
+    read: str
 
 
 def _own_text(nocomment: str, unit: Unit) -> str:
@@ -237,130 +314,6 @@ def _own_masked(masked: str, unit: Unit) -> str:
     return "".join(chars)
 
 
-def _line_depths(masked: str) -> dict[int, int]:
-    """Brace depth at the start of every line."""
-    depths = {0: 0}
-    depth = 0
-    for index, char in enumerate(masked):
-        depth += _nesting_delta(char, "{", "}")
-        if char == "\n":
-            depths[index + 1] = depth
-    return depths
-
-
-def _package_consts(masked: str, nocomment: str) -> dict[str, str]:
-    """Package-level string const/var values, for resolving SQL arguments.
-
-    A declaration is recognised only in live code. ``masked`` blanks string
-    contents while ``nocomment`` keeps them, so a declaration-shaped line that
-    sits inside a string literal leaves the declaration prefix blank in
-    ``masked`` and differs from ``nocomment``; that match is skipped. The value
-    itself is still read from ``nocomment``, where the literal exists.
-    """
-    depths = _line_depths(masked)
-    consts: dict[str, str] = {}
-    for match in CONST_DECL.finditer(nocomment):
-        prefix = slice(match.start(), match.start(1))
-        if masked[prefix] != nocomment[prefix]:
-            continue
-        line = nocomment.rfind("\n", 0, match.start()) + 1
-        if depths.get(line, 1) == 0:
-            consts[match.group(1)] = match.group(2)[1:-1]
-    return consts
-
-
-def _sql_const_uses(code: str) -> list[tuple[str, int]]:
-    """Bare const names and offsets in the SQL argument position of a call."""
-    uses: list[tuple[str, int]] = []
-    for pattern in (CONTEXT_SQL_ARG, PLAIN_SQL_ARG):
-        uses.extend(
-            (match.group(1), match.start(1)) for match in pattern.finditer(code)
-        )
-    return uses
-
-
-def _delimiter_depths(text: str) -> list[int]:
-    """Nesting depth of ``()``/``{}``/``[]`` at each character of ``text``."""
-    deltas = {"(": 1, "{": 1, "[": 1, ")": -1, "}": -1, "]": -1}
-    depths: list[int] = []
-    depth = 0
-    for char in text:
-        depths.append(depth)
-        depth += deltas.get(char, 0)
-    return depths
-
-
-def _grouped_binding_offsets(name: str, code: str) -> list[int]:
-    """Offsets where a grouped ``var (...)`` / ``const (...)`` binds ``name``.
-
-    Only a name at the group's top level binds it. A struct or interface field
-    that merely has the same spelling (``var ( scan = struct{ pinSQL string }{} )``)
-    is not a local, so it must not shadow a package const. Delimiter depth
-    separates the two: a binding sits at depth zero, a field inside the type's
-    braces does not.
-    """
-    entry = re.compile(rf"(?m)^[ \t]*{re.escape(name)}\b")
-    offsets: list[int] = []
-    for match in GROUPED_DECL.finditer(code):
-        opening = code.find("(", match.start())
-        closing = _match_pair(code, opening, "(", ")")
-        if closing == -1:
-            continue
-        body = code[opening + 1:closing]
-        depths = _delimiter_depths(body)
-        found = next(
-            (hit for hit in entry.finditer(body) if depths[hit.start()] == 0),
-            None,
-        )
-        if found is not None:
-            offsets.append(opening + 1 + found.start())
-    return offsets
-
-
-def _binding_offsets(name: str, code: str) -> list[int]:
-    """Offsets in the body where a local declaration binds ``name``."""
-    word = re.escape(name)
-    offsets = [
-        match.end()
-        for match in re.finditer(rf"\b(?:var|const)\s+{word}\b", code)
-    ]
-    offsets.extend(
-        match.end()
-        for match in re.finditer(rf"(?<![A-Za-z0-9_]){word}\s*:=", code)
-    )
-    return offsets + _grouped_binding_offsets(name, code)
-
-
-def _shadowed_at(name: str, unit: Unit, code: str, position: int) -> bool:
-    """True when a local binding hides the package const at ``position``.
-
-    A parameter binds at function entry, so it shadows for the whole body. A
-    local ``var``/``const``/``:=`` binds only from its declaration onward: a use
-    before it still reads the package const, and importing the local value there
-    (or dropping the const value there) would be wrong in the opposite direction.
-    """
-    word = rf"(?<![A-Za-z0-9_]){re.escape(name)}\b"
-    if re.search(word, unit.params):
-        return True
-    return any(offset <= position for offset in _binding_offsets(name, code))
-
-
-def _resolved_consts(code: str, unit: Unit, consts: dict[str, str]) -> list[str]:
-    """Package const values the unit uses as SQL, minus names it shadows."""
-    values: list[str] = []
-    seen: set[str] = set()
-    for name, position in _sql_const_uses(code):
-        if name in seen:
-            continue
-        if name not in consts:
-            continue
-        if _shadowed_at(name, unit, code, position):
-            continue
-        values.append(consts[name])
-        seen.add(name)
-    return values
-
-
 def _combined_bind_prose(literal: str) -> bool:
     """True for one literal that joins both statements with a bind placeholder.
 
@@ -373,60 +326,189 @@ def _combined_bind_prose(literal: str) -> bool:
     return bool(both) and BIND_PLACEHOLDER.search(literal) is not None
 
 
-def _is_pin_statement(literal: str) -> bool:
+def _is_pin_statement(literal: str, *, executed_const: bool = False) -> bool:
     """True when a string literal is a full pin statement, not prose.
 
     The literal is read with its comments removed. A comment may precede the
     statement, and a statement behind one is still SQL, but nothing inside a
-    comment counts as part of the statement.
+    comment counts as part of the statement. A resolved package const is known
+    to be passed as the SQL argument of an ``Exec*``/``Query*`` call, so a
+    combined role+GUC statement with a bind placeholder is executed SQL, not a
+    log format line.
     """
     text = _statement_text(literal)
     if PROSE_LITERAL.search(text):
         return False
     if PIN_SQL_STATEMENT.match(text) is None:
         return False
-    return not _combined_bind_prose(text)
+    return executed_const or not _combined_bind_prose(text)
 
 
 def _body_literals(nocomment: str, unit: Unit) -> list[str]:
-    """String literal contents in the unit's own body, nested literals removed."""
+    """String literal contents in the unit's own body, nested literals removed.
+
+    Rune literals are matched first only so a quote ``'\"'`` or ``'`'`` cannot
+    desynchronise the string delimiters around a following SQL literal; rune
+    values themselves are not read.
+    """
     return [
-        literal[1:-1]
+        _string_literal_value(literal)
         for literal in STRING_LITERAL.findall(_own_text(nocomment, unit))
+        if not literal.startswith("'")
     ]
 
 
-def _sql_pin_literals(nocomment: str, unit: Unit) -> str:
-    """String literals in the body that are full SQL pin statements.
+def _pin_sql_literals(
+    nocomment: str, unit: Unit, code: str, consts: dict[str, str]
+) -> list[str]:
+    """String literals and resolved consts that are full SQL pin statements.
 
     The pin is a SQL statement string even when the function builds it and hands
     it to a helper (``LoadOrg`` passes its SET LOCAL ROLE / set_config strings to
     ``loadOverrides``). A log line that merely names both symbols is prose and is
-    not a SQL pin statement, so it is not evidence.
+    not a SQL pin statement, so it is not evidence. Package consts get the same
+    full-statement gate: a SQL value that merely contains the pin words is not a
+    pin.
     """
-    return "\n".join(
+    literals = [
         _strip_comments(literal)
         for literal in _body_literals(nocomment, unit)
         if _is_pin_statement(literal)
+        or _is_guc_write_literal(literal, certified=True)
+    ]
+    literals.extend(
+        _strip_comments(value)
+        for value in _resolved_consts(code, unit, consts)
+        if _is_pin_statement(value, executed_const=True)
+        or _is_guc_write_literal(value, certified=True)
+    )
+    return literals
+
+
+def _paren_step(text: str, index: int, depth: int) -> tuple[int, int, bool]:
+    if _is_sql_estring_start(text, index):
+        return _skip_sql_estring(text, index), depth, False
+    char = text[index]
+    if char in ("'", '"'):
+        return _skip_sql_quoted(text, index, char), depth, False
+    if char == "(":
+        return index + 1, depth + 1, False
+    if char == ")":
+        depth -= 1
+        return index + 1, depth, depth == 0
+    return index + 1, depth, False
+
+
+def _closing_paren(text: str, opening: int) -> int:
+    """Offset just past the ``)`` matching the ``(`` at ``opening``."""
+    depth = 0
+    index = opening
+    while index < len(text):
+        index, depth, done = _paren_step(text, index, depth)
+        if done:
+            return index
+    return len(text)
+
+
+def _is_dollar_quote_boundary(text: str, index: int) -> bool:
+    """True when ``$`` at ``index`` cannot be part of a preceding identifier."""
+    if index == 0:
+        return True
+    previous = text[index - 1]
+    return not (previous.isalnum() or previous in "_$")
+
+
+def _dollar_quote_end(text: str, index: int) -> int:
+    if not _is_dollar_quote_boundary(text, index):
+        return index
+    match = re.match(r"\$(?:[A-Za-z_]\w*)?\$", text[index:])
+    if match is None:
+        return index
+    tag = match.group(0)
+    close = text.find(tag, index + len(tag))
+    return len(text) if close == -1 else close + len(tag)
+
+
+def _opaque_sql_end(text: str, index: int) -> int:
+    """Offset past a quoted SQL region at ``index``; ``index`` when none."""
+    if _is_sql_estring_start(text, index):
+        return _skip_sql_estring(text, index)
+    char = text[index]
+    if char == "$":
+        return _dollar_quote_end(text, index)
+    if char in ("'", '"'):
+        return _skip_sql_quoted(text, index, char)
+    return index
+
+
+def _guc_write_at(text: str, index: int) -> tuple[re.Match[str] | None, int]:
+    """Match a GUC write call at ``index``, or report the next scan offset."""
+    opaque_end = _opaque_sql_end(text, index)
+    if opaque_end != index:
+        return None, opaque_end
+    if text[index].lower() not in "ps":
+        return None, index + 1
+    return GUC_WRITE.match(text, index), index + 1
+
+
+def _guc_write_match(text: str) -> re.Match[str] | None:
+    """Find a GUC write call outside quoted SQL strings/identifiers."""
+    index = 0
+    while index < len(text):
+        match, index = _guc_write_at(text, index)
+        if match is not None:
+            if _guc_call_has_sql_prefix(text, match):
+                return match
+            index = match.start() + 1
+    return None
+
+
+def _call_tail(text: str, call: re.Match[str]) -> str:
+    if call.group(0).lower().startswith("set "):
+        return text[call.end():]
+    opening = text.find("(", call.start())
+    return text[_closing_paren(text, opening):] if opening != -1 else ""
+
+
+def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
+    """True valid tail, False prose, None when parser exhaustion is indeterminate."""
+    stripped = _call_tail(text, call).strip()
+    if not stripped:
+        return True
+    return _tail_fragment_status(
+        stripped,
+        text.lstrip().lower().startswith("select"),
+        _open_case_depth(text, call.start()),
     )
 
 
-def _is_guc_write_literal(literal: str) -> bool:
-    """True when a literal actually calls ``set_config`` for the org GUC.
+def _guc_tail_ok(text: str, call: re.Match[str]) -> bool:
+    """True when the tail is write evidence (indeterminate fails closed)."""
+    return _guc_tail_status(text, call) is not False
 
-    GUC-write detection is independent of pin-statement recognition: a column
-    alias (``... AS org_id``) or any other clause around the call does not stop
-    it from writing the GUC, so the unpinned-write rule has to see it. Prose is
-    still excluded, and so is the combined role+GUC format string with a bind
-    that the guard already rejects as a log line. The literal must also open
-    with the statement: a log or error line that merely names the call is prose,
-    not a write, so a function that executes no SQL is not failed. Comments are
-    removed first, so a commented-out prefix is not part of the statement.
+
+def _tail_rejects(tail: bool | None, certified: bool) -> bool:
+    """True when the tail denies write credit (indeterminate denies pin credit)."""
+    if tail is None:
+        return certified
+    return tail is False
+
+
+def _is_guc_write_literal(
+    literal: str, *, certified: bool = False
+) -> bool:
+    """True when a literal actually writes the org GUC in valid SQL shape.
+
+    ``certified`` rejects an indeterminate tail (parser exhaustion) so it can
+    supply write evidence without ever granting pin credit.
     """
     text = _statement_text(literal)
+    call = _guc_write_match(text)
+    if call is None:
+        return False
     if GUC_WRITE_STATEMENT.match(text) is None:
         return False
-    if GUC_WRITE.search(text) is None:
+    if _tail_rejects(_guc_tail_status(text, call), certified):
         return False
     if PROSE_LITERAL.search(text):
         return False
@@ -442,7 +524,21 @@ def _sql_guc_literals(nocomment: str, unit: Unit) -> str:
     )
 
 
-def _unit_guc_text(pin_text: str, nocomment: str, unit: Unit) -> str:
+def _guc_const_literals(
+    masked: str, unit: Unit, consts: dict[str, str]
+) -> str:
+    """Resolved SQL consts in the unit that write the org GUC."""
+    code = _own_masked(masked, unit)
+    return "\n".join(
+        _strip_comments(value)
+        for value in _resolved_consts(code, unit, consts)
+        if _is_guc_write_literal(value)
+    )
+
+
+def _unit_guc_text(
+    pin_text: str, nocomment: str, unit: Unit, const_guc: str
+) -> str:
     """Text GUC-write detection reads: the pin text plus every GUC write call.
 
     Only this predicate is independent of the pin-statement grammar. The pin
@@ -450,7 +546,7 @@ def _unit_guc_text(pin_text: str, nocomment: str, unit: Unit) -> str:
     role+GUC pin only from a full statement, while a GUC call the grammar
     rejected (an alias, an extra clause) still counts as a write on its own.
     """
-    return "\n".join([pin_text, _sql_guc_literals(nocomment, unit)])
+    return "\n".join([pin_text, _sql_guc_literals(nocomment, unit), const_guc])
 
 
 def _unit_pin_text(
@@ -460,40 +556,60 @@ def _unit_pin_text(
 
     Code is the masked body, so a comment or a log line that merely mentions
     ``pgtenant.PinOrg`` or ``set_config`` is not evidence. SQL is only a string
-    literal that actually carries a pin statement, plus resolved consts.
+    literal or resolved const that actually carries a pin statement. The two
+    are separated by NUL so a Go pin call cannot be forged by SQL text and a
+    role pin is matched only at the start of a SQL statement.
     """
     code = _own_masked(masked, unit)
-    values = (_strip_comments(value) for value in _resolved_consts(code, unit, consts))
-    return "\n".join([code, _sql_pin_literals(nocomment, unit), *values])
+    sql_parts = _pin_sql_literals(nocomment, unit, code, consts)
+    return "\x00".join([code.replace("\x00", "\n"), *sql_parts])
 
 
 def _unit_read_text(
     nocomment: str, masked: str, unit: Unit, consts: dict[str, str]
 ) -> str:
-    """Text table-reference detection reads: the body's string contents."""
-    text = _own_text(nocomment, unit)
+    """Text table-reference detection reads: SQL string literals and consts.
+
+    Only literal contents (plus resolved consts) are inspected, separated by a
+    NUL so a statement cannot bridge two literals, and Go code cannot look like
+    SQL. This keeps comma-list detection from matching ordinary Go slice commas
+    in front of a string containing a tenant table name.
+    """
     values = _resolved_consts(_own_masked(masked, unit), unit, consts)
-    return "\n".join([text, *values])
+    return "\x00".join([*_body_literals(nocomment, unit), *values])
 
 
-def _pinned(text: str) -> bool:
-    if PIN_ORG.search(text) or PIN_WRAPPER.search(text):
+def _pinned(text: str, params: str = "") -> bool:
+    code_text, _, sql_text = text.partition("\x00")
+    if not _local_binding(code_text, "pgtenant", params) and PIN_ORG.search(code_text):
         return True
-    return bool(ROLE_PIN.search(text)) and bool(GUC_WRITE.search(text))
+    if not _local_binding(code_text, "setOrgRLS", params) and re.search(
+        r"(?<![\w.])setOrgRLS\s*\(", code_text
+    ):
+        return True
+    if not _local_binding(code_text, "setOrgScope", params) and re.search(
+        r"(?<![\w.])setOrgScope\s*\(", code_text
+    ):
+        return True
+    return bool(PIN_ROLE_STATEMENT.search(sql_text)) and bool(
+        GUC_WRITE.search(sql_text)
+    )
 
 
 def _unit_problems(
-    pin_text: str, guc_text: str, read_text: str, exempt: bool
+    texts: _UnitTexts,
+    exempt: bool,
+    params: str = "",
 ) -> list[str]:
-    pinned = _pinned(pin_text)
+    pinned = _pinned(texts.pin, params)
     problems: list[str] = []
-    if GUC_WRITE.search(guc_text) and not pinned:
+    if GUC_WRITE.search(texts.guc) and not pinned:
         problems.append("writes app.current_org_id without pinning a tenant role")
     if pinned or exempt:
         return problems
-    reads = TENANT_WRITE.findall(read_text) + TENANT_READ.findall(read_text)
+    reads = _tenant_table_refs(texts.read)
     if reads:
-        tables = ", ".join(f"ibex_core.{name}" for name in dict.fromkeys(reads))
+        tables = ", ".join(dict.fromkeys(reads))
         problems.append(f"reads or writes {tables} without pinning a tenant role")
     return problems
 
@@ -503,7 +619,7 @@ def _pinned_units(
 ) -> dict[int, bool]:
     """Whether each unit's own code (nested literals removed) pins the role."""
     return {
-        id(unit): _pinned(_unit_pin_text(nocomment, masked, unit, consts))
+        id(unit): _pinned(_unit_pin_text(nocomment, masked, unit, consts), unit.params)
         for unit in units
     }
 
@@ -526,7 +642,7 @@ def _tx_conduit(unit: Unit, tx_wrappers: dict[str, set[str]]) -> bool:
     if re.search(r"\*sql\.Tx\b", unit.params):
         return True
     return any(
-        re.search(rf"(?<![A-Za-z0-9_])\*?{re.escape(name)}\b", unit.params)
+        re.search(rf"(?<![\w.])\*?{re.escape(name)}\b", unit.params)
         for name in tx_wrappers
     )
 
@@ -536,10 +652,18 @@ def _is_allowlisted(unit: Unit, allowed: set[str]) -> bool:
     return unit.name is not None and unit.name in allowed
 
 
-def _shape_exempt(unit: Unit, tx_wrappers: dict[str, set[str]], body: str) -> bool:
+def _shape_exempt(
+    unit: Unit,
+    tx_wrappers: dict[str, set[str]],
+    body: str,
+    code: str,
+) -> bool:
     """True when the unit's shape, not its body, is what exempts it."""
     if unit.kind == "literal":
-        return unit.callee in PINNING_HELPERS
+        if unit.callee not in PINNING_HELPERS:
+            return False
+        enclosing_params = "\n".join(unit.enclosing_params)
+        return not _local_binding(code, unit.callee, enclosing_params)
     if unit.name is None:
         return False
     if unit.name[0].isupper():
@@ -559,7 +683,7 @@ def _struct_tx_exempt(
     any other code, so its unpinned read is reported.
     """
     for name, fields in tx_wrappers.items():
-        if not re.search(rf"(?<![A-Za-z0-9_])\*?{re.escape(name)}\b", params):
+        if not re.search(rf"(?<![\w.])\*?{re.escape(name)}\b", params):
             continue
         if any(re.search(rf"\.\s*{re.escape(tx_field)}\b", body) for tx_field in fields):
             return True
@@ -600,8 +724,8 @@ def _called_names(text: str, decl_names: set[str], own_name: str | None) -> list
         if name == own_name:
             continue
         word = re.escape(name)
-        if re.search(rf"(?<![A-Za-z0-9_.]){word}\b", text):
-            edges.append(name)
-        elif re.search(rf"\.\s*{word}\s*\(", text):
+        bare = re.search(rf"(?<![\w.]){word}\b", text)
+        method = re.search(rf"\.\s*{word}\s*\(", text)
+        if bare or method:
             edges.append(name)
     return edges
