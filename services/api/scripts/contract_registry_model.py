@@ -12,16 +12,17 @@ Standard library only; no network access.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 
-SCHEMA: Final = "ibex.contract-registry.v2"
+SCHEMA: Final = "ibex.contract-registry.v3"
 REQUIRED_FIELDS: Final = ("key", "contract_id", "owner", "stability", "status", "evidence")
 GRPC_METHOD_FIELDS: Final = ("key", "contract_id", "owner", "stability", "status", "evidence")
 MCP_TOOL_FIELDS: Final = ("key", "contract_id", "server", "owner", "status", "evidence")
+EVENT_FIELDS: Final = ("key", "contract_id", "owner", "stability", "status", "evidence")
 STABILITIES: Final = frozenset({"stable", "beta", "internal"})
 STATUSES: Final = frozenset({"shipped", "deprecated", "unregistered"})
 METHODS: Final = frozenset({"GET", "POST", "PATCH", "PUT", "DELETE"})
@@ -71,6 +72,11 @@ class RegistryPaths:
         ("ibex-mcp-memory", REPO_ROOT / "services/mcp-memory/mcp_tools.json"),
         ("ibex-mcp-operator", REPO_ROOT / "services/mcp-operator/mcp_tools.json"),
     )
+    event_sources: tuple[tuple[str, Path], ...] = (
+        ("evidence-outbox", REPO_ROOT / "packages/evidenceoutbox/doc.go"),
+        ("revocation", REPO_ROOT / "packages/revocation/event.go"),
+        ("worker", REPO_ROOT / "services/worker/app/task_names.py"),
+    )
     root: Path = REPO_ROOT
 
 
@@ -105,6 +111,7 @@ class CheckContext:
     services: dict[str, Path]
     rpcs: dict[str, Path]
     mcp_surfaces: dict[str, tuple[Path, frozenset[str]]]
+    event_sources: dict[str, tuple[Path, frozenset[str]]] = field(default_factory=dict)
 
 
 def route_key(method: str, path: str) -> str:
