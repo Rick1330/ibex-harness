@@ -7,9 +7,14 @@ from datetime import datetime
 from typing import NoReturn
 from uuid import UUID
 
-from apierror_py import LEGAL_HOLD_SCOPE_CONFLICT, NOT_FOUND, VALIDATION_ERROR
+from apierror_py import (
+    LEGAL_HOLD_SCOPE_CONFLICT,
+    NOT_FOUND,
+    SERVICE_DEGRADED,
+    VALIDATION_ERROR,
+)
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
@@ -28,6 +33,12 @@ _SCOPE_UNIQUE = "legal_holds_one_active_per_scope"
 # The advisory key the retention sweep holds in shared mode (migration
 # 000084, ibex_core.retention_sweep_lock_shared). Keep both literals in sync.
 RETENTION_SWEEP_LOCK_KEY = "ibex_core.retention_sweep"
+# Bounded wait for the advisory locks below: a retention sweep can hold the
+# shared key for a long transaction, and a hold request must fail fast with
+# 503 instead of blocking the API. Static SQL on purpose -- no interpolation.
+HOLD_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '5s'"
+# PostgreSQL lock_not_available, raised when the wait above expires.
+_LOCK_NOT_AVAILABLE = "55P03"
 
 _LIST_ACTIVE_HOLDS_PAGINATED_SQL = """
 SELECT id, org_id, scope, reason, set_by, cleared_by, created_at, cleared_at
@@ -90,6 +101,21 @@ def _reraise_hold_unique_violation(exc: IntegrityError) -> NoReturn:
         raise ApiError(
             code=LEGAL_HOLD_SCOPE_CONFLICT,
             message="Active legal hold already exists for scope",
+        ) from exc
+    raise exc
+
+
+def _sqlstate(exc: DBAPIError) -> str | None:
+    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    return str(state) if state else None
+
+
+def _reraise_hold_db_error(exc: DBAPIError) -> NoReturn:
+    """Map an advisory-lock timeout to 503 SERVICE_DEGRADED; re-raise others."""
+    if _sqlstate(exc) == _LOCK_NOT_AVAILABLE:
+        raise ApiError(
+            code=SERVICE_DEGRADED,
+            message="Legal hold is busy; retry",
         ) from exc
     raise exc
 
@@ -176,6 +202,9 @@ async def set_hold(
     except IntegrityError as exc:
         await session.rollback()
         _reraise_hold_unique_violation(exc)
+    except DBAPIError as exc:
+        await session.rollback()
+        _reraise_hold_db_error(exc)
     return _row(row)
 
 
@@ -186,6 +215,9 @@ async def _insert_hold(
     *,
     set_by: UUID,
 ):
+    # Bound every wait below: a retention sweep holding the shared key must
+    # surface as 503, not as an unbounded request.
+    await session.execute(text(HOLD_LOCK_TIMEOUT_SQL))
     # Serialize with the retention sweep first: its functions take this key in
     # shared mode, so a hold cannot commit while a sweep statement that would
     # miss it is running. A hold committed before the sweep starts is visible

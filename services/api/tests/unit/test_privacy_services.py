@@ -14,9 +14,11 @@ from apierror_py import (
     CAPTURE_POLICY_CONFLICT,
     LEGAL_HOLD_SCOPE_CONFLICT,
     NOT_FOUND,
+    SERVICE_DEGRADED,
     VALIDATION_ERROR,
+    http_status_for_code,
 )
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.errors import ApiError
 from app.pagination import CursorPage, decode_cursor, encode_cursor
@@ -45,6 +47,14 @@ def _integrity(constraint: str) -> IntegrityError:
             self.constraint_name = constraint
 
     return IntegrityError("stmt", {}, _Orig())
+
+
+def _dbapi_error(sqlstate: str) -> DBAPIError:
+    class _Orig(Exception):
+        def __init__(self) -> None:
+            self.sqlstate = sqlstate
+
+    return DBAPIError("stmt", {}, _Orig())
 
 
 def _hold_row(*, org, hold_id=None, cleared=False, created_at=_TS):
@@ -282,7 +292,14 @@ async def test_set_hold_conflict_when_active() -> None:
     org = uuid4()
     user = uuid4()
     body = LegalHoldCreate(reason="x")
-    session.execute = AsyncMock(side_effect=_integrity("legal_holds_one_active_per_scope"))
+    session.execute = AsyncMock(
+        side_effect=[
+            MagicMock(),  # bounded lock wait
+            MagicMock(),  # retention-sweep advisory lock
+            MagicMock(),  # per-org advisory lock
+            _integrity("legal_holds_one_active_per_scope"),
+        ]
+    )
     with pytest.raises(ApiError) as ei:
         await hold_svc.set_hold(session, org, body, set_by=user)
     assert ei.value.code == LEGAL_HOLD_SCOPE_CONFLICT
@@ -307,6 +324,7 @@ async def test_set_hold_happy() -> None:
     row = _hold_row(org=org)
     session.execute = AsyncMock(
         side_effect=[
+            MagicMock(),  # bounded lock wait
             MagicMock(),  # retention-sweep advisory lock
             MagicMock(),  # per-org advisory lock
             _mappings_first(row),
@@ -317,9 +335,11 @@ async def test_set_hold_happy() -> None:
     assert out.id == row["id"]
     assert out.reason == "investigation"
     session.commit.assert_awaited()
-    # Both locks are real statements, not unused mock entries: the shared
-    # retention key first, then the per-org key the purge path also takes.
-    sweep_lock, org_lock = session.execute.await_args_list[:2]
+    # The wait bound is real static SQL and runs before either lock; then both
+    # locks are real statements, not unused mock entries: the shared retention
+    # key first, then the per-org key the purge path also takes.
+    lock_timeout, sweep_lock, org_lock = session.execute.await_args_list[:3]
+    assert str(lock_timeout.args[0]) == hold_svc.HOLD_LOCK_TIMEOUT_SQL
     assert "pg_advisory_xact_lock" in str(sweep_lock.args[0])
     assert sweep_lock.args[1] == {"key": hold_svc.RETENTION_SWEEP_LOCK_KEY}
     assert "pg_advisory_xact_lock" in str(org_lock.args[0])
@@ -353,6 +373,7 @@ async def test_set_hold_insert_no_row() -> None:
     user = uuid4()
     session.execute = AsyncMock(
         side_effect=[
+            MagicMock(),  # bounded lock wait
             MagicMock(),  # retention-sweep advisory lock
             MagicMock(),  # per-org advisory lock
             _mappings_first(None),
@@ -370,9 +391,38 @@ async def test_set_hold_other_integrity_reraises() -> None:
     org = uuid4()
     body = LegalHoldCreate(reason="x")
     user = uuid4()
-    session.execute = AsyncMock(side_effect=_integrity("some_other_constraint"))
+    session.execute = AsyncMock(
+        side_effect=[
+            MagicMock(),  # bounded lock wait
+            MagicMock(),  # retention-sweep advisory lock
+            MagicMock(),  # per-org advisory lock
+            _integrity("some_other_constraint"),
+        ]
+    )
     with pytest.raises(IntegrityError):
         await hold_svc.set_hold(session, org, body, set_by=user)
+
+
+@pytest.mark.asyncio
+async def test_set_hold_lock_timeout_maps_to_degraded() -> None:
+    session = AsyncMock()
+    session.rollback = AsyncMock()
+    session.execute = AsyncMock(side_effect=_dbapi_error("55P03"))
+    with pytest.raises(ApiError) as ei:
+        await hold_svc.set_hold(session, uuid4(), LegalHoldCreate(reason="x"), set_by=uuid4())
+    assert ei.value.code == SERVICE_DEGRADED
+    assert http_status_for_code(ei.value.code) == 503
+    session.rollback.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_hold_other_db_error_reraises() -> None:
+    session = AsyncMock()
+    session.rollback = AsyncMock()
+    session.execute = AsyncMock(side_effect=_dbapi_error("40001"))
+    with pytest.raises(DBAPIError):
+        await hold_svc.set_hold(session, uuid4(), LegalHoldCreate(reason="x"), set_by=uuid4())
+    session.rollback.assert_awaited()
 
 
 @pytest.mark.asyncio

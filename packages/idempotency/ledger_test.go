@@ -421,12 +421,14 @@ func TestPostgresLedgerInspect(t *testing.T) {
 	mock.ExpectQuery(`SELECT count\(\*\) FILTER`).WithArgs(org).
 		WillReturnRows(sqlmock.NewRows([]string{"claimed", "claimed_expired", "finalized", "unsupported"}).
 			AddRow(int64(2), int64(1), int64(3), int64(1)))
+	mock.ExpectQuery(`SELECT EXISTS`).WithArgs(org).
+		WillReturnRows(sqlmock.NewRows([]string{"held"}).AddRow(true))
 	mock.ExpectCommit()
 	got, err := ledger.Inspect(context.Background(), Principal{OrgID: org})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 3, Unsupported: 1}); got != want {
+	if want := (LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 3, Unsupported: 1, Held: true}); got != want {
 		t.Fatalf("inspection=%+v want %+v", got, want)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -441,12 +443,15 @@ type ClaimCall struct {
 
 // TestPostgresLedgerInspectFailures surfaces each dependency error of Inspect
 // instead of returning a zero-value inspection: begin, org pinning, the count
-// scan, and commit.
+// scan, the legal-hold scan, and commit.
 func TestPostgresLedgerInspectFailures(t *testing.T) {
 	org := uuid.New()
 	rows := func() *sqlmock.Rows {
 		return sqlmock.NewRows([]string{"claimed", "claimed_expired", "finalized", "unsupported"}).
 			AddRow(int64(1), int64(0), int64(2), int64(0))
+	}
+	heldRows := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"held"}).AddRow(false)
 	}
 	cases := []struct {
 		name   string
@@ -477,10 +482,20 @@ func TestPostgresLedgerInspectFailures(t *testing.T) {
 			want: "scan failed",
 		},
 		{
+			name: "hold scan failure",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectScopedBegin(mock, org)
+				mock.ExpectQuery(`SELECT count\(\*\) FILTER`).WithArgs(org).WillReturnRows(rows())
+				mock.ExpectQuery(`SELECT EXISTS`).WithArgs(org).WillReturnError(errors.New("hold scan failed"))
+			},
+			want: "hold scan failed",
+		},
+		{
 			name: "commit failure",
 			expect: func(mock sqlmock.Sqlmock) {
 				expectScopedBegin(mock, org)
 				mock.ExpectQuery(`SELECT count\(\*\) FILTER`).WithArgs(org).WillReturnRows(rows())
+				mock.ExpectQuery(`SELECT EXISTS`).WithArgs(org).WillReturnRows(heldRows())
 				mock.ExpectCommit().WillReturnError(errors.New("commit failed"))
 			},
 			want: "commit failed",
