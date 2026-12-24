@@ -24,6 +24,7 @@ dependencies = [
   # 69249), is already present across the services venv set (size impact: small),
   # and avoids adding a JWT stack or hand-rolling RSA (AGENTS.md §11).
   "cryptography>=50.0.0",
+  "ibex-credentials",
 ]
 
 [project.optional-dependencies]
@@ -55,3 +56,6 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.uv.sources]
+ibex-credentials = { path = "../../packages/ibex_credentials" }

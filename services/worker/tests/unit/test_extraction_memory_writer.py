@@ -9,8 +9,10 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from app.credentials.memory_credentials import parse_memory_credentials
 from app.extraction.memory_writer import (
     HttpMemoryWriter,
+    MemoryCredentialUnavailable,
     MemoryHttpConfig,
     MemoryWriteRequest,
     content_derived_idempotency_digest,
@@ -37,9 +39,15 @@ def _memory(*, content: str = "User prefers dark mode in the IDE") -> ExtractedM
 
 
 def _request(memory: ExtractedMemory | None = None) -> MemoryWriteRequest:
+    return _request_for(uuid4(), uuid4(), memory)
+
+
+def _request_for(
+    org_id, agent_id, memory: ExtractedMemory | None = None
+) -> MemoryWriteRequest:
     return MemoryWriteRequest(
-        org_id=uuid4(),
-        agent_id=uuid4(),
+        org_id=org_id,
+        agent_id=agent_id,
         session_id=uuid4(),
         turn_index=3,
         memory=memory or _memory(),
@@ -53,6 +61,82 @@ def _writer(handler, *, token: str = "t") -> HttpMemoryWriter:
         MemoryHttpConfig(base_url="http://memory.example", token=token),
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
+
+
+def _pat(seed: str) -> str:
+    return f"ibex_pat_{uuid4()}_{(seed * 43)[:43]}"
+
+
+def _lookup(entries: list[tuple]) -> object:
+    return parse_memory_credentials(
+        json.dumps(
+            [
+                {"org_id": str(org), "agent_id": str(agent), "token": token}
+                for org, agent, token in entries
+            ]
+        )
+    )
+
+
+def _capture_auth(handler_tokens: list[str]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        handler_tokens.append(request.headers.get("authorization", ""))
+        return httpx.Response(201, json={"data": {"id": str(uuid4())}})
+
+    return handler
+
+
+def _scoped_writer(handler, *, legacy: str, entries: list[tuple]) -> HttpMemoryWriter:
+    return HttpMemoryWriter(
+        MemoryHttpConfig(
+            base_url="http://memory.example",
+            token=legacy,
+            credentials=_lookup(entries),
+        ),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+
+def test_writer_selects_exact_scoped_token() -> None:
+    org, agent = uuid4(), uuid4()
+    scoped = _pat("s")
+    seen: list[str] = []
+    writer = _scoped_writer(_capture_auth(seen), legacy="", entries=[(org, agent, scoped)])
+    writer.write(_request_for(org, agent))
+    assert seen == [f"Bearer {scoped}"]
+
+
+def test_writer_unmapped_pair_uses_legacy_token() -> None:
+    legacy = _pat("l")
+    seen: list[str] = []
+    writer = _scoped_writer(
+        _capture_auth(seen), legacy=legacy, entries=[(uuid4(), uuid4(), _pat("m"))]
+    )
+    writer.write(_request_for(uuid4(), uuid4()))
+    assert seen == [f"Bearer {legacy}"]
+
+
+def test_writer_missing_credential_without_legacy_fails_before_http() -> None:
+    seen: list[str] = []
+    writer = _scoped_writer(
+        _capture_auth(seen), legacy="", entries=[(uuid4(), uuid4(), _pat("x"))]
+    )
+    request = _request_for(uuid4(), uuid4())
+    with pytest.raises(MemoryCredentialUnavailable):
+        writer.write(request)
+    assert seen == []
+
+
+def test_writer_lookup_requires_both_org_and_agent() -> None:
+    org, agent, other_agent, other_org = uuid4(), uuid4(), uuid4(), uuid4()
+    scoped, legacy = _pat("s"), _pat("l")
+    seen: list[str] = []
+    writer = _scoped_writer(
+        _capture_auth(seen), legacy=legacy, entries=[(org, agent, scoped)]
+    )
+    writer.write(_request_for(org, other_agent))
+    writer.write(_request_for(other_org, agent))
+    assert seen == [f"Bearer {legacy}", f"Bearer {legacy}"]
 
 
 def test_writer_posts_labels_and_temporal_fields() -> None:

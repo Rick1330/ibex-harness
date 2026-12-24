@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -565,7 +566,11 @@ def _validate_service_credential_pair(lifecycle: str | None, issue: str | None) 
     ):
         if value is not None:
             _validate_service_credential_size(label, value)
-    if lifecycle is not None and lifecycle == issue:
+    if lifecycle is None:
+        return
+    if issue is None:
+        return
+    if hmac.compare_digest(lifecycle.encode("utf-8"), issue.encode("utf-8")):
         raise ValueError(
             "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must differ; one value cannot hold both authorities"
         )

@@ -158,10 +158,10 @@ revoking tokens) and cannot commit a new live token for an archived/deleted agen
 - **Context:** multi-org/multi-agent retrieval works when the operator supplies the exact map; an
   older single-org profile keeps working with the legacy token. Missing credentials are visible
   as `memory_credential_unavailable` rather than a generic error or a silent empty result.
-- **Residual gaps (not closed by this ADR):** worker extraction writes for secondary agents still
-  use the single worker memory token (context retrieval is covered); bootstrap-managed
-  per-agent `service_token` rows and automatic multi-org credential reconciliation are not
-  included; a compromised multi-tenant process can still choose among the credentials it holds;
+- **Residual gaps (not closed by this ADR):** worker extraction writes can select exact
+  per-org/per-agent tokens from `IBEX_WORKER_MEMORY_CREDENTIALS` (a mapped pair never falls
+  back), but bootstrap-managed per-agent `service_token` rows and automatic multi-org credential
+  reconciliation are not included; a compromised multi-tenant process can still choose among the credentials it holds;
   agent archive/delete publishes one token-revocation event per revoked id after commit, but a
   failed publish is only logged, so a cached validation can still live for the remaining
   validation-cache TTL (30 s default; fresh lookups fail closed and the window is bounded and
