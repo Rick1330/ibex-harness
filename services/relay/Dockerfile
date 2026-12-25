@@ -18,7 +18,7 @@
 # generated protobuf stubs (packages/proto/gen/go/…, gitignored): the relay
 # reaches ibex.auth.v1 through packages/pgtenant, so `buf generate` must run
 # before the image build, exactly as it does for auth and proxy.
-FROM golang:1.26.12-alpine3.24@sha256:f473c015711368d851c672cbbffac9492ca04923772cac4ca142e41a1c18f183 AS build
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
 WORKDIR /src
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
