@@ -24,10 +24,24 @@ type seedIDsE2E struct {
 	sessionID uuid.UUID
 }
 
-type seedInsertE2E struct {
-	label string
-	query string
-	args  []any
+type seedRowKindE2E int
+
+const (
+	seedRowOrganization seedRowKindE2E = iota
+	seedRowUser
+	seedRowAgent
+	seedRowSession
+)
+
+type seedRowDataE2E struct {
+	kind    seedRowKindE2E
+	label   string
+	orgID   uuid.UUID
+	userID  uuid.UUID
+	agentID uuid.UUID
+	name    string
+	slug    string
+	email   string
 }
 
 type seededSessionKeyE2E struct {
@@ -57,34 +71,63 @@ func insertTenantRowsE2E(t *testing.T, ctx context.Context, tx *sql.Tx, slugPref
 	suffix := uuid.NewString()
 	short := suffix[:8]
 	ids := seedIDsE2E{}
-	ids.orgID = mustInsertReturningIDE2E(t, ctx, tx, seedInsertE2E{
+	ids.orgID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
+		kind:  seedRowOrganization,
 		label: "seed organization",
-		query: `INSERT INTO ibex_core.organizations (name, slug) VALUES ($1, $2) RETURNING id`,
-		args:  []any{"producer-redaction-e2e-" + short, slugPrefix + "-" + short},
+		name:  "producer-redaction-e2e-" + short,
+		slug:  slugPrefix + "-" + short,
 	})
-	ids.userID = mustInsertReturningIDE2E(t, ctx, tx, seedInsertE2E{
+	ids.userID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
+		kind:  seedRowUser,
 		label: "seed user",
-		query: `INSERT INTO ibex_core.users (org_id, email, name) VALUES ($1, $2, $3) RETURNING id`,
-		args:  []any{ids.orgID, suffix + "@example.com", "producer-redaction-e2e-user"},
+		orgID: ids.orgID,
+		email: suffix + "@example.com",
+		name:  "producer-redaction-e2e-user",
 	})
-	ids.agentID = mustInsertReturningIDE2E(t, ctx, tx, seedInsertE2E{
-		label: "seed agent",
-		query: `INSERT INTO ibex_core.agents (org_id, created_by, name, slug) VALUES ($1, $2, $3, $4) RETURNING id`,
-		args:  []any{ids.orgID, ids.userID, "producer-redaction-e2e-agent", "agent-" + short},
+	ids.agentID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
+		kind:   seedRowAgent,
+		label:  "seed agent",
+		orgID:  ids.orgID,
+		userID: ids.userID,
+		name:   "producer-redaction-e2e-agent",
+		slug:   "agent-" + short,
 	})
-	ids.sessionID = mustInsertReturningIDE2E(t, ctx, tx, seedInsertE2E{
-		label: "seed session",
-		query: `INSERT INTO ibex_core.sessions (org_id, agent_id, model, provider) VALUES ($1, $2, 'gpt-4o', 'openai') RETURNING id`,
-		args:  []any{ids.orgID, ids.agentID},
+	ids.sessionID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
+		kind:    seedRowSession,
+		label:   "seed session",
+		orgID:   ids.orgID,
+		agentID: ids.agentID,
 	})
 	return ids
 }
 
-func mustInsertReturningIDE2E(t *testing.T, ctx context.Context, tx *sql.Tx, insert seedInsertE2E) uuid.UUID {
+func insertSeedRowE2E(t *testing.T, ctx context.Context, tx *sql.Tx, row seedRowDataE2E) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	if err := tx.QueryRowContext(ctx, insert.query, insert.args...).Scan(&id); err != nil {
-		t.Fatalf("%s: %v", insert.label, err)
+	var err error
+	switch row.kind {
+	case seedRowOrganization:
+		err = tx.QueryRowContext(ctx,
+			`INSERT INTO ibex_core.organizations (name, slug) VALUES ($1, $2) RETURNING id`,
+			row.name, row.slug).Scan(&id)
+	case seedRowUser:
+		err = tx.QueryRowContext(ctx,
+			`INSERT INTO ibex_core.users (org_id, email, name) VALUES ($1, $2, $3) RETURNING id`,
+			row.orgID, row.email, row.name).Scan(&id)
+	case seedRowAgent:
+		err = tx.QueryRowContext(ctx,
+			`INSERT INTO ibex_core.agents (org_id, created_by, name, slug) VALUES ($1, $2, $3, $4) RETURNING id`,
+			row.orgID, row.userID, row.name, row.slug).Scan(&id)
+	case seedRowSession:
+		err = tx.QueryRowContext(ctx,
+			`INSERT INTO ibex_core.sessions (org_id, agent_id, model, provider) VALUES ($1, $2, 'gpt-4o', 'openai') RETURNING id`,
+			row.orgID, row.agentID).Scan(&id)
+	default:
+		t.Fatalf("unknown seed row kind %d", row.kind)
+		return uuid.Nil
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", row.label, err)
 	}
 	return id
 }
@@ -128,17 +171,39 @@ func (f *producerRedactionE2EFixture) registerTenantCleanup(t *testing.T, orgID 
 	})
 }
 
+type cleanupStepE2E int
+
+const (
+	cleanupSessions cleanupStepE2E = iota
+	cleanupAgents
+	cleanupUsers
+	cleanupOrganizations
+)
+
 func (f *producerRedactionE2EFixture) cleanupTenantPostgresE2E(t *testing.T, ctx context.Context, orgID uuid.UUID) {
-	statements := []string{
-		`DELETE FROM ibex_core.sessions WHERE org_id = $1`,
-		`DELETE FROM ibex_core.agents WHERE org_id = $1`,
-		`DELETE FROM ibex_core.users WHERE org_id = $1`,
-		`DELETE FROM ibex_core.organizations WHERE id = $1`,
+	for _, step := range []cleanupStepE2E{cleanupSessions, cleanupAgents, cleanupUsers, cleanupOrganizations} {
+		f.execTenantCleanupE2E(t, ctx, step, orgID)
 	}
-	for _, statement := range statements {
-		if _, err := f.admin.ExecContext(ctx, statement, orgID); err != nil {
-			t.Logf("cleanup postgres tenant %s: %v", orgID, err)
-		}
+}
+
+func (f *producerRedactionE2EFixture) execTenantCleanupE2E(
+	t *testing.T, ctx context.Context, step cleanupStepE2E, orgID uuid.UUID,
+) {
+	var err error
+	switch step {
+	case cleanupSessions:
+		_, err = f.admin.ExecContext(ctx, `DELETE FROM ibex_core.sessions WHERE org_id = $1`, orgID)
+	case cleanupAgents:
+		_, err = f.admin.ExecContext(ctx, `DELETE FROM ibex_core.agents WHERE org_id = $1`, orgID)
+	case cleanupUsers:
+		_, err = f.admin.ExecContext(ctx, `DELETE FROM ibex_core.users WHERE org_id = $1`, orgID)
+	case cleanupOrganizations:
+		_, err = f.admin.ExecContext(ctx, `DELETE FROM ibex_core.organizations WHERE id = $1`, orgID)
+	default:
+		t.Fatalf("unknown cleanup step %d", step)
+	}
+	if err != nil {
+		t.Logf("cleanup postgres tenant %s: %v", orgID, err)
 	}
 }
 

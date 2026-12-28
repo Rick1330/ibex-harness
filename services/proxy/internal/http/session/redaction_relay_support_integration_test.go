@@ -113,13 +113,17 @@ func drainRelayE2E(t *testing.T, ctx context.Context, relay *evidenceoutbox.Rela
 const (
 	projectionPollDeadlineE2E = 5 * time.Second
 	projectionPollIntervalE2E = 600 * time.Millisecond
+)
 
-	projectionExactKeyCountSQLE2E  = `SELECT count() FROM ibex.evidence_events FINAL WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?`
-	projectionAggregateCountSQLE2E = `SELECT count() FROM ibex.evidence_events FINAL WHERE org_id = ? AND aggregate_id = ?`
+type projectionCountKindE2E int
+
+const (
+	projectionCountExactKeyE2E projectionCountKindE2E = iota
+	projectionCountAggregateE2E
 )
 
 type projectionQuerySpecE2E struct {
-	query      string
+	kind       projectionCountKindE2E
 	args       []any
 	errorLabel string
 	rowLabel   string
@@ -128,7 +132,7 @@ type projectionQuerySpecE2E struct {
 
 type projectionCountQueryE2E struct {
 	conn       driver.Conn
-	query      string
+	kind       projectionCountKindE2E
 	args       []any
 	want       uint64
 	errorLabel string
@@ -141,7 +145,8 @@ func waitForProjectionCountE2E(t *testing.T, ctx context.Context, wait projectio
 	deadline := time.Now().Add(projectionPollDeadlineE2E)
 	var last uint64
 	for {
-		if err := wait.conn.QueryRow(ctx, wait.query, wait.args...).Scan(&last); err != nil {
+		err := queryProjectionCountE2E(ctx, wait, &last)
+		if err != nil {
 			t.Fatalf("query projected %s: %v", wait.errorLabel, err)
 		}
 		if last == wait.want {
@@ -154,10 +159,25 @@ func waitForProjectionCountE2E(t *testing.T, ctx context.Context, wait projectio
 	}
 }
 
+func queryProjectionCountE2E(ctx context.Context, wait projectionCountQueryE2E, last *uint64) error {
+	switch wait.kind {
+	case projectionCountExactKeyE2E:
+		return wait.conn.QueryRow(ctx,
+			`SELECT count() FROM ibex.evidence_events FINAL WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?`,
+			wait.args...).Scan(last)
+	case projectionCountAggregateE2E:
+		return wait.conn.QueryRow(ctx,
+			`SELECT count() FROM ibex.evidence_events FINAL WHERE org_id = ? AND aggregate_id = ?`,
+			wait.args...).Scan(last)
+	default:
+		return fmt.Errorf("unknown projection count kind %d", wait.kind)
+	}
+}
+
 func newProjectionCountQueryE2E(conn driver.Conn, want uint64, spec projectionQuerySpecE2E) projectionCountQueryE2E {
 	return projectionCountQueryE2E{
 		conn:       conn,
-		query:      spec.query,
+		kind:       spec.kind,
 		args:       spec.args,
 		want:       want,
 		errorLabel: spec.errorLabel,
@@ -168,11 +188,29 @@ func newProjectionCountQueryE2E(conn driver.Conn, want uint64, spec projectionQu
 
 func aggregateProjectionCountQueryE2E(conn driver.Conn, orgID uuid.UUID, aggregateID string, want uint64) projectionCountQueryE2E {
 	return newProjectionCountQueryE2E(conn, want, projectionQuerySpecE2E{
-		query:      projectionAggregateCountSQLE2E,
+		kind:       projectionCountAggregateE2E,
 		args:       []any{orgID, aggregateID},
 		errorLabel: "aggregate count",
 		rowLabel:   "aggregate",
 		detail:     fmt.Sprintf("org=%s aggregate=%s", orgID, aggregateID),
+	})
+}
+
+type exactKeyProjectionRequestE2E struct {
+	conn    driver.Conn
+	orgID   uuid.UUID
+	eventID uuid.UUID
+	seq     int64
+	want    uint64
+}
+
+func exactKeyProjectionCountQueryE2E(req exactKeyProjectionRequestE2E) projectionCountQueryE2E {
+	return newProjectionCountQueryE2E(req.conn, req.want, projectionQuerySpecE2E{
+		kind:       projectionCountExactKeyE2E,
+		args:       []any{req.orgID, req.eventID, req.seq},
+		errorLabel: "exact key",
+		rowLabel:   "exact-key",
+		detail:     fmt.Sprintf("org=%s event=%s seq=%d", req.orgID, req.eventID, req.seq),
 	})
 }
 

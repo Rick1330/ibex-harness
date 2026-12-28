@@ -95,16 +95,19 @@ type finalRowExpectation struct {
 
 func (s dedupeStore) assertFinalPayload(want finalRowExpectation) {
 	s.t.Helper()
-	const predicate = "FROM ibex.evidence_events FINAL WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?"
 	var count uint64
-	if err := s.conn.QueryRow(s.ctx, "SELECT count() "+predicate, want.orgID, want.eventID, want.seq).Scan(&count); err != nil {
+	if err := s.conn.QueryRow(s.ctx,
+		"SELECT count() FROM ibex.evidence_events FINAL WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?",
+		want.orgID, want.eventID, want.seq).Scan(&count); err != nil {
 		s.t.Fatal(err)
 	}
 	if count != 1 {
 		s.t.Fatalf("tenant %s FINAL rows=%d want 1 (event=%s seq=%d)", want.orgID, count, want.eventID, want.seq)
 	}
 	var payload string
-	if err := s.conn.QueryRow(s.ctx, "SELECT payload "+predicate, want.orgID, want.eventID, want.seq).Scan(&payload); err != nil {
+	if err := s.conn.QueryRow(s.ctx,
+		"SELECT payload FROM ibex.evidence_events FINAL WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?",
+		want.orgID, want.eventID, want.seq).Scan(&payload); err != nil {
 		s.t.Fatal(err)
 	}
 	if payload != want.wantPayload {

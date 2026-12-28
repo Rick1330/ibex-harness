@@ -134,12 +134,9 @@ func assertDeliveredRowE2E(t *testing.T, row e2eOutboxRow) {
 func assertMetadataProjectionE2E(t *testing.T, ctx context.Context, fx *producerRedactionE2EFixture, sc metadataProjectionScenarioE2E) {
 	t.Helper()
 	runCommitted := findOutboxRowByTypeE2E(t, sc.rows, evidenceoutbox.EventTypeRunCommitted)
-	waitForProjectionCountE2E(t, ctx, newProjectionCountQueryE2E(fx.chConn, 1, projectionQuerySpecE2E{
-		query:      projectionExactKeyCountSQLE2E,
-		args:       []any{sc.tenant.orgID, runCommitted.EventID, runCommitted.AggregateSeq},
-		errorLabel: "exact key",
-		rowLabel:   "exact-key",
-		detail:     fmt.Sprintf("org=%s event=%s seq=%d", sc.tenant.orgID, runCommitted.EventID, runCommitted.AggregateSeq),
+	waitForProjectionCountE2E(t, ctx, exactKeyProjectionCountQueryE2E(exactKeyProjectionRequestE2E{
+		conn: fx.chConn, orgID: sc.tenant.orgID, eventID: runCommitted.EventID,
+		seq: runCommitted.AggregateSeq, want: 1,
 	}))
 	waitForProjectionCountE2E(t, ctx, aggregateProjectionCountQueryE2E(
 		fx.chConn, sc.tenant.orgID, sc.reqID, uint64(len(sc.rows)),
