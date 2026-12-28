@@ -41,7 +41,7 @@ var (
 	// case-insensitive, and the trailing boundary keeps ibex_app_admin from
 	// counting as a pin. A later statement or a message that merely mentions
 	// the pin does not match because the pattern is anchored at the start.
-	rolePinPattern = regexp.MustCompile(`(?is)^SET\s+LOCAL\s+ROLE\s+ibex_app\b(?:\s*;|$)`)
+	rolePinPattern = regexp.MustCompile(`(?is)^\s*(?:;\s*)*SET\s+LOCAL\s+ROLE\s+ibex_app\b(?:\s*;|$)`)
 )
 
 // pinWrappers are the call names that pin the transaction by themselves.
@@ -462,29 +462,36 @@ type sqlCursor struct {
 }
 
 // hasGucWrite reports whether a SQL literal writes the org GUC. The literal is
-// tokenized once so comments and quoted SQL regions (single-quoted strings,
-// E-strings, dollar-quoted strings, double-quoted identifiers) are ignored.
-// A write counts when it opens the statement, or when it appears in a statement
-// that opens with SELECT, WITH ... AS (, or VALUES (.
+// tokenized once so comments and quoted SQL regions (string literals,
+// E-strings, U& strings, dollar-quoted strings, double-quoted identifiers) do
+// not contribute call syntax. A write counts when it opens the statement
+// (after any leading empty-statement semicolons), or when it appears in a
+// bounded statement that opens with SELECT, WITH ... AS (, VALUES (, INSERT,
+// UPDATE, DELETE, or EXPLAIN, optionally wrapped in grouping parentheses.
 func hasGucWrite(text string) bool {
+	stripper := sqlCommentStripper{text: text}
+	if proseLiteral.MatchString(stripper.stripped()) {
+		return false
+	}
 	scanner := sqlScanner{text: text}
 	tokens := scanner.tokens()
 	if len(tokens) == 0 {
 		return false
 	}
-	cursor := sqlCursor{tokens: tokens}
-	if cursor.startsGUCWrite() {
-		return true
-	}
-	if !cursor.startsAllowedStatement() {
+	check := newGucCheck(tokens)
+	check.skipLeadingSemicolons()
+	if check.atEnd() {
 		return false
 	}
-	return cursor.containsGUCWrite()
+	if check.startsGUCWrite() {
+		return true
+	}
+	return check.allowsGUCWrite()
 }
 
-// tokens scans the text once, dropping whitespace, comments, and opaque
-// quoted regions (unterminated literals, E-strings, and unterminated dollar
-// quotes) while keeping the tokens that can form a GUC write.
+// tokens scans the text once, dropping whitespace, comments, and unterminated
+// literals while emitting the string, E-string, U& string, dollar-string, and
+// double-quoted identifier tokens that can form a GUC write.
 func (s *sqlScanner) tokens() sqlTokens {
 	tokens := make(sqlTokens, 0)
 	for s.index < len(s.text) {
@@ -496,13 +503,22 @@ func (s *sqlScanner) tokens() sqlTokens {
 	return tokens
 }
 
+type stringStart struct {
+	prefixLen        int
+	quote            byte
+	backslashEscapes bool
+}
+
 func (s *sqlScanner) next() (sqlToken, bool) {
 	if s.skipIgnored() {
 		return sqlToken{}, false
 	}
+	if start, ok := s.stringPrefix(); ok {
+		return s.scanString(start)
+	}
 	switch s.text[s.index] {
 	case '\'', '"':
-		return s.scanQuoted()
+		return s.scanString(stringStart{quote: s.text[s.index]})
 	case '$':
 		return s.scanDollar()
 	}
@@ -510,6 +526,23 @@ func (s *sqlScanner) next() (sqlToken, bool) {
 		return s.scanWord()
 	}
 	return s.scanPunct()
+}
+
+// stringPrefix recognises an E-string or U& string opener at the current
+// position, treating a preceding word-part character as part of a different
+// identifier.
+func (s *sqlScanner) stringPrefix() (stringStart, bool) {
+	if s.index > 0 && sqlChar(s.text[s.index-1]).isWordPart() {
+		return stringStart{}, false
+	}
+	rest := s.text[s.index:]
+	switch {
+	case strings.HasPrefix(rest, "E'"), strings.HasPrefix(rest, "e'"):
+		return stringStart{prefixLen: 1, quote: '\'', backslashEscapes: true}, true
+	case strings.HasPrefix(rest, "U&'"), strings.HasPrefix(rest, "u&'"):
+		return stringStart{prefixLen: 2, quote: '\''}, true
+	}
+	return stringStart{}, false
 }
 
 func (s *sqlScanner) skipIgnored() bool {
@@ -523,10 +556,6 @@ func (s *sqlScanner) skipIgnored() bool {
 	}
 	if strings.HasPrefix(s.text[s.index:], "--") {
 		s.skipLineComment()
-		return true
-	}
-	if s.isEstringStart() {
-		s.skipEstring()
 		return true
 	}
 	return false
@@ -553,60 +582,31 @@ func (s *sqlScanner) skipLineComment() {
 	s.index += 2 + newline + 1
 }
 
-func (s *sqlScanner) isEstringStart() bool {
-	char := s.text[s.index]
-	if char != 'E' && char != 'e' {
-		return false
-	}
-	if s.index+1 >= len(s.text) {
-		return false
-	}
-	if s.text[s.index+1] != '\'' {
-		return false
-	}
-	if s.index == 0 {
-		return true
-	}
-	return !sqlChar(s.text[s.index-1]).isWordPart()
-}
-
-func (s *sqlScanner) skipEstring() {
-	s.index += 2
-	for s.index < len(s.text) {
-		switch {
-		case s.text[s.index] == '\\':
-			s.index += 2
-		case s.text[s.index] != '\'':
-			s.index++
-		case s.index+1 < len(s.text) && s.text[s.index+1] == '\'':
-			s.index += 2
-		default:
-			s.index++
-			return
-		}
-	}
-	s.index = len(s.text)
-}
-
-func (s *sqlScanner) scanQuoted() (sqlToken, bool) {
-	start := s.index
-	quote := s.text[start]
+// scanString scans a quoted string or identifier from its opener: prefixLen
+// characters precede the opening quote, and E-strings also treat a backslash
+// as escaping the following character.
+func (s *sqlScanner) scanString(start stringStart) (sqlToken, bool) {
+	begin := s.index
 	kind := sqlString
-	if quote == '"' {
+	if start.quote == '"' {
 		kind = sqlQuotedIdent
 	}
-	s.index++
+	s.index += start.prefixLen + 1
 	for s.index < len(s.text) {
-		if s.text[s.index] != quote {
+		if start.backslashEscapes && s.text[s.index] == '\\' {
+			s.index += 2
+			continue
+		}
+		if s.text[s.index] != start.quote {
 			s.index++
 			continue
 		}
-		if s.index+1 < len(s.text) && s.text[s.index+1] == quote {
+		if s.index+1 < len(s.text) && s.text[s.index+1] == start.quote {
 			s.index += 2
 			continue
 		}
 		s.index++
-		return sqlToken{kind: kind, text: s.text[start:s.index]}, true
+		return sqlToken{kind: kind, text: s.text[begin:s.index]}, true
 	}
 	s.index = len(s.text)
 	return sqlToken{}, false
@@ -751,84 +751,6 @@ func (c sqlCursor) containsGUCWrite() bool {
 	return false
 }
 
-func (c sqlCursor) startsAllowedStatement() bool {
-	if strings.EqualFold(c.word(), "select") {
-		return true
-	}
-	if strings.EqualFold(c.word(), "values") {
-		return c.next().punct() == "("
-	}
-	if strings.EqualFold(c.word(), "with") {
-		return c.withAsPrefix()
-	}
-	return false
-}
-
-func (c sqlCursor) withAsPrefix() bool {
-	c = c.next()
-	if strings.EqualFold(c.word(), "recursive") {
-		c = c.next()
-	}
-	if !c.isIdentifier() {
-		return false
-	}
-	c, ok := c.next().afterOptionalColumnList()
-	if !ok {
-		return false
-	}
-	if !strings.EqualFold(c.word(), "as") {
-		return false
-	}
-	c, ok = c.next().afterMaterialized()
-	if !ok {
-		return false
-	}
-	return c.punct() == "("
-}
-
-func (c sqlCursor) isIdentifier() bool {
-	token := c.token()
-	if token.kind == sqlWord {
-		return len(token.text) > 0
-	}
-	if token.kind != sqlQuotedIdent {
-		return false
-	}
-	return len(token.text) > 2
-}
-
-func (c sqlCursor) afterOptionalColumnList() (sqlCursor, bool) {
-	if c.punct() != "(" {
-		return c, true
-	}
-	return c.afterColumnList()
-}
-
-func (c sqlCursor) afterColumnList() (sqlCursor, bool) {
-	c = c.next()
-	for !c.atEnd() {
-		if c.punct() == ")" {
-			return c.next(), true
-		}
-		c = c.next()
-	}
-	return c, false
-}
-
-func (c sqlCursor) afterMaterialized() (sqlCursor, bool) {
-	if strings.EqualFold(c.word(), "not") {
-		c = c.next()
-		if !strings.EqualFold(c.word(), "materialized") {
-			return c, false
-		}
-		return c.next(), true
-	}
-	if strings.EqualFold(c.word(), "materialized") {
-		return c.next(), true
-	}
-	return c, true
-}
-
 func (c sqlCursor) gucCall() bool {
 	if c.previous().punct() == "." {
 		return false
@@ -865,22 +787,44 @@ func (c sqlCursor) afterQualifiedCallName() (sqlCursor, bool) {
 }
 
 func (c sqlCursor) atPgCatalog() bool {
-	return strings.EqualFold(c.word(), "pg_catalog")
+	return c.atSqlName("pg_catalog")
 }
 
 func (c sqlCursor) atSetConfig() bool {
-	return strings.EqualFold(c.word(), "set_config")
+	return c.atSqlName("set_config")
+}
+
+// atSqlName matches an unquoted word case-insensitively or the exact
+// lowercase double-quoted identifier (quoted identifiers preserve case).
+func (c sqlCursor) atSqlName(name string) bool {
+	token := c.token()
+	if token.kind == sqlWord {
+		return strings.EqualFold(token.text, name)
+	}
+	return token.kind == sqlQuotedIdent && token.text == `"`+name+`"`
 }
 
 func (c sqlCursor) isGucArgument() bool {
 	token := c.token()
 	switch token.kind {
 	case sqlString:
-		return strings.EqualFold(token.text, "'app.current_org_id'")
+		name, ok := gucStringLiteral(token.text)
+		return ok && strings.EqualFold(name, "'app.current_org_id'")
 	case sqlDollarString:
 		return strings.EqualFold(token.text, "$$app.current_org_id$$")
 	}
 	return false
+}
+
+// gucStringLiteral returns the quoted body of a plain, E-string, or U& string
+// token, including its surrounding single quotes.
+func gucStringLiteral(text string) (string, bool) {
+	for _, prefix := range []string{"", "E", "e", "U&", "u&"} {
+		if strings.HasPrefix(text, prefix+"'") {
+			return text[len(prefix):], true
+		}
+	}
+	return "", false
 }
 
 func (c sqlCursor) gucSet() bool {
@@ -934,11 +878,11 @@ func (c sqlCursor) isQuotedGucName() bool {
 }
 
 func (c sqlCursor) isSetValue() bool {
-	switch c.kind() {
-	case sqlString, sqlBind:
+	token := c.token()
+	if token.kind == sqlBind {
 		return true
 	}
-	return false
+	return token.kind == sqlString && strings.HasPrefix(token.text, "'")
 }
 
 func callTarget(expression ast.Expr) (string, bool, bool) {

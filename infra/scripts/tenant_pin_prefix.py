@@ -200,11 +200,15 @@ def _distinct_on_end(tokens: list[tuple[str, str]]) -> bool:
     return _group_ends_at_last(tokens, start + 2)
 
 
-def _prefix_pairs_sql(tokens: list[tuple[str, str]]) -> bool:
+def _prefix_pairs_sql(
+    tokens: list[tuple[str, str]], skip_index: int = -1
+) -> bool:
     depth = 0
     for index in range(len(tokens) - 1):
         left, right = tokens[index], tokens[index + 1]
         depth = _pair_depth(left, right, depth)
+        if index == skip_index:
+            continue
         if not _prefix_pair_ok(tokens, index, depth):
             return False
     return True
@@ -344,12 +348,216 @@ def _prefix_last_token_ok(tokens: list[tuple[str, str]]) -> bool:
     return False
 
 
+def _strip_leading_statement_separators(text: str) -> str:
+    """``text`` with leading whitespace and empty-statement ``;`` removed."""
+    rest = text.lstrip()
+    while rest.startswith(";"):
+        rest = rest[1:].lstrip()
+    return rest
+
+
+_QUERY_PAREN_STARTS = frozenset({"select", "with", "values", "table"})
+_EXPLAIN_PREFIX_OPTIONS = frozenset({"analyze", "analyse", "verbose"})
+_EXPLAIN_NESTED_STARTERS = _QUERY_PAREN_STARTS | {
+    "insert", "update", "delete",
+}
+_INSERT_SOURCES = frozenset({"values", "select", "with", "table"})
+_TARGET_RESERVED_WORDS = _PREFIX_WORD_LEADS - {"as"}
+
+
+def _matches_top_level_word(
+    token: tuple[str, str], depth: int, words: frozenset[str]
+) -> bool:
+    return all((
+        depth == 0,
+        token[0] == "word",
+        token[1] in words,
+    ))
+
+
+def _top_level_word_index(
+    tokens: list[tuple[str, str]], words: frozenset[str], start: int
+) -> int:
+    depth = 0
+    for index in range(start, len(tokens)):
+        token = tokens[index]
+        if token == ("punct", "("):
+            depth += 1
+        elif token == ("punct", ")"):
+            depth = max(0, depth - 1)
+        elif _matches_top_level_word(token, depth, words):
+            return index
+    return -1
+
+
+def _target_words_ok(
+    tokens: list[tuple[str, str]], start: int, end: int
+) -> bool:
+    if start >= end:
+        return False
+    for kind, text in tokens[start:end]:
+        if kind == "word" and text in _TARGET_RESERVED_WORDS:
+            return False
+    return True
+
+
+def _last_and_pairs_ok(tokens: list[tuple[str, str]], skip_index: int) -> bool:
+    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens, skip_index)
+
+
+def _assignment_follows(tokens: list[tuple[str, str]], set_index: int) -> bool:
+    return any(
+        token == ("punct", "=") for token in tokens[set_index + 2:]
+    )
+
+
+def _update_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    set_index = _top_level_word_index(tokens, frozenset({"set"}), 1)
+    if set_index <= 1:
+        return False
+    if not _target_words_ok(tokens, 1, set_index):
+        return False
+    if not _assignment_follows(tokens, set_index):
+        return False
+    return _last_and_pairs_ok(tokens, set_index - 1)
+
+
+def _insert_target_end(tokens: list[tuple[str, str]], source_index: int) -> int:
+    for index in range(2, source_index):
+        if tokens[index] == ("punct", "("):
+            return index
+    return source_index
+
+
+def _insert_header_ok(tokens: list[tuple[str, str]]) -> bool:
+    if len(tokens) < 4:
+        return False
+    return tokens[1] == ("word", "into")
+
+
+def _values_operand_open(
+    tokens: list[tuple[str, str]], source_index: int
+) -> bool:
+    if source_index + 1 >= len(tokens):
+        return False
+    return tokens[source_index + 1] == ("punct", "(")
+
+
+def _insert_source_ok(
+    tokens: list[tuple[str, str]], source_index: int
+) -> bool:
+    if tokens[source_index][1] != "values":
+        return True
+    return _values_operand_open(tokens, source_index)
+
+
+def _insert_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    if not _insert_header_ok(tokens):
+        return False
+    source_index = _top_level_word_index(tokens, _INSERT_SOURCES, 2)
+    if source_index <= 2:
+        return False
+    target_end = _insert_target_end(tokens, source_index)
+    if not _target_words_ok(tokens, 2, target_end):
+        return False
+    if not _insert_source_ok(tokens, source_index):
+        return False
+    return _last_and_pairs_ok(tokens, source_index - 1)
+
+
+def _delete_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    if len(tokens) < 3 or tokens[1] != ("word", "from"):
+        return False
+    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
+
+
+def _explain_option_token(
+    tokens: list[tuple[str, str]], index: int
+) -> bool:
+    if index >= len(tokens):
+        return False
+    token = tokens[index]
+    if token[0] != "word":
+        return False
+    return token[1] in _EXPLAIN_PREFIX_OPTIONS
+
+
+def _explain_option_group_start(
+    tokens: list[tuple[str, str]], index: int
+) -> bool:
+    if index >= len(tokens):
+        return False
+    if tokens[index] != ("punct", "("):
+        return False
+    next_index = index + 1
+    if next_index >= len(tokens):
+        return False
+    return tokens[next_index][1] not in _EXPLAIN_NESTED_STARTERS
+
+
+def _explain_group_end(
+    tokens: list[tuple[str, str]], index: int
+) -> int:
+    depth = 0
+    for cursor in range(index, len(tokens)):
+        token = tokens[cursor]
+        if token == ("punct", "("):
+            depth += 1
+            continue
+        if token == ("punct", ")"):
+            depth -= 1
+        if depth == 0:
+            return cursor + 1
+    return -1
+
+
+def _explain_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    index = 1
+    while _explain_option_token(tokens, index):
+        index += 1
+    if _explain_option_group_start(tokens, index):
+        index = _explain_group_end(tokens, index)
+        if index == -1:
+            return False
+    if index >= len(tokens):
+        return False
+    return _statement_prefix_ok(tokens[index:])
+
+
+def _paren_query_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    index = 0
+    while index < len(tokens) and tokens[index] == ("punct", "("):
+        index += 1
+    if index >= len(tokens) or tokens[index][0] != "word":
+        return False
+    if tokens[index][1] not in _QUERY_PAREN_STARTS:
+        return False
+    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
+
+
+def _statement_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    if tokens[0][0] != "word":
+        return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
+    starter = tokens[0][1]
+    if starter == "update":
+        return _update_prefix_ok(tokens)
+    if starter == "insert":
+        return _insert_prefix_ok(tokens)
+    if starter == "delete":
+        return _delete_prefix_ok(tokens)
+    if starter == "explain":
+        return _explain_prefix_ok(tokens)
+    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
+
+
 def _guc_call_has_sql_prefix(text: str, call: re.Match[str]) -> bool:
     """Accept only a bounded, recognizable SQL prefix before the call."""
-    prefix = text[:call.start()].strip()
+    prefix = _strip_leading_statement_separators(text[:call.start()])
     if not prefix:
         return True
     tokens = _tail_tokens(prefix)
     if not tokens:
         return True
-    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
+    if tokens[0] == ("punct", "("):
+        return _paren_query_prefix_ok(tokens)
+    return _statement_prefix_ok(tokens)

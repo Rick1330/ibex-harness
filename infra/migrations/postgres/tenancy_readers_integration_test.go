@@ -42,6 +42,7 @@ var bootstrapDefiners = []string{
 	"ibex_core.bootstrap_create_identity(uuid, uuid, text, text, uuid, text, text)",
 	"ibex_core.bootstrap_insert_pat(uuid, uuid, uuid, uuid, text, text, text, bigint)",
 	"ibex_core.bootstrap_upsert_service_token(uuid, text, text, bigint)",
+	"ibex_core.bootstrap_upsert_agent_service_token(uuid, uuid, text, text, bigint)",
 	"ibex_core.bootstrap_upsert_service_credential(uuid, text, bytea)",
 }
 
