@@ -114,15 +114,42 @@ async def _claim(session: _FakeSession, *, key: str = "k", request_hash: str = _
 async def test_inspect_org_maps_state_counts() -> None:
     org_id = uuid4()
     session = _FakeSession(
-        [_Result(_Row(claimed=3, claimed_expired=1, finalized=4, unsupported=2))]
+        [
+            _Result(_Row(claimed=3, claimed_expired=1, finalized=4, unsupported=2)),
+            _Result(_Row(held=False)),
+        ]
     )
     inspection = await _ledger(session).inspect_org(org_id)
     assert inspection.claimed == 3
     assert inspection.claimed_expired == 1
     assert inspection.finalized == 4
     assert inspection.unsupported == 2
+    assert inspection.held is False
     assert "organization_id = :org_id" in session.executed[0]
     assert session.calls[0][1] == {"org_id": org_id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "want"),
+    [(True, True), (False, False)],
+    ids=["active-hold", "no-hold"],
+)
+async def test_inspect_org_reports_active_legal_hold(held: bool, want: bool) -> None:
+    org_id = uuid4()
+    session = _FakeSession(
+        [
+            _Result(_Row(claimed=0, claimed_expired=0, finalized=0, unsupported=0)),
+            _Result(_Row(held=held)),
+        ]
+    )
+    inspection = await _ledger(session).inspect_org(org_id)
+    assert inspection.held is want
+    # The hold read is org-scoped and matches only an uncleared hold.
+    assert "ibex_core.legal_holds" in session.executed[1]
+    assert "org_id = :org_id" in session.executed[1]
+    assert "cleared_at IS NULL" in session.executed[1]
+    assert session.calls[1][1] == {"org_id": org_id}
 
 
 @pytest.mark.asyncio

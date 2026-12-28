@@ -280,6 +280,7 @@ func cleanupLedgerOrgs(t *testing.T, db *sql.DB, principals ...Principal) {
 	t.Helper()
 	for _, p := range principals {
 		for _, stmt := range []string{
+			`DELETE FROM ibex_core.legal_holds WHERE org_id=$1`,
 			`DELETE FROM ibex_core.idempotency_ledger WHERE organization_id=$1`,
 			`DELETE FROM ibex_core.agents WHERE org_id=$1`,
 			`DELETE FROM ibex_core.organizations WHERE id=$1`,
@@ -300,6 +301,27 @@ func TestIntegration_PostgresLedger_InspectClassifiesStates(t *testing.T) {
 	t.Cleanup(func() { cleanupLedgerOrgs(t, db, orgA, orgB) })
 	ctx := context.Background()
 
+	seedInspectStates(t, ctx, db, orgA)
+
+	inspect := newTestLedger(t, db, time.Minute)
+	want := LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 1, Unsupported: 1, Held: true}
+	if got := inspectOrgSnapshot(t, ctx, inspect, orgA); got != want {
+		t.Fatalf("org A inspection = %+v, want %+v", got, want)
+	}
+	// A second read returns the same counts: inspection does not mutate.
+	if again := inspectOrgSnapshot(t, ctx, inspect, orgA); again != want {
+		t.Fatalf("second org A inspection = %+v, want %+v", again, want)
+	}
+	if empty := inspectOrgSnapshot(t, ctx, inspect, orgB); empty != (LedgerInspection{}) {
+		t.Fatalf("org B inspection = %+v, want zero counts", empty)
+	}
+}
+
+// seedInspectStates seeds one ledger row per inspectable bucket for orgA and an
+// active legal hold: a live claim, a finalized row, an expired claim, and a
+// directly inserted 'reconciling' row (no adapter writes that state).
+func seedInspectStates(t *testing.T, ctx context.Context, db *sql.DB, orgA Principal) {
+	t.Helper()
 	long := newLedgerFixtureFor(t, db, orgA, 2*time.Minute)
 	long.requireKind(long.claim("inspect-owned", HashRequest([]byte("owned"))), ClaimOwned)
 	done := long.claim("inspect-finalized", HashRequest([]byte("finalized")))
@@ -321,23 +343,23 @@ func TestIntegration_PostgresLedger_InspectClassifiesStates(t *testing.T) {
 		t.Fatalf("insert reconciling row: %v", err)
 	}
 
-	inspect := newTestLedger(t, db, time.Minute)
-	want := LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 1, Unsupported: 1}
-	got, err := inspect.Inspect(ctx, orgA)
+	// An active legal hold (cleared_at IS NULL) for org A only: inspection must
+	// report it for A and never for B.
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO ibex_core.legal_holds (org_id, reason, set_by) VALUES ($1, $2, $3)`,
+		orgA.OrgID, "inspect hold", uuid.New(),
+	); err != nil {
+		t.Fatalf("insert legal hold: %v", err)
+	}
+}
+
+// inspectOrgSnapshot returns one org's inspection, failing the test on error.
+func inspectOrgSnapshot(t *testing.T, ctx context.Context, ledger *PostgresLedger, org Principal) LedgerInspection {
+	t.Helper()
+	got, err := ledger.Inspect(ctx, org)
 	if err != nil {
-		t.Fatalf("inspect org A: %v", err)
+		t.Fatalf("inspect org %s: %v", org.OrgID, err)
 	}
-	if got != want {
-		t.Fatalf("org A inspection = %+v, want %+v", got, want)
-	}
-	if again, err := inspect.Inspect(ctx, orgA); err != nil || again != want {
-		t.Fatalf("second org A inspection = %+v err=%v, want %+v", again, err, want)
-	}
-	empty, err := inspect.Inspect(ctx, orgB)
-	if err != nil {
-		t.Fatalf("inspect org B: %v", err)
-	}
-	if empty != (LedgerInspection{}) {
-		t.Fatalf("org B inspection = %+v, want zero counts", empty)
-	}
+	return got
 }
