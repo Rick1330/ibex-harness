@@ -57,10 +57,14 @@ func (f *relayAllowlistFixture) requireCleanupColumn(t *testing.T, want bool) {
 	if !want {
 		return
 	}
-	if info.dataType != "boolean" || info.nullable != "NO" ||
-		!strings.Contains(info.defaultValue, "false") {
+	if !info.hasBooleanFalseDefault() {
 		t.Fatalf("projection_cleanup_pending metadata = %+v, want boolean NOT NULL DEFAULT FALSE", info)
 	}
+}
+
+func (c relayCleanupColumn) hasBooleanFalseDefault() bool {
+	return c.dataType == "boolean" && c.nullable == "NO" &&
+		strings.Contains(c.defaultValue, "false")
 }
 
 func newRelayCleanupFixture(t *testing.T) *relayAllowlistFixture {
@@ -108,6 +112,11 @@ type relayCleanupDownRow struct {
 	status    string
 	attempts  int
 	lastError sql.NullString
+}
+
+func (r relayCleanupDownRow) isFailedWithError(message string) bool {
+	return r.status == "failed" && r.lastError.Valid &&
+		r.lastError.String == message
 }
 
 func (f *relayAllowlistFixture) downRowState(
@@ -507,8 +516,7 @@ func TestRelayCleanupObligation_DownToBaseAndRoundTrip(t *testing.T) {
 		delaySecs: 1,
 	}), 1)
 	oldState := f.downRowState(t, idOld)
-	if oldState.status != "failed" || !oldState.lastError.Valid ||
-		oldState.lastError.String != "old" {
+	if !oldState.isFailedWithError("old") {
 		t.Fatalf("v87 mark result = %+v, want failed/old", oldState)
 	}
 

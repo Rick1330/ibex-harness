@@ -100,72 +100,111 @@ func backdateOutboxClaimedAt(t *testing.T, admin *sql.DB, id uuid.UUID) {
 	}
 }
 
-// TestIntegration_RelayProcessBatch_PerRowAckIsolation verifies one row's stale
-// acknowledgement fails its ack without poisoning it or blocking the remaining
-// row in the same batch, and that RecoverInFlight later replays it exactly once.
-func TestIntegration_RelayProcessBatch_PerRowAckIsolation(t *testing.T) {
+type rowIsolationFixture struct {
+	t         *testing.T
+	ctx       context.Context
+	admin     *sql.DB
+	rowIDs    []uuid.UUID
+	deliverer *firstRowAckBumpDeliverer
+	relay     *evidenceoutbox.Relay
+}
+
+func newRowIsolationFixture(t *testing.T) *rowIsolationFixture {
+	t.Helper()
 	admin := relaytest.OpenMigratedDB(t)
-	orgID, agentID, sessionID := relaytest.SeedOrgWithSession(t, admin, "relay-row-isolation")
 	ctx := context.Background()
+	orgID, agentID, sessionID := relaytest.SeedOrgWithSession(t, admin, "relay-row-isolation")
+	store := newRowIsolationStore(t, admin)
+	rowIDs := persistTwoFencedRows(t, ctx, twoRowScope{
+		store: store, orgID: orgID, agentID: agentID, sessionID: sessionID,
+	})
+	deliverer := &firstRowAckBumpDeliverer{admin: admin}
+	relay := newRowIsolationRelay(t, ctx, deliverer, relayAllowlist(orgID, agentID))
+	return &rowIsolationFixture{
+		t: t, ctx: ctx, admin: admin, rowIDs: rowIDs,
+		deliverer: deliverer, relay: relay,
+	}
+}
+
+func newRowIsolationStore(t *testing.T, admin *sql.DB) *evidenceoutbox.Store {
+	t.Helper()
+	store, err := evidenceoutbox.NewStore(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func newRowIsolationRelay(
+	t *testing.T, ctx context.Context, deliverer evidenceoutbox.Deliverer,
+	allowlist evidenceoutbox.RelayAllowlist,
+) *evidenceoutbox.Relay {
+	t.Helper()
 	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
 		t.Fatalf("openRelayDB: %v", err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
-	store, err := evidenceoutbox.NewStore(admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rowIDs := persistTwoFencedRows(t, ctx, twoRowScope{
-		store: store, orgID: orgID, agentID: agentID, sessionID: sessionID,
-	})
-
-	deliverer := &firstRowAckBumpDeliverer{admin: admin}
 	relay, err := evidenceoutbox.NewRelay(pinned, deliverer, evidenceoutbox.RelayConfig{
-		BatchSize: 2, MaxAttempts: 5, Allowlist: relayAllowlist(orgID, agentID),
+		BatchSize: 2, MaxAttempts: 5, Allowlist: allowlist,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return relay
+}
 
-	batch, err := relay.ProcessBatch(ctx)
+// TestIntegration_RelayProcessBatch_PerRowAckIsolation verifies one row's stale
+// acknowledgement fails its ack without poisoning it or blocking the remaining
+// row in the same batch, and that RecoverInFlight later replays it exactly once.
+func TestIntegration_RelayProcessBatch_PerRowAckIsolation(t *testing.T) {
+	f := newRowIsolationFixture(t)
+	firstID := f.requireFirstBatchIsolation()
+	assertNoImmediateReclaim(t, f.ctx, f.relay)
+	f.requireRecoveredReplay(firstID)
+}
+
+func (f *rowIsolationFixture) requireFirstBatchIsolation() uuid.UUID {
+	f.t.Helper()
+	batch, err := f.relay.ProcessBatch(f.ctx)
 	if err == nil || !strings.Contains(err.Error(), "stale claim") {
-		t.Fatalf("first ProcessBatch err=%v want stale claim", err)
+		f.t.Fatalf("first ProcessBatch err=%v want stale claim", err)
 	}
-	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 2, Delivered: 1})
-	firstID, calls := deliverer.snapshot()
+	requireRelayBatch(f.t, batch, evidenceoutbox.RelayBatchResult{Claimed: 2, Delivered: 1})
+	firstID, calls := f.deliverer.snapshot()
 	if calls != 2 {
-		t.Fatalf("deliverer calls=%d want 2", calls)
+		f.t.Fatalf("deliverer calls=%d want 2", calls)
 	}
-	otherID := otherRowID(t, rowIDs, firstID)
-	requireOutboxState(t, admin, firstID, outboxStateExpectation{
-		status: "in_flight", attempts: 2, checkAttempts: true,
-	})
-	requireOutboxState(t, admin, otherID, outboxStateExpectation{
-		status: "delivered", attempts: 1, checkAttempts: true,
-	})
+	otherID := otherRowID(f.t, f.rowIDs, firstID)
+	f.requireRowState(firstID, "in_flight", 2)
+	f.requireRowState(otherID, "delivered", 1)
+	return firstID
+}
 
-	assertNoImmediateReclaim(t, ctx, relay)
-
-	backdateOutboxClaimedAt(t, admin, firstID)
-	recovered, err := relay.RecoverInFlight(ctx, time.Nanosecond)
+func (f *rowIsolationFixture) requireRecoveredReplay(firstID uuid.UUID) {
+	f.t.Helper()
+	backdateOutboxClaimedAt(f.t, f.admin, firstID)
+	recovered, err := f.relay.RecoverInFlight(f.ctx, time.Nanosecond)
 	if err != nil || recovered != 1 {
-		t.Fatalf("RecoverInFlight recovered=%d err=%v want 1, nil", recovered, err)
+		f.t.Fatalf("RecoverInFlight recovered=%d err=%v want 1, nil", recovered, err)
 	}
-	batch, err = relay.ProcessBatch(ctx)
+	batch, err := f.relay.ProcessBatch(f.ctx)
 	if err != nil {
-		t.Fatalf("replay ProcessBatch: %v", err)
+		f.t.Fatalf("replay ProcessBatch: %v", err)
 	}
-	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Delivered: 1})
-	requireOutboxState(t, admin, firstID, outboxStateExpectation{
-		status: "delivered", attempts: 3, checkAttempts: true,
-	})
-	requireOutboxState(t, admin, otherID, outboxStateExpectation{
-		status: "delivered", attempts: 1, checkAttempts: true,
-	})
-	if _, replayCalls := deliverer.snapshot(); replayCalls != 3 {
-		t.Fatalf("deliverer calls=%d want 3", replayCalls)
+	requireRelayBatch(f.t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Delivered: 1})
+	f.requireRowState(firstID, "delivered", 3)
+	f.requireRowState(otherRowID(f.t, f.rowIDs, firstID), "delivered", 1)
+	if _, replayCalls := f.deliverer.snapshot(); replayCalls != 3 {
+		f.t.Fatalf("deliverer calls=%d want 3", replayCalls)
 	}
+}
+
+func (f *rowIsolationFixture) requireRowState(id uuid.UUID, status string, attempts int) {
+	f.t.Helper()
+	requireOutboxState(f.t, f.admin, id, outboxStateExpectation{
+		status: status, attempts: attempts, checkAttempts: true,
+	})
 }
 
 func assertNoImmediateReclaim(t *testing.T, ctx context.Context, relay *evidenceoutbox.Relay) {

@@ -142,21 +142,28 @@ func (r *Relay) ProcessBatch(ctx context.Context) (RelayBatchResult, error) {
 func (r *Relay) processClaimed(ctx context.Context, rows []OutboxRow, out *RelayBatchResult) []error {
 	var errs []error
 	for _, row := range rows {
-		if err := ctx.Err(); err != nil {
-			errs = append(errs, err)
-			break
+		ctxErr := ctx.Err()
+		if ctxErr != nil {
+			return append(errs, ctxErr)
 		}
-		if err := r.deliverOne(ctx, row, out); err != nil {
-			errs = append(errs, err)
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				if !errors.Is(err, ctxErr) {
-					errs = append(errs, ctxErr)
-				}
-				break
-			}
+		err := r.deliverOne(ctx, row, out)
+		if err == nil {
+			continue
+		}
+		errs = append(errs, err)
+		ctxErr = ctx.Err()
+		if ctxErr != nil {
+			return appendIfDistinct(errs, ctxErr, err)
 		}
 	}
 	return errs
+}
+
+func appendIfDistinct(errs []error, ctxErr, cause error) []error {
+	if errors.Is(cause, ctxErr) {
+		return errs
+	}
+	return append(errs, ctxErr)
 }
 
 func (r *Relay) claimBatch(ctx context.Context) ([]OutboxRow, error) {

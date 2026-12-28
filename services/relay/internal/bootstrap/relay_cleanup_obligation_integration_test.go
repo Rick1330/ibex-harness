@@ -110,30 +110,41 @@ type poisonRowExpectation struct {
 	cleanup   bool
 }
 
-func (f *cleanupObligationFixture) requireFailedCleanupRow(
-	wantAttempts int, wantLastError string,
-) outboxRowState {
-	f.t.Helper()
-	state := requireOutboxState(f.t, f.admin, f.rowID, outboxStateExpectation{
-		status: "failed", attempts: wantAttempts, checkAttempts: true,
-	})
-	if state.lastError != wantLastError {
-		f.t.Fatalf("last_error=%q want %q", state.lastError, wantLastError)
-	}
-	requireCleanupPending(f.t, f.admin, f.rowID, true)
-	return state
+// rowStateExpectation is the shared persisted-row expectation for the
+// cleanup-obligation status/last_error/cleanup-flag assertions.
+type rowStateExpectation struct {
+	status    string
+	attempts  int
+	lastError string
+	cleanup   bool
 }
 
-func (f *cleanupObligationFixture) requirePoisonRow(want poisonRowExpectation) outboxRowState {
+func (f *cleanupObligationFixture) requireRowState(want rowStateExpectation) outboxRowState {
 	f.t.Helper()
 	state := requireOutboxState(f.t, f.admin, f.rowID, outboxStateExpectation{
-		status: "poison", attempts: want.attempts, checkAttempts: true,
+		status: want.status, attempts: want.attempts, checkAttempts: true,
 	})
 	if state.lastError != want.lastError {
 		f.t.Fatalf("last_error=%q want %q", state.lastError, want.lastError)
 	}
 	requireCleanupPending(f.t, f.admin, f.rowID, want.cleanup)
 	return state
+}
+
+func (f *cleanupObligationFixture) requireFailedCleanupRow(
+	wantAttempts int, wantLastError string,
+) outboxRowState {
+	f.t.Helper()
+	return f.requireRowState(rowStateExpectation{
+		status: "failed", attempts: wantAttempts, lastError: wantLastError, cleanup: true,
+	})
+}
+
+func (f *cleanupObligationFixture) requirePoisonRow(want poisonRowExpectation) outboxRowState {
+	f.t.Helper()
+	return f.requireRowState(rowStateExpectation{
+		status: "poison", attempts: want.attempts, lastError: want.lastError, cleanup: want.cleanup,
+	})
 }
 
 func (f *cleanupObligationFixture) setRowInFlight() {

@@ -53,89 +53,172 @@ func (d *funcDeliverer) DeliverWithTombstoneFence(
 	return d.Deliver(ctx, row)
 }
 
+type batchIsolationCase struct {
+	name        string
+	rows        int
+	deliver     func(ctx context.Context, cancel context.CancelFunc, row OutboxRow, ids []uuid.UUID) error
+	expect      func(mock sqlmock.Sqlmock, ids []uuid.UUID)
+	wantResult  RelayBatchResult
+	wantCalls   int
+	wantErrText string
+	wantErrIs   error
+}
+
+type batchIsolationOutcome struct {
+	result RelayBatchResult
+	calls  int
+	err    error
+}
+
 func TestUnit_ProcessBatch_ContinuesAfterRowAckError(t *testing.T) {
 	t.Parallel()
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	id1, id2 := uuid.New(), uuid.New()
-	d := &funcDeliverer{}
-	relay, err := NewRelay(db, d, RelayConfig{
-		BatchSize: 2, MaxAttempts: 3, Allowlist: testRelayAllowlist(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).
-		WithArgs(2, sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnRows(claimRows17(claimRowSpec{id: id1, attempts: 1}, claimRowSpec{id: id2, attempts: 1}))
-	mock.ExpectCommit()
-	expectAck(mock, id1, 0)
-	mock.ExpectRollback()
-	expectAck(mock, id2, 1)
-	mock.ExpectCommit()
-
-	res, err := relay.ProcessBatch(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "stale claim ack") {
-		t.Fatalf("err=%v want stale claim ack", err)
-	}
-	if res != (RelayBatchResult{Claimed: 2, Delivered: 1}) {
-		t.Fatalf("res=%+v want claimed=2 delivered=1", res)
-	}
-	if d.calls != 2 {
-		t.Fatalf("deliveries=%d want 2", d.calls)
-	}
-	assertMockExpectations(t, mock)
+	runBatchIsolationCase(t, staleAckIsolationCase())
 }
 
 func TestUnit_ProcessBatch_ContinuesAfterRowMarkFailureError(t *testing.T) {
 	t.Parallel()
+	runBatchIsolationCase(t, staleMarkFailureIsolationCase())
+}
+
+func TestUnit_ProcessBatch_CanceledStopsRemainingRows(t *testing.T) {
+	t.Parallel()
+	runBatchIsolationCase(t, canceledIsolationCase("canceled stops remaining rows", 2, nil))
+}
+
+func TestUnit_ProcessBatch_CanceledDuringDeliverySkipsMarkFailure(t *testing.T) {
+	t.Parallel()
+	runBatchIsolationCase(t, canceledIsolationCase("canceled before mark skips mark_failure", 1, errors.New("sink down")))
+}
+
+func staleAckIsolationCase() batchIsolationCase {
+	return batchIsolationCase{
+		name: "stale ack continues",
+		rows: 2,
+		deliver: func(context.Context, context.CancelFunc, OutboxRow, []uuid.UUID) error {
+			return nil
+		},
+		expect: func(mock sqlmock.Sqlmock, ids []uuid.UUID) {
+			expectIsolationClaim(mock, ids)
+			expectAck(mock, ids[0], 0)
+			mock.ExpectRollback()
+			expectAck(mock, ids[1], 1)
+			mock.ExpectCommit()
+		},
+		wantResult:  RelayBatchResult{Claimed: 2, Delivered: 1},
+		wantCalls:   2,
+		wantErrText: "stale claim ack",
+	}
+}
+
+func staleMarkFailureIsolationCase() batchIsolationCase {
+	return batchIsolationCase{
+		name: "stale mark failure continues",
+		rows: 2,
+		deliver: func(_ context.Context, _ context.CancelFunc, row OutboxRow, ids []uuid.UUID) error {
+			if row.ID == ids[0] {
+				return errors.New("sink down")
+			}
+			return nil
+		},
+		expect: func(mock sqlmock.Sqlmock, ids []uuid.UUID) {
+			expectIsolationClaim(mock, ids)
+			mock.ExpectBegin()
+			mock.ExpectQuery(`evidence_outbox_mark_failure`).
+				WithArgs(ids[0], 1, StatusFailed, "sink down", sqlmock.AnyArg(), false,
+					sqlmock.AnyArg(), sqlmock.AnyArg()).
+				WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+			mock.ExpectRollback()
+			expectAck(mock, ids[1], 1)
+			mock.ExpectCommit()
+		},
+		wantResult:  RelayBatchResult{Claimed: 2, Delivered: 1},
+		wantCalls:   2,
+		wantErrText: "stale claim failure",
+	}
+}
+
+func canceledIsolationCase(name string, rows int, deliverErr error) batchIsolationCase {
+	return batchIsolationCase{
+		name: name,
+		rows: rows,
+		deliver: func(_ context.Context, cancel context.CancelFunc, _ OutboxRow, _ []uuid.UUID) error {
+			cancel()
+			return deliverErr
+		},
+		expect: func(mock sqlmock.Sqlmock, ids []uuid.UUID) {
+			expectIsolationClaim(mock, ids)
+		},
+		wantResult: RelayBatchResult{Claimed: rows},
+		wantCalls:  1,
+		wantErrIs:  context.Canceled,
+	}
+}
+
+func runBatchIsolationCase(t *testing.T, tc batchIsolationCase) {
+	t.Helper()
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	id1, id2 := uuid.New(), uuid.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ids := isolationRowIDs(tc.rows)
 	d := &funcDeliverer{fn: func(_ context.Context, row OutboxRow) error {
-		if row.ID == id1 {
-			return errors.New("sink down")
-		}
-		return nil
+		return tc.deliver(ctx, cancel, row, ids)
 	}}
 	relay, err := NewRelay(db, d, RelayConfig{
-		BatchSize: 2, MaxAttempts: 3, Allowlist: testRelayAllowlist(),
+		BatchSize: tc.rows, MaxAttempts: 3, Allowlist: testRelayAllowlist(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	tc.expect(mock, ids)
+	res, err := relay.ProcessBatch(ctx)
+	assertBatchIsolationOutcome(t, tc, batchIsolationOutcome{result: res, calls: d.calls, err: err})
+	assertMockExpectations(t, mock)
+}
+
+func isolationRowIDs(n int) []uuid.UUID {
+	ids := make([]uuid.UUID, n)
+	for i := range ids {
+		ids[i] = uuid.New()
+	}
+	return ids
+}
+
+func expectIsolationClaim(mock sqlmock.Sqlmock, ids []uuid.UUID) {
+	specs := make([]claimRowSpec, len(ids))
+	for i, id := range ids {
+		specs[i] = claimRowSpec{id: id, attempts: 1}
+	}
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_claim_pending`).
-		WithArgs(2, sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnRows(claimRows17(claimRowSpec{id: id1, attempts: 1}, claimRowSpec{id: id2, attempts: 1}))
+		WithArgs(len(ids), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(claimRows17(specs...))
 	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_mark_failure`).
-		WithArgs(id1, 1, StatusFailed, "sink down", sqlmock.AnyArg(), false,
-			sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
-	mock.ExpectRollback()
-	expectAck(mock, id2, 1)
-	mock.ExpectCommit()
+}
 
-	res, err := relay.ProcessBatch(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "stale claim failure") {
-		t.Fatalf("err=%v want stale claim failure", err)
+func assertBatchIsolationOutcome(
+	t *testing.T, tc batchIsolationCase, got batchIsolationOutcome,
+) {
+	t.Helper()
+	if !batchIsolationErrMatches(got.err, tc.wantErrIs, tc.wantErrText) {
+		t.Fatalf("err=%v want %v %q", got.err, tc.wantErrIs, tc.wantErrText)
 	}
-	if res != (RelayBatchResult{Claimed: 2, Delivered: 1}) {
-		t.Fatalf("res=%+v want claimed=2 delivered=1", res)
+	if got.result != tc.wantResult {
+		t.Fatalf("res=%+v want %+v", got.result, tc.wantResult)
 	}
-	if d.calls != 2 {
-		t.Fatalf("deliveries=%d want 2", d.calls)
+	if got.calls != tc.wantCalls {
+		t.Fatalf("deliveries=%d want %d", got.calls, tc.wantCalls)
 	}
-	assertMockExpectations(t, mock)
+}
+
+func batchIsolationErrMatches(err, wantIs error, wantText string) bool {
+	if wantIs != nil {
+		return errors.Is(err, wantIs)
+	}
+	return err != nil && strings.Contains(err.Error(), wantText)
 }
 
 func expectAck(mock sqlmock.Sqlmock, id uuid.UUID, affected int) {
@@ -143,83 +226,4 @@ func expectAck(mock sqlmock.Sqlmock, id uuid.UUID, affected int) {
 	mock.ExpectQuery(`evidence_outbox_mark_delivered`).
 		WithArgs(id, 1, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(affected))
-}
-
-func TestUnit_ProcessBatch_CanceledStopsRemainingRows(t *testing.T) {
-	t.Parallel()
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	d := &funcDeliverer{fn: func(context.Context, OutboxRow) error {
-		cancel()
-		return nil
-	}}
-	relay, err := NewRelay(db, d, RelayConfig{
-		BatchSize: 2, MaxAttempts: 3, Allowlist: testRelayAllowlist(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).
-		WithArgs(2, sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnRows(claimRows17(
-			claimRowSpec{id: uuid.New(), attempts: 1},
-			claimRowSpec{id: uuid.New(), attempts: 1},
-		))
-	mock.ExpectCommit()
-
-	res, err := relay.ProcessBatch(ctx)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err=%v want context canceled", err)
-	}
-	if res != (RelayBatchResult{Claimed: 2}) {
-		t.Fatalf("res=%+v want claimed=2 only", res)
-	}
-	if d.calls != 1 {
-		t.Fatalf("deliveries=%d want 1", d.calls)
-	}
-	assertMockExpectations(t, mock)
-}
-
-func TestUnit_ProcessBatch_CanceledDuringDeliverySkipsMarkFailure(t *testing.T) {
-	t.Parallel()
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	d := &funcDeliverer{fn: func(context.Context, OutboxRow) error {
-		cancel()
-		return errors.New("sink down")
-	}}
-	relay, err := NewRelay(db, d, RelayConfig{
-		BatchSize: 1, MaxAttempts: 3, Allowlist: testRelayAllowlist(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).
-		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnRows(claimRows17(claimRowSpec{id: uuid.New(), attempts: 1}))
-	mock.ExpectCommit()
-
-	res, err := relay.ProcessBatch(ctx)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err=%v want context canceled", err)
-	}
-	if res != (RelayBatchResult{Claimed: 1}) {
-		t.Fatalf("res=%+v want claimed=1 only", res)
-	}
-	if d.calls != 1 {
-		t.Fatalf("deliveries=%d want 1", d.calls)
-	}
-	assertMockExpectations(t, mock)
 }
