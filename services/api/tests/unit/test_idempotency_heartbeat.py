@@ -243,13 +243,21 @@ async def test_request_cancellation_during_heartbeat_shutdown_rolls_back() -> No
     request = asyncio.create_task(_run_keyed(gate, _mutate, agent))
     await asyncio.wait_for(stopping.wait(), timeout=1.0)
     request.cancel()
+    # Yield so the cancellation reaches _stop_heartbeat while the heartbeat
+    # is still blocked in cleanup; nothing may unwind until it releases.
+    await asyncio.sleep(0)
+    assert not request.done()
+    assert "heartbeat-cleanup" not in events
+    assert "rollback" not in events
+    assert "release" not in events
     allow_stop.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(request, timeout=1.0)
 
+    assert "heartbeat-cancelled" in events
     assert "finalize" not in events
     assert "commit" not in events
-    assert "rollback" in events
+    assert events.index("heartbeat-cleanup") < events.index("rollback")
     assert events.index("heartbeat-cleanup") < events.index("release")
     assert ledger.release.await_count == 1
     ledger.finalize_in_transaction.assert_not_awaited()
