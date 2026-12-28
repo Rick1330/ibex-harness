@@ -63,6 +63,14 @@ WORKER_SOURCE = "worker"
 WORKER_TASK = "ibex.worker.test.thing"
 WORKER_KEY = f"{WORKER_SOURCE}/{WORKER_TASK}"
 WORKER_SOURCE_FILE = "services/worker/app/task_names.py"
+LIFECYCLE_SOURCE = "memory-lifecycle"
+LIFECYCLE_EVENT = "created"
+LIFECYCLE_KEY = f"{LIFECYCLE_SOURCE}/{LIFECYCLE_EVENT}"
+LIFECYCLE_SOURCE_FILE = "services/memory/app/lifecycle.py"
+_EVENT_EVIDENCE = {
+    WORKER_SOURCE: WORKER_SOURCE_FILE,
+    LIFECYCLE_SOURCE: LIFECYCLE_SOURCE_FILE,
+}
 
 
 @dataclass(frozen=True)
@@ -145,7 +153,7 @@ def event_row(key: str = EVENT_KEY, **overrides: str) -> dict[str, str]:
         "owner": "api",
         "stability": "internal",
         "status": "shipped",
-        "evidence": WORKER_SOURCE_FILE if source == WORKER_SOURCE else EVENT_SOURCE_FILE,
+        "evidence": _EVENT_EVIDENCE.get(source, EVENT_SOURCE_FILE),
     }
     row.update(overrides)
     return row
@@ -243,7 +251,7 @@ def _mcp_rows(spec: WorkspaceSpec) -> list[dict[str, str]]:
 def _event_rows(spec: WorkspaceSpec) -> list[dict[str, str]]:
     if spec.events is not None:
         return _sorted_rows(spec.events)
-    return _sorted_rows([event_row(EVENT_KEY), event_row(WORKER_KEY)])
+    return _sorted_rows([event_row(EVENT_KEY), event_row(WORKER_KEY), event_row(LIFECYCLE_KEY)])
 
 
 def _write_registry(tmp_path: Path, rows: list[dict[str, str]], spec: WorkspaceSpec) -> Path:
@@ -281,6 +289,12 @@ def _write_event_sources(tmp_path: Path) -> None:
         'TASK_THING = "ibex.worker.test.thing"\n',
         encoding="utf-8",
     )
+    lifecycle_source = tmp_path / LIFECYCLE_SOURCE_FILE
+    lifecycle_source.parent.mkdir(parents=True, exist_ok=True)
+    lifecycle_source.write_text(
+        'LIFECYCLE_EVENT_CREATED = "created"\n',
+        encoding="utf-8",
+    )
 
 
 def workspace(
@@ -303,7 +317,11 @@ def workspace(
         doc=doc,
         proto_root=proto_root,
         mcp_records=((MCP_SERVER, mcp_record_path),),
-        event_sources=((EVENT_SOURCE, tmp_path / EVENT_SOURCE_FILE), (WORKER_SOURCE, tmp_path / WORKER_SOURCE_FILE)),
+        event_sources=(
+            (EVENT_SOURCE, tmp_path / EVENT_SOURCE_FILE),
+            (WORKER_SOURCE, tmp_path / WORKER_SOURCE_FILE),
+            (LIFECYCLE_SOURCE, tmp_path / LIFECYCLE_SOURCE_FILE),
+        ),
         root=tmp_path,
     )
 

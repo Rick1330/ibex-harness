@@ -26,6 +26,8 @@ from app.exceptions import (
     ValidationError,
 )
 from app.lifecycle import (
+    LIFECYCLE_EVENT_CREATED,
+    LIFECYCLE_EVENT_QUARANTINED,
     ExtractionSessionFence,
     MemoryLifecycleEvent,
     enqueue_memory_lifecycle_event,
@@ -162,7 +164,7 @@ class MemoryWriteOrchestrator:
                     org_id=command.org_id,
                     memory_id=memory.id,
                     revision=memory.lifecycle_revision,
-                    event_type="quarantined",
+                    event_type=LIFECYCLE_EVENT_QUARANTINED,
                 ),
             )
         return WriteOutcome(
@@ -210,7 +212,7 @@ class MemoryWriteOrchestrator:
                     org_id=command.org_id,
                     memory_id=memory.id,
                     revision=memory.lifecycle_revision,
-                    event_type="created",
+                    event_type=LIFECYCLE_EVENT_CREATED,
                 ),
             )
         if escalation_count:

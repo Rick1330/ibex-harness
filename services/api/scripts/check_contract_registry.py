@@ -8,8 +8,8 @@ Every contract surface shipped in this tree must have exactly one row in
 - ``mcp_tools`` — every tool published by the two MCP services and recorded in
   their committed ``mcp_tools.json``;
 - ``events`` — every event name declared as a constant by a registered event
-  source (the evidence-outbox event types, the revocation event types, and the
-  stable worker task names).
+  source (the evidence-outbox event types, the revocation event types, the
+  stable worker task names, and the per-memory lifecycle outbox event names).
 
 The registry records ownership, compatibility class, and status only;
 authentication and permission data stays in
@@ -85,15 +85,17 @@ Event contract ID derivation (``events``)::
     event.<source>.<event-kebab>.v1
 
 - ``source``: the registered event source name — ``evidence-outbox`` for
-  ``packages/evidenceoutbox``, ``revocation`` for ``packages/revocation``, and
-  ``worker`` for ``services/worker/app/task_names.py``.
+  ``packages/evidenceoutbox``, ``revocation`` for ``packages/revocation``,
+  ``worker`` for ``services/worker/app/task_names.py``, and ``memory-lifecycle``
+  for ``services/memory/app/lifecycle.py``.
 - ``event-kebab``: the declared constant value with every run of ``.``, ``_``,
   and whitespace folded to one ``-`` and lowercased.
 
 The row ``key`` is ``<source>/<event name>``. Examples:
 ``event.evidence-outbox.evidence-run-committed.v1``,
 ``event.revocation.org-suspend.v1``,
-``event.worker.ibex-worker-billing-budget-spent-rollup.v1``.
+``event.worker.ibex-worker-billing-budget-spent-rollup.v1``,
+``event.memory-lifecycle.content-updated.v1``.
 
 A REST row must also appear in the contract document (``--doc``). gRPC, MCP, and
 event rows are not required to: their authoritative source is the proto tree,
