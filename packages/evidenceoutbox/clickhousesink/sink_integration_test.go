@@ -67,6 +67,13 @@ func TestIntegration_DeliverCompensatesExactKeyAfterFenceFlipsToTombstone(t *tes
 	}
 	assertIntegrationExactKeyCount(t, ctx, exactKeyCount{conn: conn, row: row, want: 1})
 
+	// A second tenant with the same event identity must survive compensation for
+	// the first: ClickHouse has no RLS, so the org predicate is the boundary.
+	otherTenant := row
+	otherTenant.OrgID = uuid.New()
+	insertIntegrationProjection(t, ctx, integrationProjection{conn: conn, row: otherTenant, fence: fence})
+	assertIntegrationExactKeyCount(t, ctx, exactKeyCount{conn: conn, row: otherTenant, want: 1})
+
 	// Flip the mutable fence to terminal tombstone before redelivery.
 	fences.setError(evidenceoutbox.ErrTombstonedResource)
 
@@ -75,6 +82,26 @@ func TestIntegration_DeliverCompensatesExactKeyAfterFenceFlipsToTombstone(t *tes
 		t.Fatalf("second delivery err=%v want ErrTombstonedResource", err)
 	}
 	assertIntegrationExactKeyCount(t, ctx, exactKeyCount{conn: conn, row: row, want: 0})
+	assertIntegrationExactKeyCount(t, ctx, exactKeyCount{conn: conn, row: otherTenant, want: 1})
+}
+
+// integrationProjection is one direct projection write for a staged tenant row.
+type integrationProjection struct {
+	conn  driver.Conn
+	row   evidenceoutbox.OutboxRow
+	fence evidenceoutbox.TombstoneFence
+}
+
+// insertIntegrationProjection writes one projection row directly so a test can
+// stage another tenant's row with the same event identity.
+func insertIntegrationProjection(t *testing.T, ctx context.Context, p integrationProjection) {
+	t.Helper()
+	if err := p.conn.Exec(ctx, insertQuery,
+		p.row.OrgID, p.row.EventID, p.row.AggregateID, p.row.AggregateSeq, p.row.SchemaVersion,
+		p.row.EventType, p.row.RedactionClass, p.fence.ResourceType, p.fence.ResourceID,
+		p.fence.ResourceVersion, string(p.row.Payload), time.Now().UTC()); err != nil {
+		t.Fatalf("insert projection for tenant %s: %v", p.row.OrgID, err)
+	}
 }
 
 func openIntegrationSink(t *testing.T) (context.Context, driver.Conn, *Sink, func()) {

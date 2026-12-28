@@ -173,7 +173,8 @@ func (s *Sink) compensateProjection(ctx context.Context, row evidenceoutbox.Outb
 // wrap the terminal tombstone sentinel; otherwise the relay would dead-letter
 // the row and leave an unacknowledged ClickHouse projection behind.
 func compensationFailureError(phase string, fenceErr, compErr error) error {
-	return fmt.Errorf("clickhousesink: %s tombstone compensation failed (retryable): %w; fence: %v", phase, compErr, fenceErr)
+	return fmt.Errorf("clickhousesink: %s tombstone compensation failed (retryable): %w: %w; fence: %v",
+		phase, evidenceoutbox.ErrProjectionCleanupPending, compErr, fenceErr)
 }
 
 func validateRow(row evidenceoutbox.OutboxRow, fence evidenceoutbox.TombstoneFence) error {

@@ -364,6 +364,9 @@ func assertRetryableCompensationError(t *testing.T, err, mutationErr error) {
 	if errors.Is(err, evidenceoutbox.ErrTombstonedResource) {
 		t.Fatalf("compensation failure matched tombstone and would dead-letter: %v", err)
 	}
+	if !errors.Is(err, evidenceoutbox.ErrProjectionCleanupPending) {
+		t.Fatalf("err=%v want ErrProjectionCleanupPending so the relay keeps retrying", err)
+	}
 	if !errors.Is(err, mutationErr) {
 		t.Fatalf("err=%v want wrapped mutation error", err)
 	}
@@ -397,6 +400,9 @@ func TestDeliverPreCheckTombstoneCompensationFailureIsRetryable(t *testing.T) {
 	}
 	if errors.Is(err, evidenceoutbox.ErrTombstonedResource) {
 		t.Fatalf("compensation failure matched tombstone: %v", err)
+	}
+	if !errors.Is(err, evidenceoutbox.ErrProjectionCleanupPending) {
+		t.Fatalf("err=%v want ErrProjectionCleanupPending", err)
 	}
 	if !errors.Is(err, mutationErr) {
 		t.Fatalf("err=%v want wrapped mutation error", err)

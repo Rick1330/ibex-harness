@@ -44,6 +44,11 @@ var ErrTombstonedResource = errors.New("evidenceoutbox: resource is tombstoned o
 // as poison without retrying because replay can never make the fence checkable.
 var ErrUnsupportedFenceResource = errors.New("evidenceoutbox: unsupported fence resource type")
 
+// ErrProjectionCleanupPending reports a projection whose exact-key compensating
+// cleanup has not completed. Relay keeps retrying it instead of poisoning the
+// row, because poisoning would strand the stale projection with no future retry.
+var ErrProjectionCleanupPending = errors.New("evidenceoutbox: projection cleanup pending")
+
 var (
 	errRedactionUnclassified   = errors.New("evidenceoutbox: payload redaction class is unclassified")
 	errRedactionProhibited     = errors.New("evidenceoutbox: payload redaction class is prohibited")
@@ -178,12 +183,23 @@ func (r *Relay) recordDeliveryFailure(ctx context.Context, row OutboxRow, out *R
 		return markErr
 	}
 	// row.Attempts is already the post-claim count from claimPending.
-	if row.Attempts >= r.maxAttempts || isPermanentDeliveryFailure(err) {
+	if shouldPoisonDelivery(row.Attempts, r.maxAttempts, err) {
 		out.Poisoned++
 	} else {
 		out.Failed++
 	}
 	return nil
+}
+
+// shouldPoisonDelivery keeps a pending projection cleanup retrying even at the
+// attempt ceiling: a poison row is terminal, so poisoning would leave the stale
+// projection forever. Every other permanent failure and the attempt ceiling
+// retain the existing poison behavior.
+func shouldPoisonDelivery(attempts, maxAttempts int, err error) bool {
+	if errors.Is(err, ErrProjectionCleanupPending) {
+		return false
+	}
+	return attempts >= maxAttempts || isPermanentDeliveryFailure(err)
 }
 
 func validateOutboxRow(row OutboxRow) error {
@@ -437,7 +453,7 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	//nolint:errcheck
 	defer func() { _ = tx.Rollback() }()
 	status := StatusFailed
-	if row.Attempts >= r.maxAttempts || isPermanentDeliveryFailure(deliverErr) {
+	if shouldPoisonDelivery(row.Attempts, r.maxAttempts, deliverErr) {
 		status = StatusPoison
 	}
 	delaySecs := retryBackoffSeconds(row.Attempts)
