@@ -38,7 +38,7 @@ func TestUnit_ProcessBatch_DeliversLegacyJSONBDigest(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	d := &stubDeliverer{}
-	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 1, MaxAttempts: 3})
+	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 1, MaxAttempts: 3, Allowlist: testRelayAllowlist()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,10 +54,12 @@ func TestUnit_ProcessBatch_DeliversLegacyJSONBDigest(t *testing.T) {
 	}).AddRow(id, orgID, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
 		payload, legacyJSONBDigest(payload), PayloadDigestSchemePostgresJSONBText,
 		StatusInFlight, 1, now, "", now, nil)
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).WithArgs(1).WillReturnRows(rows)
+	mock.ExpectQuery(`evidence_outbox_claim_pending`).
+		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
 	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_mark_delivered`).WithArgs(id, 1).
+	mock.ExpectQuery(`evidence_outbox_mark_delivered`).
+		WithArgs(id, 1, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 

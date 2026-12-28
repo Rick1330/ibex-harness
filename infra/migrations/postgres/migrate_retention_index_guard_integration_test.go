@@ -49,15 +49,26 @@ func TestRetentionIndexRollbackKeepsIndex(t *testing.T) {
 	ctx := t.Context()
 	t.Cleanup(func() { resetSchema(t, f.db) })
 
+	// Head moves as later migrations land; start this rollback check at 86 so it
+	// still exercises only 000086's down/up cycle, then confirm Up returns to
+	// whatever head this checkout carries.
+	head, dirty, err := Version(f.dsn)
+	if err != nil {
+		t.Fatalf("version: %v", err)
+	}
+	if dirty || head < 86 {
+		t.Fatalf("fixture version = %d (dirty=%v), want clean and >= 86", head, dirty)
+	}
+	rewindTo(t, f, 86)
 	assertVersionAndRetentionIndex(t, ctx, f, 86)
 	if err := Down(f.dsn); err != nil {
 		t.Fatalf("down to 85: %v", err)
 	}
 	assertVersionAndRetentionIndex(t, ctx, f, 85)
 	if err := Up(f.dsn); err != nil {
-		t.Fatalf("up to 86: %v", err)
+		t.Fatalf("up to head: %v", err)
 	}
-	assertVersionAndRetentionIndex(t, ctx, f, 86)
+	assertVersionAndRetentionIndex(t, ctx, f, head)
 }
 
 // assertVersionAndRetentionIndex checks the migration version, then confirms

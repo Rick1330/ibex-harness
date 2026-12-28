@@ -16,6 +16,7 @@ import (
 
 	"github.com/Rick1330/ibex-harness/packages/canonicaljson"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 // Deliverer is the legacy single-row projection surface. Relay will not invoke
@@ -43,6 +44,11 @@ var ErrTombstonedResource = errors.New("evidenceoutbox: resource is tombstoned o
 // as poison without retrying because replay can never make the fence checkable.
 var ErrUnsupportedFenceResource = errors.New("evidenceoutbox: unsupported fence resource type")
 
+// ErrProjectionCleanupPending reports a projection whose exact-key compensating
+// cleanup has not completed. Relay keeps retrying it instead of poisoning the
+// row, because poisoning would strand the stale projection with no future retry.
+var ErrProjectionCleanupPending = errors.New("evidenceoutbox: projection cleanup pending")
+
 var (
 	errRedactionUnclassified   = errors.New("evidenceoutbox: payload redaction class is unclassified")
 	errRedactionProhibited     = errors.New("evidenceoutbox: payload redaction class is prohibited")
@@ -59,12 +65,14 @@ type Relay struct {
 	deliverer   Deliverer
 	batchSize   int
 	maxAttempts int
+	allowlist   RelayAllowlist
 }
 
-// RelayConfig configures Relay batching and poison thresholds.
+// RelayConfig configures Relay batching, poison thresholds, and allowlist.
 type RelayConfig struct {
 	BatchSize   int
 	MaxAttempts int
+	Allowlist   RelayAllowlist
 }
 
 const (
@@ -93,7 +101,16 @@ func NewRelay(db *sql.DB, deliverer Deliverer, cfg RelayConfig) (*Relay, error) 
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = defaultMaxAttempts
 	}
-	return &Relay{db: db, deliverer: deliverer, batchSize: cfg.BatchSize, maxAttempts: cfg.MaxAttempts}, nil
+	if err := cfg.Allowlist.Validate(); err != nil {
+		return nil, err
+	}
+	return &Relay{
+		db:          db,
+		deliverer:   deliverer,
+		batchSize:   cfg.BatchSize,
+		maxAttempts: cfg.MaxAttempts,
+		allowlist:   cfg.Allowlist.clone(),
+	}, nil
 }
 
 // RelayBatchResult summarizes one Relay.ProcessBatch invocation.
@@ -132,7 +149,7 @@ func (r *Relay) claimBatch(ctx context.Context) ([]OutboxRow, error) {
 	//nolint:errcheck
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := claimPending(ctx, tx, r.batchSize)
+	rows, err := r.claimPending(ctx, tx, r.batchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -166,12 +183,34 @@ func (r *Relay) recordDeliveryFailure(ctx context.Context, row OutboxRow, out *R
 		return markErr
 	}
 	// row.Attempts is already the post-claim count from claimPending.
-	if row.Attempts >= r.maxAttempts || isPermanentDeliveryFailure(err) {
+	if shouldPoisonDelivery(row, r.maxAttempts, err) {
 		out.Poisoned++
 	} else {
 		out.Failed++
 	}
 	return nil
+}
+
+// shouldPoisonDelivery keeps a pending projection cleanup retrying even at the
+// attempt ceiling: a poison row is terminal, so poisoning would leave the stale
+// projection forever. The obligation is persisted in last_error, so it survives
+// a later attempt that fails for another reason; only a terminal tombstone
+// decision proves compensation completed. Every other permanent failure and the
+// attempt ceiling retain the existing poison behavior.
+func shouldPoisonDelivery(row OutboxRow, maxAttempts int, err error) bool {
+	if errors.Is(err, ErrProjectionCleanupPending) {
+		return false
+	}
+	if hasProjectionCleanupObligation(row.LastError) && !errors.Is(err, ErrTombstonedResource) {
+		return false
+	}
+	return row.Attempts >= maxAttempts || isPermanentDeliveryFailure(err)
+}
+
+// hasProjectionCleanupObligation reports whether a previous attempt persisted
+// an unfinished compensating cleanup in the row's last_error.
+func hasProjectionCleanupObligation(lastError string) bool {
+	return strings.Contains(lastError, ErrProjectionCleanupPending.Error())
 }
 
 func validateOutboxRow(row OutboxRow) error {
@@ -338,7 +377,8 @@ func (r *Relay) RecoverInFlight(ctx context.Context, olderThan time.Duration) (i
 	defer func() { _ = tx.Rollback() }()
 	var n int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT ibex_core.evidence_outbox_recover_in_flight($1)`, secs,
+		`SELECT ibex_core.evidence_outbox_recover_in_flight($1, $2, $3)`, secs,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("evidenceoutbox: recover in_flight: %w", err)
 	}
@@ -348,14 +388,15 @@ func (r *Relay) RecoverInFlight(ctx context.Context, olderThan time.Duration) (i
 	return n, nil
 }
 
-func claimPending(ctx context.Context, tx *sql.Tx, limit int) ([]OutboxRow, error) {
+func (r *Relay) claimPending(ctx context.Context, tx *sql.Tx, limit int) ([]OutboxRow, error) {
 	// payload::text preserves legacy digest bytes; the scheme column selects the verifier.
 	rs, err := tx.QueryContext(ctx,
 		`SELECT id, org_id, event_id, aggregate_id, aggregate_seq, schema_version,
 			event_type, payload::text, payload_digest, payload_digest_scheme,
 			delivery_status, attempts, available_at,
 			last_error, created_at, delivered_at
-		FROM ibex_core.evidence_outbox_claim_pending($1)`, limit)
+		FROM ibex_core.evidence_outbox_claim_pending($1, $2, $3)`, limit,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()))
 	if err != nil {
 		return nil, fmt.Errorf("evidenceoutbox: claim: %w", err)
 	}
@@ -402,8 +443,9 @@ func (r *Relay) markDelivered(ctx context.Context, row OutboxRow) error {
 	defer func() { _ = tx.Rollback() }()
 	var n int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT ibex_core.evidence_outbox_mark_delivered($1, $2)`,
+		`SELECT ibex_core.evidence_outbox_mark_delivered($1, $2, $3, $4)`,
 		row.ID, row.Attempts,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
 	).Scan(&n); err != nil {
 		return fmt.Errorf("evidenceoutbox: mark delivered: %w", err)
 	}
@@ -422,7 +464,7 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	//nolint:errcheck
 	defer func() { _ = tx.Rollback() }()
 	status := StatusFailed
-	if row.Attempts >= r.maxAttempts || isPermanentDeliveryFailure(deliverErr) {
+	if shouldPoisonDelivery(row, r.maxAttempts, deliverErr) {
 		status = StatusPoison
 	}
 	delaySecs := retryBackoffSeconds(row.Attempts)
@@ -433,8 +475,9 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	}
 	var n int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT ibex_core.evidence_outbox_mark_failure($1, $2, $3, $4, $5)`,
+		`SELECT ibex_core.evidence_outbox_mark_failure($1, $2, $3, $4, $5, $6, $7)`,
 		row.ID, row.Attempts, status, truncErr(deliverErr), delaySecs,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
 	).Scan(&n); err != nil {
 		return fmt.Errorf("evidenceoutbox: mark failure: %w", err)
 	}
