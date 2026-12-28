@@ -16,6 +16,7 @@ from ibex_idempotency import (
     KIND_OWNED,
     KIND_REPLAY,
     ClaimToken,
+    FinalizeSpec,
     LedgerConflictError,
     LedgerError,
     LedgerValidationError,
@@ -280,7 +281,7 @@ async def test_finalize_in_transaction_uses_the_supplied_session_only() -> None:
     claim = ClaimToken(uuid4(), uuid4(), uuid4(), "key", _HASH, version=7)
 
     await ledger.finalize_in_transaction(
-        session, claim, status=201, response=b'{"ok":true}'
+        session, claim, FinalizeSpec(status=201, response=b'{"ok":true}')
     )
 
     assert len(session.calls) == 1
@@ -307,7 +308,9 @@ async def test_finalize_in_transaction_raises_conflict_when_not_owned() -> None:
     ledger = _ledger(_FakeSession([]))
     claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
     with pytest.raises(LedgerConflictError):
-        await ledger.finalize_in_transaction(session, claim, status=200, response=b"{}")
+        await ledger.finalize_in_transaction(
+            session, claim, FinalizeSpec(status=200, response=b"{}")
+        )
 
 
 @pytest.mark.parametrize("error", _DRIVER_ERRORS)
@@ -317,7 +320,9 @@ async def test_finalize_in_transaction_maps_driver_error(error: Exception) -> No
     ledger = _ledger(_FakeSession([]))
     claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
     with pytest.raises(LedgerError):
-        await ledger.finalize_in_transaction(session, claim, status=200, response=b"{}")
+        await ledger.finalize_in_transaction(
+            session, claim, FinalizeSpec(status=200, response=b"{}")
+        )
 
 
 def test_as_ledger_error_maps_foreign_key_to_validation() -> None:

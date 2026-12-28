@@ -2806,4 +2806,9 @@ if grep -vE '^[[:space:]]*#' "$LAUNCHER" | grep -qE '(^|[^[:alnum:]_-])(make|dev
 fi
 pass "the launcher does not route through make v1-* or dev-tool"
 
+# --- 11. memory credential entry generator shape/hygiene -------------------
+
+bash "$ROOT_DIR/infra/scripts/test-gen-v1-memory-credential.sh"
+pass "memory credential entry generator emits one validated JSON entry"
+
 echo "w85 tenancy profile tests: PASS ($PASSED cases)"

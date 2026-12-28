@@ -114,6 +114,12 @@ Or use Makefile targets: `make worker-dev`, `make worker-beat-dev`, `make test-w
 | `IBEX_WORKER_MEMORY_CREDENTIALS` | (none) | Optional JSON list of exact per-org/per-agent memory tokens; a mapped pair never falls back |
 | `CLICKHOUSE_DSN` | (none) | Empty skips `llm_traces` insert |
 
+Bootstrap-managed per-agent memory tokens (`memory-agent-service`) are minted with
+`infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` and reconciled from
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`; put the same token values in
+`IBEX_WORKER_MEMORY_CREDENTIALS`. Removing a bootstrap-map entry does not revoke the row;
+revoke explicitly.
+
 Global default: `task_ignore_result=True` (fire-and-forget). Opt in per task for retry
 visibility.
 

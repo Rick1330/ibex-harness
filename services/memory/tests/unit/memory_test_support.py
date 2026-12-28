@@ -59,6 +59,39 @@ def mock_async_session_factory() -> MagicMock:
     return MagicMock(return_value=mock_cm)
 
 
+def recording_session_factory(
+    events: list[str],
+    *,
+    commit_error: BaseException | None = None,
+) -> MagicMock:
+    """Async session factory that records commit order and can fail commits.
+
+    The begin() context manager appends ``"rollback"`` when the body raises and
+    ``"commit"`` only after a successful commit; ``commit_error`` is raised from
+    ``__aexit__`` to model a database/connection failure at commit time.
+    """
+    mock_session = MagicMock()
+    mock_begin = MagicMock()
+    mock_begin.__aenter__ = AsyncMock(return_value=mock_session)
+
+    async def _begin_exit(_self, exc_type, exc, tb):
+        del exc, tb
+        if exc_type is not None:
+            events.append("rollback")
+            return False
+        if commit_error is not None:
+            raise commit_error
+        events.append("commit")
+        return False
+
+    mock_begin.__aexit__ = _begin_exit
+    mock_session.begin = MagicMock(return_value=mock_begin)
+    mock_cm = MagicMock()
+    mock_cm.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_cm.__aexit__ = AsyncMock(return_value=None)
+    return MagicMock(return_value=mock_cm)
+
+
 def mapping_row(**overrides: object) -> SimpleNamespace:
     org_id = uuid4()
     agent_id = uuid4()

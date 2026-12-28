@@ -18,7 +18,6 @@ from ibex_idempotency import (
     KIND_REPLAY,
     ClaimOutcome,
     ClaimToken,
-    LedgerConflictError,
     LedgerError,
     LedgerValidationError,
 )
@@ -42,15 +41,14 @@ from app.routers.memory_write_errors import (
     is_unknown_agent_violation,
 )
 from app.routers.memory_write_idempotency import (
-    _FINALIZE_ATTEMPTS,
     Principal,
     begin_idempotency,
-    commit_idempotency,
-    commit_idempotency_fail_closed,
     erased_create_prepare,
     release_idempotency,
 )
-from app.routers.memory_write_support import create_memory_outcome
+from app.routers.memory_write_support import (
+    create_memory_outcome,
+)
 from app.write.factory import build_embedding_callable
 from app.write.models import CreateMemoryCommand
 from app.write.orchestrator import MemoryWriteOrchestrator
@@ -240,13 +238,11 @@ async def test_begin_idempotency_ledger_error_fails_closed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_release_and_commit_when_active() -> None:
+async def test_release_when_active() -> None:
     ledger = AsyncMock()
     handle = active_idempotency_handle(ledger=ledger)
     await release_idempotency(handle)
     ledger.release.assert_awaited_once()
-    await commit_idempotency(handle, status=201, body=b"{}")
-    ledger.finalize.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -256,40 +252,6 @@ async def test_release_idempotency_swallows_ledger_error() -> None:
     handle = active_idempotency_handle(ledger=ledger)
     await release_idempotency(handle)
     ledger.release.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_commit_fail_closed_retries_then_returns_503(monkeypatch) -> None:
-    monkeypatch.setattr("app.routers.memory_write_idempotency._FINALIZE_BACKOFF_SECONDS", 0.0)
-    ledger = AsyncMock()
-    ledger.finalize = AsyncMock(side_effect=LedgerError("down"))
-    handle = active_idempotency_handle(ledger=ledger)
-    with pytest.raises(HTTPException) as exc:
-        await commit_idempotency_fail_closed(handle, status=201, body=b"{}")
-    assert exc.value.status_code == 503
-    assert exc.value.detail["code"] == "IDEMPOTENCY_UNAVAILABLE"
-    assert ledger.finalize.await_count == _FINALIZE_ATTEMPTS
-
-
-@pytest.mark.asyncio
-async def test_commit_fail_closed_recovers_on_transient_retry(monkeypatch) -> None:
-    monkeypatch.setattr("app.routers.memory_write_idempotency._FINALIZE_BACKOFF_SECONDS", 0.0)
-    ledger = AsyncMock()
-    ledger.finalize = AsyncMock(side_effect=[LedgerError("blip"), None])
-    handle = active_idempotency_handle(ledger=ledger)
-    await commit_idempotency_fail_closed(handle, status=201, body=b"{}")
-    assert ledger.finalize.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_commit_fail_closed_does_not_retry_lost_claim() -> None:
-    ledger = AsyncMock()
-    ledger.finalize = AsyncMock(side_effect=LedgerConflictError("claim lost"))
-    handle = active_idempotency_handle(ledger=ledger)
-    with pytest.raises(HTTPException) as exc:
-        await commit_idempotency_fail_closed(handle, status=201, body=b"{}")
-    assert exc.value.status_code == 503
-    assert ledger.finalize.await_count == 1
 
 
 def test_http_error_for_write_maps_duplicate() -> None:
@@ -503,7 +465,7 @@ async def test_create_memory_outcome_dimensions_marker_absent_from_500_and_logs(
         orchestrator = MemoryWriteOrchestrator(pipeline, MagicMock())
         command = CreateMemoryCommand(org_id=org_id, agent_id=agent_id, content="hello")
         with caplog.at_level("ERROR"), pytest.raises(HTTPException) as excinfo:
-            await create_memory_outcome(orchestrator, command, handle, org_id)
+            await create_memory_outcome(orchestrator, command, handle)
     finally:
         await client.aclose()
 
