@@ -25,6 +25,9 @@ import check_mode_gate as gate_cli
 
 GOLD_SET = "ranking_quality_v2"
 RERANKER = "stub/lexical-overlap@1"
+BASELINE_SHA = "a" * 40
+GOLD_SET_HASH = "b" * 64
+SEED = 20261103
 MODES = ("dense_only", "hybrid", "hybrid_rerank", "full_graph")
 
 
@@ -38,12 +41,22 @@ def _mode_row(overall: float, *, non_graph: float | None = None) -> dict[str, An
     }
 
 
+def _artifact_provenance() -> dict[str, Any]:
+    return {
+        "status": "recorded",
+        "corpus_hash": GOLD_SET_HASH,
+        "gold_set_hash": GOLD_SET_HASH,
+        "seed": SEED,
+    }
+
+
 def _artifact(**scores: float) -> dict[str, Any]:
     return {
         "schema_version": 2,
         "benchmark": "ranking_quality",
         "gold_set": GOLD_SET,
         "reranker": RERANKER,
+        "provenance": _artifact_provenance(),
         "modes": {name: _mode_row(scores.get(name, 0.80)) for name in MODES},
     }
 
@@ -54,6 +67,9 @@ def _baseline(*, distinguished: bool = False, **scores: float) -> dict[str, Any]
         "benchmark": "ranking_quality",
         "gold_set": GOLD_SET,
         "reranker": RERANKER,
+        "sha": BASELINE_SHA,
+        "gold_set_hash": GOLD_SET_HASH,
+        "seed": SEED,
         "graph_mode_distinguished": distinguished,
         "baseline": {name: scores.get(name, 0.80) for name in MODES},
     }
@@ -71,6 +87,8 @@ class TestLoadArtifact:
 
         assert artifact.gold_set == GOLD_SET
         assert artifact.reranker == RERANKER
+        assert artifact.gold_set_hash == GOLD_SET_HASH
+        assert artifact.seed == SEED
         assert set(artifact.results) == set(MODES)
         assert artifact.results["hybrid"].query_count == 30
 
@@ -131,6 +149,9 @@ class TestLoadBaseline:
         baseline = gate_cli.load_baseline(_write(tmp_path, "b.json", _baseline()))
 
         assert baseline.scores == dict.fromkeys(MODES, 0.80)
+        assert baseline.sha == BASELINE_SHA
+        assert baseline.gold_set_hash == GOLD_SET_HASH
+        assert baseline.seed == SEED
         assert baseline.graph_mode_distinguished is False
 
     def test_a_baseline_without_scores_is_rejected(self, tmp_path: Path) -> None:

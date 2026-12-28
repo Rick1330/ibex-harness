@@ -4,9 +4,10 @@
 `gate_modes` decides what passes; this module is the part that reads two files, refuses to
 compare runs that were not measured the same way, and writes the verdict where CI can read it.
 
-The refusal is the point. A baseline recorded on another gold set, or with another reranker, is
-not a threshold — it is a number from a different experiment, and comparing against it would
-produce a pass that means nothing. Both are checked before any scoring happens.
+The refusal is the point. A baseline recorded on another gold set, corpus identity, seed, or
+reranker is not a threshold — it is a number from a different experiment, and comparing against
+it would produce a pass that means nothing. Labels, corpus hash, and seed are all checked before
+any scoring happens.
 
 The baseline also declares whether this corpus can separate ``full_graph`` from its reference at
 all. A run that measures the opposite of that declaration is not a pass either: one of the two is
@@ -54,6 +55,9 @@ DISTINCTION_NOTE: Final = (
     "full_graph equals hybrid_rerank: this corpus cannot distinguish suppression "
     "from reranking"
 )
+_SHA_LENGTH: Final = 40
+_HASH_LENGTH: Final = 64
+_HEX_DIGITS: Final = frozenset("0123456789abcdef")
 
 
 class GateInputError(ValueError):
@@ -66,6 +70,8 @@ class Artifact:
 
     gold_set: str
     reranker: str
+    gold_set_hash: str
+    seed: int
     results: Mapping[str, ModeResult]
 
 
@@ -75,6 +81,9 @@ class Baseline:
 
     gold_set: str
     reranker: str
+    sha: str
+    gold_set_hash: str
+    seed: int
     scores: Mapping[str, float]
     graph_mode_distinguished: bool
 
@@ -96,6 +105,60 @@ def _label(document: Mapping[str, Any], field: str, source: str) -> str:
             f"{source} does not name its {field}; the comparison needs it"
         )
     return value
+
+
+def _is_lower_hex(value: str, length: int) -> bool:
+    if len(value) != length:
+        return False
+    return all(char in _HEX_DIGITS for char in value)
+
+
+def _checked_hex(value: Any, label: str, length: int) -> str:
+    if not isinstance(value, str):
+        raise GateInputError(f"{label} must be {length} lowercase hex characters")
+    if not _is_lower_hex(value, length):
+        raise GateInputError(f"{label} must be {length} lowercase hex characters")
+    return value
+
+
+def _checked_seed(value: Any, label: str) -> int:
+    # bool is an int: `true` would otherwise pass as seed 1.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise GateInputError(f"{label} must be an integer")
+    return value
+
+
+def _artifact_provenance(document: Mapping[str, Any], source: str) -> Mapping[str, Any]:
+    if "provenance" not in document:
+        raise GateInputError(
+            f"{source} has no provenance object; the comparison needs its corpus identity and seed"
+        )
+    value = document["provenance"]
+    if not isinstance(value, Mapping):
+        raise GateInputError(
+            f"{source} provenance must be an object, got {type(value).__name__}"
+        )
+    return value
+
+
+def _artifact_identity(document: Mapping[str, Any], source: str) -> tuple[str, int]:
+    provenance = _artifact_provenance(document, source)
+    gold_set_hash = _checked_hex(
+        provenance.get("gold_set_hash"),
+        f"{source} provenance.gold_set_hash",
+        _HASH_LENGTH,
+    )
+    seed = _checked_seed(provenance.get("seed"), f"{source} provenance.seed")
+    return gold_set_hash, seed
+
+
+def _baseline_identity(document: Mapping[str, Any], source: str) -> tuple[str, str, int]:
+    sha = _checked_hex(document.get("sha"), f"{source} sha", _SHA_LENGTH)
+    gold_set_hash = _checked_hex(
+        document.get("gold_set_hash"), f"{source} gold_set_hash", _HASH_LENGTH
+    )
+    seed = _checked_seed(document.get("seed"), f"{source} seed")
+    return sha, gold_set_hash, seed
 
 
 def _score(mode: str, field: str, row: Mapping[str, Any]) -> float:
@@ -139,9 +202,12 @@ def load_artifact(path: Path) -> Artifact:
     modes = document.get("modes")
     if not isinstance(modes, Mapping) or not modes:
         raise GateInputError(f"{path.name} has no modes to gate")
+    gold_set_hash, seed = _artifact_identity(document, path.name)
     return Artifact(
         gold_set=_label(document, "gold_set", path.name),
         reranker=_label(document, "reranker", path.name),
+        gold_set_hash=gold_set_hash,
+        seed=seed,
         results={name: _mode_result(name, row) for name, row in modes.items()},
     )
 
@@ -174,9 +240,13 @@ def _declaration(document: Mapping[str, Any], source: str) -> bool:
 
 def load_baseline(path: Path) -> Baseline:
     document = _read_json(path)
+    sha, gold_set_hash, seed = _baseline_identity(document, path.name)
     return Baseline(
         gold_set=_label(document, "gold_set", path.name),
         reranker=_label(document, "reranker", path.name),
+        sha=sha,
+        gold_set_hash=gold_set_hash,
+        seed=seed,
         scores=_baseline_scores(document, path.name),
         graph_mode_distinguished=_declaration(document, path.name),
     )
@@ -188,6 +258,12 @@ def _provenance_problems(artifact: Artifact, baseline: Baseline) -> list[str]:
         problems.append(
             f"gold set {artifact.gold_set!r} was not the baseline's {baseline.gold_set!r}"
         )
+    if artifact.gold_set_hash != baseline.gold_set_hash:
+        problems.append(
+            f"corpus {artifact.gold_set_hash!r} was not the baseline's {baseline.gold_set_hash!r}"
+        )
+    if artifact.seed != baseline.seed:
+        problems.append(f"seed {artifact.seed!r} was not the baseline's {baseline.seed!r}")
     if artifact.reranker != baseline.reranker:
         problems.append(
             f"reranker {artifact.reranker!r} was not the baseline's {baseline.reranker!r}"
