@@ -27,25 +27,39 @@ from tenant_pin_lexer import _blank
 from tenant_pin_literals import _string_literal_value
 from tenant_pin_consts import _local_binding, _resolved_consts
 from tenant_pin_sql import _block_comment_end, _tenant_table_refs
-from tenant_pin_prefix import _guc_call_has_sql_prefix  # noqa: E402
+from tenant_pin_prefix import (  # noqa: E402
+    _guc_call_has_sql_prefix,
+    _strip_leading_statement_separators,
+)
 from tenant_pin_tail import _open_case_depth, _tail_fragment_status  # noqa: E402
 
 
+# A GUC-name string argument: plain, E-string, U& string, or dollar-quoted.
+# The GUC name content stays case-insensitive, as it was before.
+_GUC_NAME_BODY = r"(?i:app\.current_org_id)"
+_GUC_NAME_ARG = (
+    rf"(?:[eE]?'{_GUC_NAME_BODY}'|[uU]&'{_GUC_NAME_BODY}'"
+    rf"|\$\${_GUC_NAME_BODY}\$\$)"
+)
+# A ``set_config`` callable: optional ``pg_catalog`` schema prefix. Unquoted
+# identifiers fold to lowercase in SQL, so they match case-insensitively; a
+# quoted identifier preserves case, so only exact lowercase is recognised
+# (``"SET_CONFIG"`` is a different function).
+_PG_CATALOG_PART = r'(?:(?-i:"pg_catalog")|(?i:pg_catalog))'
+_SET_CONFIG_PART = r'(?:(?-i:"set_config")|(?i:set_config))'
+_SET_CONFIG_CALL = (
+    rf"(?:{_PG_CATALOG_PART}\s*\.\s*)?{_SET_CONFIG_PART}\s*\(\s*"
+)
+_SET_LOCAL_CLAUSE = (
+    rf"(?i:SET)\s+(?:(?i:LOCAL)\s+|(?i:SESSION)\s+)?{_GUC_NAME_BODY}"
+    r"\s*=\s*(?:'[^']*'|\$\d+)"
+)
 _SET_CONFIG_GUC = re.compile(
-    r"(?i)(?<![\w.])(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
-    r"(?:'app\.current_org_id'|\$\$app\.current_org_id\$\$)"
+    rf"(?<![\w.])(?:{_SET_CONFIG_CALL}{_GUC_NAME_ARG})"
 )
-_SET_LOCAL_GUC = re.compile(
-    r"(?i)(?<![\w.])SET\s+(?:LOCAL\s+|SESSION\s+)?"
-    r"app\.current_org_id\s*=\s*(?:'[^']*'|\$\d+)"
-)
+_SET_LOCAL_GUC = re.compile(rf"(?<![\w.]){_SET_LOCAL_CLAUSE}")
 GUC_WRITE = re.compile(
-    r"(?i)(?<![\w.])(?:"
-    r"(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
-    r"(?:'app\.current_org_id'|\$\$app\.current_org_id\$\$)"
-    r"|SET\s+(?:LOCAL\s+|SESSION\s+)?"
-    r"app\.current_org_id\s*=\s*(?:'[^']*'|\$\d+)"
-    r")"
+    rf"(?<![\w.])(?:{_SET_CONFIG_CALL}{_GUC_NAME_ARG}|{_SET_LOCAL_CLAUSE})"
 )
 
 
@@ -184,19 +198,19 @@ def _statement_text(literal: str) -> str:
 # followed by prose. The statement test is deliberately linear: the call itself
 # is checked separately, and the tail is inspected with a small scanner.
 GUC_WRITE_STATEMENT = re.compile(
-    r"(?is)^\s*(?:"
+    r"(?is)^\s*(?:;\s*)*(?:"
     r"SELECT\b|"
     r"WITH\s+(?:RECURSIVE\s+)?(?:\"[^\"]+\"|[^\W\d]\w*)"
     r"(?:\s*\([^)]*\))?\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(|"
     r"VALUES\s*\(|"
     r"SET\s+(?:LOCAL\s+|SESSION\s+)?(?:app\.current_org_id|\"app\.current_org_id\")\s*=|"
-    r"(?:pg_catalog\s*\.\s*)?set_config\s*\()"
+    rf"{_SET_CONFIG_CALL})"
 )
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
 PIN_ROLE_STATEMENT = re.compile(
-    r"(?is)(?:^|\x00)\s*SET\s+LOCAL\s+ROLE\s+ibex_app\b"
+    r"(?is)(?:^|\x00)\s*(?:;\s*)*SET\s+LOCAL\s+ROLE\s+ibex_app\b"
 )
 # ``pgtenant.PinOrg`` pins only when it is *called*. A discarded function
 # value (``_ = pgtenant.PinOrg``) or a bare reference is not a pin, so the call
@@ -238,13 +252,11 @@ PIN_SET_VALUE = (
     r"|CAST\(\s*\$\d+\s+AS\s+[A-Za-z_]\w*(?:\s*\[\s*\])?\s*\))"
 )
 PIN_SQL_STATEMENT = re.compile(
-    r"(?is)^\s*(?:"
+    rf"(?is)^\s*(?:;\s*)*(?:"
     r"SET\s+LOCAL\s+ROLE\s+ibex_app\s*;?"
-    r"(?:\s*(?:SELECT\s+)?(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
-    r"'app\.current_org_id'\s*,"
+    rf"(?:\s*(?:SELECT\s+)?{_SET_CONFIG_CALL}{_GUC_NAME_ARG}\s*,"
     rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?)?"
-    r"|(?:SELECT\s+)?(?:pg_catalog\s*\.\s*)?set_config\s*\(\s*"
-    r"'app\.current_org_id'\s*,"
+    rf"|(?:SELECT\s+)?{_SET_CONFIG_CALL}{_GUC_NAME_ARG}\s*,"
     rf"\s*{PIN_SET_VALUE}\s*,\s*(?:true|false)\s*\)\s*;?"
     r")\s*$"
 )
@@ -442,11 +454,11 @@ def _opaque_sql_end(text: str, index: int) -> int:
 
 def _guc_write_at(text: str, index: int) -> tuple[re.Match[str] | None, int]:
     """Match a GUC write call at ``index``, or report the next scan offset."""
-    opaque_end = _opaque_sql_end(text, index)
-    if opaque_end != index:
-        return None, opaque_end
-    if text[index].lower() not in "ps":
-        return None, index + 1
+    if text[index] not in '"psPS':
+        opaque_end = _opaque_sql_end(text, index)
+        return None, opaque_end if opaque_end != index else index + 1
+    if text[index] == '"':
+        return GUC_WRITE.match(text, index), _opaque_sql_end(text, index)
     return GUC_WRITE.match(text, index), index + 1
 
 
@@ -454,11 +466,10 @@ def _guc_write_match(text: str) -> re.Match[str] | None:
     """Find a GUC write call outside quoted SQL strings/identifiers."""
     index = 0
     while index < len(text):
-        match, index = _guc_write_at(text, index)
-        if match is not None:
-            if _guc_call_has_sql_prefix(text, match):
-                return match
-            index = match.start() + 1
+        match, next_index = _guc_write_at(text, index)
+        if match is not None and _guc_call_has_sql_prefix(text, match):
+            return match
+        index = next_index
     return None
 
 
@@ -474,9 +485,12 @@ def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
     stripped = _call_tail(text, call).strip()
     if not stripped:
         return True
+    select_head = _strip_leading_statement_separators(text).lower().startswith(
+        "select"
+    )
     return _tail_fragment_status(
         stripped,
-        text.lstrip().lower().startswith("select"),
+        select_head,
         _open_case_depth(text, call.start()),
     )
 
