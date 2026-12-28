@@ -135,13 +135,13 @@ mcp.<server-leaf>.<tool-kebab>.v1
 
 ## Event registry (`events`)
 
-Every event name declared as a string constant by a registered event source has exactly one row. The registered sources are `packages/evidenceoutbox/doc.go` (`evidence-outbox`, the durable evidence event types), `packages/revocation/event.go` (`revocation`, the token/org-suspend discriminators), and `services/worker/app/task_names.py` (`worker`, the stable Celery task names). The row `key` is `<source>/<event name>` and the contract ID is derived mechanically as:
+Every event name declared as a string constant by a registered event source has exactly one row. The registered sources are `packages/evidenceoutbox/doc.go` (`evidence-outbox`, the durable evidence event types), `packages/revocation/event.go` (`revocation`, the token/org-suspend discriminators), `services/worker/app/task_names.py` (`worker`, the stable Celery task names declared as `TASK_` constants), and `services/memory/app/lifecycle.py` (`memory-lifecycle`, the durable per-memory lifecycle outbox event names declared as `LIFECYCLE_EVENT_` constants). The row `key` is `<source>/<event name>` and the contract ID is derived mechanically as:
 
 ```text
 event.<source>.<event-kebab>.v1
 ```
 
-`event-kebab` folds every run of `.`, `_`, and whitespace to one `-` and lowercases (`evidence.run.committed` → `evidence-run-committed`, `ibex.worker.billing.budget_spent_rollup` → `ibex-worker-billing-budget-spent-rollup`). Examples: `event.evidence-outbox.evidence-run-committed.v1`, `event.revocation.token.v1`, `event.worker.ibex-worker-maintenance-retention-sweep.v1`. The file carries 17 rows. The check fails on a declared event with no row, on a row whose event is no longer declared, and on a row whose contract ID does not match the derivation. Rows are `stability: internal`: these are in-tree service-to-service event names, not public contracts.
+`event-kebab` folds every run of `.`, `_`, and whitespace to one `-` and lowercases (`evidence.run.committed` → `evidence-run-committed`, `ibex.worker.billing.budget_spent_rollup` → `ibex-worker-billing-budget-spent-rollup`). Examples: `event.evidence-outbox.evidence-run-committed.v1`, `event.revocation.token.v1`, `event.worker.ibex-worker-maintenance-retention-sweep.v1`, `event.memory-lifecycle.content-updated.v1`. The file carries 24 rows. The check fails on a declared event with no row, on a row whose event is no longer declared, and on a row whose contract ID does not match the derivation. Rows are `stability: internal`: these are in-tree service-to-service event names, not public contracts.
 
 ## What the checker trusts
 
