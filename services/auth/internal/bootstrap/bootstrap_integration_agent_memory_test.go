@@ -198,6 +198,7 @@ func (f *agentMemoryFixture) legacyRow() agentTokenRow {
 	f.t.Helper()
 	ctx, tx := openServiceTx(f.t, f.ownerDB)
 	var id uuid.UUID
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: literal statement with $n placeholders and every value bound.
 	mustScan(f.t, tx.QueryRowContext(ctx, `
 		SELECT id FROM ibex_core.tokens
 		WHERE org_id = $1 AND type = 'service_token' AND name = 'memory-service' AND NOT is_revoked`,
@@ -664,4 +665,20 @@ func assertNoOrganizations(t *testing.T, db *sql.DB, slug string) {
 	if got := countOrganizations(t, db, slug); got != 0 {
 		t.Fatalf("refused first run left %d organizations, want 0", got)
 	}
+}
+
+func TestBootstrapIntegrationAgentMemoryTokenSQLError(t *testing.T) {
+	f := newAgentMemoryFixture(t)
+	_, tx := openServiceTx(t, f.ownerDB)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	entry := preparedAgentMemoryCredential{
+		index: 0, orgID: f.first.OrgID, agentID: f.first.AgentID,
+		hash: "hash-sql-error", prefix: "prefix-sql-error",
+	}
+	err := reconcileAgentMemoryCredential(cancelled, tx, entry, f.first.OrgID)
+	if err == nil {
+		t.Fatal("cancelled context did not fail the reconcile query")
+	}
+	assertAgentMemoryError(t, err, "write per-agent memory service token")
 }
