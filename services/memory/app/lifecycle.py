@@ -84,15 +84,25 @@ class ForgetCacheScope:
 NO_CACHE_SCOPE = ForgetCacheScope()
 
 
+#: Durable per-memory lifecycle outbox event names. Module-level constants so
+#: the contract registry can derive the event family from this source.
+LIFECYCLE_EVENT_CREATED = "created"
+LIFECYCLE_EVENT_QUARANTINED = "quarantined"
+LIFECYCLE_EVENT_CONTENT_UPDATED = "content_updated"
+LIFECYCLE_EVENT_SUPERSEDED = "superseded"
+LIFECYCLE_EVENT_FORGOTTEN = "forgotten"
+LIFECYCLE_EVENT_EXPIRED = "expired"
+LIFECYCLE_EVENT_PURGED = "purged"
+
 _EVENT_TYPES = frozenset(
     {
-        "created",
-        "quarantined",
-        "content_updated",
-        "superseded",
-        "forgotten",
-        "expired",
-        "purged",
+        LIFECYCLE_EVENT_CREATED,
+        LIFECYCLE_EVENT_QUARANTINED,
+        LIFECYCLE_EVENT_CONTENT_UPDATED,
+        LIFECYCLE_EVENT_SUPERSEDED,
+        LIFECYCLE_EVENT_FORGOTTEN,
+        LIFECYCLE_EVENT_EXPIRED,
+        LIFECYCLE_EVENT_PURGED,
     }
 )
 
@@ -361,7 +371,7 @@ async def forget_memory_session(
             org_id=request.org_id,
             memory_id=request.memory_id,
             revision=new_revision,
-            event_type="forgotten",
+            event_type=LIFECYCLE_EVENT_FORGOTTEN,
         ),
     )
     return new_revision

@@ -943,6 +943,62 @@
       "evidence": "packages/evidenceoutbox/doc.go"
     },
     {
+      "key": "memory-lifecycle/content_updated",
+      "contract_id": "event.memory-lifecycle.content-updated.v1",
+      "owner": "memory",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
+      "key": "memory-lifecycle/created",
+      "contract_id": "event.memory-lifecycle.created.v1",
+      "owner": "memory",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
+      "key": "memory-lifecycle/expired",
+      "contract_id": "event.memory-lifecycle.expired.v1",
+      "owner": "memory",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
+      "key": "memory-lifecycle/forgotten",
+      "contract_id": "event.memory-lifecycle.forgotten.v1",
+      "owner": "memory",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
+      "key": "memory-lifecycle/purged",
+      "contract_id": "event.memory-lifecycle.purged.v1",
+      "owner": "memory",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
+      "key": "memory-lifecycle/quarantined",
+      "contract_id": "event.memory-lifecycle.quarantined.v1",
+      "owner": "memory",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
+      "key": "memory-lifecycle/superseded",
+      "contract_id": "event.memory-lifecycle.superseded.v1",
+      "owner": "memory",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
       "key": "revocation/org_suspend",
       "contract_id": "event.revocation.org-suspend.v1",
       "owner": "auth",
