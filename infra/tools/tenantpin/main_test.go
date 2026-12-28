@@ -280,6 +280,22 @@ var pinCases = []factCase{
 		},
 	},
 	{
+		name: "pin behind leading empty-statement semicolons",
+		source: `func pin(tx *sql.Tx) {
+	_, _ = tx.Exec("; SET LOCAL ROLE ibex_app")
+}
+func combined(tx *sql.Tx) {
+	_, _ = tx.Exec("; SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)", "org")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			for _, name := range []string{"pin", "combined"} {
+				if !unitNamed(t, facts, name).HasRolePin {
+					t.Fatalf("%s leading semicolon hid the role pin", name)
+				}
+			}
+		},
+	},
+	{
 		name: "commented pin followed by select is not a pin",
 		source: `func pin(tx *sql.Tx) {
 	_, _ = tx.Exec("/* SET LOCAL ROLE ibex_app */ SELECT 1")
@@ -366,6 +382,128 @@ func nestedBlockCommentThenCall(tx *sql.Tx) {
 		},
 	},
 	{
+		name: "quoted and string-prefix GUC write spellings",
+		source: `func quotedSetConfig(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT \"set_config\"('app.current_org_id', $1, true)", "org")
+}
+func quotedSchema(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT pg_catalog.\"set_config\"('app.current_org_id', $1, true)", "org")
+}
+func quotedBoth(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT \"pg_catalog\".\"set_config\"('app.current_org_id', $1, true)", "org")
+}
+func quotedSchemaUnquotedFunc(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT \"pg_catalog\".set_config('app.current_org_id', $1, true)", "org")
+}
+func estringArgument(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config(E'app.current_org_id', $1, true)", "org")
+}
+func lowerEstringArgument(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config(e'app.current_org_id', $1, true)", "org")
+}
+func ustringArgument(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config(U&'app.current_org_id', $1, true)", "org")
+}
+func lowerUstringArgument(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config(u&'app.current_org_id', $1, true)", "org")
+}
+func leadingSemicolon(tx *sql.Tx) {
+	_, _ = tx.Exec("; SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func leadingSemicolonBare(tx *sql.Tx) {
+	_, _ = tx.Exec("; set_config('app.current_org_id', $1, true)", "org")
+}
+func afterRejectedQuotedCandidate(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT other. \"set_config\"('app.current_org_id', $1, true), set_config('app.current_org_id', $1, true)", "org")
+}
+func updateNested(tx *sql.Tx) {
+	_, _ = tx.Exec("UPDATE t SET x = set_config('app.current_org_id', $1, true) WHERE id = $2", "org", "id")
+}
+func insertNested(tx *sql.Tx) {
+	_, _ = tx.Exec("INSERT INTO t (x) VALUES (set_config('app.current_org_id', $1, true))", "org")
+}
+func insertValuesNested(tx *sql.Tx) {
+	_, _ = tx.Exec("INSERT INTO t VALUES (set_config('app.current_org_id', $1, true))", "org")
+}
+func insertSelectNested(tx *sql.Tx) {
+	_, _ = tx.Exec("INSERT INTO t SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func deleteNested(tx *sql.Tx) {
+	_, _ = tx.Exec("DELETE FROM t WHERE set_config('app.current_org_id', $1, true) IS NOT NULL", "org")
+}
+func explainSelectNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func explainAnalyzeSelectNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN ANALYZE SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func explainVerboseSelectNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN VERBOSE SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func explainParenNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN (SELECT set_config('app.current_org_id', $1, true))", "org")
+}
+func parenSelectNested(tx *sql.Tx) {
+	_, _ = tx.Exec("(SELECT set_config('app.current_org_id', $1, true))", "org")
+}
+func semicolonParenSelectNested(tx *sql.Tx) {
+	_, _ = tx.Exec("; (SELECT set_config('app.current_org_id', $1, true), 1)", "org")
+}
+func doubleParenSelectNested(tx *sql.Tx) {
+	_, _ = tx.Exec("((SELECT set_config('app.current_org_id', $1, true)))", "org")
+}
+func updateSemicolonNested(tx *sql.Tx) {
+	_, _ = tx.Exec("UPDATE t SET x = 1; SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func deleteSemicolonNested(tx *sql.Tx) {
+	_, _ = tx.Exec("DELETE FROM t WHERE id = 1; SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func insertSemicolonNested(tx *sql.Tx) {
+	_, _ = tx.Exec("INSERT INTO t VALUES (1); SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func explainParenAnalyzeNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN (ANALYZE) SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func explainParenBuffersNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN (ANALYZE, BUFFERS) SELECT set_config('app.current_org_id', $1, true)", "org")
+}
+func explainParenUpdateNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET x = set_config('app.current_org_id', $1, true)", "org")
+}
+func commentLineFormatNested(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config('app.current_org_id', $1, true) -- %s", "org")
+}
+func commentLineBraceNested(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config('app.current_org_id', $1, true) -- {}", "org")
+}
+func commentBlockPercentNested(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT set_config('app.current_org_id', $1, true) /* 10% off */", "org")
+}`,
+		check: func(t *testing.T, facts []fact) {
+			names := []string{
+				"quotedSetConfig", "quotedSchema", "quotedBoth", "quotedSchemaUnquotedFunc",
+				"estringArgument", "lowerEstringArgument", "ustringArgument",
+				"lowerUstringArgument", "leadingSemicolon", "leadingSemicolonBare",
+				"afterRejectedQuotedCandidate", "updateNested", "insertNested",
+				"insertValuesNested", "insertSelectNested", "deleteNested",
+				"explainSelectNested", "explainAnalyzeSelectNested",
+				"explainVerboseSelectNested", "explainParenNested",
+				"parenSelectNested", "semicolonParenSelectNested",
+				"doubleParenSelectNested", "updateSemicolonNested",
+				"deleteSemicolonNested", "insertSemicolonNested",
+				"explainParenAnalyzeNested", "explainParenBuffersNested",
+				"explainParenUpdateNested",
+				"commentLineFormatNested", "commentLineBraceNested",
+				"commentBlockPercentNested",
+			}
+			for _, name := range names {
+				if !unitNamed(t, facts, name).HasGUCWrite {
+					t.Fatalf("%s hasGucWrite = false, want true", name)
+				}
+			}
+		},
+	},
+	{
 		name: "quoted SQL text and comments are not GUC writes",
 		source: `func dollarText(tx *sql.Tx) {
 	_, _ = tx.Exec("SELECT $$set_config('app.current_org_id', $1, true)$$")
@@ -402,12 +540,66 @@ func otherGUCArgument(tx *sql.Tx) {
 }
 func proseSQLArgument(tx *sql.Tx) {
 	_, _ = tx.Exec("failed to run set_config('app.current_org_id', $1, true)")
+}
+func quotedUpperSetConfig(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT \"SET_CONFIG\"('app.current_org_id', $1, true)", "org")
+}
+func quotedUpperSchema(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT \"PG_CATALOG\".\"set_config\"('app.current_org_id', $1, true)", "org")
+}
+func otherQuotedSetConfig(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT other.\"set_config\"('app.current_org_id', $1, true)", "org")
+}
+func ustringText(tx *sql.Tx) {
+	_, _ = tx.Exec("SELECT U&'set_config(''app.current_org_id'', $1, true)'", "org")
+}
+func setLocalEstringValue(tx *sql.Tx) {
+	_, _ = tx.Exec("SET LOCAL app.current_org_id = E'acme'")
+}
+func setLocalUstringValue(tx *sql.Tx) {
+	_, _ = tx.Exec("SET LOCAL app.current_org_id = U&'acme'")
+}
+func proseUpdateNested(tx *sql.Tx) {
+	_, _ = tx.Exec("UPDATE failed to execute set_config('app.current_org_id', 'acme', true)")
+}
+func proseUpdateWhereNested(tx *sql.Tx) {
+	_, _ = tx.Exec("UPDATE failed where set_config('app.current_org_id', 'acme', true)")
+}
+func proseUpdateSetNested(tx *sql.Tx) {
+	_, _ = tx.Exec("UPDATE failed set set_config('app.current_org_id', 'acme', true)")
+}
+func proseInsertNested(tx *sql.Tx) {
+	_, _ = tx.Exec("INSERT failed to execute set_config('app.current_org_id', 'acme', true)")
+}
+func proseDeleteNested(tx *sql.Tx) {
+	_, _ = tx.Exec("DELETE failed to execute set_config('app.current_org_id', 'acme', true)")
+}
+func proseExplainNested(tx *sql.Tx) {
+	_, _ = tx.Exec("EXPLAIN failed to execute set_config('app.current_org_id', 'acme', true)")
+}
+func proseUpdateFormatNested(tx *sql.Tx) {
+	_, _ = tx.Exec("UPDATE t SET x = set_config('app.current_org_id', %s, true)")
+}
+func proseUpdateBraceNested(tx *sql.Tx) {
+	_, _ = tx.Exec("UPDATE t SET x = set_config('app.current_org_id', {}, true)")
+}
+func parenBareCall(tx *sql.Tx) {
+	_, _ = tx.Exec("(set_config('app.current_org_id', 'acme', true))")
+}
+func parenSemicolonSelect(tx *sql.Tx) {
+	_, _ = tx.Exec("( ; SELECT set_config('app.current_org_id', 'acme', true))")
 }`,
 		check: func(t *testing.T, facts []fact) {
 			names := []string{
 				"dollarText", "taggedDollarText", "unterminatedDollarText", "singleQuotedText", "estringText",
 				"doubleQuotedIdentifierText", "blockCommentText", "nestedBlockCommentText", "lineCommentText",
 				"otherSchemaCall", "otherGUCArgument", "proseSQLArgument",
+				"quotedUpperSetConfig", "quotedUpperSchema", "otherQuotedSetConfig", "ustringText",
+				"setLocalEstringValue", "setLocalUstringValue",
+				"proseUpdateNested", "proseUpdateWhereNested", "proseUpdateSetNested",
+				"proseInsertNested", "proseDeleteNested", "proseExplainNested",
+				"proseUpdateFormatNested", "proseUpdateBraceNested",
+				"parenBareCall", "parenSemicolonSelect",
 			}
 			for _, name := range names {
 				if unitNamed(t, facts, name).HasGUCWrite {

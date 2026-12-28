@@ -203,3 +203,30 @@ zero-overlap window and no automatic rotation; and token revocation publish rema
 with the bounded validation-cache window. Removing a pair from the env map while a legacy token is
 configured makes the pair unmapped and it silently falls back to the legacy token (operator must
 remove the legacy token to disable fallback).
+
+Superseded for the bootstrap-managed per-agent row half by the 2026-12-28 implementation note below; DB-distributed credential lookup, legacy fallback, rotation model and revocation window remain open.
+
+## Implementation note (2026-12-28): bootstrap-managed per-agent service tokens
+
+This branch implements the bootstrap-side issuance path for #1148. Migration
+`000088_bootstrap_agent_service_token` must merge after #1576's `000087`; do not
+merge this branch before `000087` is on main, and renumber the pair (plus its
+`bootstrapDefiners` entry) if another migration lands ahead of publish. It adds
+`bootstrap_upsert_agent_service_token` (owned by `ibex_service`, SECURITY
+DEFINER, EXECUTE for `ibex_bootstrap` only), and the bootstrap command parses
+the strict `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` map with the same contract as
+the Python parser, precomputes prefixes and Argon2id hashes before the
+transaction, and reconciles one active `service_token` row named
+`memory-agent-service` per `(org_id, agent_id)` with `user_id` NULL and
+permissions 3. `infra/scripts/gen-v1-memory-credential.sh` mints operator
+entries and the v1 flow reuses the same token values in the context and worker
+maps. A map entry does not revoke on removal: revocation is explicit (API or
+agent archive/delete), and a revoked row is refused until deleted.
+
+Remaining residual (unchanged by this note): credentials are still distributed
+through static environment maps rather than a DB-distributed credential lookup,
+an unmapped pair still falls back to the legacy single token when one is
+configured, rotation remains an atomic replace with no zero-overlap window or
+automatic rotation, and revocation publish remains best-effort with the bounded
+validation-cache window. `S04`, `S05`, and #1148 stay unpromoted until the
+merged change is verified and these residuals are dispositioned.

@@ -126,14 +126,27 @@ they stay visible; the rest are recorded here:
 * The struct-tx exemption checks for any ``.tx`` token in the body, not that it
   is the receiver's own field; a method using another struct's ``tx`` is still
   shape-exempt.
-* GUC-write detection recognises ``SELECT``/``WITH ... AS (``/``VALUES (``
-  statements (including quoted CTE names and ``[NOT] MATERIALIZED``), a bare
-  ``set_config(`` (optionally ``pg_catalog.``), and ``SET LOCAL
-  app.current_org_id = ...`` with set_config expression tails. A write nested in
-  another statement shape (``UPDATE``, ``INSERT``, ``EXPLAIN``, parenthesized),
-  after a leading statement separator, or spelled with quoted function
-  identifiers or an E-string GUC name is not seen. ``PROSE_LITERAL`` rejects any
-  literal containing a Go format verb or ``{}`` even inside a SQL value.
+* GUC-write detection recognises statements opening with ``SELECT``,
+  ``WITH ... AS (``, ``VALUES (``, ``INSERT``, ``UPDATE``, ``DELETE``, or
+  ``EXPLAIN`` (including ``EXPLAIN (`` and nested leading ``(`` around a
+  query), a bare ``set_config(`` (optionally ``pg_catalog.``), and ``SET LOCAL
+  app.current_org_id = ...`` with set_config expression tails. Starter
+  structure is bounded: ``UPDATE`` requires a target, ``SET``, and an
+  assignment with ``=``; ``INSERT`` requires ``INTO`` and a target before
+  ``VALUES``/``SELECT``/``WITH``/``TABLE``; ``DELETE`` requires ``FROM`` and a
+  target; and ``EXPLAIN`` requires a nested statement starter after optional
+  ``ANALYZE``/``ANALYSE``/``VERBOSE``. Leading ``;`` statement separators and
+  leading ``(`` grouping before a query starter are recognised, and a leading
+  ``(`` is not accepted before a bare call or a statement separator. Quoted
+  identifiers for the callable (``"set_config"``/``"pg_catalog"`` exact
+  lowercase only, so ``"SET_CONFIG"`` is a different function) and E-string or
+  ``U&`` string GUC-name literals are recognised. Statement forms still outside
+  those starters -- for example ``CREATE ... AS SELECT``,
+  ``COPY (SELECT ...)``, ``PREPARE ... AS SELECT``, and ``DECLARE ... CURSOR
+  FOR SELECT`` -- are not seen. Leading grouping parentheses are not checked
+  for a balanced closing ``)``, so an unclosed ``(SELECT ...`` fragment can
+  still supply write evidence. ``PROSE_LITERAL`` rejects any literal containing
+  a Go format verb or ``{}`` even inside a SQL value.
 * Semicolon-separated later statements are validated by bounded full-token
   grammars for ``SELECT``/``WITH ... SELECT``, ``INSERT``, ``UPDATE``,
   ``DELETE``, ``VALUES``, ``COPY``, ``TABLE``, ``LOCK``, ``TRUNCATE``,
@@ -152,9 +165,10 @@ they stay visible; the rest are recorded here:
   prose even when passed directly to ``ExecContext``; a resolved package const
   with the same text is trusted only because it is known to be a SQL argument.
 * The SQL tokenizer is bounded: nested PostgreSQL block comments and
-  ``$tag$`` dollar-quoted strings are modelled, but non-standard string escape
-  forms such as ``U&'...'`` string constants or
-  ``standard_conforming_strings=off`` are not. Ordinary SQL strings/comments
+  ``$tag$`` dollar-quoted strings are modelled, and a GUC-name argument may be
+  a plain, E-string, or ``U&`` string literal, but general non-standard string
+  escape decoding such as ``U&'...'`` escapes in table-reference text or
+  ``standard_conforming_strings=off`` is not. Ordinary SQL strings/comments
   are opaque.
 * The ``TABLE`` shorthand is recognised at statement start, after ``;``,
   ``(``, ``)``, or set/CTE operators, not every query-introducing context

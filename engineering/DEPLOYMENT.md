@@ -226,7 +226,12 @@ home, state or runtime directory for an isolated run, and the profile directory 
 separate run cannot write the profile PAT. `IBEX_BOOTSTRAP_PAT_FILE` is required
 for a first install, so the command cannot fall back to printing the credential. The memory token is a separate
 scoped `service_token` (`MemoryRead|MemoryWrite`) used by context and worker; reconciliation binds it to an active
-owner and agent and fails closed when either is missing. The committed `seed_dev.sql` token is **not** used.
+owner and agent and fails closed when either is missing. The committed `seed_dev.sql` token is **not** used. The
+optional `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` list reconciles one additional `service_token` row per `(org, agent)`
+named `memory-agent-service` (permissions 3, `user_id` NULL, active-agent-only; a first run with entries is refused
+until the organization exists). Mint entries with `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` and put
+the same token values in `IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_CREDENTIALS`; removing an entry from
+the bootstrap map does not revoke its row, and a revoked row is refused until explicitly deleted.
 
 **A second consumer sets its own bootstrap directory.** The mount above is `${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}`. The
 one-shot writes the installation's only admin PAT there, so a second consumer of the same profile in the same checkout —
