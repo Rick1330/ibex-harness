@@ -39,8 +39,10 @@ refreshes the claim lease every ``lease_seconds / 3`` (1-second floor) through
 ``PostgresIdempotencyLedger.heartbeat``. The update is fenced by the claim
 version and ``state='claimed'``, so a stale owner whose claim was reclaimed
 cannot extend the lease and stops heartbeating when it observes the lost claim.
-The task is cancelled before render/finalize/release so it never races a
-terminal ledger write.
+The task is cancelled and awaited before render/finalize/release so it never
+races a terminal ledger write, including when the request is cancelled while
+waiting for that shutdown: the mutation is rolled back, the claim is released,
+and the request's ``CancelledError`` propagates instead of being swallowed.
 
 Remaining honest limit: the heartbeat shares the request's event loop, so a
 synchronous event-loop block in a handler still stalls lease refresh. No
@@ -397,12 +399,12 @@ async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
     heartbeat = _start_heartbeat(run.ledger, run.claim)
     try:
         outcome = _unwrap_outcome(await mutate())
-    except BaseException:
         await _stop_heartbeat(heartbeat)
+    except BaseException:
+        await _stop_heartbeat_quietly(heartbeat)
         await _rollback_quietly(run.session)
         await _release_quietly(run.ledger, run.claim)
         raise
-    await _stop_heartbeat(heartbeat)
     try:
         status_code, body = _render_result(outcome.result, run.default_status)
     except Exception:
@@ -471,12 +473,36 @@ def _start_heartbeat(
 
 
 async def _stop_heartbeat(task: asyncio.Task[None] | None) -> None:
-    """Cancel and await the heartbeat before a terminal ledger write."""
+    """Cancel and await the heartbeat before a terminal ledger write.
+
+    The heartbeat's own cancellation is expected and ignored; cancellation of
+    the awaiting request is finished cleanly and then re-raised.
+    """
     if task is None:
         return
     task.cancel()
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is None or not current.cancelling():
+                # The heartbeat task itself was cancelled.
+                continue
+            # The request is being cancelled: finish shutting the heartbeat
+            # down, then propagate the request cancellation.
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(task)
+            raise
+
+
+async def _stop_heartbeat_quietly(task: asyncio.Task[None] | None) -> None:
+    """Best-effort heartbeat stop for failure-unwind paths."""
+    if task is None or task.done():
+        return
+    task.cancel()
     with suppress(asyncio.CancelledError):
-        await task
+        await asyncio.shield(task)
 
 
 async def _heartbeat_loop(

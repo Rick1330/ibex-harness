@@ -42,6 +42,27 @@ def _heartbeat_ledger(
     return ledger, claim
 
 
+def _blocking_heartbeat_ledger(
+    org_id: UUID, agent_id: UUID, events: list[str]
+) -> tuple[SimpleNamespace, ClaimToken, asyncio.Event]:
+    ledger, claim = _recording_ledger(org_id, agent_id, events)
+    ledger.heartbeat_interval_seconds = 0.01
+    started = asyncio.Event()
+
+    async def _heartbeat(c: ClaimToken) -> bool:
+        assert c == claim
+        events.append("heartbeat")
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("heartbeat-cleanup")
+        return True
+
+    ledger.heartbeat = AsyncMock(side_effect=_heartbeat)
+    return ledger, claim, started
+
+
 def _pending_difference(before: set[asyncio.Task]) -> list[asyncio.Task]:
     return [
         task
@@ -151,18 +172,19 @@ async def test_raising_mutation_cancels_heartbeat_and_releases() -> None:
     org_id, agent_id = uuid4(), uuid4()
     events: list[str] = []
     session = _EventSession(events)
-    ledger, _claim_token = _heartbeat_ledger(org_id, agent_id, events)
+    ledger, claim, first_seen = _blocking_heartbeat_ledger(
+        org_id, agent_id, events
+    )
     agent = _agent_response(org_id=org_id, agent_id=agent_id)
-    first_seen = asyncio.Event()
     before = set(asyncio.all_tasks())
+    release_saw_cleanup: list[bool] = []
 
-    async def _heartbeat(c: ClaimToken) -> bool:
-        assert c == _claim_token
-        events.append("heartbeat")
-        first_seen.set()
-        return True
+    async def _release(c: ClaimToken) -> None:
+        assert c == claim
+        release_saw_cleanup.append("heartbeat-cleanup" in events)
+        events.append("release")
 
-    ledger.heartbeat = AsyncMock(side_effect=_heartbeat)
+    ledger.release = AsyncMock(side_effect=_release)
 
     async def _mutate() -> AgentResponse:
         await asyncio.wait_for(first_seen.wait(), timeout=1.0)
@@ -172,12 +194,66 @@ async def test_raising_mutation_cancels_heartbeat_and_releases() -> None:
     with pytest.raises(ApiError):
         await _run_keyed(gate, _mutate, agent)
 
-    assert events.index("heartbeat") < events.index("release")
+    # The heartbeat must be fully stopped before the claim is released.
+    assert release_saw_cleanup == [True]
+    assert events.index("heartbeat-cleanup") < events.index("release")
     assert "finalize" not in events
     ledger.release.assert_awaited_once()
     ledger.finalize_in_transaction.assert_not_awaited()
     await asyncio.sleep(0.05)
     assert ledger.heartbeat.await_count == 1
+    assert _pending_difference(before) == []
+
+
+@pytest.mark.asyncio
+async def test_request_cancellation_during_heartbeat_shutdown_rolls_back() -> None:
+    org_id, agent_id = uuid4(), uuid4()
+    events: list[str] = []
+    session = _EventSession(events)
+    ledger, claim = _recording_ledger(org_id, agent_id, events)
+    ledger.heartbeat_interval_seconds = 0.01
+    started = asyncio.Event()
+    stopping = asyncio.Event()
+    allow_stop = asyncio.Event()
+
+    async def _heartbeat(c: ClaimToken) -> bool:
+        assert c == claim
+        events.append("heartbeat")
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            events.append("heartbeat-cancelled")
+            stopping.set()
+            await allow_stop.wait()
+            raise
+        finally:
+            events.append("heartbeat-cleanup")
+        return True
+
+    ledger.heartbeat = AsyncMock(side_effect=_heartbeat)
+    agent = _agent_response(org_id=org_id, agent_id=agent_id)
+    before = set(asyncio.all_tasks())
+
+    async def _mutate() -> AgentResponse:
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        return agent
+
+    gate = _gate((org_id, agent_id), session, key="unit-key", ledger=ledger)
+    request = asyncio.create_task(_run_keyed(gate, _mutate, agent))
+    await asyncio.wait_for(stopping.wait(), timeout=1.0)
+    request.cancel()
+    allow_stop.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(request, timeout=1.0)
+
+    assert "finalize" not in events
+    assert "commit" not in events
+    assert "rollback" in events
+    assert events.index("heartbeat-cleanup") < events.index("release")
+    assert ledger.release.await_count == 1
+    ledger.finalize_in_transaction.assert_not_awaited()
+    await asyncio.sleep(0.05)
     assert _pending_difference(before) == []
 
 
