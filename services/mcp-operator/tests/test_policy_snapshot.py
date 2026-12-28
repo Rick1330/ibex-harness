@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import grpc
+import ibex_idempotency.jcs
 import pytest
 from authclient import policy_snapshot as ps_module
 from authclient.codec import _WIRE_LEN, AuthCodecError, _tag, encode_varint
@@ -23,6 +24,7 @@ from authclient.policy_snapshot import (
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+import app.policy_jcs
 from app.policy_snapshot import (
     PolicyKeySet,
     PolicySnapshotAgentMismatchError,
@@ -106,6 +108,13 @@ def _verify(envelope: PolicySnapshotEnvelope, **overrides: str):
     }
     params.update(overrides)
     return _verifier().verify(envelope, **params)
+
+
+def test_policy_jcs_is_a_thin_adapter_over_shared_jcs() -> None:
+    assert app.policy_jcs.canonicalize_json is ibex_idempotency.jcs.canonicalize_json
+    assert app.policy_jcs.CanonicalizationError is ibex_idempotency.jcs.CanonicalizationError
+    assert app.policy_jcs.MAX_SAFE_INTEGER == ibex_idempotency.jcs.MAX_SAFE_INTEGER
+    assert app.policy_jcs.MAX_PAYLOAD_BYTES == 16 * 1024
 
 
 def test_contract_jcs_vectors() -> None:

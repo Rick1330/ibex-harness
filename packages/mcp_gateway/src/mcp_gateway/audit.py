@@ -11,16 +11,29 @@ Two seams:
   ``NullAuditEmitter``.
 - ``AuditSink`` — the actual I/O target (log/ClickHouse) drained by the emitter,
   supplied by the deployable service.
+
+``AsyncAuditEmitter`` reports each event outcome (emitted, dropped, sink_error)
+to an optional ``AuditObserver`` callback so deployable services can export
+metrics without this package depending on a metrics library.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID
+
+AUDIT_OUTCOME_EMITTED = "emitted"
+AUDIT_OUTCOME_DROPPED = "dropped"
+AUDIT_OUTCOME_SINK_ERROR = "sink_error"
+
+AuditObserver = Callable[[str, str], None]
+
+_CLOSE_TIMEOUT_SECONDS = 5.0
 
 logger = logging.getLogger(__name__)
 
@@ -176,16 +189,48 @@ class AsyncAuditEmitter:
 
     name = "async"
 
-    def __init__(self, sink: AuditSink, *, maxsize: int = 1024) -> None:
+    def __init__(
+        self,
+        sink: AuditSink,
+        *,
+        maxsize: int = 1024,
+        observer: AuditObserver | None = None,
+    ) -> None:
         self._sink = sink
+        self._observer = observer
         self._queue: asyncio.Queue[ToolAuditEvent | None] = asyncio.Queue(maxsize=maxsize)
         self._task: asyncio.Task[None] | None = None
         self._closed = False
         self._dropped = 0
+        self._observer_failures = 0
 
     @property
     def dropped(self) -> int:
         return self._dropped
+
+    def _observe(self, outcome: str) -> None:
+        if self._observer is None:
+            return
+        try:
+            self._observer(outcome, self.sink_name)
+        except Exception:
+            self._observer_failures += 1
+            if self._observer_failures == 1:
+                logger.exception(
+                    "mcp operator audit observer failed outcome=%s; "
+                    "further failures logged at debug",
+                    outcome,
+                )
+            else:
+                logger.debug(
+                    "mcp operator audit observer failed outcome=%s count=%d",
+                    outcome,
+                    self._observer_failures,
+                )
+
+    def _record_drop(self) -> None:
+        self._dropped += 1
+        self._observe(AUDIT_OUTCOME_DROPPED)
 
     @property
     def sink_name(self) -> str:
@@ -197,12 +242,12 @@ class AsyncAuditEmitter:
 
     def emit(self, event: ToolAuditEvent) -> None:
         if self._closed:
-            self._dropped += 1
+            self._record_drop()
             return
         try:
             self._queue.put_nowait(event.normalized())
         except asyncio.QueueFull:
-            self._dropped += 1
+            self._record_drop()
             logger.warning(
                 "mcp operator audit queue full; dropping event tool_name=%s",
                 event.tool_name,
@@ -213,14 +258,16 @@ class AsyncAuditEmitter:
         task = self._task
         self._task = None
         if task is None:
+            self._drain()
             await self._sink.aclose()
             return
         await self._signal_stop()
         try:
-            await asyncio.wait_for(task, timeout=5.0)
+            await asyncio.wait_for(task, timeout=_CLOSE_TIMEOUT_SECONDS)
         except TimeoutError:
             task.cancel()
             await asyncio.wait({task}, timeout=1.0)
+        self._drain()
         await self._sink.aclose()
 
     async def _signal_stop(self) -> None:
@@ -231,7 +278,7 @@ class AsyncAuditEmitter:
             except asyncio.QueueFull:
                 try:
                     self._queue.get_nowait()
-                    self._dropped += 1
+                    self._record_drop()
                 except asyncio.QueueEmpty:
                     await asyncio.sleep(0)
         self._drain()
@@ -243,29 +290,43 @@ class AsyncAuditEmitter:
     def _drain(self) -> None:
         while not self._queue.empty():
             try:
-                self._queue.get_nowait()
-                self._dropped += 1
+                item = self._queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
+            if item is not None:
+                self._record_drop()
 
     async def _run(self) -> None:
         while True:
             item = await self._queue.get()
             if item is None:
                 return
-            try:
-                await self._sink.write(item)
-            except Exception:
-                logger.exception(
-                    "mcp operator audit sink write failed sink=%s tool_name=%s",
-                    self.sink_name,
-                    item.tool_name,
-                )
+            await self._write(item)
+
+    async def _write(self, item: ToolAuditEvent) -> None:
+        try:
+            await self._sink.write(item)
+        except asyncio.CancelledError:
+            self._record_drop()
+            raise
+        except Exception:
+            self._observe(AUDIT_OUTCOME_SINK_ERROR)
+            logger.exception(
+                "mcp operator audit sink write failed sink=%s tool_name=%s",
+                self.sink_name,
+                item.tool_name,
+            )
+        else:
+            self._observe(AUDIT_OUTCOME_EMITTED)
 
 
 __all__ = [
+    "AUDIT_OUTCOME_DROPPED",
+    "AUDIT_OUTCOME_EMITTED",
+    "AUDIT_OUTCOME_SINK_ERROR",
     "AsyncAuditEmitter",
     "AuditEmitter",
+    "AuditObserver",
     "AuditSink",
     "InMemoryAuditEmitter",
     "NullAuditEmitter",

@@ -15,9 +15,40 @@ from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 import httpx
 from mcp_gateway import AuditSink, ToolAuditEvent
-from mcp_gateway.audit import AsyncAuditEmitter
+from mcp_gateway.audit import (
+    AUDIT_OUTCOME_DROPPED,
+    AUDIT_OUTCOME_EMITTED,
+    AUDIT_OUTCOME_SINK_ERROR,
+    AsyncAuditEmitter,
+)
+from prometheus_client import Counter
 
 logger = logging.getLogger(__name__)
+
+AUDIT_DROPPED = Counter(
+    "ibex_mcp_audit_dropped_total",
+    "MCP audit events dropped (queue full, emitter closed, or shutdown)",
+)
+AUDIT_EMITTED = Counter(
+    "ibex_mcp_audit_emitted_total",
+    "MCP audit events successfully written",
+    ["sink"],
+)
+AUDIT_SINK_ERRORS = Counter(
+    "ibex_mcp_audit_sink_errors_total",
+    "MCP audit sink write failures",
+    ["sink"],
+)
+
+
+def record_audit_outcome(outcome: str, sink: str) -> None:
+    """Map a shared emitter outcome to the operator audit counters."""
+    if outcome == AUDIT_OUTCOME_DROPPED:
+        AUDIT_DROPPED.inc()
+    elif outcome == AUDIT_OUTCOME_EMITTED:
+        AUDIT_EMITTED.labels(sink=sink).inc()
+    elif outcome == AUDIT_OUTCOME_SINK_ERROR:
+        AUDIT_SINK_ERRORS.labels(sink=sink).inc()
 
 _INSERT_QUERY = (
     "INSERT INTO ibex.mcp_tool_calls "
@@ -125,8 +156,12 @@ def build_operator_audit_sink(clickhouse_url: str) -> AuditSink:
 
 
 __all__ = [
+    "AUDIT_DROPPED",
+    "AUDIT_EMITTED",
+    "AUDIT_SINK_ERRORS",
     "AsyncAuditEmitter",
     "ClickHouseOperatorAuditSink",
     "LoggingOperatorAuditSink",
     "build_operator_audit_sink",
+    "record_audit_outcome",
 ]

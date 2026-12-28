@@ -9,6 +9,7 @@ from kombu import Exchange, Queue
 from app.config import Settings, get_settings, queue_names
 from app.logging import configure_logging
 from app.task_names import (
+    TASK_APPLY_CAPTURE_REDACTION,
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
     TASK_DELIVER_USAGE_EXPORT,
@@ -30,6 +31,7 @@ TASK_ROUTES: dict[str, dict[str, str]] = {
     TASK_BUDGET_SPENT_ROLLUP: {"queue": "maintenance"},
     TASK_BUDGET_RESERVATION_SWEEP: {"queue": "maintenance"},
     TASK_DELIVER_USAGE_EXPORT: {"queue": "maintenance"},
+    TASK_APPLY_CAPTURE_REDACTION: {"queue": "maintenance"},
 }
 
 DEFAULT_QUEUE_NAME = "celery"
@@ -126,8 +128,8 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
 
 
 def registered_task_names(celery_app: Celery) -> tuple[str, ...]:
-    """Return sorted registered task names (excluding Celery builtins)."""
-    return tuple(sorted(name for name in celery_app.tasks if name.startswith("ibex.worker.")))
+    """Return sorted registered Ibex task names (excluding Celery builtins)."""
+    return tuple(sorted(name for name in celery_app.tasks if name.startswith("ibex.")))
 
 
 def route_for_task(celery_app: Celery, task_name: str) -> str:

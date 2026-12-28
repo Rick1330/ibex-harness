@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from uuid import uuid4
 
 from support import SampleArgs  # noqa: F401  (keeps support importable in test path)
 
+from mcp_gateway import audit as audit_module
 from mcp_gateway.audit import (
+    AUDIT_OUTCOME_DROPPED,
+    AUDIT_OUTCOME_EMITTED,
+    AUDIT_OUTCOME_SINK_ERROR,
     AsyncAuditEmitter,
     InMemoryAuditEmitter,
     NullAuditEmitter,
@@ -138,3 +143,157 @@ async def test_async_emitter_drops_when_full_and_closed() -> None:
     assert emitter.dropped > 0
     emitter.emit(_event())
     await emitter.aclose()
+
+
+class _RecordingSink:
+    name = "recording"
+
+    def __init__(self, *, fail_first: bool = False) -> None:
+        self.events: list[ToolAuditEvent] = []
+        self.written = asyncio.Event()
+        self._fail_next = fail_first
+
+    async def write(self, event: ToolAuditEvent) -> None:
+        if self._fail_next:
+            self._fail_next = False
+            raise RuntimeError("sink write failed")
+        self.events.append(event)
+        self.written.set()
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_async_emitter_observes_emitted_event() -> None:
+    sink = _RecordingSink()
+    observed: list[tuple[str, str]] = []
+    emitter = AsyncAuditEmitter(
+        sink, maxsize=8, observer=lambda outcome, name: observed.append((outcome, name))
+    )
+    emitter.start()
+    emitter.emit(_event())
+    await asyncio.wait_for(sink.written.wait(), timeout=1.0)
+    await emitter.aclose()
+    assert observed == [(AUDIT_OUTCOME_EMITTED, "recording")]
+
+
+async def test_async_emitter_observes_drops_for_queue_full_and_closed() -> None:
+    observed: list[tuple[str, str]] = []
+    emitter = AsyncAuditEmitter(
+        _RecordingSink(),
+        maxsize=1,
+        observer=lambda outcome, name: observed.append((outcome, name)),
+    )
+    emitter.emit(_event())
+    emitter.emit(_event())
+    await emitter.aclose()
+    emitter.emit(_event())
+    assert observed == [
+        (AUDIT_OUTCOME_DROPPED, "recording"),
+        (AUDIT_OUTCOME_DROPPED, "recording"),
+        (AUDIT_OUTCOME_DROPPED, "recording"),
+    ]
+
+
+async def test_async_emitter_observes_sink_error_and_continues() -> None:
+    sink = _RecordingSink(fail_first=True)
+    observed: list[tuple[str, str]] = []
+    emitter = AsyncAuditEmitter(
+        sink, maxsize=8, observer=lambda outcome, name: observed.append((outcome, name))
+    )
+    emitter.start()
+    emitter.emit(_event())
+    await asyncio.sleep(0.02)
+    emitter.emit(_event())
+    await asyncio.wait_for(sink.written.wait(), timeout=1.0)
+    await emitter.aclose()
+    assert observed == [
+        (AUDIT_OUTCOME_SINK_ERROR, "recording"),
+        (AUDIT_OUTCOME_EMITTED, "recording"),
+    ]
+
+
+async def test_async_emitter_observer_failure_does_not_stop_emission() -> None:
+    sink = _RecordingSink()
+
+    def _broken_observer(outcome: str, name: str) -> None:
+        raise RuntimeError(f"observer failed: {outcome} {name}")
+
+    emitter = AsyncAuditEmitter(sink, maxsize=8, observer=_broken_observer)
+    emitter.start()
+    emitter.emit(_event())
+    emitter.emit(_event())
+    await asyncio.sleep(0.05)
+    await emitter.aclose()
+    assert len(sink.events) == 2
+    assert emitter.dropped == 0
+
+
+async def test_async_emitter_observer_failure_logs_error_once(caplog) -> None:
+    sink = _RecordingSink()
+
+    def _broken_observer(outcome: str, name: str) -> None:
+        raise RuntimeError(f"observer failed: {outcome} {name}")
+
+    emitter = AsyncAuditEmitter(sink, maxsize=8, observer=_broken_observer)
+    with caplog.at_level(logging.DEBUG, logger="mcp_gateway.audit"):
+        emitter.start()
+        emitter.emit(_event())
+        emitter.emit(_event())
+        await asyncio.sleep(0.05)
+        await emitter.aclose()
+    observer_records = [r for r in caplog.records if "observer failed" in r.getMessage()]
+    errors = [r for r in observer_records if r.levelno == logging.ERROR]
+    debugs = [r for r in observer_records if r.levelno == logging.DEBUG]
+    assert len(errors) == 1
+    assert len(debugs) == 1
+    assert len(sink.events) == 2
+
+
+async def test_async_emitter_aclose_before_start_drops_queued_events() -> None:
+    observed: list[tuple[str, str]] = []
+    emitter = AsyncAuditEmitter(
+        _RecordingSink(),
+        maxsize=8,
+        observer=lambda outcome, name: observed.append((outcome, name)),
+    )
+    emitter.emit(_event())
+    assert emitter.dropped == 0
+    await emitter.aclose()
+    assert emitter.dropped == 1
+    assert observed == [(AUDIT_OUTCOME_DROPPED, "recording")]
+
+
+class _HangingSink:
+    name = "hanging"
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def write(self, event: ToolAuditEvent) -> None:
+        self.started.set()
+        await asyncio.sleep(3600)
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_async_emitter_shutdown_timeout_observes_in_flight_and_queued_drops(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(audit_module, "_CLOSE_TIMEOUT_SECONDS", 0.05)
+    sink = _HangingSink()
+    observed: list[tuple[str, str]] = []
+    emitter = AsyncAuditEmitter(
+        sink,
+        maxsize=8,
+        observer=lambda outcome, name: observed.append((outcome, name)),
+    )
+    emitter.start()
+    emitter.emit(_event())
+    await asyncio.wait_for(sink.started.wait(), timeout=1.0)
+    emitter.emit(_event())
+    emitter.emit(_event())
+    await emitter.aclose()
+    assert emitter.dropped == 3
+    assert observed == [(AUDIT_OUTCOME_DROPPED, "hanging")] * 3

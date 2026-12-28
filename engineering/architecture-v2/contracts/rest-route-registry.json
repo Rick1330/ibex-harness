@@ -1015,6 +1015,14 @@
       "evidence": "packages/revocation/event.go"
     },
     {
+      "key": "worker/ibex.privacy.apply_capture_redaction",
+      "contract_id": "event.worker.ibex-privacy-apply-capture-redaction.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
       "key": "worker/ibex.worker.billing.budget_reservation_sweep",
       "contract_id": "event.worker.ibex-worker-billing-budget-reservation-sweep.v1",
       "owner": "worker",

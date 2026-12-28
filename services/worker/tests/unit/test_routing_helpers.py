@@ -7,6 +7,7 @@ import pytest
 import app.tasks  # noqa: F401
 from app.celery_app import create_celery_app, registered_task_names, route_for_task
 from app.config import Settings
+from app.task_names import TASK_APPLY_CAPTURE_REDACTION
 
 
 def _settings() -> Settings:
@@ -21,7 +22,9 @@ def test_registered_task_names_lists_ibex_tasks() -> None:
     celery = create_celery_app(_settings())
     names = registered_task_names(celery)
     assert names
-    assert all(name.startswith("ibex.worker.") for name in names)
+    assert all(name.startswith("ibex.") for name in names)
+    assert TASK_APPLY_CAPTURE_REDACTION in names
+    assert route_for_task(celery, TASK_APPLY_CAPTURE_REDACTION) == "maintenance"
 
 
 def test_route_for_task_missing_raises() -> None:

@@ -14,11 +14,11 @@ from sqlalchemy import text
 from app.celery_app import celery_app
 from app.config import get_settings
 from app.db import create_engine, create_session_factory, session_as_app_org
+from app.task_names import TASK_APPLY_CAPTURE_REDACTION
 from app.tasks.base import IbexTask
 
 logger = logging.getLogger(__name__)
 
-TASK_APPLY_CAPTURE_REDACTION = "ibex.privacy.apply_capture_redaction"
 _DEFAULT_MODE = "metadata_only"
 _STRIP_KEYS = frozenset({"raw", "content", "prompt"})
 _BIGINT_MAX = 2**63 - 1
