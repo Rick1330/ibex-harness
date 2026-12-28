@@ -288,9 +288,9 @@ func allowlistBindingCases() []allowlistBindingCase {
 		{
 			name:  "mark_failure",
 			cfg:   RelayConfig{Allowlist: testRelayAllowlist(), MaxAttempts: 5},
-			query: `evidence_outbox_mark_failure\(\$1, \$2, \$3, \$4, \$5, \$6, \$7\)`,
+			query: `evidence_outbox_mark_failure\(\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8\)`,
 			args: func(id uuid.UUID) []driver.Value {
-				return []driver.Value{id, 1, StatusFailed, "boom", sqlmock.AnyArg(), orgArg, agentArg}
+				return []driver.Value{id, 1, StatusFailed, "boom", sqlmock.AnyArg(), false, orgArg, agentArg}
 			},
 			rows: sqlmock.NewRows([]string{"n"}).AddRow(1),
 			invoke: func(relay *Relay, id uuid.UUID) (int, error) {

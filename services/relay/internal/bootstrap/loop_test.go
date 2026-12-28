@@ -12,6 +12,7 @@ import (
 	"github.com/Rick1330/ibex-harness/packages/logger"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/config"
+	dto "github.com/prometheus/client_model/go"
 )
 
 type stubRelay struct {
@@ -221,6 +222,42 @@ func TestRunOnce_PartialBatchRecordsCompletedWork(t *testing.T) {
 	if got := metricSeriesCount(t, reg, "ibex_relay_batches_total"); got != 1 {
 		t.Fatalf("batch result series: %d", got)
 	}
+	if got := metricLabelValue(t, reg, "ibex_relay_batches_total", "result", ibexmetrics.RelayBatchError); got != 1 {
+		t.Fatalf("batch error result: got %v want 1", got)
+	}
+}
+
+func metricLabelValue(
+	t *testing.T, reg *ibexmetrics.RelayRegistry, name, labelName, labelValue string,
+) float64 {
+	t.Helper()
+	mfs, err := reg.Gatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, metric := range mf.GetMetric() {
+			if hasMetricLabel(metric, labelName, labelValue) {
+				if c := metric.GetCounter(); c != nil {
+					return c.GetValue()
+				}
+			}
+		}
+	}
+	t.Fatalf("metric %s{%s=%s} not found", name, labelName, labelValue)
+	return 0
+}
+
+func hasMetricLabel(metric *dto.Metric, name, value string) bool {
+	for _, label := range metric.GetLabel() {
+		if label.GetName() == name && label.GetValue() == value {
+			return true
+		}
+	}
+	return false
 }
 
 func TestWithJitter_WithinBounds(t *testing.T) {

@@ -131,14 +131,32 @@ func (r *Relay) ProcessBatch(ctx context.Context) (RelayBatchResult, error) {
 	if err != nil {
 		return RelayBatchResult{}, err
 	}
-	var out RelayBatchResult
-	out.Claimed = len(rows)
+	out := RelayBatchResult{Claimed: len(rows)}
+	errs := r.processClaimed(ctx, rows, &out)
+	return out, errors.Join(errs...)
+}
+
+// processClaimed isolates each row: a per-row failure is recorded and the
+// remaining batch continues unless the outer context was canceled. Rows whose
+// acknowledgement fails remain in_flight for RecoverInFlight.
+func (r *Relay) processClaimed(ctx context.Context, rows []OutboxRow, out *RelayBatchResult) []error {
+	var errs []error
 	for _, row := range rows {
-		if err := r.deliverOne(ctx, row, &out); err != nil {
-			return out, err
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		if err := r.deliverOne(ctx, row, out); err != nil {
+			errs = append(errs, err)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				if !errors.Is(err, ctxErr) {
+					errs = append(errs, ctxErr)
+				}
+				break
+			}
 		}
 	}
-	return out, nil
+	return errs
 }
 
 func (r *Relay) claimBatch(ctx context.Context) ([]OutboxRow, error) {
@@ -171,6 +189,9 @@ func (r *Relay) deliverOne(ctx context.Context, row OutboxRow, out *RelayBatchRe
 	if err := deliverer.DeliverWithTombstoneFence(ctx, row, *row.TombstoneFence); err != nil {
 		return r.recordDeliveryFailure(ctx, row, out, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := r.markDelivered(ctx, row); err != nil {
 		return err
 	}
@@ -179,6 +200,9 @@ func (r *Relay) deliverOne(ctx context.Context, row OutboxRow, out *RelayBatchRe
 }
 
 func (r *Relay) recordDeliveryFailure(ctx context.Context, row OutboxRow, out *RelayBatchResult, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if markErr := r.markFailure(ctx, row, err); markErr != nil {
 		return markErr
 	}
@@ -193,24 +217,34 @@ func (r *Relay) recordDeliveryFailure(ctx context.Context, row OutboxRow, out *R
 
 // shouldPoisonDelivery keeps a pending projection cleanup retrying even at the
 // attempt ceiling: a poison row is terminal, so poisoning would leave the stale
-// projection forever. The obligation is persisted in last_error, so it survives
-// a later attempt that fails for another reason; only a terminal tombstone
-// decision proves compensation completed. Every other permanent failure and the
-// attempt ceiling retain the existing poison behavior.
+// projection forever. Permanent delivery failures still poison immediately so
+// their error is recorded honestly; the durable cleanup flag is then preserved
+// by nextCleanupPending. Every other row at the attempt ceiling is poisoned.
 func shouldPoisonDelivery(row OutboxRow, maxAttempts int, err error) bool {
 	if errors.Is(err, ErrProjectionCleanupPending) {
 		return false
 	}
-	if hasProjectionCleanupObligation(row.LastError) && !errors.Is(err, ErrTombstonedResource) {
+	if isPermanentDeliveryFailure(err) {
+		return true
+	}
+	if row.ProjectionCleanupPending {
 		return false
 	}
-	return row.Attempts >= maxAttempts || isPermanentDeliveryFailure(err)
+	return row.Attempts >= maxAttempts
 }
 
-// hasProjectionCleanupObligation reports whether a previous attempt persisted
-// an unfinished compensating cleanup in the row's last_error.
-func hasProjectionCleanupObligation(lastError string) bool {
-	return strings.Contains(lastError, ErrProjectionCleanupPending.Error())
+// nextCleanupPending computes the durable cleanup obligation carried by the
+// next failure of row. A pending-cleanup error sets it, a terminal tombstone
+// decision proves compensation completed and clears it, and every other error
+// preserves the previously persisted flag.
+func nextCleanupPending(row OutboxRow, err error) bool {
+	if errors.Is(err, ErrProjectionCleanupPending) {
+		return true
+	}
+	if errors.Is(err, ErrTombstonedResource) {
+		return false
+	}
+	return row.ProjectionCleanupPending
 }
 
 func validateOutboxRow(row OutboxRow) error {
@@ -394,7 +428,7 @@ func (r *Relay) claimPending(ctx context.Context, tx *sql.Tx, limit int) ([]Outb
 		`SELECT id, org_id, event_id, aggregate_id, aggregate_seq, schema_version,
 			event_type, payload::text, payload_digest, payload_digest_scheme,
 			delivery_status, attempts, available_at,
-			last_error, created_at, delivered_at
+			last_error, created_at, delivered_at, projection_cleanup_pending
 		FROM ibex_core.evidence_outbox_claim_pending($1, $2, $3)`, limit,
 		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()))
 	if err != nil {
@@ -421,7 +455,7 @@ func scanOutboxRow(rs *sql.Rows) (OutboxRow, error) {
 		&row.ID, &row.OrgID, &row.EventID, &row.AggregateID, &row.AggregateSeq,
 		&row.SchemaVersion, &row.EventType, &payload, &row.PayloadDigest, &row.PayloadDigestScheme,
 		&row.DeliveryStatus, &row.Attempts, &row.AvailableAt, &row.LastError,
-		&row.CreatedAt, &delivered,
+		&row.CreatedAt, &delivered, &row.ProjectionCleanupPending,
 	); err != nil {
 		return OutboxRow{}, fmt.Errorf("evidenceoutbox: claim scan: %w", err)
 	}
@@ -467,6 +501,7 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	if shouldPoisonDelivery(row, r.maxAttempts, deliverErr) {
 		status = StatusPoison
 	}
+	cleanupPending := nextCleanupPending(row, deliverErr)
 	delaySecs := retryBackoffSeconds(row.Attempts)
 	if status == StatusPoison {
 		// The SQL helper requires a positive delay for every failure status.
@@ -475,8 +510,8 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	}
 	var n int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT ibex_core.evidence_outbox_mark_failure($1, $2, $3, $4, $5, $6, $7)`,
-		row.ID, row.Attempts, status, truncErr(deliverErr), delaySecs,
+		`SELECT ibex_core.evidence_outbox_mark_failure($1, $2, $3, $4, $5, $6, $7, $8)`,
+		row.ID, row.Attempts, status, truncErr(deliverErr), delaySecs, cleanupPending,
 		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
 	).Scan(&n); err != nil {
 		return fmt.Errorf("evidenceoutbox: mark failure: %w", err)

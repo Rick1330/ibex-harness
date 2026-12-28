@@ -94,8 +94,12 @@ type OutboxRow struct {
 	Attempts            int
 	AvailableAt         time.Time
 	LastError           string
-	CreatedAt           time.Time
-	DeliveredAt         *time.Time
+	// ProjectionCleanupPending records that the sink still owes an exact-key
+	// compensating cleanup (for example a tombstone). It is durable across
+	// retries until a terminal tombstone decision or successful delivery.
+	ProjectionCleanupPending bool
+	CreatedAt                time.Time
+	DeliveredAt              *time.Time
 }
 
 // AssemblyMetrics is the durable stage-timing contract (mirrors proto AssemblyMetrics).
