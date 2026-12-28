@@ -82,7 +82,7 @@ That separation is important. If normal search returned superseded memories, the
 
 ## Transaction first, effects after
 
-The memory row, labels, and relationship changes are written in one transaction. After commit, the service updates the optional Redis hot cache and the vector index.
+The memory row, labels, relationships, the lifecycle outbox event, and (for a keyed write) the idempotency-ledger finalize are committed in one transaction. A finalize failure or keyed database/connection commit failure rolls the whole write back, releases the claim, and returns `503 IDEMPOTENCY_UNAVAILABLE`. Only after a successful commit does the service update the optional Redis hot cache and the vector index.
 
 Cache and index updates are after-commit effects because they are derived state. A cache failure should not erase a durable memory; it should degrade read performance and emit telemetry. The database remains the source of truth.
 
@@ -98,7 +98,7 @@ Clients can send `X-Idempotency-Key`. The ledger is scoped by `(org, agent, key)
 | Same key, different body | `409 IDEMPOTENCY_CONFLICT`. |
 | Claim still active | `409 IDEMPOTENCY_IN_PROGRESS` with a retry hint. |
 | PostgreSQL unavailable for a keyed write | `503 IDEMPOTENCY_UNAVAILABLE`. |
-| Row committed but claim cannot finalize | `503`; do not report success over an unfinished claim. |
+| Finalize or keyed database/commit failure | `503 IDEMPOTENCY_UNAVAILABLE`; the write is rolled back and the claim released, so the same key can retry. If PostgreSQL committed just before a connection error, a same-key retry replays the stored response. |
 
 This is stricter than a best-effort dedup check. A retry is safe because the system can recognize the original attempt, not because the embedding happens to be similar.
 

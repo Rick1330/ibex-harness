@@ -10,10 +10,8 @@ without dedupe.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from uuid import UUID
@@ -26,7 +24,6 @@ from ibex_idempotency import (
     KIND_REPLAY,
     ClaimOutcome,
     ClaimToken,
-    LedgerConflictError,
     LedgerError,
     LedgerValidationError,
     PostgresIdempotencyLedger,
@@ -53,13 +50,6 @@ _TOMBSTONE_STATE_SQL = """
     WHERE id = :memory_id AND org_id = :org_id
     FOR SHARE
 """
-
-# Recoverable finalization: a committed keyed write must not be reported as
-# completed while its ledger claim is still open, so retry transient ledger
-# outages a bounded number of times before failing closed with 503.
-_FINALIZE_ATTEMPTS = 3
-_FINALIZE_BACKOFF_SECONDS = 0.05
-
 
 class IdempotencyHandle:
     """Claim state for a single create-memory request."""
@@ -274,58 +264,3 @@ async def release_idempotency(handle: IdempotencyHandle) -> None:
         await handle.ledger.release(handle.claim)
     except LedgerError as exc:
         logger.warning("idempotency release failed error_class=%s", type(exc).__name__)
-
-
-async def commit_idempotency(
-    handle: IdempotencyHandle,
-    *,
-    status: int,
-    body: bytes,
-    prepare: PrepareResponse | None = None,
-) -> None:
-    """Store the terminal response for an active claim (a no-op without one)."""
-    if handle.active:
-        await handle.ledger.finalize(
-            handle.claim, status=status, response=body, prepare=prepare
-        )
-
-
-async def commit_idempotency_fail_closed(
-    handle: IdempotencyHandle,
-    *,
-    status: int,
-    body: bytes,
-    prepare: PrepareResponse | None = None,
-) -> None:
-    """Finalize a keyed write, retrying transient outages, then fail closed.
-
-    The memory row is committed before this runs. Swallowing a finalize failure
-    would return 201/202 over an unfinished claim: the response could not be
-    replayed and, after the lease expired, another claim could write a
-    duplicate. Retry the transient cases a bounded number of times; if the
-    ledger stays unavailable, surface 503 instead of a false success. A lost
-    claim (``LedgerConflictError``) is not retryable and fails closed at once.
-    """
-    if not handle.active:
-        return
-    last: LedgerError | None = None
-    for attempt in range(_FINALIZE_ATTEMPTS):
-        try:
-            await commit_idempotency(handle, status=status, body=body, prepare=prepare)
-            return
-        except LedgerConflictError as exc:
-            last = exc
-            break
-        except LedgerError as exc:
-            last = exc
-            if attempt + 1 < _FINALIZE_ATTEMPTS:
-                # Full jitter over the exponential window so a shared outage
-                # does not synchronize every in-flight request onto the retry.
-                window = _FINALIZE_BACKOFF_SECONDS * (2**attempt)
-                delay = random.uniform(0.0, window)  # nosec B311 - retry jitter
-                await asyncio.sleep(delay)
-    logger.warning(
-        "idempotency finalize failed after successful write error_class=%s",
-        type(last).__name__,
-    )
-    raise idempotency_unavailable_error() from last

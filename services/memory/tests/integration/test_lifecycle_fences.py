@@ -7,12 +7,12 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from ibex_idempotency import PostgresIdempotencyLedger
+from ibex_idempotency import FinalizeSpec, PostgresIdempotencyLedger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -450,14 +450,48 @@ async def test_forget_erases_content_and_child_labels(
     ) == [(revision + 1, "forgotten")]
 
 
+class _ErasedRaceCase(NamedTuple):
+    in_transaction: bool
+    content: str
+    hotspot: int
+    key: str
+    hash_seed: str
+
+
+_ERASED_RACE_CASES = [
+    pytest.param(
+        _ErasedRaceCase(
+            in_transaction=False,
+            content="raced create sentinel 91b2",
+            hotspot=17,
+            key="raced-create",
+            hash_seed="c",
+        ),
+        id="finalize",
+    ),
+    pytest.param(
+        _ErasedRaceCase(
+            in_transaction=True,
+            content="transactional finalize erased sentinel 4d9c",
+            hotspot=13,
+            key="tx-raced-create",
+            hash_seed="e",
+        ),
+        id="finalize-in-transaction",
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _ERASED_RACE_CASES)
 @pytest.mark.asyncio
 async def test_finalize_after_forget_stores_the_erased_marker(
-    session_factory: async_sessionmaker[AsyncSession], settings: Settings
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    case: _ErasedRaceCase,
 ) -> None:
     """A create that loses the race to forget must not resurrect its content."""
-    content = "raced create sentinel 91b2"
     org_id, agent_id, memory_id, _query, _store = await _seed_memory_with_embedding(
-        session_factory, settings, content=content, hotspot=17
+        session_factory, settings, content=case.content, hotspot=case.hotspot
     )
     ledger = PostgresIdempotencyLedger(
         session_factory, session_scope=tenant_scope(session_factory)
@@ -466,8 +500,8 @@ async def test_finalize_after_forget_stores_the_erased_marker(
         await ledger.claim(
             org_id=org_id,
             agent_id=agent_id,
-            key="raced-create",
-            request_hash="c" * 64,
+            key=case.key,
+            request_hash=case.hash_seed * 64,
         )
     ).claim
     assert claim is not None
@@ -483,26 +517,31 @@ async def test_finalize_after_forget_stores_the_erased_marker(
             ),
         )
 
-    body = json.dumps({"data": {"id": str(memory_id), "content": content}}).encode()
-    await ledger.finalize(
-        claim,
-        status=201,
-        response=body,
-        prepare=erased_create_prepare(
-            memory_id=memory_id, org_id=org_id, body=body
-        ),
+    body = json.dumps(
+        {"data": {"id": str(memory_id), "content": case.content}}
+    ).encode()
+    prepare = erased_create_prepare(
+        memory_id=memory_id, org_id=org_id, body=body
     )
+    spec = FinalizeSpec(status=201, response=body, prepare=prepare)
+    if case.in_transaction:
+        async with tenant_ledger_session(session_factory, str(org_id)) as session:
+            await ledger.finalize_in_transaction(session, claim, spec)
+    else:
+        await ledger.finalize(
+            claim, status=spec.status, response=spec.response, prepare=prepare
+        )
 
     rows = await _rows(
         session_factory,
         org_id,
         "SELECT encode(response_payload, 'escape') AS payload"
         " FROM ibex_core.idempotency_ledger"
-        " WHERE organization_id = :org AND dedupe_key = 'raced-create'",
-        {"org": org_id},
+        " WHERE organization_id = :org AND dedupe_key = :key",
+        {"org": org_id, "key": case.key},
     )
     assert len(rows) == 1
-    assert content not in rows[0].payload, "the finalize resurrected erased content"
+    assert case.content not in rows[0].payload, "the finalize resurrected erased content"
     assert '"erased":true' in rows[0].payload.replace(" ", "")
 
 
