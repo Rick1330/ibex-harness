@@ -39,6 +39,7 @@ type serviceAuthFixture struct {
 func (f *serviceAuthFixture) CurrentUser(t *testing.T) string {
 	t.Helper()
 	var user string
+	// nosemgrep: go_sql_rule-concat-sqli -- static literal statement; no parameters or caller input.
 	if err := f.db.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&user); err != nil {
 		t.Fatalf("query current_user: %v", err)
 	}
