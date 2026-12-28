@@ -47,6 +47,7 @@ class RecordedRun:
     modes: Mapping[str, list[QueryOutcome]]
     reranker: str
     gold_set: str | None = None
+    provenance: Mapping[str, Any] | None = None
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -89,6 +90,23 @@ def _optional_label(document: Mapping[str, Any], field: str, source: str) -> str
     value = document.get(field)
     if value is not None and not isinstance(value, str):
         raise RecordedRunError(f"{source} {field} must be a string")
+    return value
+
+
+def _optional_provenance(
+    document: Mapping[str, Any], field: str, source: str
+) -> Mapping[str, Any] | None:
+    """The recording's provenance object, ``None`` when it predates the block.
+
+    A present value that is not an object is malformed data, not an older recording: keeping
+    the key but dropping its contents would let a corrupted provenance block publish numbers
+    with no corpus identity.
+    """
+    if field not in document:
+        return None
+    value = document[field]
+    if not isinstance(value, Mapping):
+        raise RecordedRunError(f"{source} {field} must be an object")
     return value
 
 
@@ -183,4 +201,5 @@ def load_recorded(path: Path) -> RecordedRun:
         modes=_parse_modes(document, path.name),
         reranker=_required_label(document, "reranker", path.name),
         gold_set=_optional_label(document, "gold_set", path.name),
+        provenance=_optional_provenance(document, "provenance", path.name),
     )
