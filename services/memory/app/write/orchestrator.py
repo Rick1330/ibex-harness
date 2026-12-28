@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import resolve_embedding_identity
@@ -37,7 +37,7 @@ from app.lifecycle import (
 from app.pipeline.context import WriteContext
 from app.pipeline.write import WritePipeline
 from app.write.embed_context import reset_write_org_id, set_write_org_id
-from app.write.errors import is_active_content_hash_violation
+from app.write.errors import WriteCommitError, is_active_content_hash_violation
 from app.write.labels import labels_from_command
 from app.write.metrics import ESCALATIONS_INSERTED
 from app.write.models import CreateMemoryCommand, WriteOutcome, WriteOutcomeKind
@@ -50,6 +50,9 @@ from app.write.persist import (
 )
 
 logger = logging.getLogger(__name__)
+
+BeforeCommit = Callable[[AsyncSession, WriteOutcome], Awaitable[None]]
+
 
 def _pipeline_validation_error(error: str) -> ValidationError:
     if error == "content_empty":
@@ -85,7 +88,12 @@ class MemoryWriteOrchestrator:
         # generation it actually used. None falls back to the process configuration.
         self._embedding_identity = resolve_embedding_identity(embedding_model)
 
-    async def create(self, command: CreateMemoryCommand) -> WriteOutcome:
+    async def create(
+        self,
+        command: CreateMemoryCommand,
+        *,
+        before_commit: BeforeCommit | None = None,
+    ) -> WriteOutcome:
         ctx = await self._run_pipeline(command)
         self._raise_for_pipeline_ctx(ctx)
 
@@ -96,11 +104,11 @@ class MemoryWriteOrchestrator:
             raise DuplicateMemoryError(ctx.existing_memory_id)
 
         if ctx.status == "quarantined":
-            outcome = await self._persist_quarantine(command, ctx)
+            outcome = await self._persist_quarantine(command, ctx, before_commit)
             await self._run_after_commit(outcome)
             return outcome
 
-        outcome = await self._persist_active(command, ctx)
+        outcome = await self._persist_active(command, ctx, before_commit)
         await self._run_after_commit(outcome)
         return outcome
 
@@ -145,79 +153,114 @@ class MemoryWriteOrchestrator:
             )
 
     async def _persist_quarantine(
-        self, command: CreateMemoryCommand, ctx: WriteContext
+        self,
+        command: CreateMemoryCommand,
+        ctx: WriteContext,
+        before_commit: BeforeCommit | None = None,
     ) -> WriteOutcome:
-        async with self._factory() as session, session.begin():
-            await lock_organization_for_memory_write(session, command.org_id)
-            await require_extraction_session(session, _session_fence(command))
-            memory = await insert_memory_session(session, command=command, ctx=ctx)
-            await insert_labels_session(
-                session,
-                labels_from_command(command.org_id, memory.id, command.labels),
-            )
-            memory = await reload_memory_session(
-                session, org_id=command.org_id, memory_id=memory.id
-            )
-            await enqueue_memory_lifecycle_event(
-                session,
-                MemoryLifecycleEvent(
-                    org_id=command.org_id,
-                    memory_id=memory.id,
-                    revision=memory.lifecycle_revision,
-                    event_type=LIFECYCLE_EVENT_QUARANTINED,
-                ),
-            )
-        return WriteOutcome(
-            kind=WriteOutcomeKind.QUARANTINED,
-            memory=memory,
-        )
-
-    async def _persist_active(
-        self, command: CreateMemoryCommand, ctx: WriteContext
-    ) -> WriteOutcome:
-        memory = await self._insert_active_memory(command, ctx)
-        return self._created_outcome(memory, ctx)
-
-    async def _insert_active_memory(self, command: CreateMemoryCommand, ctx: WriteContext):
-        if ctx.content_hash is None:
-            msg = "content_hash required for active persist"
-            raise RuntimeError(msg)
+        callback_ran = False
         try:
-            return await self._insert_active_memory_tx(command, ctx)
-        except IntegrityError as exc:
-            await self._raise_duplicate_on_hash_violation(command, ctx, exc)
-
-    async def _insert_active_memory_tx(self, command: CreateMemoryCommand, ctx: WriteContext):
-        escalation_count = 0
-        async with self._factory() as session, session.begin():
-            await lock_organization_for_memory_write(session, command.org_id)
-            await require_extraction_session(session, _session_fence(command))
-            memory = await insert_memory_session(session, command=command, ctx=ctx)
-            try:
+            async with self._factory() as session, session.begin():
+                await lock_organization_for_memory_write(session, command.org_id)
+                await require_extraction_session(session, _session_fence(command))
+                memory = await insert_memory_session(session, command=command, ctx=ctx)
                 await insert_labels_session(
                     session,
                     labels_from_command(command.org_id, memory.id, command.labels),
                 )
-            except IntegrityError as exc:
-                self._raise_duplicate_label_error(exc)
-            escalation_count = await self._apply_supersession_and_escalations(
-                session, command, memory.id, ctx
-            )
-            memory = await reload_memory_session(
-                session, org_id=command.org_id, memory_id=memory.id
-            )
-            await enqueue_memory_lifecycle_event(
-                session,
-                MemoryLifecycleEvent(
-                    org_id=command.org_id,
-                    memory_id=memory.id,
-                    revision=memory.lifecycle_revision,
-                    event_type=LIFECYCLE_EVENT_CREATED,
-                ),
-            )
+                memory = await reload_memory_session(
+                    session, org_id=command.org_id, memory_id=memory.id
+                )
+                await enqueue_memory_lifecycle_event(
+                    session,
+                    MemoryLifecycleEvent(
+                        org_id=command.org_id,
+                        memory_id=memory.id,
+                        revision=memory.lifecycle_revision,
+                        event_type=LIFECYCLE_EVENT_QUARANTINED,
+                    ),
+                )
+                outcome = WriteOutcome(
+                    kind=WriteOutcomeKind.QUARANTINED,
+                    memory=memory,
+                )
+                if before_commit is not None:
+                    await before_commit(session, outcome)
+                    callback_ran = True
+        except (SQLAlchemyError, OSError) as exc:
+            if before_commit is not None and callback_ran:
+                raise WriteCommitError() from exc
+            raise
+        return outcome
+
+    async def _persist_active(
+        self,
+        command: CreateMemoryCommand,
+        ctx: WriteContext,
+        before_commit: BeforeCommit | None = None,
+    ) -> WriteOutcome:
+        return await self._insert_active_memory(command, ctx, before_commit)
+
+    async def _insert_active_memory(
+        self,
+        command: CreateMemoryCommand,
+        ctx: WriteContext,
+        before_commit: BeforeCommit | None = None,
+    ) -> WriteOutcome:
+        if ctx.content_hash is None:
+            msg = "content_hash required for active persist"
+            raise RuntimeError(msg)
+        try:
+            return await self._insert_active_memory_tx(command, ctx, before_commit)
+        except IntegrityError as exc:
+            await self._raise_duplicate_on_hash_violation(command, ctx, exc)
+
+    async def _insert_active_memory_tx(
+        self,
+        command: CreateMemoryCommand,
+        ctx: WriteContext,
+        before_commit: BeforeCommit | None = None,
+    ) -> WriteOutcome:
+        escalation_count = 0
+        callback_ran = False
+        try:
+            async with self._factory() as session, session.begin():
+                await lock_organization_for_memory_write(session, command.org_id)
+                await require_extraction_session(session, _session_fence(command))
+                memory = await insert_memory_session(session, command=command, ctx=ctx)
+                try:
+                    await insert_labels_session(
+                        session,
+                        labels_from_command(command.org_id, memory.id, command.labels),
+                    )
+                except IntegrityError as exc:
+                    self._raise_duplicate_label_error(exc)
+                escalation_count = await self._apply_supersession_and_escalations(
+                    session, command, memory.id, ctx
+                )
+                memory = await reload_memory_session(
+                    session, org_id=command.org_id, memory_id=memory.id
+                )
+                await enqueue_memory_lifecycle_event(
+                    session,
+                    MemoryLifecycleEvent(
+                        org_id=command.org_id,
+                        memory_id=memory.id,
+                        revision=memory.lifecycle_revision,
+                        event_type=LIFECYCLE_EVENT_CREATED,
+                    ),
+                )
+                outcome = self._created_outcome(memory, ctx)
+                if before_commit is not None:
+                    await before_commit(session, outcome)
+                    callback_ran = True
+        except (SQLAlchemyError, OSError) as exc:
+            if before_commit is not None and callback_ran:
+                raise WriteCommitError() from exc
+            raise
         if escalation_count:
             ESCALATIONS_INSERTED.inc(escalation_count)
-        return memory
+        return outcome
 
     def _raise_duplicate_label_error(self, exc: IntegrityError) -> None:
         orig = getattr(exc, "orig", None)

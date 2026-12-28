@@ -79,6 +79,7 @@ from ibex_idempotency import (
     CanonicalizationError,
     ClaimOutcome,
     ClaimToken,
+    FinalizeSpec,
     LedgerError,
     PostgresIdempotencyLedger,
     fingerprint_request,
@@ -421,7 +422,9 @@ async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
         await observed_ledger(
             "finalize",
             run.ledger.finalize_in_transaction(
-                run.session, run.claim, status=status_code, response=body
+                run.session,
+                run.claim,
+                FinalizeSpec(status=status_code, response=body),
             ),
         )
     except LedgerError as exc:

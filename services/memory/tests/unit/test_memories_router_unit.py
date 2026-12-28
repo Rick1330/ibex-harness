@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -43,6 +43,7 @@ from app.exceptions import (
 from app.main import create_app
 from app.permissions import MEMORY_READ, MEMORY_WRITE
 from app.routers import memory_forget_support
+from app.write.errors import WriteCommitError
 from app.write.models import WriteOutcome, WriteOutcomeKind
 from tests.envelope_assertions import assert_error_envelope, normalized_error
 from tests.unit.memory_test_support import (
@@ -87,6 +88,17 @@ def _owned_outcome() -> ClaimOutcome:
 
 def _memory_row():
     return sample_memory_row(org_id=ORG, agent_id=AGENT, content="hello")
+
+
+def _set_create_outcome(mock_orch: AsyncMock, outcome: WriteOutcome) -> None:
+    """Make the orchestrator double run the in-transaction callback like the real one."""
+
+    async def _create(_command, *, before_commit=None):
+        if before_commit is not None:
+            await before_commit(MagicMock(), outcome)
+        return outcome
+
+    mock_orch.create = AsyncMock(side_effect=_create)
 
 
 @pytest.fixture
@@ -137,10 +149,12 @@ class _FakeLedger:
     async def claim(self, *, org_id, agent_id, key, request_hash):
         return self.claim_outcome
 
-    async def finalize(self, claim, *, status, response, prepare=None):
-        if prepare is not None:
-            response = await prepare(self)
-        self.finalized.append((claim, status, response))
+    async def finalize_in_transaction(self, session, claim, spec):
+        del session
+        response = spec.response
+        if spec.prepare is not None:
+            response = await spec.prepare(self)
+        self.finalized.append((claim, spec.status, response))
 
     async def release(self, claim):
         self.released.append(claim)
@@ -285,8 +299,10 @@ def test_create_memory_keyed_valid_agent_is_201(client) -> None:
     http, mock_orch = client
     ledger = _FakeLedger(_owned_outcome())
     _with_idempotency_ledger(http, ledger)
-    mock_orch.create = AsyncMock(
-        return_value=WriteOutcome(kind=WriteOutcomeKind.CREATED, memory=_memory_row())
+    row = _memory_row()
+    _set_create_outcome(
+        mock_orch,
+        WriteOutcome(kind=WriteOutcomeKind.CREATED, memory=row),
     )
     with http:
         resp = _post_memory(http, idempotency_key="key-1")
@@ -294,6 +310,7 @@ def test_create_memory_keyed_valid_agent_is_201(client) -> None:
     assert resp.headers["X-Idempotency-Replayed"] == "false"
     assert len(ledger.finalized) == 1
     assert ledger.finalized[0][1] == 201
+    assert str(row.id) in ledger.finalized[0][2].decode("utf-8")
 
 
 def test_create_memory_passes_valid_interval_and_token_org(client) -> None:
@@ -479,20 +496,37 @@ def test_create_memory_finalize_failure_fails_closed(client) -> None:
     http, mock_orch = client
 
     class _FailingFinalizeLedger(_FakeLedger):
-        async def finalize(self, claim, *, status, response, prepare=None):
+        async def finalize_in_transaction(self, session, claim, spec):
+            del session, claim, spec
             raise LedgerError("down")
 
     ledger = _FailingFinalizeLedger(_owned_outcome())
     _with_idempotency_ledger(http, ledger)
-    mock_orch.create = AsyncMock(
-        return_value=WriteOutcome(kind=WriteOutcomeKind.CREATED, memory=_memory_row())
+    _set_create_outcome(
+        mock_orch,
+        WriteOutcome(kind=WriteOutcomeKind.CREATED, memory=_memory_row()),
     )
     with http:
         resp = _post_memory(http, idempotency_key="key-1")
-    # A committed write must not be reported as completed while its ledger
-    # claim is still open: the endpoint fails closed instead of returning 201.
+    # A rolled-back write must not be reported as completed and its claim is
+    # released so a retry can re-claim it.
     assert resp.status_code == 503
     assert_error_envelope(resp, "IDEMPOTENCY_UNAVAILABLE")
+    assert ledger.finalized == []
+    assert len(ledger.released) == 1
+
+
+def test_create_memory_keyed_write_commit_error_fails_closed(client) -> None:
+    http, mock_orch = client
+    ledger = _FakeLedger(_owned_outcome())
+    _with_idempotency_ledger(http, ledger)
+    mock_orch.create = AsyncMock(side_effect=WriteCommitError("commit failed"))
+    with http:
+        resp = _post_memory(http, idempotency_key="key-1")
+    assert resp.status_code == 503
+    assert_error_envelope(resp, "IDEMPOTENCY_UNAVAILABLE")
+    assert ledger.finalized == []
+    assert len(ledger.released) == 1
 
 
 def test_create_memory_idempotency_hit(client) -> None:
@@ -574,12 +608,14 @@ def test_create_memory_quarantine_after_forget_stores_the_marker(client) -> None
     ledger = _FakeLedger(_owned_outcome(), tombstoned=True)
     _with_idempotency_ledger(http, ledger)
     row = replace(_memory_row(), status="quarantined", pii_detected=True)
-    mock_orch.create = AsyncMock(
-        return_value=WriteOutcome(kind=WriteOutcomeKind.QUARANTINED, memory=row)
+    _set_create_outcome(
+        mock_orch,
+        WriteOutcome(kind=WriteOutcomeKind.QUARANTINED, memory=row),
     )
     with http:
         resp = _post_memory(http, content="Contact Jordan", idempotency_key="key-1")
     assert resp.status_code == 202
+    assert len(ledger.finalized) == 1
     assert ledger.finalized[0][1] == 202
     assert ledger.finalized[0][2] == ERASED_MARKER_BODY
 
@@ -589,14 +625,16 @@ def test_create_memory_quarantine_commits_idempotency(client) -> None:
     ledger = _FakeLedger(_owned_outcome())
     _with_idempotency_ledger(http, ledger)
     row = replace(_memory_row(), status="quarantined", pii_detected=True)
-    mock_orch.create = AsyncMock(
-        return_value=WriteOutcome(kind=WriteOutcomeKind.QUARANTINED, memory=row)
+    _set_create_outcome(
+        mock_orch,
+        WriteOutcome(kind=WriteOutcomeKind.QUARANTINED, memory=row),
     )
     with http:
         resp = _post_memory(http, content="Contact Jordan", idempotency_key="key-1")
     assert resp.status_code == 202
     assert len(ledger.finalized) == 1
     assert ledger.finalized[0][1] == 202
+    assert ledger.finalized[0][2] != ERASED_MARKER_BODY
 
 
 def test_forget_returns_success_when_post_commit_cache_invalidation_fails(
