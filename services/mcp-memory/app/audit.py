@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 AUDIT_DROPPED = Counter(
     "ibex_mcp_audit_dropped_total",
-    "MCP audit events dropped because the async queue was full",
+    "MCP audit events dropped (queue full, emitter closed, or shutdown)",
 )
 AUDIT_EMITTED = Counter(
     "ibex_mcp_audit_emitted_total",
