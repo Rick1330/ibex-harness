@@ -224,6 +224,8 @@ async def test_claim_mutations_reject_invalid_tokens_before_session(
     with pytest.raises(LedgerValidationError):
         await ledger.release(claim)
     with pytest.raises(LedgerValidationError):
+        await ledger.heartbeat(claim)
+    with pytest.raises(LedgerValidationError):
         await ledger.finalize_in_transaction(
             session, claim, FinalizeSpec(status=200, response=b"{}")
         )
