@@ -18,7 +18,7 @@ packages/ibex_idempotency/
       __init__.py         # public surface
       jcs.py              # RFC 8785 canonicalization (shared JCS contract)
       fingerprint.py      # canonical request hashing
-      ledger.py           # PostgresIdempotencyLedger (claim/finalize/release)
+      ledger.py           # PostgresIdempotencyLedger (inspect/claim/finalize/release)
       sessions.py         # tenant-scoped SQLAlchemy session helpers
   tests/
     test_jcs.py
@@ -30,8 +30,10 @@ packages/ibex_idempotency/
 ## Consumers
 
 `services/worker` (extraction enqueue), `services/memory` (`POST /v1/memories`),
-and `services/api` (agent-scoped management mutations). Each pins the package
-via a path dependency and builds a trusted wheel in CI and Docker images
+`services/api` (agent-scoped management mutations, including atomic
+`finalize_in_transaction`), and `services/mcp-operator` (its `policy_jcs`
+adapter re-exports `ibex_idempotency.jcs`). Each pins the package via a path
+dependency and builds a trusted wheel in CI and Docker images
 (`infra/scripts/build-ibex-idempotency-wheel.sh`).
 
 ```toml
@@ -64,13 +66,26 @@ ibex-idempotency = { path = "../../packages/ibex_idempotency" }
 ## Semantics
 
 - **Scope:** every claim is scoped to `(organization_id, agent_id, dedupe_key)`.
-- **States:** `claimed`, `finalized`, `reconciling`, `failed_terminal`.
+- **States:** the schema admits `claimed`, `finalized`, `reconciling`, and
+  `failed_terminal`, but both adapters handle only `claimed` and `finalized`.
+  A row in `reconciling` or `failed_terminal` is rejected as an unsupported
+  state; nothing writes or resolves those states yet.
 - **Lease:** a `claimed` row carries `lease_expires_at` (default 120s). An expired
   claim may be reclaimed by any caller; the previous owner's token version then
-  fails to finalize or release.
+  fails to finalize or release. The lease is not heartbeated, so a claim that
+  outlives it can be reclaimed while its original owner still runs.
 - **Replay:** a `finalized` row returns the stored `status_code` and
   `response_payload`; a matching key with a different `request_hash` is a
   conflict.
+- **Inspection:** `inspect_org` is read-only: it reports per-org counts
+  (`claimed`, expired `claimed`, `finalized`, unsupported) and whether the org
+  has an active legal hold, through the same org-pinned session and an explicit
+  organization predicate. It never deletes or reconciles an expired claim.
+- **Retention:** the worker retention sweep deletes only `finalized` rows past
+  the ledger window, except rows whose organization has an active legal hold
+  (migration 000076, hold-aware since 000084). Migration 000085 adds a partial
+  index on the finalized rows the sweep selects; 000086 refuses to continue if
+  that index is INVALID. A live claim is never eligible, held or not.
 - **Fail closed:** the adapter raises `LedgerError` when the ledger cannot admit
   or persist a mutation. Callers surface that as `503`, never as a silent
   no-op.
