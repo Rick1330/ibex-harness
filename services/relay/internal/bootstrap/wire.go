@@ -82,6 +82,10 @@ func openRuntime(ctx context.Context, cfg config.Config, reg *ibexmetrics.RelayR
 	relay, err := evidenceoutbox.NewRelay(db, newMetricsDeliverer(sink, reg, deliveryDeadlineFor(cfg.OperationTimeout)), evidenceoutbox.RelayConfig{
 		BatchSize:   cfg.BatchSize,
 		MaxAttempts: cfg.MaxAttempts,
+		Allowlist: evidenceoutbox.RelayAllowlist{
+			OrgIDs:   cfg.AllowedOrgIDs,
+			AgentIDs: cfg.AllowedAgentIDs,
+		},
 	})
 	if err != nil {
 		_ = sink.Close()

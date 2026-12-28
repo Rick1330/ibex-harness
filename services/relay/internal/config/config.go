@@ -6,6 +6,7 @@ import (
 	"time"
 
 	ibexconfig "github.com/Rick1330/ibex-harness/packages/config"
+	"github.com/google/uuid"
 )
 
 // Config is the validated runtime configuration for the relay daemon.
@@ -24,6 +25,8 @@ type Config struct {
 	OperationTimeout time.Duration
 	ErrorBackoff     time.Duration
 	ShutdownTimeout  time.Duration
+	AllowedOrgIDs    []uuid.UUID
+	AllowedAgentIDs  []uuid.UUID
 }
 
 // Load reads, parses, and validates the environment.
