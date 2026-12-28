@@ -6,14 +6,15 @@
 -- in its definition and the sweep reads the matching rows in window order
 -- instead of scanning the ledger.
 --
--- The build is plain CREATE INDEX, not CONCURRENTLY: migrations run in a
--- maintenance window with no live traffic (ADR-0098), so the brief write lock
--- on idempotency_ledger is acceptable and the non-transactional CONCURRENTLY
--- form, which cannot run inside the migration transaction, is not needed.
+-- Single statement on purpose: golang-migrate sends one file through one
+-- ExecContext, and a multi-statement string is an implicit transaction, in
+-- which CREATE INDEX CONCURRENTLY is illegal. It is CONCURRENTLY so the build
+-- does not block idempotency_ledger writes; a failed build leaves an INVALID
+-- index — drop and retry.
 --
 -- This is an index only: it changes no RLS policy, no table grant, and no
 -- function body.
 
-CREATE INDEX IF NOT EXISTS idx_idempotency_ledger_finalized_updated
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_idempotency_ledger_finalized_updated
     ON ibex_core.idempotency_ledger (updated_at)
     WHERE state = 'finalized';
