@@ -21,6 +21,7 @@ from authclient.revoke import NoopTokenRevoker
 from fastapi.testclient import TestClient
 from ibex_idempotency import (
     IDEMPOTENCY_CONTRACT,
+    LedgerError,
     fingerprint_request,
     service_org_session,
 )
@@ -210,6 +211,65 @@ async def _seed_claim(
             "lease": seed.lease,
         },
     )
+
+
+async def _insert_agent_token(
+    factory: async_sessionmaker[AsyncSession], org_id: UUID, agent_id: UUID
+) -> UUID:
+    token_id = uuid4()
+    await _sa(
+        factory,
+        """
+        INSERT INTO ibex_core.tokens
+          (id, org_id, agent_id, type, hash, prefix, name, permissions)
+        VALUES
+          (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:agent AS uuid),
+           'service_token', :hash, :prefix, :name, 0)
+        """,
+        {
+            "id": str(token_id),
+            "org": str(org_id),
+            "agent": str(agent_id),
+            "hash": f"hash-{token_id.hex}",
+            "prefix": f"ibex_{token_id.hex[:12]}",
+            "name": "agent token",
+        },
+    )
+    return token_id
+
+
+async def _agent_deleted(factory: async_sessionmaker[AsyncSession], agent_id: UUID) -> bool:
+    deleted = await _scalar(
+        factory,
+        "SELECT deleted_at IS NOT NULL FROM ibex_core.agents "
+        "WHERE id = CAST(:id AS uuid)",
+        {"id": str(agent_id)},
+    )
+    return bool(deleted)
+
+
+async def _token_revoked(factory: async_sessionmaker[AsyncSession], token_id: UUID) -> bool:
+    revoked = await _scalar(
+        factory,
+        "SELECT is_revoked FROM ibex_core.tokens WHERE id = CAST(:id AS uuid)",
+        {"id": str(token_id)},
+    )
+    return bool(revoked)
+
+
+def _fail_finalize_once(client: TestClient) -> None:
+    """Wrap the real ledger so the first finalize raises ``LedgerError``."""
+    ledger = client.app.state.api.idempotency_ledger
+    original = ledger.finalize_in_transaction
+    state = {"remaining": 1}
+
+    async def _finalize(session, claim, *, status, response):
+        if state["remaining"] > 0:
+            state["remaining"] -= 1
+            raise LedgerError("injected finalize failure")
+        await original(session, claim, status=status, response=response)
+
+    ledger.finalize_in_transaction = _finalize
 
 
 async def _cleanup_orgs(factory: async_sessionmaker[AsyncSession], *org_ids: UUID) -> None:
@@ -640,3 +700,57 @@ async def test_finalized_replay_body_is_stored_json(
         # The replay is compared with the live response, not with itself.
         assert replayed.content == paused.content
         assert json.loads(bytes(stored[0]["response_payload"])) == paused.json()
+
+
+@pytest.mark.asyncio
+async def test_finalize_failure_rolls_back_patch_and_key_retries(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with _tenants(factory, "atomic-patch") as (org,):
+        agent = await _insert_agent(factory, org.org_id, "Atomic")
+        key = f"atomic-patch-{uuid4().hex}"
+        opts = _MutationOpts(key=key, body={"name": "Changed"})
+        with _client(org.org_id, str(org.user_id)) as client:
+            _fail_finalize_once(client)
+            failed = _mutate(client, "patch", agent, opts)
+            assert failed.status_code == 503, failed.text
+            assert failed.json()["error"]["code"] == "SERVICE_DEGRADED"
+            assert await _agent_name(factory, agent) == "Atomic"
+            assert await _ledger_rows(factory, key) == []
+            retried = _mutate(client, "patch", agent, opts)
+
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["name"] == "Changed"
+        assert await _agent_name(factory, agent) == "Changed"
+        rows = await _ledger_rows(factory, key)
+        assert len(rows) == 1
+        assert rows[0]["state"] == "finalized"
+        assert rows[0]["status_code"] == 200
+
+
+@pytest.mark.asyncio
+async def test_finalize_failure_rolls_back_delete_and_revocation(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with _tenants(factory, "atomic-delete") as (org,):
+        agent = await _insert_agent(factory, org.org_id, "AtomicDelete")
+        token = await _insert_agent_token(factory, org.org_id, agent)
+        key = f"atomic-delete-{uuid4().hex}"
+        opts = _MutationOpts(key=key)
+        with _client(org.org_id, str(org.user_id)) as client:
+            _fail_finalize_once(client)
+            failed = _mutate(client, "delete", agent, opts)
+            assert failed.status_code == 503, failed.text
+            assert failed.json()["error"]["code"] == "SERVICE_DEGRADED"
+            assert await _agent_deleted(factory, agent) is False
+            assert await _token_revoked(factory, token) is False
+            assert await _ledger_rows(factory, key) == []
+            retried = _mutate(client, "delete", agent, opts)
+
+        assert retried.status_code == 204, retried.text
+        assert await _agent_deleted(factory, agent) is True
+        assert await _token_revoked(factory, token) is True
+        rows = await _ledger_rows(factory, key)
+        assert len(rows) == 1
+        assert rows[0]["state"] == "finalized"
+        assert rows[0]["status_code"] == 204

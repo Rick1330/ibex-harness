@@ -11,6 +11,7 @@ from authclient.permissions import ADMIN, OPERATOR_METADATA_READ
 from app.auth.client import ValidateResult
 from app.pagination import CursorPage, PaginationMeta
 from app.schemas.agents import AgentResponse
+from app.services.agents import PendingRevocations
 from tests.unit.org_user_test_support import (
     ManagedClientOpts,
     bearer_headers,
@@ -52,7 +53,10 @@ def test_create_and_lifecycle_routes() -> None:
     activated = _agent_response(id=agent.id, org_id=org_id, status="active")
     archived = _agent_response(id=agent.id, org_id=org_id, status="archived")
     create_fake = AsyncMock(return_value=agent)
-    status_fake = AsyncMock(side_effect=[paused, activated, archived])
+    pending = PendingRevocations(org_id, ())
+    status_fake = AsyncMock(
+        side_effect=[(paused, pending), (activated, pending), (archived, pending)]
+    )
     with patched_managed_client(
         ManagedClientOpts(org_id=org_id),
         "app.routers.agents.agent_service.create_agent",
@@ -60,7 +64,10 @@ def test_create_and_lifecycle_routes() -> None:
     ) as (client, _res, _pub):
         from unittest.mock import patch
 
-        with patch("app.routers.agents.agent_service.set_agent_status", new=status_fake):
+        with patch(
+            "app.routers.agents.agent_service.set_agent_status_in_session",
+            new=status_fake,
+        ):
             created = client.post(
                 "/v1/agents",
                 headers=bearer_headers(),
@@ -86,7 +93,7 @@ def test_list_get_patch_delete_routes() -> None:
     list_fake = AsyncMock(return_value=page)
     get_fake = AsyncMock(return_value=agent)
     patch_fake = AsyncMock(return_value=_agent_response(id=agent.id, org_id=org_id, name="N"))
-    delete_fake = AsyncMock(return_value=None)
+    delete_fake = AsyncMock(return_value=PendingRevocations(org_id, ()))
     with patched_managed_client(
         ManagedClientOpts(org_id=org_id),
         "app.routers.agents.agent_service.list_agents",
@@ -96,8 +103,14 @@ def test_list_get_patch_delete_routes() -> None:
 
         with (
             patch("app.routers.agents.agent_service.get_agent", new=get_fake),
-            patch("app.routers.agents.agent_service.patch_agent", new=patch_fake),
-            patch("app.routers.agents.agent_service.soft_delete_agent", new=delete_fake),
+            patch(
+                "app.routers.agents.agent_service.patch_agent_in_session",
+                new=patch_fake,
+            ),
+            patch(
+                "app.routers.agents.agent_service.soft_delete_agent_in_session",
+                new=delete_fake,
+            ),
         ):
             listed = client.get(
                 "/v1/agents",
