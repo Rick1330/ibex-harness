@@ -475,49 +475,37 @@ def _start_heartbeat(
     return asyncio.create_task(_heartbeat_loop(ledger, claim, float(interval)))
 
 
-async def _cancel_and_drain_heartbeat(task: asyncio.Task[None]) -> bool:
-    """Cancel the heartbeat and wait for it to finish.
+async def _cancel_and_drain_heartbeat(task: asyncio.Task[None]) -> None:
+    """Cancel and await the heartbeat task before terminal ledger writes.
 
-    Caller cancellation is absorbed so heartbeat cleanup cannot be interrupted;
-    return whether the caller was cancelled while waiting. The heartbeat task's
-    own cancellation is expected and is not reported.
+    The heartbeat's own cancellation is expected. If the request is cancelled
+    while waiting, the heartbeat is still fully drained before the request's
+    CancelledError is re-raised.
     """
     if not task.done():
         task.cancel()
-    cancelled = False
-    while not task.done():
-        try:
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        with suppress(asyncio.CancelledError):
             await asyncio.wait({task})
-        except asyncio.CancelledError:
-            cancelled = True
+        raise
     with suppress(asyncio.CancelledError):
         task.result()
-    return cancelled
 
 
 async def _stop_heartbeat(task: asyncio.Task[None] | None) -> None:
-    """Cancel and await the heartbeat before a terminal ledger write.
-
-    The heartbeat's own cancellation is expected. Cancellation of the awaiting
-    request is held until heartbeat cleanup completes, then re-raised.
-    """
+    """Cancel and await the heartbeat before a terminal ledger write."""
     if task is None:
         return
-    cancelled = await _cancel_and_drain_heartbeat(task)
-    if cancelled:
-        raise asyncio.CancelledError
-    current = asyncio.current_task()
-    if current is None:
-        return
-    if current.cancelling():
-        raise asyncio.CancelledError
+    await _cancel_and_drain_heartbeat(task)
 
 
 async def _stop_heartbeat_quietly(task: asyncio.Task[None] | None) -> None:
     """Best-effort heartbeat stop for failure-unwind paths."""
     if task is None or task.done():
         return
-    with suppress(Exception):
+    with suppress(asyncio.CancelledError):
         await _cancel_and_drain_heartbeat(task)
 
 
