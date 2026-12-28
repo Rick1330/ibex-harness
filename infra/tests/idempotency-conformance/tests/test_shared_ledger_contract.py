@@ -16,6 +16,8 @@ honor on ``ibex_core.idempotency_ledger``:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
@@ -35,6 +37,31 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 def _hash(seed: str) -> str:
     return (seed * 64)[:64]
+
+
+@asynccontextmanager
+async def _pinned_session(
+    session_factory: async_sessionmaker[AsyncSession], org_id: UUID
+) -> AsyncIterator[AsyncSession]:
+    """Open a transaction as ``ibex_app`` scoped to ``org_id``.
+
+    The test DSN connects as the superuser, which would bypass RLS, so the
+    non-superuser role is assumed and the org GUC set transaction-locally,
+    matching the ledger's own org-scoped sessions.
+    """
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                "SET LOCAL ROLE ibex_app"
+            )
+        )
+        await session.execute(
+            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                "SELECT set_config('app.current_org_id', :org, true)"
+            ),
+            {"org": str(org_id)},
+        )
+        yield session
 
 
 @pytest.mark.asyncio
@@ -156,20 +183,7 @@ async def test_rls_hides_other_org_rows(
     org_b, _ = second_principal
     await ledger.claim(org_id=org_a, agent_id=agent_a, key="rls", request_hash=_hash("a"))
 
-    async with session_factory() as session, session.begin():
-        # Assume the non-superuser role so FORCE RLS is enforced; the test DSN
-        # connects as the superuser, which would otherwise bypass the policy.
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SET LOCAL ROLE ibex_app"
-            )
-        )
-        await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                "SELECT set_config('app.current_org_id', :org, true)"
-            ),
-            {"org": str(org_b)},
-        )
+    async with _pinned_session(session_factory, org_b) as session:
         visible = (
             await session.execute(
                 text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
@@ -180,6 +194,53 @@ async def test_rls_hides_other_org_rows(
             )
         ).scalar_one()
     assert visible == 0
+
+
+@pytest.mark.asyncio
+async def test_finalize_in_transaction_rejects_cross_tenant_session(
+    session_factory: async_sessionmaker[AsyncSession],
+    ledger,
+    principal,
+    second_principal,
+) -> None:
+    """A session pinned to org A cannot finalize org B's claim.
+
+    The cross-tenant UPDATE matches no row under org A's RLS policy, so the
+    ledger raises a conflict and org B's row stays ``claimed``. The same
+    finalize from an org-B-pinned session commits and becomes replayable.
+    """
+    org_a, _ = principal
+    org_b, agent_b = second_principal
+    key = "cross-tenant-finalize"
+    request_hash = _hash("e")
+    owned = await ledger.claim(
+        org_id=org_b, agent_id=agent_b, key=key, request_hash=request_hash
+    )
+    assert owned.kind == KIND_OWNED
+    assert owned.claim is not None
+    claim_b = owned.claim
+
+    with pytest.raises(LedgerConflictError):
+        async with _pinned_session(session_factory, org_a) as session_a:
+            await ledger.finalize_in_transaction(
+                session_a, claim_b, status=200, response=b"cross-tenant"
+            )
+
+    untouched = await ledger.inspect_org(org_b)
+    assert untouched.claimed == 1
+    assert untouched.finalized == 0
+
+    async with _pinned_session(session_factory, org_b) as session_b:
+        await ledger.finalize_in_transaction(
+            session_b, claim_b, status=200, response=b'{"ok":true}'
+        )
+
+    replay = await ledger.claim(
+        org_id=org_b, agent_id=agent_b, key=key, request_hash=request_hash
+    )
+    assert replay.kind == KIND_REPLAY
+    assert replay.status == 200
+    assert replay.response == b'{"ok":true}'
 
 
 @pytest.mark.asyncio
