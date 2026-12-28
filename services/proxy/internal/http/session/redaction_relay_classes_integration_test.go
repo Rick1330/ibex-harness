@@ -22,7 +22,7 @@ type rawClassRunScenarioE2E struct {
 
 func TestIntegration_ProducerRedactionE2EProhibitedAndUnclassifiedPoisonWithoutProjection(t *testing.T) {
 	fx := newProducerRedactionE2EFixture(t)
-	tenant := fx.seedOrgWithSession(t, "producer-redaction-raw")
+	tenant := fx.seedOrgWithSession(t)
 	ctx := context.Background()
 	marker := newE2EMarker("RAW_MARKER")
 	reqProhibited := "req-e2e-prohibited-" + uuid.NewString()

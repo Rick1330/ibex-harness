@@ -34,14 +34,14 @@ const (
 )
 
 type seedRowDataE2E struct {
-	kind    seedRowKindE2E
-	label   string
-	orgID   uuid.UUID
-	userID  uuid.UUID
-	agentID uuid.UUID
-	name    string
-	slug    string
-	email   string
+	kind           seedRowKindE2E
+	label          string
+	orgID          uuid.UUID
+	userID         uuid.UUID
+	agentID        uuid.UUID
+	name           string
+	slug           string
+	emailLocalPart string
 }
 
 type seededSessionKeyE2E struct {
@@ -49,7 +49,7 @@ type seededSessionKeyE2E struct {
 	sessionID uuid.UUID
 }
 
-func (f *producerRedactionE2EFixture) seedOrgWithSession(t *testing.T, slugPrefix string) seededTenantE2E {
+func (f *producerRedactionE2EFixture) seedOrgWithSession(t *testing.T) seededTenantE2E {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := f.admin.BeginTx(ctx, nil)
@@ -57,7 +57,7 @@ func (f *producerRedactionE2EFixture) seedOrgWithSession(t *testing.T, slugPrefi
 		t.Fatalf("begin seed tx: %v", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	ids := insertTenantRowsE2E(t, ctx, tx, slugPrefix)
+	ids := insertTenantRowsE2E(t, ctx, tx)
 	assertSeededSessionFenceE2E(t, ctx, tx, seededSessionKeyE2E{orgID: ids.orgID, sessionID: ids.sessionID})
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit seed tx: %v", err)
@@ -66,31 +66,29 @@ func (f *producerRedactionE2EFixture) seedOrgWithSession(t *testing.T, slugPrefi
 	return seededTenantE2E{orgID: ids.orgID, agentID: ids.agentID, sessionID: ids.sessionID}
 }
 
-func insertTenantRowsE2E(t *testing.T, ctx context.Context, tx *sql.Tx, slugPrefix string) seedIDsE2E {
+func insertTenantRowsE2E(t *testing.T, ctx context.Context, tx *sql.Tx) seedIDsE2E {
 	t.Helper()
-	suffix := uuid.NewString()
-	short := suffix[:8]
 	ids := seedIDsE2E{}
 	ids.orgID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
 		kind:  seedRowOrganization,
 		label: "seed organization",
-		name:  "producer-redaction-e2e-" + short,
-		slug:  slugPrefix + "-" + short,
+		name:  uuid.NewString(),
+		slug:  uuid.NewString(),
 	})
 	ids.userID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
-		kind:  seedRowUser,
-		label: "seed user",
-		orgID: ids.orgID,
-		email: suffix + "@example.com",
-		name:  "producer-redaction-e2e-user",
+		kind:           seedRowUser,
+		label:          "seed user",
+		orgID:          ids.orgID,
+		emailLocalPart: uuid.NewString(),
+		name:           uuid.NewString(),
 	})
 	ids.agentID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
 		kind:   seedRowAgent,
 		label:  "seed agent",
 		orgID:  ids.orgID,
 		userID: ids.userID,
-		name:   "producer-redaction-e2e-agent",
-		slug:   "agent-" + short,
+		name:   uuid.NewString(),
+		slug:   uuid.NewString(),
 	})
 	ids.sessionID = insertSeedRowE2E(t, ctx, tx, seedRowDataE2E{
 		kind:    seedRowSession,
@@ -112,8 +110,8 @@ func insertSeedRowE2E(t *testing.T, ctx context.Context, tx *sql.Tx, row seedRow
 			row.name, row.slug).Scan(&id)
 	case seedRowUser:
 		err = tx.QueryRowContext(ctx,
-			`INSERT INTO ibex_core.users (org_id, email, name) VALUES ($1, $2, $3) RETURNING id`,
-			row.orgID, row.email, row.name).Scan(&id)
+			`INSERT INTO ibex_core.users (org_id, email, name) VALUES ($1, $2 || '@example.com', $3) RETURNING id`,
+			row.orgID, row.emailLocalPart, row.name).Scan(&id)
 	case seedRowAgent:
 		err = tx.QueryRowContext(ctx,
 			`INSERT INTO ibex_core.agents (org_id, created_by, name, slug) VALUES ($1, $2, $3, $4) RETURNING id`,

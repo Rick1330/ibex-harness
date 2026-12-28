@@ -23,7 +23,7 @@ type redactedRunScenarioE2E struct {
 
 func TestIntegration_ProducerRedactionE2ERedactedPathPoisonsWithoutProjection(t *testing.T) {
 	fx := newProducerRedactionE2EFixture(t)
-	tenant := fx.seedOrgWithSession(t, "producer-redaction-redacted")
+	tenant := fx.seedOrgWithSession(t)
 	ctx := context.Background()
 	reqID := "req-e2e-redacted-" + uuid.NewString()
 	marker := newE2EMarker("SECRET_MARKER")
