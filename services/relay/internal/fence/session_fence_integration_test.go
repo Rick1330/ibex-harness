@@ -19,8 +19,8 @@ import (
 
 func TestSessionFenceChecker_RealPostgresOutcomes(t *testing.T) {
 	db := relaytest.OpenMigratedDB(t)
-	orgA, sessionA := relaytest.SeedOrgWithSession(t, db, "session-fence-a")
-	orgB, _ := relaytest.SeedOrgWithSession(t, db, "session-fence-b")
+	orgA, _, sessionA := relaytest.SeedOrgWithSession(t, db, "session-fence-a")
+	orgB, _, _ := relaytest.SeedOrgWithSession(t, db, "session-fence-b")
 	checker, err := fence.NewSessionFenceChecker(db, ibexmetrics.NewRelay("test-relay"))
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestSessionFenceChecker_RealPostgresOutcomes(t *testing.T) {
 
 func TestSessionFenceChecker_DatabaseErrorIsRetryable(t *testing.T) {
 	db := relaytest.OpenMigratedDB(t)
-	orgID, sessionID := relaytest.SeedOrgWithSession(t, db, "session-fence-down")
+	orgID, _, sessionID := relaytest.SeedOrgWithSession(t, db, "session-fence-down")
 	broken, err := sql.Open("postgres", relaytest.DSN())
 	if err != nil {
 		t.Fatal(err)

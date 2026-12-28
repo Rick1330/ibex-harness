@@ -42,27 +42,33 @@ func TestRetentionIndexGuardRefusesInvalidIndex(t *testing.T) {
 }
 
 // TestRetentionIndexRollbackKeepsIndex proves 000086's down is a no-op: a
-// one-step rollback to 85 keeps the retention index, and reapplying the pending
-// migrations accepts the still-valid index without dropping or rebuilding it.
+// one-step rollback to 85 keeps the retention index, and reapplying 86 accepts
+// the still-valid index without dropping or rebuilding it.
 func TestRetentionIndexRollbackKeepsIndex(t *testing.T) {
 	f := newTenancyFixture(t)
 	ctx := t.Context()
 	t.Cleanup(func() { resetSchema(t, f.db) })
-	// The fixture applies every embedded migration, so newer migrations
-	// (000087, 000088, ...) sit above the version under test. Rewind to 86
-	// first; rewindTo steps down one migration at a time and stops at the
-	// floor, so it works with or without intermediate versions.
-	rewindTo(t, f, 86)
 
+	// Head moves as later migrations land; start this rollback check at 86 so it
+	// still exercises only 000086's down/up cycle, then confirm Up returns to
+	// whatever head this checkout carries.
+	head, dirty, err := Version(f.dsn)
+	if err != nil {
+		t.Fatalf("version: %v", err)
+	}
+	if dirty || head < 86 {
+		t.Fatalf("fixture version = %d (dirty=%v), want clean and >= 86", head, dirty)
+	}
+	rewindTo(t, f, 86)
 	assertVersionAndRetentionIndex(t, ctx, f, 86)
 	if err := Down(f.dsn); err != nil {
 		t.Fatalf("down to 85: %v", err)
 	}
 	assertVersionAndRetentionIndex(t, ctx, f, 85)
 	if err := Up(f.dsn); err != nil {
-		t.Fatalf("up from 85: %v", err)
+		t.Fatalf("up to head: %v", err)
 	}
-	assertVersionAndRetentionIndex(t, ctx, f, maxEmbeddedMigrationVersion(t))
+	assertVersionAndRetentionIndex(t, ctx, f, head)
 }
 
 // assertVersionAndRetentionIndex checks the migration version, then confirms

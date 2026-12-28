@@ -5,8 +5,12 @@ them the same mechanical way the gRPC and MCP surfaces are derived:
 
 - Go sources: every ``EventType...`` constant value (the evidence outbox and
   revocation event discriminators);
-- Python sources: every ``TASK_...`` constant value (the stable Celery task
-  names shared by routing and tests).
+- Python sources: a constant prefix scoped to the registered source — ``worker``
+  recognizes every ``TASK_...`` constant value (the stable Celery task names
+  shared by routing and tests), and ``memory-lifecycle`` recognizes every
+  ``LIFECYCLE_EVENT_...`` constant value (the durable per-memory lifecycle
+  outbox event names declared in ``services/memory/app/lifecycle.py``). A
+  Python source with no registered prefix is an unsupported event source.
 
 One row per ``<source>/<event name>`` key. The contract ID is
 ``event.<source>.<event-kebab>.v1``, where the kebab folds every run of ``.``,
@@ -44,12 +48,21 @@ _GO_EVENT_CONST: Final = re.compile(
     r'^\s*(?:const\s+)?EventType[A-Za-z0-9_]*(?:\s+string)?\s*=\s*"([^"]+)"',
     re.MULTILINE,
 )
-# Python: an optional annotation and single- or double-quoted values; the value
-# is group 2 (double quotes) or group 3 (single quotes).
-_PY_EVENT_CONST: Final = re.compile(
-    r"^(TASK_[A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*(?:\"([^\"]*)\"|'([^']*)')",
-    re.MULTILINE,
+# Python: the prefix is a property of the registered source, so a cross-family
+# constant in the wrong file is ignored. An optional annotation and single- or
+# double-quoted values are accepted; the value is group 2 (double quotes) or
+# group 3 (single quotes).
+_PY_SOURCE_PREFIXES: Final = {
+    "worker": "TASK",
+    "memory-lifecycle": "LIFECYCLE_EVENT",
+}
+_PY_EVENT_CONST_TEMPLATE: Final = (
+    r"^({prefix}_[A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*(?:\"([^\"]*)\"|'([^']*)')"
 )
+_PY_EVENT_CONST: Final = {
+    source: re.compile(_PY_EVENT_CONST_TEMPLATE.format(prefix=prefix), re.MULTILINE)
+    for source, prefix in _PY_SOURCE_PREFIXES.items()
+}
 _GO_BLOCK_COMMENT: Final = re.compile(r"/\*.*?\*/", re.DOTALL)
 _GO_LINE_COMMENT: Final = re.compile(r"^\s*//[^\n]*$", re.MULTILINE)
 _PY_LINE_COMMENT: Final = re.compile(r"^\s*#[^\n]*$", re.MULTILINE)
@@ -112,16 +125,16 @@ def _declared_in(path: Path, pattern: re.Pattern[str]) -> frozenset[str]:
     return _go_declared(text, pattern)
 
 
-def _pattern_for(path: Path) -> re.Pattern[str] | None:
+def _pattern_for(path: Path, source: str) -> re.Pattern[str] | None:
     if path.suffix == ".go":
         return _GO_EVENT_CONST
     if path.suffix == ".py":
-        return _PY_EVENT_CONST
+        return _PY_EVENT_CONST.get(source)
     return None
 
 
 def _source_events(path: Path, source: str) -> tuple[frozenset[str], list[str]]:
-    pattern = _pattern_for(path)
+    pattern = _pattern_for(path, source)
     if pattern is None:
         return frozenset(), [f"unsupported-event-source: {source} ({display_path(path)})"]
     if not path.is_file():

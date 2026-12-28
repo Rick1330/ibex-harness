@@ -13,6 +13,7 @@ from app.conflict.intervals import ValidityInterval
 from app.conflict.types import CandidateMemory, SupersedeApply
 from app.exceptions import StaleMemoryRevisionError
 from app.lifecycle import (
+    LIFECYCLE_EVENT_SUPERSEDED,
     MemoryLifecycleEvent,
     enqueue_memory_lifecycle_event,
     lock_organization_for_memory_write,
@@ -165,7 +166,7 @@ async def apply_supersession_session(
             org_id=apply.org_id,
             memory_id=apply.target_memory_id,
             revision=int(updated["lifecycle_revision"]),
-            event_type="superseded",
+            event_type=LIFECYCLE_EVENT_SUPERSEDED,
         ),
     )
 

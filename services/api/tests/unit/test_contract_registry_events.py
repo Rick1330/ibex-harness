@@ -21,7 +21,10 @@ from tests.unit.contract_registry_test_support import (
     EVENT_KEY,
     EVENT_SOURCE,
     EVENT_SOURCE_FILE,
+    LIFECYCLE_KEY,
+    LIFECYCLE_SOURCE,
     WORKER_KEY,
+    WORKER_SOURCE,
     WorkspaceSpec,
     checked_rows,
     cli,
@@ -175,37 +178,113 @@ def test_declaration_forms_are_all_recognized(tmp_path: Path) -> None:
         'const EventTypeStandalone = "standalone.event"\n',
         encoding="utf-8",
     )
-    py_source = tmp_path / "tasks.py"
-    py_source.write_text(
+    worker_source = tmp_path / "tasks.py"
+    worker_source.write_text(
         'TASK_ANNOTATED: str = "ibex.worker.test.annotated"\n'
         "TASK_SINGLE = 'ibex.worker.test.single'\n"
         'TASK_DOUBLE = "ibex.worker.test.double"\n',
         encoding="utf-8",
     )
+    lifecycle_source = tmp_path / "lifecycle.py"
+    lifecycle_source.write_text(
+        'LIFECYCLE_EVENT_ANNOTATED: str = "created"\n'
+        "LIFECYCLE_EVENT_SINGLE = 'content_updated'\n"
+        'LIFECYCLE_EVENT_DOUBLE = "purged"\n',
+        encoding="utf-8",
+    )
     sources, failures = events.load_event_sources(
-        (("go", go_source), ("py", py_source))
+        (
+            ("go", go_source),
+            (WORKER_SOURCE, worker_source),
+            (LIFECYCLE_SOURCE, lifecycle_source),
+        )
     )
     assert failures == []
     assert sources["go"][1] == {"block.event", "typed.event", "standalone.event"}
-    assert sources["py"][1] == {
+    assert sources[WORKER_SOURCE][1] == {
         "ibex.worker.test.annotated",
         "ibex.worker.test.single",
         "ibex.worker.test.double",
     }
+    assert sources[LIFECYCLE_SOURCE][1] == {"created", "content_updated", "purged"}
 
 
-def test_commented_out_declaration_is_not_declared(
-    tmp_path: Path, registry_check: ModuleType
-) -> None:
-    paths = workspace(tmp_path, [("GET", "/v1/agents")])
-    source = dict(paths.event_sources)[EVENT_SOURCE]
-    source.write_text(
-        'package event\n\n/*\nEventTypeThing = "test.happened"\n*/\n',
+def test_declaration_prefix_is_scoped_to_the_source(tmp_path: Path) -> None:
+    worker_source = tmp_path / "tasks.py"
+    worker_source.write_text(
+        'TASK_OK = "ibex.worker.test.ok"\n'
+        'LIFECYCLE_EVENT_CREATED = "created"\n',
         encoding="utf-8",
     )
+    lifecycle_source = tmp_path / "lifecycle.py"
+    lifecycle_source.write_text(
+        'LIFECYCLE_EVENT_CREATED = "created"\n'
+        'TASK_WRONG = "ibex.worker.test.wrong"\n',
+        encoding="utf-8",
+    )
+    sources, failures = events.load_event_sources(
+        (
+            (WORKER_SOURCE, worker_source),
+            (LIFECYCLE_SOURCE, lifecycle_source),
+        )
+    )
+    assert failures == []
+    assert sources[WORKER_SOURCE][1] == {"ibex.worker.test.ok"}
+    assert sources[LIFECYCLE_SOURCE][1] == {"created"}
+
+
+def test_unknown_python_event_source_fails(tmp_path: Path) -> None:
+    source = tmp_path / "events.py"
+    source.write_text('TASK_OK = "ibex.worker.test.ok"\n', encoding="utf-8")
+    _, failures = events.load_event_sources((("unknown-source", source),))
+    assert any(
+        failure.startswith("unsupported-event-source: unknown-source ")
+        for failure in failures
+    ), failures
+
+
+def test_lifecycle_event_without_a_row_fails(tmp_path: Path) -> None:
+    rows = [event_row(EVENT_KEY), event_row(WORKER_KEY)]
+    failures = checked_rows(tmp_path, WorkspaceSpec(events=rows))
+    assert any(
+        failure.startswith(f"missing-registration: event {LIFECYCLE_KEY} ")
+        for failure in failures
+    ), failures
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            (
+                LIFECYCLE_SOURCE,
+                '# LIFECYCLE_EVENT_CREATED = "created"\n',
+                LIFECYCLE_KEY,
+            ),
+            id="lifecycle-line-comment",
+        ),
+        pytest.param(
+            (
+                EVENT_SOURCE,
+                'package event\n\n/*\nEventTypeThing = "test.happened"\n*/\n',
+                EVENT_KEY,
+            ),
+            id="go-block-comment",
+        ),
+    ],
+)
+def test_commented_out_declaration_is_not_declared(
+    tmp_path: Path,
+    registry_check: ModuleType,
+    case: tuple[str, str, str],
+) -> None:
+    source_name, source_text, expected_key = case
+    paths = workspace(tmp_path, [("GET", "/v1/agents")])
+    source = dict(paths.event_sources)[source_name]
+    source.write_text(source_text, encoding="utf-8")
     failures = registry_check.check(paths)
     assert any(
-        failure.startswith(f"stale-registration: event {EVENT_KEY} ")
+        failure.startswith(f"stale-registration: event {expected_key} ")
         for failure in failures
     ), failures
 

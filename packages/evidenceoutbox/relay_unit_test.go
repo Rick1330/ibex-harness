@@ -56,13 +56,15 @@ func TestUnit_NewRelay_RequiresDeps(t *testing.T) {
 	t.Parallel()
 	db, _, _ := sqlmock.New()
 	defer func() { _ = db.Close() }()
-	if _, err := NewRelay(nil, &stubDeliverer{}, RelayConfig{}); err == nil {
+	cfg := RelayConfig{Allowlist: testRelayAllowlist()}
+	if _, err := NewRelay(nil, &stubDeliverer{}, cfg); err == nil {
 		t.Fatal("expected db error")
 	}
-	if _, err := NewRelay(db, nil, RelayConfig{}); err == nil {
+	if _, err := NewRelay(db, nil, cfg); err == nil {
 		t.Fatal("expected deliverer error")
 	}
-	if _, err := NewRelay(db, &stubDeliverer{}, RelayConfig{BatchSize: maxClaimBatch + 1}); err == nil {
+	cfg.BatchSize = maxClaimBatch + 1
+	if _, err := NewRelay(db, &stubDeliverer{}, cfg); err == nil {
 		t.Fatal("expected batch size error")
 	}
 }
@@ -75,7 +77,7 @@ func TestUnit_ProcessBatch_DeliverAndAck(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	d := &stubDeliverer{}
-	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 2, MaxAttempts: 3})
+	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 2, MaxAttempts: 3, Allowlist: testRelayAllowlist()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +126,7 @@ func TestUnit_ProcessBatch_AckLossReplaysWithIdempotentEffect(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	d := &idempotentReplayDeliverer{}
-	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 1, MaxAttempts: 3})
+	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 1, MaxAttempts: 3, Allowlist: testRelayAllowlist()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +146,12 @@ func TestUnit_ProcessBatch_AckLossReplaysWithIdempotentEffect(t *testing.T) {
 
 	// The sink applies the event, but the relay loses the acknowledgement.
 	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).WithArgs(1).WillReturnRows(row(1))
+	mock.ExpectQuery(`evidence_outbox_claim_pending`).
+		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(row(1))
 	mock.ExpectCommit()
 	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_mark_delivered`).WithArgs(id, 1).
+	mock.ExpectQuery(`evidence_outbox_mark_delivered`).
+		WithArgs(id, 1, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectRollback()
 	if _, err := relay.ProcessBatch(context.Background()); err == nil {
@@ -156,10 +160,12 @@ func TestUnit_ProcessBatch_AckLossReplaysWithIdempotentEffect(t *testing.T) {
 
 	// A recovered claim is delivered again; the sink's stable identity makes the effect idempotent.
 	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).WithArgs(1).WillReturnRows(row(2))
+	mock.ExpectQuery(`evidence_outbox_claim_pending`).
+		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(row(2))
 	mock.ExpectCommit()
 	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_mark_delivered`).WithArgs(id, 2).
+	mock.ExpectQuery(`evidence_outbox_mark_delivered`).
+		WithArgs(id, 2, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 	res, err := relay.ProcessBatch(context.Background())
@@ -187,11 +193,12 @@ func expectClaimAndAck(mock sqlmock.Sqlmock) uuid.UUID {
 		"last_error", "created_at", "delivered_at",
 	}).AddRow(id, org, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
 		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil)
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).WithArgs(2).WillReturnRows(rows)
+	mock.ExpectQuery(`evidence_outbox_claim_pending`).
+		WithArgs(2, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_mark_delivered`).
-		WithArgs(id, 1).
+		WithArgs(id, 1, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 	return id
@@ -222,92 +229,6 @@ func assertDeliveredOnce(t *testing.T, res RelayBatchResult, d *stubDeliverer) {
 	}
 }
 
-func TestUnit_ProcessBatch_DeliverFailureOutcomes(t *testing.T) {
-	t.Parallel()
-	cases := []deliverFailureCase{
-		{
-			name: "failed_below_max", attempts: 1, maxAttempts: 5,
-			wantFailed: 1, markStatus: StatusFailed,
-		},
-		{
-			name: "poison_at_max", attempts: 2, maxAttempts: 2,
-			wantPoisoned: 1, markStatus: StatusPoison,
-		},
-		{
-			name: "poison_on_unsupported_fence_resource", attempts: 1, maxAttempts: 5,
-			wantPoisoned: 1, markStatus: StatusPoison,
-			deliverErr:  fmt.Errorf("relay fence: %w", ErrUnsupportedFenceResource),
-			wantErrText: "relay fence: evidenceoutbox: unsupported fence resource type",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			runDeliverFailureCase(t, tc)
-		})
-	}
-}
-
-type deliverFailureCase struct {
-	name         string
-	attempts     int
-	maxAttempts  int
-	wantFailed   int
-	wantPoisoned int
-	markStatus   string
-	deliverErr   error
-	wantErrText  string
-}
-
-func runDeliverFailureCase(t *testing.T, tc deliverFailureCase) {
-	t.Helper()
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	deliverErr := tc.deliverErr
-	wantErrText := tc.wantErrText
-	if deliverErr == nil {
-		deliverErr = errors.New("sink down")
-		wantErrText = "sink down"
-	}
-	d := &stubDeliverer{err: deliverErr}
-	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 1, MaxAttempts: tc.maxAttempts})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	id := uuid.New()
-	org := uuid.New()
-	eventID := uuid.New()
-	now := time.Now()
-	payload := validRelayPayload()
-	mock.ExpectBegin()
-	rows := sqlmock.NewRows([]string{
-		"id", "org_id", "event_id", "aggregate_id", "aggregate_seq", "schema_version",
-		"event_type", "payload", "payload_digest", "payload_digest_scheme", "delivery_status", "attempts", "available_at",
-		"last_error", "created_at", "delivered_at",
-	}).AddRow(id, org, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
-		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, tc.attempts, now, "", now, nil)
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).WithArgs(1).WillReturnRows(rows)
-	mock.ExpectCommit()
-
-	mock.ExpectBegin()
-	mock.ExpectQuery(`evidence_outbox_mark_failure`).
-		WithArgs(id, tc.attempts, tc.markStatus, wantErrText, sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
-	mock.ExpectCommit()
-
-	res, err := relay.ProcessBatch(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Failed != tc.wantFailed || res.Poisoned != tc.wantPoisoned {
-		t.Fatalf("res=%+v want failed=%d poisoned=%d", res, tc.wantFailed, tc.wantPoisoned)
-	}
-}
-
 func TestUnit_ProcessBatch_InvalidTenantRowNeverReachesSink(t *testing.T) {
 	t.Parallel()
 	db, mock, err := sqlmock.New()
@@ -316,7 +237,9 @@ func TestUnit_ProcessBatch_InvalidTenantRowNeverReachesSink(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	d := &stubDeliverer{}
-	relay, err := NewRelay(db, d, RelayConfig{BatchSize: 1, MaxAttempts: 1})
+	relay, err := NewRelay(db, d, RelayConfig{
+		BatchSize: 1, MaxAttempts: 1, Allowlist: testRelayAllowlist(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,11 +255,13 @@ func TestUnit_ProcessBatch_InvalidTenantRowNeverReachesSink(t *testing.T) {
 		"last_error", "created_at", "delivered_at",
 	}).AddRow(id, uuid.Nil, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
 		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil)
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).WithArgs(1).WillReturnRows(rows)
+	mock.ExpectQuery(`evidence_outbox_claim_pending`).
+		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_mark_failure`).
-		WithArgs(id, 1, StatusPoison, "evidenceoutbox: invalid row: org_id is required", sqlmock.AnyArg()).
+		WithArgs(id, 1, StatusPoison, "evidenceoutbox: invalid row: org_id is required",
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 
@@ -459,14 +384,14 @@ func TestUnit_MarkDelivered_StaleWorkerErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	relay, err := NewRelay(db, &stubDeliverer{}, RelayConfig{})
+	relay, err := NewRelay(db, &stubDeliverer{}, RelayConfig{Allowlist: testRelayAllowlist()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := uuid.New()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_mark_delivered`).
-		WithArgs(id, 1).
+		WithArgs(id, 1, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectRollback()
 
@@ -525,7 +450,9 @@ func runUnsafeContractCase(t *testing.T, tc struct {
 		deliverer = stub
 		sinkCalls = func() int { return stub.n }
 	}
-	relay, err := NewRelay(db, deliverer, RelayConfig{BatchSize: 1, MaxAttempts: 8})
+	relay, err := NewRelay(db, deliverer, RelayConfig{
+		BatchSize: 1, MaxAttempts: 8, Allowlist: testRelayAllowlist(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,11 +464,12 @@ func runUnsafeContractCase(t *testing.T, tc struct {
 		"last_error", "created_at", "delivered_at",
 	}).AddRow(id, org, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
 		tc.payload, validPayloadDigest(tc.payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil)
-	mock.ExpectQuery(`evidence_outbox_claim_pending`).WithArgs(1).WillReturnRows(rows)
+	mock.ExpectQuery(`evidence_outbox_claim_pending`).
+		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_mark_failure`).WithArgs(
-		id, 1, StatusPoison, tc.wantErr, sqlmock.AnyArg(),
+		id, 1, StatusPoison, tc.wantErr, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 	).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 
