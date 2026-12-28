@@ -2,19 +2,24 @@
 
 The route sequences authorization, idempotency and the write orchestrator; this
 module holds the parts that turn a request into a ``CreateMemoryCommand`` and a
-``WriteOutcome`` into the 201/202 response (including its idempotency
-finalization). Error classification lives in ``memory_write_errors`` and the
-ledger claim lifecycle in ``memory_write_idempotency``.
+``WriteOutcome`` into the 201/202 response. For a keyed write the response is
+assembled and finalized on the write's own transaction through
+``before_commit``; unkeyed writes build the same payload without touching the
+ledger. Error classification lives in ``memory_write_errors`` and the ledger
+claim lifecycle in ``memory_write_idempotency``.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID
 
-from fastapi import Response
+from fastapi import HTTPException
+from ibex_idempotency import FinalizeSpec, LedgerError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exceptions import (
     DuplicateMemoryError,
@@ -27,11 +32,11 @@ from app.routers.memory_write_errors import (
     http_error_for_unknown_agent,
     http_error_for_write,
     http_internal_error_for_write,
+    idempotency_unavailable_error,
     is_unknown_agent_violation,
 )
 from app.routers.memory_write_idempotency import (
     IdempotencyHandle,
-    commit_idempotency_fail_closed,
     erased_create_prepare,
     release_idempotency,
 )
@@ -44,8 +49,15 @@ from app.schemas.memories import (
     QuarantineMemoryData,
     QuarantineMemoryResponse,
 )
+from app.write.errors import WriteCommitError
 from app.write.labels import MemoryLabelInput, resolve_write_labels
-from app.write.models import CreateMemoryCommand, MemoryRow, WriteOutcome
+from app.write.models import (
+    CreateMemoryCommand,
+    MemoryRow,
+    WriteOutcome,
+    WriteOutcomeKind,
+)
+from app.write.orchestrator import BeforeCommit
 
 logger = logging.getLogger(__name__)
 
@@ -59,49 +71,116 @@ QUARANTINE_MESSAGES: dict[str, str] = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class CreatedResponseContext:
-    outcome: WriteOutcome
-    org_id: UUID
-    elapsed_ms: int
-    idem: IdempotencyHandle
-    response: Response
+@dataclass(slots=True)
+class KeyedResponseHolder:
+    """Carries the payload finalized inside the keyed write transaction."""
+
+    payload: CreateMemoryResponse | QuarantineMemoryResponse | None = None
 
 
 async def create_memory_outcome(
     orchestrator: Any,
     command: CreateMemoryCommand,
     idem: IdempotencyHandle,
-    org_id: UUID,
+    *,
+    before_commit: BeforeCommit | None = None,
 ) -> WriteOutcome:
     """Run the write and map every failure to its stable HTTP envelope.
 
     The domain errors keep their specific status; an unknown agent is the
     composite-FK 404; anything else is a logged 500. The idempotency slot is
-    released on every failure path so a retry can re-claim it.
+    released on every failure path so a retry can re-claim it. A keyed finalize
+    or commit failure maps to 503 ``IDEMPOTENCY_UNAVAILABLE`` because the write
+    was rolled back rather than committed without its replay record.
     """
     try:
-        return await orchestrator.create(command)
-    except (
-        DuplicateMemoryError,
-        ValidationError,
-        EmbeddingServiceError,
-        StaleLifecycleError,
-        MemoryOrganizationUnavailableError,
-    ) as exc:
+        return await orchestrator.create(command, before_commit=before_commit)
+    except Exception as exc:  # noqa: BLE001 - helper re-raises the mapped error
+        await _handle_write_exception(
+            exc, idem=idem, command=command, before_commit=before_commit
+        )
+
+
+_DOMAIN_WRITE_ERRORS = (
+    DuplicateMemoryError,
+    ValidationError,
+    EmbeddingServiceError,
+    StaleLifecycleError,
+    MemoryOrganizationUnavailableError,
+)
+
+
+async def _handle_write_exception(
+    exc: Exception,
+    *,
+    idem: IdempotencyHandle,
+    command: CreateMemoryCommand,
+    before_commit: BeforeCommit | None,
+) -> NoReturn:
+    if isinstance(exc, _DOMAIN_WRITE_ERRORS):
         await release_idempotency(idem)
         raise http_error_for_write(exc) from exc
-    except Exception as exc:
-        await release_idempotency(idem)
-        if is_unknown_agent_violation(exc):
-            raise http_error_for_unknown_agent() from exc
-        logger.exception(
-            "memory write failed org_id=%s agent_id=%s error_class=%s",
-            org_id,
-            command.agent_id,
-            type(exc).__name__,
+    if _is_keyed_write_failure(exc, idem, before_commit):
+        await _fail_keyed_idempotency(
+            idem,
+            org_id=command.org_id,
+            exc=exc,
+            event="memory write idempotency failed",
         )
-        raise http_internal_error_for_write() from exc
+    await release_idempotency(idem)
+    raise _unexpected_write_error(command, command.org_id, exc) from exc
+
+
+def _is_keyed_write_failure(
+    exc: BaseException,
+    idem: IdempotencyHandle,
+    before_commit: BeforeCommit | None,
+) -> bool:
+    if not isinstance(exc, (LedgerError, WriteCommitError)):
+        return False
+    return _is_keyed_write(idem, before_commit)
+
+
+def _is_keyed_write(
+    idem: IdempotencyHandle,
+    before_commit: BeforeCommit | None,
+) -> bool:
+    if idem.active:
+        return True
+    return before_commit is not None
+
+
+async def _fail_keyed_idempotency(
+    idem: IdempotencyHandle,
+    *,
+    org_id: UUID,
+    exc: BaseException,
+    event: str,
+) -> NoReturn:
+    await release_idempotency(idem)
+    logger.warning(
+        "%s org_id=%s error_class=%s",
+        event,
+        org_id,
+        type(exc).__name__,
+    )
+    raise idempotency_unavailable_error() from exc
+
+
+def _unexpected_write_error(
+    command: CreateMemoryCommand,
+    org_id: UUID,
+    exc: Exception,
+) -> HTTPException:
+    if is_unknown_agent_violation(exc):
+        return http_error_for_unknown_agent()
+    logger.exception(
+        "memory write failed org_id=%s agent_id=%s error_class=%s",
+        org_id,
+        command.agent_id,
+        type(exc).__name__,
+    )
+    return http_internal_error_for_write()
 
 
 def memory_command_from_request(
@@ -179,16 +258,26 @@ def quarantine_reason_for(memory: MemoryRow) -> str:
     return "prompt_injection_heuristic"
 
 
-async def finalize_quarantine_response(
-    *,
+def created_response_payload(
     outcome: WriteOutcome,
-    idem: IdempotencyHandle,
-    response: Response,
-) -> QuarantineMemoryResponse:
-    """Record the 202 and store it as the replayed response for the key."""
-    response.status_code = 202
+    org_id: UUID,
+    elapsed_ms: int,
+) -> CreateMemoryResponse:
+    return CreateMemoryResponse(
+        data=memory_data_from_outcome(outcome, org_id),
+        meta=CreateMemoryMeta(
+            deduplication=DeduplicationMeta(
+                is_duplicate=False,
+                similar_memories=list(outcome.near_duplicate_candidates),
+            ),
+            processing_time_ms=elapsed_ms,
+        ),
+    )
+
+
+def quarantine_response_payload(outcome: WriteOutcome) -> QuarantineMemoryResponse:
     reason = quarantine_reason_for(outcome.memory)
-    payload = QuarantineMemoryResponse(
+    return QuarantineMemoryResponse(
         data=QuarantineMemoryData(
             id=outcome.memory.id,
             status="quarantined",
@@ -198,41 +287,46 @@ async def finalize_quarantine_response(
         ),
         meta={"message": QUARANTINE_MESSAGES[reason]},
     )
-    body = payload.model_dump_json().encode("utf-8")
-    await commit_idempotency_fail_closed(
-        idem,
-        status=202,
-        body=body,
-        # A quarantine response finalized after a forget must not replay a
-        # stale 202; the same lock-and-marker path applies.
-        prepare=erased_create_prepare(
-            memory_id=outcome.memory.id, org_id=outcome.memory.org_id, body=body
-        ),
-    )
-    return payload
 
 
-async def finalize_created_response(
-    ctx: CreatedResponseContext,
-) -> CreateMemoryResponse:
-    ctx.response.headers["X-Idempotency-Replayed"] = "false"
-    payload = CreateMemoryResponse(
-        data=memory_data_from_outcome(ctx.outcome, ctx.org_id),
-        meta=CreateMemoryMeta(
-            deduplication=DeduplicationMeta(
-                is_duplicate=False,
-                similar_memories=list(ctx.outcome.near_duplicate_candidates),
+def keyed_before_commit(
+    *,
+    idem: IdempotencyHandle,
+    org_id: UUID,
+    start: float,
+    holder: KeyedResponseHolder,
+) -> BeforeCommit:
+    """Build the in-transaction callback that finalizes a keyed write.
+
+    Runs on the write's own session before commit, so the memory row, lifecycle
+    event and ledger finalization commit or roll back together. The callback is
+    a no-op when the handle holds no active claim.
+    """
+
+    async def before_commit(session: AsyncSession, outcome: WriteOutcome) -> None:
+        if not idem.active:
+            return
+        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        if outcome.kind == WriteOutcomeKind.QUARANTINED:
+            payload: CreateMemoryResponse | QuarantineMemoryResponse = (
+                quarantine_response_payload(outcome)
+            )
+            status = 202
+        else:
+            payload = created_response_payload(outcome, org_id, elapsed_ms)
+            status = 201
+        body = payload.model_dump_json().encode("utf-8")
+        await idem.ledger.finalize_in_transaction(
+            session,
+            idem.claim,
+            FinalizeSpec(
+                status=status,
+                response=body,
+                prepare=erased_create_prepare(
+                    memory_id=outcome.memory.id, org_id=org_id, body=body
+                ),
             ),
-            processing_time_ms=ctx.elapsed_ms,
-        ),
-    )
-    body = payload.model_dump_json().encode("utf-8")
-    await commit_idempotency_fail_closed(
-        ctx.idem,
-        status=201,
-        body=body,
-        prepare=erased_create_prepare(
-            memory_id=ctx.outcome.memory.id, org_id=ctx.org_id, body=body
-        ),
-    )
-    return payload
+        )
+        holder.payload = payload
+
+    return before_commit

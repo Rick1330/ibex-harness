@@ -150,6 +150,7 @@ async def test_orchestrator_active_persist_integrity_race() -> None:
     mock_factory = mock_async_session_factory()
     orch._factory = mock_factory
 
+    before_commit = AsyncMock()
     with (
         patch("app.write.orchestrator.lock_organization_for_memory_write", AsyncMock()),
         patch(
@@ -168,8 +169,9 @@ async def test_orchestrator_active_persist_integrity_race() -> None:
     ):
         cmd = CreateMemoryCommand(org_id=org_id, agent_id=agent_id, content=ctx.content)
         with pytest.raises(DuplicateMemoryError) as err:
-            await orch.create(cmd)
+            await orch.create(cmd, before_commit=before_commit)
         assert err.value.existing_id == existing
+        before_commit.assert_not_awaited()
 
 
 def test_is_embedding_failure_names() -> None:
@@ -324,8 +326,10 @@ async def test_orchestrator_exact_duplicate_missing_id_raises() -> None:
     orch = MemoryWriteOrchestrator(_Pipe(), MagicMock())
     orch._pipeline.run = _run  # type: ignore[method-assign]
     cmd = CreateMemoryCommand(org_id=org_id, agent_id=agent_id, content="dup")
+    before_commit = AsyncMock()
     with pytest.raises(RuntimeError, match="existing_memory_id"):
-        await orch.create(cmd)
+        await orch.create(cmd, before_commit=before_commit)
+    before_commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

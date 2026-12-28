@@ -38,6 +38,9 @@ from ibex_idempotency.sessions import (
 
 LEDGER_LEASE_SECONDS = 120.0
 
+_NIL_UUID = UUID(int=0)
+_MAX_KEY_CHARS = 256
+
 # PostgreSQL SQLSTATE: the referenced agent (or org) does not exist.
 _FOREIGN_KEY_VIOLATION = "23503"
 
@@ -99,7 +102,7 @@ class LedgerError(RuntimeError):
 
 
 class LedgerValidationError(LedgerError):
-    """Raised when the ledger rejects a claim because it references unknown rows."""
+    """Raised when the ledger rejects an invalid claim input or token."""
 
 
 class LedgerConflictError(LedgerError):
@@ -114,6 +117,19 @@ class ClaimToken:
     key: str
     request_hash: str
     version: int
+
+
+@dataclass(frozen=True, slots=True)
+class FinalizeSpec:
+    """Terminal status/response for one finalize, plus an optional prepare hook.
+
+    ``prepare`` runs on the finalizing transaction and its returned bytes are
+    stored instead of ``response``.
+    """
+
+    status: int
+    response: bytes
+    prepare: Callable[[AsyncSession], Awaitable[bytes]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +213,8 @@ class PostgresIdempotencyLedger:
         reported only: deleting or reconciling them is an owner-policy
         decision, not something this adapter does.
         """
+        if org_id == _NIL_UUID:
+            raise LedgerValidationError("invalid idempotency claim")
         try:
             async with self._session_scope(str(org_id)) as session:
                 row = (
@@ -222,7 +240,9 @@ class PostgresIdempotencyLedger:
     async def claim(
         self, *, org_id: UUID, agent_id: UUID, key: str, request_hash: str
     ) -> ClaimOutcome:
-        _validate_claim(key, request_hash)
+        key = key.strip()
+        request_hash = request_hash.strip()
+        _validate_claim(org_id, agent_id, key, request_hash)
         lease = self._lease_interval()
         try:
             async with self._session_scope(str(org_id)) as session:
@@ -385,13 +405,14 @@ class PostgresIdempotencyLedger:
         row ``FOR SHARE`` (which conflicts with forget's tombstone ``UPDATE``)
         and returns a content-free marker when the row is already erased.
         """
+        _validate_claim_token(claim)
         params = _claim_params(claim) | {"status": status, "response": response}
         if prepare is None:
             await self._mutate_claim(claim, _FINALIZE_CLAIM_SQL, params)
             return
         try:
             async with self._session_scope(str(claim.org_id)) as session:
-                params["response"] = await prepare(session)
+                params["response"] = await _run_prepare(session, prepare)
                 await _execute_claim_mutation(session, _FINALIZE_CLAIM_SQL, params)
         except (SQLAlchemyError, OSError) as exc:
             raise _unavailable_error(exc) from exc
@@ -400,20 +421,27 @@ class PostgresIdempotencyLedger:
         self,
         session: AsyncSession,
         claim: ClaimToken,
-        *,
-        status: int,
-        response: bytes,
+        spec: FinalizeSpec,
     ) -> None:
         """Finalize ``claim`` on the caller's open transaction.
 
         The caller owns the transaction: this never begins, commits, or rolls
-        back. The management API runs the mutation and this ledger write on one
+        back. ``spec.prepare`` runs on the supplied session before the
+        fence-checked update and replaces the stored response bytes. The
+        management API runs the mutation and this ledger write on one
         org-scoped session so a finalize or commit failure rolls back both.
         """
-        params = _claim_params(claim) | {"status": status, "response": response}
+        _validate_claim_token(claim)
+        params = _claim_params(claim) | {
+            "status": spec.status,
+            "response": spec.response,
+        }
+        if spec.prepare is not None:
+            params["response"] = await _run_prepare(session, spec.prepare)
         await _execute_claim_mutation(session, _FINALIZE_CLAIM_SQL, params)
 
     async def release(self, claim: ClaimToken) -> None:
+        _validate_claim_token(claim)
         await self._mutate_claim(claim, _RELEASE_CLAIM_SQL, _claim_params(claim))
 
     async def _mutate_claim(
@@ -464,11 +492,35 @@ def _unavailable_error(exc: BaseException) -> LedgerError:
     return LedgerError(f"idempotency ledger unavailable: {type(exc).__name__}")
 
 
-def _validate_claim(key: str, request_hash: str) -> None:
-    if not key or len(key) > 256:
-        raise LedgerError("invalid idempotency claim")
-    if not request_hash:
-        raise LedgerError("invalid idempotency claim")
+def _valid_claim(org_id: UUID, agent_id: UUID, key: str, request_hash: str) -> bool:
+    """Mirror the Go ledger's ``validClaim``: non-nil ids and bounded, non-blank text."""
+    return (
+        org_id != _NIL_UUID
+        and agent_id != _NIL_UUID
+        and bool(key.strip())
+        and bool(request_hash.strip())
+        and len(key) <= _MAX_KEY_CHARS
+    )
+
+
+def _validate_claim(org_id: UUID, agent_id: UUID, key: str, request_hash: str) -> None:
+    if not _valid_claim(org_id, agent_id, key, request_hash):
+        raise LedgerValidationError("invalid idempotency claim")
+
+
+def _validate_claim_token(claim: ClaimToken) -> None:
+    if claim.claim_id == _NIL_UUID or claim.version <= 0:
+        raise LedgerValidationError("invalid idempotency claim")
+    _validate_claim(claim.org_id, claim.agent_id, claim.key, claim.request_hash)
+
+
+async def _run_prepare(
+    session: AsyncSession, prepare: Callable[[AsyncSession], Awaitable[bytes]]
+) -> bytes:
+    try:
+        return await prepare(session)
+    except (SQLAlchemyError, OSError) as exc:
+        raise _unavailable_error(exc) from exc
 
 
 def _claim_from_row(row: Any, context: _ResolveContext) -> ClaimToken:
@@ -501,6 +553,7 @@ __all__ = [
     "LEDGER_LEASE_SECONDS",
     "ClaimOutcome",
     "ClaimToken",
+    "FinalizeSpec",
     "LedgerConflictError",
     "LedgerError",
     "LedgerInspection",

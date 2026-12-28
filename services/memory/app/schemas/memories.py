@@ -12,6 +12,7 @@ from app.schemas.limits import MAX_LABELS, MAX_TAGS, validate_memory_metadata, v
 
 _CATEGORIES = Literal["factual", "preference", "behavioral", "episodic", "procedural"]
 _VISIBILITY = Literal["agent", "org", "session"]
+_NIL_UUID = UUID(int=0)
 
 
 class MemoryLabelSchema(BaseModel):
@@ -34,6 +35,13 @@ class CreateMemoryRequest(BaseModel):
     valid_until: datetime | None = None
     expires_at: datetime | None = None
     expected_session_revision: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+    @field_validator("agent_id")
+    @classmethod
+    def _validate_agent_id(cls, value: UUID) -> UUID:
+        if value == _NIL_UUID:
+            raise ValueError("agent_id must not be the nil UUID")
+        return value
 
     @field_validator("tags")
     @classmethod

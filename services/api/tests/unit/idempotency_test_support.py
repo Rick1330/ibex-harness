@@ -205,7 +205,8 @@ async def _run_keyed(
 def _recording_ledger(org_id: UUID, agent_id: UUID, events: list[str]):
     claim = _claim(org_id, agent_id)
 
-    async def _finalize(session, c, *, status, response):
+    async def _finalize(session, c, spec):
+        del session, spec
         assert c == claim
         events.append("finalize")
 

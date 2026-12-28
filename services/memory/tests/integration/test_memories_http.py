@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from ibex_idempotency import LedgerError
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -15,6 +16,8 @@ from app.auth.client import StaticTokenValidator, ValidateResult
 from app.config import Settings
 from app.main import create_app
 from app.permissions import MEMORY_WRITE
+from tests.envelope_assertions import assert_error_envelope, normalized_error
+from tests.integration import lifecycle_erasure_support
 from tests.integration.conftest import seed_org_agent_memory
 from tests.integration.http_pii_fixtures import (
     HTTP_BROKEN_REDIS_WRITE_CONTENT,
@@ -27,6 +30,7 @@ from tests.integration.http_pii_fixtures import (
 from tests.integration.write_orchestrator_support import (
     EmbedProbe,
     OrchestratorTestDeps,
+    QuarantinePii,
     build_orchestrator,
     ensure_pii_ready,
     set_content_hash,
@@ -35,6 +39,29 @@ from tests.integration.write_orchestrator_support import (
 pytestmark = pytest.mark.integration
 
 TOKEN = "test-memory-write-token"
+
+
+def _idempotency_headers(key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {TOKEN}", "X-Idempotency-Key": key}
+
+
+class _FinalizeFailingLedger:
+    """Proxy failing in-transaction finalization while delegating claim/release."""
+
+    def __init__(self, inner: object) -> None:
+        self._inner = inner
+        self.finalize_calls = 0
+
+    async def claim(self, **kwargs):
+        return await self._inner.claim(**kwargs)  # type: ignore[attr-defined]
+
+    async def release(self, claim):
+        return await self._inner.release(claim)  # type: ignore[attr-defined]
+
+    async def finalize_in_transaction(self, session, claim, spec):
+        del session, claim, spec
+        self.finalize_calls += 1
+        raise LedgerError("ledger unavailable")
 
 
 def _redis_url() -> str | None:
@@ -233,6 +260,49 @@ async def test_cache_failure_does_not_fail_write(
 
 
 @pytest.mark.asyncio
+async def test_nil_agent_uuid_is_the_same_validation_400_with_or_without_key(
+    http_context,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    client, org_id, _agent_id, _probe = http_context
+    key = f"nil-agent-{uuid4()}"
+    content = f"nil agent sentinel {uuid4()}"
+    body = {"agent_id": str(UUID(int=0)), "content": content}
+    unkeyed = await client.post(
+        "/v1/memories",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        json=body,
+    )
+    keyed = await client.post(
+        "/v1/memories",
+        headers=_idempotency_headers(key),
+        json=body,
+    )
+    assert unkeyed.status_code == 400, unkeyed.text
+    assert keyed.status_code == 400, keyed.text
+    assert normalized_error(keyed, "VALIDATION_ERROR") == normalized_error(
+        unkeyed, "VALIDATION_ERROR"
+    )
+    assert "X-Idempotency-Replayed" not in keyed.headers
+
+    memory_rows = await lifecycle_erasure_support.fetch_rows(
+        session_factory,
+        org_id,
+        "SELECT id FROM ibex_core.memories WHERE org_id=:org AND content=:content",
+        {"org": org_id, "content": content},
+    )
+    ledger_rows = await lifecycle_erasure_support.fetch_rows(
+        session_factory,
+        org_id,
+        "SELECT id FROM ibex_core.idempotency_ledger"
+        " WHERE organization_id=:org AND dedupe_key=:key",
+        {"org": org_id, "key": key},
+    )
+    assert memory_rows == []
+    assert ledger_rows == []
+
+
+@pytest.mark.asyncio
 async def test_idempotency_replay(http_context) -> None:
     # Durability comes from the Postgres ledger; no Redis required.
     client, _org_id, agent_id, _probe = http_context
@@ -259,6 +329,105 @@ async def test_idempotency_replay(http_context) -> None:
         json={"agent_id": str(agent_id), "content": f"{HTTP_IDEMPOTENT_WRITE_CONTENT} changed"},
     )
     assert conflict.status_code == 409
-    from tests.envelope_assertions import assert_error_envelope
-
     assert_error_envelope(conflict, "IDEMPOTENCY_CONFLICT")
+
+
+@pytest.mark.asyncio
+async def test_keyed_finalize_failure_rolls_back_and_releases(
+    http_context,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    client, org_id, agent_id, _probe = http_context
+    app = client._transport.app
+    orchestrator = app.state.memory.write_orchestrator
+    after_commit_calls: list[object] = []
+
+    async def _record_after_commit(outcome) -> None:
+        after_commit_calls.append(outcome)
+
+    orchestrator._after_commit = _record_after_commit
+    failing = _FinalizeFailingLedger(app.state.memory.idempotency_ledger)
+    app.state.memory.idempotency_ledger = failing
+    key = str(uuid4())
+    content = f"finalize rollback sentinel {uuid4()}"
+    response = await client.post(
+        "/v1/memories",
+        headers=_idempotency_headers(key),
+        json={"agent_id": str(agent_id), "content": content},
+    )
+    assert response.status_code == 503, response.text
+    assert_error_envelope(response, "IDEMPOTENCY_UNAVAILABLE")
+    assert failing.finalize_calls == 1
+    assert after_commit_calls == []
+
+    memory_rows = await lifecycle_erasure_support.fetch_rows(
+        session_factory,
+        org_id,
+        "SELECT id FROM ibex_core.memories WHERE org_id=:org AND content=:content",
+        {"org": org_id, "content": content},
+    )
+    assert memory_rows == []
+    ledger_rows = await lifecycle_erasure_support.fetch_rows(
+        session_factory,
+        org_id,
+        "SELECT id FROM ibex_core.idempotency_ledger"
+        " WHERE organization_id=:org AND dedupe_key=:key",
+        {"org": org_id, "key": key},
+    )
+    assert ledger_rows == []
+
+
+@pytest.mark.asyncio
+async def test_keyed_replay_after_forget_is_409_erased(http_context) -> None:
+    client, _org_id, agent_id, _probe = http_context
+    key = str(uuid4())
+    body = {
+        "agent_id": str(agent_id),
+        "content": "erase keyed create sentinel",
+    }
+    created = await client.post(
+        "/v1/memories", headers=_idempotency_headers(key), json=body
+    )
+    assert created.status_code == 201, created.text
+    memory_id = created.json()["data"]["id"]
+    revision = created.json()["data"]["lifecycle_revision"]
+    forgotten = await client.post(
+        f"/v1/memories/{memory_id}/forget",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        json={"expected_revision": revision},
+    )
+    assert forgotten.status_code == 200, forgotten.text
+    replay = await client.post(
+        "/v1/memories", headers=_idempotency_headers(key), json=body
+    )
+    assert replay.status_code == 409
+    assert_error_envelope(replay, "IDEMPOTENCY_KEY_ERASED")
+
+
+@pytest.mark.asyncio
+async def test_keyed_quarantine_replays_202(
+    http_context,
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    store,
+) -> None:
+    client, _org_id, agent_id, probe = http_context
+    app = client._transport.app
+    orchestrator = build_orchestrator(
+        OrchestratorTestDeps(
+            session_factory, settings, store, embed=probe, pii=QuarantinePii()
+        )
+    )
+    app.state.memory.write_orchestrator = orchestrator
+    key = str(uuid4())
+    body = {"agent_id": str(agent_id), "content": f"Contact Jordan {uuid4()}"}
+    first = await client.post(
+        "/v1/memories", headers=_idempotency_headers(key), json=body
+    )
+    assert first.status_code == 202, first.text
+    second = await client.post(
+        "/v1/memories", headers=_idempotency_headers(key), json=body
+    )
+    assert second.status_code == 202, second.text
+    assert second.headers.get("x-idempotency-replayed") == "true"
+    assert first.json() == second.json()
