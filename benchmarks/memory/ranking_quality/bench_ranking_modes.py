@@ -150,27 +150,30 @@ def build_payload(
     results: Mapping[str, ModeResult],
     *,
     gold_set: str,
-    top_k: int = TOP_K,
     reranker: str,
+    provenance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The published artifact. Every number carries the definitions that produced it."""
-    return {
+    payload: dict[str, Any] = {
         "schema_version": 2,
         "benchmark": "ranking_quality",
         "gold_set": gold_set,
-        "top_k": top_k,
+        "top_k": TOP_K,
         "reranker": reranker,
-        "modes": {
-            name: {
-                "ndcg_at_10": round(result.overall, 6),
-                "non_graph_ndcg_at_10": round(result.non_graph, 6),
-                "graph_ndcg_at_10": round(result.graph, 6),
-                "query_count": result.query_count,
-                "per_subset_counts": dict(result.per_subset_counts),
-            }
-            for name, result in sorted(results.items())
-        },
     }
+    if provenance is not None:
+        payload["provenance"] = dict(provenance)
+    payload["modes"] = {
+        name: {
+            "ndcg_at_10": round(result.overall, 6),
+            "non_graph_ndcg_at_10": round(result.non_graph, 6),
+            "graph_ndcg_at_10": round(result.graph, 6),
+            "query_count": result.query_count,
+            "per_subset_counts": dict(result.per_subset_counts),
+        }
+        for name, result in sorted(results.items())
+    }
+    return payload
 
 
 def _ground_path(args: argparse.Namespace) -> Path:
@@ -231,7 +234,10 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     payload = build_payload(
-        results, gold_set=run.gold_set or args.gold_set, reranker=reranker
+        results,
+        gold_set=run.gold_set or args.gold_set,
+        reranker=reranker,
+        provenance=run.provenance,
     )
     target = write_json_atomic(OUTPUT_DIR / "modes-latest.json", payload)
     print(

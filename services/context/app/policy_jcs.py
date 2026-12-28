@@ -1,10 +1,12 @@
 """Strict JCS-compatible canonical JSON for policy-snapshot verification.
 
-The canonicalizer mirrors the Go ``packages/canonicaljson`` contract used to
-produce JSON Web Key / JCS-style claim payloads. It accepts only JSON values,
-rejects duplicate object keys and non-finite numbers, sorts object keys by
-UTF-16 code units, normalizes integral numbers, and bounds numeric tokens
-before any integer conversion to avoid exponent-driven allocation attacks.
+The parser and domain checks mirror the Go ``packages/canonicaljson`` contract
+used to produce JSON Web Key / JCS-style claim payloads, while encoding is
+delegated to the shared ``ibex_jcs`` encoder (``packages/ibex_jcs``). It accepts
+only JSON values, rejects duplicate object keys and non-finite numbers, sorts
+object keys by UTF-16 code units, normalizes integral numbers, and bounds
+numeric tokens before any integer conversion to avoid exponent-driven
+allocation attacks.
 """
 
 from __future__ import annotations
@@ -13,25 +15,18 @@ import json
 import math
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
-from typing import Any, Final
+from typing import Final, cast
 
-MAX_SAFE_INTEGER: Final[int] = (1 << 53) - 1
+from ibex_jcs import (
+    MAX_SAFE_INTEGER,
+    CanonicalizationError,
+    canonicalize_json,
+)
+
 _MIN_SAFE_INTEGER: Final[int] = -MAX_SAFE_INTEGER
 _MAX_JSON_NUMBER_CHARS: Final[int] = 32
 _SAFE_INTEGER_ERROR: Final[str] = "JSON number is outside RFC 8785 exact integer range"
 _NON_FINITE_ERROR: Final[str] = "non-finite JSON number"
-_CONTROL_ESCAPES: Final[dict[str, str]] = {
-    "\b": "\\b",
-    "\t": "\\t",
-    "\n": "\\n",
-    "\f": "\\f",
-    "\r": "\\r",
-}
-_ESCAPE_MAP: Final[dict[str, str]] = {
-    '"': '\\"',
-    "\\": "\\\\",
-    **_CONTROL_ESCAPES,
-}
 
 
 def _reject_constant(_text: str) -> object:
@@ -129,81 +124,77 @@ def _require_valid_code_unit(code: int) -> None:
     raise ValueError("lone surrogate is not valid JSON text")
 
 
-def _escape_char(char: str) -> str:
-    escaped = _ESCAPE_MAP.get(char)
-    if escaped is not None:
-        return escaped
-    code = ord(char)
-    if code < 0x20:
-        return f"\\u{code:04x}"
-    _require_valid_code_unit(code)
-    return char
+def _normalize_string(value: str) -> str:
+    for char in value:
+        _require_valid_code_unit(ord(char))
+    return value
 
 
-def _encode_string(value: str) -> bytes:
-    parts = ['"', *(_escape_char(char) for char in value), '"']
-    try:
-        return "".join(parts).encode("utf-8")
-    except UnicodeEncodeError as exc:  # pragma: no cover - surrogates rejected above
-        raise ValueError("string is not valid UTF-8") from exc
-
-
-def _encode_none(_value: object) -> bytes:
-    return b"null"
-
-
-def _encode_bool(value: bool) -> bytes:
-    return b"true" if value else b"false"
-
-
-def _encode_int(value: int) -> bytes:
-    return str(_require_safe_integer(value)).encode("ascii")
-
-
-def _encode_float(value: float) -> bytes:
+def _normalize_float(value: float) -> int:
     if not math.isfinite(value):
         raise ValueError(_NON_FINITE_ERROR)
     if not value.is_integer():
         raise ValueError("non-integer JSON number")
-    return _encode_int(int(value))
+    return _require_safe_integer(int(value))
 
 
-def _encode_list(value: list[object]) -> bytes:
-    return b"[" + b",".join(_encode_value(item) for item in value) + b"]"
+def _validate_key(key: object) -> str:
+    if not isinstance(key, str):
+        raise ValueError("JSON object keys must be strings")  # noqa: TRY004
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in key):
+        raise ValueError("JSON object key is not valid Unicode")
+    return key
 
 
-def _require_string_keys(value: dict[object, object]) -> None:
-    for key in value:
-        if not isinstance(key, str):
-            raise ValueError("JSON object keys must be strings")  # noqa: TRY004
+def _normalize_dict(value: dict[object, object]) -> dict[str, object]:
+    keys = [_validate_key(key) for key in value]
+    return {key: _normalize_value(value[key]) for key in keys}
 
 
-def _encode_dict(value: dict[str, object]) -> bytes:
-    _require_string_keys(value)
-    try:
-        items = sorted(value.items(), key=lambda item: item[0].encode("utf-16-be"))
-    except UnicodeEncodeError as exc:
-        raise ValueError("JSON object key is not valid Unicode") from exc
-    encoded = (_encode_string(key) + b":" + _encode_value(item) for key, item in items)
-    return b"{" + b",".join(encoded) + b"}"
+def _normalize_none(_value: object) -> object:
+    return None
 
 
-_ENCODERS: Final[dict[type, Callable[[Any], bytes]]] = {
-    type(None): _encode_none,
-    bool: _encode_bool,
-    int: _encode_int,
-    float: _encode_float,
-    str: _encode_string,
-    list: _encode_list,
-    dict: _encode_dict,
+def _normalize_bool(value: object) -> object:
+    return value
+
+
+def _normalize_int(value: object) -> object:
+    return _require_safe_integer(cast(int, value))
+
+
+def _normalize_float_value(value: object) -> object:
+    return _normalize_float(cast(float, value))
+
+
+def _normalize_str(value: object) -> object:
+    return _normalize_string(cast(str, value))
+
+
+def _normalize_list(value: object) -> object:
+    return [_normalize_value(item) for item in cast(list[object], value)]
+
+
+def _normalize_dict_value(value: object) -> object:
+    return _normalize_dict(cast(dict[object, object], value))
+
+
+_NORMALIZERS: Final[dict[type, Callable[[object], object]]] = {
+    type(None): _normalize_none,
+    bool: _normalize_bool,
+    int: _normalize_int,
+    float: _normalize_float_value,
+    str: _normalize_str,
+    list: _normalize_list,
+    dict: _normalize_dict_value,
 }
 
 
-def _encode_value(value: object) -> bytes:
-    encoder = _ENCODERS.get(type(value))
-    if encoder is None:
+def _normalize_value(value: object) -> object:
+    normalizer = _NORMALIZERS.get(type(value))
+    if normalizer is None:
         raise ValueError("value is not a JSON type")
-    return encoder(value)
+    return normalizer(value)
 
 
 def canonicalize(value: object) -> bytes:
@@ -211,11 +202,15 @@ def canonicalize(value: object) -> bytes:
 
     ``bytes``/``bytearray`` inputs are parsed as strict JSON (duplicate object
     keys, non-finite numbers, and non-integer floats are rejected). Python
-    values are encoded directly; non-JSON types are rejected.
+    values are validated and normalized to standard JSON values before the
+    shared encoder; non-JSON types are rejected.
     """
     if isinstance(value, (bytes, bytearray)):
         value = _loads_strict(bytes(value))
     try:
-        return _encode_value(value)
+        normalized = _normalize_value(value)
+        return canonicalize_json(normalized)
+    except CanonicalizationError as exc:
+        raise ValueError("value is not canonical JSON") from exc
     except (UnicodeEncodeError, RecursionError) as exc:
         raise ValueError("value is not canonical JSON") from exc

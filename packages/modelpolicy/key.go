@@ -7,8 +7,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// EventTypeModelPolicyUpdates names the Redis invalidation event family for
+// model-policy updates.
+const EventTypeModelPolicyUpdates = "model_policy_updates"
+
 // ChannelPrefix is the Redis pub/sub channel prefix for model-policy updates.
-const ChannelPrefix = "model_policy_updates:"
+const ChannelPrefix = EventTypeModelPolicyUpdates + ":"
 
 // ChannelPattern is the PSUBSCRIBE pattern for all org model-policy channels.
 const ChannelPattern = ChannelPrefix + "*"

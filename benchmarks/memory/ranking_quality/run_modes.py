@@ -201,7 +201,7 @@ def _row(outcome: QueryOutcome) -> dict[str, Any]:
     }
 
 
-PROVENANCE_GOLD_FIELDS = ("gold_set_hash", "gold_set_name", "corpus_status")
+PROVENANCE_GOLD_FIELDS = ("gold_set_hash", "gold_set_name", "corpus_status", "seed")
 
 
 def require_v2_gold_set(gold_path: Path, payload: Mapping[str, Any]) -> None:
@@ -236,13 +236,25 @@ def gold_set_provenance() -> dict[str, Any]:
     return dict(provenance_record("gold"))
 
 
+def _provenance_field_present(provenance: Mapping[str, Any], field: str) -> bool:
+    value = provenance.get(field)
+    if field == "seed":
+        # bool is an int, so `true` must not pass as a recorded seed.
+        return isinstance(value, int) and not isinstance(value, bool)
+    return bool(value)
+
+
 def _require_gold_provenance(provenance: Mapping[str, Any]) -> dict[str, Any]:
     """A recording must name the corpus it was measured on, or it cannot be scored honestly."""
     if not isinstance(provenance, Mapping):
         raise RunModeError(
             "recording provenance must be the provenance block from benchmarks/memory/provenance.py"
         )
-    missing = [field for field in PROVENANCE_GOLD_FIELDS if not provenance.get(field)]
+    missing = [
+        field
+        for field in PROVENANCE_GOLD_FIELDS
+        if not _provenance_field_present(provenance, field)
+    ]
     if missing:
         raise RunModeError(
             f"recording provenance is missing {', '.join(missing)}; "
@@ -357,9 +369,9 @@ async def run_all(
     _require_stub_reranker(reranker)
     payload = load_gold_set(gold_path)  # validates the corpus before anything is seeded
     require_v2_gold_set(gold_path, payload)
-    # Gathered before the database is touched: a run that cannot prove which corpus it is
-    # about must stop before it seeds rows, not after measuring them.
-    provenance = gold_set_provenance()
+    # Gathered and validated before the database is touched: a run that cannot prove which
+    # corpus it is about must stop before it seeds rows, not after measuring them.
+    provenance = _require_gold_provenance(gold_set_provenance())
     specs = query_specs(payload)
     base = base_settings()
     settings_by_mode = {mode.name: _settings_for(mode, base) for mode in modes}
