@@ -84,9 +84,27 @@ def _parameter_bindings(params: str) -> dict[str, str]:
     return bindings
 
 
+def _strip_wrapper_prefix(text: str) -> str:
+    current = text.strip()
+    while current:
+        if current.startswith("..."):
+            current = current[3:].strip()
+            continue
+        if current.startswith("*"):
+            current = current[1:].strip()
+            continue
+        if not current.startswith("("):
+            break
+        closing = _match_pair(current, 0, "(", ")")
+        if closing != len(current) - 1:
+            break
+        current = current[1:-1].strip()
+    return current
+
+
 def _wrapper_type(declared: str) -> str:
-    """The base type name of a possibly pointer or variadic parameter type."""
-    return declared.removeprefix("...").lstrip("* \t\r\n")
+    """The base type name of a possibly pointer/parenthesized parameter type."""
+    return _strip_wrapper_prefix(declared)
 
 
 def _combined_params(groups: tuple[str, ...]) -> str:

@@ -187,3 +187,38 @@ class TenantPinLimitTests(FixtureCase):
         )
         result = run_guard(source, timeout=5)
         self.assertEqual(result.returncode, 0, report(result))
+
+    def test_parenthesized_wrapper_types_stay_clean(self) -> None:
+        self.assert_fixture("PAREN_WRAPPER_TX_CLEAN", 0)
+
+    def test_switch_guard_after_init_receiver_stays_clean(self) -> None:
+        self.assert_fixture("SWITCH_GUARD_AFTER_INIT_RECEIVER_CLEAN", 0)
+
+    def test_switch_case_local_shadow_scope(self) -> None:
+        self.assert_fixture("SWITCH_CASE_LOCAL_SHADOW_CLEAN", 0)
+        self._assert_struct_tx_reported(
+            "SWITCH_CASE_LOCAL_SHADOW_UNPINNED",
+            ("readCase1Local", "readCase2Local"),
+        )
+
+    def test_many_grouped_string_declarations_parse_within_timeout(self) -> None:
+        specs = "\n".join(
+            f'        s{index} = "value{index}"' for index in range(800)
+        )
+        source = go(
+            GO_PACKAGE,
+            """
+    import "context"
+""",
+            f"""
+    func ManyGroupedStrings(ctx context.Context) error {{
+        var (
+{specs}
+        )
+        _ = s0
+        return nil
+    }}
+""",
+        )
+        result = run_guard(source, timeout=5)
+        self.assertEqual(result.returncode, 0, report(result))

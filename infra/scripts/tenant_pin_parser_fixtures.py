@@ -2807,4 +2807,114 @@ Loop: for readSQL := "x"; readSQL != ""; readSQL = "" {
         return err
     }
 """),
+
+
+# PR #1621 review: parenthesized/pointer wrapper types stay recognised, a
+# receiver-named type-switch guard after an init does not become a body rebind,
+# and implicit case-clause shadows end at the next clause.
+    "PAREN_WRAPPER_TX_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+    type otherStore struct{ tx *sql.Tx }
+
+    func (s (*txStore)) readParenPtr(ctx context.Context) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s (txStore)) readParenValue(ctx context.Context) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s *(txStore)) readStarParen(ctx context.Context) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func readParenPtrParam(ctx context.Context, s (*txStore)) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func readParenValueParam(ctx context.Context, s (txStore)) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func readStarParenParam(ctx context.Context, s *(txStore)) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "SWITCH_GUARD_AFTER_INIT_RECEIVER_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+
+    func (s *txStore) readAfterGuard(ctx context.Context, v any) error {
+        switch y := 1; s := v.(type) {
+        case int:
+            _, _ = y, s
+        }
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "SWITCH_CASE_LOCAL_SHADOW_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+    type otherStore struct{ tx *sql.Tx }
+
+    func (s *txStore) readCase2Own(ctx context.Context, other *otherStore, v int) error {
+        switch v {
+        case 1:
+            s := other
+            _ = s
+        case 2:
+            _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }
+        return nil
+    }
+
+    func (s *txStore) readDefaultOwn(ctx context.Context, other *otherStore, v int) error {
+        switch v {
+        case 1:
+            s := other
+            _ = s
+        default:
+            _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }
+        return nil
+    }
+"""),
+
+    "SWITCH_CASE_LOCAL_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+    type otherStore struct{ tx *sql.Tx }
+
+    func (s *txStore) readCase1Local(ctx context.Context, other *otherStore, v int) error {
+        switch v {
+        case 1:
+            s := other
+            _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        default:
+            _ = v
+        }
+        return nil
+    }
+
+    func (s *txStore) readCase2Local(ctx context.Context, other *otherStore, v int) error {
+        switch v {
+        case 1:
+            _ = v
+        case 2:
+            s := other
+            _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }
+        return nil
+    }
+"""),
 }
