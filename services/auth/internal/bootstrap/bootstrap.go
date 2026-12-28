@@ -78,6 +78,15 @@ type bootstrapConfig struct {
 	// accepts for internal context/worker calls. It is inserted as a
 	// type=service_token row with MemoryRead|MemoryWrite.
 	MemoryToken string
+	// MemoryCredentials is the optional strict JSON list of per-org/per-agent
+	// memory service tokens (IBEX_BOOTSTRAP_MEMORY_CREDENTIALS). Each entry is
+	// reconciled as its own type=service_token/name=memory-agent-service row
+	// bound to the named agent in the bootstrapped organization.
+	MemoryCredentials string
+	// agentMemoryCredentials holds the validated entries and their precomputed
+	// prefixes/Argon2id hashes. It is a pointer so bootstrapConfig stays
+	// comparable for the unit tests.
+	agentMemoryCredentials *memoryCredentialSet
 	// AuthLifecycleToken and AuthIssueToken are the per-org API-to-AuthService
 	// service credentials (ADR-0103). When set, both are required, distinct, and
 	// at least token.MinServiceCredentialBytes; only their SHA-256 digests are
@@ -93,14 +102,15 @@ type bootstrapConfig struct {
 }
 
 type bootstrapResult struct {
-	AlreadyBootstrapped bool
-	OrgID               uuid.UUID
-	UserID              uuid.UUID
-	AgentID             uuid.UUID
-	PAT                 string
-	PATPath             string
-	MemoryTokenManaged  bool
-	AuthCredsManaged    bool
+	AlreadyBootstrapped      bool
+	OrgID                    uuid.UUID
+	UserID                   uuid.UUID
+	AgentID                  uuid.UUID
+	PAT                      string
+	PATPath                  string
+	MemoryTokenManaged       bool
+	AgentMemoryTokensManaged int
+	AuthCredsManaged         bool
 }
 
 // The input structs keep the SQL helpers below four arguments (including the
@@ -177,6 +187,9 @@ const (
 	upsertServiceCredentialSQL = `
 		SELECT outcome, credential_id::text
 		FROM ibex_core.bootstrap_upsert_service_credential($1::uuid, $2, $3::bytea)`
+	upsertAgentServiceTokenSQL = `
+		SELECT outcome, token_id
+		FROM ibex_core.bootstrap_upsert_agent_service_token($1::uuid, $2::uuid, $3, $4, $5::bigint)`
 )
 
 // The named outcomes bootstrap_upsert_service_credential reports.
@@ -199,6 +212,13 @@ const (
 	outcomePrefixConflict = "prefix_conflict"
 	// outcomeRevokedRefused means the managed row is revoked and must stay so.
 	outcomeRevokedRefused = "revoked_refused"
+)
+
+// The extra named outcomes bootstrap_upsert_agent_service_token reports for a
+// missing organization or an agent that is not active in it.
+const (
+	outcomeOrgMissing   = "org_missing"
+	outcomeAgentInvalid = "agent_invalid"
 )
 
 // Run executes the bootstrap command and returns a process exit code.
@@ -329,6 +349,7 @@ func loadBootstrapConfig(getenv func(string) string) (bootstrapConfig, error) {
 		PATName:            envOrDefault(getenv, "IBEX_BOOTSTRAP_PAT_NAME", defaultPATName),
 		PATFile:            strings.TrimSpace(getenv("IBEX_BOOTSTRAP_PAT_FILE")),
 		MemoryToken:        strings.TrimSpace(getenv("IBEX_MEMORY_API_TOKEN")),
+		MemoryCredentials:  strings.TrimSpace(getenv(memoryCredentialsEnvVar)),
 		AuthLifecycleToken: strings.TrimSpace(getenv("IBEX_AUTH_LIFECYCLE_TOKEN")),
 		AuthIssueToken:     strings.TrimSpace(getenv("IBEX_AUTH_ISSUE_TOKEN")),
 
@@ -354,7 +375,7 @@ func envBool(getenv func(string) string, key string) bool {
 	return strings.EqualFold(strings.TrimSpace(getenv(key)), "true")
 }
 
-func (c bootstrapConfig) validate() error {
+func (c *bootstrapConfig) validate() error {
 	if err := c.validateIdentity(); err != nil {
 		return err
 	}
@@ -362,7 +383,7 @@ func (c bootstrapConfig) validate() error {
 }
 
 // validateIdentity checks the values that become database rows.
-func (c bootstrapConfig) validateIdentity() error {
+func (c *bootstrapConfig) validateIdentity() error {
 	if c.PostgresDSN == "" {
 		return errors.New("POSTGRES_DSN is required")
 	}
@@ -383,7 +404,34 @@ func (c bootstrapConfig) validateIdentity() error {
 			)
 		}
 	}
-	return validateBootstrapAuthTokens(c)
+	if err := validateBootstrapMemoryCredentials(c); err != nil {
+		return err
+	}
+	return validateBootstrapAuthTokens(*c)
+}
+
+// validateBootstrapMemoryCredentials parses the per-agent memory credential
+// map and stores the entries for the run path. No entry token may repeat the
+// legacy single memory token: one bearer cannot be bound to two subjects.
+func validateBootstrapMemoryCredentials(c *bootstrapConfig) error {
+	entries, err := parseMemoryCredentials(c.MemoryCredentials, memoryCredentialsEnvVar)
+	if err != nil {
+		return err
+	}
+	for index, entry := range entries {
+		if c.MemoryToken != "" && entry.token == c.MemoryToken {
+			return fmt.Errorf(
+				"%s entry %d token must differ from IBEX_MEMORY_API_TOKEN",
+				memoryCredentialsEnvVar, index,
+			)
+		}
+	}
+	if len(entries) > 0 {
+		c.agentMemoryCredentials = &memoryCredentialSet{entries: entries}
+	} else {
+		c.agentMemoryCredentials = nil
+	}
+	return nil
 }
 
 // validateBootstrapAuthTokens enforces the per-org AuthService credential
@@ -455,7 +503,17 @@ func bootstrapPermissions() int64 {
 // transaction. Every statement is a SECURITY DEFINER call, so the command needs
 // no table privilege and no tenant GUC: inside the definer current_user is
 // ibex_service, which the tenant policy admits.
+//
+// The 30-second DB timeout starts after prepareAgentMemoryCredentials has
+// finished hashing the per-agent map, so a large map's Argon2id work cannot
+// consume the transaction budget before the first SQL statement.
 func bootstrap(ctx context.Context, db *sql.DB, cfg bootstrapConfig) (bootstrapResult, error) {
+	prepared, err := prepareAgentMemoryCredentials(cfg)
+	if err != nil {
+		return bootstrapResult{}, err
+	}
+	cfg.agentMemoryCredentials = prepared
+
 	ctx, cancel := context.WithTimeout(ctx, bootstrapTimeout)
 	defer cancel()
 
@@ -509,11 +567,16 @@ func reconcileExisting(
 	if err != nil {
 		return bootstrapResult{}, err
 	}
+	agentMemoryManaged, err := reconcileOptionalAgentMemoryCredentials(ctx, tx, cfg, result.OrgID)
+	if err != nil {
+		return bootstrapResult{}, err
+	}
 	authManaged, err := reconcileOptionalAuthCredentials(ctx, tx, cfg, result.OrgID)
 	if err != nil {
 		return bootstrapResult{}, err
 	}
 	result.MemoryTokenManaged = memoryManaged
+	result.AgentMemoryTokensManaged = agentMemoryManaged
 	result.AuthCredsManaged = authManaged
 	return result, nil
 }
@@ -663,6 +726,12 @@ func createIdentity(
 	cfg bootstrapConfig,
 	orgID uuid.UUID,
 ) (bootstrapResult, error) {
+	if len(cfg.preparedMemoryCredentials()) > 0 {
+		return bootstrapResult{}, fmt.Errorf(
+			"%s requires an existing organization; run bootstrap once, then add entries "+
+				"using the organization id and rerun", memoryCredentialsEnvVar,
+		)
+	}
 	userID, agentID, err := insertIdentity(ctx, tx, identityInput{orgID: orgID, cfg: cfg})
 	if err != nil {
 		return bootstrapResult{}, err
@@ -965,6 +1034,10 @@ func writeAlreadyBootstrapped(b *strings.Builder, result bootstrapResult) {
 	if result.MemoryTokenManaged {
 		writef(b, "memory service token: service_token row updated from IBEX_MEMORY_API_TOKEN\n")
 	}
+	if result.AgentMemoryTokensManaged > 0 {
+		writef(b, "agent memory tokens: %d per-agent service_token row(s) updated from %s\n",
+			result.AgentMemoryTokensManaged, memoryCredentialsEnvVar)
+	}
 	if result.AuthCredsManaged {
 		writef(b, "auth service credentials: per-org lifecycle and issue rows updated\n")
 	}
@@ -981,6 +1054,10 @@ func writeBootstrapComplete(b *strings.Builder, result bootstrapResult) {
 	writef(b, " Agent:        %s\n", result.AgentID)
 	if result.MemoryTokenManaged {
 		writef(b, " Memory token: service_token row created or updated from IBEX_MEMORY_API_TOKEN\n")
+	}
+	if result.AgentMemoryTokensManaged > 0 {
+		writef(b, " Agent memory tokens: %d per-agent service_token row(s) updated from %s\n",
+			result.AgentMemoryTokensManaged, memoryCredentialsEnvVar)
 	}
 	if result.AuthCredsManaged {
 		writef(b, " Auth credentials: per-org service credential rows created or updated\n")

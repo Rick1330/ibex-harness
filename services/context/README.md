@@ -49,6 +49,11 @@ Python context-assembly library and gRPC service for Phase 3.5. The current impl
 
 `retrieval_wall_ms = min(timeout_ms, deadline_ms)`. Branches degrade independently; a timeout must not silently cross tenant boundaries or invent memory content.
 
+Per-agent memory tokens can be issued by the bootstrap-managed flow (`infra/scripts/gen-v1-memory-credential.sh` plus
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`), which stores a `memory-agent-service` service token per `(org_id, agent_id)`.
+Place the same token values in `IBEX_CONTEXT_MEMORY_CREDENTIALS`; context only resolves that map and does not require
+the rows to have been written by bootstrap.
+
 ## Local run
 
 ```bash

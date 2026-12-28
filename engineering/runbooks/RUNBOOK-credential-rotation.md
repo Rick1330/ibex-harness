@@ -69,9 +69,9 @@ or `production` configuration. Live key-revocation propagation is not claimed;
 policy-keyset rotation remains out of scope here. Per-org AuthService
 credentials (`ibex_core.service_credentials`, `IBEX_API_AUTH_CREDENTIALS`) and
 scoped memory lookup (`IBEX_CONTEXT_MEMORY_CREDENTIALS`) and worker extraction
-writes (`IBEX_WORKER_MEMORY_CREDENTIALS`) are in scope below (ADR-0103);
-per-agent bootstrap-managed `service_token` rows and hosted/HA are not part of
-the v1 profile and remain out of scope.
+writes (`IBEX_WORKER_MEMORY_CREDENTIALS`) and bootstrap-managed per-agent
+`memory-agent-service` `service_token` rows are in scope below (ADR-0103);
+hosted/HA remains out of scope.
 
 ## Preflight
 
@@ -367,6 +367,40 @@ POSTGRES_TEST_DSN='postgres://ibex:ibex@localhost:5433/ibex_test?sslmode=disable
   go test -count=1 -tags=integration -run 'TestServiceCredential' ./services/auth/
 cd services/context && .venv/bin/pytest tests/test_memory_credentials_http.py -q
 ```
+
+### Bootstrap-managed per-agent memory tokens (`memory-agent-service`)
+
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` is a strict JSON list
+`[{"org_id","agent_id","token"}]` reconciled by bootstrap on every rerun
+(`bootstrap_upsert_agent_service_token`, migration `000088`). Each entry writes
+one `type = 'service_token'` / `name = 'memory-agent-service'` row bound to that
+`agent_id` in the bootstrapped organization, `user_id` NULL, permissions 3
+(`MemoryRead|MemoryWrite`). Entries are only for the bootstrapped organization;
+a first run with a non-empty map is refused because the organization id does
+not exist yet. A row whose agent is archived/deleted or not in that organization
+is refused (`agent_invalid`), and a revoked `memory-agent-service` row is
+refused (`revoked_refused`) until an operator explicitly deletes it. These are
+the definer outcome names; the CLI maps them to operator-facing errors that name
+the entry index or agent (never the token).
+
+Issue: run `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` once per
+agent. Its stdout is the secret JSON entry; write it directly into
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` and copy the same token values into
+`IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_CREDENTIALS`, then
+rerun `make v1-up` so bootstrap reconciles the rows and recreates context and
+worker. Rotation: generate a fresh entry for the same `(org_id, agent_id)`,
+replace the token in all three maps, and rerun; the definer updates the same row
+with the new hash/prefix, so the old token stops validating immediately. The
+legacy `memory-service` row is unchanged.
+
+**Removal is not revocation.** Deleting an entry from
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` (or from a consumer map) does not revoke the
+database row; it only stops future reconciliation or selection. To disable a
+managed token, revoke the token/row explicitly through the API or archive/delete
+the agent (which revokes all agent-bound tokens in the same transaction). A
+revoked `memory-agent-service` row stays refused by bootstrap; delete it by id
+only after a verified backup to allow a fresh insertion. Removing a revoked row
+recovers the insertion path for that `(org, agent)`.
 
 ## 5. Session JWT signing key
 

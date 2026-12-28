@@ -306,6 +306,9 @@ services:
       # this to true is the operator's explicit statement that a second tenant is
       # intended; it is false (guard armed) by default.
       IBEX_BOOTSTRAP_ALLOW_SECOND_ORG: ${IBEX_BOOTSTRAP_ALLOW_SECOND_ORG:-false}
+      # Optional per-agent memory token map; reconciled into service_token rows
+      # named memory-agent-service (one per org/agent pair) on each bootstrap run.
+      IBEX_BOOTSTRAP_MEMORY_CREDENTIALS: ${IBEX_BOOTSTRAP_MEMORY_CREDENTIALS:-}
       IBEX_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
       # Per-org AuthService credentials (ADR-0103): bootstrap stores only their
       # SHA-256 digests, bound to the bootstrapped organization and purpose.
