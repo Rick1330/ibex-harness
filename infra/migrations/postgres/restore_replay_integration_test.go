@@ -1,23 +1,40 @@
 //go:build integration
 
-// R05: a restore replays the forget markers and the deletion receipts.
+// R05: a restore replays the forget markers, the per-memory erasure records,
+// and the deletion receipts.
 //
 // "Forget" is only durable if a database restored from a backup still refuses to
-// serve the forgotten content. This test seeds a memory with a sentinel body plus
-// the side records an erasure leaves behind (the lifecycle-outbox marker and the
-// deletion receipt) and the idempotent create response that stored the body,
-// then:
+// serve the forgotten content and still records that the erasure happened. This
+// test seeds a memory with a sentinel body, its child label, the capture
+// artifact refs, the idempotent create response that stored the body, and the
+// org-deletion job and receipt, then:
 //
 //  1. dumps the database *before* forget and restores it — the sentinel is back,
-//     which is what makes the post-forget assertion discriminating rather than
-//     vacuous;
+//     the seeded child label and capture refs are present, and no cache refs or
+//     erasure receipts exist yet, which is what makes the post-forget assertions
+//     discriminating rather than vacuous;
 //  2. runs the forget path as the ibex_app role: the statements
-//     services/memory/app/lifecycle.py executes (tombstone, ledger scrub,
-//     lifecycle-outbox marker);
-//  3. dumps again and restores into a second database;
-//  4. asserts the restored copy still carries the tombstone, '[forgotten]', the
-//     outbox marker, the receipt's verified_absent_at, and the erased ledger
-//     marker — and that the sentinel is gone.
+//     services/memory/app/lifecycle.py executes (tombstone, the four child-row
+//     deletes, ledger scrub, cache artifact refs, lifecycle-outbox marker);
+//  3. settles the erasure as ibex_erasure: the statements
+//     services/worker/app/tasks/lifecycle_erasure/sql.py executes (verified
+//     per-memory erasure_store_receipts and the outbox erasure_state='complete'
+//     settlement);
+//  4. dumps again and restores into a second database;
+//  5. asserts the source and restored copy still carry the tombstone,
+//     '[forgotten]', the outbox marker and its settlement, the four verified
+//     per-memory erasure receipts with their covered addresses, the four
+//     artifact refs, the org-deletion receipt's verified_absent_at, and the
+//     erased ledger marker — and that the sentinel and child label are gone.
+//
+// Honest limits: this proves the PostgreSQL-side records survive the
+// dump/restore round trip. The external stores (the object store and the Redis
+// cache) are not part of the PostgreSQL dump and their absence is out of scope
+// here. This scenario seeds no ibex_core.session_events row and runs no
+// session-event delete, so absence of the session-event copy is not asserted by
+// this test. No per-memory ClickHouse locator producer exists: the worker's
+// RECEIPT_STORES (services/worker/app/tasks/lifecycle_erasure/constants.py)
+// excludes ClickHouse, so no clickhouse receipt or artifact-ref is asserted.
 //
 // A full in-place restore would destroy the database the harness shares, so each
 // restore is a second database created from a real pg_dump/pg_restore round trip:
@@ -58,9 +75,10 @@ import (
 )
 
 const (
-	replaySentinel   = "restore-replay sentinel 4f8c2d unforgettable"
-	replayDedupeKey  = "restore-replay-create"
-	erasedMarkerText = `{"erased": true}`
+	replaySentinel    = "restore-replay sentinel 4f8c2d unforgettable"
+	replayDedupeKey   = "restore-replay-create"
+	erasedMarkerText  = `{"erased": true}`
+	forgottenRevision = 2
 )
 
 // forgetTombstoneSQL mirrors lifecycle.py's _TOMBSTONE_SQL. The Python erasure
@@ -112,13 +130,109 @@ const forgetOutboxSQL = `
 		(org_id, memory_id, revision, schema_version, event_type, occurred_at)
 	VALUES ($1::uuid, $2::uuid, $3, 1, 'forgotten', NOW())`
 
+// forgetChildDeleteSQL mirrors the four child-row deletes in lifecycle.py's
+// _ERASE_MEMORY_CHILDREN_SQL. The seeded memory only has a label row, but
+// production runs all four inside the forget transaction, so the test does too.
+var forgetChildDeleteSQL = []string{
+	`DELETE FROM ibex_core.memory_labels
+	 WHERE memory_id = $1::uuid AND org_id = $2::uuid`,
+	`DELETE FROM ibex_core.memory_feedback
+	 WHERE memory_id = $1::uuid AND org_id = $2::uuid`,
+	`DELETE FROM ibex_core.memory_relationships
+	 WHERE org_id = $2::uuid
+	   AND (source_memory_id = $1::uuid OR target_memory_id = $1::uuid)`,
+	`DELETE FROM ibex_core.memory_conflict_escalations
+	 WHERE org_id = $2::uuid
+	   AND (new_memory_id = $1::uuid OR candidate_memory_id = $1::uuid)`,
+}
+
+// forgetCacheRefsSQL mirrors lifecycle.py's _INSERT_CACHE_REFS_SQL: the forget
+// transaction records the two Redis addresses the erasure worker must reach.
+const forgetCacheRefsSQL = `
+	INSERT INTO ibex_core.memory_artifact_refs (org_id, memory_id, store, locator)
+	SELECT $1::uuid, $2::uuid, ref.store, ref.locator
+	  FROM jsonb_to_recordset($3::jsonb) AS ref(store text, locator text)
+	ON CONFLICT DO NOTHING`
+
+// erasureReceiptUpsertSQL mirrors lifecycle_erasure/sql.py's _UPSERT_RECEIPT_SQL
+// for a verified outcome: a retry keeps the one row and never weakens a proof.
+const erasureReceiptUpsertSQL = `
+	INSERT INTO ibex_core.erasure_store_receipts (
+		org_id, memory_id, revision, store, status, verified_absent_at,
+		idempotency_key, error, covered_addresses
+	) VALUES (
+		$1::uuid, $2::uuid, $3, $4, 'verified', NOW(),
+		$5, NULL, $6::text[]
+	)
+	ON CONFLICT (org_id, memory_id, revision, store) DO UPDATE
+	   SET status = EXCLUDED.status,
+	       verified_absent_at = EXCLUDED.verified_absent_at,
+	       error = EXCLUDED.error,
+	       idempotency_key = EXCLUDED.idempotency_key,
+	       covered_addresses = EXCLUDED.covered_addresses
+	 WHERE ibex_core.erasure_store_receipts.status <> 'verified'
+	    OR EXCLUDED.status = 'verified'`
+
+// erasureCompleteSQL matches lifecycle_erasure/sql.py's _COMPLETE_SQL predicate:
+// the row id, org, delivered_at fence, and claimed attempts are all checked
+// (id/attempts are read from the seeded outbox row before settling).
+const erasureCompleteSQL = `
+	UPDATE ibex_core.memory_lifecycle_outbox
+	   SET erasure_state = 'complete',
+	       delivered_at = NOW(),
+	       locked_until = NULL
+	 WHERE id = $1::uuid
+	   AND org_id = $2::uuid
+	   AND delivered_at IS NULL
+	   AND attempts = $3`
+
 // replayFixture names every row the scenario seeds and asserts.
 type replayFixture struct {
-	orgID    string
-	userID   string
-	agentID  string
-	memoryID string
-	jobID    string
+	orgID          string
+	userID         string
+	agentID        string
+	memoryID       string
+	jobID          string
+	sessionEventID string
+}
+
+// artifactRef is one (store, locator) row in memory_artifact_refs.
+type artifactRef struct {
+	store   string
+	locator string
+}
+
+func (f replayFixture) objectStoreLocator() string {
+	return "s3://ibex-capture/" + f.orgID + "/" + f.memoryID + ".json"
+}
+
+// objectCacheLocator and hotCacheLocator mirror the key formats in
+// services/memory/app/cache/memory_keys.py.
+func (f replayFixture) objectCacheLocator() string {
+	return f.orgID + ":memory:" + f.memoryID
+}
+
+func (f replayFixture) hotCacheLocator() string {
+	return f.orgID + ":hot_memories:" + f.agentID
+}
+
+// captureArtifactRefs are the provenance rows the capture producers write.
+func captureArtifactRefs(f replayFixture) []artifactRef {
+	return []artifactRef{
+		{store: "objectstore", locator: f.objectStoreLocator()},
+		{store: "session_event", locator: f.sessionEventID},
+	}
+}
+
+// forgottenArtifactRefs are the four refs a forgotten memory carries: the two
+// capture refs plus the two cache addresses the forget transaction records.
+func forgottenArtifactRefs(f replayFixture) []artifactRef {
+	return []artifactRef{
+		{store: "objectstore", locator: f.objectStoreLocator()},
+		{store: "session_event", locator: f.sessionEventID},
+		{store: "cache", locator: f.objectCacheLocator()},
+		{store: "cache_hot", locator: f.hotCacheLocator()},
+	}
 }
 
 // TestRestoreReplaysMarkersAndReceipts is the R05 gate: a restore must replay the
@@ -133,6 +247,7 @@ func TestRestoreReplaysMarkersAndReceipts(t *testing.T) {
 	r.requireResurrected(r.restore("pre", r.dump("pre")), fixture)
 
 	r.forget(fixture)
+	r.settleErasure(fixture)
 	r.requireForgottenState(r.db, fixture, "source")
 
 	r.requireForgottenState(r.restore("post", r.dump("post")), fixture, "restored copy")
@@ -203,11 +318,12 @@ func requirePGTool(t *testing.T, name string) string {
 func (r *restoreReplay) seed() replayFixture {
 	r.t.Helper()
 	fixture := replayFixture{
-		orgID:    uuid.NewString(),
-		userID:   uuid.NewString(),
-		agentID:  uuid.NewString(),
-		memoryID: uuid.NewString(),
-		jobID:    uuid.NewString(),
+		orgID:          uuid.NewString(),
+		userID:         uuid.NewString(),
+		agentID:        uuid.NewString(),
+		memoryID:       uuid.NewString(),
+		jobID:          uuid.NewString(),
+		sessionEventID: "4201",
 	}
 	ctx := context.Background()
 	err := withServiceAccount(ctx, r.db, func(tx *sql.Tx) error {
@@ -224,6 +340,9 @@ func insertReplayFixture(ctx context.Context, tx *sql.Tx, fixture replayFixture)
 		return err
 	}
 	if err := insertReplayMemory(ctx, tx, fixture); err != nil {
+		return err
+	}
+	if err := insertReplayProvenance(ctx, tx, fixture); err != nil {
 		return err
 	}
 	return insertReplayRecords(ctx, tx, fixture)
@@ -262,6 +381,32 @@ func insertReplayMemory(ctx context.Context, tx *sql.Tx, f replayFixture) error 
 		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 6)`,
 		f.memoryID, f.orgID, f.agentID, replaySentinel, "replay-hash-"+f.memoryID[:8])
 	return err
+}
+
+// insertReplayProvenance seeds the child label and the two capture artifact refs
+// the capture producers write. Cache refs are deliberately not seeded: the
+// forget transaction writes them in production, so the test does too.
+func insertReplayProvenance(ctx context.Context, tx *sql.Tx, f replayFixture) error {
+	statements := []seedStatement{
+		{
+			`INSERT INTO ibex_core.memory_labels (memory_id, org_id, label, confidence)
+			 VALUES ($1::uuid, $2::uuid, 'factual', 1.00)`,
+			[]any{f.memoryID, f.orgID},
+		},
+		{
+			`INSERT INTO ibex_core.memory_artifact_refs
+				(org_id, memory_id, store, locator, session_id)
+			 VALUES ($1::uuid, $2::uuid, 'objectstore', $3, NULL)`,
+			[]any{f.orgID, f.memoryID, f.objectStoreLocator()},
+		},
+		{
+			`INSERT INTO ibex_core.memory_artifact_refs
+				(org_id, memory_id, store, locator, session_id)
+			 VALUES ($1::uuid, $2::uuid, 'session_event', $3, NULL)`,
+			[]any{f.orgID, f.memoryID, f.sessionEventID},
+		},
+	}
+	return execAll(ctx, tx, statements)
 }
 
 // insertReplayRecords seeds the durable side records: the idempotent create whose
@@ -331,8 +476,8 @@ func (r *restoreReplay) forget(f replayFixture) {
 	if err != nil {
 		r.t.Fatalf("forget: %v", err)
 	}
-	if revision != 2 {
-		r.t.Fatalf("forget revision = %d, want 2", revision)
+	if revision != forgottenRevision {
+		r.t.Fatalf("forget revision = %d, want %d", revision, forgottenRevision)
 	}
 	if err := tx.Commit(); err != nil {
 		r.t.Fatalf("commit forget: %v", err)
@@ -346,15 +491,102 @@ func forgetOneMemory(ctx context.Context, tx *sql.Tx, f replayFixture) (int, err
 	if err != nil {
 		return 0, fmt.Errorf("tombstone: %w", err)
 	}
+	if err := eraseMemoryChildren(ctx, tx, f); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, forgetLedgerScrubSQL,
 		erasedMarkerText, f.orgID, f.memoryID); err != nil {
 		return 0, fmt.Errorf("ledger scrub: %w", err)
+	}
+	if err := recordCacheRefs(ctx, tx, f); err != nil {
+		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, forgetOutboxSQL,
 		f.orgID, f.memoryID, revision); err != nil {
 		return 0, fmt.Errorf("outbox marker: %w", err)
 	}
 	return revision, nil
+}
+
+func eraseMemoryChildren(ctx context.Context, tx *sql.Tx, f replayFixture) error {
+	for _, statement := range forgetChildDeleteSQL {
+		// nosemgrep: go_sql_rule-concat-sqli -- test fixture: each statement is a compile-time literal from forgetChildDeleteSQL and every value is a bound parameter.
+		if _, err := tx.ExecContext(ctx, statement, f.memoryID, f.orgID); err != nil {
+			return fmt.Errorf("erase child rows: %w", err)
+		}
+	}
+	return nil
+}
+
+func recordCacheRefs(ctx context.Context, tx *sql.Tx, f replayFixture) error {
+	refs, err := json.Marshal([]struct {
+		Store   string `json:"store"`
+		Locator string `json:"locator"`
+	}{
+		{Store: "cache", Locator: f.objectCacheLocator()},
+		{Store: "cache_hot", Locator: f.hotCacheLocator()},
+	})
+	if err != nil {
+		return fmt.Errorf("marshal cache refs: %w", err)
+	}
+	// nosemgrep: go_sql_rule-concat-sqli -- forgetCacheRefsSQL is the compile-time literal mirroring _INSERT_CACHE_REFS_SQL; all values are bound parameters.
+	if _, err := tx.ExecContext(ctx, forgetCacheRefsSQL,
+		f.orgID, f.memoryID, string(refs)); err != nil {
+		return fmt.Errorf("record cache refs: %w", err)
+	}
+	return nil
+}
+
+// settleErasure mirrors the worker's settle step after the forget commits: as
+// ibex_erasure with the org GUC pinned (the worker's session_as_erasure_org and
+// the 000075 grants), it writes one verified receipt per store and completes the
+// outbox row. The harness login is the cluster owner (ibex), so it can SET LOCAL
+// ROLE ibex_erasure; production reaches that role through ibex_worker.
+func (r *restoreReplay) settleErasure(f replayFixture) {
+	r.t.Helper()
+	err := withOrgRoleContext(context.Background(), r.db, "ibex_erasure", f.orgID,
+		func(tx *sql.Tx) error {
+			return settleErasureTx(context.Background(), tx, f)
+		})
+	if err != nil {
+		r.t.Fatalf("settle erasure as ibex_erasure: %v", err)
+	}
+}
+
+func settleErasureTx(ctx context.Context, tx *sql.Tx, f replayFixture) error {
+	for _, ref := range forgottenArtifactRefs(f) {
+		key := fmt.Sprintf("erase:%s:%s:%d:%s",
+			f.orgID, f.memoryID, forgottenRevision, ref.store)
+		// nosemgrep: go_sql_rule-concat-sqli -- erasureReceiptUpsertSQL is the compile-time literal mirroring _UPSERT_RECEIPT_SQL; every value including the idempotency key is a bound parameter.
+		if _, err := tx.ExecContext(ctx, erasureReceiptUpsertSQL,
+			f.orgID, f.memoryID, forgottenRevision, ref.store, key,
+			pq.Array([]string{ref.locator})); err != nil {
+			return fmt.Errorf("upsert %s erasure receipt: %w", ref.store, err)
+		}
+	}
+	var outboxID string
+	var attempts int
+	err := tx.QueryRowContext(ctx, `
+		SELECT id::text, attempts FROM ibex_core.memory_lifecycle_outbox
+		WHERE org_id = $1::uuid AND memory_id = $2::uuid`,
+		f.orgID, f.memoryID).Scan(&outboxID, &attempts)
+	if err != nil {
+		return fmt.Errorf("read outbox claim fence: %w", err)
+	}
+	// nosemgrep: go_sql_rule-concat-sqli -- erasureCompleteSQL is the compile-time literal mirroring _COMPLETE_SQL; all values are bound parameters.
+	result, err := tx.ExecContext(ctx, erasureCompleteSQL,
+		outboxID, f.orgID, attempts)
+	if err != nil {
+		return fmt.Errorf("complete outbox row: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count settled outbox rows: %w", err)
+	}
+	if affected != 1 {
+		return fmt.Errorf("settled %d outbox rows, want 1", affected)
+	}
+	return nil
 }
 
 // --- dump and restore ------------------------------------------------------
@@ -545,7 +777,8 @@ func (r *restoreReplay) adminRun(statement string) error {
 // --- assertions ------------------------------------------------------------
 
 // requireResurrected proves the assertion discriminates: a restore of the
-// pre-forget database serves the sentinel content again.
+// pre-forget database serves the sentinel content again, with the seeded child
+// label and capture refs, and with no cache refs or erasure receipts yet.
 func (r *restoreReplay) requireResurrected(db *sql.DB, f replayFixture) {
 	r.t.Helper()
 	memory := readMemory(r.t, db, f)
@@ -557,13 +790,29 @@ func (r *restoreReplay) requireResurrected(db *sql.DB, f replayFixture) {
 	if payload := readLedgerPayload(r.t, db, f); !strings.Contains(payload, replaySentinel) {
 		r.t.Fatalf("pre-forget restore lost the create response: %q", payload)
 	}
+	r.requirePreForgetRecords(db, f)
 }
 
-// requireForgottenState asserts the tombstone, the outbox marker, the receipt,
-// and the erased ledger payload. It runs against the source database (so a broken
-// forget is reported as a forget failure, not a restore one) and against the
-// restored copy (so a restore that drops a marker is reported as a restore
-// failure). where names which copy failed.
+func (r *restoreReplay) requirePreForgetRecords(db *sql.DB, f replayFixture) {
+	r.t.Helper()
+	requireArtifactRefs(r.t, db, artifactRefCheck{
+		fixture: f,
+		want:    captureArtifactRefs(f),
+	}, "pre-forget restore")
+	if labels := countMemoryLabels(r.t, db, f); labels != 1 {
+		r.t.Fatalf("pre-forget restore: memory_labels = %d, want the 1 seeded label", labels)
+	}
+	if receipts := countErasureReceipts(r.t, db, f); receipts != 0 {
+		r.t.Fatalf("pre-forget restore: erasure_store_receipts = %d, want 0", receipts)
+	}
+}
+
+// requireForgottenState asserts the tombstone, the outbox marker and settlement,
+// the per-memory erasure receipts, the child-row and artifact-ref outcome, the
+// org-deletion receipt, and the erased ledger payload. It runs against the
+// source database (so a broken forget is reported as a forget failure, not a
+// restore one) and against the restored copy (so a restore that drops a record
+// is reported as a restore failure). where names which copy failed.
 func (r *restoreReplay) requireForgottenState(db *sql.DB, f replayFixture, where string) {
 	r.t.Helper()
 	memory := readMemory(r.t, db, f)
@@ -578,6 +827,18 @@ func (r *restoreReplay) requireForgottenState(db *sql.DB, f replayFixture, where
 	if payload != erasedMarkerText {
 		r.t.Fatalf("%s: ledger payload = %q, want %q", where, payload, erasedMarkerText)
 	}
+	r.requireForgottenRecords(db, f, where)
+}
+
+func (r *restoreReplay) requireForgottenRecords(db *sql.DB, f replayFixture, where string) {
+	r.t.Helper()
+	requireOutboxSettled(r.t, db, f, where)
+	requireErasureReceipts(r.t, db, f, where)
+	requireArtifactRefs(r.t, db, artifactRefCheck{
+		fixture: f,
+		want:    forgottenArtifactRefs(f),
+	}, where)
+	requireNoMemoryLabels(r.t, db, f, where)
 }
 
 type replayMemory struct {
@@ -644,6 +905,180 @@ func requireReceipt(t *testing.T, db *sql.DB, f replayFixture, where string) {
 	}
 	if !verifiedAt.Valid {
 		t.Fatalf("%s: deletion receipt has verified_absent_at = NULL", where)
+	}
+}
+
+func requireOutboxSettled(t *testing.T, db *sql.DB, f replayFixture, where string) {
+	t.Helper()
+	var state string
+	var deliveredAt sql.NullTime
+	err := db.QueryRowContext(context.Background(), `
+		SELECT erasure_state, delivered_at FROM ibex_core.memory_lifecycle_outbox
+		WHERE org_id = $1::uuid AND memory_id = $2::uuid`,
+		f.orgID, f.memoryID).Scan(&state, &deliveredAt)
+	if err != nil {
+		t.Fatalf("%s: read outbox settlement: %v", where, err)
+	}
+	if state != "complete" || !deliveredAt.Valid {
+		t.Fatalf("%s: outbox erasure_state = %q, delivered_at set = %v; want complete and set",
+			where, state, deliveredAt.Valid)
+	}
+}
+
+// artifactRefCheck is the exact (store, locator) set a memory's artifact refs
+// must equal at one stage of the scenario.
+type artifactRefCheck struct {
+	fixture replayFixture
+	want    []artifactRef
+}
+
+func requireArtifactRefs(t *testing.T, db *sql.DB, check artifactRefCheck, where string) {
+	t.Helper()
+	got := readArtifactRefs(t, db, check.fixture)
+	if len(got) != len(check.want) {
+		t.Fatalf("%s: memory_artifact_refs = %v, want %v", where, got, check.want)
+	}
+	for _, want := range check.want {
+		if !slices.Contains(got, want) {
+			t.Fatalf("%s: memory_artifact_refs = %v, missing %+v", where, got, want)
+		}
+	}
+}
+
+func readArtifactRefs(t *testing.T, db *sql.DB, f replayFixture) []artifactRef {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `
+		SELECT store, locator FROM ibex_core.memory_artifact_refs
+		WHERE org_id = $1::uuid AND memory_id = $2::uuid
+		ORDER BY store, locator`, f.orgID, f.memoryID)
+	if err != nil {
+		t.Fatalf("read memory_artifact_refs: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var refs []artifactRef
+	for rows.Next() {
+		var ref artifactRef
+		if err := rows.Scan(&ref.store, &ref.locator); err != nil {
+			t.Fatalf("scan memory_artifact_ref: %v", err)
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate memory_artifact_refs: %v", err)
+	}
+	return refs
+}
+
+func countMemoryLabels(t *testing.T, db *sql.DB, f replayFixture) int {
+	t.Helper()
+	var count int
+	err := db.QueryRowContext(context.Background(), `
+		SELECT COUNT(*) FROM ibex_core.memory_labels
+		WHERE org_id = $1::uuid AND memory_id = $2::uuid`,
+		f.orgID, f.memoryID).Scan(&count)
+	if err != nil {
+		t.Fatalf("count memory_labels: %v", err)
+	}
+	return count
+}
+
+func requireNoMemoryLabels(t *testing.T, db *sql.DB, f replayFixture, where string) {
+	t.Helper()
+	if count := countMemoryLabels(t, db, f); count != 0 {
+		t.Fatalf("%s: memory_labels = %d, want 0", where, count)
+	}
+}
+
+type erasureReceipt struct {
+	revision   int
+	store      string
+	status     string
+	verifiedAt sql.NullTime
+	covered    []string
+}
+
+func countErasureReceipts(t *testing.T, db *sql.DB, f replayFixture) int {
+	t.Helper()
+	var count int
+	err := db.QueryRowContext(context.Background(), `
+		SELECT COUNT(*) FROM ibex_core.erasure_store_receipts
+		WHERE org_id = $1::uuid AND memory_id = $2::uuid`,
+		f.orgID, f.memoryID).Scan(&count)
+	if err != nil {
+		t.Fatalf("count erasure_store_receipts: %v", err)
+	}
+	return count
+}
+
+func readErasureReceipts(t *testing.T, db *sql.DB, f replayFixture) []erasureReceipt {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `
+		SELECT revision, store, status, verified_absent_at,
+		       COALESCE(covered_addresses, '{}'::text[])
+		FROM ibex_core.erasure_store_receipts
+		WHERE org_id = $1::uuid AND memory_id = $2::uuid
+		ORDER BY store`, f.orgID, f.memoryID)
+	if err != nil {
+		t.Fatalf("read erasure_store_receipts: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var receipts []erasureReceipt
+	for rows.Next() {
+		var receipt erasureReceipt
+		var covered pq.StringArray
+		if err := rows.Scan(&receipt.revision, &receipt.store, &receipt.status,
+			&receipt.verifiedAt, &covered); err != nil {
+			t.Fatalf("scan erasure_store_receipt: %v", err)
+		}
+		receipt.covered = []string(covered)
+		receipts = append(receipts, receipt)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate erasure_store_receipts: %v", err)
+	}
+	return receipts
+}
+
+func requireErasureReceipts(t *testing.T, db *sql.DB, f replayFixture, where string) {
+	t.Helper()
+	receipts := readErasureReceipts(t, db, f)
+	byStore := make(map[string]erasureReceipt, len(receipts))
+	for _, receipt := range receipts {
+		byStore[receipt.store] = receipt
+	}
+	if _, ok := byStore["clickhouse"]; ok {
+		t.Fatalf("%s: unexpected clickhouse erasure receipt: no per-memory locator producer exists", where)
+	}
+	expected := forgottenArtifactRefs(f)
+	if len(receipts) != len(expected) {
+		t.Fatalf("%s: erasure_store_receipts = %+v, want %d verified stores", where, receipts, len(expected))
+	}
+	for _, ref := range expected {
+		receipt, ok := byStore[ref.store]
+		if !ok {
+			t.Fatalf("%s: missing erasure receipt for store %s", where, ref.store)
+		}
+		requireVerifiedReceipt(t, receipt, ref, where)
+	}
+}
+
+func requireVerifiedReceipt(t *testing.T, receipt erasureReceipt, ref artifactRef, where string) {
+	t.Helper()
+	if receipt.revision != forgottenRevision {
+		t.Fatalf("%s: %s receipt revision = %d, want %d",
+			where, receipt.store, receipt.revision, forgottenRevision)
+	}
+	if receipt.status != "verified" {
+		t.Fatalf("%s: %s receipt status = %q, want verified",
+			where, receipt.store, receipt.status)
+	}
+	if !receipt.verifiedAt.Valid {
+		t.Fatalf("%s: %s receipt verified_absent_at is NULL, want a timestamp",
+			where, receipt.store)
+	}
+	if !slices.Equal(receipt.covered, []string{ref.locator}) {
+		t.Fatalf("%s: %s covered_addresses = %v, want [%s]",
+			where, receipt.store, receipt.covered, ref.locator)
 	}
 }
 
