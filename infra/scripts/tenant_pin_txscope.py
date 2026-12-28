@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from typing import NamedTuple
 
 from tenant_pin_grouped import (
@@ -17,6 +18,7 @@ from tenant_pin_header import (
     _binding_end,
     _header_body_brace,
     _header_kind,
+    _header_segment_start,
 )
 from tenant_pin_lexer import _match_pair
 from tenant_pin_locals import _lhs_ident_names
@@ -30,6 +32,8 @@ from tenant_pin_specs import (
 
 
 _DECL_LHS = re.compile(r"\b(?:var|const)\b")
+_CASE_WORD = re.compile(r"\b(?:case|default)\b")
+_TYPE_GUARD_TAIL = re.compile(r"\.\s*\(\s*type\s*\)")
 
 
 class _OwnTexts(NamedTuple):
@@ -53,7 +57,9 @@ class _ShadowContext(NamedTuple):
 
     code: str
     depths: list[int]
+    starts: list[int]
     ends: list[int]
+    cases: dict[int, tuple[int, ...]]
     scan: SpecScan
     query: _TxFieldQuery
 
@@ -69,6 +75,61 @@ def _block_ends(code: str, depths: list[int]) -> list[int]:
             next_close[depth] = index
         ends[index] = next_close.get(depth, last)
     return ends
+
+
+def _block_starts(code: str) -> list[int]:
+    """Enclosing block open offset for every position, computed once."""
+    stack: list[int] = []
+    starts = [0] * len(code)
+    for index, char in enumerate(code):
+        starts[index] = stack[-1] if stack else 0
+        if char == "{":
+            stack.append(index)
+            continue
+        if char != "}":
+            continue
+        if not stack:
+            continue
+        stack.pop()
+    return starts
+
+
+def _case_positions(code: str, depths: list[int]) -> dict[int, tuple[int, ...]]:
+    positions: dict[int, list[int]] = {}
+    for match in _CASE_WORD.finditer(code):
+        depth = depths[match.start()]
+        positions.setdefault(depth, []).append(match.start())
+    return {depth: tuple(items) for depth, items in positions.items()}
+
+
+def _case_scope_end(
+    context: _ShadowContext, offset: int, scope_end: int
+) -> int:
+    """End of the implicit switch/select clause containing ``offset``.
+
+    A declaration directly in a case/default clause ends at the next clause
+    keyword or the enclosing switch brace; nested clauses sit at a deeper brace
+    depth and keep their own block boundaries.
+    """
+    candidates = context.cases.get(context.depths[offset])
+    if candidates is None:
+        return scope_end
+    block_start = context.starts[offset]
+    if block_start >= offset:
+        return scope_end
+    if scope_end <= block_start:
+        return scope_end
+    index = bisect_right(candidates, offset)
+    if index == 0:
+        return scope_end
+    if index >= len(candidates):
+        return scope_end
+    if candidates[index - 1] <= block_start:
+        return scope_end
+    next_case = candidates[index]
+    if next_case >= scope_end:
+        return scope_end
+    return next_case
 
 
 def _declaration_shadow_start(
@@ -122,6 +183,30 @@ def _lhs_targets_variable(
     )
 
 
+def _switch_guard_span(
+    code: str, match: re.Match[str]
+) -> tuple[int, int] | None:
+    """Span of a type-switch guard's switch-local scope after an initializer."""
+    current_start = _header_segment_start(code, match.start())
+    semi = current_start - 1
+    if semi < 0:
+        return None
+    if code[semi] != ";":
+        return None
+    if _header_kind(code, semi) != "switch":
+        return None
+    body = _header_body_brace(code, match.end(), "switch")
+    if body == -1:
+        return None
+    tail = code[match.end():body]
+    if _TYPE_GUARD_TAIL.search(tail) is None:
+        return None
+    close = _match_pair(code, body, "{", "}")
+    if close == -1:
+        return None
+    return body, close
+
+
 def _colon_decl_shadow(
     context: _ShadowContext,
     match: re.Match[str],
@@ -135,9 +220,14 @@ def _colon_decl_shadow(
     if kind is not None:
         start = _header_shadow_start(context.scan, code, match.end(), kind)
         return (start, _binding_end(code, match.end())), False
+    guard = _switch_guard_span(code, match)
+    if guard is not None:
+        return guard, False
     if context.depths[match.start()] <= 1:
         return None, True
-    scope_end = context.ends[match.start()]
+    scope_end = _case_scope_end(
+        context, match.start(), context.ends[match.start()]
+    )
     start = _declaration_shadow_start(
         context.scan, code, match.end(), scope_end
     )
@@ -159,7 +249,9 @@ def _var_decl_shadows(
         if context.depths[match.start()] <= 1:
             reject = True
             continue
-        scope_end = context.ends[match.start()]
+        scope_end = _case_scope_end(
+            context, match.start(), context.ends[match.start()]
+        )
         start = _declaration_shadow_start(
             context.scan, code, match.end(), scope_end
         )
@@ -183,7 +275,9 @@ def _grouped_decl_shadows(
         if context.depths[offset] <= 1:
             reject = True
             continue
-        scope_end = context.ends[offset]
+        scope_end = _case_scope_end(
+            context, offset, context.ends[offset]
+        )
         start = _declaration_shadow_start(
             context.scan, context.code, offset, scope_end
         )
@@ -235,12 +329,14 @@ def _variable_rebinding_shadows(
     code = query.body
     depths = _brace_depths(code)
     ends = _block_ends(code, depths)
+    starts = _block_starts(code)
+    cases = _case_positions(code, depths)
     scan = SpecScan(
         code,
         _spec_texts(query.texts.raw_newlines, query.texts.nocomment),
         _nesting_depths(code),
     )
-    context = _ShadowContext(code, depths, ends, scan, query)
+    context = _ShadowContext(code, depths, starts, ends, cases, scan, query)
     shadows: list[tuple[int, int]] = []
     for match in _ASSIGN_OP.finditer(code):
         if not match.group(0).endswith(":="):

@@ -62,6 +62,7 @@ def _short_declaration_names(code: str) -> set[str]:
     groups = (
         _short_decl_names(code, match)
         for match in _ASSIGN_OP.finditer(code)
+        if match.group(0).endswith(":=")
         if _header_kind(code, match.end()) is None
     )
     return {name for group in groups for name in group}

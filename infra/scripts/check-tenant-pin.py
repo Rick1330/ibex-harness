@@ -143,11 +143,14 @@ they stay visible; the rest are recorded here:
   insertion decides each newline, so a continuation line after an operator does
   not become a binding name. A type-switch guard variable declared after an init
   statement (``switch y := 1; readSQL := v.(type)``) is not recognised as a
-  header-scoped binding, so its shadow falls back to generic local-declaration
-  handling instead of the switch statement scope. For nested func-literal
-  propagation, a header short declaration's shadow span begins at ``:=`` rather
-  than after its RHS (pre-existing behavior), so a func literal inside the
-  header RHS can see the name as an enclosing local.
+  header-scoped binding by the general header-scope helpers, so for package
+  const/local-name shadowing it falls back to generic local-declaration handling
+  instead of the switch statement scope; the struct-tx rebinding check separately
+  treats a same-named receiver's guard declaration as a switch-local span so it
+  does not reject the receiver. For nested func-literal propagation, a header
+  short declaration's shadow span begins at ``:=`` rather than after its RHS
+  (pre-existing behavior), so a func literal inside the header RHS can see the
+  name as an enclosing local.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
 * The caller graph is syntactic. Bare references, selector calls, method
@@ -159,7 +162,10 @@ they stay visible; the rest are recorded here:
 * The struct-tx exemption is syntactic: every direct ``<var>.<field>`` use must
   be outside local/header shadows and the receiver/parameter variable (or its
   direct ``<var>.<field>``/deref target) must not be reassigned in the body;
-  writes to other fields of the wrapper are ignored. A transaction field reached
+  writes to other fields of the wrapper are ignored. Declaration shadows directly
+  in a switch/select case clause end at the next ``case``/``default`` keyword or
+  the enclosing brace; nested clauses at a deeper brace depth use their own
+  enclosing block. A transaction field reached
   through an alias, a promoted path, or another expression is not credited
   (conservative: it may be reported). An unshadowed decoy ``s.tx`` reference
   combined with a query through another wrapper parameter's ``other.tx`` can
