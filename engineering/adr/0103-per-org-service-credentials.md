@@ -178,15 +178,15 @@ and scoped memory lookup) and #1574 (worker per-agent memory credential lookup, 
 merged the implementation described here. On the proof branch, two test additions exercise the
 merged behavior:
 
-- `services/auth/service_credentials_integration_test.go` (fixture
-  `StartAuthGRPCWithServiceCredentials` in `services/auth/integrationtest/grpc.go`) runs the real
-  AuthService gRPC interceptor against live Postgres as the `ibex_auth` capability login, with
-  credentials seeded through the bootstrap definer as `ibex_bootstrap`. It proves purpose/org
-  binding refusals, the required `x-ibex-expected-org` assertion, unknown and short credentials
-  refused even when a matching short-digest row exists, rotation invalidating the previous value,
-  and refused credentials for suspended or soft-deleted organizations. It also proves a valid PAT
-  still authorizes a management RPC under the service-credential interceptor, while a service token
-  alone on that RPC is refused (`Unauthenticated`).
+- `services/auth/service_credentials_integration_test.go` constructs the in-process AuthService
+  gRPC server (using the real service-credential repository/validator and
+  `AuthzUnaryInterceptorWithServiceCredentials`) and connects as the `ibex_auth` capability login
+  against live Postgres, with credentials seeded through the bootstrap definer as `ibex_bootstrap`.
+  It proves purpose/org binding refusals, the required `x-ibex-expected-org` assertion, unknown and
+  short credentials refused even when a matching short-digest row exists, rotation invalidating the
+  previous value, and refused credentials for suspended or soft-deleted organizations. It also
+  proves a valid PAT still authorizes a management RPC under the service-credential interceptor,
+  while a service token alone on that RPC is refused (`Unauthenticated`).
 - `services/context/tests/test_memory_credentials_http.py` runs `MemoryHttpClient` against a
   loopback HTTP server enforcing `token -> (org_id, agent_id)`. It proves exact token and org
   header selection for hot and search calls, a pair miss with no legacy token failing before any
