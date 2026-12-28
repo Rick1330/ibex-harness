@@ -60,12 +60,10 @@ def _write_invalidates(
     return write_position < absolute_position
 
 
-GROUPED_DECL = re.compile(r"\b(?:var|const)\s*\(")
 SPEC_KEYWORD = re.compile(r"(?<![\w.])(const|var)\b")
 _SINGLE_STRING = re.compile(r'(?s)^(?:"(?:[^"\\]|\\.)*"|`[^`]*`)$')
 _TYPED_NAME = re.compile(r"^([^\W\d]\w*)(?:\s+(.+))?$")
 _IDENT_FULL = re.compile(r"^[^\W\d]\w*$")
-_LEADING_IDENT = re.compile(r"[^\W\d]\w*")
 _ASSIGN_WRITE = re.compile(
     r"(?<![\w.])([^\W\d]\w*)\s*"
     r"(?:(?:[+\-*/%&|^]|<<|>>|&\^)?=(?!=)|\+\+|--)"
@@ -282,21 +280,42 @@ def _optional_slice(text: str | None, start: int, end: int) -> str | None:
     return text[start:end]
 
 
+def _spec_texts(
+    raw_newlines: frozenset[int], nocomment: str | None
+) -> SpecTexts:
+    """A text view over one coordinate space with sorted raw-string newlines."""
+    return SpecTexts(raw_newlines, nocomment, tuple(sorted(raw_newlines)))
+
+
+def _sub_texts(texts: SpecTexts, start: int, end: int) -> SpecTexts:
+    """Restrict texts to the span ``[start, end)`` with relative raw offsets."""
+    body_raw = _relative_raw(_sorted_raw(texts), start, end)
+    return SpecTexts(
+        frozenset(body_raw),
+        _optional_slice(texts.nocomment, start, end),
+        body_raw,
+    )
+
+
+def _grouped_paren_body(
+    code: str, opening: int, texts: SpecTexts
+) -> tuple[int, int, str, SpecTexts] | None:
+    """Start, close offset, body text, and sub-texts of a grouped declaration."""
+    closing = _match_pair(code, opening, "(", ")")
+    if closing == -1:
+        return None
+    start = opening + 1
+    return start, closing, code[start:closing], _sub_texts(texts, start, closing)
+
+
 def _grouped_spans(
     scan: SpecScan, cursor: int, is_var: bool
 ) -> tuple[int, list[SpecSpan]] | None:
-    masked = scan.masked
-    closing = _match_pair(masked, cursor, "(", ")")
-    if closing == -1:
+    body = _grouped_paren_body(scan.masked, cursor, scan.texts)
+    if body is None:
         return None
-    start = cursor + 1
-    body_raw = _relative_raw(_sorted_raw(scan.texts), start, closing)
-    texts = SpecTexts(
-        frozenset(body_raw),
-        _optional_slice(scan.texts.nocomment, start, closing),
-        body_raw,
-    )
-    specs = _split_grouped_specs(masked[start:closing], texts)
+    start, closing, text, texts = body
+    specs = _split_grouped_specs(text, texts)
     spans = [
         SpecSpan(start + offset, start + offset + len(spec), is_var)
         for offset, spec in specs
@@ -351,11 +370,7 @@ def _package_spec_spans(
 ) -> list[SpecSpan]:
     """Spans of package-level ``const``/``var`` specs, single or grouped."""
     brace_depths = _brace_depths(masked)
-    scan = SpecScan(
-        masked,
-        SpecTexts(raw_newlines, nocomment, tuple(sorted(raw_newlines))),
-        _nesting_depths(masked),
-    )
+    scan = SpecScan(masked, _spec_texts(raw_newlines, nocomment), _nesting_depths(masked))
     matches = (
         match
         for match in SPEC_KEYWORD.finditer(masked)
@@ -545,50 +560,3 @@ def _package_consts(
     )
     values.var_writes = writes
     return values
-
-
-def _lhs_items(lhs: str) -> list[str]:
-    """Split an assignment LHS on top-level commas."""
-    return [lhs[start:end].strip() for start, end in _top_level_spans(lhs)]
-
-
-def _leading_ident(item: str) -> str | None:
-    match = _LEADING_IDENT.match(item)
-    if match is None:
-        return None
-    return match.group(0)
-
-
-def _grouped_spec_names(spec: str) -> set[str]:
-    head = spec.split("=", 1)[0]
-    names = (_leading_ident(item) for item in _lhs_items(head))
-    return {name for name in names if name is not None}
-
-
-def _spec_binds_name(spec: str, name: str) -> bool:
-    return name in _grouped_spec_names(spec)
-
-
-def _grouped_match_offsets(
-    code: str, match: re.Match[str], name: str
-) -> list[int]:
-    opening = code.find("(", match.start())
-    closing = _match_pair(code, opening, "(", ")")
-    if closing == -1:
-        return []
-    body = code[opening + 1:closing]
-    # Binding names live before the spec's ``=``, so a raw-string newline that
-    # splits a grouped local spec still leaves the LHS names in the first part.
-    return [
-        opening + 1 + start
-        for start, spec in _split_grouped_specs(body)
-        if _spec_binds_name(spec, name)
-    ]
-
-
-def _grouped_binding_offsets(name: str, code: str) -> list[int]:
-    """Offsets where a grouped ``var (...)`` / ``const (...)`` binds ``name``."""
-    offsets: list[int] = []
-    for match in GROUPED_DECL.finditer(code):
-        offsets.extend(_grouped_match_offsets(code, match, name))
-    return offsets

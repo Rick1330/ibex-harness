@@ -2223,4 +2223,588 @@ Loop: for readSQL := "x"; readSQL != ""; readSQL = "" {
         return err
     }
 """),
+
+# S08 limit group: switch/type-switch header initialisers scope to the switch
+# statement. A package const read after the switch must resolve; a read inside
+# a case or type-switch body stays shadowed.
+    "SWITCH_INIT_SHADOW_SCOPE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func ReadAfterSwitchInitShadow(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := "x"; v {
+        case 1:
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func CleanSwitchInitInsideShadow(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := "x"; v {
+        case 1:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterTypeSwitchInitShadow(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := v.(type) {
+        case string:
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func CleanTypeSwitchInitInsideShadow(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := v.(type) {
+        case string:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanSwitchCompositeInitInside(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := []string{"x"}; len(readSQL) > 0 {
+        case true:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterMultiNameSwitchInit(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL, other := "x", 1; v {
+        case 1:
+            _, _ = readSQL, other
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func ReadAfterSwitchSemicolonBody(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := "x"; v {
+        case 1:
+            _ = readSQL
+        };
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func ReadAfterSwitchEmptyCondition(ctx context.Context, tx *sql.Tx) error {
+        switch readSQL := "x"; {
+        case true:
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+"""),
+
+# S08 limit group: the struct-tx exemption requires the receiver or parameter's
+# own wrapper variable to reference its tx field, not any ``.tx`` in the body.
+    "STRUCT_TX_OWN_FIELD_SCOPE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct {
+        tx *sql.Tx
+    }
+
+    type otherStore struct {
+        tx *sql.Tx
+    }
+
+    type completeRaceInput struct {
+        tx *sql.Tx
+    }
+
+    func (s *txStore) readOtherField(ctx context.Context) error {
+        var other otherStore
+        _, err := other.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func resolveRaceRead(ctx context.Context, in completeRaceInput) error {
+        _, err := in.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# S08 limit group: method values and parenthesised selector calls are caller
+# edges, so an unpinned exported caller cannot leave the helper callerless.
+    "METHOD_VALUE_CALLER_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type methodHolder struct{}
+
+    func (methodHolder) getAgents(ctx context.Context, tx *sql.Tx) error {
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ReadViaMethodValue(ctx context.Context, tx *sql.Tx, h methodHolder) error {
+        f := h.getAgents
+        return f(ctx, tx)
+    }
+"""),
+
+    "PAREN_SELECTOR_CALLER_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type methodHolder struct{}
+
+    func (methodHolder) getAgents(ctx context.Context, tx *sql.Tx) error {
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ReadViaParenthesizedSelector(ctx context.Context, tx *sql.Tx, h methodHolder) error {
+        return (h.getAgents)(ctx, tx)
+    }
+"""),
+
+# Control: an unrelated method value and a plain field selector read are not
+# edges to the callerless helper, so it stays exempt and the fixture is clean.
+    "METHOD_VALUE_CONTROL_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type methodHolder struct{}
+    type fieldHolder struct {
+        getAgents string
+    }
+
+    func (methodHolder) unrelated(ctx context.Context, tx *sql.Tx) error {
+        return nil
+    }
+
+    func ReadUnrelatedMethodValue(ctx context.Context, tx *sql.Tx, h methodHolder) error {
+        f := h.unrelated
+        return f(ctx, tx)
+    }
+
+    func ReadFieldOnly(ctx context.Context, opts fieldHolder) error {
+        if opts.getAgents == "" {
+            return nil
+        }
+        return nil
+    }
+
+    func getAgents(ctx context.Context, tx *sql.Tx) error {
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# S08 limit group: local grouped specs share package spec splitting, so a
+# continuation after an operator does not become a false local binding.
+    "LOCAL_GROUPED_CONTINUATION_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func ReadAfterLocalGroupedContinuation(ctx context.Context, db *sql.DB) error {
+        var (
+            x = 1 +
+                readSQL
+        )
+        _ = x
+        _, err := db.QueryContext(ctx, readSQL)
+        return err
+    }
+"""),
+
+    "LOCAL_GROUPED_CONTINUATION_PIN_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func PinnedPastLocalGroupedContinuation(ctx context.Context, tx *sql.Tx, orgID string) error {
+        var (
+            x = 1 +
+                pinSQL
+        )
+        _ = x
+        if _, err := tx.ExecContext(ctx, pinSQL, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "LOCAL_GROUPED_MULTI_BINDING_SHADOWS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadWithGroupedMultiBinding(ctx context.Context, tx *sql.Tx) error {
+        var (
+            pinSQL = `SELECT id FROM ibex_core.agents`; other = 1
+        )
+        _ = other
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+"""),
+
+# S08 QA: a switch/type-switch composite initialiser followed by an explicit
+# header ``;`` and a newline/condition still scopes the shadow over the switch
+# body, while a genuine ``};`` body close before a new statement does not.
+    "SWITCH_COMPOSITE_CONTINUATION_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    const readSQL = `SELECT id FROM ibex_core.agents`
+    type T struct{ n int }
+
+    func ReadCompositeEmptyCond(ctx context.Context, tx *sql.Tx) error {
+        switch pinSQL := []any{"SELECT id FROM ibex_core.agents"};
+        {
+        case len(pinSQL) > 0:
+            _, err := tx.QueryContext(ctx, pinSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadCompositeTypeGuard(ctx context.Context, tx *sql.Tx, v any) error {
+        switch pinSQL := []any{"SELECT id FROM ibex_core.agents"};
+        x := v.(type) {
+        case int:
+            _, _ = tx.QueryContext(ctx, pinSQL), x
+            return nil
+        }
+        return nil
+    }
+
+    func ReadCompositeCond(ctx context.Context, tx *sql.Tx, v int) error {
+        switch pinSQL := []any{"SELECT id FROM ibex_core.agents"};
+        v {
+        case 1:
+            _, err := tx.QueryContext(ctx, pinSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterTypeSwitchSemicolonComposite(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := v.(type) {
+        case string:
+            _ = readSQL
+        }; t := T{1}
+        _ = t
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+"""),
+
+    "SWITCH_COMPOSITE_CONTINUATION_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+    type T struct{ n int }
+
+    func checkLen(n int) bool { return n > 0 }
+
+    func CleanCompositeEmptyCondShadow(ctx context.Context, tx *sql.Tx) error {
+        switch readSQL := []any{"x"};
+        {
+        case len(readSQL) > 0:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanCompositeTypeGuardShadow(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := []any{"x"};
+        x := v.(type) {
+        case int:
+            _, _ = tx.QueryContext(ctx, readSQL), x
+            return nil
+        }
+        return nil
+    }
+
+    func CleanCompositeCondShadow(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := []any{"x"};
+        v > 0 {
+        case true:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanMultiCallCondition(ctx context.Context, tx *sql.Tx) error {
+        switch readSQL := []int{1}; checkLen(
+            len(readSQL),
+        ) {
+        case true:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanMultiOperatorCondition(ctx context.Context, tx *sql.Tx) error {
+        switch readSQL := []int{1}; len(readSQL) > 0 &&
+            true {
+        case true:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanTypeSwitchSemicolonComposite(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := v.(type) {
+        case string:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }; t := T{1}
+        _ = t
+        return nil
+    }
+"""),
+
+# S08 QA: struct-tx credit requires an unshadowed, unreassigned receiver or
+# parameter variable.
+    "STRUCT_TX_SHADOW_AND_REBIND_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+    type otherStore struct{ tx *sql.Tx }
+
+    func (s *txStore) readShadowedReceiver(ctx context.Context, other *otherStore) error {
+        { s := other; _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err }
+    }
+
+    func (s *txStore) readReboundReceiver(ctx context.Context, other *txStore) error {
+        s = other; _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err
+    }
+
+    func (s *txStore) readRangeShadowReceiver(ctx context.Context, others []*otherStore) error {
+        for _, s := range others { _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err }
+        return nil
+    }
+
+    func (s *txStore) readNestedVarShadow(ctx context.Context, other otherStore) error {
+        { var s = other; _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err }
+    }
+"""),
+
+    "STRUCT_TX_OWN_USE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+    type otherStore struct{ tx *sql.Tx }
+    type completeRaceInput struct{ tx *sql.Tx }
+    type embeddedStore struct{ *sql.Tx }
+
+    func (s *txStore) readOwn(ctx context.Context) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s *txStore) readOwnBeforeNestedShadow(ctx context.Context, other *otherStore) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        if err != nil {
+            return err
+        }
+        { s := other; _ = s }
+        return nil
+    }
+
+    func resolveRaceRead(ctx context.Context, in completeRaceInput) error {
+        _, err := in.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (e embeddedStore) readEmbedded(ctx context.Context) error {
+        _, err := e.Tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+# S08 QA: a grouped continuation line that starts with a pin-helper name is not
+# a local binding at the func literal call site.
+    "HELPER_GROUPED_CONTINUATION_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func withTenant(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error { return fn(nil) }
+    type cfgType struct{ withTenant int }
+
+    func GroupedContinuationHelper(ctx context.Context, db *sql.DB, cfg cfgType) error {
+        var (
+            x = cfg.
+                withTenant
+        )
+        _ = x
+        return withTenant(ctx, db, func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+"""),
+
+# S08 QA round 2: a closed switch/if/for body followed by ``;`` cannot reopen
+# the header, and nested type-guard semicolons stay inside their groups.
+    "SWITCH_BODY_SEMICOLON_REOPEN_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+    type T struct{ n int }
+
+    func SwitchBareBlock(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := "x"; v { case 1: _ = readSQL }; { _, err := tx.QueryContext(ctx, readSQL); return err }
+    }
+
+    func SwitchLabelBlock(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := "x"; v { case 1: _ = readSQL }; L: { _, err := tx.QueryContext(ctx, readSQL); return err }
+    }
+
+    func SwitchBareBlockNewline(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := "x"; v { case 1: _ = readSQL };
+        {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+    }
+
+    func IfBareBlockAfter(ctx context.Context, tx *sql.Tx, v int) error {
+        if readSQL := "x"; v > 0 { _ = readSQL }; { _, err := tx.QueryContext(ctx, readSQL); return err }
+    }
+
+    func ForBareBlockAfter(ctx context.Context, tx *sql.Tx) error {
+        for readSQL := 0; readSQL < 1; readSQL++ { _ = readSQL }; { _, err := tx.QueryContext(ctx, readSQL); return err }
+    }
+
+    func SwitchParenFunc(ctx context.Context, tx *sql.Tx, v int) error {
+        switch readSQL := "x"; v { case 1: _ = readSQL }; (func() { _, err := tx.QueryContext(ctx, readSQL); _ = err })()
+        return nil
+    }
+"""),
+
+    "SWITCH_BODY_SEMICOLON_STATEMENT_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type T struct{ n int }
+
+    func CleanSwitchSendAfter(ctx context.Context, tx *sql.Tx, v any, ch chan T) error {
+        switch readSQL := v.(type) { case string: _, err := tx.QueryContext(ctx, readSQL); return err }; ch <- T{1}
+        return nil
+    }
+
+    func CleanTypeSwitchCompositeAfter(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := v.(type) {
+        case string:
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }; t := T{1}
+        _ = t
+        return nil
+    }
+"""),
+
+    "TYPE_GUARD_NESTED_SEMICOLON_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func CleanTypeGuardStructSemicolon(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := []any{"x"};
+        x := any(struct{ a int; b int }{}).(type) {
+        case int:
+            _ = x
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanTypeGuardInterfaceSemicolon(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := []any{"x"};
+        x := any(interface{ M(); N() }(nil)).(type) {
+        case int:
+            _ = x
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterTypeGuardStructSemicolon(ctx context.Context, tx *sql.Tx, v any) error {
+        switch readSQL := []any{"x"};
+        x := any(struct{ a int; b int }{}).(type) {
+        case int:
+            _ = x
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+"""),
+
+# S08 QA round 2: own tx-field uses stay credible before/outside header and
+# nested scopes, and RHS shadows start after the RHS.
+    "STRUCT_TX_RHS_HEADER_SHADOW_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+    type otherStore struct{ tx *sql.Tx }
+
+    func (s *txStore) readRhsShort(ctx context.Context) error {
+        { s := s.tx; _, err := s.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err }
+    }
+
+    func (s *txStore) readVarRhsOwn(ctx context.Context) error {
+        { var s = s.tx; _, err := s.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err }
+    }
+
+    func (s *txStore) readHeaderIfOwn(ctx context.Context, other *otherStore, c bool) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        if s := other; c { _ = s }
+        return err
+    }
+
+    func (s *txStore) readHeaderForOwn(ctx context.Context, others []*otherStore) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        for _, s := range others { _ = s }
+        return err
+    }
+
+    func (s *txStore) readHeaderSwitchOwn(ctx context.Context, other *otherStore, c bool) error {
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        switch s := other; { case c: _ = s }
+        return err
+    }
+
+    func (s *txStore) readAfterShadowAssign(ctx context.Context, other *otherStore) error {
+        { s := other; s = other; _ = s }
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "STRUCT_TX_DECOY_AND_REBIND_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct{ tx *sql.Tx }
+    type otherStore struct{ tx *sql.Tx }
+
+    func (s *txStore) readDecoyOwnUse(ctx context.Context, other *otherStore) error {
+        _ = s.tx
+        { s := other; _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err }
+    }
+
+    func (s *txStore) readFieldRebind(ctx context.Context, other *otherStore) error {
+        s.tx = other.tx
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s *txStore) readDerefRebind(ctx context.Context, other *txStore) error {
+        *s = *other
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func (s *txStore) readHeaderShadowInside(ctx context.Context, other *otherStore, c bool) error {
+        if s := other; c { _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`); return err }
+        return nil
+    }
+"""),
+
+
+# S08 bounded follow-up: assignment to non-tx wrapper fields, indexed elements,
+# and map keys is not a receiver/param field or deref rebind.
+    "STRUCT_TX_NON_TX_FIELD_ASSIGN_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    type txStore struct {
+        tx    *sql.Tx
+        count int
+        vals  []int
+    }
+
+    func (s *txStore) mutateNonTx(ctx context.Context) error {
+        s.count = 1
+        s.count += 1
+        s.count++
+        s.vals[0] = 2
+        s.vals = append(s.vals, 3)
+        m := map[*txStore]int{}
+        m[s] = 1
+        a := []int{0}
+        a[s.count] = 1
+        _, err := s.tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
 }
