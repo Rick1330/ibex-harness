@@ -46,7 +46,7 @@ COPY packages/mcp_gateway /app/packages/mcp_gateway
 COPY packages/mcp_runtime /app/packages/mcp_runtime
 COPY packages/mcp_tool_descriptors /app/packages/mcp_tool_descriptors
 COPY packages/ibex_async_db /app/packages/ibex_async_db
-COPY packages/ibex_idempotency /app/packages/ibex_idempotency
+COPY packages/ibex_jcs /app/packages/ibex_jcs
 # Trusted monorepo wheels only — UV_NO_BUILD=1 blocks uv build globally (Sonar S8541).
 RUN mkdir -p /wheels \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/apierror_py \
@@ -55,7 +55,7 @@ RUN mkdir -p /wheels \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/mcp_runtime \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/mcp_tool_descriptors \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_async_db \
-    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_idempotency
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_jcs
 COPY services/mcp-operator/pyproject.toml services/mcp-operator/uv.lock ./
 
 # Install third-party dependencies from lockfile (wheels only — Sonar S8541).
@@ -66,7 +66,7 @@ RUN uv sync --python "$UV_PYTHON" --frozen --no-build --no-install-project --fin
         --no-install-package mcp-runtime \
         --no-install-package mcp-tool-descriptors \
         --no-install-package ibex-async-db \
-        --no-install-package ibex-idempotency \
+        --no-install-package ibex-jcs \
     && uv pip install --python /app/.venv/bin/python --no-cache --force-reinstall --no-index --no-deps \
         /wheels/apierror_py-*.whl \
         /wheels/authclient-*.whl \
@@ -74,7 +74,7 @@ RUN uv sync --python "$UV_PYTHON" --frozen --no-build --no-install-project --fin
         /wheels/mcp_runtime-*.whl \
         /wheels/mcp_tool_descriptors-*.whl \
         /wheels/ibex_async_db-*.whl \
-        /wheels/ibex_idempotency-*.whl
+        /wheels/ibex_jcs-*.whl
 
 # --------------------------------------------------------------------------- #
 # Stage 3 — runtime image                                                      #

@@ -83,6 +83,7 @@ name = "ibex-idempotency"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "ibex-jcs" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
@@ -95,10 +96,23 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ibex-jcs", directory = "../ibex_jcs" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.0" },
+]
+provides-extras = ["dev"]
+
+[[package]]
+name = "ibex-jcs"
+version = "0.1.0"
+source = { directory = "../ibex_jcs" }
+
+[package.metadata]
+requires-dist = [
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
 ]
 provides-extras = ["dev"]
 

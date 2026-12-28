@@ -123,6 +123,7 @@ required_inputs=(
   infra/scripts/build-authclient-wheel.sh
   infra/scripts/build-ibex-async-db-wheel.sh
   infra/scripts/build-ibex-idempotency-wheel.sh
+  infra/scripts/build-ibex-jcs-wheel.sh
   infra/migrations/postgres/000001_init_schemas.up.sql
   infra/migrations/postgres/cmd/migrate/main.go
   go.mod
@@ -131,6 +132,7 @@ required_inputs=(
   packages/authclient/pyproject.toml
   packages/ibex_async_db/uv.lock
   packages/ibex_idempotency/pyproject.toml
+  packages/ibex_jcs/pyproject.toml
   .github/requirements/jsonschema.in
   .github/requirements/jsonschema.txt
   .github/workflows/memory-benchmark.yml
@@ -185,7 +187,9 @@ fi
 for path in \
   services/memory/uv.lock \
   packages/apierror_py/pyproject.toml \
-  infra/scripts/build-apierror-py-wheel.sh; do
+  packages/ibex_jcs/pyproject.toml \
+  infra/scripts/build-apierror-py-wheel.sh \
+  infra/scripts/build-ibex-jcs-wheel.sh; do
   if [[ ! -e "$ROOT/$path" ]]; then
     printf 'FAIL: memory path-filter coverage test names %s, which does not exist\n' "$path" >&2
     exit 1

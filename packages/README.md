@@ -16,6 +16,7 @@ Scaffold guidance: [engineering/FILE_STRUCTURE.md](../engineering/FILE_STRUCTURE
 | --- | --- |
 | `authclient/` | ValidateToken wire codec + insecure gRPC target guards for Python services (`services/memory`, `services/mcp-memory`). Extracted during milestone 3.C.5 because both services needed identical authclient wheel/Docker install paths; see PR #625. Used by `POST /v1/memories` auth boundary (3.C.5) and future MCP write tools (3.5). |
 | `ibex_async_db/` | Shared libpq→asyncpg URL translation + TLS `connect_args` for SQLAlchemy + asyncpg (`services/worker`, `services/memory`). Package docs: [`ibex_async_db/README.md`](ibex_async_db/README.md). Extracted from duplicated worker/memory DB helpers during milestone 3.5.A.2; see PR [#673](https://github.com/Rick1330/ibex-harness/pull/673). |
+| `ibex_jcs/` | Zero-dependency RFC 8785 (JCS) canonical JSON encoder shared by Python services and matching the Go `canonicaljson` bytes (`services/context`, `services/mcp-operator`, `services/api`, `services/memory`, `services/worker` through `ibex-idempotency`). Package docs: [`ibex_jcs/README.md`](ibex_jcs/README.md). Extracted from `ibex_idempotency` as GAP-001 follow-up. |
 | `mcp_tool_descriptors/` | Shared contract gate for a published MCP tool surface (W5.5 / P0-14): the `mcp_tools.json` record format, the canonical title-free schema/description hashes, every drift rule, the atomic writer, path confinement, and the `--check`/`--update` CLI (`services/mcp-operator`, `services/mcp-memory`). Package docs: [`mcp_tool_descriptors/README.md`](mcp_tool_descriptors/README.md). Extracted from two near-identical service modules during milestone W5.5; each service keeps only its own server construction and record path. |
 
 ---
@@ -61,7 +62,7 @@ Every current package directory has a package-level README with ownership, contr
 
 | Package family | Directories |
 | --- | --- |
-| Python support | `apierror_py`, `authclient`, `ibex_async_db` |
+| Python support | `apierror_py`, `authclient`, `ibex_async_db`, `ibex_jcs` |
 | API/domain contracts | `apierror`, `billing`, `modelpolicy`, `policysnapshot` |
 | Privacy and security | `privacyaudit`, `ssrf`, `crypto`, `permissions`, `authcache`, `revocation` |
 | Runtime infrastructure | `config`, `healthcheck`, `logger`, `metrics`, `telemetry`, `shutdown`, `reqid`, `redissub` |

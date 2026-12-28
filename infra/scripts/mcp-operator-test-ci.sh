@@ -22,6 +22,11 @@ bash "$ROOT/infra/scripts/mcp-tool-descriptors-test-ci.sh"
 # run instead of two.
 bash "$ROOT/infra/scripts/mcp-runtime-test-ci.sh"
 
+# GAP-001: the shared JCS package (packages/ibex_jcs) backs context and
+# mcp-operator policy digests and the ibex_idempotency shim. Run its suite once
+# per CI run from this PR-gated job.
+bash "$ROOT/infra/scripts/ibex-jcs-test-ci.sh"
+
 cd "$MCP_DIR"
 bash "$ROOT/infra/scripts/mcp-operator-uv-sync.sh"
 .venv/bin/ruff check app tests
