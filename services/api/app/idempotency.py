@@ -17,9 +17,15 @@ instead of replaying an unrelated response.
 
 Only a successful (2xx) handler result is finalized for replay. The handler's
 mutation and the ledger finalize run in one request transaction and commit
-together, so a finalize failure or a database/connection commit failure rolls
-the mutation back, releases the claim, and returns 503; the same key can be
-retried. An unexpected non-database commit exception also rolls back and
+together, so a finalize failure, or a pre-commit database/connection failure,
+rolls back the mutation, releases the claim, returns 503, and lets the same key
+be retried. A database/connection error on the final commit is an *ambiguous*
+outcome: if PostgreSQL did not persist the transaction, the rollback and
+release let the key retry; if PostgreSQL committed before the connection
+failed, the mutation and finalized row are durable, the release fence keeps the
+already-finalized row (its DELETE matches only a still-claimed row), and a
+same-key retry replays the stored response without a second mutation. Both
+cases return 503. An unexpected non-database commit exception rolls back and
 releases, then propagates as a generic internal error. A handler exception or
 a non-2xx result rolls back and releases the claim as well. The claim itself is
 taken on a dedicated ledger pool and transaction, separate from the request
@@ -418,9 +424,13 @@ async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
     try:
         await run.session.commit()
     except (SQLAlchemyError, OSError) as exc:
-        # A database/connection failure on the final commit: roll back the
-        # mutation and release the claim so the same key can retry, and
-        # report the ledger-backed path as degraded rather than generic 500.
+        # A database/connection failure on the final commit is ambiguous: if
+        # PostgreSQL did not persist the transaction, rolling back the
+        # mutation and releasing the claim lets the same key retry; if
+        # PostgreSQL committed before the connection error, the finalized row
+        # is retained by the release fence and a same-key retry replays the
+        # stored response (no second mutation). Either way report the
+        # ledger-backed path as degraded (503) rather than a generic 500.
         await _rollback_quietly(run.session)
         await _release_quietly(run.ledger, run.claim)
         logger.warning(
