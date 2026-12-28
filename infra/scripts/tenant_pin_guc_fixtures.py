@@ -155,6 +155,78 @@ GUC_FIXTURES: dict[str, str] = {
             `SELECT a$tag$, set_config('app.current_org_id', 'acme', true) FROM (VALUES (1)) AS v(a$tag$)`)
         return err
     }
+
+    func WriteQuotedFunctionShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT "set_config"('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteQuotedFunctionSchemaShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT pg_catalog."set_config"('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteQuotedBothSchemaShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT "pg_catalog"."set_config"('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteQuotedSchemaShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT "pg_catalog".set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteEstringGucShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config(E'app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteLowerEstringGucShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config(e'app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteUstringGucShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config(U&'app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteLowerUstringGucShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config(u&'app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteLeadingSemicolonSelectShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `; SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteLeadingSemicolonBareShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `; set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteLeadingSemicolonTailShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `; SELECT set_config('app.current_org_id', 'acme', true), 1`)
+        return err
+    }
+
+    func WriteAfterRejectedQuotedCandidateShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT other. "set_config"('app.current_org_id', $1, true), set_config('app.current_org_id', $1, true)`, "acme")
+        return err
+    }
 """),
 
     "GUC_EXPRESSION_TAILS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -252,6 +324,36 @@ org_id`)
 
     func IdentifierTextOnlyGuc(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx, `SELECT 1 AS "set_config('app.current_org_id', 'acme', true)"`)
+        return err
+    }
+
+    func QuotedUpperFunctionTextOnly(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT "SET_CONFIG"('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func QuotedUpperSchemaTextOnly(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT "PG_CATALOG"."set_config"('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func OtherSchemaQuotedTextOnly(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT other."set_config"('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func SetLocalEstringValueTextOnly(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SET LOCAL app.current_org_id = E'acme'`)
+        return err
+    }
+
+    func SetLocalUstringValueTextOnly(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SET LOCAL app.current_org_id = U&'acme'`)
         return err
     }
 """),
@@ -435,6 +537,111 @@ org_id`)
         }
         if _, err := tx.ExecContext(ctx,
             `SELECT coalesce(set_config('app.current_org_id', 'acme', true), '')`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedQuotedFunctionShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT "set_config"('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedQuotedSchemaShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT pg_catalog."set_config"('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedQuotedBothShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT "pg_catalog"."set_config"('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedEstringGucShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT set_config(E'app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedUstringGucShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT set_config(U&'app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedLeadingSemicolonShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `; SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedLeadingSemicolonTailShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `; SELECT set_config('app.current_org_id', 'acme', true), 1`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedCombinedQuotedStatementShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx,
+            `SET LOCAL ROLE ibex_app; SELECT "set_config"('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedAfterRejectedQuotedCandidateShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `SELECT other. "set_config"('app.current_org_id', $1, true), set_config('app.current_org_id', $1, true)`, "acme"); err != nil {
             return err
         }
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)

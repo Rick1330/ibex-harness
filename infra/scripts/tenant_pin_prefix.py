@@ -344,9 +344,17 @@ def _prefix_last_token_ok(tokens: list[tuple[str, str]]) -> bool:
     return False
 
 
+def _strip_leading_statement_separators(text: str) -> str:
+    """``text`` with leading whitespace and empty-statement ``;`` removed."""
+    rest = text.lstrip()
+    while rest.startswith(";"):
+        rest = rest[1:].lstrip()
+    return rest
+
+
 def _guc_call_has_sql_prefix(text: str, call: re.Match[str]) -> bool:
     """Accept only a bounded, recognizable SQL prefix before the call."""
-    prefix = text[:call.start()].strip()
+    prefix = _strip_leading_statement_separators(text[:call.start()])
     if not prefix:
         return True
     tokens = _tail_tokens(prefix)
