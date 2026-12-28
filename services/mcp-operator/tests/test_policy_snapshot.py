@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import grpc
-import ibex_idempotency.jcs
+import ibex_jcs
 import pytest
 from authclient import policy_snapshot as ps_module
 from authclient.codec import _WIRE_LEN, AuthCodecError, _tag, encode_varint
@@ -111,9 +111,9 @@ def _verify(envelope: PolicySnapshotEnvelope, **overrides: str):
 
 
 def test_policy_jcs_is_a_thin_adapter_over_shared_jcs() -> None:
-    assert app.policy_jcs.canonicalize_json is ibex_idempotency.jcs.canonicalize_json
-    assert app.policy_jcs.CanonicalizationError is ibex_idempotency.jcs.CanonicalizationError
-    assert app.policy_jcs.MAX_SAFE_INTEGER == ibex_idempotency.jcs.MAX_SAFE_INTEGER
+    assert app.policy_jcs.canonicalize_json is ibex_jcs.canonicalize_json
+    assert app.policy_jcs.CanonicalizationError is ibex_jcs.CanonicalizationError
+    assert app.policy_jcs.MAX_SAFE_INTEGER == ibex_jcs.MAX_SAFE_INTEGER
     assert app.policy_jcs.MAX_PAYLOAD_BYTES == 16 * 1024
 
 

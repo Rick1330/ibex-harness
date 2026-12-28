@@ -9,7 +9,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 from prometheus_client import Counter, Histogram
@@ -36,13 +36,17 @@ _FAN_IN_BACKOFF_MAX_S = 30.0
 _FAN_IN_BACKOFF_MAX_ATTEMPT = 6  # 0.5 * 2^6 = 32 > max; clamp beyond this
 _RNG = secrets.SystemRandom()
 
+# Wire event name for the operator evidence SSE event family (contract registry source
+# `operator-events`).
+OPERATOR_EVIDENCE_EVENT: Final = "operator.evidence"
+
 
 @dataclass
 class OperatorEvent:
     event_id: int
     org_id: UUID
     payload: dict[str, Any]
-    event_type: str = "operator.evidence"
+    event_type: str = OPERATOR_EVIDENCE_EVENT
 
 
 @dataclass
@@ -68,7 +72,7 @@ class OperatorSSEHub:
         payload: dict[str, Any],
         *,
         org_id: UUID,
-        event_type: str = "operator.evidence",
+        event_type: str = OPERATOR_EVIDENCE_EVENT,
     ) -> int:
         if not isinstance(org_id, UUID):
             raise TypeError("org_id is required for operator SSE publish")

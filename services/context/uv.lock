@@ -457,6 +457,7 @@ dependencies = [
     { name = "grpcio-health-checking" },
     { name = "httpx" },
     { name = "ibex-credentials" },
+    { name = "ibex-jcs" },
     { name = "numpy" },
     { name = "protobuf" },
     { name = "pydantic" },
@@ -483,6 +484,7 @@ requires-dist = [
     { name = "grpcio-tools", marker = "extra == 'stubs'", specifier = "==1.83.1" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "ibex-credentials", directory = "../../packages/ibex_credentials" },
+    { name = "ibex-jcs", directory = "../../packages/ibex_jcs" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "protobuf", specifier = ">=7.36.2" },
     { name = "pydantic", specifier = ">=2.0.0" },
@@ -499,6 +501,18 @@ provides-extras = ["dev", "stubs"]
 name = "ibex-credentials"
 version = "0.1.0"
 source = { directory = "../../packages/ibex_credentials" }
+
+[package.metadata]
+requires-dist = [
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
+]
+provides-extras = ["dev"]
+
+[[package]]
+name = "ibex-jcs"
+version = "0.1.0"
+source = { directory = "../../packages/ibex_jcs" }
 
 [package.metadata]
 requires-dist = [
