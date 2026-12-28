@@ -2932,10 +2932,10 @@ jobs:
       # and call analysis cannot mark it unexecuted. See ADR-0008.
       #
       # Python was not covered at all before this: `--lockfile pnpm-lock.yaml`
-      # was the only input, so none of the fifteen `uv.lock` files was ever
+      # was the only input, so none of the seventeen `uv.lock` files was ever
       # scanned -- Trivy checks images and the filesystem, bandit is SAST, and
       # govulncheck is Go. A Python CVE could reach a release unnoticed. One
-      # invocation covers all of them (`--lockfile` is repeatable, and exits on
+      # invocation covers all seventeen (`--lockfile` is repeatable, and exits on
       # the first failing scan), which costs ~12 s against the OSV API; the list
       # is spelled out rather than `--recursive` so go.sum stays out of this job
       # for the ADR-0008 reason above.
@@ -2951,7 +2951,11 @@ jobs:
         --lockfile
         packages/ibex_async_db/uv.lock
         --lockfile
+        packages/ibex_credentials/uv.lock
+        --lockfile
         packages/ibex_idempotency/uv.lock
+        --lockfile
+        packages/ibex_jcs/uv.lock
         --lockfile
         packages/mcp_gateway/uv.lock
         --lockfile

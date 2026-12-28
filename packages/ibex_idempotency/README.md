@@ -16,7 +16,7 @@ packages/ibex_idempotency/
   src/
     ibex_idempotency/
       __init__.py         # public surface
-      jcs.py              # RFC 8785 canonicalization (shared JCS contract)
+      jcs.py              # compatibility shim re-exporting ibex_jcs (lives in packages/ibex_jcs)
       fingerprint.py      # canonical request hashing
       ledger.py           # PostgresIdempotencyLedger (inspect/claim/finalize/release)
       sessions.py         # tenant-scoped SQLAlchemy session helpers
@@ -30,11 +30,17 @@ packages/ibex_idempotency/
 ## Consumers
 
 `services/worker` (extraction enqueue), `services/memory` (`POST /v1/memories`),
-`services/api` (agent-scoped management mutations, including atomic
-`finalize_in_transaction`), and `services/mcp-operator` (its `policy_jcs`
-adapter re-exports `ibex_idempotency.jcs`). Each pins the package via a path
-dependency and builds a trusted wheel in CI and Docker images
+and `services/api` (agent-scoped management mutations, including atomic
+`finalize_in_transaction`) consume `ibex-idempotency`. Each pins the package
+via a path dependency and builds a trusted wheel in CI and Docker images
 (`infra/scripts/build-ibex-idempotency-wheel.sh`).
+
+The RFC 8785 encoder now lives in the zero-dependency `packages/ibex_jcs`
+package. `services/mcp-operator` uses `ibex_jcs` directly through its
+`policy_jcs.py` adapter (it no longer depends on `ibex-idempotency`);
+`services/context` consumes `ibex_jcs` for encoding while keeping its strict
+parser/normalizer in `policy_jcs.py`. `ibex_idempotency.jcs` remains a
+compatibility shim that re-exports `ibex_jcs`.
 
 ```toml
 [tool.uv.sources]
@@ -50,7 +56,8 @@ ibex-idempotency = { path = "../../packages/ibex_idempotency" }
 ```
 
 - The canonical form is RFC 8785 JCS (`jcs/v1`): object keys sorted by UTF-16
-  code units, ES6 string escaping, ES6 number formatting (see `jcs.py`).
+  code units, ES6 string escaping, ES6 number formatting (implemented in
+  `packages/ibex_jcs/src/ibex_jcs/jcs.py`; `ibex_idempotency.jcs` re-exports it).
 - `path` is the registered route template, never a caller-built string, so the
   operation scope is server-assigned.
 - The payload must be I-JSON. Integers outside `±(2^53-1)`, non-finite numbers,

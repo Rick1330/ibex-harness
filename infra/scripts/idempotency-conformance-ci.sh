@@ -30,7 +30,8 @@ export IBEX_IDEMPOTENCY_CONFORMANCE_REQUIRED=1
 
 cd "$SUITE_DIR"
 # The only source builds here are the first-party path wheels (ibex-async-db,
-# ibex-idempotency); every third-party dependency is resolved from the frozen
+# ibex-idempotency, and ibex-jcs built transitively via ibex-idempotency's path
+# dependency); every third-party dependency is resolved from the frozen
 # lockfile, so no untrusted setup script runs.
 uv sync --frozen --extra dev  # NOSONAR shell:S8541
 .venv/bin/ruff check tests

@@ -9,7 +9,8 @@
 #   go.mod, go.sum, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc
 #   packages/**          (Go builds copy the whole tree; Python builds copy
 #                         authclient, apierror_py, ibex_async_db,
-#                         ibex_idempotency, mcp_gateway, mcp_runtime, proto)
+#                         ibex_idempotency, ibex_jcs, mcp_gateway, mcp_runtime,
+#                         proto)
 #   services/**/         (each Dockerfile copies its own service tree)
 #   infra/provider-capabilities/**
 #   infra/migrations/**
