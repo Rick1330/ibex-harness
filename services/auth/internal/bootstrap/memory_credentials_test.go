@@ -47,6 +47,7 @@ func contractFixturePath(t *testing.T) string {
 
 func loadContractFixture(t *testing.T) contractFixture {
 	t.Helper()
+	// nosemgrep: go_filesystem_rule-fileread -- test fixture path derived from runtime.Caller, not caller input.
 	body, err := os.ReadFile(contractFixturePath(t))
 	if err != nil {
 		t.Fatalf("read contract fixture: %v", err)

@@ -146,6 +146,7 @@ func (f *agentMemoryFixture) row(tokenID uuid.UUID) agentTokenRow {
 	f.t.Helper()
 	ctx, tx := openServiceTx(f.t, f.ownerDB)
 	var row agentTokenRow
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: literal statement with $n placeholders and every value bound.
 	mustScan(f.t, tx.QueryRowContext(ctx, `
 		SELECT id, user_id, agent_id, name, hash, prefix, permissions, is_revoked
 		FROM ibex_core.tokens WHERE id = $1`, tokenID.String()),
@@ -157,6 +158,7 @@ func (f *agentMemoryFixture) row(tokenID uuid.UUID) agentTokenRow {
 func (f *agentMemoryFixture) agentRows(agentID uuid.UUID) []agentTokenRow {
 	f.t.Helper()
 	ctx, tx := openServiceTx(f.t, f.ownerDB)
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: literal statement with $n placeholders and every value bound.
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, user_id, agent_id, name, hash, prefix, permissions, is_revoked
 		FROM ibex_core.tokens
