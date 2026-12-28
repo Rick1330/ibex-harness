@@ -19,7 +19,12 @@ from mcp_gateway import EnforcerOptions, GatewayEnforcer
 from mcp_runtime.body_limit import BodyLimitConfig, BodyLimitMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.audit import AsyncAuditEmitter, AuditSink, build_operator_audit_sink
+from app.audit import (
+    AsyncAuditEmitter,
+    AuditSink,
+    build_operator_audit_sink,
+    record_audit_outcome,
+)
 from app.auth import GRPCTokenValidator, TokenValidator
 from app.auth_breaker import (
     AUTH_BREAKER_COOLDOWN_S,
@@ -84,6 +89,7 @@ def create_app(
     audit = AsyncAuditEmitter(
         injected.audit_sink or build_operator_audit_sink(cfg.clickhouse_url),
         maxsize=cfg.audit_queue_size,
+        observer=record_audit_outcome,
     )
     engine, owned_engine = _resolve_engine(cfg, injected)
     limiter, owned_limiter = _resolve_rate_limiter(cfg, injected.rate_limiter)

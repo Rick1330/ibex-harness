@@ -6,11 +6,13 @@ from uuid import UUID
 
 import pytest
 from mcp_gateway import ToolAuditEvent
+from prometheus_client import REGISTRY
 
 from app.audit import (
     ClickHouseOperatorAuditSink,
     LoggingOperatorAuditSink,
     build_operator_audit_sink,
+    record_audit_outcome,
 )
 
 ORG = UUID("11111111-1111-1111-1111-111111111111")
@@ -188,3 +190,26 @@ def test_clickhouse_credentials_are_moved_out_of_the_url() -> None:
 def test_clickhouse_rejects_cleartext_credentials_off_localhost() -> None:
     with pytest.raises(ValueError, match="HTTPS"):
         ClickHouseOperatorAuditSink("http://default:secret@clickhouse.example.com:8123")
+
+
+def _sample(name: str, labels: dict[str, str]) -> float:
+    value = REGISTRY.get_sample_value(name, labels)
+    return 0.0 if value is None else value
+
+
+def test_record_audit_outcome_maps_known_outcomes_and_ignores_unknown() -> None:
+    sink = "test-sink"
+    labels = {"sink": sink}
+    dropped_before = _sample("ibex_mcp_audit_dropped_total", {})
+    emitted_before = _sample("ibex_mcp_audit_emitted_total", labels)
+    errors_before = _sample("ibex_mcp_audit_sink_errors_total", labels)
+
+    record_audit_outcome("dropped", sink)
+    record_audit_outcome("emitted", sink)
+    record_audit_outcome("emitted", sink)
+    record_audit_outcome("sink_error", sink)
+    record_audit_outcome("something_else", sink)
+
+    assert _sample("ibex_mcp_audit_dropped_total", {}) == dropped_before + 1
+    assert _sample("ibex_mcp_audit_emitted_total", labels) == emitted_before + 2
+    assert _sample("ibex_mcp_audit_sink_errors_total", labels) == errors_before + 1
