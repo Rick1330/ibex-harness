@@ -12,10 +12,12 @@ Three properties are deliberate.
 re-serialised form. A formatter run or a CRLF checkout then shows up as a different corpus
 instead of a silently equal one.
 
-**Fail closed.** An input that cannot be determined raises :class:`RuntimeError` rather than
-being omitted or guessed, so an incomplete record is impossible: a run that cannot prove what it
-measured is not a recorded run. ``is_dirty`` follows the same rule -- no usable ``git`` means
-dirty, because a tree you cannot prove clean is not clean.
+**Fail closed.** An input that cannot be determined raises rather than being omitted or
+guessed: an unreadable or invalid input raises :class:`RuntimeError`, and a value of the wrong
+type (for example a non-object gold payload or a non-integer seed) raises :class:`TypeError`.
+An incomplete record is therefore impossible: a run that cannot prove what it measured is not a
+recorded run. ``is_dirty`` follows the same rule -- no usable ``git`` means dirty, because a
+tree you cannot prove clean is not clean.
 
 **Identity, not approval.** ``corpus_status`` reports whether the corpus inputs are unmodified
 relative to ``HEAD``. ``"stale"`` means the bytes hashed here are not the committed corpus, so
@@ -35,6 +37,7 @@ import json
 import os
 import platform
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Final
@@ -64,18 +67,25 @@ def _missing(what: str, path: Path) -> RuntimeError:
     return RuntimeError(f"provenance: missing input {what}: {path}")
 
 
+def _read_file_bytes(path: Path) -> bytes:
+    """Read a file once and fail closed when it cannot be read."""
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise _missing("file", path) from exc
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def file_sha256(path: str | Path) -> str:
     """Return the hex ``sha256`` of a file's exact bytes.
 
     A missing or unreadable file is a :class:`RuntimeError`: identity of an absent file is not
     an empty string, it is an unknown that must stop the run.
     """
-    target = Path(path)
-    try:
-        data = target.read_bytes()
-    except OSError as exc:
-        raise _missing("file", target) from exc
-    return hashlib.sha256(data).hexdigest()
+    return _sha256_hex(_read_file_bytes(Path(path)))
 
 
 def _load_synth_module(path: Path) -> ModuleType:
@@ -137,6 +147,11 @@ def _gold_set_path(kind: str) -> Path:
     return GOLD_V1_SET_PATH if kind == "gold_v1" else GOLD_SET_PATH
 
 
+def _gold_identity_from_bytes(path: Path, data: bytes) -> tuple[str, str]:
+    digest = _sha256_hex(data)
+    return digest, f"{path.name}={digest}"
+
+
 def _gold_identity(path: Path | None = None) -> tuple[str, str]:
     """Identity of a ranking-quality corpus: the bytes of its gold set file.
 
@@ -144,28 +159,27 @@ def _gold_identity(path: Path | None = None) -> tuple[str, str]:
     indent), so hashing the bytes is the whole identity. ``path`` defaults to the v2 gold set.
     """
     target = GOLD_SET_PATH if path is None else path
-    digest = file_sha256(target)
-    return digest, f"{target.name}={digest}"
+    return _gold_identity_from_bytes(target, _read_file_bytes(target))
 
 
-def _read_gold_json(path: Path) -> dict[str, object]:
+def _parse_gold_json(path: Path, data: bytes) -> dict[str, object]:
+    """Parse gold-set bytes, refusing anything that is not a JSON object."""
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        payload = json.loads(data.decode("utf-8"))
+    except ValueError as exc:
         raise RuntimeError(f"provenance: cannot read gold set seed from {path}: {exc}") from exc
     if not isinstance(payload, dict):
         raise TypeError(f"provenance: {path} is not a JSON object")
     return payload
 
 
-def _gold_seed(path: Path) -> int | None:
+def _gold_seed(path: Path, payload: Mapping[str, object]) -> int | None:
     """The integer seed a gold set declares, or ``None`` when it declares none.
 
     A declared seed that is not an integer -- including ``true``/``false``, which JSON decodes
     as Python bools -- raises instead of being stringified: the seed identifies the corpus
     generator's state, so a value that cannot be one must stop the record.
     """
-    payload = _read_gold_json(path)
     if "seed" not in payload:
         return None
     seed = payload["seed"]
@@ -174,6 +188,13 @@ def _gold_seed(path: Path) -> int | None:
             f"provenance: {path.name} seed must be an integer, got {seed!r}"
         )
     return seed
+
+
+def _gold_snapshot(path: Path) -> tuple[str, str, dict[str, object]]:
+    """Read the gold set once so its hash and seed describe the same bytes."""
+    data = _read_file_bytes(path)
+    corpus_hash, manifest = _gold_identity_from_bytes(path, data)
+    return corpus_hash, manifest, _parse_gold_json(path, data)
 
 
 def _corpus_files(kind: str) -> tuple[Path, ...]:
@@ -447,7 +468,14 @@ def provenance_record(kind: str) -> dict[str, object]:
     infer the filename from the hash.
     """
     checked = _checked_kind(kind)
-    corpus_hash, manifest = corpus_identity(checked)
+    gold_path: Path | None = None
+    seed: int | None = None
+    if checked == "hnsw":
+        corpus_hash, manifest = _hnsw_identity()
+    else:
+        gold_path = _gold_set_path(checked)
+        corpus_hash, manifest, payload = _gold_snapshot(gold_path)
+        seed = _gold_seed(gold_path, payload)
     runner = runner_identity()
     status = corpus_status(checked)
     dirty = is_dirty()
@@ -463,11 +491,9 @@ def provenance_record(kind: str) -> dict[str, object]:
         "corpus_status": status,
         "dirty": dirty,
     }
-    if checked != "hnsw":
-        path = _gold_set_path(checked)
+    if gold_path is not None:
         record["gold_set_hash"] = corpus_hash
-        record["gold_set_name"] = path.name
-        seed = _gold_seed(path)
-        if seed is not None:
-            record["seed"] = seed
+        record["gold_set_name"] = gold_path.name
+    if seed is not None:
+        record["seed"] = seed
     return record

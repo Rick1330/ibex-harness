@@ -249,6 +249,64 @@ class TestProvenance:
         )
 
 
+class TestRunAllProvenance:
+    def test_a_missing_seed_is_refused_before_the_database_is_touched(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        provenance = dict(_PROVENANCE)
+        del provenance["seed"]
+        touched: list[str] = []
+
+        class _Engine:
+            async def dispose(self) -> None:
+                touched.append("dispose")
+
+        class _FakeSeed:
+            org_id = "org-fixed"
+            agent_id = "agent-fixed"
+
+            def __init__(self) -> None:
+                self.content_key_to_memory_id: dict[str, str] = {}
+
+        def _create_engine(_base: Any) -> _Engine:
+            touched.append("engine")
+            return _Engine()
+
+        def _session_factory(_engine: Any) -> object:
+            touched.append("session_factory")
+            return object()
+
+        def _store(_session_factory: Any, _base: Any) -> object:
+            touched.append("store")
+            return object()
+
+        async def _seed(*_args: Any, **_kwargs: Any) -> _FakeSeed:
+            touched.append("seed")
+            return _FakeSeed()
+
+        async def _run_one(*_args: Any, **_kwargs: Any) -> list[Any]:
+            touched.append("measure")
+            return []
+
+        monkeypatch.setattr(run_modes, "gold_set_provenance", lambda: provenance)
+        monkeypatch.setattr(run_modes, "create_engine", _create_engine)
+        monkeypatch.setattr(run_modes, "create_session_factory", _session_factory)
+        monkeypatch.setattr(run_modes, "PgVectorStore", _store)
+        monkeypatch.setattr(run_modes, "seed_gold_set", _seed)
+        monkeypatch.setattr(run_modes, "_run_one_mode", _run_one)
+
+        with pytest.raises(run_modes.RunModeError, match="missing .*seed"):
+            asyncio.run(
+                run_modes.run_all(
+                    gold_path=run_modes.DEFAULT_GOLD_SET,
+                    modes=[HYBRID],
+                    reranker=rerank_stub.LABEL,
+                )
+            )
+
+        assert touched == []
+
+
 class TestRecording:
     def test_the_recording_names_what_produced_it(self) -> None:
         recording = run_modes.build_recording(
