@@ -315,6 +315,40 @@ class TestProvenanceRecord:
         )
         assert record["seed"] == 20261103
 
+    def test_hash_and_seed_come_from_one_file_snapshot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A concurrent replacement must not pair the old bytes' hash with the new bytes' seed.
+        gold = tmp_path / "gold_set_v2.json"
+        first = json.dumps({"seed": 111}).encode("utf-8")
+        second = json.dumps({"seed": 222}).encode("utf-8")
+        writes = iter((first, second))
+        reads = 0
+
+        def snapshot(_path: Path) -> bytes:
+            nonlocal reads
+            reads += 1
+            return next(writes)
+
+        monkeypatch.setattr(provenance, "GOLD_SET_PATH", gold)
+        monkeypatch.setattr(provenance, "_read_file_bytes", snapshot)
+
+        record = provenance.provenance_record("gold")
+
+        assert reads == 1
+        assert record["gold_set_hash"] == hashlib.sha256(first).hexdigest()
+        assert record["seed"] == 111
+
+    def test_a_gold_set_with_invalid_json_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gold = tmp_path / "gold_set_v2.json"
+        gold.write_text("{not json", encoding="utf-8")
+        monkeypatch.setattr(provenance, "GOLD_SET_PATH", gold)
+
+        with pytest.raises(RuntimeError, match="cannot read gold set seed"):
+            provenance.provenance_record("gold")
+
     def test_the_v1_gold_record_names_the_v1_gold_set(self) -> None:
         record = provenance.provenance_record("gold_v1")
 

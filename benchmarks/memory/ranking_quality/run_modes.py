@@ -369,9 +369,9 @@ async def run_all(
     _require_stub_reranker(reranker)
     payload = load_gold_set(gold_path)  # validates the corpus before anything is seeded
     require_v2_gold_set(gold_path, payload)
-    # Gathered before the database is touched: a run that cannot prove which corpus it is
-    # about must stop before it seeds rows, not after measuring them.
-    provenance = gold_set_provenance()
+    # Gathered and validated before the database is touched: a run that cannot prove which
+    # corpus it is about must stop before it seeds rows, not after measuring them.
+    provenance = _require_gold_provenance(gold_set_provenance())
     specs = query_specs(payload)
     base = base_settings()
     settings_by_mode = {mode.name: _settings_for(mode, base) for mode in modes}
