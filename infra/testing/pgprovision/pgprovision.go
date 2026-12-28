@@ -31,7 +31,7 @@ const (
 // their connection limit. Provision alters cluster-global role rows, so the
 // call is serialised across package binaries: two packages entering it at once
 // make one of them fail with "tuple concurrently updated" (SQLSTATE XX000).
-func CapabilityLogins(t *testing.T, dsn string) {
+func CapabilityLogins(t testing.TB, dsn string) {
 	t.Helper()
 	testcreds.SetProvisionEnv(t)
 	release := lockProvisioning(t, dsn)
@@ -45,7 +45,7 @@ func CapabilityLogins(t *testing.T, dsn string) {
 // returns its release. The lock is session-scoped on a dedicated connection, so
 // it is independent of Provision's own transaction and cannot be released by
 // it.
-func lockProvisioning(t *testing.T, dsn string) func() {
+func lockProvisioning(t testing.TB, dsn string) func() {
 	t.Helper()
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
