@@ -31,7 +31,7 @@ type metadataProjectionScenarioE2E struct {
 
 func TestIntegration_ProducerRedactionE2EMetadataPathProjectsAllowlistedEnvelope(t *testing.T) {
 	fx := newProducerRedactionE2EFixture(t)
-	tenant := fx.seedOrgWithSession(t, "producer-redaction-meta")
+	tenant := fx.seedOrgWithSession(t)
 	ctx := context.Background()
 	reqID := "req-e2e-meta-" + uuid.NewString()
 	marker := newE2EMarker("SECRET_MARKER")
