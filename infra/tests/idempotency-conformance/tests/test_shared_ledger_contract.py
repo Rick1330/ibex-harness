@@ -26,6 +26,7 @@ from ibex_idempotency import (
     KIND_IN_PROGRESS,
     KIND_OWNED,
     KIND_REPLAY,
+    FinalizeSpec,
     LedgerConflictError,
     LedgerInspection,
     LedgerValidationError,
@@ -223,7 +224,7 @@ async def test_finalize_in_transaction_rejects_cross_tenant_session(
     with pytest.raises(LedgerConflictError):
         async with _pinned_session(session_factory, org_a) as session_a:
             await ledger.finalize_in_transaction(
-                session_a, claim_b, status=200, response=b"cross-tenant"
+                session_a, claim_b, FinalizeSpec(status=200, response=b"cross-tenant")
             )
 
     untouched = await ledger.inspect_org(org_b)
@@ -232,7 +233,7 @@ async def test_finalize_in_transaction_rejects_cross_tenant_session(
 
     async with _pinned_session(session_factory, org_b) as session_b:
         await ledger.finalize_in_transaction(
-            session_b, claim_b, status=200, response=b'{"ok":true}'
+            session_b, claim_b, FinalizeSpec(status=200, response=b'{"ok":true}')
         )
 
     replay = await ledger.claim(
@@ -241,6 +242,50 @@ async def test_finalize_in_transaction_rejects_cross_tenant_session(
     assert replay.kind == KIND_REPLAY
     assert replay.status == 200
     assert replay.response == b'{"ok":true}'
+
+
+@pytest.mark.asyncio
+async def test_finalize_in_transaction_prepare_runs_on_supplied_rls_session(
+    session_factory: async_sessionmaker[AsyncSession],
+    ledger,
+    second_principal,
+) -> None:
+    """``prepare`` runs on the caller's org-pinned session and its bytes are stored."""
+    org_b, agent_b = second_principal
+    key = "in-tx-prepare"
+    request_hash = _hash("f")
+    owned = await ledger.claim(
+        org_id=org_b, agent_id=agent_b, key=key, request_hash=request_hash
+    )
+    assert owned.kind == KIND_OWNED
+    assert owned.claim is not None
+    seen_org: list[str] = []
+
+    async def prepare(session: AsyncSession) -> bytes:
+        current_org = (
+            await session.execute(
+                text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                    "SELECT current_setting('app.current_org_id')"
+                )
+            )
+        ).scalar_one()
+        seen_org.append(str(current_org))
+        return b'{"prepared":true}'
+
+    async with _pinned_session(session_factory, org_b) as session:
+        await ledger.finalize_in_transaction(
+            session,
+            owned.claim,
+            FinalizeSpec(status=200, response=b"ignored", prepare=prepare),
+        )
+
+    assert seen_org == [str(org_b)]
+    replay = await ledger.claim(
+        org_id=org_b, agent_id=agent_b, key=key, request_hash=request_hash
+    )
+    assert replay.kind == KIND_REPLAY
+    assert replay.status == 200
+    assert replay.response == b'{"prepared":true}'
 
 
 @pytest.mark.asyncio

@@ -115,8 +115,9 @@ they stay visible; the rest are recorded here:
   inside the binding's scope -- its enclosing brace block, or, for an ``if`` or
   ``for`` header initialiser, that statement including its body and any
   ``else``/``else if`` chain (header body-brace detection skips composite-literal,
-  type-conversion, and function-literal braces before the real body, but does
-  not treat a body ``}`` followed by ``;`` as a header continuation). Header
+  type-conversion, and function-literal braces before the real body; a body
+  ``}`` followed by ``;`` and a new statement keyword is not treated as a
+  header continuation). Header
   keyword recognition handles ``else if``, labels, ``case``/``default`` clauses,
   and a newline between the keyword and the binding. ``switch``/``select``
   initialisers are still approximated by the enclosing brace block. Parameters

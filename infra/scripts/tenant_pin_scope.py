@@ -386,9 +386,25 @@ def _line_end(code: str, start: int) -> int:
     return min(stops)
 
 
+_STATEMENT_KEYWORDS = (
+    "break", "case", "const", "continue", "default", "defer", "else", "fallthrough",
+    "for", "func", "go", "goto", "if", "import", "package", "range", "return",
+    "select", "switch", "type", "var",
+)
+
+
+def _starts_statement_keyword(segment: str) -> bool:
+    text = segment.lstrip(" \t;")
+    word = text.split(None, 1)[0] if text else ""
+    word = word.rstrip("{(")
+    return word in _STATEMENT_KEYWORDS
+
+
 def _header_brace_after_semicolon(code: str, start: int) -> bool:
     """True when a header continuation reaches another body brace before EOL."""
     segment = code[start:_line_end(code, start)]
+    if _starts_statement_keyword(segment):
+        return False
     states = list(accumulate(segment, _paren_bracket_step, initial=(0, 0)))
     brace = next(
         (

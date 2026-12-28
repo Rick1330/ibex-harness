@@ -271,11 +271,11 @@ def _fail_finalize_once(client: TestClient) -> None:
     original = ledger.finalize_in_transaction
     state = {"remaining": 1}
 
-    async def _finalize(session, claim, *, status, response):
+    async def _finalize(session, claim, spec):
         if state["remaining"] > 0:
             state["remaining"] -= 1
             raise LedgerError("injected finalize failure")
-        await original(session, claim, status=status, response=response)
+        await original(session, claim, spec)
 
     ledger.finalize_in_transaction = _finalize
 

@@ -332,8 +332,9 @@ def test_successful_mutation_finalizes_the_claim() -> None:
     ledger.finalize_in_transaction.assert_awaited_once()
     call = ledger.finalize_in_transaction.await_args
     assert call.args[1] == claim
-    assert call.kwargs["status"] == 200
-    assert json.loads(call.kwargs["response"])["id"] == str(agent.id)
+    spec = call.args[2]
+    assert spec.status == 200
+    assert json.loads(spec.response)["id"] == str(agent.id)
     ledger.release.assert_not_awaited()
 
 
@@ -504,7 +505,9 @@ def test_owned_delete_finalizes_the_empty_204() -> None:
     assert response.status_code == 204
     call = ledger.finalize_in_transaction.await_args
     assert call.args[1] == claim
-    assert call.kwargs == {"status": 204, "response": b""}
+    spec = call.args[2]
+    assert spec.status == 204
+    assert spec.response == b""
 
 
 

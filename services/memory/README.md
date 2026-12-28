@@ -123,10 +123,19 @@ before upgrading the memory service. Non-`409` responses never include the legac
   stored `2xx` response; a reused key with a different body returns
   `409 IDEMPOTENCY_CONFLICT`; an active claim returns `409 IDEMPOTENCY_IN_PROGRESS`
   with `Retry-After`. When a key is supplied and Postgres is unavailable the write
-  fails closed with `503 IDEMPOTENCY_UNAVAILABLE`. A keyed write whose memory row
-  is committed but whose claim cannot be finalized (the ledger is retried for
-  transient outages) also fails closed with `503` rather than returning a `2xx`
-  over an unfinished claim.
+  fails closed with `503 IDEMPOTENCY_UNAVAILABLE`.
+- Atomic keyed writes: the memory row, labels, supersession, escalations,
+  lifecycle event and ledger finalization (`finalize_in_transaction` with
+  `FinalizeSpec(..., prepare=erased_create_prepare(...))` for the
+  lock-and-marker check) commit in one transaction, with
+  no in-transaction or post-commit retry loop. A finalize or keyed commit failure
+  rolls the write back, releases the claim best-effort and returns `503`
+  `IDEMPOTENCY_UNAVAILABLE`; `after_commit` runs only after a successful commit.
+  If the commit outcome is ambiguous but the transaction did persist, a retry is
+  answered by replay from the stored ledger response. A finalized create whose
+  memory was later forgotten stores the content-free erased marker and replays
+  `409 IDEMPOTENCY_KEY_ERASED`. Erased-marker scrubbing of existing ledger rows
+  still happens in the forget transaction; worker-owned erasure remains separate.
 - Observability: Prometheus job `memory` (:8005), Grafana dashboard `memory.json`
 
 ## HNSW benches
