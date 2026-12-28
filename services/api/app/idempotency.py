@@ -504,8 +504,12 @@ async def _stop_heartbeat(task: asyncio.Task[None] | None) -> None:
     if task is None:
         return
     cancelled = await _cancel_and_drain_heartbeat(task)
+    if cancelled:
+        raise asyncio.CancelledError
     current = asyncio.current_task()
-    if cancelled or (current is not None and current.cancelling()):
+    if current is None:
+        return
+    if current.cancelling():
         raise asyncio.CancelledError
 
 
