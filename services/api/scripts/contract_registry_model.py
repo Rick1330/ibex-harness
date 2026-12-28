@@ -77,6 +77,11 @@ class RegistryPaths:
         ("revocation", REPO_ROOT / "packages/revocation/event.go"),
         ("worker", REPO_ROOT / "services/worker/app/task_names.py"),
         ("memory-lifecycle", REPO_ROOT / "services/memory/app/lifecycle.py"),
+        ("operator-events", REPO_ROOT / "services/api/app/sse/operator_events.py"),
+        ("directive", REPO_ROOT / "packages/directive/key.go"),
+        ("billing", REPO_ROOT / "packages/billing/key.go"),
+        ("ratelimit", REPO_ROOT / "packages/ratelimit/config_key.go"),
+        ("modelpolicy", REPO_ROOT / "packages/modelpolicy/key.go"),
     )
     root: Path = REPO_ROOT
 

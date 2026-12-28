@@ -4,13 +4,17 @@ Event names are declared in code as string constants, so the registry derives
 them the same mechanical way the gRPC and MCP surfaces are derived:
 
 - Go sources: every ``EventType...`` constant value (the evidence outbox and
-  revocation event discriminators);
+  revocation event discriminators, and the Redis invalidation event families:
+  directive, billing, ratelimit, and modelpolicy);
 - Python sources: a constant prefix scoped to the registered source — ``worker``
   recognizes every ``TASK_...`` constant value (the stable Celery task names
-  shared by routing and tests), and ``memory-lifecycle`` recognizes every
+  shared by routing and tests), ``memory-lifecycle`` recognizes every
   ``LIFECYCLE_EVENT_...`` constant value (the durable per-memory lifecycle
-  outbox event names declared in ``services/memory/app/lifecycle.py``). A
-  Python source with no registered prefix is an unsupported event source.
+  outbox event names declared in ``services/memory/app/lifecycle.py``), and
+  ``operator-events`` recognizes every ``OPERATOR_EVIDENCE_...`` constant value
+  (the operator SSE wire event name declared in
+  ``services/api/app/sse/operator_events.py``). A Python source with no
+  registered prefix is an unsupported event source.
 
 One row per ``<source>/<event name>`` key. The contract ID is
 ``event.<source>.<event-kebab>.v1``, where the kebab folds every run of ``.``,
@@ -55,6 +59,7 @@ _GO_EVENT_CONST: Final = re.compile(
 _PY_SOURCE_PREFIXES: Final = {
     "worker": "TASK",
     "memory-lifecycle": "LIFECYCLE_EVENT",
+    "operator-events": "OPERATOR_EVIDENCE",
 }
 _PY_EVENT_CONST_TEMPLATE: Final = (
     r"^({prefix}_[A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*(?:\"([^\"]*)\"|'([^']*)')"

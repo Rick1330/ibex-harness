@@ -6,9 +6,13 @@ import (
 	"github.com/google/uuid"
 )
 
+// EventTypeRatelimitConfigUpdates names the Redis invalidation event family for
+// rate-limit config updates.
+const EventTypeRatelimitConfigUpdates = "ratelimit_config_updates"
+
 // ChannelPrefix is the Redis pub/sub channel prefix for rate-limit config updates.
 // Full channel: ratelimit_config_updates:{org_id}
-const ChannelPrefix = "ratelimit_config_updates:"
+const ChannelPrefix = EventTypeRatelimitConfigUpdates + ":"
 
 // ChannelPattern is the PSUBSCRIBE pattern for all org rate-limit config channels.
 const ChannelPattern = ChannelPrefix + "*"
