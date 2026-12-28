@@ -107,16 +107,35 @@ they stay visible; the rest are recorded here:
 * Cross-file callers are invisible. A helper called only from another file is
   treated as having no in-file caller.
 * A SQL string assembled by concatenation, built by a call, or declared in
-  another file is not resolved, so its tenant read is not seen.
+  another file is not resolved, so its tenant read is not seen. A multi-name
+  package const spec is resolved only when every RHS item is one standalone
+  string literal and the name and value counts match; mixed, non-string,
+  arity-mismatched, and concatenated forms stay unresolved. Package ``var``
+  values are invalidated conservatively when written: any same-file write
+  invalidates a multi-name ``var``, while a single-name ``var`` is invalidated
+  by an ``init`` write or a write positioned earlier in the source than the
+  use (a later-position sibling write keeps the existing position-sensitive
+  behavior).
 * Shadowing is syntactic: a local binding of a package const hides it only
-  while the use stays inside the binding's enclosing brace block; parameters and
-  grouped ``var`` bindings anywhere in the unit/scope disable pin/helper-name
-  credit conservatively, while a package-qualified parameter type is not a
-  shadow. A named result parameter is still not treated as shadowing and can
-  therefore hide a pin/helper symbol, a package const declared in a multi-name
-  spec is not resolved, and ``if``/``for`` initialiser scoping is approximated
-  by the enclosing brace block. Simple comma-separated local bindings
-  (including one-line grouped specs) are covered.
+  inside the binding's scope -- its enclosing brace block, or, for an ``if`` or
+  ``for`` header initialiser, that statement including its body and any
+  ``else``/``else if`` chain. A short declaration's shadow begins at the end
+  of its declaration/RHS rather than at ``:=``, so the RHS still resolves a
+  package const. Header body-brace detection skips composite-literal,
+  type-conversion, and function-literal braces before the real body; a body
+  ``}`` followed by ``;`` is only a header continuation when the following
+  statement segment still leads to the same header's body brace. Header
+  keyword recognition handles ``else if``, labels, ``case``/``default`` clauses,
+  and a newline between the keyword and the binding. ``switch``/``select``
+  initialisers are still approximated by the enclosing brace block. Parameters,
+  named result parameters, and local bindings -- including those of an
+  enclosing function visible to a nested func literal -- and grouped ``var``
+  bindings anywhere in the unit/scope disable pin/helper-name credit
+  conservatively, while a package-qualified parameter type is not a shadow.
+  Simple comma-separated local bindings (including one-line grouped specs) are
+  covered; local grouped bindings are still split line-by-line (raw-string
+  newlines and Go semicolon insertion are applied to package-level specs only),
+  though each wrapped line still contributes its leading binding names.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
 * The caller graph is syntactic: function values capturing methods
@@ -190,8 +209,10 @@ function reaches and either a SECURITY DEFINER function or an owner-DSN CLI path
 The Go parser, the file selection, the allowlist, and the CLI are here; the
 detection rules -- const resolution, the pin/GUC predicates, the exemption
 predicates, and the caller-graph helpers -- live in ``tenant_pin_rules.py``.
-Literal decoding lives in ``tenant_pin_literals.py``, and SQL table-reference
-tokenizing/parsing lives in ``tenant_pin_sql.py``.
+Package spec parsing lives in ``tenant_pin_specs.py``; parameter, result, and
+header-binding scope helpers live in ``tenant_pin_scope.py``. Literal decoding
+lives in ``tenant_pin_literals.py``, and SQL table-reference tokenizing/parsing
+lives in ``tenant_pin_sql.py``.
 
 Exit 1 on a violation, 0 otherwise. Stdlib only.
 """
@@ -218,6 +239,13 @@ from tenant_pin_lexer import (  # noqa: F401,E402
     lex_with_raw_newlines,
 )
 from tenant_pin_consts import _package_consts  # noqa: E402
+from tenant_pin_scope import (  # noqa: E402
+    _flatten,
+    _initialize_unit_scopes,
+    _line_of,
+    _named_result_names,
+    _unit_scope,
+)
 from tenant_pin_report import (  # noqa: E402
     report_clean as _report_clean,
     report_missing as _report_missing,
@@ -400,6 +428,7 @@ def _parse_decl(masked: str, start: int) -> Unit | None:
         kind="decl",
         params=_parameter_list(receiver, params),
         body=body,
+        result_names=_named_result_names(masked[params_end + 1:body[0]]),
     )
 
 
@@ -607,6 +636,7 @@ def _next_literal(text: _TextView, index: int, limit: int) -> Unit | None:
         body=body,
         callee=callee,
         callee_selector=bool(callee_info and callee_info[1]),
+        result_names=_named_result_names(masked[params_end + 1:body[0]]),
     )
 
 
@@ -681,11 +711,10 @@ def _attach_children(unit: Unit, text: _TextView) -> None:
     for child in unit.children:
         child.enclosing_bodies = (*unit.enclosing_bodies, unit.body)
         child.enclosing_params = (*unit.enclosing_params, unit.params)
+        child.enclosing_result_names = (
+            unit.enclosing_result_names | unit.result_names
+        )
         _attach_children(child, text)
-
-
-def _line_of(source: str, offset: int) -> int:
-    return source.count("\n", 0, offset) + 1
 
 
 def _declarations(masked: str) -> list[Unit]:
@@ -753,12 +782,13 @@ class _Scan:
         with open(path, encoding="utf-8") as handle:
             source = handle.read()
         masked, nocomment, raw_newlines = lex_with_raw_newlines(source)
-        consts = _package_consts(masked, nocomment)
+        consts = _package_consts(masked, nocomment, raw_newlines)
         declarations = _declarations(masked)
         view = _TextView(masked, nocomment, raw_newlines)
         roots = declarations + _package_literals(view, declarations)
         for root in roots:
             _attach_children(root, view)
+        _initialize_unit_scopes(roots, masked, raw_newlines, _own_masked)
         units = _flatten(roots)
         return cls(
             path=path,
@@ -786,12 +816,16 @@ class _Scan:
     def _describe(self, unit: Unit) -> list[str]:
         """The violation messages for one unit, in the guard's report format."""
         pin_text = _unit_pin_text(self.nocomment, self.masked, unit, self.consts)
-        const_guc = _guc_const_literals(self.masked, unit, self.consts)
+        const_guc = _guc_const_literals(
+            self.nocomment, self.masked, unit, self.consts
+        )
         guc_text = _unit_guc_text(pin_text, self.nocomment, unit, const_guc)
         read_text = _unit_read_text(self.nocomment, self.masked, unit, self.consts)
         prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
         problems = _unit_problems(
-            _UnitTexts(pin_text, guc_text, read_text), self.exempt(unit), unit.params
+            _UnitTexts(pin_text, guc_text, read_text),
+            self.exempt(unit),
+            _unit_scope(unit),
         )
         return [f"{prefix} {problem}" for problem in problems]
 
@@ -909,15 +943,6 @@ def _calls_name(body: str, name: str) -> bool:
         rf"\.\s*{word}\s*\(",
     )
     return any(re.search(pattern, body) for pattern in patterns)
-
-
-def _flatten(roots: list[Unit]) -> list[Unit]:
-    """Every unit, parents before their children."""
-    units: list[Unit] = []
-    for root in roots:
-        units.append(root)
-        units.extend(_flatten(root.children))
-    return units
 
 
 def _scan_order(roots: list[Unit]) -> list[Unit]:

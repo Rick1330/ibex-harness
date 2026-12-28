@@ -1416,4 +1416,811 @@ suffix` +
         return err
     }
 """),
+
+    "NAMED_RESULT_SHADOW_BYPASS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    type fakePinner struct{}
+    func (fakePinner) PinOrg(ctx context.Context, tx *sql.Tx, org string) error { return nil }
+
+    func NamedResultPgtenantShadow(ctx context.Context, tx *sql.Tx) (pgtenant fakePinner) {
+        if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func NamedResultOrgRLSShadow(ctx context.Context, tx *sql.Tx) (setOrgRLS func(context.Context, *sql.Tx, string) error) {
+        if err := setOrgRLS(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func NamedResultOrgScopeShadow(ctx context.Context, tx *sql.Tx) (setOrgScope func(context.Context, *sql.Tx, string) error) {
+        if err := setOrgScope(ctx, tx, "org"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func NamedResultHelperShadow(ctx context.Context, db *sql.DB) (withTenant func(context.Context, *sql.DB, func(*sql.Tx) error) error) {
+        return withTenant(ctx, db, func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+
+    func NamedResultConstShadow(ctx context.Context, tx *sql.Tx) (pinSQL string) {
+        if _, err := tx.ExecContext(ctx, pinSQL); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func UnnamedResultListPinned(ctx context.Context, tx *sql.Tx) (int, error) {
+        if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+            return 0, err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return 0, err
+    }
+
+    func NamedResultHarmlessPinned(ctx context.Context, tx *sql.Tx) (count int, err error) {
+        if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+            return 0, err
+        }
+        _, err = tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return 0, err
+    }
+"""),
+
+    "IF_FOR_INIT_SHADOW_SCOPE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SELECT id FROM ibex_core.agents`
+
+    func ReadAfterIfInitShadow(ctx context.Context, tx *sql.Tx) error {
+        if pinSQL := "x"; pinSQL != "" {
+            _ = pinSQL
+        }
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+
+    func ReadAfterForInitShadow(ctx context.Context, tx *sql.Tx) error {
+        for pinSQL := "x"; pinSQL != ""; pinSQL = "" {
+            _ = pinSQL
+        }
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+
+    func ReadAfterIfElseChainShadow(ctx context.Context, tx *sql.Tx) error {
+        if pinSQL := "x"; pinSQL != "" {
+            _ = pinSQL
+        } else if pinSQL == "y" {
+            _ = pinSQL
+        } else {
+            _ = pinSQL
+        }
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+
+    func ReadAfterNestedIfInitShadow(ctx context.Context, tx *sql.Tx) error {
+        if true {
+            if pinSQL := "x"; pinSQL != "" {
+                _ = pinSQL
+            }
+            for pinSQL := "x"; pinSQL != ""; pinSQL = "" {
+                _ = pinSQL
+            }
+        }
+        _, err := tx.QueryContext(ctx, pinSQL)
+        return err
+    }
+
+    func CleanIfInitInsideShadow(ctx context.Context, tx *sql.Tx) error {
+        if pinSQL := "x"; pinSQL != "" {
+            _, err := tx.QueryContext(ctx, pinSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanIfInitElseShadow(ctx context.Context, tx *sql.Tx) error {
+        if pinSQL := "x"; pinSQL != "" {
+            _ = pinSQL
+        } else if pinSQL == "y" {
+            _ = pinSQL
+        } else {
+            _, err := tx.QueryContext(ctx, pinSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanForInitInsideShadow(ctx context.Context, tx *sql.Tx) error {
+        for pinSQL := "x"; pinSQL != ""; pinSQL = "" {
+            _, err := tx.QueryContext(ctx, pinSQL)
+            return err
+        }
+        return nil
+    }
+"""),
+
+    "MULTI_NAME_CONST_SPEC_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const unusedTop, agentsSQL = "x", `SELECT id FROM ibex_core.agents`
+    const (
+        unusedGrouped, groupedAgentsSQL = "x", `SELECT id FROM ibex_core.agents`
+        unusedTyped, typedAgentsSQL string = "x", `SELECT id FROM ibex_core.agents`
+    )
+    const mixedUnused, mixedSQL = 1, `SELECT id FROM ibex_core.agents`
+    const mixedStr, mixedOther = `SELECT id FROM ibex_core.agents`, 1
+    const arityA, aritySQL = `SELECT id FROM ibex_core.agents`
+    const concatUnused, concatSQL = "x", `SELECT id FROM ` + `ibex_core.agents`
+
+    func ReadTopMultiNameConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, agentsSQL)
+        return err
+    }
+
+    func ReadGroupedMultiNameConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, groupedAgentsSQL)
+        return err
+    }
+
+    func ReadTypedMultiNameConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, typedAgentsSQL)
+        return err
+    }
+
+    func ReadMixedRhsNotResolved(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, mixedSQL)
+        return err
+    }
+
+    func ReadMixedStringPositionNotResolved(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, mixedStr)
+        return err
+    }
+
+    func ReadArityMismatchNotResolved(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, aritySQL)
+        return err
+    }
+
+    func ReadConcatRhsNotResolved(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, concatSQL)
+        return err
+    }
+"""),
+
+    "MULTILINE_RAW_CONST_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const agentsSQL = `SELECT id
+FROM ibex_core.agents`
+    const singleLineSQL = `SELECT id FROM ibex_core.agents`
+    const (
+        groupedAgentsSQL = `SELECT id
+FROM ibex_core.agents`
+        groupedTypedSQL string = `SELECT id
+FROM ibex_core.agents`
+    )
+
+    func ReadMultiLineRawConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, agentsSQL)
+        return err
+    }
+
+    func ReadSingleLineRawConstUnchanged(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, singleLineSQL)
+        return err
+    }
+
+    func ReadGroupedMultiLineRawConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, groupedAgentsSQL)
+        return err
+    }
+
+    func ReadGroupedTypedMultiLineRawConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, groupedTypedSQL)
+        return err
+    }
+
+    func CleanLocalGroupedRawShadow(ctx context.Context, db *sql.DB) error {
+        var (
+            agentsSQL = `SELECT 1
+FROM local`
+        )
+        _, err := db.QueryContext(ctx, agentsSQL)
+        return err
+    }
+"""),
+
+    "MULTILINE_RAW_PIN_CONST_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app;
+SELECT set_config('app.current_org_id', $1, true)`
+    const (
+        groupedPinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config(
+            'app.current_org_id', $1, true)`
+    )
+
+    func PinnedByMultiLineRawConst(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, pinSQL, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedByGroupedMultiLineRawConst(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, groupedPinSQL, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "RANGE_COMPOSITE_INIT_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const pinSQL = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func RangeCompositePinLeak(ctx context.Context, tx *sql.Tx) error {
+        for _, pinSQL := range []string{"x"} {
+            if _, err := tx.ExecContext(ctx, pinSQL); err != nil {
+                return err
+            }
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterRangeCompositeShadow(ctx context.Context, tx *sql.Tx) error {
+        for _, readSQL := range []string{"x"} {
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func CleanRangeCompositeShadowInside(ctx context.Context, tx *sql.Tx) error {
+        for _, readSQL := range []string{"x"} {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanRangeMapCompositeShadowInside(ctx context.Context, tx *sql.Tx) error {
+        for _, readSQL := range map[string]string{"a": "x"} {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanIfCompositeInitShadowInside(ctx context.Context, tx *sql.Tx) error {
+        if readSQL := []string{"x"}[0]; readSQL != "" {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+"""),
+
+    "ENCLOSING_RESULT_PIN_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    type fakePinner struct{}
+    func (fakePinner) PinOrg(ctx context.Context, tx *sql.Tx, org string) error { return nil }
+
+    func EnclosingNamedResultPgtenantShadow(ctx context.Context, tx *sql.Tx) (pgtenant fakePinner) {
+        return func() error {
+            if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+                return err
+            }
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }()
+    }
+
+    func EnclosingParamPgtenantShadow(ctx context.Context, tx *sql.Tx, pgtenant fakePinner) error {
+        return func() error {
+            if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+                return err
+            }
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }()
+    }
+"""),
+
+    "ENCLOSING_RESULT_CONST_SHADOW_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    const agentsSQL = `SELECT id FROM ibex_core.agents`
+
+    func EnclosingNamedResultConstShadow(ctx context.Context, db *sql.DB) (agentsSQL string) {
+        return func() error {
+            _, err := db.QueryContext(ctx, agentsSQL)
+            return err
+        }()
+    }
+
+    func EnclosingParamConstShadow(ctx context.Context, db *sql.DB, agentsSQL string) error {
+        return func() error {
+            _, err := db.QueryContext(ctx, agentsSQL)
+            return err
+        }()
+    }
+"""),
+
+    "BODY_SEMICOLON_SHADOW_SCOPE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func ReadAfterIfBodySemicolon(ctx context.Context, tx *sql.Tx) error {
+        if readSQL := "x"; readSQL != "" {
+            _ = readSQL
+        };
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func ReadAfterForBodySemicolon(ctx context.Context, tx *sql.Tx) error {
+        for readSQL := "x"; readSQL != ""; readSQL = "" {
+            _ = readSQL
+        };
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func CleanCompositeIfHeader(ctx context.Context, tx *sql.Tx) error {
+        if readSQL := []string{"x"}; len(readSQL) > 0 {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+"""),
+
+    "WRAPPED_MULTI_NAME_CONST_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const wrappedUnused,
+        wrappedAgentsSQL = "x",
+            `SELECT id FROM ibex_core.agents`
+    const (
+        groupedUnused,
+        groupedWrappedSQL = "x",
+            `SELECT id FROM ibex_core.agents`
+        groupedTypedUnused,
+        groupedTypedSQL string = "x",
+            `SELECT id FROM ibex_core.agents`
+    )
+
+    func ReadWrappedTopMultiNameConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, wrappedAgentsSQL)
+        return err
+    }
+
+    func ReadWrappedGroupedMultiNameConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, groupedWrappedSQL)
+        return err
+    }
+
+    func ReadWrappedGroupedTypedMultiNameConst(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, groupedTypedSQL)
+        return err
+    }
+"""),
+
+    "WRAPPED_MULTI_NAME_PIN_CONST_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    const wrappedUnused,
+        wrappedPin = "x",
+            `SET LOCAL ROLE ibex_app;
+SELECT set_config('app.current_org_id', $1, true)`
+    const (
+        groupedUnused,
+        groupedWrappedPin = "x",
+            `SET LOCAL ROLE ibex_app;
+SELECT set_config('app.current_org_id', $1, true)`
+    )
+
+    func PinnedByWrappedTopConst(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, wrappedPin, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedByWrappedGroupedConst(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, groupedWrappedPin, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "ELSE_IF_INIT_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func CleanElseIfOwnInitShadow(ctx context.Context, tx *sql.Tx, c bool) error {
+        if c {
+            return nil
+        } else if readSQL := "x"; readSQL != "" {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        } else {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterElseIfOwnInitShadow(ctx context.Context, tx *sql.Tx, c bool) error {
+        if c {
+            return nil
+        } else if readSQL := "x"; readSQL != "" {
+            _ = readSQL
+        } else {
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+"""),
+
+    "LABEL_CASE_NEWLINE_HEADER_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func ReadAfterLabeledFor(ctx context.Context, tx *sql.Tx) error {
+Loop: for readSQL := "x"; readSQL != ""; readSQL = "" {
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func CleanLabeledForInside(ctx context.Context, tx *sql.Tx) error {
+Loop: for readSQL := "x"; readSQL != ""; readSQL = "" {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterCaseFor(ctx context.Context, tx *sql.Tx, v int) error {
+        switch v {
+        case 1: for readSQL := "x"; readSQL != ""; readSQL = "" {
+            _ = readSQL
+        }
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func CleanCaseForInside(ctx context.Context, tx *sql.Tx, v int) error {
+        switch v {
+        case 1: for readSQL := "x"; readSQL != ""; readSQL = "" {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        }
+        return nil
+    }
+
+    func ReadAfterNewlineIf(ctx context.Context, tx *sql.Tx) error {
+        if
+            readSQL := "x"; readSQL != "" {
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+
+    func CleanNewlineIfInside(ctx context.Context, tx *sql.Tx) error {
+        if
+            readSQL := "x"; readSQL != "" {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+"""),
+
+    "TYPE_CONVERSION_HEADER_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readSQL = `SELECT id FROM ibex_core.agents`
+
+    func CleanTypeConversionInitShadow(ctx context.Context, tx *sql.Tx, v any) error {
+        if readSQL := interface{}(v).(string); readSQL != "" {
+            _, err := tx.QueryContext(ctx, readSQL)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterTypeConversionInitShadow(ctx context.Context, tx *sql.Tx, v any) error {
+        if readSQL := interface{}(v).(string); readSQL != "" {
+            _ = readSQL
+        }
+        _, err := tx.QueryContext(ctx, readSQL)
+        return err
+    }
+"""),
+
+    "SHORT_DECL_RHS_SCOPE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const agentsSQL = `SELECT id FROM ibex_core.agents`
+
+    func ReadInShortDeclRhs(ctx context.Context, db *sql.DB) error {
+        agentsSQL, err := db.QueryContext(ctx, agentsSQL)
+        _ = agentsSQL
+        return err
+    }
+
+    func ReadInIfShortDeclRhs(ctx context.Context, tx *sql.Tx) error {
+        if agentsSQL, err := tx.QueryContext(ctx, agentsSQL); err != nil {
+            return err
+        } else {
+            _ = agentsSQL
+        }
+        return nil
+    }
+
+    func CleanShortDeclLocalShadow(ctx context.Context, tx *sql.Tx) error {
+        agentsSQL, err := "x", error(nil)
+        _ = err
+        _, err = tx.QueryContext(ctx, agentsSQL)
+        return err
+    }
+"""),
+
+    "ENCLOSING_LOCAL_SHADOW_NESTED_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const unusedTop, pinSQL = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    const (
+        unusedGrouped, groupedPin = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+        unusedTyped, typedPin string = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    )
+
+    func NestedLocalShadowTop(ctx context.Context, tx *sql.Tx) error {
+        pinSQL := "SELECT 1"
+        return func() error {
+            if _, err := tx.ExecContext(ctx, pinSQL); err != nil {
+                return err
+            }
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }()
+    }
+
+    func NestedLocalShadowGrouped(ctx context.Context, tx *sql.Tx) error {
+        groupedPin := "SELECT 1"
+        return func() error {
+            if _, err := tx.ExecContext(ctx, groupedPin); err != nil {
+                return err
+            }
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }()
+    }
+
+    func NestedLocalShadowTyped(ctx context.Context, tx *sql.Tx) error {
+        typedPin := "SELECT 1"
+        return func() error {
+            if _, err := tx.ExecContext(ctx, typedPin); err != nil {
+                return err
+            }
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }()
+    }
+
+    func NestedNoLocalShadowPinned(ctx context.Context, tx *sql.Tx) error {
+        return func() error {
+            if _, err := tx.ExecContext(ctx, pinSQL); err != nil {
+                return err
+            }
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        }()
+    }
+"""),
+
+    "CALLBACK_PARAM_HELPER_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func CallbackParamShadowsHelper(ctx context.Context, db *sql.DB) error {
+        return withTenant(ctx, db, func(withTenant *sql.Tx) error {
+            _, err := withTenant.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+"""),
+
+    "ENCLOSING_PARAM_HELPER_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func EnclosingParamShadowsHelper(
+        ctx context.Context,
+        db *sql.DB,
+        withTenant func(context.Context, *sql.DB, func(*sql.Tx) error) error,
+    ) error {
+        return withTenant(ctx, db, func(tx *sql.Tx) error {
+            _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+            return err
+        })
+    }
+"""),
+
+    "SPACED_QUALIFIED_RESULT_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func PinnedWithSpacedQualifiedResult(ctx context.Context, tx *sql.Tx) (pgtenant .Client, error) {
+        if err := pgtenant.PinOrg(ctx, tx, "org"); err != nil {
+            return pgtenant .Client{}, err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return pgtenant .Client{}, err
+    }
+"""),
+
+    "NAMED_RESULT_BUILTIN_GROUP_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const error = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func ReadNamedResultErrorShadow(ctx context.Context, tx *sql.Tx, orgID string) (error, other string) {
+        if _, err := tx.ExecContext(ctx, error, orgID); err != nil {
+            return "", ""
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return other, err
+    }
+
+    func PinnedByPackageErrorConst(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, error, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
+
+    "PARAM_TYPE_FIELD_SHADOW_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const agentsSQL = `SELECT id FROM ibex_core.agents`
+
+    func NestedStructFieldParam(ctx context.Context, db *sql.DB, opts struct { agentsSQL string }) error {
+        return func() error {
+            _, err := db.QueryContext(ctx, agentsSQL)
+            _ = opts
+            return err
+        }()
+    }
+
+    func NestedFuncTypeParam(ctx context.Context, db *sql.DB, handler func(agentsSQL string)) error {
+        return func() error {
+            _, err := db.QueryContext(ctx, agentsSQL)
+            _ = handler
+            return err
+        }()
+    }
+
+    func CleanRealParamShadow(ctx context.Context, db *sql.DB, agentsSQL string) error {
+        return func() error {
+            _, err := db.QueryContext(ctx, agentsSQL)
+            return err
+        }()
+    }
+"""),
+
+    "SEMICOLON_LOOKAHEAD_HEADER_SCOPE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    const readOrgs = `SELECT id FROM ibex_core.agents`
+
+    func ReadAfterSameLineIfSemicolon(ctx context.Context, tx *sql.Tx, ok bool) error {
+        if readOrgs := 1; readOrgs > 0 {
+            _ = readOrgs
+        }; touch();
+        if ok {
+            _, err := tx.QueryContext(ctx, readOrgs)
+            return err
+        }
+        return nil
+    }
+
+    func ReadAfterSameLineForSemicolon(ctx context.Context, tx *sql.Tx, ok bool) error {
+        for readOrgs := 0; readOrgs < 1; readOrgs++ {
+            _ = readOrgs
+        }; touch();
+        if ok {
+            _, err := tx.QueryContext(ctx, readOrgs)
+            return err
+        }
+        return nil
+    }
+
+    func CleanForTwoSemicolonHeader(ctx context.Context, tx *sql.Tx) error {
+        for readOrgs := []string{"x"}; len(readOrgs) < 2; readOrgs = append(readOrgs, "y") {
+            _, err := tx.QueryContext(ctx, readOrgs)
+            return err
+        }
+        return nil
+    }
+
+    func CleanIfCompositeConditionHeader(ctx context.Context, tx *sql.Tx) error {
+        if readOrgs := []string{"x"}; len(readOrgs) > 0 {
+            _, err := tx.QueryContext(ctx, readOrgs)
+            return err
+        }
+        return nil
+    }
+"""),
+
+    "PACKAGE_VAR_OVERWRITE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    var unusedVar, unstablePin = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    var (
+        groupedUnused, groupedUnstable = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+        typedUnused, typedUnstable string = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    )
+    var unusedOther, otherUnstable = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func init() {
+        unstablePin = `SELECT 1`
+        groupedUnstable = `SELECT 1`
+        typedUnstable = `SELECT 1`
+    }
+
+    func ReadUnstablePin(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, unstablePin, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ReadGroupedUnstablePin(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, groupedUnstable, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ReadTypedUnstablePin(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, typedUnstable, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ReadOtherUnstablePin(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, otherUnstable, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func overwriteOther() {
+        otherUnstable = `SELECT 1`
+    }
+"""),
+
+    "PACKAGE_VAR_OVERWRITE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    var unusedStable, stablePin = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    var (
+        groupedStableUnused, groupedStablePin = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+        typedStableUnused, typedStablePin string = "x", `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+    )
+    var singleStablePin = `SET LOCAL ROLE ibex_app; SELECT set_config('app.current_org_id', $1, true)`
+
+    func PinnedByStableVars(ctx context.Context, tx *sql.Tx, orgID string) error {
+        if _, err := tx.ExecContext(ctx, stablePin, orgID); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, groupedStablePin, orgID); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, typedStablePin, orgID); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx, singleStablePin, orgID); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+"""),
 }
