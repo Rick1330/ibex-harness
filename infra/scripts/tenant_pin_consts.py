@@ -13,19 +13,18 @@ from tenant_pin_header import (  # noqa: F401 - re-exported for callers
     _header_body_brace,
     _header_kind,
 )
+from tenant_pin_locals import _local_binding  # noqa: F401 - re-exported
 from tenant_pin_scope import (  # noqa: F401 - re-exported for callers
     _effective_params,
     _effective_result_names,
-    _local_binding,
     _named_result_names,
     _parameter_shadows,
     _unit_scope,
 )
+from tenant_pin_grouped import _grouped_binding_offsets, _lhs_items
 from tenant_pin_specs import (  # noqa: F401 - _package_consts is re-exported
     SpecScan,
     SpecTexts,
-    _grouped_binding_offsets,
-    _lhs_items,
     _nesting_depths,
     _package_consts,
     _spec_end,
@@ -128,7 +127,11 @@ def _declaration_offsets(name: str, scan: SpecScan) -> list[int]:
         if declaration
     )
     offsets.extend(declared)
-    offsets.extend(_grouped_binding_offsets(name, code))
+    offsets.extend(
+        _grouped_binding_offsets(
+            name, code, scan.texts.raw_newlines, scan.texts.nocomment
+        )
+    )
     return offsets
 
 

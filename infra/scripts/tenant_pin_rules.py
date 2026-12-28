@@ -26,12 +26,16 @@ from dataclasses import dataclass, field
 from tenant_pin_lexer import _blank
 from tenant_pin_literals import _string_literal_value
 from tenant_pin_consts import _resolved_consts
-from tenant_pin_scope import (
-    UnitScope,
-    _call_site_scope,
-    _local_binding_in_scope,
-    _unit_scope,
+from tenant_pin_callgraph import _called_names
+from tenant_pin_helper_scope import HelperScope
+from tenant_pin_locals import _local_binding_in_scope
+from tenant_pin_scope import UnitScope, _call_site_scope, _unit_scope
+from tenant_pin_txexempt import (  # noqa: F401 - re-exported for callers
+    _own_tx_field_used,
+    _struct_tx_exempt,
+    _tx_conduit,
 )
+from tenant_pin_txscope import _OwnTexts
 from tenant_pin_sql import _block_comment_end, _tenant_table_refs
 from tenant_pin_prefix import (  # noqa: E402
     _guc_call_has_sql_prefix,
@@ -295,8 +299,10 @@ class Unit:
     result_names: frozenset[str] = frozenset()
     enclosing_result_names: frozenset[str] = frozenset()
     local_names: frozenset[str] = frozenset()
+    local_spans: tuple[tuple[str, int, int], ...] = ()
     enclosing_local_names: frozenset[str] = frozenset()
     raw_newlines: frozenset[int] = frozenset()
+    own_nocomment: str | None = None
 
 
 @dataclass(frozen=True)
@@ -668,29 +674,6 @@ def _pinned_units(
     }
 
 
-def _tx_conduit(unit: Unit, tx_wrappers: dict[str, set[str]]) -> bool:
-    """True for an unexported unit that receives a transaction from its caller.
-
-    Such a unit can pass the transaction to another helper without touching the
-    tx field itself, so it can be a trusted *caller* in the exemption graph. It
-    is not exempt from being scanned: a direct unpinned read in its own body is
-    still a violation, and it confers trust only when its own callers are
-    trusted (see ``_caller_trusted``).
-    """
-    if unit.kind != "decl":
-        return False
-    if unit.name is None:
-        return False
-    if unit.name[0].isupper():
-        return False
-    if re.search(r"\*sql\.Tx\b", unit.params):
-        return True
-    return any(
-        re.search(rf"(?<![\w.])\*?{re.escape(name)}\b", unit.params)
-        for name in tx_wrappers
-    )
-
-
 def _is_allowlisted(unit: Unit, allowed: set[str]) -> bool:
     """True when the unit is one of the file's hand-asserted exceptions."""
     return unit.name is not None and unit.name in allowed
@@ -700,38 +683,26 @@ def _shape_exempt(
     unit: Unit,
     tx_wrappers: dict[str, set[str]],
     body: str,
-    code: str,
+    helper_scope: HelperScope,
 ) -> bool:
     """True when the unit's shape, not its body, is what exempts it."""
     if unit.kind == "literal":
         if unit.callee not in PINNING_HELPERS:
             return False
-        scope = _call_site_scope(unit)
-        return not _local_binding_in_scope(code, unit.callee, scope)
+        scope = _call_site_scope(
+            unit, helper_scope.raw_newlines, helper_scope.nocomment
+        )
+        return not _local_binding_in_scope(
+            helper_scope.masked, unit.callee, scope
+        )
     if unit.name is None:
         return False
     if unit.name[0].isupper():
         return False
     if re.search(r"\*sql\.Tx\b", unit.params):
         return True
-    return _struct_tx_exempt(unit.params, body, tx_wrappers)
-
-
-def _struct_tx_exempt(
-    params: str, body: str, tx_wrappers: dict[str, set[str]]
-) -> bool:
-    """True when the unit receives a tx-carrying struct and reads its tx field.
-
-    Carrying a ``*sql.Tx`` is not enough: the method must actually use that
-    field. A method that ignores it and opens a fresh transaction is scanned like
-    any other code, so its unpinned read is reported.
-    """
-    for name, fields in tx_wrappers.items():
-        if not re.search(rf"(?<![\w.])\*?{re.escape(name)}\b", params):
-            continue
-        if any(re.search(rf"\.\s*{re.escape(tx_field)}\b", body) for tx_field in fields):
-            return True
-    return False
+    texts = _OwnTexts(unit.raw_newlines, unit.own_nocomment)
+    return _struct_tx_exempt(unit.params, tx_wrappers, body, texts)
 
 
 def _decl_names(units: list[Unit]) -> set[str]:
@@ -749,27 +720,3 @@ def _caller_graph(
         for name in _called_names(text, decl_names, unit.name):
             callers[name].append(unit)
     return callers
-
-
-def _called_names(text: str, decl_names: set[str], own_name: str | None) -> list[str]:
-    """Declaration names referenced or method-called in ``text``, minus self.
-
-    A bare reference is a call edge too: ``f := forward`` then ``f(tx)`` runs
-    ``forward`` even though the name never appears in call position. A method
-    call (``s.readAgents(...)``) is an edge as well: the receiver selects the
-    same-file method, and a method that reads through its receiver's transaction
-    must keep the caller that reached it. A bare selector without a call
-    (``x.forward``) is a different symbol, so only a dotted name followed by an
-    argument list counts. Extra edges can only make an unexported helper *less*
-    trusted, so over-recording fails closed.
-    """
-    edges: list[str] = []
-    for name in decl_names:
-        if name == own_name:
-            continue
-        word = re.escape(name)
-        bare = re.search(rf"(?<![\w.]){word}\b", text)
-        method = re.search(rf"\.\s*{word}\s*\(", text)
-        if bare or method:
-            edges.append(name)
-    return edges
