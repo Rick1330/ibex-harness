@@ -227,6 +227,132 @@ GUC_FIXTURES: dict[str, str] = {
             `SELECT other. "set_config"('app.current_org_id', $1, true), set_config('app.current_org_id', $1, true)`, "acme")
         return err
     }
+
+    func WriteUpdateNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `UPDATE t SET x = set_config('app.current_org_id', $1, true) WHERE id = $2`, "acme", "id")
+        return err
+    }
+
+    func WriteInsertNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO t (x) VALUES (set_config('app.current_org_id', 'acme', true))`)
+        return err
+    }
+
+    func WriteInsertValuesNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO t VALUES (set_config('app.current_org_id', 'acme', true))`)
+        return err
+    }
+
+    func WriteInsertSelectNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO t SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteDeleteNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `DELETE FROM t WHERE set_config('app.current_org_id', 'acme', true) IS NOT NULL`)
+        return err
+    }
+
+    func WriteExplainSelectNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteExplainAnalyzeSelectNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN ANALYZE SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteExplainVerboseSelectNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN VERBOSE SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteExplainParenNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN (SELECT set_config('app.current_org_id', 'acme', true))`)
+        return err
+    }
+
+    func WriteParenSelectNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `(SELECT set_config('app.current_org_id', 'acme', true))`)
+        return err
+    }
+
+    func WriteLeadingSemicolonParenShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `; (SELECT set_config('app.current_org_id', 'acme', true), 1)`)
+        return err
+    }
+
+    func WriteDoubleParenSelectNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `((SELECT set_config('app.current_org_id', 'acme', true)))`)
+        return err
+    }
+
+    func WriteUpdateSemicolonNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `UPDATE t SET x = 1; SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteDeleteSemicolonNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `DELETE FROM t WHERE id = 1; SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteInsertSemicolonNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO t VALUES (1); SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteExplainParenAnalyzeNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN (ANALYZE) SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteExplainParenBuffersNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN (ANALYZE, BUFFERS) SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteExplainParenUpdateNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET x = set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteCommentLineFormatNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', $1, true) -- %s`)
+        return err
+    }
+
+    func WriteCommentLineBraceNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', $1, true) -- {}`)
+        return err
+    }
+
+    func WriteCommentBlockPercentNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `SELECT set_config('app.current_org_id', $1, true) /* 10% off */`)
+        return err
+    }
 """),
 
     "GUC_EXPRESSION_TAILS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -386,6 +512,68 @@ org_id`)
     func AliasTailProseShape(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `SELECT set_config('app.current_org_id', 'acme', true) AS org_id was ignored`)
+        return err
+    }
+"""),
+
+    "GUC_NESTED_STATEMENT_PROSE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ProseUpdateNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `UPDATE failed to execute set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseInsertNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT failed to execute set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseDeleteNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `DELETE failed to execute set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseExplainNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN failed to execute set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseUpdateWhereNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `UPDATE failed where set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseUpdateSetNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `UPDATE failed set set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func ProseUpdateFormatNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `UPDATE t SET x = set_config('app.current_org_id', %s, true)`)
+        return err
+    }
+
+    func ProseUpdateBraceNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `UPDATE t SET x = set_config('app.current_org_id', {}, true)`)
+        return err
+    }
+
+    func ParenBareCallNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `(set_config('app.current_org_id', 'acme', true))`)
+        return err
+    }
+
+    func ParenSemicolonSelectNestedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `( ; SELECT set_config('app.current_org_id', 'acme', true))`)
         return err
     }
 """),
@@ -642,6 +830,186 @@ org_id`)
         }
         if _, err := tx.ExecContext(ctx,
             `SELECT other. "set_config"('app.current_org_id', $1, true), set_config('app.current_org_id', $1, true)`, "acme"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedUpdateNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `UPDATE t SET x = set_config('app.current_org_id', $1, true) WHERE id = $2`, "acme", "id"); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedInsertNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `INSERT INTO t (x) VALUES (set_config('app.current_org_id', 'acme', true))`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedInsertValuesNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `INSERT INTO t VALUES (set_config('app.current_org_id', 'acme', true))`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedInsertSelectNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `INSERT INTO t SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedDeleteNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `DELETE FROM t WHERE set_config('app.current_org_id', 'acme', true) IS NOT NULL`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedExplainSelectNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `EXPLAIN SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedExplainAnalyzeSelectNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `EXPLAIN ANALYZE SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedExplainVerboseSelectNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `EXPLAIN VERBOSE SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedExplainParenNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `EXPLAIN (SELECT set_config('app.current_org_id', 'acme', true))`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedParenSelectNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `(SELECT set_config('app.current_org_id', 'acme', true))`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedLeadingSemicolonParenShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `; (SELECT set_config('app.current_org_id', 'acme', true), 1)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedDoubleParenSelectNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `((SELECT set_config('app.current_org_id', 'acme', true)))`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedUpdateSemicolonNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `UPDATE t SET x = 1; SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedDeleteSemicolonNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `DELETE FROM t WHERE id = 1; SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func PinnedInsertSemicolonNestedShape(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `INSERT INTO t VALUES (1); SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
             return err
         }
         _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)

@@ -204,7 +204,9 @@ GUC_WRITE_STATEMENT = re.compile(
     r"(?:\s*\([^)]*\))?\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(|"
     r"VALUES\s*\(|"
     r"SET\s+(?:LOCAL\s+|SESSION\s+)?(?:app\.current_org_id|\"app\.current_org_id\")\s*=|"
-    rf"{_SET_CONFIG_CALL})"
+    r"(?:INSERT|UPDATE|DELETE|EXPLAIN)\b|"
+    rf"{_SET_CONFIG_CALL}|"
+    r"(?:\(\s*)+(?:SELECT\b|WITH\b|VALUES\s*\(|TABLE\b))"
 )
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
@@ -480,14 +482,20 @@ def _call_tail(text: str, call: re.Match[str]) -> str:
     return text[_closing_paren(text, opening):] if opening != -1 else ""
 
 
+def _statement_opener(text: str) -> str:
+    """``text`` after leading whitespace, empty statements, and grouping ``(``."""
+    rest = _strip_leading_statement_separators(text)
+    while rest.startswith("("):
+        rest = _strip_leading_statement_separators(rest[1:])
+    return rest
+
+
 def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
     """True valid tail, False prose, None when parser exhaustion is indeterminate."""
     stripped = _call_tail(text, call).strip()
     if not stripped:
         return True
-    select_head = _strip_leading_statement_separators(text).lower().startswith(
-        "select"
-    )
+    select_head = _statement_opener(text).lower().startswith("select")
     return _tail_fragment_status(
         stripped,
         select_head,
