@@ -2,6 +2,9 @@
   "schema_version": 1,
   "benchmark": "ranking_quality",
   "gold_set": "ranking_quality_v2",
+  "sha": "de2856cfb148de2d2b6281d860fcbc5ea54fd051",
+  "gold_set_hash": "ea7d50cbc23e997fd6da70f5b78d47b1635db0c90c197dbb0175bd30f51ade72",
+  "seed": 20261103,
   "reranker": "stub/lexical-overlap@1",
   "graph_mode_distinguished": false,
   "evidence": {

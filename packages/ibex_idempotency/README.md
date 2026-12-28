@@ -79,8 +79,10 @@ ibex-idempotency = { path = "../../packages/ibex_idempotency" }
   state; nothing writes or resolves those states yet.
 - **Lease:** a `claimed` row carries `lease_expires_at` (default 120s). An expired
   claim may be reclaimed by any caller; the previous owner's token version then
-  fails to finalize or release. The lease is not heartbeated, so a claim that
-  outlives it can be reclaimed while its original owner still runs.
+  fails to finalize or release. The management API heartbeats the claim lease
+  while the handler runs via `PostgresIdempotencyLedger.heartbeat` (version-fenced,
+  interval lease/3, no version bump); the heartbeat shares the request event loop,
+  so a synchronous block still stalls refresh, and there is no reaper/worker.
 - **Replay:** a `finalized` row returns the stored `status_code` and
   `response_payload`; a matching key with a different `request_hash` is a
   conflict.
