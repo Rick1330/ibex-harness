@@ -23,6 +23,21 @@ const (
 		)`
 )
 
+var (
+	relayCleanupBackupSignatures = []string{
+		"ibex_core.evidence_outbox_claim_pending_v87_rollback(integer,text[],text[])",
+		"ibex_core.evidence_outbox_recover_in_flight_v87_rollback(double precision,text[],text[])",
+		"ibex_core.evidence_outbox_mark_delivered_v87_rollback(uuid,integer,text[],text[])",
+		"ibex_core.evidence_outbox_mark_failure_v87_rollback(uuid,integer,text,text,integer,text[],text[])",
+	}
+	relayCleanupV87FilteredSignatures = []string{
+		"ibex_core.evidence_outbox_claim_pending(integer,text[],text[])",
+		"ibex_core.evidence_outbox_recover_in_flight(double precision,text[],text[])",
+		"ibex_core.evidence_outbox_mark_delivered(uuid,integer,text[],text[])",
+		relayAllowlistV87MarkFailureSignature,
+	}
+)
+
 type relayCleanupColumn struct {
 	dataType, nullable, defaultValue string
 	exists                           bool
@@ -170,6 +185,15 @@ func TestRelayCleanupObligation_HeadContract(t *testing.T) {
 	})
 	f.requireExecuteMatrix(t, relayAllowlistFunctionGroup{
 		signatures: []string{relayCleanupMarkFailure8}, definer: true, relayExecute: true,
+	})
+	f.requireFunctionsPresent(t, relayAllowlistPresence{
+		signatures: relayCleanupBackupSignatures, want: true,
+	})
+	f.requireFunctionAttributes(t, relayAllowlistAttributes{
+		signatures: relayCleanupBackupSignatures, owner: "ibex_service", definer: true,
+	})
+	f.requireExecuteMatrix(t, relayAllowlistFunctionGroup{
+		signatures: relayCleanupBackupSignatures, definer: true, relayExecute: false,
 	})
 	f.requireUnfilteredCallsDenied(t)
 	f.requireDirectReadsDenied(t)
@@ -459,33 +483,39 @@ func TestRelayCleanupObligation_WrongAllowlistCannotMutateFlag(t *testing.T) {
 	requireCleanupPending(t, state, false)
 }
 
-func TestRelayCleanupObligation_DownToBaseAndRoundTrip(t *testing.T) {
-	f := newRelayCleanupFixture(t)
+type relayCleanupRoundTripIDs struct {
+	plain, already, old string
+}
+
+func (f *relayAllowlistFixture) insertCleanupOutbox(
+	t *testing.T, requestPrefix string,
+) string {
+	t.Helper()
 	tns := f.tenants
-	idsA := allowlist(tns.orgA, tns.agentA)
-	idPlain := f.insertRunWithOutbox(t, relayAllowlistRunSeed{
+	return f.insertRunWithOutbox(t, relayAllowlistRunSeed{
 		orgID: tns.orgA, sessionID: tns.sessionA,
-		requestID: "req-cleanup-down-plain-" + uuid.NewString(),
+		requestID: requestPrefix + uuid.NewString(),
 		agentID:   relayAllowlistBoundAgent(tns.agentA),
 	})
-	idAlready := f.insertRunWithOutbox(t, relayAllowlistRunSeed{
-		orgID: tns.orgA, sessionID: tns.sessionA,
-		requestID: "req-cleanup-down-already-" + uuid.NewString(),
-		agentID:   relayAllowlistBoundAgent(tns.agentA),
-	})
-	idOld := f.insertRunWithOutbox(t, relayAllowlistRunSeed{
-		orgID: tns.orgA, sessionID: tns.sessionA,
-		requestID: "req-cleanup-down-old-" + uuid.NewString(),
-		agentID:   relayAllowlistBoundAgent(tns.agentA),
-	})
-	f.forceInFlight(t, relayAllowlistInFlight{id: idOld, attempts: 1})
+}
+
+func (f *relayAllowlistFixture) seedDownRoundTripIDs(
+	t *testing.T,
+) relayCleanupRoundTripIDs {
+	t.Helper()
+	ids := relayCleanupRoundTripIDs{
+		plain:   f.insertCleanupOutbox(t, "req-cleanup-down-plain-"),
+		already: f.insertCleanupOutbox(t, "req-cleanup-down-already-"),
+		old:     f.insertCleanupOutbox(t, "req-cleanup-down-old-"),
+	}
+	f.forceInFlight(t, relayAllowlistInFlight{id: ids.old, attempts: 1})
 	f.updateOutbox(t, relayAllowlistOutboxUpdate{
 		what: "arm plain cleanup flag",
 		query: `
 			UPDATE ibex_core.evidence_outbox
 			SET projection_cleanup_pending = TRUE, last_error = 'boom'
 			WHERE id = $1::uuid`,
-		args: []any{idPlain},
+		args: []any{ids.plain},
 	})
 	f.updateOutbox(t, relayAllowlistOutboxUpdate{
 		what: "arm already-marked cleanup flag",
@@ -493,36 +523,63 @@ func TestRelayCleanupObligation_DownToBaseAndRoundTrip(t *testing.T) {
 			UPDATE ibex_core.evidence_outbox
 			SET projection_cleanup_pending = TRUE, last_error = $2
 			WHERE id = $1::uuid`,
-		args: []any{idAlready, "boom\n" + relayCleanupMarker},
+		args: []any{ids.already, "boom\n" + relayCleanupMarker},
 	})
+	return ids
+}
 
-	downToVersion(t, f.dsn, relayCleanupBaseVersion)
+func requireDownToBase(t *testing.T, f *relayAllowlistFixture) {
+	t.Helper()
 	requireVersion(t, f.dsn, relayCleanupBaseVersion)
 	f.requireCleanupColumn(t, false)
 	f.requireFunctionsPresent(t, relayAllowlistPresence{
-		signatures: []string{relayAllowlistV87MarkFailureSignature}, want: true,
+		signatures: relayCleanupBackupSignatures, want: false,
+	})
+	f.requireFunctionsPresent(t, relayAllowlistPresence{
+		signatures: relayCleanupV87FilteredSignatures, want: true,
 	})
 	f.requireFunctionsPresent(t, relayAllowlistPresence{
 		signatures: []string{relayCleanupMarkFailure8}, want: false,
 	})
-	f.requireClaimColumns(t, relayAllowlistClaimColumns[:16])
-	requireDownMarker(t, f.downRowState(t, idPlain), "boom")
-	requireDownMarker(t, f.downRowState(t, idAlready), "boom")
+}
 
+func requireDownToBaseFullContract(t *testing.T, f *relayAllowlistFixture) {
+	t.Helper()
+	requireDownToBase(t, f)
+	f.requireFunctionAttributes(t, relayAllowlistAttributes{
+		signatures: relayCleanupV87FilteredSignatures, owner: "ibex_service", definer: true,
+	})
+	f.requireExecuteMatrix(t, relayAllowlistFunctionGroup{
+		signatures: relayCleanupV87FilteredSignatures, definer: true, relayExecute: true,
+	})
+	f.requireClaimColumns(t, relayAllowlistClaimColumns[:16])
+}
+
+func requireV87MarkFailure(
+	t *testing.T, f *relayAllowlistFixture, id string, ids relayAllowlistIDs,
+) {
+	t.Helper()
 	f.requireMarkCount(t, "v87 failure", f.markFailureV87(t, relayAllowlistFailure{
-		mark:      relayAllowlistMark{id: idOld, attempts: 1, ids: idsA},
+		mark:      relayAllowlistMark{id: id, attempts: 1, ids: ids},
 		status:    "failed",
 		lastError: "old",
 		delaySecs: 1,
 	}), 1)
-	oldState := f.downRowState(t, idOld)
+	oldState := f.downRowState(t, id)
 	if !oldState.isFailedWithError("old") {
 		t.Fatalf("v87 mark result = %+v, want failed/old", oldState)
 	}
+}
 
+func upToHead(t *testing.T, f *relayAllowlistFixture) {
+	t.Helper()
 	if err := Up(f.dsn); err != nil {
 		t.Fatalf("re-up 000089: %v", err)
 	}
+}
+
+func requireFirstReUp(t *testing.T, f *relayAllowlistFixture) {
+	t.Helper()
 	requireVersion(t, f.dsn, f.head)
 	f.requireCleanupColumn(t, true)
 	f.requireFunctionsPresent(t, relayAllowlistPresence{
@@ -531,8 +588,69 @@ func TestRelayCleanupObligation_DownToBaseAndRoundTrip(t *testing.T) {
 	f.requireFunctionsPresent(t, relayAllowlistPresence{
 		signatures: []string{relayCleanupMarkFailure8}, want: true,
 	})
+	f.requireFunctionsPresent(t, relayAllowlistPresence{
+		signatures: relayCleanupBackupSignatures, want: true,
+	})
+	f.requireFunctionAttributes(t, relayAllowlistAttributes{
+		signatures: relayCleanupBackupSignatures, owner: "ibex_service", definer: true,
+	})
+	f.requireExecuteMatrix(t, relayAllowlistFunctionGroup{
+		signatures: relayCleanupBackupSignatures, definer: true, relayExecute: false,
+	})
 	f.requireClaimColumns(t, relayAllowlistClaimColumns)
-	requireCleanupPending(t, f.outboxState(t, idPlain), true)
-	requireCleanupPending(t, f.outboxState(t, idAlready), true)
-	requireCleanupPending(t, f.outboxState(t, idOld), false)
+}
+
+func requireRoundTripPendingStates(
+	t *testing.T, f *relayAllowlistFixture, ids relayCleanupRoundTripIDs,
+) {
+	t.Helper()
+	requireCleanupPending(t, f.outboxState(t, ids.plain), true)
+	requireCleanupPending(t, f.outboxState(t, ids.already), true)
+	requireCleanupPending(t, f.outboxState(t, ids.old), false)
+}
+
+func requireSecondRoundTrip(
+	t *testing.T, f *relayAllowlistFixture, ids relayCleanupRoundTripIDs,
+) {
+	t.Helper()
+	// A second down/up cycle proves the restored 000087 helpers rename to the
+	// same backup names without collision and the marker round-trip is stable.
+	downToVersion(t, f.dsn, relayCleanupBaseVersion)
+	requireDownToBase(t, f)
+	if err := Up(f.dsn); err != nil {
+		t.Fatalf("second re-up 000089: %v", err)
+	}
+	requireVersion(t, f.dsn, f.head)
+	f.requireCleanupColumn(t, true)
+	f.requireFunctionsPresent(t, relayAllowlistPresence{
+		signatures: relayCleanupBackupSignatures, want: true,
+	})
+	f.requireFunctionsPresent(t, relayAllowlistPresence{
+		signatures: relayCleanupV87FilteredSignatures[0:3], want: true,
+	})
+	f.requireFunctionsPresent(t, relayAllowlistPresence{
+		signatures: []string{relayAllowlistV87MarkFailureSignature}, want: false,
+	})
+	f.requireFunctionsPresent(t, relayAllowlistPresence{
+		signatures: []string{relayCleanupMarkFailure8}, want: true,
+	})
+	requireRoundTripPendingStates(t, f, ids)
+}
+
+func TestRelayCleanupObligation_DownToBaseAndRoundTrip(t *testing.T) {
+	f := newRelayCleanupFixture(t)
+	idsA := allowlist(f.tenants.orgA, f.tenants.agentA)
+	ids := f.seedDownRoundTripIDs(t)
+
+	downToVersion(t, f.dsn, relayCleanupBaseVersion)
+	requireDownToBaseFullContract(t, f)
+	requireDownMarker(t, f.downRowState(t, ids.plain), "boom")
+	requireDownMarker(t, f.downRowState(t, ids.already), "boom")
+	requireV87MarkFailure(t, f, ids.old, idsA)
+
+	upToHead(t, f)
+	requireFirstReUp(t, f)
+	requireRoundTripPendingStates(t, f, ids)
+
+	requireSecondRoundTrip(t, f, ids)
 }
