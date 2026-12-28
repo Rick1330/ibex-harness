@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -107,6 +108,24 @@ def test_parse_memory_credentials_rejects_non_string_fields() -> None:
     for raw in cases:
         with pytest.raises(ValueError):
             parse_memory_credentials(raw)
+
+
+_FIXTURE = (
+    Path(__file__).resolve().parents[3]
+    / "infra/testing/memory_credential_contract_cases.json"
+)
+
+
+def test_shared_contract_fixture() -> None:
+    cases = json.loads(_FIXTURE.read_text())
+    for case in cases["accepted"]:
+        lookup = parse_memory_credentials(case["raw"])
+        assert (
+            lookup.resolve(UUID(case["org_id"]), UUID(case["agent_id"])) == case["token"]
+        )
+    for case in cases["rejected"]:
+        with pytest.raises(ValueError, match=case["reason"]):
+            parse_memory_credentials(case["raw"])
 
 
 def test_memory_credentials_is_masked_in_settings() -> None:

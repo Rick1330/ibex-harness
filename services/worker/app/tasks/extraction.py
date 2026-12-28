@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from typing import Any
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.budget_ledger import PostgresBudgetLedger
 from app.celery_app import celery_app
 from app.config import Settings, get_settings
+from app.credentials.memory_credentials import parse_memory_credentials
 from app.db import create_engine, create_session_factory
 from app.extraction.batch import BatchJob, BatchRunResult, parse_turns, run_batch_extraction
 from app.extraction.factory import load_active_extraction_provider
@@ -31,14 +33,43 @@ def _parse_uuid(raw: object, field: str) -> UUID:
 
 
 def _memory_writer(settings: Settings) -> HttpMemoryWriter:
-    writer_token = settings.memory_api_token
-    if not settings.memory_base_url or writer_token is None:
-        raise ValueError("memory_base_url and memory_api_token are required")
-    token = writer_token.get_secret_value()
-    if not token.strip():
-        raise ValueError("memory_api_token is required")
+    if not settings.memory_base_url:
+        raise ValueError("memory_base_url is required")
+    token = _legacy_memory_token(settings)
+    credentials = _configured_memory_credentials(settings)
+    _require_distinct_memory_tokens(token, credentials)
     return HttpMemoryWriter(
-        MemoryHttpConfig(base_url=settings.memory_base_url, token=token)
+        MemoryHttpConfig(
+            base_url=settings.memory_base_url, token=token, credentials=credentials
+        )
+    )
+
+
+def _legacy_memory_token(settings: Settings) -> str:
+    if settings.memory_api_token is None:
+        return ""
+    return settings.memory_api_token.get_secret_value().strip()
+
+
+def _configured_memory_credentials(settings: Settings):
+    raw = settings.memory_credentials.get_secret_value() if settings.memory_credentials else ""
+    return parse_memory_credentials(raw)
+
+
+def _require_distinct_memory_tokens(token, credentials) -> None:
+    if not token and not credentials:
+        raise ValueError("memory_api_token or memory_credentials is required")
+    if token and _matches_any(token, credentials.tokens()):
+        raise ValueError(
+            "memory_api_token must differ from every IBEX_WORKER_MEMORY_CREDENTIALS token"
+        )
+
+
+def _matches_any(value: str, candidates) -> bool:
+    encoded = value.encode("utf-8")
+    return any(
+        hmac.compare_digest(encoded, candidate.encode("utf-8"))
+        for candidate in candidates
     )
 
 
@@ -89,6 +120,7 @@ def extract_session_memories(self: IbexTask, **kwargs: Any) -> dict[str, Any]:
     turns = parse_turns(kwargs.get("turns"))
     settings = get_settings()
     writer = _memory_writer(settings)
+    writer.require_credential(org_id, agent_id)
     engine: AsyncEngine | None = None
     try:
         # SessionStore setup stays inside try so writer.close() always runs.

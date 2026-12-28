@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rick1330/ibex-harness/packages/pgtenant"
 	"github.com/google/uuid"
@@ -35,6 +36,16 @@ type ClaimOutcome struct {
 	RetryAfter time.Duration
 }
 type ClaimKind string
+
+// LedgerInspection is a read-only snapshot of one org's ledger rows.
+// Unsupported counts every state the runtime does not handle (reconciling,
+// failed_terminal): the schema admits them but nothing writes or resolves them.
+type LedgerInspection struct {
+	Claimed        int64
+	ClaimedExpired int64
+	Finalized      int64
+	Unsupported    int64
+}
 
 const (
 	ClaimOwned      ClaimKind = "owned"
@@ -98,7 +109,10 @@ func scanLedgerRow(s rowScanner) (ledgerRow, error) {
 }
 
 func validClaim(p Principal, key, requestHash string) bool {
-	return p.OrgID != uuid.Nil && p.AgentID != uuid.Nil && strings.TrimSpace(key) != "" && strings.TrimSpace(requestHash) != "" && len(key) <= 256
+	// Characters, not bytes: the column is char_length-bounded and the Python
+	// ledger bounds code points, so a byte bound would reject a valid
+	// multibyte key in Go only.
+	return p.OrgID != uuid.Nil && p.AgentID != uuid.Nil && strings.TrimSpace(key) != "" && strings.TrimSpace(requestHash) != "" && utf8.RuneCountInString(key) <= 256
 }
 
 func (l *PostgresLedger) Claim(ctx context.Context, p Principal, key, requestHash string) (ClaimOutcome, error) {
@@ -257,4 +271,44 @@ func (l *PostgresLedger) Release(ctx context.Context, claim ClaimToken) error {
 		}
 		return nil
 	})
+}
+
+// inspectLedgerSQL classifies every ledger row of one org. It is a single
+// static statement whose only bound argument is the org.
+const inspectLedgerSQL = `
+SELECT count(*) FILTER (WHERE state='claimed') AS claimed,
+       count(*) FILTER (WHERE state='claimed' AND lease_expires_at <= NOW()) AS claimed_expired,
+       count(*) FILTER (WHERE state='finalized') AS finalized,
+       count(*) FILTER (WHERE state NOT IN ('claimed','finalized')) AS unsupported
+  FROM ibex_core.idempotency_ledger
+ WHERE organization_id = $1`
+
+// Inspect reports one org's ledger state counts: claimed, claimed with an
+// expired lease, finalized, and unsupported states.
+//
+// It is strictly read-only. The transaction is pinned to the org through
+// pgtenant.PinOrg and runs READ ONLY, so it cannot delete or reconcile an
+// expired claim: a lease can expire while its owner still runs, and acting on
+// those counts remains an owner policy decision.
+func (l *PostgresLedger) Inspect(ctx context.Context, principal Principal) (LedgerInspection, error) {
+	if principal.OrgID == uuid.Nil {
+		return LedgerInspection{}, ErrInvalidLedgerClaim
+	}
+	tx, err := l.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return LedgerInspection{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := pgtenant.PinOrg(ctx, tx, principal.OrgID); err != nil {
+		return LedgerInspection{}, err
+	}
+	var out LedgerInspection
+	if err := tx.QueryRowContext(ctx, inspectLedgerSQL, principal.OrgID).
+		Scan(&out.Claimed, &out.ClaimedExpired, &out.Finalized, &out.Unsupported); err != nil {
+		return LedgerInspection{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return LedgerInspection{}, err
+	}
+	return out, nil
 }

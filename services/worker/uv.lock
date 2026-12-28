@@ -617,6 +617,18 @@ version = "0.1.0"
 source = { directory = "../../packages/ibex_async_db" }
 
 [[package]]
+name = "ibex-credentials"
+version = "0.1.0"
+source = { directory = "../../packages/ibex_credentials" }
+
+[package.metadata]
+requires-dist = [
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "ibex-idempotency"
 version = "0.1.0"
 source = { directory = "../../packages/ibex_idempotency" }
@@ -643,6 +655,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
     { name = "ibex-async-db" },
+    { name = "ibex-credentials" },
     { name = "ibex-idempotency" },
     { name = "kombu" },
     { name = "opentelemetry-api" },
@@ -672,6 +685,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "ibex-async-db", directory = "../../packages/ibex_async_db" },
+    { name = "ibex-credentials", directory = "../../packages/ibex_credentials" },
     { name = "ibex-idempotency", directory = "../../packages/ibex_idempotency" },
     { name = "kombu", specifier = ">=5.4,<6" },
     { name = "opentelemetry-api", specifier = ">=1.27.0" },

@@ -126,6 +126,13 @@ _LOCK_AGENT_SQL = """
     FOR UPDATE
 """
 
+_AGENT_TARGET_SQL = """
+    SELECT id
+    FROM ibex_core.agents
+    WHERE id = CAST(:agent_id AS uuid)
+      AND org_id = CAST(:org_id AS uuid)
+"""
+
 _SESSION_EXISTS_SQL = """
     SELECT EXISTS (
         SELECT 1
@@ -383,6 +390,26 @@ async def get_agent(session: AsyncSession, org_id: UUID, agent_id: UUID) -> Agen
     if row is None:
         raise ApiError(code=NOT_FOUND, message=AGENT_NOT_FOUND_MSG)
     return _agent_from_row(row)
+
+
+async def agent_target_exists(
+    session: AsyncSession, org_id: UUID, agent_id: UUID
+) -> bool:
+    """True when the agent row exists in ``org_id``, even if soft-deleted.
+
+    Idempotent DELETE retries need this: the first delete soft-deletes the
+    agent, so ``get_agent`` can no longer resolve the target and the ledger
+    would never get the chance to replay the stored 204. Tenant pairing is the
+    property that must hold before a claim (the ledger's agent foreign key is
+    on the agent id alone), and a soft-deleted row carries the same org_id.
+    A non-replay request on a soft-deleted agent still ends in the handler's
+    existing 404.
+    """
+    result = await session.execute(
+        text(_AGENT_TARGET_SQL),
+        {"agent_id": str(agent_id), "org_id": str(org_id)},
+    )
+    return result.first() is not None
 
 
 @dataclass(frozen=True)

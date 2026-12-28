@@ -26,15 +26,18 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app/services/worker
 
 COPY packages/ibex_async_db /app/packages/ibex_async_db
+COPY packages/ibex_credentials /app/packages/ibex_credentials
 COPY packages/ibex_idempotency /app/packages/ibex_idempotency
 RUN mkdir -p /wheels && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_async_db \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_credentials \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_idempotency
 COPY services/worker/pyproject.toml services/worker/uv.lock ./
 
 RUN uv sync --frozen --no-build --no-install-project --find-links /wheels \
     --no-install-package ibex-async-db --no-install-package ibex-idempotency \
+    --no-install-package ibex-credentials \
     && uv pip install --no-deps --no-index --find-links /wheels \
-    "ibex-async-db==0.1.0" "ibex-idempotency==0.1.0"
+    "ibex-async-db==0.1.0" "ibex-idempotency==0.1.0" "ibex-credentials==0.1.0"
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 LABEL org.opencontainers.image.licenses="Apache-2.0" \

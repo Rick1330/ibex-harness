@@ -19,6 +19,19 @@ from app.idempotency_ledger import fingerprint_enqueue
 def _reset_enqueue_state() -> None:
     reset_enqueue_state()
 
+def test_enqueue_out_of_domain_payload_is_400_without_dispatch() -> None:
+    calls: list[dict] = []
+    body = _valid_body(
+        turns=[{"turn_index": 1 << 53, "role": "user", "content": "x"}]
+    )
+    response = _post_enqueue(
+        _client(apply_async=lambda kwargs: calls.append(kwargs)), body
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": "invalid_payload"}
+    assert calls == []
+
+
 def test_enqueue_claim_failure_never_dispatches() -> None:
     calls: list[dict] = []
     _ledger.claim_error = RuntimeError("database down")

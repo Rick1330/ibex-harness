@@ -4,7 +4,7 @@ Tenant-scoped idempotency-store contract and request replay semantics.
 
 ## Contract and ownership
 
-This is a shared package, not a deployable process. Consumers must preserve its tenant, authorization, error, and fail-closed boundaries; do not copy security-sensitive helpers into a service. Current implementation entry points include `redis.go`, `redis_bench_test.go`, `redis_test.go`, `store.go`.
+This is a shared package, not a deployable process. Consumers must preserve its tenant, authorization, error, and fail-closed boundaries; do not copy security-sensitive helpers into a service. Current implementation entry points include `redis.go`, `redis_bench_test.go`, `redis_test.go`, `store.go`, `ledger.go`, and `fingerprint.go` (the Go side of the shared `request-idempotency-core.v1` JCS request envelope).
 
 Status is **implemented in this repository** when source and tests are present; this README does not claim hosted production readiness. Changes that alter a cross-service contract require an ADR, consumer updates, and negative/tenant-isolation tests.
 

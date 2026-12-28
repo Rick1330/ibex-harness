@@ -66,6 +66,18 @@ _RELEASE_CLAIM_SQL = text(
       AND version=:version AND state='claimed'
     """
 )
+# Read-only classification of one org's rows: the only bound parameter is the
+# org, and the statement never mutates. Expired claims are counted, not reaped.
+_INSPECT_ORG_SQL = text(
+    """
+    SELECT count(*) FILTER (WHERE state='claimed') AS claimed,
+           count(*) FILTER (WHERE state='claimed' AND lease_expires_at <= NOW()) AS claimed_expired,
+           count(*) FILTER (WHERE state='finalized') AS finalized,
+           count(*) FILTER (WHERE state NOT IN ('claimed','finalized')) AS unsupported
+    FROM ibex_core.idempotency_ledger
+    WHERE organization_id = :org_id
+    """
+)
 
 
 class LedgerError(RuntimeError):
@@ -97,6 +109,21 @@ class ClaimOutcome:
     status: int | None = None
     response: bytes | None = None
     retry_after: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerInspection:
+    """Read-only state counts for one org's ledger rows.
+
+    ``unsupported`` covers every state the runtime adapters reject
+    (``reconciling``, ``failed_terminal``): the schema admits them, but nothing
+    writes or resolves them yet.
+    """
+
+    claimed: int
+    claimed_expired: int
+    finalized: int
+    unsupported: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +172,30 @@ class PostgresIdempotencyLedger:
                     raise LedgerError("idempotency ledger is not ready")
         except (SQLAlchemyError, OSError) as exc:
             raise _unavailable_error(exc) from exc
+
+    async def inspect_org(self, org_id: UUID) -> LedgerInspection:
+        """Count one org's ledger states without mutating anything.
+
+        Runs through the same RLS-pinned org session as the mutating methods,
+        with an explicit ``organization_id`` predicate. Expired claims are
+        reported only: deleting or reconciling them is an owner-policy
+        decision, not something this adapter does.
+        """
+        try:
+            async with self._session_scope(str(org_id)) as session:
+                row = (
+                    (await session.execute(_INSPECT_ORG_SQL, {"org_id": org_id}))
+                    .mappings()
+                    .one()
+                )
+        except (SQLAlchemyError, OSError) as exc:
+            raise _unavailable_error(exc) from exc
+        return LedgerInspection(
+            claimed=int(row["claimed"]),
+            claimed_expired=int(row["claimed_expired"]),
+            finalized=int(row["finalized"]),
+            unsupported=int(row["unsupported"]),
+        )
 
     async def claim(
         self, *, org_id: UUID, agent_id: UUID, key: str, request_hash: str
@@ -400,6 +451,7 @@ __all__ = [
     "ClaimToken",
     "LedgerConflictError",
     "LedgerError",
+    "LedgerInspection",
     "LedgerValidationError",
     "PostgresIdempotencyLedger",
 ]

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	apierror "github.com/Rick1330/ibex-harness/packages/apierror"
 	"github.com/Rick1330/ibex-harness/packages/idempotency"
@@ -152,24 +153,46 @@ func (h sessionTerminateHandler) admitTermination(w http.ResponseWriter, r *http
 		return idempotency.ClaimOutcome{}, false
 	}
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if key == "" || len(key) > 256 {
+	// Runes, not bytes: the ledger column and every other runtime bound the
+	// key by characters, so a 256-character multibyte key is valid here too.
+	if key == "" || utf8.RuneCountInString(key) > 256 {
 		detail := "Idempotency-Key is required for session termination"
-		if len(key) > 256 {
+		if utf8.RuneCountInString(key) > 256 {
 			detail = "Idempotency-Key must be 256 characters or fewer"
 		}
 		apierror.WriteStatus(w, http.StatusBadRequest, apierror.CodeValidationError, sessionTerminateValidationMessage, id.requestID,
 			apierror.WriteOpts{Detail: detail, DocsBase: h.docsBase})
 		return idempotency.ClaimOutcome{}, true
 	}
-	canonicalBody, _ := json.Marshal(body)
-	requestHash := idempotency.HashRequest(append(append([]byte(id.externalID+"\x00terminate\x00"), canonicalBody...), 0))
-	claim, err := h.ledger.Claim(r.Context(), idempotency.Principal{OrgID: id.orgID, AgentID: id.agentID}, key, requestHash)
+	requestHash, err := terminateRequestFingerprint(id, body)
+	if err != nil {
+		apierror.WriteStatus(w, http.StatusInternalServerError, apierror.CodeInternalError,
+			msgInternalError, id.requestID, apierror.WriteOpts{DocsBase: h.docsBase})
+		return idempotency.ClaimOutcome{}, true
+	}
+	claim, err := h.ledger.Claim(r.Context(), idempotency.Principal{OrgID: id.orgID, AgentID: id.agentID}, key, string(requestHash))
 	if err != nil {
 		apierror.WriteStatus(w, http.StatusServiceUnavailable, apierror.CodeServiceDegraded, "Idempotency ledger unavailable", id.requestID,
 			apierror.WriteOpts{DocsBase: h.docsBase})
 		return idempotency.ClaimOutcome{}, true
 	}
 	return claim, false
+}
+
+// terminateRequestFingerprint binds one termination request to the shared
+// request-idempotency-core.v1 envelope. The external session id is part of the
+// payload, not the path, so two sessions terminated under the same key with the
+// same body still conflict.
+func terminateRequestFingerprint(id terminateIdentity, body terminateRequestBody) (idempotency.Fingerprint, error) {
+	payload, err := json.Marshal(struct {
+		SessionID string `json:"session_id"`
+		Reason    string `json:"reason"`
+		Status    string `json:"status"`
+	}{SessionID: id.externalID, Reason: body.Reason, Status: body.Status})
+	if err != nil {
+		return "", err
+	}
+	return idempotency.FingerprintRequest(http.MethodPost, "/v1/sessions/{session_id}/terminate", payload)
 }
 
 func (h sessionTerminateHandler) writeClaimOutcome(w http.ResponseWriter, r *http.Request, id terminateIdentity, claim idempotency.ClaimOutcome) bool {

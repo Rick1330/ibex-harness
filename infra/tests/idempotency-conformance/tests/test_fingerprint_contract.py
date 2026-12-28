@@ -1,53 +1,59 @@
-"""Published conformance vector for the request-idempotency-core.v1 fingerprint.
+"""Cross-runtime vectors for the request-idempotency-core.v1 fingerprint.
 
-The exact canonical bytes are frozen here so any change to the JSON
-canonicalization (key order, separators, ASCII escaping, method casing) is a
-deliberate, reviewed contract change rather than silent drift.
+The vectors are one committed contract file read by this suite and by the Go
+test in ``packages/idempotency/fingerprint_test.go``. Each entry freezes the
+exact canonical UTF-8 bytes and SHA-256, so a canonicalization change (key
+order, separators, ASCII escaping, number formatting, method casing) in either
+runtime is a deliberate, reviewed contract change rather than silent drift.
 """
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import pytest
 from ibex_idempotency import (
     IDEMPOTENCY_CONTRACT,
+    CanonicalizationError,
     canonical_request_bytes,
     fingerprint_request,
 )
 
-_PAYLOAD = {
-    "org_id": "00000000-0000-0000-0000-000000000001",
-    "agent_id": "00000000-0000-0000-0000-000000000002",
-    "session_id": "00000000-0000-0000-0000-000000000003",
-    "turns": [{"turn_index": 0, "role": "user", "content": "café"}],
-}
-
-_CANONICAL_UTF8 = (
-    '{"contract":"request-idempotency-core.v1","method":"POST",'
-    '"path":"/v1/memories","payload":{"agent_id":"00000000-0000-0000-0000-000000000002",'
-    '"org_id":"00000000-0000-0000-0000-000000000001",'
-    '"session_id":"00000000-0000-0000-0000-000000000003",'
-    '"turns":[{"content":"café","role":"user","turn_index":0}]}}'
+_VECTOR_FILE = (
+    Path(__file__).resolve().parents[4]
+    / "engineering"
+    / "architecture-v2"
+    / "contracts"
+    / "request-idempotency-core-v1-vectors.json"
 )
+_DOCUMENT = json.loads(_VECTOR_FILE.read_text(encoding="utf-8"))
+_VECTORS = _DOCUMENT["vectors"]
 
 
-def test_canonical_bytes_vector() -> None:
-    actual = canonical_request_bytes(
-        contract=IDEMPOTENCY_CONTRACT,
-        method="POST",
-        path="/v1/memories",
-        payload=_PAYLOAD,
-    )
-    assert actual.decode("utf-8") == _CANONICAL_UTF8
+def _request_params(vector: dict) -> dict:
+    request = vector["request"]
+    assert request["contract"] == IDEMPOTENCY_CONTRACT
+    return {
+        "contract": request["contract"],
+        "method": request["method"],
+        "path": request["path"],
+        "payload": request["payload"],
+    }
 
 
-def test_fingerprint_matches_vector_and_is_stable() -> None:
-    assert fingerprint_request(
-        contract=IDEMPOTENCY_CONTRACT,
-        method="POST",
-        path="/v1/memories",
-        payload=_PAYLOAD,
-    ) == fingerprint_request(
-        contract=IDEMPOTENCY_CONTRACT,
-        method="POST",
-        path="/v1/memories",
-        payload={k: _PAYLOAD[k] for k in reversed(list(_PAYLOAD))},
-    )
+@pytest.mark.parametrize("vector", _VECTORS, ids=[v["name"] for v in _VECTORS])
+def test_canonical_bytes_and_fingerprint_vector(vector: dict) -> None:
+    params = _request_params(vector)
+    actual = canonical_request_bytes(**params)
+    assert actual.decode("utf-8") == vector["canonical_utf8"]
+    assert fingerprint_request(**params) == vector["sha256"]
+
+
+@pytest.mark.parametrize(
+    "vector", _DOCUMENT["rejected"], ids=[v["name"] for v in _DOCUMENT["rejected"]]
+)
+def test_out_of_domain_vectors_are_rejected(vector: dict) -> None:
+    params = _request_params(vector)
+    with pytest.raises(CanonicalizationError):
+        canonical_request_bytes(**params)

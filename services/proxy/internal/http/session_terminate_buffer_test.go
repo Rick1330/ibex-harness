@@ -162,3 +162,23 @@ func TestUnit_SessionTerminate_HelpersDirect(t *testing.T) {
 	}
 	h.ackAfterSuccess(context.Background(), job, "")
 }
+
+// TestUnit_SessionTerminate_AfterEnqueueNilSessionRunsDirectly covers the
+// no-session fallback of afterTerminateEnqueue: without a session id there is
+// nothing to coalesce, so the job runs inline, propagates the request id, and
+// still signals completion.
+func TestUnit_SessionTerminate_AfterEnqueueNilSessionRunsDirectly(t *testing.T) {
+	t.Parallel()
+
+	done := make(chan struct{}, 1)
+	h := sessionTerminateHandler{
+		log: logger.Discard("t"), metrics: metrics.NewProxy("proxy-after-nil"),
+		enqueueDone: func() { done <- struct{}{} },
+	}
+	h.afterTerminateEnqueue(context.Background(), terminateEnqueueJob{requestID: "req-after-nil"})
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("afterTerminateEnqueue did not signal completion")
+	}
+}
