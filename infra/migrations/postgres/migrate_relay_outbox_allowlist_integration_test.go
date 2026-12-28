@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	relayOutboxAllowlistVersion = 83
+	relayOutboxAllowlistVersion = 85
 	// relayAllowlistRole is the only capability role allowed to execute the
 	// filtered relay functions.
 	relayAllowlistRole            = "ibex_evidence_relay"

@@ -1,7 +1,9 @@
 -- GAP-011 relay tenant/agent allowlist.
 --
--- Rollout: apply only after 000082_service_credentials is present. Stop or
--- disable the relay while this migration applies; it revokes the pre-000083
+-- Rollout: 000085 sorts after 000084_retention_sweep_legal_hold and requires
+-- 000082_service_credentials; a database that records a higher version skips
+-- lower ones, so never apply it out of order. Stop or disable the relay while
+-- this migration applies; it revokes the pre-000085
 -- relay-callable helpers, so an old relay binary fails with 42883 until it is
 -- upgraded. A database rollback restores those helpers for the old binary;
 -- do not mix binaries across that rollback.
