@@ -14,7 +14,7 @@
 | D1 context and Overview reads | **Mounted; local contract and RLS integration-tested** | `GET /v1/operator/context` and `GET /v1/operator/overview` are documented below and included in the OpenAPI snapshot. This does not certify the full staged operator topology or milestone. |
 | Platform-health and operator-events D1 composition | **Mounted-but-provisional** | Health/SSE path and rendering checks exist locally; hosted health freshness, SSE buffering/reconnect/drain, and operator-origin evidence remain release gates. |
 | D2 metadata trace list/detail | **Mounted-but-provisional** | `GET /v1/operator/traces` and `GET /v1/operator/traces/{trace_id}` are read-only, tenant-scoped, no-store metadata routes. Full provenance panels, content, score explanations, replay, and actions remain planned and unaccepted. |
-| Operator agent summary/detail | **Mounted; local contract and RLS integration-tested** | `GET /v1/operator/agents` and `GET /v1/operator/agents/{agent_id}` are read-only, tenant-scoped projections of the management agent record. They exclude `org_id`, `config`, and `metadata`; mutations remain management-plane. |
+| Operator agent summary/detail and lifecycle | **Mounted; local contract and RLS integration-tested; mutations unit-tested** | `GET /v1/operator/agents` and `GET /v1/operator/agents/{agent_id}` are read-only, tenant-scoped projections of the management agent record; `POST /v1/operator/agents/{agent_id}/activate`, `/pause`, and `/archive` apply lifecycle mutations under an owner/admin operator session with `ORG_SETTINGS_WRITE`, CSRF, and optional `Idempotency-Key`. All responses exclude `org_id`, `config`, and `metadata`. |
 | Memory service create/search/forget routes | **Mounted but provisional for GAP-007 lifecycle** | Runtime route and local tests exist; migration, PostgreSQL/RLS integration evidence, review, and contract acceptance remain open. See provisional forget endpoint below. |
 | Directive mutation/CRUD, session mutation/CRUD, analytics, incidents, actions, billing UI writes | **Specified-not-implemented unless an implementation record says otherwise** | The reference sections below are schemas/design guidance, not route evidence. The mounted directive routes are metadata-only reads listed below; `GET /v1/operator/sessions` and `GET /v1/operator/sessions/{session_id}` are mounted metadata reads, not session management. |
 | Provider, webhook, export, deletion, replay, and advanced governance surfaces | **Deferred or separately gated** | Require explicit owner, permission, audit, redaction, and rollback evidence. |
@@ -483,12 +483,16 @@ Returns the same projection for one non-deleted agent in the authenticated organ
 
 Both routes require an AuthService-backed operator session outside development, `OPERATOR_METADATA_READ`, an organization-bound database transaction, and `Cache-Control: no-store`. They reuse the management agent query, so the tenant filter is explicit in SQL and enforced again by RLS. Local two-tenant coverage is in `services/api/tests/integration/test_operator_overview_rls.py`.
 
+### POST /v1/operator/agents/{agent_id}/activate, /pause, /archive
+
+These operator-session lifecycle mutations apply the same CAS transitions as the management routes and return the `OperatorAgent` projection (never `org_id`, `config`, or `metadata`). Each requires a verified operator session whose subject is an owner/admin in `ibex_core.users` for the session organization, carries `ORG_SETTINGS_WRITE`, enforces the CSRF double-submit and origin policy, and accepts an optional `Idempotency-Key`. A replay returns the stored `OperatorAgent` response without re-running the transition; archive revokes agent tokens and publishes revocation after commit. Missing or cross-tenant agents return `NOT_FOUND` (HTTP 404).
+
 ### Mounted operator route inventory
 
 The routes below are mounted in `services/api` and appear in `services/api/scripts/route_inventory.json`; each row's
 contract ID is the registry value, not a name chosen here. Every operator route requires the operator access cookie and
-is non-cacheable; `GET` reads additionally require `OPERATOR_METADATA_READ` and derive the organization from verified
-session claims. Request and response models are maintained in `services/api/openapi.snapshot.json` and feed the generated Console client, types, and runtime Zod schemas; the provisional operator session endpoints are typed in `services/api/app/schemas/operator_session.py`.
+is non-cacheable; `GET` reads require `OPERATOR_METADATA_READ`, and the agent lifecycle `POST` mutations require an
+owner/admin role plus `ORG_SETTINGS_WRITE` and CSRF; every route derives the organization from verified session claims. Request and response models are maintained in `services/api/openapi.snapshot.json` and feed the generated Console client, types, and runtime Zod schemas; the provisional operator session endpoints are typed in `services/api/app/schemas/operator_session.py`.
 
 | Method | Path | Contract ID | Router |
 | --- | --- | --- | --- |
@@ -496,6 +500,9 @@ session claims. Request and response models are maintained in `services/api/open
 | `GET` | `/v1/operator/overview` | `operator.overview.read.v1` | `operator_overview.py` |
 | `GET` | `/v1/operator/agents` | `operator.agents.read.v1` | `operator_agents.py` |
 | `GET` | `/v1/operator/agents/{agent_id}` | `operator.agents.get.v1` | `operator_agents.py` |
+| `POST` | `/v1/operator/agents/{agent_id}/activate` | `operator.agents.activate.v1` | `operator_agents.py` |
+| `POST` | `/v1/operator/agents/{agent_id}/pause` | `operator.agents.pause.v1` | `operator_agents.py` |
+| `POST` | `/v1/operator/agents/{agent_id}/archive` | `operator.agents.archive.v1` | `operator_agents.py` |
 | `GET` | `/v1/operator/sessions` | `operator.sessions.read.v1` | `operator_sessions.py` |
 | `GET` | `/v1/operator/sessions/{session_id}` | `operator.sessions.get.v1` | `operator_sessions.py` |
 | `GET` | `/v1/operator/memories` | `operator.memories.read.v1` | `operator_memories.py` |

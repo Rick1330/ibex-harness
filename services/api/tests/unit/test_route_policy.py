@@ -305,3 +305,12 @@ def test_dependency_calls_recurse_into_nested_dependants() -> None:
         dependencies=[SimpleNamespace(call=require_token, dependencies=[])],
     )
     assert _dependency_calls(nested) == [require_token]
+
+def test_operator_agent_mutation_routes_require_admin_write_dependency() -> None:
+    from app.authz import require_operator_agent_write
+    from app.route_policy import _operator_session_dependencies
+
+    dependencies = _operator_session_dependencies()
+    for action in ("activate", "pause", "archive"):
+        key = ("POST", f"/v1/operator/agents/{{agent_id}}/{action}")
+        assert dependencies[key] is require_operator_agent_write
