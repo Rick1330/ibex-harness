@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_lifecycle import run_agent_lifecycle, token_publisher
 from app.auth.client import ValidateResult
 from app.authz import RequireMetadataRead, RequireOrgSettings
 from app.deps import org_session, require_token
@@ -117,10 +118,6 @@ async def patch_agent(
     )
 
 
-def _token_publisher(request: Request) -> TokenRevocationPublisher | None:
-    return request.app.state.api.token_revocation_publisher
-
-
 async def _delete_mutation(
     idempotency: IdempotencyGate,
     agent_id: UUID,
@@ -141,50 +138,21 @@ async def delete_agent(agent_id: UUID, request: Request, idempotency: Idempotenc
     return await idempotency.execute(
         payload={},
         mutate=partial(
-            _delete_mutation, idempotency, agent_id, _token_publisher(request)
+            _delete_mutation, idempotency, agent_id, token_publisher(request)
         ),
-    )
-
-
-async def _lifecycle_mutation(
-    idempotency: IdempotencyGate,
-    action: Literal["activate", "pause", "archive"],
-    agent_id: UUID,
-) -> MutationOutcome:
-    updated, pending = await agent_service.set_agent_status_in_session(
-        idempotency.session,
-        agent_service.AgentRef(idempotency.token.org_id, agent_id),
-        action,
-    )
-    callback = partial(
-        agent_service.publish_revocations,
-        _token_publisher(idempotency.request),
-        pending,
-    )
-    return MutationOutcome(result=updated, after_commit=(callback,))
-
-
-async def _lifecycle(
-    idempotency: IdempotencyGate,
-    action: Literal["activate", "pause", "archive"],
-    agent_id: UUID,
-) -> AgentResponse:
-    return await idempotency.execute(
-        payload={},
-        mutate=partial(_lifecycle_mutation, idempotency, action, agent_id),
     )
 
 
 @router.post("/{agent_id}/activate")
 async def activate_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(idempotency, "activate", agent_id)
+    return await run_agent_lifecycle(idempotency, "activate", agent_id)
 
 
 @router.post("/{agent_id}/pause")
 async def pause_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(idempotency, "pause", agent_id)
+    return await run_agent_lifecycle(idempotency, "pause", agent_id)
 
 
 @router.post("/{agent_id}/archive")
 async def archive_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await _lifecycle(idempotency, "archive", agent_id)
+    return await run_agent_lifecycle(idempotency, "archive", agent_id)

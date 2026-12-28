@@ -68,7 +68,7 @@ def _operator_permission_dependencies() -> dict[tuple[str, str], object]:
 
 
 def _operator_session_dependencies() -> dict[tuple[str, str], object]:
-    from app.authz import require_operator_metadata_session
+    from app.authz import require_operator_agent_write, require_operator_metadata_session
     from app.routers.operator_traces import require_trace_read_session
     from app.routers.session import (
         require_session_logout,
@@ -81,6 +81,9 @@ def _operator_session_dependencies() -> dict[tuple[str, str], object]:
         ("GET", "/v1/operator/overview"): require_operator_metadata_session,
         ("GET", "/v1/operator/agents"): require_operator_metadata_session,
         ("GET", "/v1/operator/agents/{agent_id}"): require_operator_metadata_session,
+        ("POST", "/v1/operator/agents/{agent_id}/activate"): require_operator_agent_write,
+        ("POST", "/v1/operator/agents/{agent_id}/pause"): require_operator_agent_write,
+        ("POST", "/v1/operator/agents/{agent_id}/archive"): require_operator_agent_write,
         ("GET", "/v1/operator/directives"): require_operator_metadata_session,
         ("GET", "/v1/operator/directives/{directive_id}"): require_operator_metadata_session,
         ("GET", "/v1/operator/evidence/deletions"): require_operator_metadata_session,

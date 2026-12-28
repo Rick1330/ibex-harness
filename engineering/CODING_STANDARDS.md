@@ -1709,7 +1709,7 @@ Before any PR can merge:
 - [ ] All CI checks passing
 - [ ] At least 2 approvals (1 for documentation-only changes)
 - [ ] No unresolved review comments
-- [ ] Branch is up-to-date with main
+- [ ] No merge conflicts with main (keeping the branch up to date is recommended, not enforced by branch protection: `strict: false`, ADR-0003)
 - [ ] Commit messages follow convention
 
 ### Commit Message Convention

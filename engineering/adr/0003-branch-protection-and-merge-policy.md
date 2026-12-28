@@ -16,6 +16,13 @@ authors: "IBEX Harness team"
 - **Date:** 2026-05-30
 - **Authors:** IBEX Harness team
 
+> **Revision note (2026-12-28):** By operator decision, `required_status_checks.strict` is now `false` on live
+> `main` and in `.github/branch-protection-main.json`. PRs may merge on required-check results from an older base
+> instead of requiring the branch to be up to date; GitHub still refuses a merge with conflicts. Every required
+> status context is still required. `required_linear_history`, conversation resolution, and `enforce_admins` are
+> unchanged. Rebasing before merge remains encouraged practice, not an enforced gate. This supersedes only the
+> "Require branches up to date" row below; the rest of this ADR stands.
+
 ## Context
 
 Foundation bootstrap ([ADR-0002](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0002-repo-foundation-bootstrap.md)) added CI (repo guards, markdownlint, gitleaks) but `main` remained unprotected. Direct pushes were still possible. GitHub branch protection requires **stable status check context names**; job display names were normalized to `repo-guards`, `markdownlint`, and `gitleaks`.
@@ -51,7 +58,7 @@ Apply to branch `main` after the governance PR merges:
 | Required approving review count | **0** (author cannot self-approve on GitHub) |
 | Require CODEOWNERS review | No |
 | Required status checks | `repo-guards`, `markdownlint`, `gitleaks`, `CodeQL`, `trivy`, `osv-scan`, `semgrep`, `golangci-lint`, `bandit`, `hadolint` |
-| Require branches up to date | Yes (`strict`) |
+| Require branches up to date | No (`strict: false`, 2026-12-28 operator decision) |
 | Require conversation resolution | Yes |
 | Allow force pushes | No |
 | Allow branch deletion | No |
@@ -104,7 +111,7 @@ gh api --method PUT \
   --input .github/branch-protection-main.json
 ```
 
-Payload: [.github/branch-protection-main.json](https://github.com/Rick1330/ibex-harness/blob/main/.github/branch-protection-main.json) (solo mode: PR required, 0 approvals, security CI checks per ADR-0008, `enforce_admins: true`).
+Payload: [.github/branch-protection-main.json](https://github.com/Rick1330/ibex-harness/blob/main/.github/branch-protection-main.json) (solo mode: PR required, 0 approvals, security CI checks per ADR-0008, `enforce_admins: true`, `strict: false` so branches are not required up to date).
 
 ## References
 

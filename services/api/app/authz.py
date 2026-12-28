@@ -173,6 +173,51 @@ RequireTokenManage = Annotated[
 ]
 
 
+async def _assert_operator_admin_role_and_permission(
+    operator: OperatorSessionAuthorization,
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    required_permission: int,
+) -> None:
+    """Fail closed unless the session subject is an active owner/admin with the bit."""
+    async with session_with_org(factory, str(operator.org_id)) as session:
+        result = await session.execute(
+            text(
+                """
+                SELECT role
+                FROM ibex_core.users
+                WHERE id = :user_id AND org_id = :org_id AND deleted_at IS NULL
+                """
+            ),
+            {"user_id": operator.subject, "org_id": str(operator.org_id)},
+        )
+    role = result.scalar_one_or_none()
+    if role is None or str(role) not in AdminRoles:
+        raise ApiError(code=INSUFFICIENT_PERMISSIONS, message="Insufficient role")
+    if not has_permission(operator.permissions, required_permission):
+        raise ApiError(code=INSUFFICIENT_PERMISSIONS, message=INSUFFICIENT_PERMISSIONS_MSG)
+
+
+async def require_operator_agent_write(
+    operator: Annotated[
+        OperatorSessionAuthorization, Depends(require_operator_session)
+    ],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+) -> OperatorSessionAuthorization:
+    """Require a verified browser session, owner/admin role, and org settings write."""
+    await _assert_operator_admin_role_and_permission(
+        operator,
+        factory,
+        required_permission=ORG_SETTINGS_WRITE,
+    )
+    return operator
+
+
+RequireOperatorAgentWrite = Annotated[
+    OperatorSessionAuthorization, Depends(require_operator_agent_write)
+]
+
+
 def require_operator_legal_hold_manage() -> Callable[..., OperatorSessionAuthorization]:
     """Require a verified browser session, owner/admin role, permission, and step-up."""
 
@@ -183,22 +228,11 @@ def require_operator_legal_hold_manage() -> Callable[..., OperatorSessionAuthori
         ],
         factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     ) -> OperatorSessionAuthorization:
-        async with session_with_org(factory, str(operator.org_id)) as session:
-            result = await session.execute(
-                text(
-                    """
-                    SELECT role
-                    FROM ibex_core.users
-                    WHERE id = :user_id AND org_id = :org_id AND deleted_at IS NULL
-                    """
-                ),
-                {"user_id": operator.subject, "org_id": str(operator.org_id)},
-            )
-        role = result.scalar_one_or_none()
-        if role is None or str(role) not in AdminRoles:
-            raise ApiError(code=INSUFFICIENT_PERMISSIONS, message="Insufficient role")
-        if not has_permission(operator.permissions, LEGAL_HOLD_MANAGE):
-            raise ApiError(code=INSUFFICIENT_PERMISSIONS, message=INSUFFICIENT_PERMISSIONS_MSG)
+        await _assert_operator_admin_role_and_permission(
+            operator,
+            factory,
+            required_permission=LEGAL_HOLD_MANAGE,
+        )
         token = ValidateResult(
             org_id=operator.org_id,
             permissions=operator.permissions,
