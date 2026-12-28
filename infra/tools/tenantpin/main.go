@@ -466,32 +466,27 @@ type sqlCursor struct {
 // E-strings, U& strings, dollar-quoted strings, double-quoted identifiers) do
 // not contribute call syntax. A write counts when it opens the statement
 // (after any leading empty-statement semicolons), or when it appears in a
-// statement that opens with SELECT, WITH ... AS (, or VALUES (.
+// bounded statement that opens with SELECT, WITH ... AS (, VALUES (, INSERT,
+// UPDATE, DELETE, or EXPLAIN, optionally wrapped in grouping parentheses.
 func hasGucWrite(text string) bool {
+	stripper := sqlCommentStripper{text: text}
+	if proseLiteral.MatchString(stripper.stripped()) {
+		return false
+	}
 	scanner := sqlScanner{text: text}
 	tokens := scanner.tokens()
 	if len(tokens) == 0 {
 		return false
 	}
-	cursor := sqlCursor{tokens: tokens}.skipLeadingSemicolons()
-	if cursor.atEnd() {
+	check := newGucCheck(tokens)
+	check.skipLeadingSemicolons()
+	if check.atEnd() {
 		return false
 	}
-	if cursor.startsGUCWrite() {
+	if check.startsGUCWrite() {
 		return true
 	}
-	if !cursor.startsAllowedStatement() {
-		return false
-	}
-	return cursor.containsGUCWrite()
-}
-
-// skipLeadingSemicolons steps over empty statements before the first token.
-func (c sqlCursor) skipLeadingSemicolons() sqlCursor {
-	for c.punct() == ";" {
-		c = c.next()
-	}
-	return c
+	return check.allowsGUCWrite()
 }
 
 // tokens scans the text once, dropping whitespace, comments, and unterminated
@@ -754,84 +749,6 @@ func (c sqlCursor) containsGUCWrite() bool {
 		c = c.next()
 	}
 	return false
-}
-
-func (c sqlCursor) startsAllowedStatement() bool {
-	if strings.EqualFold(c.word(), "select") {
-		return true
-	}
-	if strings.EqualFold(c.word(), "values") {
-		return c.next().punct() == "("
-	}
-	if strings.EqualFold(c.word(), "with") {
-		return c.withAsPrefix()
-	}
-	return false
-}
-
-func (c sqlCursor) withAsPrefix() bool {
-	c = c.next()
-	if strings.EqualFold(c.word(), "recursive") {
-		c = c.next()
-	}
-	if !c.isIdentifier() {
-		return false
-	}
-	c, ok := c.next().afterOptionalColumnList()
-	if !ok {
-		return false
-	}
-	if !strings.EqualFold(c.word(), "as") {
-		return false
-	}
-	c, ok = c.next().afterMaterialized()
-	if !ok {
-		return false
-	}
-	return c.punct() == "("
-}
-
-func (c sqlCursor) isIdentifier() bool {
-	token := c.token()
-	if token.kind == sqlWord {
-		return len(token.text) > 0
-	}
-	if token.kind != sqlQuotedIdent {
-		return false
-	}
-	return len(token.text) > 2
-}
-
-func (c sqlCursor) afterOptionalColumnList() (sqlCursor, bool) {
-	if c.punct() != "(" {
-		return c, true
-	}
-	return c.afterColumnList()
-}
-
-func (c sqlCursor) afterColumnList() (sqlCursor, bool) {
-	c = c.next()
-	for !c.atEnd() {
-		if c.punct() == ")" {
-			return c.next(), true
-		}
-		c = c.next()
-	}
-	return c, false
-}
-
-func (c sqlCursor) afterMaterialized() (sqlCursor, bool) {
-	if strings.EqualFold(c.word(), "not") {
-		c = c.next()
-		if !strings.EqualFold(c.word(), "materialized") {
-			return c, false
-		}
-		return c.next(), true
-	}
-	if strings.EqualFold(c.word(), "materialized") {
-		return c.next(), true
-	}
-	return c, true
 }
 
 func (c sqlCursor) gucCall() bool {

@@ -68,6 +68,27 @@ class TenantPinGucTests(FixtureCase):
                 "WriteLeadingSemicolonBareShape",
                 "WriteLeadingSemicolonTailShape",
                 "WriteAfterRejectedQuotedCandidateShape",
+                "WriteUpdateNestedShape",
+                "WriteInsertNestedShape",
+                "WriteInsertValuesNestedShape",
+                "WriteInsertSelectNestedShape",
+                "WriteDeleteNestedShape",
+                "WriteExplainSelectNestedShape",
+                "WriteExplainAnalyzeSelectNestedShape",
+                "WriteExplainVerboseSelectNestedShape",
+                "WriteExplainParenNestedShape",
+                "WriteParenSelectNestedShape",
+                "WriteLeadingSemicolonParenShape",
+                "WriteDoubleParenSelectNestedShape",
+                "WriteUpdateSemicolonNestedShape",
+                "WriteDeleteSemicolonNestedShape",
+                "WriteInsertSemicolonNestedShape",
+                "WriteExplainParenAnalyzeNestedShape",
+                "WriteExplainParenBuffersNestedShape",
+                "WriteExplainParenUpdateNestedShape",
+                "WriteCommentLineFormatNestedShape",
+                "WriteCommentLineBraceNestedShape",
+                "WriteCommentBlockPercentNestedShape",
             ),
             messages=(WRITE_MESSAGE,),
         )
@@ -98,6 +119,10 @@ class TenantPinGucTests(FixtureCase):
 
     def test_operator_tails_with_trailing_prose_are_not_guc_writes(self) -> None:
         result = self.assert_fixture("GUC_PROSE_TAILS_CLEAN", 0)
+        self.assertNotIn(WRITE_MESSAGE, result.stderr)
+
+    def test_nested_statement_prose_is_not_a_guc_write(self) -> None:
+        result = self.assert_fixture("GUC_NESTED_STATEMENT_PROSE_CLEAN", 0)
         self.assertNotIn(WRITE_MESSAGE, result.stderr)
 
     def test_pinned_guc_write_spellings_and_comment_values_pass(self) -> None:
