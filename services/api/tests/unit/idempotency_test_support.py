@@ -137,9 +137,16 @@ def _run_patch(
 
 
 class _EventSession:
-    def __init__(self, events: list[str], *, commit_error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        events: list[str],
+        *,
+        commit_error: Exception | None = None,
+        rollback_error: Exception | None = None,
+    ) -> None:
         self.events = events
         self._commit_error = commit_error
+        self._rollback_error = rollback_error
 
     async def commit(self) -> None:
         self.events.append("commit")
@@ -148,6 +155,8 @@ class _EventSession:
 
     async def rollback(self) -> None:
         self.events.append("rollback")
+        if self._rollback_error is not None:
+            raise self._rollback_error
 
 
 def _gate_request() -> object:
@@ -165,20 +174,21 @@ def _gate_request() -> object:
     )
 
 
-def _keyed_gate(
-    *,
-    org_id: UUID,
-    agent_id: UUID,
+def _gate(
+    ids: tuple[UUID, UUID],
     session: _EventSession,
-    ledger: SimpleNamespace,
+    *,
+    key: str | None = None,
+    ledger: SimpleNamespace | None = None,
 ) -> IdempotencyGate:
+    org_id, agent_id = ids
     return IdempotencyGate(
         request=_gate_request(),  # type: ignore[arg-type]
         token=ValidateResult(org_id=org_id, permissions=ADMIN, user_id=str(uuid4())),
         session=session,  # type: ignore[arg-type]
         agent_id=agent_id,
-        key="unit-key",
-        ledger=ledger,  # type: ignore[arg-type]
+        key=key,
+        ledger=ledger if ledger is not None else _ledger(),  # type: ignore[arg-type]
     )
 
 
