@@ -360,6 +360,14 @@ token stays revoked, so restoring its map entry cannot restore access: mint a
 fresh token and update the map instead. Never restore a value on suspected
 compromise.
 
+Verification commands for the scoped-credential proof tests:
+
+```sh
+POSTGRES_TEST_DSN='postgres://ibex:ibex@localhost:5433/ibex_test?sslmode=disable' \
+  go test -count=1 -tags=integration -run 'TestServiceCredential' ./services/auth/
+cd services/context && .venv/bin/pytest tests/test_memory_credentials_http.py -q
+```
+
 ## 5. Session JWT signing key
 
 Auth signs session/step-up JWTs with RS256 using
