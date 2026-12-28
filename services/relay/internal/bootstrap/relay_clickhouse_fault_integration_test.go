@@ -47,6 +47,7 @@ func (c *failingClickHouseConn) Exec(ctx context.Context, query string, args ...
 }
 
 type clickHouseFaultEnv struct {
+	ctx   context.Context
 	admin *sql.DB
 	relay *evidenceoutbox.Relay
 	fault *failingClickHouseConn
@@ -98,7 +99,7 @@ func newClickHouseFaultEnv(t *testing.T, chConn driver.Conn, slug string, maxAtt
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &clickHouseFaultEnv{admin: admin, relay: relay, fault: fault, rowID: rowID, key: key}
+	return &clickHouseFaultEnv{ctx: ctx, admin: admin, relay: relay, fault: fault, rowID: rowID, key: key}
 }
 
 func backdateOutboxAvailable(t *testing.T, admin *sql.DB, id uuid.UUID) {
@@ -110,111 +111,87 @@ func backdateOutboxAvailable(t *testing.T, admin *sql.DB, id uuid.UUID) {
 	}
 }
 
+// TestIntegration_RelayClickHouseFault opens and pings ClickHouse before
+// entering subtests: an unset/unreachable CLICKHOUSE_TEST_NATIVE_DSN must SKIP
+// this test at the parent level rather than PASS with skipped subtests. The
+// ping also precedes any table mutation.
 func TestIntegration_RelayClickHouseFault(t *testing.T) {
-	// Open and ping ClickHouse before entering subtests: an unset/unreachable
-	// CLICKHOUSE_TEST_NATIVE_DSN must SKIP this test at the parent level rather
-	// than PASS with skipped subtests. The ping also precedes any table mutation.
 	chConn, _ := openClickHouseTestConn(t)
-
 	t.Run("transient", func(t *testing.T) {
-		env := newClickHouseFaultEnv(t, chConn, "relay-ch-fault-transient", 3)
-		ctx := context.Background()
-
-		batch, err := env.relay.ProcessBatch(ctx)
-		if err != nil {
-			t.Fatalf("first process batch: %v", err)
-		}
-		if batch.Claimed != 1 || batch.Failed != 1 || batch.Delivered != 0 || batch.Poisoned != 0 {
-			t.Fatalf("first batch = %+v, want claimed=1 failed=1", batch)
-		}
-		state := readOutboxState(t, env.admin, env.rowID)
-		if state.status != "failed" || state.attempts != 1 {
-			t.Fatalf("state status=%s attempts=%d, want failed attempts=1", state.status, state.attempts)
-		}
-		if !strings.Contains(state.lastError, injectedClickHouseInsertFault) {
-			t.Fatalf("last_error=%q want injected fault text", state.lastError)
-		}
-		// Deterministic backoff check against the row's own claim timestamp:
-		// mark_failure sets available_at = NOW() + delay with delay >= 1s, and
-		// claimed_at was written at claim time before the failure. Comparing to
-		// wall-clock NOW() here races slow runners; comparing to claimed_at does
-		// not, and still fails if the backoff delay is omitted.
-		if !state.claimedAt.Valid {
-			t.Fatalf("failed row claimed_at is NULL, want claim timestamp")
-		}
-		if delay := state.availableAt.Sub(state.claimedAt.Time); delay < time.Second {
-			t.Fatalf("failed row available_at-claimed_at=%s (available_at=%s claimed_at=%s), want >= 1s backoff",
-				delay, state.availableAt, state.claimedAt.Time)
-		}
-		if got := finalProjectionCount(t, env.fault.Conn, env.key); got != 0 {
-			t.Fatalf("FINAL rows=%d want 0", got)
-		}
-
-		backdateOutboxAvailable(t, env.admin, env.rowID)
-		env.fault.failInsert.Store(false)
-
-		batch, err = env.relay.ProcessBatch(ctx)
-		if err != nil {
-			t.Fatalf("second process batch: %v", err)
-		}
-		if batch.Claimed != 1 || batch.Delivered != 1 || batch.Failed != 0 || batch.Poisoned != 0 {
-			t.Fatalf("second batch = %+v, want claimed=1 delivered=1", batch)
-		}
-		state = readOutboxState(t, env.admin, env.rowID)
-		if state.status != "delivered" || state.attempts != 2 {
-			t.Fatalf("state status=%s attempts=%d, want delivered attempts=2", state.status, state.attempts)
-		}
-		if attempts := env.fault.insertAttempts.Load(); attempts < 2 {
-			t.Fatalf("insert attempts=%d want >= 2", attempts)
-		}
-		waitForFinalProjectionCount(t, env.fault.Conn, env.key, 1)
-
-		batch, err = env.relay.ProcessBatch(ctx)
-		if err != nil {
-			t.Fatalf("third process batch: %v", err)
-		}
-		if batch.Claimed != 0 {
-			t.Fatalf("third batch = %+v, want claimed=0", batch)
-		}
+		runClickHouseFaultTransient(t, chConn)
 	})
-
 	t.Run("persistent", func(t *testing.T) {
-		env := newClickHouseFaultEnv(t, chConn, "relay-ch-fault-persistent", 2)
-		ctx := context.Background()
-
-		batch, err := env.relay.ProcessBatch(ctx)
-		if err != nil {
-			t.Fatalf("first process batch: %v", err)
-		}
-		if batch.Claimed != 1 || batch.Failed != 1 || batch.Delivered != 0 || batch.Poisoned != 0 {
-			t.Fatalf("first batch = %+v, want claimed=1 failed=1", batch)
-		}
-		backdateOutboxAvailable(t, env.admin, env.rowID)
-
-		batch, err = env.relay.ProcessBatch(ctx)
-		if err != nil {
-			t.Fatalf("second process batch: %v", err)
-		}
-		if batch.Claimed != 1 || batch.Poisoned != 1 || batch.Delivered != 0 || batch.Failed != 0 {
-			t.Fatalf("second batch = %+v, want claimed=1 poisoned=1", batch)
-		}
-		state := readOutboxState(t, env.admin, env.rowID)
-		if state.status != "poison" || state.attempts != 2 {
-			t.Fatalf("state status=%s attempts=%d, want poison attempts=2", state.status, state.attempts)
-		}
-		if !strings.Contains(state.lastError, injectedClickHouseInsertFault) {
-			t.Fatalf("last_error=%q want injected fault text", state.lastError)
-		}
-
-		batch, err = env.relay.ProcessBatch(ctx)
-		if err != nil {
-			t.Fatalf("third process batch: %v", err)
-		}
-		if batch.Claimed != 0 {
-			t.Fatalf("third batch = %+v, want claimed=0", batch)
-		}
-		if got := finalProjectionCount(t, env.fault.Conn, env.key); got != 0 {
-			t.Fatalf("FINAL rows=%d want 0", got)
-		}
+		runClickHouseFaultPersistent(t, chConn)
 	})
+}
+
+func runClickHouseFaultTransient(t *testing.T, chConn driver.Conn) {
+	t.Helper()
+	env := newClickHouseFaultEnv(t, chConn, "relay-ch-fault-transient", 3)
+
+	batch := processRelayBatch(t, env.ctx, env.relay, "first process batch")
+	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1})
+	state := requireOutboxState(t, env.admin, env.rowID, outboxStateExpectation{
+		status: "failed", attempts: 1, checkAttempts: true,
+	})
+	requireContains(t, state.lastError, injectedClickHouseInsertFault)
+	requireBackoffAfterFailure(t, state)
+	requireFinalProjectionCount(t, env.fault.Conn, env.key, 0)
+
+	backdateOutboxAvailable(t, env.admin, env.rowID)
+	env.fault.failInsert.Store(false)
+
+	batch = processRelayBatch(t, env.ctx, env.relay, "second process batch")
+	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Delivered: 1})
+	state = requireOutboxState(t, env.admin, env.rowID, outboxStateExpectation{
+		status: "delivered", attempts: 2, checkAttempts: true,
+	})
+	requireMinInsertAttempts(t, env.fault, 2)
+	waitForFinalProjectionCount(t, env.fault.Conn, env.key, 1)
+
+	batch = processRelayBatch(t, env.ctx, env.relay, "third process batch")
+	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{})
+}
+
+func runClickHouseFaultPersistent(t *testing.T, chConn driver.Conn) {
+	t.Helper()
+	env := newClickHouseFaultEnv(t, chConn, "relay-ch-fault-persistent", 2)
+
+	batch := processRelayBatch(t, env.ctx, env.relay, "first process batch")
+	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1})
+	backdateOutboxAvailable(t, env.admin, env.rowID)
+
+	batch = processRelayBatch(t, env.ctx, env.relay, "second process batch")
+	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Poisoned: 1})
+	state := requireOutboxState(t, env.admin, env.rowID, outboxStateExpectation{
+		status: "poison", attempts: 2, checkAttempts: true,
+	})
+	requireContains(t, state.lastError, injectedClickHouseInsertFault)
+
+	batch = processRelayBatch(t, env.ctx, env.relay, "third process batch")
+	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{})
+	requireFinalProjectionCount(t, env.fault.Conn, env.key, 0)
+}
+
+// requireBackoffAfterFailure checks the deterministic backoff against the
+// row's own claim timestamp: mark_failure sets available_at = NOW() + delay
+// with delay >= 1s, and claimed_at was written at claim time before the
+// failure. Comparing to wall-clock NOW() here races slow runners; comparing to
+// claimed_at does not, and still fails if the backoff delay is omitted.
+func requireBackoffAfterFailure(t *testing.T, state outboxRowState) {
+	t.Helper()
+	if !state.claimedAt.Valid {
+		t.Fatalf("failed row claimed_at is NULL, want claim timestamp")
+	}
+	if delay := state.availableAt.Sub(state.claimedAt.Time); delay < time.Second {
+		t.Fatalf("failed row available_at-claimed_at=%s (available_at=%s claimed_at=%s), want >= 1s backoff",
+			delay, state.availableAt, state.claimedAt.Time)
+	}
+}
+
+func requireMinInsertAttempts(t *testing.T, fault *failingClickHouseConn, want int64) {
+	t.Helper()
+	if attempts := fault.insertAttempts.Load(); attempts < want {
+		t.Fatalf("insert attempts=%d want >= %d", attempts, want)
+	}
 }

@@ -63,39 +63,66 @@ type rawDedupeRow struct {
 	receivedAt time.Time
 }
 
-func insertDedupeRow(t *testing.T, ctx context.Context, conn driver.Conn, row rawDedupeRow, fence evidenceoutbox.TombstoneFence) {
-	t.Helper()
-	if err := conn.Exec(ctx, insertQuery,
+// dedupeStore bundles the shared ClickHouse context and connection so the
+// dedupe assertions stay small and readable.
+type dedupeStore struct {
+	t    *testing.T
+	ctx  context.Context
+	conn driver.Conn
+}
+
+func newDedupeStore(t *testing.T, ctx context.Context, conn driver.Conn) dedupeStore {
+	return dedupeStore{t: t, ctx: ctx, conn: conn}
+}
+
+func (s dedupeStore) insertRow(row rawDedupeRow, fence evidenceoutbox.TombstoneFence) {
+	s.t.Helper()
+	if err := s.conn.Exec(s.ctx, insertQuery,
 		row.orgID, row.eventID, "req-1", row.seq,
 		evidenceoutbox.SchemaVersion, evidenceoutbox.EventTypeRunCommitted,
 		evidenceoutbox.RedactionClassMetadata, fence.ResourceType, fence.ResourceID,
 		fence.ResourceVersion, row.payload, row.receivedAt); err != nil {
-		t.Fatalf("insert raw projection for tenant %s: %v", row.orgID, err)
+		s.t.Fatalf("insert raw projection for tenant %s: %v", row.orgID, err)
 	}
 }
 
-func assertFinalSingleRowPayload(t *testing.T, ctx context.Context, conn driver.Conn, orgID, eventID uuid.UUID, seq int64, wantPayload string) {
-	t.Helper()
+type finalRowExpectation struct {
+	orgID       uuid.UUID
+	eventID     uuid.UUID
+	seq         int64
+	wantPayload string
+}
+
+func (s dedupeStore) assertFinalPayload(want finalRowExpectation) {
+	s.t.Helper()
 	const predicate = "FROM ibex.evidence_events FINAL WHERE org_id = ? AND event_id = ? AND aggregate_seq = ?"
 	var count uint64
-	if err := conn.QueryRow(ctx, "SELECT count() "+predicate, orgID, eventID, seq).Scan(&count); err != nil {
-		t.Fatal(err)
+	if err := s.conn.QueryRow(s.ctx, "SELECT count() "+predicate, want.orgID, want.eventID, want.seq).Scan(&count); err != nil {
+		s.t.Fatal(err)
 	}
 	if count != 1 {
-		t.Fatalf("tenant %s FINAL rows=%d want 1 (event=%s seq=%d)", orgID, count, eventID, seq)
+		s.t.Fatalf("tenant %s FINAL rows=%d want 1 (event=%s seq=%d)", want.orgID, count, want.eventID, want.seq)
 	}
 	var payload string
-	if err := conn.QueryRow(ctx, "SELECT payload "+predicate, orgID, eventID, seq).Scan(&payload); err != nil {
-		t.Fatal(err)
+	if err := s.conn.QueryRow(s.ctx, "SELECT payload "+predicate, want.orgID, want.eventID, want.seq).Scan(&payload); err != nil {
+		s.t.Fatal(err)
 	}
-	if payload != wantPayload {
-		t.Fatalf("tenant %s FINAL payload=%q want %q", orgID, payload, wantPayload)
+	if payload != want.wantPayload {
+		s.t.Fatalf("tenant %s FINAL payload=%q want %q", want.orgID, payload, want.wantPayload)
+	}
+}
+
+func (s dedupeStore) optimizeFinal() {
+	s.t.Helper()
+	if err := s.conn.Exec(s.ctx, "OPTIMIZE TABLE ibex.evidence_events FINAL"); err != nil {
+		s.t.Fatalf("optimize evidence_events: %v", err)
 	}
 }
 
 func TestIntegration_FINALCollapsesDuplicatesWithTenantSeparation(t *testing.T) {
 	ctx, conn, cleanup := openDedupeIntegrationStore(t)
 	defer cleanup()
+	store := newDedupeStore(t, ctx, conn)
 
 	fence := evidenceoutbox.TombstoneFence{ResourceType: "evidence_run", ResourceID: "run-1", ResourceVersion: 1}
 	eventID := uuid.New()
@@ -113,16 +140,14 @@ func TestIntegration_FINALCollapsesDuplicatesWithTenantSeparation(t *testing.T) 
 	const newerPayload = `{"marker":"newer"}`
 	const tenantBPayload = `{"marker":"tenant-b"}`
 
-	insertDedupeRow(t, ctx, conn, rawDedupeRow{orgID: tenantA, eventID: eventID, seq: seq, payload: olderPayload, receivedAt: older}, fence)
-	insertDedupeRow(t, ctx, conn, rawDedupeRow{orgID: tenantA, eventID: eventID, seq: seq, payload: newerPayload, receivedAt: newer}, fence)
-	insertDedupeRow(t, ctx, conn, rawDedupeRow{orgID: tenantB, eventID: eventID, seq: seq, payload: tenantBPayload, receivedAt: older}, fence)
+	store.insertRow(rawDedupeRow{orgID: tenantA, eventID: eventID, seq: seq, payload: olderPayload, receivedAt: older}, fence)
+	store.insertRow(rawDedupeRow{orgID: tenantA, eventID: eventID, seq: seq, payload: newerPayload, receivedAt: newer}, fence)
+	store.insertRow(rawDedupeRow{orgID: tenantB, eventID: eventID, seq: seq, payload: tenantBPayload, receivedAt: older}, fence)
 
-	if err := conn.Exec(ctx, "OPTIMIZE TABLE ibex.evidence_events FINAL"); err != nil {
-		t.Fatalf("optimize evidence_events: %v", err)
-	}
+	store.optimizeFinal()
 
-	assertFinalSingleRowPayload(t, ctx, conn, tenantA, eventID, seq, newerPayload)
-	assertFinalSingleRowPayload(t, ctx, conn, tenantB, eventID, seq, tenantBPayload)
+	store.assertFinalPayload(finalRowExpectation{orgID: tenantA, eventID: eventID, seq: seq, wantPayload: newerPayload})
+	store.assertFinalPayload(finalRowExpectation{orgID: tenantB, eventID: eventID, seq: seq, wantPayload: tenantBPayload})
 }
 
 // scanBarrier holds every wrapped dedupe scan until the expected number of
@@ -223,6 +248,7 @@ func (r *barrierRow) Scan(dest ...any) error {
 func TestIntegration_ConcurrentDuplicateDeliveryCollapsesPerTenant(t *testing.T) {
 	ctx, conn, cleanup := openDedupeIntegrationStore(t)
 	defer cleanup()
+	store := newDedupeStore(t, ctx, conn)
 
 	fence := evidenceoutbox.TombstoneFence{ResourceType: "evidence_run", ResourceID: "run-1", ResourceVersion: 1}
 	eventID := uuid.New()
@@ -232,7 +258,7 @@ func TestIntegration_ConcurrentDuplicateDeliveryCollapsesPerTenant(t *testing.T)
 	const payloadA = `{"marker":"tenant-a-delivered"}`
 	const payloadB = `{"marker":"tenant-b-preexisting"}`
 
-	insertDedupeRow(t, ctx, conn, rawDedupeRow{orgID: tenantB, eventID: eventID, seq: seq, payload: payloadB, receivedAt: time.Now().UTC()}, fence)
+	store.insertRow(rawDedupeRow{orgID: tenantB, eventID: eventID, seq: seq, payload: payloadB, receivedAt: time.Now().UTC()}, fence)
 
 	barrier := newScanBarrier(2, 5*time.Second)
 	wrapped := &barrierConn{Conn: conn, barrier: barrier}
@@ -276,10 +302,8 @@ func TestIntegration_ConcurrentDuplicateDeliveryCollapsesPerTenant(t *testing.T)
 		t.Fatalf("projection insert attempts=%d want 2 (both concurrent deliveries must insert)", got)
 	}
 
-	if err := conn.Exec(ctx, "OPTIMIZE TABLE ibex.evidence_events FINAL"); err != nil {
-		t.Fatalf("optimize evidence_events: %v", err)
-	}
+	store.optimizeFinal()
 
-	assertFinalSingleRowPayload(t, ctx, conn, tenantA, eventID, seq, payloadA)
-	assertFinalSingleRowPayload(t, ctx, conn, tenantB, eventID, seq, payloadB)
+	store.assertFinalPayload(finalRowExpectation{orgID: tenantA, eventID: eventID, seq: seq, wantPayload: payloadA})
+	store.assertFinalPayload(finalRowExpectation{orgID: tenantB, eventID: eventID, seq: seq, wantPayload: payloadB})
 }
