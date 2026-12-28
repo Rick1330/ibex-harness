@@ -2125,6 +2125,114 @@ export type OperatorAgentDetailV1OperatorAgentsAgentIdGetResponses = {
 
 export type OperatorAgentDetailV1OperatorAgentsAgentIdGetResponse = OperatorAgentDetailV1OperatorAgentsAgentIdGetResponses[keyof OperatorAgentDetailV1OperatorAgentsAgentIdGetResponses];
 
+export type OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostData = {
+    body?: never;
+    headers?: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Agent Id
+         */
+        agent_id: string;
+    };
+    query?: never;
+    url: '/v1/operator/agents/{agent_id}/activate';
+};
+
+export type OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostErrors = {
+    /**
+     * IBEX error envelope
+     */
+    default: ErrorEnvelope;
+};
+
+export type OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostError = OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostErrors[keyof OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostErrors];
+
+export type OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OperatorAgent;
+};
+
+export type OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostResponse = OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostResponses[keyof OperatorAgentActivateV1OperatorAgentsAgentIdActivatePostResponses];
+
+export type OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostData = {
+    body?: never;
+    headers?: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Agent Id
+         */
+        agent_id: string;
+    };
+    query?: never;
+    url: '/v1/operator/agents/{agent_id}/archive';
+};
+
+export type OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostErrors = {
+    /**
+     * IBEX error envelope
+     */
+    default: ErrorEnvelope;
+};
+
+export type OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostError = OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostErrors[keyof OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostErrors];
+
+export type OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OperatorAgent;
+};
+
+export type OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostResponse = OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostResponses[keyof OperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostResponses];
+
+export type OperatorAgentPauseV1OperatorAgentsAgentIdPausePostData = {
+    body?: never;
+    headers?: {
+        /**
+         * Idempotency-Key
+         */
+        'Idempotency-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Agent Id
+         */
+        agent_id: string;
+    };
+    query?: never;
+    url: '/v1/operator/agents/{agent_id}/pause';
+};
+
+export type OperatorAgentPauseV1OperatorAgentsAgentIdPausePostErrors = {
+    /**
+     * IBEX error envelope
+     */
+    default: ErrorEnvelope;
+};
+
+export type OperatorAgentPauseV1OperatorAgentsAgentIdPausePostError = OperatorAgentPauseV1OperatorAgentsAgentIdPausePostErrors[keyof OperatorAgentPauseV1OperatorAgentsAgentIdPausePostErrors];
+
+export type OperatorAgentPauseV1OperatorAgentsAgentIdPausePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OperatorAgent;
+};
+
+export type OperatorAgentPauseV1OperatorAgentsAgentIdPausePostResponse = OperatorAgentPauseV1OperatorAgentsAgentIdPausePostResponses[keyof OperatorAgentPauseV1OperatorAgentsAgentIdPausePostResponses];
+
 export type OperatorContextV1OperatorContextGetData = {
     body?: never;
     path?: never;

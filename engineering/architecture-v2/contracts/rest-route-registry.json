@@ -514,6 +514,30 @@
       "evidence": "services/api/app/routers/step_up.py"
     },
     {
+      "key": "POST /v1/operator/agents/{agent_id}/activate",
+      "contract_id": "operator.agents.activate.v1",
+      "owner": "api",
+      "stability": "beta",
+      "status": "shipped",
+      "evidence": "services/api/app/routers/operator_agents.py"
+    },
+    {
+      "key": "POST /v1/operator/agents/{agent_id}/archive",
+      "contract_id": "operator.agents.archive.v1",
+      "owner": "api",
+      "stability": "beta",
+      "status": "shipped",
+      "evidence": "services/api/app/routers/operator_agents.py"
+    },
+    {
+      "key": "POST /v1/operator/agents/{agent_id}/pause",
+      "contract_id": "operator.agents.pause.v1",
+      "owner": "api",
+      "stability": "beta",
+      "status": "shipped",
+      "evidence": "services/api/app/routers/operator_agents.py"
+    },
+    {
       "key": "POST /v1/operator/session/login",
       "contract_id": "operator.session.login.v1",
       "owner": "api",

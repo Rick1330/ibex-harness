@@ -1074,6 +1074,45 @@ export const zOperatorAgentDetailV1OperatorAgentsAgentIdGetPath = z.object({
  */
 export const zOperatorAgentDetailV1OperatorAgentsAgentIdGetResponse = zOperatorAgent;
 
+export const zOperatorAgentActivateV1OperatorAgentsAgentIdActivatePostHeaders = z.object({
+    'Idempotency-Key': z.string().nullish()
+});
+
+export const zOperatorAgentActivateV1OperatorAgentsAgentIdActivatePostPath = z.object({
+    agent_id: z.uuid()
+});
+
+/**
+ * Successful Response
+ */
+export const zOperatorAgentActivateV1OperatorAgentsAgentIdActivatePostResponse = zOperatorAgent;
+
+export const zOperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostHeaders = z.object({
+    'Idempotency-Key': z.string().nullish()
+});
+
+export const zOperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostPath = z.object({
+    agent_id: z.uuid()
+});
+
+/**
+ * Successful Response
+ */
+export const zOperatorAgentArchiveV1OperatorAgentsAgentIdArchivePostResponse = zOperatorAgent;
+
+export const zOperatorAgentPauseV1OperatorAgentsAgentIdPausePostHeaders = z.object({
+    'Idempotency-Key': z.string().nullish()
+});
+
+export const zOperatorAgentPauseV1OperatorAgentsAgentIdPausePostPath = z.object({
+    agent_id: z.uuid()
+});
+
+/**
+ * Successful Response
+ */
+export const zOperatorAgentPauseV1OperatorAgentsAgentIdPausePostResponse = zOperatorAgent;
+
 /**
  * Successful Response
  */
