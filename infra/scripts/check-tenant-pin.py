@@ -76,8 +76,11 @@ evidence in the callee:
 * An unexported helper that takes a ``*sql.Tx`` parameter is assumed to receive a
   transaction its caller already pinned. An unexported method/function whose
   parameter or receiver is a same-file struct with a ``*sql.Tx`` field is exempt
-  only when its own body also references that field (``.tx``); a method that
-  carries the field but opens a fresh transaction without touching it is scanned.
+  only when its own body references that field through that receiver/parameter
+  variable (for example ``s.tx`` or ``in.tx``); a use inside a local or header
+  shadow, a variable or field/deref target reassigned in the body, or a unit
+  that ignores its own field -- even if it touches another value's ``.tx`` -- is
+  scanned.
   Either shape is exempt only when every caller visible in the same file is
   itself pinned, exempt, or a transaction conduit whose own callers are trusted.
   A pass-through that merely carries a transaction cannot launder trust for a
@@ -117,34 +120,53 @@ they stay visible; the rest are recorded here:
   use (a later-position sibling write keeps the existing position-sensitive
   behavior).
 * Shadowing is syntactic: a local binding of a package const hides it only
-  inside the binding's scope -- its enclosing brace block, or, for an ``if`` or
-  ``for`` header initialiser, that statement including its body and any
-  ``else``/``else if`` chain. A short declaration's shadow begins at the end
-  of its declaration/RHS rather than at ``:=``, so the RHS still resolves a
-  package const. Header body-brace detection skips composite-literal,
-  type-conversion, and function-literal braces before the real body; a body
-  ``}`` followed by ``;`` is only a header continuation when the following
-  statement segment still leads to the same header's body brace. Header
-  keyword recognition handles ``else if``, labels, ``case``/``default`` clauses,
-  and a newline between the keyword and the binding. ``switch``/``select``
-  initialisers are still approximated by the enclosing brace block. Parameters,
-  named result parameters, and local bindings -- including those of an
-  enclosing function visible to a nested func literal -- and grouped ``var``
-  bindings anywhere in the unit/scope disable pin/helper-name credit
-  conservatively, while a package-qualified parameter type is not a shadow.
-  Simple comma-separated local bindings (including one-line grouped specs) are
-  covered; local grouped bindings are still split line-by-line (raw-string
-  newlines and Go semicolon insertion are applied to package-level specs only),
-  though each wrapped line still contributes its leading binding names.
+  inside the binding's scope -- its enclosing brace block, or, for an ``if``,
+  ``for``, ``switch``, or type-switch header initialiser, that statement
+  including its body (and, for ``if``, any ``else``/``else if`` chain). A short
+  declaration's shadow begins at the end of its declaration/RHS rather than at
+  ``:=``, so the RHS still resolves a package const. Header body-brace detection
+  skips composite-literal, type-conversion, and function-literal braces before
+  the real body. An explicit header ``;`` may be followed by a newline,
+  parenthesised or operator-continued condition, or a type-switch guard, while a
+  body ``}`` followed by ``;`` and a new statement is not a header continuation.
+  Header keyword recognition handles ``else if``, labels, ``case``/``default``
+  clauses, and a newline between the keyword and the binding. ``select`` has no
+  header initialiser, and bindings introduced in its communication clauses are
+  not modelled as scoped shadows for package consts (the guard may resolve the
+  package const through them). Parameters, named result parameters, and local
+  bindings -- including those of an enclosing function visible to a nested func
+  literal -- and grouped ``var`` bindings anywhere in the unit/scope disable
+  pin/helper-name credit conservatively, while a package-qualified parameter
+  type is not a shadow. Simple comma-separated
+  local bindings are covered, and local grouped ``var``/``const`` specs share
+  the package splitter: raw-string newlines are not boundaries and Go semicolon
+  insertion decides each newline, so a continuation line after an operator does
+  not become a binding name. A type-switch guard variable declared after an init
+  statement (``switch y := 1; readSQL := v.(type)``) is not recognised as a
+  header-scoped binding, so its shadow falls back to generic local-declaration
+  handling instead of the switch statement scope. For nested func-literal
+  propagation, a header short declaration's shadow span begins at ``:=`` rather
+  than after its RHS (pre-existing behavior), so a func literal inside the
+  header RHS can see the name as an enclosing local.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
-* The caller graph is syntactic: function values capturing methods
-  (``f := s.getAgents``) and parenthesized calls are not edges, so an
-  unexported helper reached only that way has no recorded caller and stays
-  exempt.
-* The struct-tx exemption checks for any ``.tx`` token in the body, not that it
-  is the receiver's own field; a method using another struct's ``tx`` is still
-  shape-exempt.
+* The caller graph is syntactic. Bare references, selector calls, method
+  values that end an expression (assignment, argument, return, composite
+  element), and parenthesised selector calls are edges; a selector inside a
+  comparison or a longer field chain is not treated as a method value, so a
+  helper reached only through an unmodelled expression shape can still have no
+  recorded caller and stays exempt.
+* The struct-tx exemption is syntactic: every direct ``<var>.<field>`` use must
+  be outside local/header shadows and the receiver/parameter variable (or its
+  direct ``<var>.<field>``/deref target) must not be reassigned in the body;
+  writes to other fields of the wrapper are ignored. A transaction field reached
+  through an alias, a promoted path, or another expression is not credited
+  (conservative: it may be reported). An unshadowed decoy ``s.tx`` reference
+  combined with a query through another wrapper parameter's ``other.tx`` can
+  still satisfy the shape heuristic, and a tx-field write through an alias or
+  pointer indirection (for example ``p := &s.tx; *p = other.tx`` or
+  ``t := s; t.tx = ...``) is not recognised as reassigning the receiver or
+  parameter.
 * GUC-write detection recognises statements opening with ``SELECT``,
   ``WITH ... AS (``, ``VALUES (``, ``INSERT``, ``UPDATE``, ``DELETE``, or
   ``EXPLAIN`` (including ``EXPLAIN (`` and nested leading ``(`` around a
@@ -209,10 +231,16 @@ function reaches and either a SECURITY DEFINER function or an owner-DSN CLI path
 The Go parser, the file selection, the allowlist, and the CLI are here; the
 detection rules -- const resolution, the pin/GUC predicates, the exemption
 predicates, and the caller-graph helpers -- live in ``tenant_pin_rules.py``.
-Package spec parsing lives in ``tenant_pin_specs.py``; parameter, result, and
-header-binding scope helpers live in ``tenant_pin_scope.py``. Literal decoding
-lives in ``tenant_pin_literals.py``, and SQL table-reference tokenizing/parsing
-lives in ``tenant_pin_sql.py``.
+Package spec parsing lives in ``tenant_pin_specs.py`` with local grouped specs
+in ``tenant_pin_grouped.py``; parameter, result, and effective scope helpers
+live in ``tenant_pin_scope.py``, local-name propagation and binding checks in
+``tenant_pin_locals.py``, and header-binding scope in ``tenant_pin_header.py``.
+Struct-tx field/shadow analysis lives in ``tenant_pin_txscope.py`` with the
+exemption predicate in ``tenant_pin_txexempt.py``; caller edges live in
+``tenant_pin_callgraph.py`` and helper-scope text views in
+``tenant_pin_helper_scope.py``. Literal decoding lives in
+``tenant_pin_literals.py``, and SQL table-reference tokenizing/parsing lives in
+``tenant_pin_sql.py``.
 
 Exit 1 on a violation, 0 otherwise. Stdlib only.
 """
@@ -238,14 +266,15 @@ from tenant_pin_lexer import (  # noqa: F401,E402
     lex,
     lex_with_raw_newlines,
 )
+from tenant_pin_callgraph import _calls_pinned  # noqa: E402
 from tenant_pin_consts import _package_consts  # noqa: E402
-from tenant_pin_scope import (  # noqa: E402
+from tenant_pin_locals import (  # noqa: E402
+    _UnitScopeSource,
     _flatten,
     _initialize_unit_scopes,
     _line_of,
-    _named_result_names,
-    _unit_scope,
 )
+from tenant_pin_scope import _named_result_names, _unit_scope  # noqa: E402
 from tenant_pin_report import (  # noqa: E402
     report_clean as _report_clean,
     report_missing as _report_missing,
@@ -254,6 +283,13 @@ from tenant_pin_report import (  # noqa: E402
 from tenant_pin_type_context import (  # noqa: E402
     make_pointer_context,
     pointer_type_declaration as _pointer_type_declaration,
+)
+from tenant_pin_helper_scope import (  # noqa: E402
+    HelperScope,
+    helper_scope_nocomment,
+    helper_scope_raw_newlines,
+    helper_scope_text,
+    package_text,
 )
 from tenant_pin_rules import (  # noqa: E402
     GUC_WRITE,
@@ -264,6 +300,7 @@ from tenant_pin_rules import (  # noqa: E402
     _guc_const_literals,
     _is_allowlisted,
     _own_masked,
+    _own_text,
     _pinned_units,
     _shape_exempt,
     _tx_conduit,
@@ -770,6 +807,7 @@ class _Scan:
     trusted: dict[int, bool] = field(default_factory=dict)
     visiting: set[int] = field(default_factory=set)
     package_scope: str | None = None
+    package_nocomment: str | None = None
 
     @classmethod
     def load(cls, path: str, allow: set[str]) -> "_Scan":
@@ -788,7 +826,10 @@ class _Scan:
         roots = declarations + _package_literals(view, declarations)
         for root in roots:
             _attach_children(root, view)
-        _initialize_unit_scopes(roots, masked, raw_newlines, _own_masked)
+        scope_source = _UnitScopeSource(
+            masked, nocomment, raw_newlines, _own_masked, _own_text
+        )
+        _initialize_unit_scopes(roots, scope_source)
         units = _flatten(roots)
         return cls(
             path=path,
@@ -835,7 +876,14 @@ class _Scan:
             return True
         body = _own_masked(self.masked, unit)
         scope = self._helper_scope(unit)
-        if not _shape_exempt(unit, self.tx_wrappers, body, scope):
+        raw_newlines = helper_scope_raw_newlines(
+            unit, len(self.masked), self.raw_newlines
+        )
+        scope_nocomment = helper_scope_nocomment(
+            unit, self._package_nocomment(), self.nocomment
+        )
+        helper_scope = HelperScope(scope, raw_newlines, scope_nocomment)
+        if not _shape_exempt(unit, self.tx_wrappers, body, helper_scope):
             return False
         if unit.kind == "literal":
             if unit.callee_selector and not self._callee_pinned(unit.callee):
@@ -844,27 +892,20 @@ class _Scan:
         return self._trusted_by_callers(unit)
 
     def _helper_scope(self, unit: Unit) -> str:
-        """Text whose bindings can shadow a helper name at this call site.
-
-        A func literal sees the package block plus every enclosing function or
-        literal body (the closure chain), not declarations in sibling functions.
-        """
-        if unit.kind != "literal":
-            return self.masked
-        parts = [self._package_scope()]
-        for start, end in unit.enclosing_bodies:
-            parts.append(self.masked[start:end + 1])
-        return "\n".join(parts)
+        """Text whose bindings can shadow a helper name at this call site."""
+        return helper_scope_text(unit, self._package_scope(), self.masked)
 
     def _package_scope(self) -> str:
         """The masked file with every function declaration body blanked."""
         if self.package_scope is None:
-            chars = list(self.masked)
-            for root in self.roots:
-                if root.kind == "decl":
-                    _blank(chars, root.body[0], root.body[1] + 1)
-            self.package_scope = "".join(chars)
+            self.package_scope = package_text(self.masked, self.roots)
         return self.package_scope
+
+    def _package_nocomment(self) -> str:
+        """The nocomment file with every function declaration body blanked."""
+        if self.package_nocomment is None:
+            self.package_nocomment = package_text(self.nocomment, self.roots)
+        return self.package_nocomment
 
     def _declarations_named(self, name: str) -> list[Unit]:
         return [
@@ -926,23 +967,6 @@ class _Scan:
         return _tx_conduit(caller, self.tx_wrappers) and self._trusted_by_callers(
             caller
         )
-
-
-def _calls_pinned(body: str, pinned: list[Unit]) -> bool:
-    return any(
-        _calls_name(body, entry.name)
-        for entry in pinned
-        if entry.name is not None
-    )
-
-
-def _calls_name(body: str, name: str) -> bool:
-    word = re.escape(name)
-    patterns = (
-        rf"(?<![\w.]){word}\s*\(",
-        rf"\.\s*{word}\s*\(",
-    )
-    return any(re.search(pattern, body) for pattern in patterns)
 
 
 def _scan_order(roots: list[Unit]) -> list[Unit]:
