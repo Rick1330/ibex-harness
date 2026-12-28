@@ -4,6 +4,8 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -19,11 +21,28 @@ import (
 // per-batch intra-order is deterministic. The allowlist excludes tenant B so
 // its earlier-available row must never be claimed.
 func TestIntegration_RelayClaimOrdering(t *testing.T) {
-	admin := relaytest.OpenMigratedDB(t)
-	ctx := context.Background()
-	orgA, agentA, sessionA := relaytest.SeedOrgWithSession(t, admin, "relay-order-a")
-	orgB, agentB, sessionB := relaytest.SeedOrgWithSession(t, admin, "relay-order-b")
+	f := newClaimOrderFixture(t)
+	wantOrder := []uuid.UUID{f.rowY, f.rowX, f.rowZ}
+	for i, wantID := range wantOrder {
+		f.requireDeliveredInOrder(wantID, i)
+	}
+	f.requireNoFurtherClaims()
+}
 
+type claimOrderFixture struct {
+	t         *testing.T
+	ctx       context.Context
+	h         *relayHarness
+	rowY      uuid.UUID
+	rowX      uuid.UUID
+	rowZ      uuid.UUID
+	rowFuture uuid.UUID
+	rowOther  uuid.UUID
+}
+
+func newClaimOrderHarness(t *testing.T, admin *sql.DB, orgID, agentID uuid.UUID) *relayHarness {
+	t.Helper()
+	ctx := context.Background()
 	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
 		t.Fatalf("openRelayDB: %v", err)
@@ -39,62 +58,80 @@ func TestIntegration_RelayClaimOrdering(t *testing.T) {
 	}
 	recorder := &recordingFencedDeliverer{checker: checker}
 	relay, err := evidenceoutbox.NewRelay(pinned, integrationFencedDeliverer{inner: recorder},
-		evidenceoutbox.RelayConfig{BatchSize: 1, MaxAttempts: 3, Allowlist: relayAllowlist(orgA, agentA)})
+		evidenceoutbox.RelayConfig{BatchSize: 1, MaxAttempts: 3, Allowlist: relayAllowlist(orgID, agentID)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &relayHarness{admin: admin, pinned: pinned, store: store, relay: relay, recorder: recorder}
+	return &relayHarness{admin: admin, pinned: pinned, store: store, relay: relay, recorder: recorder}
+}
 
-	persist := func(target relayRunTarget) uuid.UUID {
-		t.Helper()
-		return requireSingleOutboxID(t, h.persistFencedRun(t, ctx, target))
-	}
-	rowY := persist(relayRunTarget{orgID: orgA, agentID: agentA, sessionID: sessionA})
-	rowX := persist(relayRunTarget{orgID: orgA, agentID: agentA, sessionID: sessionA})
-	rowZ := persist(relayRunTarget{orgID: orgA, agentID: agentA, sessionID: sessionA})
-	rowFuture := persist(relayRunTarget{orgID: orgA, agentID: agentA, sessionID: sessionA})
-	rowOther := persist(relayRunTarget{orgID: orgB, agentID: agentB, sessionID: sessionB})
+func persistRunID(
+	t *testing.T, ctx context.Context, h *relayHarness, target relayRunTarget,
+) uuid.UUID {
+	t.Helper()
+	return requireSingleOutboxID(t, h.persistFencedRun(t, ctx, target))
+}
 
+func newClaimOrderFixture(t *testing.T) *claimOrderFixture {
+	t.Helper()
+	admin := relaytest.OpenMigratedDB(t)
+	ctx := context.Background()
+	orgA, agentA, sessionA := relaytest.SeedOrgWithSession(t, admin, "relay-order-a")
+	orgB, agentB, sessionB := relaytest.SeedOrgWithSession(t, admin, "relay-order-b")
+	h := newClaimOrderHarness(t, admin, orgA, agentA)
+
+	targetA := relayRunTarget{orgID: orgA, agentID: agentA, sessionID: sessionA}
+	targetB := relayRunTarget{orgID: orgB, agentID: agentB, sessionID: sessionB}
+	f := &claimOrderFixture{t: t, ctx: ctx, h: h}
+	f.rowY = persistRunID(t, ctx, h, targetA)
+	f.rowX = persistRunID(t, ctx, h, targetA)
+	f.rowZ = persistRunID(t, ctx, h, targetA)
+	f.rowFuture = persistRunID(t, ctx, h, targetA)
+	f.rowOther = persistRunID(t, ctx, h, targetB)
+	f.applyTimestamps()
+	return f
+}
+
+func (f *claimOrderFixture) applyTimestamps() {
 	// Primary key available_at, secondary key created_at. Z has the oldest
 	// created_at but a later available_at than Y/X; Y and X share available_at
 	// and Y has the earlier created_at. OtherTenant sorts first by available_at
 	// but is outside the allowlist.
-	setOutboxTimestamps(t, admin, rowY, -2*time.Hour, -4*time.Hour)
-	setOutboxTimestamps(t, admin, rowX, -2*time.Hour, -3*time.Hour)
-	setOutboxTimestamps(t, admin, rowZ, -1*time.Hour, -5*time.Hour)
-	setOutboxTimestamps(t, admin, rowFuture, 1*time.Hour, -6*time.Hour)
-	setOutboxTimestamps(t, admin, rowOther, -5*time.Hour, -6*time.Hour)
+	setOutboxTimestamps(f.t, f.h.admin, f.rowY,
+		outboxTimestampShift{available: -2 * time.Hour, created: -4 * time.Hour})
+	setOutboxTimestamps(f.t, f.h.admin, f.rowX,
+		outboxTimestampShift{available: -2 * time.Hour, created: -3 * time.Hour})
+	setOutboxTimestamps(f.t, f.h.admin, f.rowZ,
+		outboxTimestampShift{available: -1 * time.Hour, created: -5 * time.Hour})
+	setOutboxTimestamps(f.t, f.h.admin, f.rowFuture,
+		outboxTimestampShift{available: 1 * time.Hour, created: -6 * time.Hour})
+	setOutboxTimestamps(f.t, f.h.admin, f.rowOther,
+		outboxTimestampShift{available: -5 * time.Hour, created: -6 * time.Hour})
+}
 
-	wantOrder := []uuid.UUID{rowY, rowX, rowZ}
-	for i, wantID := range wantOrder {
-		batch, err := h.relay.ProcessBatch(ctx)
-		if err != nil {
-			t.Fatalf("process batch %d: %v", i+1, err)
-		}
-		if batch.Claimed != 1 || batch.Delivered != 1 || batch.Failed != 0 || batch.Poisoned != 0 {
-			t.Fatalf("batch %d = %+v, want claimed=1 delivered=1", i+1, batch)
-		}
-		delivered := h.recorder.delivered()
-		if len(delivered) != i+1 {
-			t.Fatalf("delivered rows=%v, want %d", delivered, i+1)
-		}
-		if got := delivered[i]; got != wantID.String() {
-			t.Fatalf("delivered[%d]=%s want %s (full order=%v)", i, got, wantID, delivered)
-		}
+func (f *claimOrderFixture) requireDeliveredInOrder(wantID uuid.UUID, index int) {
+	f.t.Helper()
+	batch := processRelayBatch(f.t, f.ctx, f.h.relay,
+		fmt.Sprintf("process batch %d", index+1))
+	requireRelayBatch(f.t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Delivered: 1})
+	delivered := f.h.recorder.delivered()
+	if len(delivered) != index+1 {
+		f.t.Fatalf("delivered rows=%v, want %d", delivered, index+1)
 	}
+	if got := delivered[index]; got != wantID.String() {
+		f.t.Fatalf("delivered[%d]=%s want %s (full order=%v)", index, got, wantID, delivered)
+	}
+}
 
-	batch, err := h.relay.ProcessBatch(ctx)
-	if err != nil {
-		t.Fatalf("fourth process batch: %v", err)
-	}
+func (f *claimOrderFixture) requireNoFurtherClaims() {
+	f.t.Helper()
+	batch := processRelayBatch(f.t, f.ctx, f.h.relay, "fourth process batch")
 	if batch != (evidenceoutbox.RelayBatchResult{}) {
-		t.Fatalf("fourth batch = %+v, want empty (Future unavailable, OtherTenant disallowed)", batch)
+		f.t.Fatalf("fourth batch = %+v, want empty (Future unavailable, OtherTenant disallowed)", batch)
 	}
-
-	for name, id := range map[string]uuid.UUID{"Future": rowFuture, "OtherTenant": rowOther} {
-		state := readOutboxState(t, admin, id)
-		if state.status != "pending" || state.attempts != 0 {
-			t.Fatalf("%s row status=%s attempts=%d, want pending attempts=0", name, state.status, state.attempts)
-		}
+	for _, id := range []uuid.UUID{f.rowFuture, f.rowOther} {
+		requireOutboxState(f.t, f.h.admin, id, outboxStateExpectation{
+			status: "pending", attempts: 0, checkAttempts: true,
+		})
 	}
 }
