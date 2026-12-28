@@ -183,7 +183,7 @@ func (r *Relay) recordDeliveryFailure(ctx context.Context, row OutboxRow, out *R
 		return markErr
 	}
 	// row.Attempts is already the post-claim count from claimPending.
-	if shouldPoisonDelivery(row.Attempts, r.maxAttempts, err) {
+	if shouldPoisonDelivery(row, r.maxAttempts, err) {
 		out.Poisoned++
 	} else {
 		out.Failed++
@@ -193,13 +193,24 @@ func (r *Relay) recordDeliveryFailure(ctx context.Context, row OutboxRow, out *R
 
 // shouldPoisonDelivery keeps a pending projection cleanup retrying even at the
 // attempt ceiling: a poison row is terminal, so poisoning would leave the stale
-// projection forever. Every other permanent failure and the attempt ceiling
-// retain the existing poison behavior.
-func shouldPoisonDelivery(attempts, maxAttempts int, err error) bool {
+// projection forever. The obligation is persisted in last_error, so it survives
+// a later attempt that fails for another reason; only a terminal tombstone
+// decision proves compensation completed. Every other permanent failure and the
+// attempt ceiling retain the existing poison behavior.
+func shouldPoisonDelivery(row OutboxRow, maxAttempts int, err error) bool {
 	if errors.Is(err, ErrProjectionCleanupPending) {
 		return false
 	}
-	return attempts >= maxAttempts || isPermanentDeliveryFailure(err)
+	if hasProjectionCleanupObligation(row.LastError) && !errors.Is(err, ErrTombstonedResource) {
+		return false
+	}
+	return row.Attempts >= maxAttempts || isPermanentDeliveryFailure(err)
+}
+
+// hasProjectionCleanupObligation reports whether a previous attempt persisted
+// an unfinished compensating cleanup in the row's last_error.
+func hasProjectionCleanupObligation(lastError string) bool {
+	return strings.Contains(lastError, ErrProjectionCleanupPending.Error())
 }
 
 func validateOutboxRow(row OutboxRow) error {
@@ -453,7 +464,7 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	//nolint:errcheck
 	defer func() { _ = tx.Rollback() }()
 	status := StatusFailed
-	if shouldPoisonDelivery(row.Attempts, r.maxAttempts, deliverErr) {
+	if shouldPoisonDelivery(row, r.maxAttempts, deliverErr) {
 		status = StatusPoison
 	}
 	delaySecs := retryBackoffSeconds(row.Attempts)
