@@ -22,47 +22,18 @@ for _path in (_MEMORY_DIR, _RANK_DIR.parent, _RANK_DIR):
         sys.path.insert(0, str(_path))
 
 import check_mode_gate as gate_cli
-
-GOLD_SET = "ranking_quality_v2"
-RERANKER = "stub/lexical-overlap@1"
-MODES = ("dense_only", "hybrid", "hybrid_rerank", "full_graph")
-
-
-def _mode_row(overall: float, *, non_graph: float | None = None) -> dict[str, Any]:
-    return {
-        "ndcg_at_10": overall,
-        "non_graph_ndcg_at_10": overall if non_graph is None else non_graph,
-        "graph_ndcg_at_10": overall,
-        "query_count": 30,
-        "per_subset_counts": {"dense": 10, "lexical": 10, "graph": 10},
-    }
-
-
-def _artifact(**scores: float) -> dict[str, Any]:
-    return {
-        "schema_version": 2,
-        "benchmark": "ranking_quality",
-        "gold_set": GOLD_SET,
-        "reranker": RERANKER,
-        "modes": {name: _mode_row(scores.get(name, 0.80)) for name in MODES},
-    }
-
-
-def _baseline(*, distinguished: bool = False, **scores: float) -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "benchmark": "ranking_quality",
-        "gold_set": GOLD_SET,
-        "reranker": RERANKER,
-        "graph_mode_distinguished": distinguished,
-        "baseline": {name: scores.get(name, 0.80) for name in MODES},
-    }
-
-
-def _write(directory: Path, name: str, document: Any) -> Path:
-    path = directory / name
-    path.write_text(json.dumps(document), encoding="utf-8")
-    return path
+from mode_gate_fixtures import (
+    BASELINE_SHA,
+    GOLD_SET,
+    GOLD_SET_HASH,
+    MODES,
+    RERANKER,
+    SEED,
+    _artifact,
+    _baseline,
+    _mode_row,
+    _write,
+)
 
 
 class TestLoadArtifact:
@@ -71,6 +42,8 @@ class TestLoadArtifact:
 
         assert artifact.gold_set == GOLD_SET
         assert artifact.reranker == RERANKER
+        assert artifact.gold_set_hash == GOLD_SET_HASH
+        assert artifact.seed == SEED
         assert set(artifact.results) == set(MODES)
         assert artifact.results["hybrid"].query_count == 30
 
@@ -131,6 +104,9 @@ class TestLoadBaseline:
         baseline = gate_cli.load_baseline(_write(tmp_path, "b.json", _baseline()))
 
         assert baseline.scores == dict.fromkeys(MODES, 0.80)
+        assert baseline.sha == BASELINE_SHA
+        assert baseline.gold_set_hash == GOLD_SET_HASH
+        assert baseline.seed == SEED
         assert baseline.graph_mode_distinguished is False
 
     def test_a_baseline_without_scores_is_rejected(self, tmp_path: Path) -> None:

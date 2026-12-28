@@ -16,9 +16,13 @@ func cacheKey(orgID, agentID uuid.UUID) string {
 	return CacheKey(orgID, agentID)
 }
 
+// EventTypeDirectiveUpdates names the Redis invalidation event family for
+// directive updates.
+const EventTypeDirectiveUpdates = "directive_updates"
+
 // ChannelPrefix is the Redis pub/sub channel prefix for directive updates.
 // Full channel: directive_updates:{org_id} (tenant-scoped fan-out).
-const ChannelPrefix = "directive_updates:"
+const ChannelPrefix = EventTypeDirectiveUpdates + ":"
 
 // ChannelPattern is the PSUBSCRIBE pattern for all org directive channels.
 const ChannelPattern = ChannelPrefix + "*"
