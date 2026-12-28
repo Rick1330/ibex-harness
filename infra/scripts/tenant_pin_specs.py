@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from itertools import accumulate
 from typing import NamedTuple
 
@@ -14,6 +15,7 @@ from tenant_pin_literals import _string_literal_value
 class SpecTexts(NamedTuple):
     raw_newlines: frozenset[int] = frozenset()
     nocomment: str | None = None
+    sorted_raw: tuple[int, ...] = ()
 
 
 class SpecScan(NamedTuple):
@@ -21,13 +23,54 @@ class SpecScan(NamedTuple):
     texts: SpecTexts
     depths: list[int]
 
+
+class SpecSpan(NamedTuple):
+    start: int
+    end: int
+    is_var: bool
+
+
+class PackageConsts(dict[str, str]):
+    """Package string values plus package-variable write metadata."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.var_names: set[str] = set()
+        self.multi_vars: set[str] = set()
+        self.var_writes: dict[str, tuple[tuple[int, bool], ...]] = {}
+
+    def var_invalid_at(self, name: str, absolute_position: int) -> bool:
+        writes = self.var_writes.get(name)
+        if writes is None:
+            return False
+        if name in self.multi_vars:
+            return True
+        return any(
+            _write_invalidates(entry, absolute_position)
+            for entry in writes
+        )
+
+
+def _write_invalidates(
+    entry: tuple[int, bool], absolute_position: int
+) -> bool:
+    write_position, in_init = entry
+    if in_init:
+        return True
+    return write_position < absolute_position
+
+
 GROUPED_DECL = re.compile(r"\b(?:var|const)\s*\(")
-SPEC_KEYWORD = re.compile(r"(?<![\w.])(?:const|var)\b")
+SPEC_KEYWORD = re.compile(r"(?<![\w.])(const|var)\b")
 _SINGLE_STRING = re.compile(r'(?s)^(?:"(?:[^"\\]|\\.)*"|`[^`]*`)$')
 _TYPED_NAME = re.compile(r"^([^\W\d]\w*)(?:\s+(.+))?$")
 _IDENT_FULL = re.compile(r"^[^\W\d]\w*$")
 _LEADING_IDENT = re.compile(r"[^\W\d]\w*")
-_END_IDENT = re.compile(r"[^\W\d]\w*$")
+_ASSIGN_WRITE = re.compile(
+    r"(?<![\w.])([^\W\d]\w*)\s*"
+    r"(?:(?:[+\-*/%&|^]|<<|>>|&\^)?=(?!=)|\+\+|--)"
+)
+_INIT_FUNC = re.compile(r"\bfunc\s+init\s*\(\s*\)\s*\{")
 _NON_TERMINATING_KEYWORDS = frozenset(
     {
         "case", "chan", "const", "default", "defer", "else", "for", "func",
@@ -58,17 +101,23 @@ def _previous_significant(text: str, index: int) -> int:
     return cursor
 
 
-def _identifier_ending_at(text: str, end: int) -> str:
-    match = _END_IDENT.search(text, 0, end + 1)
-    if match is None:
-        return ""
-    return match.group(0)
-
-
 def _is_identifier_char(char: str) -> bool:
     if char.isalnum():
         return True
     return char == "_"
+
+
+def _ident_char_before(text: str, index: int) -> bool:
+    if index < 0:
+        return False
+    return _is_identifier_char(text[index])
+
+
+def _identifier_ending_at(text: str, end: int) -> str:
+    start = end
+    while _ident_char_before(text, start - 1):
+        start -= 1
+    return text[start:end + 1]
 
 
 def _is_statement_closer(char: str) -> bool:
@@ -175,8 +224,9 @@ def _terminates_at(
 
 
 def _spec_end(scan: SpecScan, start: int) -> int:
-    """End of one package spec, respecting raw strings and semicolon insertion."""
+    """End of one statement/spec, respecting raw strings and semicolon insertion."""
     masked = scan.masked
+    base = scan.depths[start]
     return next(
         (
             position
@@ -184,7 +234,7 @@ def _spec_end(scan: SpecScan, start: int) -> int:
             if _terminates_at(
                 position,
                 masked[position],
-                scan.depths[position],
+                scan.depths[position] - base,
                 scan.texts,
             )
         ),
@@ -212,20 +262,18 @@ def _split_grouped_specs(
     return [(position, text) for position, text in specs if text.strip()]
 
 
-def _in_range(value: int, start: int, end: int) -> bool:
-    if value < start:
-        return False
-    return value < end
+def _sorted_raw(texts: SpecTexts) -> tuple[int, ...]:
+    if texts.sorted_raw:
+        return texts.sorted_raw
+    return tuple(sorted(texts.raw_newlines))
 
 
-def _body_raw_newlines(
-    raw_newlines: frozenset[int], start: int, end: int
-) -> frozenset[int]:
-    return frozenset(
-        offset - start
-        for offset in raw_newlines
-        if _in_range(offset, start, end)
-    )
+def _relative_raw(
+    offsets: tuple[int, ...], start: int, end: int
+) -> tuple[int, ...]:
+    low = bisect_left(offsets, start)
+    high = bisect_left(offsets, end)
+    return tuple(offset - start for offset in offsets[low:high])
 
 
 def _optional_slice(text: str | None, start: int, end: int) -> str | None:
@@ -235,32 +283,34 @@ def _optional_slice(text: str | None, start: int, end: int) -> str | None:
 
 
 def _grouped_spans(
-    scan: SpecScan, cursor: int
-) -> tuple[int, list[tuple[int, int]]] | None:
+    scan: SpecScan, cursor: int, is_var: bool
+) -> tuple[int, list[SpecSpan]] | None:
     masked = scan.masked
     closing = _match_pair(masked, cursor, "(", ")")
     if closing == -1:
         return None
     start = cursor + 1
-    raw_newlines = scan.texts.raw_newlines
+    body_raw = _relative_raw(_sorted_raw(scan.texts), start, closing)
     texts = SpecTexts(
-        _body_raw_newlines(raw_newlines, start, closing),
+        frozenset(body_raw),
         _optional_slice(scan.texts.nocomment, start, closing),
+        body_raw,
     )
     specs = _split_grouped_specs(masked[start:closing], texts)
     spans = [
-        (start + offset, start + offset + len(spec))
+        SpecSpan(start + offset, start + offset + len(spec), is_var)
         for offset, spec in specs
     ]
     return closing + 1, spans
 
 
 def _consume_grouped_match(
-    state: tuple[int, list[tuple[int, int]]],
+    state: tuple[int, list[SpecSpan]],
     scan: SpecScan,
     cursor: int,
-) -> tuple[int, list[tuple[int, int]]]:
-    grouped = _grouped_spans(scan, cursor)
+    is_var: bool,
+) -> tuple[int, list[SpecSpan]]:
+    grouped = _grouped_spans(scan, cursor, is_var)
     if grouped is None:
         return state
     skip_until, spans = state
@@ -276,20 +326,21 @@ def _is_grouped_keyword(masked: str, cursor: int) -> bool:
 
 
 def _consume_spec_match(
-    state: tuple[int, list[tuple[int, int]]],
+    state: tuple[int, list[SpecSpan]],
     scan: SpecScan,
     match: re.Match[str],
-) -> tuple[int, list[tuple[int, int]]]:
+) -> tuple[int, list[SpecSpan]]:
     skip_until, spans = state
     if match.start() < skip_until:
         return state
     masked = scan.masked
     cursor = _skip_space(masked, match.end())
+    is_var = match.group(1) == "var"
     if _is_grouped_keyword(masked, cursor):
-        return _consume_grouped_match(state, scan, cursor)
+        return _consume_grouped_match(state, scan, cursor, is_var)
     end = _spec_end(scan, cursor)
     if masked[cursor:end].strip():
-        spans.append((cursor, end))
+        spans.append(SpecSpan(cursor, end, is_var))
     return end, spans
 
 
@@ -297,12 +348,12 @@ def _package_spec_spans(
     masked: str,
     raw_newlines: frozenset[int] = frozenset(),
     nocomment: str | None = None,
-) -> list[tuple[int, int]]:
+) -> list[SpecSpan]:
     """Spans of package-level ``const``/``var`` specs, single or grouped."""
     brace_depths = _brace_depths(masked)
     scan = SpecScan(
         masked,
-        SpecTexts(raw_newlines, nocomment),
+        SpecTexts(raw_newlines, nocomment, tuple(sorted(raw_newlines))),
         _nesting_depths(masked),
     )
     matches = (
@@ -310,7 +361,7 @@ def _package_spec_spans(
         for match in SPEC_KEYWORD.finditer(masked)
         if brace_depths[match.start()] == 0
     )
-    state: tuple[int, list[tuple[int, int]]] = (0, [])
+    state: tuple[int, list[SpecSpan]] = (0, [])
     for match in matches:
         state = _consume_spec_match(state, scan, match)
     return state[1]
@@ -395,19 +446,105 @@ def _spec_string_pairs(
     ]
 
 
+class _WriteContext(NamedTuple):
+    var_names: frozenset[str]
+    spec_ranges: tuple[tuple[int, int], ...]
+    init_ranges: tuple[tuple[int, int], ...]
+
+
+def _init_match_span(
+    masked: str, match: re.Match[str]
+) -> tuple[int, int] | None:
+    brace = match.end() - 1
+    close = _match_pair(masked, brace, "{", "}")
+    if close == -1:
+        return None
+    return brace, close
+
+
+def _init_body_spans(masked: str) -> list[tuple[int, int]]:
+    spans = (
+        _init_match_span(masked, match)
+        for match in _INIT_FUNC.finditer(masked)
+    )
+    return [span for span in spans if span is not None]
+
+
+def _in_any_range(
+    position: int, ranges: tuple[tuple[int, int], ...]
+) -> bool:
+    return any(
+        start <= position < end for start, end in ranges
+    )
+
+
+def _write_record(
+    match: re.Match[str], context: _WriteContext
+) -> tuple[str, int, bool] | None:
+    name = match.group(1)
+    if name not in context.var_names:
+        return None
+    start = match.start()
+    if _in_any_range(start, context.spec_ranges):
+        return None
+    return name, start, _in_any_range(start, context.init_ranges)
+
+
+def _package_var_writes(
+    masked: str,
+    var_names: frozenset[str],
+    spec_ranges: tuple[tuple[int, int], ...],
+    init_ranges: tuple[tuple[int, int], ...],
+) -> dict[str, tuple[tuple[int, bool], ...]]:
+    context = _WriteContext(var_names, spec_ranges, init_ranges)
+    records = (
+        _write_record(match, context)
+        for match in _ASSIGN_WRITE.finditer(masked)
+    )
+    writes: dict[str, list[tuple[int, bool]]] = {}
+    for name, position, in_init in (
+        record for record in records if record is not None
+    ):
+        writes.setdefault(name, []).append((position, in_init))
+    return {name: tuple(entries) for name, entries in writes.items()}
+
+
+def _register_var(values: PackageConsts, name: str, is_multi: bool) -> None:
+    values.var_names.add(name)
+    if is_multi:
+        values.multi_vars.add(name)
+
+
+def _add_spec_pairs(
+    values: PackageConsts, span: SpecSpan, pairs: list[tuple[str, str]]
+) -> None:
+    is_multi = len(pairs) > 1
+    for name, value in pairs:
+        values[name] = value
+    if not span.is_var:
+        return
+    for name, _ in pairs:
+        _register_var(values, name, is_multi)
+
+
 def _package_consts(
     masked: str,
     nocomment: str,
     raw_newlines: frozenset[int] = frozenset(),
-) -> dict[str, str]:
+) -> PackageConsts:
     """Package-level string const/var values, for resolving SQL arguments."""
     spans = _package_spec_spans(masked, raw_newlines, nocomment)
-    pairs = (
-        pair
-        for start, end in spans
-        for pair in _spec_string_pairs(masked, nocomment, start, end)
+    values = PackageConsts()
+    for span in spans:
+        pairs = _spec_string_pairs(masked, nocomment, span.start, span.end)
+        _add_spec_pairs(values, span, pairs)
+    spec_ranges = tuple((span.start, span.end) for span in spans)
+    init_ranges = tuple(_init_body_spans(masked))
+    writes = _package_var_writes(
+        masked, frozenset(values.var_names), spec_ranges, init_ranges
     )
-    return dict(pairs)
+    values.var_writes = writes
+    return values
 
 
 def _lhs_items(lhs: str) -> list[str]:

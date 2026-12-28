@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Parameter, result, and header-binding scope helpers for ``check-tenant-pin.py``."""
+"""Parameter, result, and local binding scope helpers for ``check-tenant-pin.py``."""
 
 from __future__ import annotations
 
 import re
-from itertools import accumulate
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Callable, NamedTuple
 
+from tenant_pin_header import _ASSIGN_OP, _assignment_lhs
 from tenant_pin_lexer import _match_pair
 from tenant_pin_specs import (
-    _brace_depths,
+    GROUPED_DECL,
+    _IDENT_FULL,
     _grouped_binding_offsets,
-    _token_ends_statement,
+    _grouped_spec_names,
+    _lhs_items,
+    _split_grouped_specs,
     _top_level_spans,
 )
 
@@ -22,36 +25,17 @@ _PARAM_NAME = re.compile(r"\s*([^\W\d]\w*)")
 _RESULT_TYPE_KEYWORDS = frozenset(
     {"map", "chan", "func", "struct", "interface"}
 )
-_BUILTIN_TYPE_TOKENS = frozenset(
-    {
-        "any", "bool", "byte", "comparable", "complex64", "complex128",
-        "error", "float32", "float64", "int", "int8", "int16", "int32",
-        "int64", "rune", "string", "uint", "uint8", "uint16", "uint32",
-        "uint64", "uintptr",
-    }
+_DECL_NAMES = re.compile(
+    r"\b(?:var|const)\s+((?:[^\W\d]\w*\s*,\s*)*[^\W\d]\w*)"
 )
-_HEADER_KEYWORD = re.compile(r"\b(if|for)\b")
-_HEADER_PREFIX = re.compile(
-    r"^(?:(?:case\b[^:]*:|default\s*:|[^\W\d]\w*\s*:"
-    r"|else\b|if\b|for\b|switch\b|case\b|default\b)\s*)+"
-)
-_HEADER_BRACE_FOLLOW = frozenset("{(;,)].[+*/%&|^!<>=?:")
-_HEADER_SPACE = frozenset(" \t\r")
-_INLINE_SPACE = frozenset(" \t\r")
 
 
 class UnitScope(NamedTuple):
-    """Effective parameters and named results visible inside one unit."""
+    """Effective parameters, named results, and enclosing locals."""
 
     params: str
     result_names: frozenset[str]
-
-
-class _HeaderScan(NamedTuple):
-    offset: int
-    base: int
-    depths: list[int]
-    states: list[tuple[int, int]]
+    enclosing_local_names: frozenset[str] = frozenset()
 
 
 def _strip_outer_parens(text: str) -> str:
@@ -101,7 +85,19 @@ def _effective_result_names(unit: Unit) -> frozenset[str]:
 
 
 def _unit_scope(unit: Unit) -> UnitScope:
-    return UnitScope(_effective_params(unit), _effective_result_names(unit))
+    return UnitScope(
+        _effective_params(unit),
+        _effective_result_names(unit),
+        unit.enclosing_local_names,
+    )
+
+
+def _call_site_scope(unit: Unit) -> UnitScope:
+    return UnitScope(
+        _combined_params(unit.enclosing_params),
+        unit.enclosing_result_names,
+        unit.enclosing_local_names,
+    )
 
 
 def _named_result_item(item: str) -> bool:
@@ -115,7 +111,8 @@ def _named_result_item(item: str) -> bool:
     rest = text[match.end():]
     if not rest:
         return False
-    if rest.startswith("."):
+    trimmed = rest.lstrip()
+    if trimmed.startswith("."):
         return False
     return rest[0].isspace()
 
@@ -134,9 +131,7 @@ def _grouped_result_name(item: str, is_named: bool) -> str | None:
     if is_named:
         return None
     bare = item.strip()
-    if re.fullmatch(r"[^\W\d]\w*", bare) is None:
-        return None
-    if bare in _BUILTIN_TYPE_TOKENS:
+    if _IDENT_FULL.fullmatch(bare) is None:
         return None
     return bare
 
@@ -207,6 +202,8 @@ def _local_binding(
 
 
 def _local_binding_in_scope(code: str, name: str, scope: UnitScope) -> bool:
+    if name in scope.enclosing_local_names:
+        return True
     return _local_binding(code, name, scope.params, scope.result_names)
 
 
@@ -215,344 +212,118 @@ def _parameter_shadows(
 ) -> bool:
     if name in result_names:
         return True
-    return re.search(rf"(?<![\w.]){re.escape(name)}\b", params) is not None
+    return name in _parameter_names(params)
 
 
-def _strip_header_prefix(lhs: str) -> str:
-    """Remove repeated header/label prefixes before an assignment's LHS."""
-    text = lhs.strip()
-    match = _HEADER_PREFIX.match(text)
-    if match is None:
-        return text
-    return text[match.end():].lstrip()
+def _lhs_ident_names(lhs: str) -> set[str]:
+    items = _lhs_items(lhs)
+    return {
+        item for item in items if _IDENT_FULL.fullmatch(item) is not None
+    }
 
 
-def _first_lhs_line_start(code: str, operator_start: int) -> int:
-    starts = (code.rfind(char, 0, operator_start) for char in "\n;{}")
-    return max(starts) + 1
+def _short_decl_names(code: str, match: re.Match[str]) -> set[str]:
+    if not match.group(0).endswith(":="):
+        return set()
+    return _lhs_ident_names(_assignment_lhs(code, match.start()))
 
 
-def _previous_line_start(code: str, start: int) -> int:
-    if start <= 0:
-        return 0
-    return code.rfind("\n", 0, start - 1) + 1
-
-
-def _previous_line_ends_comma(code: str, start: int) -> bool:
-    if start <= 0:
-        return False
-    prior_end = start - 1
-    prior_start = code.rfind("\n", 0, prior_end) + 1
-    return code[prior_start:prior_end].rstrip().endswith(",")
-
-
-def _continuation_start(code: str, start: int) -> int:
-    while _previous_line_ends_comma(code, start):
-        start = _previous_line_start(code, start)
-    return start
-
-
-def _assignment_lhs(code: str, operator_start: int) -> str:
-    """Text of the assignment's LHS before ``operator_start``."""
-    start = _first_lhs_line_start(code, operator_start)
-    start = _continuation_start(code, start)
-    lhs = code[start:operator_start].strip()
-    return _strip_header_prefix(lhs)
-
-
-def _is_identifier_char(char: str) -> bool:
-    if char.isalnum():
-        return True
-    return char == "_"
-
-
-def _keyword_at(code: str, index: int, word: str) -> bool:
-    if not code.startswith(word, index):
-        return False
-    after = index + len(word)
-    if after >= len(code):
-        return True
-    return not _is_identifier_char(code[after])
-
-
-def _inline_space_at(code: str, index: int) -> bool:
-    if index < 0:
-        return False
-    if index >= len(code):
-        return False
-    return code[index] in _INLINE_SPACE
-
-
-def _skip_inline_space(code: str, index: int) -> int:
-    while _inline_space_at(code, index):
-        index += 1
-    return index
-
-
-def _any_space_at(code: str, index: int) -> bool:
-    if index < 0:
-        return False
-    if index >= len(code):
-        return False
-    return code[index].isspace()
-
-
-def _skip_any_space(code: str, index: int) -> int:
-    while _any_space_at(code, index):
-        index += 1
-    return index
-
-
-def _header_space_at(code: str, index: int) -> bool:
-    if index < 0:
-        return False
-    return code[index] in _HEADER_SPACE
-
-
-def _newline_is_boundary(code: str, position: int) -> bool:
-    left = position - 1
-    while _header_space_at(code, left):
-        left -= 1
-    if left < 0:
-        return True
-    return _token_ends_statement(code, left)
-
-
-def _is_segment_boundary(code: str, position: int) -> bool:
-    if code[position] in "{};":
-        return True
-    return _newline_is_boundary(code, position)
-
-
-def _header_segment_start(code: str, offset: int) -> int:
-    """Start of the statement/header segment containing ``offset``."""
-    prefix = code[:offset]
-    matches = list(re.finditer(r"[{};\n]", prefix))
-    boundary = next(
-        (
-            match.start()
-            for match in reversed(matches)
-            if _is_segment_boundary(code, match.start())
-        ),
-        -1,
+def _short_declaration_names(code: str) -> set[str]:
+    groups = (
+        _short_decl_names(code, match)
+        for match in _ASSIGN_OP.finditer(code)
     )
-    return boundary + 1
+    return {name for group in groups for name in group}
 
 
-def _header_kind(code: str, offset: int) -> str | None:
-    """``if``/``for`` when ``offset`` is inside such a statement's header."""
-    start = _header_segment_start(code, offset)
-    matches = list(_HEADER_KEYWORD.finditer(code[start:offset]))
-    if not matches:
-        return None
-    return matches[-1].group(1)
-
-
-def _paren_bracket_step(
-    state: tuple[int, int], char: str
-) -> tuple[int, int]:
-    parens, brackets = state
-    if char == "(":
-        return parens + 1, brackets
-    if char == ")":
-        return parens - 1, brackets
-    if char == "[":
-        return parens, brackets + 1
-    if char == "]":
-        return parens, max(0, brackets - 1)
-    return state
-
-
-def _is_unbalanced_close(char: str, state: tuple[int, int]) -> bool:
-    if char != ")":
-        return False
-    return state[0] == 0
-
-
-def _is_header_open_brace(char: str, state: tuple[int, int]) -> bool:
-    if char != "{":
-        return False
-    if state[0] != 0:
-        return False
-    return state[1] == 0
-
-
-def _line_end(code: str, start: int) -> int:
-    newline = code.find("\n", start)
-    carriage = code.find("\r", start)
-    stops = [position for position in (newline, carriage) if position != -1]
-    if not stops:
-        return len(code)
-    return min(stops)
-
-
-_STATEMENT_KEYWORDS = (
-    "break", "case", "const", "continue", "default", "defer", "else", "fallthrough",
-    "for", "func", "go", "goto", "if", "import", "package", "range", "return",
-    "select", "switch", "type", "var",
-)
-
-
-def _starts_statement_keyword(segment: str) -> bool:
-    text = segment.lstrip(" \t;")
-    word = text.split(None, 1)[0] if text else ""
-    word = word.rstrip("{(")
-    return word in _STATEMENT_KEYWORDS
-
-
-def _header_brace_after_semicolon(code: str, start: int) -> bool:
-    """True when a header continuation reaches another body brace before EOL."""
-    segment = code[start:_line_end(code, start)]
-    if _starts_statement_keyword(segment):
-        return False
-    states = list(accumulate(segment, _paren_bracket_step, initial=(0, 0)))
-    brace = next(
-        (
-            index
-            for index, char in enumerate(segment)
-            if _is_header_open_brace(char, states[index])
-        ),
-        -1,
+def _declared_names(code: str) -> set[str]:
+    groups = (
+        _lhs_ident_names(match.group(1))
+        for match in _DECL_NAMES.finditer(code)
     )
-    if brace == -1:
-        return False
-    unbalanced = next(
-        (
-            index
-            for index, char in enumerate(segment)
-            if _is_unbalanced_close(char, states[index])
-        ),
-        len(segment),
+    return {name for group in groups for name in group}
+
+
+def _grouped_names_for_match(
+    code: str, match: re.Match[str]
+) -> set[str]:
+    opening = code.find("(", match.start())
+    closing = _match_pair(code, opening, "(", ")")
+    if closing == -1:
+        return set()
+    specs = _split_grouped_specs(code[opening + 1:closing])
+    return {
+        name
+        for _, spec in specs
+        for name in _grouped_spec_names(spec)
+    }
+
+
+def _grouped_binding_names(code: str) -> set[str]:
+    groups = (
+        _grouped_names_for_match(code, match)
+        for match in GROUPED_DECL.finditer(code)
     )
-    return brace < unbalanced
+    return {name for group in groups for name in group}
 
 
-def _brace_continues(code: str, close: int) -> bool:
-    """True when the brace closed at ``close`` is inside a still-open header."""
-    cursor = _skip_inline_space(code, close + 1)
-    if cursor >= len(code):
+def _local_binding_names(code: str) -> frozenset[str]:
+    """Names locally declared/assigned in ``code``."""
+    names = _short_declaration_names(code)
+    names.update(_declared_names(code))
+    names.update(_grouped_binding_names(code))
+    return frozenset(names)
+
+
+def _offset_in_body(offset: int, start: int, end: int) -> bool:
+    if offset < start:
         return False
-    char = code[cursor]
-    if char == ";":
-        return _header_brace_after_semicolon(code, cursor + 1)
-    return char in _HEADER_BRACE_FOLLOW
+    return offset <= end
 
 
-def _is_body_candidate(
-    char: str, state: tuple[int, int], depth: int, base: int
-) -> bool:
-    if char != "{":
-        return False
-    if depth != base:
-        return False
-    if state[0] != 0:
-        return False
-    return state[1] == 0
-
-
-def _next_after_header_brace(code: str, candidate: int) -> int:
-    close = _match_pair(code, candidate, "{", "}")
-    if close == -1:
-        return -1
-    if not _brace_continues(code, close):
-        return -1
-    return close + 1
-
-
-def _find_header_body(code: str, index: int, scan: _HeaderScan) -> int:
-    candidate = next(
-        (
-            position
-            for position in range(index, len(code))
-            if _is_body_candidate(
-                code[position],
-                scan.states[position - scan.offset],
-                scan.depths[position],
-                scan.base,
-            )
-        ),
-        -1,
-    )
-    if candidate == -1:
-        return -1
-    next_index = _next_after_header_brace(code, candidate)
-    if next_index == -1:
-        return candidate
-    return _find_header_body(code, next_index, scan)
-
-
-def _header_body_brace(code: str, offset: int) -> int:
-    """Offset of the body ``{`` of the if/for header containing ``offset``."""
-    depths = _brace_depths(code)
-    suffix = code[offset:]
-    states = list(accumulate(suffix, _paren_bracket_step, initial=(0, 0)))
-    scan = _HeaderScan(offset, depths[offset], depths, states)
-    return _find_header_body(code, offset, scan)
-
-
-def _body_close(code: str, brace: int) -> int:
-    close = _match_pair(code, brace, "{", "}")
-    return len(code) - 1 if close == -1 else close
-
-
-def _else_branch_brace(code: str, close: int) -> int:
-    cursor = _skip_any_space(code, close + 1)
-    if not _keyword_at(code, cursor, "else"):
-        return -1
-    cursor = _skip_any_space(code, cursor + len("else"))
-    if _keyword_at(code, cursor, "if"):
-        return _header_body_brace(code, cursor + len("if"))
-    if cursor >= len(code):
-        return -1
-    if code[cursor] != "{":
-        return -1
-    return cursor
-
-
-def _else_chain_end(code: str, close: int) -> int:
-    """End offset of an ``if`` statement, including every ``else`` branch."""
-    branch = _else_branch_brace(code, close)
-    if branch == -1:
-        return close
-    body_end = _body_close(code, branch)
-    return _else_chain_end(code, body_end)
-
-
-def _header_binding_end(code: str, offset: int) -> int | None:
-    """Scoped end of an ``if``/``for`` header binding, or ``None``."""
-    kind = _header_kind(code, offset)
-    if kind is None:
-        return None
-    brace = _header_body_brace(code, offset)
-    if brace == -1:
-        return None
-    end = _body_close(code, brace)
-    if kind == "if":
-        return _else_chain_end(code, end)
-    return end
-
-
-def _closes_block(char: str, depth: int, base: int) -> bool:
-    if char != "}":
-        return False
-    return depth == base
-
-
-def _block_end(code: str, offset: int) -> int:
-    depths = _brace_depths(code)
-    base = depths[offset]
-    return next(
-        (
-            index
-            for index in range(offset, len(code))
-            if _closes_block(code[index], depths[index], base)
-        ),
-        len(code) - 1,
+def _unit_raw_newlines(
+    unit: Unit, raw_newlines: frozenset[int]
+) -> frozenset[int]:
+    start, end = unit.body
+    return frozenset(
+        offset - start
+        for offset in raw_newlines
+        if _offset_in_body(offset, start, end)
     )
 
 
-def _binding_end(code: str, offset: int) -> int:
-    header_end = _header_binding_end(code, offset)
-    if header_end is None:
-        return _block_end(code, offset)
-    return header_end
+def _propagate_local_names(
+    unit: Unit, inherited: frozenset[str] = frozenset()
+) -> None:
+    unit.enclosing_local_names = inherited
+    child_inherited = inherited | unit.local_names
+    for child in unit.children:
+        _propagate_local_names(child, child_inherited)
+
+
+def _flatten(roots: list[Unit]) -> list[Unit]:
+    """Every unit, parents before their children."""
+    units: list[Unit] = []
+    for root in roots:
+        units.append(root)
+        units.extend(_flatten(root.children))
+    return units
+
+
+def _initialize_unit_scopes(
+    roots: list[Unit],
+    masked: str,
+    raw_newlines: frozenset[int],
+    own_masked: Callable[[str, Unit], str],
+) -> None:
+    units = _flatten(roots)
+    for unit in units:
+        code = own_masked(masked, unit)
+        unit.local_names = _local_binding_names(code)
+        unit.raw_newlines = _unit_raw_newlines(unit, raw_newlines)
+    for root in roots:
+        _propagate_local_names(root)
+
+
+def _line_of(source: str, offset: int) -> int:
+    return source.count("\n", 0, offset) + 1

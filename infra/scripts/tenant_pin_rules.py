@@ -28,6 +28,7 @@ from tenant_pin_literals import _string_literal_value
 from tenant_pin_consts import _resolved_consts
 from tenant_pin_scope import (
     UnitScope,
+    _call_site_scope,
     _local_binding_in_scope,
     _unit_scope,
 )
@@ -217,7 +218,7 @@ GUC_WRITE_STATEMENT = re.compile(
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
 PIN_ROLE_STATEMENT = re.compile(
-    r"(?is)(?:^|\x00)\s*[;\s]*SET\s+LOCAL\s+ROLE\s+ibex_app\b"
+    r"(?is)(?:^|\x00)[;\s]*SET\s+LOCAL\s+ROLE\s+ibex_app\b"
 )
 # ``pgtenant.PinOrg`` pins only when it is *called*. A discarded function
 # value (``_ = pgtenant.PinOrg``) or a bare reference is not a pin, so the call
@@ -293,6 +294,9 @@ class Unit:
     enclosing_params: tuple[str, ...] = ()
     result_names: frozenset[str] = frozenset()
     enclosing_result_names: frozenset[str] = frozenset()
+    local_names: frozenset[str] = frozenset()
+    enclosing_local_names: frozenset[str] = frozenset()
+    raw_newlines: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -396,9 +400,10 @@ def _pin_sql_literals(
         if _is_pin_statement(literal)
         or _is_guc_write_literal(literal, certified=True)
     ]
+    text = _own_text(nocomment, unit)
     literals.extend(
         _strip_comments(value)
-        for value in _resolved_consts(code, unit, consts)
+        for value in _resolved_consts(code, unit, consts, text)
         if _is_pin_statement(value, executed_const=True)
         or _is_guc_write_literal(value, certified=True)
     )
@@ -553,13 +558,14 @@ def _sql_guc_literals(nocomment: str, unit: Unit) -> str:
 
 
 def _guc_const_literals(
-    masked: str, unit: Unit, consts: dict[str, str]
+    nocomment: str, masked: str, unit: Unit, consts: dict[str, str]
 ) -> str:
     """Resolved SQL consts in the unit that write the org GUC."""
     code = _own_masked(masked, unit)
+    text = _own_text(nocomment, unit)
     return "\n".join(
         _strip_comments(value)
-        for value in _resolved_consts(code, unit, consts)
+        for value in _resolved_consts(code, unit, consts, text)
         if _is_guc_write_literal(value)
     )
 
@@ -603,7 +609,9 @@ def _unit_read_text(
     SQL. This keeps comma-list detection from matching ordinary Go slice commas
     in front of a string containing a tenant table name.
     """
-    values = _resolved_consts(_own_masked(masked, unit), unit, consts)
+    code = _own_masked(masked, unit)
+    text = _own_text(nocomment, unit)
+    values = _resolved_consts(code, unit, consts, text)
     return "\x00".join([*_body_literals(nocomment, unit), *values])
 
 
@@ -698,7 +706,7 @@ def _shape_exempt(
     if unit.kind == "literal":
         if unit.callee not in PINNING_HELPERS:
             return False
-        scope = _unit_scope(unit)
+        scope = _call_site_scope(unit)
         return not _local_binding_in_scope(code, unit.callee, scope)
     if unit.name is None:
         return False

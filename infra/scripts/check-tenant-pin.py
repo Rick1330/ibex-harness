@@ -110,25 +110,32 @@ they stay visible; the rest are recorded here:
   another file is not resolved, so its tenant read is not seen. A multi-name
   package const spec is resolved only when every RHS item is one standalone
   string literal and the name and value counts match; mixed, non-string,
-  arity-mismatched, and concatenated forms stay unresolved.
+  arity-mismatched, and concatenated forms stay unresolved. Package ``var``
+  values are invalidated conservatively when written: any same-file write
+  invalidates a multi-name ``var``, while a single-name ``var`` is invalidated
+  by an ``init`` write or a write positioned earlier in the source than the
+  use (a later-position sibling write keeps the existing position-sensitive
+  behavior).
 * Shadowing is syntactic: a local binding of a package const hides it only
   inside the binding's scope -- its enclosing brace block, or, for an ``if`` or
   ``for`` header initialiser, that statement including its body and any
-  ``else``/``else if`` chain (header body-brace detection skips composite-literal,
+  ``else``/``else if`` chain. A short declaration's shadow begins at the end
+  of its declaration/RHS rather than at ``:=``, so the RHS still resolves a
+  package const. Header body-brace detection skips composite-literal,
   type-conversion, and function-literal braces before the real body; a body
-  ``}`` followed by ``;`` and a new statement keyword is not treated as a
-  header continuation). Header
+  ``}`` followed by ``;`` is only a header continuation when the following
+  statement segment still leads to the same header's body brace. Header
   keyword recognition handles ``else if``, labels, ``case``/``default`` clauses,
   and a newline between the keyword and the binding. ``switch``/``select``
-  initialisers are still approximated by the enclosing brace block. Parameters
-  and named result parameters -- including those of an enclosing function
-  visible to a nested func literal -- and grouped ``var`` bindings anywhere in
-  the unit/scope disable pin/helper-name credit conservatively, while a
-  package-qualified parameter type is not a shadow. Simple comma-separated
-  local bindings (including one-line grouped specs) are covered; local grouped
-  bindings are still split line-by-line (raw-string newlines and Go semicolon
-  insertion are applied to package-level specs only), though each wrapped line
-  still contributes its leading binding names.
+  initialisers are still approximated by the enclosing brace block. Parameters,
+  named result parameters, and local bindings -- including those of an
+  enclosing function visible to a nested func literal -- and grouped ``var``
+  bindings anywhere in the unit/scope disable pin/helper-name credit
+  conservatively, while a package-qualified parameter type is not a shadow.
+  Simple comma-separated local bindings (including one-line grouped specs) are
+  covered; local grouped bindings are still split line-by-line (raw-string
+  newlines and Go semicolon insertion are applied to package-level specs only),
+  though each wrapped line still contributes its leading binding names.
 * A helper with no in-file caller is trusted, so its caller's pin is never
   checked.
 * The caller graph is syntactic: function values capturing methods
@@ -233,6 +240,9 @@ from tenant_pin_lexer import (  # noqa: F401,E402
 )
 from tenant_pin_consts import _package_consts  # noqa: E402
 from tenant_pin_scope import (  # noqa: E402
+    _flatten,
+    _initialize_unit_scopes,
+    _line_of,
     _named_result_names,
     _unit_scope,
 )
@@ -707,10 +717,6 @@ def _attach_children(unit: Unit, text: _TextView) -> None:
         _attach_children(child, text)
 
 
-def _line_of(source: str, offset: int) -> int:
-    return source.count("\n", 0, offset) + 1
-
-
 def _declarations(masked: str) -> list[Unit]:
     """Top-level ``func`` declarations; bodies are skipped as they are parsed."""
     units: list[Unit] = []
@@ -782,6 +788,7 @@ class _Scan:
         roots = declarations + _package_literals(view, declarations)
         for root in roots:
             _attach_children(root, view)
+        _initialize_unit_scopes(roots, masked, raw_newlines, _own_masked)
         units = _flatten(roots)
         return cls(
             path=path,
@@ -809,7 +816,9 @@ class _Scan:
     def _describe(self, unit: Unit) -> list[str]:
         """The violation messages for one unit, in the guard's report format."""
         pin_text = _unit_pin_text(self.nocomment, self.masked, unit, self.consts)
-        const_guc = _guc_const_literals(self.masked, unit, self.consts)
+        const_guc = _guc_const_literals(
+            self.nocomment, self.masked, unit, self.consts
+        )
         guc_text = _unit_guc_text(pin_text, self.nocomment, unit, const_guc)
         read_text = _unit_read_text(self.nocomment, self.masked, unit, self.consts)
         prefix = f"{self.path}:{_line_of(self.source, unit.body[0])}: {_label(unit)}"
@@ -934,15 +943,6 @@ def _calls_name(body: str, name: str) -> bool:
         rf"\.\s*{word}\s*\(",
     )
     return any(re.search(pattern, body) for pattern in patterns)
-
-
-def _flatten(roots: list[Unit]) -> list[Unit]:
-    """Every unit, parents before their children."""
-    units: list[Unit] = []
-    for root in roots:
-        units.append(root)
-        units.extend(_flatten(root.children))
-    return units
 
 
 def _scan_order(roots: list[Unit]) -> list[Unit]:

@@ -4,11 +4,16 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from tenant_pin_scope import (  # noqa: F401 - re-exported for existing callers
+from tenant_pin_header import (  # noqa: F401 - re-exported for callers
+    _ASSIGN_OP,
     _assignment_lhs,
     _binding_end,
+    _header_body_brace,
+    _header_kind,
+)
+from tenant_pin_scope import (  # noqa: F401 - re-exported for callers
     _effective_params,
     _effective_result_names,
     _local_binding,
@@ -17,9 +22,13 @@ from tenant_pin_scope import (  # noqa: F401 - re-exported for existing callers
     _unit_scope,
 )
 from tenant_pin_specs import (  # noqa: F401 - _package_consts is re-exported
+    SpecScan,
+    SpecTexts,
     _grouped_binding_offsets,
     _lhs_items,
+    _nesting_depths,
     _package_consts,
+    _spec_end,
 )
 
 if TYPE_CHECKING:
@@ -32,9 +41,13 @@ CONTEXT_SQL_ARG = re.compile(
 PLAIN_SQL_ARG = re.compile(
     r"\b(?:Query|QueryRow|Exec)\s*\(\s*([^\W\d]\w*)\s*[,)]"
 )
-_ASSIGN_OP = re.compile(
-    r"(?<![=!<>])(?:[+\-*/%&|^]|<<|>>|&\^)?:?=(?!=)"
-)
+
+
+class _ResolveContext(NamedTuple):
+    unit: Unit
+    scan: SpecScan
+    consts: dict[str, str]
+    seen: set[str]
 
 
 def _sql_const_uses(code: str) -> list[tuple[str, int]]:
@@ -46,26 +59,63 @@ def _sql_const_uses(code: str) -> list[tuple[str, int]]:
     ]
 
 
+def _is_top_semicolon(scan: SpecScan, position: int, base: int) -> bool:
+    if scan.masked[position] != ";":
+        return False
+    return scan.depths[position] == base
+
+
+def _next_semicolon(scan: SpecScan, start: int, limit: int) -> int:
+    base = scan.depths[start]
+    return next(
+        (
+            position
+            for position in range(start, limit)
+            if _is_top_semicolon(scan, position, base)
+        ),
+        -1,
+    )
+
+
+def _declaration_scope_end(scan: SpecScan, start: int) -> int:
+    kind = _header_kind(scan.masked, start)
+    if kind is None:
+        return _spec_end(scan, start)
+    body = _header_body_brace(scan.masked, start, kind)
+    if body == -1:
+        return _spec_end(scan, start)
+    semicolon = _next_semicolon(scan, start, body)
+    if semicolon == -1:
+        return body
+    return semicolon
+
+
 def _assignment_entry(
-    name: str, code: str, match: re.Match[str]
+    name: str, scan: SpecScan, match: re.Match[str]
 ) -> tuple[int, bool] | None:
+    code = scan.masked
     lhs = _assignment_lhs(code, match.start())
     if name not in _lhs_items(lhs):
         return None
-    return match.end(), match.group(0).endswith(":=")
+    if not match.group(0).endswith(":="):
+        return match.end(), False
+    return _declaration_scope_end(scan, match.end()), True
 
 
-def _assignment_offsets(name: str, code: str) -> list[tuple[int, bool]]:
+def _assignment_offsets(
+    name: str, scan: SpecScan
+) -> list[tuple[int, bool]]:
     """Offsets where ``name`` is a bare LHS item, and whether it is ``:=``."""
     entries = (
-        _assignment_entry(name, code, match)
-        for match in _ASSIGN_OP.finditer(code)
+        _assignment_entry(name, scan, match)
+        for match in _ASSIGN_OP.finditer(scan.masked)
     )
     return [entry for entry in entries if entry is not None]
 
 
-def _declaration_offsets(name: str, code: str) -> list[int]:
+def _declaration_offsets(name: str, scan: SpecScan) -> list[int]:
     """Offsets where a local declaration binds ``name``."""
+    code = scan.masked
     ident = r"[^\W\d]\w*"
     word = re.escape(name)
     pattern = re.compile(
@@ -74,7 +124,7 @@ def _declaration_offsets(name: str, code: str) -> list[int]:
     offsets = [match.end() for match in pattern.finditer(code)]
     declared = (
         offset
-        for offset, declaration in _assignment_offsets(name, code)
+        for offset, declaration in _assignment_offsets(name, scan)
         if declaration
     )
     offsets.extend(declared)
@@ -84,7 +134,8 @@ def _declaration_offsets(name: str, code: str) -> list[int]:
 
 def _binding_offsets(name: str, code: str) -> list[int]:
     """Offsets in the body where a local declaration binds ``name``."""
-    return _declaration_offsets(name, code)
+    scan = SpecScan(code, SpecTexts(), _nesting_depths(code))
+    return _declaration_offsets(name, scan)
 
 
 def _reassigned_outside_shadow(
@@ -105,13 +156,15 @@ def _reassigned_outside_shadow(
 
 
 def _package_reassign_offsets(
-    name: str, code: str, declarations: list[int]
+    name: str, scan: SpecScan, declarations: list[int]
 ) -> list[int]:
     """Bare assignments that mutate a package binding outside a local shadow."""
     return [
         offset
-        for offset, declaration in _assignment_offsets(name, code)
-        if _reassigned_outside_shadow(offset, declaration, code, declarations)
+        for offset, declaration in _assignment_offsets(name, scan)
+        if _reassigned_outside_shadow(
+            offset, declaration, scan.masked, declarations
+        )
     ]
 
 
@@ -130,46 +183,73 @@ def _declared_shadow(
 
 
 def _package_reassigned(
-    name: str, code: str, declarations: list[int], position: int
+    name: str, scan: SpecScan, declarations: list[int], position: int
 ) -> bool:
     return any(
         offset <= position
-        for offset in _package_reassign_offsets(name, code, declarations)
+        for offset in _package_reassign_offsets(name, scan, declarations)
     )
 
 
-def _shadowed_at(name: str, unit: Unit, code: str, position: int) -> bool:
+def _shadowed_at(
+    name: str, unit: Unit, scan: SpecScan, position: int
+) -> bool:
     """True when a local binding or package reassignment hides the const."""
     scope = _unit_scope(unit)
     if _parameter_shadows(name, scope.params, scope.result_names):
         return True
-    declarations = _declaration_offsets(name, code)
-    if _declared_shadow(code, declarations, position):
+    if name in scope.enclosing_local_names:
         return True
-    return _package_reassigned(name, code, declarations, position)
+    declarations = _declaration_offsets(name, scan)
+    if _declared_shadow(scan.masked, declarations, position):
+        return True
+    return _package_reassigned(name, scan, declarations, position)
+
+
+def _const_invalid_at(
+    consts: dict[str, str], name: str, absolute_position: int
+) -> bool:
+    method = getattr(consts, "var_invalid_at", None)
+    if method is None:
+        return False
+    return method(name, absolute_position)
 
 
 def _resolved_use(
     name: str,
     position: int,
-    context: tuple[Unit, str, dict[str, str], set[str]],
+    context: _ResolveContext,
 ) -> list[str]:
-    unit, code, consts, seen = context
-    if name in seen:
+    unit = context.unit
+    if name in context.seen:
         return []
-    if name not in consts:
+    if name not in context.consts:
         return []
-    if _shadowed_at(name, unit, code, position):
+    absolute_position = unit.body[0] + position
+    if _const_invalid_at(context.consts, name, absolute_position):
         return []
-    seen.add(name)
-    return [consts[name]]
+    if _shadowed_at(name, unit, context.scan, position):
+        return []
+    context.seen.add(name)
+    return [context.consts[name]]
 
 
-def _resolved_consts(code: str, unit: Unit, consts: dict[str, str]) -> list[str]:
+def _resolved_consts(
+    code: str,
+    unit: Unit,
+    consts: dict[str, str],
+    text: str | None = None,
+) -> list[str]:
     """Package const values the unit uses as SQL, minus names it shadows."""
+    if text is None:
+        text = code
+    scan = SpecScan(
+        code,
+        SpecTexts(unit.raw_newlines, text),
+        _nesting_depths(code),
+    )
     values: list[str] = []
-    seen: set[str] = set()
-    context = (unit, code, consts, seen)
+    context = _ResolveContext(unit, scan, consts, set())
     for name, position in _sql_const_uses(code):
         values.extend(_resolved_use(name, position, context))
     return values
