@@ -64,11 +64,12 @@ from app.routers.memory_write_authz import (
 )
 from app.routers.memory_write_idempotency import Principal, begin_idempotency
 from app.routers.memory_write_support import (
-    CreatedResponseContext,
+    KeyedResponseHolder,
     create_memory_outcome,
-    finalize_created_response,
-    finalize_quarantine_response,
+    created_response_payload,
+    keyed_before_commit,
     memory_command_from_request,
+    quarantine_response_payload,
 )
 from app.schemas.feedback import (
     FeedbackErrorEnvelope,
@@ -128,15 +129,11 @@ async def create_memory(
     ctx: Annotated[CreateMemoryContext, Depends(get_create_memory_context)],
 ) -> Any:
     """Create one memory inside the validated token's organization.
-
-    The tenant is taken from the validated token, never from the request body, so
-    a caller cannot choose the org it writes to. An agent-scoped token may only
-    write for its own agent; an org-scoped token may write for any agent in its
-    org, and the composite ``(agent_id, org_id)`` foreign key turns an unknown
-    agent into a 404 instead of a 500. A request carrying an idempotency key
-    replays the stored response; a keyed write whose slot cannot be claimed or
-    finalized fails with 503 rather than a false 201/202, and a failed write
-    releases the slot.
+    The tenant comes from the validated token, never the request body; an
+    agent-scoped token may only write its own agent, and an unknown agent is a
+    404 through the composite ``(agent_id, org_id)`` foreign key. A keyed write
+    replays its stored response and fails closed with 503 when its ledger claim
+    cannot be claimed or finalized; a failed write releases the slot.
     """
     ensure_write_agent_authorized(ctx.token, request.agent_id)
     start = time.perf_counter()
@@ -168,19 +165,33 @@ async def create_memory(
         return idem
 
     command = memory_command_from_request(request, ctx.token.org_id)
-    outcome = await create_memory_outcome(ctx.orchestrator, command, idem, ctx.token.org_id)
+    holder = KeyedResponseHolder()
+    before_commit = (
+        keyed_before_commit(
+            idem=idem,
+            org_id=ctx.token.org_id,
+            start=start,
+            holder=holder,
+        )
+        if idem.active
+        else None
+    )
+    outcome = await create_memory_outcome(
+        ctx.orchestrator,
+        command,
+        idem,
+        before_commit=before_commit,
+    )
     elapsed_ms = int((time.perf_counter() - start) * 1000)
     if outcome.kind == WriteOutcomeKind.QUARANTINED:
-        return await finalize_quarantine_response(outcome=outcome, idem=idem, response=response)
-    return await finalize_created_response(
-        CreatedResponseContext(
-            outcome=outcome,
-            org_id=ctx.token.org_id,
-            elapsed_ms=elapsed_ms,
-            idem=idem,
-            response=response,
-        )
-    )
+        response.status_code = 202
+        if holder.payload is not None:
+            return holder.payload
+        return quarantine_response_payload(outcome)
+    response.headers["X-Idempotency-Replayed"] = "false"
+    if holder.payload is not None:
+        return holder.payload
+    return created_response_payload(outcome, ctx.token.org_id, elapsed_ms)
 
 
 @router.post(

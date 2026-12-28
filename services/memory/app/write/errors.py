@@ -7,6 +7,10 @@ from sqlalchemy.exc import IntegrityError
 _ACTIVE_HASH_INDEX = "idx_memories_org_agent_content_hash_active"
 
 
+class WriteCommitError(RuntimeError):
+    """Persist transaction commit failed at the database/connection layer."""
+
+
 def _integrity_haystack(orig: object, exc: IntegrityError) -> str:
     parts: list[str] = []
     parts.append(str(getattr(orig, "constraint_name", "") or ""))
