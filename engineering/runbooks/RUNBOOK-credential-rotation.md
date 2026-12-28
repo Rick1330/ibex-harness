@@ -339,9 +339,15 @@ and `IBEX_WORKER_MEMORY_CREDENTIALS`):
 2. Add the new `{org_id, agent_id, token}` entry to the deployment env (or
    replace the existing entry for that key) in **every** map that holds the old
    token: `IBEX_CONTEXT_MEMORY_CREDENTIALS` for reads and
-   `IBEX_WORKER_MEMORY_CREDENTIALS` for extraction writes. Do not revoke a token
-   that any consumer still selects; both consumers must be updated before step
-   3. Then recreate context and worker with `make v1-up` after changing `.env`.
+   `IBEX_WORKER_MEMORY_CREDENTIALS` for extraction writes. When the old token is
+   bootstrap-managed (`memory-agent-service`, reconciled from
+   `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`), also replace its
+   `{org_id, agent_id, token}` entry in `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` for
+   rotation (or remove it for revocation) before revoking in step 3. Leaving the
+   old entry makes the next bootstrap run return `revoked_refused` and blocks
+   profile start. Do not revoke a token that any consumer still selects; both
+   consumers must be updated before step 3. Then recreate context and worker
+   with `make v1-up` after changing `.env`.
    The legacy `IBEX_CONTEXT_MEMORY_API_TOKEN` / `IBEX_WORKER_MEMORY_API_TOKEN`
    values are not changed unless the bootstrap default token itself is being
    rotated. An exported `IBEX_CONTEXT_MEMORY_CREDENTIALS` or
@@ -394,13 +400,33 @@ with the new hash/prefix, so the old token stops validating immediately. The
 legacy `memory-service` row is unchanged.
 
 **Removal is not revocation.** Deleting an entry from
-`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` (or from a consumer map) does not revoke the
-database row; it only stops future reconciliation or selection. To disable a
-managed token, revoke the token/row explicitly through the API or archive/delete
-the agent (which revokes all agent-bound tokens in the same transaction). A
-revoked `memory-agent-service` row stays refused by bootstrap; delete it by id
-only after a verified backup to allow a fresh insertion. Removing a revoked row
-recovers the insertion path for that `(org, agent)`.
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` stops future reconciliation and does **not**
+revoke the database row; removing it from a consumer map only stops that caller
+selecting it. To disable a managed token, revoke the token/row explicitly
+through the API or archive/delete the agent (which revokes all agent-bound tokens
+in the same transaction). When revoking a bootstrap-managed token, remove the
+affected `{org_id, agent_id, token}` entry from
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` (and update the consumer maps) before the
+next `make v1-up`: leaving the old entry makes the next bootstrap run return
+`revoked_refused` and blocks profile start.
+
+Recovery for a revoked `memory-agent-service` row: take a verified backup, then
+inspect ALL managed rows for that `(org_id, agent_id)`:
+
+```sql
+SELECT id, is_revoked FROM ibex_core.tokens
+WHERE org_id = '<org-id>'::uuid
+  AND agent_id = '<agent-id>'::uuid
+  AND type = 'service_token'
+  AND name = 'memory-agent-service';
+```
+
+Delete EVERY revoked duplicate by id before retrying bootstrap: deleting only
+one revoked row can leave another revoked duplicate that bootstrap selects and
+refuses. Remove the old `{org_id, agent_id, token}` entry from
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` and retry bootstrap with a fresh token entry.
+Never clear `is_revoked`. Deleting every revoked row recovers the insertion path
+for that `(org, agent)`.
 
 ## 5. Session JWT signing key
 

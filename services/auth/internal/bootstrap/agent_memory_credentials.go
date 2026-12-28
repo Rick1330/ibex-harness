@@ -252,7 +252,7 @@ func agentServiceTokenOutcome(
 	case outcomeRevokedRefused:
 		return fmt.Errorf(
 			"memory-agent-service token for agent %s is revoked; refusing to reactivate it; "+
-				"delete the revoked row or issue a new token (see RUNBOOK-credential-rotation.md)",
+				"delete the revoked managed row(s) and then issue a new token (see RUNBOOK-credential-rotation.md)",
 			entry.agentID,
 		)
 	default:

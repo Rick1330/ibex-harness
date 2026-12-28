@@ -51,7 +51,8 @@ func TestAgentServiceTokenOutcomeErrors(t *testing.T) {
 		}},
 		{"revoked_refused", "revoked_refused", []string{
 			"memory-agent-service token for agent " + agentID.String(),
-			"revoked", "RUNBOOK-credential-rotation.md",
+			"revoked", "delete the revoked managed row(s)",
+			"RUNBOOK-credential-rotation.md",
 		}},
 		{"unknown", "mystery", []string{"unrecognised outcome", `"mystery"`}},
 	}
