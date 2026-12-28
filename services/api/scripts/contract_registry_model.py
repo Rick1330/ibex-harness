@@ -76,6 +76,7 @@ class RegistryPaths:
         ("evidence-outbox", REPO_ROOT / "packages/evidenceoutbox/doc.go"),
         ("revocation", REPO_ROOT / "packages/revocation/event.go"),
         ("worker", REPO_ROOT / "services/worker/app/task_names.py"),
+        ("memory-lifecycle", REPO_ROOT / "services/memory/app/lifecycle.py"),
     )
     root: Path = REPO_ROOT
 

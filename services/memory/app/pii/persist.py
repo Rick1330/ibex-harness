@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.exceptions import StaleMemoryRevisionError
 from app.lifecycle import (
+    LIFECYCLE_EVENT_CONTENT_UPDATED,
+    LIFECYCLE_EVENT_QUARANTINED,
     MemoryLifecycleEvent,
     enqueue_memory_lifecycle_event,
     lock_organization_for_memory_write,
@@ -73,6 +75,10 @@ async def update_memory_pii_flags(
                     org_id=update.org_id,
                     memory_id=update.memory_id,
                     revision=new_revision,
-                    event_type=("quarantined" if update.status == "quarantined" else "content_updated"),
+                    event_type=(
+                        LIFECYCLE_EVENT_QUARANTINED
+                        if update.status == "quarantined"
+                        else LIFECYCLE_EVENT_CONTENT_UPDATED
+                    ),
                 ),
             )
