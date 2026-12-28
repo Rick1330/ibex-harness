@@ -9,8 +9,12 @@ enforcement logic is unit-testable without a transport.
 from __future__ import annotations
 
 from mcp_gateway.audit import (
+    AUDIT_OUTCOME_DROPPED,
+    AUDIT_OUTCOME_EMITTED,
+    AUDIT_OUTCOME_SINK_ERROR,
     AsyncAuditEmitter,
     AuditEmitter,
+    AuditObserver,
     AuditSink,
     InMemoryAuditEmitter,
     NullAuditEmitter,
@@ -60,10 +64,14 @@ from mcp_gateway.scopes import (
 )
 
 __all__ = [
+    "AUDIT_OUTCOME_DROPPED",
+    "AUDIT_OUTCOME_EMITTED",
+    "AUDIT_OUTCOME_SINK_ERROR",
     "READ_ONLY_ROLE",
     "SCOPE_PERMISSIONS",
     "AsyncAuditEmitter",
     "AuditEmitter",
+    "AuditObserver",
     "AuditSink",
     "BackendUnavailableError",
     "BitmapPolicyEvaluator",
