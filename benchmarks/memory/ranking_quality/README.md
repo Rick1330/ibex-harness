@@ -55,7 +55,8 @@ inter-rater gold set with Cohen's kappa.
   whether a run can be published at all
 - `bench_ranking_modes.py` — scores a recording (nDCG@10 overall, non-graph, graph)
 - `gate_modes.py`, `check_mode_gate.py` — the point-based gate, and its CLI
-- `baseline-modes.json` — the committed scores the gate compares against
+- `baseline-modes.json` — the committed scores the gate compares against, with its baseline
+  identity (`sha`, `gold_set_hash`, `seed`)
 - `rerank_stub.py` — `stub/lexical-overlap@1`, the reranker CI uses
 
 ### Which reranker produced a number
@@ -65,12 +66,17 @@ cross-encoder is a network service, and the rerank stage degrades to the fused o
 failure. A run that claims a model it never called would publish fusion's numbers under the
 model's name, so the stub counts its calls and a reranked mode that never reached it is refused.
 
-Every artifact names what produced it (`reranker`, `gold_set`), and the gate refuses to compare a
-run against a baseline recorded with something else — a different experiment is not a threshold.
+Every artifact names what produced it (`reranker`, `gold_set`), and `modes-latest.json` carries
+the recording's `provenance` block (`corpus_hash`, `gold_set_hash`, `seed`, runner identity). The
+gate compares the labels, the corpus hash and the seed, and refuses a run measured with another
+corpus or seed — a different experiment is not a threshold. `sha` on the baseline is baseline
+metadata naming the commit of the pinned run; `modes-latest.json` has no artifact sha.
 
 ### What the baseline does and does not say
 
-`baseline-modes.json` is pinned from a real run on gold set v2, and its `notes` record the
+`baseline-modes.json` is pinned from a real run on gold set v2 and records its `sha`,
+`gold_set_hash` and `seed` (the gold set file's `seed`); the gate refuses an artifact whose
+provenance names another corpus hash or seed. Its `notes` record the
 caveat that matters: `full_graph` currently scores exactly the same as `hybrid_rerank`.
 Suppression does run — the twin is removed from the page — but the twin never ranks above the
 expected memory for any graph query, so removing it changes no nDCG. The corpus cannot yet
@@ -85,7 +91,7 @@ measurement moved":
 | code | meaning | report |
 |---|---|---|
 | 0 | no check failed | `output/modes-gate.json`, `status: pass` |
-| 1 | a measured regression, or a run from another gold set or reranker | report written, with the mode table |
+| 1 | a measured regression, or a run from another gold set, corpus, seed or reranker | report written, with the mode table |
 | 2 | an input that is missing or cannot be read | report written, `check: input` |
 
 Passing (0) is not the same as "did not move": a mode may still sit up to 3 points below its

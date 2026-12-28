@@ -303,6 +303,7 @@ class TestProvenanceRecord:
         assert record["runner_ram_mib"] >= 1
         assert record["runner_cpu_model"]
         assert "gold_set_hash" not in record
+        assert "seed" not in record
 
     def test_the_gold_record_names_the_gold_set(self) -> None:
         record = provenance.provenance_record("gold")
@@ -312,6 +313,7 @@ class TestProvenanceRecord:
         assert record["gold_set_hash"] == provenance.file_sha256(
             provenance.GOLD_SET_PATH
         )
+        assert record["seed"] == 20261103
 
     def test_the_v1_gold_record_names_the_v1_gold_set(self) -> None:
         record = provenance.provenance_record("gold_v1")
@@ -323,6 +325,39 @@ class TestProvenanceRecord:
         )
         assert record["corpus_manifest"] == f"gold_set_v1.json={record['corpus_hash']}"
         assert record["corpus_status"] in {"current", "stale"}
+        assert "seed" not in record
+
+    @pytest.mark.parametrize("seed", ["123", True, 1.5, None])
+    def test_a_gold_set_with_a_malformed_seed_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: Any
+    ) -> None:
+        gold = tmp_path / "gold_set_v2.json"
+        gold.write_text(json.dumps({"seed": seed}), encoding="utf-8")
+        monkeypatch.setattr(provenance, "GOLD_SET_PATH", gold)
+
+        with pytest.raises(TypeError, match="seed must be an integer"):
+            provenance.provenance_record("gold")
+
+    def test_a_gold_set_that_is_not_a_json_object_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gold = tmp_path / "gold_set_v2.json"
+        gold.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+        monkeypatch.setattr(provenance, "GOLD_SET_PATH", gold)
+
+        with pytest.raises(TypeError, match="is not a JSON object"):
+            provenance.provenance_record("gold")
+
+    def test_a_gold_set_without_a_seed_omits_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gold = tmp_path / "gold_set_v2.json"
+        gold.write_text(json.dumps({"gold_set": "ranking_quality_v2"}), encoding="utf-8")
+        monkeypatch.setattr(provenance, "GOLD_SET_PATH", gold)
+
+        record = provenance.provenance_record("gold")
+
+        assert "seed" not in record
 
     def test_an_unknown_kind_is_refused(self) -> None:
         with pytest.raises(ValueError, match="unknown corpus kind"):

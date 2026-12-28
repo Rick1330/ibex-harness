@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import platform
 import subprocess
@@ -145,6 +146,34 @@ def _gold_identity(path: Path | None = None) -> tuple[str, str]:
     target = GOLD_SET_PATH if path is None else path
     digest = file_sha256(target)
     return digest, f"{target.name}={digest}"
+
+
+def _read_gold_json(path: Path) -> dict[str, object]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"provenance: cannot read gold set seed from {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise TypeError(f"provenance: {path} is not a JSON object")
+    return payload
+
+
+def _gold_seed(path: Path) -> int | None:
+    """The integer seed a gold set declares, or ``None`` when it declares none.
+
+    A declared seed that is not an integer -- including ``true``/``false``, which JSON decodes
+    as Python bools -- raises instead of being stringified: the seed identifies the corpus
+    generator's state, so a value that cannot be one must stop the record.
+    """
+    payload = _read_gold_json(path)
+    if "seed" not in payload:
+        return None
+    seed = payload["seed"]
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError(
+            f"provenance: {path.name} seed must be an integer, got {seed!r}"
+        )
+    return seed
 
 
 def _corpus_files(kind: str) -> tuple[Path, ...]:
@@ -435,6 +464,10 @@ def provenance_record(kind: str) -> dict[str, object]:
         "dirty": dirty,
     }
     if checked != "hnsw":
+        path = _gold_set_path(checked)
         record["gold_set_hash"] = corpus_hash
-        record["gold_set_name"] = _gold_set_path(checked).name
+        record["gold_set_name"] = path.name
+        seed = _gold_seed(path)
+        if seed is not None:
+            record["seed"] = seed
     return record

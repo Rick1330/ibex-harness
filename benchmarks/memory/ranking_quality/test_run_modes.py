@@ -161,6 +161,7 @@ _PROVENANCE = {
     "dirty": False,
     "gold_set_hash": "1" * 64,
     "gold_set_name": "gold_set_v2.json",
+    "seed": 20261103,
 }
 
 
@@ -173,6 +174,7 @@ class TestProvenance:
         assert record["gold_set_name"] == "gold_set_v2.json"
         assert len(record["gold_set_hash"]) == 64
         assert record["corpus_status"] in {"current", "stale"}
+        assert record["seed"] == 20261103
 
     def test_a_recording_without_gold_provenance_is_refused(self) -> None:
         with pytest.raises(run_modes.RunModeError, match="missing gold_set_hash, corpus_status"):
@@ -185,6 +187,37 @@ class TestProvenance:
                     provenance={"gold_set_name": "gold_set_v2.json"},
                 ),
             )
+
+    def _recording_with_provenance(self, provenance: dict[str, Any]) -> dict[str, Any]:
+        return run_modes.build_recording(
+            {"hybrid": []},
+            run_modes.RecordingContext(
+                reranker="stub/lexical-overlap@1",
+                gold_set="ranking_quality_v2",
+                recorded_at="2026-11-04T00:00:00+00:00",
+                provenance=provenance,
+            ),
+        )
+
+    def test_a_recording_without_a_seed_is_refused(self) -> None:
+        provenance = dict(_PROVENANCE)
+        del provenance["seed"]
+
+        with pytest.raises(run_modes.RunModeError, match="missing .*seed"):
+            self._recording_with_provenance(provenance)
+
+    @pytest.mark.parametrize("seed", [True, False, "20261103"])
+    def test_a_recording_with_a_non_integer_seed_is_refused(self, seed: Any) -> None:
+        provenance = dict(_PROVENANCE, seed=seed)
+
+        with pytest.raises(run_modes.RunModeError, match="missing .*seed"):
+            self._recording_with_provenance(provenance)
+
+    def test_a_recording_with_seed_zero_is_accepted(self) -> None:
+        # Seed 0 is an integer; only a missing or non-integer seed must be refused.
+        provenance = dict(_PROVENANCE, seed=0)
+
+        assert self._recording_with_provenance(provenance)["provenance"]["seed"] == 0
 
     def test_a_v1_gold_set_name_is_refused(self) -> None:
         # The canonical path check would also catch this, but the name is the first thing a
@@ -261,6 +294,91 @@ class TestRecording:
 
         assert loaded.reranker == "stub/lexical-overlap@1"
         assert loaded.modes["hybrid"][0].ranked_ids == ("mem-a",)
+        assert loaded.provenance == _PROVENANCE
+
+    def test_a_recording_without_provenance_keeps_none(self, tmp_path: Path) -> None:
+        path = tmp_path / "recording.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "reranker": "stub/lexical-overlap@1",
+                    "modes": {
+                        "hybrid": [
+                            {
+                                "query_id": "q1",
+                                "subset": "dense",
+                                "ranked_ids": ["mem-a"],
+                                "expected_ids": ["mem-a"],
+                            }
+                        ]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert load_recorded(path).provenance is None
+
+    @pytest.mark.parametrize("bad_provenance", ["recorded", None, []])
+    def test_a_recording_with_non_object_provenance_is_refused(
+        self, tmp_path: Path, bad_provenance: Any
+    ) -> None:
+        path = tmp_path / "recording.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "reranker": "stub/lexical-overlap@1",
+                    "provenance": bad_provenance,
+                    "modes": {
+                        "hybrid": [
+                            {
+                                "query_id": "q1",
+                                "subset": "dense",
+                                "ranked_ids": ["mem-a"],
+                                "expected_ids": ["mem-a"],
+                            }
+                        ]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError, match="provenance must be an object"):
+            load_recorded(path)
+
+    def test_the_scored_payload_carries_the_recordings_provenance(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import bench_ranking_modes as bench
+
+        recording = run_modes.build_recording(
+            {
+                "hybrid": [
+                    run_modes.QueryOutcome(
+                        query_id="q1",
+                        subset="dense",
+                        ranked_ids=("mem-a",),
+                        expected_ids=("mem-a",),
+                    )
+                ]
+            },
+            run_modes.RecordingContext(
+                reranker="stub/lexical-overlap@1",
+                gold_set="ranking_quality_v2",
+                recorded_at="2026-11-04T00:00:00+00:00",
+                provenance=_PROVENANCE,
+            ),
+        )
+        path = tmp_path / "recording.json"
+        path.write_text(json.dumps(recording), encoding="utf-8")
+        monkeypatch.setattr(bench, "INPUT_ROOT", tmp_path)
+        monkeypatch.setattr(bench, "OUTPUT_DIR", tmp_path / "output")
+
+        assert bench.main(["bench", "--outcomes", str(path)]) == 0
+
+        payload = json.loads((tmp_path / "output" / "modes-latest.json").read_text())
+        assert payload["provenance"] == _PROVENANCE
 
 
 class TestModeSelection:

@@ -232,10 +232,12 @@ class TestPayload:
         assert published["graph_ndcg_at_10"] == 0.666667
 
     def test_the_payload_key_names_are_exact(self) -> None:
+        provenance = {"gold_set_hash": "1" * 64, "seed": 20261103}
         payload = bench.build_payload(
             {"m": self._result(overall=0.5, non_graph=0.5, graph=0.5)},
             gold_set="g",
             reranker="r",
+            provenance=provenance,
         )
 
         assert list(payload) == [
@@ -244,8 +246,10 @@ class TestPayload:
             "gold_set",
             "top_k",
             "reranker",
+            "provenance",
             "modes",
         ]
+        assert payload["provenance"] == provenance
         assert list(payload["modes"]["m"]) == [
             "ndcg_at_10",
             "non_graph_ndcg_at_10",
@@ -253,6 +257,15 @@ class TestPayload:
             "query_count",
             "per_subset_counts",
         ]
+
+    def test_provenance_is_omitted_when_none(self) -> None:
+        payload = bench.build_payload(
+            {"m": self._result(overall=0.5, non_graph=0.5, graph=0.5)},
+            gold_set="g",
+            reranker="r",
+        )
+
+        assert "provenance" not in payload
 
     def test_modes_are_published_in_sorted_order_whatever_the_caller_order(
         self,
