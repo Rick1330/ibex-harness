@@ -529,6 +529,7 @@ func recordCacheRefs(ctx context.Context, tx *sql.Tx, f replayFixture) error {
 	if err != nil {
 		return fmt.Errorf("marshal cache refs: %w", err)
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- forgetCacheRefsSQL is the compile-time literal mirroring _INSERT_CACHE_REFS_SQL; all values are bound parameters.
 	if _, err := tx.ExecContext(ctx, forgetCacheRefsSQL,
 		f.orgID, f.memoryID, string(refs)); err != nil {
 		return fmt.Errorf("record cache refs: %w", err)
@@ -556,6 +557,7 @@ func settleErasureTx(ctx context.Context, tx *sql.Tx, f replayFixture) error {
 	for _, ref := range forgottenArtifactRefs(f) {
 		key := fmt.Sprintf("erase:%s:%s:%d:%s",
 			f.orgID, f.memoryID, forgottenRevision, ref.store)
+		// nosemgrep: go_sql_rule-concat-sqli -- erasureReceiptUpsertSQL is the compile-time literal mirroring _UPSERT_RECEIPT_SQL; every value including the idempotency key is a bound parameter.
 		if _, err := tx.ExecContext(ctx, erasureReceiptUpsertSQL,
 			f.orgID, f.memoryID, forgottenRevision, ref.store, key,
 			pq.Array([]string{ref.locator})); err != nil {
@@ -571,6 +573,7 @@ func settleErasureTx(ctx context.Context, tx *sql.Tx, f replayFixture) error {
 	if err != nil {
 		return fmt.Errorf("read outbox claim fence: %w", err)
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- erasureCompleteSQL is the compile-time literal mirroring _COMPLETE_SQL; all values are bound parameters.
 	result, err := tx.ExecContext(ctx, erasureCompleteSQL,
 		outboxID, f.orgID, attempts)
 	if err != nil {
