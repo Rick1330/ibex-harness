@@ -61,7 +61,7 @@ PostgreSQL startup option `-c role=ibex_evidence_relay` (URL and keyword DSN for
 supported). It asserts `current_user = ibex_evidence_relay` at startup and fails closed
 otherwise. Deployment must grant membership of `ibex_evidence_relay` to that login role;
 `ibex_evidence_relay` stays `NOLOGIN` and is not granted to `ibex_app`. Migration `000047`
-grants it `EXECUTE` on the session fence helper; migration `000085` grants it `EXECUTE` on the
+grants it `EXECUTE` on the session fence helper; migration `000087` grants it `EXECUTE` on the
 allowlist-filtered outbox helpers and revokes the unfiltered/legacy ones. It still has no direct
 table access.
 
@@ -95,6 +95,6 @@ plus the shared race, lint, coverage, govulncheck, and license jobs.
 - A row whose run binding or allowlist entry disappears after claim can remain `in_flight` until operator intervention. The binding ignores agent soft-deletion so evidence for a deleted agent can still drain rather than strand.
 - The fence read, outbox write, projection, and post-write compensation are not a single atomic transaction. Compensation is best effort: a concurrent tombstone after the final recheck, a crash or ClickHouse outage between insert and compensation, and ClickHouse's asynchronous mutation can still leave a stale projection. A failed compensation keeps the outbox row retrying instead of poisoning it, so cleanup can run until ClickHouse recovers; it can therefore retry indefinitely on a persistent failure.
 - Chat acknowledgement is not response-bound, so durable-before-ack is not yet proven end to end.
-- Rollout ordering: `000085` sorts after `000084_retention_sweep_legal_hold` and requires `000082_service_credentials`; never apply it ahead of them, because golang-migrate records a higher version and skips lower ones on future `migrate up` runs.
-- Stop or disable the relay while `000085` applies. The migration revokes the pre-`000085` relay-callable helpers, so an old binary fails with `42883` until it is upgraded; a database rollback restores those helpers for the old binary, and binaries must not be mixed across that rollback.
+- Rollout ordering: `000087` sorts after `000084_retention_sweep_legal_hold` and the `000085`/`000086` idempotency retention migrations (which must merge first), and requires `000082_service_credentials`; never apply it ahead of them, because golang-migrate records a higher version and skips lower ones on future `migrate up` runs.
+- Stop or disable the relay while `000087` applies. The migration revokes the pre-`000087` relay-callable helpers, so an old binary fails with `42883` until it is upgraded; a database rollback restores those helpers for the old binary, and binaries must not be mixed across that rollback.
 - GAP-005 and GAP-011 remain open; see the [gap register](../../engineering/architecture-v2/18-gap-register.md).
