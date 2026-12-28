@@ -2,13 +2,30 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from pathlib import Path
+
 import pytest
 
 from ibex_idempotency import CanonicalizationError, canonicalize_json
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+JCS_VECTORS = (
+    REPO_ROOT / "engineering/architecture-v2/contracts/jcs-test-vectors.json"
+)
+VECTORS = json.loads(JCS_VECTORS.read_text(encoding="utf-8"))["vectors"]
+
 
 def _utf8(value: object) -> str:
     return canonicalize_json(value).decode("utf-8")
+
+
+@pytest.mark.parametrize("vector", VECTORS, ids=lambda vector: vector["name"])
+def test_matches_contract_jcs_vectors(vector: dict[str, object]) -> None:
+    canonical = canonicalize_json(vector["input"])
+    assert canonical.decode("utf-8") == vector["canonical_utf8"]
+    assert hashlib.sha256(canonical).hexdigest() == vector["sha256"]
 
 
 def test_object_keys_sort_and_compact_separators() -> None:

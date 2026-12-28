@@ -332,6 +332,7 @@ async def test_patch_agent() -> None:
     patch = AgentPatch(name="Renamed", default_provider="openai", default_model="gpt-4o")
     out = await agent_service.patch_agent(session, row.org_id, row.id, patch)
     assert out.name == "Renamed"
+    session.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -449,12 +450,17 @@ def test_sessions_block_delete_helper() -> None:
 
 
 class _RecordingTokenPublisher:
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(
+        self, *, fail: bool = False, events: list[str] | None = None
+    ) -> None:
         self.calls: list[tuple[str, str]] = []
         self._fail = fail
+        self._events = events
 
     async def publish_token_revoked(self, org_id: str, token_id: str) -> None:
         self.calls.append((org_id, token_id))
+        if self._events is not None:
+            self._events.append("publish")
         if self._fail:
             raise RuntimeError("redis down")
 
@@ -470,3 +476,122 @@ async def test_publish_token_revocations_is_best_effort() -> None:
         _RecordingTokenPublisher(fail=True), org_id, ["tok-3"]
     )
     await agent_service._publish_token_revocations(None, org_id, ["tok-4"])
+
+
+@pytest.mark.asyncio
+async def test_publish_revocations_uses_pending_tuple_and_is_best_effort() -> None:
+    org_id = uuid4()
+    publisher = _RecordingTokenPublisher()
+    pending = agent_service.PendingRevocations(org_id, ("tok-1", "tok-2"))
+    await agent_service.publish_revocations(publisher, pending)
+    assert publisher.calls == [(str(org_id), "tok-1"), (str(org_id), "tok-2")]
+    await agent_service.publish_revocations(
+        _RecordingTokenPublisher(fail=True), pending
+    )
+    await agent_service.publish_revocations(None, pending)
+
+
+@pytest.mark.asyncio
+async def test_patch_agent_in_session_does_not_commit() -> None:
+    row = _agent_row()
+    updated = _agent_row(id=row.id, org_id=row.org_id, name="Renamed")
+    session = AsyncMock()
+    session.execute = AsyncMock(
+        side_effect=[_MapResult({"id": row.id}), _MapResult(updated)]
+    )
+    out = await agent_service.patch_agent_in_session(
+        session, row.org_id, row.id, AgentPatch(name="Renamed")
+    )
+    assert out.name == "Renamed"
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_soft_delete_agent_in_session_returns_pending_without_commit() -> None:
+    org_id, agent_id = uuid4(), uuid4()
+    session = AsyncMock()
+    session.execute = AsyncMock(
+        side_effect=[
+            _MapResult({"id": agent_id, "total_sessions": 0}),
+            _MapResult(None, scalar=False),
+            _MapResult({"id": agent_id}),
+            _ScalarsResult(["tok-1", "tok-2"]),
+        ]
+    )
+    pending = await agent_service.soft_delete_agent_in_session(
+        session, org_id, agent_id
+    )
+    assert pending == agent_service.PendingRevocations(org_id, ("tok-1", "tok-2"))
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_agent_status_in_session_returns_response_and_pending() -> None:
+    row = _agent_row(status="active")
+    archived = _agent_row(id=row.id, org_id=row.org_id, status="archived")
+    session = AsyncMock()
+    session.execute = AsyncMock(
+        side_effect=[
+            _MapResult(row),
+            _MapResult({"id": row.id}),
+            _ScalarsResult(["tok-1"]),
+            _MapResult(archived),
+        ]
+    )
+    updated, pending = await agent_service.set_agent_status_in_session(
+        session, agent_service.AgentRef(row.org_id, row.id), "archive"
+    )
+    assert updated.status == "archived"
+    assert pending == agent_service.PendingRevocations(row.org_id, ("tok-1",))
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_soft_delete_wrapper_commits_before_publishing_revocations() -> None:
+    org_id, agent_id = uuid4(), uuid4()
+    events: list[str] = []
+    session = AsyncMock()
+    session.execute = AsyncMock(
+        side_effect=[
+            _MapResult({"id": agent_id, "total_sessions": 0}),
+            _MapResult(None, scalar=False),
+            _MapResult({"id": agent_id}),
+            _ScalarsResult(["tok-1"]),
+        ]
+    )
+    session.commit = AsyncMock(side_effect=lambda: events.append("commit"))
+    publisher = _RecordingTokenPublisher(events=events)
+
+    await agent_service.soft_delete_agent(session, org_id, agent_id, publisher)
+
+    assert events == ["commit", "publish"]
+    assert publisher.calls == [(str(org_id), "tok-1")]
+
+
+@pytest.mark.asyncio
+async def test_set_agent_status_wrapper_commits_before_publishing_revocations() -> None:
+    row = _agent_row(status="active")
+    archived = _agent_row(id=row.id, org_id=row.org_id, status="archived")
+    events: list[str] = []
+    session = AsyncMock()
+    session.execute = AsyncMock(
+        side_effect=[
+            _MapResult(row),
+            _MapResult({"id": row.id}),
+            _ScalarsResult(["tok-1"]),
+            _MapResult(archived),
+        ]
+    )
+    session.commit = AsyncMock(side_effect=lambda: events.append("commit"))
+    publisher = _RecordingTokenPublisher(events=events)
+
+    updated = await agent_service.set_agent_status(
+        session,
+        agent_service.AgentRef(row.org_id, row.id),
+        "archive",
+        publisher,
+    )
+
+    assert updated.status == "archived"
+    assert events == ["commit", "publish"]
+    assert publisher.calls == [(str(row.org_id), "tok-1")]

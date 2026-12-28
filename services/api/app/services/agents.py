@@ -37,6 +37,14 @@ class AgentRef:
     org_id: UUID
     agent_id: UUID
 
+
+@dataclass(frozen=True)
+class PendingRevocations:
+    """Token ids revoked in a transaction, to publish after it commits."""
+
+    org_id: UUID
+    token_ids: tuple[str, ...] = ()
+
 _GET_AGENT_SQL = """
     SELECT
         a.id,
@@ -473,12 +481,13 @@ def _patch_flags(fields_set: set[str]) -> dict[str, bool]:
     }
 
 
-async def patch_agent(
+async def patch_agent_in_session(
     session: AsyncSession,
     org_id: UUID,
     agent_id: UUID,
     patch: AgentPatch,
 ) -> AgentResponse:
+    """Apply a PATCH on the caller's transaction without committing."""
     fields_set = set(patch.model_fields_set)
     if not fields_set:
         return await get_agent(session, org_id, agent_id)
@@ -501,7 +510,16 @@ async def patch_agent(
     )
     if result.mappings().first() is None:
         raise ApiError(code=NOT_FOUND, message=AGENT_NOT_FOUND_MSG)
-    updated = await get_agent(session, org_id, agent_id)
+    return await get_agent(session, org_id, agent_id)
+
+
+async def patch_agent(
+    session: AsyncSession,
+    org_id: UUID,
+    agent_id: UUID,
+    patch: AgentPatch,
+) -> AgentResponse:
+    updated = await patch_agent_in_session(session, org_id, agent_id, patch)
     await session.commit()
     return updated
 
@@ -540,10 +558,9 @@ async def _revoke_agent_tokens(
     return [str(token_id) for token_id in result.scalars().all()]
 
 
-async def _publish_token_revocations(
+async def publish_revocations(
     publisher: TokenRevocationPublisher | None,
-    org_id: UUID,
-    token_ids: list[str],
+    pending: PendingRevocations,
 ) -> None:
     """Invalidate cached validations after the durable revoke committed.
 
@@ -552,24 +569,32 @@ async def _publish_token_revocations(
     """
     if publisher is None:
         return
-    for token_id in token_ids:
+    for token_id in pending.token_ids:
         try:
-            await publisher.publish_token_revoked(str(org_id), token_id)
+            await publisher.publish_token_revoked(str(pending.org_id), token_id)
         except Exception as exc:  # noqa: BLE001 - cache invalidation is best effort
             logger.warning(
                 "cache invalidation publish failed org_id=%s revoked_id=%s error_class=%s",
-                org_id,
+                pending.org_id,
                 token_id,
                 type(exc).__name__,
             )
 
 
-async def soft_delete_agent(
+async def _publish_token_revocations(
+    publisher: TokenRevocationPublisher | None,
+    org_id: UUID,
+    token_ids: list[str],
+) -> None:
+    await publish_revocations(publisher, PendingRevocations(org_id, tuple(token_ids)))
+
+
+async def soft_delete_agent_in_session(
     session: AsyncSession,
     org_id: UUID,
     agent_id: UUID,
-    publisher: TokenRevocationPublisher | None = None,
-) -> None:
+) -> PendingRevocations:
+    """Soft-delete and revoke agent tokens on the caller's transaction."""
     ids = {"agent_id": str(agent_id), "org_id": str(org_id)}
     row = await _lock_agent_row(session, ids)
     total = int(row["total_sessions"] or 0)
@@ -586,8 +611,18 @@ async def soft_delete_agent(
     if result.mappings().first() is None:
         raise ApiError(code=NOT_FOUND, message=AGENT_NOT_FOUND_MSG)
     revoked = await _revoke_agent_tokens(session, org_id, agent_id, reason="agent deleted")
+    return PendingRevocations(org_id, tuple(revoked))
+
+
+async def soft_delete_agent(
+    session: AsyncSession,
+    org_id: UUID,
+    agent_id: UUID,
+    publisher: TokenRevocationPublisher | None = None,
+) -> None:
+    pending = await soft_delete_agent_in_session(session, org_id, agent_id)
     await session.commit()
-    await _publish_token_revocations(publisher, org_id, revoked)
+    await publish_revocations(publisher, pending)
 
 
 def _assert_lifecycle_transition(current: AgentStatus, action: LifecycleAction) -> AgentStatus:
@@ -600,12 +635,12 @@ def _assert_lifecycle_transition(current: AgentStatus, action: LifecycleAction) 
     return nxt
 
 
-async def set_agent_status(
+async def set_agent_status_in_session(
     session: AsyncSession,
     ref: AgentRef,
     action: LifecycleAction,
-    publisher: TokenRevocationPublisher | None = None,
-) -> AgentResponse:
+) -> tuple[AgentResponse, PendingRevocations]:
+    """Apply one lifecycle transition on the caller's transaction."""
     current = await get_agent(session, ref.org_id, ref.agent_id)
     new_status = _assert_lifecycle_transition(current.status, action)
     result = await session.execute(
@@ -628,8 +663,18 @@ async def set_agent_status(
             session, ref.org_id, ref.agent_id, reason="agent archived"
         )
     updated = await get_agent(session, ref.org_id, ref.agent_id)
+    return updated, PendingRevocations(ref.org_id, tuple(revoked))
+
+
+async def set_agent_status(
+    session: AsyncSession,
+    ref: AgentRef,
+    action: LifecycleAction,
+    publisher: TokenRevocationPublisher | None = None,
+) -> AgentResponse:
+    updated, pending = await set_agent_status_in_session(session, ref, action)
     await session.commit()
-    await _publish_token_revocations(publisher, ref.org_id, revoked)
+    await publish_revocations(publisher, pending)
     return updated
 
 

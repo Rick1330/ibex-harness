@@ -15,10 +15,15 @@ The request fingerprint binds the claim to the server-assigned route template
 same key used on a different operation or with a different body is rejected
 instead of replaying an unrelated response.
 
-Only a successful (2xx) handler result is finalized for replay. A handler
-exception or a non-2xx result releases the claim so the operation can be
-retried; if finalization fails after the mutation committed, the request fails
-closed with 503 rather than reporting a success that cannot be replayed.
+Only a successful (2xx) handler result is finalized for replay. The handler's
+mutation and the ledger finalize run in one request transaction and commit
+together, so a finalize failure or a database/connection commit failure rolls
+the mutation back, releases the claim, and returns 503; the same key can be
+retried. An unexpected non-database commit exception also rolls back and
+releases, then propagates as a generic internal error. A handler exception or
+a non-2xx result rolls back and releases the claim as well. The claim itself is
+taken on a dedicated ledger pool and transaction, separate from the request
+connection.
 
 Logs never carry the key value or the request body: only the key length and
 the error class.
@@ -26,7 +31,7 @@ the error class.
 Known hardening residual: the claim lease is not heartbeated. A mutation that
 blocks longer than the 120-second lease (for example on the agent row lock) can
 be reclaimed and run concurrently; the stale owner then fails its finalize and
-the caller sees 503 after a committed mutation. Single-agent mutations are
+the caller sees 503 with the mutation rolled back. Single-agent mutations are
 short, but a request-level lock/statement timeout is still open.
 """
 
@@ -61,6 +66,7 @@ from ibex_idempotency import (
     PostgresIdempotencyLedger,
     fingerprint_request,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.client import ValidateResult
@@ -79,6 +85,19 @@ MAX_IDEMPOTENCY_KEY_LENGTH = 256
 _LEDGER_UNAVAILABLE_MSG = "Idempotency ledger unavailable"
 
 Mutation = Callable[[], Awaitable[Any]]
+AfterCommit = Callable[[], Awaitable[Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class MutationOutcome:
+    """Handler result plus callbacks that run only after a successful commit.
+
+    A plain handler return value is also accepted and treated as a success with
+    no post-commit callbacks.
+    """
+
+    result: Any
+    after_commit: tuple[AfterCommit, ...] = ()
 
 
 def parse_idempotency_key(raw: str | None) -> str | None:
@@ -135,7 +154,7 @@ class IdempotencyGate:
         bodyless mutations). ``mutate`` performs the actual handler work.
         """
         if self.key is None:
-            return await mutate()
+            return await _run_unkeyed(self.session, mutate)
         key = self.key
         # Resolve the addressed agent under the caller's org *before* claiming:
         # the ledger FK sees only the agent id, so this is the check that keeps
@@ -151,7 +170,13 @@ class IdempotencyGate:
         _raise_claim_rejection(outcome)
         if outcome.kind != KIND_OWNED or outcome.claim is None:
             raise _ledger_unavailable()
-        return await _run_owned(ledger, outcome.claim, mutate, _route_status(self.request))
+        run = _RunContext(
+            session=self.session,
+            ledger=ledger,
+            claim=outcome.claim,
+            default_status=_route_status(self.request),
+        )
+        return await _run_owned(run, mutate)
 
     def _request_hash(self, payload: Any) -> str:
         try:
@@ -325,44 +350,121 @@ def _raise_claim_rejection(outcome: ClaimOutcome) -> None:
         raise error
 
 
-async def _run_owned(
-    ledger: PostgresIdempotencyLedger,
-    claim: ClaimToken,
-    mutate: Mutation,
-    default_status: int,
-) -> Any:
-    """Execute the mutation, then finalize (2xx) or release (anything else)."""
+@dataclass(frozen=True, slots=True)
+class _RunContext:
+    session: AsyncSession
+    ledger: PostgresIdempotencyLedger
+    claim: ClaimToken
+    default_status: int
+
+
+async def _run_unkeyed(session: AsyncSession, mutate: Mutation) -> Any:
+    """Run one unkeyed mutation: commit on success, roll back on failure."""
     try:
-        result = await mutate()
+        outcome = _unwrap_outcome(await mutate())
     except BaseException:
-        await _release_quietly(ledger, claim)
+        await _rollback_quietly(session)
+        raise
+    if _is_error_response(outcome.result):
+        await _rollback_quietly(session)
+        return outcome.result
+    try:
+        await session.commit()
+    except BaseException:
+        await _rollback_quietly(session)
+        raise
+    await _run_after_commit(outcome.after_commit)
+    return outcome.result
+
+
+async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
+    """Execute the mutation and finalize it in one transaction before commit."""
+    try:
+        outcome = _unwrap_outcome(await mutate())
+    except BaseException:
+        await _rollback_quietly(run.session)
+        await _release_quietly(run.ledger, run.claim)
         raise
     try:
-        status_code, body = _render_result(result, default_status)
+        status_code, body = _render_result(outcome.result, run.default_status)
     except Exception:
-        # The mutation committed but its response cannot be stored; leaving the
-        # claim would only produce 409 IN_PROGRESS until the lease expires.
-        await _release_quietly(ledger, claim)
+        # The response cannot be stored; roll back and release so the key can
+        # be retried rather than left 409 IN_PROGRESS until the lease expires.
+        await _rollback_quietly(run.session)
+        await _release_quietly(run.ledger, run.claim)
         raise
     if not 200 <= status_code < 300:
-        await _release_quietly(ledger, claim)
-        return result
+        await _rollback_quietly(run.session)
+        await _release_quietly(run.ledger, run.claim)
+        return outcome.result
     try:
         await observed_ledger(
             "finalize",
-            ledger.finalize(claim, status=status_code, response=body),
+            run.ledger.finalize_in_transaction(
+                run.session, run.claim, status=status_code, response=body
+            ),
         )
     except LedgerError as exc:
-        # The mutation is already committed. Returning the success would leave
-        # a claim that can neither be replayed nor retried, so fail closed.
+        # Roll back the mutation with the failed finalize, then release the
+        # claim so the same key can retry instead of reporting success.
+        await _rollback_quietly(run.session)
+        await _release_quietly(run.ledger, run.claim)
         logger.warning(
-            "idempotency finalize failed after the mutation committed "
-            "error_class=%s org_id=%s",
+            "idempotency finalize failed error_class=%s org_id=%s",
             type(exc).__name__,
-            claim.org_id,
+            run.claim.org_id,
         )
         raise _ledger_unavailable() from exc
-    return result
+    try:
+        await run.session.commit()
+    except (SQLAlchemyError, OSError) as exc:
+        # A database/connection failure on the final commit: roll back the
+        # mutation and release the claim so the same key can retry, and
+        # report the ledger-backed path as degraded rather than generic 500.
+        await _rollback_quietly(run.session)
+        await _release_quietly(run.ledger, run.claim)
+        logger.warning(
+            "idempotency commit failed error_class=%s org_id=%s",
+            type(exc).__name__,
+            run.claim.org_id,
+        )
+        raise _ledger_unavailable() from exc
+    except BaseException:
+        await _rollback_quietly(run.session)
+        await _release_quietly(run.ledger, run.claim)
+        raise
+    await _run_after_commit(outcome.after_commit)
+    return outcome.result
+
+
+def _unwrap_outcome(value: Any) -> MutationOutcome:
+    if isinstance(value, MutationOutcome):
+        return value
+    return MutationOutcome(result=value)
+
+
+def _is_error_response(result: Any) -> bool:
+    return isinstance(result, Response) and not 200 <= result.status_code < 300
+
+
+async def _rollback_quietly(session: AsyncSession) -> None:
+    try:
+        await session.rollback()
+    except Exception as exc:  # noqa: BLE001 - cleanup must not mask the error
+        logger.warning(
+            "idempotency rollback failed error_class=%s", type(exc).__name__
+        )
+
+
+async def _run_after_commit(callbacks: tuple[AfterCommit, ...]) -> None:
+    for callback in callbacks:
+        try:
+            await callback()
+        except Exception as exc:  # noqa: BLE001 - post-commit work is best effort
+            logger.warning(
+                "idempotency post-commit callback failed error_class=%s",
+                type(exc).__name__,
+            )
 
 
 async def _reject_fresh_claim_on_soft_deleted(
@@ -418,6 +520,7 @@ __all__ = [
     "Idempotency",
     "IdempotencyGate",
     "IdempotencyTarget",
+    "MutationOutcome",
     "get_idempotency_ledger",
     "parse_idempotency_key",
     "require_idempotency",
