@@ -7,8 +7,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// EventTypeBudgetUpdates names the Redis invalidation event family for budget
+// updates.
+const EventTypeBudgetUpdates = "budget_updates"
+
 // ChannelPrefix is the Redis pub/sub channel prefix for budget updates.
-const ChannelPrefix = "budget_updates:"
+const ChannelPrefix = EventTypeBudgetUpdates + ":"
 
 // ChannelPattern is the PSUBSCRIBE pattern for all org budget channels.
 const ChannelPattern = ChannelPrefix + "*"

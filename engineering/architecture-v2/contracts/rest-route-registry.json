@@ -887,6 +887,22 @@
   },
   "events": [
     {
+      "key": "billing/budget_updates",
+      "contract_id": "event.billing.budget-updates.v1",
+      "owner": "api",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/billing/key.go"
+    },
+    {
+      "key": "directive/directive_updates",
+      "contract_id": "event.directive.directive-updates.v1",
+      "owner": "api",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/directive/key.go"
+    },
+    {
       "key": "evidence-outbox/evidence.assembly_metrics",
       "contract_id": "event.evidence-outbox.evidence-assembly-metrics.v1",
       "owner": "evidence",
@@ -997,6 +1013,30 @@
       "stability": "internal",
       "status": "shipped",
       "evidence": "services/memory/app/lifecycle.py"
+    },
+    {
+      "key": "modelpolicy/model_policy_updates",
+      "contract_id": "event.modelpolicy.model-policy-updates.v1",
+      "owner": "api",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/modelpolicy/key.go"
+    },
+    {
+      "key": "operator-events/operator.evidence",
+      "contract_id": "event.operator-events.operator-evidence.v1",
+      "owner": "api",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/api/app/sse/operator_events.py"
+    },
+    {
+      "key": "ratelimit/ratelimit_config_updates",
+      "contract_id": "event.ratelimit.ratelimit-config-updates.v1",
+      "owner": "api",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "packages/ratelimit/config_key.go"
     },
     {
       "key": "revocation/org_suspend",

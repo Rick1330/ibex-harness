@@ -12,6 +12,8 @@ workspace builder they share is in ``contract_registry_test_support.py``.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -233,6 +235,67 @@ def test_declaration_prefix_is_scoped_to_the_source(tmp_path: Path) -> None:
     assert sources[LIFECYCLE_SOURCE][1] == {"created"}
 
 
+def test_operator_events_source_derives_the_sse_event(tmp_path: Path) -> None:
+    source = tmp_path / "operator_events.py"
+    source.write_text(
+        'from typing import Final\n\n'
+        'OPERATOR_EVIDENCE_EVENT: Final = "operator.evidence"\n',
+        encoding="utf-8",
+    )
+    sources, failures = events.load_event_sources((("operator-events", source),))
+    assert failures == []
+    assert sources["operator-events"][1] == {"operator.evidence"}
+    assert (
+        events.event_key("operator-events", "operator.evidence")
+        == "operator-events/operator.evidence"
+    )
+    assert (
+        events.event_contract_id("operator-events", "operator.evidence")
+        == "event.operator-events.operator-evidence.v1"
+    )
+
+
+def test_go_redis_invalidation_channel_derives_the_event(tmp_path: Path) -> None:
+    source = tmp_path / "key.go"
+    source.write_text(
+        'package directive\n\n'
+        'const EventTypeDirectiveUpdates = "directive_updates"\n\n'
+        'const ChannelPrefix = EventTypeDirectiveUpdates + ":"\n',
+        encoding="utf-8",
+    )
+    sources, failures = events.load_event_sources((("directive", source),))
+    assert failures == []
+    assert sources["directive"][1] == {"directive_updates"}
+    assert (
+        events.event_contract_id("directive", "directive_updates")
+        == "event.directive.directive-updates.v1"
+    )
+
+
+def test_operator_events_prefix_is_scoped_to_the_source(tmp_path: Path) -> None:
+    operator = tmp_path / "operator_events.py"
+    operator.write_text(
+        'OPERATOR_EVIDENCE_EVENT: Final = "operator.evidence"\n'
+        'TASK_WRONG = "ibex.worker.test.wrong"\n'
+        'LIFECYCLE_EVENT_WRONG = "wrong"\n'
+        'OPERATOR_OTHER_EVENT: Final = "operator.other"\n'
+        'OPERATOR_EVIDENCEX = "no.underscore"\n',
+        encoding="utf-8",
+    )
+    lifecycle = tmp_path / "lifecycle.py"
+    lifecycle.write_text(
+        'LIFECYCLE_EVENT_CREATED = "created"\n'
+        'OPERATOR_EVIDENCE_EVENT = "operator.evidence"\n',
+        encoding="utf-8",
+    )
+    sources, failures = events.load_event_sources(
+        (("operator-events", operator), (LIFECYCLE_SOURCE, lifecycle))
+    )
+    assert failures == []
+    assert sources["operator-events"][1] == {"operator.evidence"}
+    assert sources[LIFECYCLE_SOURCE][1] == {"created"}
+
+
 def test_unknown_python_event_source_fails(tmp_path: Path) -> None:
     source = tmp_path / "events.py"
     source.write_text('TASK_OK = "ibex.worker.test.ok"\n', encoding="utf-8")
@@ -311,3 +374,183 @@ def test_unsupported_event_source_suffix_fails(
         tmp_path, registry_check, ((EVENT_SOURCE, odd),)
     )
     assert any(failure.startswith("unsupported-event-source: ") for failure in failures), failures
+
+_RUNTIME_EVENT_ROWS = {
+    "operator-events/operator.evidence": (
+        "event.operator-events.operator-evidence.v1",
+        "services/api/app/sse/operator_events.py",
+    ),
+    "directive/directive_updates": (
+        "event.directive.directive-updates.v1",
+        "packages/directive/key.go",
+    ),
+    "billing/budget_updates": (
+        "event.billing.budget-updates.v1",
+        "packages/billing/key.go",
+    ),
+    "ratelimit/ratelimit_config_updates": (
+        "event.ratelimit.ratelimit-config-updates.v1",
+        "packages/ratelimit/config_key.go",
+    ),
+    "modelpolicy/model_policy_updates": (
+        "event.modelpolicy.model-policy-updates.v1",
+        "packages/modelpolicy/key.go",
+    ),
+}
+
+
+def test_committed_registry_registers_the_runtime_event_families() -> None:
+    registry = json.loads(model.RegistryPaths.registry.read_text(encoding="utf-8"))
+    keys = [row["key"] for row in registry["events"]]
+    rows = {row["key"]: row for row in registry["events"]}
+    assert len(registry["events"]) == 30
+    assert keys == sorted(keys)
+    assert len(keys) == len(set(keys))
+    for key, (contract_id, evidence) in _RUNTIME_EVENT_ROWS.items():
+        row = rows[key]
+        assert row["contract_id"] == contract_id
+        assert row["evidence"] == evidence
+        assert row["owner"] == "api"
+        assert row["status"] == "shipped"
+        assert row["stability"] == "internal"
+
+    sources, failures = events.load_event_sources(model.RegistryPaths.event_sources)
+    assert failures == []
+    derived = {
+        events.event_key(source, name)
+        for source, (_path, names) in sources.items()
+        for name in names
+    }
+    assert derived == set(rows)
+    assert _RUNTIME_EVENT_ROWS.keys() <= derived
+
+
+def test_runtime_event_sources_fail_closed_on_missing_and_stale_rows(tmp_path: Path) -> None:
+    operator = tmp_path / "operator_events.py"
+    operator.write_text(
+        'OPERATOR_EVIDENCE_EVENT: Final = "operator.evidence"\n', encoding="utf-8"
+    )
+    directive = tmp_path / "key.go"
+    directive.write_text(
+        'package directive\n\n'
+        'const EventTypeDirectiveUpdates = "directive_updates"\n'
+        'const ChannelPrefix = EventTypeDirectiveUpdates + ":"\n',
+        encoding="utf-8",
+    )
+    sources, failures = events.load_event_sources(
+        (("operator-events", operator), ("directive", directive))
+    )
+    assert failures == []
+
+    missing = events.event_coverage_failures({"events": []}, sources)
+    assert any(
+        failure.startswith("missing-registration: event operator-events/operator.evidence ")
+        for failure in missing
+    ), missing
+    assert any(
+        failure.startswith("missing-registration: event directive/directive_updates ")
+        for failure in missing
+    ), missing
+
+    registered = {
+        "events": [
+            event_row("operator-events/operator.evidence"),
+            event_row("directive/directive_updates"),
+        ]
+    }
+    empty_operator = tmp_path / "empty_operator.py"
+    empty_operator.write_text("# no declarations\n", encoding="utf-8")
+    empty_go = tmp_path / "empty_key.go"
+    empty_go.write_text("package directive\n", encoding="utf-8")
+    retired, retired_failures = events.load_event_sources(
+        (("operator-events", empty_operator), ("directive", empty_go))
+    )
+    assert retired_failures == []
+    stale = events.event_coverage_failures(registered, retired)
+    assert any(
+        failure.startswith("stale-registration: event operator-events/operator.evidence ")
+        for failure in stale
+    ), stale
+    assert any(
+        failure.startswith("stale-registration: event directive/directive_updates ")
+        for failure in stale
+    ), stale
+
+
+_GO_RUNTIME_EVENTS = (
+    ("packages/directive/key.go", "EventTypeDirectiveUpdates", "directive_updates"),
+    ("packages/billing/key.go", "EventTypeBudgetUpdates", "budget_updates"),
+    (
+        "packages/ratelimit/config_key.go",
+        "EventTypeRatelimitConfigUpdates",
+        "ratelimit_config_updates",
+    ),
+    ("packages/modelpolicy/key.go", "EventTypeModelPolicyUpdates", "model_policy_updates"),
+)
+
+
+def test_go_runtime_event_constants_keep_their_channel_prefixes() -> None:
+    for relative, const_name, event_value in _GO_RUNTIME_EVENTS:
+        text = (model.REPO_ROOT / relative).read_text(encoding="utf-8")
+        assert re.search(
+            rf'^\s*const {const_name}\s*=\s*"{re.escape(event_value)}"\s*$',
+            text,
+            re.MULTILINE,
+        ), f"{relative} no longer declares {const_name} = {event_value!r}"
+        assert re.search(
+            rf'^\s*const ChannelPrefix\s*=\s*{const_name}\s*\+\s*":"\s*$',
+            text,
+            re.MULTILINE,
+        ), f"{relative} ChannelPrefix must be derived from {const_name} + ':'"
+
+
+_GO_CHANNEL_EVENT_SOURCES = {
+    "billing": ("packages/billing/key.go", "EventTypeBudgetUpdates"),
+    "ratelimit": (
+        "packages/ratelimit/config_key.go",
+        "EventTypeRatelimitConfigUpdates",
+    ),
+    "modelpolicy": ("packages/modelpolicy/key.go", "EventTypeModelPolicyUpdates"),
+    "directive": ("packages/directive/key.go", "EventTypeDirectiveUpdates"),
+}
+
+_PYTHON_CHANNEL_PREFIX_FILES = (
+    ("services/api/app/budget_publish.py", "billing"),
+    ("services/api/app/rate_limit_publish.py", "ratelimit"),
+    ("services/api/app/model_policy_publish.py", "modelpolicy"),
+    ("services/worker/app/tasks/billing_reconcile.py", "billing"),
+    ("services/worker/app/tasks/org_deletion.py", "modelpolicy"),
+)
+
+
+def _go_channel_prefixes() -> dict[str, str]:
+    prefixes: dict[str, str] = {}
+    for source, (relative, const_name) in _GO_CHANNEL_EVENT_SOURCES.items():
+        text = (model.REPO_ROOT / relative).read_text(encoding="utf-8")
+        match = re.search(
+            rf'^\s*const {const_name}\s*=\s*"([^"]+)"\s*$', text, re.MULTILINE
+        )
+        assert match, f"{relative} no longer declares {const_name}"
+        prefixes[source] = f"{match.group(1)}:"
+    return prefixes
+
+
+def test_python_channel_prefixes_match_go_event_constants() -> None:
+    expected = _go_channel_prefixes()
+    for relative, source in _PYTHON_CHANNEL_PREFIX_FILES:
+        text = (model.REPO_ROOT / relative).read_text(encoding="utf-8")
+        literals = set(
+            re.findall(
+                r'^\s*_[A-Z_]*CHANNEL_PREFIX\s*=\s*"([^"]+)"',
+                text,
+                re.MULTILINE,
+            )
+        )
+        literals.update(
+            re.findall(r'channel\s*=\s*f"([a-z_]+_updates:)\{org_id\}"', text)
+        )
+        assert literals, f"{relative} must declare a channel prefix literal"
+        assert literals == {expected[source]}, (
+            f"{relative} channel prefixes {sorted(literals)} must equal "
+            f"{expected[source]!r}"
+        )

@@ -9,7 +9,9 @@ Every contract surface shipped in this tree must have exactly one row in
   their committed ``mcp_tools.json``;
 - ``events`` — every event name declared as a constant by a registered event
   source (the evidence-outbox event types, the revocation event types, the
-  stable worker task names, and the per-memory lifecycle outbox event names).
+  stable worker task names, the per-memory lifecycle outbox event names, the
+  operator SSE event name, and the directive/billing/ratelimit/modelpolicy
+  Redis invalidation event families).
 
 The registry records ownership, compatibility class, and status only;
 authentication and permission data stays in
@@ -86,8 +88,11 @@ Event contract ID derivation (``events``)::
 
 - ``source``: the registered event source name — ``evidence-outbox`` for
   ``packages/evidenceoutbox``, ``revocation`` for ``packages/revocation``,
-  ``worker`` for ``services/worker/app/task_names.py``, and ``memory-lifecycle``
-  for ``services/memory/app/lifecycle.py``.
+  ``worker`` for ``services/worker/app/task_names.py``, ``memory-lifecycle`` for
+  ``services/memory/app/lifecycle.py``, ``operator-events`` for
+  ``services/api/app/sse/operator_events.py``, and ``directive``, ``billing``,
+  ``ratelimit``, and ``modelpolicy`` for their ``packages/*/key.go`` (or
+  ``packages/ratelimit/config_key.go``) Redis invalidation channel sources.
 - ``event-kebab``: the declared constant value with every run of ``.``, ``_``,
   and whitespace folded to one ``-`` and lowercased.
 
