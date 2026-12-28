@@ -28,7 +28,7 @@ const (
 )
 
 // SetProvisionEnv exports the capability-login secrets Provision reads.
-func SetProvisionEnv(t *testing.T) {
+func SetProvisionEnv(t testing.TB) {
 	t.Helper()
 	t.Setenv("IBEX_RUNTIME_DB_PASSWORD", RuntimeLoginTestPassword)
 	t.Setenv("IBEX_WORKER_DB_PASSWORD", WorkerLoginTestPassword)

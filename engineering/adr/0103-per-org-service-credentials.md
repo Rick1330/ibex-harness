@@ -170,3 +170,36 @@ revoking tokens) and cannot commit a new live token for an archived/deleted agen
   validator/interceptor tests, API credential parser/lookup tests, context parser/client/retrieval
   tests, and agent archive/delete revocation tests. `S04`, `S05`, and #1148 stay partial/open
   until the merged change is verified and the remaining gaps above are dispositioned.
+
+## Verification and residual disposition (2026-12-28)
+
+This dated note does not change the decisions above. PRs #1562 (per-org AuthService credentials
+and scoped memory lookup) and #1574 (worker per-agent memory credential lookup, shared parser)
+merged the implementation described here. On the proof branch, two test additions exercise the
+merged behavior:
+
+- `services/auth/service_credentials_integration_test.go` (fixture
+  `StartAuthGRPCWithServiceCredentials` in `services/auth/integrationtest/grpc.go`) runs the real
+  AuthService gRPC interceptor against live Postgres as the `ibex_auth` capability login, with
+  credentials seeded through the bootstrap definer as `ibex_bootstrap`. It proves purpose/org
+  binding refusals, the required `x-ibex-expected-org` assertion, unknown and short credentials
+  refused even when a matching short-digest row exists, rotation invalidating the previous value,
+  and refused credentials for suspended or soft-deleted organizations. It also proves a valid PAT
+  still authorizes a management RPC under the service-credential interceptor, while a service token
+  alone on that RPC is refused (`Unauthenticated`).
+- `services/context/tests/test_memory_credentials_http.py` runs `MemoryHttpClient` against a
+  loopback HTTP server enforcing `token -> (org_id, agent_id)`. It proves exact token and org
+  header selection for hot and search calls, a pair miss with no legacy token failing before any
+  HTTP request, legacy-token fallback only for an unmapped pair, a cross-org mismatch surfacing as
+  `MemoryHttpForbidden`/403 rather than an empty result, and rotation refusing the retired token as
+  a refused bearer (401, typed `MemoryHttpError`, not `MemoryHttpForbidden`) while accepting the
+  replacement.
+
+Remaining open, and the reason `S04`, `S05`, and #1148 are not promoted: bootstrap-managed
+per-agent `service_token` rows and DB-distributed credentials for #1148 are not implemented; an
+unmapped pair still falls back to the single legacy token when one is configured; a single API
+process holds and can select any org credential it serves; rotation is an atomic replace with no
+zero-overlap window and no automatic rotation; and token revocation publish remains best-effort
+with the bounded validation-cache window. Removing a pair from the env map while a legacy token is
+configured makes the pair unmapped and it silently falls back to the legacy token (operator must
+remove the legacy token to disable fallback).
