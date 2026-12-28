@@ -269,10 +269,30 @@ type poisonedRowCheckE2E struct {
 	errorDescription  string
 }
 
-func assertPoisonedRowsE2E(t *testing.T, rows []e2eOutboxRow, check poisonedRowCheckE2E) {
+func assertPoisonedRowsE2E(t *testing.T, rows, expected []e2eOutboxRow, check poisonedRowCheckE2E) {
 	t.Helper()
+	assertSameOutboxRowIDsE2E(t, rows, expected)
 	for _, row := range rows {
 		assertPoisonedRowE2E(t, row, check)
+	}
+}
+
+func assertSameOutboxRowIDsE2E(t *testing.T, rows, expected []e2eOutboxRow) {
+	t.Helper()
+	if len(expected) == 0 {
+		t.Fatal("expected at least one outbox row id")
+	}
+	if len(rows) != len(expected) {
+		t.Fatalf("reloaded outbox rows=%d want %d", len(rows), len(expected))
+	}
+	gotIDs := make(map[uuid.UUID]struct{}, len(rows))
+	for _, row := range rows {
+		gotIDs[row.ID] = struct{}{}
+	}
+	for _, want := range expected {
+		if _, ok := gotIDs[want.ID]; !ok {
+			t.Fatalf("reloaded outbox rows missing expected id %s", want.ID)
+		}
 	}
 }
 

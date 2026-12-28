@@ -92,7 +92,9 @@ func ensurePostgresEvidenceSchemaE2E(t *testing.T, cfg postgresDSNConfigE2E, db 
 	if err := migratepg.Up(cfg.dsn); err != nil {
 		t.Fatalf("migrate postgres evidence schema: %v", err)
 	}
-	ready, err = postgresEvidenceSchemaReadyE2E(ctx, db)
+	recheckCtx, cancelRecheck := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelRecheck()
+	ready, err = postgresEvidenceSchemaReadyE2E(recheckCtx, db)
 	if err != nil {
 		t.Fatalf("recheck postgres evidence schema: %v", err)
 	}

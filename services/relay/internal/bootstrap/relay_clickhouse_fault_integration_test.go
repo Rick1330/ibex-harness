@@ -111,6 +111,15 @@ func backdateOutboxAvailable(t *testing.T, admin *sql.DB, id uuid.UUID) {
 	}
 }
 
+func setOutboxAttempts(t *testing.T, admin *sql.DB, id uuid.UUID, attempts int) {
+	t.Helper()
+	if _, err := admin.ExecContext(context.Background(),
+		`UPDATE ibex_core.evidence_outbox SET attempts = $2 WHERE id = $1`,
+		id, attempts); err != nil {
+		t.Fatalf("set attempts: %v", err)
+	}
+}
+
 // TestIntegration_RelayClickHouseFault opens and pings ClickHouse before
 // entering subtests: an unset/unreachable CLICKHOUSE_TEST_NATIVE_DSN must SKIP
 // this test at the parent level rather than PASS with skipped subtests. The
@@ -127,15 +136,23 @@ func TestIntegration_RelayClickHouseFault(t *testing.T) {
 
 func runClickHouseFaultTransient(t *testing.T, chConn driver.Conn) {
 	t.Helper()
-	env := newClickHouseFaultEnv(t, chConn, "relay-ch-fault-transient", 3)
+	const (
+		priorAttempts = 5
+		maxAttempts   = 12
+	)
+	env := newClickHouseFaultEnv(t, chConn, "relay-ch-fault-transient", maxAttempts)
+	// Attempt 6 gets retryBackoffSeconds(6) in [30s, 60s], which makes the
+	// post-failure available_at assertion robust without waiting on wall time.
+	setOutboxAttempts(t, env.admin, env.rowID, priorAttempts)
 
 	batch := processRelayBatch(t, env.ctx, env.relay, "first process batch")
+	observedAfter := readDatabaseNow(t, env.admin)
 	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1})
 	state := requireOutboxState(t, env.admin, env.rowID, outboxStateExpectation{
-		status: "failed", attempts: 1, checkAttempts: true,
+		status: "failed", attempts: priorAttempts + 1, checkAttempts: true,
 	})
 	requireContains(t, state.lastError, injectedClickHouseInsertFault)
-	requireBackoffAfterFailure(t, state)
+	requireBackoffAfterFailure(t, state, observedAfter)
 	requireFinalProjectionCount(t, env.fault.Conn, env.key, 0)
 
 	backdateOutboxAvailable(t, env.admin, env.rowID)
@@ -144,7 +161,7 @@ func runClickHouseFaultTransient(t *testing.T, chConn driver.Conn) {
 	batch = processRelayBatch(t, env.ctx, env.relay, "second process batch")
 	requireRelayBatch(t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Delivered: 1})
 	state = requireOutboxState(t, env.admin, env.rowID, outboxStateExpectation{
-		status: "delivered", attempts: 2, checkAttempts: true,
+		status: "delivered", attempts: priorAttempts + 2, checkAttempts: true,
 	})
 	requireMinInsertAttempts(t, env.fault, 2)
 	waitForFinalProjectionCount(t, env.fault.Conn, env.key, 1)
@@ -173,19 +190,18 @@ func runClickHouseFaultPersistent(t *testing.T, chConn driver.Conn) {
 	requireFinalProjectionCount(t, env.fault.Conn, env.key, 0)
 }
 
-// requireBackoffAfterFailure checks the deterministic backoff against the
-// row's own claim timestamp: mark_failure sets available_at = NOW() + delay
-// with delay >= 1s, and claimed_at was written at claim time before the
-// failure. Comparing to wall-clock NOW() here races slow runners; comparing to
-// claimed_at does not, and still fails if the backoff delay is omitted.
-func requireBackoffAfterFailure(t *testing.T, state outboxRowState) {
+// requireBackoffAfterFailure compares available_at against a DB clock read
+// immediately after ProcessBatch returned, not claimed_at (which would also
+// count delivery time). mark_failure settles the failure just before returning
+// and adds [30s, 60s] for attempt 6, so the observed margin must be 25-61s
+// (5s slack for the post-return DB clock read). Omitted backoff leaves
+// available_at at/before observedAfter and fails the lower bound.
+func requireBackoffAfterFailure(t *testing.T, state outboxRowState, observedAfter time.Time) {
 	t.Helper()
-	if !state.claimedAt.Valid {
-		t.Fatalf("failed row claimed_at is NULL, want claim timestamp")
-	}
-	if delay := state.availableAt.Sub(state.claimedAt.Time); delay < time.Second {
-		t.Fatalf("failed row available_at-claimed_at=%s (available_at=%s claimed_at=%s), want >= 1s backoff",
-			delay, state.availableAt, state.claimedAt.Time)
+	delay := state.availableAt.Sub(observedAfter)
+	if delay < 25*time.Second || delay > 61*time.Second {
+		t.Fatalf("failed row available_at=%s observed_after=%s margin=%s, want 30-60s retry delay",
+			state.availableAt, observedAfter, delay)
 	}
 }
 

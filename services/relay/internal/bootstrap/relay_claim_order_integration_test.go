@@ -94,19 +94,43 @@ func newClaimOrderFixture(t *testing.T) *claimOrderFixture {
 
 func (f *claimOrderFixture) applyTimestamps() {
 	// Primary key available_at, secondary key created_at. Z has the oldest
-	// created_at but a later available_at than Y/X; Y and X share available_at
-	// and Y has the earlier created_at. OtherTenant sorts first by available_at
-	// but is outside the allowlist.
-	setOutboxTimestamps(f.t, f.h.admin, f.rowY,
-		outboxTimestampShift{available: -2 * time.Hour, created: -4 * time.Hour})
-	setOutboxTimestamps(f.t, f.h.admin, f.rowX,
-		outboxTimestampShift{available: -2 * time.Hour, created: -3 * time.Hour})
-	setOutboxTimestamps(f.t, f.h.admin, f.rowZ,
-		outboxTimestampShift{available: -1 * time.Hour, created: -5 * time.Hour})
-	setOutboxTimestamps(f.t, f.h.admin, f.rowFuture,
-		outboxTimestampShift{available: 1 * time.Hour, created: -6 * time.Hour})
-	setOutboxTimestamps(f.t, f.h.admin, f.rowOther,
-		outboxTimestampShift{available: -5 * time.Hour, created: -6 * time.Hour})
+	// created_at but a later available_at than Y/X; Y and X share one exact
+	// base timestamp for available_at and Y has the earlier created_at.
+	// OtherTenant sorts first by available_at but is outside the allowlist.
+	setter := outboxTimestampSetter{t: f.t, admin: f.h.admin, base: readDatabaseNow(f.t, f.h.admin)}
+	setter.set(f.rowY, outboxTimestampShift{available: -2 * time.Hour, created: -4 * time.Hour})
+	setter.set(f.rowX, outboxTimestampShift{available: -2 * time.Hour, created: -3 * time.Hour})
+	setter.set(f.rowZ, outboxTimestampShift{available: -1 * time.Hour, created: -5 * time.Hour})
+	setter.set(f.rowFuture, outboxTimestampShift{available: 1 * time.Hour, created: -6 * time.Hour})
+	setter.set(f.rowOther, outboxTimestampShift{available: -5 * time.Hour, created: -6 * time.Hour})
+	f.requireEqualAvailableAt()
+}
+
+type outboxTimestampSetter struct {
+	t     *testing.T
+	admin *sql.DB
+	base  time.Time
+}
+
+func (s outboxTimestampSetter) set(id uuid.UUID, shift outboxTimestampShift) {
+	s.t.Helper()
+	_, err := s.admin.ExecContext(context.Background(), `
+		UPDATE ibex_core.evidence_outbox
+		SET available_at = $2, created_at = $3
+		WHERE id = $1`,
+		id, s.base.Add(shift.available), s.base.Add(shift.created))
+	if err != nil {
+		s.t.Fatalf("set outbox timestamps id=%s: %v", id, err)
+	}
+}
+
+func (f *claimOrderFixture) requireEqualAvailableAt() {
+	f.t.Helper()
+	y := readOutboxState(f.t, f.h.admin, f.rowY).availableAt
+	x := readOutboxState(f.t, f.h.admin, f.rowX).availableAt
+	if !y.Equal(x) {
+		f.t.Fatalf("Y available_at=%s, X available_at=%s; want exact equality", y, x)
+	}
 }
 
 func (f *claimOrderFixture) requireDeliveredInOrder(wantID uuid.UUID, index int) {
