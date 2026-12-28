@@ -7,7 +7,8 @@ supported v1 profile:
   `IBEX_API_AUTH_CREDENTIALS` entries)
 - `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`
 - `IBEX_WORKER_ENQUEUE_API_TOKEN` and `IBEX_WORKER_ENQUEUE_CLAIM_KEY`
-- `IBEX_MEMORY_API_TOKEN` and scoped `IBEX_CONTEXT_MEMORY_CREDENTIALS` entries
+- `IBEX_MEMORY_API_TOKEN`, scoped `IBEX_CONTEXT_MEMORY_CREDENTIALS` and
+  `IBEX_WORKER_MEMORY_CREDENTIALS` entries
 - JWT signing keys (`JWT_PRIVATE_KEY_PEM` / `JWT_PRIVATE_KEY_FILE` on Auth;
   `DASHBOARD_JWT_PUBLIC_KEYS_PEM` / `DASHBOARD_JWT_PUBLIC_KEYS_FILE` and
   `JWT_KEY_ID` on the API)
@@ -67,10 +68,10 @@ proxy and context containers together, from a coordinated `IBEX_ENV=staging`
 or `production` configuration. Live key-revocation propagation is not claimed;
 policy-keyset rotation remains out of scope here. Per-org AuthService
 credentials (`ibex_core.service_credentials`, `IBEX_API_AUTH_CREDENTIALS`) and
-scoped memory lookup (`IBEX_CONTEXT_MEMORY_CREDENTIALS`) are in scope below
-(ADR-0103); per-agent bootstrap-managed `service_token` rows, worker extraction
-writes for secondary agents, and hosted/HA are not part of the v1 profile and
-remain out of scope.
+scoped memory lookup (`IBEX_CONTEXT_MEMORY_CREDENTIALS`) and worker extraction
+writes (`IBEX_WORKER_MEMORY_CREDENTIALS`) are in scope below (ADR-0103);
+per-agent bootstrap-managed `service_token` rows and hosted/HA are not part of
+the v1 profile and remain out of scope.
 
 ## Preflight
 
@@ -267,8 +268,9 @@ memory permissions) and returns the plaintext once; memory validates them and
 refuses a different agent with `AGENT_NOT_AUTHORIZED` and a different org with
 `ORG_MISMATCH`. Archiving or soft-deleting an agent revokes all tokens bound to
 that `(org, agent)` in the same transaction; reactivation does not resurrect
-them. Worker extraction writes for secondary agents still use the single
-worker token and remain out of scope for this rotation model.
+them. Worker extraction writes select the same exact per-agent token from
+`IBEX_WORKER_MEMORY_CREDENTIALS` (an unmapped pair may use the legacy worker
+token), so rotate both maps together.
 
 Procedure:
 
@@ -328,23 +330,32 @@ recovery process before retrying bootstrap with a fresh PAT-shaped value. If
 the rotation was triggered by suspected compromise, never restore the previous
 value; issue a fresh PAT-shaped value and complete the coordinated update.
 
-Scoped credential rotation (per-org/per-agent, `IBEX_CONTEXT_MEMORY_CREDENTIALS`):
+Scoped credential rotation (per-org/per-agent, `IBEX_CONTEXT_MEMORY_CREDENTIALS`
+and `IBEX_WORKER_MEMORY_CREDENTIALS`):
 
 1. Mint a fresh PAT-shaped, agent-bound token for the target `(org_id, agent_id)`
    (management API `POST /v1/tokens` with `agent_id` and `MemoryRead|MemoryWrite`;
    the plaintext is returned once and never logged).
 2. Add the new `{org_id, agent_id, token}` entry to the deployment env (or
-   replace the existing entry for that key), then recreate context with
-   `make v1-up` after changing `.env`. Legacy `IBEX_CONTEXT_MEMORY_API_TOKEN` is
-   not changed unless the bootstrap default token itself is being rotated.
+   replace the existing entry for that key) in **every** map that holds the old
+   token: `IBEX_CONTEXT_MEMORY_CREDENTIALS` for reads and
+   `IBEX_WORKER_MEMORY_CREDENTIALS` for extraction writes. Do not revoke a token
+   that any consumer still selects; both consumers must be updated before step
+   3. Then recreate context and worker with `make v1-up` after changing `.env`.
+   The legacy `IBEX_CONTEXT_MEMORY_API_TOKEN` / `IBEX_WORKER_MEMORY_API_TOKEN`
+   values are not changed unless the bootstrap default token itself is being
+   rotated. An exported `IBEX_CONTEXT_MEMORY_CREDENTIALS` or
+   `IBEX_WORKER_MEMORY_CREDENTIALS` in the operator shell overrides `.env` in
+   Compose: `unset` both (or start from a clean shell) before `make v1-up`.
 3. Revoke the previous agent-bound token (or let agent archive/delete revoke all
    agent tokens) and verify the new token resolves only the target org/agent;
    a token for another agent is `AGENT_NOT_AUTHORIZED` and another org is
    `ORG_MISMATCH`/401. A missing map key with no legacy token reports
-   `memory_credential_unavailable`.
+   `memory_credential_unavailable` (context) or `MemoryCredentialUnavailable`
+   before the HTTP request (worker).
 
 Rollback for a planned rotation, before step 3 revokes the previous token,
-restores the previous map entry and recreates context. After revocation the old
+restores the previous map entry and recreates context and worker. After revocation the old
 token stays revoked, so restoring its map entry cannot restore access: mint a
 fresh token and update the map instead. Never restore a value on suspected
 compromise.

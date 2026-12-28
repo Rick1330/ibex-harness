@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from app.config import Settings, redis_url_with_db
 
@@ -155,3 +155,9 @@ def test_extraction_base_url_rejects_hostless_https() -> None:
 def test_extraction_base_url_trims_whitespace() -> None:
     settings = Settings(extraction_openai_base_url="  https://api.openai.com/v1  ")
     assert settings.extraction_openai_base_url == "https://api.openai.com/v1"
+
+
+def test_memory_credentials_validated_at_startup_without_echoing_input() -> None:
+    with pytest.raises(ValueError, match="must be valid JSON") as exc:
+        Settings(memory_credentials=SecretStr("not json"))
+    assert "not json" not in str(exc.value)
