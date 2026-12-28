@@ -25,14 +25,14 @@ const (
 )
 
 // SetProvisionEnv exports the capability-login secrets Provision reads.
-func SetProvisionEnv(t testing.TB) {
+func SetProvisionEnv(t *testing.T) {
 	t.Helper()
 	testcreds.SetProvisionEnv(t)
 }
 
 // ProvisionCapabilityLogins delegates to the proto-free leaf package so callers
 // that cannot import this package can still provision the logins.
-func ProvisionCapabilityLogins(t testing.TB, dsn string) {
+func ProvisionCapabilityLogins(t *testing.T, dsn string) {
 	t.Helper()
 	pgprovision.CapabilityLogins(t, dsn)
 }
