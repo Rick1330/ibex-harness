@@ -57,6 +57,8 @@ def _ledger(*results: ClaimOutcome | Exception) -> SimpleNamespace:
     """Duck-typed ledger double: claim yields ``results``; mutations record."""
     return SimpleNamespace(
         claim=AsyncMock(side_effect=list(results)),
+        heartbeat=AsyncMock(return_value=True),
+        heartbeat_interval_seconds=120.0,
         finalize_in_transaction=AsyncMock(),
         release=AsyncMock(),
     )

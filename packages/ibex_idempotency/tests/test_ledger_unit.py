@@ -476,3 +476,61 @@ async def test_release_maps_driver_error_to_ledger_error(error: Exception) -> No
     claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
     with pytest.raises(LedgerError):
         await ledger.release(claim)
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_extends_owned_claim_without_bumping_version() -> None:
+    session = _FakeSession([_Result(_Row(), rowcount=1)])
+    ledger = _ledger(session, lease_seconds=30)
+    claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=7)
+
+    owned = await ledger.heartbeat(claim)
+
+    assert owned is True
+    statement, params = session.calls[0]
+    assert "UPDATE ibex_core.idempotency_ledger" in statement
+    assert "lease_expires_at = NOW() + CAST(:lease AS interval)" in statement
+    assert "organization_id=:org_id" in statement
+    assert "version=:version" in statement
+    assert "state='claimed'" in statement
+    assert "version=version+1" not in statement
+    assert params == {
+        "id": claim.claim_id,
+        "org_id": claim.org_id,
+        "agent_id": claim.agent_id,
+        "key": "k",
+        "request_hash": _HASH,
+        "version": 7,
+        "lease": timedelta(seconds=30),
+    }
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_returns_false_when_row_not_owned() -> None:
+    session = _FakeSession([_Result(None, rowcount=0)])
+    ledger = _ledger(session)
+    claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
+
+    assert await ledger.heartbeat(claim) is False
+
+
+@pytest.mark.parametrize("error", _DRIVER_ERRORS)
+@pytest.mark.asyncio
+async def test_heartbeat_maps_driver_error_to_ledger_error(error: Exception) -> None:
+    ledger = _ledger(_FailingSession(error))
+    claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
+    with pytest.raises(LedgerError):
+        await ledger.heartbeat(claim)
+
+
+@pytest.mark.parametrize(
+    ("lease_seconds", "expected"),
+    [(120.0, 40.0), (9.0, 3.0), (3.0, 1.0), (1.0, 1.0)],
+    ids=["default", "nine", "three", "floored"],
+)
+def test_heartbeat_interval_is_a_third_of_the_lease_with_floor(
+    lease_seconds: float, expected: float
+) -> None:
+    ledger = _ledger(_FakeSession([]), lease_seconds=lease_seconds)
+    assert ledger.heartbeat_interval_seconds == expected
+    assert ledger.lease_seconds == max(1.0, lease_seconds)

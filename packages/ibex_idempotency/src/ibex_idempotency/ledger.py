@@ -11,6 +11,11 @@ same concurrency semantics:
 * ``finalize`` stores the terminal status and response for replay.
 * ``release`` removes the caller's still-owned claim so a transient operation
   can be retried.
+* ``heartbeat`` extends the lease of a row the caller still owns (matching
+  version, organization, agent, key, request hash, and ``state='claimed'``)
+  without changing its version. A stale owner cannot extend a claim that was
+  reclaimed or finalized; an expired-but-unreclaimed claim's lease is revived,
+  which is safe because reclaim bumps the version.
 
 The org-scoped session scope is injectable so tests can pin the real
 ``ibex_app`` role (exercising RLS) without monkeypatching module globals.
@@ -61,6 +66,18 @@ _FINALIZE_CLAIM_SQL = text(
 _RELEASE_CLAIM_SQL = text(
     """
     DELETE FROM ibex_core.idempotency_ledger
+    WHERE id=:id AND organization_id=:org_id AND agent_id=:agent_id
+      AND dedupe_key=:key AND request_hash=:request_hash
+      AND version=:version AND state='claimed'
+    """
+)
+# Extend a live claim's lease without bumping version, so the owner's token
+# stays valid for finalize/release. A reclaim or finalize bumps version (and a
+# finalize changes state), so a stale owner's heartbeat matches zero rows.
+_HEARTBEAT_CLAIM_SQL = text(
+    """
+    UPDATE ibex_core.idempotency_ledger
+    SET lease_expires_at = NOW() + CAST(:lease AS interval), updated_at = NOW()
     WHERE id=:id AND organization_id=:org_id AND agent_id=:agent_id
       AND dedupe_key=:key AND request_hash=:request_hash
       AND version=:version AND state='claimed'
@@ -153,7 +170,16 @@ class _ResolveContext:
 
 
 class PostgresIdempotencyLedger:
-    """Async adapter for the tenant-scoped ledger table."""
+    """Async adapter for the tenant-scoped ledger table.
+
+    Supports claim, version-fenced heartbeat, finalize, and release. The
+    heartbeat matches a still-owned row (version, organization, agent, key,
+    request hash, and ``state='claimed'``) and revives its lease even if it
+    expired but was not yet reclaimed; reclaim bumps the version, so a stale
+    owner cannot match. The heartbeat interval is one third of the lease (with
+    a 1-second floor) so a healthy owner refreshes the lease well before it can
+    expire.
+    """
 
     def __init__(
         self,
@@ -415,6 +441,36 @@ class PostgresIdempotencyLedger:
 
     async def release(self, claim: ClaimToken) -> None:
         await self._mutate_claim(claim, _RELEASE_CLAIM_SQL, _claim_params(claim))
+
+    async def heartbeat(self, claim: ClaimToken) -> bool:
+        """Extend the lease of a still-owned claim.
+
+        Matches only a row the caller still owns: matching version,
+        organization, agent, key, request hash, and ``state='claimed'``. An
+        expired-but-unreclaimed claim's lease is revived; that is safe because
+        reclaim bumps ``version`` (and finalize bumps it and changes state), so
+        a stale owner cannot match. Returns ``True`` when the fenced update
+        matched the row and ``False`` when the claim is no longer owned
+        (reclaimed, finalized, or released). Does not bump ``version``, so the
+        owner's :class:`ClaimToken` stays valid for finalize and release.
+        """
+        params = _claim_params(claim) | {"lease": self._lease_interval()}
+        try:
+            async with self._session_scope(str(claim.org_id)) as session:
+                result = await session.execute(_HEARTBEAT_CLAIM_SQL, params)
+        except (SQLAlchemyError, OSError) as exc:
+            raise _unavailable_error(exc) from exc
+        return result.rowcount == 1
+
+    @property
+    def lease_seconds(self) -> float:
+        """The configured claim lease in seconds."""
+        return self._lease_seconds
+
+    @property
+    def heartbeat_interval_seconds(self) -> float:
+        """Delay between claim-lease heartbeats: ``lease / 3``, at least 1s."""
+        return max(1.0, self._lease_seconds / 3.0)
 
     async def _mutate_claim(
         self, claim: ClaimToken, statement: TextClause, params: dict[str, Any]

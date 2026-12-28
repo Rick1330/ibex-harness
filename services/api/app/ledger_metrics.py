@@ -1,7 +1,8 @@
 """Prometheus instruments for shared idempotency-ledger calls.
 
-Both labels are bounded: ``operation`` is claim/finalize/release and ``outcome``
-is ok/error. Nothing request-derived (org, key, body, SQL text) is exposed.
+Both labels are bounded: ``operation`` is claim/heartbeat/finalize/release and
+``outcome`` is ok/error. Nothing request-derived (org, key, body, SQL text) is
+exposed.
 """
 
 from __future__ import annotations

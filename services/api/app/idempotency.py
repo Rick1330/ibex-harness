@@ -34,18 +34,27 @@ connection.
 Logs never carry the key value or the request body: only the key length and
 the error class.
 
-Known hardening residual: the claim lease is not heartbeated. A mutation that
-blocks longer than the 120-second lease (for example on the agent row lock) can
-be reclaimed and run concurrently; the stale owner then fails its finalize and
-the caller sees 503 with the mutation rolled back. Single-agent mutations are
-short, but a request-level lock/statement timeout is still open.
+Claim lease heartbeat: while the owned mutation runs, a background task
+refreshes the claim lease every ``lease_seconds / 3`` (1-second floor) through
+``PostgresIdempotencyLedger.heartbeat``. The update is fenced by the claim
+version and ``state='claimed'``, so a stale owner whose claim was reclaimed
+cannot extend the lease and stops heartbeating when it observes the lost claim.
+The task is cancelled before render/finalize/release so it never races a
+terminal ledger write.
+
+Remaining honest limit: the heartbeat shares the request's event loop, so a
+synchronous event-loop block in a handler still stalls lease refresh. No
+reconciliation/reaper worker exists yet, and there is still no request-level
+lock/statement timeout.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import UUID
@@ -385,12 +394,15 @@ async def _run_unkeyed(session: AsyncSession, mutate: Mutation) -> Any:
 
 async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
     """Execute the mutation and finalize it in one transaction before commit."""
+    heartbeat = _start_heartbeat(run.ledger, run.claim)
     try:
         outcome = _unwrap_outcome(await mutate())
     except BaseException:
+        await _stop_heartbeat(heartbeat)
         await _rollback_quietly(run.session)
         await _release_quietly(run.ledger, run.claim)
         raise
+    await _stop_heartbeat(heartbeat)
     try:
         status_code, body = _render_result(outcome.result, run.default_status)
     except Exception:
@@ -445,6 +457,48 @@ async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
         raise
     await _run_after_commit(outcome.after_commit)
     return outcome.result
+
+
+def _start_heartbeat(
+    ledger: PostgresIdempotencyLedger, claim: ClaimToken
+) -> asyncio.Task[None] | None:
+    """Start the claim-lease heartbeat when the ledger supports it."""
+    interval = getattr(ledger, "heartbeat_interval_seconds", 0.0)
+    heartbeat = getattr(ledger, "heartbeat", None)
+    if interval <= 0 or not callable(heartbeat):
+        return None
+    return asyncio.create_task(_heartbeat_loop(ledger, claim, float(interval)))
+
+
+async def _stop_heartbeat(task: asyncio.Task[None] | None) -> None:
+    """Cancel and await the heartbeat before a terminal ledger write."""
+    if task is None:
+        return
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+
+async def _heartbeat_loop(
+    ledger: PostgresIdempotencyLedger, claim: ClaimToken, interval: float
+) -> None:
+    """Refresh the claim lease until cancelled or the claim is lost."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            owned = await observed_ledger("heartbeat", ledger.heartbeat(claim))
+        except Exception as exc:  # noqa: BLE001 - heartbeat must not fail the mutation
+            logger.warning(
+                "idempotency heartbeat failed error_class=%s org_id=%s",
+                type(exc).__name__,
+                claim.org_id,
+            )
+            continue
+        if owned is False:
+            logger.warning(
+                "idempotency claim lost during mutation org_id=%s", claim.org_id
+            )
+            return
 
 
 def _unwrap_outcome(value: Any) -> MutationOutcome:
