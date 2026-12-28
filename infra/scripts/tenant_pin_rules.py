@@ -25,7 +25,12 @@ from dataclasses import dataclass, field
 
 from tenant_pin_lexer import _blank
 from tenant_pin_literals import _string_literal_value
-from tenant_pin_consts import _local_binding, _resolved_consts
+from tenant_pin_consts import _resolved_consts
+from tenant_pin_scope import (
+    UnitScope,
+    _local_binding_in_scope,
+    _unit_scope,
+)
 from tenant_pin_sql import _block_comment_end, _tenant_table_refs
 from tenant_pin_prefix import (  # noqa: E402
     _guc_call_has_sql_prefix,
@@ -212,7 +217,7 @@ GUC_WRITE_STATEMENT = re.compile(
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
 ROLE_PIN = re.compile(r"SET\s+LOCAL\s+ROLE\s+ibex_app\b", re.IGNORECASE)
 PIN_ROLE_STATEMENT = re.compile(
-    r"(?is)(?:^|\x00)\s*(?:;\s*)*SET\s+LOCAL\s+ROLE\s+ibex_app\b"
+    r"(?is)(?:^|\x00)\s*[;\s]*SET\s+LOCAL\s+ROLE\s+ibex_app\b"
 )
 # ``pgtenant.PinOrg`` pins only when it is *called*. A discarded function
 # value (``_ = pgtenant.PinOrg``) or a bare reference is not a pin, so the call
@@ -286,6 +291,8 @@ class Unit:
     callee_selector: bool = False
     enclosing_bodies: tuple[tuple[int, int], ...] = ()
     enclosing_params: tuple[str, ...] = ()
+    result_names: frozenset[str] = frozenset()
+    enclosing_result_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -600,15 +607,20 @@ def _unit_read_text(
     return "\x00".join([*_body_literals(nocomment, unit), *values])
 
 
-def _pinned(text: str, params: str = "") -> bool:
+_EMPTY_SCOPE = UnitScope("", frozenset())
+
+
+def _pinned(text: str, scope: UnitScope = _EMPTY_SCOPE) -> bool:
     code_text, _, sql_text = text.partition("\x00")
-    if not _local_binding(code_text, "pgtenant", params) and PIN_ORG.search(code_text):
+    if not _local_binding_in_scope(code_text, "pgtenant", scope) and PIN_ORG.search(
+        code_text
+    ):
         return True
-    if not _local_binding(code_text, "setOrgRLS", params) and re.search(
+    if not _local_binding_in_scope(code_text, "setOrgRLS", scope) and re.search(
         r"(?<![\w.])setOrgRLS\s*\(", code_text
     ):
         return True
-    if not _local_binding(code_text, "setOrgScope", params) and re.search(
+    if not _local_binding_in_scope(code_text, "setOrgScope", scope) and re.search(
         r"(?<![\w.])setOrgScope\s*\(", code_text
     ):
         return True
@@ -620,9 +632,9 @@ def _pinned(text: str, params: str = "") -> bool:
 def _unit_problems(
     texts: _UnitTexts,
     exempt: bool,
-    params: str = "",
+    scope: UnitScope = _EMPTY_SCOPE,
 ) -> list[str]:
-    pinned = _pinned(texts.pin, params)
+    pinned = _pinned(texts.pin, scope)
     problems: list[str] = []
     if GUC_WRITE.search(texts.guc) and not pinned:
         problems.append("writes app.current_org_id without pinning a tenant role")
@@ -640,7 +652,10 @@ def _pinned_units(
 ) -> dict[int, bool]:
     """Whether each unit's own code (nested literals removed) pins the role."""
     return {
-        id(unit): _pinned(_unit_pin_text(nocomment, masked, unit, consts), unit.params)
+        id(unit): _pinned(
+            _unit_pin_text(nocomment, masked, unit, consts),
+            _unit_scope(unit),
+        )
         for unit in units
     }
 
@@ -683,8 +698,8 @@ def _shape_exempt(
     if unit.kind == "literal":
         if unit.callee not in PINNING_HELPERS:
             return False
-        enclosing_params = "\n".join(unit.enclosing_params)
-        return not _local_binding(code, unit.callee, enclosing_params)
+        scope = _unit_scope(unit)
+        return not _local_binding_in_scope(code, unit.callee, scope)
     if unit.name is None:
         return False
     if unit.name[0].isupper():
