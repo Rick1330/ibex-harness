@@ -16,6 +16,7 @@ from app.celery_app import (
 from app.config import Settings
 from app.task_names import (
     ALL_TASK_NAMES,
+    TASK_APPLY_CAPTURE_REDACTION,
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
     TASK_DELIVER_USAGE_EXPORT,
@@ -35,12 +36,10 @@ _EXPECTED_ROUTES = {
     TASK_BUDGET_SPENT_ROLLUP: "maintenance",
     TASK_BUDGET_RESERVATION_SWEEP: "maintenance",
     TASK_DELIVER_USAGE_EXPORT: "maintenance",
+    TASK_APPLY_CAPTURE_REDACTION: "maintenance",
 }
 _EXPECTED_REAL_TASKS = set(_EXPECTED_ROUTES)
-_EXPECTED_REGISTERED_TASK_QUEUES = {
-    **_EXPECTED_ROUTES,
-    "ibex.privacy.apply_capture_redaction": "maintenance",
-}
+_EXPECTED_REGISTERED_TASK_QUEUES = _EXPECTED_ROUTES
 _EXPECTED_REGISTERED_TASKS = set(_EXPECTED_REGISTERED_TASK_QUEUES)
 _REMOVED_TASK_NAMES = (
     "ibex.worker.extraction.noop",
@@ -90,7 +89,7 @@ def test_extraction_queue_priority_config() -> None:
 
 
 def test_task_routes_cover_all_task_names() -> None:
-    assert len(ALL_TASK_NAMES) == 8
+    assert len(ALL_TASK_NAMES) == 9
     assert set(ALL_TASK_NAMES) == _EXPECTED_REAL_TASKS
     assert TASK_ROUTES == {
         name: {"queue": queue} for name, queue in _EXPECTED_ROUTES.items()
@@ -115,14 +114,16 @@ def test_registered_task_queues_match_routes() -> None:
     for name, queue in _EXPECTED_REGISTERED_TASK_QUEUES.items():
         task = app.tasks[name]
         assert task.queue == queue, f"{name} queue mismatch"
-        if name in _EXPECTED_ROUTES:
-            assert route_for_task(app, name) == queue
+        assert name in ALL_TASK_NAMES
+        assert route_for_task(app, name) == queue
 
 
 def test_default_registered_tasks_are_real_tasks_only() -> None:
     app = create_celery_app(_test_settings())
     ibex_names = {name for name in app.tasks if name.startswith("ibex.")}
     assert ibex_names == _EXPECTED_REGISTERED_TASKS
+    assert ibex_names == set(ALL_TASK_NAMES)
+    assert ibex_names <= set(TASK_ROUTES)
     assert registered_task_names(app) == tuple(sorted(_EXPECTED_REAL_TASKS))
     assert set(ALL_TASK_NAMES) == _EXPECTED_REAL_TASKS
     assert {name for name in celery_app.tasks if name.startswith("ibex.")} == (
