@@ -38,9 +38,17 @@ func TestMemoryCredentialsEdgeCases(t *testing.T) {
 		{"not a list", `{"org_id":"` + org + `"}`, "must be a JSON list"},
 		{"duplicate token value", `[{"org_id":"` + org + `","agent_id":"` + agent + `","token":"` + token + `"},{"org_id":"44444444-4444-4444-8444-444444444444","agent_id":"55555555-5555-4555-8555-555555555555","token":"` + token + `"}]`, "repeats a token value"},
 	}
+	secrets := map[string]string{
+		"short secret 15":      "ibex_pat_33333333-3333-4333-8333-333333333333_abcdefghijklmno",
+		"token over 128 bytes": "ibex_pat_33333333-3333-4333-8333-333333333333_" + strings.Repeat("a", 84),
+	}
 	for _, tc := range cases {
+		secret := token
+		if override, ok := secrets[tc.name]; ok {
+			secret = override
+		}
 		t.Run(tc.name, func(t *testing.T) {
-			assertRejectedRawCase(t, tc, token)
+			assertRejectedRawCase(t, tc, secret)
 		})
 	}
 }
