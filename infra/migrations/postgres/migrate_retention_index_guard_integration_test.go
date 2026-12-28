@@ -41,6 +41,50 @@ func TestRetentionIndexGuardRefusesInvalidIndex(t *testing.T) {
 	}
 }
 
+// TestRetentionIndexRollbackKeepsIndex proves 000086's down is a no-op: a
+// one-step rollback to 85 keeps the retention index, and reapplying 86 accepts
+// the still-valid index without dropping or rebuilding it.
+func TestRetentionIndexRollbackKeepsIndex(t *testing.T) {
+	f := newTenancyFixture(t)
+	ctx := t.Context()
+	t.Cleanup(func() { resetSchema(t, f.db) })
+
+	assertVersionAndRetentionIndex(t, ctx, f, 86)
+	if err := Down(f.dsn); err != nil {
+		t.Fatalf("down to 85: %v", err)
+	}
+	assertVersionAndRetentionIndex(t, ctx, f, 85)
+	if err := Up(f.dsn); err != nil {
+		t.Fatalf("up to 86: %v", err)
+	}
+	assertVersionAndRetentionIndex(t, ctx, f, 86)
+}
+
+// assertVersionAndRetentionIndex checks the migration version, then confirms
+// the retention index exists and is valid and ready.
+func assertVersionAndRetentionIndex(t *testing.T, ctx context.Context, f *tenancyFixture, want uint) {
+	t.Helper()
+	version, dirty, err := Version(f.dsn)
+	if err != nil {
+		t.Fatalf("version: %v", err)
+	}
+	if dirty || version != want {
+		t.Fatalf("version = %d (dirty=%v), want %d", version, dirty, want)
+	}
+	var valid, ready bool
+	err = f.db.QueryRowContext(ctx, `
+		SELECT i.indisvalid, i.indisready
+		  FROM pg_index i
+		 WHERE i.indexrelid = to_regclass('ibex_core.idx_idempotency_ledger_finalized_updated')`).
+		Scan(&valid, &ready)
+	if err != nil {
+		t.Fatalf("read retention index catalog flags at %d: %v", want, err)
+	}
+	if !valid || !ready {
+		t.Fatalf("retention index at %d: indisvalid=%v indisready=%v, want both true", want, valid, ready)
+	}
+}
+
 // createInvalidRetentionIndex cancels a CONCURRENTLY build with a
 // statement_timeout while another transaction holds an older snapshot, which
 // is the state an interrupted build leaves behind.
