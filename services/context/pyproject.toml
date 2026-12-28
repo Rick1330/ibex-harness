@@ -25,6 +25,9 @@ dependencies = [
   # and avoids adding a JWT stack or hand-rolling RSA (AGENTS.md §11).
   "cryptography>=50.0.0",
   "ibex-credentials",
+  # Shared RFC 8785 JCS canonicalization (packages/ibex_jcs) used by
+  # app/policy_jcs.py for policy-snapshot claim payloads.
+  "ibex-jcs",
 ]
 
 [project.optional-dependencies]
@@ -59,3 +62,4 @@ target-version = "py312"
 
 [tool.uv.sources]
 ibex-credentials = { path = "../../packages/ibex_credentials" }
+ibex-jcs = { path = "../../packages/ibex_jcs" }
