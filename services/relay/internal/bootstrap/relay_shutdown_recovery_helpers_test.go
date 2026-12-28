@@ -195,6 +195,9 @@ type blockedServe struct {
 	done             chan int
 	signalCh         chan os.Signal
 	closedOnShutdown atomic.Bool
+	goroutineStarted bool
+	signalSent       bool
+	finished         bool
 }
 
 func startBlockedServe(t *testing.T, f *shutdownFixture) *blockedServe {
@@ -211,21 +214,52 @@ func startBlockedServe(t *testing.T, f *shutdownFixture) *blockedServe {
 		done:     make(chan int, 1),
 		signalCh: make(chan os.Signal, 1),
 	}
-	// serveRelay's shutdown hooks close rt1.sink and rt1.db once shutdown runs.
-	// Track that so cleanup only closes rt1 on an early failure before that.
-	t.Cleanup(func() {
-		if !serve.closedOnShutdown.Load() {
-			_ = closeRuntime(rt1)
-		}
-	})
-	t.Cleanup(serve.gate.cleanup)
+	t.Cleanup(serve.cleanup)
 	if err := serve.installBlockingRelay(); err != nil {
 		t.Fatal(err)
 	}
+	serve.goroutineStarted = true
 	go func() {
 		serve.done <- serveRelay(f.cfg, logger.Discard("relay-shutdown-it"), reg1, rt1, serve.signalCh)
 	}()
 	return serve
+}
+
+func (s *blockedServe) cleanup() {
+	s.fixture.t.Helper()
+	if s.goroutineStarted && !s.finished {
+		s.sendShutdownSignal()
+		if _, ok := s.awaitDone(); !ok {
+			s.fixture.t.Error("serveRelay did not exit during cleanup")
+		}
+	}
+	s.gate.cleanup()
+	if !s.closedOnShutdown.Load() {
+		_ = closeRuntime(s.rt)
+	}
+}
+
+func (s *blockedServe) sendShutdownSignal() {
+	if s.signalSent {
+		return
+	}
+	s.signalSent = true
+	s.signalCh <- syscall.SIGTERM
+}
+
+func (s *blockedServe) recordDone() {
+	s.finished = true
+	s.closedOnShutdown.Store(true)
+}
+
+func (s *blockedServe) awaitDone() (int, bool) {
+	select {
+	case code := <-s.done:
+		s.recordDone()
+		return code, true
+	case <-time.After(10 * time.Second):
+		return 0, false
+	}
 }
 
 func (s *blockedServe) installBlockingRelay() error {
@@ -246,7 +280,7 @@ func (s *blockedServe) waitEntered() {
 	select {
 	case <-s.gate.entered:
 	case code := <-s.done:
-		s.closedOnShutdown.Store(true)
+		s.recordDone()
 		s.fixture.t.Fatalf("serveRelay exited before delivery entered: code=%d", code)
 	case <-time.After(10 * time.Second):
 		s.fixture.t.Fatal("timed out waiting for delivery to enter")
@@ -254,15 +288,13 @@ func (s *blockedServe) waitEntered() {
 }
 
 func (s *blockedServe) stopWithDrainTimeout() {
-	s.signalCh <- syscall.SIGTERM
-	select {
-	case code := <-s.done:
-		s.closedOnShutdown.Store(true)
-		if code != 1 {
-			s.fixture.t.Fatalf("drain timeout exit code=%d want 1", code)
-		}
-	case <-time.After(10 * time.Second):
+	s.sendShutdownSignal()
+	code, ok := s.awaitDone()
+	if !ok {
 		s.fixture.t.Fatal("serveRelay did not exit after SIGTERM")
+	}
+	if code != 1 {
+		s.fixture.t.Fatalf("drain timeout exit code=%d want 1", code)
 	}
 }
 

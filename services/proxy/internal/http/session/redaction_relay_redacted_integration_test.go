@@ -41,7 +41,7 @@ func TestIntegration_ProducerRedactionE2ERedactedPathPoisonsWithoutProjection(t 
 			description: fmt.Sprintf("claimed=poisoned=%d", len(rows)),
 		},
 	})
-	assertPoisonedRowsE2E(t, rowsAfter, poisonedRowCheckE2E{
+	assertPoisonedRowsE2E(t, rowsAfter, rows, poisonedRowCheckE2E{
 		rowLabel:          "outbox",
 		wantErrorContains: "redacted payload is not projectable",
 		errorDescription:  "non-projectable redacted error",

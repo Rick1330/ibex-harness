@@ -162,16 +162,13 @@ type outboxTimestampShift struct {
 	created   time.Duration
 }
 
-func setOutboxTimestamps(t *testing.T, admin *sql.DB, id uuid.UUID, shift outboxTimestampShift) {
+func readDatabaseNow(t *testing.T, admin *sql.DB) time.Time {
 	t.Helper()
-	_, err := admin.ExecContext(context.Background(), `
-		UPDATE ibex_core.evidence_outbox
-		SET available_at = NOW() + make_interval(secs => $2::double precision),
-		    created_at = NOW() + make_interval(secs => $3::double precision)
-		WHERE id = $1`, id, shift.available.Seconds(), shift.created.Seconds())
-	if err != nil {
-		t.Fatalf("set outbox timestamps id=%s: %v", id, err)
+	var now time.Time
+	if err := admin.QueryRowContext(context.Background(), `SELECT NOW()`).Scan(&now); err != nil {
+		t.Fatalf("read database NOW(): %v", err)
 	}
+	return now
 }
 
 func requireSingleOutboxID(t *testing.T, persisted evidenceoutbox.PersistResult) uuid.UUID {

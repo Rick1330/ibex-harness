@@ -60,12 +60,12 @@ func TestIntegration_ProducerRedactionE2EProhibitedAndUnclassifiedPoisonWithoutP
 	unclassifiedAfter := loadOutboxRowsByRequest(t, outboxQueryE2E{
 		ctx: ctx, db: fx.admin, orgID: tenant.orgID, requestID: reqUnclassified,
 	})
-	assertPoisonedRowsE2E(t, prohibitedAfter, poisonedRowCheckE2E{
+	assertPoisonedRowsE2E(t, prohibitedAfter, prohibitedRows, poisonedRowCheckE2E{
 		rowLabel:          "prohibited",
 		wantErrorContains: "payload redaction class is prohibited",
 		errorDescription:  "prohibited class error",
 	})
-	assertPoisonedRowsE2E(t, unclassifiedAfter, poisonedRowCheckE2E{
+	assertPoisonedRowsE2E(t, unclassifiedAfter, unclassifiedRows, poisonedRowCheckE2E{
 		rowLabel:          "unclassified",
 		wantErrorContains: "payload redaction class is unclassified",
 		errorDescription:  "unclassified class error",
