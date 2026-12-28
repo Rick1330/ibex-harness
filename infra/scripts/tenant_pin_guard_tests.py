@@ -58,7 +58,7 @@ def _numeric_const_specs() -> str:
 
 def _grouped_raw_const_specs() -> str:
     return "\n".join(
-        f"    const (\n        g{index} = `SELECT 1\nFROM local`\n    )"
+        f"    const (\n        g{index} = `SELECT 1\nFROM local`\n    )"  # nosec B608 - Go fixture text, never executed
         for index in range(1200)
     )
 
