@@ -61,16 +61,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY --from=uv /uv /usr/local/bin/uv
 
-WORKDIR /app
+WORKDIR /app/services/context
 
 COPY services/context/pyproject.toml services/context/uv.lock ./
+COPY packages/ibex_credentials /app/packages/ibex_credentials
 
-RUN uv sync --frozen --extra stubs --no-install-project
+RUN mkdir -p /wheels \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_credentials \
+    && uv sync --frozen --extra stubs --no-install-project --find-links /wheels \
+      --no-install-package ibex-credentials \
+    && uv pip install --no-deps --no-index --find-links /wheels "ibex-credentials==0.1.0"
 
 COPY packages/proto/proto /src/packages/proto/proto
 
 RUN mkdir -p /gen \
-    && /app/.venv/bin/python -m grpc_tools.protoc \
+    && /app/services/context/.venv/bin/python -m grpc_tools.protoc \
       -I /src/packages/proto/proto \
       --python_out=/gen \
       --grpc_python_out=/gen \
@@ -92,13 +97,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY --from=uv /uv /usr/local/bin/uv
 
-WORKDIR /app
+WORKDIR /app/services/context
 
 # Copy only lockfile + project manifest first for layer cache efficiency.
 COPY services/context/pyproject.toml services/context/uv.lock ./
+COPY packages/ibex_credentials /app/packages/ibex_credentials
 
 # Install third-party dependencies from lockfile (wheels only — Sonar S8541).
-RUN uv sync --frozen --no-build --no-install-project
+RUN mkdir -p /wheels \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_credentials \
+    && uv sync --frozen --no-build --no-install-project --find-links /wheels \
+      --no-install-package ibex-credentials \
+    && uv pip install --no-deps --no-index --find-links /wheels "ibex-credentials==0.1.0"
 
 # --------------------------------------------------------------------------- #
 # Stage 4 — runtime image                                                      #
@@ -135,7 +145,7 @@ RUN python -m pip uninstall --yes setuptools wheel || true \
 WORKDIR /app
 
 # Copy virtualenv from build stage.
-COPY --from=deps /app/.venv ./.venv
+COPY --from=deps /app/services/context/.venv ./.venv
 
 # Copy application source last (cache busting only when code changes).
 COPY services/context/app ./app
