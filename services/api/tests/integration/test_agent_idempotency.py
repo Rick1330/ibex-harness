@@ -21,6 +21,7 @@ from authclient.revoke import NoopTokenRevoker
 from fastapi.testclient import TestClient
 from ibex_idempotency import (
     IDEMPOTENCY_CONTRACT,
+    LedgerError,
     fingerprint_request,
     service_org_session,
 )
@@ -87,6 +88,14 @@ class _ClaimSeed:
 class _MutationOpts:
     key: str | None = None
     body: dict | None = None
+
+
+@dataclass(frozen=True)
+class _SeededPatch:
+    agent_id: UUID
+    key: str
+    name: str
+    lease: timedelta
 
 
 async def _insert_org_owner(factory: async_sessionmaker[AsyncSession], name: str) -> _Tenant:
@@ -212,6 +221,65 @@ async def _seed_claim(
     )
 
 
+async def _insert_agent_token(
+    factory: async_sessionmaker[AsyncSession], org_id: UUID, agent_id: UUID
+) -> UUID:
+    token_id = uuid4()
+    await _sa(
+        factory,
+        """
+        INSERT INTO ibex_core.tokens
+          (id, org_id, agent_id, type, hash, prefix, name, permissions)
+        VALUES
+          (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:agent AS uuid),
+           'service_token', :hash, :prefix, :name, 0)
+        """,
+        {
+            "id": str(token_id),
+            "org": str(org_id),
+            "agent": str(agent_id),
+            "hash": f"hash-{token_id.hex}",
+            "prefix": f"ibex_{token_id.hex[:12]}",
+            "name": "agent token",
+        },
+    )
+    return token_id
+
+
+async def _agent_deleted(factory: async_sessionmaker[AsyncSession], agent_id: UUID) -> bool:
+    deleted = await _scalar(
+        factory,
+        "SELECT deleted_at IS NOT NULL FROM ibex_core.agents "
+        "WHERE id = CAST(:id AS uuid)",
+        {"id": str(agent_id)},
+    )
+    return bool(deleted)
+
+
+async def _token_revoked(factory: async_sessionmaker[AsyncSession], token_id: UUID) -> bool:
+    revoked = await _scalar(
+        factory,
+        "SELECT is_revoked FROM ibex_core.tokens WHERE id = CAST(:id AS uuid)",
+        {"id": str(token_id)},
+    )
+    return bool(revoked)
+
+
+def _fail_finalize_once(client: TestClient) -> None:
+    """Wrap the real ledger so the first finalize raises ``LedgerError``."""
+    ledger = client.app.state.api.idempotency_ledger
+    original = ledger.finalize_in_transaction
+    state = {"remaining": 1}
+
+    async def _finalize(session, claim, *, status, response):
+        if state["remaining"] > 0:
+            state["remaining"] -= 1
+            raise LedgerError("injected finalize failure")
+        await original(session, claim, status=status, response=response)
+
+    ledger.finalize_in_transaction = _finalize
+
+
 async def _cleanup_orgs(factory: async_sessionmaker[AsyncSession], *org_ids: UUID) -> None:
     for org_id in org_ids:
         for statement in (
@@ -310,6 +378,54 @@ def _mutate(
     if op == "delete":
         return client.delete(path, headers=headers)
     return client.post(f"{path}/{op}", headers=headers)
+
+
+async def _send_seeded_patch(
+    factory: async_sessionmaker[AsyncSession],
+    org: _Tenant,
+    case: _SeededPatch,
+):
+    await _seed_claim(
+        factory,
+        _ClaimSeed(
+            org_id=org.org_id,
+            agent_id=case.agent_id,
+            key=case.key,
+            request_hash=_request_hash(
+                "PATCH", "/v1/agents/{agent_id}", {"name": case.name}
+            ),
+            lease=case.lease,
+        ),
+    )
+    with _client(org.org_id, str(org.user_id)) as client:
+        return _mutate(
+            client,
+            "patch",
+            case.agent_id,
+            _MutationOpts(key=case.key, body={"name": case.name}),
+        )
+
+
+def _only_row(rows: list[dict]) -> dict:
+    assert len(rows) == 1
+    return rows[0]
+
+
+async def _assert_finalized(
+    factory: async_sessionmaker[AsyncSession], key: str, *, status_code: int
+) -> None:
+    row = _only_row(await _ledger_rows(factory, key))
+    assert row["state"] == "finalized"
+    assert row["status_code"] == status_code
+
+
+def _failed_mutation(
+    client: TestClient, op: str, agent_id: UUID, opts: _MutationOpts
+) -> None:
+    _fail_finalize_once(client)
+    failed = _mutate(client, op, agent_id, opts)
+    assert failed.status_code == 503, failed.text
+    assert failed.json()["error"]["code"] == "SERVICE_DEGRADED"
 
 
 # --------------------------------------------------------------------------
@@ -468,30 +584,23 @@ async def test_live_claim_is_409_in_progress_and_does_not_mutate(
     async with _tenants(factory, "live") as (org,):
         agent = await _insert_agent(factory, org.org_id, "Live")
         key = f"live-{uuid4().hex}"
-        await _seed_claim(
+        response = await _send_seeded_patch(
             factory,
-            _ClaimSeed(
-                org_id=org.org_id,
+            org,
+            _SeededPatch(
                 agent_id=agent,
                 key=key,
-                request_hash=_request_hash(
-                    "PATCH", "/v1/agents/{agent_id}", {"name": "Blocked"}
-                ),
+                name="Blocked",
                 lease=timedelta(seconds=120),
             ),
         )
-        with _client(org.org_id, str(org.user_id)) as client:
-            response = _mutate(
-                client, "patch", agent, _MutationOpts(key=key, body={"name": "Blocked"})
-            )
 
         assert response.status_code == 409
         assert response.json()["error"]["code"] == "IDEMPOTENCY_IN_PROGRESS"
         assert int(response.headers["retry-after"]) >= 1
         assert await _agent_name(factory, agent) == "Live"
-        rows = await _ledger_rows(factory, key)
-        assert len(rows) == 1
-        assert rows[0]["state"] == "claimed"
+        row = _only_row(await _ledger_rows(factory, key))
+        assert row["state"] == "claimed"
 
 
 @pytest.mark.asyncio
@@ -501,31 +610,24 @@ async def test_expired_claim_lease_is_reclaimed_and_executed(
     async with _tenants(factory, "expired") as (org,):
         agent = await _insert_agent(factory, org.org_id, "Expired")
         key = f"expired-{uuid4().hex}"
-        await _seed_claim(
+        response = await _send_seeded_patch(
             factory,
-            _ClaimSeed(
-                org_id=org.org_id,
+            org,
+            _SeededPatch(
                 agent_id=agent,
                 key=key,
-                request_hash=_request_hash(
-                    "PATCH", "/v1/agents/{agent_id}", {"name": "Reclaimed"}
-                ),
+                name="Reclaimed",
                 lease=timedelta(seconds=-60),
             ),
         )
-        with _client(org.org_id, str(org.user_id)) as client:
-            response = _mutate(
-                client, "patch", agent, _MutationOpts(key=key, body={"name": "Reclaimed"})
-            )
 
         assert response.status_code == 200, response.text
         assert response.json()["name"] == "Reclaimed"
         assert await _agent_name(factory, agent) == "Reclaimed"
-        rows = await _ledger_rows(factory, key)
-        assert len(rows) == 1
-        assert rows[0]["state"] == "finalized"
-        assert rows[0]["status_code"] == 200
-        assert int(rows[0]["version"]) == 3  # reclaim (+1) then finalize (+1)
+        row = _only_row(await _ledger_rows(factory, key))
+        assert row["state"] == "finalized"
+        assert row["status_code"] == 200
+        assert int(row["version"]) == 3  # reclaim (+1) then finalize (+1)
 
 
 @pytest.mark.asyncio
@@ -640,3 +742,45 @@ async def test_finalized_replay_body_is_stored_json(
         # The replay is compared with the live response, not with itself.
         assert replayed.content == paused.content
         assert json.loads(bytes(stored[0]["response_payload"])) == paused.json()
+
+
+@pytest.mark.asyncio
+async def test_finalize_failure_rolls_back_patch_and_key_retries(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with _tenants(factory, "atomic-patch") as (org,):
+        agent = await _insert_agent(factory, org.org_id, "Atomic")
+        key = f"atomic-patch-{uuid4().hex}"
+        opts = _MutationOpts(key=key, body={"name": "Changed"})
+        with _client(org.org_id, str(org.user_id)) as client:
+            _failed_mutation(client, "patch", agent, opts)
+            assert await _agent_name(factory, agent) == "Atomic"
+            assert await _ledger_rows(factory, key) == []
+            retried = _mutate(client, "patch", agent, opts)
+
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["name"] == "Changed"
+        assert await _agent_name(factory, agent) == "Changed"
+        await _assert_finalized(factory, key, status_code=200)
+
+
+@pytest.mark.asyncio
+async def test_finalize_failure_rolls_back_delete_and_revocation(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with _tenants(factory, "atomic-delete") as (org,):
+        agent = await _insert_agent(factory, org.org_id, "AtomicDelete")
+        token = await _insert_agent_token(factory, org.org_id, agent)
+        key = f"atomic-delete-{uuid4().hex}"
+        opts = _MutationOpts(key=key)
+        with _client(org.org_id, str(org.user_id)) as client:
+            _failed_mutation(client, "delete", agent, opts)
+            assert await _agent_deleted(factory, agent) is False
+            assert await _token_revoked(factory, token) is False
+            assert await _ledger_rows(factory, key) == []
+            retried = _mutate(client, "delete", agent, opts)
+
+        assert retried.status_code == 204, retried.text
+        assert await _agent_deleted(factory, agent) is True
+        assert await _token_revoked(factory, token) is True
+        await _assert_finalized(factory, key, status_code=204)

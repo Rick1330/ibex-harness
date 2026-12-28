@@ -104,6 +104,17 @@ def _ledger(session: _FakeSession, *, lease_seconds: float = 120.0) -> PostgresI
     )
 
 
+def _operational_error(statement: str) -> OperationalError:
+    return OperationalError(statement, {}, Exception("connection refused"))
+
+
+_DRIVER_ERRORS = [
+    _operational_error("INSERT"),
+    OSError("pool is closed"),
+    TimeoutError("pool checkout timed out"),
+]
+
+
 async def _claim(session: _FakeSession, *, key: str = "k", request_hash: str = _HASH):
     return await _ledger(session).claim(
         org_id=uuid4(), agent_id=uuid4(), key=key, request_hash=request_hash
@@ -256,6 +267,59 @@ async def test_finalize_raises_conflict_when_not_owned() -> None:
         await ledger.finalize(claim, status=201, response=b"{}")
 
 
+@pytest.mark.asyncio
+async def test_finalize_in_transaction_uses_the_supplied_session_only() -> None:
+    session = _FakeSession([_Result(_Row(), rowcount=1)])
+
+    def _forbidden_scope(_org_id: str):
+        raise AssertionError("finalize_in_transaction must not open a session scope")
+
+    ledger = PostgresIdempotencyLedger(  # type: ignore[arg-type]
+        object(), session_scope=_forbidden_scope
+    )
+    claim = ClaimToken(uuid4(), uuid4(), uuid4(), "key", _HASH, version=7)
+
+    await ledger.finalize_in_transaction(
+        session, claim, status=201, response=b'{"ok":true}'
+    )
+
+    assert len(session.calls) == 1
+    statement, params = session.calls[0]
+    assert "state='claimed'" in statement
+    assert "version=:version" in statement
+    assert params == {
+        "id": claim.claim_id,
+        "org_id": claim.org_id,
+        "agent_id": claim.agent_id,
+        "key": "key",
+        "request_hash": _HASH,
+        "version": 7,
+        "status": 201,
+        "response": b'{"ok":true}',
+    }
+    assert not hasattr(session, "commit")
+    assert not hasattr(session, "rollback")
+
+
+@pytest.mark.asyncio
+async def test_finalize_in_transaction_raises_conflict_when_not_owned() -> None:
+    session = _FakeSession([_Result(None, rowcount=0)])
+    ledger = _ledger(_FakeSession([]))
+    claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
+    with pytest.raises(LedgerConflictError):
+        await ledger.finalize_in_transaction(session, claim, status=200, response=b"{}")
+
+
+@pytest.mark.parametrize("error", _DRIVER_ERRORS)
+@pytest.mark.asyncio
+async def test_finalize_in_transaction_maps_driver_error(error: Exception) -> None:
+    session = _FailingSession(error)
+    ledger = _ledger(_FakeSession([]))
+    claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
+    with pytest.raises(LedgerError):
+        await ledger.finalize_in_transaction(session, claim, status=200, response=b"{}")
+
+
 def test_as_ledger_error_maps_foreign_key_to_validation() -> None:
     from ibex_idempotency.ledger import _as_ledger_error
 
@@ -386,17 +450,6 @@ async def test_release_raises_conflict_when_not_owned() -> None:
     claim = ClaimToken(uuid4(), uuid4(), uuid4(), "k", _HASH, version=1)
     with pytest.raises(LedgerConflictError):
         await ledger.release(claim)
-
-
-def _operational_error(statement: str) -> OperationalError:
-    return OperationalError(statement, {}, Exception("connection refused"))
-
-
-_DRIVER_ERRORS = [
-    _operational_error("INSERT"),
-    OSError("pool is closed"),
-    TimeoutError("pool checkout timed out"),
-]
 
 
 @pytest.mark.parametrize("error", _DRIVER_ERRORS)

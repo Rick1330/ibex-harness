@@ -392,11 +392,26 @@ class PostgresIdempotencyLedger:
         try:
             async with self._session_scope(str(claim.org_id)) as session:
                 params["response"] = await prepare(session)
-                result = await session.execute(_FINALIZE_CLAIM_SQL, params)
-                if result.rowcount != 1:
-                    raise LedgerConflictError("claim is no longer owned")
+                await _execute_claim_mutation(session, _FINALIZE_CLAIM_SQL, params)
         except (SQLAlchemyError, OSError) as exc:
             raise _unavailable_error(exc) from exc
+
+    async def finalize_in_transaction(
+        self,
+        session: AsyncSession,
+        claim: ClaimToken,
+        *,
+        status: int,
+        response: bytes,
+    ) -> None:
+        """Finalize ``claim`` on the caller's open transaction.
+
+        The caller owns the transaction: this never begins, commits, or rolls
+        back. The management API runs the mutation and this ledger write on one
+        org-scoped session so a finalize or commit failure rolls back both.
+        """
+        params = _claim_params(claim) | {"status": status, "response": response}
+        await _execute_claim_mutation(session, _FINALIZE_CLAIM_SQL, params)
 
     async def release(self, claim: ClaimToken) -> None:
         await self._mutate_claim(claim, _RELEASE_CLAIM_SQL, _claim_params(claim))
@@ -406,14 +421,29 @@ class PostgresIdempotencyLedger:
     ) -> None:
         try:
             async with self._session_scope(str(claim.org_id)) as session:
-                result = await session.execute(statement, params)
-                if result.rowcount != 1:
-                    raise LedgerConflictError("claim is no longer owned")
+                await _execute_claim_mutation(session, statement, params)
         except (SQLAlchemyError, OSError) as exc:
             raise _unavailable_error(exc) from exc
 
     def _lease_interval(self) -> timedelta:
         return timedelta(seconds=self._lease_seconds)
+
+
+async def _execute_claim_mutation(
+    session: AsyncSession, statement: TextClause, params: dict[str, Any]
+) -> None:
+    """Run one fence-checked claim statement on ``session`` and map failures.
+
+    Shared by finalize, finalize-in-transaction, and release so the SQL fence
+    and its error contract cannot drift between the in-transaction and
+    dedicated-session callers.
+    """
+    try:
+        result = await session.execute(statement, params)
+    except (SQLAlchemyError, OSError) as exc:
+        raise _unavailable_error(exc) from exc
+    if result.rowcount != 1:
+        raise LedgerConflictError("claim is no longer owned")
 
 
 def _as_ledger_error(exc: IntegrityError) -> LedgerError:
