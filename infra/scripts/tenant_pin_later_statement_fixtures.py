@@ -453,15 +453,9 @@ LATER_STATEMENT_FIXTURES: dict[str, str] = {
         return err
     }
 
-    func UnsupportedExplainOptionsTail(ctx context.Context, db *sql.DB) error {
+    func UnsupportedWithDataModifyingTail(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
-            `SELECT set_config('app.current_org_id', 'acme', true); EXPLAIN (ANALYZE, BUFFERS) SELECT 1`)
-        return err
-    }
-
-    func UnsupportedInsertConflictWhereTail(ctx context.Context, db *sql.DB) error {
-        _, err := db.ExecContext(ctx,
-            `SELECT set_config('app.current_org_id', 'acme', true); INSERT INTO local VALUES (1) ON CONFLICT DO UPDATE SET x = 1 WHERE y = 2`)
+            `SELECT set_config('app.current_org_id', 'acme', true); WITH x AS (UPDATE local SET y = 1 RETURNING y) SELECT * FROM x`)
         return err
     }
 """),

@@ -54,6 +54,16 @@ from tenant_pin_testkit import (
 )
 from tenant_pin_regressions import PinRuleRegressionTests  # noqa: F401
 from tenant_pin_guc_tests import TenantPinGucTests  # noqa: F401
+from tenant_pin_guc_pin_tests import TenantPinGucPinTests  # noqa: F401
+from tenant_pin_guc_tail_tests import TenantPinGucTailTests  # noqa: F401
+from tenant_pin_guc_prefix_tests import TenantPinGucPrefixTests  # noqa: F401
+from tenant_pin_guc_prefix_boundary_tests import (  # noqa: F401
+    TenantPinGucPrefixBoundaryTests,
+)
+from tenant_pin_later_tests import TenantPinLaterTests  # noqa: F401
+from tenant_pin_later_grammar_tests import TenantPinLaterGrammarTests  # noqa: F401
+from tenant_pin_guc_statement_tests import TenantPinGucStatementTests  # noqa: F401
+from tenant_pin_guc_runtime_tests import TenantPinGucRuntimeTests  # noqa: F401
 from tenant_pin_guard_tests import TenantPinParserRegressionTests  # noqa: F401
 from tenant_pin_limit_tests import TenantPinLimitTests  # noqa: F401
 from tenant_pin_table_tests import TenantPinTableTests  # noqa: F401

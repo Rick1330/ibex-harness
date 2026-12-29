@@ -6,6 +6,8 @@ from __future__ import annotations
 from tenant_pin_guc_fixtures import GUC_FIXTURES
 from tenant_pin_later_statement_fixtures import LATER_STATEMENT_FIXTURES
 from tenant_pin_parser_fixtures import PARSER_FIXTURES
+from tenant_pin_s08_fixtures import S08_FIXTURES
+from tenant_pin_s08_set_fixtures import S08_SET_FIXTURES
 from tenant_pin_table_reference_fixtures import TABLE_REFERENCE_FIXTURES
 
 TABLE_FIXTURES: dict[str, str] = {
@@ -13,4 +15,6 @@ TABLE_FIXTURES: dict[str, str] = {
     **TABLE_REFERENCE_FIXTURES,
     **PARSER_FIXTURES,
     **LATER_STATEMENT_FIXTURES,
+    **S08_FIXTURES,
+    **S08_SET_FIXTURES,
 }

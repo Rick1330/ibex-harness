@@ -13,13 +13,14 @@ from tenant_pin_tail_expr import (
     _parse_expr_from_operand,
     _parse_operand,
     _parse_paren_group,
-    _parse_type_name,
 )
 from tenant_pin_later_commands import (
     COMMAND_CONTEXT_HANDLERS,
     COMMAND_PLAIN_HANDLERS,
 )
 from tenant_pin_later_helpers import (
+    _explain_options_end,
+    _prepare_types_end,
     _qualified_name_end,
     _relation_target_end,
     _returning_end,
@@ -31,6 +32,9 @@ TailParser = Callable[[list[tuple[str, str]], int, int], bool]
 
 _EXPLAIN_OPTIONS = frozenset({"analyze", "analyse", "verbose"})
 _PAREN_QUERY_STARTS = frozenset({"select", "with", "values", "table"})
+_EXPLAIN_NESTED_STARTERS = _PAREN_QUERY_STARTS | {
+    "insert", "update", "delete",
+}
 
 
 def _values_row_end(
@@ -131,6 +135,16 @@ def _conflict_target_end(
     return cursor
 
 
+def _conflict_update_where_end(
+    tokens: list[tuple[str, str]], cursor: int, open_case: int
+) -> int:
+    if cursor == -1:
+        return -1
+    if not _is_word(tokens, cursor, "where"):
+        return cursor
+    return _parse_expr_from_operand(tokens, cursor + 1, open_case)
+
+
 def _conflict_action_end(
     tokens: list[tuple[str, str]], cursor: int, open_case: int
 ) -> int:
@@ -144,7 +158,8 @@ def _conflict_action_end(
     cursor += 1
     if not _is_word(tokens, cursor, "set"):
         return -1
-    return _assignments_end(tokens, cursor + 1, open_case)
+    cursor = _assignments_end(tokens, cursor + 1, open_case)
+    return _conflict_update_where_end(tokens, cursor, open_case)
 
 
 def _on_conflict_end(
@@ -320,6 +335,26 @@ def _delete_ok(
     return parse_tail(tokens, open_case, cursor)
 
 
+def _explain_nested_statement_at(
+    tokens: list[tuple[str, str]], index: int
+) -> bool:
+    if index >= len(tokens):
+        return False
+    if tokens[index][0] != "word":
+        return False
+    return tokens[index][1] in _EXPLAIN_NESTED_STARTERS
+
+
+def _skip_explain_option_group(
+    tokens: list[tuple[str, str]], cursor: int
+) -> int:
+    if not _is_punct(tokens, cursor, "("):
+        return cursor
+    if _explain_nested_statement_at(tokens, cursor + 1):
+        return cursor
+    return _explain_options_end(tokens, cursor)
+
+
 def _explain_ok(
     tokens: list[tuple[str, str]],
     open_case: int,
@@ -328,28 +363,12 @@ def _explain_ok(
     cursor = 1
     while _word_in(tokens, cursor, _EXPLAIN_OPTIONS):
         cursor += 1
+    cursor = _skip_explain_option_group(tokens, cursor)
+    if cursor == -1:
+        return False
     if cursor >= len(tokens):
         return False
     return parse_statement(tokens[cursor:], open_case)
-
-
-def _prepare_types_end(
-    tokens: list[tuple[str, str]], cursor: int
-) -> int:
-    if not _is_punct(tokens, cursor, "("):
-        return cursor
-    cursor += 1
-    if _is_punct(tokens, cursor, ")"):
-        return cursor + 1
-    while True:
-        cursor = _parse_type_name(tokens, cursor)
-        if cursor == -1:
-            return -1
-        if _is_punct(tokens, cursor, ")"):
-            return cursor + 1
-        if not _is_punct(tokens, cursor, ","):
-            return -1
-        cursor += 1
 
 
 def _prepare_ok(
