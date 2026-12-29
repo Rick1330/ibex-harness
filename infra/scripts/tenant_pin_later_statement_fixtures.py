@@ -20,6 +20,38 @@ _MANY_ROWS = (
 )
 _MANY_CTES = ", ".join(f"c{i} AS (SELECT {i})" for i in range(1000))
 _MANY_CTES_TAIL = ", ".join(f"c{i} AS (SELECT {i})" for i in range(1, 1000))
+_DEEP_1500 = "(" * 1500 + "true" + ")" * 1500
+_DEEP_MALFORMED_READ_BODY = _fill(
+    """
+    func DeepMalformedPinRead(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `MERGE INTO local USING (SELECT __DEEP_1500__) s BROKEN ON true WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+""",
+    ("__DEEP_1500__", _DEEP_1500),
+)
+_DEEP_MALFORMED_WRITE_BODY = _fill(
+    """
+    func DeepMalformedWrite(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `MERGE INTO local USING local2 ON set_config('app.current_org_id', 'acme', true) = 'acme' WHEN MATCHED THEN UPDATE SET y = __DEEP_1500__`)
+        return err
+    }
+""",
+    ("__DEEP_1500__", _DEEP_1500),
+)
+_DEEP_MALFORMED_FIXTURE = go(
+    GO_PACKAGE,
+    SQL_IMPORTS,
+    _DEEP_MALFORMED_READ_BODY + _DEEP_MALFORMED_WRITE_BODY,
+)
 _DEEP_MERGE_FIXTURE = go(
     GO_PACKAGE,
     SQL_IMPORTS,
@@ -715,6 +747,128 @@ LATER_STATEMENT_FIXTURES: dict[str, str] = {
     "GUC_WITH_DEEP_CTE_MERGE_UNPINNED": _DEEP_CTE_MERGE_FIXTURE,
 
     "GUC_WITH_DEEP_CTE_PINNED_CLEAN": _DEEP_CTE_PINNED_FIXTURE,
+
+    "GUC_MERGE_DEEP_MALFORMED_UNPINNED": _DEEP_MALFORMED_FIXTURE,
+
+    "GUC_MERGE_SHALLOW_MALFORMED_CONTROLS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func ShallowMalformedPinRead(ctx context.Context, tx *sql.Tx) error {
+        if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ibex_app`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `MERGE INTO local USING (SELECT (true)) s BROKEN ON true WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.QueryContext(ctx, `SELECT id FROM ibex_core.agents`)
+        return err
+    }
+
+    func ShallowMalformedWrite(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `MERGE INTO local USING local2 ON set_config('app.current_org_id', 'acme', true) = 'acme' WHEN MATCHED THEN UPDATE SET y = (true)`)
+        return err
+    }
+"""),
+
+    "GUC_COPY_MERGE_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func WriteCopyMergeUpdateSetTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `COPY (MERGE INTO local USING local2 ON true WHEN MATCHED THEN UPDATE SET c = set_config('app.current_org_id', 'acme', true) RETURNING *) TO STDOUT`)
+        return err
+    }
+
+    func WriteCopyMergeOnSetConfigTail(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `COPY (MERGE INTO local USING local2 ON set_config('app.current_org_id', 'acme', true) IS NOT NULL WHEN MATCHED THEN DO NOTHING) TO STDOUT`)
+        return err
+    }
+"""),
+
+    "GUC_COPY_MERGE_PINNED_CLEAN": go(GO_PACKAGE, TENANT_IMPORTS, """
+    func PinnedCopyMergeShape(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
+        if err := pgtenant.PinOrg(ctx, tx, orgID); err != nil {
+            return err
+        }
+        _, err := tx.ExecContext(ctx,
+            `COPY (MERGE INTO local USING local2 ON true WHEN MATCHED THEN UPDATE SET c = set_config('app.current_org_id', 'acme', true) RETURNING *) TO STDOUT`)
+        return err
+    }
+"""),
+
+    "GUC_COPY_MERGE_PROSE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func CopyMergeProseOnClean(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `COPY (MERGE INTO local USING local2 ON failed to execute WHEN MATCHED THEN UPDATE SET c = set_config('app.current_org_id', 'acme', true)) TO STDOUT`)
+        return err
+    }
+
+    func CopyMergeMalformedTargetClean(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `COPY (MERGE INTO failed to execute USING set_config('app.current_org_id', 'acme', true)) TO STDOUT`)
+        return err
+    }
+
+    func CopyInsertResidualClean(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `COPY (INSERT INTO local VALUES (set_config('app.current_org_id', 'acme', true))) TO STDOUT`)
+        return err
+    }
+"""),
+
+    "GUC_WRAPPER_ARRAY_EXPRESSIONS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func WriteExplainArrayExpression(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN ANALYZE SELECT ARRAY[1], set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WritePrepareArrayExpression(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `PREPARE p AS SELECT ARRAY[1], set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteWithCteArrayExpression(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS (SELECT ARRAY[1]) SELECT set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteWithLeadingArrayExpression(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS (SELECT 1) SELECT ARRAY[1], set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+
+    func WriteExplainSimpleExpression(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `EXPLAIN ANALYZE SELECT 1, set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+"""),
+
+    "GUC_WRAPPER_ARRAY_EXPRESSIONS_PINNED_CLEAN": go(GO_PACKAGE, TENANT_IMPORTS, """
+    func PinnedArrayExpressions(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
+        if err := pgtenant.PinOrg(ctx, tx, orgID); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `EXPLAIN ANALYZE SELECT ARRAY[1], set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `PREPARE p AS SELECT ARRAY[1], set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        if _, err := tx.ExecContext(ctx,
+            `WITH x AS (SELECT ARRAY[1]) SELECT set_config('app.current_org_id', 'acme', true)`); err != nil {
+            return err
+        }
+        _, err := tx.ExecContext(ctx,
+            `WITH x AS (SELECT 1) SELECT ARRAY[1], set_config('app.current_org_id', 'acme', true)`)
+        return err
+    }
+"""),
 
     "GUC_LATER_STATEMENT_MERGE_AND_CTE_PROSE_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
     func TailMergeMissingUsingClean(ctx context.Context, db *sql.DB) error {

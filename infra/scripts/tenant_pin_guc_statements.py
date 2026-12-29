@@ -166,7 +166,7 @@ def _copy_query_start(tokens: list[tuple[str, str]]) -> int:
         return -1
     query_start = 2
     starter = _skip_leading_groups(tokens, query_start)
-    if not _query_starter_at(tokens, starter):
+    if not _query_starter_at(tokens, starter, allow_merge=True):
         return -1
     return query_start
 
@@ -499,6 +499,16 @@ def _copy_post_tail_status(
     )
 
 
+def _copy_merge_status(
+    inner_text: str, call_start: int
+) -> bool | None:
+    from tenant_pin_later_merge import _merge_query_status
+
+    return _merge_query_status(
+        inner_text, _open_case_depth(inner_text, call_start)
+    )
+
+
 def _copy_statement_tail_status(
     text: str, call: re.Match[str]
 ) -> bool | None:
@@ -514,6 +524,13 @@ def _copy_statement_tail_status(
         return False
     if call_end > close_end:
         return False
+    merge_status = _copy_merge_status(
+        text[opening + 1:close_end - 1], call.start() - opening - 1
+    )
+    if merge_status is False:
+        return False
+    if merge_status is True:
+        return _copy_post_tail_status(text, close_end, call)
     status = _copy_inside_tail_status(text, call, close_end, call_end)
     if status is not True:
         return status

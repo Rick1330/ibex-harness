@@ -5,6 +5,10 @@ Called by ``tenant_pin_sql.py`` while collecting tenant table references. The
 helpers lazily import the shared SQL token primitives from that module so the
 tokenizer/parser remains single-sourced and there is no import cycle at load.
 
+``build_scan_context`` precomputes per-token statement-starter and nearest
+INSERT context in one pass, so per-TABLE checks are O(1) and arbitrarily wide
+column lists are not bounded by a fixed token window.
+
 Stdlib only.
 """
 
@@ -20,52 +24,92 @@ _SQL_STATEMENT_STARTERS = frozenset(
         "deallocate", "do",
     }
 )
-_INSERT_SCAN_LIMIT = 128
 
 
-def _first_word_between(
-    tokens: list[tuple[str, str]], start: int, end: int
+class _ScanContext(list):
+    """Depths list augmented with per-token statement context."""
+
+    def __init__(self, depths: list[int]) -> None:
+        super().__init__(depths)
+        self.first_words: list[str | None] = [None] * len(depths)
+        self.nearest_insert: list[int] = [-1] * len(depths)
+
+
+def _is_insert_word(token: tuple[str, str]) -> bool:
+    kind, text = token
+    if kind != "word":
+        return False
+    return text.lower() == "insert"
+
+
+def _is_semicolon_token(token: tuple[str, str]) -> bool:
+    return token == ("punct", ";")
+
+
+def _next_first_word(
+    first: str | None, token: tuple[str, str]
 ) -> str | None:
-    for cursor in range(start, end + 1):
-        kind, text = tokens[cursor]
-        if kind == "word":
-            return text.lower()
+    if first is not None:
+        return first
+    kind, text = token
+    if kind != "word":
+        return None
+    return text.lower()
+
+
+def _reset_first_on_semicolon(
+    first: str | None,
+    depth: int,
+    token: tuple[str, str],
+) -> str | None:
+    if not _is_semicolon_token(token):
+        return first
+    if depth != 0:
+        return first
     return None
 
 
-def _is_top_level_semicolon(
-    tokens: list[tuple[str, str]],
-    depths: list[int],
-    cursor: int,
-) -> bool:
-    if depths[cursor] != 0:
-        return False
-    kind, text = tokens[cursor]
-    if kind != "punct":
-        return False
-    return text == ";"
-
-
-def _segment_start(
-    tokens: list[tuple[str, str]],
-    depths: list[int],
+def _update_insert_state(
+    token: tuple[str, str],
+    depth: int,
     index: int,
-) -> int:
-    cursor = index - 1
-    while cursor >= 0:
-        if _is_top_level_semicolon(tokens, depths, cursor):
-            return cursor + 1
-        cursor -= 1
-    return 0
+    last_insert: dict[int, int],
+) -> None:
+    if _is_insert_word(token):
+        last_insert[depth] = index
+        return
+    if _is_semicolon_token(token):
+        last_insert[depth] = -1
 
 
-def _sql_statement_context(
+def build_scan_context(
     tokens: list[tuple[str, str]],
     depths: list[int],
-    index: int,
-) -> bool:
-    start = _segment_start(tokens, depths, index)
-    first = _first_word_between(tokens, start, index)
+) -> _ScanContext:
+    """Single-pass statement-starter and nearest-INSERT context per token."""
+    context = _ScanContext(depths)
+    first: str | None = None
+    last_insert: dict[int, int] = {}
+    for index, token in enumerate(tokens):
+        depth = depths[index]
+        context.nearest_insert[index] = last_insert.get(depth, -1)
+        first = _next_first_word(first, token)
+        context.first_words[index] = first
+        _update_insert_state(token, depth, index, last_insert)
+        first = _reset_first_on_semicolon(first, depth, token)
+    return context
+
+
+def _scan_context(
+    tokens: list[tuple[str, str]], depths: list[int]
+) -> _ScanContext:
+    if isinstance(depths, _ScanContext):
+        return depths
+    return build_scan_context(tokens, depths)
+
+
+def _sql_statement_context(context: _ScanContext, index: int) -> bool:
+    first = context.first_words[index]
     if first is None:
         return False
     return first in _SQL_STATEMENT_STARTERS
@@ -172,33 +216,18 @@ def _insert_target_end(
     return _overriding_end(tokens, after)
 
 
-def _nearest_insert_index(
-    tokens: list[tuple[str, str]],
-    depths: list[int],
-    index: int,
-) -> int:
-    from tenant_pin_sql import _is_word
-
-    base = depths[index]
-    start = max(0, index - _INSERT_SCAN_LIMIT)
-    for cursor in range(index - 1, start - 1, -1):
-        if depths[cursor] != base:
-            continue
-        if tokens[cursor] == ("punct", ";"):
-            return -1
-        if _is_word(tokens, cursor, "insert"):
-            return cursor
-    return -1
+def _nearest_insert_index(context: _ScanContext, index: int) -> int:
+    return context.nearest_insert[index]
 
 
 def _insert_query_context(
     tokens: list[tuple[str, str]],
-    depths: list[int],
+    context: _ScanContext,
     index: int,
 ) -> bool:
     from tenant_pin_sql import _is_word
 
-    insert_index = _nearest_insert_index(tokens, depths, index)
+    insert_index = _nearest_insert_index(context, index)
     if insert_index == -1:
         return False
     if not _is_word(tokens, insert_index + 1, "into"):
@@ -212,10 +241,11 @@ def _table_command_context(
     index: int,
     direct_allowed: bool,
 ) -> bool:
-    if not _sql_statement_context(tokens, depths, index):
+    context = _scan_context(tokens, depths)
+    if not _sql_statement_context(context, index):
         return False
     if direct_allowed:
         return True
-    if _insert_query_context(tokens, depths, index):
+    if _insert_query_context(tokens, context, index):
         return True
     return _explain_table_context(tokens, index)
