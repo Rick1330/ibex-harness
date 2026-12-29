@@ -106,9 +106,21 @@ func runDeliverFailureCase(t *testing.T, tc deliverFailureCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Failed != tc.wantFailed || res.Poisoned != tc.wantPoisoned ||
-		res.CleanupPending != tc.wantCleanupPending {
-		t.Fatalf("res=%+v want failed=%d poisoned=%d cleanupPending=%d",
-			res, tc.wantFailed, tc.wantPoisoned, tc.wantCleanupPending)
+	assertDeliverFailureResult(t, res, tc)
+}
+
+func assertDeliverFailureResult(
+	t *testing.T, res RelayBatchResult, tc deliverFailureCase,
+) {
+	t.Helper()
+	assertIntField(t, "failed", res.Failed, tc.wantFailed)
+	assertIntField(t, "poisoned", res.Poisoned, tc.wantPoisoned)
+	assertIntField(t, "cleanupPending", res.CleanupPending, tc.wantCleanupPending)
+}
+
+func assertIntField(t *testing.T, name string, got, want int) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("res.%s = %d, want %d", name, got, want)
 	}
 }

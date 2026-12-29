@@ -65,7 +65,7 @@ func TestRunOnce_RecordsBatchOutcome(t *testing.T) {
 	stub := &stubRelay{
 		recoverN: 2,
 		batchResult: evidenceoutbox.RelayBatchResult{
-			Claimed: 3, Delivered: 2, Failed: 1, Poisoned: 0, CleanupPending: 1,
+			Claimed: 3, Delivered: 2, Failed: 1, Poisoned: 0, CleanupPending: 2,
 		},
 	}
 	deps, reg := loopTestDeps(stub)
@@ -81,7 +81,7 @@ func TestRunOnce_RecordsBatchOutcome(t *testing.T) {
 		"ibex_relay_retried_total":          1,
 		"ibex_relay_recovered_total":        2,
 		"ibex_relay_dead_letter_total":      0,
-		"ibex_relay_cleanup_failures_total": 1,
+		"ibex_relay_cleanup_failures_total": 2,
 		"ibex_relay_recover_errors_total":   0,
 	})
 	if got := metricSeriesCount(t, reg, "ibex_relay_batch_duration_seconds"); got != 1 {
