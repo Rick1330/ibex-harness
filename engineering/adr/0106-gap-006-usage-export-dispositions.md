@@ -46,13 +46,14 @@ unanchored event path, and pin it with a test and a docstring reference to this 
 `services/worker/app/tasks/billing_reconcile.py` stays deferred (`no_invoice_source`, issue #859). No placeholder or
 invented invoice integration is added.
 
-**4. Budget/usage canonicalization scope.** The Go proxy reservation key scheme (`chat:` keys,
-`request_hash = sha256(key)`) and the Python worker extraction envelope
-(`json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=False)` over call inputs) are runtime-disjoint
-namespaces: no cross-runtime key can reach both. Add pinned golden vectors for both schemes and a test asserting
-namespace separation; do not migrate existing hash algorithms in V1 (that would need a versioned column and
-dual-read). The `request-idempotency-core.v1` RFC 8785 JCS parity already merged for ledger fingerprints is not
-changed.
+**4. Budget/usage canonicalization scope.** The Go proxy reservation key is `chat:`-prefixed with
+`request_hash = sha256(key)`. The Python worker extraction reservation key is `extraction:<session_id>:<first_turn_index>`
+while its `request_hash` is derived from the JSON envelope
+(`json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=False)` over call inputs). The two schemes are
+runtime-disjoint namespaces: no cross-runtime key can reach both. Add pinned golden vectors for both schemes and a
+namespace-separation test that compares Go `chat:` keys with Python `extraction:` keys; do not migrate existing hash
+algorithms in V1 (that would need a versioned column and dual-read). The `request-idempotency-core.v1` RFC 8785 JCS
+parity already merged for ledger fingerprints is not changed.
 
 **5. Proxy usage stays on the legacy writer.** Proxy reservations do not emit usage-export outbox rows in V1; proxy
 usage continues through the existing `UsageFactWriter` legacy path. Broader rollout, hosted/HA, and independent
