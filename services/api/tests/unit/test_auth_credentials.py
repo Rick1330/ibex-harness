@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -126,15 +127,95 @@ def test_settings_per_org_map_validates_without_legacy_tokens() -> None:
     assert LIFECYCLE not in settings.model_dump_json()
 
 
-def test_settings_rejects_partial_legacy_pair() -> None:
+def _assert_mixed_auth_warning(
+    caplog: pytest.LogCaptureFixture, settings_kwargs: dict[str, object]
+) -> None:
     org = str(uuid4())
     raw = json.dumps([_entry(org, LIFECYCLE, ISSUE)])
-    kwargs = {
-        "auth_lifecycle_token": LIFECYCLE,
-        "auth_credentials_raw": SecretStr(raw),
+    kwargs = {"auth_credentials_raw": SecretStr(raw), **settings_kwargs}
+    with caplog.at_level(logging.WARNING, logger="app.config"):
+        settings = Settings(**kwargs)
+    assert settings.auth_credentials[org] == OrgAuthCredentials(LIFECYCLE, ISSUE)
+    warnings = [
+        record
+        for record in caplog.records
+        if "IBEX_API_AUTH_CREDENTIALS" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "IBEX_AUTH_LIFECYCLE_TOKEN" in caplog.text
+    assert "IBEX_AUTH_ISSUE_TOKEN" in caplog.text
+    assert LIFECYCLE not in caplog.text
+    assert ISSUE not in caplog.text
+
+
+def test_settings_mixed_map_ignores_partial_legacy_and_warns_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _assert_mixed_auth_warning(
+        caplog,
+        {"auth_lifecycle_token": LIFECYCLE, **_non_dev_kwargs()},
+    )
+
+
+def test_settings_mixed_map_and_full_legacy_pair_starts_and_warns_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _assert_mixed_auth_warning(
+        caplog,
+        {
+            "auth_lifecycle_token": LIFECYCLE,
+            "auth_issue_token": ISSUE,
+            **_non_dev_kwargs(),
+        },
+    )
+
+
+def test_settings_dev_mixed_map_and_legacy_warns_once_without_leaking(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _assert_mixed_auth_warning(
+        caplog,
+        {
+            "environment": "development",
+            "auth_lifecycle_token": LIFECYCLE,
+            "auth_issue_token": ISSUE,
+        },
+    )
+
+
+def test_settings_operator_disabled_mixed_map_warns_once_without_leaking(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _assert_mixed_auth_warning(
+        caplog,
+        {
+            **_non_dev_kwargs(),
+            "operator_feature_enabled": False,
+            "auth_lifecycle_token": LIFECYCLE,
+            "auth_issue_token": ISSUE,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("lifecycle", "issue", "match"),
+    [
+        (LIFECYCLE, None, "IBEX_AUTH_ISSUE_TOKEN is required"),
+        (None, ISSUE, "IBEX_AUTH_LIFECYCLE_TOKEN is required"),
+    ],
+)
+def test_settings_rejects_partial_legacy_pair_with_empty_map(
+    lifecycle: str | None, issue: str | None, match: str
+) -> None:
+    kwargs: dict[str, object] = {
+        "auth_credentials_raw": SecretStr("[]"),
         **_non_dev_kwargs(),
     }
-    with pytest.raises(ValidationError, match="must be set together"):
+    if lifecycle is not None:
+        kwargs["auth_lifecycle_token"] = lifecycle
+    if issue is not None:
+        kwargs["auth_issue_token"] = issue
+    with pytest.raises(ValidationError, match=match):
         Settings(**kwargs)
 
 
@@ -193,14 +274,23 @@ def test_service_token_selection_precedence_and_fail_closed() -> None:
     )
     assert _service_token_for(rpc, org_a, "lifecycle") == LIFECYCLE
     assert _service_token_for(rpc, org_a, "issue") == ISSUE
-    # Unmapped org falls back to the legacy pair when present.
-    assert _service_token_for(rpc, org_b, "lifecycle") == rpc.lifecycle_token
-    assert _service_token_for(rpc, org_b, "issue") == rpc.issue_token
-    # Without a legacy value it fails closed with the generic invalid-session
-    # error, not a distinguishable configuration error (no /me org oracle).
+    # A non-empty map is exact-org-only: an unmapped org never uses the legacy
+    # pair even when configured, and fails with the generic invalid-session
+    # error (not a distinguishable configuration error, no /me org oracle).
+    for purpose in ("lifecycle", "issue"):
+        with pytest.raises(AuthFailedError, match="invalid session credential"):
+            _service_token_for(rpc, org_b, purpose)
     no_legacy = AuthRPC("127.0.0.1:50051", "", org_credentials=creds)
     with pytest.raises(AuthFailedError, match="invalid session credential"):
         _service_token_for(no_legacy, org_b, "lifecycle")
+    # The legacy pair is used only when the per-org map is empty.
+    legacy_only = AuthRPC(
+        "127.0.0.1:50051",
+        "legacy-lifecycle-token-0123456789abcdef",
+        issue_token="legacy-issue-token-0123456789abcdef0123",
+    )
+    assert _service_token_for(legacy_only, org_b, "lifecycle") == legacy_only.lifecycle_token
+    assert _service_token_for(legacy_only, org_b, "issue") == legacy_only.issue_token
 
 
 @pytest.mark.asyncio
@@ -231,6 +321,25 @@ async def test_lifecycle_uses_mapped_org_credential_and_fails_closed() -> None:
     no_legacy = AuthRPC("127.0.0.1:50051", "", org_credentials=creds)
     with pytest.raises(AuthFailedError, match="invalid session credential"):
         await validate_operator_session(no_legacy, access_token=_session_token(org_b))
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_unmapped_org_with_nonempty_map_and_legacy_makes_no_auth_call() -> None:
+    org_a, org_b = str(uuid4()), str(uuid4())
+    creds = parse_auth_credentials(json.dumps([_entry(org_a, LIFECYCLE, ISSUE)]))
+    rpc = AuthRPC(
+        "127.0.0.1:50051",
+        "legacy-lifecycle-token-0123456789abcdef",
+        issue_token="legacy-issue-token-0123456789abcdef0123",
+        org_credentials=creds,
+    )
+    stub = AsyncMock()
+    with _patch_channel(stub):
+        with pytest.raises(AuthFailedError, match="invalid session credential"):
+            await validate_operator_session(rpc, access_token=_session_token(org_b))
+        with pytest.raises(AuthFailedError, match="invalid session credential"):
+            await refresh_operator_session(rpc, refresh_token=_session_token(org_b))
+    assert stub.await_count == 0
 
 
 @pytest.mark.asyncio

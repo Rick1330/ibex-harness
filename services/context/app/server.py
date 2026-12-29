@@ -343,25 +343,66 @@ def _require_loopback_bind(addr: str) -> None:
     raise ValueError(msg)
 
 
-def _startup_service_token(settings: ContextSettings) -> str:
-    """Validate the configured caller token (fail closed at startup)."""
-    token = validate_service_token(settings.grpc_service_token)
-    memory_tokens = []
-    legacy = secret_value(settings.memory_api_token)
-    if legacy.strip():
-        memory_tokens.append(legacy)
-    credentials = parse_memory_credentials(secret_value(settings.memory_credentials))
-    memory_tokens.extend(credentials.tokens())
+def _memory_token_matches(token: str, candidate: str) -> bool:
+    """Whether two configured service tokens are byte-identical."""
+    if not candidate:
+        return False
+    return hmac.compare_digest(token.encode("utf-8"), candidate.encode("utf-8"))
+
+
+def _memory_tokens_collide(legacy: str, credentials) -> bool:
+    """Whether a configured legacy token equals any mapped token."""
+    if not credentials:
+        return False
+    if not legacy.strip():
+        return False
+    return any(_memory_token_matches(legacy, token) for token in credentials.tokens())
+
+
+def _warn_mixed_memory_credentials(legacy: str, credentials) -> None:
+    """Warn when a non-empty per-org map coexists with a legacy memory token."""
+    if not credentials:
+        return
+    if not legacy.strip():
+        return
+    logger.warning(
+        "IBEX_CONTEXT_MEMORY_CREDENTIALS is non-empty; "
+        "per-org map is exact-key-only and legacy "
+        "IBEX_CONTEXT_MEMORY_API_TOKEN is ignored"
+    )
+
+
+def _reject_reused_service_token(token: str, memory_tokens: list[str]) -> None:
+    """Refuse a gRPC caller token that reuses a configured memory token."""
     for memory_token in memory_tokens:
-        if memory_token and hmac.compare_digest(
-            token.encode("utf-8"),
-            memory_token.encode("utf-8"),
-        ):
+        if _memory_token_matches(token, memory_token):
             msg = (
                 "IBEX_CONTEXT_GRPC_SERVICE_TOKEN must differ from "
                 "IBEX_CONTEXT_MEMORY_API_TOKEN or a configured memory credential (ADR-0096)"
             )
             raise ValueError(msg)
+
+
+def _memory_token_list(legacy: str, credentials) -> list[str]:
+    tokens = []
+    if legacy.strip():
+        tokens.append(legacy)
+    tokens.extend(credentials.tokens())
+    return tokens
+
+
+def _startup_service_token(settings: ContextSettings) -> str:
+    """Validate the configured caller token (fail closed at startup)."""
+    token = validate_service_token(settings.grpc_service_token)
+    legacy = secret_value(settings.memory_api_token)
+    credentials = parse_memory_credentials(secret_value(settings.memory_credentials))
+    if _memory_tokens_collide(legacy, credentials):
+        raise ValueError(
+            "IBEX_CONTEXT_MEMORY_API_TOKEN must differ from every "
+            "IBEX_CONTEXT_MEMORY_CREDENTIALS token when both are configured"
+        )
+    _warn_mixed_memory_credentials(legacy, credentials)
+    _reject_reused_service_token(token, _memory_token_list(legacy, credentials))
     return token
 
 

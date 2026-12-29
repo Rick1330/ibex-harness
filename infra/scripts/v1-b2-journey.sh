@@ -3292,16 +3292,23 @@ if [[ ! "$ORG_B_AGENT_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
   fail "second-org-agent" "the second organization's '${ORG_B_AGENT_SLUG}' agent was not found after bootstrap (got '${ORG_B_AGENT_ID}')"
 fi
 
-# The API selects credentials per org from IBEX_API_AUTH_CREDENTIALS. Org B
-# needs its own pair; org A stays on the legacy fallback. The map is a secret,
-# so it travels in a private 0600 env file and the API is recreated with it.
+# The API selects credentials per org from IBEX_API_AUTH_CREDENTIALS. A
+# non-empty map is exact-org-only, so include every served org: org A (the
+# profile .env pair) and org B (its own pair). The map is a secret, so it
+# travels in a private 0600 env file and the API is recreated with it.
+ORG_A_AUTH_LIFECYCLE_TOKEN="$(env_val IBEX_AUTH_LIFECYCLE_TOKEN)"
+ORG_A_AUTH_ISSUE_TOKEN="$(env_val IBEX_AUTH_ISSUE_TOKEN)"
+if [[ -z "$ORG_A_AUTH_LIFECYCLE_TOKEN" || -z "$ORG_A_AUTH_ISSUE_TOKEN" ]]; then
+  fail "second-org-api-credentials" "profile .env must set IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN so the credential map includes org A"
+fi
 ORG_B_API_ENV_FILE="$TMP_DIR/org-b-api.env"
 # printf is a shell builtin, so the tokens never appear in an exec'd argv.
-ORG_B_AUTH_MAP="$(printf '[{"org_id":"%s","lifecycle_token":"%s","issue_token":"%s"}]' \
+ORG_B_AUTH_MAP="$(printf '[{"org_id":"%s","lifecycle_token":"%s","issue_token":"%s"},{"org_id":"%s","lifecycle_token":"%s","issue_token":"%s"}]' \
+  "$ORG_ID" "$ORG_A_AUTH_LIFECYCLE_TOKEN" "$ORG_A_AUTH_ISSUE_TOKEN" \
   "$ORG_B_ORG_ID" "$ORG_B_AUTH_LIFECYCLE_TOKEN" "$ORG_B_AUTH_ISSUE_TOKEN")"
 if ! journey_secret_env_file "$ORG_B_API_ENV_FILE" \
   IBEX_API_AUTH_CREDENTIALS "$ORG_B_AUTH_MAP"; then
-  fail "second-org-api-credentials" "cannot write the private env file for the org B API credentials"
+  fail "second-org-api-credentials" "cannot write the private env file for the org A/org B API credentials"
 fi
 PREV_EXTRA_ENV_FILE="${IBEX_COMPOSE_EXTRA_ENV_FILE:-}"
 export IBEX_COMPOSE_EXTRA_ENV_FILE="$ORG_B_API_ENV_FILE"

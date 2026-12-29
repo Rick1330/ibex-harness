@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -168,7 +169,7 @@ def _req_pair(org, agent):
 
 
 @pytest.mark.asyncio
-async def test_client_selects_exact_scoped_token_and_legacy_fallback() -> None:
+async def test_client_nonempty_map_is_exact_only_and_never_uses_legacy() -> None:
     org_a, agent_a = uuid4(), uuid4()
     org_b, agent_b = uuid4(), uuid4()
     token_a, token_b, legacy = _pat("a"), _pat("b"), _pat("l")
@@ -180,16 +181,32 @@ async def test_client_selects_exact_scoped_token_and_legacy_fallback() -> None:
         hot, search = _req_pair(org_a, agent_a)
         await client.get_hot_memories(hot)
         await client.search_memories(search)
-        await client.get_hot_memories(
-            HotMemoriesRequest(org_id=org_b, agent_id=agent_a, timeout_seconds=1.0)
-        )
+        with pytest.raises(MemoryCredentialUnavailable):
+            await client.get_hot_memories(
+                HotMemoriesRequest(org_id=org_b, agent_id=agent_a, timeout_seconds=1.0)
+            )
     finally:
         await client._client.aclose()
 
     auth = [r.headers.get("Authorization") for r in requests]
-    assert auth == [f"Bearer {token_a}", f"Bearer {token_a}", f"Bearer {legacy}"]
+    assert auth == [f"Bearer {token_a}", f"Bearer {token_a}"]
     assert requests[0].headers[ORG_HEADER] == str(org_a)
-    assert requests[2].headers[ORG_HEADER] == str(org_b)
+
+
+@pytest.mark.asyncio
+async def test_client_uses_legacy_token_only_when_map_is_empty() -> None:
+    org, agent = uuid4(), uuid4()
+    legacy = _pat("l")
+    client, requests = _mock_client(MemoryCredentialLookup.empty(), legacy=legacy)
+    try:
+        hot, search = _req_pair(org, agent)
+        await client.get_hot_memories(hot)
+        await client.search_memories(search)
+    finally:
+        await client._client.aclose()
+
+    auth = [r.headers.get("Authorization") for r in requests]
+    assert auth == [f"Bearer {legacy}", f"Bearer {legacy}"]
 
 
 @pytest.mark.asyncio
@@ -246,3 +263,44 @@ def test_startup_rejects_malformed_credentials_map() -> None:
     settings = _settings(memory_credentials=SecretStr("[not-json"))
     with pytest.raises(ValueError, match="valid JSON"):
         _startup_service_token(settings)
+
+
+def test_startup_mixed_credentials_warns_once_without_leaking_tokens(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    org, agent = uuid4(), uuid4()
+    mapped = _pat("m")
+    legacy = _pat("l")
+    settings = _settings(
+        grpc_service_token=SecretStr("x" * 40),
+        memory_api_token=SecretStr(legacy),
+        memory_credentials=SecretStr(json.dumps([_entry(org, agent, mapped)])),
+    )
+    with caplog.at_level(logging.WARNING, logger="app.server"):
+        token = _startup_service_token(settings)
+    assert token == "x" * 40
+    warnings = [
+        record
+        for record in caplog.records
+        if "IBEX_CONTEXT_MEMORY_CREDENTIALS" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "IBEX_CONTEXT_MEMORY_API_TOKEN" in caplog.text
+    assert legacy not in caplog.text
+    assert mapped not in caplog.text
+
+
+def test_startup_rejects_legacy_memory_token_equal_to_mapped_token() -> None:
+    org, agent = uuid4(), uuid4()
+    token = _pat("s")
+    settings = _settings(
+        grpc_service_token=SecretStr("x" * 40),
+        memory_api_token=SecretStr(token),
+        memory_credentials=SecretStr(json.dumps([_entry(org, agent, token)])),
+    )
+    with pytest.raises(
+        ValueError,
+        match="IBEX_CONTEXT_MEMORY_API_TOKEN must differ from every IBEX_CONTEXT_MEMORY_CREDENTIALS token",
+    ) as exc:
+        _startup_service_token(settings)
+    assert token not in str(exc.value)
