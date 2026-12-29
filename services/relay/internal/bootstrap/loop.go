@@ -70,43 +70,82 @@ func runOnce(ctx context.Context, deps loopDeps) error {
 	opCtx, cancel := context.WithTimeout(ctx, deps.cfg.OperationTimeout)
 	defer cancel()
 
+	if err := recoverInFlight(ctx, opCtx, deps); err != nil {
+		return err
+	}
+	return processBatch(ctx, opCtx, deps)
+}
+
+// recoverInFlight recovers stale in-flight rows under the operation budget.
+func recoverInFlight(ctx, opCtx context.Context, deps loopDeps) error {
 	recoverCtx, recoverSpan := otel.Tracer(tracerName).Start(opCtx, "relay.recover_in_flight")
 	recovered, err := deps.relay.RecoverInFlight(recoverCtx, deps.cfg.RecoverAfter)
 	recoverSpan.End()
 	if err != nil {
+		// Parent cancellation during shutdown is expected, not a recover fault.
+		// An operation timeout with a live parent still counts as one.
+		if ctx.Err() == nil {
+			deps.metrics.AddRecoverErrors(1)
+		}
 		return fmt.Errorf("recover in-flight: %w", err)
 	}
 	if recovered > 0 {
 		deps.metrics.AddRecovered(int(recovered))
 		deps.log.WarnCtx(ctx, "recovered stale in-flight rows", "count", recovered)
 	}
+	return nil
+}
 
+// processBatch claims, delivers, and records one batch outcome.
+func processBatch(ctx, opCtx context.Context, deps loopDeps) error {
 	start := time.Now()
 	batchCtx, batchSpan := otel.Tracer(tracerName).Start(opCtx, "relay.process_batch")
 	result, err := deps.relay.ProcessBatch(batchCtx)
 	batchSpan.End()
+	recordBatchOutcome(deps, result, err, time.Since(start).Seconds())
+	if err != nil {
+		return fmt.Errorf("process batch: %w", err)
+	}
+	logBatchProcessed(ctx, deps, result)
+	return nil
+}
+
+// recordBatchOutcome observes batch duration and accumulates completed counts.
+func recordBatchOutcome(
+	deps loopDeps,
+	result evidenceoutbox.RelayBatchResult,
+	err error,
+	durationSeconds float64,
+) {
 	batchResult := ibexmetrics.RelayBatchOK
 	if err != nil {
 		batchResult = ibexmetrics.RelayBatchError
 	}
-	deps.metrics.ObserveBatch(batchResult, time.Since(start).Seconds())
+	deps.metrics.ObserveBatch(batchResult, durationSeconds)
 	// ProcessBatch returns the counts it completed before an error; record them
 	// so a partial failure does not hide delivered/dead-lettered work.
 	deps.metrics.AddClaimed(result.Claimed)
 	deps.metrics.AddDelivered(result.Delivered)
 	deps.metrics.AddRetried(result.Failed)
 	deps.metrics.AddDeadLettered(result.Poisoned)
-	if err != nil {
-		return fmt.Errorf("process batch: %w", err)
+	deps.metrics.AddCleanupFailures(result.CleanupPending)
+}
+
+// logBatchProcessed logs a successful batch that did work.
+func logBatchProcessed(
+	ctx context.Context,
+	deps loopDeps,
+	result evidenceoutbox.RelayBatchResult,
+) {
+	if result.Claimed == 0 {
+		return
 	}
-	if result.Claimed > 0 {
-		deps.log.InfoCtx(ctx, "relay batch processed",
-			"claimed", result.Claimed,
-			"delivered", result.Delivered,
-			"retried", result.Failed,
-			"dead_lettered", result.Poisoned)
-	}
-	return nil
+	deps.log.InfoCtx(ctx, "relay batch processed",
+		"claimed", result.Claimed,
+		"delivered", result.Delivered,
+		"retried", result.Failed,
+		"dead_lettered", result.Poisoned,
+		"cleanup_pending", result.CleanupPending)
 }
 
 // withJitter returns a bounded random duration in [d/2, d) so relays started

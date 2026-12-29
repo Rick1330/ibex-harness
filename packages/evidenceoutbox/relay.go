@@ -119,6 +119,9 @@ type RelayBatchResult struct {
 	Delivered int
 	Failed    int
 	Poisoned  int
+	// CleanupPending is the subset of Failed/Poisoned rows whose settled
+	// failure row still carries a durable projection_cleanup_pending obligation.
+	CleanupPending int
 }
 
 // ProcessBatch claims up to BatchSize pending rows via SECURITY DEFINER helpers
@@ -210,8 +213,12 @@ func (r *Relay) recordDeliveryFailure(ctx context.Context, row OutboxRow, out *R
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if markErr := r.markFailure(ctx, row, err); markErr != nil {
+	cleanupPending := nextCleanupPending(row, err)
+	if markErr := r.markFailure(ctx, row, err, cleanupPending); markErr != nil {
 		return markErr
+	}
+	if cleanupPending {
+		out.CleanupPending++
 	}
 	// row.Attempts is already the post-claim count from claimPending.
 	if shouldPoisonDelivery(row, r.maxAttempts, err) {
@@ -497,7 +504,9 @@ func (r *Relay) markDelivered(ctx context.Context, row OutboxRow) error {
 	return tx.Commit()
 }
 
-func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error) error {
+func (r *Relay) markFailure(
+	ctx context.Context, row OutboxRow, deliverErr error, cleanupPending bool,
+) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -508,7 +517,6 @@ func (r *Relay) markFailure(ctx context.Context, row OutboxRow, deliverErr error
 	if shouldPoisonDelivery(row, r.maxAttempts, deliverErr) {
 		status = StatusPoison
 	}
-	cleanupPending := nextCleanupPending(row, deliverErr)
 	delaySecs := retryBackoffSeconds(row.Attempts)
 	if status == StatusPoison {
 		// The SQL helper requires a positive delay for every failure status.
