@@ -75,7 +75,8 @@ func TestHeartbeat_NormalizeOptions(t *testing.T) {
 }
 
 func TestHeartbeat_NilParentAndStoppedHandle(t *testing.T) {
-	h := StartHeartbeat(nil, HeartbeatOptions{
+	var nilCtx context.Context
+	h := StartHeartbeat(nilCtx, HeartbeatOptions{
 		Ledger: &heartbeatLedger{}, Claim: testHeartbeatClaim(), Interval: time.Hour,
 	})
 	h.Stop()
@@ -382,6 +383,26 @@ func TestHeartbeat_ConcurrentStopRaceSafe(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if got := ledger.calls.Load(); got != afterStop {
 		t.Fatalf("heartbeat calls=%d after Stop, was %d", got, afterStop)
+	}
+}
+
+// BenchmarkHeartbeatFastPath measures the common case: an owned request that
+// finishes before the first renewal timer fires. StartHeartbeat schedules a
+// timer and Stop cancels it; no goroutine or ledger heartbeat call is issued.
+func BenchmarkHeartbeatFastPath(b *testing.B) {
+	ledger := &heartbeatLedger{}
+	claim := testHeartbeatClaim()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		h := StartHeartbeat(context.Background(), HeartbeatOptions{
+			Ledger: ledger, Claim: claim, Interval: time.Hour,
+		})
+		h.Stop()
+	}
+	b.StopTimer()
+	if got := ledger.calls.Load(); got != 0 {
+		b.Fatalf("heartbeat calls=%d want 0 on fast path", got)
 	}
 }
 

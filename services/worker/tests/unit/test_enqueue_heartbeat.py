@@ -17,6 +17,7 @@ from app.enqueue_http import (
     _dispatch_and_finalize,
     _EnqueueDispatchContext,
     _parse_enqueue_body,
+    _start_heartbeat,
 )
 
 
@@ -306,4 +307,105 @@ async def test_replay_and_conflict_never_start_a_heartbeat() -> None:
     assert response is not None
     assert response.status_code == 409
     assert conflict_ledger.heartbeat_calls == 0
+    assert _pending_heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_stop_heartbeat_none_is_noop() -> None:
+    await enqueue_http._stop_heartbeat(None)
+
+
+@pytest.mark.asyncio
+async def test_owned_outcome_without_claim_is_unavailable() -> None:
+    kwargs, claim = _enqueue_request()
+    ledger = _RecordingLedger(ClaimOutcome(kind="owned", claim=None), interval=0.01)
+    outcome, heartbeat, response = await _claim_or_response(
+        ledger, kwargs, "idem-key", claim
+    )
+    assert outcome is None
+    assert heartbeat is None
+    assert response is not None
+    assert response.status_code == 503
+    assert ledger.heartbeat_calls == 0
+    assert _pending_heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_dispatch_stops_heartbeat_and_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kwargs, claim = _enqueue_request()
+    ledger = _RecordingLedger(
+        _owned_outcome(claim, key="secret-enqueue-key"),
+        interval=0.01,
+        blocking=True,
+    )
+    dispatch_started = asyncio.Event()
+
+    async def _dispatch(request, payload):
+        del request, payload
+        ledger.events.append("dispatch")
+        dispatch_started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(enqueue_http, "_dispatch_extract_bounded", _dispatch)
+    outcome, heartbeat, response = await _claim_or_response(
+        ledger, kwargs, "secret-enqueue-key", claim
+    )
+    assert response is None
+    assert outcome is not None
+    assert heartbeat is not None
+    await asyncio.wait_for(ledger.started.wait(), timeout=1.0)
+
+    task = asyncio.create_task(
+        _dispatch_and_finalize(
+            _EnqueueDispatchContext(
+                request=None,
+                ledger=ledger,
+                kwargs=kwargs,
+                outcome=outcome,
+                heartbeat=heartbeat,
+            )
+        )
+    )
+    await asyncio.wait_for(dispatch_started.wait(), timeout=1.0)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert ledger.events == [
+        "claim",
+        "heartbeat",
+        "dispatch",
+        "heartbeat-cleanup",
+    ]
+    assert ledger.release_calls == 0
+    assert ledger.finalize_calls == 0
+    assert _pending_heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_error_callback_logs_sanitized_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _, claim = _enqueue_request()
+    ledger = _RecordingLedger(
+        _owned_outcome(claim, key="secret-enqueue-key"),
+        interval=0.01,
+        heartbeat_results=[RuntimeError("down")],
+    )
+    token = _owned_outcome(claim, key="secret-enqueue-key").claim
+    assert token is not None
+
+    with caplog.at_level("WARNING"):
+        heartbeat = await _start_heartbeat(ledger, token, claim)
+        assert heartbeat is not None
+        await _wait_for_heartbeat(ledger)
+        await heartbeat.stop()
+
+    assert "worker_enqueue_heartbeat_failed" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "secret-enqueue-key" not in caplog.text
+    assert "a" * 64 not in caplog.text
     assert _pending_heartbeat_tasks() == []

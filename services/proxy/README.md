@@ -106,7 +106,7 @@ See [.env.example](.env.example).
 | `IBEX_PROVIDER_FALLBACK_MAX_DEPTH` | `1` | Max policy fallback hops after primary Complete failure |
 | `IBEX_IDEMPOTENCY_TTL` | `24h` | Idempotency-Key Redis TTL (non-streaming chat) |
 | `IBEX_IDEMPOTENCY_REDIS_TIMEOUT` | `50ms` | Idempotency Redis budget |
-| `IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE` | `2m` | Durable idempotency claim lease; heartbeat interval is `max(1s, lease/3)` ([ADR-0104](../../engineering/adr/0104-idempotency-lease-heartbeat-and-reconciliation.md)) |
+| `IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE` | `2m` | Durable idempotency claim lease; heartbeat interval is `max(1s, lease/3)`; minimum 3s (ADR-0104) |
 | `IBEX_TOKENIZER_MODE` | `local` | `local` only in G2.M1 (`service`/`dual` rejected at validate) |
 | `IBEX_TOKENIZER_ASSET_DIR` | (bundled) | Optional BPE override directory (`o200k_base.tiktoken`, etc.) |
 | `CLICKHOUSE_DSN` | (empty) | Optional `llm_traces` writer |
