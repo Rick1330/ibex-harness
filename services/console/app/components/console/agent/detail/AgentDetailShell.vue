@@ -5,6 +5,7 @@ import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxChip from "@/components/ix/IxChip.vue"
 import AgentAvatar from "@/components/console/agent/list/AgentAvatar.vue"
 import AgentStatusPill from "@/components/console/agent/AgentStatusPill.vue"
+import AgentLifecycleActions from "./AgentLifecycleActions.vue"
 import AgentTabsRow from "./AgentTabsRow.vue"
 import type { AgentTabId } from "@/lib/agent-detail"
 import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
@@ -31,6 +32,8 @@ const props = defineProps<{
   loading: boolean
 }>()
 
+const emit = defineEmits<{ updated: [agent: OperatorAgent] }>()
+
 const HEADER_NOTES = [
   {
     lead: "What this contract does not carry.",
@@ -43,6 +46,10 @@ const HEADER_NOTES = [
   {
     lead: "What the tabs read.",
     body: "Sessions and Memories are the live organization reads narrowed to this agent id. Directive versions and usage come from operator.directives.read.v1; the directive text and the configuration are proposed contracts with no served route.",
+  },
+  {
+    lead: "What the actions change.",
+    body: "Activate, pause, and archive call the operator API with a 6-digit step-up code and update only this agent's status. All other Console data surfaces remain read-only.",
   },
 ]
 
@@ -157,6 +164,7 @@ onBeforeUnmount(() => {
         </div>
 
         <template #actions>
+          <AgentLifecycleActions :agent="agent" @updated="emit('updated', $event)" />
           <button
             type="button"
             class="ix-button-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"

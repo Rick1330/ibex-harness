@@ -8,6 +8,7 @@ import {
   getHeader,
   getMethod,
   getRequestURL,
+  isError,
   sendRedirect,
   setResponseHeader,
 } from "h3"
@@ -80,7 +81,7 @@ export class OperatorUpstreamError extends Error {
   }
 }
 
-function configuredOrigin(event: H3Event): URL {
+export function configuredOrigin(event: H3Event): URL {
   const config = useRuntimeConfig(event)
   const raw =
     process.env.IBEX_OPERATOR_API_ORIGIN?.trim() ||
@@ -158,7 +159,7 @@ export function operatorTarget(
   return target
 }
 
-function accessCookieName(event: H3Event): string {
+export function accessCookieName(event: H3Event): string {
   const config = useRuntimeConfig(event)
   return (
     process.env.IBEX_OPERATOR_SESSION_COOKIE_NAME?.trim() ||
@@ -170,7 +171,7 @@ function refreshCookieName(): string {
   return process.env.IBEX_OPERATOR_REFRESH_COOKIE_NAME?.trim() || DEFAULT_REFRESH_COOKIE
 }
 
-function csrfCookieName(): string {
+export function csrfCookieName(): string {
   return process.env.IBEX_OPERATOR_CSRF_COOKIE_NAME?.trim() || DEFAULT_CSRF_COOKIE
 }
 
@@ -919,6 +920,11 @@ export function toHttpError(error: unknown, options: { login?: boolean } = {}): 
   if (error instanceof OperatorLoginRedirect) {
     // The redirect response is already written; nothing else may be sent.
     return undefined as never
+  }
+  if (isError(error)) {
+    // Already an h3 error (for example a route's own validation refusal); keep
+    // its status and stable envelope instead of reporting the API as down.
+    throw error
   }
   if (error instanceof OperatorUpstreamError) {
     const statusCode = error.status >= 400 && error.status <= 599 ? error.status : 502

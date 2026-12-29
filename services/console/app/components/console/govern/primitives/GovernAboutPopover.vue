@@ -84,7 +84,7 @@ const contractRows = computed(() => {
   ]
   if (props.retention) rows.push({ key: "retention", label: "Retention", value: props.retention })
   if (props.request) rows.push({ key: "request", label: "Request", value: props.request })
-  rows.push({ key: "access", label: "Access", value: "Read-only" })
+  rows.push({ key: "access", label: "Access", value: "No write contract for this surface" })
   return rows
 })
 
@@ -202,7 +202,7 @@ defineExpose({ open })
 
       <div class="mt-3 flex items-start gap-1.5 border-t border-line-subtle pt-3 text-xs leading-4 text-fg-3">
         <Lock :size="12" :stroke-width="1.8" class="mt-0.5 shrink-0" aria-hidden="true" />
-        <span>Read-only console. Promotion, approval, rollback, and publication require a privileged write contract.</span>
+        <span>No write contract for this surface. Promotion, approval, rollback, and publication require a privileged write contract.</span>
       </div>
 
       <div

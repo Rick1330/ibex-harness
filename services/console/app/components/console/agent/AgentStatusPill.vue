@@ -24,6 +24,7 @@ const config = computed(() => {
     class="inline-flex h-5.5 items-center gap-1.5 rounded-full border px-2 text-xs leading-none font-medium whitespace-nowrap"
     :class="config.tone"
     role="status"
+    data-agent-status
   >
     <component :is="config.icon" :size="11" :stroke-width="2" aria-hidden="true" />
     {{ config.label }}

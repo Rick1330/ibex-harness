@@ -234,9 +234,9 @@ export const SETTINGS_AUTHORITY = [
     tone: "warn" as const,
   },
   {
-    label: "Read-only mode",
-    value: "Enforced",
-    detail: "Write controls stay disabled until their contracts exist.",
+    label: "Write mode",
+    value: "Agent lifecycle only",
+    detail: "Only agent activate, pause, and archive write; other surfaces have no write contract.",
     tone: "ok" as const,
   },
   {
@@ -247,9 +247,9 @@ export const SETTINGS_AUTHORITY = [
   },
   {
     label: "Mutation path",
-    value: "Unavailable",
-    detail: "Idempotency, approval, rollback, and audit are not implemented.",
-    tone: "crit" as const,
+    value: "Agent lifecycle only",
+    detail: "Activate, pause, and archive require a 6-digit step-up code; idempotency and audit exist for those actions. Other writes have no contract.",
+    tone: "warn" as const,
   },
   {
     label: "Presentation flags",
@@ -271,7 +271,7 @@ export const SETTINGS_ORIGINS = [
   { name: "Operator API", endpoint: "https://127.0.0.1:3285", state: "healthy", detail: "18ms · last observed 12s ago" },
   { name: "SSE event stream", endpoint: "/api/operator/events", state: "healthy", detail: "open · last event 2s ago" },
   { name: "Provider gateway", endpoint: "routed · 6 providers", state: "degraded", detail: "1 upstream elevated latency" },
-  { name: "Console origin", endpoint: "http://127.0.0.1:3287", state: "healthy", detail: "read-only · request traced" },
+  { name: "Console origin", endpoint: "http://127.0.0.1:3287", state: "healthy", detail: "provisional · request traced" },
 ]
 
 export const SETTINGS_DANGER = [

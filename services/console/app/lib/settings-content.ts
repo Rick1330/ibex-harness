@@ -129,7 +129,7 @@ export const SETTINGS_FIXTURE: ProposedSettingsRead = {
         { label: "Organization id", value: "org_demo_42", mono: true },
         { label: "Region", value: "eu-central", mono: true },
         { label: "Console version", value: "0.14.2 · contract set 2026-11", mono: true },
-        { label: "Mode", value: "local · read-only", mono: true },
+        { label: "Mode", value: "local · provisional", mono: true },
       ],
     },
     {
@@ -157,8 +157,8 @@ export const SETTINGS_FIXTURE: ProposedSettingsRead = {
     },
     {
       id: "read-only",
-      title: "Read-only",
-      constraint: "The enforced write boundary. No mutation path exists in this console.",
+      title: "Write boundary",
+      constraint: "The enforced write boundary. Only agent lifecycle actions (activate, pause, archive) write; this surface and all other Console data routes remain read-only.",
       rows: AUTHORITY_ROWS,
     },
     {
@@ -174,7 +174,7 @@ export const SETTINGS_FIXTURE: ProposedSettingsRead = {
       gaps: [
         {
           label: "Edit these",
-          reason: "read-only here; change in the control plane",
+          reason: "this surface is read-only; change in the control plane",
           source: "operator.policies",
         },
       ],

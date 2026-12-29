@@ -133,7 +133,7 @@ export function buildOverviewSources(input: {
       contract: "operator.context.v1",
       state: input.context ? "ok" : input.loading ? "pending" : "missing",
       observedAt: input.context?.observed_at ?? null,
-      feeds: "Organization name, role and the read-only statement in the header.",
+      feeds: "Organization name, role and the provisional write-boundary statement in the header.",
       detail: input.context
         ? `Verified for ${input.context.org_slug} as ${input.context.role ?? "an unreported role"}.`
         : "The operator session was not verified, so no identity-dependent claim is made on this page.",
