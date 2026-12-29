@@ -19,9 +19,15 @@ type terminateLedgerFake struct {
 	outcome     idempotency.ClaimOutcome
 	claimErr    error
 	finalizeErr error
+	operation   string
 }
 
-func (f *terminateLedgerFake) Claim(context.Context, idempotency.Principal, string, string) (idempotency.ClaimOutcome, error) {
+func (f *terminateLedgerFake) Claim(ctx context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+	return f.ClaimWithOperation(ctx, idempotency.ClaimRequest{Principal: p, Key: key, RequestHash: hash})
+}
+
+func (f *terminateLedgerFake) ClaimWithOperation(_ context.Context, request idempotency.ClaimRequest) (idempotency.ClaimOutcome, error) {
+	f.operation = request.Operation
 	return f.outcome, f.claimErr
 }
 func (f *terminateLedgerFake) Finalize(context.Context, idempotency.ClaimToken, int, []byte) error {
@@ -86,50 +92,150 @@ func runTerminateKeyValidationBranches(t *testing.T) {
 	})
 }
 
+type terminateOutcomeFixture struct {
+	org, agent, sid uuid.UUID
+}
+
+type terminateOutcomeCase struct {
+	name          string
+	key           string
+	outcomeKind   idempotency.ClaimKind
+	outcomeStatus int
+	outcomeBody   string
+	retryAfter    time.Duration
+	finalizeErr   error
+	wantCode      int
+	wantExactBody string
+	wantContains  string
+	wantRetry     string
+	wantCalls     int32
+	wantOperation string
+}
+
+func terminateOutcomeCases() []terminateOutcomeCase {
+	return []terminateOutcomeCase{
+		{
+			name: "replay", key: "replay", outcomeKind: idempotency.ClaimReplay,
+			outcomeStatus: http.StatusOK, outcomeBody: `{"data":{"replayed":true}}`,
+			wantCode: http.StatusOK, wantExactBody: `{"data":{"replayed":true}}`, wantCalls: 1,
+		},
+		{
+			name: "conflict", key: "conflict", outcomeKind: idempotency.ClaimConflict,
+			wantCode: http.StatusConflict,
+		},
+		{
+			name: "in progress", key: "in-progress", outcomeKind: idempotency.ClaimInProgress,
+			retryAfter: 2 * time.Second, wantCode: http.StatusConflict, wantRetry: "3",
+		},
+		{
+			name: "terminal failure", key: "terminal-failure", outcomeKind: idempotency.ClaimTerminalFailed,
+			wantCode: http.StatusConflict, wantContains: "IDEMPOTENCY_TERMINAL_FAILURE",
+		},
+		{
+			name: "owned records operation", key: "owned-operation", outcomeKind: idempotency.ClaimOwned,
+			wantCode: http.StatusOK, wantCalls: 1, wantOperation: operationSessionTerminate,
+		},
+		{
+			name: "finalize failure", key: "finalize-failure", outcomeKind: idempotency.ClaimOwned,
+			finalizeErr: errors.New("finalize down"),
+			wantCode:    http.StatusServiceUnavailable, wantCalls: 1,
+		},
+	}
+}
+
 func runTerminateLedgerOutcomeBranches(t *testing.T) {
-	org, agent, sid := uuid.New(), uuid.New(), uuid.New()
-	base := func(ledger idempotency.Ledger) (sessionTerminateHandler, *terminateStoreFake) {
-		return terminateLedgerBranchFixture(t, ledger, sid)
+	fixture := terminateOutcomeFixture{org: uuid.New(), agent: uuid.New(), sid: uuid.New()}
+	for _, tc := range terminateOutcomeCases() {
+		t.Run(tc.name, func(t *testing.T) { fixture.run(t, tc) })
 	}
-	request := func(key string) *http.Request {
-		return terminateLedgerBranchRequest(t, org, agent, key)
+}
+
+func (f terminateOutcomeFixture) ledgerFake(tc terminateOutcomeCase) *terminateLedgerFake {
+	outcome := idempotency.ClaimOutcome{
+		Kind: tc.outcomeKind, Status: tc.outcomeStatus,
+		Response: []byte(tc.outcomeBody), RetryAfter: tc.retryAfter,
 	}
-	t.Run("replay", func(t *testing.T) {
-		h, store := base(&terminateLedgerFake{outcome: idempotency.ClaimOutcome{Kind: idempotency.ClaimReplay, Status: http.StatusOK, Response: []byte(`{"data":{"replayed":true}}`)}})
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, request("replay"))
-		if rec.Code != http.StatusOK || rec.Body.String() != `{"data":{"replayed":true}}` {
-			t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	if tc.outcomeKind == idempotency.ClaimOwned {
+		outcome.Claim = idempotency.ClaimToken{
+			ID:          uuid.New(),
+			Principal:   idempotency.Principal{OrgID: f.org, AgentID: f.agent},
+			Key:         tc.key,
+			RequestHash: "hash",
+			Version:     1,
 		}
-		if store.calls.Load() != 1 {
-			t.Fatalf("replay recovery calls=%d want 1", store.calls.Load())
-		}
-	})
-	t.Run("conflict", func(t *testing.T) {
-		h, store := base(&terminateLedgerFake{outcome: idempotency.ClaimOutcome{Kind: idempotency.ClaimConflict}})
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, request("conflict"))
-		if rec.Code != http.StatusConflict || store.calls.Load() != 0 {
-			t.Fatalf("status=%d calls=%d", rec.Code, store.calls.Load())
-		}
-	})
-	t.Run("in progress", func(t *testing.T) {
-		h, store := base(&terminateLedgerFake{outcome: idempotency.ClaimOutcome{Kind: idempotency.ClaimInProgress, RetryAfter: 2 * time.Second}})
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, request("in-progress"))
-		if rec.Code != http.StatusConflict || rec.Header().Get("Retry-After") != "3" || store.calls.Load() != 0 {
-			t.Fatalf("status=%d retry=%q calls=%d", rec.Code, rec.Header().Get("Retry-After"), store.calls.Load())
-		}
-	})
-	t.Run("finalize failure", func(t *testing.T) {
-		claim := idempotency.ClaimToken{ID: uuid.New(), Principal: idempotency.Principal{OrgID: org, AgentID: agent}, Key: "finalize-failure", RequestHash: "hash", Version: 1}
-		h, store := base(&terminateLedgerFake{outcome: idempotency.ClaimOutcome{Kind: idempotency.ClaimOwned, Claim: claim}, finalizeErr: errors.New("finalize down")})
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, request("finalize-failure"))
-		if rec.Code != http.StatusServiceUnavailable || store.calls.Load() != 1 {
-			t.Fatalf("status=%d calls=%d", rec.Code, store.calls.Load())
-		}
-	})
+	}
+	return &terminateLedgerFake{outcome: outcome, finalizeErr: tc.finalizeErr}
+}
+
+func (f terminateOutcomeFixture) run(t *testing.T, tc terminateOutcomeCase) {
+	t.Helper()
+	fake := f.ledgerFake(tc)
+	h, store := terminateLedgerBranchFixture(t, fake, f.sid)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, terminateLedgerBranchRequest(t, f.org, f.agent, tc.key))
+	assertTerminateOutcomeStatus(t, rec, tc.wantCode)
+	assertTerminateOutcomeBody(t, rec, tc)
+	assertTerminateOutcomeRetry(t, rec, tc.wantRetry)
+	assertTerminateOutcomeCalls(t, store, tc.wantCalls)
+	assertTerminateOutcomeOperation(t, fake, tc.wantOperation)
+}
+
+func assertTerminateOutcomeStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("status=%d body=%q want %d", rec.Code, rec.Body.String(), want)
+	}
+}
+
+func assertTerminateOutcomeBody(t *testing.T, rec *httptest.ResponseRecorder, tc terminateOutcomeCase) {
+	t.Helper()
+	if tc.wantExactBody != "" {
+		assertTerminateExactBody(t, rec.Body.String(), tc.wantExactBody)
+	}
+	if tc.wantContains != "" {
+		assertTerminateBodyContains(t, rec.Body.String(), tc.wantContains)
+	}
+}
+
+func assertTerminateExactBody(t *testing.T, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("body=%q want %q", got, want)
+	}
+}
+
+func assertTerminateBodyContains(t *testing.T, body, want string) {
+	t.Helper()
+	if !strings.Contains(body, want) {
+		t.Fatalf("body=%s want %s", body, want)
+	}
+}
+
+func assertTerminateOutcomeRetry(t *testing.T, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if want == "" {
+		return
+	}
+	if got := rec.Header().Get("Retry-After"); got != want {
+		t.Fatalf("Retry-After=%q want %q", got, want)
+	}
+}
+
+func assertTerminateOutcomeCalls(t *testing.T, store *terminateStoreFake, want int32) {
+	t.Helper()
+	if got := store.calls.Load(); got != want {
+		t.Fatalf("store calls=%d want %d", got, want)
+	}
+}
+
+func assertTerminateOutcomeOperation(t *testing.T, fake *terminateLedgerFake, want string) {
+	t.Helper()
+	if want == "" {
+		return
+	}
+	if fake.operation != want {
+		t.Fatalf("operation=%q want %q", fake.operation, want)
+	}
 }
 
 func TestSessionTerminateKeyCountsCharacters(t *testing.T) {
@@ -139,7 +245,7 @@ func TestSessionTerminateKeyCountsCharacters(t *testing.T) {
 	h := newTerminateHandler(t, terminateHandlerArgs{
 		store:  &terminateStoreFake{result: session.CompleteOK, sessionID: sid},
 		metric: "rune-boundary",
-		ledger: &terminateLedgerFake{},
+		ledger: &terminateLedgerFake{outcome: idempotency.ClaimOutcome{Kind: idempotency.ClaimOwned}},
 	})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, terminateAuthedRequest(t, terminateReqParams{

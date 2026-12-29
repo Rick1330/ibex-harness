@@ -26,6 +26,7 @@ from tests.unit.idempotency_test_support import (
     _patch_client,
     _replay,
     _run_patch,
+    _terminal_failed,
 )
 from tests.unit.org_user_test_support import bearer_headers
 
@@ -112,6 +113,29 @@ def test_in_progress_claim_is_409_with_retry_after() -> None:
     assert response.json()["error"]["code"] == "IDEMPOTENCY_IN_PROGRESS"
     assert response.headers["retry-after"] == "7"
     mutation.assert_not_awaited()
+
+
+def test_terminal_failed_claim_is_409_terminal_failure() -> None:
+    org_id = uuid4()
+    agent = _agent_response(org_id=org_id)
+    ledger = _ledger(_terminal_failed(_claim(org_id, agent.id)))
+    mutation = AsyncMock()
+    _, _, response = _run_patch(ledger=ledger, mutation=mutation)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "IDEMPOTENCY_TERMINAL_FAILURE"
+    assert "retry-after" not in response.headers
+    mutation.assert_not_awaited()
+
+
+def test_claim_passes_server_assigned_operation() -> None:
+    org_id = uuid4()
+    agent = _agent_response(org_id=org_id)
+    ledger = _ledger(_owned(_claim(org_id, agent.id)))
+    mutation = AsyncMock(return_value=agent)
+    _run_patch(ledger=ledger, mutation=mutation)
+
+    assert ledger.claim.await_args.args[0].operation == "management.agent.mutation"
 
 
 def test_ledger_error_fails_closed_with_503() -> None:

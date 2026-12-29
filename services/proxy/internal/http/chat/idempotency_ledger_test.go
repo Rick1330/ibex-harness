@@ -28,11 +28,16 @@ type chatLedgerFake struct {
 	principal  idempotency.Principal
 	key        string
 	hash       string
+	operation  string
 	finalized  bool
 }
 
-func (f *chatLedgerFake) Claim(_ context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
-	f.principal, f.key, f.hash = p, key, hash
+func (f *chatLedgerFake) Claim(ctx context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+	return f.ClaimWithOperation(ctx, idempotency.ClaimRequest{Principal: p, Key: key, RequestHash: hash})
+}
+
+func (f *chatLedgerFake) ClaimWithOperation(_ context.Context, request idempotency.ClaimRequest) (idempotency.ClaimOutcome, error) {
+	f.principal, f.key, f.hash, f.operation = request.Principal, request.Key, request.RequestHash, request.Operation
 	if f.claimErr != nil {
 		return idempotency.ClaimOutcome{}, f.claimErr
 	}
@@ -55,14 +60,20 @@ func (f *chatLedgerFake) Heartbeat(_ context.Context, _ idempotency.ClaimToken) 
 
 type tenantChatLedgerFake struct {
 	finalizedOrg uuid.UUID
+	operation    string
 }
 
-func (f *tenantChatLedgerFake) Claim(_ context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
-	if f.finalizedOrg == p.OrgID {
+func (f *tenantChatLedgerFake) Claim(ctx context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+	return f.ClaimWithOperation(ctx, idempotency.ClaimRequest{Principal: p, Key: key, RequestHash: hash})
+}
+
+func (f *tenantChatLedgerFake) ClaimWithOperation(_ context.Context, request idempotency.ClaimRequest) (idempotency.ClaimOutcome, error) {
+	f.operation = request.Operation
+	if f.finalizedOrg == request.Principal.OrgID {
 		return idempotency.ClaimOutcome{Kind: idempotency.ClaimReplay, Status: http.StatusOK, Response: []byte(`{"org":"a"}`)}, nil
 	}
 	return idempotency.ClaimOutcome{Kind: idempotency.ClaimOwned, Claim: idempotency.ClaimToken{
-		ID: uuid.New(), Principal: p, Key: key, RequestHash: hash, Version: 1,
+		ID: uuid.New(), Principal: request.Principal, Key: request.Key, RequestHash: request.RequestHash, Version: 1,
 	}}, nil
 }
 
@@ -150,20 +161,57 @@ func TestDurableChatLedgerOwnedAndFinalized(t *testing.T) {
 	id := durableChatID(t, fake)
 	req, parsed := durableChatRequest(org, agent, "chat-key")
 	claim, cont := id.Resolve(httptest.NewRecorder(), req, parsed)
-	if !cont || claim == nil || claim.Ledger == nil {
+	assertOwnedLedgerClaim(t, claim, cont)
+	assertLedgerPrincipalKey(t, fake, idempotency.Principal{OrgID: org, AgentID: agent}, "chat-key")
+	assertLedgerOperation(t, fake.operation, operationChatCompletion)
+	assertLedgerHash(t, fake.hash)
+	id.Finish(claim, http.StatusOK, []byte(`{"ok":true}`))
+	assertFinalizedLedger(t, fake)
+	assertChatMetric(t, id.Metrics, metrics.IdempotencyMiss)
+}
+
+func assertOwnedLedgerClaim(t *testing.T, claim *Claim, cont bool) {
+	t.Helper()
+	if !cont {
 		t.Fatalf("owned claim=%#v cont=%v", claim, cont)
 	}
-	if fake.principal != (idempotency.Principal{OrgID: org, AgentID: agent}) || fake.key != "chat-key" {
-		t.Fatalf("principal/key=%+v/%q", fake.principal, fake.key)
+	if claim == nil {
+		t.Fatalf("owned claim=%#v cont=%v", claim, cont)
 	}
-	if len(fake.hash) != 64 {
-		t.Fatalf("hash=%q is not a 64-character ledger hash", fake.hash)
+	if claim.Ledger == nil {
+		t.Fatalf("owned claim=%#v cont=%v", claim, cont)
 	}
-	id.Finish(claim, http.StatusOK, []byte(`{"ok":true}`))
+}
+
+func assertLedgerPrincipalKey(t *testing.T, fake *chatLedgerFake, wantPrincipal idempotency.Principal, wantKey string) {
+	t.Helper()
+	if fake.principal != wantPrincipal {
+		t.Fatalf("principal=%+v want %+v", fake.principal, wantPrincipal)
+	}
+	if fake.key != wantKey {
+		t.Fatalf("key=%q want %q", fake.key, wantKey)
+	}
+}
+
+func assertLedgerOperation(t *testing.T, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("operation=%q want %q", got, want)
+	}
+}
+
+func assertLedgerHash(t *testing.T, hash string) {
+	t.Helper()
+	if len(hash) != 64 {
+		t.Fatalf("hash=%q is not a 64-character ledger hash", hash)
+	}
+}
+
+func assertFinalizedLedger(t *testing.T, fake *chatLedgerFake) {
+	t.Helper()
 	if !fake.finalized {
 		t.Fatal("expected durable finalize")
 	}
-	assertChatMetric(t, id.Metrics, metrics.IdempotencyMiss)
 }
 
 func TestDurableChatFingerprintIncludesNormalizedSkipMemoryMode(t *testing.T) {
@@ -221,20 +269,79 @@ func TestDurableChatLedgerConflict(t *testing.T) {
 	assertChatMetric(t, id.Metrics, metrics.IdempotencyConflict)
 }
 
-func TestDurableChatLedgerInProgressReturnsRetryAfter(t *testing.T) {
+type ledgerRefusalCase struct {
+	outcome    idempotency.ClaimOutcome
+	metric     string
+	wantBody   string
+	wantHeader string
+	wantValue  string
+}
+
+func runLedgerRefusalCase(t *testing.T, tc ledgerRefusalCase) {
+	t.Helper()
 	org, agent := uuid.New(), uuid.New()
-	fake := &chatLedgerFake{outcome: idempotency.ClaimOutcome{Kind: idempotency.ClaimInProgress, RetryAfter: 2 * time.Second}}
+	fake := &chatLedgerFake{outcome: tc.outcome}
 	id := durableChatID(t, fake)
 	req, parsed := durableChatRequest(org, agent, "chat-key")
 	rec := httptest.NewRecorder()
 	claim, cont := id.Resolve(rec, req, parsed)
-	if cont || claim != nil || rec.Code != http.StatusConflict {
+	assertLedgerRefusalOutcome(t, rec, claim, cont)
+	assertLedgerRefusalDetails(t, rec, tc)
+	assertChatMetric(t, id.Metrics, tc.metric)
+}
+
+func assertLedgerRefusalOutcome(t *testing.T, rec *httptest.ResponseRecorder, claim *Claim, cont bool) {
+	t.Helper()
+	if cont {
 		t.Fatalf("claim=%#v cont=%v status=%d", claim, cont, rec.Code)
 	}
-	if got := rec.Header().Get("Retry-After"); got != "3" {
-		t.Fatalf("Retry-After=%q want 3", got)
+	if claim != nil {
+		t.Fatalf("claim=%#v cont=%v status=%d", claim, cont, rec.Code)
 	}
-	assertChatMetric(t, id.Metrics, metrics.IdempotencyInProgress)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("claim=%#v cont=%v status=%d", claim, cont, rec.Code)
+	}
+}
+
+func assertLedgerRefusalDetails(t *testing.T, rec *httptest.ResponseRecorder, tc ledgerRefusalCase) {
+	t.Helper()
+	if tc.wantHeader != "" {
+		assertChatHeader(t, rec, tc.wantHeader, tc.wantValue)
+	}
+	if tc.wantBody != "" {
+		assertChatBodyContains(t, rec, tc.wantBody)
+	}
+}
+
+func assertChatHeader(t *testing.T, rec *httptest.ResponseRecorder, name, want string) {
+	t.Helper()
+	if got := rec.Header().Get(name); got != want {
+		t.Fatalf("%s=%q want %q", name, got, want)
+	}
+}
+
+func assertChatBodyContains(t *testing.T, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if body := rec.Body.String(); !strings.Contains(body, want) {
+		t.Fatalf("body=%s want %s", body, want)
+	}
+}
+
+func TestDurableChatLedgerInProgressReturnsRetryAfter(t *testing.T) {
+	runLedgerRefusalCase(t, ledgerRefusalCase{
+		outcome:    idempotency.ClaimOutcome{Kind: idempotency.ClaimInProgress, RetryAfter: 2 * time.Second},
+		metric:     metrics.IdempotencyInProgress,
+		wantHeader: "Retry-After",
+		wantValue:  "3",
+	})
+}
+
+func TestDurableChatLedgerTerminalFailureReturnsConflict(t *testing.T) {
+	runLedgerRefusalCase(t, ledgerRefusalCase{
+		outcome:  idempotency.ClaimOutcome{Kind: idempotency.ClaimTerminalFailed},
+		metric:   metrics.IdempotencyConflict,
+		wantBody: "IDEMPOTENCY_TERMINAL_FAILURE",
+	})
 }
 
 func assertChatMetric(t *testing.T, reg *metrics.ProxyRegistry, result string) {

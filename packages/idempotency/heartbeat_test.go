@@ -16,7 +16,11 @@ type heartbeatLedger struct {
 	fn    func(context.Context, ClaimToken) (bool, error)
 }
 
-func (l *heartbeatLedger) Claim(context.Context, Principal, string, string) (ClaimOutcome, error) {
+func (l *heartbeatLedger) Claim(ctx context.Context, p Principal, key, requestHash string) (ClaimOutcome, error) {
+	return l.ClaimWithOperation(ctx, ClaimRequest{Principal: p, Key: key, RequestHash: requestHash})
+}
+
+func (l *heartbeatLedger) ClaimWithOperation(context.Context, ClaimRequest) (ClaimOutcome, error) {
 	return ClaimOutcome{}, nil
 }
 

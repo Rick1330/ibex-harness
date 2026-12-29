@@ -18,6 +18,8 @@ from test_ledger_unit import (
 
 from ibex_idempotency import (
     KIND_OWNED,
+    ClaimPrincipal,
+    ClaimRequest,
     ClaimToken,
     FinalizeSpec,
     LedgerConflictError,
@@ -171,7 +173,11 @@ async def test_claim_rejects_invalid_inputs_before_session(
     session = _FakeSession([])
     with pytest.raises(LedgerValidationError):
         await _ledger(session).claim(
-            org_id=org_id, agent_id=agent_id, key=key, request_hash=request_hash
+            ClaimRequest(
+                principal=ClaimPrincipal(org_id=org_id, agent_id=agent_id),
+                key=key,
+                request_hash=request_hash,
+            )
         )
     assert session.calls == []
 
@@ -181,7 +187,11 @@ async def test_claim_accepts_256_multibyte_rune_key() -> None:
     key = "é" * 256
     session = _FakeSession([_Result(_row("claimed", _HASH))])
     outcome = await _ledger(session).claim(
-        org_id=uuid4(), agent_id=uuid4(), key=key, request_hash=_HASH
+        ClaimRequest(
+            principal=ClaimPrincipal(org_id=uuid4(), agent_id=uuid4()),
+            key=key,
+            request_hash=_HASH,
+        )
     )
     assert outcome.kind == KIND_OWNED
     assert outcome.claim is not None
@@ -193,10 +203,11 @@ async def test_claim_accepts_256_multibyte_rune_key() -> None:
 async def test_claim_trims_key_and_request_hash() -> None:
     session = _FakeSession([_Result(_row("claimed", _HASH))])
     outcome = await _ledger(session).claim(
-        org_id=uuid4(),
-        agent_id=uuid4(),
-        key="  padded-key  ",
-        request_hash=f"  {_HASH}  ",
+        ClaimRequest(
+            principal=ClaimPrincipal(org_id=uuid4(), agent_id=uuid4()),
+            key="  padded-key  ",
+            request_hash=f"  {_HASH}  ",
+        )
     )
     assert outcome.kind == KIND_OWNED
     assert outcome.claim is not None
