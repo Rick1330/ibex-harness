@@ -155,6 +155,7 @@ async def create_memory(
                 "message": "Request body is outside the canonical JSON domain",
             },
         ) from exc
+    command = memory_command_from_request(request, ctx.token.org_id)
     idem = await begin_idempotency(
         ledger=ctx.idempotency_ledger,
         principal=Principal(org_id=ctx.token.org_id, agent_id=request.agent_id),
@@ -164,7 +165,6 @@ async def create_memory(
     if isinstance(idem, JSONResponse):
         return idem
 
-    command = memory_command_from_request(request, ctx.token.org_id)
     holder = KeyedResponseHolder()
     before_commit = (
         keyed_before_commit(

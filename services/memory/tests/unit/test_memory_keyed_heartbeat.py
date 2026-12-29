@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from fastapi.responses import JSONResponse
 from ibex_idempotency import (
     KIND_CONFLICT,
@@ -20,9 +20,14 @@ from ibex_idempotency import (
     LedgerError,
 )
 
+from app.auth.client import ValidateResult
+from app.deps import CreateMemoryContext
 from app.exceptions import ValidationError
+from app.routers.memories import create_memory
 from app.routers.memory_write_idempotency import (
+    IdempotencyHandle,
     Principal,
+    _start_idempotency_heartbeat,
     begin_idempotency,
     release_idempotency,
 )
@@ -31,6 +36,7 @@ from app.routers.memory_write_support import (
     create_memory_outcome,
     keyed_before_commit,
 )
+from app.schemas.memories import CreateMemoryRequest, MemoryLabelSchema
 from app.write.models import CreateMemoryCommand, WriteOutcome, WriteOutcomeKind
 from tests.unit.memory_test_support import sample_memory_row
 
@@ -382,4 +388,92 @@ async def test_heartbeat_error_is_logged_and_continues(
     assert "heartbeat failed" in caplog.text
     assert "secret-mem-key" not in caplog.text
     assert "f" * 64 not in caplog.text
+    assert _pending_heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_start_heartbeat_skips_when_claim_or_ledger_missing() -> None:
+    org_id, agent_id = uuid4(), uuid4()
+    ledger = _RecordingLedger(
+        _owned_outcome(org_id, agent_id),
+        config=_LedgerConfig(interval=0.01),
+    )
+    no_claim = IdempotencyHandle(ledger=ledger, claim=None, request_hash="f" * 64)
+    await _start_idempotency_heartbeat(no_claim)
+    assert no_claim.heartbeat is None
+
+    claim = _owned_outcome(org_id, agent_id).claim
+    no_ledger = IdempotencyHandle(ledger=None, claim=claim, request_hash="f" * 64)
+    await _start_idempotency_heartbeat(no_ledger)
+    assert no_ledger.heartbeat is None
+
+    assert ledger.heartbeat_calls == 0
+    assert _pending_heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "labels",
+    [
+        [],
+        [
+            {"label": "factual", "confidence": 0.5},
+            {"label": "factual", "confidence": 0.5},
+        ],
+    ],
+    ids=["empty-labels", "duplicate-labels"],
+)
+async def test_create_memory_invalid_labels_rejected_before_claim(
+    labels: list[dict[str, object]],
+) -> None:
+    org_id, agent_id = uuid4(), uuid4()
+    ledger = _RecordingLedger(
+        _owned_outcome(org_id, agent_id),
+        config=_LedgerConfig(interval=0.01),
+    )
+    token = ValidateResult(org_id=org_id, permissions=0, agent_id=None)
+    ctx = CreateMemoryContext(
+        token=token,
+        orchestrator=MagicMock(),
+        idempotency_ledger=ledger,
+        idempotency_key="unit-memory-key",
+    )
+    request = CreateMemoryRequest(
+        agent_id=agent_id,
+        content="hello",
+        labels=labels,
+    )
+
+    with pytest.raises(ValidationError):
+        await create_memory(request, Response(), ctx)
+
+    assert ledger.events == []
+    assert _pending_heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_create_memory_invalid_label_taxonomy_rejected_before_claim() -> None:
+    org_id, agent_id = uuid4(), uuid4()
+    ledger = _RecordingLedger(
+        _owned_outcome(org_id, agent_id),
+        config=_LedgerConfig(interval=0.01),
+    )
+    token = ValidateResult(org_id=org_id, permissions=0, agent_id=None)
+    ctx = CreateMemoryContext(
+        token=token,
+        orchestrator=MagicMock(),
+        idempotency_ledger=ledger,
+        idempotency_key="unit-memory-key",
+    )
+    request = CreateMemoryRequest.model_construct(
+        agent_id=agent_id,
+        content="hello",
+        labels=[MemoryLabelSchema.model_construct(label="bogus", confidence=0.5)],
+    )
+
+    with pytest.raises(ValidationError) as exc:
+        await create_memory(request, Response(), ctx)
+
+    assert exc.value.field_code == "invalid_label"
+    assert ledger.events == []
     assert _pending_heartbeat_tasks() == []

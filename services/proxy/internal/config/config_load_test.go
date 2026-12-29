@@ -98,6 +98,19 @@ func idempotencyLeaseLoadCases() []loadCase {
 			},
 		},
 		{
+			name: "idempotency ledger lease minimum 3s",
+			env: map[string]string{
+				"IBEX_ENV":                            "development",
+				"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE": "3s",
+			},
+			check: func(t *testing.T, cfg Config) {
+				t.Helper()
+				if cfg.IdempotencyLedgerLease != 3*time.Second {
+					t.Fatalf("IdempotencyLedgerLease = %s, want 3s", cfg.IdempotencyLedgerLease)
+				}
+			},
+		},
+		{
 			name: "idempotency ledger lease zero rejected",
 			env: map[string]string{
 				"IBEX_ENV":                            "development",
@@ -110,6 +123,22 @@ func idempotencyLeaseLoadCases() []loadCase {
 			env: map[string]string{
 				"IBEX_ENV":                            "development",
 				"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE": "-1s",
+			},
+			wantErr: true,
+		},
+		{
+			name: "idempotency ledger lease 2s below minimum rejected",
+			env: map[string]string{
+				"IBEX_ENV":                            "development",
+				"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE": "2s",
+			},
+			wantErr: true,
+		},
+		{
+			name: "idempotency ledger lease 150ms below minimum rejected",
+			env: map[string]string{
+				"IBEX_ENV":                            "development",
+				"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE": "150ms",
 			},
 			wantErr: true,
 		},

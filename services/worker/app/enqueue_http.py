@@ -504,6 +504,11 @@ async def _dispatch_and_finalize(context: _EnqueueDispatchContext) -> Response:
     heartbeat = context.heartbeat
     try:
         task_id = await _dispatch_extract_bounded(request, kwargs)
+    except asyncio.CancelledError:
+        # The dispatch worker thread may still be publishing; stop refreshing
+        # the lease but do not release the claim out from under it.
+        await _stop_heartbeat(heartbeat)
+        raise
     except DispatchBusyError:
         await _release_durable_claim(ledger, outcome, heartbeat)
         return _unavailable()

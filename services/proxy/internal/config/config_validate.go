@@ -128,8 +128,8 @@ func (c Config) validateIdempotency() error {
 	if c.IdempotencyRedisTimeout <= 0 {
 		return fmt.Errorf("IBEX_IDEMPOTENCY_REDIS_TIMEOUT must be positive")
 	}
-	if c.IdempotencyLedgerLease <= 0 {
-		return fmt.Errorf("IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE must be positive")
+	if c.IdempotencyLedgerLease < minIdempotencyLedgerLease {
+		return fmt.Errorf("IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE must be at least %s", minIdempotencyLedgerLease)
 	}
 	if c.BudgetReservationLease < minBudgetReservationLease || c.BudgetReservationLease > maxBudgetReservationLease {
 		return fmt.Errorf("IBEX_BUDGET_RESERVATION_LEASE must be between 1m and 24h")

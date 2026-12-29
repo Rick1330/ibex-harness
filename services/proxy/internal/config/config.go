@@ -49,6 +49,9 @@ const (
 	defaultIdempotencyTTL         = 24 * time.Hour
 	defaultIdempotencyRedisTO     = 50 * time.Millisecond
 	defaultIdempotencyLedgerLease = 2 * time.Minute
+	// minIdempotencyLedgerLease keeps lease/3 at or above the 1s heartbeat
+	// floor so the first renewal can fire before the claim expires.
+	minIdempotencyLedgerLease     = 3 * time.Second
 	defaultBudgetReservationLease = 15 * time.Minute
 	minBudgetReservationLease     = time.Minute
 	maxBudgetReservationLease     = 24 * time.Hour
@@ -189,7 +192,8 @@ type Config struct {
 	IdempotencyTTL          time.Duration
 	IdempotencyRedisTimeout time.Duration
 	// IdempotencyLedgerLease is the durable claim lease; claim heartbeats renew
-	// it at max(1s, lease/3) while an owned request is in flight.
+	// it at max(1s, lease/3) while an owned request is in flight. Minimum 3s so
+	// lease/3 is at least the 1s heartbeat floor.
 	IdempotencyLedgerLease time.Duration
 	// BudgetReservationLease bounds durable hard-cap holds on the proxy
 	// admission path (GAP-006); sized for the longest expected provider call.

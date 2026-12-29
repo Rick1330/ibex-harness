@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ibex_idempotency import HeartbeatOptions, LeaseHeartbeat, start_lease_heartbeat
+from ibex_idempotency.heartbeat import _invoke_callback
 
 
 class _Ledger:
@@ -363,3 +364,12 @@ async def test_caller_cancellation_during_stop_drains_then_propagates() -> None:
     assert events == ["cleanup"]
     assert handle.done()
     assert _pending_background_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_invoke_callback_reraises_cancellation() -> None:
+    async def cancelling_callback(*_args: Any) -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await _invoke_callback(cancelling_callback)
