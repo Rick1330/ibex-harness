@@ -1,19 +1,26 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { inject, shallowRef } from "#imports";
 import type { OperatorTraceDetailResponse } from "../../../services/console/shared/operator/generated/types.gen";
 import { related, link, title, type Sample } from "../data/console";
 const { row } = defineProps<{ row: Sample }>();
-const snapshot =
-  inject<Ref<{ traces: OperatorTraceDetailResponse[] }>>("demoSnapshot")!;
-const trace = snapshot.value.traces.find((t) => t.trace_id === row.id)!;
+const snapshot = requiredSample(
+  inject<Ref<{ traces: OperatorTraceDetailResponse[] }>>("demoSnapshot"),
+);
+const trace = requiredSample(
+  snapshot.value.traces.find((t) => t.trace_id === row.id),
+);
 const start = Date.parse(trace.started_at);
-const duration = trace.duration_ms!;
+const duration = requiredSample(trace.duration_ms);
 const stages = trace.spans.map((s) => ({
   ...s,
   offset: Date.parse(s.started_at) - start,
-  ms: Date.parse(s.ended_at!) - Date.parse(s.started_at),
+  ms: Date.parse(requiredSample(s.ended_at)) - Date.parse(s.started_at),
 }));
-const selected = shallowRef(stages.find((s) => s.error_code) || stages[0]!);
-const agent = related("agents", row.fields.Agent)[0]!;
+const selected = shallowRef(
+  stages.find((s) => s.error_code) || requiredSample(stages.at(0)),
+);
+const agent = requiredSample(related("agents", row.fields.Agent).at(0));
 const notes: Record<string, string> = {
   "Directive resolution":
     row.fields.Agent + " loaded directive " + agent.fields["Dir."] + ".",

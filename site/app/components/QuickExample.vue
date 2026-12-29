@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample, ownValue } from "../../shared/samples";
+import { computed, ref, shallowRef, useAppConfig } from "#imports";
 import { quick, docs, repo } from "../data/navigation";
 const examples: Record<string, string> = useAppConfig().showcase.examples;
 const agents = [
@@ -22,7 +24,7 @@ const tasks = [
   {
     name: "Start a local sandbox",
     description: "Run Auth and Proxy and verify a mock completion.",
-    source: "https://ibexharness.com"+quick,
+    source: "https://ibexharness.com" + quick,
     body: `Set up IBEX Harness locally in mock mode. Reuse a clean checkout or clone ${repo} into a new directory. Verify Git, Go, Make, Docker Compose, available ports and the target database. Check for conflicting environment overrides without displaying values.
 
 Use the quickstart's isolated development stack. Ask before installing dependencies, running migrations or seeding. Keep IBEX_LLM_MODE=mock. Start Auth before Proxy, wait for readiness, then send the documented synthetic chat request. Confirm HTTP 200 and a valid completion. Explain what this proves and list the commands to stop only the services you started.`,
@@ -30,7 +32,7 @@ Use the quickstart's isolated development stack. Ask before installing dependenc
   {
     name: "Connect an existing app",
     description: "Route one development request through the proxy.",
-    source: "https://ibexharness.com"+quick,
+    source: "https://ibexharness.com" + quick,
     body: `Find this application's OpenAI-compatible chat client. Identify where it sets its endpoint, credentials, headers and timeouts. Show the smallest development-only change that sends a test request to the local IBEX Proxy. If the client or proxy is missing, stop and identify the prerequisite.
 
 Keep production defaults unchanged. Use IBEX_TEST_PAT for bearer authentication and IBEX_TEST_AGENT_ID for X-IBEX-Agent-ID. Verify that the final POST path is /v1/chat/completions without duplicating /v1. Test with a synthetic message in mock mode. Add a focused check that IBEX credentials cannot reach the original provider. Show the changed files and how to revert.`,
@@ -38,13 +40,13 @@ Keep production defaults unchanged. Use IBEX_TEST_PAT for bearer authentication 
   {
     name: "Test memory search",
     description: "Check a read-only MCP connection with sample data.",
-    source: "https://ibexharness.com"+docs + "/mcp/memory-server",
+    source: "https://ibexharness.com" + docs + "/mcp/memory-server",
     body: `Check whether this workspace supports a local Streamable HTTP MCP client. Read services/mcp-memory/README.md in ${repo} and verify the configured local endpoint, transport and prerequisites. Treat the memory server as provisional. Ask before changing client configuration.
 
 Use an isolated test tenant and a MemoryRead credential supplied locally. Check readiness, connect to /mcp and confirm search_memory is available. Search for a synthetic phrase with limit 1. Use an agent ID only when required by the principal. Do not create memories or print result content. Report the tool status and hit count, distinguishing an empty success from an authorization failure. Show how to remove this connection.`,
   },
 ];
-const agent = shallowRef(agents[0]!);
+const agent = shallowRef(requiredSample(agents.at(0)));
 const manual = ref(false);
 const language = ref("curl");
 const copied = ref(-1);
@@ -64,12 +66,15 @@ function reset() {
   copied.value = failed.value = expanded.value = -1;
 }
 async function copy(i: number) {
-  const value = manual.value ? examples[language.value]! : prompts.value[i]!;
+  const value = manual.value
+    ? ownValue(examples, language.value)
+    : prompts.value.at(i);
   copied.value = failed.value = -1;
   try {
-    await navigator.clipboard.writeText(value);
+    await navigator.clipboard.writeText(requiredSample(value));
     copied.value = i;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
     failed.value = expanded.value = i;
   }
 }
@@ -149,15 +154,15 @@ async function copy(i: number) {
               >
                 <rect x="5" y="5" width="9" height="10" rx="2" />
                 <path d="M3 11H2V1h9v2" /></svg
-              ><span role="status">{{ copied === i ? "Copied" : "Copy" }}</span>
+              ><output>{{ copied === i ? "Copied" : "Copy" }}</output>
             </button>
           </div>
           <div v-show="expanded === i" :id="'task-' + i" class="prompt">
             <b>{{ agent.name }} · {{ task.name }}</b>
-            <p v-if="failed === i" role="status">
+            <output v-if="failed === i">
               Clipboard unavailable. Select the prompt below to copy it.
-            </p>
-            <div tabindex="0">{{ prompts[i] }}</div>
+            </output>
+            <div>{{ prompts[i] }}</div>
           </div>
         </div>
       </template>
@@ -183,10 +188,10 @@ async function copy(i: number) {
               {{ copied === 0 ? "Copied" : "Copy" }}
             </button>
           </div>
-          <pre tabindex="0">{{ examples[language] }}</pre>
-          <div v-if="failed === 0" class="note" role="status">
+          <pre>{{ examples[language] }}</pre>
+          <output v-if="failed === 0" class="note">
             Select the code to copy it manually.
-          </div>
+          </output>
         </div>
       </template>
     </div>

@@ -1,5 +1,13 @@
 <script setup lang="ts">
 import {
+  computed,
+  onMounted,
+  onUnmounted,
+  ref,
+  useRoute,
+  watch,
+} from "#imports";
+import {
   destinations,
   docs,
   product,
@@ -37,8 +45,12 @@ function outside(e: Event) {
     open.value = false;
   }
 }
-onMounted(() => document.addEventListener("pointerdown", outside));
-onUnmounted(() => document.removeEventListener("pointerdown", outside));
+onMounted(() => {
+  document.addEventListener("pointerdown", outside);
+});
+onUnmounted(() => {
+  document.removeEventListener("pointerdown", outside);
+});
 </script>
 <template>
   <header ref="header" @keydown.esc="close">
@@ -127,12 +139,15 @@ onUnmounted(() => document.removeEventListener("pointerdown", outside));
       </details>
       <a :href="docs">Docs</a><a :href="releasePage">Releases</a
       ><NuxtLink to="/community">Community</NuxtLink>
-      <a class="mobile" :href="repo"> <SocialMark name="GitHub" />Star on GitHub ↗</a
+      <a class="mobile" :href="repo">
+        <SocialMark name="GitHub" />Star on GitHub ↗</a
       ><a class="mobile" href="/demo/#overview">Console demo →</a>
     </nav>
     <UContentSearchButton v-if="contentSearch" label="Search" />
     <QuickSearch v-else :items="destinations" placeholder="Search the site" />
-    <a :href="repo" class="git"> <SocialMark name="GitHub" />Star on GitHub ↗</a>
+    <a :href="repo" class="git">
+      <SocialMark name="GitHub" />Star on GitHub ↗</a
+    >
     <ThemeSwitch />
     <a class="demo" href="/demo/#overview">Console demo →</a>
     <button
@@ -156,9 +171,9 @@ onUnmounted(() => document.removeEventListener("pointerdown", outside));
   padding-block: 12px;
 }
 @media (max-width: 960px) {
-.docs-menu[open] {
-  display: block;
-}
+  .docs-menu[open] {
+    display: block;
+  }
 }
 
 .marketing #products .tour-link {

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { computed, ref } from "#imports";
 import { docs } from "../data/navigation";
 const memories = [
   { name: "Deployment runbook", tokens: 384, score: 96 },
@@ -18,7 +20,7 @@ const packs = memories
   }))
   .sort((a, b) => b.score - a.score || a.tokens - b.tokens);
 const budget = ref(512);
-const pack = computed(() => packs.find((p) => p.tokens <= budget.value)!);
+const pack = computed(() => requiredSample(packs.find((p) => p.tokens <= budget.value)));
 </script>
 <template>
   <section id="context" class="assembly">
@@ -78,10 +80,10 @@ const pack = computed(() => packs.find((p) => p.tokens <= budget.value)!);
           }"
         />
       </div>
-      <div class="result" role="status">
+      <output class="result">
         <b>{{ pack.items.length }} of 4 packed</b
         ><span>{{ pack.tokens }} used · {{ budget - pack.tokens }} free</span>
-      </div>
+      </output>
       <div class="example-label">
         Illustrative scores and token estimates · Provisional
       </div>

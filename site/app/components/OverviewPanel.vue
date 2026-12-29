@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { computed, ref } from "#imports";
 import { metrics, bars, lines } from "../data/overview.json";
 import { related, link } from "../data/console";
 const destinations = [
@@ -15,15 +17,15 @@ const buckets = Array.from({ length: 96 }, (_, i) => ({
     String((9 + Math.floor(i / 4)) % 24).padStart(2, "0") +
     ":" +
     String((i % 4) * 15).padStart(2, "0"),
-  ok: bars[i * 2]!,
-  errors: bars[i * 2 + 1]!,
+  ok: requiredSample(bars.at(i * 2)),
+  errors: requiredSample(bars.at(i * 2 + 1)),
   latency: lines.map((line) =>
     Math.round(
-      ((228 - Number(line.split(" ")[i]?.split(",")[1])) * 5210) / 218,
+      ((228 - Number(line.split(" ").at(i)?.split(",")[1])) * 5210) / 218,
     ),
   ),
 }));
-const point = computed(() => buckets[selected.value]!);
+const point = computed(() => requiredSample(buckets.at(selected.value)));
 const changes = [
   ["11:30", "ClickHouse reported degraded", "platform/clickhouse"],
   [
@@ -75,7 +77,7 @@ const limit = ref(5);
     projections trail the outbox by 8.8 s. Requests are still being served.
     Inspect platform →</a
   >
-  <div class="metrics" role="group" aria-label="Overview metrics">
+  <fieldset class="metrics" aria-label="Overview metrics">
     <a
       v-for="(m, i) in metrics"
       :key="m.label"
@@ -92,7 +94,7 @@ const limit = ref(5);
         /></svg
       >{{ m.delta }}</a
     >
-  </div>
+  </fieldset>
   <div class="charts">
     <article>
       <h2>
@@ -286,7 +288,7 @@ const limit = ref(5);
   </details>
   <details>
     <summary>Chart data · 15-minute intervals</summary>
-    <div class="intervals" tabindex="0">
+    <div class="intervals">
       <table>
         <thead>
           <tr>

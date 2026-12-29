@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { computed } from "#imports";
 import type { activity } from "../data/context";
 const { turns, timings, events, session } = defineProps<{
   turns: (string | undefined)[][];
@@ -20,8 +22,8 @@ const rows = computed(() =>
     : ["Message", "Operation", "Memory activity", "Outcome"],
 );
 function entries(i: number) {
-  const turn = turns[i]!;
-  const t = timings[i];
+  const turn = requiredSample(turns.at(i));
+  const t = timings.at(i);
   const matches = events.filter((e) => e.turn === i + 1);
   if (!t)
     return [
@@ -68,16 +70,16 @@ function entries(i: number) {
           @mouseenter="current = i"
         >
           <b
-            >Turn {{ i + 1 }} <small>{{ timings[i]?.time }}</small></b
+            >Turn {{ i + 1 }} <small>{{ timings.at(i)?.time }}</small></b
           >
           <span v-for="(entry, j) in entries(i)" :key="j"
             >{{ entry }}
             <i
-              v-if="timings[i] && j === 1"
-              :style="{ width: (timings[i]!.packed / 4096) * 100 + '%' }"
+              v-if="timings.at(i) && j === 1"
+              :style="{ width: (timings.at(i)!.packed / 4096) * 100 + '%' }"
             />
             <i
-              v-if="timings[i] && j === 2"
+              v-if="timings.at(i) && j === 2"
               :style="{ width: (parseFloat(turn[3]!) / 1.4) * 100 + '%' }"
             />
           </span>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { definePageMeta, shallowRef, useSeoMeta } from "#imports";
 import { socials, repo, quick, releasePage } from "../data/navigation";
 definePageMeta({ layout: false });
 useSeoMeta({
@@ -40,7 +42,7 @@ const actions = [
     ],
   },
 ];
-const active = shallowRef(actions[0]!);
+const active = shallowRef(requiredSample(actions[0]));
 </script>
 <template>
   <div class="marketing">

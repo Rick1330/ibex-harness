@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { shallowRef } from "#imports";
 const examples = [
   {
     step: "Conversation",
@@ -40,7 +42,7 @@ const examples = [
     ],
   },
 ];
-const current = shallowRef(examples[0]!);
+const current = shallowRef(requiredSample(examples[0]));
 </script>
 <template>
   <section class="story">

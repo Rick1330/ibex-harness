@@ -1,3 +1,4 @@
+import { requiredSample, ownValue } from "../../shared/samples";
 import groups from "./groups.json";
 export type Sample = { id: string; fields: Record<string, string> };
 export const tables: Record<
@@ -5,7 +6,7 @@ export const tables: Record<
   { description: string; metrics?: string[][]; rows: Sample[] }
 > = {};
 export const navigation = groups.slice(0, -1);
-export const auth = groups.at(-1)!.items.map((item) => item.key);
+export const auth = requiredSample(groups.at(-1)).items.map((item) => item.key);
 export const tabs: Record<string, string[]> = {
   agents: [
     "agent-detail",
@@ -42,17 +43,17 @@ export function label(key: string) {
   const text = key
     .replace(/^(agent|memory|session(?!-lifecycle))-/, "")
     .replaceAll("-", " ");
-  return names[key] || text.charAt(0).toUpperCase() + text.slice(1);
+  return ownValue(names, key) || text.charAt(0).toUpperCase() + text.slice(1);
 }
 export function title(row: Sample) {
   return Object.values(row.fields)[0] || row.id;
 }
 export function related(key: string, agent?: string) {
-  return (tables[key]?.rows || []).filter(
+  return (ownValue(tables, key)?.rows || []).filter(
     (row) => !agent || row.fields.Agent === agent,
   );
 }
 export function link(key: string, row: Sample, origin = "") {
-  const page = tabs[key]?.[0] || key;
+  const page = ownValue(tabs, key)?.at(0) || key;
   return "#" + page + "/" + row.id + (origin ? "/" + origin : "");
 }

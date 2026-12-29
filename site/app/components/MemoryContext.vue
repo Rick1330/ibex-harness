@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "#imports";
 import { link, related, title, type Sample } from "../data/console";
 import { sources, retrievals } from "../data/context";
 const { row, mode = "preview" } = defineProps<{ row: Sample; mode?: string }>();

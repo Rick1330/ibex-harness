@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref, watch } from "#imports";
 import { activity } from "../data/context";
 import { link, title, type Sample } from "../data/console";
 const { row } = defineProps<{ row: Sample }>();

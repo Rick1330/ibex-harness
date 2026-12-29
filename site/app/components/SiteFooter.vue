@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted, ref, useState } from "#imports";
 import { sections, socials } from "../data/navigation";
 const hydrated = ref(false);
 onMounted(() => {
@@ -10,7 +11,7 @@ const open = useState("preferencesOpen", () => false);
   <footer class="footer">
     <div class="strip">
       <a class="brand" href="/"><i />IBEX Harness</a>
-      <div class="networks" role="group" aria-label="Community channels">
+      <nav class="networks" aria-label="Community channels">
         <a
           v-for="(href, name) in socials"
           :key="href"
@@ -19,7 +20,7 @@ const open = useState("preferencesOpen", () => false);
           :title="name"
           ><SocialMark :name="name"
         /></a>
-      </div>
+      </nav>
     </div>
     <div v-for="(group, heading) in sections" :key="heading">
       <strong>{{ heading }}</strong>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted, useColorMode, useHead, useState, watch } from "#imports";
 const route = useRoute();
 const theme = useState("theme", () => "light");
 const color = useColorMode();

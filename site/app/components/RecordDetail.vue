@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { computed, ref, shallowRef, useState, watch } from "#imports";
 import { type Sample, related, link, title } from "../data/console";
 import { exchanges } from "../data/conversations";
 import { activity } from "../data/context";
@@ -78,7 +80,7 @@ const timings = [
     operation: "Evidence complete · fence 6 · 4 of 4 turns captured",
   },
 ];
-const timing = computed(() => timings[current.value]!);
+const timing = computed(() => requiredSample(timings.at(current.value)));
 function scrollToTurn() {
   document
     .getElementById("turn-" + current.value)
@@ -93,7 +95,7 @@ const shown = computed(() =>
     .filter(({ value, index }) =>
       [
         ...value,
-        order ? timings[index]?.operation : "",
+        order ? timings.at(index)?.operation : "",
         ...candidates(index).map((e) => title(e.memory)),
       ]
         .join(" ")
@@ -104,9 +106,9 @@ const shown = computed(() =>
 const current = useState<number>("turn-" + row.id, () => (order ? 1 : 0));
 watch(shown, (items) => {
   if (items.length && !items.some((t) => t.index === current.value))
-    current.value = items[0]!.index;
+    current.value = requiredSample(items.at(0)).index;
 });
-const turn = computed(() => turns[current.value]!);
+const turn = computed(() => requiredSample(turns.at(current.value)));
 </script>
 <template>
   <TracePanel v-if="page === 'run-detail'" :row="row" />

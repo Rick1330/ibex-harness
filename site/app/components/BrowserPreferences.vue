@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick, onMounted, onUnmounted, ref, useState, watch } from "#imports";
 const open = useState("preferencesOpen", () => false);
 const theme = useState("theme", () => "light");
 const compact = useState("compact", () => false);
@@ -58,7 +59,7 @@ function choose(allow: boolean) {
 function syncChoice(e: StorageEvent) {
   if (!e.key || e.key === "ibex-preferences") load();
 }
-onUnmounted(() => window.removeEventListener("storage", syncChoice));
+onUnmounted(() => { window.removeEventListener("storage", syncChoice); });
 onMounted(() => {
   theme.value = matchMedia("(prefers-color-scheme: dark)").matches
     ? "dark"
@@ -102,7 +103,7 @@ onMounted(() => {
         sites have their own privacy practices.
       </p>
     </details>
-    <p v-if="warning" role="status">{{ warning }}</p>
+    <output v-if="warning">{{ warning }}</output>
     <div>
       <button id="decline-settings" @click="choose(false)">Don’t save</button
       ><button id="allow-settings" @click="choose(true)">Save settings</button>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { computed, ref, useState } from "#imports";
 const views = [
   {
     name: "Sessions",
@@ -47,7 +49,7 @@ const shots = import.meta.glob<string>(
 );
 const theme = useState<string>("theme");
 const selected = ref(0);
-const current = computed(() => views[selected.value]!);
+const current = computed(() => requiredSample(views.at(selected.value)));
 function source(width: number) {
   return shots[
     `../assets/tour/${current.value.screen}-${width}-${theme.value}.png`

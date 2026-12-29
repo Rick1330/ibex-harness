@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ownValue } from "../../shared/samples";
+import { computed, ref, toRaw, useState, watch } from "#imports";
 import {
   type Sample,
   title,
@@ -13,7 +15,7 @@ const props = defineProps<{
   selectedId?: string;
 }>();
 const rows = related(props.kind, props.agent?.fields.Agent);
-const keys = Object.keys(rows[0]?.fields || {});
+const keys = Object.keys(rows.at(0)?.fields || {});
 const fields: Record<string, string[]> = {
   "audit-log": ["Action", "Actor", "Target", "Outcome", "When"],
   incidents: ["Incident", "Severity", "State", "Owner", "Opened"],
@@ -29,7 +31,7 @@ const fields: Record<string, string[]> = {
   ],
   explore: ["Trace", "Agent", "Duration", "Evidence", "At"],
 };
-const defaults = (fields[props.kind] || keys.slice(0, 5)).filter(
+const defaults = (ownValue(fields, props.kind) ?? keys.slice(0, 5)).filter(
   (k) => !props.agent || k !== "Agent",
 );
 const columnKeys = keys.filter((key) => !props.agent || key !== "Agent");
@@ -55,7 +57,7 @@ const facets = keys.filter(
       "Action",
       "Destination",
       "Server",
-    ].includes(k) && new Set(rows.map((r) => r.fields[k])).size > 1,
+    ].includes(k) && new Set(rows.map((r) => ownValue(r.fields, k))).size > 1,
 );
 const primary = ["sessions", "memories", "explore"].includes(props.kind);
 const filtersOpen = ref(primary && matchMedia("(min-width:1141px)").matches);
@@ -76,7 +78,7 @@ const presets: Record<string, Record<string, (r: Sample) => boolean>> = {
   "audit-log": {
     "Needs attention": (r) => r.fields.Outcome !== "applied",
     Denied: (r) => r.fields.Outcome === "rejected",
-    "Policy changes": (r) => r.fields.Action!.includes("policy"),
+    "Policy changes": (r) => r.fields.Action?.includes("policy") ?? false,
   },
   incidents: {
     Open: (r) => r.fields.State !== "resolved",
@@ -85,28 +87,32 @@ const presets: Record<string, Record<string, (r: Sample) => boolean>> = {
   agents: {
     Active: (r) => r.fields.Status === "active",
     Inactive: (r) => r.fields.Status !== "active",
-    "Error rate ≥ 1%": (r) => parseFloat(r.fields["Error rate"]!) >= 1,
+    "Error rate ≥ 1%": (r) =>
+      Number.parseFloat(r.fields["Error rate"] ?? "") >= 1,
   },
   sessions: {
     Errored: (r) => r.fields.Status === "errored",
-    "Slow (>10 s)": (r) => parseFloat(r.fields.Latency!) > 10,
-    "Memory extracted": (r) => /↑[1-9]/.test(r.fields["Recall / writes"]!),
+    "Slow (>10 s)": (r) => Number.parseFloat(r.fields.Latency ?? "") > 10,
+    "Memory extracted": (r) => /↑[1-9]/.test(r.fields["Recall / writes"] ?? ""),
   },
   memories: {
     "Never retrieved": (r) => r.fields.Retrieved === "0",
     Quarantined: (r) => r.fields.Status === "quarantined",
-    "Contains PII": (r) => r.fields.Tags!.includes("PII"),
+    "Contains PII": (r) => r.fields.Tags?.includes("PII") ?? false,
     Superseded: (r) => r.fields.Status === "superseded",
     Imported: (r) => r.fields["Extracted from"] === "import",
   },
   explore: {
     "Partial evidence": (r) => r.fields.Evidence === "partial",
-    "Slow (>5 s)": (r) => parseFloat(r.fields.Duration!) > 5,
+    "Slow (>5 s)": (r) => Number.parseFloat(r.fields.Duration ?? "") > 5,
   },
 };
 function matches(row: Sample) {
   const { query, preset, facet } = state.value;
-  if (preset && !presets[props.kind]?.[preset]?.(row)) return false;
+  if (preset) {
+    const test = ownValue(ownValue(presets, props.kind) ?? {}, preset);
+    if (!test?.(row)) return false;
+  }
   const haystack = [row.id, ...Object.values(row.fields)]
     .join(" ")
     .toLowerCase();
@@ -117,7 +123,7 @@ function matches(row: Sample) {
       .split(/\s+/)
       .every((word) => haystack.includes(word)) &&
     Object.entries(facet).every(
-      ([k, v]) => !v.length || v.includes(row.fields[k]!),
+      ([k, v]) => !v.length || v.includes(ownValue(row.fields, k) ?? ""),
     )
   );
 }
@@ -125,7 +131,11 @@ const visible = computed(() => {
   const found = rows.filter(matches);
   const group = state.value.group;
   return group
-    ? found.sort((a, b) => a.fields[group]!.localeCompare(b.fields[group]!))
+    ? found.sort((a, b) =>
+        (ownValue(a.fields, group) ?? "").localeCompare(
+          ownValue(b.fields, group) ?? "",
+        ),
+      )
     : found;
 });
 const selected = computed(
@@ -145,13 +155,15 @@ function restore(item: ReturnType<typeof blank>) {
   state.value = structuredClone(toRaw(item));
 }
 function toggle(key: string, value: string) {
-  const picked = state.value.facet[key] || [];
-  state.value.facet[key] = picked.includes(value)
+  if (!facets.includes(key)) return;
+  const picked = ownValue(state.value.facet, key) ?? [];
+  const next = picked.includes(value)
     ? picked.filter((item) => item !== value)
     : [...picked, value];
+  state.value.facet = { ...state.value.facet, [key]: next };
 }
 function choices(key: string) {
-  return [...new Set(rows.map((r) => r.fields[key]!))];
+  return [...new Set(rows.map((r) => ownValue(r.fields, key) ?? ""))];
 }
 watch(
   () => props.selectedId,
@@ -166,9 +178,11 @@ watch(
   { immediate: true },
 );
 function move(event: KeyboardEvent, delta: number) {
-  const el = event.currentTarget as HTMLElement;
-  const links = Array.from(el.parentElement!.querySelectorAll("a"));
-  links[links.indexOf(el as HTMLAnchorElement) + delta]?.focus();
+  const current = event.currentTarget;
+  if (!(current instanceof HTMLAnchorElement)) return;
+  const sibling =
+    delta > 0 ? current.nextElementSibling : current.previousElementSibling;
+  if (sibling instanceof HTMLAnchorElement) sibling.focus();
 }
 const explanations: Record<string, string> = {
   active: "Available for recall when the scope and token budget allow it.",

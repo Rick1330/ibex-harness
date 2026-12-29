@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ownValue } from "../../shared/samples";
+import { computed, ref } from "#imports";
 const { page } = defineProps<{ page: string }>();
 const stages: Record<string, string[][]> = {
   "login-states": [
@@ -61,7 +63,7 @@ const stages: Record<string, string[][]> = {
   ],
 };
 const selected = ref(0);
-const items = computed(() => stages[page] || []);
+const items = computed(() => ownValue(stages, page) ?? []);
 </script>
 <template>
   <p>Sign-in illustration · Credentials are disabled in this demo.</p>

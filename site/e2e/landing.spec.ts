@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { waitHydrated } from './helpers'
 
-test.describe('landing hero console', () => {
-  test.beforeEach(async ({page})=>{
-    await page.addInitScript(()=>localStorage.setItem('ibex-preferences','decline'))
-  })
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
+})
 
+test.describe('request inspector', () => {
   test('switches between request, context, and trace panels', async ({ page }) => {
     await page.goto('/product')
     await waitHydrated(page)
@@ -63,7 +63,9 @@ test.describe('landing hero console', () => {
     await expect(code.locator('.landing-code-token--keyword').first()).toHaveText('const')
     await expect(code.locator('.landing-code-token--function').first()).toHaveText('fetch')
   })
+})
 
+test.describe('copy controls', () => {
   test('copies the request example', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     await page.goto('/product')
@@ -108,7 +110,9 @@ test.describe('landing hero console', () => {
     await expect(button).toContainText('Copied')
     await expect(button).toHaveAttribute('aria-label', 'Copied quickstart commands')
   })
+})
 
+test.describe('landing page', () => {
   test('landing field stays on the landing page only', async ({ page }) => {
     await page.goto('/')
 

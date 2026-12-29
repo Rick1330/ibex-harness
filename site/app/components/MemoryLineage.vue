@@ -8,8 +8,8 @@ const source = related("sessions").find((s) =>
   f["Extracted from"]?.includes(s.id),
 );
 
-const previous =
-  row.id === "2b70d9e3" ? "7d18c6a9" : row.id === "7d18c6a9" ? "2b70d9e3" : "";
+const versions: Record<string, string> = { "2b70d9e3": "7d18c6a9", "7d18c6a9": "2b70d9e3" };
+const previous = versions[row.id];
 const replacement = related("memories").find((r) => r.id === previous);
 </script>
 <template>

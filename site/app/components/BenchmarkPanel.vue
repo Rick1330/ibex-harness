@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAppConfig } from "#imports";
 import { benchmarkPage } from "../data/navigation";
 const run = useAppConfig().showcase.benchmark;
 const stats = run.k6;

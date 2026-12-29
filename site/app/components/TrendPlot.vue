@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { requiredSample, ownValue } from "../../shared/samples";
+import { computed, ref } from "#imports";
 import data from "../data/trends.json";
 const { metric } = defineProps<{ metric: keyof typeof data }>();
-const [heading, a, b, unit] = {
+const labels = {
   drift: ["Recall packed tokens per turn", "30 d baseline", "This week", "tok"],
   tokens: ["Tokens by interval", "Input", "Output", "k"],
   latency: ["Model latency", "p50", "p95", "ms"],
-}[metric] as [string, string, string, string];
-const series = data[metric];
+} as const;
+const [heading, a, b, unit] = requiredSample(ownValue(labels, metric));
+const series = requiredSample(ownValue(data, metric));
 const max = Math.max(...series.flat()) * 1.1;
 const index = ref(95);
 const time = computed(() =>

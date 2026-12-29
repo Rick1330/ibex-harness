@@ -1,3 +1,4 @@
+import { requiredSample, ownValue } from "../../shared/samples";
 import { title, type Sample } from "./console";
 
 // Each exchange supplies the next user message and the preceding reply.
@@ -116,13 +117,13 @@ const conversations: Record<string, Exchange[]> = {
   ],
 };
 export function exchanges(row: Sample) {
-  const messages = conversations[row.id] || [];
+  const messages = ownValue(conversations, row.id) ?? [];
   return Array.from({ length: messages.length + 1 }, (_, i) => [
-    i ? messages[i - 1]![0] : title(row),
-    messages[i]?.[1] ?? row.fields["Last event"]!,
+    i ? requiredSample(messages.at(i - 1))[0] : title(row),
+    messages.at(i)?.[1] ?? requiredSample(row.fields["Last event"]),
     row.id === "5e1a7c39" && i === 3
       ? "Model timeout"
-      : row.fields.Tools?.split(" ")[i] || "none",
+      : row.fields.Tools?.split(" ").at(i) || "none",
     "",
     "",
   ]);

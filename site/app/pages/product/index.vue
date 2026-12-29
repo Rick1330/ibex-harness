@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { requiredSample } from "../../../shared/samples";
+import { definePageMeta, shallowRef, useSeoMeta } from "#imports";
 definePageMeta({ layout: false });
 useSeoMeta({
   title: "Request lifecycle",
@@ -28,7 +30,7 @@ const routes = [
     cta: "Read the authentication guide",
   },
 ];
-const selected = shallowRef(routes[0]!);
+const selected = shallowRef(requiredSample(routes[0]));
 </script>
 <template>
   <div>

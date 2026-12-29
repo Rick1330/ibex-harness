@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from "#imports";
 const { items, placeholder } = defineProps<{
   items: { name: string; href: string }[];
   placeholder: string;
@@ -23,8 +24,8 @@ function keys(e: KeyboardEvent) {
     open();
   }
 }
-onMounted(() => window.addEventListener("keydown", keys));
-onUnmounted(() => window.removeEventListener("keydown", keys));
+onMounted(() => { window.addEventListener("keydown", keys); });
+onUnmounted(() => { window.removeEventListener("keydown", keys); });
 </script>
 <template>
   <button class="find" :aria-label="placeholder" @click="open">
@@ -46,6 +47,7 @@ onUnmounted(() => window.removeEventListener("keydown", keys));
     :aria-label="placeholder"
     @close="showing = false"
     @click.self="dialog?.close()"
+    @keydown.esc="dialog?.close()"
   >
     <div>
       <div class="query">

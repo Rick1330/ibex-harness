@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, useState } from "#imports";
 const theme = useState<string>("theme");
 const target = computed(() => (theme.value === "dark" ? "light" : "dark"));
 function toggle() {

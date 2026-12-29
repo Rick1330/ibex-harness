@@ -1,3 +1,4 @@
+import { requiredSample, ownValue } from "../../../shared/samples";
 import {
   zCursorPageOperatorAgent,
   zCursorPageOperatorMemory,
@@ -43,12 +44,13 @@ const agents = zCursorPageOperatorAgent.parse(
       updated_at: at,
       last_active_at: null,
       status:
-        (
+        ownValue(
           { "fraud-sentinel": "paused", "warranty-desk": "archived" } as Record<
             string,
             string
-          >
-        )[id] || "active",
+          >,
+          id,
+        ) ?? "active",
       tags: [],
       total_sessions: numeric(f["Sessions, 24 h"]),
       total_memories: numeric(f.Memories),
@@ -57,7 +59,7 @@ const agents = zCursorPageOperatorAgent.parse(
   ),
 );
 function agent(name: string) {
-  return agents.data.find((a) => a.name === name)!;
+  return requiredSample(agents.data.find((a) => a.name === name));
 }
 const sessions = zCursorPageOperatorSession.parse(
   page(
@@ -93,7 +95,7 @@ const memories = zCursorPageOperatorMemory.parse(
     tables.memories.rows.map(({ id, fields: f }) => {
       const deleted = f.Status === "deleted",
         created = deleted ? at : date(f.Created),
-        source = f["Extracted from"].match(/[0-9a-f]{8}/)?.[0];
+        source = /[0-9a-f]{8}/.exec(f["Extracted from"])?.[0];
       return {
         id: uuid(id),
         agent_id: agent(f.Agent).id,
@@ -142,11 +144,13 @@ const directives = zOperatorDirectivePage.parse({
   observed_at: at,
 });
 function traceStatus(timeout: boolean) {
-  return timeout ? { status: "error", error_code: "model_timeout" } : { status: "ok", error_code: null };
+  return timeout
+    ? { status: "error", error_code: "model_timeout" }
+    : { status: "ok", error_code: null };
 }
 function trace({ id, fields: f }: Sample) {
-  const start = Date.parse(date(f.At!)),
-    ms = Math.round(Number.parseFloat(f.Duration!) * 1000),
+  const start = Date.parse(date(requiredSample(f.At))),
+    ms = Math.round(Number.parseFloat(requiredSample(f.Duration)) * 1000),
     failed = id === "c41d09aa";
   const time = (offset: number) => new Date(start + offset).toISOString();
   const points = failed
@@ -158,15 +162,15 @@ function trace({ id, fields: f }: Sample) {
       "Context assembly",
       "Model call",
       "Evidence delivery",
-    ][i],
-    started_at: time(points[i]!),
+    ].at(i),
+    started_at: time(requiredSample(points.at(i))),
     ended_at: time(end),
     ...traceStatus(failed && i === 2),
     span_id: id + "-" + i,
     parent_span_id: null,
   }));
   const item = {
-    agent_id: agent(f.Agent!).id,
+    agent_id: agent(requiredSample(f.Agent)).id,
     checkpoint_id: null,
     duration_ms: ms,
     started_at: time(0),
@@ -299,7 +303,7 @@ export default defineEventHandler(() => ({
             ...r.fields,
             Owner: i === 1 ? "Unassigned" : "Platform on-call",
             State: i === 2 ? "resolved" : "investigating",
-            Service: ["Evidence", "Relay", "Recall"][i]!,
+            Service: requiredSample(["Evidence", "Relay", "Recall"].at(i)),
           },
         })),
         ...incidents.map((e) => ({

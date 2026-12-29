@@ -1,3 +1,4 @@
+import { requiredSample, ownValue } from "../../shared/samples";
 import { related, type Sample } from "./console";
 
 // Illustrative excerpts and retrievals. IDs point to the same records as the lists.
@@ -55,8 +56,8 @@ const events: Record<string, Event[]> = {
   "61f9c3b0": [["a1c2e8f4", 1, 0.73, true]],
 };
 export function retrievals(memory: Sample) {
-  return (events[memory.id] || []).map(([id, turn, score, packed]) => ({
-    session: related("sessions").find((s) => s.id === id)!,
+  return (ownValue(events, memory.id) ?? []).map(([id, turn, score, packed]) => ({
+    session: requiredSample(related("sessions").find((s) => s.id === id)),
     turn,
     score: score.toFixed(2),
     packed,
@@ -65,7 +66,7 @@ export function retrievals(memory: Sample) {
 export function activity(session: Sample) {
   return related("memories")
     .flatMap((memory) => {
-      const source = memory.fields["Extracted from"]!;
+      const source = requiredSample(memory.fields["Extracted from"]);
       const matches = retrievals(memory)
         .filter((e) => e.session === session)
         .map((e) => ({
@@ -79,7 +80,7 @@ export function activity(session: Sample) {
           memory,
           turn: Number(source.split("· T")[1]),
           action: "Extracted",
-          score: memory.fields.Confidence!,
+          score: requiredSample(memory.fields.Confidence),
         });
       return matches;
     })

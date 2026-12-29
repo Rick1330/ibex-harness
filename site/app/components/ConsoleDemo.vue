@@ -1,5 +1,14 @@
 <script setup lang="ts">
 import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  useState,
+  watch,
+} from "#imports";
+import {
   auth,
   navigation,
   tabs,
@@ -27,9 +36,11 @@ const hash = ref(location.hash);
 
 const menu = ref(false);
 const operations = ref(false);
-const previewKeys = navigation
-  .find((g) => g.title === "Operations preview")!
-  .items.map((i) => i.key);
+const previewKeys = new Set(
+  navigation
+    .filter((g) => g.title === "Operations preview")
+    .flatMap((g) => g.items.map((i) => i.key)),
+);
 
 const preferencesOpen = useState("preferencesOpen", () => false);
 const compact = useState("compact", () => false);
@@ -41,17 +52,20 @@ const pages = new Set([
   "deliveries",
   "erasure-receipt",
 ]);
-const page = computed(() =>
-  pages.has(path.value[0] || "") ? path.value[0]! : "overview",
-);
+const page = computed(() => {
+  const key = path.value[0] ?? "";
+  return pages.has(key) ? key : "overview";
+});
 const section = computed(
   () =>
-    Object.keys(tabs).find((k) => tabs[k]?.includes(page.value)) || page.value,
+    Object.entries(tabs).find(([, children]) =>
+      children.includes(page.value),
+    )?.[0] || page.value,
 );
 const targetTurn = computed(() =>
   page.value === "session-conversation" &&
   /^turn-[1-9]$/.test(path.value[2] || "")
-    ? Number(path.value[2]!.slice(5))
+    ? Number(path.value[2]?.slice(5))
     : 0,
 );
 const origin = computed(() => (targetTurn.value ? "" : path.value[2] || ""));
@@ -75,17 +89,14 @@ const back = computed(() =>
     ? "#agent-" + section.value + "/" + origin.value
     : "#" + section.value,
 );
-const child = computed(() =>
-  page.value === "agent-sessions"
-    ? "sessions"
-    : page.value === "agent-memories"
-      ? "memories"
-      : "",
-);
+const child = computed(() => {
+  if (page.value === "agent-sessions") return "sessions";
+  return page.value === "agent-memories" ? "memories" : "";
+});
 watch(
   active,
   (id) => {
-    if (previewKeys.includes(id)) operations.value = true;
+    if (previewKeys.has(id)) operations.value = true;
   },
   { immediate: true },
 );
@@ -111,14 +122,16 @@ onMounted(() => {
   change();
   window.addEventListener("hashchange", change);
 });
-onUnmounted(() => window.removeEventListener("hashchange", change));
+onUnmounted(() => {
+  window.removeEventListener("hashchange", change);
+});
 </script>
 <template>
   <div class="console" :class="{ compact }" @keydown.esc="menu = false">
     <ConsoleIcons />
     <div class="workspace">
-      <aside class="rail" :class="{ visible: menu }" @click="menu = false">
-        <a class="logo" href="#overview"
+      <aside class="rail" :class="{ visible: menu }">
+        <a class="logo" href="#overview" @click="menu = false"
           ><i /><span>IBEX Harness<small>Console</small></span></a
         >
         <nav v-for="group in navigation" :key="group.title">
@@ -137,6 +150,7 @@ onUnmounted(() => window.removeEventListener("hashchange", change));
               :key="item.key"
               :href="'#' + item.key"
               :aria-current="active === item.key ? 'page' : undefined"
+              @click="menu = false"
               ><svg aria-hidden="true"><use :href="'#i-' + item.icon" /></svg
               >{{ label(item.key) }}</a
             >
@@ -144,8 +158,7 @@ onUnmounted(() => window.removeEventListener("hashchange", change));
         </nav>
         <div class="reference-links">
           <a href="/docs">Docs ↗</a
-          ><a
-            href="/docs/architecture/status-and-evidence"
+          ><a href="/docs/architecture/status-and-evidence"
             >Status &amp; evidence ↗</a
           >
         </div>
@@ -264,7 +277,7 @@ onUnmounted(() => window.removeEventListener("hashchange", change));
           >
             <h1>
               {{ label(page) }}
-              <small v-if="previewKeys.includes(page)" class="chip"
+              <small v-if="previewKeys.has(page)" class="chip"
                 >Design preview</small
               >
             </h1>

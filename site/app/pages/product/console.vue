@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { definePageMeta, useSeoMeta } from "#imports";
 definePageMeta({ layout: false });
 useSeoMeta({
   title: "Console guide",

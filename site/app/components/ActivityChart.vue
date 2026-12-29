@@ -1,21 +1,20 @@
 <script setup lang="ts">
+import { requiredSample } from "../../shared/samples";
+import { computed, ref } from "#imports";
 import series from "../data/activity.json";
 const { kind, agent = "" } = defineProps<{ kind: string; agent?: string }>();
-const data = agent
-  ? series.agent
-  : kind === "explore"
-    ? series.explore
-    : series.sessions;
+const activity = kind === "explore" ? series.explore : series.sessions;
+const data = agent ? series.agent : activity;
 const bins = Array.from({ length: data.length / 2 }, (_, i) => ({
   time:
     String((9 + Math.floor(i / 4)) % 24).padStart(2, "0") +
     ":" +
     String((i % 4) * 15).padStart(2, "0"),
-  ok: data[2 * i]!,
-  errors: data[2 * i + 1]!,
+  ok: requiredSample(data.at(2 * i)),
+  errors: requiredSample(data.at(2 * i + 1)),
 }));
 const index = ref(0);
-const current = computed(() => bins[index.value]!);
+const current = computed(() => requiredSample(bins.at(index.value)));
 </script>
 <template>
   <article class="activity">
