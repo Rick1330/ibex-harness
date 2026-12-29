@@ -19,6 +19,10 @@ type Ledger interface {
 	Claim(ctx context.Context, principal Principal, key string, requestHash string) (ClaimOutcome, error)
 	Finalize(ctx context.Context, claim ClaimToken, status int, response []byte) error
 	Release(ctx context.Context, claim ClaimToken) error
+	// Heartbeat extends the lease of a claim this caller still owns. It reports
+	// true when the fenced update matched the row and false when the claim is no
+	// longer owned (reclaimed, finalized, or released).
+	Heartbeat(ctx context.Context, claim ClaimToken) (bool, error)
 }
 
 type Principal struct{ OrgID, AgentID uuid.UUID }
@@ -64,6 +68,8 @@ var (
 
 func HashRequest(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 
+const defaultLedgerLease = 2 * time.Minute
+
 type PostgresLedger struct {
 	db    *sql.DB
 	lease time.Duration
@@ -74,9 +80,41 @@ func NewPostgresLedger(db *sql.DB, lease time.Duration) (*PostgresLedger, error)
 		return nil, fmt.Errorf("idempotency: database is required")
 	}
 	if lease <= 0 {
-		lease = 2 * time.Minute
+		lease = defaultLedgerLease
 	}
 	return &PostgresLedger{db: db, lease: lease}, nil
+}
+
+// LeaseDuration returns the configured claim lease. Zero-value ledgers fall
+// back to the default two-minute lease.
+func (l *PostgresLedger) LeaseDuration() time.Duration {
+	if l == nil || l.lease <= 0 {
+		return defaultLedgerLease
+	}
+	return l.lease
+}
+
+// HeartbeatInterval returns the delay between claim-lease heartbeats:
+// max(1s, lease/3).
+func (l *PostgresLedger) HeartbeatInterval() time.Duration {
+	return HeartbeatIntervalForLease(l.LeaseDuration())
+}
+
+// HeartbeatIntervalForLease converts a claim lease into its heartbeat interval,
+// matching the Python ledger (max(1s, lease/3); default lease is two minutes).
+func HeartbeatIntervalForLease(lease time.Duration) time.Duration {
+	if lease <= 0 {
+		lease = defaultLedgerLease
+	}
+	interval := lease / 3
+	if interval < time.Second {
+		return time.Second
+	}
+	return interval
+}
+
+func (l *PostgresLedger) leaseIntervalArg() string {
+	return fmt.Sprintf("%f seconds", l.LeaseDuration().Seconds())
 }
 
 // NewOptionalPostgresLedger preserves the intentionally disabled PostgreSQL profile.
@@ -274,6 +312,42 @@ func (l *PostgresLedger) Release(ctx context.Context, claim ClaimToken) error {
 		}
 		return nil
 	})
+}
+
+// heartbeatClaimSQL extends a still-owned claim's lease without bumping version,
+// so the owner's token stays valid for finalize/release. An expired-but-
+// unreclaimed claim is revived; a reclaim or finalize bumps version (and a
+// finalize changes state), so a stale owner matches zero rows.
+const heartbeatClaimSQL = `
+UPDATE ibex_core.idempotency_ledger
+   SET lease_expires_at = NOW() + $1::interval, updated_at = NOW()
+ WHERE id=$2 AND organization_id=$3 AND agent_id=$4 AND dedupe_key=$5
+   AND request_hash=$6 AND version=$7 AND state='claimed'`
+
+// Heartbeat extends the lease of a still-owned claim. It returns true iff the
+// fenced update matched one row; zero matched rows is (false, nil), while
+// validation or database failures return an error.
+func (l *PostgresLedger) Heartbeat(ctx context.Context, claim ClaimToken) (bool, error) {
+	matched := false
+	err := l.withClaimTx(ctx, claim, func(tx *sql.Tx) error {
+		// nosemgrep: go_sql_rule-concat-sqli -- heartbeatClaimSQL is a literal with $1-$7 placeholders; every claim value is passed as a bound argument, never concatenated into the SQL text.
+		res, err := tx.ExecContext(ctx, heartbeatClaimSQL,
+			l.leaseIntervalArg(), claim.ID, claim.Principal.OrgID, claim.Principal.AgentID,
+			claim.Key, claim.RequestHash, claim.Version)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		matched = n == 1
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return matched, nil
 }
 
 // inspectLedgerSQL classifies every ledger row of one org. It is a single
