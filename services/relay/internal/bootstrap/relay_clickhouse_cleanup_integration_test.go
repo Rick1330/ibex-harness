@@ -99,7 +99,9 @@ func newCleanupReplayRelay(
 func (e *clickHouseCleanupEnv) requireCleanupFailure(label string, wantAttempts int) {
 	e.t.Helper()
 	batch := processRelayBatch(e.t, e.fixture.ctx, e.relay, label)
-	requireRelayBatch(e.t, batch, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1})
+	requireRelayBatch(e.t, batch, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Failed: 1, CleanupPending: 1,
+	})
 	state := requireOutboxState(e.t, e.fixture.admin, e.fixture.rowA, outboxStateExpectation{
 		status: "failed", attempts: wantAttempts, checkAttempts: true,
 	})

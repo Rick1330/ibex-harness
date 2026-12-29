@@ -298,6 +298,7 @@ func allowlistBindingCases() []allowlistBindingCase {
 					context.Background(),
 					OutboxRow{ID: id, Attempts: 1},
 					fmt.Errorf("boom"),
+					false,
 				)
 				return 0, err
 			},

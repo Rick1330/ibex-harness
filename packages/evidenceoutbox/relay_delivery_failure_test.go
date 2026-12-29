@@ -38,17 +38,18 @@ func TestUnit_ProcessBatch_DeliverFailureOutcomes(t *testing.T) {
 }
 
 type deliverFailureCase struct {
-	name           string
-	attempts       int
-	maxAttempts    int
-	wantFailed     int
-	wantPoisoned   int
-	markStatus     string
-	lastError      string
-	cleanupPending bool
-	wantCleanup    bool
-	deliverErr     error
-	wantErrText    string
+	name               string
+	attempts           int
+	maxAttempts        int
+	wantFailed         int
+	wantPoisoned       int
+	wantCleanupPending int
+	markStatus         string
+	lastError          string
+	cleanupPending     bool
+	wantCleanup        bool
+	deliverErr         error
+	wantErrText        string
 }
 
 func runDeliverFailureCase(t *testing.T, tc deliverFailureCase) {
@@ -105,7 +106,9 @@ func runDeliverFailureCase(t *testing.T, tc deliverFailureCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Failed != tc.wantFailed || res.Poisoned != tc.wantPoisoned {
-		t.Fatalf("res=%+v want failed=%d poisoned=%d", res, tc.wantFailed, tc.wantPoisoned)
+	if res.Failed != tc.wantFailed || res.Poisoned != tc.wantPoisoned ||
+		res.CleanupPending != tc.wantCleanupPending {
+		t.Fatalf("res=%+v want failed=%d poisoned=%d cleanupPending=%d",
+			res, tc.wantFailed, tc.wantPoisoned, tc.wantCleanupPending)
 	}
 }

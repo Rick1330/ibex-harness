@@ -30,16 +30,18 @@ type RelayRegistry struct {
 	reg    prometheus.Registerer
 	gather prometheus.Gatherer
 
-	batchesTotal       *prometheus.CounterVec
-	claimedTotal       prometheus.Counter
-	deliveredTotal     prometheus.Counter
-	retriedTotal       prometheus.Counter
-	deadLetterTotal    prometheus.Counter
-	recoveredTotal     prometheus.Counter
-	batchDuration      prometheus.Histogram
-	deliveryDuration   *prometheus.HistogramVec
-	fenceCheckDuration *prometheus.HistogramVec
-	processUp          prometheus.Gauge
+	batchesTotal         *prometheus.CounterVec
+	claimedTotal         prometheus.Counter
+	deliveredTotal       prometheus.Counter
+	retriedTotal         prometheus.Counter
+	deadLetterTotal      prometheus.Counter
+	recoveredTotal       prometheus.Counter
+	cleanupFailuresTotal prometheus.Counter
+	recoverErrorsTotal   prometheus.Counter
+	batchDuration        prometheus.Histogram
+	deliveryDuration     *prometheus.HistogramVec
+	fenceCheckDuration   *prometheus.HistogramVec
+	processUp            prometheus.Gauge
 }
 
 // NewRelay creates and registers evidence relay metrics.
@@ -60,7 +62,8 @@ func (r *RelayRegistry) register(serviceName string) {
 	})
 	mustRegisterAll(r.reg,
 		r.batchesTotal, r.claimedTotal, r.deliveredTotal, r.retriedTotal,
-		r.deadLetterTotal, r.recoveredTotal, r.batchDuration, r.deliveryDuration,
+		r.deadLetterTotal, r.recoveredTotal, r.cleanupFailuresTotal,
+		r.recoverErrorsTotal, r.batchDuration, r.deliveryDuration,
 		r.fenceCheckDuration, r.processUp,
 	)
 	r.processUp.Set(1)
@@ -90,6 +93,14 @@ func (r *RelayRegistry) initCounters() {
 	r.recoveredTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "ibex_relay_recovered_total",
 		Help: "Total stale in-flight outbox rows recovered to pending.",
+	})
+	r.cleanupFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "ibex_relay_cleanup_failures_total",
+		Help: "Total settled outbox row failures recorded while a durable projection cleanup obligation remains pending; repeats on retry and is a subset of retried/dead-lettered counts, not a backlog gauge.",
+	})
+	r.recoverErrorsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "ibex_relay_recover_errors_total",
+		Help: "Total stale in-flight recovery attempts that returned an error while the relay context was live.",
 	})
 }
 
@@ -145,6 +156,16 @@ func (r *RelayRegistry) AddDeadLettered(n int) {
 // AddRecovered records stale in-flight rows returned to pending.
 func (r *RelayRegistry) AddRecovered(n int) {
 	addCounter(r.recoveredTotal, n)
+}
+
+// AddCleanupFailures records settled rows with a pending durable cleanup.
+func (r *RelayRegistry) AddCleanupFailures(n int) {
+	addCounter(r.cleanupFailuresTotal, n)
+}
+
+// AddRecoverErrors records stale recovery attempts that errored.
+func (r *RelayRegistry) AddRecoverErrors(n int) {
+	addCounter(r.recoverErrorsTotal, n)
 }
 
 // ObserveDelivery records one tombstone-fenced delivery duration.

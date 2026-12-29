@@ -90,6 +90,60 @@ func TestUnit_ProcessBatch_CanceledDuringDeliverySkipsMarkFailure(t *testing.T) 
 	runBatchIsolationCase(t, canceledIsolationCase("canceled before mark skips mark_failure", 1, errors.New("sink down")))
 }
 
+type cleanupSettlementSpec struct {
+	name        string
+	affected    int
+	commitErr   error
+	wantErrText string
+}
+
+func TestUnit_ProcessBatch_CleanupObligationUncountedUntilSettled(t *testing.T) {
+	t.Parallel()
+	specs := []cleanupSettlementSpec{
+		{"stale_mark_failure_keeps_cleanup_uncounted", 0, nil, "stale claim failure"},
+		{"commit_failure_keeps_cleanup_uncounted", 1, errors.New("commit refused"), "commit refused"},
+	}
+	for _, spec := range specs {
+		t.Run(spec.name, func(t *testing.T) {
+			t.Parallel()
+			runBatchIsolationCase(t, cleanupSettlementCase(spec))
+		})
+	}
+}
+
+func cleanupSettlementCase(spec cleanupSettlementSpec) batchIsolationCase {
+	return batchIsolationCase{
+		name: spec.name,
+		rows: 1,
+		deliver: func(context.Context, context.CancelFunc, OutboxRow, []uuid.UUID) error {
+			return errors.New("sink down")
+		},
+		expect: func(mock sqlmock.Sqlmock, ids []uuid.UUID) {
+			expectIsolationClaimWithSpecs(mock, []claimRowSpec{
+				{id: ids[0], attempts: 1, cleanupPending: true},
+			})
+			mock.ExpectBegin()
+			mock.ExpectQuery(`evidence_outbox_mark_failure`).
+				WithArgs(ids[0], 1, StatusFailed, "sink down", sqlmock.AnyArg(), true,
+					sqlmock.AnyArg(), sqlmock.AnyArg()).
+				WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(spec.affected))
+			expectRollbackAfterSettlement(mock, spec.commitErr)
+		},
+		wantResult:  RelayBatchResult{Claimed: 1},
+		wantCalls:   1,
+		wantErrText: spec.wantErrText,
+	}
+}
+
+func expectRollbackAfterSettlement(mock sqlmock.Sqlmock, commitErr error) {
+	if commitErr != nil {
+		// A failed Commit marks the tx done; database/sql skips the deferred Rollback.
+		mock.ExpectCommit().WillReturnError(commitErr)
+		return
+	}
+	mock.ExpectRollback()
+}
+
 func staleAckIsolationCase() batchIsolationCase {
 	return batchIsolationCase{
 		name: "stale ack continues",
@@ -192,9 +246,13 @@ func expectIsolationClaim(mock sqlmock.Sqlmock, ids []uuid.UUID) {
 	for i, id := range ids {
 		specs[i] = claimRowSpec{id: id, attempts: 1}
 	}
+	expectIsolationClaimWithSpecs(mock, specs)
+}
+
+func expectIsolationClaimWithSpecs(mock sqlmock.Sqlmock, specs []claimRowSpec) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_claim_pending`).
-		WithArgs(len(ids), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(len(specs), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(claimRows17(specs...))
 	mock.ExpectCommit()
 }
