@@ -30,7 +30,11 @@ func OpenDB(ctx context.Context, dsn string, timeout time.Duration) (*sql.DB, er
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("postgres", pinned)
+	return openPinned(ctx, "postgres", pinned, timeout)
+}
+
+func openPinned(ctx context.Context, driver, pinned string, timeout time.Duration) (*sql.DB, error) {
+	db, err := sql.Open(driver, pinned)
 	if err != nil {
 		return nil, fmt.Errorf("relay: open postgres: %w", err)
 	}

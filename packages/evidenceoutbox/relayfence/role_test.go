@@ -102,6 +102,81 @@ func TestOpenRelayDB_EmptyDSNFailsClosed(t *testing.T) {
 	}
 }
 
+func newMockPinnedDriver(t *testing.T) (string, sqlmock.Sqlmock) {
+	t.Helper()
+	dsn := "relayfence_" + strings.ReplaceAll(t.Name(), "/", "_")
+	db, mock, err := sqlmock.NewWithDSN(dsn, sqlmock.MonitorPingsOption(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return dsn, mock
+}
+
+func TestOpenPinned_UnknownDriverWrapsOpenError(t *testing.T) {
+	_, err := openPinned(context.Background(), "relayfence-no-such-driver", "dsn", time.Second)
+	if err == nil || !strings.Contains(err.Error(), "relay: open postgres:") {
+		t.Fatalf("unknown driver must wrap open error, got %v", err)
+	}
+}
+
+func TestOpenPinned_PingErrorClosesAndWraps(t *testing.T) {
+	dsn, mock := newMockPinnedDriver(t)
+	sentinel := errors.New("connection refused")
+	mock.ExpectPing().WillReturnError(sentinel)
+
+	db, err := openPinned(context.Background(), "sqlmock", dsn, time.Second)
+	if db != nil {
+		_ = db.Close()
+		t.Fatal("ping failure must not return a db")
+	}
+	if !errors.Is(err, sentinel) || !strings.Contains(err.Error(), "relay: postgres ping:") {
+		t.Fatalf("ping failure must wrap ping error, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+func TestOpenPinned_SuccessConfiguresPoolAndAssertsRole(t *testing.T) {
+	dsn, mock := newMockPinnedDriver(t)
+	mock.ExpectPing()
+	mock.ExpectQuery(`SELECT current_user`).
+		WillReturnRows(sqlmock.NewRows([]string{"current_user"}).AddRow(RoleName))
+
+	db, err := openPinned(context.Background(), "sqlmock", dsn, time.Second)
+	if err != nil {
+		t.Fatalf("openPinned must succeed: %v", err)
+	}
+	if got := db.Stats().MaxOpenConnections; got != relayMaxOpenConns {
+		_ = db.Close()
+		t.Fatalf("MaxOpenConnections: got %d, want %d", got, relayMaxOpenConns)
+	}
+	_ = db.Close()
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+func TestOpenPinned_WrongRoleFailsClosed(t *testing.T) {
+	dsn, mock := newMockPinnedDriver(t)
+	mock.ExpectPing()
+	mock.ExpectQuery(`SELECT current_user`).
+		WillReturnRows(sqlmock.NewRows([]string{"current_user"}).AddRow("ibex_app"))
+
+	db, err := openPinned(context.Background(), "sqlmock", dsn, time.Second)
+	if db != nil {
+		_ = db.Close()
+		t.Fatal("wrong role must not return a db")
+	}
+	if err == nil || !strings.Contains(err.Error(), "connection assumed role") || !strings.Contains(err.Error(), RoleName) {
+		t.Fatalf("wrong role must fail closed, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
 func TestAssertRelayRole_QueryErrorIsWrapped(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
