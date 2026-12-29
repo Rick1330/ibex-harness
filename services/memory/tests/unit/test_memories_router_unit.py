@@ -13,6 +13,7 @@ from ibex_idempotency import (
     KIND_IN_PROGRESS,
     KIND_OWNED,
     KIND_REPLAY,
+    KIND_TERMINAL_FAILED,
     ClaimOutcome,
     ClaimToken,
     LedgerError,
@@ -146,7 +147,8 @@ class _FakeLedger:
         del statement, params
         return _FakeScalarResult(self.tombstoned)
 
-    async def claim(self, *, org_id, agent_id, key, request_hash):
+    async def claim(self, request):
+        del request
         return self.claim_outcome
 
     async def finalize_in_transaction(self, session, claim, spec):
@@ -167,8 +169,8 @@ class _ClaimRejectedLedger(_FakeLedger):
         super().__init__(_owned_outcome())
         self._exc = exc
 
-    async def claim(self, *, org_id, agent_id, key, request_hash):
-        del org_id, agent_id, key, request_hash
+    async def claim(self, request):
+        del request
         raise self._exc
 
 
@@ -560,6 +562,17 @@ def test_create_memory_idempotency_in_progress(client) -> None:
     assert_error_envelope(resp, "IDEMPOTENCY_IN_PROGRESS")
     assert resp.json()["detail"]["code"] == "IDEMPOTENCY_IN_PROGRESS"
     assert resp.headers["Retry-After"] == "5"
+
+
+def test_create_memory_idempotency_terminal_failure(client) -> None:
+    http, _mock_orch = client
+    _with_idempotency_ledger(http, _FakeLedger(ClaimOutcome(kind=KIND_TERMINAL_FAILED)))
+    with http:
+        resp = _post_memory(http, idempotency_key="key-1")
+    assert resp.status_code == 409
+    assert_error_envelope(resp, "IDEMPOTENCY_TERMINAL_FAILURE")
+    assert resp.json()["detail"]["code"] == "IDEMPOTENCY_TERMINAL_FAILURE"
+    assert "Retry-After" not in resp.headers
 
 
 @pytest.mark.parametrize(

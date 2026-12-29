@@ -17,6 +17,9 @@ import (
 
 type Ledger interface {
 	Claim(ctx context.Context, principal Principal, key string, requestHash string) (ClaimOutcome, error)
+	// ClaimWithOperation records the server-assigned operation scope for a new
+	// claim. An empty operation is stored as NULL for legacy callers.
+	ClaimWithOperation(ctx context.Context, request ClaimRequest) (ClaimOutcome, error)
 	Finalize(ctx context.Context, claim ClaimToken, status int, response []byte) error
 	Release(ctx context.Context, claim ClaimToken) error
 	// Heartbeat extends the lease of a claim this caller still owns. It reports
@@ -42,23 +45,26 @@ type ClaimOutcome struct {
 type ClaimKind string
 
 // LedgerInspection is a read-only snapshot of one org's ledger rows.
-// Unsupported counts every state the runtime does not handle (reconciling,
-// failed_terminal): the schema admits them but nothing writes or resolves them.
-// Held reports an active legal hold for the org, which the retention sweep
-// honours.
+// Reconciling and FailedTerminal are separate reconciliation states; Unsupported
+// counts only states outside claimed, finalized, reconciling, and
+// failed_terminal. Held reports an active legal hold for the org, which the
+// retention sweep honours.
 type LedgerInspection struct {
 	Claimed        int64
 	ClaimedExpired int64
 	Finalized      int64
+	Reconciling    int
+	FailedTerminal int
 	Unsupported    int64
 	Held           bool
 }
 
 const (
-	ClaimOwned      ClaimKind = "owned"
-	ClaimReplay     ClaimKind = "replay"
-	ClaimConflict   ClaimKind = "conflict"
-	ClaimInProgress ClaimKind = "in_progress"
+	ClaimOwned          ClaimKind = "owned"
+	ClaimReplay         ClaimKind = "replay"
+	ClaimConflict       ClaimKind = "conflict"
+	ClaimInProgress     ClaimKind = "in_progress"
+	ClaimTerminalFailed ClaimKind = "terminal_failed"
 )
 
 var (
@@ -132,20 +138,23 @@ type ledgerRow struct {
 	response           []byte
 	expires            sql.NullTime
 	version            int64
+	reconcileNext      sql.NullTime
 }
 
 const insertLedgerSQL = `
 INSERT INTO ibex_core.idempotency_ledger
- (organization_id, agent_id, dedupe_key, request_hash, state, lease_expires_at)
-VALUES ($1, $2, $3, $4, 'claimed', NOW() + $5::interval)
+ (organization_id, agent_id, dedupe_key, request_hash, state, lease_expires_at, operation_scope)
+VALUES ($1, $2, $3, $4, 'claimed', NOW() + $5::interval, NULLIF($6, ''))
 ON CONFLICT (organization_id, agent_id, dedupe_key) DO NOTHING
-RETURNING id, request_hash, state, status_code, response_payload, lease_expires_at, version`
+RETURNING id, request_hash, state, status_code, response_payload, lease_expires_at, version, reconcile_next_attempt_at`
+
+const selectedLedgerColumns = `id, request_hash, state, status_code, response_payload, lease_expires_at, version, reconcile_next_attempt_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanLedgerRow(s rowScanner) (ledgerRow, error) {
 	var row ledgerRow
-	err := s.Scan(&row.id, &row.requestHash, &row.state, &row.status, &row.response, &row.expires, &row.version)
+	err := s.Scan(&row.id, &row.requestHash, &row.state, &row.status, &row.response, &row.expires, &row.version, &row.reconcileNext)
 	return row, err
 }
 
@@ -156,9 +165,36 @@ func validClaim(p Principal, key, requestHash string) bool {
 	return p.OrgID != uuid.Nil && p.AgentID != uuid.Nil && strings.TrimSpace(key) != "" && strings.TrimSpace(requestHash) != "" && utf8.RuneCountInString(key) <= 256
 }
 
+// validOperation accepts an empty legacy operation or a server-assigned scope
+// of at most 128 characters, matching the operation_scope column bound.
+func validOperation(operation string) bool {
+	return utf8.RuneCountInString(operation) <= 128
+}
+
+// ClaimRequest carries the fields of one ledger claim. It bundles the
+// principal with the key, request hash, and server-assigned operation scope so
+// implementations and callers share one typed request shape.
+type ClaimRequest struct {
+	Principal   Principal
+	Key         string
+	RequestHash string
+	Operation   string
+}
+
+func (r ClaimRequest) valid() bool {
+	return validClaim(r.Principal, r.Key, r.RequestHash) && validOperation(r.Operation)
+}
+
 func (l *PostgresLedger) Claim(ctx context.Context, p Principal, key, requestHash string) (ClaimOutcome, error) {
-	key, requestHash = strings.TrimSpace(key), strings.TrimSpace(requestHash)
-	if !validClaim(p, key, requestHash) {
+	return l.ClaimWithOperation(ctx, ClaimRequest{Principal: p, Key: key, RequestHash: requestHash})
+}
+
+func (l *PostgresLedger) ClaimWithOperation(ctx context.Context, request ClaimRequest) (ClaimOutcome, error) {
+	req := ClaimRequest{
+		Principal: request.Principal, Key: strings.TrimSpace(request.Key),
+		RequestHash: strings.TrimSpace(request.RequestHash), Operation: strings.TrimSpace(request.Operation),
+	}
+	if !req.valid() {
 		return ClaimOutcome{}, ErrInvalidLedgerClaim
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
@@ -166,15 +202,14 @@ func (l *PostgresLedger) Claim(ctx context.Context, p Principal, key, requestHas
 		return ClaimOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = pgtenant.PinOrg(ctx, tx, p.OrgID); err != nil {
+	if err = pgtenant.PinOrg(ctx, tx, req.Principal.OrgID); err != nil {
 		return ClaimOutcome{}, err
 	}
-	leaseArg := fmt.Sprintf("%f seconds", l.lease.Seconds())
-	row, fresh, err := l.insertOrLoad(ctx, tx, p, key, requestHash)
+	row, fresh, err := l.insertOrLoad(ctx, tx, req)
 	if err != nil {
 		return ClaimOutcome{}, err
 	}
-	pending := claimContext{principal: p, key: key, requestHash: requestHash, leaseArg: leaseArg, row: row, fresh: fresh}
+	pending := claimContext{ClaimRequest: req, leaseArg: l.leaseIntervalArg(), row: row, fresh: fresh}
 	out, err := l.resolveClaim(ctx, tx, pending)
 	if err != nil {
 		return ClaimOutcome{}, err
@@ -185,11 +220,10 @@ func (l *PostgresLedger) Claim(ctx context.Context, p Principal, key, requestHas
 	return out, nil
 }
 
-func (l *PostgresLedger) insertOrLoad(ctx context.Context, tx *sql.Tx, p Principal, key, requestHash string) (ledgerRow, bool, error) {
-	leaseInterval := fmt.Sprintf("%f seconds", l.lease.Seconds())
-	// nosemgrep: go_sql_rule-concat-sqli -- the statement is insertLedgerSQL, a literal with $1-$5 placeholders; the only computed value is the lease interval from fmt.Sprintf, passed as the $5::interval bound argument, never concatenated into the SQL text.
+func (l *PostgresLedger) insertOrLoad(ctx context.Context, tx *sql.Tx, req ClaimRequest) (ledgerRow, bool, error) {
+	// nosemgrep: go_sql_rule-concat-sqli -- the statement is insertLedgerSQL, a literal with $1-$6 placeholders; the only computed value is the lease interval from fmt.Sprintf, passed as the $5::interval bound argument, never concatenated into the SQL text.
 	row, err := scanLedgerRow(tx.QueryRowContext(ctx, insertLedgerSQL, // NOSONAR — static SQL with bound arguments.
-		p.OrgID, p.AgentID, key, requestHash, leaseInterval))
+		req.Principal.OrgID, req.Principal.AgentID, req.Key, req.RequestHash, l.leaseIntervalArg(), req.Operation))
 	if err == nil {
 		return row, true, nil
 	}
@@ -197,27 +231,25 @@ func (l *PostgresLedger) insertOrLoad(ctx context.Context, tx *sql.Tx, p Princip
 		return ledgerRow{}, false, err
 	}
 	row, err = scanLedgerRow(tx.QueryRowContext(ctx, `
-SELECT id, request_hash, state, status_code, response_payload, lease_expires_at, version
+SELECT `+selectedLedgerColumns+`
   FROM ibex_core.idempotency_ledger
- WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3 FOR UPDATE`, p.OrgID, p.AgentID, key))
+ WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3 FOR UPDATE`, req.Principal.OrgID, req.Principal.AgentID, req.Key))
 	return row, false, err
 }
 
 // claimContext bundles the identity and ledger-row inputs the claim decision
 // needs, keeping resolveClaim's parameter list small.
 type claimContext struct {
-	principal   Principal
-	key         string
-	requestHash string
-	leaseArg    string
-	row         ledgerRow
-	fresh       bool
+	ClaimRequest
+	leaseArg string
+	row      ledgerRow
+	fresh    bool
 }
 
 func (l *PostgresLedger) resolveClaim(ctx context.Context, tx *sql.Tx, pending claimContext) (ClaimOutcome, error) {
 	row := pending.row
-	out := ClaimOutcome{Claim: ClaimToken{ID: row.id, Principal: pending.principal, Key: pending.key, RequestHash: row.requestHash, Version: row.version}}
-	if row.requestHash != pending.requestHash {
+	out := ClaimOutcome{Claim: ClaimToken{ID: row.id, Principal: pending.Principal, Key: pending.Key, RequestHash: row.requestHash, Version: row.version}}
+	if row.requestHash != pending.RequestHash {
 		out.Kind = ClaimConflict
 		return out, nil
 	}
@@ -225,11 +257,39 @@ func (l *PostgresLedger) resolveClaim(ctx context.Context, tx *sql.Tx, pending c
 		out.Kind = ClaimOwned
 		return out, nil
 	}
-	if row.state == "finalized" {
+	switch row.state {
+	case "finalized":
 		out.Kind, out.Status, out.Response = ClaimReplay, int(row.status.Int64), row.response
 		return out, nil
+	case "reconciling":
+		out.Kind, out.RetryAfter = ClaimInProgress, reconcileRetryAfter(row.reconcileNext)
+		return out, nil
+	case "failed_terminal":
+		out.Kind = ClaimTerminalFailed
+		return out, nil
+	case "claimed":
+		return l.resolveClaimed(ctx, tx, pending, out)
+	default:
+		return ClaimOutcome{}, fmt.Errorf("idempotency: unsupported ledger state %q", row.state)
 	}
-	if row.state != "claimed" || !row.expires.Valid {
+}
+
+// reconcileRetryAfter converts a reconciling row's next-attempt timestamp into a
+// positive retry hint: at least one second, and one second when unset.
+func reconcileRetryAfter(next sql.NullTime) time.Duration {
+	if !next.Valid {
+		return time.Second
+	}
+	delay := time.Until(next.Time)
+	if delay < time.Second {
+		return time.Second
+	}
+	return delay
+}
+
+func (l *PostgresLedger) resolveClaimed(ctx context.Context, tx *sql.Tx, pending claimContext, out ClaimOutcome) (ClaimOutcome, error) {
+	row := pending.row
+	if !row.expires.Valid {
 		return ClaimOutcome{}, fmt.Errorf("idempotency: unsupported ledger state %q", row.state)
 	}
 	if row.expires.Time.After(time.Now().UTC()) {
@@ -241,7 +301,7 @@ UPDATE ibex_core.idempotency_ledger
    SET lease_expires_at=NOW()+$1::interval, version=version+1, updated_at=NOW()
  WHERE id=$2 AND organization_id=$3 AND agent_id=$4 AND dedupe_key=$5
    AND request_hash=$6 AND state='claimed' AND lease_expires_at <= NOW()
-RETURNING id, request_hash, state, status_code, response_payload, lease_expires_at, version`, pending.leaseArg, row.id, pending.principal.OrgID, pending.principal.AgentID, pending.key, pending.requestHash))
+RETURNING `+selectedLedgerColumns, pending.leaseArg, row.id, pending.Principal.OrgID, pending.Principal.AgentID, pending.Key, pending.RequestHash))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			out.Kind, out.RetryAfter = ClaimInProgress, time.Second
@@ -356,7 +416,9 @@ const inspectLedgerSQL = `
 SELECT count(*) FILTER (WHERE state='claimed') AS claimed,
        count(*) FILTER (WHERE state='claimed' AND lease_expires_at <= NOW()) AS claimed_expired,
        count(*) FILTER (WHERE state='finalized') AS finalized,
-       count(*) FILTER (WHERE state NOT IN ('claimed','finalized')) AS unsupported
+       count(*) FILTER (WHERE state='reconciling') AS reconciling,
+       count(*) FILTER (WHERE state='failed_terminal') AS failed_terminal,
+       count(*) FILTER (WHERE state NOT IN ('claimed','finalized','reconciling','failed_terminal')) AS unsupported
   FROM ibex_core.idempotency_ledger
  WHERE organization_id = $1`
 
@@ -373,8 +435,8 @@ SELECT EXISTS (
 ) AS held`
 
 // Inspect reports one org's ledger state counts (claimed, claimed with an
-// expired lease, finalized, unsupported) and whether the org is under an
-// active legal hold.
+// expired lease, finalized, reconciling, failed_terminal, unsupported) and
+// whether the org is under an active legal hold.
 //
 // It is strictly read-only. The transaction is pinned to the org through
 // pgtenant.PinOrg and runs READ ONLY, so it cannot delete or reconcile an
@@ -394,7 +456,7 @@ func (l *PostgresLedger) Inspect(ctx context.Context, principal Principal) (Ledg
 	}
 	var out LedgerInspection
 	if err := tx.QueryRowContext(ctx, inspectLedgerSQL, principal.OrgID).
-		Scan(&out.Claimed, &out.ClaimedExpired, &out.Finalized, &out.Unsupported); err != nil {
+		Scan(&out.Claimed, &out.ClaimedExpired, &out.Finalized, &out.Reconciling, &out.FailedTerminal, &out.Unsupported); err != nil {
 		return LedgerInspection{}, err
 	}
 	if err := tx.QueryRowContext(ctx, inspectLedgerHeldSQL, principal.OrgID).Scan(&out.Held); err != nil {
