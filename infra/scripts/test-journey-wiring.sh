@@ -260,4 +260,17 @@ grep -qF 'print(json.dumps(leak_scan(doc, identifiers, expected_url)))' "$JOURNE
   fail "the second-org cross scan does not thread the expected request path into leak_scan"
 pass "the second-org cross scan verifies the request-url echo against the expected path"
 
+if grep -qF 'org A stays on the legacy fallback' "$JOURNEY"; then
+  fail "the second-org API credential map still relies on the removed legacy fallback for org A"
+fi
+grep -qF 'ORG_A_AUTH_LIFECYCLE_TOKEN="$(env_val IBEX_AUTH_LIFECYCLE_TOKEN)"' "$JOURNEY" ||
+  fail "the second-org API credential map does not read org A's lifecycle token from the profile env"
+grep -qF 'ORG_A_AUTH_ISSUE_TOKEN="$(env_val IBEX_AUTH_ISSUE_TOKEN)"' "$JOURNEY" ||
+  fail "the second-org API credential map does not read org A's issue token from the profile env"
+grep -qF '"$ORG_ID" "$ORG_A_AUTH_LIFECYCLE_TOKEN" "$ORG_A_AUTH_ISSUE_TOKEN"' "$JOURNEY" ||
+  fail "the second-org API credential map does not include org A"
+grep -qF '"$ORG_B_ORG_ID" "$ORG_B_AUTH_LIFECYCLE_TOKEN" "$ORG_B_AUTH_ISSUE_TOKEN"' "$JOURNEY" ||
+  fail "the second-org API credential map does not include org B"
+pass "the second-org API credential map includes both org A and org B for exact-only lookup"
+
 echo "journey wiring tests: PASS ($PASSED cases)"

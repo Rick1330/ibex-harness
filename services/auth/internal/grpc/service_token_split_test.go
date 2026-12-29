@@ -15,7 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Finding S04 / ADR-0103 (amended by ADR-0104): per-org, purpose-bound service
+// Finding S04 / ADR-0103 (amended by ADR-0107): per-org, purpose-bound service
 // credentials. These tests pin purpose separation, the org binding and the org
 // assertion on all five service-path methods.
 const (

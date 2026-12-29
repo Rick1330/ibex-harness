@@ -89,6 +89,7 @@ type envConfig struct {
 	ClickHouseFlushMS         int               `env:"CLICKHOUSE_INSERT_FLUSH_MS"`
 	IdempotencyTTL            time.Duration     `env:"IBEX_IDEMPOTENCY_TTL"`
 	IdempotencyRedisTO        time.Duration     `env:"IBEX_IDEMPOTENCY_REDIS_TIMEOUT"`
+	IdempotencyLedgerLease    time.Duration     `env:"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE"`
 	BudgetReservationLease    time.Duration     `env:"IBEX_BUDGET_RESERVATION_LEASE"`
 	ExtractionTurnsTTL        time.Duration     `env:"IBEX_EXTRACTION_TURNS_TTL"`
 	WorkerEnqueueBaseURL      string            `env:"IBEX_WORKER_ENQUEUE_BASE_URL"`
@@ -306,6 +307,7 @@ func applyBaseStoreConfig(cfg *Config, envCfg envConfig) {
 	cfg.ClickHouseFlushMS = envCfg.ClickHouseFlushMS
 	cfg.IdempotencyTTL = envCfg.IdempotencyTTL
 	cfg.IdempotencyRedisTimeout = envCfg.IdempotencyRedisTO
+	cfg.IdempotencyLedgerLease = envCfg.IdempotencyLedgerLease
 	cfg.ExtractionTurnsTTL = envCfg.ExtractionTurnsTTL
 	cfg.WorkerEnqueueBaseURL = strings.TrimSpace(envCfg.WorkerEnqueueBaseURL)
 	cfg.WorkerEnqueueAPIToken = envCfg.WorkerEnqueueAPIToken.String()

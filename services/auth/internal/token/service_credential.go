@@ -12,7 +12,7 @@ import (
 )
 
 // Service credential purposes. Each purpose is accepted for a disjoint set of
-// AuthService RPCs (ADR-0103, amended by ADR-0104): lifecycle credentials
+// AuthService RPCs (ADR-0103, amended by ADR-0107): lifecycle credentials
 // authenticate ValidateOperatorSession, RevokeOperatorSession, ConsumeStepUp
 // and CreateSessionStepUpToken; issue credentials authenticate
 // IssueOperatorSession.
