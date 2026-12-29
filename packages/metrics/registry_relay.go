@@ -158,14 +158,14 @@ func (r *RelayRegistry) AddRecovered(n int) {
 	addCounter(r.recoveredTotal, n)
 }
 
-// AddCleanupFailures records settled rows with a pending durable cleanup.
-func (r *RelayRegistry) AddCleanupFailures(n int) {
-	addCounter(r.cleanupFailuresTotal, n)
+// IncCleanupFailure records one settled row with a pending durable cleanup.
+func (r *RelayRegistry) IncCleanupFailure() {
+	r.cleanupFailuresTotal.Inc()
 }
 
-// AddRecoverErrors records stale recovery attempts that errored.
-func (r *RelayRegistry) AddRecoverErrors(n int) {
-	addCounter(r.recoverErrorsTotal, n)
+// IncRecoverErrors records one stale recovery attempt that errored.
+func (r *RelayRegistry) IncRecoverErrors() {
+	r.recoverErrorsTotal.Inc()
 }
 
 // ObserveDelivery records one tombstone-fenced delivery duration.

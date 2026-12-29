@@ -85,7 +85,7 @@ func recoverInFlight(ctx, opCtx context.Context, deps loopDeps) error {
 		// Parent cancellation during shutdown is expected, not a recover fault.
 		// An operation timeout with a live parent still counts as one.
 		if ctx.Err() == nil {
-			deps.metrics.AddRecoverErrors(1)
+			deps.metrics.IncRecoverErrors()
 		}
 		return fmt.Errorf("recover in-flight: %w", err)
 	}
@@ -128,7 +128,9 @@ func recordBatchOutcome(
 	deps.metrics.AddDelivered(result.Delivered)
 	deps.metrics.AddRetried(result.Failed)
 	deps.metrics.AddDeadLettered(result.Poisoned)
-	deps.metrics.AddCleanupFailures(result.CleanupPending)
+	for range result.CleanupPending {
+		deps.metrics.IncCleanupFailure()
+	}
 }
 
 // logBatchProcessed logs a successful batch that did work.
