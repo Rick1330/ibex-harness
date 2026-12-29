@@ -38,7 +38,9 @@ and is not treated as tenant; unquoted ``IBEX_CORE`` folds to ``ibex_core``.
 Quoted identifiers are normalised and the diagnostic prints the canonical
 ``schema.table`` name. Other table-bearing commands covered include ``MERGE
 INTO`` targets and ``USING`` source relations, ``COPY`` targets, ``LOCK TABLE``
-target lists, and standalone ``TABLE`` commands.
+target lists, and standalone ``TABLE`` commands plus ``TABLE`` shorthand
+sources after ``FROM``, an ``INSERT INTO`` target, ``EXPLAIN``, ``AS``, or
+``FOR``.
 
 Package-level func literals, including closures nested in composite-literal
 initializers, are scanned as units of their own. A package-level string
@@ -175,13 +177,13 @@ they stay visible; the rest are recorded here:
   parameter.
 * GUC-write detection recognises statements opening with ``SELECT``,
   ``WITH ... AS (``, ``VALUES (``, ``INSERT``, ``UPDATE``, ``DELETE``,
-  ``EXPLAIN``, ``CREATE [TEMP|TEMPORARY|UNLOGGED] TABLE ... AS SELECT``,
-  ``COPY (SELECT ...) TO ...``, ``PREPARE name (types?) AS SELECT``, and
-  ``DECLARE name ... CURSOR FOR SELECT`` (including ``EXPLAIN (`` and optional
-  bounded leading ``(`` grouping before a query starter for these forms, such
-  as ``CREATE TABLE t AS (SELECT ...)`` and ``COPY ((SELECT ...))``), a bare
-  ``set_config(`` (optionally ``pg_catalog.``), and standalone ``SET [LOCAL |
-  SESSION] app.current_org_id = <value>`` with a bounded single value
+  ``MERGE``, ``EXPLAIN``, ``CREATE [TEMP|TEMPORARY|UNLOGGED] TABLE ... AS
+  SELECT``, ``COPY (SELECT ...) TO ...``, ``PREPARE name (types?) AS SELECT``,
+  and ``DECLARE name ... CURSOR FOR SELECT`` (including ``EXPLAIN (`` and
+  optional bounded leading ``(`` grouping before a query starter for these
+  forms, such as ``CREATE TABLE t AS (SELECT ...)`` and ``COPY ((SELECT ...))``),
+  a bare ``set_config(`` (optionally ``pg_catalog.``), and standalone ``SET
+  [LOCAL | SESSION] app.current_org_id = <value>`` with a bounded single value
   (single-quoted, quoted identifier, ``$N`` bind, signed/number, or bare word
   such as ``error``/``DEFAULT``) and an optional empty/``;``-separated later
   tail. A standalone ``SET`` write accepts no value expression or prose after
@@ -190,7 +192,12 @@ they stay visible; the rest are recorded here:
   structure is bounded: ``UPDATE`` requires a target, ``SET``, and an
   assignment with ``=``; ``INSERT`` requires ``INTO`` and a target before
   ``VALUES``/``SELECT``/``WITH``/``TABLE``; ``DELETE`` requires ``FROM`` and a
-  target; ``EXPLAIN`` requires a nested statement starter after optional
+  target; ``MERGE`` requires ``INTO`` target, ``USING`` source (relation or
+  parenthesized query), ``ON`` condition, and one or more ``WHEN [NOT] MATCHED
+  [BY TARGET|SOURCE] [AND condition] THEN`` clauses with ``UPDATE SET``,
+  ``INSERT`` (optional columns and ``VALUES``/``DEFAULT VALUES``), ``DELETE``,
+  or ``DO NOTHING`` actions, optional ``RETURNING``; ``EXPLAIN`` requires a
+  nested statement starter after optional
   ``ANALYZE``/``ANALYSE``/``VERBOSE`` or a validated parenthesized option
   list; ``COPY (query)`` requires a closing query paren and a bounded ``TO``
   destination, optional bounded ``WITH (...)`` options or legacy ``WITH CSV
@@ -228,9 +235,19 @@ they stay visible; the rest are recorded here:
   ``EXPLAIN`` (including validated parenthesized options: boolean options
   accept bare or ``true``/``false``/``on``/``off``/``1``/``0``, ``FORMAT``
   accepts ``text``/``json``/``xml``/``yaml``, ``SERIALIZE`` accepts
-  ``text``/``binary``, and options require comma separators), and transaction
-  commands (including ``START``/``END``/``ABORT``). ``COPY`` options accept a
-  bounded known option-name set in parenthesized form and legacy
+  ``text``/``binary``, and options require comma separators), ``MERGE``
+  (target, ``USING`` source, ``ON`` condition, ``WHEN`` clauses with ``UPDATE
+  SET``/``INSERT``/``DELETE``/``DO NOTHING`` actions, optional ``RETURNING``),
+  later ``CREATE [GLOBAL|LOCAL] [TEMP|TEMPORARY|UNLOGGED] TABLE ... AS
+  <query>`` and ``DECLARE ... CURSOR FOR <query>`` (including grouped
+  ``(SELECT ...)``, ``(TABLE ...)``, and ``(VALUES ...)`` queries), and
+  transaction commands (including ``START``/``END``/``ABORT``). A GUC-write
+  literal opening with ``WITH`` validates bounded data-modifying CTE bodies
+  (``INSERT``/``UPDATE``/``DELETE``/``MERGE``) with the same later-statement
+  grammar, and wrapper-led ``WITH``/``EXPLAIN``/``PREPARE``/``MERGE`` literals
+  are validated as full statements so malformed prose clauses are rejected.
+  ``COPY`` options accept a bounded known option-name set in parenthesized
+  form and legacy
   ``WITH CSV HEADER``-style words; unknown option names and invalid ``FORMAT``
   enum values are rejected, while other known value options (``DELIMITER``,
   ``ON_ERROR``, ``LOG_VERBOSITY``, etc.) accept bounded simple value tokens
@@ -240,8 +257,20 @@ they stay visible; the rest are recorded here:
   (``failed``, ``execute``, ``select``, etc.); qualified names, quoted names,
   known runtime parameters, and any bounded single value token (including
   ``error``) are accepted. Forms outside those bounded grammars --
-  data-modifying CTE bodies and ``MERGE`` -- are treated as non-write evidence
-  rather than matched, and are pinned by the unsupported-shape fixture.
+  such as malformed or prose ``MERGE``/CTE/``CREATE``/``DECLARE`` shapes -- are
+  treated as non-write evidence rather than matched, and are pinned by the clean
+  control fixtures. Wrapped ``MERGE`` statements are supported for ``EXPLAIN``
+  (including legacy option words), ``PREPARE ... AS``, and ``WITH ... MERGE``;
+  ``MERGE`` remains outside ``CREATE ... AS`` and ``DECLARE ... FOR`` query
+  contexts, and ``EXPLAIN``/``PREPARE``-wrapped ``MERGE`` retains the same
+  bounded ``WHEN``-clause grammar as standalone ``MERGE``. PostgreSQL 17
+  action-level ``WHERE`` clauses on ``MERGE`` actions (``WHEN MATCHED THEN
+  UPDATE SET ... WHERE ...`` or ``DELETE WHERE ...``) are not parsed and stay
+  non-evidence; a grouped query tail followed by a set operator outside a
+  single parenthesized group (for example ``CREATE TABLE t AS (SELECT 1) UNION
+  SELECT 2``) is conservatively rejected, while a set operation inside the
+  parenthesized group (``CREATE TABLE t AS (SELECT 1 UNION SELECT 2)``) is
+  accepted.
 * Additional bounded known-limit shapes, asserted clean by the
   ``GUC_KNOWN_LIMIT_SHAPES_CLEAN`` fixture: a ``COPY``-leading literal whose
   later ``;``-statement contains ``set_config`` (``COPY (SELECT 1) TO STDOUT;
@@ -273,13 +302,25 @@ they stay visible; the rest are recorded here:
   ``standard_conforming_strings=off`` is not. Ordinary SQL strings/comments
   are opaque.
 * The ``TABLE`` shorthand is recognised at statement start, after ``;``,
-  ``(``, ``)``, or set/CTE operators, not every query-introducing context
-  (``CREATE ... AS TABLE``, ``INSERT INTO t TABLE ...``, ``EXPLAIN ... TABLE``,
-  ``PREPARE/DECLARE ... TABLE``).
+  ``(``, ``)``, set/CTE operators, ``FROM``, ``EXPLAIN`` (including legacy
+  ``ANALYZE``/``ANALYSE``/``VERBOSE`` words and validated option groups),
+  ``AS``, ``FOR``, and after an ``INSERT INTO`` target (with optional ``AS``
+  alias, column list, or ``OVERRIDING {SYSTEM|USER} VALUE``), including nested
+  ``WITH``/``EXPLAIN``/``PREPARE`` INSERT heads; it covers ``SELECT ... FROM
+  TABLE``, ``INSERT INTO t TABLE``, ``EXPLAIN ... TABLE``, ``CREATE ... AS
+  TABLE``, ``PREPARE ... AS TABLE``, and ``DECLARE ... FOR TABLE``. It still
+  requires a plausible SQL statement starter in the same ``;``-separated
+  segment, so prose such as ``please select from table ibex_core.agents`` is
+  not reported; other non-standard query-introducing contexts remain
+  unrecognised.
 * Table-reference detection scans every string literal in the function, not
   only SQL-argument literals; any string literal containing a SQL command
   keyword (including ``TABLE``, ``LOCK``, ``COPY``, or ``USING``) and a tenant
-  table reference (including prose or log text) can be reported as a read.
+  table reference (including prose, or prose that starts with a SQL starter
+  word) can be reported as a read. Parenthesized ``TABLE`` sources are covered
+  in ``SELECT ... FROM (TABLE ...)``, ``INSERT ... (TABLE ...)``, later
+  ``CREATE``/``DECLARE`` grouped query tails, and ``MERGE ... USING (TABLE
+  ...)``.
 * Python keeps the legacy file-scope substring rule for GUC writes: a comment
   or prose naming the role pin can exempt a writer, and per-function scanning
   does not apply.

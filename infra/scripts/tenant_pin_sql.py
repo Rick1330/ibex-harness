@@ -4,7 +4,7 @@
 The tokenizer treats quoted SQL strings and comments as opaque and decodes
 PostgreSQL ``U&`` identifiers before a bounded parser collects qualified tenant
 table references from ``FROM``/``JOIN``/``USING``, DML, ``COPY``, ``LOCK TABLE``,
-standalone ``TABLE``, and ``TRUNCATE`` forms.
+standalone and query-source ``TABLE``, and ``TRUNCATE`` forms.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 
 from tenant_pin_literals import _unicode_quoted_value
+from tenant_pin_table_context import _table_command_context
 
 _TENANT_SCHEMAS = frozenset({"ibex_core", "ibex_billing"})
 _SQL_TOKEN_PATTERNS = (
@@ -31,7 +32,10 @@ _FROM_TERMINATORS = frozenset(
     }
 )
 _TABLE_START_KEYWORDS = frozenset(
-    {"union", "all", "distinct", "except", "intersect", "with"}
+    {
+        "union", "all", "distinct", "except", "intersect", "with",
+        "from", "explain", "as", "for",
+    }
 )
 
 
@@ -415,10 +419,13 @@ def _previous_allows(
 
 def _table_command_at_start(
     tokens: list[tuple[str, str]],
-    _depths: list[int],
+    depths: list[int],
     index: int,
 ) -> bool:
-    return _previous_allows(tokens, index, _COMMAND_PUNCT, _TABLE_START_KEYWORDS)
+    direct_allowed = _previous_allows(
+        tokens, index, _COMMAND_PUNCT, _TABLE_START_KEYWORDS
+    )
+    return _table_command_context(tokens, depths, index, direct_allowed)
 
 
 def _statement_command_at_start(

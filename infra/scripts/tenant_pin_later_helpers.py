@@ -12,6 +12,7 @@ from tenant_pin_tail_expr import (
     _is_word,
     _is_word_token,
     _parse_expr_from_operand,
+    _parse_operand,
     _parse_type_name,
     _skip_qualified_words,
 )
@@ -222,6 +223,30 @@ def _is_name_token(tokens: list[tuple[str, str]], index: int) -> bool:
     if index >= len(tokens):
         return False
     return tokens[index][0] in ("word", "quoted", "string")
+
+
+def _assignment_end(
+    tokens: list[tuple[str, str]], index: int, open_case: int
+) -> int:
+    cursor = _parse_operand(tokens, index, open_case)
+    if cursor == -1:
+        return -1
+    if not _is_punct(tokens, cursor, "="):
+        return -1
+    return _parse_expr_from_operand(tokens, cursor + 1, open_case)
+
+
+def _assignments_end(
+    tokens: list[tuple[str, str]], index: int, open_case: int
+) -> int:
+    cursor = _assignment_end(tokens, index, open_case)
+    if cursor == -1:
+        return -1
+    while _is_punct(tokens, cursor, ","):
+        cursor = _assignment_end(tokens, cursor + 1, open_case)
+        if cursor == -1:
+            return -1
+    return cursor
 
 
 def _returning_alias_end(tokens: list[tuple[str, str]], cursor: int) -> int:

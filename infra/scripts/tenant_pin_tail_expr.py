@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import re
-from itertools import accumulate
 
 
 _CLAUSE_TAIL_WORDS = frozenset(
@@ -199,14 +198,12 @@ def _paren_delta(token: tuple[str, str]) -> int:
 def _matching_paren_index(
     tokens: list[tuple[str, str]], index: int
 ) -> int:
-    deltas = (_paren_delta(token) for token in tokens[index:])
-    depths = list(accumulate(deltas, initial=0))[1:]
-    closing = (
-        index + offset
-        for offset, depth in enumerate(depths)
-        if depth < 0
-    )
-    return next(closing, -1)
+    depth = 0
+    for cursor in range(index, len(tokens)):
+        depth += _paren_delta(tokens[cursor])
+        if depth < 0:
+            return cursor
+    return -1
 
 
 def _parse_with_lead(
@@ -235,9 +232,33 @@ def _parse_cte_list(
     cursor = _parse_cte_definition(tokens, index, open_case)
     if cursor == -1:
         return -1
-    if not _is_punct(tokens, cursor, ","):
-        return cursor
-    return _parse_cte_list(tokens, cursor + 1, open_case)
+    while _is_punct(tokens, cursor, ","):
+        cursor = _parse_cte_definition(tokens, cursor + 1, open_case)
+        if cursor == -1:
+            return -1
+    return cursor
+
+
+_DML_CTE_HEADS = frozenset({"insert", "update", "delete", "merge"})
+
+
+def _is_dml_cte_head(tokens: list[tuple[str, str]], index: int) -> bool:
+    if not _is_word_token(tokens, index):
+        return False
+    return tokens[index][1] in _DML_CTE_HEADS
+
+
+def _parse_cte_dml(
+    tokens: list[tuple[str, str]], index: int, open_case: int
+) -> int:
+    close = _matching_paren_index(tokens, index)
+    if close == -1:
+        return -1
+    from tenant_pin_tail_clause import _later_source_statement_ok
+
+    if not _later_source_statement_ok(tokens[index:close], open_case):
+        return -1
+    return close + 1
 
 
 def _parse_cte_definition(
@@ -249,10 +270,10 @@ def _parse_cte_definition(
     cursor = _parse_cte_as(tokens, cursor)
     if cursor == -1:
         return -1
-    cursor = _parse_paren_group(tokens, cursor + 1, open_case)
-    if cursor == -1:
-        return -1
-    return cursor
+    start = cursor + 1
+    if _is_dml_cte_head(tokens, start):
+        return _parse_cte_dml(tokens, start, open_case)
+    return _parse_paren_group(tokens, start, open_case)
 
 
 def _parse_cte_name(tokens: list[tuple[str, str]], index: int) -> int:
