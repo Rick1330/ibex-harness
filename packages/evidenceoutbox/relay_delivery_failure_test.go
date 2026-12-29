@@ -38,15 +38,17 @@ func TestUnit_ProcessBatch_DeliverFailureOutcomes(t *testing.T) {
 }
 
 type deliverFailureCase struct {
-	name         string
-	attempts     int
-	maxAttempts  int
-	wantFailed   int
-	wantPoisoned int
-	markStatus   string
-	lastError    string
-	deliverErr   error
-	wantErrText  string
+	name           string
+	attempts       int
+	maxAttempts    int
+	wantFailed     int
+	wantPoisoned   int
+	markStatus     string
+	lastError      string
+	cleanupPending bool
+	wantCleanup    bool
+	deliverErr     error
+	wantErrText    string
 }
 
 func runDeliverFailureCase(t *testing.T, tc deliverFailureCase) {
@@ -84,16 +86,18 @@ func runDeliverFailureCase(t *testing.T, tc deliverFailureCase) {
 	rows := sqlmock.NewRows([]string{
 		"id", "org_id", "event_id", "aggregate_id", "aggregate_seq", "schema_version",
 		"event_type", "payload", "payload_digest", "payload_digest_scheme", "delivery_status", "attempts", "available_at",
-		"last_error", "created_at", "delivered_at",
+		"last_error", "created_at", "delivered_at", "projection_cleanup_pending",
 	}).AddRow(id, org, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
-		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, tc.attempts, now, tc.lastError, now, nil)
+		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, tc.attempts, now,
+		tc.lastError, now, nil, tc.cleanupPending)
 	mock.ExpectQuery(`evidence_outbox_claim_pending`).
 		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_mark_failure`).
-		WithArgs(id, tc.attempts, tc.markStatus, wantErrText, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(id, tc.attempts, tc.markStatus, wantErrText, sqlmock.AnyArg(), tc.wantCleanup,
+			sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 

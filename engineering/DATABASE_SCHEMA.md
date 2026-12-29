@@ -1960,7 +1960,7 @@ This section records the tables that exist in [`infra/migrations/postgres/`](../
 
 **Purpose.** Transactional outbox for evidence publication to ClickHouse. Rows are written in the same transaction as the evidence row and claimed by the relay daemon.
 
-**Key columns.** `id`, `org_id`, `event_id`, `aggregate_id`, `aggregate_seq`, `schema_version`, `event_type`, `payload` (JSONB), `payload_digest`, `delivery_status` (`pending` / `in_flight` / `delivered` / `failed` / `poison`), `attempts`, `available_at`, `claimed_at`, `last_error`, `delivered_at`.
+**Key columns.** `id`, `org_id`, `event_id`, `aggregate_id`, `aggregate_seq`, `schema_version`, `event_type`, `payload` (JSONB), `payload_digest`, `delivery_status` (`pending` / `in_flight` / `delivered` / `failed` / `poison`), `attempts`, `available_at`, `claimed_at`, `last_error`, `delivered_at`, `projection_cleanup_pending` (`BOOLEAN NOT NULL DEFAULT FALSE`, added by migration `000089_relay_cleanup_obligation`).
 
 **Tenancy.** `UNIQUE (org_id, event_id)` and `UNIQUE (org_id, aggregate_id, aggregate_seq)` make redelivery idempotent per tenant. The pending index is deliberately *not* org-prefixed (`available_at, created_at`), because the relay claims across orgs and the fence lives in the SECURITY DEFINER functions, not in the index.
 
