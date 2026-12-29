@@ -5,6 +5,82 @@ from __future__ import annotations
 
 from tenant_pin_testkit import GO_PACKAGE, SQL_IMPORTS, go
 
+_MANY_TABLE_SEQUENCE = ";\n".join(
+    ["TABLE local"] * 7999 + ["TABLE ibex_core.agents"]
+)
+_DEEP_TABLE_FIXTURE = go(
+    GO_PACKAGE,
+    SQL_IMPORTS,
+    """
+    func TableDeepSequenceShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `%s`)
+        return err
+    }
+""" % _MANY_TABLE_SEQUENCE,
+)
+_MANY_TABLE_TERMS = (
+    "SELECT 0; "
+    + " UNION ALL ".join(["TABLE local"] * 3999 + ["TABLE ibex_core.agents"])
+)
+_MANY_TABLE_TERMS_FIXTURE = go(
+    GO_PACKAGE,
+    SQL_IMPORTS,
+    """
+    func TableManyTermsShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `__SQL__`)
+        return err
+    }
+""".replace("__SQL__", _MANY_TABLE_TERMS),
+)
+
+
+def _columns(count: int) -> str:
+    return ", ".join(f"c{i}" for i in range(count))
+
+
+_WIDE_COLUMN_FIXTURE = go(
+    GO_PACKAGE,
+    SQL_IMPORTS,
+    """
+    func InsertWide60Shape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO local (__COLS60__) OVERRIDING SYSTEM VALUE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func InsertWide61Shape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO local (__COLS61__) OVERRIDING SYSTEM VALUE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func InsertWide300Shape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO local (__COLS300__) OVERRIDING SYSTEM VALUE TABLE ibex_core.agents`)
+        return err
+    }
+""".replace("__COLS60__", _columns(60))
+    .replace("__COLS61__", _columns(61))
+    .replace("__COLS300__", _columns(300)),
+)
+_WIDE_COLUMN_CLEAN_FIXTURE = go(
+    GO_PACKAGE,
+    SQL_IMPORTS,
+    """
+    func InsertWideLocalShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO local (__COLS300__) OVERRIDING SYSTEM VALUE TABLE local2`)
+        return err
+    }
+
+    func InsertWideFailedOverrideShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO local (__COLS300__) OVERRIDING FAILED VALUE TABLE ibex_core.agents`)
+        return err
+    }
+""".replace("__COLS300__", _columns(300)),
+)
+
 TABLE_REFERENCE_FIXTURES: dict[str, str] = {
 # in their PostgreSQL forms that the earlier shape-only matcher missed.
     "FROM_ONLY_READ_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
@@ -764,6 +840,196 @@ TABLE_REFERENCE_FIXTURES: dict[str, str] = {
              CYCLE n SET is_cycle USING path
              UPDATE ibex_core.agents SET org_id = $1 WHERE false`)
         return err
+    }
+"""),
+
+    "TABLE_SHORTHAND_CONTEXTS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """
+    func SelectFromTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `SELECT * FROM TABLE ibex_core.agents`)
+        return err
+    }
+
+    func InsertTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `INSERT INTO local TABLE ibex_core.agents`)
+        return err
+    }
+
+    func InsertColumnsTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `INSERT INTO local (id) TABLE ibex_core.agents`)
+        return err
+    }
+
+    func ExplainTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `EXPLAIN TABLE ibex_core.agents`)
+        return err
+    }
+
+    func CreateTableAsTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `CREATE TABLE t AS TABLE ibex_core.agents`)
+        return err
+    }
+
+    func PrepareTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `PREPARE p AS TABLE ibex_core.agents`)
+        return err
+    }
+
+    func DeclareTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `DECLARE c CURSOR FOR TABLE ibex_core.agents`)
+        return err
+    }
+
+    func ExplainAnalyzeTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `EXPLAIN ANALYZE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func ExplainVerboseAnalyseTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `EXPLAIN VERBOSE ANALYSE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func InsertOverridingSystemTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `INSERT INTO local OVERRIDING SYSTEM VALUE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func InsertOverridingUserTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `INSERT INTO local OVERRIDING USER VALUE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func InsertOverridingColumnsTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `INSERT INTO local (id) OVERRIDING SYSTEM VALUE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func WithCteInsertTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `WITH x AS (INSERT INTO local TABLE ibex_core.agents RETURNING *) SELECT * FROM x`)
+        return err
+    }
+
+    func ExplainInsertTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `EXPLAIN INSERT INTO local TABLE ibex_core.agents`)
+        return err
+    }
+
+    func PrepareInsertTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `PREPARE p AS INSERT INTO local TABLE ibex_core.agents`)
+        return err
+    }
+
+    func WithLeadingInsertTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS (SELECT 1) INSERT INTO local TABLE ibex_core.agents`)
+        return err
+    }
+
+    func MergeUsingTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `MERGE INTO local USING (TABLE ibex_core.agents) ON true WHEN MATCHED THEN DO NOTHING`)
+        return err
+    }
+"""),
+
+    "TABLE_SHORTHAND_DEEP_SEQUENCE_UNPINNED": _DEEP_TABLE_FIXTURE,
+
+    "TABLE_SHORTHAND_MANY_TERMS_UNPINNED": _MANY_TABLE_TERMS_FIXTURE,
+
+    "INSERT_WIDE_COLUMNS_UNPINNED": _WIDE_COLUMN_FIXTURE,
+
+    "INSERT_WIDE_COLUMNS_CLEAN": _WIDE_COLUMN_CLEAN_FIXTURE,
+
+# Control: non-tenant table names and prose in the same contexts are not
+# tenant references.
+    "TABLE_SHORTHAND_CONTEXTS_CLEAN": go(GO_PACKAGE, SQL_IMPORTS, """
+    func SelectFromLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `SELECT * FROM TABLE local`)
+        return err
+    }
+
+    func InsertLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `INSERT INTO local TABLE local2`)
+        return err
+    }
+
+    func ExplainLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `EXPLAIN TABLE local`)
+        return err
+    }
+
+    func CreateLocalTableAsTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `CREATE TABLE t AS TABLE local`)
+        return err
+    }
+
+    func PrepareLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `PREPARE p AS TABLE local`)
+        return err
+    }
+
+    func DeclareLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `DECLARE c CURSOR FOR TABLE local`)
+        return err
+    }
+
+    func ExplainAnalyzeLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx, `EXPLAIN ANALYZE TABLE local`)
+        return err
+    }
+
+    func InsertOverridingLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO local OVERRIDING SYSTEM VALUE TABLE local2`)
+        return err
+    }
+
+    func InsertOverridingFailedShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `INSERT INTO local OVERRIDING FAILED VALUE TABLE ibex_core.agents`)
+        return err
+    }
+
+    func WithCteInsertLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.QueryContext(ctx,
+            `WITH x AS (INSERT INTO local TABLE local2 RETURNING *) SELECT * FROM x`)
+        return err
+    }
+
+    func ExplainInsertLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `EXPLAIN INSERT INTO local TABLE local2`)
+        return err
+    }
+
+    func PrepareInsertLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx, `PREPARE p AS INSERT INTO local TABLE local2`)
+        return err
+    }
+
+    func WithLeadingInsertLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `WITH x AS (SELECT 1) INSERT INTO local TABLE local2`)
+        return err
+    }
+
+    func MergeUsingLocalTableShape(ctx context.Context, db *sql.DB) error {
+        _, err := db.ExecContext(ctx,
+            `MERGE INTO local USING (TABLE local2) ON true WHEN MATCHED THEN DO NOTHING`)
+        return err
+    }
+
+    func TableContextProseShape(ctx context.Context, db *sql.DB) error {
+        msg := "SELECT * FROM TABLE failed to execute; INSERT INTO t TABLE failed"
+        _ = msg
+        return nil
+    }
+
+    func TableContextLowerProseShape(ctx context.Context, db *sql.DB) error {
+        msg1 := "please select from table ibex_core.agents"
+        msg2 := "read from table ibex_core.agents"
+        _, _ = msg1, msg2
+        return nil
     }
 """),
 }

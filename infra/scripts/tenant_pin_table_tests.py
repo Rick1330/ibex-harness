@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from tenant_pin_fixture_case import FixtureCase, READ_MESSAGE
+from tenant_pin_table_fixtures import TABLE_FIXTURES
+from tenant_pin_testkit import run_guard
 
 AGENTS_TABLE = "ibex_core.agents"
 BILLING_TABLE = "ibex_billing.budget_periods"
@@ -237,3 +239,58 @@ class TenantPinTableTests(FixtureCase):
     def test_out_of_range_unicode_escape_does_not_crash(self) -> None:
         result = self.assert_fixture("MALFORMED_UNICODE_ESCAPE_CLEAN", 0)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_table_shorthand_query_contexts_are_tenant_references(self) -> None:
+        self.assert_fixture(
+            "TABLE_SHORTHAND_CONTEXTS_UNPINNED", 1,
+            functions=(
+                "SelectFromTableShape",
+                "InsertTableShape",
+                "InsertColumnsTableShape",
+                "ExplainTableShape",
+                "CreateTableAsTableShape",
+                "PrepareTableShape",
+                "DeclareTableShape",
+                "ExplainAnalyzeTableShape",
+                "ExplainVerboseAnalyseTableShape",
+                "InsertOverridingSystemTableShape",
+                "InsertOverridingUserTableShape",
+                "InsertOverridingColumnsTableShape",
+                "WithCteInsertTableShape",
+                "ExplainInsertTableShape",
+                "PrepareInsertTableShape",
+                "WithLeadingInsertTableShape",
+                "MergeUsingTableShape",
+            ),
+            messages=(READ_MESSAGE,),
+        )
+
+    def test_table_shorthand_non_tenant_and_prose_are_clean(self) -> None:
+        result = self.assert_fixture("TABLE_SHORTHAND_CONTEXTS_CLEAN", 0)
+        self.assertNotIn(READ_MESSAGE, result.stderr)
+
+    def test_table_shorthand_deep_sequence_is_bounded(self) -> None:
+        result = self.assert_fixture(
+            "TABLE_SHORTHAND_DEEP_SEQUENCE_UNPINNED", 1,
+            functions=("TableDeepSequenceShape",),
+            messages=(READ_MESSAGE,),
+        )
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_table_many_terms_single_statement_is_bounded(self) -> None:
+        result = run_guard(
+            TABLE_FIXTURES["TABLE_SHORTHAND_MANY_TERMS_UNPINNED"], timeout=5.0
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("TableManyTermsShape", result.stderr)
+        self.assertIn(READ_MESSAGE, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_insert_wide_columns_detect_tenant_table(self) -> None:
+        self.assert_fixture(
+            "INSERT_WIDE_COLUMNS_UNPINNED", 1,
+            functions=("InsertWide60Shape", "InsertWide61Shape", "InsertWide300Shape"),
+            messages=(READ_MESSAGE,),
+        )
+        clean = self.assert_fixture("INSERT_WIDE_COLUMNS_CLEAN", 0)
+        self.assertNotIn(READ_MESSAGE, clean.stderr)

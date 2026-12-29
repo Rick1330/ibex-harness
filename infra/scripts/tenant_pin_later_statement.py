@@ -10,8 +10,8 @@ from tenant_pin_tail_expr import (
     _is_punct,
     _is_word,
     _is_word_token,
+    _matching_paren_index,
     _parse_expr_from_operand,
-    _parse_operand,
     _parse_paren_group,
 )
 from tenant_pin_later_commands import (
@@ -19,6 +19,7 @@ from tenant_pin_later_commands import (
     COMMAND_PLAIN_HANDLERS,
 )
 from tenant_pin_later_helpers import (
+    _assignments_end,
     _explain_options_end,
     _prepare_types_end,
     _qualified_name_end,
@@ -26,6 +27,7 @@ from tenant_pin_later_helpers import (
     _returning_end,
     _word_in,
 )
+from tenant_pin_later_merge import _merge_statement_ok
 
 StatementParser = Callable[[list[tuple[str, str]], int], bool]
 TailParser = Callable[[list[tuple[str, str]], int, int], bool]
@@ -33,7 +35,7 @@ TailParser = Callable[[list[tuple[str, str]], int, int], bool]
 _EXPLAIN_OPTIONS = frozenset({"analyze", "analyse", "verbose"})
 _PAREN_QUERY_STARTS = frozenset({"select", "with", "values", "table"})
 _EXPLAIN_NESTED_STARTERS = _PAREN_QUERY_STARTS | {
-    "insert", "update", "delete",
+    "insert", "update", "delete", "merge",
 }
 
 
@@ -97,30 +99,6 @@ def _copy_ok(tokens: list[tuple[str, str]], open_case: int) -> bool:
     if _is_word(tokens, cursor, "to"):
         return _copy_destination_ok(tokens, cursor + 1, False)
     return False
-
-
-def _assignment_end(
-    tokens: list[tuple[str, str]], index: int, open_case: int
-) -> int:
-    cursor = _parse_operand(tokens, index, open_case)
-    if cursor == -1:
-        return -1
-    if not _is_punct(tokens, cursor, "="):
-        return -1
-    return _parse_expr_from_operand(tokens, cursor + 1, open_case)
-
-
-def _assignments_end(
-    tokens: list[tuple[str, str]], index: int, open_case: int
-) -> int:
-    cursor = _assignment_end(tokens, index, open_case)
-    if cursor == -1:
-        return -1
-    while _is_punct(tokens, cursor, ","):
-        cursor = _assignment_end(tokens, cursor + 1, open_case)
-        if cursor == -1:
-            return -1
-    return cursor
 
 
 def _conflict_target_end(
@@ -368,7 +346,7 @@ def _explain_ok(
         return False
     if cursor >= len(tokens):
         return False
-    return parse_statement(tokens[cursor:], open_case)
+    return _grouped_query_ok(tokens[cursor:], open_case, parse_statement)
 
 
 def _prepare_ok(
@@ -386,7 +364,48 @@ def _prepare_ok(
         return False
     if not _is_word(tokens, cursor, "as"):
         return False
-    return parse_statement(tokens[cursor + 1:], open_case)
+    return _grouped_query_ok(tokens[cursor + 1:], open_case, parse_statement)
+
+
+def _grouped_query_ok(
+    tokens: list[tuple[str, str]],
+    open_case: int,
+    parse_statement: StatementParser,
+) -> bool:
+    if parse_statement(tokens, open_case):
+        return True
+    if not _is_punct(tokens, 0, "("):
+        return False
+    close = _matching_paren_index(tokens, 1)
+    if close != len(tokens) - 1:
+        return False
+    return _grouped_query_ok(tokens[1:close], open_case, parse_statement)
+
+
+def _create_ok(
+    tokens: list[tuple[str, str]],
+    open_case: int,
+    parse_statement: StatementParser,
+) -> bool:
+    from tenant_pin_guc_statements import _create_query_start
+
+    start = _create_query_start(tokens)
+    if start == -1:
+        return False
+    return _grouped_query_ok(tokens[start:], open_case, parse_statement)
+
+
+def _declare_ok(
+    tokens: list[tuple[str, str]],
+    open_case: int,
+    parse_statement: StatementParser,
+) -> bool:
+    from tenant_pin_guc_statements import _declare_query_start
+
+    start = _declare_query_start(tokens)
+    if start == -1:
+        return False
+    return _grouped_query_ok(tokens[start:], open_case, parse_statement)
 
 
 def _later_non_select_ok(
@@ -420,11 +439,14 @@ _CONTEXT_LATER_HANDLERS = {
     **COMMAND_CONTEXT_HANDLERS,
     "values": _values_ok,
     "copy": _copy_ok,
+    "merge": _merge_statement_ok,
 }
 _STATEMENT_LATER_HANDLERS = {
     "insert": _insert_ok,
     "prepare": _prepare_ok,
     "explain": _explain_ok,
+    "create": _create_ok,
+    "declare": _declare_ok,
 }
 _TAIL_LATER_HANDLERS = {
     "update": _update_ok,
