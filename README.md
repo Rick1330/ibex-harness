@@ -10,9 +10,14 @@
 <p align="center"><strong>Self-hosted memory and context for multi-tenant AI agents.</strong></p>
 
 <p align="center">
-  Point your agent at an OpenAI-compatible endpoint or add the MCP server, and IBEX resolves tenant and agent identity,
-  injects bounded context, stores governed memories, and attempts best-effort post-response evidence for governed
-  sessions when the PostgreSQL evidence plane is configured.
+  Keep your OpenAI-compatible client. IBEX verifies the caller, selects relevant memories
+  within a token budget and forwards the request to the model.
+</p>
+
+<p align="center">
+  <a href="https://ibexharness.com/demo/#overview"><strong>Explore the demo</strong></a> ·
+  <a href="#quick-start"><strong>Run locally</strong></a> ·
+  <a href="https://ibexharness.com/docs"><strong>Read the docs</strong></a>
 </p>
 
 <p align="center">
@@ -26,15 +31,6 @@
 </p>
 
 <p align="center">
-  <a href="https://ibexharness.com">Website</a> ·
-  <a href="https://ibexharness.com/docs">Docs</a> ·
-  <a href="https://ibexharness.com/docs/architecture/status-and-evidence">Status</a> ·
-  <a href="https://ibexharness.com/benchmarks">Benchmarks</a> ·
-  <a href="engineering/DEVELOPMENT_GUIDE.md">Developer guide</a> ·
-  <a href="engineering/SECURITY.md">Security</a>
-</p>
-
-<p align="center">
   <a href="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://codecov.io/gh/Rick1330/ibex-harness"><img alt="codecov" src="https://codecov.io/gh/Rick1330/ibex-harness/graph/badge.svg"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/Rick1330/ibex-harness&platform=github.com"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/Rick1330/ibex-harness/badge"></a>
@@ -44,72 +40,82 @@
 
 ## Why IBEX
 
-Most agent stacks treat memory as a vector database and identity as an afterthought. IBEX treats both as governed,
-tenant-scoped infrastructure.
+“Send it to my office” sounds simple until a customer changes offices. The agent needs the current
+address, the authority to read it and a way for an operator to explain which record it used.
 
-- **Identity on every call.** No `org_id` is accepted from a URL or browser. AuthService is the authority, and every
-  data path filters explicitly.
-- **Bounded context, not a prompt dump.** Retrieval, ranking, and packing run under a token budget and a deadline, and
-  degrade to directive-only context rather than blocking the proxy.
-- **Evidence after the response, deliberately best-effort.** Governed requests attempt an evidence outbox write once
-  the response is sent. The guarantee has a stated boundary; see [Status and evidence](#status-and-evidence).
+Follow the example in the **[interactive Console](https://ibexharness.com/product/console)**.
+It uses synthetic records and requires no account or credentials.
 
-|  |  |
-| :---: | :---: |
-| ![Overview](engineering/assets/console/overview-dark.png)<br>Overview | ![Sessions](engineering/assets/console/sessions-dark.png)<br>Sessions |
-| ![Memories](engineering/assets/console/memories-dark.png)<br>Memories | ![Session detail](engineering/assets/console/session-detail-dark.png)<br>Session detail |
+| Question | Open the example | What to look for |
+| --- | --- | --- |
+| Which address did the agent use? | [Conversation · turn 2](https://ibexharness.com/demo/#session-conversation/7c3f9e21/turn-2) | Compare the request with the rerouting tool call. |
+| Where did that address come from? | [Memory lineage](https://ibexharness.com/demo/#memory-lineage/2b70d9e3) | Follow the replacement record back to the source session. |
+| Why did a different request fail? | [Trace waterfall](https://ibexharness.com/demo/#run-detail/c41d09aa) | Compare retrieval time with the provider timeout. |
+
+## Between your agent and the model
+
+```mermaid
+flowchart LR
+    A[Agent] --> P[IBEX proxy]
+    P -->|Verify caller| I[Auth service]
+    P -->|Tenant and budget| C[Context assembly]
+    C <-->|Scoped retrieval| M[(Memory)]
+    C -->|Selected context| P
+    P -->|Forward request| L[Model provider]
+    P -.->|After response| E[(Evidence outbox)]
+```
+
+**Identity comes first.** The proxy verifies the caller and the agent before retrieving memory.
+If retrieval misses its deadline, the request can continue with the directive alone.
+For direct search and write operations, see the [MCP memory server](services/mcp-memory/README.md).
+
+**Capture is best effort.** The dotted path applies to governed sessions with evidence configured.
+A successful reply alone cannot prove that a trace was saved.
+[Read the failure walkthrough](https://ibexharness.com/blog/successful-response-missing-evidence)
+or check the [evidence boundaries](#status-and-evidence).
 
 ## Quick start
 
-The supported deployment is the `v1-single-node` profile from [ADR-0097](engineering/adr/0097-v1-supported-profile.md):
-one self-hosted Docker Compose project, no hosted offering and no HA topology. Prerequisites are Docker Compose v2 or
-Podman Compose, GNU Make, and the versions in [`infra/tool-versions.conf`](infra/tool-versions.conf); see
-[TOOLCHAIN.md](engineering/TOOLCHAIN.md).
+Choose the [mock completion quickstart](https://ibexharness.com/docs/getting-started/quickstart)
+to try the proxy in development. For a self-hosted installation, use the
+[`v1-single-node` profile](engineering/adr/0097-v1-supported-profile.md) below.
+
+### Start a single node
+
+Install GNU Make and Docker Compose v2 or Podman Compose. Check the
+[toolchain](engineering/TOOLCHAIN.md) for [pinned versions](infra/tool-versions.conf).
+For Podman, run `export IBEX_RUNTIME=podman` in the same shell before setup.
+Leave `IBEX_NETWORK` unset for this profile.
 
 ```bash
 git clone https://github.com/Rick1330/ibex-harness.git
 cd ibex-harness
 make setup
 make check-tools
-```
-
-Generate the profile's secrets, start it, retrieve the one-time admin token, and prove it with an authenticated
-request:
-
-```bash
 make v1-secrets
 make v1-up
-make v1-bootstrap-pat   # print the one-time bootstrap PAT
-make v1-smoke           # prove the profile with that PAT
+make v1-smoke
 ```
 
-Store the bootstrap PAT in your secret manager and remove
-`infra/compose/v1-single-node/bootstrap/bootstrap.pat` **after** the smoke passes. The order matters: `make v1-smoke`
-reads that file to authenticate, and a run without it exits 4 (skip), which the target treats as a failure — so deleting
-the file first leaves the install unproven.
+The first start pulls the embedding model into `tei-cache`. Pre-seed the volume for offline use.
+The startup command prints the local URL. The smoke test sends an authenticated request through the edge.
 
-`make v1-up` rebuilds the images, waits for every required service, and prints the URL. The first start pulls the
-embedding model into the `tei-cache` volume; pre-seed that volume for an offline or bandwidth-limited install.
-`make v1-down` stops the profile without deleting volumes.
+> [!IMPORTANT]
+> Keep the bootstrap token file until the smoke test passes. Run `make v1-bootstrap-pat` in a private terminal,
+> store the one-time personal access token in a secret manager, then remove
+> `infra/compose/v1-single-node/bootstrap/bootstrap.pat`. A missing token makes the smoke test exit with code 4.
+> Keep the token out of logs, chat and issue reports.
 
-For a restricted sandbox or Podman machine, export the runtime so every later command sees it:
-
-```bash
-export IBEX_RUNTIME=podman
-IBEX_NETWORK=host make setup   # development-stack overlay; v1-single-node rejects host networking
-```
-
-The scripts read `IBEX_RUNTIME` per process and default it to `auto`, which prefers Docker whenever `docker info`
-succeeds (`infra/scripts/dev-tool.sh`). On a host that runs both, prefixing a single command would leave `make v1-up`
-and `make v1-smoke` building and proving the profile on Docker, so export it once per shell instead. Leave
-`IBEX_NETWORK` out of the shell environment: `v1-single-node` refuses `host` and exits 2, and the switch means something
-only to the development stack.
-
-`make env-doctor` diagnoses runtime, port, DNS, and telemetry issues.
+| Task | Command |
+| --- | --- |
+| Inspect services | `make v1-ps` |
+| Diagnose ports, DNS or the container runtime | `make env-doctor` |
+| Stop the profile and keep its volumes | `make v1-down` |
 
 ### Contributor path
 
-The development stack is for working on the code, not for running the supported profile:
+Use a separate local development database for the contributor stack.
+Only run the seed command against that disposable database.
 
 ```bash
 make compose-dev-up
@@ -117,25 +123,22 @@ make db-migrate
 make db-seed
 ```
 
-Start AuthService and the proxy in two terminals using the commands in
-[`DEVELOPMENT_GUIDE.md` §4.4](engineering/DEVELOPMENT_GUIDE.md#44-run-services), then run the smoke test:
-
-```bash
-make dev-smoke
-```
-
-`make db-seed` is local-development only; never run it against a shared environment.
+Start AuthService and the proxy in separate terminals using the
+[development guide](engineering/DEVELOPMENT_GUIDE.md#44-run-services), then run `make dev-smoke`.
 
 ### Run the Console
 
+For a live read, set `IBEX_OPERATOR_API_ORIGIN` to your operator API’s HTTPS origin.
+Follow the [Console setup guide](services/console/README.md#local-commands) for session configuration.
+
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
-IBEX_OPERATOR_API_ORIGIN=https://operator.example.invalid pnpm --filter @ibex/console dev
+pnpm --filter @ibex/console dev
 ```
 
-Open `http://127.0.0.1:3000`: a development build shows sample data. Add `?demo=0` to exercise the live path, which needs
-`IBEX_OPERATOR_API_ORIGIN` set to a reachable operator API and fails closed without one; a production build never renders
-sample data.
+Open `/login` on the local Console and sign in with a personal access token.
+Live reads require a reachable API. Use the [public sample workspace](https://ibexharness.com/demo/#overview)
+to explore the interface without connecting a tenant.
 
 ## Services
 
@@ -153,60 +156,47 @@ sample data.
 | [`relay/`](services/relay/README.md) | Go | Evidence outbox relay daemon | Default-off |
 | [`console/`](services/console/README.md) | Nuxt 4 + Nitro | Operator application and its server-only BFF | Provisional |
 
-Status is a one-word signal; the [status ledger](https://ibexharness.com/docs/architecture/status-and-evidence) carries
-the evidence, the boundary, and the open gaps. The full inventory, shared packages, and local infrastructure are in
-[`services/README.md`](services/README.md), [`packages/README.md`](packages/README.md), and
-[`infra/README.md`](infra/README.md).
+See the [service inventory](services/README.md), [shared packages](packages/README.md)
+and [local infrastructure](infra/README.md) for implementation details.
 
 ## Console
 
-The Console is the canonical operator application: a Nuxt 4 server-rendered app with a server-only BFF, covering the
-memory/context lifecycle — agents, sessions, memories, evidence, directives, policies, trace exploration, platform
-health, and settings. Incidents, drift, audit, analytics, budgets, providers, MCP tools, and access are a separate
-platform tier ([ADR-0089](engineering/adr/0089-product-shape-and-console-scope.md)).
-
-It is read-only by design: `/login` exchanges a personal access token once for an HttpOnly cookie, and the Console
-exposes no data mutations. Which surfaces have a live read path, and which are labelled previews, is owned by the
-surface registry in [`services/console/shared/operator/surfaces.ts`](services/console/shared/operator/surfaces.ts);
-this README does not restate it. See [`services/console/README.md`](services/console/README.md).
+The [operator application](services/console/README.md) runs on Nuxt and Nitro.
+Its server handles session cookies and sends authorized read requests to the operator API.
+Use the [surface registry](services/console/shared/operator/surfaces.ts) to check which pages have live data
+and which show labelled previews. [ADR-0089](engineering/adr/0089-product-shape-and-console-scope.md)
+explains the core and platform tiers.
 
 ## Security and tenancy
 
-Tenant isolation is defense in depth: PostgreSQL RLS plus explicit `org_id` filtering on every query, with Redis keys
-namespaced by `org_id`. Cross-tenant reads return `404`, not `403`, to avoid existence leaks.
-
-Report vulnerabilities through the private process in [`engineering/SECURITY.md`](engineering/SECURITY.md), not a
-public issue.
+PostgreSQL row-level security and explicit `org_id` filters protect tenant reads.
+Tenant-specific Redis keys include the organization ID. Report suspected leaks privately
+through the [security policy](engineering/SECURITY.md).
 
 ## Status and evidence
 
-IBEX distinguishes **shipped**, **mounted-but-provisional**, **specified-not-implemented**, and **deferred**. Local
-routes, schemas, fixtures, and design documents are not deployment evidence.
+| Area | Evidence and limits |
+| --- | --- |
+| Single node | The local profile has passed service health checks and a cross-tenant route check. End-to-end tenant-isolation acceptance remains open. |
+| Recovery | Same-host targeted point-in-time recovery and a limited upgrade and rollback have been rehearsed. Clean-cluster recovery and recovery time and data loss objectives remain open. |
+| Performance | The [benchmark reports](https://ibexharness.com/benchmarks) describe specific workloads. Hosted latency objectives and high availability remain unverified. |
 
-The authoritative runtime claim is the [status ledger](https://ibexharness.com/docs/architecture/status-and-evidence).
-Do not infer hosted readiness, measured SLOs, HA, or restore evidence from this README.
+For governed chat completions, the proxy attempts a post-response outbox write when PostgreSQL evidence
+is configured and the authoritative session fence is available. The session can still be open.
+A missing fence, a full queue, a write failure or shutdown before draining can leave a gap.
+The [relay](services/relay/README.md) defaults to off.
 
-**Evidence is best-effort, by design.** When the PostgreSQL evidence plane is configured and the session's
-authoritative evidence-fence version is available, governed chat-completion requests attempt an evidence outbox write
-after the response; the session does not need to be closed first. Evidence may be withheld when the session or its
-fence is missing, or lost when persistence fails, the bounded queue is saturated, or the process shuts down before
-draining. The relay is default-off, so this is not a synchronous durable-before-ack guarantee.
-
-**The supported profile has been proven, not accepted.** On 2026-11-15 all 13 health-checked `v1-single-node`
-containers came up healthy, no application connection used the owner login, and a route-level cross-tenant request was
-refused. That is a live cross-tenant read plus the integration suites — not a full acceptance suite, and not a
-two-tenant browser journey.
+Check the [public status ledger](https://ibexharness.com/docs/architecture/status-and-evidence)
+or the [engineering evidence record](engineering/architecture-v2/00-status-and-evidence.md)
+before relying on a capability.
 
 ## Documentation
 
-- [Architecture](engineering/ARCHITECTURE.md)
-- [Development guide](engineering/DEVELOPMENT_GUIDE.md)
-- [API documentation](engineering/API_DOCUMENTATION.md)
-- [Environment variables](engineering/ENVIRONMENT_VARIABLES.md)
-- [Testing strategy](engineering/TESTING_STRATEGY.md)
-- [Architecture decision records](engineering/adr/index.md)
-- [Security](engineering/SECURITY.md)
-- [Contributing](CONTRIBUTING.md)
+| Build | Operate | Contribute |
+| --- | --- | --- |
+| [Architecture](engineering/ARCHITECTURE.md) | [Configuration](engineering/ENVIRONMENT_VARIABLES.md) | [Developer guide](engineering/DEVELOPMENT_GUIDE.md) |
+| [API reference](engineering/API_DOCUMENTATION.md) | [Security](engineering/SECURITY.md) | [Test strategy](engineering/TESTING_STRATEGY.md) |
+| [Design decisions](engineering/adr/index.md) | [Releases](https://ibexharness.com/releases) | [Community](https://ibexharness.com/community) |
 
 ## Contributing
 
