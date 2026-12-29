@@ -205,3 +205,18 @@ fact excludes the nested body, so no literal or call is counted twice.
 
 There is no `|| true` anywhere in the tool. If the guard later runs this
 command, a non-zero exit must be treated as a guard failure, not as "no facts".
+
+## Relationship to the Python guard
+
+This emitter is a syntax front-end, not a full mirror of the Python guard's
+policy. It intentionally keeps a narrower GUC-write starter list and does not
+implement the Python guard's tail validation or semicolon-separated
+later-statement grammars. In particular, the Python guard also recognizes
+`CREATE ... AS SELECT`, `COPY (SELECT ...)`, `PREPARE ... AS SELECT`, and
+`DECLARE ... CURSOR FOR SELECT` starters, requires balanced leading grouping
+parentheses, treats simple Go format markers inside SQL-quoted values as SQL
+text, and validates later forms such as scoped `RESET LOCAL`/`RESET SESSION`,
+`SET TIME ZONE INTERVAL`, unqualified `SET ... TO`, parenthesized `EXPLAIN`
+options, multi-target `ANALYZE`, and `INSERT ... ON CONFLICT DO UPDATE ... WHERE`.
+Those rules are documented in `infra/scripts/check-tenant-pin.py`; update this
+tool only if a consumer needs those facts.

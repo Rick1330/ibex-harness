@@ -5,6 +5,14 @@ from __future__ import annotations
 
 import re
 
+from tenant_pin_guc_statements import (
+    _copy_query_start,
+    _create_query_start,
+    _declare_query_start,
+    _prepare_query_start,
+)
+from tenant_pin_later_helpers import _explain_options_end
+from tenant_pin_sqlscan import _strip_leading_statement_separators
 from tenant_pin_tail import _tail_tokens
 from tenant_pin_tail_expr import _parse_expr_from_operand
 
@@ -348,14 +356,6 @@ def _prefix_last_token_ok(tokens: list[tuple[str, str]]) -> bool:
     return False
 
 
-def _strip_leading_statement_separators(text: str) -> str:
-    """``text`` with leading whitespace and empty-statement ``;`` removed."""
-    rest = text.lstrip()
-    while rest.startswith(";"):
-        rest = rest[1:].lstrip()
-    return rest
-
-
 _QUERY_PAREN_STARTS = frozenset({"select", "with", "values", "table"})
 _EXPLAIN_PREFIX_OPTIONS = frozenset({"analyze", "analyse", "verbose"})
 _EXPLAIN_NESTED_STARTERS = _QUERY_PAREN_STARTS | {
@@ -495,33 +495,21 @@ def _explain_option_group_start(
     return tokens[next_index][1] not in _EXPLAIN_NESTED_STARTERS
 
 
-def _explain_group_end(
-    tokens: list[tuple[str, str]], index: int
-) -> int:
-    depth = 0
-    for cursor in range(index, len(tokens)):
-        token = tokens[cursor]
-        if token == ("punct", "("):
-            depth += 1
-            continue
-        if token == ("punct", ")"):
-            depth -= 1
-        if depth == 0:
-            return cursor + 1
-    return -1
-
-
 def _explain_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
     index = 1
     while _explain_option_token(tokens, index):
         index += 1
     if _explain_option_group_start(tokens, index):
-        index = _explain_group_end(tokens, index)
+        index = _explain_options_end(tokens, index)
         if index == -1:
             return False
     if index >= len(tokens):
         return False
     return _statement_prefix_ok(tokens[index:])
+
+
+def _plain_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    return _last_and_pairs_ok(tokens, -1)
 
 
 def _paren_query_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
@@ -532,22 +520,58 @@ def _paren_query_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
         return False
     if tokens[index][1] not in _QUERY_PAREN_STARTS:
         return False
-    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
+    return _plain_prefix_ok(tokens)
+
+
+def _nested_query_prefix_ok(
+    tokens: list[tuple[str, str]], start: int
+) -> bool:
+    if start == -1:
+        return False
+    return _statement_prefix_ok(tokens[start:])
+
+
+def _create_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    return _nested_query_prefix_ok(tokens, _create_query_start(tokens))
+
+
+def _copy_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    return _nested_query_prefix_ok(tokens, _copy_query_start(tokens))
+
+
+def _prepare_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    return _nested_query_prefix_ok(tokens, _prepare_query_start(tokens))
+
+
+def _declare_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    return _nested_query_prefix_ok(tokens, _declare_query_start(tokens))
+
+
+def _nonword_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    if tokens[0] == ("punct", "("):
+        return _paren_query_prefix_ok(tokens)
+    return _plain_prefix_ok(tokens)
+
+
+_STARTER_PREFIX_HANDLERS = {
+    "update": _update_prefix_ok,
+    "insert": _insert_prefix_ok,
+    "delete": _delete_prefix_ok,
+    "explain": _explain_prefix_ok,
+    "create": _create_prefix_ok,
+    "copy": _copy_prefix_ok,
+    "prepare": _prepare_prefix_ok,
+    "declare": _declare_prefix_ok,
+}
 
 
 def _statement_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
     if tokens[0][0] != "word":
-        return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
-    starter = tokens[0][1]
-    if starter == "update":
-        return _update_prefix_ok(tokens)
-    if starter == "insert":
-        return _insert_prefix_ok(tokens)
-    if starter == "delete":
-        return _delete_prefix_ok(tokens)
-    if starter == "explain":
-        return _explain_prefix_ok(tokens)
-    return _prefix_last_token_ok(tokens) and _prefix_pairs_sql(tokens)
+        return _nonword_prefix_ok(tokens)
+    handler = _STARTER_PREFIX_HANDLERS.get(tokens[0][1])
+    if handler is None:
+        return _plain_prefix_ok(tokens)
+    return handler(tokens)
 
 
 def _guc_call_has_sql_prefix(text: str, call: re.Match[str]) -> bool:

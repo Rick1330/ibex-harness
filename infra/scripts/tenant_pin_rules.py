@@ -36,10 +36,21 @@ from tenant_pin_txexempt import (  # noqa: F401 - re-exported for callers
     _tx_conduit,
 )
 from tenant_pin_txscope import _OwnTexts
-from tenant_pin_sql import _block_comment_end, _tenant_table_refs
-from tenant_pin_prefix import (  # noqa: E402
-    _guc_call_has_sql_prefix,
-    _strip_leading_statement_separators,
+from tenant_pin_sql import _tenant_table_refs
+from tenant_pin_sqlscan import (
+    _opaque_sql_end,
+    _search_inside_sql_quotes,
+    _search_outside_sql_quotes,
+    _statement_groups_balanced,
+    _statement_text,
+    _strip_comments,
+)
+from tenant_pin_prefix import _guc_call_has_sql_prefix  # noqa: E402
+from tenant_pin_guc_statements import (  # noqa: E402
+    _call_tail,
+    _copy_statement_tail_status,
+    _is_copy_statement,
+    _statement_select_head,
 )
 from tenant_pin_tail import _open_case_depth, _tail_fragment_status  # noqa: E402
 
@@ -60,9 +71,16 @@ _SET_CONFIG_PART = r'(?:(?-i:"set_config")|(?i:set_config))'
 _SET_CONFIG_CALL = (
     rf"(?:{_PG_CATALOG_PART}\s*\.\s*)?{_SET_CONFIG_PART}\s*\(\s*"
 )
+# Bounded SET value: quoted string/identifier, bind parameter, signed/number,
+# or a single bare word (including DEFAULT/error). Multi-word prose and extra
+# expression tails are rejected by the SET-tail check.
+_SET_LOCAL_VALUE = (
+    r"(?:'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|\$\d+"
+    r"|[-+]?\d+(?:\.\d+)?|[A-Za-z_]\w*)"
+)
 _SET_LOCAL_CLAUSE = (
     rf"(?i:SET)\s+(?:(?i:LOCAL)\s+|(?i:SESSION)\s+)?{_GUC_NAME_BODY}"
-    r"\s*=\s*(?:'[^']*'|\$\d+)"
+    rf"\s*=\s*{_SET_LOCAL_VALUE}"
 )
 _SET_CONFIG_GUC = re.compile(
     rf"(?<![\w.])(?:{_SET_CONFIG_CALL}{_GUC_NAME_ARG})"
@@ -73,140 +91,32 @@ GUC_WRITE = re.compile(
 )
 
 
-def _comment_end(text: str, index: int) -> int:
-    """Offset just past the SQL comment at ``index``; ``index`` when none.
-
-    Both comment forms are recognised: a block comment (``/* ... */``) and a
-    line comment (``-- ...``) that runs to the newline. PostgreSQL block
-    comments nest, so the body is scanned with a depth count (the same scanner
-    the table-reference tokenizer uses). An unterminated comment runs to the
-    end of the text, which is how SQL's lexer treats it.
-    """
-    if text.startswith("/*", index):
-        return _block_comment_end(text, index)
-    if text.startswith("--", index):
-        newline = text.find("\n", index + 2)
-        return len(text) if newline == -1 else newline + 1
-    return index
-
-
-def _strip_leading_comments(text: str) -> int:
-    """Offset of the first token after leading SQL comments and whitespace.
-
-    A statement may begin after one or more comments, so the guard skips them
-    before anchoring the statement grammar. This walks the text once: whitespace
-    advances one character, a comment is skipped in a single ``find`` over a
-    span no later comment overlaps, and the first other character ends the walk.
-    There is no regex quantifier over comment alternatives, so the cost is
-    linear and a crafted literal cannot drive it into backtracking.
-    """
-    index = 0
-    length = len(text)
-    while index < length:
-        if text[index].isspace():
-            index += 1
-            continue
-        end = _comment_end(text, index)
-        if end == index:
-            break
-        index = end
-    return index
-
-
-def _skip_sql_quoted(text: str, index: int, quote: str) -> int:
-    """Offset just past a doubled-quote SQL string starting at ``index``."""
-    index += 1
-    length = len(text)
-    while index < length:
-        if text[index] != quote:
-            index += 1
-            continue
-        if index + 1 < length and text[index + 1] == quote:
-            index += 2
-            continue
-        return index + 1
-    return length
-
-
-def _skip_sql_estring(text: str, index: int) -> int:
-    """Offset just past a PostgreSQL ``E'...'`` string starting at ``index``."""
-    index += 2
-    length = len(text)
-    while index < length:
-        if text[index] == "\\":
-            index += 2
-            continue
-        if text[index] != "'":
-            index += 1
-            continue
-        if index + 1 < length and text[index + 1] == "'":
-            index += 2
-            continue
-        return index + 1
-    return length
-
-
-def _is_sql_estring_start(text: str, index: int) -> bool:
-    """True when ``E'`` or ``e'`` opens an escape string at ``index``."""
-    if text[index] not in ("E", "e"):
-        return False
-    if index + 1 >= len(text):
-        return False
-    if text[index + 1] != "'":
-        return False
-    if index == 0:
-        return True
-    return not (text[index - 1].isalnum() or text[index - 1] == "_")
-
-
-def _strip_comments(text: str) -> str:
-    """Remove SQL comments, replacing each with a single space.
-
-    A comment is never evidence, so the pin and GUC predicates read this text:
-    a commented-out ``pgtenant.PinOrg`` or ``SET LOCAL ROLE ibex_app`` must not
-    satisfy the pin. One space, not an empty string, keeps tokens a comment
-    separated from fusing into a token SQL would not have (``SE/*x*/T`` is not
-    ``SET``). Quoted strings and identifiers -- including ``$tag$`` dollar-quoted
-    bodies -- are copied verbatim so a ``/*`` or ``--`` inside a SQL string value
-    is not treated as a comment, and block comments nest. Linear: each
-    character is copied once and each comment span is found once.
-    """
-    parts: list[str] = []
-    index = 0
-    last = 0
-    length = len(text)
-    while index < length:
-        opaque_end = _opaque_sql_end(text, index)
-        if opaque_end != index:
-            index = opaque_end
-            continue
-        end = _comment_end(text, index)
-        if end == index:
-            index += 1
-            continue
-        parts.append(text[last:index])
-        parts.append(" ")
-        index = end
-        last = end
-    parts.append(text[last:])
-    return "".join(parts)
-
-
-def _statement_text(literal: str) -> str:
-    """The literal from its first token on, with every comment removed.
-
-    The leading-comment walk handles the prefix; ``_strip_comments`` handles a
-    comment between the remaining tokens. The result is what the anchored
-    statement grammars match, so a statement behind a comment is still seen
-    while text inside a comment is never part of the statement.
-    """
-    start = _strip_leading_comments(literal)
-    return _strip_comments(literal[start:])
-
-
 # A literal is a GUC write only when it opens as SQL and the call is not
 # followed by prose. The statement test is deliberately linear: the call itself
 # is checked separately, and the tail is inspected with a small scanner.
+_QUERY_STARTER_PATTERN = r"(?:SELECT\b|WITH\b|VALUES\s*\(|TABLE\b)"
+_GROUPED_QUERY_STARTER_PATTERN = r"(?:\(\s*)*" + _QUERY_STARTER_PATTERN
+_CREATE_AS_SELECT_PATTERN = (
+    r"CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?"
+    r"(?:(?:TEMP(?:ORARY)?|UNLOGGED)\s+)?TABLE\s+"
+    r"(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:\"[^\"]+\"|[^\W\d]\w*)"
+    r"(?:\s*\.\s*(?:\"[^\"]+\"|[^\W\d]\w*))?"
+    r"(?:\s*\((?:[^()]|\([^()]*\))*\))?\s+AS\s+"
+    + _GROUPED_QUERY_STARTER_PATTERN
+)
+_PREPARE_AS_SELECT_PATTERN = (
+    r"PREPARE\s+(?:\"[^\"]+\"|[^\W\d]\w*)"
+    r"(?:\s*\((?:[^()]|\([^()]*\))*\))?\s+AS\s+"
+    + _GROUPED_QUERY_STARTER_PATTERN
+)
+_DECLARE_CURSOR_PATTERN = (
+    r"DECLARE\s+(?:\"[^\"]+\"|[^\W\d]\w*)\s+"
+    r"(?:(?:BINARY|ASENSITIVE|INSENSITIVE|SCROLL|NO)\s+)*"
+    r"CURSOR\s+(?:(?:WITH|WITHOUT)\s+HOLD\s+)?FOR\s+"
+    + _GROUPED_QUERY_STARTER_PATTERN
+)
+_COPY_QUERY_PATTERN = r"COPY\s*\(\s*(?:\(\s*)*" + _QUERY_STARTER_PATTERN
 GUC_WRITE_STATEMENT = re.compile(
     r"(?is)^\s*(?:;\s*)*(?:"
     r"SELECT\b|"
@@ -216,7 +126,13 @@ GUC_WRITE_STATEMENT = re.compile(
     r"SET\s+(?:LOCAL\s+|SESSION\s+)?(?:app\.current_org_id|\"app\.current_org_id\")\s*=|"
     r"(?:INSERT|UPDATE|DELETE|EXPLAIN)\b|"
     rf"{_SET_CONFIG_CALL}|"
-    r"(?:\(\s*)+(?:SELECT\b|WITH\b|VALUES\s*\(|TABLE\b))"
+    rf"{_CREATE_AS_SELECT_PATTERN}|"
+    rf"{_COPY_QUERY_PATTERN}|"
+    rf"{_PREPARE_AS_SELECT_PATTERN}|"
+    rf"{_DECLARE_CURSOR_PATTERN}|"
+    r"(?:\(\s*)+"
+    + _QUERY_STARTER_PATTERN
+    + r")"
 )
 # Only ibex_app enforces the RLS policies. ibex_service and the other capability
 # roles can bypass them, so a SET LOCAL ROLE for any other role is not a pin.
@@ -273,8 +189,27 @@ PIN_SQL_STATEMENT = re.compile(
     r")\s*$"
 )
 PROSE_LITERAL = re.compile(
-    r"%(?:\[\d+\]|[-+ #0-9.*])*[a-zA-Z]|\{\}"
+    r"%[-+ #0-9.*\[\]]*[a-zA-Z]|\{\}"
 )
+# Indexed (``%[1]d``) and dynamic-width (``%*d``) verbs are unmistakable Go
+# format syntax even inside a SQL-quoted value, so they stay prose. Simple
+# verbs and braces inside a SQL value are ordinary SQL text (A3).
+PROSE_QUOTED_INDEXED = re.compile(
+    r"%[-+ #0-9.*]*\[[0-9]+\][-+ #0-9.*\[\]]*[a-zA-Z]"
+    r"|%[-+ #0-9.*]*\*[-+ #0-9.*\[\]]*[a-zA-Z]"
+)
+
+
+def _is_prose_literal(text: str) -> bool:
+    """Prose check for GUC-write evidence (quoted simple values are SQL text)."""
+    if _search_outside_sql_quotes(text, PROSE_LITERAL):
+        return True
+    return _search_inside_sql_quotes(text, PROSE_QUOTED_INDEXED)
+
+
+def _has_strict_prose_literal(text: str) -> bool:
+    """Pin/role prose check: any Go verb or ``{}`` anywhere, quotes included."""
+    return PROSE_LITERAL.search(text) is not None
 BIND_PLACEHOLDER = re.compile(r"\$\d+")
 _GO_RUNE = (
     r"'(?:\\[abfnrtv\\'\"]|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}"
@@ -367,7 +302,7 @@ def _is_pin_statement(literal: str, *, executed_const: bool = False) -> bool:
     log format line.
     """
     text = _statement_text(literal)
-    if PROSE_LITERAL.search(text):
+    if _has_strict_prose_literal(text):
         return False
     if PIN_SQL_STATEMENT.match(text) is None:
         return False
@@ -388,6 +323,22 @@ def _body_literals(nocomment: str, unit: Unit) -> list[str]:
     ]
 
 
+def _pin_literal_candidate(
+    literal: str, *, executed_const: bool = False
+) -> bool:
+    """Pin evidence keeps strict whole-literal prose rejection.
+
+    GUC-write detection relaxes prose for simple Go format markers inside SQL
+    values; pin/role evidence must not, or a quoted ``%s``/``{}`` in a log line
+    could grant pin credit and hide an unpinned tenant read.
+    """
+    if _has_strict_prose_literal(_statement_text(literal)):
+        return False
+    if _is_pin_statement(literal, executed_const=executed_const):
+        return True
+    return _is_guc_write_literal(literal, certified=True)
+
+
 def _pin_sql_literals(
     nocomment: str, unit: Unit, code: str, consts: dict[str, str]
 ) -> list[str]:
@@ -403,73 +354,15 @@ def _pin_sql_literals(
     literals = [
         _strip_comments(literal)
         for literal in _body_literals(nocomment, unit)
-        if _is_pin_statement(literal)
-        or _is_guc_write_literal(literal, certified=True)
+        if _pin_literal_candidate(literal)
     ]
     text = _own_text(nocomment, unit)
     literals.extend(
         _strip_comments(value)
         for value in _resolved_consts(code, unit, consts, text)
-        if _is_pin_statement(value, executed_const=True)
-        or _is_guc_write_literal(value, certified=True)
+        if _pin_literal_candidate(value, executed_const=True)
     )
     return literals
-
-
-def _paren_step(text: str, index: int, depth: int) -> tuple[int, int, bool]:
-    if _is_sql_estring_start(text, index):
-        return _skip_sql_estring(text, index), depth, False
-    char = text[index]
-    if char in ("'", '"'):
-        return _skip_sql_quoted(text, index, char), depth, False
-    if char == "(":
-        return index + 1, depth + 1, False
-    if char == ")":
-        depth -= 1
-        return index + 1, depth, depth == 0
-    return index + 1, depth, False
-
-
-def _closing_paren(text: str, opening: int) -> int:
-    """Offset just past the ``)`` matching the ``(`` at ``opening``."""
-    depth = 0
-    index = opening
-    while index < len(text):
-        index, depth, done = _paren_step(text, index, depth)
-        if done:
-            return index
-    return len(text)
-
-
-def _is_dollar_quote_boundary(text: str, index: int) -> bool:
-    """True when ``$`` at ``index`` cannot be part of a preceding identifier."""
-    if index == 0:
-        return True
-    previous = text[index - 1]
-    return not (previous.isalnum() or previous in "_$")
-
-
-def _dollar_quote_end(text: str, index: int) -> int:
-    if not _is_dollar_quote_boundary(text, index):
-        return index
-    match = re.match(r"\$(?:[A-Za-z_]\w*)?\$", text[index:])
-    if match is None:
-        return index
-    tag = match.group(0)
-    close = text.find(tag, index + len(tag))
-    return len(text) if close == -1 else close + len(tag)
-
-
-def _opaque_sql_end(text: str, index: int) -> int:
-    """Offset past a quoted SQL region at ``index``; ``index`` when none."""
-    if _is_sql_estring_start(text, index):
-        return _skip_sql_estring(text, index)
-    char = text[index]
-    if char == "$":
-        return _dollar_quote_end(text, index)
-    if char in ("'", '"'):
-        return _skip_sql_quoted(text, index, char)
-    return index
 
 
 def _guc_write_at(text: str, index: int) -> tuple[re.Match[str] | None, int]:
@@ -493,30 +386,35 @@ def _guc_write_match(text: str) -> re.Match[str] | None:
     return None
 
 
-def _call_tail(text: str, call: re.Match[str]) -> str:
-    if call.group(0).lower().startswith("set "):
-        return text[call.end():]
-    opening = text.find("(", call.start())
-    return text[_closing_paren(text, opening):] if opening != -1 else ""
+def _is_set_local_call(call: re.Match[str]) -> bool:
+    return call.group(0).lower().startswith("set ")
 
 
-def _statement_opener(text: str) -> str:
-    """``text`` after leading whitespace, empty statements, and grouping ``(``."""
-    rest = _strip_leading_statement_separators(text)
-    while rest.startswith("("):
-        rest = _strip_leading_statement_separators(rest[1:])
-    return rest
+def _set_local_tail_status(
+    text: str, call: re.Match[str], stripped: str
+) -> bool | None:
+    """A standalone SET GUC write has no value expression after the value."""
+    if not stripped:
+        return True
+    if not stripped.startswith(";"):
+        return False
+    return _tail_fragment_status(
+        stripped, False, _open_case_depth(text, call.start())
+    )
 
 
 def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
     """True valid tail, False prose, None when parser exhaustion is indeterminate."""
+    if _is_copy_statement(text):
+        return _copy_statement_tail_status(text, call)
     stripped = _call_tail(text, call).strip()
+    if _is_set_local_call(call):
+        return _set_local_tail_status(text, call, stripped)
     if not stripped:
         return True
-    select_head = _statement_opener(text).lower().startswith("select")
     return _tail_fragment_status(
         stripped,
-        select_head,
+        _statement_select_head(text, call),
         _open_case_depth(text, call.start()),
     )
 
@@ -547,9 +445,11 @@ def _is_guc_write_literal(
         return False
     if GUC_WRITE_STATEMENT.match(text) is None:
         return False
+    if not _statement_groups_balanced(text):
+        return False
     if _tail_rejects(_guc_tail_status(text, call), certified):
         return False
-    if PROSE_LITERAL.search(text):
+    if _is_prose_literal(text):
         return False
     return not _combined_bind_prose(text)
 
