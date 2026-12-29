@@ -3,12 +3,12 @@
   "benchmark": "ranking_quality",
   "runs": [
     {
-      "sha": "afe412be511b8b25e0623ef1a2b9bbdd35da0a90",
-      "short_sha": "afe412b",
-      "timestamp": "2026-12-28T21:44:46.024514+00:00",
+      "sha": "4436965da4073e68da6d23edae39a1557bb3f87a",
+      "short_sha": "4436965",
+      "timestamp": "2026-12-29T01:12:46.999367+00:00",
       "branch": "main",
-      "run_number": 2044,
-      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/52391820332",
+      "run_number": 2073,
+      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/52423030140",
       "gold_set": "v1",
       "query_count": 20,
       "memory_count": 51,
