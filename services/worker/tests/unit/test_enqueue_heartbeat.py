@@ -255,7 +255,8 @@ async def test_dispatch_heartbeat_behaviour(
         ledger, kwargs, "idem-key", claim
     )
     assert response is None
-    assert outcome is not None and outcome.claim is not None
+    assert outcome is not None
+    assert outcome.claim is not None
     assert heartbeat is not None
     await _await_pre_dispatch(ledger, case.pre_dispatch)
 
@@ -288,8 +289,10 @@ async def test_replay_and_conflict_never_start_a_heartbeat() -> None:
     outcome, heartbeat, response = await _claim_or_response(
         replay_ledger, kwargs, "idem-key", claim
     )
-    assert outcome is None and heartbeat is None
-    assert response is not None and response.status_code == 202
+    assert outcome is None
+    assert heartbeat is None
+    assert response is not None
+    assert response.status_code == 202
     assert replay_ledger.heartbeat_calls == 0
 
     conflict_ledger = _RecordingLedger(
@@ -298,7 +301,9 @@ async def test_replay_and_conflict_never_start_a_heartbeat() -> None:
     outcome, heartbeat, response = await _claim_or_response(
         conflict_ledger, kwargs, "idem-key", claim
     )
-    assert outcome is None and heartbeat is None
-    assert response is not None and response.status_code == 409
+    assert outcome is None
+    assert heartbeat is None
+    assert response is not None
+    assert response.status_code == 409
     assert conflict_ledger.heartbeat_calls == 0
     assert _pending_heartbeat_tasks() == []

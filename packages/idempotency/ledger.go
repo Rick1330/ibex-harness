@@ -330,6 +330,7 @@ UPDATE ibex_core.idempotency_ledger
 func (l *PostgresLedger) Heartbeat(ctx context.Context, claim ClaimToken) (bool, error) {
 	matched := false
 	err := l.withClaimTx(ctx, claim, func(tx *sql.Tx) error {
+		// nosemgrep: go_sql_rule-concat-sqli -- heartbeatClaimSQL is a literal with $1-$7 placeholders; every claim value is passed as a bound argument, never concatenated into the SQL text.
 		res, err := tx.ExecContext(ctx, heartbeatClaimSQL,
 			l.leaseIntervalArg(), claim.ID, claim.Principal.OrgID, claim.Principal.AgentID,
 			claim.Key, claim.RequestHash, claim.Version)

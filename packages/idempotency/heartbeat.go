@@ -60,10 +60,10 @@ type LeaseHeartbeat struct {
 	stopped   bool
 	lost      bool
 	timer     *time.Timer
-	runCtx    context.Context
 	runCancel context.CancelFunc
 	wg        sync.WaitGroup
 	opts      HeartbeatOptions
+	beatFn    func()
 }
 
 // StartHeartbeat schedules lease renewal for opts.Claim. A nil ledger or empty
@@ -79,20 +79,21 @@ func StartHeartbeat(parent context.Context, opts HeartbeatOptions) *LeaseHeartbe
 	}
 	opts = normalizeHeartbeatOptions(opts)
 	runCtx, runCancel := context.WithCancel(context.WithoutCancel(parent))
-	h := &LeaseHeartbeat{runCtx: runCtx, runCancel: runCancel, opts: opts}
+	h := &LeaseHeartbeat{runCancel: runCancel, opts: opts}
+	h.beatFn = func() { h.beat(runCtx) }
 	h.mu.Lock()
-	h.timer = time.AfterFunc(opts.Interval, h.beat)
+	h.timer = time.AfterFunc(opts.Interval, h.beatFn)
 	h.mu.Unlock()
 	return h
 }
 
-func (h *LeaseHeartbeat) beat() {
+func (h *LeaseHeartbeat) beat(ctx context.Context) {
 	if !h.beginBeat() {
 		return
 	}
 	defer h.wg.Done()
 
-	ok, err := h.sendHeartbeat()
+	ok, err := h.sendHeartbeat(ctx)
 	stopped, onError, onLost := h.recordOutcome(ok, err)
 	runHeartbeatCallbacks(err, onError, onLost)
 	if shouldStopBeat(stopped, ok, err) {
@@ -111,10 +112,10 @@ func (h *LeaseHeartbeat) beginBeat() bool {
 	return true
 }
 
-func (h *LeaseHeartbeat) sendHeartbeat() (bool, error) {
-	ctx, cancel := context.WithTimeout(h.runCtx, h.opts.Timeout)
+func (h *LeaseHeartbeat) sendHeartbeat(ctx context.Context) (bool, error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, h.opts.Timeout)
 	defer cancel()
-	return h.opts.Ledger.Heartbeat(ctx, h.opts.Claim)
+	return h.opts.Ledger.Heartbeat(attemptCtx, h.opts.Claim)
 }
 
 func (h *LeaseHeartbeat) recordOutcome(ok bool, err error) (bool, func(error), func()) {
@@ -159,7 +160,7 @@ func (h *LeaseHeartbeat) reschedule() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.stopped {
-		h.timer = time.AfterFunc(h.opts.Interval, h.beat)
+		h.timer = time.AfterFunc(h.opts.Interval, h.beatFn)
 	}
 }
 

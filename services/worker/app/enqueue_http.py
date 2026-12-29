@@ -436,7 +436,7 @@ async def _start_heartbeat(
             "worker_enqueue_claim_lost org_id=%s", claim.org_id
         )
 
-    return await start_lease_heartbeat(
+    return start_lease_heartbeat(
         ledger,
         claim_token,
         HeartbeatOptions(on_error=_on_error, on_lost=_on_lost),
