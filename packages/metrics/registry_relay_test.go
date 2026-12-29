@@ -22,7 +22,8 @@ func TestRelayMetrics_FreshNewCountersAreZero(t *testing.T) {
 		"ibex_relay_recover_errors_total",
 		"ibex_relay_cleanup_backlog_refresh_errors_total",
 	} {
-		requireCounterValue(t, families, name, 0)
+		metric := requireSingleMetricSample(t, families, name, dto.MetricType_COUNTER)
+		requireMetricValue(t, name, metric, 0)
 	}
 }
 
@@ -30,53 +31,61 @@ func TestRelayMetrics_FreshCleanupBacklogGaugeIsZero(t *testing.T) {
 	t.Parallel()
 	reg := NewRelay("test-relay")
 	families := gatherFamilies(t, reg.Gatherer())
-	requireGaugeValue(t, families, "ibex_relay_cleanup_backlog_rows", 0)
+	metric := requireSingleMetricSample(t, families,
+		"ibex_relay_cleanup_backlog_rows", dto.MetricType_GAUGE)
+	requireMetricValue(t, "ibex_relay_cleanup_backlog_rows", metric, 0)
 }
 
 func TestRelayMetrics_CleanupBacklogSetters(t *testing.T) {
 	t.Parallel()
 	reg := NewRelay("test-relay")
 	reg.CleanupBacklogGauge().Set(3)
-	requireGaugeValue(t, gatherFamilies(t, reg.Gatherer()), "ibex_relay_cleanup_backlog_rows", 3)
+	gauge := requireSingleMetricSample(t, gatherFamilies(t, reg.Gatherer()),
+		"ibex_relay_cleanup_backlog_rows", dto.MetricType_GAUGE)
+	requireMetricValue(t, "ibex_relay_cleanup_backlog_rows", gauge, 3)
 	reg.CleanupBacklogGauge().Set(0)
-	requireGaugeValue(t, gatherFamilies(t, reg.Gatherer()), "ibex_relay_cleanup_backlog_rows", 0)
+	gauge = requireSingleMetricSample(t, gatherFamilies(t, reg.Gatherer()),
+		"ibex_relay_cleanup_backlog_rows", dto.MetricType_GAUGE)
+	requireMetricValue(t, "ibex_relay_cleanup_backlog_rows", gauge, 0)
 	reg.IncCleanupBacklogRefreshErrors()
-	requireCounterValue(t, gatherFamilies(t, reg.Gatherer()),
-		"ibex_relay_cleanup_backlog_refresh_errors_total", 1)
+	counter := requireSingleMetricSample(t, gatherFamilies(t, reg.Gatherer()),
+		"ibex_relay_cleanup_backlog_refresh_errors_total", dto.MetricType_COUNTER)
+	requireMetricValue(t, "ibex_relay_cleanup_backlog_refresh_errors_total", counter, 1)
 }
 
-func requireGaugeValue(t *testing.T, families map[string]*dto.MetricFamily, name string, want float64) {
+// requireSingleMetricSample asserts the family exists with the expected type
+// and exactly one sample, then returns that sample for value assertions.
+func requireSingleMetricSample(
+	t *testing.T, families map[string]*dto.MetricFamily, name string, wantType dto.MetricType,
+) *dto.Metric {
 	t.Helper()
 	mf := families[name]
 	if mf == nil {
 		t.Fatalf("missing %s family", name)
 	}
-	if mf.GetType() != dto.MetricType_GAUGE {
-		t.Fatalf("%s type=%v want GAUGE", name, mf.GetType())
+	if mf.GetType() != wantType {
+		t.Fatalf("%s type=%v want %v", name, mf.GetType(), wantType)
 	}
 	samples := mf.GetMetric()
 	if len(samples) != 1 {
 		t.Fatalf("%s samples=%d want 1", name, len(samples))
 	}
-	if got := samples[0].GetGauge().GetValue(); got != want {
-		t.Fatalf("%s = %v, want %v", name, got, want)
-	}
+	return samples[0]
 }
 
-func requireCounterValue(t *testing.T, families map[string]*dto.MetricFamily, name string, want float64) {
+// requireMetricValue asserts the sample's counter or gauge value.
+func requireMetricValue(t *testing.T, name string, metric *dto.Metric, want float64) {
 	t.Helper()
-	mf := families[name]
-	if mf == nil {
-		t.Fatalf("missing %s family", name)
+	var got float64
+	switch {
+	case metric.GetCounter() != nil:
+		got = metric.GetCounter().GetValue()
+	case metric.GetGauge() != nil:
+		got = metric.GetGauge().GetValue()
+	default:
+		t.Fatalf("%s: unsupported metric type", name)
 	}
-	if mf.GetType() != dto.MetricType_COUNTER {
-		t.Fatalf("%s type=%v want COUNTER", name, mf.GetType())
-	}
-	samples := mf.GetMetric()
-	if len(samples) != 1 {
-		t.Fatalf("%s samples=%d want 1", name, len(samples))
-	}
-	if got := samples[0].GetCounter().GetValue(); got != want {
+	if got != want {
 		t.Fatalf("%s = %v, want %v", name, got, want)
 	}
 }

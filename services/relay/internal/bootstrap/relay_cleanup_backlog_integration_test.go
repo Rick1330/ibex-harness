@@ -82,13 +82,15 @@ func seedSameOrgOtherAgent(
 	return agentID, sessionID
 }
 
-// TestIntegration_RelayCleanupBacklogClearedOnDelivery drives the real
-// PostgreSQL cleanup-backlog count through a pending-cleanup failure and a
-// subsequent successful delivery.
-func TestIntegration_RelayCleanupBacklogClearedOnDelivery(t *testing.T) {
-	f := newCleanupObligationFixture(t, "relay-backlog-delivered")
+// failCleanupPendingBatch drives the first batch through a cleanup-pending
+// failure, leaves one cleanup obligation in the backlog, and backdates the row
+// so the next batch can pick it up.
+func failCleanupPendingBatch(
+	t *testing.T, f *cleanupObligationFixture, recoveryErr error,
+) *evidenceoutbox.Relay {
+	t.Helper()
 	cleanupErr := fmt.Errorf("clickhouse: %w", evidenceoutbox.ErrProjectionCleanupPending)
-	scripted := &scriptedRelayDeliverer{errs: []error{cleanupErr, nil}}
+	scripted := &scriptedRelayDeliverer{errs: []error{cleanupErr, recoveryErr}}
 	relay := f.newScriptedRelay(scripted, 2)
 
 	f.requireCleanupBacklog(relay, 0, "initial")
@@ -99,6 +101,16 @@ func TestIntegration_RelayCleanupBacklogClearedOnDelivery(t *testing.T) {
 	f.requireCleanupBacklog(relay, 1, "after cleanup failure")
 
 	backdateOutboxAvailable(t, f.admin, f.rowID)
+	return relay
+}
+
+// TestIntegration_RelayCleanupBacklogClearedOnDelivery drives the real
+// PostgreSQL cleanup-backlog count through a pending-cleanup failure and a
+// subsequent successful delivery.
+func TestIntegration_RelayCleanupBacklogClearedOnDelivery(t *testing.T) {
+	f := newCleanupObligationFixture(t, "relay-backlog-delivered")
+	relay := failCleanupPendingBatch(t, f, nil)
+
 	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Delivered: 1}, "deliver after cleanup")
 	requireCleanupPending(t, f.admin, f.rowID, false)
 	f.requireCleanupBacklog(relay, 0, "after delivery")
@@ -109,19 +121,9 @@ func TestIntegration_RelayCleanupBacklogClearedOnDelivery(t *testing.T) {
 // resource poisons the row and clears its cleanup-backlog obligation.
 func TestIntegration_RelayCleanupBacklogClearedByTombstone(t *testing.T) {
 	f := newCleanupObligationFixture(t, "relay-backlog-tombstone")
-	cleanupErr := fmt.Errorf("clickhouse: %w", evidenceoutbox.ErrProjectionCleanupPending)
 	tombstoneErr := fmt.Errorf("fence: %w", evidenceoutbox.ErrTombstonedResource)
-	scripted := &scriptedRelayDeliverer{errs: []error{cleanupErr, tombstoneErr}}
-	relay := f.newScriptedRelay(scripted, 2)
+	relay := failCleanupPendingBatch(t, f, tombstoneErr)
 
-	f.requireCleanupBacklog(relay, 0, "initial")
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
-		Claimed: 1, Failed: 1, CleanupPending: 1,
-	}, "cleanup pending")
-	f.requireFailedCleanupRow(1, cleanupErr.Error())
-	f.requireCleanupBacklog(relay, 1, "after cleanup failure")
-
-	backdateOutboxAvailable(t, f.admin, f.rowID)
 	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Poisoned: 1}, "tombstoned")
 	f.requirePoisonRow(poisonRowExpectation{
 		attempts: 2, lastError: tombstoneErr.Error(), cleanup: false,
