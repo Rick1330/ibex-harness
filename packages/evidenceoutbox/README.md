@@ -10,6 +10,13 @@ Status is **implemented in this repository** when source and tests are present; 
 
 Before a claimed row reaches a projection sink, the relay validates its tenant, event, aggregate, schema, payload, and digest identity. Invalid rows are not delivered; they enter the existing failed/poison path so integrity failures remain observable and recoverable rather than becoming silent sink writes.
 
+## Relay retry-state semantics
+
+- A projection cleanup obligation is stored in the durable `projection_cleanup_pending` boolean (`OutboxRow.ProjectionCleanupPending`, migration `000089`) rather than inferred from `last_error` text.
+- A cleanup-pending error (`ErrProjectionCleanupPending`) sets the flag and keeps the row `failed` to retry even at or above `MaxAttempts`. A retryable failure on a flagged row also stays `failed` at the ceiling.
+- A permanent failure still poisons immediately. A terminal tombstone decision clears the flag because compensation completed; other permanent failures preserve it. Successful delivery clears the flag.
+- `ProcessBatch` isolates each claimed row: a per-row acknowledgement or mark-failure error is recorded and the remaining claimed rows are still processed. Context cancellation stops the remaining rows without marking them failed. The batch returns the joined errors, and its counters include only settled rows.
+
 ## Verification
 
 From the repository root:

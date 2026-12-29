@@ -633,6 +633,9 @@ func TestTenancyBootstrapAgentServiceTokenMigrationDownUp(t *testing.T) {
 	t.Cleanup(func() { resetSchema(t, f.db) })
 	survivorID := seedSurvivorToken(t, f)
 	assertLatestMigrationVersion(t, f)
+	// Head moves as later migrations land; rewind to 88 so this exercises
+	// 000088's down/up regardless of what sits above it.
+	rewindTo(t, f, 88)
 	runMigrationDownCheck(t, f, survivorID)
 	runMigrationUpCheck(t, f, survivorID)
 }

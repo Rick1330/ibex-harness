@@ -55,6 +55,7 @@ from tenant_pin_testkit import (
 from tenant_pin_regressions import PinRuleRegressionTests  # noqa: F401
 from tenant_pin_guc_tests import TenantPinGucTests  # noqa: F401
 from tenant_pin_guard_tests import TenantPinParserRegressionTests  # noqa: F401
+from tenant_pin_limit_tests import TenantPinLimitTests  # noqa: F401
 from tenant_pin_table_tests import TenantPinTableTests  # noqa: F401
 
 IMPORT_PATH = "github.com/Rick1330/ibex-harness/packages/privacyaudit"

@@ -12,6 +12,7 @@ import (
 	"github.com/Rick1330/ibex-harness/packages/logger"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/config"
+	dto "github.com/prometheus/client_model/go"
 )
 
 type stubRelay struct {
@@ -221,6 +222,71 @@ func TestRunOnce_PartialBatchRecordsCompletedWork(t *testing.T) {
 	if got := metricSeriesCount(t, reg, "ibex_relay_batches_total"); got != 1 {
 		t.Fatalf("batch result series: %d", got)
 	}
+	if got := metricLabelValue(t, reg, metricLabelQuery{
+		name: "ibex_relay_batches_total", labelName: "result",
+		labelValue: ibexmetrics.RelayBatchError,
+	}); got != 1 {
+		t.Fatalf("batch error result: got %v want 1", got)
+	}
+}
+
+type metricLabelQuery struct {
+	name       string
+	labelName  string
+	labelValue string
+}
+
+func metricLabelValue(
+	t *testing.T, reg *ibexmetrics.RelayRegistry, q metricLabelQuery,
+) float64 {
+	t.Helper()
+	mfs, err := reg.Gatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, found := findLabeledCounter(mfs, q)
+	if !found {
+		t.Fatalf("metric %s{%s=%s} not found", q.name, q.labelName, q.labelValue)
+	}
+	return value
+}
+
+func findLabeledCounter(mfs []*dto.MetricFamily, q metricLabelQuery) (float64, bool) {
+	for _, mf := range mfs {
+		if mf.GetName() == q.name {
+			return firstLabeledCounter(mf.GetMetric(), q)
+		}
+	}
+	return 0, false
+}
+
+func firstLabeledCounter(metrics []*dto.Metric, q metricLabelQuery) (float64, bool) {
+	for _, metric := range metrics {
+		if value, ok := labeledCounterValue(metric, q); ok {
+			return value, true
+		}
+	}
+	return 0, false
+}
+
+func labeledCounterValue(metric *dto.Metric, q metricLabelQuery) (float64, bool) {
+	if !hasMetricLabel(metric, q.labelName, q.labelValue) {
+		return 0, false
+	}
+	counter := metric.GetCounter()
+	if counter == nil {
+		return 0, false
+	}
+	return counter.GetValue(), true
+}
+
+func hasMetricLabel(metric *dto.Metric, name, value string) bool {
+	for _, label := range metric.GetLabel() {
+		if label.GetName() == name && label.GetValue() == value {
+			return true
+		}
+	}
+	return false
 }
 
 func TestWithJitter_WithinBounds(t *testing.T) {

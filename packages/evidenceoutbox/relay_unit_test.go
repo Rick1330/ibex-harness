@@ -139,9 +139,9 @@ func TestUnit_ProcessBatch_AckLossReplaysWithIdempotentEffect(t *testing.T) {
 		return sqlmock.NewRows([]string{
 			"id", "org_id", "event_id", "aggregate_id", "aggregate_seq", "schema_version",
 			"event_type", "payload", "payload_digest", "payload_digest_scheme", "delivery_status", "attempts", "available_at",
-			"last_error", "created_at", "delivered_at",
+			"last_error", "created_at", "delivered_at", "projection_cleanup_pending",
 		}).AddRow(id, org, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
-			payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, attempts, now, "", now, nil)
+			payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, attempts, now, "", now, nil, false)
 	}
 
 	// The sink applies the event, but the relay loses the acknowledgement.
@@ -190,9 +190,9 @@ func expectClaimAndAck(mock sqlmock.Sqlmock) uuid.UUID {
 	rows := sqlmock.NewRows([]string{
 		"id", "org_id", "event_id", "aggregate_id", "aggregate_seq", "schema_version",
 		"event_type", "payload", "payload_digest", "payload_digest_scheme", "delivery_status", "attempts", "available_at",
-		"last_error", "created_at", "delivered_at",
+		"last_error", "created_at", "delivered_at", "projection_cleanup_pending",
 	}).AddRow(id, org, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
-		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil)
+		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil, false)
 	mock.ExpectQuery(`evidence_outbox_claim_pending`).
 		WithArgs(2, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
@@ -252,16 +252,16 @@ func TestUnit_ProcessBatch_InvalidTenantRowNeverReachesSink(t *testing.T) {
 	rows := sqlmock.NewRows([]string{
 		"id", "org_id", "event_id", "aggregate_id", "aggregate_seq", "schema_version",
 		"event_type", "payload", "payload_digest", "payload_digest_scheme", "delivery_status", "attempts", "available_at",
-		"last_error", "created_at", "delivered_at",
+		"last_error", "created_at", "delivered_at", "projection_cleanup_pending",
 	}).AddRow(id, uuid.Nil, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
-		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil)
+		payload, validPayloadDigest(payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil, false)
 	mock.ExpectQuery(`evidence_outbox_claim_pending`).
 		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_mark_failure`).
 		WithArgs(id, 1, StatusPoison, "evidenceoutbox: invalid row: org_id is required",
-			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+			sqlmock.AnyArg(), false, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 
@@ -461,15 +461,15 @@ func runUnsafeContractCase(t *testing.T, tc struct {
 	rows := sqlmock.NewRows([]string{
 		"id", "org_id", "event_id", "aggregate_id", "aggregate_seq", "schema_version",
 		"event_type", "payload", "payload_digest", "payload_digest_scheme", "delivery_status", "attempts", "available_at",
-		"last_error", "created_at", "delivered_at",
+		"last_error", "created_at", "delivered_at", "projection_cleanup_pending",
 	}).AddRow(id, org, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
-		tc.payload, validPayloadDigest(tc.payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil)
+		tc.payload, validPayloadDigest(tc.payload), PayloadDigestSchemeJCSV1, StatusInFlight, 1, now, "", now, nil, false)
 	mock.ExpectQuery(`evidence_outbox_claim_pending`).
 		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`evidence_outbox_mark_failure`).WithArgs(
-		id, 1, StatusPoison, tc.wantErr, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+		id, 1, StatusPoison, tc.wantErr, sqlmock.AnyArg(), false, sqlmock.AnyArg(), sqlmock.AnyArg(),
 	).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	mock.ExpectCommit()
 

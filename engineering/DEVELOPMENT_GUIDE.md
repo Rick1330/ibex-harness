@@ -359,7 +359,7 @@ All changes must:
    - `repo-guards`
    - `markdownlint`
    - `gitleaks`
-4. Keep the PR branch up to date with `main` when required by branch protection.
+4. Update or rebase the PR branch onto `main` as good practice; branch protection no longer requires branches to be up to date (`strict: false`, [ADR-0003](adr/0003-branch-protection-and-merge-policy.md)). Merge conflicts with `main` still block merge.
 
 Solo maintainer mode uses **zero required approvals** (the PR author cannot approve their own PR on GitHub). Use the PR description and checklist for self-review until team reviewers exist.
 

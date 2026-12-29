@@ -225,6 +225,45 @@
     "source": "services/api/app/routers/operator_agents.py"
   },
   {
+    "endpoint": "app.routers.operator_agents.operator_agent_activate",
+    "methods": [
+      "POST"
+    ],
+    "name": "operator_agent_activate",
+    "path": "/v1/operator/agents/{agent_id}/activate",
+    "response_model": "<class 'app.schemas.operator_agents.OperatorAgent'>",
+    "security": [
+      "app.idempotency.require_operator_idempotency"
+    ],
+    "source": "services/api/app/routers/operator_agents.py"
+  },
+  {
+    "endpoint": "app.routers.operator_agents.operator_agent_archive",
+    "methods": [
+      "POST"
+    ],
+    "name": "operator_agent_archive",
+    "path": "/v1/operator/agents/{agent_id}/archive",
+    "response_model": "<class 'app.schemas.operator_agents.OperatorAgent'>",
+    "security": [
+      "app.idempotency.require_operator_idempotency"
+    ],
+    "source": "services/api/app/routers/operator_agents.py"
+  },
+  {
+    "endpoint": "app.routers.operator_agents.operator_agent_pause",
+    "methods": [
+      "POST"
+    ],
+    "name": "operator_agent_pause",
+    "path": "/v1/operator/agents/{agent_id}/pause",
+    "response_model": "<class 'app.schemas.operator_agents.OperatorAgent'>",
+    "security": [
+      "app.idempotency.require_operator_idempotency"
+    ],
+    "source": "services/api/app/routers/operator_agents.py"
+  },
+  {
     "endpoint": "app.routers.operator_overview.operator_context",
     "methods": [
       "GET"

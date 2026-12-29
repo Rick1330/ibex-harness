@@ -88,8 +88,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.client import ValidateResult
-from app.authz import RequireOrgSettings
-from app.deps import org_session
+from app.authz import RequireOperatorAgentWrite, RequireOrgSettings
+from app.deps import operator_org_session, org_session
 from app.errors import ApiError
 from app.ledger_metrics import observed_ledger
 from app.services import agents as agent_service
@@ -295,14 +295,10 @@ def require_idempotency_target(
     )
 
 
-def require_idempotency(
-    target: Annotated[IdempotencyTarget, Depends(require_idempotency_target)],
-    ledger: Annotated[
-        PostgresIdempotencyLedger | None, Depends(get_idempotency_ledger)
-    ],
-    idempotency_key: Annotated[
-        str | None, Header(alias=IDEMPOTENCY_HEADER)
-    ] = None,
+def _build_gate(
+    target: IdempotencyTarget | OperatorIdempotencyTarget,
+    ledger: PostgresIdempotencyLedger | None,
+    idempotency_key: str | None,
 ) -> IdempotencyGate:
     """Build the claim gate from the verified target and the optional header."""
     return IdempotencyGate(
@@ -315,7 +311,75 @@ def require_idempotency(
     )
 
 
+def require_idempotency(
+    target: Annotated[IdempotencyTarget, Depends(require_idempotency_target)],
+    ledger: Annotated[
+        PostgresIdempotencyLedger | None, Depends(get_idempotency_ledger)
+    ],
+    idempotency_key: Annotated[
+        str | None, Header(alias=IDEMPOTENCY_HEADER)
+    ] = None,
+) -> IdempotencyGate:
+    """Build the claim gate from a management bearer token target."""
+    return _build_gate(target, ledger, idempotency_key)
+
+
 Idempotency = Annotated[IdempotencyGate, Depends(require_idempotency)]
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorIdempotencyTarget:
+    """Verified operator session and addressed agent for one operator mutation."""
+
+    request: Request
+    token: ValidateResult
+    session: AsyncSession
+    agent_id: UUID
+
+
+def require_operator_idempotency_target(
+    request: Request,
+    agent_id: UUID,
+    operator: RequireOperatorAgentWrite,
+    session: Annotated[AsyncSession, Depends(operator_org_session)],
+) -> OperatorIdempotencyTarget:
+    """Resolve the operator org session after the admin role and permission gate.
+
+    ``RequireOperatorAgentWrite`` is a dependency of this target, so an
+    unauthorized session is rejected before a handler can reach ``execute`` and
+    create a ledger claim.
+    """
+    return OperatorIdempotencyTarget(
+        request=request,
+        token=ValidateResult(
+            org_id=operator.org_id,
+            permissions=operator.permissions,
+            user_id=operator.subject,
+            token_id=operator.session_id,
+        ),
+        session=session,
+        agent_id=agent_id,
+    )
+
+
+def require_operator_idempotency(
+    target: Annotated[
+        OperatorIdempotencyTarget, Depends(require_operator_idempotency_target)
+    ],
+    ledger: Annotated[
+        PostgresIdempotencyLedger | None, Depends(get_idempotency_ledger)
+    ],
+    idempotency_key: Annotated[
+        str | None, Header(alias=IDEMPOTENCY_HEADER)
+    ] = None,
+) -> IdempotencyGate:
+    """Build the claim gate from an operator session target."""
+    return _build_gate(target, ledger, idempotency_key)
+
+
+OperatorIdempotency = Annotated[
+    IdempotencyGate, Depends(require_operator_idempotency)
+]
 
 
 def _ledger_unavailable() -> ApiError:
@@ -615,7 +679,11 @@ __all__ = [
     "IdempotencyGate",
     "IdempotencyTarget",
     "MutationOutcome",
+    "OperatorIdempotency",
+    "OperatorIdempotencyTarget",
     "get_idempotency_ledger",
     "parse_idempotency_key",
     "require_idempotency",
+    "require_operator_idempotency",
+    "require_operator_idempotency_target",
 ]
