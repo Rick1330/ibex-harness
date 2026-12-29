@@ -1,4 +1,4 @@
-package fence
+package relayfence
 
 import (
 	"context"
@@ -135,4 +135,62 @@ func TestCheckFence_NilOrgFailsClosed(t *testing.T) {
 	if !errors.Is(err, evidenceoutbox.ErrUnsupportedFenceResource) {
 		t.Fatalf("nil org must fail closed, got %v", err)
 	}
+}
+
+func TestCheckFence_RecordsOutcomeMetrics(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	reg := ibexmetrics.NewRelay("test-relay")
+	checker, err := NewSessionFenceChecker(db, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectFenceQuery(mock, "alive")
+	if err := checker.CheckFence(context.Background(), uuid.New(), sessionFence(uuid.New().String())); err != nil {
+		t.Fatalf("alive fence must pass: %v", err)
+	}
+	expectFenceQuery(mock, "tombstoned")
+	if err := checker.CheckFence(context.Background(), uuid.New(), sessionFence(uuid.New().String())); !errors.Is(err, evidenceoutbox.ErrTombstonedResource) {
+		t.Fatalf("tombstoned fence must fail closed, got %v", err)
+	}
+
+	counts := fenceOutcomeSamples(t, reg)
+	if counts[ibexmetrics.RelayFenceAlive] != 1 {
+		t.Fatalf("alive samples: got %d want 1", counts[ibexmetrics.RelayFenceAlive])
+	}
+	if counts[ibexmetrics.RelayFenceTombstoned] != 1 {
+		t.Fatalf("tombstoned samples: got %d want 1", counts[ibexmetrics.RelayFenceTombstoned])
+	}
+	if len(counts) != 2 {
+		t.Fatalf("unexpected fence outcome series: %v", counts)
+	}
+}
+
+func fenceOutcomeSamples(t *testing.T, reg *ibexmetrics.RelayRegistry) map[string]uint64 {
+	t.Helper()
+	mfs, err := reg.Gatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[string]uint64)
+	for _, mf := range mfs {
+		if mf.GetName() != "ibex_relay_fence_check_duration_seconds" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			outcome := ""
+			for _, label := range m.GetLabel() {
+				if label.GetName() == "outcome" {
+					outcome = label.GetValue()
+				}
+			}
+			if outcome != "" {
+				counts[outcome] = m.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	return counts
 }

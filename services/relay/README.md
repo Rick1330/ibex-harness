@@ -19,10 +19,11 @@ for hosted or HA use.
 | `internal/bootstrap/health.go` | `/health`, `/ready`, `/metrics`. |
 | `internal/bootstrap/shutdown.go` | Drain ordering, dependency close. |
 | `internal/config/` | Env var parsing, defaults, bounds, fail-closed validation. |
-| `internal/fence/` | Authoritative session fence checker over migration `000047`. |
+| `packages/evidenceoutbox/relayfence/` | Shared role-pinning (`RoleName`, `PinRole`, `AssertRole`, `OpenDB`) and authoritative session fence checker over migration `000047`; used by relay bootstrap and proxy integration fixtures. |
 
 The relay library itself lives in `packages/evidenceoutbox` (`relay.go`); this service
-is the process wrapper, fence authority client, and operational surface.
+is the process wrapper, a consumer of the shared `packages/evidenceoutbox/relayfence`
+role/fence authority, and the operational surface.
 
 ## Behavior
 
@@ -107,12 +108,16 @@ sets the gauge.
 ## Testing
 
 ```sh
-# Unit (relay library + daemon)
-GOTOOLCHAIN=go1.26.12 go test -race -count=1 ./packages/evidenceoutbox/... ./services/relay/...
+# Unit (relay library, shared role/fence authority, + daemon)
+GOTOOLCHAIN=go1.26.12 go test -race -count=1 ./packages/evidenceoutbox/... ./packages/evidenceoutbox/relayfence/... ./services/relay/...
 
 # Integration (requires PostgreSQL and ClickHouse; use -p 1 so migration locks do not collide)
 POSTGRES_TEST_DSN=postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable \
-  GOTOOLCHAIN=go1.26.12 go test -tags=integration -race -count=1 -p 1 ./packages/evidenceoutbox/... ./services/relay/...
+  GOTOOLCHAIN=go1.26.12 go test -tags=integration -race -count=1 -p 1 ./packages/evidenceoutbox/... ./packages/evidenceoutbox/relayfence/... ./services/relay/...
+
+# Proxy session producer-redaction relay integration (uses the production relayfence checker)
+POSTGRES_TEST_DSN=postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable \
+  GOTOOLCHAIN=go1.26.12 go test -tags=integration -race -count=1 -p 1 ./services/proxy/internal/http/session/...
 
 # Relay migrations, including 000089 apply/rollback/round-trip and 000090-000092
 POSTGRES_TEST_DSN=postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable \

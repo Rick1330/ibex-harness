@@ -1,6 +1,6 @@
 //go:build integration
 
-package fence_test
+package bootstrap_test
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
-	"github.com/Rick1330/ibex-harness/services/relay/internal/fence"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/relaytest"
 	"github.com/google/uuid"
 
@@ -21,7 +21,7 @@ func TestSessionFenceChecker_RealPostgresOutcomes(t *testing.T) {
 	db := relaytest.OpenMigratedDB(t)
 	orgA, _, sessionA := relaytest.SeedOrgWithSession(t, db, "session-fence-a")
 	orgB, _, _ := relaytest.SeedOrgWithSession(t, db, "session-fence-b")
-	checker, err := fence.NewSessionFenceChecker(db, ibexmetrics.NewRelay("test-relay"))
+	checker, err := relayfence.NewSessionFenceChecker(db, ibexmetrics.NewRelay("test-relay"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestSessionFenceChecker_DatabaseErrorIsRetryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = broken.Close()
-	checker, err := fence.NewSessionFenceChecker(broken, ibexmetrics.NewRelay("test-relay"))
+	checker, err := relayfence.NewSessionFenceChecker(broken, ibexmetrics.NewRelay("test-relay"))
 	if err != nil {
 		t.Fatal(err)
 	}
