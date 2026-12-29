@@ -64,35 +64,65 @@ func requireErrorContainsAll(t *testing.T, err error, wants []string) {
 	}
 }
 
-// TestRelayCleanupBacklogIndexGuardRefusesInvalidIndex proves 000092 stops a
-// retry of 000091 from accepting an INVALID index left behind by an
-// interrupted CONCURRENTLY build, and names the repair.
-func TestRelayCleanupBacklogIndexGuardRefusesInvalidIndex(t *testing.T) {
-	runCleanupIndexGuardRefusal(t, cleanupIndexGuardScenario{
+// TestRelayCleanupBacklogIndexGuardRefusesBadIndex drives every shape 000092
+// must refuse through the same guard, one subtest per bad shape.
+func TestRelayCleanupBacklogIndexGuardRefusesBadIndex(t *testing.T) {
+	cases := []struct {
+		name     string
+		scenario cleanupIndexGuardScenario
+	}{
+		{"InvalidIndex", cleanupIndexGuardInvalidIndexScenario()},
+		{"NonIndex", cleanupIndexGuardNonIndexScenario()},
+		{"UniqueIndex", cleanupIndexGuardUniqueIndexScenario()},
+		{"WrongShapeIndex", cleanupIndexGuardWrongShapeIndexScenario()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runCleanupIndexGuardRefusal(t, tc.scenario)
+		})
+	}
+}
+
+// cleanupIndexGuardWants builds the shared repair expectations for an index
+// shape refusal, inserting the scenario-specific reason after the index name.
+func cleanupIndexGuardWants(reason string) []string {
+	return []string{
+		relayCleanupBacklogIndex,
+		reason,
+		"DROP INDEX CONCURRENTLY ibex_core." + relayCleanupBacklogIndex + ";",
+		"migrate force 90",
+	}
+}
+
+// execCleanupIndexGuardSQL adapts a fixed SQL statement to a scenario hook.
+func execCleanupIndexGuardSQL(
+	statement string,
+) func(t *testing.T, ctx context.Context, f *tenancyFixture) {
+	return func(t *testing.T, ctx context.Context, f *tenancyFixture) {
+		mustExec(t, ctx, f, statement)
+	}
+}
+
+// cleanupIndexGuardInvalidIndexScenario models an INVALID index left behind by
+// an interrupted CONCURRENTLY build; 000092 must name the repair.
+func cleanupIndexGuardInvalidIndexScenario() cleanupIndexGuardScenario {
+	return cleanupIndexGuardScenario{
 		label: "the INVALID cleanup index",
 		create: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
 			createInvalidCleanupIndex(t, ctx, f)
 			requireCleanupIndexFlags(t, ctx, f.db, false)
 		},
-		wants: []string{
-			relayCleanupBacklogIndex,
-			"INVALID",
-			"DROP INDEX CONCURRENTLY ibex_core." + relayCleanupBacklogIndex + ";",
-			"migrate force 90",
-		},
-	})
+		wants: cleanupIndexGuardWants("INVALID"),
+	}
 }
 
-// TestRelayCleanupBacklogIndexGuardRefusesNonIndex proves a non-index relation
-// wearing the index name is refused rather than silently skipped, and that the
-// named repair (drop the relation, force back to 90, migrate up) rebuilds it.
-func TestRelayCleanupBacklogIndexGuardRefusesNonIndex(t *testing.T) {
-	runCleanupIndexGuardRefusal(t, cleanupIndexGuardScenario{
+// cleanupIndexGuardNonIndexScenario models a non-index relation wearing the
+// index name; the repair drops the relation, forces to 90, and migrates up.
+func cleanupIndexGuardNonIndexScenario() cleanupIndexGuardScenario {
+	return cleanupIndexGuardScenario{
 		label: "a non-index relation with the index name",
-		create: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f, `
-		CREATE TABLE ibex_core.idx_evidence_outbox_cleanup_pending (org_id uuid)`)
-		},
+		create: execCleanupIndexGuardSQL(`
+		CREATE TABLE ibex_core.idx_evidence_outbox_cleanup_pending (org_id uuid)`),
 		wants: []string{
 			relayCleanupBacklogIndex,
 			"is not an index",
@@ -100,36 +130,24 @@ func TestRelayCleanupBacklogIndexGuardRefusesNonIndex(t *testing.T) {
 			"migrate force 90",
 			"migrate up",
 		},
-		drop: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f, `
-		DROP TABLE ibex_core.idx_evidence_outbox_cleanup_pending`)
-		},
-	})
+		drop: execCleanupIndexGuardSQL(`
+		DROP TABLE ibex_core.idx_evidence_outbox_cleanup_pending`),
+	}
 }
 
-// TestRelayCleanupBacklogIndexGuardRefusesUniqueIndex proves a valid UNIQUE
-// partial index with the expected name is refused as wrong-shape, and that
-// dropping it, forcing back to 90, and migrating up rebuilds the plain index.
-func TestRelayCleanupBacklogIndexGuardRefusesUniqueIndex(t *testing.T) {
-	runCleanupIndexGuardRefusal(t, cleanupIndexGuardScenario{
+// cleanupIndexGuardUniqueIndexScenario models a valid UNIQUE partial index with
+// the expected name; dropping it, forcing to 90, and migrating up rebuilds it.
+func cleanupIndexGuardUniqueIndexScenario() cleanupIndexGuardScenario {
+	return cleanupIndexGuardScenario{
 		label: "a valid UNIQUE index",
-		create: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f, `
+		create: execCleanupIndexGuardSQL(`
 		CREATE UNIQUE INDEX idx_evidence_outbox_cleanup_pending
 		    ON ibex_core.evidence_outbox (org_id)
-		    WHERE projection_cleanup_pending`)
-		},
-		wants: []string{
-			relayCleanupBacklogIndex,
-			"wrong-shape",
-			"DROP INDEX CONCURRENTLY ibex_core." + relayCleanupBacklogIndex + ";",
-			"migrate force 90",
-		},
-		drop: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f,
-				`DROP INDEX CONCURRENTLY ibex_core.idx_evidence_outbox_cleanup_pending`)
-		},
-	})
+		    WHERE projection_cleanup_pending`),
+		wants: cleanupIndexGuardWants("wrong-shape"),
+		drop: execCleanupIndexGuardSQL(
+			`DROP INDEX CONCURRENTLY ibex_core.idx_evidence_outbox_cleanup_pending`),
+	}
 }
 
 // requireCleanHead returns the clean migration head version.
@@ -162,23 +180,16 @@ func repairCleanupIndexWithForce(
 	assertVersionAndCleanupIndex(t, ctx, f, head)
 }
 
-// TestRelayCleanupBacklogIndexGuardRefusesWrongShapeIndex proves a valid index
-// with the expected name but a different definition is refused.
-func TestRelayCleanupBacklogIndexGuardRefusesWrongShapeIndex(t *testing.T) {
-	runCleanupIndexGuardRefusal(t, cleanupIndexGuardScenario{
+// cleanupIndexGuardWrongShapeIndexScenario models a valid index with the
+// expected name but a different definition, which 000092 must refuse.
+func cleanupIndexGuardWrongShapeIndexScenario() cleanupIndexGuardScenario {
+	return cleanupIndexGuardScenario{
 		label: "a valid wrong-shape index",
-		create: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f, `
+		create: execCleanupIndexGuardSQL(`
 		CREATE INDEX idx_evidence_outbox_cleanup_pending
-		    ON ibex_core.evidence_outbox (org_id)`)
-		},
-		wants: []string{
-			relayCleanupBacklogIndex,
-			"wrong-shape",
-			"DROP INDEX CONCURRENTLY ibex_core." + relayCleanupBacklogIndex + ";",
-			"migrate force 90",
-		},
-	})
+		    ON ibex_core.evidence_outbox (org_id)`),
+		wants: cleanupIndexGuardWants("wrong-shape"),
+	}
 }
 
 // TestRelayCleanupBacklogIndexRollbackKeepsIndex proves 000092's down is a
