@@ -45,7 +45,14 @@ from the current dispatch-then-finalize behavior, which returns 503 if finalize 
 **2. Durable outbox schema and privileges.** Migration expected `000091_worker_enqueue_outbox` (after `000090`) creates
 `ibex_core.worker_enqueue_outbox` keyed by `task_id UUID PRIMARY KEY`, with `org_id`, `agent_id`, `session_id`,
 `dedupe_key`, `request_hash`, a bounded-size `payload JSONB`, `status` in `pending|in_flight|failed|poison`,
-`attempts`, `available_at`, `locked_until`, `last_error` bounded to 256 sanitized characters, and timestamps. The
+`attempts`, `available_at`, `locked_until`, `last_error` bounded to 256 sanitized characters, and timestamps, plus a
+unique constraint on `(org_id, agent_id, dedupe_key)` and `request_hash`. **Replay identity is held by the unresolved
+outbox row.** While a non-acked row (`pending`, `in_flight`, `failed`, or `poison`) exists, the request path looks it
+up by `(org_id, agent_id, dedupe_key)` when the ledger's 24-hour finalized sweep has already removed the ledger replay
+row: the same `request_hash` replays the stored 202 body (`task_id`) without creating a fresh claim or outbox row, and
+a different `request_hash` returns the existing 409 conflict. Only after the row is acked, pruned, or explicitly
+abandoned does normal fresh-claim behavior resume. Finalized ledger retention is therefore unchanged (ADR-0104), and
+the replay promise holds for the whole life of the outbox row, including the 30-day poison-recovery window. The
 table is RLS-guarded with an org policy; the request path inserts as `ibex_app` with `INSERT` only. A
 least-privilege NOLOGIN capability role `ibex_enqueue_dispatch` is granted only to `ibex_worker`.
 `SECURITY DEFINER` claim, begin-delivery, ack, mark-failure, prune, and requeue functions are owned by `ibex_service`
@@ -90,6 +97,9 @@ independent acceptance are out of scope.
   or explicit operator abandon, with legal hold deferring prune/scrub; an operator can requeue a poison row via
   `worker_enqueue_outbox_requeue(task_id, org_id)` before prune, while a same-key HTTP retry still replays the stored
   202 without redispatch.
+- While any non-acked outbox row exists, that row is the replay identity even after the 24-hour finalized-ledger sweep;
+  the same key and request hash continue to replay 202, a changed body is 409 conflict, and no new claim/outbox row is
+  created until the row is acked, pruned, or explicitly abandoned. Finalized ledger retention in ADR-0104 is unchanged.
 - Retries are bounded to 8 attempts with exponential backoff plus jitter capped at 1 hour; poison is terminal for
   automatic retries, and recovery requires operator requeue or a new idempotency key.
 - The new table and capability role extend organization deletion, legal-hold-aware cleanup, and retention; the down
