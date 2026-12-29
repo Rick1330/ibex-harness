@@ -48,8 +48,9 @@ claim content. Apply it to proxy chat and session-termination claims, memory cre
 management API keeps its existing behavior.
 
 **2. Proxy lease is configurable.** `IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE` sets the proxy idempotency ledger lease,
-defaulting to 2 minutes (today's hard-coded value in `services/proxy/internal/bootstrap/wire.go:381`), validated `> 0`.
-The heartbeat interval is `max(1s, lease/3)`. Do not size the lease to the provider timeout: the default provider
+defaulting to 2 minutes (today's hard-coded value in `services/proxy/internal/bootstrap/wire.go:381`), validated at
+`>= 3s` so `lease/3` is at least the 1s heartbeat floor and the first renewal runs before expiry. The heartbeat interval is
+`max(1s, lease/3)`. Do not size the lease to the provider timeout: the default provider
 timeout is also 2 minutes, and heartbeating is what prevents claim expiry during a long provider call.
 
 **3. Server-assigned operation identity.** Add an optional nullable `operation_scope` column to
