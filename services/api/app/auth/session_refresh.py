@@ -181,21 +181,23 @@ async def _unary_with_channel(
 
 
 def _service_token_for(rpc: AuthRPC, expected_org: str, purpose: str) -> str:
-    """Select the per-org credential, or the legacy single-org fallback.
+    """Select the per-org credential, or the legacy pair when the map is empty.
 
-    A mapped org uses its own token. An org absent from the map falls back to
-    the legacy single-org pair when one is configured (bootstrap-org
-    compatibility); when no legacy value exists the call fails closed with the
-    same generic AuthFailedError an invalid session produces, so a member-only
-    check on /me is not an org-configuration oracle. The auth service still
-    binds the legacy value to its own org row, so it cannot act for another org.
+    A non-empty map is exact-org-only: an org absent from it never falls back
+    to the legacy single-org pair, even when one is configured. The legacy
+    pair is used only when the map is empty (bootstrap-org compatibility). A
+    miss fails closed with the same generic AuthFailedError an invalid session
+    produces, so a member-only check on /me is not an org-configuration oracle.
+    The auth service still binds the legacy value to its own org row, so it
+    cannot act for another org.
     """
     if not expected_org:
         raise AuthFailedError("missing expected org")
     if rpc.org_credentials:
         entry = auth_credential_for(rpc.org_credentials, expected_org)
-        if entry is not None:
-            return entry.lifecycle_token if purpose == "lifecycle" else entry.issue_token
+        if entry is None:
+            raise AuthFailedError("invalid session credential")
+        return entry.lifecycle_token if purpose == "lifecycle" else entry.issue_token
     token = rpc.lifecycle_token if purpose == "lifecycle" else rpc.issue_token
     if not token:
         raise AuthFailedError("invalid session credential")

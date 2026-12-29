@@ -4,8 +4,9 @@ The raw value is a JSON list of scoped tokens:
 
     [{"org_id": "<uuid>", "agent_id": "<uuid>", "token": "ibex_pat_..."}]
 
-Lookup is exact by ``(org_id, agent_id)``. Whether an unmapped pair may fall
-back to a legacy single token is the caller's decision, not this module's.
+Lookup is exact by ``(org_id, agent_id)``. Callers treat a non-empty map as
+exact-key-only: an unmapped pair never falls back to a legacy single token.
+The legacy token is used only when the map is empty or absent.
 
 No error message or repr includes a token value or the raw JSON.
 """

@@ -2,9 +2,10 @@
 
 The parser lives in ``ibex_credentials`` so the context and worker lookups
 cannot drift. ``IBEX_CONTEXT_MEMORY_CREDENTIALS`` is a JSON list of scoped
-tokens; a mapped pair never falls back to the legacy token, an unmapped pair
-falls back only when ``IBEX_CONTEXT_MEMORY_API_TOKEN`` is configured, and a
-miss fails locally before any HTTP request. See ADR-0103 / #1148.
+tokens. A non-empty map is exact-key-only: a lookup miss never falls back to
+the legacy token. The legacy ``IBEX_CONTEXT_MEMORY_API_TOKEN`` is used only
+when the map is empty or absent, and a miss fails locally before any HTTP
+request. See ADR-0103 / #1148.
 """
 
 from __future__ import annotations
