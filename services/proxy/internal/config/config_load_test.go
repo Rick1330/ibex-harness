@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 type loadCase struct {
@@ -16,6 +17,7 @@ type loadCase struct {
 
 func loadCases() []loadCase {
 	cases := baseLoadCases()
+	cases = append(cases, idempotencyLeaseLoadCases()...)
 	return append(cases, contextFlagLoadCases()...)
 }
 
@@ -65,6 +67,50 @@ func baseLoadCases() []loadCase {
 		{
 			name:    "invalid capability overlays",
 			env:     map[string]string{"IBEX_ENV": "development", "IBEX_MODEL_CAPABILITY_OVERLAYS": "{"},
+			wantErr: true,
+		},
+	}
+}
+
+func idempotencyLeaseLoadCases() []loadCase {
+	return []loadCase{
+		{
+			name: "idempotency ledger lease default",
+			env:  map[string]string{"IBEX_ENV": "development"},
+			check: func(t *testing.T, cfg Config) {
+				t.Helper()
+				if cfg.IdempotencyLedgerLease != defaultIdempotencyLedgerLease {
+					t.Fatalf("IdempotencyLedgerLease = %s, want %s", cfg.IdempotencyLedgerLease, defaultIdempotencyLedgerLease)
+				}
+			},
+		},
+		{
+			name: "idempotency ledger lease custom",
+			env: map[string]string{
+				"IBEX_ENV":                            "development",
+				"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE": "45s",
+			},
+			check: func(t *testing.T, cfg Config) {
+				t.Helper()
+				if cfg.IdempotencyLedgerLease != 45*time.Second {
+					t.Fatalf("IdempotencyLedgerLease = %s, want 45s", cfg.IdempotencyLedgerLease)
+				}
+			},
+		},
+		{
+			name: "idempotency ledger lease zero rejected",
+			env: map[string]string{
+				"IBEX_ENV":                            "development",
+				"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE": "0s",
+			},
+			wantErr: true,
+		},
+		{
+			name: "idempotency ledger lease negative rejected",
+			env: map[string]string{
+				"IBEX_ENV":                            "development",
+				"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE": "-1s",
+			},
 			wantErr: true,
 		},
 	}

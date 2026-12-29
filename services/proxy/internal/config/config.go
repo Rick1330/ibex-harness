@@ -48,6 +48,7 @@ const (
 	defaultSessionSweepInterval   = time.Minute
 	defaultIdempotencyTTL         = 24 * time.Hour
 	defaultIdempotencyRedisTO     = 50 * time.Millisecond
+	defaultIdempotencyLedgerLease = 2 * time.Minute
 	defaultBudgetReservationLease = 15 * time.Minute
 	minBudgetReservationLease     = time.Minute
 	maxBudgetReservationLease     = 24 * time.Hour
@@ -187,6 +188,9 @@ type Config struct {
 	ClickHouseFlushMS       int
 	IdempotencyTTL          time.Duration
 	IdempotencyRedisTimeout time.Duration
+	// IdempotencyLedgerLease is the durable claim lease; claim heartbeats renew
+	// it at max(1s, lease/3) while an owned request is in flight.
+	IdempotencyLedgerLease time.Duration
 	// BudgetReservationLease bounds durable hard-cap holds on the proxy
 	// admission path (GAP-006); sized for the longest expected provider call.
 	BudgetReservationLease time.Duration
@@ -212,6 +216,12 @@ func (c *Config) ApplyDefaults() {
 func (c *Config) applyIdempotencyDefaults() {
 	applyDurationDefault(&c.IdempotencyTTL, defaultIdempotencyTTL)
 	applyDurationDefault(&c.IdempotencyRedisTimeout, defaultIdempotencyRedisTO)
+	// An explicitly configured env value (including zero or negative) survives
+	// ApplyDefaults so Validate rejects it instead of silently defaulting. An
+	// empty ambient variable counts as unset.
+	if strings.TrimSpace(os.Getenv("IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE")) == "" {
+		applyDurationDefaultZeroOnly(&c.IdempotencyLedgerLease, defaultIdempotencyLedgerLease)
+	}
 	applyDurationDefault(&c.BudgetReservationLease, defaultBudgetReservationLease)
 }
 

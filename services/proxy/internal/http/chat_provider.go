@@ -144,6 +144,7 @@ func (h chatCompletionHandler) handlePrimaryCompleteError(args primaryCompleteEr
 	if !ok {
 		if errors.Is(p.r.Context().Err(), context.Canceled) {
 			h.releaseBudget(p.r.Context(), "canceled")
+			h.abandonIdempotency(claim)
 			return
 		}
 		h.writePrimaryProviderFailure(args, err)
@@ -170,6 +171,7 @@ func (h chatCompletionHandler) exitPrimaryCompleteError(args primaryCompleteErro
 	p := args.p
 	if errors.Is(err, context.Canceled) || errors.Is(p.r.Context().Err(), context.Canceled) {
 		h.releaseBudget(p.r.Context(), "canceled")
+		h.abandonIdempotency(args.claim)
 		return true
 	}
 	// Request already done (deadline/other) — surface primary failure, never fallback.

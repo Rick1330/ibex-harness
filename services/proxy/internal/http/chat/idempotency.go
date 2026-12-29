@@ -44,6 +44,17 @@ type Claim struct {
 	Hit       idempotency.Record
 	Replay    bool
 	Ledger    *idempotency.ClaimToken
+	// Heartbeat renews the durable claim lease while the owner is in flight.
+	// Every terminal ledger write stops it first.
+	Heartbeat *idempotency.LeaseHeartbeat
+}
+
+func (c *Claim) stopHeartbeat() {
+	if c == nil || c.Heartbeat == nil {
+		return
+	}
+	c.Heartbeat.Stop()
+	c.Heartbeat = nil
 }
 
 // Idempotency wires Redis claim/commit/release for chat completions.
@@ -57,6 +68,9 @@ type Idempotency struct {
 	DocsBase      string
 	Timeout       time.Duration
 	CommitTimeout time.Duration
+	// HeartbeatInterval is the fallback claim-lease renewal interval when the
+	// ledger does not expose one; zero uses the ledger/default lease interval.
+	HeartbeatInterval time.Duration
 }
 
 // ParseKey validates the Idempotency-Key header.
@@ -262,6 +276,7 @@ func (id Idempotency) applyLedgerOutcome(w http.ResponseWriter, r *http.Request,
 	case idempotency.ClaimOwned:
 		id.Metrics.IncIdempotency(metrics.IdempotencyMiss)
 		base.Ledger = &out.Claim
+		base.Heartbeat = id.startLedgerHeartbeat(r.Context(), principal.OrgID, key, out.Claim)
 		return base, true
 	case idempotency.ClaimReplay:
 		id.Metrics.IncIdempotency(metrics.IdempotencyHit)
@@ -411,10 +426,50 @@ func (id Idempotency) Finish(claim *Claim, status int, body []byte) {
 	id.commit(claim, status, body)
 }
 
+func (id Idempotency) heartbeatInterval() time.Duration {
+	if p, ok := id.Ledger.(interface{ HeartbeatInterval() time.Duration }); ok {
+		if d := p.HeartbeatInterval(); d > 0 {
+			return d
+		}
+	}
+	return id.HeartbeatInterval
+}
+
+func (id Idempotency) startLedgerHeartbeat(
+	parent context.Context,
+	orgID uuid.UUID,
+	key string,
+	claim idempotency.ClaimToken,
+) *idempotency.LeaseHeartbeat {
+	if id.Ledger == nil {
+		return nil
+	}
+	log := id.Log
+	logCtx := context.WithoutCancel(parent)
+	return idempotency.StartHeartbeat(parent, idempotency.HeartbeatOptions{
+		Ledger:   id.Ledger,
+		Claim:    claim,
+		Interval: id.heartbeatInterval(),
+		OnError: func(err error) {
+			if log != nil {
+				log.WarnCtx(logCtx, "idempotency claim heartbeat failed",
+					"org_id", orgID.String(), "key_len", len(key), "error", err.Error())
+			}
+		},
+		OnLost: func() {
+			if log != nil {
+				log.WarnCtx(logCtx, "idempotency claim lease lost",
+					"org_id", orgID.String(), "key_len", len(key))
+			}
+		},
+	})
+}
+
 func (id Idempotency) finishLedger(claim *Claim, status int, body []byte) {
 	if claim == nil || claim.Ledger == nil {
 		return
 	}
+	claim.stopHeartbeat()
 	if !ShouldCommit(status) || int64(len(body)) > validation.MaxProviderResponseBytes {
 		id.releaseLedger(claim)
 		return
@@ -430,6 +485,7 @@ func (id Idempotency) finishLedger(claim *Claim, status int, body []byte) {
 }
 
 func (id Idempotency) releaseLedger(claim *Claim) {
+	claim.stopHeartbeat()
 	ctx, cancel := id.redisOpContext(claim)
 	defer cancel()
 	if err := id.Ledger.Release(ctx, *claim.Ledger); err != nil {

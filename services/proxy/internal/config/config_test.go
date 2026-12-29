@@ -202,6 +202,9 @@ func assertApplyDefaultsClickHouse(t *testing.T, cfg Config) {
 	if cfg.IdempotencyRedisTimeout != defaultIdempotencyRedisTO {
 		t.Fatalf("IdempotencyRedisTimeout: %v", cfg.IdempotencyRedisTimeout)
 	}
+	if cfg.IdempotencyLedgerLease != defaultIdempotencyLedgerLease {
+		t.Fatalf("IdempotencyLedgerLease: %v", cfg.IdempotencyLedgerLease)
+	}
 }
 
 func TestUnit_Config_ClickHouseZeroDefaultsNegativeRejected(t *testing.T) {

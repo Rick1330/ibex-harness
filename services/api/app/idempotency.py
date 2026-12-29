@@ -80,9 +80,12 @@ from ibex_idempotency import (
     ClaimOutcome,
     ClaimToken,
     FinalizeSpec,
+    HeartbeatOptions,
+    LeaseHeartbeat,
     LedgerError,
     PostgresIdempotencyLedger,
     fingerprint_request,
+    start_lease_heartbeat,
 )
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -461,7 +464,7 @@ async def _run_unkeyed(session: AsyncSession, mutate: Mutation) -> Any:
 
 async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
     """Execute the mutation and finalize it in one transaction before commit."""
-    heartbeat = _start_heartbeat(run.ledger, run.claim)
+    heartbeat = await _start_heartbeat(run.ledger, run.claim)
     try:
         outcome = _unwrap_outcome(await mutate())
         await _stop_heartbeat(heartbeat)
@@ -528,71 +531,49 @@ async def _run_owned(run: _RunContext, mutate: Mutation) -> Any:
     return outcome.result
 
 
-def _start_heartbeat(
+async def _start_heartbeat(
     ledger: PostgresIdempotencyLedger, claim: ClaimToken
-) -> asyncio.Task[None] | None:
-    """Start the claim-lease heartbeat when the ledger supports it."""
-    interval = getattr(ledger, "heartbeat_interval_seconds", 0.0)
+) -> LeaseHeartbeat | None:
+    """Start the shared claim-lease heartbeat, preserving API logging/metrics."""
     heartbeat = getattr(ledger, "heartbeat", None)
-    if interval <= 0 or not callable(heartbeat):
+    if not callable(heartbeat):
         return None
-    return asyncio.create_task(_heartbeat_loop(ledger, claim, float(interval)))
+
+    async def _beat() -> Any:
+        return await observed_ledger("heartbeat", heartbeat(claim))
+
+    def _on_error(exc: BaseException) -> None:
+        logger.warning(
+            "idempotency heartbeat failed error_class=%s org_id=%s",
+            type(exc).__name__,
+            claim.org_id,
+        )
+
+    def _on_lost() -> None:
+        logger.warning(
+            "idempotency claim lost during mutation org_id=%s", claim.org_id
+        )
+
+    return await start_lease_heartbeat(
+        ledger,
+        claim,
+        HeartbeatOptions(beat=_beat, on_error=_on_error, on_lost=_on_lost),
+    )
 
 
-async def _cancel_and_drain_heartbeat(task: asyncio.Task[None]) -> None:
-    """Cancel and await the heartbeat task before terminal ledger writes.
-
-    The heartbeat's own cancellation is expected. If the request is cancelled
-    while waiting, the heartbeat is still fully drained before the request's
-    CancelledError is re-raised.
-    """
-    if not task.done():
-        task.cancel()
-    try:
-        await asyncio.wait({task})
-    except asyncio.CancelledError:
-        with suppress(asyncio.CancelledError):
-            await asyncio.wait({task})
-        raise
-    with suppress(asyncio.CancelledError):
-        task.result()
-
-
-async def _stop_heartbeat(task: asyncio.Task[None] | None) -> None:
+async def _stop_heartbeat(heartbeat: LeaseHeartbeat | None) -> None:
     """Cancel and await the heartbeat before a terminal ledger write."""
-    if task is None:
+    if heartbeat is None:
         return
-    await _cancel_and_drain_heartbeat(task)
+    await heartbeat.stop()
 
 
-async def _stop_heartbeat_quietly(task: asyncio.Task[None] | None) -> None:
+async def _stop_heartbeat_quietly(heartbeat: LeaseHeartbeat | None) -> None:
     """Best-effort heartbeat stop for failure-unwind paths."""
-    if task is None or task.done():
+    if heartbeat is None or heartbeat.done():
         return
     with suppress(asyncio.CancelledError):
-        await _cancel_and_drain_heartbeat(task)
-
-
-async def _heartbeat_loop(
-    ledger: PostgresIdempotencyLedger, claim: ClaimToken, interval: float
-) -> None:
-    """Refresh the claim lease until cancelled or the claim is lost."""
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            owned = await observed_ledger("heartbeat", ledger.heartbeat(claim))
-        except Exception as exc:  # noqa: BLE001 - heartbeat must not fail the mutation
-            logger.warning(
-                "idempotency heartbeat failed error_class=%s org_id=%s",
-                type(exc).__name__,
-                claim.org_id,
-            )
-            continue
-        if owned is False:
-            logger.warning(
-                "idempotency claim lost during mutation org_id=%s", claim.org_id
-            )
-            return
+        await heartbeat.stop()
 
 
 def _unwrap_outcome(value: Any) -> MutationOutcome:

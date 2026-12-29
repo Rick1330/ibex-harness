@@ -36,15 +36,16 @@ type terminateResponseData struct {
 }
 
 type sessionTerminateHandler struct {
-	store         session.Store
-	buffer        *extractionbuffer.Buffer
-	enqueue       *extractionenqueue.Client
-	log           *logger.Logger
-	metrics       *metrics.ProxyRegistry
-	docsBase      string
-	ledger        idempotency.Ledger
-	enqueueFlight *terminateEnqueueFlight // optional; defaults to process-wide gate
-	enqueueDone   func()                  // test hook: every afterTerminateEnqueue exit
+	store             session.Store
+	buffer            *extractionbuffer.Buffer
+	enqueue           *extractionenqueue.Client
+	log               *logger.Logger
+	metrics           *metrics.ProxyRegistry
+	docsBase          string
+	ledger            idempotency.Ledger
+	heartbeatInterval time.Duration
+	enqueueFlight     *terminateEnqueueFlight // optional; defaults to process-wide gate
+	enqueueDone       func()                  // test hook: every afterTerminateEnqueue exit
 }
 
 // terminateEnqueueFlight coalesces in-flight terminate→enqueue work per session so
@@ -115,11 +116,14 @@ func (h sessionTerminateHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	if h.writeClaimOutcome(w, r, id, claim) {
 		return
 	}
+	heartbeat := h.startTerminationHeartbeat(r.Context(), id, claim)
 	result, sessionID, ok := h.completeSession(w, r, id)
 	if !ok {
+		h.releaseOwnedTermination(r.Context(), claim, heartbeat)
 		return
 	}
 	response := terminateOKBody(id.externalID)
+	stopLeaseHeartbeat(heartbeat)
 	if !h.finalizeTermination(w, r, id, claim, response) {
 		return
 	}
@@ -133,6 +137,68 @@ func (h sessionTerminateHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 			orgID: id.orgID, agentID: id.agentID, sessionID: sessionID,
 			externalID: id.externalID, requestID: id.requestID,
 		})
+	}
+}
+
+func stopLeaseHeartbeat(heartbeat *idempotency.LeaseHeartbeat) {
+	if heartbeat != nil {
+		heartbeat.Stop()
+	}
+}
+
+func (h sessionTerminateHandler) heartbeatIntervalForLedger() time.Duration {
+	if p, ok := h.ledger.(interface{ HeartbeatInterval() time.Duration }); ok {
+		if d := p.HeartbeatInterval(); d > 0 {
+			return d
+		}
+	}
+	return h.heartbeatInterval
+}
+
+func (h sessionTerminateHandler) startTerminationHeartbeat(
+	parent context.Context,
+	id terminateIdentity,
+	claim idempotency.ClaimOutcome,
+) *idempotency.LeaseHeartbeat {
+	if h.ledger == nil || claim.Kind != idempotency.ClaimOwned {
+		return nil
+	}
+	log := h.log
+	logCtx := context.WithoutCancel(parent)
+	return idempotency.StartHeartbeat(parent, idempotency.HeartbeatOptions{
+		Ledger:   h.ledger,
+		Claim:    claim.Claim,
+		Interval: h.heartbeatIntervalForLedger(),
+		OnError: func(err error) {
+			if log != nil {
+				log.WarnCtx(logCtx, "idempotency claim heartbeat failed",
+					"org_id", id.orgID.String(), "error", err.Error())
+			}
+		},
+		OnLost: func() {
+			if log != nil {
+				log.WarnCtx(logCtx, "idempotency claim lease lost",
+					"org_id", id.orgID.String())
+			}
+		},
+	})
+}
+
+// releaseOwnedTermination stops the heartbeat and releases an owned claim when
+// the terminate cannot proceed, so a retry is not blocked behind the lease.
+func (h sessionTerminateHandler) releaseOwnedTermination(
+	parent context.Context,
+	claim idempotency.ClaimOutcome,
+	heartbeat *idempotency.LeaseHeartbeat,
+) {
+	stopLeaseHeartbeat(heartbeat)
+	if h.ledger == nil || claim.Kind != idempotency.ClaimOwned {
+		return
+	}
+	ctx := context.WithoutCancel(parent)
+	if err := h.ledger.Release(ctx, claim.Claim); err != nil && h.log != nil {
+		h.log.WarnCtx(ctx, "idempotency ledger release failed",
+			"org_id", claim.Claim.Principal.OrgID.String(), "error", err.Error())
 	}
 }
 

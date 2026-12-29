@@ -226,6 +226,7 @@ func buildProtectedRouteDeps(deps RouterDeps, providerReg *provider.Registry, mo
 		budgetLedger:             deps.BudgetLedger,
 		idempotencyTimeout:       deps.Config.IdempotencyRedisTimeout,
 		idempotencyCommitTimeout: idempotencyCASHTimeout(deps.Config.IdempotencyRedisTimeout),
+		idempotencyHeartbeat:     idempotency.HeartbeatIntervalForLease(deps.Config.IdempotencyLedgerLease),
 		contextClient:            deps.ContextClient,
 		contextEnabled:           deps.Config.ContextEnabled,
 		turnBuffer:               deps.TurnBuffer,
@@ -313,6 +314,7 @@ type chatCompletionHandler struct {
 	budgetLedger             budgetledger.Ledger
 	idempotencyTimeout       time.Duration
 	idempotencyCommitTimeout time.Duration
+	idempotencyHeartbeat     time.Duration
 	contextClient            contextAssembler
 	contextEnabled           bool
 	policySnapshotRequired   bool
