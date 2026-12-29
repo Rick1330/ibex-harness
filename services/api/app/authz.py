@@ -198,17 +198,89 @@ async def _assert_operator_admin_role_and_permission(
         raise ApiError(code=INSUFFICIENT_PERMISSIONS, message=INSUFFICIENT_PERMISSIONS_MSG)
 
 
-async def require_operator_agent_write(
+async def authorize_operator_session(
+    operator: OperatorSessionAuthorization,
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    required_permission: int,
+) -> OperatorSessionAuthorization:
+    """Fail closed unless the verified session holds an active owner/admin role and bit."""
+    await _assert_operator_admin_role_and_permission(
+        operator,
+        factory,
+        required_permission=required_permission,
+    )
+    return operator
+
+
+async def require_operator_session_settings_write(
     operator: Annotated[
         OperatorSessionAuthorization, Depends(require_operator_session)
     ],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> OperatorSessionAuthorization:
-    """Require a verified browser session, owner/admin role, and org settings write."""
-    await _assert_operator_admin_role_and_permission(
+    """Require a verified browser session, owner/admin role, and org settings write.
+
+    Used where the session only needs the role and permission (session-bound
+    step-up issuance); mutations add a per-action step-up proof on top.
+    """
+    return await authorize_operator_session(
         operator,
         factory,
         required_permission=ORG_SETTINGS_WRITE,
+    )
+
+
+RequireOperatorSessionSettingsWrite = Annotated[
+    OperatorSessionAuthorization, Depends(require_operator_session_settings_write)
+]
+
+_OPERATOR_AGENT_STEP_UP_ACTIONS: dict[str, str] = {
+    "/v1/operator/agents/{agent_id}/activate": "operator.agent.activate",
+    "/v1/operator/agents/{agent_id}/pause": "operator.agent.pause",
+    "/v1/operator/agents/{agent_id}/archive": "operator.agent.archive",
+}
+
+
+def _operator_agent_step_up_action(request: Request) -> str:
+    """Derive the closed-set step-up action from the server-assigned route template."""
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    action = _OPERATOR_AGENT_STEP_UP_ACTIONS.get(str(path)) if path is not None else None
+    if action is None:
+        raise ApiError(
+            code=INSUFFICIENT_PERMISSIONS,
+            message="Step-up authentication required",
+        )
+    return action
+
+
+async def require_operator_agent_write(
+    request: Request,
+    operator: Annotated[
+        OperatorSessionAuthorization, Depends(require_operator_session)
+    ],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+) -> OperatorSessionAuthorization:
+    """Require verified session, owner/admin role, org settings write, and step-up."""
+    await authorize_operator_session(
+        operator,
+        factory,
+        required_permission=ORG_SETTINGS_WRITE,
+    )
+    token = ValidateResult(
+        org_id=operator.org_id,
+        permissions=operator.permissions,
+        user_id=operator.subject,
+        token_id=operator.session_id,
+    )
+    await enforce_step_up(
+        request,
+        token,
+        action=StepUpAction(
+            required_permission=ORG_SETTINGS_WRITE,
+            action=_operator_agent_step_up_action(request),
+        ),
     )
     return operator
 

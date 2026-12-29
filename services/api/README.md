@@ -14,9 +14,9 @@ Python FastAPI management-plane service. The API contains both established tenan
 | Model policies | `/v1/organizations/{id}/model-policies` | Tenant-scoped CRUD and policy validation |
 | Capture policies | `/v1/organizations/{id}/capture-policies` | Tenant-scoped CRUD/resolve; retention and redaction boundaries apply |
 | Legal holds | `/v1/organizations/{id}/legal-holds` | Explicit legal-hold permission; audit trail required |
-| Operator session | `/v1/operator/session/login`, `/refresh`, `/logout` | Server-owned session cookie, CSRF checks, AuthService/session integration; not a browser bearer shortcut |
+| Operator session | `/v1/operator/session/login`, `/refresh`, `/logout`; `POST /v1/auth/step-up/session` | Server-owned session cookie, CSRF checks, AuthService/session integration; session-bound step-up issuance requires a verified owner/admin session with `ORG_SETTINGS_WRITE` and goes through the `auth_lifecycle` credential; not a browser bearer shortcut |
 | Operator D1 | `/v1/operator/context`, `/overview`, `/platform`, `/events` | Mounted, tenant-scoped, read/event transport; provisional until hosted identity/origin/reconnect evidence |
-| Operator agents | `/v1/operator/agents`, `/agents/{id}`, `POST /agents/{id}/activate`, `/pause`, `/archive` | `GET` read-only tenant-scoped summary/detail; `POST` lifecycle requires owner/admin + `ORG_SETTINGS_WRITE`, CSRF, optional `Idempotency-Key`; `org_id`, config, and metadata excluded |
+| Operator agents | `/v1/operator/agents`, `/agents/{id}`, `POST /agents/{id}/activate`, `/pause`, `/archive` | `GET` read-only tenant-scoped summary/detail; `POST` lifecycle requires owner/admin + `ORG_SETTINGS_WRITE`, CSRF, optional `Idempotency-Key`, and a per-action `X-IBEX-Step-Up` proof bound to the operator session; `org_id`, config, and metadata excluded |
 | Operator D2 | `/v1/operator/traces`, `/traces/{id}` | Metadata-only list/detail; strict schema, bounded projection, no raw content/prompts/tool args |
 | OpenAPI | `/openapi.json`, `/docs` | Generated contract; verify with the repository snapshot gate |
 

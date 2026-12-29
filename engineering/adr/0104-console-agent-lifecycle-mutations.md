@@ -162,6 +162,10 @@ after runtime evidence exists; this record does not promote them.
 - Privacy audit chain purpose mixing is accepted.
 - Retries require a fresh TOTP proof.
 - TOTP enrollment requires the internal CLI.
+- Session-bound step-up issuance requires a non-development AuthService-validated session. API
+development HMAC sessions cannot be validated by AuthService (RS256 only), and
+`POST /v1/auth/step-up/session` returns `503 SERVICE_DEGRADED` there; local development proof
+tests mint HMAC step-up proofs directly.
 
 ## Rollback
 
