@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample } from "../data/samples";
+import { ownValue, requiredSample } from "../data/samples";
 import { computed, ref, shallowRef, useState, watch } from "#imports";
 import { type Sample, related, link, title } from "../data/console";
 import { exchanges } from "../data/conversations";
@@ -17,7 +17,7 @@ const writes = (index: number) =>
 const agent = related("agents", f.Agent)[0];
 const directive = related("directives", f.Agent)[0];
 const source = related("sessions").find((s) =>
-  f["Extracted from"]?.includes(s.id),
+  ownValue(f, "Extracted from")?.includes(s.id),
 );
 const delivery = related("deliveries").find((d) => d.id === row.id);
 const sessionTurns = session && !order ? exchanges(row) : [];
