@@ -169,8 +169,15 @@ func TestOpenPinned_WrongRoleFailsClosed(t *testing.T) {
 		_ = db.Close()
 		t.Fatal("wrong role must not return a db")
 	}
-	if err == nil || !strings.Contains(err.Error(), "connection assumed role") || !strings.Contains(err.Error(), RoleName) {
-		t.Fatalf("wrong role must fail closed, got %v", err)
+	if err == nil {
+		t.Fatal("wrong-role openPinned must fail closed")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "connection assumed role") {
+		t.Fatalf("wrong-role error missing phrase: %v", err)
+	}
+	if !strings.Contains(msg, RoleName) {
+		t.Fatalf("wrong-role error missing role name: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)
