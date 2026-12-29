@@ -45,6 +45,9 @@ class MemoryCredentialLookup:
     def resolve(self, org_id: UUID, agent_id: UUID) -> str | None:
         return self._entries.get((org_id, agent_id))
 
+    def keys(self) -> tuple[tuple[UUID, UUID], ...]:
+        return tuple(self._entries)
+
     def tokens(self) -> tuple[str, ...]:
         return tuple(self._entries.values())
 

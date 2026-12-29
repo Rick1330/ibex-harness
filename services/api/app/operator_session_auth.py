@@ -107,6 +107,7 @@ async def _validate_remote_session(raw: str, settings: Settings) -> ValidatedSes
                 max(settings.auth_timeout_ms / 1000.0, 0.2),
                 settings.auth_grpc_ca_file or "",
                 org_credentials=settings.auth_credentials,
+                served_orgs=settings.auth_served_orgs,
             ),
             access_token=raw,
         )
