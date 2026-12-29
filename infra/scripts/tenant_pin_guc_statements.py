@@ -62,13 +62,20 @@ _COPY_LEGACY_FLAGS = _COPY_BOOLEAN_OPTIONS | frozenset({"csv", "binary", "text"}
 _COPY_LEGACY_WORDS = _COPY_LEGACY_FLAGS | _COPY_VALUE_OPTIONS | frozenset({"format"})
 
 
-def _query_starter_at(tokens: list[tuple[str, str]], index: int) -> bool:
+def _query_starter_at(
+    tokens: list[tuple[str, str]],
+    index: int,
+    *,
+    allow_merge: bool = False,
+) -> bool:
     """True when a bounded query starter opens at ``index``."""
     if not _is_word_token(tokens, index):
         return False
     word = tokens[index][1]
     if word in _QUERY_STARTER_WORDS:
         return True
+    if word == "merge":
+        return allow_merge
     if word != "values":
         return False
     return _is_punct(tokens, index + 1, "(")
@@ -103,13 +110,17 @@ def _skip_leading_groups(
 
 
 def _query_start_after_keyword(
-    tokens: list[tuple[str, str]], cursor: int, keyword: str
+    tokens: list[tuple[str, str]],
+    cursor: int,
+    keyword: str,
+    *,
+    allow_merge: bool = False,
 ) -> int:
     if not _is_word(tokens, cursor, keyword):
         return -1
     query_start = cursor + 1
     starter = _skip_leading_groups(tokens, query_start)
-    if not _query_starter_at(tokens, starter):
+    if not _query_starter_at(tokens, starter, allow_merge=allow_merge):
         return -1
     return query_start
 
@@ -170,7 +181,7 @@ def _prepare_query_start(tokens: list[tuple[str, str]]) -> int:
     cursor = _prepare_types_end(tokens, cursor)
     if cursor == -1:
         return -1
-    return _query_start_after_keyword(tokens, cursor, "as")
+    return _query_start_after_keyword(tokens, cursor, "as", allow_merge=True)
 
 
 def _declare_no_scroll_end(tokens: list[tuple[str, str]], cursor: int) -> int:

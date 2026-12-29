@@ -50,8 +50,10 @@ from tenant_pin_guc_statements import (  # noqa: E402
     _call_tail,
     _copy_statement_tail_status,
     _is_copy_statement,
+    _statement_first_word,
     _statement_select_head,
 )
+from tenant_pin_later_merge import _wrapper_literal_status  # noqa: E402
 from tenant_pin_tail import _open_case_depth, _tail_fragment_status  # noqa: E402
 
 
@@ -110,6 +112,10 @@ _PREPARE_AS_SELECT_PATTERN = (
     r"(?:\s*\((?:[^()]|\([^()]*\))*\))?\s+AS\s+"
     + _GROUPED_QUERY_STARTER_PATTERN
 )
+_PREPARE_AS_MERGE_PATTERN = (
+    r"PREPARE\s+(?:\"[^\"]+\"|[^\W\d]\w*)"
+    r"(?:\s*\((?:[^()]|\([^()]*\))*\))?\s+AS\s+(?:\(\s*)*MERGE\s+INTO\b"
+)
 _DECLARE_CURSOR_PATTERN = (
     r"DECLARE\s+(?:\"[^\"]+\"|[^\W\d]\w*)\s+"
     r"(?:(?:BINARY|ASENSITIVE|INSENSITIVE|SCROLL|NO)\s+)*"
@@ -125,10 +131,12 @@ GUC_WRITE_STATEMENT = re.compile(
     r"VALUES\s*\(|"
     r"SET\s+(?:LOCAL\s+|SESSION\s+)?(?:app\.current_org_id|\"app\.current_org_id\")\s*=|"
     r"(?:INSERT|UPDATE|DELETE|EXPLAIN)\b|"
+    r"MERGE\s+INTO\b|"
     rf"{_SET_CONFIG_CALL}|"
     rf"{_CREATE_AS_SELECT_PATTERN}|"
     rf"{_COPY_QUERY_PATTERN}|"
     rf"{_PREPARE_AS_SELECT_PATTERN}|"
+    rf"{_PREPARE_AS_MERGE_PATTERN}|"
     rf"{_DECLARE_CURSOR_PATTERN}|"
     r"(?:\(\s*)+"
     + _QUERY_STARTER_PATTERN
@@ -403,10 +411,26 @@ def _set_local_tail_status(
     )
 
 
+_MERGE_WRAPPER_WORDS = frozenset({"merge", "with", "explain", "prepare"})
+
+
+def _merge_tail_status(text: str, call: re.Match[str]) -> bool | None:
+    if _statement_first_word(text) not in _MERGE_WRAPPER_WORDS:
+        return None
+    try:
+        open_case = _open_case_depth(text, call.start())
+        return _wrapper_literal_status(text, open_case)
+    except RecursionError:
+        return None
+
+
 def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
     """True valid tail, False prose, None when parser exhaustion is indeterminate."""
     if _is_copy_statement(text):
         return _copy_statement_tail_status(text, call)
+    merge_status = _merge_tail_status(text, call)
+    if merge_status is not None:
+        return merge_status
     stripped = _call_tail(text, call).strip()
     if _is_set_local_call(call):
         return _set_local_tail_status(text, call, stripped)

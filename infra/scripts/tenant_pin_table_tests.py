@@ -237,3 +237,40 @@ class TenantPinTableTests(FixtureCase):
     def test_out_of_range_unicode_escape_does_not_crash(self) -> None:
         result = self.assert_fixture("MALFORMED_UNICODE_ESCAPE_CLEAN", 0)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_table_shorthand_query_contexts_are_tenant_references(self) -> None:
+        self.assert_fixture(
+            "TABLE_SHORTHAND_CONTEXTS_UNPINNED", 1,
+            functions=(
+                "SelectFromTableShape",
+                "InsertTableShape",
+                "InsertColumnsTableShape",
+                "ExplainTableShape",
+                "CreateTableAsTableShape",
+                "PrepareTableShape",
+                "DeclareTableShape",
+                "ExplainAnalyzeTableShape",
+                "ExplainVerboseAnalyseTableShape",
+                "InsertOverridingSystemTableShape",
+                "InsertOverridingUserTableShape",
+                "InsertOverridingColumnsTableShape",
+                "WithCteInsertTableShape",
+                "ExplainInsertTableShape",
+                "PrepareInsertTableShape",
+                "WithLeadingInsertTableShape",
+                "MergeUsingTableShape",
+            ),
+            messages=(READ_MESSAGE,),
+        )
+
+    def test_table_shorthand_non_tenant_and_prose_are_clean(self) -> None:
+        result = self.assert_fixture("TABLE_SHORTHAND_CONTEXTS_CLEAN", 0)
+        self.assertNotIn(READ_MESSAGE, result.stderr)
+
+    def test_table_shorthand_deep_sequence_is_bounded(self) -> None:
+        result = self.assert_fixture(
+            "TABLE_SHORTHAND_DEEP_SEQUENCE_UNPINNED", 1,
+            functions=("TableDeepSequenceShape",),
+            messages=(READ_MESSAGE,),
+        )
+        self.assertNotIn("Traceback", result.stderr)

@@ -14,7 +14,7 @@ from tenant_pin_guc_statements import (
 from tenant_pin_later_helpers import _explain_options_end
 from tenant_pin_sqlscan import _strip_leading_statement_separators
 from tenant_pin_tail import _tail_tokens
-from tenant_pin_tail_expr import _parse_expr_from_operand
+from tenant_pin_tail_expr import _parse_expr_from_operand, _parse_with_lead
 
 _PREFIX_FINAL_WORDS = frozenset(
     {
@@ -359,10 +359,10 @@ def _prefix_last_token_ok(tokens: list[tuple[str, str]]) -> bool:
 _QUERY_PAREN_STARTS = frozenset({"select", "with", "values", "table"})
 _EXPLAIN_PREFIX_OPTIONS = frozenset({"analyze", "analyse", "verbose"})
 _EXPLAIN_NESTED_STARTERS = _QUERY_PAREN_STARTS | {
-    "insert", "update", "delete",
+    "insert", "update", "delete", "merge",
 }
 _INSERT_SOURCES = frozenset({"values", "select", "with", "table"})
-_TARGET_RESERVED_WORDS = _PREFIX_WORD_LEADS - {"as"}
+_TARGET_RESERVED_WORDS = _PREFIX_WORD_LEADS - {"as", "local", "session"}
 
 
 def _matches_top_level_word(
@@ -547,6 +547,26 @@ def _declare_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
     return _nested_query_prefix_ok(tokens, _declare_query_start(tokens))
 
 
+def _with_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    try:
+        cursor = _parse_with_lead(tokens, 0)
+    except RecursionError:
+        return True
+    if cursor == -1:
+        return True
+    if cursor >= len(tokens):
+        return True
+    return _statement_prefix_ok(tokens[cursor:])
+
+
+def _merge_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
+    if len(tokens) < 3:
+        return False
+    if tokens[0] != ("word", "merge"):
+        return False
+    return tokens[1] == ("word", "into")
+
+
 def _nonword_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
     if tokens[0] == ("punct", "("):
         return _paren_query_prefix_ok(tokens)
@@ -562,6 +582,8 @@ _STARTER_PREFIX_HANDLERS = {
     "copy": _copy_prefix_ok,
     "prepare": _prepare_prefix_ok,
     "declare": _declare_prefix_ok,
+    "merge": _merge_prefix_ok,
+    "with": _with_prefix_ok,
 }
 
 
