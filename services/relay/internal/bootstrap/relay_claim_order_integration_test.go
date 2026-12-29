@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
-	"github.com/Rick1330/ibex-harness/services/relay/internal/fence"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/relaytest"
 	"github.com/google/uuid"
 )
@@ -43,16 +43,16 @@ type claimOrderFixture struct {
 func newClaimOrderHarness(t *testing.T, admin *sql.DB, orgID, agentID uuid.UUID) *relayHarness {
 	t.Helper()
 	ctx := context.Background()
-	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
+	pinned, err := relayfence.OpenDB(ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
-		t.Fatalf("openRelayDB: %v", err)
+		t.Fatalf("OpenDB: %v", err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
 	store, err := evidenceoutbox.NewStore(admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checker, err := fence.NewSessionFenceChecker(pinned, ibexmetrics.NewRelay("relay-order"))
+	checker, err := relayfence.NewSessionFenceChecker(pinned, ibexmetrics.NewRelay("relay-order"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,8 +1,4 @@
-// Package fence implements the relay's authoritative lifecycle fence checks.
-// The session fence check is a SECURITY DEFINER helper (migration 000047)
-// owned by ibex_service; the relay role can execute it but cannot read
-// ibex_core.sessions directly.
-package fence
+package relayfence
 
 import (
 	"context"
