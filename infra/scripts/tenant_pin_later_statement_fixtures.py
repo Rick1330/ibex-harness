@@ -18,16 +18,16 @@ _DEEP_MERGE_FIXTURE = go(
     """
     func MergeDeepParenStarter(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
-            `MERGE INTO local USING local2 ON %s WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)`)
+            `MERGE INTO local USING local2 ON __DEEP_PARENS__ WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)`)
         return err
     }
 
     func MergeManyRowsStarter(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
-            `MERGE INTO local USING local2 ON true WHEN NOT MATCHED THEN INSERT (y) VALUES %s`)
+            `MERGE INTO local USING local2 ON true WHEN NOT MATCHED THEN INSERT (y) VALUES __MANY_ROWS__`)
         return err
     }
-""" % (_DEEP_PARENS, _MANY_ROWS),
+""".replace("__DEEP_PARENS__", _DEEP_PARENS).replace("__MANY_ROWS__", _MANY_ROWS),
 )
 _DEEP_CTE_UNPINNED_FIXTURE = go(
     GO_PACKAGE,
@@ -35,10 +35,10 @@ _DEEP_CTE_UNPINNED_FIXTURE = go(
     """
     func WithDeepCteSelectSetConfig(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
-            `WITH %s SELECT set_config('app.current_org_id', 'acme', true)`)
+            `WITH __MANY_CTES__ SELECT set_config('app.current_org_id', 'acme', true)`)
         return err
     }
-""" % _MANY_CTES,
+""".replace("__MANY_CTES__", _MANY_CTES),
 )
 _DEEP_CTE_PINNED_FIXTURE = go(
     GO_PACKAGE,
@@ -51,10 +51,10 @@ _DEEP_CTE_PINNED_FIXTURE = go(
             return err
         }
         _, err := tx.ExecContext(ctx,
-            `WITH %s SELECT set_config('app.current_org_id', 'acme', true)`)
+            `WITH __MANY_CTES__ SELECT set_config('app.current_org_id', 'acme', true)`)
         return err
     }
-""" % _MANY_CTES,
+""".replace("__MANY_CTES__", _MANY_CTES),
 )
 _DEEP_CTE_MERGE_FIXTURE = go(
     GO_PACKAGE,
@@ -62,10 +62,10 @@ _DEEP_CTE_MERGE_FIXTURE = go(
     """
     func WithDeepCteMergeSetConfig(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
-            `WITH c0 AS (MERGE INTO local USING local2 ON true WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)), %s SELECT * FROM c0`)
+            `WITH c0 AS (MERGE INTO local USING local2 ON true WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)), __MANY_CTES_TAIL__ SELECT * FROM c0`)
         return err
     }
-""" % _MANY_CTES_TAIL,
+""".replace("__MANY_CTES_TAIL__", _MANY_CTES_TAIL),
 )
 
 LATER_STATEMENT_FIXTURES: dict[str, str] = {
