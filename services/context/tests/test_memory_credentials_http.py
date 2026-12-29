@@ -282,13 +282,36 @@ async def test_pair_miss_without_legacy_credential_fails_before_http() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unmapped_pair_with_legacy_token_succeeds() -> None:
+async def test_unmapped_pair_with_legacy_and_nonempty_map_fails_before_http() -> None:
     org_id, agent_id = uuid4(), uuid4()
     legacy = _pat("l")
     mapped_org, mapped_agent, mapped_token = uuid4(), uuid4(), _pat("a")
     lookup = parse_memory_credentials(
         json.dumps([_entry(mapped_org, mapped_agent, mapped_token)])
     )
+    token_map = {
+        legacy: (str(org_id), str(agent_id)),
+        mapped_token: (str(mapped_org), str(mapped_agent)),
+    }
+    with _running_server(token_map) as (server, base_url):
+        client, http = _build_client(base_url, lookup, legacy=legacy)
+        try:
+            with pytest.raises(MemoryCredentialUnavailable):
+                await client.get_hot_memories(
+                    HotMemoriesRequest(
+                        org_id=org_id, agent_id=agent_id, timeout_seconds=2.0
+                    )
+                )
+        finally:
+            await http.aclose()
+        assert server.snapshot() == []
+
+
+@pytest.mark.asyncio
+async def test_unmapped_pair_with_legacy_token_succeeds_when_map_empty() -> None:
+    org_id, agent_id = uuid4(), uuid4()
+    legacy = _pat("l")
+    lookup = MemoryCredentialLookup.empty()
     token_map = {legacy: (str(org_id), str(agent_id))}
     with _running_server(token_map) as (server, base_url):
         client, http = _build_client(base_url, lookup, legacy=legacy)

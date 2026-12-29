@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 from typing import Any
@@ -13,6 +14,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.credentials.memory_credentials import parse_memory_credentials
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/0"
+
+logger = logging.getLogger(__name__)
 
 _QUEUE_NAMES: tuple[str, ...] = ("extraction", "embedding", "maintenance", "mcp_audit")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -81,7 +84,17 @@ class Settings(BaseSettings):
         """
         super().__init__(**data)
         raw = self.memory_credentials.get_secret_value() if self.memory_credentials else ""
-        parse_memory_credentials(raw)
+        credentials = parse_memory_credentials(raw)
+        legacy = (
+            self.memory_api_token.get_secret_value().strip()
+            if self.memory_api_token is not None
+            else ""
+        )
+        if credentials and legacy:
+            logger.warning(
+                "IBEX_WORKER_MEMORY_CREDENTIALS is non-empty; per-org map is "
+                "exact-key-only and legacy IBEX_WORKER_MEMORY_API_TOKEN is ignored"
+            )
 
     env: str = Field(
         default="development",
@@ -318,8 +331,8 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("IBEX_WORKER_MEMORY_CREDENTIALS"),
         description="Optional JSON list of per-org/per-agent memory tokens; "
-        "a mapped (org, agent) pair never falls back to the legacy token "
-        "(ADR-0103 / #1148).",
+        "a non-empty map is exact-key-only and a lookup miss never falls back "
+        "to the legacy token (ADR-0103 / #1148).",
     )
     clickhouse_dsn: str | None = Field(
         default=None,

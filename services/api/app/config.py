@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -19,6 +20,8 @@ from app.auth.credentials import (
 
 CookieSameSite = Literal["lax", "strict", "none"]
 _MIN_HMAC_SECRET_BYTES = 32
+
+logger = logging.getLogger(__name__)
 
 
 def secret_or_none(value: SecretStr | None) -> str | None:
@@ -85,7 +88,8 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("IBEX_API_AUTH_CREDENTIALS"),
         description="Optional JSON list of per-org AuthService credential pairs "
-        "(org_id, lifecycle_token, issue_token). Selected by exact org id; "
+        "(org_id, lifecycle_token, issue_token). Selected by exact org id; a "
+        "non-empty map ignores the legacy pair and never falls back to it; "
         "never logged or echoed in an error (ADR-0103).",
     )
 
@@ -419,6 +423,7 @@ class Settings(BaseSettings):
         self._auth_credentials = parse_auth_credentials(
             secret_or_none(self.auth_credentials_raw) or ""
         )
+        _warn_mixed_auth_credentials(self, self._auth_credentials)
 
     @model_validator(mode="after")
     def _operator_session_boundary(self) -> Settings:
@@ -513,22 +518,44 @@ def _require_non_dev_operator_material(settings: Settings) -> None:
         raise ValueError("DASHBOARD_COOKIE_SECURE must be true outside development")
 
 
-def _validate_auth_service_credentials(settings: Settings) -> None:
-    """Require either a complete legacy pair or the per-org credential map.
+def _warn_mixed_auth_credentials(
+    settings: Settings, credentials: dict[str, OrgAuthCredentials]
+) -> None:
+    """Warn on a non-empty map plus any legacy token, in every environment."""
+    if not credentials:
+        return
+    if not _has_legacy_auth_token(settings):
+        return
+    logger.warning(
+        "IBEX_API_AUTH_CREDENTIALS is non-empty; per-org map is "
+        "exact-org-only and legacy IBEX_AUTH_LIFECYCLE_TOKEN/"
+        "IBEX_AUTH_ISSUE_TOKEN are ignored"
+    )
 
-    The per-org map is the stage-2 lookup (ADR-0103); the single env pair
-    remains the bootstrap-org compatibility path and is bound to one org by the
-    auth service's credential row. A partial legacy pair is refused because it
-    cannot satisfy both purposes.
+
+def _has_legacy_auth_token(settings: Settings) -> bool:
+    if secret_or_none(settings.auth_lifecycle_token) is not None:
+        return True
+    return secret_or_none(settings.auth_issue_token) is not None
+
+
+def _validate_auth_service_credentials(settings: Settings) -> None:
+    """Require the per-org credential map, or a complete legacy pair when it is empty.
+
+    The per-org map is the stage-2 lookup (ADR-0103) and is exact-org-only: a
+    non-empty map ignores the legacy env pair, which remains the bootstrap-org
+    compatibility path only when the map is empty. When the map is non-empty,
+    legacy values that are present are still validated for size (and
+    distinctness when both are present) but ignored. The single env pair is
+    bound to one org by the auth service's credential row.
     """
     lifecycle = secret_or_none(settings.auth_lifecycle_token)
     issue = secret_or_none(settings.auth_issue_token)
-    if not _auth_credential_map_configured(secret_or_none(settings.auth_credentials_raw)):
+    map_configured = _auth_credential_map_configured(
+        secret_or_none(settings.auth_credentials_raw)
+    )
+    if not map_configured:
         _require_legacy_auth_credentials(lifecycle, issue)
-    elif (lifecycle is None) != (issue is None):
-        raise ValueError(
-            "IBEX_AUTH_LIFECYCLE_TOKEN and IBEX_AUTH_ISSUE_TOKEN must be set together when either is set"
-        )
     _validate_service_credential_pair(lifecycle, issue)
 
 
