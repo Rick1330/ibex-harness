@@ -58,7 +58,7 @@ class MemoryWriteRequest:
 
 
 class MemoryCredentialUnavailable(RuntimeError):
-    """No memory credential for the requested (org, agent) and no legacy token."""
+    """No memory credential for the requested (org, agent) under the active mode."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +69,15 @@ class MemoryHttpConfig:
     credentials: MemoryCredentialLookup | None = None
 
     def token_for(self, org_id: UUID, agent_id: UUID) -> str:
-        """Exact scoped token; legacy only for an unmapped pair."""
+        """Exact scoped token; legacy only when the credential map is empty."""
         if self.credentials is not None:
             token = self.credentials.resolve(org_id, agent_id)
             if token is not None:
                 return token
+            if self.credentials:
+                raise MemoryCredentialUnavailable(
+                    "memory credential unavailable for the requested org and agent"
+                )
         if self.token.strip():
             return self.token
         raise MemoryCredentialUnavailable(

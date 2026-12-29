@@ -20,10 +20,15 @@ const loopMaxBackoff = time.Minute
 // tracerName labels relay dependency spans.
 const tracerName = "ibex-relay"
 
+// cleanupBacklogMaxRefreshTimeout caps the independent cleanup-backlog gauge
+// refresh so a slow count query cannot extend a cycle without bound.
+const cleanupBacklogMaxRefreshTimeout = 5 * time.Second
+
 // batchRelay is the relay surface the poll loop depends on.
 type batchRelay interface {
 	ProcessBatch(ctx context.Context) (evidenceoutbox.RelayBatchResult, error)
 	RecoverInFlight(ctx context.Context, olderThan time.Duration) (int64, error)
+	CleanupBacklog(ctx context.Context) (int64, error)
 }
 
 type loopDeps struct {
@@ -69,11 +74,44 @@ func runLoop(ctx context.Context, deps loopDeps) {
 func runOnce(ctx context.Context, deps loopDeps) error {
 	opCtx, cancel := context.WithTimeout(ctx, deps.cfg.OperationTimeout)
 	defer cancel()
+	defer refreshCleanupBacklog(ctx, deps)
 
 	if err := recoverInFlight(ctx, opCtx, deps); err != nil {
 		return err
 	}
 	return processBatch(ctx, opCtx, deps)
+}
+
+// refreshCleanupBacklog refreshes the cleanup-backlog gauge on its own bounded
+// context. It never changes the cycle result, backoff, or delivery; it skips
+// only on parent shutdown cancellation, not on cycle budget exhaustion.
+func refreshCleanupBacklog(ctx context.Context, deps loopDeps) {
+	if ctx.Err() != nil {
+		return
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, cleanupBacklogRefreshTimeout(deps.cfg))
+	defer cancel()
+
+	spanCtx, span := otel.Tracer(tracerName).Start(refreshCtx, "relay.cleanup_backlog")
+	rows, err := deps.relay.CleanupBacklog(spanCtx)
+	span.End()
+	if err != nil {
+		if ctx.Err() == nil {
+			deps.metrics.IncCleanupBacklogRefreshErrors()
+			deps.log.WarnCtx(ctx, "cleanup backlog refresh failed; retaining last value", "error", err)
+		}
+		return
+	}
+	deps.metrics.CleanupBacklogGauge().Set(float64(rows))
+}
+
+// cleanupBacklogRefreshTimeout bounds the gauge refresh by the cycle budget
+// while never exceeding the refresh cap.
+func cleanupBacklogRefreshTimeout(cfg config.Config) time.Duration {
+	if cfg.OperationTimeout <= 0 || cfg.OperationTimeout > cleanupBacklogMaxRefreshTimeout {
+		return cleanupBacklogMaxRefreshTimeout
+	}
+	return cfg.OperationTimeout
 }
 
 // recoverInFlight recovers stale in-flight rows under the operation budget.

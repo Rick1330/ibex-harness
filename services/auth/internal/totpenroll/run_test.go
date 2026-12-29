@@ -70,7 +70,8 @@ func incomingAuth(ctx context.Context) string {
 func startFakeAuth(t *testing.T, fake *fakeAuthServer) dialFunc {
 	t.Helper()
 	lis := bufconn.Listen(1024 * 1024)
-	srv := grpc.NewServer() // nosemgrep: go.grpc.security.grpc-server-insecure-connection -- bufconn test transport
+	// nosemgrep: go.grpc.security.grpc-server-insecure-connection -- bufconn test transport; test-only loopback listener, no network socket
+	srv := grpc.NewServer()
 	authv1.RegisterAuthServiceServer(srv, fake)
 	go func() { _ = srv.Serve(lis) }() //nolint:errcheck // test server stopped via cleanup
 	t.Cleanup(srv.Stop)
@@ -328,6 +329,7 @@ func TestBegin_WritesRestrictedOutFile(t *testing.T) {
 	writePreexistingOutput(t, outFile)
 	code, _, stderr := f.run(t, nil, "begin", "-out", outFile)
 	requireExitCode(t, code, 0, stderr)
+	// nosemgrep: go_filesystem_rule-fileread -- test-controlled temp path (t.TempDir) reading the CLI output written by the test itself
 	data, err := os.ReadFile(outFile)
 	requireNoError(t, "read out", err)
 	requireEqual(t, "out content", string(data), beginURI+"\n")

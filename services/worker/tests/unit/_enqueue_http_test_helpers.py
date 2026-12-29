@@ -50,6 +50,8 @@ class _Ledger:
         self.finalize_error: Exception | None = None
         self.release_error: Exception | None = None
         self.ping_error: Exception | None = None
+        self.heartbeat_interval_seconds = 120.0
+        self.heartbeat_calls = 0
 
     async def ping(self) -> None:
         if self.ping_error is not None:
@@ -62,6 +64,13 @@ class _Ledger:
             self.finalize_error = None
             self.release_error = None
             self.ping_error = None
+            self.heartbeat_interval_seconds = 120.0
+            self.heartbeat_calls = 0
+
+    async def heartbeat(self, claim) -> bool:
+        self.heartbeat_calls += 1
+        with self._lock:
+            return (str(claim.org_id), str(claim.agent_id), claim.key) in self.records
 
     async def claim(self, *, org_id, agent_id, key, request_hash) -> ClaimOutcome:
         if self.claim_error is not None:

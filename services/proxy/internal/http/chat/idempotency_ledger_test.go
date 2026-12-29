@@ -49,6 +49,10 @@ func (f *chatLedgerFake) Release(_ context.Context, _ idempotency.ClaimToken) er
 	return f.releaseErr
 }
 
+func (f *chatLedgerFake) Heartbeat(_ context.Context, _ idempotency.ClaimToken) (bool, error) {
+	return true, nil
+}
+
 type tenantChatLedgerFake struct {
 	finalizedOrg uuid.UUID
 }
@@ -68,6 +72,10 @@ func (f *tenantChatLedgerFake) Finalize(_ context.Context, claim idempotency.Cla
 }
 
 func (f *tenantChatLedgerFake) Release(context.Context, idempotency.ClaimToken) error { return nil }
+
+func (f *tenantChatLedgerFake) Heartbeat(context.Context, idempotency.ClaimToken) (bool, error) {
+	return true, nil
+}
 
 func durableChatID(t *testing.T, ledger idempotency.Ledger) Idempotency {
 	t.Helper()

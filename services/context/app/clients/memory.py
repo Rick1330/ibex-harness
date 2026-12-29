@@ -188,14 +188,16 @@ class MemoryHttpClient:
         return _hits_from_search_response(response)
 
     def _resolve_token(self, call: _MemoryCall) -> str:
-        """Select the exact scoped token, else the legacy single token.
+        """Select the exact scoped token; use legacy only when the map is empty.
 
-        A mapped (org, agent) pair never falls back after a miss; only an
-        unmapped pair may use the legacy token, preserving single-org
-        installations. No credential raises before the request is sent.
+        A non-empty credential map is exact-key-only: a miss never falls back
+        to the legacy single token. The legacy token is used only when the map
+        is empty or absent, preserving single-org installations. No credential
+        raises before the request is sent.
         """
-        token = self._config.credentials.resolve(call.org_id, call.agent_id)
-        if token is None:
+        credentials = self._config.credentials
+        token = credentials.resolve(call.org_id, call.agent_id)
+        if token is None and not credentials:
             token = self._config.token if self._config.token.strip() else None
         if not token:
             raise MemoryCredentialUnavailable(
