@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { ownValue, requiredSample } from "../shared/samples.ts"
+import { ownValue, requiredSample } from "../app/data/samples.ts"
 
 test("only explicit fixture fields can be read", () => {
   const fields = { count: 0, active: false }

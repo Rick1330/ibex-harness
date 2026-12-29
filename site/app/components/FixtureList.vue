@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ownValue } from "../../shared/samples";
+import { ownValue } from "../data/samples";
 import { computed, ref, toRaw, useState, watch } from "#imports";
 import {
   type Sample,
@@ -37,7 +37,7 @@ const defaults = (ownValue(fields, props.kind) ?? keys.slice(0, 5)).filter(
 const columnKeys = keys.filter((key) => !props.agent || key !== "Agent");
 const columns = ref([...defaults]);
 
-const facets = keys.filter(
+const facets = new Set(keys.filter(
   (k) =>
     [
       "Status",
@@ -58,7 +58,8 @@ const facets = keys.filter(
       "Destination",
       "Server",
     ].includes(k) && new Set(rows.map((r) => ownValue(r.fields, k))).size > 1,
-);
+));
+const firstFacet = facets.values().next().value;
 const primary = ["sessions", "memories", "explore"].includes(props.kind);
 const filtersOpen = ref(primary && matchMedia("(min-width:1141px)").matches);
 const listKey = props.kind + "-" + (props.agent?.id || "all");
@@ -78,7 +79,7 @@ const presets: Record<string, Record<string, (r: Sample) => boolean>> = {
   "audit-log": {
     "Needs attention": (r) => r.fields.Outcome !== "applied",
     Denied: (r) => r.fields.Outcome === "rejected",
-    "Policy changes": (r) => r.fields.Action?.includes("policy") ?? false,
+    "Policy changes": (r) => ownValue(r.fields, "Action")?.includes("policy") ?? false,
   },
   incidents: {
     Open: (r) => r.fields.State !== "resolved",
@@ -92,19 +93,19 @@ const presets: Record<string, Record<string, (r: Sample) => boolean>> = {
   },
   sessions: {
     Errored: (r) => r.fields.Status === "errored",
-    "Slow (>10 s)": (r) => Number.parseFloat(r.fields.Latency ?? "") > 10,
+    "Slow (>10 s)": (r) => Number.parseFloat(ownValue(r.fields, "Latency") ?? "") > 10,
     "Memory extracted": (r) => /↑[1-9]/.test(r.fields["Recall / writes"] ?? ""),
   },
   memories: {
     "Never retrieved": (r) => r.fields.Retrieved === "0",
     Quarantined: (r) => r.fields.Status === "quarantined",
-    "Contains PII": (r) => r.fields.Tags?.includes("PII") ?? false,
+    "Contains PII": (r) => ownValue(r.fields, "Tags")?.includes("PII") ?? false,
     Superseded: (r) => r.fields.Status === "superseded",
     Imported: (r) => r.fields["Extracted from"] === "import",
   },
   explore: {
     "Partial evidence": (r) => r.fields.Evidence === "partial",
-    "Slow (>5 s)": (r) => Number.parseFloat(r.fields.Duration ?? "") > 5,
+    "Slow (>5 s)": (r) => Number.parseFloat(ownValue(r.fields, "Duration") ?? "") > 5,
   },
 };
 function matches(row: Sample) {
@@ -155,7 +156,7 @@ function restore(item: ReturnType<typeof blank>) {
   state.value = structuredClone(toRaw(item));
 }
 function toggle(key: string, value: string) {
-  if (!facets.includes(key)) return;
+  if (!facets.has(key)) return;
   const picked = ownValue(state.value.facet, key) ?? [];
   const next = picked.includes(value)
     ? picked.filter((item) => item !== value)
@@ -238,7 +239,7 @@ const explanations: Record<string, string> = {
         :placeholder="'Search ' + label(kind).toLowerCase() + ' by text or ID…'"
       >
       <button
-        v-if="facets.length"
+        v-if="facets.size"
         :aria-pressed="filtersOpen"
         @click="filtersOpen = !filtersOpen"
       >
@@ -247,7 +248,7 @@ const explanations: Record<string, string> = {
           >({{ Object.values(state.facet).flat().length }})</span
         >
       </button>
-      <select v-if="facets.length" v-model="state.group" aria-label="Group by">
+      <select v-if="facets.size" v-model="state.group" aria-label="Group by">
         <option value="">Group by · None</option>
         <option v-for="key in facets" :key="key" :value="key">
           Group by · {{ key }}
@@ -288,12 +289,12 @@ const explanations: Record<string, string> = {
       >
         {{ name }}
       </button>
-      <template v-if="!primary && !presets[kind] && facets[0]"
+      <template v-if="!primary && !presets[kind] && firstFacet"
         ><button
-          v-for="value in choices(facets[0]).slice(0, 5)"
+          v-for="value in choices(firstFacet).slice(0, 5)"
           :key="value"
-          :aria-pressed="state.facet[facets[0]]?.includes(value) || false"
-          @click="toggle(facets[0], value)"
+          :aria-pressed="state.facet[firstFacet]?.includes(value) || false"
+          @click="toggle(firstFacet, value)"
         >
           {{ value }}
         </button></template
@@ -322,9 +323,9 @@ const explanations: Record<string, string> = {
     />
     <div
       class="split records"
-      :class="{ faceted: filtersOpen && facets.length }"
+      :class="{ faceted: filtersOpen && facets.size }"
     >
-      <article v-if="filtersOpen && facets.length" class="facets">
+      <article v-if="filtersOpen && facets.size" class="facets">
         <div class="tools">
           <b>Filters</b><button @click="reset">Clear</button>
         </div>
@@ -433,7 +434,7 @@ const explanations: Record<string, string> = {
                 ><small v-if="!i && (tabs[kind] || kind === 'deliveries')">{{
                   kind === "sessions"
                     ? r.fields["Last event"]
-                    : r.fields.Tags || r.fields.Model || r.id
+                    : ownValue(r.fields, "Tags") || r.fields.Model || r.id
                 }}</small></span
               ></a
             ></template

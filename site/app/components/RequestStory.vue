@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample } from "../../shared/samples";
+import { requiredSample } from "../data/samples";
 import { shallowRef } from "#imports";
 const examples = [
   {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample } from "../../shared/samples";
+import { requiredSample } from "../data/samples";
 import { computed, ref } from "#imports";
 import { metrics, bars, lines } from "../data/overview.json";
 import { related, link } from "../data/console";

@@ -8,5 +8,5 @@ export function ownValue<T>(
   values: Record<string, T>,
   key: string,
 ): T | undefined {
-  return Object.hasOwn(values, key) ? values[key] : undefined;
+  return Object.hasOwn(values, key) ? Reflect.get(values, key) : undefined;
 }

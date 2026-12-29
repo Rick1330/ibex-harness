@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample, ownValue } from "../../shared/samples";
+import { requiredSample, ownValue } from "../data/samples";
 import { definePageMeta, provide, ref, useFetch, useHead, useSeoMeta, watch } from "#imports";
 import "~/assets/console.css"
 import { tables } from "../data/console";

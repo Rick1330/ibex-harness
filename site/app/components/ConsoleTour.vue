@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample } from "../../shared/samples";
+import { requiredSample } from "../data/samples";
 import { computed, ref, useState } from "#imports";
 const views = [
   {

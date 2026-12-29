@@ -1,4 +1,4 @@
-import { requiredSample, ownValue } from "../../shared/samples";
+import { requiredSample, ownValue } from "./samples";
 import { related, type Sample } from "./console";
 
 // Illustrative excerpts and retrievals. IDs point to the same records as the lists.

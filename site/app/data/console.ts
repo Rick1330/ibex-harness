@@ -1,4 +1,4 @@
-import { requiredSample, ownValue } from "../../shared/samples";
+import { requiredSample, ownValue } from "./samples";
 import groups from "./groups.json";
 export type Sample = { id: string; fields: Record<string, string> };
 export const tables: Record<

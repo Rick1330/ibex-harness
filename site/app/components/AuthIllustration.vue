@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ownValue } from "../../shared/samples";
+import { ownValue } from "../data/samples";
 import { computed, ref } from "#imports";
 const { page } = defineProps<{ page: string }>();
 const stages: Record<string, string[][]> = {

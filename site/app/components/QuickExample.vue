@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample, ownValue } from "../../shared/samples";
+import { requiredSample, ownValue } from "../data/samples";
 import { computed, ref, shallowRef, useAppConfig } from "#imports";
 import { quick, docs, repo } from "../data/navigation";
 const examples: Record<string, string> = useAppConfig().showcase.examples;

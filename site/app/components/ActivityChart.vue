@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample } from "../../shared/samples";
+import { requiredSample } from "../data/samples";
 import { computed, ref } from "#imports";
 import series from "../data/activity.json";
 const { kind, agent = "" } = defineProps<{ kind: string; agent?: string }>();

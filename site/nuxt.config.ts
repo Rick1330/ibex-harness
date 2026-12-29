@@ -1,26 +1,23 @@
-import { requiredSample } from "./shared/samples";
 import { readFileSync } from "node:fs";
 import releases from "./app/data/releases.json";
 import proxy from "./public/benchmarks/benchmark-data.json";
-const release = requiredSample(releases.at(0));
-const { short_sha, run_url, timestamp, profile, k6 } = requiredSample(
+function requiredInput<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("Missing release, benchmark or quickstart example");
+  return value;
+}
+const release = requiredInput(releases.at(0));
+const { short_sha, run_url, timestamp, profile, k6 } = requiredInput(
   proxy.runs.at(0),
 );
-const source = requiredSample(
-  readFileSync(
-    new URL(
-      "./content/docs/01.getting-started/03.quickstart.md",
-      import.meta.url,
-    ),
-    "utf8",
-  )
+const source = requiredInput(
+  readFileSync("./content/docs/01.getting-started/03.quickstart.md", "utf8")
     .split("## 4. Send a chat completion")
     .at(1),
 );
 const examples = Object.fromEntries(
   ["curl", "Node.js", "Python"].map((name) => {
-    const block = requiredSample(source.split('label="' + name + '"').at(1));
-    const code = requiredSample(block.split("```").at(1))
+    const block = requiredInput(source.split('label="' + name + '"').at(1));
+    const code = requiredInput(block.split("```").at(1))
       .split("\n")
       .slice(1)
       .join("\n")

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample } from "../../shared/samples";
+import { requiredSample } from "../data/samples";
 import { computed, ref, shallowRef, useState, watch } from "#imports";
 import { type Sample, related, link, title } from "../data/console";
 import { exchanges } from "../data/conversations";
@@ -8,7 +8,8 @@ const { page, row } = defineProps<{ page: string; row: Sample }>();
 const f = row.fields;
 const preview = shallowRef<Sample>();
 const order = row.id === "7c3f9e21";
-const events = activity(row);
+const session = page.startsWith("session-");
+const events = session ? activity(row) : [];
 const candidates = (index: number) =>
   events.filter((e) => e.turn === index + 1 && e.action !== "Extracted");
 const writes = (index: number) =>
@@ -19,6 +20,7 @@ const source = related("sessions").find((s) =>
   f["Extracted from"]?.includes(s.id),
 );
 const delivery = related("deliveries").find((d) => d.id === row.id);
+const sessionTurns = session && !order ? exchanges(row) : [];
 const turns =
   row.id === "7c3f9e21"
     ? [
@@ -45,7 +47,7 @@ const turns =
         ],
         ["Great, that’s all.", "", "Capture complete", "1.1 s", "3"],
       ]
-    : exchanges(row);
+    : sessionTurns;
 const timings = [
   {
     time: "11:46:02",

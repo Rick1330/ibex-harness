@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { requiredSample } from "../../shared/samples";
+import { requiredSample } from "../data/samples";
+import type { Ref } from "vue";
 import { inject, shallowRef } from "#imports";
 import type { OperatorTraceDetailResponse } from "../../../services/console/shared/operator/generated/types.gen";
 import { related, link, title, type Sample } from "../data/console";

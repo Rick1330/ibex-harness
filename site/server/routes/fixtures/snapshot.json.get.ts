@@ -1,4 +1,4 @@
-import { requiredSample, ownValue } from "../../../shared/samples";
+import { requiredSample, ownValue } from "../../../app/data/samples";
 import {
   zCursorPageOperatorAgent,
   zCursorPageOperatorMemory,

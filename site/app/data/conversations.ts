@@ -1,4 +1,4 @@
-import { requiredSample, ownValue } from "../../shared/samples";
+import { requiredSample, ownValue } from "./samples";
 import { title, type Sample } from "./console";
 
 // Each exchange supplies the next user message and the preceding reply.
@@ -123,7 +123,7 @@ export function exchanges(row: Sample) {
     messages.at(i)?.[1] ?? requiredSample(row.fields["Last event"]),
     row.id === "5e1a7c39" && i === 3
       ? "Model timeout"
-      : row.fields.Tools?.split(" ").at(i) || "none",
+      : ownValue(row.fields, "Tools")?.split(" ").at(i) || "none",
     "",
     "",
   ]);

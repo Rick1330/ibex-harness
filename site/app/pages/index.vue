@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { definePageMeta, useHead, useSeoMeta } from "#imports";
+import { definePageMeta, useAppConfig, useHead, useSeoMeta } from "#imports";
 import { releasePage, statusPage, quick, socials } from "../data/navigation";
 definePageMeta({layout:false})
 useSeoMeta({title:"Memory and context for AI agents",description:"Self-hosted, tenant-scoped memory for OpenAI-compatible agents. Explore a sample request or start a local proxy."})

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample } from "../../shared/samples";
+import { requiredSample } from "../data/samples";
 import { computed } from "#imports";
 import type { activity } from "../data/context";
 const { turns, timings, events, session } = defineProps<{

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requiredSample, ownValue } from "../../shared/samples";
+import { requiredSample, ownValue } from "../data/samples";
 import { computed, ref } from "#imports";
 import data from "../data/trends.json";
 const { metric } = defineProps<{ metric: keyof typeof data }>();
