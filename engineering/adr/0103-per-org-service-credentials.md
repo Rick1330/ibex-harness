@@ -230,3 +230,25 @@ configured, rotation remains an atomic replace with no zero-overlap window or
 automatic rotation, and revocation publish remains best-effort with the bounded
 validation-cache window. `S04`, `S05`, and #1148 stay unpromoted until the
 merged change is verified and these residuals are dispositioned.
+
+## Merged-evidence status (2026-12-29)
+
+This note records merged evidence only; it does not change the decisions or close the remaining
+residuals.
+
+- Bootstrap-managed per-agent `memory-agent-service` rows landed in #1594 (`cdb387b87`, migration
+  `000088_bootstrap_agent_service_token`) and are on `origin/main`.
+- The proof tests named in the 2026-12-28 note are merged on `origin/main`:
+  `services/auth/service_credentials_integration_test.go` and
+  `services/context/tests/test_memory_credentials_http.py` (`a72ace75d`, `19d9706ea`,
+  `141150935`, `1baa4279b`). Their assertions that an unmapped pair falls back to the legacy token
+  describe the current implementation until the legacy-fallback residual is closed.
+- S08 guard closures #1610 (`a695bb05`), #1621 (`d4c165025`), #1638 (`2f9e3fcaa`), and #1642
+  (`4f92d199d`..`76f6bc8eb`) are merged; remaining guard limits are listed in
+  `infra/scripts/check-tenant-pin.py` and S08 stays open pending owner accepted-limit sign-off.
+
+Remaining open residuals: DB-distributed credential lookup (the retrieval lookup is still an env
+map; `tokens` and `service_credentials` store only hashes), legacy single-token fallback for
+unmapped pairs, single-process selection of any served credential, atomic-replace rotation with no
+zero-overlap window or automatic rotation, and best-effort revocation publish with the bounded
+validation-cache window. S04, S05, and #1148 stay partial until these are dispositioned.
