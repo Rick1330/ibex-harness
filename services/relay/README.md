@@ -109,7 +109,7 @@ plus the shared race, lint, coverage, govulncheck, and license jobs.
 ## Known limitations
 
 - ClickHouse remains a non-production projection pilot (G4-gated); there is no production sink or hosted/HA recovery evidence.
-- There is no current-backlog gauge for rows with `projection_cleanup_pending = true`; `ibex_relay_cleanup_failures_total` is an event counter that repeats on retry. Query PostgreSQL `evidence_outbox.projection_cleanup_pending` rows as the authoritative cleanup backlog and monitor it directly.
+- There is no current-backlog gauge for rows with `projection_cleanup_pending = true`; `ibex_relay_cleanup_failures_total` is an event counter that repeats on retry. Query PostgreSQL `evidence_outbox.projection_cleanup_pending` rows directly for the persisted-flag cleanup backlog; this is not every obligation, because a first failed or canceled settlement can return before `mark_failure` persists the flag (the row remains `in_flight` until stale recovery or retry), so an obligation can stay unflagged until a later settlement commits.
 - No request-auth credential or operator/admin endpoint exists. `/health`, `/ready`, and `/metrics` are operational endpoints for the trusted network and must not be publicly exposed; this absence of a separate request-auth layer is a GAP-011 owner-decision residual.
 - The allowlist is supplied by the relay process: it bounds a buggy daemon, but it is not an authentication boundary against a compromised relay role or database credential, which can supply its own list.
 - A row whose run binding or allowlist entry disappears after claim can remain `in_flight` until operator intervention. The binding ignores agent soft-deletion so evidence for a deleted agent can still drain rather than strand.

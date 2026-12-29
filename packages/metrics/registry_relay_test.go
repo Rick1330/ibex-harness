@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"testing"
+
+	dto "github.com/prometheus/client_model/go"
 )
 
 func TestRelayMetricsEndpoint_RequiredMetrics(t *testing.T) {
@@ -19,9 +21,25 @@ func TestRelayMetrics_FreshNewCountersAreZero(t *testing.T) {
 		"ibex_relay_cleanup_failures_total",
 		"ibex_relay_recover_errors_total",
 	} {
-		if got := counterValue(families[name]); got != 0 {
-			t.Fatalf("%s = %v, want 0", name, got)
-		}
+		requireCounterValue(t, families, name, 0)
+	}
+}
+
+func requireCounterValue(t *testing.T, families map[string]*dto.MetricFamily, name string, want float64) {
+	t.Helper()
+	mf := families[name]
+	if mf == nil {
+		t.Fatalf("missing %s family", name)
+	}
+	if mf.GetType() != dto.MetricType_COUNTER {
+		t.Fatalf("%s type=%v want COUNTER", name, mf.GetType())
+	}
+	samples := mf.GetMetric()
+	if len(samples) != 1 {
+		t.Fatalf("%s samples=%d want 1", name, len(samples))
+	}
+	if got := samples[0].GetCounter().GetValue(); got != want {
+		t.Fatalf("%s = %v, want %v", name, got, want)
 	}
 }
 
