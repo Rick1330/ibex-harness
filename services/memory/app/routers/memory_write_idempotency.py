@@ -21,12 +21,16 @@ from fastapi.responses import JSONResponse
 from ibex_idempotency import (
     KIND_CONFLICT,
     KIND_IN_PROGRESS,
+    KIND_OWNED,
     KIND_REPLAY,
     ClaimOutcome,
     ClaimToken,
+    HeartbeatOptions,
+    LeaseHeartbeat,
     LedgerError,
     LedgerValidationError,
     PostgresIdempotencyLedger,
+    start_lease_heartbeat,
 )
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,7 +58,7 @@ _TOMBSTONE_STATE_SQL = """
 class IdempotencyHandle:
     """Claim state for a single create-memory request."""
 
-    __slots__ = ("claim", "ledger", "request_hash")
+    __slots__ = ("claim", "heartbeat", "ledger", "request_hash")
 
     def __init__(
         self,
@@ -62,10 +66,12 @@ class IdempotencyHandle:
         ledger: PostgresIdempotencyLedger | None,
         claim: ClaimToken | None,
         request_hash: str,
+        heartbeat: LeaseHeartbeat | None = None,
     ) -> None:
         self.ledger = ledger
         self.claim = claim
         self.request_hash = request_hash
+        self.heartbeat = heartbeat
 
     @property
     def active(self) -> bool:
@@ -254,10 +260,51 @@ async def begin_idempotency(
             request_hash=request_hash,
         ),
     )
-    return _finalize_idempotency_claim(outcome, handle)
+    result = _finalize_idempotency_claim(outcome, handle)
+    if isinstance(result, IdempotencyHandle) and outcome.kind == KIND_OWNED:
+        await _start_idempotency_heartbeat(result)
+    return result
+
+
+async def _start_idempotency_heartbeat(handle: IdempotencyHandle) -> None:
+    """Start the claim-lease heartbeat for an owned create claim."""
+    claim = handle.claim
+    ledger = handle.ledger
+    if claim is None:
+        return
+    if ledger is None:
+        return
+
+    def _on_error(exc: BaseException) -> None:
+        logger.warning(
+            "idempotency heartbeat failed error_class=%s org_id=%s",
+            type(exc).__name__,
+            claim.org_id,
+        )
+
+    def _on_lost() -> None:
+        logger.warning(
+            "idempotency claim lost during memory write org_id=%s", claim.org_id
+        )
+
+    handle.heartbeat = start_lease_heartbeat(
+        ledger,
+        claim,
+        HeartbeatOptions(on_error=_on_error, on_lost=_on_lost),
+    )
+
+
+async def stop_idempotency_heartbeat(handle: IdempotencyHandle) -> None:
+    """Cancel and drain the handle's claim-lease heartbeat, if any."""
+    heartbeat = handle.heartbeat
+    if heartbeat is None:
+        return
+    handle.heartbeat = None
+    await heartbeat.stop()
 
 
 async def release_idempotency(handle: IdempotencyHandle) -> None:
+    await stop_idempotency_heartbeat(handle)
     if not handle.active:
         return
     try:

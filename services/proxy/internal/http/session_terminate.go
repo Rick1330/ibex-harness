@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,15 +37,17 @@ type terminateResponseData struct {
 }
 
 type sessionTerminateHandler struct {
-	store         session.Store
-	buffer        *extractionbuffer.Buffer
-	enqueue       *extractionenqueue.Client
-	log           *logger.Logger
-	metrics       *metrics.ProxyRegistry
-	docsBase      string
-	ledger        idempotency.Ledger
-	enqueueFlight *terminateEnqueueFlight // optional; defaults to process-wide gate
-	enqueueDone   func()                  // test hook: every afterTerminateEnqueue exit
+	store             session.Store
+	buffer            *extractionbuffer.Buffer
+	enqueue           *extractionenqueue.Client
+	log               *logger.Logger
+	metrics           *metrics.ProxyRegistry
+	docsBase          string
+	ledger            idempotency.Ledger
+	heartbeatInterval time.Duration
+	enqueueFlight     *terminateEnqueueFlight // optional; defaults to process-wide gate
+	enqueueDone       func()                  // test hook: every afterTerminateEnqueue exit
+	releaseTimeout    time.Duration           // optional; zero uses sessionTerminateReleaseTimeout
 }
 
 // terminateEnqueueFlight coalesces in-flight terminate→enqueue work per session so
@@ -57,6 +60,11 @@ type terminateEnqueueFlight struct {
 }
 
 const sessionTerminateValidationMessage = "Request validation failed"
+
+// sessionTerminateReleaseTimeout bounds the detached ledger release on the
+// failed-termination path. The request context may already be cancelled, but a
+// saturated database pool must not hang the handler or leave cleanup unbounded.
+const sessionTerminateReleaseTimeout = 2 * time.Second
 
 func newTerminateEnqueueFlight() *terminateEnqueueFlight {
 	return &terminateEnqueueFlight{m: make(map[string]*sync.WaitGroup)}
@@ -115,11 +123,14 @@ func (h sessionTerminateHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	if h.writeClaimOutcome(w, r, id, claim) {
 		return
 	}
+	heartbeat := h.startTerminationHeartbeat(r.Context(), id, claim)
 	result, sessionID, ok := h.completeSession(w, r, id)
 	if !ok {
+		h.releaseOwnedTermination(r.Context(), claim, heartbeat)
 		return
 	}
 	response := terminateOKBody(id.externalID)
+	stopLeaseHeartbeat(heartbeat)
 	if !h.finalizeTermination(w, r, id, claim, response) {
 		return
 	}
@@ -133,6 +144,90 @@ func (h sessionTerminateHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 			orgID: id.orgID, agentID: id.agentID, sessionID: sessionID,
 			externalID: id.externalID, requestID: id.requestID,
 		})
+	}
+}
+
+func stopLeaseHeartbeat(heartbeat *idempotency.LeaseHeartbeat) {
+	if heartbeat != nil {
+		heartbeat.Stop()
+	}
+}
+
+func (h sessionTerminateHandler) heartbeatIntervalForLedger() time.Duration {
+	if p, ok := h.ledger.(interface{ HeartbeatInterval() time.Duration }); ok {
+		if d := p.HeartbeatInterval(); d > 0 {
+			return d
+		}
+	}
+	return h.heartbeatInterval
+}
+
+func (h sessionTerminateHandler) startTerminationHeartbeat(
+	parent context.Context,
+	id terminateIdentity,
+	claim idempotency.ClaimOutcome,
+) *idempotency.LeaseHeartbeat {
+	if h.ledger == nil || claim.Kind != idempotency.ClaimOwned {
+		return nil
+	}
+	log := h.log
+	logCtx := context.WithoutCancel(parent)
+	return idempotency.StartHeartbeat(parent, idempotency.HeartbeatOptions{
+		Ledger:   h.ledger,
+		Claim:    claim.Claim,
+		Interval: h.heartbeatIntervalForLedger(),
+		OnError: func(err error) {
+			if log != nil {
+				log.WarnCtx(logCtx, "idempotency claim heartbeat failed",
+					"org_id", id.orgID.String(), "error", err.Error())
+			}
+		},
+		OnLost: func() {
+			if log != nil {
+				log.WarnCtx(logCtx, "idempotency claim lease lost",
+					"org_id", id.orgID.String())
+			}
+		},
+	})
+}
+
+func (h sessionTerminateHandler) terminationReleaseTimeout() time.Duration {
+	if h.releaseTimeout > 0 {
+		return h.releaseTimeout
+	}
+	return sessionTerminateReleaseTimeout
+}
+
+// releaseOwnedTermination stops the heartbeat and releases an owned claim when
+// the terminate cannot proceed, so a retry is not blocked behind the lease. The
+// release is detached from request cancellation but bounded by a short timeout
+// so database pool exhaustion cannot hang the HTTP response.
+func (h sessionTerminateHandler) releaseOwnedTermination(
+	parent context.Context,
+	claim idempotency.ClaimOutcome,
+	heartbeat *idempotency.LeaseHeartbeat,
+) {
+	stopLeaseHeartbeat(heartbeat)
+	if h.ledger == nil || claim.Kind != idempotency.ClaimOwned {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), h.terminationReleaseTimeout())
+	defer cancel()
+	if err := h.ledger.Release(ctx, claim.Claim); err != nil && h.log != nil {
+		h.log.WarnCtx(ctx, "idempotency ledger release failed",
+			"org_id", claim.Claim.Principal.OrgID.String(),
+			"error_class", sanitizedReleaseErrorClass(err))
+	}
+}
+
+func sanitizedReleaseErrorClass(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "release_failed"
 	}
 }
 
