@@ -17,6 +17,7 @@ from authclient.codec import AuthCodecError, encode_varint
 from authclient.errors import AuthFailedError, AuthUnavailableError
 
 from app.auth.credentials import OrgAuthCredentials, auth_credential_for
+from app.auth.served_orgs import served_org_allowed
 from app.auth.session_refresh_codec import (
     decode_int64_field,
     decode_string_field,
@@ -73,6 +74,9 @@ class AuthRPC:
     issue_token: str = field(default="", kw_only=True, repr=False)
     org_credentials: Mapping[str, OrgAuthCredentials] = field(
         default_factory=dict, kw_only=True, repr=False
+    )
+    served_orgs: frozenset[str] | None = field(
+        default=None, kw_only=True, repr=False
     )
 
 
@@ -193,15 +197,40 @@ def _service_token_for(rpc: AuthRPC, expected_org: str, purpose: str) -> str:
     """
     if not expected_org:
         raise AuthFailedError("missing expected org")
+    if not served_org_allowed(_effective_served_orgs(rpc), expected_org):
+        raise AuthFailedError("invalid session credential")
+    return _select_service_token(rpc, expected_org, purpose)
+
+
+def _select_service_token(rpc: AuthRPC, expected_org: str, purpose: str) -> str:
     if rpc.org_credentials:
-        entry = auth_credential_for(rpc.org_credentials, expected_org)
-        if entry is None:
-            raise AuthFailedError("invalid session credential")
-        return entry.lifecycle_token if purpose == "lifecycle" else entry.issue_token
+        return _mapped_service_token(rpc.org_credentials, expected_org, purpose)
+    return _legacy_service_token(rpc, purpose)
+
+
+def _mapped_service_token(
+    credentials: Mapping[str, OrgAuthCredentials], expected_org: str, purpose: str
+) -> str:
+    entry = auth_credential_for(credentials, expected_org)
+    if entry is None:
+        raise AuthFailedError("invalid session credential")
+    return entry.lifecycle_token if purpose == "lifecycle" else entry.issue_token
+
+
+def _legacy_service_token(rpc: AuthRPC, purpose: str) -> str:
     token = rpc.lifecycle_token if purpose == "lifecycle" else rpc.issue_token
     if not token:
         raise AuthFailedError("invalid session credential")
     return token
+
+
+def _effective_served_orgs(rpc: AuthRPC) -> frozenset[str] | None:
+    """Effective served org set: explicit, else map keys, else unrestricted."""
+    if rpc.served_orgs is not None:
+        return rpc.served_orgs
+    if rpc.org_credentials:
+        return frozenset(rpc.org_credentials)
+    return None
 
 
 def _lifecycle_metadata(rpc: AuthRPC, expected_org: str) -> _Metadata:

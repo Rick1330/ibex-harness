@@ -21,6 +21,7 @@ from app.auth.client import (
     ValidateResult,
     parse_authorization_header,
 )
+from app.auth.served_orgs import served_org_allowed
 from app.auth.session_refresh import (
     AuthRPC,
     CreateStepUpParams,
@@ -43,6 +44,7 @@ router = APIRouter(prefix="/v1/auth", tags=["auth"])
 _STEP_UP_ACTIONS: dict[str, int] = {"org.delete": ORG_SETTINGS_WRITE}
 
 _INVALID_CODE = "invalid step-up code"
+_INVALID_TOKEN_MESSAGE = "invalid or revoked token"
 _AUTH_UNAVAILABLE = "auth unavailable"
 _USER_SCOPED = "User-scoped token required"
 
@@ -84,14 +86,27 @@ def _bearer_token(request: Request) -> str:
 async def _issue_proof(
     settings: Settings, params: CreateStepUpParams, pat: str
 ) -> IssuedStepUp:
+    if not served_org_allowed(settings.auth_served_orgs, params.org_id):
+        raise ApiError(code=INVALID_TOKEN, message=_INVALID_TOKEN_MESSAGE)
+    rpc = _step_up_rpc(settings)
+    return await _call_create_step_up(rpc, params, pat)
+
+
+def _step_up_rpc(settings: Settings) -> AuthRPC:
     # No service credential: AuthService asserts the caller is the user named in
     # the request, so the call carries the caller's own PAT and nothing else.
-    rpc = AuthRPC(
+    return AuthRPC(
         settings.auth_grpc_addr,
         "",
         max(settings.auth_timeout_ms / 1000.0, 0.2),
         settings.auth_grpc_ca_file or "",
+        served_orgs=settings.auth_served_orgs,
     )
+
+
+async def _call_create_step_up(
+    rpc: AuthRPC, params: CreateStepUpParams, pat: str
+) -> IssuedStepUp:
     try:
         return await create_step_up(rpc, params, pat=pat)
     except StepUpAttemptLimitError as exc:
