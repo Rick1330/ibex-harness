@@ -6,11 +6,13 @@ audience: contributor
 
 # Architecture Decision Records
 
-Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0103.
+Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0104.
 
 Decision records are not implementation evidence. A record can be **Proposed**, **Accepted**, **Rejected**, or **Superseded** while the runtime remains provisional or absent. The authoritative runtime claim is the [status ledger](../architecture-v2/00-status-and-evidence.md).
 
 Notable records:
+
+- [ADR-0104](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0104-console-agent-lifecycle-mutations.md) — authorize only Console agent activate/pause/archive mutations: verified operator session, owner/admin role, `ORG_SETTINGS_WRITE`, session-bound TOTP step-up, CSRF, and same-transaction append-only audit. **Accepted**; amends ADR-0091 and ADR-0103's lifecycle purpose scope.
 
 - [ADR-0103](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0103-per-org-service-credentials.md) — per-org, purpose-bound AuthService credentials and exact per-org/per-agent memory credential lookup. **Accepted**.
 

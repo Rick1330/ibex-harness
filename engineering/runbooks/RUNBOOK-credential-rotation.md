@@ -100,8 +100,9 @@ hosted/HA remains out of scope.
 ## 1. Per-org AuthService credentials
 
 `IBEX_AUTH_LIFECYCLE_TOKEN` authenticates `ValidateOperatorSession`,
-`RevokeOperatorSession`, and `ConsumeStepUp`; `IBEX_AUTH_ISSUE_TOKEN`
-authenticates `IssueOperatorSession` only. Since ADR-0103 the values are held
+`RevokeOperatorSession`, `ConsumeStepUp`, and `CreateSessionStepUpToken` (added
+by ADR-0104); `IBEX_AUTH_ISSUE_TOKEN` authenticates `IssueOperatorSession` only.
+Since ADR-0103 the values are held
 by the **API** and the **bootstrap one-shot** only; AuthService does not receive
 the plaintext (`services/auth/internal/config/config.go` no longer reads them).
 Bootstrap stores their SHA-256 digests as the organization's `auth_lifecycle`
@@ -110,7 +111,7 @@ and `auth_issue` rows in `ibex_core.service_credentials` (migration
 and the static token comparison were removed from AuthService; the interceptor
 validates `x-ibex-service-token` through
 `auth_find_service_credential_by_hash`, requires `x-ibex-expected-org` on all
-four service-path methods, and binds the credential's org and purpose to the
+five service-path methods, and binds the credential's org and purpose to the
 call. The API selects an org-specific pair from `IBEX_API_AUTH_CREDENTIALS` when
 configured; the legacy env pair is the bootstrap-org fallback and is also
 bound to one org by its row.

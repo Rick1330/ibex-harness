@@ -2094,7 +2094,7 @@ A memory forget tombstones PostgreSQL and writes a `memory_lifecycle_outbox` row
 
 ##### `ibex_core.service_credentials` (migration `000082`)
 
-**Purpose.** Per-org, purpose-bound API-to-AuthService credentials (ADR-0103, S04 residual). One row per `(org_id, purpose)`: `auth_lifecycle` for `ValidateOperatorSession`, `RevokeOperatorSession` and `ConsumeStepUp`; `auth_issue` for `IssueOperatorSession`. The stored digest is SHA-256 of a high-entropy (≥ 32 bytes) machine secret, never the plaintext; user PATs remain Argon2id in `ibex_core.tokens`.
+**Purpose.** Per-org, purpose-bound API-to-AuthService credentials (ADR-0103, amended by ADR-0104, S04 residual). One row per `(org_id, purpose)`: `auth_lifecycle` for `ValidateOperatorSession`, `RevokeOperatorSession`, `ConsumeStepUp`, and `CreateSessionStepUpToken`; `auth_issue` for `IssueOperatorSession`. The stored digest is SHA-256 of a high-entropy (≥ 32 bytes) machine secret, never the plaintext; user PATs remain Argon2id in `ibex_core.tokens`.
 
 **Key columns.** `id`, `org_id` (FK `organizations` `ON DELETE CASCADE`), `purpose` (`auth_lifecycle` / `auth_issue`), `token_hash` (32-byte SHA-256, globally unique), `is_revoked`, `revoked_at`, `created_at`, `updated_at`. `UNIQUE (org_id, purpose)` gives one row per org and purpose (rotation replaces the digest atomically); `idx_service_credentials_org_id` serves tenant-scoped inspection; the partial check enforces the revoked/revoked_at pair.
 

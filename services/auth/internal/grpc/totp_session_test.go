@@ -15,12 +15,14 @@ import (
 )
 
 type fakeTotp struct {
-	beginURI string
-	beginErr error
-	confirm  error
-	stepTok  string
-	stepExp  time.Time
-	stepErr  error
+	beginURI   string
+	beginErr   error
+	confirm    error
+	stepTok    string
+	stepExp    time.Time
+	stepErr    error
+	stepCalls  int
+	stepParams service.CreateStepUpParams
 }
 
 func (f *fakeTotp) BeginEnrollment(context.Context, service.BeginEnrollmentParams) (string, error) {
@@ -29,7 +31,9 @@ func (f *fakeTotp) BeginEnrollment(context.Context, service.BeginEnrollmentParam
 func (f *fakeTotp) ConfirmEnrollment(context.Context, service.ConfirmEnrollmentParams) error {
 	return f.confirm
 }
-func (f *fakeTotp) CreateStepUp(context.Context, service.CreateStepUpParams) (string, time.Time, error) {
+func (f *fakeTotp) CreateStepUp(_ context.Context, p service.CreateStepUpParams) (string, time.Time, error) {
+	f.stepCalls++
+	f.stepParams = p
 	return f.stepTok, f.stepExp, f.stepErr
 }
 
@@ -52,6 +56,8 @@ type fakeSessionIssuer struct {
 	consumeCalls    int
 	consumeExpect   sessionjwt.StepUpExpectations
 	refreshCalls    int
+	validateCalls   int
+	validatedToken  sessionjwt.RawToken
 }
 
 func (f *fakeSessionIssuer) IssuePair(sessionjwt.IssuePairParams) (string, string, time.Time, time.Time, error) {
@@ -62,7 +68,9 @@ func (f *fakeSessionIssuer) RefreshPair(context.Context, sessionjwt.RefreshToken
 	return f.access, f.refresh, f.aExp, f.rExp, f.refreshErr
 }
 
-func (f *fakeSessionIssuer) ValidateAccess(context.Context, sessionjwt.RawToken) (sessionjwt.Claims, error) {
+func (f *fakeSessionIssuer) ValidateAccess(_ context.Context, token sessionjwt.RawToken) (sessionjwt.Claims, error) {
+	f.validateCalls++
+	f.validatedToken = token
 	return f.accessProof, f.accessProofErr
 }
 

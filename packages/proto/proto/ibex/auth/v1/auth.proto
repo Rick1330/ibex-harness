@@ -46,6 +46,10 @@ service AuthService {
   // CreateStepUpToken verifies TOTP and returns a short-lived step-up JWT.
   rpc CreateStepUpToken(CreateStepUpTokenRequest) returns (CreateStepUpTokenResponse);
 
+  // CreateSessionStepUpToken verifies TOTP for a verified operator access
+  // session and returns a short-lived step-up JWT bound to that session.
+  rpc CreateSessionStepUpToken(CreateSessionStepUpTokenRequest) returns (CreateSessionStepUpTokenResponse);
+
   // IssueOperatorSession issues RS256 access/refresh JWTs for the authenticated caller.
   rpc IssueOperatorSession(IssueOperatorSessionRequest) returns (IssueOperatorSessionResponse);
 
@@ -243,6 +247,19 @@ message CreateStepUpTokenRequest {
 }
 
 message CreateStepUpTokenResponse {
+  string step_up_token = 1;
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+message CreateSessionStepUpTokenRequest {
+  string org_id = 1;
+  // Operator access JWT presented by the Console session. Never log.
+  string access_token = 2;
+  string totp_code = 3;
+  string action = 4;
+}
+
+message CreateSessionStepUpTokenResponse {
   string step_up_token = 1;
   google.protobuf.Timestamp expires_at = 2;
 }
