@@ -6,6 +6,7 @@ from ibex_idempotency.fingerprint import (
     canonical_request_bytes,
     fingerprint_request,
 )
+from ibex_idempotency.heartbeat import HeartbeatOptions, LeaseHeartbeat, start_lease_heartbeat
 from ibex_idempotency.jcs import MAX_SAFE_INTEGER, canonicalize_json
 from ibex_idempotency.ledger import (
     KIND_CONFLICT,
@@ -41,6 +42,8 @@ __all__ = [
     "ClaimOutcome",
     "ClaimToken",
     "FinalizeSpec",
+    "HeartbeatOptions",
+    "LeaseHeartbeat",
     "LedgerConflictError",
     "LedgerError",
     "LedgerInspection",
@@ -53,4 +56,5 @@ __all__ = [
     "fingerprint_request",
     "service_account_session",
     "service_org_session",
+    "start_lease_heartbeat",
 ]

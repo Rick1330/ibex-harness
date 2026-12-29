@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 // ambientProxyEnvVars are variables a developer shell or CI job may export that
 // would otherwise leak into a case that does not set them. Clearing them keeps
@@ -18,6 +21,18 @@ var ambientProxyEnvVars = []string{
 	"IBEX_WORKER_ENQUEUE_BASE_URL",
 	"IBEX_WORKER_ENQUEUE_API_TOKEN",
 	"IBEX_WORKER_ENQUEUE_CLAIM_KEY",
+	"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE",
+}
+
+// TestMain clears ambient proxy variables before any test runs. Some defaults
+// (notably IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE) intentionally consult the
+// process environment, so a developer shell or CI job exporting a value must
+// not leak into unit tests that construct partial Config literals.
+func TestMain(m *testing.M) {
+	for _, key := range ambientProxyEnvVars {
+		_ = os.Unsetenv(key)
+	}
+	os.Exit(m.Run())
 }
 
 // withProxyEnv applies the case environment after clearing ambient variables.

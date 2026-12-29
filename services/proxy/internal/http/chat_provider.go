@@ -144,6 +144,7 @@ func (h chatCompletionHandler) handlePrimaryCompleteError(args primaryCompleteEr
 	if !ok {
 		if errors.Is(p.r.Context().Err(), context.Canceled) {
 			h.releaseBudget(p.r.Context(), "canceled")
+			h.abandonIdempotency(claim)
 			return
 		}
 		h.writePrimaryProviderFailure(args, err)
@@ -170,6 +171,7 @@ func (h chatCompletionHandler) exitPrimaryCompleteError(args primaryCompleteErro
 	p := args.p
 	if errors.Is(err, context.Canceled) || errors.Is(p.r.Context().Err(), context.Canceled) {
 		h.releaseBudget(p.r.Context(), "canceled")
+		h.abandonIdempotency(args.claim)
 		return true
 	}
 	// Request already done (deadline/other) — surface primary failure, never fallback.
@@ -493,6 +495,11 @@ func (h chatCompletionHandler) writeProviderFailure(p providerFailureParams) {
 	h.releaseBudget(p.r.Context(), "provider_failure")
 	mapped, write := provider.MapError(p.err)
 	if !write || mapped == nil {
+		// Suppressed failures (notably context.Canceled from a cancelled
+		// provider body read) write no response, but an owned claim must still
+		// stop its heartbeat and release so a retry is not stranded behind a
+		// lease that no longer renews.
+		h.abandonIdempotency(p.claim)
 		return
 	}
 	logMappedProviderError(h, p.r, p.err, mapped)

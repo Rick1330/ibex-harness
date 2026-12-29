@@ -32,6 +32,10 @@ func (f *terminateLedgerFake) Release(context.Context, idempotency.ClaimToken) e
 	return nil
 }
 
+func (f *terminateLedgerFake) Heartbeat(context.Context, idempotency.ClaimToken) (bool, error) {
+	return true, nil
+}
+
 func TestSessionTerminateLedgerBranches(t *testing.T) {
 	runTerminateKeyValidationBranches(t)
 	runTerminateLedgerOutcomeBranches(t)
