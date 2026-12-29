@@ -1962,7 +1962,7 @@ This section records the tables that exist in [`infra/migrations/postgres/`](../
 
 **Key columns.** `id`, `org_id`, `event_id`, `aggregate_id`, `aggregate_seq`, `schema_version`, `event_type`, `payload` (JSONB), `payload_digest`, `delivery_status` (`pending` / `in_flight` / `delivered` / `failed` / `poison`), `attempts`, `available_at`, `claimed_at`, `last_error`, `delivered_at`, `projection_cleanup_pending` (`BOOLEAN NOT NULL DEFAULT FALSE`, added by migration `000089_relay_cleanup_obligation`).
 
-**Tenancy.** `UNIQUE (org_id, event_id)` and `UNIQUE (org_id, aggregate_id, aggregate_seq)` make redelivery idempotent per tenant. The pending index is deliberately *not* org-prefixed (`available_at, created_at`), because the relay claims across orgs and the fence lives in the SECURITY DEFINER functions, not in the index.
+**Tenancy.** `UNIQUE (org_id, event_id)` and `UNIQUE (org_id, aggregate_id, aggregate_seq)` make redelivery idempotent per tenant. The pending index is deliberately *not* org-prefixed (`available_at, created_at`), because the relay claims across orgs and the fence lives in the SECURITY DEFINER functions, not in the index. Migration `000091_relay_cleanup_backlog_index` adds the concurrent partial index `idx_evidence_outbox_cleanup_pending` on `(org_id) WHERE projection_cleanup_pending` for the `000090` allowlist-scoped cleanup-backlog count; `000092_relay_cleanup_backlog_index_valid` guards its shape and validity (a non-index relation, an `INVALID` index, or a wrong-shape index—including `UNIQUE`/exclusion—is refused and repaired by renaming/dropping the relation or `DROP INDEX CONCURRENTLY`, then `migrate force 90`, then `migrate up` so `000091` rebuilds it).
 
 ##### Privacy governance (migration `000037`)
 
