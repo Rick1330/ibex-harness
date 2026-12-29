@@ -5,6 +5,14 @@ from __future__ import annotations
 
 from tenant_pin_testkit import GO_PACKAGE, SQL_IMPORTS, TENANT_IMPORTS, go
 
+def _fill(template: str, *replacements: tuple[str, str]) -> str:
+    """Substitute fixture placeholders on a variable (not a formatted SQL literal)."""
+    result = template
+    for old, new in replacements:
+        result = result.replace(old, new)
+    return result
+
+
 _DEEP_PARENS = "(" * 1200 + "true" + ")" * 1200
 _MANY_ROWS = (
     "(set_config('app.current_org_id', 'acme', true)), "
@@ -15,7 +23,8 @@ _MANY_CTES_TAIL = ", ".join(f"c{i} AS (SELECT {i})" for i in range(1, 1000))
 _DEEP_MERGE_FIXTURE = go(
     GO_PACKAGE,
     SQL_IMPORTS,
-    """
+    _fill(
+        """
     func MergeDeepParenStarter(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `MERGE INTO local USING local2 ON __DEEP_PARENS__ WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)`)
@@ -27,23 +36,30 @@ _DEEP_MERGE_FIXTURE = go(
             `MERGE INTO local USING local2 ON true WHEN NOT MATCHED THEN INSERT (y) VALUES __MANY_ROWS__`)
         return err
     }
-""".replace("__DEEP_PARENS__", _DEEP_PARENS).replace("__MANY_ROWS__", _MANY_ROWS),
+""",
+        ("__DEEP_PARENS__", _DEEP_PARENS),
+        ("__MANY_ROWS__", _MANY_ROWS),
+    ),
 )
 _DEEP_CTE_UNPINNED_FIXTURE = go(
     GO_PACKAGE,
     SQL_IMPORTS,
-    """
+    _fill(
+        """
     func WithDeepCteSelectSetConfig(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `WITH __MANY_CTES__ SELECT set_config('app.current_org_id', 'acme', true)`)
         return err
     }
-""".replace("__MANY_CTES__", _MANY_CTES),
+""",
+        ("__MANY_CTES__", _MANY_CTES),
+    ),
 )
 _DEEP_CTE_PINNED_FIXTURE = go(
     GO_PACKAGE,
     TENANT_IMPORTS,
-    """
+    _fill(
+        """
     func PinnedWithDeepCteSelectSetConfig(
         ctx context.Context, tx *sql.Tx, orgID uuid.UUID,
     ) error {
@@ -54,18 +70,23 @@ _DEEP_CTE_PINNED_FIXTURE = go(
             `WITH __MANY_CTES__ SELECT set_config('app.current_org_id', 'acme', true)`)
         return err
     }
-""".replace("__MANY_CTES__", _MANY_CTES),
+""",
+        ("__MANY_CTES__", _MANY_CTES),
+    ),
 )
 _DEEP_CTE_MERGE_FIXTURE = go(
     GO_PACKAGE,
     SQL_IMPORTS,
-    """
+    _fill(
+        """
     func WithDeepCteMergeSetConfig(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `WITH c0 AS (MERGE INTO local USING local2 ON true WHEN MATCHED THEN UPDATE SET y = set_config('app.current_org_id', 'acme', true)), __MANY_CTES_TAIL__ SELECT * FROM c0`)
         return err
     }
-""".replace("__MANY_CTES_TAIL__", _MANY_CTES_TAIL),
+""",
+        ("__MANY_CTES_TAIL__", _MANY_CTES_TAIL),
+    ),
 )
 
 LATER_STATEMENT_FIXTURES: dict[str, str] = {
