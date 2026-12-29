@@ -1,5 +1,38 @@
+import { readFileSync } from "node:fs";
+import releases from "./app/data/releases.json";
+import proxy from "./public/benchmarks/benchmark-data.json";
+const release = releases[0]!;
+const { short_sha, run_url, timestamp, profile, k6 } = proxy.runs[0]!;
+const source = readFileSync(
+  new URL(
+    "./content/docs/01.getting-started/03.quickstart.md",
+    import.meta.url,
+  ),
+  "utf8",
+).split("## 4. Send a chat completion")[1]!;
+const examples = Object.fromEntries(
+  ["curl", "Node.js", "Python"].map((name) => {
+    const code = source
+      .split('label="' + name + '"')[1]!
+      .split("```")[1]!
+      .split("\n")
+      .slice(1)
+      .join("\n")
+      .trim();
+    return [name, name === "curl" ? code.slice(code.indexOf("curl ")) : code];
+  }),
+);
 export default defineNuxtConfig({
+  css: ["~/assets/site.css"],
+  appConfig: {
+    showcase: {
+      examples,
+      release: { version: release.version, date: release.date },
+      benchmark: { short_sha, run_url, timestamp, profile, k6 },
+    },
+  },
   extends: ['docus'],
+  colorMode: { storage: 'sessionStorage', storageKey: 'site-display-session' },
   modules: ['@nuxt/eslint'],
   compatibilityDate: '2026-10-20',
   devtools: { enabled: false },
@@ -39,12 +72,12 @@ export default defineNuxtConfig({
     externals: {
       inline: ['@iconify/utils'],
     },
-    prerender: { routes: ['/sitemap.xml', '/robots.txt'] },
+    prerender: { routes: ['/fixtures/snapshot.json','/product','/product/console','/community','/demo','/sitemap.xml', '/robots.txt'] },
   },
   sitemap: {
     excludeAppSources: true,
     sources: ['/api/__sitemap__/blog'],
-    urls: ['/', '/benchmarks', '/releases', '/blog'],
+    urls: ['/', '/product', '/product/console', '/community', '/benchmarks', '/releases', '/blog'],
   },
   app: {
     head: {

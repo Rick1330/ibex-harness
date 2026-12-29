@@ -1,0 +1,2056 @@
+{
+  "explore": {
+    "description": "Why did this run behave the way it did?",
+    "rows": [
+      {
+        "id": "c41d09aa",
+        "fields": {
+          "Trace": "c41d09aa",
+          "Agent": "Support Concierge",
+          "Model": "gpt-4.1",
+          "Duration": "30.0 s",
+          "Recall": "6",
+          "Tools": "0",
+          "Evidence": "partial",
+          "At": "11:51"
+        }
+      },
+      {
+        "id": "06d85c52",
+        "fields": {
+          "Trace": "06d85c52",
+          "Agent": "Order Triage",
+          "Model": "gpt-4.1-mini",
+          "Duration": "2.2 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:49"
+        }
+      },
+      {
+        "id": "066559a6",
+        "fields": {
+          "Trace": "066559a6",
+          "Agent": "Refund Reviewer",
+          "Model": "claude-sonnet-5-5",
+          "Duration": "1.1 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:47"
+        }
+      },
+      {
+        "id": "c90bd548",
+        "fields": {
+          "Trace": "c90bd548",
+          "Agent": "Billing Helper",
+          "Model": "gemini-2.5-flash",
+          "Duration": "3.2 s",
+          "Recall": "4",
+          "Tools": "2",
+          "Evidence": "complete",
+          "At": "11:45"
+        }
+      },
+      {
+        "id": "29b9fa5f",
+        "fields": {
+          "Trace": "29b9fa5f",
+          "Agent": "Onboarding Guide",
+          "Model": "gpt-4.1-mini",
+          "Duration": "2.3 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:43"
+        }
+      },
+      {
+        "id": "bc0dbc0e",
+        "fields": {
+          "Trace": "bc0dbc0e",
+          "Agent": "Support Concierge",
+          "Model": "gpt-4.1",
+          "Duration": "1.5 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:41"
+        }
+      },
+      {
+        "id": "37ebb8e3",
+        "fields": {
+          "Trace": "37ebb8e3",
+          "Agent": "Order Triage",
+          "Model": "gpt-4.1-mini",
+          "Duration": "3.3 s",
+          "Recall": "4",
+          "Tools": "2",
+          "Evidence": "complete",
+          "At": "11:39"
+        }
+      },
+      {
+        "id": "6ab4a829",
+        "fields": {
+          "Trace": "6ab4a829",
+          "Agent": "Catalog Assistant",
+          "Model": "gpt-4.1-mini",
+          "Duration": "1.9 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:37"
+        }
+      },
+      {
+        "id": "f512c17b",
+        "fields": {
+          "Trace": "f512c17b",
+          "Agent": "Support Concierge",
+          "Model": "gpt-4.1",
+          "Duration": "2.4 s",
+          "Recall": "5",
+          "Tools": "3",
+          "Evidence": "complete",
+          "At": "11:35"
+        }
+      },
+      {
+        "id": "fa644d35",
+        "fields": {
+          "Trace": "fa644d35",
+          "Agent": "Order Triage",
+          "Model": "gpt-4.1-mini",
+          "Duration": "0.9 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:33"
+        }
+      },
+      {
+        "id": "4e5efaf8",
+        "fields": {
+          "Trace": "4e5efaf8",
+          "Agent": "Refund Reviewer",
+          "Model": "claude-sonnet-5-5",
+          "Duration": "3.0 s",
+          "Recall": "5",
+          "Tools": "3",
+          "Evidence": "complete",
+          "At": "11:31"
+        }
+      },
+      {
+        "id": "fa52f8b2",
+        "fields": {
+          "Trace": "fa52f8b2",
+          "Agent": "Billing Helper",
+          "Model": "gemini-2.5-flash",
+          "Duration": "1.1 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:29"
+        }
+      },
+      {
+        "id": "b8f89a50",
+        "fields": {
+          "Trace": "b8f89a50",
+          "Agent": "Onboarding Guide",
+          "Model": "gpt-4.1-mini",
+          "Duration": "0.9 s",
+          "Recall": "4",
+          "Tools": "2",
+          "Evidence": "complete",
+          "At": "11:27"
+        }
+      },
+      {
+        "id": "9bb8bdb5",
+        "fields": {
+          "Trace": "9bb8bdb5",
+          "Agent": "Support Concierge",
+          "Model": "gpt-4.1",
+          "Duration": "2.5 s",
+          "Recall": "4",
+          "Tools": "2",
+          "Evidence": "late",
+          "At": "11:25"
+        }
+      },
+      {
+        "id": "6bf92d5d",
+        "fields": {
+          "Trace": "6bf92d5d",
+          "Agent": "Order Triage",
+          "Model": "gpt-4.1-mini",
+          "Duration": "2.1 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:23"
+        }
+      },
+      {
+        "id": "065e5751",
+        "fields": {
+          "Trace": "065e5751",
+          "Agent": "Catalog Assistant",
+          "Model": "gpt-4.1-mini",
+          "Duration": "3.1 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:21"
+        }
+      },
+      {
+        "id": "a5f61deb",
+        "fields": {
+          "Trace": "a5f61deb",
+          "Agent": "Support Concierge",
+          "Model": "gpt-4.1",
+          "Duration": "3.1 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:19"
+        }
+      },
+      {
+        "id": "b0bc8d3b",
+        "fields": {
+          "Trace": "b0bc8d3b",
+          "Agent": "Order Triage",
+          "Model": "gpt-4.1-mini",
+          "Duration": "2.3 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:17"
+        }
+      },
+      {
+        "id": "9b4ddbe4",
+        "fields": {
+          "Trace": "9b4ddbe4",
+          "Agent": "Refund Reviewer",
+          "Model": "claude-sonnet-5-5",
+          "Duration": "1.0 s",
+          "Recall": "5",
+          "Tools": "3",
+          "Evidence": "complete",
+          "At": "11:15"
+        }
+      },
+      {
+        "id": "42b0c3a4",
+        "fields": {
+          "Trace": "42b0c3a4",
+          "Agent": "Billing Helper",
+          "Model": "gemini-2.5-flash",
+          "Duration": "2.0 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:13"
+        }
+      },
+      {
+        "id": "f9fcc589",
+        "fields": {
+          "Trace": "f9fcc589",
+          "Agent": "Onboarding Guide",
+          "Model": "gpt-4.1-mini",
+          "Duration": "1.9 s",
+          "Recall": "5",
+          "Tools": "3",
+          "Evidence": "complete",
+          "At": "11:11"
+        }
+      },
+      {
+        "id": "f94f03e7",
+        "fields": {
+          "Trace": "f94f03e7",
+          "Agent": "Support Concierge",
+          "Model": "gpt-4.1",
+          "Duration": "1.6 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:09"
+        }
+      },
+      {
+        "id": "7f17f849",
+        "fields": {
+          "Trace": "7f17f849",
+          "Agent": "Order Triage",
+          "Model": "gpt-4.1-mini",
+          "Duration": "0.8 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:07"
+        }
+      },
+      {
+        "id": "0499a90e",
+        "fields": {
+          "Trace": "0499a90e",
+          "Agent": "Catalog Assistant",
+          "Model": "gpt-4.1-mini",
+          "Duration": "2.1 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:05"
+        }
+      },
+      {
+        "id": "e360ddfc",
+        "fields": {
+          "Trace": "e360ddfc",
+          "Agent": "Support Concierge",
+          "Model": "gpt-4.1",
+          "Duration": "0.9 s",
+          "Recall": "3",
+          "Tools": "1",
+          "Evidence": "complete",
+          "At": "11:03"
+        }
+      },
+      {
+        "id": "90d9f945",
+        "fields": {
+          "Trace": "90d9f945",
+          "Agent": "Order Triage",
+          "Model": "gpt-4.1-mini",
+          "Duration": "2.0 s",
+          "Recall": "6",
+          "Tools": "4",
+          "Evidence": "complete",
+          "At": "11:01"
+        }
+      }
+    ]
+  },
+  "sessions": {
+    "description": "Find a conversation by what was said, who said it, or what happened in it.",
+    "rows": [
+      {
+        "id": "7c3f9e21",
+        "fields": {
+          "Conversation": "Where is my order #48213? It was due Friday",
+          "Agent": "Support Concierge",
+          "Status": "completed",
+          "User": "u_4f2a…91",
+          "Tools": "lookup_order reroute_parcel",
+          "Recall / writes": "↓9 ↑3",
+          "Turns": "4",
+          "Tokens": "49.4k",
+          "Latency": "4.9 s",
+          "When": "11:46",
+          "Last event": "Great, that’s all."
+        }
+      },
+      {
+        "id": "1b72d0a9",
+        "fields": {
+          "Conversation": "Reroute parcel to my office address",
+          "Agent": "Order Triage",
+          "Status": "active",
+          "User": "u_91c0…3e",
+          "Tools": "reroute_parcel",
+          "Recall / writes": "↓4 ↑1",
+          "Turns": "2",
+          "Tokens": "15.5k",
+          "Latency": "2.2 s",
+          "When": "11:50",
+          "Last event": "Checking carrier options now…"
+        }
+      },
+      {
+        "id": "5e1a7c39",
+        "fields": {
+          "Conversation": "My coupon code SAVE20 does not apply at checkout",
+          "Agent": "Support Concierge",
+          "Status": "errored",
+          "User": "u_a7d3…58",
+          "Tools": "lookup_cart",
+          "Recall / writes": "↓6 ↑0",
+          "Turns": "6",
+          "Tokens": "103k",
+          "Latency": "41.0 s",
+          "When": "11:48",
+          "Last event": "(no assistant reply, model timed out)"
+        }
+      },
+      {
+        "id": "90d4c1b8",
+        "fields": {
+          "Conversation": "Refund for a damaged blender, order #47790",
+          "Agent": "Refund Reviewer",
+          "Status": "completed",
+          "User": "u_22be…c4",
+          "Tools": "lookup_order issue_refund",
+          "Recall / writes": "↓7 ↑2",
+          "Turns": "3",
+          "Tokens": "27.0k",
+          "Latency": "3.4 s",
+          "When": "11:41",
+          "Last event": "I’ve issued the refund to your original card."
+        }
+      },
+      {
+        "id": "d02a6c58",
+        "fields": {
+          "Conversation": "Cancel my subscription before it renews",
+          "Agent": "Billing Helper",
+          "Status": "completed",
+          "User": "u_6e10…07",
+          "Tools": "lookup_plan cancel_plan",
+          "Recall / writes": "↓3 ↑1",
+          "Turns": "2",
+          "Tokens": "11.9k",
+          "Latency": "1.8 s",
+          "When": "11:47",
+          "Last event": "Your plan will end on 30 Nov."
+        }
+      },
+      {
+        "id": "5ae3f8b2",
+        "fields": {
+          "Conversation": "Set up the checklist for my second store",
+          "Agent": "Onboarding Guide",
+          "Status": "completed",
+          "User": "u_91c0…3e",
+          "Tools": "create_checklist",
+          "Recall / writes": "↓8 ↑2",
+          "Turns": "5",
+          "Tokens": "38.1k",
+          "Latency": "6.1 s",
+          "When": "11:46",
+          "Last event": "Here is your checklist for Store 2."
+        }
+      },
+      {
+        "id": "a1c2e8f4",
+        "fields": {
+          "Conversation": "Do you ship to Norway?",
+          "Agent": "Support Concierge",
+          "Status": "abandoned",
+          "User": "u_a7d3…58",
+          "Tools": "none",
+          "Recall / writes": "↓2 ↑0",
+          "Turns": "2",
+          "Tokens": "9.2k",
+          "Latency": "2.0 s",
+          "When": "10:58",
+          "Last event": "(abandoned after 2 turns)"
+        }
+      },
+      {
+        "id": "f60b7a24",
+        "fields": {
+          "Conversation": "Is my package stuck in customs?",
+          "Agent": "Order Triage",
+          "Status": "completed",
+          "User": "u_22be…c4",
+          "Tools": "track_parcel",
+          "Recall / writes": "↓5 ↑1",
+          "Turns": "3",
+          "Tokens": "22.5k",
+          "Latency": "2.9 s",
+          "When": "11:44",
+          "Last event": "It cleared customs this morning."
+        }
+      },
+      {
+        "id": "e07b3c15",
+        "fields": {
+          "Conversation": "Is the Aria desk lamp compatible with a 110V outlet?",
+          "Agent": "Catalog Assistant",
+          "Status": "completed",
+          "User": "u_6e10…07",
+          "Tools": "search_catalog",
+          "Recall / writes": "↓2 ↑0",
+          "Turns": "2",
+          "Tokens": "9.0k",
+          "Latency": "1.6 s",
+          "When": "Nov 18",
+          "Last event": "Yes, it supports 100-240V."
+        }
+      },
+      {
+        "id": "3a9d54e7",
+        "fields": {
+          "Conversation": "Warranty claim for the X200 headphones",
+          "Agent": "Refund Reviewer",
+          "Status": "completed",
+          "User": "u_4f2a…91",
+          "Tools": "lookup_order open_claim",
+          "Recall / writes": "↓6 ↑2",
+          "Turns": "4",
+          "Tokens": "32.3k",
+          "Latency": "4.1 s",
+          "When": "11:39",
+          "Last event": "I’ve opened claim W-2291 for you."
+        }
+      },
+      {
+        "id": "c58e1f02",
+        "fields": {
+          "Conversation": "Why was I charged twice on 14 Nov?",
+          "Agent": "Billing Helper",
+          "Status": "completed",
+          "User": "u_91c0…3e",
+          "Tools": "lookup_charges",
+          "Recall / writes": "↓4 ↑1",
+          "Turns": "3",
+          "Tokens": "17.8k",
+          "Latency": "2.7 s",
+          "When": "11:35",
+          "Last event": "The second charge was a pending hold."
+        }
+      },
+      {
+        "id": "b3158f6c",
+        "fields": {
+          "Conversation": "Change the delivery address on a placed order",
+          "Agent": "Support Concierge",
+          "Status": "completed",
+          "User": "u_22be…c4",
+          "Tools": "lookup_order update_address",
+          "Recall / writes": "↓5 ↑1",
+          "Turns": "3",
+          "Tokens": "24.5k",
+          "Latency": "3.1 s",
+          "When": "11:39",
+          "Last event": "Updated to 14 Pine St."
+        }
+      },
+      {
+        "id": "88d0e4a2",
+        "fields": {
+          "Conversation": "Where do I find my invoice for October?",
+          "Agent": "Order Triage",
+          "Status": "completed",
+          "User": "u_a7d3…58",
+          "Tools": "none",
+          "Recall / writes": "↓3 ↑0",
+          "Turns": "3",
+          "Tokens": "20.1k",
+          "Latency": "2.5 s",
+          "When": "11:31",
+          "Last event": "Invoices are under Billing → Documents."
+        }
+      },
+      {
+        "id": "41ba97c0",
+        "fields": {
+          "Conversation": "Return label for the wrong-size jacket",
+          "Agent": "Refund Reviewer",
+          "Status": "completed",
+          "User": "u_6e10…07",
+          "Tools": "issue_label",
+          "Recall / writes": "↓6 ↑2",
+          "Turns": "5",
+          "Tokens": "41.6k",
+          "Latency": "5.2 s",
+          "When": "11:28",
+          "Last event": "Here is your prepaid return label."
+        }
+      }
+    ]
+  },
+  "memories": {
+    "description": "Browse what the agents know, by what it says, where it came from, and how it is used.",
+    "rows": [
+      {
+        "id": "8e2c4a1f",
+        "fields": {
+          "Memory": "Prefers refunds to original payment method",
+          "Category": "preference",
+          "Status": "active",
+          "Agent": "Support Concierge",
+          "Extracted from": "session 7c3f9e21 · T3",
+          "Confidence": "0.92",
+          "Retrieved": "41",
+          "Created": "21 Nov",
+          "Tags": "#refund #payments"
+        }
+      },
+      {
+        "id": "2b70d9e3",
+        "fields": {
+          "Memory": "Office address is 14 Pine St, Floor 3",
+          "Category": "factual",
+          "Status": "active",
+          "Agent": "Support Concierge",
+          "Extracted from": "session b3158f6c · T2",
+          "Confidence": "0.88",
+          "Retrieved": "37",
+          "Created": "12 Oct",
+          "Tags": "PII #address #office"
+        }
+      },
+      {
+        "id": "a41f77c0",
+        "fields": {
+          "Memory": "Rerouted order #48213 to the office on 21 Nov",
+          "Category": "episodic",
+          "Status": "active",
+          "Agent": "Support Concierge",
+          "Extracted from": "session 7c3f9e21 · T2",
+          "Confidence": "0.74",
+          "Retrieved": "29",
+          "Created": "21 Nov",
+          "Tags": "PII #order #reroute"
+        }
+      },
+      {
+        "id": "f3091b52",
+        "fields": {
+          "Memory": "Escalate chargebacks over $500 to a human reviewer",
+          "Category": "procedural",
+          "Status": "active",
+          "Agent": "Billing Helper",
+          "Extracted from": "import",
+          "Confidence": "0.95",
+          "Retrieved": "58",
+          "Created": "02 Oct",
+          "Tags": "#escalation #billing"
+        }
+      },
+      {
+        "id": "7d18c6a9",
+        "fields": {
+          "Memory": "Office address is 9 Harbor Rd",
+          "Category": "factual",
+          "Status": "superseded",
+          "Agent": "Support Concierge",
+          "Extracted from": "session 5e1a7c39 · T1",
+          "Confidence": "0.71",
+          "Retrieved": "12",
+          "Created": "04 Sep",
+          "Tags": "PII #address #office"
+        }
+      },
+      {
+        "id": "03ae8e14",
+        "fields": {
+          "Memory": "Customer is rude, respond tersely",
+          "Category": "behavioral",
+          "Status": "quarantined",
+          "Agent": "Support Concierge",
+          "Extracted from": "session 5e1a7c39 · T4",
+          "Confidence": "0.52",
+          "Retrieved": "3",
+          "Created": "20 Nov",
+          "Tags": "#tone"
+        }
+      },
+      {
+        "id": "c91d2b60",
+        "fields": {
+          "Memory": "Prefers email over phone",
+          "Category": "preference",
+          "Status": "merged",
+          "Agent": "Support Concierge",
+          "Extracted from": "session b3158f6c · T1",
+          "Confidence": "0.83",
+          "Retrieved": "22",
+          "Created": "09 Oct",
+          "Tags": "#contact"
+        }
+      },
+      {
+        "id": "4be85a07",
+        "fields": {
+          "Memory": "Account is on the Business plan",
+          "Category": "factual",
+          "Status": "archived",
+          "Agent": "Billing Helper",
+          "Extracted from": "session d02a6c58 · T1",
+          "Confidence": "0.69",
+          "Retrieved": "4",
+          "Created": "30 Sep",
+          "Tags": "#plan"
+        }
+      },
+      {
+        "id": "e2a40d93",
+        "fields": {
+          "Memory": "Reported a damaged blender on 12 Nov",
+          "Category": "episodic",
+          "Status": "active",
+          "Agent": "Refund Reviewer",
+          "Extracted from": "session 90d4c1b8 · T2",
+          "Confidence": "0.77",
+          "Retrieved": "19",
+          "Created": "12 Nov",
+          "Tags": "#order #damage"
+        }
+      },
+      {
+        "id": "19cf6e38",
+        "fields": {
+          "Memory": "Removed by an erasure request",
+          "Category": "preference",
+          "Status": "deleted",
+          "Agent": "Support Concierge",
+          "Extracted from": "—",
+          "Confidence": "—",
+          "Retrieved": "0",
+          "Created": "—",
+          "Tags": "—"
+        }
+      },
+      {
+        "id": "5d7b0a2c",
+        "fields": {
+          "Memory": "Always confirm the order number before issuing a refund",
+          "Category": "procedural",
+          "Status": "active",
+          "Agent": "Refund Reviewer",
+          "Extracted from": "import",
+          "Confidence": "0.86",
+          "Retrieved": "33",
+          "Created": "02 Oct",
+          "Tags": "#refund #policy"
+        }
+      },
+      {
+        "id": "b60e93f1",
+        "fields": {
+          "Memory": "Store timezone is Europe/Berlin",
+          "Category": "factual",
+          "Status": "active",
+          "Agent": "Onboarding Guide",
+          "Extracted from": "session 5ae3f8b2 · T1",
+          "Confidence": "0.90",
+          "Retrieved": "46",
+          "Created": "14 Oct",
+          "Tags": "#store #timezone"
+        }
+      },
+      {
+        "id": "d4a18e72",
+        "fields": {
+          "Memory": "Wants shipping updates by SMS",
+          "Category": "preference",
+          "Status": "active",
+          "Agent": "Order Triage",
+          "Extracted from": "session 1b72d0a9 · T2",
+          "Confidence": "0.81",
+          "Retrieved": "26",
+          "Created": "17 Nov",
+          "Tags": "#contact #shipping"
+        }
+      },
+      {
+        "id": "61f9c3b0",
+        "fields": {
+          "Memory": "Asked about customs delay on a parcel to Norway",
+          "Category": "episodic",
+          "Status": "active",
+          "Agent": "Order Triage",
+          "Extracted from": "session f60b7a24 · T3",
+          "Confidence": "0.73",
+          "Retrieved": "17",
+          "Created": "19 Nov",
+          "Tags": "#customs #shipping"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Memories",
+        "318",
+        "+12 today"
+      ],
+      [
+        "Retrieved, 24 h",
+        "4,102"
+      ],
+      [
+        "Never retrieved",
+        "39",
+        "12%"
+      ],
+      [
+        "Quarantined",
+        "6",
+        "review"
+      ],
+      [
+        "Superseded",
+        "12"
+      ]
+    ]
+  },
+  "agents": {
+    "description": "Which agents write and read memory, and how are they behaving?",
+    "rows": [
+      {
+        "id": "support-concierge",
+        "fields": {
+          "Agent": "Support Concierge",
+          "Sessions, 24 h": "1,284",
+          "Error rate": "0.8%",
+          "Latency p95": "3.1 s",
+          "Memories": "318",
+          "Tokens": "14.2M",
+          "Dir.": "v4",
+          "Provider": "openai",
+          "Model": "gpt-4.1",
+          "Last": "2 min"
+        }
+      },
+      {
+        "id": "order-triage",
+        "fields": {
+          "Agent": "Order Triage",
+          "Sessions, 24 h": "962",
+          "Error rate": "0.5%",
+          "Latency p95": "2.2 s",
+          "Memories": "204",
+          "Tokens": "9.1M",
+          "Dir.": "v7",
+          "Provider": "openai",
+          "Model": "gpt-4.1-mini",
+          "Last": "4 min"
+        }
+      },
+      {
+        "id": "refund-reviewer",
+        "fields": {
+          "Agent": "Refund Reviewer",
+          "Sessions, 24 h": "411",
+          "Error rate": "1.4%",
+          "Latency p95": "3.9 s",
+          "Memories": "97",
+          "Tokens": "5.8M",
+          "Dir.": "v2",
+          "Provider": "anthropic",
+          "Model": "claude-sonnet-5-5",
+          "Last": "11 min"
+        }
+      },
+      {
+        "id": "billing-helper",
+        "fields": {
+          "Agent": "Billing Helper",
+          "Sessions, 24 h": "388",
+          "Error rate": "0.3%",
+          "Latency p95": "1.8 s",
+          "Memories": "88",
+          "Tokens": "3.2M",
+          "Dir.": "v3",
+          "Provider": "google",
+          "Model": "gemini-2.5-flash",
+          "Last": "26 min"
+        }
+      },
+      {
+        "id": "onboarding-guide",
+        "fields": {
+          "Agent": "Onboarding Guide",
+          "Sessions, 24 h": "305",
+          "Error rate": "0.9%",
+          "Latency p95": "2.6 s",
+          "Memories": "61",
+          "Tokens": "2.4M",
+          "Dir.": "v1",
+          "Provider": "openai",
+          "Model": "gpt-4.1-mini",
+          "Last": "1 h"
+        }
+      },
+      {
+        "id": "catalog-assistant",
+        "fields": {
+          "Agent": "Catalog Assistant",
+          "Sessions, 24 h": "274",
+          "Error rate": "0%",
+          "Latency p95": "1.6 s",
+          "Memories": "52",
+          "Tokens": "1.9M",
+          "Dir.": "v5",
+          "Provider": "openai",
+          "Model": "gpt-4.1-mini",
+          "Last": "3 d"
+        }
+      },
+      {
+        "id": "fraud-sentinel",
+        "fields": {
+          "Agent": "Fraud Sentinel",
+          "Sessions, 24 h": "120",
+          "Error rate": "2.1%",
+          "Latency p95": "4.4 s",
+          "Memories": "33",
+          "Tokens": "1.1M",
+          "Dir.": "v2",
+          "Provider": "anthropic",
+          "Model": "claude-sonnet-5-5",
+          "Last": "9 d"
+        }
+      },
+      {
+        "id": "warranty-desk",
+        "fields": {
+          "Agent": "Warranty Desk",
+          "Sessions, 24 h": "1,904",
+          "Error rate": "—",
+          "Latency p95": "—",
+          "Memories": "140",
+          "Tokens": "8.7M",
+          "Dir.": "v6",
+          "Provider": "openai",
+          "Model": "gpt-4.1",
+          "Last": "41 d"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Agents",
+        "24",
+        "19 active"
+      ],
+      [
+        "Active users",
+        "14",
+        "with a session"
+      ],
+      [
+        "Sessions, 24 h",
+        "2,931",
+        "+3.8%"
+      ],
+      [
+        "Tokens, 24 h",
+        "28.4M",
+        "+6%"
+      ],
+      [
+        "Not active",
+        "5",
+        "paused, suspended, archived"
+      ]
+    ]
+  },
+  "directives": {
+    "description": "Which instruction version a new session resolves to, and which versions exist?",
+    "rows": [
+      {
+        "id": "support-concierge",
+        "fields": {
+          "Agent": "Support Concierge",
+          "Live": "v4",
+          "Injection": "system_first",
+          "Versions": "4",
+          "Sessions, 7 d": "1,042",
+          "p95 on live version": "3.1 s",
+          "Updated": "18 Nov"
+        }
+      },
+      {
+        "id": "order-triage",
+        "fields": {
+          "Agent": "Order Triage",
+          "Live": "v7",
+          "Injection": "system_first",
+          "Versions": "7",
+          "Sessions, 7 d": "812",
+          "p95 on live version": "2.2 s",
+          "Updated": "18 Nov"
+        }
+      },
+      {
+        "id": "refund-reviewer",
+        "fields": {
+          "Agent": "Refund Reviewer",
+          "Live": "v2",
+          "Injection": "user_prefix",
+          "Versions": "2",
+          "Sessions, 7 d": "388",
+          "p95 on live version": "3.9 s",
+          "Updated": "18 Nov"
+        }
+      },
+      {
+        "id": "billing-helper",
+        "fields": {
+          "Agent": "Billing Helper",
+          "Live": "v3",
+          "Injection": "system_first",
+          "Versions": "3",
+          "Sessions, 7 d": "301",
+          "p95 on live version": "1.8 s",
+          "Updated": "18 Nov"
+        }
+      },
+      {
+        "id": "onboarding-guide",
+        "fields": {
+          "Agent": "Onboarding Guide",
+          "Live": "v1",
+          "Injection": "system_first",
+          "Versions": "1",
+          "Sessions, 7 d": "244",
+          "p95 on live version": "2.6 s",
+          "Updated": "18 Nov"
+        }
+      },
+      {
+        "id": "catalog-assistant",
+        "fields": {
+          "Agent": "Catalog Assistant",
+          "Live": "v5",
+          "Injection": "user_prefix",
+          "Versions": "5",
+          "Sessions, 7 d": "0",
+          "p95 on live version": "1.6 s",
+          "Updated": "18 Nov"
+        }
+      },
+      {
+        "id": "fraud-sentinel",
+        "fields": {
+          "Agent": "Fraud Sentinel",
+          "Live": "v2",
+          "Injection": "system_first",
+          "Versions": "2",
+          "Sessions, 7 d": "0",
+          "p95 on live version": "4.4 s",
+          "Updated": "18 Nov"
+        }
+      },
+      {
+        "id": "warranty-desk",
+        "fields": {
+          "Agent": "Warranty Desk",
+          "Live": "v6",
+          "Injection": "system_first",
+          "Versions": "6",
+          "Sessions, 7 d": "0",
+          "p95 on live version": "—",
+          "Updated": "18 Nov"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Directives",
+        "24",
+        "one per agent"
+      ],
+      [
+        "Versions",
+        "71",
+        "all agents"
+      ],
+      [
+        "Updated, 7 d",
+        "5",
+        "agents with a new version"
+      ],
+      [
+        "Sessions on live",
+        "98%",
+        "7 d"
+      ],
+      [
+        "Unpinned sessions",
+        "3",
+        "resolve to live at start"
+      ]
+    ]
+  },
+  "policies": {
+    "description": "Which rules were in force when this ran?",
+    "rows": [
+      {
+        "id": "capture-policy",
+        "fields": {
+          "Policy": "Capture policy What content is stored and who can reveal it",
+          "Scope": "org default",
+          "Version": "v6",
+          "Agents bound": "24",
+          "Changed": "21 Nov",
+          "State": "enforced"
+        }
+      },
+      {
+        "id": "retention",
+        "fields": {
+          "Policy": "Retention How long runs, memories and content are kept",
+          "Scope": "org",
+          "Version": "v3",
+          "Agents bound": "24",
+          "Changed": "02 Nov",
+          "State": "enforced"
+        }
+      },
+      {
+        "id": "memory-write-rules",
+        "fields": {
+          "Policy": "Memory write rules Allowed categories, confidence floor, dedup threshold",
+          "Scope": "per agent",
+          "Version": "v9",
+          "Agents bound": "24",
+          "Changed": "18 Nov",
+          "State": "enforced"
+        }
+      },
+      {
+        "id": "tool-allowlist",
+        "fields": {
+          "Policy": "Tool allowlist Which tools an agent may call",
+          "Scope": "per agent",
+          "Version": "v5",
+          "Agents bound": "24",
+          "Changed": "12 Nov",
+          "State": "enforced"
+        }
+      },
+      {
+        "id": "budget-guard",
+        "fields": {
+          "Policy": "Budget guard Spend and token limits per agent",
+          "Scope": "org",
+          "Version": "v2",
+          "Agents bound": "24",
+          "Changed": "28 Oct",
+          "State": "audit only"
+        }
+      }
+    ]
+  },
+  "evidence": {
+    "description": "Which runs hold a complete capture, which do not, and did the delivery chain settle?",
+    "rows": [
+      {
+        "id": "postgres",
+        "fields": {
+          "Store": "Postgres",
+          "Receipt": "7a31…c0",
+          "State": "succeeded",
+          "At": "08:30"
+        }
+      },
+      {
+        "id": "vector-index",
+        "fields": {
+          "Store": "Vector index",
+          "Receipt": "7a31…c1",
+          "State": "succeeded",
+          "At": "08:30"
+        }
+      },
+      {
+        "id": "object-store",
+        "fields": {
+          "Store": "Object store",
+          "Receipt": "7a31…c2",
+          "State": "succeeded",
+          "At": "08:31"
+        }
+      },
+      {
+        "id": "clickhouse",
+        "fields": {
+          "Store": "ClickHouse",
+          "Receipt": "7a31…c3",
+          "State": "failed",
+          "At": "08:32"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Runs",
+        "1,184",
+        "+4.2%"
+      ],
+      [
+        "Complete",
+        "92.0%",
+        "−1.1 pt"
+      ],
+      [
+        "Partial",
+        "38",
+        "+9"
+      ],
+      [
+        "Delivery unsettled",
+        "8",
+        "6 pending · 2 in flight"
+      ],
+      [
+        "Erasures needing action",
+        "2",
+        "1 pending · 1 failed"
+      ],
+      [
+        "Audit chain",
+        "ok",
+        "1,932 entries"
+      ]
+    ]
+  },
+  "deliveries": {
+    "description": "Evidence outbox: every run that must reach the analytics store, and what happened to it.",
+    "rows": [
+      {
+        "id": "5e1a7c39",
+        "fields": {
+          "Run": "5e1a7c39",
+          "State": "poisoned",
+          "Destination": "clickhouse.runs",
+          "Attempts": "3",
+          "Last error": "schema mismatch: unknown column",
+          "When": "11:48"
+        }
+      },
+      {
+        "id": "20f6c1e9",
+        "fields": {
+          "Run": "20f6c1e9",
+          "State": "poisoned",
+          "Destination": "clickhouse.runs",
+          "Attempts": "3",
+          "Last error": "schema mismatch: unknown column",
+          "When": "11:20"
+        }
+      },
+      {
+        "id": "8b2d3f01",
+        "fields": {
+          "Run": "8b2d3f01",
+          "State": "failed",
+          "Destination": "clickhouse.turns",
+          "Attempts": "2",
+          "Last error": "timeout after 10 s",
+          "When": "11:12"
+        }
+      },
+      {
+        "id": "c14a9e70",
+        "fields": {
+          "Run": "c14a9e70",
+          "State": "failed",
+          "Destination": "clickhouse.turns",
+          "Attempts": "1",
+          "Last error": "connection reset",
+          "When": "11:09"
+        }
+      },
+      {
+        "id": "e62f0b18",
+        "fields": {
+          "Run": "e62f0b18",
+          "State": "retrying",
+          "Destination": "clickhouse.runs",
+          "Attempts": "1",
+          "Last error": "backoff 8 s",
+          "When": "11:05"
+        }
+      },
+      {
+        "id": "7c3f9e21",
+        "fields": {
+          "Run": "7c3f9e21",
+          "State": "delivered",
+          "Destination": "clickhouse.runs",
+          "Attempts": "1",
+          "Last error": "—",
+          "When": "11:46"
+        }
+      },
+      {
+        "id": "1b72d0a9",
+        "fields": {
+          "Run": "1b72d0a9",
+          "State": "delivered",
+          "Destination": "clickhouse.runs",
+          "Attempts": "1",
+          "Last error": "—",
+          "When": "11:50"
+        }
+      },
+      {
+        "id": "90d4c1b8",
+        "fields": {
+          "Run": "90d4c1b8",
+          "State": "delivered",
+          "Destination": "clickhouse.turns",
+          "Attempts": "1",
+          "Last error": "—",
+          "When": "11:41"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Pending",
+        "14"
+      ],
+      [
+        "Retrying",
+        "3"
+      ],
+      [
+        "Failed",
+        "4"
+      ],
+      [
+        "Poisoned",
+        "2",
+        "need action"
+      ],
+      [
+        "Delivered, 24 h",
+        "1,161",
+        "99.5%"
+      ]
+    ]
+  },
+  "audit-log": {
+    "description": "Review sample actions by actor, target and reason.",
+    "rows": [
+      {
+        "id": "reveal",
+        "fields": {
+          "Action": "reveal",
+          "Actor": "maria@helio.com",
+          "Target": "session 7c3f9e21 · message content",
+          "Detail": "reason: customer escalation #4412",
+          "When": "11:52"
+        }
+      },
+      {
+        "id": "export",
+        "fields": {
+          "Action": "export",
+          "Actor": "dev@helio.com",
+          "Target": "memories · 318 rows",
+          "Detail": "CSV",
+          "When": "11:30"
+        }
+      },
+      {
+        "id": "policy",
+        "fields": {
+          "Action": "policy",
+          "Actor": "admin@helio.com",
+          "Target": "support-concierge capture policy",
+          "Detail": "metadata_only → full_content",
+          "When": "09:14"
+        }
+      },
+      {
+        "id": "erasure",
+        "fields": {
+          "Action": "erasure",
+          "Actor": "system",
+          "Target": "subject u_22be…c4",
+          "Detail": "requested",
+          "When": "20 Nov"
+        }
+      },
+      {
+        "id": "login",
+        "fields": {
+          "Action": "login",
+          "Actor": "maria@helio.com",
+          "Target": "console",
+          "Detail": "sso",
+          "When": "08:01"
+        }
+      }
+    ]
+  },
+  "platform": {
+    "description": "Are dependencies, ingestion and recovery healthy?",
+    "rows": [
+      {
+        "id": "postgres",
+        "fields": {
+          "Dependency": "Postgres",
+          "State": "ok",
+          "Latency": "4 ms",
+          "Role": "Primary store"
+        }
+      },
+      {
+        "id": "vector-index",
+        "fields": {
+          "Dependency": "Vector index",
+          "State": "ok",
+          "Latency": "11 ms",
+          "Role": "Recall"
+        }
+      },
+      {
+        "id": "clickhouse",
+        "fields": {
+          "Dependency": "ClickHouse",
+          "State": "degraded",
+          "Latency": "412 ms",
+          "Role": "Projections and analytics"
+        }
+      },
+      {
+        "id": "object-store",
+        "fields": {
+          "Dependency": "Object store",
+          "State": "ok",
+          "Latency": "28 ms",
+          "Role": "Capture payloads"
+        }
+      },
+      {
+        "id": "redis",
+        "fields": {
+          "Dependency": "Redis",
+          "State": "ok",
+          "Latency": "1 ms",
+          "Role": "Cache and streams"
+        }
+      },
+      {
+        "id": "event-stream",
+        "fields": {
+          "Dependency": "Event stream",
+          "State": "offline",
+          "Latency": "—",
+          "Role": "Live tail"
+        }
+      },
+      {
+        "id": "provider-gateway",
+        "fields": {
+          "Dependency": "Provider gateway",
+          "State": "ok",
+          "Latency": "96 ms",
+          "Role": "Model calls"
+        }
+      },
+      {
+        "id": "relay",
+        "fields": {
+          "Dependency": "Relay",
+          "State": "ok",
+          "Latency": "—",
+          "Role": "Evidence delivery"
+        }
+      },
+      {
+        "id": "auth",
+        "fields": {
+          "Dependency": "Auth",
+          "State": "ok",
+          "Latency": "6 ms",
+          "Role": "Token validation"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Ingestion lag",
+        "8.8 s",
+        "+7.6 s"
+      ],
+      [
+        "DLQ depth",
+        "0",
+        "no dead letters"
+      ],
+      [
+        "Outbox sequence",
+        "48,213",
+        "latest committed"
+      ],
+      [
+        "Dependencies ok",
+        "8 of 9",
+        "1 degraded"
+      ],
+      [
+        "Last backup",
+        "03:00",
+        "21 Nov UTC"
+      ],
+      [
+        "Restore drill",
+        "none",
+        "recovery unproven"
+      ]
+    ]
+  },
+  "coverage": {
+    "description": "What this console can and cannot show, by contract.",
+    "rows": [
+      {
+        "id": "operator-overview-read-v1",
+        "fields": {
+          "Contract": "operator.overview.read.v1",
+          "State": "live",
+          "Used by": "Overview",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-agents-read-v1",
+        "fields": {
+          "Contract": "operator.agents.read.v1",
+          "State": "live",
+          "Used by": "Agents, Agent detail",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-sessions-read-v1",
+        "fields": {
+          "Contract": "operator.sessions.read.v1",
+          "State": "live",
+          "Used by": "Sessions, Session detail",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-memories-read-v1",
+        "fields": {
+          "Contract": "operator.memories.read.v1",
+          "State": "live",
+          "Used by": "Memories, Memory detail (metadata, lineage)",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-traces-read-v1",
+        "fields": {
+          "Contract": "operator.traces.read.v1",
+          "State": "live",
+          "Used by": "Explore, Run detail (assembly, candidates)",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-evidence-summary-v1",
+        "fields": {
+          "Contract": "operator.evidence.summary.v1",
+          "State": "live",
+          "Used by": "Evidence",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-directives-read-v1",
+        "fields": {
+          "Contract": "operator.directives.read.v1",
+          "State": "live",
+          "Used by": "Directives (versions, pointer)",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-platform-health-v1",
+        "fields": {
+          "Contract": "operator.platform.health.v1",
+          "State": "live",
+          "Used by": "Platform, Overview",
+          "Registry": "registry"
+        }
+      },
+      {
+        "id": "operator-timeseries-read",
+        "fields": {
+          "Contract": "operator.timeseries.read",
+          "State": "not served",
+          "Used by": "Charts in this design use sampled series until it exists",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-sessions-messages",
+        "fields": {
+          "Contract": "operator.sessions.messages",
+          "State": "not served",
+          "Used by": "Message content",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-memories-content",
+        "fields": {
+          "Contract": "operator.memories.content",
+          "State": "not served",
+          "Used by": "Memory text",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-directives-content",
+        "fields": {
+          "Contract": "operator.directives.content",
+          "State": "not served",
+          "Used by": "Directive text and version diff",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-traces-payload",
+        "fields": {
+          "Contract": "operator.traces.payload",
+          "State": "not served",
+          "Used by": "Prompt and completion payloads",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-evidence-redaction",
+        "fields": {
+          "Contract": "operator.evidence.redaction",
+          "State": "not served",
+          "Used by": "Field-level redaction",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-platform-capacity",
+        "fields": {
+          "Contract": "operator.platform.capacity",
+          "State": "not served",
+          "Used by": "Capacity and cost",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-policies-read",
+        "fields": {
+          "Contract": "operator.policies.read",
+          "State": "preview",
+          "Used by": "Policies (fixture, org_demo_)",
+          "Registry": "design"
+        }
+      },
+      {
+        "id": "operator-settings-read",
+        "fields": {
+          "Contract": "operator.settings.read",
+          "State": "preview",
+          "Used by": "Settings (fixture, org_demo_)",
+          "Registry": "design"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Live contracts",
+        "8",
+        "47%"
+      ],
+      [
+        "Not served",
+        "7",
+        "shown as inline markers"
+      ],
+      [
+        "Preview",
+        "2",
+        "fixtures, labelled"
+      ],
+      [
+        "Pages fully live",
+        "6 of 13"
+      ]
+    ]
+  },
+  "incidents": {
+    "description": "What is broken now, and who owns it?",
+    "rows": [
+      {
+        "id": "clickhouse-mutation-timeouts-delaying-erasure",
+        "fields": {
+          "Incident": "ClickHouse mutation timeouts delaying erasure",
+          "Severity": "major",
+          "Opened": "11:12"
+        }
+      },
+      {
+        "id": "relay-retries-above-baseline",
+        "fields": {
+          "Incident": "Relay retries above baseline",
+          "Severity": "minor",
+          "Opened": "10:40"
+        }
+      },
+      {
+        "id": "qdrant-latency-spike-resolved",
+        "fields": {
+          "Incident": "Qdrant latency spike, resolved",
+          "Severity": "resolved",
+          "Opened": "Nov 21"
+        }
+      }
+    ]
+  },
+  "drift": {
+    "description": "Has behaviour moved away from its baseline?",
+    "rows": [
+      {
+        "id": "recall-packed-tokens-turn",
+        "fields": {
+          "Metric": "Recall packed tokens / turn",
+          "Baseline (30 d)": "2,410",
+          "This week": "3,096",
+          "Change": "+28%",
+          "State": "drifting"
+        }
+      },
+      {
+        "id": "memories-inserted-session",
+        "fields": {
+          "Metric": "Memories inserted / session",
+          "Baseline (30 d)": "0.8",
+          "This week": "1.1",
+          "Change": "+37%",
+          "State": "drifting"
+        }
+      },
+      {
+        "id": "median-latency",
+        "fields": {
+          "Metric": "Median latency",
+          "Baseline (30 d)": "3.2 s",
+          "This week": "3.1 s",
+          "Change": "−3%",
+          "State": "stable"
+        }
+      },
+      {
+        "id": "error-rate",
+        "fields": {
+          "Metric": "Error rate",
+          "Baseline (30 d)": "1.1%",
+          "This week": "0.8%",
+          "Change": "−0.3 pt",
+          "State": "stable"
+        }
+      },
+      {
+        "id": "tool-calls-turn",
+        "fields": {
+          "Metric": "Tool calls / turn",
+          "Baseline (30 d)": "1.4",
+          "This week": "1.5",
+          "Change": "+7%",
+          "State": "stable"
+        }
+      }
+    ]
+  },
+  "budgets": {
+    "description": "Which reservations are close to their limit?",
+    "rows": [
+      {
+        "id": "support-concierge",
+        "fields": {
+          "Agent": "Support Concierge",
+          "Period": "Nov 2026",
+          "Used": "86%",
+          "Reserved": "$1,204",
+          "Limit": "$1,600",
+          "State": "near limit"
+        }
+      },
+      {
+        "id": "order-triage",
+        "fields": {
+          "Agent": "Order Triage",
+          "Period": "Nov 2026",
+          "Used": "61%",
+          "Reserved": "$412",
+          "Limit": "$800",
+          "State": "ok"
+        }
+      },
+      {
+        "id": "refund-reviewer",
+        "fields": {
+          "Agent": "Refund Reviewer",
+          "Period": "Nov 2026",
+          "Used": "44%",
+          "Reserved": "$318",
+          "Limit": "$900",
+          "State": "ok"
+        }
+      },
+      {
+        "id": "billing-helper",
+        "fields": {
+          "Agent": "Billing Helper",
+          "Period": "Nov 2026",
+          "Used": "92%",
+          "Reserved": "$521",
+          "Limit": "$600",
+          "State": "near limit"
+        }
+      },
+      {
+        "id": "onboarding-guide",
+        "fields": {
+          "Agent": "Onboarding Guide",
+          "Period": "Nov 2026",
+          "Used": "23%",
+          "Reserved": "$96",
+          "Limit": "$500",
+          "State": "ok"
+        }
+      }
+    ]
+  },
+  "analytics": {
+    "description": "Where do spend, tokens and latency go over time?",
+    "rows": [
+      {
+        "id": "support-concierge",
+        "fields": {
+          "Agent": "Support Concierge",
+          "Sessions": "1,284",
+          "Tokens": "14.2M",
+          "Spend": "$1,204",
+          "p95": "3.1 s"
+        }
+      },
+      {
+        "id": "order-triage",
+        "fields": {
+          "Agent": "Order Triage",
+          "Sessions": "962",
+          "Tokens": "9.1M",
+          "Spend": "$412",
+          "p95": "2.2 s"
+        }
+      },
+      {
+        "id": "refund-reviewer",
+        "fields": {
+          "Agent": "Refund Reviewer",
+          "Sessions": "411",
+          "Tokens": "5.8M",
+          "Spend": "$318",
+          "p95": "3.9 s"
+        }
+      },
+      {
+        "id": "billing-helper",
+        "fields": {
+          "Agent": "Billing Helper",
+          "Sessions": "388",
+          "Tokens": "3.2M",
+          "Spend": "$521",
+          "p95": "1.8 s"
+        }
+      }
+    ],
+    "metrics": [
+      [
+        "Spend, 30 d",
+        "$2,551",
+        "+6%"
+      ],
+      [
+        "Tokens, 30 d",
+        "31.0M",
+        "+4%"
+      ],
+      [
+        "p95 latency",
+        "3.1 s",
+        "−0.3 s"
+      ],
+      [
+        "Cost per session",
+        "$0.19"
+      ],
+      [
+        "Memory share of prompt",
+        "18%",
+        "+2 pt"
+      ]
+    ]
+  },
+  "providers": {
+    "description": "Which model providers are in use and how are they doing?",
+    "rows": [
+      {
+        "id": "openai-gpt-4-1",
+        "fields": {
+          "Provider and model": "openai · gpt-4.1 chat, extraction fallback",
+          "Agents": "3",
+          "Requests, 24 h": "4,210",
+          "p95": "3.1 s",
+          "Error rate": "0.8%",
+          "State": "healthy"
+        }
+      },
+      {
+        "id": "openai-gpt-4-1-mini",
+        "fields": {
+          "Provider and model": "openai · gpt-4.1-mini extraction, triage",
+          "Agents": "2",
+          "Requests, 24 h": "6,880",
+          "p95": "2.2 s",
+          "Error rate": "0.5%",
+          "State": "healthy"
+        }
+      },
+      {
+        "id": "anthropic-claude-sonnet-5-5",
+        "fields": {
+          "Provider and model": "anthropic · claude-sonnet-5-5 refund review",
+          "Agents": "1",
+          "Requests, 24 h": "1,490",
+          "p95": "3.9 s",
+          "Error rate": "1.4%",
+          "State": "healthy"
+        }
+      },
+      {
+        "id": "google-gemini-2-5-flash",
+        "fields": {
+          "Provider and model": "google · gemini-2.5-flash billing",
+          "Agents": "1",
+          "Requests, 24 h": "1,120",
+          "p95": "1.8 s",
+          "Error rate": "2.9%",
+          "State": "degraded"
+        }
+      }
+    ]
+  },
+  "mcp-tools": {
+    "description": "Which operator tools exist, and who may call them?",
+    "rows": [
+      {
+        "id": "lookup-order",
+        "fields": {
+          "Tool": "lookup_order Look up an order by number",
+          "Server": "orders-mcp",
+          "Calls, 24 h": "1,022",
+          "Who may call": "3 agents",
+          "Errors": "0.2%"
+        }
+      },
+      {
+        "id": "reroute-parcel",
+        "fields": {
+          "Tool": "reroute_parcel Change delivery address",
+          "Server": "orders-mcp",
+          "Calls, 24 h": "311",
+          "Who may call": "2 agents",
+          "Errors": "0.9%"
+        }
+      },
+      {
+        "id": "issue-refund",
+        "fields": {
+          "Tool": "issue_refund Refund to original payment",
+          "Server": "payments-mcp",
+          "Calls, 24 h": "244",
+          "Who may call": "1 agent",
+          "Errors": "1.6%"
+        }
+      },
+      {
+        "id": "lookup-plan",
+        "fields": {
+          "Tool": "lookup_plan Read a billing plan",
+          "Server": "billing-mcp",
+          "Calls, 24 h": "190",
+          "Who may call": "1 agent",
+          "Errors": "0%"
+        }
+      },
+      {
+        "id": "create-checklist",
+        "fields": {
+          "Tool": "create_checklist Create onboarding tasks",
+          "Server": "onboard-mcp",
+          "Calls, 24 h": "142",
+          "Who may call": "1 agent",
+          "Errors": "0%"
+        }
+      }
+    ]
+  },
+  "access": {
+    "description": "Which keys and members can do what?",
+    "rows": [
+      {
+        "id": "maria-okafor",
+        "fields": {
+          "Member or key": "Maria Okafor maria@helio.com",
+          "Role": "owner",
+          "Content reveal": "allowed, audited",
+          "Last active": "11:52",
+          "State": "active"
+        }
+      },
+      {
+        "id": "dev-patel",
+        "fields": {
+          "Member or key": "Dev Patel dev@helio.com",
+          "Role": "operator",
+          "Content reveal": "allowed, audited",
+          "Last active": "10:58",
+          "State": "active"
+        }
+      },
+      {
+        "id": "sam-lee",
+        "fields": {
+          "Member or key": "Sam Lee sam@helio.com",
+          "Role": "viewer",
+          "Content reveal": "metadata only",
+          "Last active": "3 d ago",
+          "State": "active"
+        }
+      },
+      {
+        "id": "console-readonly-key",
+        "fields": {
+          "Member or key": "console-readonly-key key_9f2c…",
+          "Role": "viewer",
+          "Content reveal": "metadata only",
+          "Last active": "11:55",
+          "State": "active"
+        }
+      },
+      {
+        "id": "ci-export-key",
+        "fields": {
+          "Member or key": "ci-export-key key_41ab…",
+          "Role": "operator",
+          "Content reveal": "metadata only",
+          "Last active": "30 d ago",
+          "State": "stale"
+        }
+      }
+    ]
+  }
+}

@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{
 
 const normalized = computed<Status>(() => {
   const value = String(props.status || 'UNKNOWN').toUpperCase()
-  return (value in statusMeta ? value : 'UNKNOWN') as Status
+  return (Object.hasOwn(statusMeta, value) ? value : 'UNKNOWN') as Status
 })
 
 const meta = computed(() => statusMeta[normalized.value])

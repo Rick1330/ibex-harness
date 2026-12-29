@@ -25,7 +25,13 @@ interface ReleaseEntry {
   sections: ReleaseSection[]
 }
 
-const releases = releasesJson as ReleaseEntry[]
+const releases = (releasesJson as ReleaseEntry[]).map(release=>({...release,sections:[...release.sections].sort((a,b)=>priority(a.title)-priority(b.title))}))
+function priority(title:string){
+ if(/breaking|migration|upgrade/i.test(title))return 0
+ if(/security/i.test(title))return 1
+ if(/features/i.test(title))return 2
+ return 3
+}
 
 useSeoMeta({
   title: 'Releases',
@@ -95,10 +101,10 @@ onBeforeUnmount(() => {
       <div>
         <p class="site-kicker mb-5">Now / changelog</p>
         <h1 class="site-display max-w-3xl text-5xl sm:text-7xl">
-          Changes, with a receipt.
+          IBEX Harness v{{latest?.version}}
         </h1>
         <p class="mt-6 max-w-2xl text-base leading-relaxed text-[var(--site-muted)]">
-          Human-readable summaries of user-visible changes, security fixes, and migrations. Generated from the repository changelog, with issue and commit links kept attached.
+          Released {{latest && formatReleaseDate(latest.date)}}. Review upgrade notes, fixes and the commits behind each release.
         </p>
       </div>
       <div class="grid grid-cols-2 gap-px overflow-hidden border border-[var(--site-line)] bg-[var(--site-line)] sm:grid-cols-3">

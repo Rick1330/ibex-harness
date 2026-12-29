@@ -15,7 +15,7 @@ const props = withDefaults(defineProps<{
 
 const normalized = computed<Status>(() => {
   const value = String(props.status || 'UNKNOWN').toUpperCase()
-  return (value in statusMeta ? value : 'UNKNOWN') as Status
+  return (Object.hasOwn(statusMeta, value) ? value : 'UNKNOWN') as Status
 })
 
 const meta = computed(() => statusMeta[normalized.value])
@@ -30,7 +30,7 @@ const meta = computed(() => statusMeta[normalized.value])
       </span>
     </div>
     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--site-muted)]">
-      <span v-if="verified">Verified {{ verified }}</span>
+      <span v-if="verified">Reviewed {{ verified }}</span>
       <span v-if="note">{{ note }}</span>
       <NuxtLink v-if="source" to="/docs/architecture/status-and-evidence" class="site-link">
         Evidence ledger
