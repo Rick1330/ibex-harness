@@ -48,10 +48,10 @@ func runCleanupIndexGuardRefusal(t *testing.T, s cleanupIndexGuardScenario) {
 	repairCleanupIndexWithForce(t, ctx, f, head)
 }
 
-func mustExec(t *testing.T, ctx context.Context, db *sql.DB, label, statement string) {
+func mustExec(t *testing.T, ctx context.Context, f *tenancyFixture, statement string) {
 	t.Helper()
-	if _, err := db.ExecContext(ctx, statement); err != nil {
-		t.Fatalf("%s: %v", label, err)
+	if _, err := f.db.ExecContext(ctx, statement); err != nil {
+		t.Fatalf("exec %q: %v", strings.TrimSpace(statement), err)
 	}
 }
 
@@ -90,7 +90,7 @@ func TestRelayCleanupBacklogIndexGuardRefusesNonIndex(t *testing.T) {
 	runCleanupIndexGuardRefusal(t, cleanupIndexGuardScenario{
 		label: "a non-index relation with the index name",
 		create: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f.db, "create blocking relation", `
+			mustExec(t, ctx, f, `
 		CREATE TABLE ibex_core.idx_evidence_outbox_cleanup_pending (org_id uuid)`)
 		},
 		wants: []string{
@@ -101,7 +101,7 @@ func TestRelayCleanupBacklogIndexGuardRefusesNonIndex(t *testing.T) {
 			"migrate up",
 		},
 		drop: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f.db, "drop blocking relation", `
+			mustExec(t, ctx, f, `
 		DROP TABLE ibex_core.idx_evidence_outbox_cleanup_pending`)
 		},
 	})
@@ -114,7 +114,7 @@ func TestRelayCleanupBacklogIndexGuardRefusesUniqueIndex(t *testing.T) {
 	runCleanupIndexGuardRefusal(t, cleanupIndexGuardScenario{
 		label: "a valid UNIQUE index",
 		create: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f.db, "create unique wrong-shape index", `
+			mustExec(t, ctx, f, `
 		CREATE UNIQUE INDEX idx_evidence_outbox_cleanup_pending
 		    ON ibex_core.evidence_outbox (org_id)
 		    WHERE projection_cleanup_pending`)
@@ -126,7 +126,7 @@ func TestRelayCleanupBacklogIndexGuardRefusesUniqueIndex(t *testing.T) {
 			"migrate force 90",
 		},
 		drop: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f.db, "drop wrong-shape index",
+			mustExec(t, ctx, f,
 				`DROP INDEX CONCURRENTLY ibex_core.idx_evidence_outbox_cleanup_pending`)
 		},
 	})
@@ -168,7 +168,7 @@ func TestRelayCleanupBacklogIndexGuardRefusesWrongShapeIndex(t *testing.T) {
 	runCleanupIndexGuardRefusal(t, cleanupIndexGuardScenario{
 		label: "a valid wrong-shape index",
 		create: func(t *testing.T, ctx context.Context, f *tenancyFixture) {
-			mustExec(t, ctx, f.db, "create wrong-shape index", `
+			mustExec(t, ctx, f, `
 		CREATE INDEX idx_evidence_outbox_cleanup_pending
 		    ON ibex_core.evidence_outbox (org_id)`)
 		},
