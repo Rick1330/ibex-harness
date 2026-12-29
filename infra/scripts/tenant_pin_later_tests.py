@@ -189,6 +189,53 @@ class TenantPinLaterTests(FixtureCase):
         )
         self.assertNotIn(WRITE_MESSAGE, result.stderr)
 
+    def test_guc_copy_merge_shapes_are_writes(self) -> None:
+        result = self.assert_fixture(
+            "GUC_COPY_MERGE_UNPINNED", 1,
+            functions=("WriteCopyMergeUpdateSetTail", "WriteCopyMergeOnSetConfigTail"),
+            messages=(WRITE_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count(WRITE_MESSAGE), 2)
+
+    def test_guc_copy_merge_pinned_and_prose_controls(self) -> None:
+        clean = self.assert_fixture("GUC_COPY_MERGE_PINNED_CLEAN", 0)
+        self.assertNotIn(WRITE_MESSAGE, clean.stderr)
+        prose = self.assert_fixture("GUC_COPY_MERGE_PROSE_CLEAN", 0)
+        self.assertNotIn(WRITE_MESSAGE, prose.stderr)
+
+    def test_guc_wrapper_array_expressions_are_writes(self) -> None:
+        result = self.assert_fixture(
+            "GUC_WRAPPER_ARRAY_EXPRESSIONS_UNPINNED", 1,
+            functions=(
+                "WriteExplainArrayExpression",
+                "WritePrepareArrayExpression",
+                "WriteWithCteArrayExpression",
+                "WriteWithLeadingArrayExpression",
+                "WriteExplainSimpleExpression",
+            ),
+            messages=(WRITE_MESSAGE,),
+        )
+        self.assertEqual(result.stderr.count(WRITE_MESSAGE), 5)
+        pinned = self.assert_fixture("GUC_WRAPPER_ARRAY_EXPRESSIONS_PINNED_CLEAN", 0)
+        self.assertNotIn(WRITE_MESSAGE, pinned.stderr)
+
+    def test_guc_merge_deep_malformed_shapes_and_controls(self) -> None:
+        deep = self.assert_fixture(
+            "GUC_MERGE_DEEP_MALFORMED_UNPINNED", 1,
+            functions=("DeepMalformedPinRead", "DeepMalformedWrite"),
+            messages=(READ_MESSAGE, WRITE_MESSAGE),
+        )
+        self.assertNotIn("Traceback", deep.stderr)
+        self.assertNotIn("RecursionError", deep.stderr)
+        shallow = self.assert_fixture(
+            "GUC_MERGE_SHALLOW_MALFORMED_CONTROLS_UNPINNED", 1,
+            functions=("ShallowMalformedPinRead", "ShallowMalformedWrite"),
+            messages=(READ_MESSAGE, WRITE_MESSAGE),
+        )
+        self.assertIn("ShallowMalformedPinRead reads or writes", shallow.stderr)
+        self.assertNotIn("ShallowMalformedPinRead writes app.current_org_id", shallow.stderr)
+        self.assertNotIn("Traceback", shallow.stderr)
+
     def test_guc_later_statement_create_declare_shapes_are_writes(self) -> None:
         self.assert_fixture(
             "GUC_LATER_STATEMENT_CREATE_DECLARE_UNPINNED", 1,

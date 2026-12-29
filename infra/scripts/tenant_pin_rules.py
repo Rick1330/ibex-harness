@@ -96,7 +96,8 @@ GUC_WRITE = re.compile(
 # A literal is a GUC write only when it opens as SQL and the call is not
 # followed by prose. The statement test is deliberately linear: the call itself
 # is checked separately, and the tail is inspected with a small scanner.
-_QUERY_STARTER_PATTERN = r"(?:SELECT\b|WITH\b|VALUES\s*\(|TABLE\b)"
+_QUERY_STARTER_ALTERNATIVES = r"SELECT\b|WITH\b|VALUES\s*\(|TABLE\b"
+_QUERY_STARTER_PATTERN = r"(?:" + _QUERY_STARTER_ALTERNATIVES + r")"
 _GROUPED_QUERY_STARTER_PATTERN = r"(?:\(\s*)*" + _QUERY_STARTER_PATTERN
 _CREATE_AS_SELECT_PATTERN = (
     r"CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?"
@@ -122,7 +123,10 @@ _DECLARE_CURSOR_PATTERN = (
     r"CURSOR\s+(?:(?:WITH|WITHOUT)\s+HOLD\s+)?FOR\s+"
     + _GROUPED_QUERY_STARTER_PATTERN
 )
-_COPY_QUERY_PATTERN = r"COPY\s*\(\s*(?:\(\s*)*" + _QUERY_STARTER_PATTERN
+_COPY_QUERY_PATTERN = (
+    r"COPY\s*\(\s*(?:\(\s*)*"
+    r"(?:" + _QUERY_STARTER_ALTERNATIVES + r"|MERGE\s+INTO\b)"
+)
 GUC_WRITE_STATEMENT = re.compile(
     r"(?is)^\s*(?:;\s*)*(?:"
     r"SELECT\b|"
@@ -412,16 +416,27 @@ def _set_local_tail_status(
 
 
 _MERGE_WRAPPER_WORDS = frozenset({"merge", "with", "explain", "prepare"})
+_NOT_WRAPPER = object()
 
 
-def _merge_tail_status(text: str, call: re.Match[str]) -> bool | None:
+def _merge_tail_status(
+    text: str, call: re.Match[str]
+) -> bool | None | object:
     if _statement_first_word(text) not in _MERGE_WRAPPER_WORDS:
-        return None
+        return _NOT_WRAPPER
     try:
         open_case = _open_case_depth(text, call.start())
-        return _wrapper_literal_status(text, open_case)
+        result = _wrapper_literal_status(text, open_case)
     except RecursionError:
         return None
+    if result is None:
+        return _NOT_WRAPPER
+    valid, merge_shaped = result
+    if valid:
+        return True
+    if merge_shaped:
+        return False
+    return _NOT_WRAPPER
 
 
 def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
@@ -429,7 +444,9 @@ def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
     if _is_copy_statement(text):
         return _copy_statement_tail_status(text, call)
     merge_status = _merge_tail_status(text, call)
-    if merge_status is not None:
+    if merge_status is None:
+        return None
+    if merge_status is not _NOT_WRAPPER:
         return merge_status
     stripped = _call_tail(text, call).strip()
     if _is_set_local_call(call):

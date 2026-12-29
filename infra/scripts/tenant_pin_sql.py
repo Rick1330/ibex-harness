@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 
 from tenant_pin_literals import _unicode_quoted_value
-from tenant_pin_table_context import _table_command_context
+from tenant_pin_table_context import _table_command_context, build_scan_context
 
 _TENANT_SCHEMAS = frozenset({"ibex_core", "ibex_billing"})
 _SQL_TOKEN_PATTERNS = (
@@ -656,12 +656,13 @@ _SQL_TABLE_HANDLERS = {
 def _collect_literal_tables(
     tokens: list[tuple[str, str]], depths: list[int], names: list[str]
 ) -> None:
+    context = build_scan_context(tokens, depths)
     for index, (kind, text) in enumerate(tokens):
         if kind != "word":
             continue
         handler = _SQL_TABLE_HANDLERS.get(text.lower())
         if handler is not None:
-            handler(tokens, depths, index, names)
+            handler(tokens, context, index, names)
 
 
 def _tenant_table_refs(read_text: str) -> list[str]:

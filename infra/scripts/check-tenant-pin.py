@@ -178,10 +178,12 @@ they stay visible; the rest are recorded here:
 * GUC-write detection recognises statements opening with ``SELECT``,
   ``WITH ... AS (``, ``VALUES (``, ``INSERT``, ``UPDATE``, ``DELETE``,
   ``MERGE``, ``EXPLAIN``, ``CREATE [TEMP|TEMPORARY|UNLOGGED] TABLE ... AS
-  SELECT``, ``COPY (SELECT ...) TO ...``, ``PREPARE name (types?) AS SELECT``,
-  and ``DECLARE name ... CURSOR FOR SELECT`` (including ``EXPLAIN (`` and
-  optional bounded leading ``(`` grouping before a query starter for these
-  forms, such as ``CREATE TABLE t AS (SELECT ...)`` and ``COPY ((SELECT ...))``),
+  SELECT``, ``COPY (SELECT ...) TO ...`` (query bodies may open with
+  ``SELECT``/``WITH``/``VALUES``/``TABLE``/``MERGE``), ``PREPARE name (types?)
+  AS SELECT``, and ``DECLARE name ... CURSOR FOR SELECT`` (including ``EXPLAIN
+  (`` and optional bounded leading ``(`` grouping before a query starter for
+  these forms, such as ``CREATE TABLE t AS (SELECT ...)`` and ``COPY ((SELECT
+  ...))``),
   a bare ``set_config(`` (optionally ``pg_catalog.``), and standalone ``SET
   [LOCAL | SESSION] app.current_org_id = <value>`` with a bounded single value
   (single-quoted, quoted identifier, ``$N`` bind, signed/number, or bare word
@@ -245,7 +247,13 @@ they stay visible; the rest are recorded here:
   literal opening with ``WITH`` validates bounded data-modifying CTE bodies
   (``INSERT``/``UPDATE``/``DELETE``/``MERGE``) with the same later-statement
   grammar, and wrapper-led ``WITH``/``EXPLAIN``/``PREPARE``/``MERGE`` literals
-  are validated as full statements so malformed prose clauses are rejected.
+  are validated as full statements so malformed prose clauses are rejected. A
+  wrapper whose main statement is not ``MERGE`` falls back to the bounded
+  prefix/suffix write check when the whole-wrapper expression parser cannot
+  consume a valid expression (for example ``ARRAY[1]``); if wrapper validation
+  exhausts recursion, the literal is indeterminate: write evidence is accepted
+  but certified pin credit is denied. ``COPY`` query bodies opening with
+  ``MERGE`` are validated by the bounded ``MERGE`` grammar.
   ``COPY`` options accept a bounded known option-name set in parenthesized
   form and legacy
   ``WITH CSV HEADER``-style words; unknown option names and invalid ``FORMAT``
@@ -282,7 +290,9 @@ they stay visible; the rest are recorded here:
   prose-noise accepted shape: ``COPY ... WITH (DELIMITER failed)`` is accepted
   as write evidence because known value options take a bounded simple value
   token; ``SET failed = bar`` is rejected by the parameter-position prose
-  check.
+  check. A ``COPY (INSERT ...)`` query body is not recognised as a GUC-write
+  shape (``COPY`` query bodies cover ``SELECT``/``WITH``/``VALUES``/``TABLE``/
+  ``MERGE``).
 * A log or error literal that is exactly a SQL-looking ``set_config`` statement
   is indistinguishable from executed SQL and can be reported as a GUC write;
   likewise a log literal that is exactly a valid pin statement can satisfy a pin.

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from tenant_pin_fixture_case import FixtureCase, READ_MESSAGE
+from tenant_pin_table_fixtures import TABLE_FIXTURES
+from tenant_pin_testkit import run_guard
 
 AGENTS_TABLE = "ibex_core.agents"
 BILLING_TABLE = "ibex_billing.budget_periods"
@@ -274,3 +276,21 @@ class TenantPinTableTests(FixtureCase):
             messages=(READ_MESSAGE,),
         )
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_table_many_terms_single_statement_is_bounded(self) -> None:
+        result = run_guard(
+            TABLE_FIXTURES["TABLE_SHORTHAND_MANY_TERMS_UNPINNED"], timeout=5.0
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("TableManyTermsShape", result.stderr)
+        self.assertIn(READ_MESSAGE, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_insert_wide_columns_detect_tenant_table(self) -> None:
+        self.assert_fixture(
+            "INSERT_WIDE_COLUMNS_UNPINNED", 1,
+            functions=("InsertWide60Shape", "InsertWide61Shape", "InsertWide300Shape"),
+            messages=(READ_MESSAGE,),
+        )
+        clean = self.assert_fixture("INSERT_WIDE_COLUMNS_CLEAN", 0)
+        self.assertNotIn(READ_MESSAGE, clean.stderr)

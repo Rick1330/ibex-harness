@@ -399,8 +399,27 @@ def _later_segments_ok(
 _WRAPPER_STATEMENT_WORDS = frozenset({"merge", "with", "explain", "prepare"})
 
 
-def _wrapper_literal_status(text: str, open_case: int) -> bool | None:
-    """Validate a wrapper-led literal; ``None`` when it is not wrapper-led."""
+def _merge_query_status(text: str, open_case: int) -> bool | None:
+    """Validate a MERGE query body; ``None`` when it does not open with MERGE."""
+    tokens = _tail_tokens(text)
+    if not tokens:
+        return None
+    if not _is_word(tokens, 0, "merge"):
+        return None
+    return _merge_statement_ok(tokens, open_case)
+
+
+def _tokens_contain_merge(tokens: list[tuple[str, str]]) -> bool:
+    return any(token == ("word", "merge") for token in tokens)
+
+
+def _wrapper_literal_status(
+    text: str, open_case: int
+) -> tuple[bool, bool] | None:
+    """Validate a wrapper-led literal as ``(valid, merge_shaped)``.
+
+    ``None`` when the literal is not wrapper-led.
+    """
     segments = _split_statements(_tail_tokens(text))
     if not segments:
         return None
@@ -409,13 +428,14 @@ def _wrapper_literal_status(text: str, open_case: int) -> bool | None:
         return None
     if first[0][1] not in _WRAPPER_STATEMENT_WORDS:
         return None
+    merge_shaped = _tokens_contain_merge(first)
     status = _first_segment_status(first, open_case)
     if status is None:
         from tenant_pin_tail_clause import _later_statement_ok
 
         status = _later_statement_ok(first, open_case)
     if not status:
-        return False
+        return (False, merge_shaped)
     if not _later_segments_ok(segments[1:], open_case):
-        return False
-    return True
+        return (False, merge_shaped)
+    return (True, merge_shaped)
