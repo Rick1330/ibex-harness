@@ -49,8 +49,9 @@ management API keeps its existing behavior.
 
 **2. Proxy lease is configurable.** `IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE` sets the proxy idempotency ledger lease,
 defaulting to 2 minutes (today's hard-coded value in `services/proxy/internal/bootstrap/wire.go:381`), validated at
-`>= 3s` so `lease/3` is at least the 1s heartbeat floor and the first renewal runs before expiry. The heartbeat interval is
-`max(1s, lease/3)`. Do not size the lease to the provider timeout: the default provider
+`>= 3s` so `lease/3` is at least the 1s heartbeat floor and the first renewal runs before expiry; `>= 3s` satisfies
+"strictly longer than the `max(1s, lease/3)` heartbeat interval with margin" (it rejects a 500ms lease). The heartbeat
+interval is `max(1s, lease/3)`. Do not size the lease to the provider timeout: the default provider
 timeout is also 2 minutes, and heartbeating is what prevents claim expiry during a long provider call.
 
 **3. Server-assigned operation identity.** Add an optional nullable `operation_scope` column to
@@ -99,8 +100,10 @@ or claim content. The `worker.extraction.enqueue` hook is registered only after 
 - Existing ledger rows without an operation scope remain untouched and out of reconciliation.
 - `reconciling` and `failed_terminal` rows are fenced from fresh claims and surfaced as typed 409 responses rather than
   replayed; the down migration cannot discard unresolved rows.
-- Rollout order: migration first, then code that writes or reads the new columns and states; the reconcile task stays
-  disabled until its hooks and contract-registry row exist.
+- Rollout order: migration first, then reader/writer code for the new columns and states, then enabling the worker. The
+  reconcile task stays disabled until (a) its hooks and contract-registry row exist AND (b) all affected readers (API,
+  memory, proxy, and worker adapters) support the new `reconciling` and `failed_terminal` states and map them to the
+  specified 409 outcomes (`in_progress`/`terminal_failed`), never a 503 from an older adapter.
 
 ## References
 

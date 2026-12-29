@@ -48,17 +48,27 @@ from the current dispatch-then-finalize behavior, which returns 503 if finalize 
 `attempts`, `available_at`, `locked_until`, `last_error` bounded to 256 sanitized characters, and timestamps. The
 table is RLS-guarded with an org policy; the request path inserts as `ibex_app` with `INSERT` only. A
 least-privilege NOLOGIN capability role `ibex_enqueue_dispatch` is granted only to `ibex_worker`.
-`SECURITY DEFINER` claim, begin-delivery, ack, mark-failure, and prune functions are owned by `ibex_service` with
-bounded arguments and a fixed `search_path`. Delivery uses a per-row lease/attempt fence, `FOR UPDATE SKIP LOCKED`,
+`SECURITY DEFINER` claim, begin-delivery, ack, mark-failure, prune, and requeue functions are owned by `ibex_service`
+with bounded arguments and a fixed `search_path`. Delivery uses a per-row lease/attempt fence, `FOR UPDATE SKIP LOCKED`,
 bounded limits, an organization-active check, and the org advisory lock shared with org deletion. The prune cutoff is
-clamped to at least 30 days. Poison payloads are scrubbed to `{}` only when the organization is not under an active
-legal hold (deferred scrub until the hold clears). `ibex_purge` removes rows for organization deletion.
+clamped to at least 30 days. A poison row keeps its bounded `payload` during a 30-day poison-retention/recovery window
+(bounded payload, RLS/role-protected, never logged) rather than scrubbing immediately; the payload is scrubbed to `{}`
+only when the row is pruned after the 30-day floor or when an operator explicitly abandons the row, and an active legal
+hold defers prune/scrub until the hold clears. A bounded least-privilege operator/admin capability function
+`worker_enqueue_outbox_requeue(task_id, org_id)` (executed under the dispatch capability role's function grants,
+`SECURITY DEFINER` owned by `ibex_service`, bounded args) may move a poison row back to `pending` with attempts reset
+and `available_at = now()` before it is pruned; a same-key HTTP retry still replays the stored 202 and does not
+redispatch. `ibex_purge` removes rows for organization deletion.
 
 **3. At-least-once dispatch, not exactly-once execution.** A crash after broker publish but before ack redelivers the
-same `task_id`; retries use backoff with jitter and an 8-attempt terminal `poison` state. Consumer duplicate risk is
+same `task_id`; retries use exponential backoff with jitter capped at 1 hour, to a terminal `poison` state after 8
+attempts. The maximum retry span is therefore bounded by the 8-attempt cap; the exact base/curve constants are
+implementation configuration and are logged in the ADR implementation PR. Poison is terminal for automatic retries;
+recovery is an operator `worker_enqueue_outbox_requeue` call or a new idempotency key. Consumer duplicate risk is
 bounded by the existing per-turn memory idempotency keys/pointer, but a duplicate provider call in the redelivery
 window is explicitly accepted and not claimed away. No payload appears in logs, errors, or events; payload is retained
-only until dispatch/ack/prune, subject to legal hold.
+only until dispatch/ack/prune (or the 30-day poison-retention window while a poison row awaits requeue/abandon), subject
+to legal hold.
 
 **4. Dispatcher task.** Add `ibex.worker.extraction.dispatch_worker_enqueue`, registered in the task names, routes,
 and beat schedule with a contract-registry event row. It processes bounded batches, performs per-row
@@ -76,6 +86,12 @@ independent acceptance are out of scope.
   by the beat dispatcher.
 - A pre-commit failure is a clean 503 with no outbox row; an ambiguous commit replays the stored 202.
 - Redelivery can duplicate a task delivery and, in a bounded window, a provider call; that limit is explicit.
+- Poison rows keep their bounded payload for a 30-day recovery window (never logged) and are scrubbed to `{}` on prune
+  or explicit operator abandon, with legal hold deferring prune/scrub; an operator can requeue a poison row via
+  `worker_enqueue_outbox_requeue(task_id, org_id)` before prune, while a same-key HTTP retry still replays the stored
+  202 without redispatch.
+- Retries are bounded to 8 attempts with exponential backoff plus jitter capped at 1 hour; poison is terminal for
+  automatic retries, and recovery requires operator requeue or a new idempotency key.
 - The new table and capability role extend organization deletion, legal-hold-aware cleanup, and retention; the down
   migration and rollback follow the repository migration conventions.
 - GAP-001 remains open; this record is not evidence of implementation, and no hosted/HA claim is made.
