@@ -56,6 +56,7 @@ type protectedRouteDeps struct {
 	budgetLedger             budgetledger.Ledger
 	idempotencyTimeout       time.Duration
 	idempotencyCommitTimeout time.Duration
+	idempotencyHeartbeat     time.Duration
 	contextClient            contextAssembler
 	contextEnabled           bool
 	turnBuffer               *extractionbuffer.Buffer
@@ -98,6 +99,7 @@ func registerSessionTerminateRoute(deps protectedRouteDeps, mw routeMiddlewares)
 	h := sessionTerminateHandler{
 		store: deps.sessionStore, buffer: deps.turnBuffer, enqueue: deps.extractionEnqueue,
 		log: deps.logger, metrics: deps.reg, docsBase: deps.docsBase, ledger: deps.terminationLedger,
+		heartbeatInterval: deps.idempotencyHeartbeat,
 	}
 	deps.mux.Handle("/v1/sessions/{session_id}/terminate", termChain(h))
 }
@@ -225,6 +227,7 @@ func newChatCompletionHandler(deps protectedRouteDeps) chatCompletionHandler {
 		terminationLedger:        deps.terminationLedger,
 		idempotencyTimeout:       deps.idempotencyTimeout,
 		idempotencyCommitTimeout: idempotencyCASHTimeout(deps.idempotencyTimeout),
+		idempotencyHeartbeat:     deps.idempotencyHeartbeat,
 		contextClient:            deps.contextClient,
 		contextEnabled:           deps.contextEnabled,
 		policySnapshotRequired:   deps.policyFetcher != nil && deps.policyVerifier != nil,

@@ -18,6 +18,7 @@ var ambientProxyEnvVars = []string{
 	"IBEX_WORKER_ENQUEUE_BASE_URL",
 	"IBEX_WORKER_ENQUEUE_API_TOKEN",
 	"IBEX_WORKER_ENQUEUE_CLAIM_KEY",
+	"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE",
 }
 
 // withProxyEnv applies the case environment after clearing ambient variables.

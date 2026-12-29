@@ -85,6 +85,12 @@ var invalidProxyConfigCases = []struct {
 	{name: "idempotency redis timeout zero", mutate: func(c *Config) {
 		c.IdempotencyRedisTimeout = 0
 	}},
+	{name: "idempotency ledger lease zero", mutate: func(c *Config) {
+		c.IdempotencyLedgerLease = 0
+	}},
+	{name: "idempotency ledger lease negative", mutate: func(c *Config) {
+		c.IdempotencyLedgerLease = -time.Second
+	}},
 	{name: "budget lease below minimum", mutate: func(c *Config) {
 		c.BudgetReservationLease = 30 * time.Second
 	}},

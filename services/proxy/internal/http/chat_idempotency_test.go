@@ -126,6 +126,10 @@ func (l *recordingTerminationLedger) Release(context.Context, idempotency.ClaimT
 	return nil
 }
 
+func (l *recordingTerminationLedger) Heartbeat(context.Context, idempotency.ClaimToken) (bool, error) {
+	return true, nil
+}
+
 // durableLedgerRouter builds the router the way the v1 profile does: a
 // registered provider, a provider-scoped token that names its agent, and a
 // non-nil TerminationLedger. That last field is the one every other harness
