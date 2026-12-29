@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from ibex_idempotency import HeartbeatOptions, LeaseHeartbeat, start_lease_heartbeat
 from redis.exceptions import RedisError
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -71,6 +72,17 @@ class _ValidatedEnqueue:
     idempotency_key: str
     ledger: Any
     claim: _Claim
+
+
+@dataclass(frozen=True, slots=True)
+class _EnqueueDispatchContext:
+    """Inputs for the dispatch-then-finalize step of a keyed enqueue."""
+
+    request: Request
+    ledger: Any
+    kwargs: dict[str, Any]
+    outcome: ClaimOutcome
+    heartbeat: LeaseHeartbeat | None = None
 
 
 def _bearer_matches(provided: str, expected: str) -> bool:
@@ -370,7 +382,7 @@ def _unavailable() -> JSONResponse:
 
 async def _claim_or_response(
     ledger: Any, kwargs: dict[str, Any], idem_key: str, claim: _Claim
-) -> tuple[ClaimOutcome | None, Response | None]:
+) -> tuple[ClaimOutcome | None, LeaseHeartbeat | None, Response | None]:
     try:
         request_hash = fingerprint_enqueue(kwargs)
     except CanonicalizationError:
@@ -378,7 +390,7 @@ async def _claim_or_response(
         logger.warning(
             "worker_enqueue_payload_not_canonicalizable org_id=%s", claim.org_id
         )
-        return None, JSONResponse({"error": "invalid_payload"}, status_code=400)
+        return None, None, JSONResponse({"error": "invalid_payload"}, status_code=400)
     try:
         # The verified claim, not the body, names the tenant. Verification has
         # already proved the two agree, so a body org can never reach the scope.
@@ -390,13 +402,45 @@ async def _claim_or_response(
         )
     except Exception:
         logger.exception("worker_enqueue_idempotency_claim_failed")
-        return None, JSONResponse({"error": "idempotency_unavailable"}, status_code=503)
+        return (
+            None,
+            None,
+            JSONResponse({"error": "idempotency_unavailable"}, status_code=503),
+        )
     response = _claim_outcome_response(outcome)
     if response is not None:
-        return None, response
+        return None, None, response
     if outcome.claim is None:
-        return None, JSONResponse({"error": "idempotency_unavailable"}, status_code=503)
-    return outcome, None
+        return (
+            None,
+            None,
+            JSONResponse({"error": "idempotency_unavailable"}, status_code=503),
+        )
+    heartbeat = await _start_heartbeat(ledger, outcome.claim, claim)
+    return outcome, heartbeat, None
+
+
+async def _start_heartbeat(
+    ledger: Any, claim_token: Any, claim: _Claim
+) -> LeaseHeartbeat | None:
+    """Start the shared lease heartbeat for an owned enqueue claim."""
+    def _on_error(exc: BaseException) -> None:
+        logger.warning(
+            "worker_enqueue_heartbeat_failed error_class=%s org_id=%s",
+            type(exc).__name__,
+            claim.org_id,
+        )
+
+    def _on_lost() -> None:
+        logger.warning(
+            "worker_enqueue_claim_lost org_id=%s", claim.org_id
+        )
+
+    return start_lease_heartbeat(
+        ledger,
+        claim_token,
+        HeartbeatOptions(on_error=_on_error, on_lost=_on_lost),
+    )
 
 
 def _claim_outcome_response(outcome: ClaimOutcome) -> Response | None:
@@ -447,19 +491,33 @@ async def _prepare_enqueue_request(
     )
 
 
-async def _dispatch_and_finalize(
-    request: Request, ledger: Any, kwargs: dict[str, Any], outcome: ClaimOutcome
-) -> Response:
+async def _stop_heartbeat(heartbeat: LeaseHeartbeat | None) -> None:
+    if heartbeat is not None:
+        await heartbeat.stop()
+
+
+async def _dispatch_and_finalize(context: _EnqueueDispatchContext) -> Response:
+    request = context.request
+    ledger = context.ledger
+    kwargs = context.kwargs
+    outcome = context.outcome
+    heartbeat = context.heartbeat
     try:
         task_id = await _dispatch_extract_bounded(request, kwargs)
+    except asyncio.CancelledError:
+        # The dispatch worker thread may still be publishing; stop refreshing
+        # the lease but do not release the claim out from under it.
+        await _stop_heartbeat(heartbeat)
+        raise
     except DispatchBusyError:
-        await _release_durable_claim(ledger, outcome)
+        await _release_durable_claim(ledger, outcome, heartbeat)
         return _unavailable()
     except Exception:
-        await _release_durable_claim(ledger, outcome)
+        await _release_durable_claim(ledger, outcome, heartbeat)
         logger.exception("worker_enqueue_dispatch_failed")
         return _unavailable()
     body = json.dumps({"task_id": task_id}, separators=(",", ":")).encode("utf-8")
+    await _stop_heartbeat(heartbeat)
     try:
         await ledger.finalize(outcome.claim, status=202, response=body)
     except Exception:
@@ -472,17 +530,30 @@ async def enqueue_extraction(request: Request) -> Response:
     prepared = await _prepare_enqueue_request(request)
     if isinstance(prepared, Response):
         return prepared
-    outcome, response = await _claim_or_response(
+    outcome, heartbeat, response = await _claim_or_response(
         prepared.ledger, prepared.kwargs, prepared.idempotency_key, prepared.claim
     )
     if response is not None:
         return response
     if outcome is None:
         return JSONResponse({"error": "idempotency_unavailable"}, status_code=503)
-    return await _dispatch_and_finalize(request, prepared.ledger, prepared.kwargs, outcome)
+    return await _dispatch_and_finalize(
+        _EnqueueDispatchContext(
+            request=request,
+            ledger=prepared.ledger,
+            kwargs=prepared.kwargs,
+            outcome=outcome,
+            heartbeat=heartbeat,
+        )
+    )
 
 
-async def _release_durable_claim(ledger: Any, outcome: ClaimOutcome) -> None:
+async def _release_durable_claim(
+    ledger: Any,
+    outcome: ClaimOutcome,
+    heartbeat: LeaseHeartbeat | None = None,
+) -> None:
+    await _stop_heartbeat(heartbeat)
     try:
         if outcome.claim is not None:
             await ledger.release(outcome.claim)

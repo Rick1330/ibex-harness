@@ -544,13 +544,14 @@ async def test_wrapper_rejects_bad_pairing_and_actor(
                 await _as_app(factory, org_a.org_id, _WRAPPER_CALL, case)
 
         deleted_user = uuid4()
+        deleted_email = "deleted-" + deleted_user.hex[:8] + "@example.test"
         async with factory() as session, session.begin():
             await session.execute(
                 text(_INSERT_DELETED_USER),
                 {
                     "id": str(deleted_user),
                     "org": str(org_a.org_id),
-                    "email": f"deleted-{deleted_user.hex[:8]}@example.test",
+                    "email": deleted_email,
                     "name": "Deleted Operator",
                 },
             )

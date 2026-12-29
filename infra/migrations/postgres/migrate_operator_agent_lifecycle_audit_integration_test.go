@@ -13,7 +13,7 @@ import (
 const (
 	operatorAuditSignature      = "ibex_core.operator_agent_audit_append(uuid,uuid,text,uuid,text,text,boolean,text)"
 	privacyAppendSignature      = "ibex_core.privacy_audit_append(uuid,uuid,text,text,text,text,text,text[],text,text,text,text,text,jsonb)"
-	operatorAuditVersion   uint = 90
+	operatorAuditVersion   uint = 93
 )
 
 type operatorAuditFixture struct {

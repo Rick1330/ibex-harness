@@ -1,4 +1,4 @@
--- 000090 down: drop the operator agent lifecycle audit wrapper only.
+-- 000093 down: drop the operator agent lifecycle audit wrapper only.
 --
 -- Existing ibex_core.privacy_audit_ledger rows are preserved: the ledger is
 -- append-only and the trigger still refuses UPDATE/DELETE. privacy_audit_append

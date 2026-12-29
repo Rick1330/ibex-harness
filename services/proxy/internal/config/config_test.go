@@ -129,7 +129,7 @@ func TestValidate_RequiresExplicitEnvironmentAfterDefaults(t *testing.T) {
 }
 
 func TestUnit_Config_ApplyDefaults(t *testing.T) {
-	t.Parallel()
+	t.Setenv("IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE", "")
 	var cfg Config
 	cfg.ApplyDefaults()
 	assertApplyDefaultsSession(t, cfg)
@@ -137,6 +137,35 @@ func TestUnit_Config_ApplyDefaults(t *testing.T) {
 	assertApplyDefaultsClickHouse(t, cfg)
 	if cfg.MaxFallbackDepth != defaultMaxFallbackDepth {
 		t.Fatalf("MaxFallbackDepth=%d", cfg.MaxFallbackDepth)
+	}
+}
+
+func TestUnit_Config_IdempotencyLedgerLeaseMinimum(t *testing.T) {
+	t.Setenv("IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE", "")
+	cases := []struct {
+		name    string
+		lease   time.Duration
+		wantErr bool
+	}{
+		{name: "minimum 3s accepted", lease: 3 * time.Second},
+		{name: "2s rejected", lease: 2 * time.Second, wantErr: true},
+		{name: "150ms rejected", lease: 150 * time.Millisecond, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validProxyConfig()
+			cfg.IdempotencyLedgerLease = tc.lease
+			err := cfg.Validate()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "at least 3s") {
+					t.Fatalf("Validate() error=%v, want minimum lease error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate() lease=%s error=%v", tc.lease, err)
+			}
+		})
 	}
 }
 
@@ -202,10 +231,13 @@ func assertApplyDefaultsClickHouse(t *testing.T, cfg Config) {
 	if cfg.IdempotencyRedisTimeout != defaultIdempotencyRedisTO {
 		t.Fatalf("IdempotencyRedisTimeout: %v", cfg.IdempotencyRedisTimeout)
 	}
+	if cfg.IdempotencyLedgerLease != defaultIdempotencyLedgerLease {
+		t.Fatalf("IdempotencyLedgerLease: %v", cfg.IdempotencyLedgerLease)
+	}
 }
 
 func TestUnit_Config_ClickHouseZeroDefaultsNegativeRejected(t *testing.T) {
-	t.Parallel()
+	t.Setenv("IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE", "")
 	cfg := Config{}
 	cfg.ApplyDefaults()
 	assertApplyDefaultsClickHouse(t, cfg)

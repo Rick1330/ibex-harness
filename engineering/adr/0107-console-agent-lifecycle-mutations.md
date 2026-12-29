@@ -1,16 +1,16 @@
 ---
-title: "ADR-0104: Console agent lifecycle mutations"
-description: "Architecture decision record 0104: authorize only Console agent activate/pause/archive mutations, with verified operator sessions, session-bound TOTP step-up, CSRF, and same-transaction append-only audit. Amends ADR-0091 and the ADR-0103 auth_lifecycle purpose scope."
-adrId: "0104"
+title: "ADR-0107: Console agent lifecycle mutations"
+description: "Architecture decision record 0107: authorize only Console agent activate/pause/archive mutations, with verified operator sessions, session-bound TOTP step-up, CSRF, and same-transaction append-only audit. Amends ADR-0091 and the ADR-0103 auth_lifecycle purpose scope."
+adrId: "0107"
 status: "Accepted"
 date: "2026-12-29"
 authors: "Elshaday Mengesha (@Rick1330)"
 ---
 
-::decision-banner{status="Accepted" date="2026-12-29" id="0104"}
+::decision-banner{status="Accepted" date="2026-12-29" id="0107"}
 ::
 
-# ADR-0104: Console agent lifecycle mutations
+# ADR-0107: Console agent lifecycle mutations
 
 - **Status:** Accepted
 - **Date:** 2026-12-29
@@ -99,8 +99,9 @@ does not re-enter or store a PAT; issuance is service-to-AuthService only.
 
 Every applied operator mutation appends exactly one row to `ibex_core.privacy_audit_ledger` in the
 same database transaction, through a narrow `SECURITY DEFINER` wrapper
-`ibex_core.operator_agent_audit_append` introduced by migration `000090_operator_agent_lifecycle_audit`
-(the next free slot after `000089_relay_cleanup_obligation` on main at 2026-12-29). The
+`ibex_core.operator_agent_audit_append` introduced by a dedicated migration (the implementation must
+use the next free migration number at merge time; on main at 2026-12-29 `000089` through `000092`
+are occupied by relay cleanup migrations, so the implementation slot is `000093`). The
 wrapper is not a broad grant on `privacy_audit_append`.
 
 Audit metadata records the operator subject, organization, action, agent identity, and result

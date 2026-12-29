@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import logging
+from uuid import uuid4
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -161,3 +165,28 @@ def test_memory_credentials_validated_at_startup_without_echoing_input() -> None
     with pytest.raises(ValueError, match="must be valid JSON") as exc:
         Settings(memory_credentials=SecretStr("not json"))
     assert "not json" not in str(exc.value)
+
+
+def test_mixed_memory_credentials_warns_once_without_leaking_tokens(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    legacy = f"ibex_pat_{uuid4()}_" + "l" * 43
+    mapped = f"ibex_pat_{uuid4()}_" + "m" * 43
+    raw = json.dumps(
+        [{"org_id": str(uuid4()), "agent_id": str(uuid4()), "token": mapped}]
+    )
+    with caplog.at_level(logging.WARNING, logger="app.config"):
+        settings = Settings(
+            memory_api_token=SecretStr(legacy),
+            memory_credentials=SecretStr(raw),
+        )
+    assert settings.memory_api_token is not None
+    warnings = [
+        record
+        for record in caplog.records
+        if "IBEX_WORKER_MEMORY_CREDENTIALS" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "IBEX_WORKER_MEMORY_API_TOKEN" in caplog.text
+    assert legacy not in caplog.text
+    assert mapped not in caplog.text

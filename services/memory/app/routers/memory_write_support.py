@@ -39,6 +39,7 @@ from app.routers.memory_write_idempotency import (
     IdempotencyHandle,
     erased_create_prepare,
     release_idempotency,
+    stop_idempotency_heartbeat,
 )
 from app.schemas.memories import (
     CreateMemoryMeta,
@@ -306,6 +307,9 @@ def keyed_before_commit(
     async def before_commit(session: AsyncSession, outcome: WriteOutcome) -> None:
         if not idem.active:
             return
+        # Stop the lease heartbeat before the terminal ledger finalize so it
+        # cannot race the finalization inside this transaction.
+        await stop_idempotency_heartbeat(idem)
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         if outcome.kind == WriteOutcomeKind.QUARANTINED:
             payload: CreateMemoryResponse | QuarantineMemoryResponse = (
