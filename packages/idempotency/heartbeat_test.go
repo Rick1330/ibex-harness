@@ -32,6 +32,13 @@ func (l *heartbeatLedger) Heartbeat(ctx context.Context, claim ClaimToken) (bool
 	return true, nil
 }
 
+type intervalHeartbeatLedger struct {
+	heartbeatLedger
+	interval time.Duration
+}
+
+func (l *intervalHeartbeatLedger) HeartbeatInterval() time.Duration { return l.interval }
+
 func testHeartbeatClaim() ClaimToken {
 	return ClaimToken{
 		ID:          uuid.New(),
@@ -39,6 +46,55 @@ func testHeartbeatClaim() ClaimToken {
 		Key:         "heartbeat-key",
 		RequestHash: HashRequest([]byte("heartbeat-body")),
 		Version:     1,
+	}
+}
+
+func TestHeartbeat_NormalizeOptions(t *testing.T) {
+	provider := &intervalHeartbeatLedger{interval: 90 * time.Second}
+	opts := normalizeHeartbeatOptions(HeartbeatOptions{Ledger: provider})
+	if opts.Interval != 90*time.Second || opts.Timeout != 2*time.Second {
+		t.Fatalf("provider defaults interval=%v timeout=%v", opts.Interval, opts.Timeout)
+	}
+
+	zeroProvider := &intervalHeartbeatLedger{}
+	opts = normalizeHeartbeatOptions(HeartbeatOptions{Ledger: zeroProvider})
+	wantDefault := HeartbeatIntervalForLease(defaultLedgerLease)
+	if opts.Interval != wantDefault {
+		t.Fatalf("zero provider interval=%v want %v", opts.Interval, wantDefault)
+	}
+
+	opts = normalizeHeartbeatOptions(HeartbeatOptions{Ledger: &heartbeatLedger{}})
+	if opts.Interval != wantDefault {
+		t.Fatalf("non-provider interval=%v want %v", opts.Interval, wantDefault)
+	}
+
+	opts = normalizeHeartbeatOptions(HeartbeatOptions{Interval: 500 * time.Millisecond})
+	if opts.Timeout != 500*time.Millisecond {
+		t.Fatalf("short interval timeout=%v want 500ms", opts.Timeout)
+	}
+}
+
+func TestHeartbeat_NilParentAndStoppedHandle(t *testing.T) {
+	h := StartHeartbeat(nil, HeartbeatOptions{
+		Ledger: &heartbeatLedger{}, Claim: testHeartbeatClaim(), Interval: time.Hour,
+	})
+	h.Stop()
+
+	stopped := &LeaseHeartbeat{stopped: true}
+	stopped.beat(context.Background())
+}
+
+func TestHeartbeat_RecordOutcomeCallsOnLostOnce(t *testing.T) {
+	called := 0
+	h := &LeaseHeartbeat{opts: HeartbeatOptions{OnLost: func() { called++ }}}
+	_, _, onLost := h.recordOutcome(false, nil)
+	if onLost == nil {
+		t.Fatal("first lost outcome should return OnLost")
+	}
+	onLost()
+	_, _, second := h.recordOutcome(false, nil)
+	if second != nil || called != 1 {
+		t.Fatalf("second lost outcome callbackNonNil=%t calls=%d", second != nil, called)
 	}
 }
 

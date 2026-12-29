@@ -230,13 +230,10 @@ async def test_validation_error_releases_and_stops_heartbeat_first() -> None:
     handle = await _begin(ledger, org_id=org_id, agent_id=agent_id)
     await asyncio.wait_for(ledger.started.wait(), timeout=1.0)
     command = CreateMemoryCommand(org_id=org_id, agent_id=agent_id, content="x")
+    orchestrator = _RaisingOrchestrator(ValidationError("bad", field="content"))
 
     with pytest.raises(HTTPException) as exc:
-        await create_memory_outcome(
-            _RaisingOrchestrator(ValidationError("bad", field="content")),
-            command,
-            handle,
-        )
+        await create_memory_outcome(orchestrator, command, handle)
 
     assert exc.value.status_code == 400
     assert events.index("heartbeat-cleanup") < events.index("release")

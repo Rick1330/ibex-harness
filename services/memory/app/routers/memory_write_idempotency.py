@@ -287,7 +287,7 @@ async def _start_idempotency_heartbeat(handle: IdempotencyHandle) -> None:
             "idempotency claim lost during memory write org_id=%s", claim.org_id
         )
 
-    handle.heartbeat = await start_lease_heartbeat(
+    handle.heartbeat = start_lease_heartbeat(
         ledger,
         claim,
         HeartbeatOptions(on_error=_on_error, on_lost=_on_lost),

@@ -66,19 +66,27 @@ class LeaseHeartbeat:
         task = self._task
         if not task.done():
             task.cancel()
-        cancelled: asyncio.CancelledError | None = None
-        while not task.done():
-            try:
-                await asyncio.wait({task})
-            except asyncio.CancelledError as exc:
-                cancelled = exc
+        try:
+            await _wait_task_done(task)
+        except asyncio.CancelledError:
+            await _drain_task_after_cancel(task)
+            raise
         with suppress(BaseException):
             task.result()
-        if cancelled is not None:
-            raise cancelled
 
 
-async def start_lease_heartbeat(
+async def _wait_task_done(task: asyncio.Task[None]) -> None:
+    while not task.done():
+        await asyncio.wait({task})
+
+
+async def _drain_task_after_cancel(task: asyncio.Task[None]) -> None:
+    while not task.done():
+        with suppress(asyncio.CancelledError):
+            await asyncio.wait({task})
+
+
+def start_lease_heartbeat(
     ledger: Any,
     claim: Any,
     options: HeartbeatOptions | None = None,

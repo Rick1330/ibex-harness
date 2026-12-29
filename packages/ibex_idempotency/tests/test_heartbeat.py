@@ -75,8 +75,9 @@ async def test_beat_timing(
         return True
 
     ledger = _Ledger(heartbeat, interval=interval)
-    handle = await start_lease_heartbeat(ledger, _claim())
+    handle = start_lease_heartbeat(ledger, _claim())
     assert isinstance(handle, LeaseHeartbeat)
+    assert handle.task is not None
     await _probe_beat_timing(probe, first_seen)
     await handle.stop()
     if expect_beats:
@@ -106,7 +107,7 @@ async def test_stop_drains_an_inflight_beat_and_stops_callbacks() -> None:
         return True
 
     ledger = _Ledger(heartbeat, interval=0.01)
-    handle = await start_lease_heartbeat(ledger, _claim())
+    handle = start_lease_heartbeat(ledger, _claim())
     assert isinstance(handle, LeaseHeartbeat)
     await asyncio.wait_for(started.wait(), timeout=1.0)
 
@@ -139,7 +140,7 @@ async def test_error_invokes_on_error_and_continues() -> None:
         return True
 
     ledger = _Ledger(heartbeat, interval=0.01)
-    handle = await start_lease_heartbeat(
+    handle = start_lease_heartbeat(
         ledger, _claim(), HeartbeatOptions(on_error=errors.append)
     )
     assert isinstance(handle, LeaseHeartbeat)
@@ -169,7 +170,7 @@ async def test_lost_claim_invokes_on_lost_once_and_stops() -> None:
         lost.set()
 
     ledger = _Ledger(heartbeat, interval=0.01)
-    handle = await start_lease_heartbeat(
+    handle = start_lease_heartbeat(
         ledger, _claim(), HeartbeatOptions(on_lost=on_lost)
     )
     assert isinstance(handle, LeaseHeartbeat)
@@ -183,11 +184,81 @@ async def test_lost_claim_invokes_on_lost_once_and_stops() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sync_beat_and_missing_defaults() -> None:
+    calls = 0
+
+    def beat() -> bool:
+        nonlocal calls
+        calls += 1
+        return True
+
+    handle = start_lease_heartbeat(
+        _Ledger(AsyncMock()),
+        _claim(),
+        HeartbeatOptions(interval_seconds=0.01, beat=beat),
+    )
+    assert isinstance(handle, LeaseHeartbeat)
+    await asyncio.sleep(0.03)
+    assert calls >= 1
+    await handle.stop()
+
+    no_interval = _Ledger(AsyncMock())
+    assert start_lease_heartbeat(no_interval, _claim()) is None
+
+
+@pytest.mark.asyncio
+async def test_error_and_lost_without_callbacks_and_async_callback() -> None:
+    state = {"calls": 0}
+    finished = asyncio.Event()
+
+    async def error_then_lost(claim: Any) -> bool:
+        del claim
+        state["calls"] += 1
+        if state["calls"] == 1:
+            raise RuntimeError("boom")
+        finished.set()
+        return False
+
+    ledger = _Ledger(error_then_lost, interval=0.01)
+    handle = start_lease_heartbeat(ledger, _claim())
+    assert isinstance(handle, LeaseHeartbeat)
+    await asyncio.wait_for(finished.wait(), timeout=1.0)
+    await handle.stop()
+    assert state["calls"] == 2
+
+    async_errors: list[BaseException] = []
+
+    async def on_error_async(exc: BaseException) -> None:
+        await asyncio.sleep(0)
+        async_errors.append(exc)
+        raise RuntimeError("callback failure")
+
+    calls = {"n": 0}
+
+    async def raise_once(claim: Any) -> bool:
+        del claim
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ValueError("first")
+        return False
+
+    handle = start_lease_heartbeat(
+        _Ledger(raise_once, interval=0.01),
+        _claim(),
+        HeartbeatOptions(on_error=on_error_async),
+    )
+    assert isinstance(handle, LeaseHeartbeat)
+    await asyncio.sleep(0.05)
+    await handle.stop()
+    assert async_errors and isinstance(async_errors[0], ValueError)
+
+
+@pytest.mark.asyncio
 async def test_returns_none_for_unsupported_ledger() -> None:
     claim = _claim()
-    assert await start_lease_heartbeat(SimpleNamespace(), claim) is None
+    assert start_lease_heartbeat(SimpleNamespace(), claim) is None
     assert (
-        await start_lease_heartbeat(
+        start_lease_heartbeat(
             SimpleNamespace(heartbeat=AsyncMock(), heartbeat_interval_seconds=1.0),
             claim,
             HeartbeatOptions(interval_seconds=0),
@@ -195,21 +266,21 @@ async def test_returns_none_for_unsupported_ledger() -> None:
         is None
     )
     assert (
-        await start_lease_heartbeat(
+        start_lease_heartbeat(
             SimpleNamespace(heartbeat=AsyncMock(), heartbeat_interval_seconds=0),
             claim,
         )
         is None
     )
     assert (
-        await start_lease_heartbeat(
+        start_lease_heartbeat(
             SimpleNamespace(heartbeat=AsyncMock(), heartbeat_interval_seconds=-1),
             claim,
         )
         is None
     )
     assert (
-        await start_lease_heartbeat(
+        start_lease_heartbeat(
             SimpleNamespace(heartbeat=AsyncMock(), heartbeat_interval_seconds="soon"),
             claim,
         )
@@ -224,7 +295,7 @@ async def test_stop_is_idempotent() -> None:
         return True
 
     ledger = _Ledger(heartbeat, interval=60.0)
-    handle = await start_lease_heartbeat(ledger, _claim())
+    handle = start_lease_heartbeat(ledger, _claim())
     assert isinstance(handle, LeaseHeartbeat)
     await handle.stop()
     await handle.stop()
@@ -242,7 +313,7 @@ async def test_beat_override_and_explicit_interval() -> None:
         return True
 
     ledger = _Ledger(AsyncMock(), interval=60.0)
-    handle = await start_lease_heartbeat(
+    handle = start_lease_heartbeat(
         ledger, _claim(), HeartbeatOptions(interval_seconds=0.01, beat=beat)
     )
     assert isinstance(handle, LeaseHeartbeat)
@@ -272,7 +343,7 @@ async def test_caller_cancellation_during_stop_drains_then_propagates() -> None:
         return True
 
     ledger = _Ledger(heartbeat, interval=0.01)
-    handle = await start_lease_heartbeat(ledger, _claim())
+    handle = start_lease_heartbeat(ledger, _claim())
     assert isinstance(handle, LeaseHeartbeat)
     await asyncio.wait_for(started.wait(), timeout=1.0)
 
