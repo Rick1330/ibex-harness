@@ -11,6 +11,7 @@ from tenant_pin_tail_expr import (
 )
 from tenant_pin_later_helpers import (
     _alias_ident_ok,
+    _comma_list_end,
     _is_name_token,
     _matches_word_sequence,
     _qualified_name_end,
@@ -53,6 +54,24 @@ _LOCK_MODE_SEQUENCES = (
     ("exclusive",),
 )
 _DEFERRABLE_WORDS = frozenset({"deferrable", "not"})
+_RESET_SCOPES = frozenset({"local", "session"})
+_INTERVAL_FIELDS = frozenset(
+    {
+        "year", "years", "month", "months", "day", "days", "hour", "hours",
+        "minute", "minutes", "second", "seconds",
+    }
+)
+# Bare words that read as failure prose or statement keywords in an
+# unqualified SET parameter name ("SET failed TO bar", "SET failed = bar") are
+# not accepted; quoted names, known parameters, and qualified names remain
+# valid. Values stay bounded single tokens, so "SET ... TO error" works.
+_SET_PROSE_WORDS = frozenset(
+    {
+        "failed", "fail", "execute", "error", "invalid", "denied", "rejected",
+        "unexpected", "select", "insert", "update", "delete", "from", "where",
+        "and", "or",
+    }
+)
 
 
 def _table_ok(tokens: list[tuple[str, str]]) -> bool:
@@ -152,16 +171,26 @@ def _deallocate_ok(tokens: list[tuple[str, str]]) -> bool:
     return _qualified_name_end(tokens, cursor) == len(tokens)
 
 
+def _analyze_target_end(
+    tokens: list[tuple[str, str]], index: int, open_case: int
+) -> int:
+    cursor = _relation_target_end(tokens, index, allow_alias=False)
+    if cursor == -1:
+        return -1
+    if not _is_punct(tokens, cursor, "("):
+        return cursor
+    return _parse_paren_group(tokens, cursor + 1, open_case)
+
+
 def _analyze_ok(tokens: list[tuple[str, str]], open_case: int) -> bool:
     cursor = 2 if _is_word(tokens, 1, "verbose") else 1
     if cursor == len(tokens):
         return True
-    cursor = _relation_target_end(tokens, cursor, allow_alias=False)
-    if cursor == -1:
-        return False
-    if _is_punct(tokens, cursor, "("):
-        cursor = _parse_paren_group(tokens, cursor + 1, open_case)
-    return cursor == len(tokens)
+
+    def item_end(ts: list[tuple[str, str]], ix: int) -> int:
+        return _analyze_target_end(ts, ix, open_case)
+
+    return _comma_list_end(tokens, cursor, item_end) == len(tokens)
 
 
 def _do_ok(tokens: list[tuple[str, str]]) -> bool:
@@ -268,7 +297,8 @@ def _signed_number_end(tokens: list[tuple[str, str]], index: int) -> int:
 def _set_value_end(tokens: list[tuple[str, str]], index: int) -> int:
     if index >= len(tokens):
         return -1
-    if tokens[index][0] in ("string", "number", "word", "quoted"):
+    kind, _text = tokens[index]
+    if kind in ("string", "number", "word", "quoted"):
         return index + 1
     return _signed_number_end(tokens, index)
 
@@ -337,12 +367,56 @@ def _set_role_ok(tokens: list[tuple[str, str]], cursor: int) -> bool:
     return _single_ident_after(tokens, cursor + 1)
 
 
+def _is_sign_token(tokens: list[tuple[str, str]], index: int) -> bool:
+    if _is_punct(tokens, index, "-"):
+        return True
+    return _is_punct(tokens, index, "+")
+
+
+def _interval_value_end(
+    tokens: list[tuple[str, str]], index: int
+) -> int:
+    cursor = index + 1
+    if _is_sign_token(tokens, cursor):
+        cursor += 1
+    if cursor >= len(tokens):
+        return -1
+    if tokens[cursor][0] not in ("string", "number"):
+        return -1
+    return cursor + 1
+
+
+def _interval_field_pair_ok(
+    tokens: list[tuple[str, str]], index: int
+) -> bool:
+    if not _word_in(tokens, index, _INTERVAL_FIELDS):
+        return False
+    if index + 1 == len(tokens):
+        return True
+    if not _is_word(tokens, index + 1, "to"):
+        return False
+    if index + 3 != len(tokens):
+        return False
+    return _word_in(tokens, index + 2, _INTERVAL_FIELDS)
+
+
+def _time_zone_value_ok(tokens: list[tuple[str, str]], index: int) -> bool:
+    if not _is_word(tokens, index, "interval"):
+        return _single_value_after(tokens, index)
+    value_end = _interval_value_end(tokens, index)
+    if value_end == -1:
+        return False
+    if value_end == len(tokens):
+        return True
+    return _interval_field_pair_ok(tokens, value_end)
+
+
 def _set_time_zone_ok(tokens: list[tuple[str, str]], cursor: int) -> bool:
     if not _is_word(tokens, cursor, "time"):
         return False
     if not _is_word(tokens, cursor + 1, "zone"):
         return False
-    return _single_value_after(tokens, cursor + 2)
+    return _time_zone_value_ok(tokens, cursor + 2)
 
 
 def _set_transaction_ok(tokens: list[tuple[str, str]], cursor: int) -> bool:
@@ -354,11 +428,16 @@ def _set_transaction_ok(tokens: list[tuple[str, str]], cursor: int) -> bool:
 def _set_parameter_to_ok(
     tokens: list[tuple[str, str]], start: int, end: int
 ) -> bool:
-    if start + 1 < end:
+    if start >= end:
+        return False
+    token = tokens[start]
+    if token[0] == "quoted":
         return True
-    if tokens[start][0] == "quoted":
+    if token[0] != "word":
+        return False
+    if end > start + 1:
         return True
-    return _word_in(tokens, start, _KNOWN_SET_PARAMETERS)
+    return token[1] not in _SET_PROSE_WORDS
 
 
 def _set_generic_ok(tokens: list[tuple[str, str]], cursor: int) -> bool:
@@ -366,11 +445,11 @@ def _set_generic_ok(tokens: list[tuple[str, str]], cursor: int) -> bool:
     cursor = _qualified_name_end(tokens, cursor)
     if cursor == -1:
         return False
+    if not _set_parameter_to_ok(tokens, start, cursor):
+        return False
     if _is_punct(tokens, cursor, "="):
         return _set_values_end(tokens, cursor + 1) == len(tokens)
     if not _is_word(tokens, cursor, "to"):
-        return False
-    if not _set_parameter_to_ok(tokens, start, cursor):
         return False
     return _set_values_end(tokens, cursor + 1) == len(tokens)
 
@@ -412,9 +491,27 @@ def _reset_special_ok(tokens: list[tuple[str, str]]) -> bool:
     return False
 
 
+def _reset_scoped_parameter_ok(
+    tokens: list[tuple[str, str]], cursor: int
+) -> bool:
+    if cursor >= len(tokens):
+        return False
+    end = _qualified_name_end(tokens, cursor)
+    if end != len(tokens):
+        return False
+    if end > cursor + 1:
+        return True
+    token = tokens[cursor]
+    if token[0] == "quoted":
+        return True
+    return _word_in(tokens, cursor, _KNOWN_SET_PARAMETERS)
+
+
 def _reset_ok(tokens: list[tuple[str, str]]) -> bool:
     if _reset_special_ok(tokens):
         return True
+    if _word_in(tokens, 1, _RESET_SCOPES):
+        return _reset_scoped_parameter_ok(tokens, 2)
     return _qualified_name_end(tokens, 1) == len(tokens)
 
 

@@ -174,47 +174,102 @@ they stay visible; the rest are recorded here:
   ``t := s; t.tx = ...``) is not recognised as reassigning the receiver or
   parameter.
 * GUC-write detection recognises statements opening with ``SELECT``,
-  ``WITH ... AS (``, ``VALUES (``, ``INSERT``, ``UPDATE``, ``DELETE``, or
-  ``EXPLAIN`` (including ``EXPLAIN (`` and nested leading ``(`` around a
-  query), a bare ``set_config(`` (optionally ``pg_catalog.``), and ``SET LOCAL
-  app.current_org_id = ...`` with set_config expression tails. Starter
+  ``WITH ... AS (``, ``VALUES (``, ``INSERT``, ``UPDATE``, ``DELETE``,
+  ``EXPLAIN``, ``CREATE [TEMP|TEMPORARY|UNLOGGED] TABLE ... AS SELECT``,
+  ``COPY (SELECT ...) TO ...``, ``PREPARE name (types?) AS SELECT``, and
+  ``DECLARE name ... CURSOR FOR SELECT`` (including ``EXPLAIN (`` and optional
+  bounded leading ``(`` grouping before a query starter for these forms, such
+  as ``CREATE TABLE t AS (SELECT ...)`` and ``COPY ((SELECT ...))``), a bare
+  ``set_config(`` (optionally ``pg_catalog.``), and standalone ``SET [LOCAL |
+  SESSION] app.current_org_id = <value>`` with a bounded single value
+  (single-quoted, quoted identifier, ``$N`` bind, signed/number, or bare word
+  such as ``error``/``DEFAULT``) and an optional empty/``;``-separated later
+  tail. A standalone ``SET`` write accepts no value expression or prose after
+  the value; ``E'...'``/``U&'...'`` prefixed values are not matched there.
+  Starter
   structure is bounded: ``UPDATE`` requires a target, ``SET``, and an
   assignment with ``=``; ``INSERT`` requires ``INTO`` and a target before
   ``VALUES``/``SELECT``/``WITH``/``TABLE``; ``DELETE`` requires ``FROM`` and a
-  target; and ``EXPLAIN`` requires a nested statement starter after optional
-  ``ANALYZE``/``ANALYSE``/``VERBOSE``. Leading ``;`` statement separators and
-  leading ``(`` grouping before a query starter are recognised, and a leading
-  ``(`` is not accepted before a bare call or a statement separator. Quoted
-  identifiers for the callable (``"set_config"``/``"pg_catalog"`` exact
-  lowercase only, so ``"SET_CONFIG"`` is a different function) and E-string or
-  ``U&`` string GUC-name literals are recognised. Statement forms still outside
-  those starters -- for example ``CREATE ... AS SELECT``,
-  ``COPY (SELECT ...)``, ``PREPARE ... AS SELECT``, and ``DECLARE ... CURSOR
-  FOR SELECT`` -- are not seen. Leading grouping parentheses are not checked
-  for a balanced closing ``)``, so an unclosed ``(SELECT ...`` fragment can
-  still supply write evidence. ``PROSE_LITERAL`` rejects any literal containing
-  a Go format verb or ``{}`` even inside a SQL value.
+  target; ``EXPLAIN`` requires a nested statement starter after optional
+  ``ANALYZE``/``ANALYSE``/``VERBOSE`` or a validated parenthesized option
+  list; ``COPY (query)`` requires a closing query paren and a bounded ``TO``
+  destination, optional bounded ``WITH (...)`` options or legacy ``WITH CSV
+  HEADER``-style words, optional trailing ``;``, and any later ``;``-separated
+  statement is validated by the normal later-statement grammar; and the
+  ``CREATE``/``PREPARE``/``DECLARE`` forms require their ``AS``/``FOR`` query
+  starter before the call and a valid query tail after it. Leading ``;``
+  statement separators and grouping parens before a query starter are
+  recognised, and a leading ``(`` is not accepted before a bare call or a
+  statement separator. All grouping parens in a statement must balance: an
+  unclosed ``(SELECT ...`` fragment is not write evidence, while a balanced
+  ``((SELECT ...))`` still is. Quoted identifiers for the callable
+  (``"set_config"``/``"pg_catalog"`` exact lowercase only, so ``"SET_CONFIG"``
+  is a different function) and E-string or ``U&`` string GUC-name literals are
+  recognised. For GUC-write evidence, simple Go format verbs and ``{}`` inside
+  SQL-quoted strings/identifiers (including ``''`` escapes, E-strings, and
+  dollar quotes) are treated as SQL value text, not prose; unquoted format
+  verbs/``{}`` still reject the literal. Indexed (``%[1]d``) and dynamic-width
+  (``%*d``) Go verbs inside a quoted SQL value are still treated as prose
+  conservatively. An unquoted SQL modulo operator may resemble a Go verb when
+  a word follows it (for example ``% y``), so such a statement is treated as
+  prose; quote the operand or avoid the bare ``%`` in a SQL literal if it must
+  be evidence. Pin/role evidence stays strict: any Go format verb or ``{}``
+  anywhere in the literal, including inside SQL quotes, denies pin credit.
 * Semicolon-separated later statements are validated by bounded full-token
-  grammars for ``SELECT``/``WITH ... SELECT``, ``INSERT``, ``UPDATE``,
-  ``DELETE``, ``VALUES``, ``COPY``, ``TABLE``, ``LOCK``, ``TRUNCATE``,
-  ``SET``, ``RESET``, ``CALL``, ``EXECUTE``, ``DEALLOCATE``, ``ANALYZE``,
-  ``DO``, ``PREPARE``, ``EXPLAIN``, and transaction commands (including
-  ``START``/``END``/``ABORT``). Forms outside those bounded grammars (for
-  example data-modifying CTE bodies, ``MERGE``, parenthesized ``EXPLAIN``
-  options, ``INSERT ... ON CONFLICT DO UPDATE ... WHERE``, interval ``SET TIME
-  ZONE``, scoped ``RESET LOCAL``/``RESET SESSION`` parameters, unknown
-  unqualified ``SET ... TO`` parameters, and multi-target ``ANALYZE``) are
-  treated as non-write evidence rather than matched.
+  grammars for ``SELECT``/``WITH ... SELECT``, ``INSERT`` (including
+  ``ON CONFLICT DO UPDATE SET ... [WHERE expr]``), ``UPDATE``, ``DELETE``,
+  ``VALUES``, ``COPY``, ``TABLE``, ``LOCK``, ``TRUNCATE``, ``SET`` (including
+  ``SET TIME ZONE INTERVAL '...' [fields [TO fields]]`` with optional sign and
+  bounded YEAR/MONTH/DAY/HOUR/MINUTE/SECOND fields, signed/number/string time
+  zones, and unqualified ``SET param TO value``), ``RESET`` (including
+  ``RESET LOCAL``/``RESET SESSION`` for known, quoted, or qualified
+  parameters), ``CALL``, ``EXECUTE``, ``DEALLOCATE``, ``ANALYZE`` (including
+  multi-target lists with optional column lists), ``DO``, ``PREPARE``,
+  ``EXPLAIN`` (including validated parenthesized options: boolean options
+  accept bare or ``true``/``false``/``on``/``off``/``1``/``0``, ``FORMAT``
+  accepts ``text``/``json``/``xml``/``yaml``, ``SERIALIZE`` accepts
+  ``text``/``binary``, and options require comma separators), and transaction
+  commands (including ``START``/``END``/``ABORT``). ``COPY`` options accept a
+  bounded known option-name set in parenthesized form and legacy
+  ``WITH CSV HEADER``-style words; unknown option names and invalid ``FORMAT``
+  enum values are rejected, while other known value options (``DELIMITER``,
+  ``ON_ERROR``, ``LOG_VERBOSITY``, etc.) accept bounded simple value tokens
+  (``ON_ERROR`` is FROM-only in PostgreSQL but that restriction is not
+  enforced here). Unqualified ``SET ... TO``/``SET ... =`` parameter names
+  accept a single identifier except bounded prose and statement keywords
+  (``failed``, ``execute``, ``select``, etc.); qualified names, quoted names,
+  known runtime parameters, and any bounded single value token (including
+  ``error``) are accepted. Forms outside those bounded grammars --
+  data-modifying CTE bodies and ``MERGE`` -- are treated as non-write evidence
+  rather than matched, and are pinned by the unsupported-shape fixture.
+* Additional bounded known-limit shapes, asserted clean by the
+  ``GUC_KNOWN_LIMIT_SHAPES_CLEAN`` fixture: a ``COPY``-leading literal whose
+  later ``;``-statement contains ``set_config`` (``COPY (SELECT 1) TO STDOUT;
+  SELECT set_config(...)``) is not write evidence; a ``CREATE`` column list
+  with nested parentheses such as ``DEFAULT ((1))`` is beyond the bounded
+  column-list matcher; quoted enum forms (``EXPLAIN (FORMAT 'json')``,
+  ``COPY ... WITH (FORMAT 'csv')``), legacy ``DELIMITER AS ','``, and interval
+  field precision (``INTERVAL '1' SECOND(3)``) are not matched. Known
+  prose-noise accepted shape: ``COPY ... WITH (DELIMITER failed)`` is accepted
+  as write evidence because known value options take a bounded simple value
+  token; ``SET failed = bar`` is rejected by the parameter-position prose
+  check.
 * A log or error literal that is exactly a SQL-looking ``set_config`` statement
   is indistinguishable from executed SQL and can be reported as a GUC write;
   likewise a log literal that is exactly a valid pin statement can satisfy a pin.
-  An inline combined role+GUC literal with a bind placeholder is rejected as
-  prose even when passed directly to ``ExecContext``; a resolved package const
-  with the same text is trusted only because it is known to be a SQL argument.
+  Because GUC-write evidence now accepts simple Go format markers inside SQL
+  quoted values, a log-only ``SELECT set_config(..., '%s', ...)`` literal can
+  report as a GUC write; this is an intended trade-off, while pin/role evidence
+  still rejects any format marker anywhere. An inline combined role+GUC literal
+  with a bind placeholder is rejected as prose even when passed directly to
+  ``ExecContext``; a resolved package const with the same text is trusted only
+  because it is known to be a SQL argument.
 * The SQL tokenizer is bounded: nested PostgreSQL block comments and
-  ``$tag$`` dollar-quoted strings are modelled, and a GUC-name argument may be
-  a plain, E-string, or ``U&`` string literal, but general non-standard string
-  escape decoding such as ``U&'...'`` escapes in table-reference text or
+  ``$tag$`` dollar-quoted strings are modelled, ``E'...'`` strings (with
+  backslash and doubled-quote escapes) are tokenized as single string tokens
+  in the tail grammar too, and a GUC-name argument may be a plain, E-string,
+  or ``U&`` string literal, but general non-standard string escape decoding
+  such as ``U&'...'`` escapes in table-reference text or
   ``standard_conforming_strings=off`` is not. Ordinary SQL strings/comments
   are opaque.
 * The ``TABLE`` shorthand is recognised at statement start, after ``;``,
