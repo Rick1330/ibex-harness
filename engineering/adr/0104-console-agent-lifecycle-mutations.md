@@ -99,9 +99,8 @@ does not re-enter or store a PAT; issuance is service-to-AuthService only.
 
 Every applied operator mutation appends exactly one row to `ibex_core.privacy_audit_ledger` in the
 same database transaction, through a narrow `SECURITY DEFINER` wrapper
-`ibex_core.operator_agent_audit_append` introduced by migration `000089` (the implementation must
-use the next free migration number if `000089` is occupied at merge time; on main at 2026-12-29
-`000089_relay_cleanup_obligation` holds that slot, so the implementation slot is `000090`). The
+`ibex_core.operator_agent_audit_append` introduced by migration `000090_operator_agent_lifecycle_audit`
+(the next free slot after `000089_relay_cleanup_obligation` on main at 2026-12-29). The
 wrapper is not a broad grant on `privacy_audit_append`.
 
 Audit metadata records the operator subject, organization, action, agent identity, and result

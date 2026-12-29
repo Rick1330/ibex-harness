@@ -27,6 +27,7 @@ from tests.unit.idempotency_test_support import _claim, _ledger, _owned, _replay
 from tests.unit.operator.agent_mutation_support import (
     ACTIONS,
     PAT,
+    USER_ID,
     _agent,
     _harness,
     _HarnessOptions,
@@ -78,8 +79,8 @@ def test_lifecycle_mutations_return_operator_projection(
     assert harness.role_seen["org_id"] == str(org_id)
     sql, params = harness.role_session.queries[0]
     assert "ibex_core.users" in sql
-    assert params == {"user_id": "user-1", "org_id": str(org_id)}
-    assert harness.session.events == ["commit"]
+    assert params == {"user_id": USER_ID, "org_id": str(org_id)}
+    assert harness.session.events == ["audit", "commit"]
 
 
 def test_mutation_without_session_is_401(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -259,6 +260,7 @@ def test_archive_publishes_token_revocations_after_commit(
     ]
     assert harness.session.events == [
         "mutate",
+        "audit",
         "commit",
         "publish:tok-1",
         "publish:tok-2",
@@ -310,7 +312,7 @@ def test_keyed_archive_finalizes_projection_then_commits_and_publishes(
     assert spec.status == 200
     assert json.loads(spec.response) == projection
     assert harness.publisher.token_events == [(str(org_id), "tok-1")]
-    assert events == ["mutate", "finalize", "commit", "publish:tok-1"]
+    assert events == ["mutate", "audit", "finalize", "commit", "publish:tok-1"]
     ledger.release.assert_not_awaited()
 
 
@@ -442,7 +444,7 @@ def test_operator_idempotency_target_binds_verified_session_claims() -> None:
         org_id=org_id,
         permissions=ORG_SETTINGS_WRITE,
         session_id="session-1",
-        subject="user-1",
+        subject=USER_ID,
     )
 
     target = require_operator_idempotency_target(
@@ -457,7 +459,7 @@ def test_operator_idempotency_target_binds_verified_session_claims() -> None:
     assert target.agent_id == agent_id
     assert target.token.org_id == org_id
     assert target.token.permissions == ORG_SETTINGS_WRITE
-    assert target.token.user_id == "user-1"
+    assert target.token.user_id == USER_ID
     assert target.token.token_id == "session-1"
 
 

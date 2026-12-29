@@ -223,6 +223,23 @@ def peek_token_alg(token: str) -> str:
     return _header_alg(_split_jwt(token).header_b64)
 
 
+def peek_token_jti(token: str) -> str | None:
+    """Return the JWT jti claim without verifying the signature, else ``None``.
+
+    Audit correlation only: callers use this after the proof has already been
+    verified and consumed (by the local verifier or AuthService), never as an
+    authorization input.
+    """
+    try:
+        payload = _decode_payload(_split_jwt(token).payload_b64)
+    except SessionStubError:
+        return None
+    jti = payload.get("jti")
+    if isinstance(jti, str) and jti:
+        return jti
+    return None
+
+
 def _decode_payload(payload_b64: str) -> dict[str, Any]:
     try:
         payload = json.loads(_b64url_decode(payload_b64))
