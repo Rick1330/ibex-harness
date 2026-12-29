@@ -38,10 +38,14 @@ type RelayRegistry struct {
 	recoveredTotal       prometheus.Counter
 	cleanupFailuresTotal prometheus.Counter
 	recoverErrorsTotal   prometheus.Counter
-	batchDuration        prometheus.Histogram
-	deliveryDuration     *prometheus.HistogramVec
-	fenceCheckDuration   *prometheus.HistogramVec
-	processUp            prometheus.Gauge
+
+	cleanupBacklogRefreshErrorsTotal prometheus.Counter
+	cleanupBacklogRows               prometheus.Gauge
+
+	batchDuration      prometheus.Histogram
+	deliveryDuration   *prometheus.HistogramVec
+	fenceCheckDuration *prometheus.HistogramVec
+	processUp          prometheus.Gauge
 }
 
 // NewRelay creates and registers evidence relay metrics.
@@ -54,6 +58,7 @@ func NewRelay(serviceName string) *RelayRegistry {
 
 func (r *RelayRegistry) register(serviceName string) {
 	r.initCounters()
+	r.initGauge()
 	r.initHistograms()
 	r.processUp = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name:        "ibex_process_up",
@@ -63,7 +68,8 @@ func (r *RelayRegistry) register(serviceName string) {
 	mustRegisterAll(r.reg,
 		r.batchesTotal, r.claimedTotal, r.deliveredTotal, r.retriedTotal,
 		r.deadLetterTotal, r.recoveredTotal, r.cleanupFailuresTotal,
-		r.recoverErrorsTotal, r.batchDuration, r.deliveryDuration,
+		r.recoverErrorsTotal, r.cleanupBacklogRefreshErrorsTotal,
+		r.cleanupBacklogRows, r.batchDuration, r.deliveryDuration,
 		r.fenceCheckDuration, r.processUp,
 	)
 	r.processUp.Set(1)
@@ -101,6 +107,17 @@ func (r *RelayRegistry) initCounters() {
 	r.recoverErrorsTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "ibex_relay_recover_errors_total",
 		Help: "Total stale in-flight recovery attempts that returned an error while the relay context was live.",
+	})
+	r.cleanupBacklogRefreshErrorsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "ibex_relay_cleanup_backlog_refresh_errors_total",
+		Help: "Total persisted cleanup-backlog gauge refresh attempts that returned an error while the relay context was live.",
+	})
+}
+
+func (r *RelayRegistry) initGauge() {
+	r.cleanupBacklogRows = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "ibex_relay_cleanup_backlog_rows",
+		Help: "Allowlist-scoped outbox rows with a persisted projection_cleanup_pending obligation at the last successful refresh; per-process, do not sum across replicas with overlapping allowlists, and excludes unflagged in-flight obligations.",
 	})
 }
 
@@ -166,6 +183,18 @@ func (r *RelayRegistry) IncCleanupFailure() {
 // IncRecoverErrors records one stale recovery attempt that errored.
 func (r *RelayRegistry) IncRecoverErrors() {
 	r.recoverErrorsTotal.Inc()
+}
+
+// CleanupBacklogGauge returns the persisted cleanup-backlog gauge. The relay
+// loop calls Set once per successful refresh; the gauge is registered at 0.
+func (r *RelayRegistry) CleanupBacklogGauge() prometheus.Gauge {
+	return r.cleanupBacklogRows
+}
+
+// IncCleanupBacklogRefreshErrors records one cleanup-backlog gauge refresh
+// attempt that returned an error while the relay context was live.
+func (r *RelayRegistry) IncCleanupBacklogRefreshErrors() {
+	r.cleanupBacklogRefreshErrorsTotal.Inc()
 }
 
 // ObserveDelivery records one tombstone-fenced delivery duration.

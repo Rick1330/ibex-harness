@@ -76,6 +76,8 @@ var RelayRequiredMetricNames = []string{
 	"ibex_relay_recovered_total",
 	"ibex_relay_cleanup_failures_total",
 	"ibex_relay_recover_errors_total",
+	"ibex_relay_cleanup_backlog_rows",
+	"ibex_relay_cleanup_backlog_refresh_errors_total",
 	"ibex_relay_batch_duration_seconds",
 	"ibex_relay_delivery_duration_seconds",
 	"ibex_relay_fence_check_duration_seconds",
