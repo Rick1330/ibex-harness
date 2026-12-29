@@ -14,8 +14,8 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/clickhousesink"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
-	"github.com/Rick1330/ibex-harness/services/relay/internal/fence"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/relaytest"
 	"github.com/google/uuid"
 )
@@ -76,13 +76,13 @@ func newClickHouseFaultEnv(t *testing.T, chConn driver.Conn, slug string, maxAtt
 	fault := &failingClickHouseConn{Conn: chConn, err: errors.New(injectedClickHouseInsertFault)}
 	fault.failInsert.Store(true)
 
-	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
+	pinned, err := relayfence.OpenDB(ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
-		t.Fatalf("openRelayDB: %v", err)
+		t.Fatalf("OpenDB: %v", err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
 	reg := ibexmetrics.NewRelay("relay-ch-fault")
-	checker, err := fence.NewSessionFenceChecker(pinned, reg)
+	checker, err := relayfence.NewSessionFenceChecker(pinned, reg)
 	if err != nil {
 		t.Fatal(err)
 	}

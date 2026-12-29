@@ -13,8 +13,8 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/clickhousesink"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
-	"github.com/Rick1330/ibex-harness/services/relay/internal/fence"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/relaytest"
 	"github.com/google/uuid"
 )
@@ -66,13 +66,13 @@ func newCleanupReplayRelay(
 	t *testing.T, f *tombstoneReplayFixture, conn driver.Conn, maxAttempts int,
 ) *evidenceoutbox.Relay {
 	t.Helper()
-	pinned, err := openRelayDB(f.ctx, relaytest.DSN(), 5*time.Second)
+	pinned, err := relayfence.OpenDB(f.ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
-		t.Fatalf("openRelayDB: %v", err)
+		t.Fatalf("OpenDB: %v", err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
 	reg := ibexmetrics.NewRelay("relay-ch-cleanup")
-	checker, err := fence.NewSessionFenceChecker(pinned, reg)
+	checker, err := relayfence.NewSessionFenceChecker(pinned, reg)
 	if err != nil {
 		t.Fatal(err)
 	}

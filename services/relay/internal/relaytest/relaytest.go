@@ -16,7 +16,7 @@ import (
 	migratepg "github.com/Rick1330/ibex-harness/infra/migrations/postgres"
 	"github.com/Rick1330/ibex-harness/infra/testing/testutil"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
-	"github.com/Rick1330/ibex-harness/services/relay/internal/fence"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	"github.com/google/uuid"
 
 	_ "github.com/lib/pq" // PostgreSQL driver for relay integration tests
@@ -139,6 +139,6 @@ func SoftDeleteSession(t *testing.T, db *sql.DB, sessionID uuid.UUID) {
 // NewFence builds a session tombstone fence for the given resource version.
 func NewFence(sessionID uuid.UUID, version int64) evidenceoutbox.TombstoneFence {
 	return evidenceoutbox.TombstoneFence{
-		ResourceType: fence.SessionResourceType, ResourceID: sessionID.String(), ResourceVersion: version,
+		ResourceType: relayfence.SessionResourceType, ResourceID: sessionID.String(), ResourceVersion: version,
 	}
 }

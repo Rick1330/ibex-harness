@@ -15,10 +15,10 @@ import (
 
 	ibexconfig "github.com/Rick1330/ibex-harness/packages/config"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	"github.com/Rick1330/ibex-harness/packages/logger"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/config"
-	"github.com/Rick1330/ibex-harness/services/relay/internal/fence"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/relaytest"
 	"github.com/google/uuid"
 )
@@ -37,13 +37,13 @@ func fencedRunInput(orgID, agentID, sessionID uuid.UUID, version int64) evidence
 		Producer: &evidenceoutbox.ProducerMetadata{
 			Source: "relay-e2e", RedactionClass: evidenceoutbox.RedactionClassMetadata,
 			RedactionProofVersion: "v1",
-			ResourceType:          fence.SessionResourceType, ResourceID: sessionID.String(), ResourceVersion: version,
+			ResourceType:          relayfence.SessionResourceType, ResourceID: sessionID.String(), ResourceVersion: version,
 		},
 	}
 }
 
 type recordingFencedDeliverer struct {
-	checker *fence.SessionFenceChecker
+	checker *relayfence.SessionFenceChecker
 	mu      sync.Mutex
 	rows    []string
 }
@@ -105,16 +105,16 @@ func relayAllowlist(orgID, agentID uuid.UUID) evidenceoutbox.RelayAllowlist {
 func newRelayHarness(t *testing.T, admin *sql.DB, allowlist evidenceoutbox.RelayAllowlist) *relayHarness {
 	t.Helper()
 	ctx := context.Background()
-	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
+	pinned, err := relayfence.OpenDB(ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
-		t.Fatalf("openRelayDB: %v", err)
+		t.Fatalf("OpenDB: %v", err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
 	store, err := evidenceoutbox.NewStore(admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checker, err := fence.NewSessionFenceChecker(pinned, ibexmetrics.NewRelay("test-relay"))
+	checker, err := relayfence.NewSessionFenceChecker(pinned, ibexmetrics.NewRelay("test-relay"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,9 +130,9 @@ func newRelayHarness(t *testing.T, admin *sql.DB, allowlist evidenceoutbox.Relay
 func TestIntegration_OpenRelayDB_PinsRelayRole(t *testing.T) {
 	_ = relaytest.OpenMigratedDB(t)
 	ctx := context.Background()
-	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
+	pinned, err := relayfence.OpenDB(ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
-		t.Fatalf("openRelayDB: %v", err)
+		t.Fatalf("OpenDB: %v", err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
 
@@ -140,10 +140,10 @@ func TestIntegration_OpenRelayDB_PinsRelayRole(t *testing.T) {
 	if err := pinned.QueryRowContext(ctx, `SELECT current_user, session_user`).Scan(&currentUser, &sessionUser); err != nil {
 		t.Fatal(err)
 	}
-	if currentUser != relayRoleName {
-		t.Fatalf("current_user: got %q want %q", currentUser, relayRoleName)
+	if currentUser != relayfence.RoleName {
+		t.Fatalf("current_user: got %q want %q", currentUser, relayfence.RoleName)
 	}
-	if sessionUser == relayRoleName {
+	if sessionUser == relayfence.RoleName {
 		t.Fatal("helper login role must remain the session user")
 	}
 
