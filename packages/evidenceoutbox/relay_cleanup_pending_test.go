@@ -9,43 +9,52 @@ import (
 const persistedCleanupPending = "clickhousesink: post-write tombstone compensation failed (retryable): " +
 	"evidenceoutbox: projection cleanup pending: clickhouse mutation failed; fence: tombstoned"
 
-// TestUnit_ProcessBatch_CleanupPendingRetriesAtMax locks the one exception to
-// the attempt ceiling: a projection whose compensating delete failed must keep
-// retrying, because a poison row is terminal and would strand the projection.
-func TestUnit_ProcessBatch_CleanupPendingRetriesAtMax(t *testing.T) {
+// TestUnit_ProcessBatch_CleanupPendingPrecedence locks the durable cleanup
+// obligation rules: a pending cleanup keeps a row retrying at the attempt
+// ceiling, the persisted flag survives transient errors and non-tombstone
+// permanent failures, only a terminal tombstone decision clears it, and
+// last_error text is never used to infer the obligation.
+func TestUnit_ProcessBatch_CleanupPendingPrecedence(t *testing.T) {
 	t.Parallel()
-	runDeliverFailureCase(t, deliverFailureCase{
-		name: "cleanup_pending_retries_at_max", attempts: 2, maxAttempts: 2,
-		wantFailed: 1, markStatus: StatusFailed,
-		deliverErr:  fmt.Errorf("sink cleanup: %w", ErrProjectionCleanupPending),
-		wantErrText: "sink cleanup: evidenceoutbox: projection cleanup pending",
-	})
-}
-
-// TestUnit_ProcessBatch_CleanupObligationSurvivesTransientError proves the
-// cleanup obligation persisted in last_error keeps retrying even when the next
-// attempt fails with an ordinary transient error at the attempt ceiling.
-func TestUnit_ProcessBatch_CleanupObligationSurvivesTransientError(t *testing.T) {
-	t.Parallel()
-	runDeliverFailureCase(t, deliverFailureCase{
-		name: "cleanup_obligation_survives_transient_error", attempts: 2, maxAttempts: 2,
-		wantFailed: 1, markStatus: StatusFailed,
-		lastError:   persistedCleanupPending,
-		deliverErr:  errors.New("sink down"),
-		wantErrText: "sink down",
-	})
-}
-
-// TestUnit_ProcessBatch_CleanupObligationEndsOnTombstone proves a terminal
-// tombstone decision (compensation completed) poisons the row even when a
-// previous cleanup attempt is still recorded as pending.
-func TestUnit_ProcessBatch_CleanupObligationEndsOnTombstone(t *testing.T) {
-	t.Parallel()
-	runDeliverFailureCase(t, deliverFailureCase{
-		name: "cleanup_obligation_ends_on_tombstone", attempts: 2, maxAttempts: 2,
-		wantPoisoned: 1, markStatus: StatusPoison,
-		lastError:   persistedCleanupPending,
-		deliverErr:  fmt.Errorf("sink fence: %w", ErrTombstonedResource),
-		wantErrText: "sink fence: evidenceoutbox: resource is tombstoned or stale",
-	})
+	cases := []deliverFailureCase{
+		{
+			name: "cleanup_pending_error_retries_at_max", attempts: 2, maxAttempts: 2,
+			wantFailed: 1, markStatus: StatusFailed, wantCleanup: true,
+			deliverErr:  fmt.Errorf("sink cleanup: %w", ErrProjectionCleanupPending),
+			wantErrText: "sink cleanup: evidenceoutbox: projection cleanup pending",
+		},
+		{
+			name: "row_flag_survives_transient_error_at_max", attempts: 2, maxAttempts: 2,
+			wantFailed: 1, markStatus: StatusFailed, cleanupPending: true, wantCleanup: true,
+			deliverErr: errors.New("sink down"), wantErrText: "sink down",
+		},
+		{
+			name: "row_flag_cleared_by_tombstone", attempts: 2, maxAttempts: 2,
+			wantPoisoned: 1, markStatus: StatusPoison, cleanupPending: true, wantCleanup: false,
+			deliverErr:  fmt.Errorf("sink fence: %w", ErrTombstonedResource),
+			wantErrText: "sink fence: evidenceoutbox: resource is tombstoned or stale",
+		},
+		{
+			name: "row_flag_preserved_by_permanent_failure", attempts: 1, maxAttempts: 5,
+			wantPoisoned: 1, markStatus: StatusPoison, cleanupPending: true, wantCleanup: true,
+			deliverErr:  fmt.Errorf("relay fence: %w", ErrUnsupportedFenceResource),
+			wantErrText: "relay fence: evidenceoutbox: unsupported fence resource type",
+		},
+		{
+			name: "transient_at_max_poisons_without_flag", attempts: 2, maxAttempts: 2,
+			wantPoisoned: 1, markStatus: StatusPoison, wantCleanup: false,
+			deliverErr: errors.New("sink down"), wantErrText: "sink down",
+		},
+		{
+			name: "last_error_text_does_not_infer_cleanup", attempts: 2, maxAttempts: 2,
+			wantPoisoned: 1, markStatus: StatusPoison, lastError: persistedCleanupPending,
+			wantCleanup: false, deliverErr: errors.New("sink down"), wantErrText: "sink down",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runDeliverFailureCase(t, tc)
+		})
+	}
 }

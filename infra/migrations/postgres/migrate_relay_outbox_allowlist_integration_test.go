@@ -30,9 +30,10 @@ var (
 		"ibex_core.evidence_outbox_claim_pending(integer,text[],text[])",
 		"ibex_core.evidence_outbox_recover_in_flight(double precision,text[],text[])",
 		"ibex_core.evidence_outbox_mark_delivered(uuid,integer,text[],text[])",
-		"ibex_core.evidence_outbox_mark_failure(uuid,integer,text,text,integer,text[],text[])",
+		"ibex_core.evidence_outbox_mark_failure(uuid,integer,text,text,integer,boolean,text[],text[])",
 	}
-	relayAllowlistHelperSignatures = []string{
+	relayAllowlistV87MarkFailureSignature = "ibex_core.evidence_outbox_mark_failure(uuid,integer,text,text,integer,text[],text[])"
+	relayAllowlistHelperSignatures        = []string{
 		"ibex_core.evidence_outbox_parse_allowlist_ids(text[],text)",
 		"ibex_core.evidence_outbox_row_allowed(uuid,text,uuid[],uuid[])",
 	}
@@ -53,7 +54,7 @@ var (
 		"id", "org_id", "event_id", "aggregate_id", "aggregate_seq",
 		"schema_version", "event_type", "payload", "payload_digest",
 		"payload_digest_scheme", "delivery_status", "attempts", "available_at",
-		"last_error", "created_at", "delivered_at",
+		"last_error", "created_at", "delivered_at", "projection_cleanup_pending",
 	}
 )
 
@@ -63,7 +64,8 @@ const (
 			$1::integer, $2::text[], $3::text[]
 		)`
 	relayAllowlistClaimQuery = `
-		SELECT id::text, org_id::text, delivery_status, attempts, last_error
+		SELECT id::text, org_id::text, delivery_status, attempts, last_error,
+		       projection_cleanup_pending
 		FROM ibex_core.evidence_outbox_claim_pending(
 			$1::integer, $2::text[], $3::text[]
 		)`
@@ -77,7 +79,8 @@ const (
 		)`
 	relayAllowlistFailureProbeQuery = `
 		SELECT ibex_core.evidence_outbox_mark_failure(
-			$1::uuid, $2::integer, $3::text, $4::text, $5::integer, $6::text[], $7::text[]
+			$1::uuid, $2::integer, $3::text, $4::text, $5::integer, $6::boolean,
+			$7::text[], $8::text[]
 		)`
 	relayAllowlistUnfilteredClaimCall = `
 		SELECT * FROM ibex_core.evidence_outbox_claim_pending_unfiltered($1::integer)`
@@ -280,18 +283,21 @@ type relayAllowlistOutboxState struct {
 	availableAt    time.Time
 	claimedAt      sql.NullTime
 	deliveredAt    sql.NullTime
+	cleanupPending bool
 }
 
 func (f *relayAllowlistFixture) outboxState(t *testing.T, id string) relayAllowlistOutboxState {
 	t.Helper()
 	var state relayAllowlistOutboxState
 	err := f.db.QueryRowContext(f.ctx, `
-		SELECT delivery_status, attempts, last_error, available_at, claimed_at, delivered_at
+		SELECT delivery_status, attempts, last_error, available_at, claimed_at,
+		       delivered_at, projection_cleanup_pending
 		FROM ibex_core.evidence_outbox
 		WHERE id = $1::uuid`, id,
 	).Scan(
 		&state.deliveryStatus, &state.attempts, &state.lastError,
 		&state.availableAt, &state.claimedAt, &state.deliveredAt,
+		&state.cleanupPending,
 	)
 	if err != nil {
 		t.Fatalf("read outbox state %s: %v", id, err)
@@ -407,6 +413,7 @@ type relayAllowlistClaimedRow struct {
 	id, orgID, deliveryStatus string
 	attempts                  int
 	lastError                 string
+	cleanupPending            bool
 }
 
 // relayAllowlistClaimExpectation is the subset of a claimed row asserted by
@@ -440,6 +447,7 @@ func (f *relayAllowlistFixture) claim(
 			var row relayAllowlistClaimedRow
 			if err := rows.Scan(
 				&row.id, &row.orgID, &row.deliveryStatus, &row.attempts, &row.lastError,
+				&row.cleanupPending,
 			); err != nil {
 				return err
 			}
@@ -503,13 +511,14 @@ func (f *relayAllowlistFixture) markDelivered(t *testing.T, mark relayAllowlistM
 	})
 }
 
-// relayAllowlistFailure is one failure mark plus the status, error, and retry
-// delay it records.
+// relayAllowlistFailure is one failure mark plus the status, error, retry
+// delay, and cleanup obligation it records.
 type relayAllowlistFailure struct {
-	mark      relayAllowlistMark
-	status    string
-	lastError string
-	delaySecs int
+	mark           relayAllowlistMark
+	status         string
+	lastError      string
+	delaySecs      int
+	cleanupPending bool
 }
 
 func (f *relayAllowlistFixture) markFailure(t *testing.T, args relayAllowlistFailure) int64 {
@@ -518,7 +527,7 @@ func (f *relayAllowlistFixture) markFailure(t *testing.T, args relayAllowlistFai
 		query: relayAllowlistFailureProbeQuery,
 		args: []any{
 			args.mark.id, args.mark.attempts, args.status, args.lastError, args.delaySecs,
-			pq.Array(args.mark.ids.orgs), pq.Array(args.mark.ids.agents),
+			args.cleanupPending, pq.Array(args.mark.ids.orgs), pq.Array(args.mark.ids.agents),
 		},
 	})
 }
@@ -685,6 +694,11 @@ func (f *relayAllowlistFixture) requireDirectReadsDenied(t *testing.T) {
 
 func (f *relayAllowlistFixture) requireClaimShape(t *testing.T) {
 	t.Helper()
+	f.requireClaimColumns(t, relayAllowlistClaimColumns)
+}
+
+func (f *relayAllowlistFixture) requireClaimColumns(t *testing.T, want []string) {
+	t.Helper()
 	err := withRelayAllowlistRole(f.ctx, f.db, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(f.ctx, relayAllowlistClaimProbeQuery,
 			1, pq.Array([]string{uuid.NewString()}), pq.Array([]string{uuid.NewString()}))
@@ -696,9 +710,8 @@ func (f *relayAllowlistFixture) requireClaimShape(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(columns, relayAllowlistClaimColumns) {
-			return fmt.Errorf("claim result columns = %v, want %v",
-				columns, relayAllowlistClaimColumns)
+		if !slices.Equal(columns, want) {
+			return fmt.Errorf("claim result columns = %v, want %v", columns, want)
 		}
 		return rows.Err()
 	})
@@ -958,6 +971,13 @@ func requireNoLastError(t *testing.T, state relayAllowlistOutboxState) {
 	}
 }
 
+func requireCleanupPending(t *testing.T, state relayAllowlistOutboxState, want bool) {
+	t.Helper()
+	if state.cleanupPending != want {
+		t.Fatalf("projection_cleanup_pending = %v, want %v", state.cleanupPending, want)
+	}
+}
+
 func requireDeliveredAt(t *testing.T, state relayAllowlistOutboxState) {
 	t.Helper()
 	if !state.deliveredAt.Valid {
@@ -1030,10 +1050,11 @@ func TestRelayOutboxAllowlist_MarkScopesByAllowlist(t *testing.T) {
 		t.Fatalf("out-of-allowlist delivered mark = %d, want 0", got)
 	}
 	if got := f.markFailure(t, relayAllowlistFailure{
-		mark:      relayAllowlistMark{id: s.idB, attempts: 1, ids: idsA},
-		status:    "failed",
-		lastError: "not-allowed",
-		delaySecs: 1,
+		mark:           relayAllowlistMark{id: s.idB, attempts: 1, ids: idsA},
+		status:         "failed",
+		lastError:      "not-allowed",
+		delaySecs:      1,
+		cleanupPending: true,
 	}); got != 0 {
 		t.Fatalf("out-of-allowlist failure mark = %d, want 0", got)
 	}
@@ -1041,16 +1062,48 @@ func TestRelayOutboxAllowlist_MarkScopesByAllowlist(t *testing.T) {
 		t.Fatalf("wrong-agent delivered mark = %d, want 0", got)
 	}
 	if got := f.markFailure(t, relayAllowlistFailure{
-		mark:      relayAllowlistMark{id: s.idB, attempts: 1, ids: orgBWithAgentA},
-		status:    "poison",
-		lastError: "wrong-agent",
-		delaySecs: 1,
+		mark:           relayAllowlistMark{id: s.idB, attempts: 1, ids: orgBWithAgentA},
+		status:         "poison",
+		lastError:      "wrong-agent",
+		delaySecs:      1,
+		cleanupPending: true,
 	}); got != 0 {
 		t.Fatalf("wrong-agent failure mark = %d, want 0", got)
 	}
 	stateB := f.requireRowState(t, s.idB, relayAllowlistExpectedState{status: "in_flight", attempts: 1})
 	requireNoLastError(t, stateB)
 	requireNoDeliveredAt(t, stateB)
+	requireCleanupPending(t, stateB, false)
+}
+
+func TestRelayOutboxAllowlist_WrongAllowlistCannotClearCleanupFlag(t *testing.T) {
+	s := newRelayAllowlistScoping(t)
+	f := s.f
+	tns := f.tenants
+	idsA := allowlist(tns.orgA, tns.agentA)
+	f.updateOutbox(t, relayAllowlistOutboxUpdate{
+		what: "arm cleanup flag on B",
+		query: `
+			UPDATE ibex_core.evidence_outbox
+			SET projection_cleanup_pending = TRUE, last_error = 'keep'
+			WHERE id = $1::uuid`,
+		args: []any{s.idB},
+	})
+	if got := f.markFailure(t, relayAllowlistFailure{
+		mark:           relayAllowlistMark{id: s.idB, attempts: 1, ids: idsA},
+		status:         "failed",
+		lastError:      "clear-wrong-tenant",
+		delaySecs:      1,
+		cleanupPending: false,
+	}); got != 0 {
+		t.Fatalf("out-of-allowlist failure clear = %d, want 0", got)
+	}
+	if got := f.markDelivered(t, relayAllowlistMark{id: s.idB, attempts: 1, ids: idsA}); got != 0 {
+		t.Fatalf("out-of-allowlist delivered clear = %d, want 0", got)
+	}
+	stateB := f.requireRowState(t, s.idB, relayAllowlistExpectedState{status: "in_flight", attempts: 1})
+	requireLastError(t, stateB, "keep")
+	requireCleanupPending(t, stateB, true)
 }
 
 func TestRelayOutboxAllowlist_ClaimReplayAndDeliveredLifecycle(t *testing.T) {
@@ -1066,19 +1119,22 @@ func TestRelayOutboxAllowlist_ClaimReplayAndDeliveredLifecycle(t *testing.T) {
 	f.requireClaimedRow(t, claimedA, relayAllowlistClaimExpectation{
 		id: s.idA, orgID: tns.orgA, status: "in_flight", attempts: 2,
 	})
-	f.requireRowState(t, s.idA, relayAllowlistExpectedState{status: "in_flight", attempts: 2})
+	stateA := f.requireRowState(t, s.idA, relayAllowlistExpectedState{status: "in_flight", attempts: 2})
+	requireCleanupPending(t, stateA, false)
 
 	if got := f.markFailure(t, relayAllowlistFailure{
-		mark:      relayAllowlistMark{id: s.idA, attempts: 2, ids: idsA},
-		status:    "failed",
-		lastError: "retry-me",
-		delaySecs: 30,
+		mark:           relayAllowlistMark{id: s.idA, attempts: 2, ids: idsA},
+		status:         "failed",
+		lastError:      "retry-me",
+		delaySecs:      30,
+		cleanupPending: true,
 	}); got != 1 {
 		t.Fatalf("allowed failure mark = %d, want 1", got)
 	}
-	stateA := f.requireRowState(t, s.idA, relayAllowlistExpectedState{status: "failed", attempts: 2})
+	stateA = f.requireRowState(t, s.idA, relayAllowlistExpectedState{status: "failed", attempts: 2})
 	requireLastError(t, stateA, "retry-me")
 	requireAvailableAfter(t, stateA, 10*time.Second)
+	requireCleanupPending(t, stateA, true)
 	if got := f.markDelivered(t, relayAllowlistMark{id: s.idA, attempts: 2, ids: idsA}); got != 0 {
 		t.Fatalf("delivered mark while failed = %d, want 0", got)
 	}
@@ -1088,6 +1144,8 @@ func TestRelayOutboxAllowlist_ClaimReplayAndDeliveredLifecycle(t *testing.T) {
 	f.requireClaimedRow(t, replayed, relayAllowlistClaimExpectation{
 		id: s.idA, orgID: tns.orgA, status: "in_flight", attempts: 3,
 	})
+	stateA = f.outboxState(t, s.idA)
+	requireCleanupPending(t, stateA, true)
 	if got := f.markDelivered(t, relayAllowlistMark{id: s.idA, attempts: 2, ids: idsA}); got != 0 {
 		t.Fatalf("stale-attempt delivered mark = %d, want 0", got)
 	}
@@ -1097,6 +1155,7 @@ func TestRelayOutboxAllowlist_ClaimReplayAndDeliveredLifecycle(t *testing.T) {
 	stateA = f.requireRowState(t, s.idA, relayAllowlistExpectedState{status: "delivered", attempts: 3})
 	requireNoLastError(t, stateA)
 	requireDeliveredAt(t, stateA)
+	requireCleanupPending(t, stateA, false)
 	if got := f.markDelivered(t, relayAllowlistMark{id: s.idA, attempts: 3, ids: idsA}); got != 0 {
 		t.Fatalf("repeat delivered mark = %d, want 0", got)
 	}
@@ -1175,9 +1234,11 @@ func (f *relayAllowlistFixture) requireInvalidAllowlistArrays(t *testing.T) {
 		f.requireSQLState(t, allowlistInvalid(tc.name+": mark_delivered p_agent_ids",
 			relayAllowlistDeliveredProbeQuery, validID, 1, pq.Array(valid.orgs), tc.value))
 		f.requireSQLState(t, allowlistInvalid(tc.name+": mark_failure p_org_ids",
-			relayAllowlistFailureProbeQuery, validID, 1, "failed", "err", 1, tc.value, pq.Array(valid.agents)))
+			relayAllowlistFailureProbeQuery, validID, 1, "failed", "err", 1, false,
+			tc.value, pq.Array(valid.agents)))
 		f.requireSQLState(t, allowlistInvalid(tc.name+": mark_failure p_agent_ids",
-			relayAllowlistFailureProbeQuery, validID, 1, "failed", "err", 1, pq.Array(valid.orgs), tc.value))
+			relayAllowlistFailureProbeQuery, validID, 1, "failed", "err", 1, false,
+			pq.Array(valid.orgs), tc.value))
 	}
 }
 
@@ -1259,9 +1320,13 @@ func (f *relayAllowlistFixture) requireInvalidFailureArgs(t *testing.T) {
 	} {
 		f.requireSQLState(t, allowlistInvalid("mark_failure "+tc.name,
 			relayAllowlistFailureProbeQuery,
-			tc.id, tc.attempts, tc.status, "err", tc.delaySecs,
+			tc.id, tc.attempts, tc.status, "err", tc.delaySecs, false,
 			pq.Array(valid.orgs), pq.Array(valid.agents)))
 	}
+	f.requireSQLState(t, allowlistInvalid("mark_failure null cleanup",
+		relayAllowlistFailureProbeQuery,
+		validID, 1, "failed", "err", 1, nil,
+		pq.Array(valid.orgs), pq.Array(valid.agents)))
 }
 
 func (f *relayAllowlistFixture) requireBoundaryClaimAccepted(t *testing.T) {

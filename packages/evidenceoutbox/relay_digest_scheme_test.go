@@ -50,10 +50,10 @@ func TestUnit_ProcessBatch_DeliversLegacyJSONBDigest(t *testing.T) {
 	rows := sqlmock.NewRows([]string{
 		"id", "org_id", "event_id", "aggregate_id", "aggregate_seq", "schema_version",
 		"event_type", "payload", "payload_digest", "payload_digest_scheme", "delivery_status", "attempts", "available_at",
-		"last_error", "created_at", "delivered_at",
+		"last_error", "created_at", "delivered_at", "projection_cleanup_pending",
 	}).AddRow(id, orgID, eventID, "agg", int64(1), SchemaVersion, EventTypeRunCommitted,
 		payload, legacyJSONBDigest(payload), PayloadDigestSchemePostgresJSONBText,
-		StatusInFlight, 1, now, "", now, nil)
+		StatusInFlight, 1, now, "", now, nil, false)
 	mock.ExpectQuery(`evidence_outbox_claim_pending`).
 		WithArgs(1, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(rows)
 	mock.ExpectCommit()

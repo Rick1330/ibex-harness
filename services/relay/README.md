@@ -31,7 +31,9 @@ is the process wrapper, fence authority client, and operational surface.
 - Each cycle recovers stale in-flight rows, claims a batch, and for each row: validates redaction class/fence/digest, checks the authoritative session fence, delivers through the fence-aware sink hook, then marks delivered or (on failure) failed/poison.
 - Claim, recovery, and mark helpers are allowlist-filtered: a row is processed only when its org is allowed **and** its `evidence_runs` row binds the same org/request to an allowed, non-null agent that belongs to that org. Rows with no matching run/agent are never claimed, recovered, or marked.
 - The ClickHouse sink rechecks the authoritative fence after a projection write (or dedupe hit). A terminal tombstone/stale/not-found result triggers an idempotent exact-key `ALTER TABLE … DELETE` compensation and is never acknowledged as success; a compensation failure stays retryable. This narrows the race but is not a cross-store transaction.
+- A cleanup obligation is carried by the durable `evidence_outbox.projection_cleanup_pending` boolean from migration `000089`, not inferred from `last_error` text. A cleanup-pending failure sets the flag (`ErrProjectionCleanupPending`); `mark_delivered` clears it. A retryable failure on a flagged row stays `failed` even at or above `IBEX_RELAY_MAX_ATTEMPTS`, and a permanent failure still poisons immediately: a tombstone/stale decision clears the flag because compensation completed, while other permanent failures preserve it so the obligation remains visible.
 - Fence `alive` delivers; `tombstoned`, `stale_version`, or `not_found` poisons the row (`ErrTombstonedResource`); a non-`session`/malformed fence poisons without retry (`ErrUnsupportedFenceResource`); database errors stay retryable.
+- `ProcessBatch` isolates each claimed row: a per-row delivery, acknowledgement, or mark-failure error is recorded and the remaining claimed rows are still processed. A cancelled context stops the remaining rows without marking them failed. The batch returns the joined errors, and its counters include only settled rows.
 - Shutdown sets draining, cancels the loop, waits for the in-flight batch, then closes the HTTP surface and dependencies. Claims abandoned by an interrupted batch are recovered by the next cycle's stale-recovery window (`IBEX_RELAY_RECOVER_AFTER`) rather than released at shutdown, which would also reset other instances' claims.
 
 ## Configuration
@@ -62,8 +64,11 @@ supported). It asserts `current_user = ibex_evidence_relay` at startup and fails
 otherwise. Deployment must grant membership of `ibex_evidence_relay` to that login role;
 `ibex_evidence_relay` stays `NOLOGIN` and is not granted to `ibex_app`. Migration `000047`
 grants it `EXECUTE` on the session fence helper; migration `000087` grants it `EXECUTE` on the
-allowlist-filtered outbox helpers and revokes the unfiltered/legacy ones. It still has no direct
-table access.
+allowlist-filtered outbox helpers and revokes the unfiltered/legacy ones. Migration `000089`
+replaces the filtered helpers with cleanup-flag-aware versions (17-column claim, 8-argument
+`mark_failure` requiring a non-null boolean), preserving `ibex_service` ownership,
+`SECURITY DEFINER`, pinned `search_path`, and the same least-privilege grants. It still has no
+direct table access.
 
 ## Metrics
 
@@ -76,12 +81,17 @@ bounded; unknown values collapse to `error`.
 ## Testing
 
 ```sh
-# Unit
-GOTOOLCHAIN=go1.26.12 go test ./services/relay/...
+# Unit (relay library + daemon)
+GOTOOLCHAIN=go1.26.12 go test -race -count=1 ./packages/evidenceoutbox/... ./services/relay/...
 
-# Integration (requires PostgreSQL; use -p 1 so migration locks do not collide)
+# Integration (requires PostgreSQL and ClickHouse; use -p 1 so migration locks do not collide)
 POSTGRES_TEST_DSN=postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable \
-  GOTOOLCHAIN=go1.26.12 go test -tags=integration -p 1 ./services/relay/...
+  GOTOOLCHAIN=go1.26.12 go test -tags=integration -race -count=1 -p 1 ./packages/evidenceoutbox/... ./services/relay/...
+
+# Relay migrations, including 000089 apply/rollback/round-trip
+POSTGRES_TEST_DSN=postgres://ibex:ibex@127.0.0.1:5433/ibex_test?sslmode=disable \
+  GOTOOLCHAIN=go1.26.12 go test -tags=integration -p 1 ./infra/migrations/postgres \
+  -run 'TestRelayOutboxAllowlist|TestRelayCleanupObligation'
 ```
 
 CI wiring: `go-services` (unit + build), `relay-integration` (PostgreSQL integration),
@@ -95,6 +105,7 @@ plus the shared race, lint, coverage, govulncheck, and license jobs.
 - A row whose run binding or allowlist entry disappears after claim can remain `in_flight` until operator intervention. The binding ignores agent soft-deletion so evidence for a deleted agent can still drain rather than strand.
 - The fence read, outbox write, projection, and post-write compensation are not a single atomic transaction. Compensation is best effort: a concurrent tombstone after the final recheck, a crash or ClickHouse outage between insert and compensation, and ClickHouse's asynchronous mutation can still leave a stale projection. A failed compensation keeps the outbox row retrying instead of poisoning it, so cleanup can run until ClickHouse recovers; it can therefore retry indefinitely on a persistent failure.
 - Chat acknowledgement is not response-bound, so durable-before-ack is not yet proven end to end.
-- Rollout ordering: `000087` sorts after `000084_retention_sweep_legal_hold` and the `000085`/`000086` idempotency retention migrations already on main, and requires `000082_service_credentials`; never apply it ahead of them, because golang-migrate records a higher version and skips lower ones on future `migrate up` runs.
+- Rollout ordering: `000087` sorts after `000084_retention_sweep_legal_hold` and the `000085`/`000086` idempotency retention migrations already on main, and requires `000082_service_credentials`; `000089` sorts after `000088` and requires `000087`. Never apply either ahead of its predecessors, because golang-migrate records a higher version and skips lower ones on future `migrate up` runs.
 - Stop or disable the relay while `000087` applies. The migration revokes the pre-`000087` relay-callable helpers, so an old binary fails with `42883` until it is upgraded; a database rollback restores those helpers for the old binary, and binaries must not be mixed across that rollback.
+- Stop or disable the relay while `000089` applies, then start the new binary. Rollback stops the relay, applies `000089` down (which restores the `000087` helper signatures and appends the cleanup marker to `last_error` for flagged rows), then starts the previous binary. Never run old and new binaries mixed across apply or rollback.
 - GAP-005 and GAP-011 remain open; see the [gap register](../../engineering/architecture-v2/18-gap-register.md).
