@@ -9,6 +9,7 @@ import (
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
 	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
 	"github.com/google/uuid"
+	dto "github.com/prometheus/client_model/go"
 )
 
 func newTestChecker(t *testing.T) (*SessionFenceChecker, sqlmock.Sqlmock) {
@@ -175,22 +176,38 @@ func fenceOutcomeSamples(t *testing.T, reg *ibexmetrics.RelayRegistry) map[strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	counts := make(map[string]uint64)
+	mf := findMetricFamily(mfs, "ibex_relay_fence_check_duration_seconds")
+	return outcomeSampleCounts(mf)
+}
+
+func findMetricFamily(mfs []*dto.MetricFamily, name string) *dto.MetricFamily {
 	for _, mf := range mfs {
-		if mf.GetName() != "ibex_relay_fence_check_duration_seconds" {
-			continue
+		if mf.GetName() == name {
+			return mf
 		}
-		for _, m := range mf.GetMetric() {
-			outcome := ""
-			for _, label := range m.GetLabel() {
-				if label.GetName() == "outcome" {
-					outcome = label.GetValue()
-				}
-			}
-			if outcome != "" {
-				counts[outcome] = m.GetHistogram().GetSampleCount()
-			}
+	}
+	return nil
+}
+
+func outcomeSampleCounts(mf *dto.MetricFamily) map[string]uint64 {
+	counts := make(map[string]uint64)
+	if mf == nil {
+		return counts
+	}
+	for _, m := range mf.GetMetric() {
+		outcome := outcomeLabelValue(m)
+		if outcome != "" {
+			counts[outcome] = m.GetHistogram().GetSampleCount()
 		}
 	}
 	return counts
+}
+
+func outcomeLabelValue(m *dto.Metric) string {
+	for _, label := range m.GetLabel() {
+		if label.GetName() == "outcome" {
+			return label.GetValue()
+		}
+	}
+	return ""
 }
