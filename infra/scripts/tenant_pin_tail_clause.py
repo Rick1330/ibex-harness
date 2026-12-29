@@ -477,7 +477,7 @@ def _later_select_ok(
 
 
 _LATER_SOURCE_WORDS = frozenset(
-    {"insert", "update", "delete", "values", "table"}
+    {"insert", "update", "delete", "merge", "values", "table"}
 )
 
 

@@ -50,8 +50,10 @@ from tenant_pin_guc_statements import (  # noqa: E402
     _call_tail,
     _copy_statement_tail_status,
     _is_copy_statement,
+    _statement_first_word,
     _statement_select_head,
 )
+from tenant_pin_later_merge import _wrapper_literal_status  # noqa: E402
 from tenant_pin_tail import _open_case_depth, _tail_fragment_status  # noqa: E402
 
 
@@ -94,7 +96,8 @@ GUC_WRITE = re.compile(
 # A literal is a GUC write only when it opens as SQL and the call is not
 # followed by prose. The statement test is deliberately linear: the call itself
 # is checked separately, and the tail is inspected with a small scanner.
-_QUERY_STARTER_PATTERN = r"(?:SELECT\b|WITH\b|VALUES\s*\(|TABLE\b)"
+_QUERY_STARTER_ALTERNATIVES = r"SELECT\b|WITH\b|VALUES\s*\(|TABLE\b"
+_QUERY_STARTER_PATTERN = r"(?:" + _QUERY_STARTER_ALTERNATIVES + r")"
 _GROUPED_QUERY_STARTER_PATTERN = r"(?:\(\s*)*" + _QUERY_STARTER_PATTERN
 _CREATE_AS_SELECT_PATTERN = (
     r"CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?"
@@ -110,13 +113,20 @@ _PREPARE_AS_SELECT_PATTERN = (
     r"(?:\s*\((?:[^()]|\([^()]*\))*\))?\s+AS\s+"
     + _GROUPED_QUERY_STARTER_PATTERN
 )
+_PREPARE_AS_MERGE_PATTERN = (
+    r"PREPARE\s+(?:\"[^\"]+\"|[^\W\d]\w*)"
+    r"(?:\s*\((?:[^()]|\([^()]*\))*\))?\s+AS\s+(?:\(\s*)*MERGE\s+INTO\b"
+)
 _DECLARE_CURSOR_PATTERN = (
     r"DECLARE\s+(?:\"[^\"]+\"|[^\W\d]\w*)\s+"
     r"(?:(?:BINARY|ASENSITIVE|INSENSITIVE|SCROLL|NO)\s+)*"
     r"CURSOR\s+(?:(?:WITH|WITHOUT)\s+HOLD\s+)?FOR\s+"
     + _GROUPED_QUERY_STARTER_PATTERN
 )
-_COPY_QUERY_PATTERN = r"COPY\s*\(\s*(?:\(\s*)*" + _QUERY_STARTER_PATTERN
+_COPY_QUERY_PATTERN = (
+    r"COPY\s*\(\s*(?:\(\s*)*"
+    r"(?:" + _QUERY_STARTER_ALTERNATIVES + r"|MERGE\s+INTO\b)"
+)
 GUC_WRITE_STATEMENT = re.compile(
     r"(?is)^\s*(?:;\s*)*(?:"
     r"SELECT\b|"
@@ -125,10 +135,12 @@ GUC_WRITE_STATEMENT = re.compile(
     r"VALUES\s*\(|"
     r"SET\s+(?:LOCAL\s+|SESSION\s+)?(?:app\.current_org_id|\"app\.current_org_id\")\s*=|"
     r"(?:INSERT|UPDATE|DELETE|EXPLAIN)\b|"
+    r"MERGE\s+INTO\b|"
     rf"{_SET_CONFIG_CALL}|"
     rf"{_CREATE_AS_SELECT_PATTERN}|"
     rf"{_COPY_QUERY_PATTERN}|"
     rf"{_PREPARE_AS_SELECT_PATTERN}|"
+    rf"{_PREPARE_AS_MERGE_PATTERN}|"
     rf"{_DECLARE_CURSOR_PATTERN}|"
     r"(?:\(\s*)+"
     + _QUERY_STARTER_PATTERN
@@ -403,10 +415,39 @@ def _set_local_tail_status(
     )
 
 
+_MERGE_WRAPPER_WORDS = frozenset({"merge", "with", "explain", "prepare"})
+_NOT_WRAPPER = object()
+
+
+def _merge_tail_status(
+    text: str, call: re.Match[str]
+) -> bool | None | object:
+    if _statement_first_word(text) not in _MERGE_WRAPPER_WORDS:
+        return _NOT_WRAPPER
+    try:
+        open_case = _open_case_depth(text, call.start())
+        result = _wrapper_literal_status(text, open_case)
+    except RecursionError:
+        return None
+    if result is None:
+        return _NOT_WRAPPER
+    valid, merge_shaped = result
+    if valid:
+        return True
+    if merge_shaped:
+        return False
+    return _NOT_WRAPPER
+
+
 def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
     """True valid tail, False prose, None when parser exhaustion is indeterminate."""
     if _is_copy_statement(text):
         return _copy_statement_tail_status(text, call)
+    merge_status = _merge_tail_status(text, call)
+    if merge_status is None:
+        return None
+    if merge_status is not _NOT_WRAPPER:
+        return merge_status
     stripped = _call_tail(text, call).strip()
     if _is_set_local_call(call):
         return _set_local_tail_status(text, call, stripped)
