@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Callable
+
 from tenant_pin_tail_expr import (
     _RESERVED_WORDS,
     _is_ident_token,
@@ -10,6 +12,7 @@ from tenant_pin_tail_expr import (
     _is_word,
     _is_word_token,
     _parse_expr_from_operand,
+    _parse_type_name,
     _skip_qualified_words,
 )
 
@@ -99,6 +102,120 @@ def _matches_word_sequence(
         if not _is_word(tokens, index + offset, word):
             return False
     return True
+
+
+def _prepare_types_end(tokens: list[tuple[str, str]], index: int) -> int:
+    """End of an optional ``PREPARE name (type, ...)`` type list."""
+    if not _is_punct(tokens, index, "("):
+        return index
+    cursor = index + 1
+    if _is_punct(tokens, cursor, ")"):
+        return cursor + 1
+    while True:
+        cursor = _parse_type_name(tokens, cursor)
+        if cursor == -1:
+            return -1
+        if _is_punct(tokens, cursor, ")"):
+            return cursor + 1
+        if not _is_punct(tokens, cursor, ","):
+            return -1
+        cursor += 1
+
+
+_ItemEnd = Callable[[list[tuple[str, str]], int], int]
+
+
+def _option_group_end(
+    tokens: list[tuple[str, str]], index: int, item_end: _ItemEnd
+) -> int:
+    """End of a non-empty ``(option [, ...])`` group, or ``-1``."""
+    if not _is_punct(tokens, index, "("):
+        return -1
+    cursor = index + 1
+    while True:
+        cursor = item_end(tokens, cursor)
+        if cursor == -1:
+            return -1
+        if _is_punct(tokens, cursor, ")"):
+            return cursor + 1
+        if not _is_punct(tokens, cursor, ","):
+            return -1
+        cursor += 1
+
+
+def _is_option_boundary(tokens: list[tuple[str, str]], index: int) -> bool:
+    if _is_punct(tokens, index, ","):
+        return True
+    return _is_punct(tokens, index, ")")
+
+
+def _is_boolean_option_token(token: tuple[str, str]) -> bool:
+    if token[0] == "number":
+        return token[1] in ("0", "1")
+    if token[0] != "word":
+        return False
+    return token[1] in ("true", "false", "on", "off")
+
+
+def _boolean_option_value_end(
+    tokens: list[tuple[str, str]], index: int
+) -> int:
+    if _is_option_boundary(tokens, index):
+        return index
+    if index >= len(tokens):
+        return -1
+    if not _is_boolean_option_token(tokens[index]):
+        return -1
+    return index + 1
+
+
+def _enum_option_value_end(
+    tokens: list[tuple[str, str]], index: int, values: frozenset[str]
+) -> int:
+    if index >= len(tokens):
+        return -1
+    token = tokens[index]
+    if token[0] != "word":
+        return -1
+    if token[1] not in values:
+        return -1
+    return index + 1
+
+
+_EXPLAIN_BOOLEAN_OPTIONS = frozenset(
+    {
+        "analyze", "analyse", "verbose", "costs", "settings", "generic_plan",
+        "buffers", "wal", "timing", "summary", "memory",
+    }
+)
+_EXPLAIN_FORMAT_VALUES = frozenset({"text", "json", "xml", "yaml"})
+_EXPLAIN_SERIALIZE_VALUES = frozenset({"text", "binary"})
+
+
+def _explain_option_item_end(
+    tokens: list[tuple[str, str]], index: int
+) -> int:
+    if index >= len(tokens):
+        return -1
+    token = tokens[index]
+    if token[0] != "word":
+        return -1
+    name = token[1]
+    cursor = index + 1
+    if name in _EXPLAIN_BOOLEAN_OPTIONS:
+        return _boolean_option_value_end(tokens, cursor)
+    if name == "format":
+        return _enum_option_value_end(tokens, cursor, _EXPLAIN_FORMAT_VALUES)
+    if name == "serialize":
+        return _enum_option_value_end(tokens, cursor, _EXPLAIN_SERIALIZE_VALUES)
+    return -1
+
+
+def _explain_options_end(
+    tokens: list[tuple[str, str]], index: int
+) -> int:
+    """End of a validated ``EXPLAIN (option [, ...])`` group, or ``-1``."""
+    return _option_group_end(tokens, index, _explain_option_item_end)
 
 
 def _is_name_token(tokens: list[tuple[str, str]], index: int) -> bool:

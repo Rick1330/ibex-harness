@@ -19,13 +19,13 @@ func TestUnit_ProcessBatch_CleanupPendingPrecedence(t *testing.T) {
 	cases := []deliverFailureCase{
 		{
 			name: "cleanup_pending_error_retries_at_max", attempts: 2, maxAttempts: 2,
-			wantFailed: 1, markStatus: StatusFailed, wantCleanup: true,
+			wantFailed: 1, wantCleanupPending: 1, markStatus: StatusFailed, wantCleanup: true,
 			deliverErr:  fmt.Errorf("sink cleanup: %w", ErrProjectionCleanupPending),
 			wantErrText: "sink cleanup: evidenceoutbox: projection cleanup pending",
 		},
 		{
 			name: "row_flag_survives_transient_error_at_max", attempts: 2, maxAttempts: 2,
-			wantFailed: 1, markStatus: StatusFailed, cleanupPending: true, wantCleanup: true,
+			wantFailed: 1, wantCleanupPending: 1, markStatus: StatusFailed, cleanupPending: true, wantCleanup: true,
 			deliverErr: errors.New("sink down"), wantErrText: "sink down",
 		},
 		{
@@ -36,7 +36,7 @@ func TestUnit_ProcessBatch_CleanupPendingPrecedence(t *testing.T) {
 		},
 		{
 			name: "row_flag_preserved_by_permanent_failure", attempts: 1, maxAttempts: 5,
-			wantPoisoned: 1, markStatus: StatusPoison, cleanupPending: true, wantCleanup: true,
+			wantPoisoned: 1, wantCleanupPending: 1, markStatus: StatusPoison, cleanupPending: true, wantCleanup: true,
 			deliverErr:  fmt.Errorf("relay fence: %w", ErrUnsupportedFenceResource),
 			wantErrText: "relay fence: evidenceoutbox: unsupported fence resource type",
 		},

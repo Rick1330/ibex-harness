@@ -54,7 +54,8 @@ _EXPRESSION_HEAD_WORDS = frozenset(
 )
 _IS_POSTFIX_WORDS = frozenset({"null", "true", "false", "unknown"})
 _TAIL_TOKEN = re.compile(
-    r"""(?s)'(?:[^']|'')*'|"(?:[^"]|"")*"|\$\$[^$]*\$\$|\$\d+|[^\W\d][\w$]*|"""
+    r"""(?s)[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"""
+    r""""(?:[^"]|"")*"|\$\$[^$]*\$\$|\$\d+|[^\W\d][\w$]*|"""
     r"""\d+(?:\.\d+)?|!~\*|!~|~\*|::|\|\||->>|->|\#>>|\#>|<<|>>|"""
     r"""<=|>=|<>|!=|@>|<@|\?\||\?&|#-|[^\s]"""
 )
@@ -70,8 +71,20 @@ def _tail_tokens(tail: str) -> list[tuple[str, str]]:
     return tokens
 
 
+def _is_tail_string_token(raw: str) -> bool:
+    if raw.startswith("$$"):
+        return True
+    if raw[0] == "'":
+        return True
+    if len(raw) < 2:
+        return False
+    if raw[0] not in ("e", "E"):
+        return False
+    return raw[1] == "'"
+
+
 def _classify_tail_token(raw: str) -> tuple[str, str]:
-    if raw[0] == "'" or raw.startswith("$$"):
+    if _is_tail_string_token(raw):
         return "string", raw
     if raw.startswith("$") and raw[1:].isdigit():
         return "number", raw

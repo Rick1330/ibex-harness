@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ type stubRelay struct {
 	recoverN     int64
 	recoverErr   error
 	recoverOlder time.Duration
+	recoverBlock bool
 	batchResult  evidenceoutbox.RelayBatchResult
 	batchErr     error
 	batchCalls   atomic.Int64
@@ -30,9 +32,15 @@ func (s *stubRelay) ProcessBatch(context.Context) (evidenceoutbox.RelayBatchResu
 	return s.batchResult, s.batchErr
 }
 
-func (s *stubRelay) RecoverInFlight(_ context.Context, olderThan time.Duration) (int64, error) {
+func (s *stubRelay) RecoverInFlight(ctx context.Context, olderThan time.Duration) (int64, error) {
 	s.recoverCalls.Add(1)
 	s.recoverOlder = olderThan
+	if s.recoverBlock {
+		// Block until the operation context times out, so the error is a real
+		// operation deadline rather than a synthetic error value.
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
 	return s.recoverN, s.recoverErr
 }
 
@@ -55,8 +63,10 @@ func loopTestDeps(stub *stubRelay) (loopDeps, *ibexmetrics.RelayRegistry) {
 
 func TestRunOnce_RecordsBatchOutcome(t *testing.T) {
 	stub := &stubRelay{
-		recoverN:    2,
-		batchResult: evidenceoutbox.RelayBatchResult{Claimed: 3, Delivered: 2, Failed: 1, Poisoned: 0},
+		recoverN: 2,
+		batchResult: evidenceoutbox.RelayBatchResult{
+			Claimed: 3, Delivered: 2, Failed: 1, Poisoned: 0, CleanupPending: 2,
+		},
 	}
 	deps, reg := loopTestDeps(stub)
 	if err := runOnce(context.Background(), deps); err != nil {
@@ -65,31 +75,77 @@ func TestRunOnce_RecordsBatchOutcome(t *testing.T) {
 	if stub.recoverOlder != time.Second {
 		t.Fatalf("recover olderThan: got %s", stub.recoverOlder)
 	}
-	for name, want := range map[string]float64{
-		"ibex_relay_claimed_total":     3,
-		"ibex_relay_delivered_total":   2,
-		"ibex_relay_retried_total":     1,
-		"ibex_relay_recovered_total":   2,
-		"ibex_relay_dead_letter_total": 0,
-	} {
-		if got := metricValue(t, reg, name); got != want {
-			t.Fatalf("%s: got %v want %v", name, got, want)
-		}
-	}
+	assertMetrics(t, reg, map[string]float64{
+		"ibex_relay_claimed_total":          3,
+		"ibex_relay_delivered_total":        2,
+		"ibex_relay_retried_total":          1,
+		"ibex_relay_recovered_total":        2,
+		"ibex_relay_dead_letter_total":      0,
+		"ibex_relay_cleanup_failures_total": 2,
+		"ibex_relay_recover_errors_total":   0,
+	})
 	if got := metricSeriesCount(t, reg, "ibex_relay_batch_duration_seconds"); got != 1 {
 		t.Fatalf("batch duration series: %d", got)
 	}
 }
 
+func assertMetrics(t *testing.T, reg *ibexmetrics.RelayRegistry, want map[string]float64) {
+	t.Helper()
+	for name, expected := range want {
+		if got := metricValue(t, reg, name); got != expected {
+			t.Fatalf("%s: got %v want %v", name, got, expected)
+		}
+	}
+}
+
 func TestRunOnce_RecoverFailureSkipsBatch(t *testing.T) {
 	stub := &stubRelay{recoverErr: errors.New("db down")}
-	deps, _ := loopTestDeps(stub)
+	deps, reg := loopTestDeps(stub)
 	if err := runOnce(context.Background(), deps); err == nil {
 		t.Fatal("recover failure must surface")
 	}
 	if stub.batchCalls.Load() != 0 {
 		t.Fatalf("batch must not run after recover failure, calls=%d", stub.batchCalls.Load())
 	}
+	assertMetrics(t, reg, map[string]float64{
+		"ibex_relay_recover_errors_total":   1,
+		"ibex_relay_cleanup_failures_total": 0,
+		"ibex_relay_claimed_total":          0,
+		"ibex_relay_delivered_total":        0,
+		"ibex_relay_retried_total":          0,
+		"ibex_relay_dead_letter_total":      0,
+	})
+}
+
+func TestRunOnce_CanceledParentDuringRecoverDoesNotCountError(t *testing.T) {
+	stub := &stubRelay{recoverErr: fmt.Errorf("recover: %w", context.Canceled)}
+	deps, reg := loopTestDeps(stub)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := runOnce(ctx, deps); err == nil {
+		t.Fatal("canceled parent recovery must still surface the error")
+	}
+	if stub.batchCalls.Load() != 0 {
+		t.Fatalf("batch must not run after parent cancellation, calls=%d", stub.batchCalls.Load())
+	}
+	assertMetrics(t, reg, map[string]float64{
+		"ibex_relay_recover_errors_total": 0,
+	})
+}
+
+func TestRunOnce_RecoverTimeoutWithLiveParentCountsError(t *testing.T) {
+	stub := &stubRelay{recoverBlock: true}
+	deps, reg := loopTestDeps(stub)
+	deps.cfg.OperationTimeout = 20 * time.Millisecond
+	if err := runOnce(context.Background(), deps); err == nil {
+		t.Fatal("recover failure must surface")
+	}
+	if stub.batchCalls.Load() != 0 {
+		t.Fatalf("batch must not run after recover failure, calls=%d", stub.batchCalls.Load())
+	}
+	assertMetrics(t, reg, map[string]float64{
+		"ibex_relay_recover_errors_total": 1,
+	})
 }
 
 func TestRunOnce_BatchFailureRecordsErrorResult(t *testing.T) {
@@ -104,6 +160,10 @@ func TestRunOnce_BatchFailureRecordsErrorResult(t *testing.T) {
 	if got := metricSeriesCount(t, reg, "ibex_relay_batches_total"); got != 1 {
 		t.Fatalf("batch result series: %d", got)
 	}
+	assertMetrics(t, reg, map[string]float64{
+		"ibex_relay_cleanup_failures_total": 0,
+		"ibex_relay_recover_errors_total":   0,
+	})
 }
 
 func TestRunLoop_StopsWhenContextCanceled(t *testing.T) {
@@ -203,22 +263,22 @@ func waitFor(t *testing.T, cond func() bool) {
 
 func TestRunOnce_PartialBatchRecordsCompletedWork(t *testing.T) {
 	stub := &stubRelay{
-		batchResult: evidenceoutbox.RelayBatchResult{Claimed: 2, Delivered: 1, Failed: 1},
-		batchErr:    errors.New("finalize failed"),
+		batchResult: evidenceoutbox.RelayBatchResult{
+			Claimed: 2, Delivered: 1, Failed: 1, CleanupPending: 1,
+		},
+		batchErr: errors.New("finalize failed"),
 	}
 	deps, reg := loopTestDeps(stub)
 	if err := runOnce(context.Background(), deps); err == nil {
 		t.Fatal("batch error must surface")
 	}
-	for name, want := range map[string]float64{
-		"ibex_relay_claimed_total":   2,
-		"ibex_relay_delivered_total": 1,
-		"ibex_relay_retried_total":   1,
-	} {
-		if got := metricValue(t, reg, name); got != want {
-			t.Fatalf("%s: got %v want %v", name, got, want)
-		}
-	}
+	assertMetrics(t, reg, map[string]float64{
+		"ibex_relay_claimed_total":          2,
+		"ibex_relay_delivered_total":        1,
+		"ibex_relay_retried_total":          1,
+		"ibex_relay_cleanup_failures_total": 1,
+		"ibex_relay_recover_errors_total":   0,
+	})
 	if got := metricSeriesCount(t, reg, "ibex_relay_batches_total"); got != 1 {
 		t.Fatalf("batch result series: %d", got)
 	}

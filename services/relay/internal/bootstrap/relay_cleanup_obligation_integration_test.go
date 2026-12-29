@@ -212,16 +212,22 @@ func TestIntegration_RelayCleanupObligationRetriesThenPoisons(t *testing.T) {
 	scripted := &scriptedRelayDeliverer{errs: []error{cleanupErr, sinkDownErr, sinkDownErr, tombstoneErr}}
 	relay := f.newScriptedRelay(scripted, 2)
 
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1}, "cleanup pending")
+	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Failed: 1, CleanupPending: 1,
+	}, "cleanup pending")
 	state := f.requireFailedCleanupRow(1, cleanupErr.Error())
 	requireContains(t, state.lastError, "projection cleanup pending")
 
 	backdateOutboxAvailable(t, f.admin, f.rowID)
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1}, "sink down at ceiling")
+	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Failed: 1, CleanupPending: 1,
+	}, "sink down at ceiling")
 	f.requireFailedCleanupRow(2, sinkDownErr.Error())
 
 	backdateOutboxAvailable(t, f.admin, f.rowID)
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1}, "sink down past ceiling")
+	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Failed: 1, CleanupPending: 1,
+	}, "sink down past ceiling")
 	f.requireFailedCleanupRow(3, sinkDownErr.Error())
 
 	backdateOutboxAvailable(t, f.admin, f.rowID)
@@ -241,7 +247,9 @@ func TestIntegration_RelayCleanupObligationClearedOnDelivery(t *testing.T) {
 	scripted := &scriptedRelayDeliverer{errs: []error{cleanupErr, nil}}
 	relay := f.newScriptedRelay(scripted, 2)
 
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1}, "cleanup pending")
+	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Failed: 1, CleanupPending: 1,
+	}, "cleanup pending")
 	f.requireFailedCleanupRow(1, cleanupErr.Error())
 
 	backdateOutboxAvailable(t, f.admin, f.rowID)
@@ -265,11 +273,15 @@ func TestIntegration_RelayCleanupObligationRetainedOnPermanentFailure(t *testing
 	scripted := &scriptedRelayDeliverer{errs: []error{cleanupErr, unsupportedErr}}
 	relay := f.newScriptedRelay(scripted, 5)
 
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1}, "cleanup pending")
+	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Failed: 1, CleanupPending: 1,
+	}, "cleanup pending")
 	f.requireFailedCleanupRow(1, cleanupErr.Error())
 
 	backdateOutboxAvailable(t, f.admin, f.rowID)
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Poisoned: 1}, "unsupported fence")
+	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Poisoned: 1, CleanupPending: 1,
+	}, "unsupported fence")
 	f.requirePoisonRow(poisonRowExpectation{
 		attempts: 2, lastError: unsupportedErr.Error(), cleanup: true,
 	})
@@ -286,7 +298,9 @@ func TestIntegration_RelayCleanupObligationScopedByAllowlist(t *testing.T) {
 	scripted := &scriptedRelayDeliverer{errs: []error{cleanupErr}}
 	relay := f.newScriptedRelay(scripted, 5)
 
-	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{Claimed: 1, Failed: 1}, "cleanup pending")
+	f.requireBatch(relay, evidenceoutbox.RelayBatchResult{
+		Claimed: 1, Failed: 1, CleanupPending: 1,
+	}, "cleanup pending")
 	f.requireFailedCleanupRow(1, cleanupErr.Error())
 	f.setRowInFlight()
 
