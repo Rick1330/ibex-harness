@@ -1,22 +1,13 @@
 #!/usr/bin/env python3
-"""Parameter, result, and local binding scope helpers for ``check-tenant-pin.py``."""
+"""Parameter and result scope parsing for ``check-tenant-pin.py``."""
 
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Callable, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
-from tenant_pin_header import _ASSIGN_OP, _assignment_lhs
 from tenant_pin_lexer import _match_pair
-from tenant_pin_specs import (
-    GROUPED_DECL,
-    _IDENT_FULL,
-    _grouped_binding_offsets,
-    _grouped_spec_names,
-    _lhs_items,
-    _split_grouped_specs,
-    _top_level_spans,
-)
+from tenant_pin_specs import _IDENT_FULL, _top_level_spans
 
 if TYPE_CHECKING:
     from tenant_pin_rules import Unit
@@ -25,17 +16,16 @@ _PARAM_NAME = re.compile(r"\s*([^\W\d]\w*)")
 _RESULT_TYPE_KEYWORDS = frozenset(
     {"map", "chan", "func", "struct", "interface"}
 )
-_DECL_NAMES = re.compile(
-    r"\b(?:var|const)\s+((?:[^\W\d]\w*\s*,\s*)*[^\W\d]\w*)"
-)
 
 
 class UnitScope(NamedTuple):
-    """Effective parameters, named results, and enclosing locals."""
+    """Effective parameters, named results, enclosing locals, and own texts."""
 
     params: str
     result_names: frozenset[str]
     enclosing_local_names: frozenset[str] = frozenset()
+    raw_newlines: frozenset[int] = frozenset()
+    nocomment: str | None = None
 
 
 def _strip_outer_parens(text: str) -> str:
@@ -52,20 +42,69 @@ def _split_parameter_items(params: str) -> list[str]:
     return [text[start:end] for start, end in _top_level_spans(text)]
 
 
-def _parameter_name(item: str) -> str | None:
-    text = item.lstrip()
+def _parse_param_item(item: str) -> tuple[str, str] | None:
+    """Name and declared type of one parameter item, or ``None`` if type-only."""
+    text = item.strip()
     match = _PARAM_NAME.match(text)
     if match is None:
         return None
     if text[match.end():].startswith("."):
         return None
-    return match.group(1)
+    return match.group(1), text[match.end():].strip()
+
+
+def _parameter_name(item: str) -> str | None:
+    parsed = _parse_param_item(item)
+    if parsed is None:
+        return None
+    return parsed[0]
 
 
 def _parameter_names(params: str) -> set[str]:
     """Bound parameter names, ignoring package-qualified type selectors."""
     names = (_parameter_name(item) for item in _split_parameter_items(params))
     return {name for name in names if name is not None}
+
+
+def _parameter_bindings(params: str) -> dict[str, str]:
+    """Map each named parameter (including a named receiver) to its type."""
+    bindings: dict[str, str] = {}
+    pending: list[str] = []
+    for item in _split_parameter_items(params):
+        parsed = _parse_param_item(item)
+        if parsed is None:
+            pending = []
+            continue
+        name, declared = parsed
+        if not declared:
+            pending.append(name)
+            continue
+        bindings.update((bound, declared) for bound in (*pending, name))
+        pending = []
+    return bindings
+
+
+def _strip_wrapper_prefix(text: str) -> str:
+    current = text.strip()
+    while current:
+        if current.startswith("..."):
+            current = current[3:].strip()
+            continue
+        if current.startswith("*"):
+            current = current[1:].strip()
+            continue
+        if not current.startswith("("):
+            break
+        closing = _match_pair(current, 0, "(", ")")
+        if closing != len(current) - 1:
+            break
+        current = current[1:-1].strip()
+    return current
+
+
+def _wrapper_type(declared: str) -> str:
+    """The base type name of a possibly pointer/parenthesized parameter type."""
+    return _strip_wrapper_prefix(declared)
 
 
 def _combined_params(groups: tuple[str, ...]) -> str:
@@ -89,14 +128,24 @@ def _unit_scope(unit: Unit) -> UnitScope:
         _effective_params(unit),
         _effective_result_names(unit),
         unit.enclosing_local_names,
+        unit.raw_newlines,
+        unit.own_nocomment,
     )
 
 
-def _call_site_scope(unit: Unit) -> UnitScope:
+def _call_site_scope(
+    unit: Unit,
+    raw_newlines: frozenset[int] | None = None,
+    nocomment: str | None = None,
+) -> UnitScope:
+    raws = unit.raw_newlines if raw_newlines is None else raw_newlines
+    text = unit.own_nocomment if nocomment is None else nocomment
     return UnitScope(
         _combined_params(unit.enclosing_params),
         unit.enclosing_result_names,
         unit.enclosing_local_names,
+        raws,
+        text,
     )
 
 
@@ -180,150 +229,9 @@ def _bound_by_params(name: str, params: str) -> bool:
     return name in _parameter_names(params)
 
 
-def _local_binding(
-    code: str,
-    name: str,
-    params: str = "",
-    result_names: frozenset[str] = frozenset(),
-) -> bool:
-    """True when parameters or ``code`` declare/assign the bare identifier."""
-    if name in result_names:
-        return True
-    if _bound_by_params(name, params):
-        return True
-    word = re.escape(name)
-    if re.search(rf"\b(?:var|const)\s+(?:[^\W\d]\w*\s*,\s*)*{word}\b", code):
-        return True
-    if re.search(rf"(?<![\w.]){word}\s*(?:,\s*[^\W\d]\w*\s*)*:=", code):
-        return True
-    if re.search(rf"(?<![\w.]){word}\s*=(?!=)", code):
-        return True
-    return bool(_grouped_binding_offsets(name, code))
-
-
-def _local_binding_in_scope(code: str, name: str, scope: UnitScope) -> bool:
-    if name in scope.enclosing_local_names:
-        return True
-    return _local_binding(code, name, scope.params, scope.result_names)
-
-
 def _parameter_shadows(
     name: str, params: str, result_names: frozenset[str] = frozenset()
 ) -> bool:
     if name in result_names:
         return True
     return name in _parameter_names(params)
-
-
-def _lhs_ident_names(lhs: str) -> set[str]:
-    items = _lhs_items(lhs)
-    return {
-        item for item in items if _IDENT_FULL.fullmatch(item) is not None
-    }
-
-
-def _short_decl_names(code: str, match: re.Match[str]) -> set[str]:
-    if not match.group(0).endswith(":="):
-        return set()
-    return _lhs_ident_names(_assignment_lhs(code, match.start()))
-
-
-def _short_declaration_names(code: str) -> set[str]:
-    groups = (
-        _short_decl_names(code, match)
-        for match in _ASSIGN_OP.finditer(code)
-    )
-    return {name for group in groups for name in group}
-
-
-def _declared_names(code: str) -> set[str]:
-    groups = (
-        _lhs_ident_names(match.group(1))
-        for match in _DECL_NAMES.finditer(code)
-    )
-    return {name for group in groups for name in group}
-
-
-def _grouped_names_for_match(
-    code: str, match: re.Match[str]
-) -> set[str]:
-    opening = code.find("(", match.start())
-    closing = _match_pair(code, opening, "(", ")")
-    if closing == -1:
-        return set()
-    specs = _split_grouped_specs(code[opening + 1:closing])
-    return {
-        name
-        for _, spec in specs
-        for name in _grouped_spec_names(spec)
-    }
-
-
-def _grouped_binding_names(code: str) -> set[str]:
-    groups = (
-        _grouped_names_for_match(code, match)
-        for match in GROUPED_DECL.finditer(code)
-    )
-    return {name for group in groups for name in group}
-
-
-def _local_binding_names(code: str) -> frozenset[str]:
-    """Names locally declared/assigned in ``code``."""
-    names = _short_declaration_names(code)
-    names.update(_declared_names(code))
-    names.update(_grouped_binding_names(code))
-    return frozenset(names)
-
-
-def _offset_in_body(offset: int, start: int, end: int) -> bool:
-    if offset < start:
-        return False
-    return offset <= end
-
-
-def _unit_raw_newlines(
-    unit: Unit, raw_newlines: frozenset[int]
-) -> frozenset[int]:
-    start, end = unit.body
-    return frozenset(
-        offset - start
-        for offset in raw_newlines
-        if _offset_in_body(offset, start, end)
-    )
-
-
-def _propagate_local_names(
-    unit: Unit, inherited: frozenset[str] = frozenset()
-) -> None:
-    unit.enclosing_local_names = inherited
-    child_inherited = inherited | unit.local_names
-    for child in unit.children:
-        _propagate_local_names(child, child_inherited)
-
-
-def _flatten(roots: list[Unit]) -> list[Unit]:
-    """Every unit, parents before their children."""
-    units: list[Unit] = []
-    for root in roots:
-        units.append(root)
-        units.extend(_flatten(root.children))
-    return units
-
-
-def _initialize_unit_scopes(
-    roots: list[Unit],
-    masked: str,
-    raw_newlines: frozenset[int],
-    own_masked: Callable[[str, Unit], str],
-) -> None:
-    units = _flatten(roots)
-    for unit in units:
-        code = own_masked(masked, unit)
-        unit.local_names = _local_binding_names(code)
-        unit.raw_newlines = _unit_raw_newlines(unit, raw_newlines)
-    for root in roots:
-        _propagate_local_names(root)
-
-
-def _line_of(source: str, offset: int) -> int:
-    return source.count("\n", 0, offset) + 1

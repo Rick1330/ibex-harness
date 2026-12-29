@@ -483,11 +483,12 @@ only remaining copy is `5.1.9`, reached through `archiver → readdir-glob`, whi
 site build is verified against this resolution; if a future lockfile reintroduces minimatch `>=7.0.0 <11.0.1`,
 `osv-scan` must fail.
 
-`node-forge` (GHSA-6889-vf6x-f3g5, GHSA-6cv4-p8m7-4r25, GHSA-j8rw-jp99-435v, GHSA-w4xr-hqv8-ch44) is **fixed**, not
-waived: `pnpm.overrides` raises the floor to `>=1.4.3 <2`, which resolves 1.4.3 for the only importer,
-`node-forge <- listhen <- nitropack <- @nuxt/nitro-server`. Three of the four advisories are Moderate and one is Low;
-all four are fixed in 1.4.3. The package is not in the built Nitro output at all, so no deployed artifact carries it,
-and `node-forge` 1.4.3 declares no dependencies of its own, so the bump widens nothing transitively.
+`node-forge` (GHSA-6889-vf6x-f3g5, GHSA-6cv4-p8m7-4r25, GHSA-j8rw-jp99-435v, GHSA-w4xr-hqv8-ch44,
+GHSA-4f24-j528-49r3) is **fixed**, not waived: `pnpm.overrides` raises the floor to `>=1.5.0 <2`, which resolves
+1.5.0 for the only importer, `node-forge <- listhen <- nitropack <- @nuxt/nitro-server` (override and resolution merged
+in #1610 at `a695bb05`). Three of the four original advisories are Moderate and one is Low; all five are fixed in
+1.5.0. The package is not in the built Nitro output at all, so no deployed artifact carries it, and `node-forge` 1.5.0
+declares no dependencies of its own, so the bump widens nothing transitively.
 
 ### 9.0.2 SAST remediation thresholds (OSPS-VM-06.01–06.02)
 
