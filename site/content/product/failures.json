@@ -1,0 +1,25 @@
+{
+  "status": "PROVISIONAL",
+  "verifiedDate": "2026-12-30",
+  "sourceOfTruth": "engineering/architecture-v2/00-status-and-evidence.md",
+  "cases": [
+    {
+      "title": "Memory retrieval misses its deadline",
+      "description": "Completed branches can still supply context. If only the directive is available, the request can continue with that directive alone.",
+      "href": "/docs/context/ranking-and-packing",
+      "label": "Read about deadlines →"
+    },
+    {
+      "title": "Evidence delivery falls behind",
+      "description": "For governed sessions with evidence configured, IBEX attempts a best-effort outbox write after the response. The relay is off by default. Check capture and delivery separately.",
+      "href": "/demo/#evidence",
+      "label": "Inspect sample captures →"
+    },
+    {
+      "title": "The model call times out",
+      "description": "Compare the trace with the conversation. A missing assistant reply and a completed memory lookup can belong to the same turn.",
+      "href": "/product/console",
+      "label": "Investigate in the Console guide →"
+    }
+  ]
+}

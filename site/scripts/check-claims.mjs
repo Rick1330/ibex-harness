@@ -44,6 +44,7 @@ const layout = {
   prose: ['app/pages', 'content/docs', 'content/blog', 'app/components'],
   data: 'app/data',
   ledger: 'app/data/ledger.ts',
+  product: 'content/product',
   benchmarks: 'public/benchmarks',
 }
 
@@ -131,7 +132,7 @@ export const unreadableLabel = 'claim value that cannot be inspected (needs a st
 
 const proseFile = name => /\.(?:md|vue)$/.test(name)
 const dataFile = name => name.endsWith('.ts') && !name.endsWith('.test.ts')
-const benchmarkFile = name => name.endsWith('.json')
+const jsonFile = name => name.endsWith('.json')
 const isText = value => typeof value === 'string'
 const isFilledText = value => isText(value) && value.length > 0
 
@@ -783,7 +784,7 @@ function newlinesBetween(source, start, end) {
 }
 
 /**
- * The string values of a benchmark artifact, one entry per value at the line it
+ * The string values of product copy or a benchmark artifact, one entry per value at the line it
  * opens on. Keys are skipped and numbers are never read: the artifact's numbers are
  * schema-checked, and a sentence is what the prose rule covers. A token that cannot
  * be read stops the scan and is reported, so a malformed artifact fails the check
@@ -1244,13 +1245,13 @@ function proseTexts(file, source) {
 
 /**
  * The text a rule runs against: every line of a prose file, the claim values of
- * `ledger.ts`, and the string values of a published benchmark artifact. The root is
+ * `ledger.ts`, and the string values in product and benchmark JSON. The root is
  * a parameter so a fixture tree is scanned by this dispatch rather than by a copy
  * of it.
  */
 export function scannedTexts(file, source, siteRoot = site) {
   if (file === join(siteRoot, layout.ledger)) return ledgerClaimTexts(source)
-  if (file.startsWith(join(siteRoot, layout.benchmarks))) return benchmarkClaimTexts(source)
+  if (jsonFile(file)) return benchmarkClaimTexts(source)
   return proseTexts(file, source)
 }
 
@@ -1355,7 +1356,8 @@ function scanRoots(siteRoot = site) {
   return [
     ...layout.prose.map(root => ({ root: join(siteRoot, root), accept: proseFile })),
     { root: join(siteRoot, layout.data), accept: dataFile },
-    { root: join(siteRoot, layout.benchmarks), accept: benchmarkFile },
+    { root: join(siteRoot, layout.product), accept: jsonFile },
+    { root: join(siteRoot, layout.benchmarks), accept: jsonFile },
   ]
 }
 
