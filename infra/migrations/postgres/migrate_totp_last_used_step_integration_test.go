@@ -22,7 +22,7 @@ func totpLastUsedStepDataType(t *testing.T, db *sql.DB) (string, error) {
 	return dataType, err
 }
 
-// 000094 adds the RFC 6238 replay-protection step column. The up migration must
+// 000097 adds the RFC 6238 replay-protection step column. The up migration must
 // create it as BIGINT and the down migration must remove exactly that column.
 func TestUserTotpSecretsLastUsedStepColumn(t *testing.T) {
 	dsn := testDSN()
