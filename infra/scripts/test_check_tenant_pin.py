@@ -62,6 +62,9 @@ from tenant_pin_guc_prefix_boundary_tests import (  # noqa: F401
 )
 from tenant_pin_later_tests import TenantPinLaterTests  # noqa: F401
 from tenant_pin_later_grammar_tests import TenantPinLaterGrammarTests  # noqa: F401
+from tenant_pin_s08_later_tests import TenantPinS08LaterTests  # noqa: F401
+from tenant_pin_s08_review_tests import TenantPinS08ReviewTests  # noqa: F401
+from tenant_pin_s08_tail_tests import TenantPinS08TailTests  # noqa: F401
 from tenant_pin_guc_statement_tests import TenantPinGucStatementTests  # noqa: F401
 from tenant_pin_guc_runtime_tests import TenantPinGucRuntimeTests  # noqa: F401
 from tenant_pin_guard_tests import TenantPinParserRegressionTests  # noqa: F401

@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import re
 
+from tenant_pin_prefix_setop import (
+    is_setop_pair_index,
+    setop_sequences_ok,
+)
 from tenant_pin_guc_statements import (
     _copy_query_start,
     _create_query_start,
@@ -14,7 +18,13 @@ from tenant_pin_guc_statements import (
 from tenant_pin_later_helpers import _explain_options_end
 from tenant_pin_sqlscan import _strip_leading_statement_separators
 from tenant_pin_tail import _tail_tokens
-from tenant_pin_tail_expr import _parse_expr_from_operand, _parse_with_lead
+from tenant_pin_tail_expr import (
+    _is_punct,
+    _is_word,
+    _is_word_token,
+    _parse_expr_from_operand,
+    _parse_with_lead,
+)
 
 _PREFIX_FINAL_WORDS = frozenset(
     {
@@ -44,6 +54,7 @@ _PREFIX_WORD_PAIRS = frozenset(
         ("nulls", "first"), ("nulls", "last"), ("grouping", "sets"),
         ("within", "group"), ("tablesample", "system"),
         ("tablesample", "bernoulli"),
+        ("do", "update"), ("do", "nothing"), ("merge", "into"),
     }
 )
 _PREFIX_WORD_LEADS = frozenset(
@@ -53,6 +64,7 @@ _PREFIX_WORD_LEADS = frozenset(
         "using", "values", "set", "local", "session", "returning", "limit",
         "offset", "update", "into", "delete", "left", "right", "inner",
         "full", "cross", "natural", "outer", "with", "recursive",
+        "table", "constraint", "default",
         "materialized", "exists", "any", "all", "some", "between", "in",
         "like", "ilike", "similar", "window", "tablesample", "collate",
         "over",
@@ -66,6 +78,7 @@ _PREFIX_WORD_FOLLOWS = frozenset(
         "using", "as", "when", "then", "else", "and", "or", "not",
         "is", "like", "ilike", "between", "in", "similar", "nulls",
         "asc", "desc", "window", "tablesample", "collate",
+        "do", "default",
     }
 )
 _PREFIX_ATOM_WORDS = frozenset({"null", "true", "false", "unknown"})
@@ -211,11 +224,15 @@ def _distinct_on_end(tokens: list[tuple[str, str]]) -> bool:
 def _prefix_pairs_sql(
     tokens: list[tuple[str, str]], skip_index: int = -1
 ) -> bool:
+    if not setop_sequences_ok(tokens):
+        return False
     depth = 0
     for index in range(len(tokens) - 1):
         left, right = tokens[index], tokens[index + 1]
         depth = _pair_depth(left, right, depth)
         if index == skip_index:
+            continue
+        if is_setop_pair_index(tokens, index):
             continue
         if not _prefix_pair_ok(tokens, index, depth):
             return False
@@ -357,6 +374,7 @@ def _prefix_last_token_ok(tokens: list[tuple[str, str]]) -> bool:
 
 
 _QUERY_PAREN_STARTS = frozenset({"select", "with", "values", "table"})
+_PAREN_PREFIX_STARTS = _QUERY_PAREN_STARTS | {"insert", "merge"}
 _EXPLAIN_PREFIX_OPTIONS = frozenset({"analyze", "analyse", "verbose"})
 _EXPLAIN_NESTED_STARTERS = _QUERY_PAREN_STARTS | {
     "insert", "update", "delete", "merge",
@@ -443,10 +461,96 @@ def _values_operand_open(
     return tokens[source_index + 1] == ("punct", "(")
 
 
+def _is_paren_insert_source(
+    tokens: list[tuple[str, str]], index: int
+) -> bool:
+    if not _is_punct(tokens, index, "("):
+        return False
+    if index + 1 >= len(tokens):
+        return False
+    if tokens[index + 1][0] != "word":
+        return False
+    return tokens[index + 1][1] in _QUERY_PAREN_STARTS
+
+
+def _open_paren_source(
+    tokens: list[tuple[str, str]], index: int, depth: int
+) -> int:
+    if depth != 0:
+        return -1
+    if not _is_paren_insert_source(tokens, index):
+        return -1
+    return index
+
+
+def _insert_depth_step(token: tuple[str, str], depth: int) -> int:
+    if token == ("punct", "("):
+        return depth + 1
+    if token == ("punct", ")"):
+        return max(0, depth - 1)
+    return depth
+
+
+def _is_insert_source_word(
+    tokens: list[tuple[str, str]], index: int
+) -> bool:
+    if not _is_word_token(tokens, index):
+        return False
+    if tokens[index][1] in _INSERT_SOURCES:
+        return True
+    if not _is_word(tokens, index, "default"):
+        return False
+    return _is_word(tokens, index + 1, "values")
+
+
+def _insert_source_step(
+    tokens: list[tuple[str, str]], index: int, depth: int
+) -> tuple[int, int]:
+    source = _open_paren_source(tokens, index, depth)
+    if source != -1:
+        return depth, source
+    next_depth = _insert_depth_step(tokens[index], depth)
+    if next_depth != depth:
+        return next_depth, -1
+    if depth != 0:
+        return depth, -1
+    if _is_insert_source_word(tokens, index):
+        return depth, index
+    return depth, -1
+
+
+def _insert_source_index(tokens: list[tuple[str, str]]) -> int:
+    depth = 0
+    for index in range(2, len(tokens)):
+        depth, source = _insert_source_step(tokens, index, depth)
+        if source != -1:
+            return source
+    return -1
+
+
+def _default_insert_source_ok(
+    tokens: list[tuple[str, str]], source_index: int
+) -> bool:
+    if not _is_word(tokens, source_index + 1, "values"):
+        return False
+    if source_index + 2 >= len(tokens):
+        return False
+    if _is_word(tokens, source_index + 2, "returning"):
+        return True
+    return _is_word(tokens, source_index + 2, "on")
+
+
 def _insert_source_ok(
     tokens: list[tuple[str, str]], source_index: int
 ) -> bool:
-    if tokens[source_index][1] != "values":
+    if _is_punct(tokens, source_index, "("):
+        return _is_paren_insert_source(tokens, source_index)
+    if not _is_word_token(tokens, source_index):
+        return False
+    word = tokens[source_index][1]
+    if word == "default":
+        return _default_insert_source_ok(tokens, source_index)
+    if word != "values":
         return True
     return _values_operand_open(tokens, source_index)
 
@@ -454,7 +558,7 @@ def _insert_source_ok(
 def _insert_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
     if not _insert_header_ok(tokens):
         return False
-    source_index = _top_level_word_index(tokens, _INSERT_SOURCES, 2)
+    source_index = _insert_source_index(tokens)
     if source_index <= 2:
         return False
     target_end = _insert_target_end(tokens, source_index)
@@ -516,9 +620,11 @@ def _paren_query_prefix_ok(tokens: list[tuple[str, str]]) -> bool:
     index = 0
     while index < len(tokens) and tokens[index] == ("punct", "("):
         index += 1
-    if index >= len(tokens) or tokens[index][0] != "word":
+    if index >= len(tokens):
         return False
-    if tokens[index][1] not in _QUERY_PAREN_STARTS:
+    if tokens[index][0] != "word":
+        return False
+    if tokens[index][1] not in _PAREN_PREFIX_STARTS:
         return False
     return _plain_prefix_ok(tokens)
 

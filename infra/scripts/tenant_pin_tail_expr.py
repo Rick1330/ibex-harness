@@ -10,11 +10,12 @@ _CLAUSE_TAIL_WORDS = frozenset(
     {
         "from", "where", "group", "order", "having", "limit", "offset",
         "union", "except", "intersect", "returning", "window", "for",
+        "fetch",
     }
 )
 _CLAUSE_TAIL_RE = re.compile(
     r"(?is)^(?:from|where|group|order|having|limit|offset|union|except|"
-    r"intersect|returning|window|for)\b"
+    r"intersect|returning|window|for|fetch)\b"
 )
 _CASE_CONT_WORDS = frozenset({"when", "then", "else", "end"})
 _ATOM_WORDS = frozenset(
@@ -331,7 +332,7 @@ def _parse_subquery_paren(
     from tenant_pin_tail_clause import _parse_select_tail
 
     inner = tokens[index:close]
-    run = (inner, open_case, True)
+    run = (inner, open_case, True, False)
     if _is_word(inner, 0, "with"):
         start = _parse_with_prefix(inner, open_case)
         parsed = start != -1 and _parse_select_tail(run, start + 1, 0)

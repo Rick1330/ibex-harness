@@ -154,12 +154,23 @@ def _insert_action_end(
     return _insert_values_end(tokens, cursor, open_case)
 
 
+def _action_where_end(
+    tokens: list[tuple[str, str]], index: int, open_case: int
+) -> int:
+    if not _is_word(tokens, index, "where"):
+        return index
+    return _parse_expr_from_operand(tokens, index + 1, open_case)
+
+
 def _update_merge_end(
     tokens: list[tuple[str, str]], index: int, open_case: int
 ) -> int:
     if not _is_word(tokens, index, "update"):
         return -1
-    return _update_action_end(tokens, index + 1, open_case)
+    cursor = _update_action_end(tokens, index + 1, open_case)
+    if cursor == -1:
+        return -1
+    return _action_where_end(tokens, cursor, open_case)
 
 
 def _merge_insert_action_end(
@@ -170,10 +181,12 @@ def _merge_insert_action_end(
     return _insert_action_end(tokens, index + 1, open_case)
 
 
-def _delete_action_end(tokens: list[tuple[str, str]], index: int) -> int:
+def _delete_action_end(
+    tokens: list[tuple[str, str]], index: int, open_case: int
+) -> int:
     if not _is_word(tokens, index, "delete"):
         return -1
-    return index + 1
+    return _action_where_end(tokens, index + 1, open_case)
 
 
 def _when_action_end(
@@ -185,7 +198,7 @@ def _when_action_end(
     if word == "do":
         return _do_nothing_end(tokens, index)
     if word == "delete":
-        return _delete_action_end(tokens, index)
+        return _delete_action_end(tokens, index, open_case)
     if word == "update":
         return _update_merge_end(tokens, index, open_case)
     if word == "insert":
@@ -387,11 +400,14 @@ def _split_statements(
 
 def _later_segments_ok(
     segments: list[list[tuple[str, str]]], open_case: int
-) -> bool:
+) -> bool | None:
     from tenant_pin_tail_clause import _later_statement_ok
 
     for segment in segments:
-        if not _later_statement_ok(segment, open_case):
+        status = _later_statement_ok(segment, open_case)
+        if status is None:
+            return None
+        if not status:
             return False
     return True
 
@@ -399,23 +415,34 @@ def _later_segments_ok(
 _WRAPPER_STATEMENT_WORDS = frozenset({"merge", "with", "explain", "prepare"})
 
 
-def _merge_query_status(text: str, open_case: int) -> bool | None:
-    """Validate a MERGE query body; ``None`` when it does not open with MERGE."""
-    tokens = _tail_tokens(text)
-    if not tokens:
-        return None
-    if not _is_word(tokens, 0, "merge"):
-        return None
-    return _merge_statement_ok(tokens, open_case)
-
-
 def _tokens_contain_merge(tokens: list[tuple[str, str]]) -> bool:
     return any(token == ("word", "merge") for token in tokens)
 
 
+def _wrapper_result(
+    status: bool | None, merge_shaped: bool
+) -> tuple[bool | None, bool]:
+    if status is None:
+        return (None, merge_shaped)
+    if status is False:
+        return (False, merge_shaped)
+    return (True, merge_shaped)
+
+
+def _wrapper_first_status(
+    first: list[tuple[str, str]], open_case: int
+) -> bool | None:
+    status = _first_segment_status(first, open_case)
+    if status is not None:
+        return status
+    from tenant_pin_tail_clause import _later_statement_ok
+
+    return _later_statement_ok(first, open_case)
+
+
 def _wrapper_literal_status(
     text: str, open_case: int
-) -> tuple[bool, bool] | None:
+) -> tuple[bool | None, bool] | None:
     """Validate a wrapper-led literal as ``(valid, merge_shaped)``.
 
     ``None`` when the literal is not wrapper-led.
@@ -429,13 +456,8 @@ def _wrapper_literal_status(
     if first[0][1] not in _WRAPPER_STATEMENT_WORDS:
         return None
     merge_shaped = _tokens_contain_merge(first)
-    status = _first_segment_status(first, open_case)
-    if status is None:
-        from tenant_pin_tail_clause import _later_statement_ok
-
-        status = _later_statement_ok(first, open_case)
-    if not status:
-        return (False, merge_shaped)
-    if not _later_segments_ok(segments[1:], open_case):
-        return (False, merge_shaped)
-    return (True, merge_shaped)
+    status = _wrapper_first_status(first, open_case)
+    if status is not True:
+        return _wrapper_result(status, merge_shaped)
+    later_status = _later_segments_ok(segments[1:], open_case)
+    return _wrapper_result(later_status, merge_shaped)
