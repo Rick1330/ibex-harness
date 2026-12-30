@@ -230,6 +230,52 @@ func TestUnit_FinishIdempotencyCertifiedWrappersMarkCommittedBodies(t *testing.T
 	}
 }
 
+func assertCertifiedRoundTrip(t *testing.T, body []byte) {
+	t.Helper()
+	marked := markEvidenceCertified(body)
+	if len(marked) != len(evidenceCertifiedReplayPrefix)+len(body) {
+		t.Fatalf("marked len=%d want %d", len(marked), len(evidenceCertifiedReplayPrefix)+len(body))
+	}
+	if !bytes.HasPrefix(marked, evidenceCertifiedReplayPrefix) {
+		t.Fatal("marked body missing evidence-certified prefix")
+	}
+	if !bytes.Equal(marked[len(evidenceCertifiedReplayPrefix):], body) {
+		t.Fatal("marked body does not equal prefix + body")
+	}
+	stripped, certified := stripEvidenceCertified(marked)
+	if !certified {
+		t.Fatal("stripEvidenceCertified did not detect certified marker")
+	}
+	if !bytes.Equal(stripped, body) {
+		t.Fatal("stripped body does not equal original body")
+	}
+}
+
+func TestUnit_MarkEvidenceCertified_PreservesPrefixAndBody(t *testing.T) {
+	t.Parallel()
+	t.Run("empty body", func(t *testing.T) {
+		t.Parallel()
+		assertCertifiedRoundTrip(t, []byte{})
+	})
+	t.Run("body up to response limit", func(t *testing.T) {
+		t.Parallel()
+		body := bytes.Repeat([]byte{0xAB}, validation.MaxProviderResponseBytes)
+		assertCertifiedRoundTrip(t, body)
+	})
+}
+
+func TestUnit_StripEvidenceCertified_UnmarkedBody(t *testing.T) {
+	t.Parallel()
+	body := []byte("plain response")
+	stripped, certified := stripEvidenceCertified(body)
+	if certified {
+		t.Fatal("uncertified body reported as certified")
+	}
+	if !bytes.Equal(stripped, body) {
+		t.Fatalf("stripped body=%q want %q", stripped, body)
+	}
+}
+
 func TestUnit_FinishIdempotencyCommitted_NilClaimIsNoOp(t *testing.T) {
 	t.Parallel()
 	store := &bridgeStore{}
