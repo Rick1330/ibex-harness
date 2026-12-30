@@ -271,9 +271,7 @@ onUnmounted(() => {
             <RecordDetail v-else :key="page + row.id + targetTurn" :page="page" :row="row" />
           </template>
           <template
-            v-else-if="
-              Object.hasOwn(tables, page) || page === 'erasure-receipt'
-            "
+            v-else-if="Object.hasOwn(tables, page)"
           >
             <h1>
               {{ label(page) }}
@@ -306,18 +304,8 @@ onUnmounted(() => {
                 >{{ label(item) }}</a
               >
             </nav>
-            <article v-if="page === 'erasure-receipt'">
-              <h2>Receipt 7a31… · u_22be…c4</h2>
-              <p>
-                Postgres deleted 14 memories and 3 sessions. The vector index
-                removed 14 vectors.
-              </p>
-              <h3>ClickHouse · mutation timeout</h3>
-              212 analytics rows remain pending after three attempts. The
-              receipt stays open until all stores confirm deletion.
-            </article>
+            <ErasureSummary v-if="page === 'erasure-receipt'" />
             <FixtureList
-              v-else
               :key="page"
               :kind="page"
               :selected-id="path[1]"

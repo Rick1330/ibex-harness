@@ -1138,45 +1138,7 @@
     ]
   },
   "evidence": {
-    "description": "Which runs hold a complete capture, which do not, and did the delivery chain settle?",
-    "rows": [
-      {
-        "id": "postgres",
-        "fields": {
-          "Store": "Postgres",
-          "Receipt": "7a31…c0",
-          "State": "succeeded",
-          "At": "08:30"
-        }
-      },
-      {
-        "id": "vector-index",
-        "fields": {
-          "Store": "Vector index",
-          "Receipt": "7a31…c1",
-          "State": "succeeded",
-          "At": "08:30"
-        }
-      },
-      {
-        "id": "object-store",
-        "fields": {
-          "Store": "Object store",
-          "Receipt": "7a31…c2",
-          "State": "succeeded",
-          "At": "08:31"
-        }
-      },
-      {
-        "id": "clickhouse",
-        "fields": {
-          "Store": "ClickHouse",
-          "Receipt": "7a31…c3",
-          "State": "failed",
-          "At": "08:32"
-        }
-      }
-    ],
+    "description": "Run captures over the last 24 hours · Select a sample to inspect its trace.",
     "metrics": [
       [
         "Runs",
@@ -1194,14 +1156,14 @@
         "+9"
       ],
       [
-        "Delivery unsettled",
-        "8",
-        "6 pending · 2 in flight"
+        "Delivery failures",
+        "6",
+        "4 failed · 2 poisoned"
       ],
       [
-        "Erasures needing action",
-        "2",
-        "1 pending · 1 failed"
+        "Failed erasures",
+        "1",
+        "ClickHouse timeout"
       ],
       [
         "Audit chain",
@@ -2049,6 +2011,55 @@
           "Content reveal": "metadata only",
           "Last active": "30 d ago",
           "State": "stale"
+        }
+      }
+    ]
+  },
+  "erasure-receipt": {
+    "description": "Request 7a31… · Subject u_22be…c4 · Requested 20 Nov · Store confirmations in UTC",
+    "rows": [
+      {
+        "id": "clickhouse",
+        "fields": {
+          "Store": "ClickHouse",
+          "Receipt": "7a31…c3",
+          "State": "failed",
+          "At": "08:32",
+          "Attempts": "3",
+          "Result": "Mutation timed out. Deletion of 212 analytics rows remains unconfirmed."
+        }
+      },
+      {
+        "id": "postgres",
+        "fields": {
+          "Store": "Postgres",
+          "Receipt": "7a31…c0",
+          "State": "succeeded",
+          "At": "08:30",
+          "Attempts": "1",
+          "Result": "14 memories and 3 sessions removed."
+        }
+      },
+      {
+        "id": "vector-index",
+        "fields": {
+          "Store": "Vector index",
+          "Receipt": "7a31…c1",
+          "State": "succeeded",
+          "At": "08:30",
+          "Attempts": "1",
+          "Result": "14 vectors removed from the search index."
+        }
+      },
+      {
+        "id": "object-store",
+        "fields": {
+          "Store": "Object store",
+          "Receipt": "7a31…c2",
+          "State": "succeeded",
+          "At": "08:31",
+          "Attempts": "1",
+          "Result": "Archive objects removed. No outstanding deletions."
         }
       }
     ]

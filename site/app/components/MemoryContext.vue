@@ -61,5 +61,6 @@ const events = computed(() => retrievals(row));
   </template>
   <p v-else-if="f.Status === 'deleted'">
     The erasure receipt retains no message or retrieval content.
+    <a class="related-link" href="#erasure-receipt">Inspect store confirmations →</a>
   </p>
 </template>

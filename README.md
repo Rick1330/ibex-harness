@@ -7,50 +7,41 @@
 
 <h1 align="center">IBEX Harness</h1>
 
-<p align="center"><strong>Self-hosted memory and context for multi-tenant AI agents.</strong></p>
-
 <p align="center">
-  Keep your OpenAI-compatible client. IBEX verifies the caller, selects relevant memories
-  within a token budget and forwards the request to the model.
+  <strong>Give agents memory across sessions. See what reached the model.</strong>
 </p>
 
 <p align="center">
-  <a href="https://ibexharness.com/demo/#overview"><strong>Explore the demo</strong></a> ·
-  <a href="#quick-start"><strong>Run locally</strong></a> ·
-  <a href="https://ibexharness.com/docs"><strong>Read the docs</strong></a>
+  <a href="https://ibexharness.com/demo/#session-timeline/7c3f9e21"><strong>Open interactive demo</strong></a> ·
+  <a href="#quick-start">Self-host</a> ·
+  <a href="https://ibexharness.com/docs/getting-started/quickstart">Developer quickstart</a> ·
+  <a href="https://ibexharness.com/docs">Documentation</a>
 </p>
 
-<p align="center">
-  <a href="README.md">English</a> ·
-  <a href="README.es.md">Español</a> ·
-  <a href="README.fr.md">Français</a> ·
-  <a href="README.de.md">Deutsch</a> ·
-  <a href="README.pt-BR.md">Português (Brasil)</a> ·
-  <a href="README.zh-CN.md">中文</a> ·
-  <a href="README.ar.md">العربية</a>
-</p>
+IBEX Harness is a self-hosted memory and context layer for multi-tenant agents.
+Point your OpenAI-compatible client at the proxy. IBEX checks the caller and agent,
+retrieves memories within their scope and fits the selected context into the model’s token budget.
 
-<p align="center">
-  <a href="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://codecov.io/gh/Rick1330/ibex-harness"><img alt="codecov" src="https://codecov.io/gh/Rick1330/ibex-harness/graph/badge.svg"></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/Rick1330/ibex-harness&platform=github.com"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/Rick1330/ibex-harness/badge"></a>
-  <a href="https://www.bestpractices.dev/projects/13590"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/13590/badge"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a>
-</p>
+<a href="https://ibexharness.com/demo/#session-timeline/7c3f9e21">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/app/assets/tour/session-timeline-1440-dark.png">
+    <img src="site/app/assets/tour/session-timeline-1440-light.png" width="100%" alt="Sample session timeline showing the memories selected for a parcel reroute, the model request and the tool result">
+  </picture>
+</a>
 
-## Why IBEX
+*Sample Console · Order #48213 · All records are synthetic. No account required.*
 
-“Send it to my office” sounds simple until a customer changes offices. The agent needs the current
-address, the authority to read it and a way for an operator to explain which record it used.
+## Follow one decision
 
-Follow the example in the **[interactive Console](https://ibexharness.com/product/console)**.
-It uses synthetic records and requires no account or credentials.
+A customer asks, “Can you send it to my office instead?” Two addresses appear in memory.
+Which one reaches the model, and how can an operator check?
 
-| Question | Open the example | What to look for |
-| --- | --- | --- |
-| Which address did the agent use? | [Conversation · turn 2](https://ibexharness.com/demo/#session-conversation/7c3f9e21/turn-2) | Compare the request with the rerouting tool call. |
-| Where did that address come from? | [Memory lineage](https://ibexharness.com/demo/#memory-lineage/2b70d9e3) | Follow the replacement record back to the source session. |
-| Why did a different request fail? | [Trace waterfall](https://ibexharness.com/demo/#run-detail/c41d09aa) | Compare retrieval time with the provider timeout. |
+1. **[Read turn two](https://ibexharness.com/demo/#session-conversation/7c3f9e21/turn-2).**
+   Compare the customer’s request with the `reroute_parcel` call.
+2. **[Inspect recall](https://ibexharness.com/demo/#session-memories/7c3f9e21).**
+   The office on Pine Street is included. The older Harbor Road address is excluded.
+3. **[Trace the source](https://ibexharness.com/demo/#memory-lineage/2b70d9e3).**
+   Follow the office address back to the conversation where the customer supplied it.
 
 ## Between your agent and the model
 
@@ -140,32 +131,20 @@ Open `/login` on the local Console and sign in with a personal access token.
 Live reads require a reachable API. Use the [public sample workspace](https://ibexharness.com/demo/#overview)
 to explore the interface without connecting a tenant.
 
-## Services
+## Inside the repository
 
-| Service | Runtime | What it does | Status |
-| --- | --- | --- | --- |
-| [`auth/`](services/auth/README.md) | Go | Token and agent validation, PAT lifecycle, provider-credential metadata | Local |
-| [`proxy/`](services/proxy/README.md) | Go | OpenAI-compatible LLM proxy: auth, rate limits, context injection, streaming | Local |
-| [`memory/`](services/memory/README.md) | Python / FastAPI | Tenant-scoped memory writes, semantic search, dedup, conflicts, PII | Local |
-| [`context/`](services/context/README.md) | Python / gRPC | Budgeted retrieval, ranking, and packing behind a caller-token boundary | Provisional |
-| [`embedder/`](services/embedder/README.md) | Python | Embedding contract and backend selection | Profile-dependent |
-| [`api/`](services/api/README.md) | Python / FastAPI | Management plane: tenants, tokens, providers, policies, operator reads | Provisional |
-| [`worker/`](services/worker/README.md) | Python / Celery | Extraction, erasure, billing rollups, maintenance | Mixed |
-| [`mcp-memory/`](services/mcp-memory/README.md) | Python | MCP memory tools over Streamable HTTP | Partial |
-| [`mcp-operator/`](services/mcp-operator/README.md) | Python | Read-only operator MCP tools | Default-off |
-| [`relay/`](services/relay/README.md) | Go | Evidence outbox relay daemon | Default-off |
-| [`console/`](services/console/README.md) | Nuxt 4 + Nitro | Operator application and its server-only BFF | Provisional |
+| Work on | Start here |
+| --- | --- |
+| Request handling | [Proxy](services/proxy/README.md) · [Auth](services/auth/README.md) · [Context assembly](services/context/README.md) |
+| Memory lifecycle | [Memory](services/memory/README.md) · [Embeddings](services/embedder/README.md) · [Workers](services/worker/README.md) |
+| Operations | [Console](services/console/README.md) · [Operator API](services/api/README.md) · [Evidence relay](services/relay/README.md) |
+| MCP integrations | [Memory tools](services/mcp-memory/README.md) · [Operator reads](services/mcp-operator/README.md) |
+| Infrastructure | [Compose and deployment](infra/README.md) · [Shared packages](packages/README.md) · [Service inventory](services/README.md) |
 
-See the [service inventory](services/README.md), [shared packages](packages/README.md)
-and [local infrastructure](infra/README.md) for implementation details.
-
-## Console
-
-The [operator application](services/console/README.md) runs on Nuxt and Nitro.
-Its server handles session cookies and sends authorized read requests to the operator API.
-Use the [surface registry](services/console/shared/operator/surfaces.ts) to check which pages have live data
-and which show labelled previews. [ADR-0089](engineering/adr/0089-product-shape-and-console-scope.md)
-explains the core and platform tiers.
+The Console’s [surface registry](services/console/shared/operator/surfaces.ts) identifies live reads and previews.
+The public demo uses a static snapshot. Use [a partial trace](https://ibexharness.com/demo/#run-detail/c41d09aa)
+to investigate a provider timeout, or [a failed erasure](https://ibexharness.com/demo/#erasure-receipt/clickhouse)
+to see which store has yet to confirm deletion.
 
 ## Security and tenancy
 
@@ -192,6 +171,16 @@ before relying on a capability.
 
 ## Documentation
 
+<p align="center">
+  <a href="README.md">English</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.fr.md">Français</a> ·
+  <a href="README.de.md">Deutsch</a> ·
+  <a href="README.pt-BR.md">Português (Brasil)</a> ·
+  <a href="README.zh-CN.md">中文</a> ·
+  <a href="README.ar.md">العربية</a>
+</p>
+
 | Build | Operate | Contribute |
 | --- | --- | --- |
 | [Architecture](engineering/ARCHITECTURE.md) | [Configuration](engineering/ENVIRONMENT_VARIABLES.md) | [Developer guide](engineering/DEVELOPMENT_GUIDE.md) |
@@ -202,6 +191,13 @@ before relying on a capability.
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md). Every commit needs a DCO sign-off
 (`git commit -s`), and every pull request must link a tracking issue. Conventional Commits are enforced by CI.
+
+<p align="center">
+  <a href="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://codecov.io/gh/Rick1330/ibex-harness"><img alt="codecov" src="https://codecov.io/gh/Rick1330/ibex-harness/graph/badge.svg"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Rick1330/ibex-harness&platform=github.com"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/Rick1330/ibex-harness/badge"></a>
+  <a href="https://www.bestpractices.dev/projects/13590"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/13590/badge"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a></p>
 
 ## License
 

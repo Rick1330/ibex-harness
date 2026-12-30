@@ -15,6 +15,7 @@ const props = defineProps<{
   agent?: Sample;
   selectedId?: string;
 }>();
+const listLabel = props.kind === "erasure-receipt" ? "Stores" : label(props.kind);
 const rows = related(props.kind, props.agent?.fields.Agent);
 const keys = Object.keys(rows.at(0)?.fields || {});
 const fields: Record<string, string[]> = {
@@ -132,7 +133,7 @@ const explanations: Record<string, string> = {
 </script>
 <template>
   <p v-if="!rows.length">
-    No {{ label(kind).toLowerCase() }} in this sample for
+    No {{ listLabel.toLowerCase() }} in this sample for
     {{ agent?.fields.Agent }}.
   </p>
   <template v-else>
@@ -172,7 +173,7 @@ const explanations: Record<string, string> = {
         v-model="state.query"
         type="search"
         :aria-label="'Search ' + kind"
-        :placeholder="'Search ' + label(kind).toLowerCase() + ' by text or ID…'"
+        :placeholder="'Search ' + listLabel.toLowerCase() + ' by text or ID…'"
       >
       <button
         v-if="facets.size"
@@ -215,7 +216,7 @@ const explanations: Record<string, string> = {
     </div>
     <div class="tools shortcuts">
       <button :aria-pressed="!state.preset" @click="reset">
-        All {{ label(kind).toLowerCase() }}
+        All {{ listLabel.toLowerCase() }}
       </button>
       <button
         v-for="(_, name) in presets[kind]"
@@ -300,7 +301,7 @@ const explanations: Record<string, string> = {
           }"
         >
           <div class="list-title">
-            {{ label(kind) }}
+            {{ listLabel }}
             <small>{{ visible.length }} matching samples</small>
           </div>
           <div class="line columns">
@@ -516,9 +517,16 @@ const explanations: Record<string, string> = {
               >Investigate model timeout →</a
             ></template
           >
-          <a v-if="kind === 'evidence'" href="#erasure-receipt"
-            >View erasure receipt →</a
-          >
+          <template v-if="kind === 'evidence'">
+            <a class="related-link" :href="'#run-detail/' + selected.id">Inspect trace →</a>
+            <a v-if="selected.fields.Publication === 'poison'" class="related-link"
+              href="#deliveries/5e1a7c39">Investigate delivery →</a>
+          </template>
+          <template v-if="kind === 'erasure-receipt'">
+            <a v-if="selected.fields.State === 'failed'" class="related-link"
+              href="#incidents/clickhouse-mutation-timeouts-delaying-erasure">Inspect ClickHouse incident →</a>
+            <a class="related-link" href="#audit-log/erasure">View erasure request →</a>
+          </template>
           <a
             v-if="kind === 'deliveries' && selected.id === '5e1a7c39'"
             href="#session-evidence/5e1a7c39"

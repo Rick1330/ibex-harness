@@ -264,6 +264,21 @@ export default defineEventHandler(() => ({
   traces,
   illustrations: {
     ...tables,
+    evidence: {
+      ...tables.evidence,
+      rows: traces.map(({ trace_id, evidence, started_at }) => ({
+        id: trace_id,
+        fields: {
+          Trace: trace_id,
+          Evidence: evidence.completeness,
+          Publication: evidence.publication_state,
+          Capture: evidence.capture_mode,
+          At: started_at.slice(11, 16),
+          Source: evidence.source,
+          Policy: evidence.policy_version,
+        },
+      })),
+    },
     "audit-log": {
       ...tables["audit-log"],
       rows: [
