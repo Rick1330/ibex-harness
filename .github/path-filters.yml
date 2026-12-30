@@ -90,6 +90,7 @@ go:
   - 'infra/scripts/**'
 site:
   - 'site/**'
+  - '.github/scripts/site-smoke.sh'
   # The static demo imports Console schemas and sample records during prerender.
   - 'services/console/shared/operator/generated/**'
   - 'services/console/app/lib/audit-preview.*'

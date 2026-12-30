@@ -9,7 +9,10 @@ import type { Page } from '@playwright/test'
  */
 export async function waitHydrated(page: Page): Promise<void> {
   await page.waitForFunction(
-    () => typeof (window as { useNuxtApp?: unknown }).useNuxtApp !== 'undefined',
+    () => {
+      const app = (window as { useNuxtApp?: () => { isHydrating: boolean } }).useNuxtApp
+      return typeof app === 'function' && app().isHydrating === false
+    },
     null,
     { timeout: 30_000 },
   )

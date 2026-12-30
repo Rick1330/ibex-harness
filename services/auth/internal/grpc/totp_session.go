@@ -526,9 +526,10 @@ func mapTotpClientErr(err error) error {
 func mapTotpStateErr(err error) error {
 	switch {
 	case errors.Is(err, service.ErrTOTPDisabled),
-		errors.Is(err, service.ErrTOTPNotReady),
-		errors.Is(err, service.ErrSessionJWTMissing):
+		errors.Is(err, service.ErrTOTPNotReady):
 		return status.Error(codes.FailedPrecondition, errMsgTOTPNotConfigured)
+	case errors.Is(err, service.ErrSessionJWTMissing):
+		return status.Error(codes.FailedPrecondition, errMsgSessionJWTNotReady)
 	case errors.Is(err, service.ErrTOTPNotEnrolled):
 		return status.Error(codes.FailedPrecondition, "totp not enrolled")
 	case errors.Is(err, service.ErrTOTPAlreadyDone):

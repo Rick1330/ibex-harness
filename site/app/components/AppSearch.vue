@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { searchShortcut } from '../utils/siteInteractions'
+import { computed, onMounted, onUnmounted, queryCollection, queryCollectionSearchSections, useContentSearch, useState, useLazyAsyncData, useRoute, watch } from '#imports'
 import type { ContentNavigationItem } from '@nuxt/content'
 
 interface SearchLink {
@@ -24,6 +26,20 @@ const scope = computed<SearchScope>(() => {
   if (route.path === '/releases' || route.path === '/releases/') return 'releases'
   return 'landing'
 })
+
+// The built-in shortcut maps Meta to one platform modifier. Accept both
+// modifiers and prevent the component from toggling the dialog twice.
+const { open } = useContentSearch()
+const ready = useState("contentSearchReady", () => false)
+function openSearch(event: KeyboardEvent) {
+  if (scope.value === 'landing' || !searchShortcut(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  open.value = true
+}
+onMounted(() => { window.addEventListener('keydown', openSearch, true); ready.value = true })
+onUnmounted(() => { window.removeEventListener('keydown', openSearch, true); ready.value = false })
+watch(() => route.path, () => { open.value = false })
 
 const { data: files } = useLazyAsyncData(
   () => `search_sections_${scope.value}`,
@@ -81,7 +97,7 @@ const navigation = computed<ContentNavigationItem[] | undefined>(() => {
 
 <template>
   <LazyUContentSearch
-v-if="scope!=='landing'"
+    v-if="scope !== 'landing'"
     :files="files"
     :navigation="navigation"
     :links="links"

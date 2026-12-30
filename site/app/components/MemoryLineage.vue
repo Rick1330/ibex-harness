@@ -85,10 +85,10 @@ const replacement = related("memories").find((r) => r.id === previous);
       >
     </li>
     <li v-if="row.id === '8e2c4a1f'">
-      <small>21 Nov · 14:02</small>
+      <small>21 Nov · 11:47</small>
       <h3>Preference confirmed</h3>
       Confidence rose from 0.88 to 0.92. A refund preference rule pinned the
-      record on 22 Nov.
+      record at 11:48.
     </li>
     <li>
       <small>{{ row.id }} · {{ f.Status }}</small>

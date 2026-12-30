@@ -37,6 +37,7 @@ def _auth_source(path: str, public_paths: frozenset[str], method: str = "GET") -
         "/v1/operator/traces/runs/{run_id}",
         "/v1/operator/traces/{trace_id}",
         "/v1/organizations/{org_id}/legal-holds/{hold_id}/clear",
+        "/v1/auth/step-up/session",
     }:
         return "operator_session"
     if path.startswith("/v1/operator/session"):

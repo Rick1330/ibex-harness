@@ -10,12 +10,16 @@ from authclient.codec import AuthCodecError, encode_varint
 from authclient.errors import AuthFailedError, AuthUnavailableError
 
 from app.auth.session_refresh import (
+    CreateSessionStepUpParams,
     CreateStepUpParams,
     StepUpAttemptLimitError,
+    StepUpTOTPUnavailableError,
+    create_session_step_up,
     create_step_up,
 )
 from app.auth.session_refresh_codec import decode_string_fields, decode_timestamp_field
 from tests.unit.session_refresh_test_support import (
+    TEST_SERVICE_TOKEN,
     _assert_rpc_raises,
     _patch_channel,
     _proto_string,
@@ -89,7 +93,7 @@ async def test_create_step_up_tolerates_a_response_without_an_expiry() -> None:
         # An AuthService outage is a retryable dependency error, not a wrong code.
         (grpc.StatusCode.INTERNAL, AuthUnavailableError, "auth unavailable"),
         (grpc.StatusCode.UNKNOWN, AuthUnavailableError, "auth unavailable"),
-        (grpc.StatusCode.FAILED_PRECONDITION, AuthUnavailableError, "totp not configured"),
+        (grpc.StatusCode.FAILED_PRECONDITION, AuthUnavailableError, "auth unavailable"),
         (grpc.StatusCode.UNAUTHENTICATED, AuthFailedError, "step-up refused"),
         (grpc.StatusCode.PERMISSION_DENIED, AuthFailedError, "step-up refused"),
         (grpc.StatusCode.INVALID_ARGUMENT, AuthFailedError, "step-up refused"),
@@ -108,25 +112,21 @@ async def test_create_step_up_maps_every_refusal(
     assert "internal detail" not in str(err)
 
 
+@pytest.mark.parametrize(
+    ("response_body", "match"),
+    [(b"", "no token"), (b"\x0f", "codec error")],
+    ids=["no-token", "malformed-response"],
+)
 @pytest.mark.asyncio
-async def test_create_step_up_rejects_a_response_with_no_token() -> None:
-    stub = AsyncMock(return_value=b"")
+async def test_create_step_up_rejects_malformed_response(
+    response_body: bytes, match: str
+) -> None:
+    stub = AsyncMock(return_value=response_body)
     await _assert_rpc_raises(
         stub,
         create_step_up(_rpc("127.0.0.1:50051"), _create_step_up_params(), pat="pat"),
         AuthUnavailableError,
-        "no token",
-    )
-
-
-@pytest.mark.asyncio
-async def test_create_step_up_maps_a_malformed_response_to_unavailable() -> None:
-    stub = AsyncMock(return_value=b"\x0f")
-    await _assert_rpc_raises(
-        stub,
-        create_step_up(_rpc("127.0.0.1:50051"), _create_step_up_params(), pat="pat"),
-        AuthUnavailableError,
-        "codec error",
+        match,
     )
 
 
@@ -174,3 +174,173 @@ def test_decode_timestamp_field_rejects_an_oversized_message() -> None:
 
     with pytest.raises(AuthCodecError, match="too large"):
         decode_timestamp_field(b"\x00" * (codec._MAX_MESSAGE + 1), 2)
+
+
+@pytest.mark.asyncio
+async def test_create_session_step_up_sends_lifecycle_metadata_and_bound_fields() -> None:
+    stub = AsyncMock(
+        return_value=_proto_string(1, "session-proof")
+        + _proto_timestamp(2, _EPOCH_SECONDS, 250_000_000)
+    )
+    with _patch_channel(stub):
+        issued = await create_session_step_up(
+            _rpc("127.0.0.1:50051"),
+            CreateSessionStepUpParams(action="operator.agent.pause", code="654321"),
+            access_token="access-jwt",
+            org_id="org-1",
+        )
+
+    assert issued.token == "session-proof"
+    assert issued.expires_at is not None
+    assert issued.expires_at.isoformat() == "2026-01-01T12:00:00.250000+00:00"
+    payload = stub.await_args.args[0]
+    assert decode_string_fields(payload, {1, 2, 3, 4}) == {
+        1: "org-1",
+        2: "access-jwt",
+        3: "654321",
+        4: "operator.agent.pause",
+    }
+    assert stub.await_args.kwargs["metadata"] == (
+        ("x-ibex-service-token", TEST_SERVICE_TOKEN),
+        ("x-ibex-expected-org", "org-1"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_session_step_up_tolerates_a_response_without_an_expiry() -> None:
+    stub = AsyncMock(return_value=_proto_string(1, "session-proof"))
+    with _patch_channel(stub):
+        issued = await create_session_step_up(
+            _rpc("127.0.0.1:50051"),
+            CreateSessionStepUpParams(action="operator.agent.pause", code="654321"),
+            access_token="access-jwt",
+            org_id="org-1",
+        )
+    assert issued.token == "session-proof"
+    assert issued.expires_at is None
+
+
+@pytest.mark.parametrize(
+    ("code", "exc_type", "match"),
+    [
+        (grpc.StatusCode.RESOURCE_EXHAUSTED, StepUpAttemptLimitError, "attempt limit"),
+        (grpc.StatusCode.FAILED_PRECONDITION, AuthUnavailableError, "auth unavailable"),
+        (grpc.StatusCode.UNAUTHENTICATED, AuthFailedError, "step-up refused"),
+        (grpc.StatusCode.PERMISSION_DENIED, AuthFailedError, "step-up refused"),
+        (grpc.StatusCode.INVALID_ARGUMENT, AuthFailedError, "step-up refused"),
+        (grpc.StatusCode.UNAVAILABLE, AuthUnavailableError, "auth unavailable"),
+        (grpc.StatusCode.DEADLINE_EXCEEDED, AuthUnavailableError, "auth unavailable"),
+        (grpc.StatusCode.INTERNAL, AuthUnavailableError, "auth unavailable"),
+        (grpc.StatusCode.UNKNOWN, AuthUnavailableError, "auth unavailable"),
+    ],
+)
+async def test_create_session_step_up_maps_every_refusal(
+    code: grpc.StatusCode, exc_type: type[BaseException], match: str
+) -> None:
+    stub = AsyncMock(side_effect=grpc.aio.AioRpcError(code, details="secret detail"))
+    err = await _assert_rpc_raises(
+        stub,
+        create_session_step_up(
+            _rpc("127.0.0.1:50051"),
+            CreateSessionStepUpParams(action="operator.agent.pause", code="654321"),
+            access_token="access-jwt",
+            org_id="org-1",
+        ),
+        exc_type,
+        match,
+    )
+    assert "secret detail" not in str(err)
+    assert "access-jwt" not in str(err)
+    assert "654321" not in str(err)
+
+
+@pytest.mark.parametrize(
+    ("response_body", "match"),
+    [(b"", "no token"), (b"\x0f", "codec error")],
+    ids=["no-token", "malformed-response"],
+)
+@pytest.mark.asyncio
+async def test_create_session_step_up_rejects_malformed_response(
+    response_body: bytes, match: str
+) -> None:
+    stub = AsyncMock(return_value=response_body)
+    await _assert_rpc_raises(
+        stub,
+        create_session_step_up(
+            _rpc("127.0.0.1:50051"),
+            CreateSessionStepUpParams(action="operator.agent.pause", code="654321"),
+            access_token="access-jwt",
+            org_id="org-1",
+        ),
+        AuthUnavailableError,
+        match,
+    )
+
+
+@pytest.mark.parametrize("details", ["totp not configured", "totp not enrolled"])
+@pytest.mark.parametrize(
+    ("name", "call"),
+    [
+        (
+            "bearer",
+            lambda stub: create_step_up(
+                _rpc("127.0.0.1:50051"), _create_step_up_params(), pat="pat"
+            ),
+        ),
+        (
+            "session",
+            lambda stub: create_session_step_up(
+                _rpc("127.0.0.1:50051"),
+                CreateSessionStepUpParams(action="operator.agent.pause", code="654321"),
+                access_token="access-jwt",
+                org_id="org-1",
+            ),
+        ),
+    ],
+)
+async def test_step_up_maps_totp_caller_preconditions_to_policy_refusal(
+    name: str, call, details: str
+) -> None:
+    stub = AsyncMock(
+        side_effect=grpc.aio.AioRpcError(grpc.StatusCode.FAILED_PRECONDITION, details=details)
+    )
+    await _assert_rpc_raises(stub, call(stub), StepUpTOTPUnavailableError, details)
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        "session jwt issuer not configured",
+        "session lifecycle not configured",
+        "internal detail",
+        "",
+    ],
+)
+@pytest.mark.parametrize(
+    ("name", "call"),
+    [
+        (
+            "bearer",
+            lambda stub: create_step_up(
+                _rpc("127.0.0.1:50051"), _create_step_up_params(), pat="pat"
+            ),
+        ),
+        (
+            "session",
+            lambda stub: create_session_step_up(
+                _rpc("127.0.0.1:50051"),
+                CreateSessionStepUpParams(action="operator.agent.pause", code="654321"),
+                access_token="access-jwt",
+                org_id="org-1",
+            ),
+        ),
+    ],
+)
+async def test_step_up_maps_unexpected_preconditions_to_unavailable(
+    name: str, call, details: str
+) -> None:
+    stub = AsyncMock(
+        side_effect=grpc.aio.AioRpcError(grpc.StatusCode.FAILED_PRECONDITION, details=details)
+    )
+    err = await _assert_rpc_raises(stub, call(stub), AuthUnavailableError, "auth unavailable")
+    assert "internal detail" not in str(err)

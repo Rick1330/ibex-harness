@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from authclient.permissions import OPERATOR_METADATA_READ
+from authclient.permissions import OPERATOR_METADATA_READ, ORG_SETTINGS_WRITE
 from fastapi.testclient import TestClient
 
 from app.auth.client import StaticTokenValidator, ValidateResult
-from app.config import Settings
+from app.config import Settings, secret_or_none
 from app.main import ApiRuntimeOverrides, create_app
 from app.rate_limit import InMemoryRateLimiter
+from app.session_stub import (
+    SESSION_KIND_ACCESS,
+    SESSION_KIND_STEP_UP,
+    TokenIssueOpts,
+    TokenVerifyOpts,
+    issue_token_opts,
+    verify_token_opts,
+)
 
 HMAC_SECRET = "test-hmac-secret-for-4p0-32b-min!!"
 CSRF_SECRET = "test-csrf-secret-for-4p0-32b-min!!"
@@ -150,3 +159,78 @@ def create_operator_app(
                 yield app, client
 
     return _cm()
+
+
+@dataclass(frozen=True)
+class StepUpClaimOptions:
+    """Explicit claims for a minted local development step-up proof."""
+
+    org_id: object
+    subject: str
+    session_id: str
+    action: str
+    permissions: int = ORG_SETTINGS_WRITE
+    ttl_seconds: int = 300
+
+
+@dataclass(frozen=True)
+class StepUpSessionOptions:
+    """Overrides for a step-up proof derived from an access session cookie."""
+
+    action: str
+    permissions: int = ORG_SETTINGS_WRITE
+    session_id: str | None = None
+    subject: str | None = None
+    org_id: object | None = None
+    ttl_seconds: int = 300
+
+
+def mint_step_up_claims(settings: Settings, options: StepUpClaimOptions) -> str:
+    """Mint a local development step-up proof bound to explicit session claims."""
+    secret = secret_or_none(settings.jwt_hmac_secret) or HMAC_SECRET
+    return issue_token_opts(
+        TokenIssueOpts(
+            secret=secret,
+            issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience,
+            org_id=options.org_id,  # type: ignore[arg-type]
+            permissions=options.permissions,
+            subject=options.subject,
+            session_kind=SESSION_KIND_STEP_UP,
+            ttl_seconds=options.ttl_seconds,
+            session_id=options.session_id,
+            action=options.action,
+        )
+    )
+
+
+def mint_step_up_for_session(
+    settings: Settings,
+    access_token: str,
+    options: StepUpSessionOptions,
+) -> str:
+    """Mint a step-up proof matching a local access session cookie."""
+    claims = verify_token_opts(
+        access_token,
+        TokenVerifyOpts(
+            secret=secret_or_none(settings.jwt_hmac_secret) or HMAC_SECRET,
+            issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience,
+            expect_kind=SESSION_KIND_ACCESS,
+        ),
+    )
+    return mint_step_up_claims(
+        settings,
+        StepUpClaimOptions(
+            org_id=options.org_id if options.org_id is not None else claims.org_id,
+            subject=options.subject if options.subject is not None else claims.sub,
+            session_id=(
+                options.session_id
+                if options.session_id is not None
+                else claims.session_id
+            ),
+            action=options.action,
+            permissions=options.permissions,
+            ttl_seconds=options.ttl_seconds,
+        ),
+    )

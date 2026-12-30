@@ -54,7 +54,7 @@ function entries(i: number) {
         class="lanes-grid"
         :style="{
           gridTemplateColumns:
-            '86px repeat(' + turns.length + ',minmax(138px,1fr))',
+            '86px repeat(' + turns.length + ',minmax(120px,1fr))',
         }"
       >
         <div class="lane-label">

@@ -80,11 +80,11 @@ const pack = computed(() => packForBudget(budget.value));
   grid-template-columns: 0.9fr 1.25fr;
   gap: 7%;
   align-items: center;
-  padding: clamp(52px, 6vw, 92px) 0;
+  padding: var(--section-space, 56px) 0;
   border-bottom: 1px solid var(--line);
 }
 h2 {
-  font-size: clamp(36px, 4vw, 62px);
+  font-size: var(--section-heading, 40px);
   letter-spacing: -0.055em;
   margin: 16px 0 22px;
   line-height: 1.04;
