@@ -1,5 +1,5 @@
 -- P0-05: durable audit event per applied operator agent lifecycle mutation
--- (ADR-0104 section 5).
+-- (ADR-0107 section 5).
 --
 -- One append-only ibex_core.privacy_audit_ledger row is written for each applied
 -- operator-session activate/pause/archive mutation, in the same transaction as
@@ -12,7 +12,7 @@
 -- fixed payload containing identifiers and result metadata only (no request
 -- body, token, TOTP, PAT, config, or memory content).
 --
--- Ordering: 000090 sorts after 000089. Rollback: apply 000090 down, which drops
+-- Ordering: 000093 sorts after 000092. Rollback: apply 000093 down, which drops
 -- the wrapper only; existing audit rows are preserved (the ledger is
 -- append-only). The API must be reverted before the wrapper is dropped.
 --

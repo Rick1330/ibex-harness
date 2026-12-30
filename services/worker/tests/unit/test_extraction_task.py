@@ -109,6 +109,7 @@ def _credential_task_settings(
         ("tok", None, "http://memory.example", "database_url is required"),
         (None, None, "http://memory.example", "memory_api_token or memory_credentials is required"),
         (None, "scoped", "http://memory.example", "memory credential unavailable"),
+        ("legacy", "scoped", "http://memory.example", "memory credential unavailable"),
         ("same", "same", "http://memory.example", "must differ"),
         ("tok", None, None, "memory_base_url is required"),
     ],

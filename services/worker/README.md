@@ -110,8 +110,8 @@ Or use Makefile targets: `make worker-dev`, `make worker-beat-dev`, `make test-w
 | `OPENAI_API_KEY` | (none) | Required for `openai` |
 | `IBEX_WORKER_EXTRACTION_BASE_URL` | (none) | Required for `vllm` |
 | `IBEX_WORKER_MEMORY_BASE_URL` | (none) | Memory service origin |
-| `IBEX_WORKER_MEMORY_API_TOKEN` | (none) | Bearer with `memory:write` (legacy fallback for an unmapped org/agent pair) |
-| `IBEX_WORKER_MEMORY_CREDENTIALS` | (none) | Optional JSON list of exact per-org/per-agent memory tokens; a mapped pair never falls back |
+| `IBEX_WORKER_MEMORY_API_TOKEN` | (none) | Bearer with `memory:write`; used only when `IBEX_WORKER_MEMORY_CREDENTIALS` is empty or absent (ignored, with a startup warning, when the map is non-empty) |
+| `IBEX_WORKER_MEMORY_CREDENTIALS` | (none) | Optional JSON list of exact per-org/per-agent memory tokens; a non-empty map is exact-key-only and a miss never falls back to the legacy token |
 | `CLICKHOUSE_DSN` | (none) | Empty skips `llm_traces` insert |
 
 Bootstrap-managed per-agent memory tokens (`memory-agent-service`) are minted with

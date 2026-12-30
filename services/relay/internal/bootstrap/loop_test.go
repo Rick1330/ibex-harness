@@ -17,14 +17,25 @@ import (
 )
 
 type stubRelay struct {
-	recoverN     int64
-	recoverErr   error
-	recoverOlder time.Duration
-	recoverBlock bool
-	batchResult  evidenceoutbox.RelayBatchResult
-	batchErr     error
-	batchCalls   atomic.Int64
-	recoverCalls atomic.Int64
+	recoverN       int64
+	recoverErr     error
+	recoverOlder   time.Duration
+	recoverBlock   bool
+	batchResult    evidenceoutbox.RelayBatchResult
+	batchErr       error
+	batchCalls     atomic.Int64
+	recoverCalls   atomic.Int64
+	cleanupBacklog int64
+	cleanupErr     error
+	cleanupCalls   atomic.Int64
+}
+
+func (s *stubRelay) CleanupBacklog(context.Context) (int64, error) {
+	s.cleanupCalls.Add(1)
+	if s.cleanupErr != nil {
+		return 0, s.cleanupErr
+	}
+	return s.cleanupBacklog, nil
 }
 
 func (s *stubRelay) ProcessBatch(context.Context) (evidenceoutbox.RelayBatchResult, error) {
@@ -393,6 +404,10 @@ type blockingRelay struct {
 }
 
 func (b *blockingRelay) RecoverInFlight(context.Context, time.Duration) (int64, error) {
+	return 0, nil
+}
+
+func (b *blockingRelay) CleanupBacklog(context.Context) (int64, error) {
 	return 0, nil
 }
 

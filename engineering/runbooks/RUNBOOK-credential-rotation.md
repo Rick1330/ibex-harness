@@ -101,7 +101,7 @@ hosted/HA remains out of scope.
 
 `IBEX_AUTH_LIFECYCLE_TOKEN` authenticates `ValidateOperatorSession`,
 `RevokeOperatorSession`, `ConsumeStepUp`, and `CreateSessionStepUpToken` (added
-by ADR-0104); `IBEX_AUTH_ISSUE_TOKEN` authenticates `IssueOperatorSession` only.
+by ADR-0107); `IBEX_AUTH_ISSUE_TOKEN` authenticates `IssueOperatorSession` only.
 Since ADR-0103 the values are held
 by the **API** and the **bootstrap one-shot** only; AuthService does not receive
 the plaintext (`services/auth/internal/config/config.go` no longer reads them).
@@ -113,7 +113,9 @@ validates `x-ibex-service-token` through
 `auth_find_service_credential_by_hash`, requires `x-ibex-expected-org` on all
 five service-path methods, and binds the credential's org and purpose to the
 call. The API selects an org-specific pair from `IBEX_API_AUTH_CREDENTIALS` when
-configured; the legacy env pair is the bootstrap-org fallback and is also
+the map is non-empty; that map is exact-org-only and ignores the legacy env
+pair (startup warns naming only the env vars). The legacy env pair is the
+bootstrap-org compatibility path only when the map is empty, and is also
 bound to one org by its row.
 
 Holders in the supported v1 profile: API (`IBEX_AUTH_LIFECYCLE_TOKEN`,
@@ -146,9 +148,11 @@ Procedure:
 4. Verify operator session login, refresh, `/me`, logout, and step-up flows;
    confirm the old value is rejected (`UNAUTHENTICATED`/`PermissionDenied` on the
    Auth gRPC path or the API's session error) and neither value appears in
-   logs. An org absent from `IBEX_API_AUTH_CREDENTIALS` uses the legacy
-   bootstrap-org pair when configured, and otherwise fails closed with a generic
-   invalid-session refusal rather than borrowing another org's credential.
+   logs. With a non-empty `IBEX_API_AUTH_CREDENTIALS` map, an org absent from it
+   fails closed with a generic invalid-session refusal and never uses the
+   legacy bootstrap-org pair; the legacy pair is used only when the map is
+   empty. Removing a pair from the map now fails that org, so include every
+   served org.
 
 Revocation: set the row's `is_revoked = true` / `revoked_at = now()` through an
 authorized database maintenance action or replace the value with a fresh one;
@@ -261,17 +265,21 @@ the v1-single-node profile wires context and worker from the same
 
 Scoped per-org/per-agent credentials are optional in context
 (`IBEX_CONTEXT_MEMORY_CREDENTIALS`, strict JSON list of `(org_id, agent_id,
-token)`; ADR-0103). They are selected by exact `(org, agent)`; a mapped pair
-never falls back to the legacy token, and an unmapped pair with no legacy token
-fails locally with branch detail `memory_credential_unavailable`. The
+token)`; ADR-0103). They are selected by exact `(org, agent)`. A non-empty map
+is exact-key-only: an unmapped pair never falls back to the legacy token, even
+when the legacy token is configured, and fails locally with branch detail
+`memory_credential_unavailable` before any HTTP call. The legacy token is used
+only when the map is empty or absent. The
 management API creates agent-bound tokens (`POST /v1/tokens` with `agent_id` and
 memory permissions) and returns the plaintext once; memory validates them and
 refuses a different agent with `AGENT_NOT_AUTHORIZED` and a different org with
 `ORG_MISMATCH`. Archiving or soft-deleting an agent revokes all tokens bound to
 that `(org, agent)` in the same transaction; reactivation does not resurrect
 them. Worker extraction writes select the same exact per-agent token from
-`IBEX_WORKER_MEMORY_CREDENTIALS` (an unmapped pair may use the legacy worker
-token), so rotate both maps together.
+`IBEX_WORKER_MEMORY_CREDENTIALS` (a non-empty map is exact-key-only and ignores
+the legacy worker token; the legacy worker token is used only when the map is
+empty), so rotate both maps together and include every served key; removing a
+pair from a map now fails that pair.
 
 Procedure:
 
@@ -354,7 +362,8 @@ and `IBEX_WORKER_MEMORY_CREDENTIALS`):
    3. Then recreate context and worker with `make v1-up` after changing `.env`.
    The legacy `IBEX_CONTEXT_MEMORY_API_TOKEN` / `IBEX_WORKER_MEMORY_API_TOKEN`
    values are not changed unless the bootstrap default token itself is being
-   rotated. An exported `IBEX_CONTEXT_MEMORY_CREDENTIALS` or
+   rotated; with a non-empty map they are ignored (startup warns naming only the
+   env vars), and they are used only when the map is empty. An exported `IBEX_CONTEXT_MEMORY_CREDENTIALS` or
    `IBEX_WORKER_MEMORY_CREDENTIALS` in the operator shell overrides `.env` in
    Compose: `unset` both (or start from a clean shell) before `make v1-up`.
 3. For a token issued directly through the management API, revoke the previous
@@ -366,8 +375,11 @@ and `IBEX_WORKER_MEMORY_CREDENTIALS`):
    and make the next bootstrap fail with `revoked_refused`. Verify the new
    token resolves only the target org/agent: a token for another agent is
    `AGENT_NOT_AUTHORIZED` and another org is `ORG_MISMATCH`/401. A missing map
-   key with no legacy token reports `memory_credential_unavailable` (context)
-   or `MemoryCredentialUnavailable` before the HTTP request (worker).
+   key with a non-empty map reports `memory_credential_unavailable` (context)
+   or `MemoryCredentialUnavailable` before the HTTP request (worker), even when
+   a legacy token is configured; the legacy token is used only when the map is
+   empty. Removing a pair from a map now fails that pair, so include every
+   served key.
 
 Rollback for a planned API-issued-token rotation, before step 3 revokes the
 previous token, restores the previous map entry and recreates context and
