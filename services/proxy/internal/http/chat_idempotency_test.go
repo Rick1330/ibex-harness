@@ -106,14 +106,20 @@ func testRedisIdempotencyStore(t *testing.T) (idempotency.Store, *miniredis.Mini
 type recordingTerminationLedger struct {
 	principals []idempotency.Principal
 	keys       []string
+	operations []string
 	finalized  int
 }
 
-func (l *recordingTerminationLedger) Claim(_ context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
-	l.principals = append(l.principals, p)
-	l.keys = append(l.keys, key)
+func (l *recordingTerminationLedger) Claim(ctx context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+	return l.ClaimWithOperation(ctx, idempotency.ClaimRequest{Principal: p, Key: key, RequestHash: hash})
+}
+
+func (l *recordingTerminationLedger) ClaimWithOperation(_ context.Context, request idempotency.ClaimRequest) (idempotency.ClaimOutcome, error) {
+	l.principals = append(l.principals, request.Principal)
+	l.keys = append(l.keys, request.Key)
+	l.operations = append(l.operations, request.Operation)
 	return idempotency.ClaimOutcome{Kind: idempotency.ClaimOwned, Claim: idempotency.ClaimToken{
-		ID: uuid.New(), Principal: p, Key: key, RequestHash: hash, Version: 1,
+		ID: uuid.New(), Principal: request.Principal, Key: request.Key, RequestHash: request.RequestHash, Version: 1,
 	}}, nil
 }
 
@@ -230,17 +236,44 @@ func assertDurableKeyClaimsOnce(
 		body: chatBodyA, auth: true, agentID: testChatAgentID, idempotencyKey: "durable-key-1",
 	})
 	assertStatus(t, rec, http.StatusOK)
-	if calls := prov.calls.Load(); calls != 1 {
-		t.Fatalf("Complete calls=%d want 1 past the header check", calls)
+	assertProviderCalls(t, prov, 1)
+	assertDurableLedgerClaim(t, ledger)
+}
+
+func assertProviderCalls(t *testing.T, prov *countingLLMProvider, want int64) {
+	t.Helper()
+	if got := prov.calls.Load(); got != want {
+		t.Fatalf("Complete calls=%d want %d", got, want)
 	}
-	if len(ledger.keys) != 1 || ledger.keys[0] != "durable-key-1" {
-		t.Fatalf("ledger claimed %v, want one claim for durable-key-1", ledger.keys)
-	}
-	if len(ledger.principals) != 1 || ledger.principals[0].AgentID != uuid.MustParse(testChatAgentID) {
-		t.Fatalf("ledger principals=%+v, want the verified agent", ledger.principals)
-	}
+}
+
+func assertDurableLedgerClaim(t *testing.T, ledger *recordingTerminationLedger) {
+	t.Helper()
+	assertSingleLedgerValue(t, ledger.keys, "durable-key-1", "claimed")
+	assertVerifiedLedgerPrincipal(t, ledger.principals)
+	assertSingleLedgerValue(t, ledger.operations, "chat.completion", "operations")
 	if ledger.finalized != 1 {
 		t.Fatalf("ledger finalized=%d want 1", ledger.finalized)
+	}
+}
+
+func assertSingleLedgerValue(t *testing.T, values []string, want, label string) {
+	t.Helper()
+	if len(values) != 1 {
+		t.Fatalf("ledger %s=%v, want one %q", label, values, want)
+	}
+	if values[0] != want {
+		t.Fatalf("ledger %s=%v, want one %q", label, values, want)
+	}
+}
+
+func assertVerifiedLedgerPrincipal(t *testing.T, principals []idempotency.Principal) {
+	t.Helper()
+	if len(principals) != 1 {
+		t.Fatalf("ledger principals=%+v, want the verified agent", principals)
+	}
+	if principals[0].AgentID != uuid.MustParse(testChatAgentID) {
+		t.Fatalf("ledger principals=%+v, want the verified agent", principals)
 	}
 }
 

@@ -21,7 +21,11 @@ from app.db import (
     session_as_app_org,
     session_unpinned,
 )
-from app.idempotency_ledger import PostgresIdempotencyLedger
+from app.idempotency_ledger import (
+    ClaimPrincipal,
+    ClaimRequest,
+    PostgresIdempotencyLedger,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -102,20 +106,32 @@ async def test_ledger_real_postgres_isolates_organizations_and_allows_release(pg
         hash_b = "b" * 64
 
         claim_a = await ledger.claim(
-            org_id=org_a, agent_id=agent_a, key="same-key", request_hash=hash_a
+            ClaimRequest(
+                principal=ClaimPrincipal(org_id=org_a, agent_id=agent_a),
+                key="same-key",
+                request_hash=hash_a,
+            )
         )
         assert claim_a.kind == "owned"
         assert claim_a.claim is not None
         await ledger.finalize(claim_a.claim, status=202, response=b'{"task_id":"a"}')
 
         replay_a = await ledger.claim(
-            org_id=org_a, agent_id=agent_a, key="same-key", request_hash=hash_a
+            ClaimRequest(
+                principal=ClaimPrincipal(org_id=org_a, agent_id=agent_a),
+                key="same-key",
+                request_hash=hash_a,
+            )
         )
         assert replay_a.kind == "replay"
         assert replay_a.response == b'{"task_id":"a"}'
 
         claim_b = await ledger.claim(
-            org_id=org_b, agent_id=agent_b, key="same-key", request_hash=hash_b
+            ClaimRequest(
+                principal=ClaimPrincipal(org_id=org_b, agent_id=agent_b),
+                key="same-key",
+                request_hash=hash_b,
+            )
         )
         assert claim_b.kind == "owned"
         assert claim_b.claim is not None
