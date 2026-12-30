@@ -13,16 +13,22 @@ import (
 	"github.com/google/uuid"
 )
 
-// 000093 (ADR-0104 M2a) adds the idempotency ledger reconciliation schema:
-// operation_scope, the reconcile bookkeeping columns, named CHECK invariants,
-// and the partial index for due reconciling rows. The worker capability role
-// and SECURITY DEFINER helpers are deliberately not part of this migration.
+// 000093-000096 (ADR-0104 M2a) add the idempotency ledger reconciliation
+// schema: 000093 adds operation_scope, the reconcile bookkeeping columns, and
+// named CHECK invariants as NOT VALID; 000094 validates those constraints in
+// its own transaction; 000095 builds the partial index for due reconciling
+// rows CONCURRENTLY; 000096 guards the index's shape and validity. The worker
+// capability role and SECURITY DEFINER helpers are deliberately not part of
+// these migrations.
 const (
-	idempotencyReconciliationVersion     = 93
-	idempotencyReconciliationBaseVersion = 92
-	reconciliationDueIndex               = "idx_idempotency_ledger_reconcile_due"
-	reconciliationDownFile               = "000093_idempotency_reconciliation.down.sql"
-	reconciliationDownMessage            = "refusing destructive 000093 rollback"
+	idempotencyReconciliationBaseVersion     = 92
+	idempotencyReconciliationColumnsVersion  = 93
+	idempotencyReconciliationValidateVersion = 94
+	idempotencyReconciliationIndexVersion    = 95
+	idempotencyReconciliationVersion         = 96
+	reconciliationDueIndex                   = "idx_idempotency_ledger_reconcile_due"
+	reconciliationDownFile                   = "000093_idempotency_reconciliation.down.sql"
+	reconciliationDownMessage                = "refusing destructive 000093 rollback"
 )
 
 const insertReconciliationLedgerSQL = `
@@ -297,17 +303,34 @@ func reconciliationConstraintMetadata(
 	return info
 }
 
+type reconciliationConstraintState struct {
+	exists    bool
+	validated bool
+}
+
 func requireReconciliationConstraints(
 	t *testing.T, ctx context.Context, db *sql.DB, want bool,
 ) {
 	t.Helper()
+	requireReconciliationConstraintState(t, ctx, db, reconciliationConstraintState{
+		exists: want, validated: want,
+	})
+}
+
+// requireReconciliationConstraintState asserts each named CHECK exists (or
+// does not) and, when it exists, whether PostgreSQL has validated it yet.
+// 000093 leaves them NOT VALID and 000094 validates them.
+func requireReconciliationConstraintState(
+	t *testing.T, ctx context.Context, db *sql.DB, want reconciliationConstraintState,
+) {
+	t.Helper()
 	for _, name := range reconciliationConstraintNames {
 		info := reconciliationConstraintMetadata(t, ctx, db, name)
-		if info.exists != want {
-			t.Fatalf("constraint %s exists = %v, want %v", name, info.exists, want)
+		if info.exists != want.exists {
+			t.Fatalf("constraint %s exists = %v, want %v", name, info.exists, want.exists)
 		}
-		if want && !info.validated {
-			t.Fatalf("constraint %s exists but is not validated", name)
+		if want.exists && info.validated != want.validated {
+			t.Fatalf("constraint %s validated = %v, want %v", name, info.validated, want.validated)
 		}
 	}
 }
@@ -344,9 +367,12 @@ func requireIndexDefinition(t *testing.T, definition string) {
 	}
 }
 
-func requireIndexCatalogFlags(t *testing.T, ctx context.Context, db *sql.DB) {
+func reconciliationIndexCatalogFlags(
+	t *testing.T, ctx context.Context, db *sql.DB,
+) (bool, bool) {
 	t.Helper()
 	var valid, ready bool
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with no bind parameters; no concatenation or formatting.
 	err := db.QueryRowContext(ctx, `
 		SELECT i.indisvalid, i.indisready
 		  FROM pg_index i
@@ -355,6 +381,12 @@ func requireIndexCatalogFlags(t *testing.T, ctx context.Context, db *sql.DB) {
 	if err != nil {
 		t.Fatalf("read index %s catalog flags: %v", reconciliationDueIndex, err)
 	}
+	return valid, ready
+}
+
+func requireIndexCatalogFlags(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	valid, ready := reconciliationIndexCatalogFlags(t, ctx, db)
 	if !valid {
 		t.Fatalf("index %s indisvalid=false, want true", reconciliationDueIndex)
 	}
@@ -412,6 +444,79 @@ func TestIdempotencyReconciliation_SchemaShape(t *testing.T) {
 	requireVersion(t, f.dsn, f.head)
 	requireReconciliationColumns(t, f.ctx, f.db, true)
 	requireReconciliationConstraints(t, f.ctx, f.db, true)
+	requireReconciliationIndex(t, f.ctx, f.db, true)
+}
+
+// applyMigrationStepsTo advances from the clean current version to target,
+// letting a test observe the schema between individual migration files.
+func applyMigrationStepsTo(t *testing.T, dsn string, target uint) {
+	t.Helper()
+	current, dirty, err := Version(dsn)
+	if err != nil {
+		t.Fatalf("version before steps to %d: %v", target, err)
+	}
+	if dirty {
+		t.Fatalf("dirty at v%d before steps to %d", current, target)
+	}
+	if current >= target {
+		t.Fatalf("version = %d, cannot step up to %d", current, target)
+	}
+	m, err := newMigrate(dsn)
+	if err != nil {
+		t.Fatalf("migrate instance: %v", err)
+	}
+	err = m.Steps(int(target - current))
+	closeMigrate(m)
+	if err != nil {
+		t.Fatalf("steps to v%d: %v", target, err)
+	}
+	requireVersion(t, dsn, target)
+}
+
+// TestIdempotencyReconciliation_MigrationChain proves each migration step has
+// the intended lock-safe shape: 000093 adds columns and NOT VALID constraints
+// without the index, 000094 validates the constraints, 000095 creates the
+// concurrent index, and 000096 accepts the valid index. New writes are
+// constrained even before validation.
+func TestIdempotencyReconciliation_MigrationChain(t *testing.T) {
+	f := newIdempotencyReconciliationFixture(t)
+
+	downToVersion(t, f.dsn, idempotencyReconciliationBaseVersion)
+	requireReconciliationColumns(t, f.ctx, f.db, false)
+	requireReconciliationConstraints(t, f.ctx, f.db, false)
+	requireReconciliationIndex(t, f.ctx, f.db, false)
+
+	claimedID := f.mustInsertLegacyRow(t, reconciliationLedgerSeed{
+		state:          "claimed",
+		leaseExpiresAt: sql.NullTime{Time: time.Now().Add(time.Minute), Valid: true},
+	})
+	finalizedID := f.mustInsertLegacyRow(t, reconciliationLedgerSeed{
+		state:           "finalized",
+		statusCode:      sql.NullInt64{Int64: 200, Valid: true},
+		responsePayload: []byte(`{"ok":true}`),
+	})
+
+	applyMigrationStepsTo(t, f.dsn, idempotencyReconciliationColumnsVersion)
+	requireReconciliationColumns(t, f.ctx, f.db, true)
+	requireReconciliationConstraintState(t, f.ctx, f.db, reconciliationConstraintState{exists: true})
+	requireReconciliationIndex(t, f.ctx, f.db, false)
+	requireReconciliationInsert(t, f, reconciliationInsertCase{
+		name:     "NOT VALID constraint still rejects new invalid rows",
+		seed:     reconciliationLedgerSeed{state: "claimed", reconcileAttempts: -1},
+		wantCode: "23514",
+	})
+	f.requireLedgerState(t, claimedID, "claimed")
+	f.requireLedgerState(t, finalizedID, "finalized")
+
+	applyMigrationStepsTo(t, f.dsn, idempotencyReconciliationValidateVersion)
+	requireReconciliationConstraintState(t, f.ctx, f.db, reconciliationConstraintState{exists: true, validated: true})
+	requireReconciliationIndex(t, f.ctx, f.db, false)
+
+	applyMigrationStepsTo(t, f.dsn, idempotencyReconciliationIndexVersion)
+	requireReconciliationIndex(t, f.ctx, f.db, true)
+
+	applyMigrationStepsTo(t, f.dsn, f.head)
+	requireReconciliationConstraintState(t, f.ctx, f.db, reconciliationConstraintState{exists: true, validated: true})
 	requireReconciliationIndex(t, f.ctx, f.db, true)
 }
 
@@ -605,4 +710,129 @@ func TestIdempotencyReconciliation_DownUpRoundTrip(t *testing.T) {
 	requireReconciliationIndex(t, f.ctx, f.db, true)
 	requireLedgerDefaults(t, f.ctx, f.db, claimedID)
 	requireLedgerDefaults(t, f.ctx, f.db, finalizedID)
+}
+
+// TestIdempotencyReconciliation_IndexGuardRefusesInvalidIndex proves 000096
+// stops a retry of 000095 from silently accepting an INVALID index left behind
+// by an interrupted CONCURRENTLY build, names the repair, and succeeds after
+// the advertised repair is applied.
+func TestIdempotencyReconciliation_IndexGuardRefusesInvalidIndex(t *testing.T) {
+	f := newIdempotencyReconciliationFixture(t)
+	t.Cleanup(func() { resetSchema(t, f.db) })
+	downToVersion(t, f.dsn, idempotencyReconciliationValidateVersion)
+
+	createInvalidReconciliationIndex(t, f.ctx, f)
+	valid, _ := reconciliationIndexCatalogFlags(t, f.ctx, f.db)
+	if valid {
+		t.Fatal("expected INVALID reconciliation index before Up")
+	}
+
+	err := Up(f.dsn)
+	if err == nil {
+		t.Fatal("expected 000096 to refuse the INVALID reconciliation index")
+	}
+	for _, want := range []string{
+		reconciliationDueIndex,
+		"INVALID",
+		"DROP INDEX CONCURRENTLY ibex_core." + reconciliationDueIndex + ";",
+		"migrate force 94",
+		"migrate up",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("guard error does not contain %q: %v", want, err)
+		}
+	}
+
+	if _, err := f.db.ExecContext(f.ctx,
+		`DROP INDEX CONCURRENTLY ibex_core.idx_idempotency_ledger_reconcile_due`); err != nil {
+		t.Fatalf("repair drop invalid index: %v", err)
+	}
+	if err := Force(f.dsn, idempotencyReconciliationValidateVersion); err != nil {
+		t.Fatalf("force 94: %v", err)
+	}
+	if err := Up(f.dsn); err != nil {
+		t.Fatalf("up after repair: %v", err)
+	}
+	requireVersion(t, f.dsn, f.head)
+	requireReconciliationIndex(t, f.ctx, f.db, true)
+}
+
+// TestIdempotencyReconciliation_IndexGuardRefusesNonIndex proves 000096 also
+// refuses a non-index relation wearing the index name and names the repair.
+func TestIdempotencyReconciliation_IndexGuardRefusesNonIndex(t *testing.T) {
+	f := newIdempotencyReconciliationFixture(t)
+	t.Cleanup(func() { resetSchema(t, f.db) })
+	downToVersion(t, f.dsn, idempotencyReconciliationValidateVersion)
+
+	if _, err := f.db.ExecContext(f.ctx, `
+		CREATE TABLE ibex_core.idx_idempotency_ledger_reconcile_due (org_id uuid)`); err != nil {
+		t.Fatalf("create non-index relation: %v", err)
+	}
+
+	err := Up(f.dsn)
+	if err == nil {
+		t.Fatal("expected 000096 to refuse the non-index relation")
+	}
+	for _, want := range []string{
+		reconciliationDueIndex,
+		"is not an index",
+		"migrate force 94",
+		"migrate up",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("guard error does not contain %q: %v", want, err)
+		}
+	}
+
+	if _, err := f.db.ExecContext(f.ctx,
+		`DROP TABLE ibex_core.idx_idempotency_ledger_reconcile_due`); err != nil {
+		t.Fatalf("drop non-index relation: %v", err)
+	}
+	if err := Force(f.dsn, idempotencyReconciliationValidateVersion); err != nil {
+		t.Fatalf("force 94: %v", err)
+	}
+	if err := Up(f.dsn); err != nil {
+		t.Fatalf("up after repair: %v", err)
+	}
+	requireVersion(t, f.dsn, f.head)
+	requireReconciliationIndex(t, f.ctx, f.db, true)
+}
+
+// createInvalidReconciliationIndex cancels a CONCURRENTLY build with a
+// statement_timeout while another transaction holds an older snapshot, which
+// is the state an interrupted build leaves behind.
+func createInvalidReconciliationIndex(
+	t *testing.T, ctx context.Context, f idempotencyReconciliationFixture,
+) {
+	t.Helper()
+	holder, err := f.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		t.Fatalf("begin snapshot holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	var count int
+	if err := holder.QueryRowContext(ctx,
+		`SELECT count(*) FROM ibex_core.idempotency_ledger`).Scan(&count); err != nil {
+		t.Fatalf("snapshot holder query: %v", err)
+	}
+
+	builder, err := f.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("acquire builder connection: %v", err)
+	}
+	defer func() { _ = builder.Close() }()
+	if _, err := builder.ExecContext(ctx, `SET statement_timeout = '150ms'`); err != nil {
+		t.Fatalf("set statement_timeout: %v", err)
+	}
+	_, err = builder.ExecContext(ctx, `
+		CREATE INDEX CONCURRENTLY idx_idempotency_ledger_reconcile_due
+		    ON ibex_core.idempotency_ledger (reconcile_next_attempt_at)
+		    WHERE state = 'reconciling'`)
+	if err == nil {
+		t.Fatal("expected concurrent build to time out behind the older snapshot")
+	}
+	if !strings.Contains(err.Error(), "statement timeout") &&
+		!strings.Contains(err.Error(), "canceling statement") {
+		t.Fatalf("expected statement_timeout cancellation, got: %v", err)
+	}
 }
