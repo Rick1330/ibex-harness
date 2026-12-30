@@ -65,6 +65,7 @@ func (f *responseBoundEvidencePGFixtureE2E) cleanupTenant(t *testing.T, ctx cont
 		`DELETE FROM ibex_core.organizations WHERE id = $1`,
 	}
 	for _, statement := range statements {
+		// nosemgrep: go_sql_rule-concat-sqli -- test-only static SQL statement over bound org_id; no untrusted input.
 		if _, err := f.admin.ExecContext(ctx, statement, orgID); err != nil {
 			t.Logf("cleanup postgres tenant %s: %v", orgID, err)
 		}
@@ -128,6 +129,7 @@ SELECT count(*) FROM ibex_core.evidence_runs WHERE org_id = $1 AND request_id = 
 		q.orgID, q.requestID).Scan(&runs); err != nil {
 		q.t.Fatalf("count evidence_runs: %v", err)
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- test-only static SQL over parameterized org_id/request_id values; no untrusted input.
 	if err := q.db.QueryRowContext(q.ctx, `
 SELECT count(*) FROM ibex_core.evidence_outbox WHERE org_id = $1 AND aggregate_id = $2`,
 		q.orgID, q.requestID).Scan(&outbox); err != nil {
@@ -314,11 +316,13 @@ func TestIntegration_ResponseBoundEvidenceRejectsMismatchedReplayWithSameTrace(t
 func assertResponseBoundPersistedRowIDsE2E(q responseBoundDBQuery, result evidenceoutbox.PersistResult) {
 	q.t.Helper()
 	var runID, outboxID uuid.UUID
+	// nosemgrep: go_sql_rule-concat-sqli -- test-only static SQL over parameterized org_id/request_id values; no untrusted input.
 	if err := q.db.QueryRowContext(q.ctx, `
 SELECT id FROM ibex_core.evidence_runs WHERE org_id = $1 AND request_id = $2`,
 		q.orgID, q.requestID).Scan(&runID); err != nil {
 		q.t.Fatalf("load evidence_run id: %v", err)
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- test-only static SQL over parameterized org_id/request_id values; no untrusted input.
 	if err := q.db.QueryRowContext(q.ctx, `
 SELECT id FROM ibex_core.evidence_outbox WHERE org_id = $1 AND aggregate_id = $2 AND id = $3`,
 		q.orgID, q.requestID, result.OutboxIDs[0]).Scan(&outboxID); err != nil {
