@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/contextclient"
+	"github.com/Rick1330/ibex-harness/packages/idempotency"
 	"github.com/Rick1330/ibex-harness/packages/permissions"
 	"github.com/Rick1330/ibex-harness/packages/provider"
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/auth"
+	httpchat "github.com/Rick1330/ibex-harness/services/proxy/internal/http/chat"
 	httpsession "github.com/Rick1330/ibex-harness/services/proxy/internal/http/session"
+	"github.com/Rick1330/ibex-harness/services/proxy/internal/llm"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -187,6 +190,7 @@ func TestUnit_ResponseBound_Durable200AcknowledgesAndReplays(t *testing.T) {
 	replay := postChat(t, handler, responseBoundRequest("rb-durable-key"))
 	require.Equal(t, http.StatusOK, replay.Code)
 	require.Equal(t, rec.Body.String(), replay.Body.String())
+	require.NotContains(t, replay.Body.String(), "IBEX-EVIDENCE-CERTIFIED")
 	require.EqualValues(t, 1, prov.calls.Load(), "replay must not call the provider again")
 	require.Equal(t, 1, evidence.callCount(), "replay must not persist evidence again")
 	claims, commits, releases = idem.counts()
@@ -295,6 +299,7 @@ func TestUnit_ResponseBound_PersistFailureReturnsDeterministic503(t *testing.T) 
 	replay := postChat(t, handler, responseBoundRequest("rb-fail-key"))
 	require.Equal(t, http.StatusServiceUnavailable, replay.Code)
 	require.Equal(t, rec.Body.String(), replay.Body.String())
+	require.NotContains(t, replay.Body.String(), "IBEX-EVIDENCE-CERTIFIED")
 	require.EqualValues(t, 1, prov.calls.Load(), "replay must not call the provider again")
 	require.Equal(t, 1, evidence.callCount(), "replay must not persist evidence again")
 	claims, commits, releases = idem.counts()
@@ -412,4 +417,39 @@ func TestUnit_ResponseBound_DefaultPostResponseModeUnchanged(t *testing.T) {
 	require.EqualValues(t, 1, prov.calls.Load())
 	require.Equal(t, 1, evidence.callCount(), "post-response evidence still runs and fails open")
 	require.Equal(t, 1, store.appendCount())
+}
+
+func TestUnit_ResponseBound_LegacySuccessReplayFailsClosed(t *testing.T) {
+	t.Parallel()
+	store := newResponseBoundSessionStore()
+	evidence := &responseBoundEvidenceStore{}
+	idem := newObservedIdempotencyStore(t)
+	prov := &countingLLMProvider{name: "openai", models: []string{"gpt-4o"}, body: responseBoundProviderBody}
+	handler := responseBoundRouter(t, responseBoundConfig(500*time.Millisecond), prov, func(d *RouterDeps) {
+		d.SessionStore = store
+		d.EvidenceStore = evidence
+		d.IdempotencyStore = idem
+	})
+
+	parsed := &llm.ChatCompletionRequest{
+		Model: "gpt-4o", Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	}
+	fp, err := httpchat.FingerprintRequest(parsed)
+	require.NoError(t, err)
+	token := idempotency.Token{OrgID: uuid.MustParse(testChatOrgID), Key: "legacy-success-key"}
+	_, err = idem.inner.Claim(context.Background(), token, fp)
+	require.NoError(t, err)
+	err = idem.inner.Commit(context.Background(), token, idempotency.Record{
+		Fingerprint: fp, Status: http.StatusOK, Body: []byte("legacy provider body"),
+	})
+	require.NoError(t, err)
+
+	rec := postChat(t, handler, responseBoundRequest("legacy-success-key"))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Contains(t, rec.Body.String(), "EVIDENCE_UNAVAILABLE")
+	require.Contains(t, rec.Body.String(), "Evidence is temporarily unavailable")
+	require.NotContains(t, rec.Body.String(), "legacy provider body")
+	require.EqualValues(t, 0, prov.calls.Load())
+	require.Equal(t, 0, evidence.callCount())
+	require.NotEmpty(t, rec.Header().Get(httpsession.HeaderSessionID))
 }

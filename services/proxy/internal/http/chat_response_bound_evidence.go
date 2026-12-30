@@ -149,7 +149,7 @@ func (h chatCompletionHandler) writeResponseBoundDurable(
 	p.w.WriteHeader(p.resp.StatusCode)
 	httpsession.WriteJSONBody(p.w, out)
 	flushIfSupported(p.w)
-	h.finishIdempotency(p.claim, p.resp.StatusCode, out)
+	h.finishIdempotencyCertified(p.claim, p.resp.StatusCode, out)
 	h.settleBudgetOutcome(p.r.Context(), budgetSettlement{
 		status: p.resp.StatusCode, provider: p.providerName,
 		model: job.In.Model, usage: job.In.Usage,
@@ -174,7 +174,7 @@ func (h chatCompletionHandler) writeResponseBoundUnavailable(
 	flushIfSupported(cw)
 	// Commit the deterministic 503 under Idempotency-Key so the same key replays
 	// this fail-closed answer instead of re-billing the provider.
-	h.finishIdempotencyCommitted(p.claim, http.StatusServiceUnavailable, cw.CapturedBody())
+	h.finishIdempotencyCertifiedCommitted(p.claim, http.StatusServiceUnavailable, cw.CapturedBody())
 	// The provider already served and billed this call; settle (never release)
 	// the hold using the provider's own status.
 	h.settleBudgetOutcome(p.r.Context(), budgetSettlement{

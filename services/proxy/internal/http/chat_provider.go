@@ -80,7 +80,7 @@ func (h chatCompletionHandler) forwardChatCompletion(p chatForwardParams) {
 		return
 	}
 	if claim != nil && claim.Replay {
-		replayIdempotency(p.w, claim.Hit)
+		h.replayIdempotency(p.w, p.r, claim.Hit)
 		return
 	}
 	if h.responseBoundEvidenceEnabled(p.parsed) && !h.preflightResponseBoundEvidence(p, claim) {
