@@ -28,7 +28,7 @@ from pydantic import SecretStr
 from app.assemble import AssembleRequest, AssemblyResult, ContextAssembler
 from app.clients.directive import EmptyDirectiveLookup, RedisDirectiveLookup
 from app.clients.memory import MemoryHttpClient, MemoryHttpConfig
-from app.clients.memory_credentials import parse_memory_credentials
+from app.clients.memory_credentials import parse_memory_credentials, resolve_served_scope
 from app.config import (
     ContextSettings,
     load_process_settings,
@@ -396,6 +396,7 @@ def _startup_service_token(settings: ContextSettings) -> str:
     token = validate_service_token(settings.grpc_service_token)
     legacy = secret_value(settings.memory_api_token)
     credentials = parse_memory_credentials(secret_value(settings.memory_credentials))
+    resolve_served_scope(getattr(settings, "served_scopes", "") or "", credentials)
     if _memory_tokens_collide(legacy, credentials):
         raise ValueError(
             "IBEX_CONTEXT_MEMORY_API_TOKEN must differ from every "
@@ -535,12 +536,16 @@ def build_runtime_from_settings(settings: ContextSettings) -> AssemblyRuntime:
     if not settings.memory_base_url.strip():
         msg = "IBEX_CONTEXT_MEMORY_BASE_URL / MEMORY_BASE_URL is required"
         raise ValueError(msg)
+    credentials = parse_memory_credentials(
+        secret_value(settings.memory_credentials)
+    )
     memory = MemoryHttpClient(
         MemoryHttpConfig(
             base_url=settings.memory_base_url,
             token=secret_value(settings.memory_api_token),
-            credentials=parse_memory_credentials(
-                secret_value(settings.memory_credentials)
+            credentials=credentials,
+            scope=resolve_served_scope(
+                getattr(settings, "served_scopes", "") or "", credentials
             ),
         )
     )
