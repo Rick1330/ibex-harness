@@ -519,11 +519,13 @@ const explanations: Record<string, string> = {
           >
           <template v-if="kind === 'evidence'">
             <a class="related-link" :href="'#run-detail/' + selected.id">Inspect trace →</a>
-            <a v-if="selected.fields.Publication === 'poison'" class="related-link"
+            <a
+v-if="selected.fields.Publication === 'poison'" class="related-link"
               href="#deliveries/5e1a7c39">Investigate delivery →</a>
           </template>
           <template v-if="kind === 'erasure-receipt'">
-            <a v-if="selected.fields.State === 'failed'" class="related-link"
+            <a
+v-if="selected.fields.State === 'failed'" class="related-link"
               href="#incidents/clickhouse-mutation-timeouts-delaying-erasure">Inspect ClickHouse incident →</a>
             <a class="related-link" href="#audit-log/erasure">View erasure request →</a>
           </template>

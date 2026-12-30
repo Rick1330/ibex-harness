@@ -11,7 +11,8 @@ const confirmed = stores.filter(row => row.fields.State === "succeeded").length;
       <p>Only store acknowledgements count toward completion. The receipt contains no conversation text.</p>
     </div>
     <div class="stores">
-      <a v-for="row in stores" :key="row.id"
+      <a
+v-for="row in stores" :key="row.id"
         :href="'#erasure-receipt/' + row.id" :class="{ failed: row.fields.State === 'failed' }">
         <strong>{{ row.fields.Store }}</strong>
         <span>{{ row.fields.State }} · {{ row.fields.At }}</span>
