@@ -48,24 +48,24 @@ const current = computed(() => requiredSample(stages.at(selected.value)))
   </section>
 </template>
 <style scoped>
-#sample-memory { --wash:color-mix(in srgb,var(--signal) 12%,var(--panel)); max-width:1160px; margin:35px auto 0; text-align:left }
-.assembly { --lane:clamp(48px,6vw,96px); display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--lane); position:relative; padding:30px 0 46px }
+#sample-memory { --wash:color-mix(in srgb,var(--signal) 12%,var(--panel)); max-width:1090px; margin:25px auto 0; text-align:left }
+.assembly { --lane:clamp(48px,6vw,96px); display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--lane); position:relative; padding:22px 0 36px }
 .assembly::before { content:""; position:absolute; inset:0 -4%; background:radial-gradient(var(--line) 1px,transparent 1px) center/15px 15px; mask-image:linear-gradient(transparent,#000 25%,#000 78%,transparent); pointer-events:none }
 .assembly button { display:flex; flex-direction:column; width:100%; align-items:stretch; justify-content:center; position:relative; text-align:left; color:var(--ink) }
 .label,.key,.sample,time,.rating { font:12px/1.4 "Geist Mono Variable",monospace; color:var(--muted) }
 .label { letter-spacing:.035em; display:block; margin-bottom:12px }
 [aria-pressed=true] .label { color:var(--signal) }
-.sheet { border-radius:12px; background:var(--panel); border:1px solid var(--line); padding:clamp(16px,1.7vw,25px); display:flex; flex-direction:column; justify-content:center; min-height:202px; box-shadow:0 2px 3px #00000006,0 10px 28px #15132808 }
+.sheet { border-radius:12px; background:var(--panel); border:1px solid var(--line); padding:clamp(16px,1.7vw,25px); display:flex; flex-direction:column; justify-content:center; min-height:180px; box-shadow:0 2px 3px #00000006,0 10px 28px #14151408 }
 .assembly button:hover .sheet,[aria-pressed=true] .sheet { border-color:color-mix(in srgb,var(--signal) 55%,var(--line)) }
 .meta,.rating { display:flex; align-items:center; gap:9px }
 .meta { font-weight:540; font-size:14px; margin-bottom:16px }
 .key,time { margin-left:auto }
 .user { display:grid; place-items:center; width:26px; height:26px; background:var(--ink); color:var(--paper); font-size:11px; border-radius:50% }
-.quote { font-size:clamp(16px,1.35vw,20px); letter-spacing:-.02em; line-height:1.45 }
+.quote { font-size:clamp(16px,1.2vw,18px); letter-spacing:-.02em; line-height:1.45 }
 mark,.packed { color:var(--signal); background:var(--wash); border-radius:3px }
-.record { position:relative; box-shadow:0 6px 0 -1px var(--panel),0 6px 0 var(--line),0 12px 0 -1px var(--panel),0 12px 0 var(--line),0 20px 36px #18102d0c }
+.record { position:relative; box-shadow:0 6px 0 -1px var(--panel),0 6px 0 var(--line),0 12px 0 -1px var(--panel),0 12px 0 var(--line),0 20px 36px #1214120c }
 .record i { width:24px; height:24px; background:var(--mark) center/contain no-repeat }
-.fact { font-size:clamp(19px,1.63vw,24px); font-weight:510; letter-spacing:-.035em; line-height:1.23 }
+.fact { font-size:clamp(18px,1.4vw,21px); font-weight:510; letter-spacing:-.035em; line-height:1.23 }
 .rating { margin-top:19px; font-size:11px }
 .meter { height:5px; flex:1; background:linear-gradient(to right,var(--signal) 92%,var(--line) 92%); border-radius:4px }
 .row { display:block; font:13px/1.5 "Geist Mono Variable",monospace; padding:7px 9px; border-top:1px solid var(--line) }

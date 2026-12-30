@@ -206,13 +206,13 @@ async function copy(i: number) {
   display: grid;
   grid-template-columns: 0.85fr 1.55fr;
   gap: 6%;
-  padding: clamp(52px, 7vw, 100px) 0;
+  padding: var(--section-space, 56px) 0;
   scroll-margin-top: 84px;
   border-bottom: 1px solid var(--line);
 }
 h2 {
   font:
-    570 clamp(36px, 3.8vw, 58px)/1.04 "Geist Variable",
+    570 var(--section-heading, 40px)/1.04 "Geist Variable",
     sans-serif;
   letter-spacing: -0.055em;
   margin: 18px 0;

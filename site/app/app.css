@@ -32,11 +32,11 @@
   --site-landing-field-ink: #0a0b0c;
   --site-code-bg: #e8e8e1;
   --site-grid: rgba(10, 11, 12, 0.055);
-  --site-glow: rgba(95, 143, 0, 0.15);
+  --site-glow: rgba(30, 35, 32, 0.10);
   --chart-lime: #19735f;
   --chart-blue: #2563eb;
   --chart-pink: #d63384;
-  --chart-violet: #7c3aed;
+  --chart-graphite: #404944;
   --chart-orange: #c2410c;
   --chart-amber: #9b6500;
   --chart-cyan: #0e7490;
@@ -57,11 +57,11 @@
   --site-landing-field-ink: #0a0b0c;
   --site-code-bg: #141719;
   --site-grid: rgba(255, 255, 255, 0.055);
-  --site-glow: rgba(216, 255, 79, 0.12);
+  --site-glow: rgba(241, 242, 236, 0.08);
   --chart-lime: #76c5ac;
   --chart-blue: #4a9eff;
   --chart-pink: #e05a9e;
-  --chart-violet: #b06bf0;
+  --chart-graphite: #e2e6df;
   --chart-orange: #ff7a45;
   --chart-amber: #ffd166;
   --chart-cyan: #59d4c8;

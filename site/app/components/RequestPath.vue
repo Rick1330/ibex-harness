@@ -116,10 +116,10 @@ const stages = [
 </template>
 <style scoped>
 .path {
-  padding: clamp(44px, 5vw, 80px) 0 0;
+  padding: var(--section-space, 56px) 0 0;
 }
 h2 {
-  font-size: clamp(34px, 4vw, 62px);
+  font-size: var(--section-heading, 40px);
   line-height: 1.07;
   letter-spacing: -0.045em;
   margin: 18px 0 34px;

@@ -53,13 +53,19 @@ defineOptions({ name: "IndexPage" });
 </template>
 
 <style scoped>
-.summit { text-align:center; padding-top:clamp(44px,5vw,80px); border-bottom:1px solid var(--line) }
-.summit h1 { font-size:clamp(48px,5.6vw,84px); line-height:1.015; font-weight:560; letter-spacing:-.06em; margin:22px 0 }
-.summit p { font-size:clamp(17px,1.45vw,21px); max-width:55ch; margin:0 auto; line-height:1.45; color:var(--muted) }
+#page-home {
+  --section-heading: clamp(29px, 2.9vw, 42px);
+  --section-space: clamp(36px, 4vw, 64px);
+}
+#page-home :is(.closing, .bench) { padding-block: var(--section-space) }
+#page-home :is(.closing, .bench) h2 { font-size: var(--section-heading) }
+.summit { text-align:center; padding-top:clamp(32px,3.5vw,54px); border-bottom:1px solid var(--line) }
+.summit h1 { font-size:clamp(44px,4.65vw,66px); line-height:1.05; font-weight:560; letter-spacing:-.06em; margin:18px 0 }
+.summit p { font-size:clamp(16px,1.28vw,18px); max-width:55ch; margin:0 auto; line-height:1.45; color:var(--muted) }
 .summit .actions { display:flex; justify-content:center; flex-wrap:wrap; gap:12px; margin:24px 0 4px }
-.summit .actions a { padding:12px 18px; font-size:16px }
+.summit .actions a { padding:10px 16px; font-size:16px }
 @media (max-width:760px) {
-  .summit h1 { font-size:clamp(35px,8.7vw,54px) }
+  .summit h1 { font-size:clamp(32px,8.2vw,46px) }
   .summit .actions a { font-size:14px; padding:10px }
   .summit .actions { margin-bottom:24px }
 }

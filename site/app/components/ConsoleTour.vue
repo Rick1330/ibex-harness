@@ -225,12 +225,12 @@ function move(index: number) {
 #tour {
   width: min(92vw, 1500px);
   margin-inline: calc((100% - min(92vw, 1500px)) / 2);
-  padding: clamp(32px, 4vw, 68px) 0;
+  padding: var(--section-space, 56px) 0;
   border-bottom: 1px solid var(--line);
   scroll-margin-top: 76px;
 }
 h2 {
-  font-size: clamp(30px, 3vw, 46px);
+  font-size: var(--section-heading, 40px);
   line-height: 1.06;
   letter-spacing: -0.052em;
   margin: 0 0 20px;
@@ -268,7 +268,7 @@ h2 {
 .tabs button {
   color: var(--muted);
   min-height: 54px;
-  font-size: clamp(16px, 1.1vw, 19px);
+  font-size: clamp(15px, 1.1vw, 17px);
   letter-spacing: -0.02em;
   font-weight: 510;
 }
@@ -297,14 +297,14 @@ h2 {
   padding: clamp(18px, 1.7vw, 26px) 0;
 }
 .caption h3 {
-  font-size: clamp(29px, 2.65vw, 42px);
+  font-size: clamp(27px, 2.3vw, 36px);
   font-weight: 560;
   line-height: 1.15;
   letter-spacing: -0.04em;
   margin: 14px 0 16px;
 }
 .caption p {
-  font-size: clamp(16px, 1.26vw, 19px);
+  font-size: clamp(16px, 1.2vw, 18px);
   line-height: 1.56;
   color: var(--muted);
   margin: 0 0 24px;
@@ -315,7 +315,7 @@ h2 {
   text-underline-offset: 5px;
   font-weight: 520;
   white-space: nowrap;
-  font-size: clamp(16px, 1.1vw, 19px);
+  font-size: clamp(15px, 1.1vw, 17px);
 }
 .frame {
   display: block;
