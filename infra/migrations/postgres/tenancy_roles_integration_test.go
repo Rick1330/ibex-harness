@@ -51,6 +51,7 @@ var capabilityRoleModel = []capabilityRole{
 	{name: "ibex_purge"},
 	{name: "ibex_erasure"},
 	{name: "ibex_usage_export"},
+	{name: "ibex_idempotency_reconcile"},
 }
 
 // assertCapabilityRoleAttributes checks every capability role against that model.

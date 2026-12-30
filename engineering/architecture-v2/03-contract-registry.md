@@ -144,7 +144,7 @@ Every event name declared as a string constant by a registered event source has 
 event.<source>.<event-kebab>.v1
 ```
 
-`event-kebab` folds every run of `.`, `_`, and whitespace to one `-` and lowercases (`evidence.run.committed` → `evidence-run-committed`, `ibex.worker.billing.budget_spent_rollup` → `ibex-worker-billing-budget-spent-rollup`). Examples: `event.evidence-outbox.evidence-run-committed.v1`, `event.revocation.token.v1`, `event.worker.ibex-worker-maintenance-retention-sweep.v1`, `event.memory-lifecycle.content-updated.v1`, `event.operator-events.operator-evidence.v1`, `event.directive.directive-updates.v1`. The file carries 30 rows. The check fails on a declared event with no row, on a row whose event is no longer declared, and on a row whose contract ID does not match the derivation. Rows are `stability: internal`: these are in-tree service-to-service event names, not public contracts.
+`event-kebab` folds every run of `.`, `_`, and whitespace to one `-` and lowercases (`evidence.run.committed` → `evidence-run-committed`, `ibex.worker.billing.budget_spent_rollup` → `ibex-worker-billing-budget-spent-rollup`). Examples: `event.evidence-outbox.evidence-run-committed.v1`, `event.revocation.token.v1`, `event.worker.ibex-worker-maintenance-retention-sweep.v1`, `event.memory-lifecycle.content-updated.v1`, `event.operator-events.operator-evidence.v1`, `event.directive.directive-updates.v1`. The file carries 31 rows. The check fails on a declared event with no row, on a row whose event is no longer declared, and on a row whose contract ID does not match the derivation. Rows are `stability: internal`: these are in-tree service-to-service event names, not public contracts.
 
 ## What the checker trusts
 

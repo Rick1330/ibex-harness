@@ -38,6 +38,7 @@ def _policy(**overrides: Any) -> RetentionPolicy:
         "scrub_after": timedelta(days=7),
         "delete_after": timedelta(days=30),
         "ledger_after": timedelta(hours=24),
+        "terminal_ledger_after": timedelta(days=30),
         "keep_months": 13,
     }
     values.update(overrides)
@@ -48,10 +49,15 @@ class _FakeStore:
     """Records the cutoffs and applies the windows the way the SQL does."""
 
     def __init__(
-        self, *, tasks: list[datetime] | None = None, ledger: list[datetime] | None = None
+        self,
+        *,
+        tasks: list[datetime] | None = None,
+        ledger: list[datetime] | None = None,
+        terminal_ledger: list[datetime] | None = None,
     ):
         self.tasks = tasks or []
         self.ledger = ledger or []
+        self.terminal_ledger = terminal_ledger or []
         self.calls: list[tuple[str, datetime]] = []
         self.scrubbed: set[int] = set()
 
@@ -77,6 +83,15 @@ class _FakeStore:
         keep = [updated_at for updated_at in self.ledger if not updated_at < before]
         removed = len(self.ledger) - len(keep)
         self.ledger = keep
+        return removed
+
+    async def delete_terminal_ledger(self, before: datetime) -> int:
+        self.calls.append(("delete_terminal_ledger", before))
+        keep = [
+            updated_at for updated_at in self.terminal_ledger if not updated_at < before
+        ]
+        removed = len(self.terminal_ledger) - len(keep)
+        self.terminal_ledger = keep
         return removed
 
 
@@ -136,6 +151,7 @@ def test_sweep_applies_every_window_at_its_own_cutoff() -> None:
     store = _FakeStore(
         tasks=[_NOW - timedelta(days=8), _NOW - timedelta(days=31)],
         ledger=[_NOW - timedelta(hours=25)],
+        terminal_ledger=[_NOW - timedelta(days=31)],
     )
     partitions = _FakePartitions(["202509", "202510", "202511"])
 
@@ -145,12 +161,14 @@ def test_sweep_applies_every_window_at_its_own_cutoff() -> None:
         ("scrub", _NOW - timedelta(days=7)),
         ("delete_tasks", _NOW - timedelta(days=30)),
         ("delete_ledger", _NOW - timedelta(hours=24)),
+        ("delete_terminal_ledger", _NOW - timedelta(days=30)),
     ]
     # The 8-day row is scrubbed and still present; the 31-day row is gone.
     assert report.scrubbed == 2
     assert report.deleted_tasks == 1
     assert len(store.tasks) == 1
     assert report.deleted_ledger == 1
+    assert report.deleted_terminal_ledger == 1
     assert partitions.dropped == ["202509"]
 
 
@@ -165,6 +183,7 @@ def test_sweep_runs_the_partition_window_without_a_store() -> None:
     assert report.scrubbed == 0
     assert report.deleted_tasks == 0
     assert report.deleted_ledger == 0
+    assert report.deleted_terminal_ledger == 0
     assert partitions.dropped == ["202509"]
 
 
@@ -177,6 +196,7 @@ def test_sweep_is_idempotent_on_a_second_run() -> None:
     store = _FakeStore(
         tasks=[_NOW - timedelta(days=8), _NOW - timedelta(days=31)],
         ledger=[_NOW - timedelta(hours=25)],
+        terminal_ledger=[_NOW - timedelta(days=31)],
     )
     partitions = _FakePartitions(["202509"])
     first = _sweep(store, partitions)
@@ -186,6 +206,7 @@ def test_sweep_is_idempotent_on_a_second_run() -> None:
     assert second.scrubbed == 0
     assert second.deleted_tasks == 0
     assert second.deleted_ledger == 0
+    assert second.deleted_terminal_ledger == 0
     # The partition is already gone; ClickHouse would fail on a second drop, so
     # the second run must not select it again from a fresh listing.
     assert partitions.dropped == ["202509"]
@@ -195,6 +216,7 @@ def test_sweep_is_idempotent_on_a_second_run() -> None:
             ("scrub", _NOW - timedelta(days=7)),
             ("delete_tasks", _NOW - timedelta(days=30)),
             ("delete_ledger", _NOW - timedelta(hours=24)),
+            ("delete_terminal_ledger", _NOW - timedelta(days=30)),
         ]
         * 2
     )
@@ -217,6 +239,7 @@ def test_sweep_issues_no_row_level_dml() -> None:
         retention._SCRUB_SQL,
         retention._DELETE_TASKS_SQL,
         retention._DELETE_LEDGER_SQL,
+        retention._DELETE_TERMINAL_LEDGER_SQL,
     ]
     for statement in statements:
         assert statement.startswith("SELECT ibex_core.retention_")
@@ -226,12 +249,17 @@ def test_sweep_issues_no_row_level_dml() -> None:
 
 def test_report_serializes_for_the_task_result() -> None:
     report = RetentionReport(
-        scrubbed=1, deleted_tasks=2, deleted_ledger=3, dropped_months=("202509",)
+        scrubbed=1,
+        deleted_tasks=2,
+        deleted_ledger=3,
+        deleted_terminal_ledger=4,
+        dropped_months=("202509",),
     )
     assert report.as_dict() == {
         "scrubbed": 1,
         "deleted_tasks": 2,
         "deleted_ledger": 3,
+        "deleted_terminal_ledger": 4,
         "dropped_months": ["202509"],
     }
 
@@ -265,18 +293,25 @@ def _store_with_session(session: _Session) -> tuple[SqlAlchemyRetentionStore, An
 
 
 @pytest.mark.parametrize(
-    ("method", "statement"),
+    ("method", "statement", "scope"),
     [
-        ("scrub_failed_tasks", retention._SCRUB_SQL),
-        ("delete_failed_tasks", retention._DELETE_TASKS_SQL),
-        ("delete_finalized_ledger", retention._DELETE_LEDGER_SQL),
+        ("scrub_failed_tasks", retention._SCRUB_SQL, "session_unpinned"),
+        ("delete_failed_tasks", retention._DELETE_TASKS_SQL, "session_unpinned"),
+        ("delete_finalized_ledger", retention._DELETE_LEDGER_SQL, "session_unpinned"),
+        (
+            "delete_terminal_ledger",
+            retention._DELETE_TERMINAL_LEDGER_SQL,
+            "session_as_idempotency_reconcile",
+        ),
     ],
 )
-def test_store_calls_the_definer_with_the_cutoff(method: str, statement: str) -> None:
+def test_store_calls_the_definer_with_the_cutoff(
+    method: str, statement: str, scope: str
+) -> None:
     session = _Session(value=4)
     store, ctx = _store_with_session(session)
     cutoff = _NOW - timedelta(days=1)
-    with patch("app.retention.session_unpinned", return_value=ctx):
+    with patch(f"app.retention.{scope}", return_value=ctx):
         count = asyncio.run(getattr(store, method)(cutoff))
     assert count == 4
     assert session.executed == [(statement, {"before": cutoff})]
@@ -393,11 +428,12 @@ def test_clickhouse_maps_a_failure_to_oserror(failure: str) -> None:
         source.list_months()
 
 
-def test_policy_reads_the_four_configured_windows() -> None:
+def test_policy_reads_the_five_configured_windows() -> None:
     settings = Settings(
         failed_tasks_scrub_days=3,
         failed_tasks_retention_days=40,
         idempotency_ledger_retention_hours=12,
+        idempotency_terminal_retention_hours=100,
         usage_facts_retention_months=6,
     )
     policy = RetentionPolicy.from_settings(settings)
@@ -405,6 +441,7 @@ def test_policy_reads_the_four_configured_windows() -> None:
         scrub_after=timedelta(days=3),
         delete_after=timedelta(days=40),
         ledger_after=timedelta(hours=12),
+        terminal_ledger_after=timedelta(hours=100),
         keep_months=6,
     )
 
@@ -414,7 +451,25 @@ def test_config_defaults_match_the_recorded_windows() -> None:
     assert settings.failed_tasks_scrub_days == 7
     assert settings.failed_tasks_retention_days == 30
     assert settings.idempotency_ledger_retention_hours == 24
+    assert settings.idempotency_terminal_retention_hours == 720
     assert settings.usage_facts_retention_months == 13
+
+
+def test_terminal_idempotency_retention_hours_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IBEX_WORKER_IDEMPOTENCY_TERMINAL_RETENTION_HOURS", "48")
+    settings = Settings(_env_file=None)
+    assert settings.idempotency_terminal_retention_hours == 48
+
+
+@pytest.mark.parametrize("value", ["0", "8761"])
+def test_terminal_idempotency_retention_hours_is_bounded(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("IBEX_WORKER_IDEMPOTENCY_TERMINAL_RETENTION_HOURS", value)
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
 
 
 def test_config_refuses_a_scrub_window_past_the_retention_window() -> None:
@@ -429,6 +484,7 @@ def _task_settings(**overrides: Any) -> SimpleNamespace:
         "failed_tasks_scrub_days": 7,
         "failed_tasks_retention_days": 30,
         "idempotency_ledger_retention_hours": 24,
+        "idempotency_terminal_retention_hours": 720,
         "usage_facts_retention_months": 13,
     }
     values.update(overrides)
@@ -449,7 +505,11 @@ def test_retention_sweep_task_skips_without_a_database_url() -> None:
 def test_retention_sweep_task_runs_clickhouse_without_postgres() -> None:
     """Partition cleanup needs no PostgreSQL connection, so an absent DSN must not skip it."""
     report = RetentionReport(
-        scrubbed=0, deleted_tasks=0, deleted_ledger=0, dropped_months=("202509",)
+        scrubbed=0,
+        deleted_tasks=0,
+        deleted_ledger=0,
+        deleted_terminal_ledger=0,
+        dropped_months=("202509",),
     )
     sweep = AsyncMock(return_value=report)
     with (
@@ -471,6 +531,7 @@ def test_retention_sweep_task_runs_clickhouse_without_postgres() -> None:
         "scrubbed": 0,
         "deleted_tasks": 0,
         "deleted_ledger": 0,
+        "deleted_terminal_ledger": 0,
         "dropped_months": ["202509"],
         "skipped": ["postgres"],
     }
@@ -479,7 +540,13 @@ def test_retention_sweep_task_runs_clickhouse_without_postgres() -> None:
 def test_retention_sweep_task_runs_postgres_without_clickhouse() -> None:
     store = MagicMock()
     store.aclose = AsyncMock()
-    report = RetentionReport(scrubbed=1, deleted_tasks=0, deleted_ledger=0, dropped_months=())
+    report = RetentionReport(
+        scrubbed=1,
+        deleted_tasks=0,
+        deleted_ledger=0,
+        deleted_terminal_ledger=0,
+        dropped_months=(),
+    )
     with (
         patch.object(
             maintenance,
@@ -500,7 +567,13 @@ def test_retention_sweep_task_uses_one_event_loop_for_the_sweep_and_the_dispose(
     """The pool is bound to its loop: the dispose must run inside the loop that used it."""
     store = MagicMock()
     store.aclose = AsyncMock()
-    report = RetentionReport(scrubbed=0, deleted_tasks=0, deleted_ledger=0, dropped_months=())
+    report = RetentionReport(
+        scrubbed=0,
+        deleted_tasks=0,
+        deleted_ledger=0,
+        deleted_terminal_ledger=0,
+        dropped_months=(),
+    )
     real_run = asyncio.run
     coroutines: list[Any] = []
 
@@ -524,7 +597,11 @@ def test_retention_sweep_task_runs_both_stores() -> None:
     store = MagicMock()
     store.aclose = AsyncMock()
     report = RetentionReport(
-        scrubbed=2, deleted_tasks=1, deleted_ledger=1, dropped_months=("202509",)
+        scrubbed=2,
+        deleted_tasks=1,
+        deleted_ledger=1,
+        deleted_terminal_ledger=1,
+        dropped_months=("202509",),
     )
     with (
         patch.object(maintenance, "get_settings", return_value=_task_settings()),
@@ -538,6 +615,7 @@ def test_retention_sweep_task_runs_both_stores() -> None:
         "scrubbed": 2,
         "deleted_tasks": 1,
         "deleted_ledger": 1,
+        "deleted_terminal_ledger": 1,
         "dropped_months": ["202509"],
         "skipped": [],
     }
@@ -562,7 +640,13 @@ def test_retention_sweep_task_closes_the_store_when_the_sweep_raises() -> None:
 def test_retention_sweep_task_skips_clickhouse_when_it_is_unconfigured() -> None:
     store = MagicMock()
     store.aclose = AsyncMock()
-    report = RetentionReport(scrubbed=0, deleted_tasks=0, deleted_ledger=0, dropped_months=())
+    report = RetentionReport(
+        scrubbed=0,
+        deleted_tasks=0,
+        deleted_ledger=0,
+        deleted_terminal_ledger=0,
+        dropped_months=(),
+    )
     sweep = AsyncMock(return_value=report)
     with (
         patch.object(maintenance, "get_settings", return_value=_task_settings(clickhouse_dsn=None)),

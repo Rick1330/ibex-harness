@@ -403,7 +403,7 @@ def test_committed_registry_registers_the_runtime_event_families() -> None:
     registry = json.loads(model.RegistryPaths.registry.read_text(encoding="utf-8"))
     keys = [row["key"] for row in registry["events"]]
     rows = {row["key"]: row for row in registry["events"]}
-    assert len(registry["events"]) == 30
+    assert len(registry["events"]) == 31
     assert keys == sorted(keys)
     assert len(keys) == len(set(keys))
     for key, (contract_id, evidence) in _RUNTIME_EVENT_ROWS.items():

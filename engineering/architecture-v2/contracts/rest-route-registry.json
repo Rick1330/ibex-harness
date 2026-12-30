@@ -1135,6 +1135,14 @@
       "evidence": "services/worker/app/task_names.py"
     },
     {
+      "key": "worker/ibex.worker.maintenance.reconcile_idempotency",
+      "contract_id": "event.worker.ibex-worker-maintenance-reconcile-idempotency.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
       "key": "worker/ibex.worker.maintenance.retention_sweep",
       "contract_id": "event.worker.ibex-worker-maintenance-retention-sweep.v1",
       "owner": "worker",
