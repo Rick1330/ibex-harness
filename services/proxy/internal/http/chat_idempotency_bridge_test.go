@@ -26,6 +26,10 @@ func (l *bridgeLedger) Claim(context.Context, idempotency.Principal, string, str
 	return idempotency.ClaimOutcome{}, nil
 }
 
+func (l *bridgeLedger) ClaimWithOperation(context.Context, idempotency.ClaimRequest) (idempotency.ClaimOutcome, error) {
+	return idempotency.ClaimOutcome{}, nil
+}
+
 func (l *bridgeLedger) Finalize(_ context.Context, token idempotency.ClaimToken, status int, body []byte) error {
 	l.finalized++
 	l.lastClaimTok = token
