@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { waitHydrated } from './helpers'
 
-test('display choice survives navigation and the star link opens the project', async ({ page }) => {
+test('display choice survives navigation and the GitHub link opens the project', async ({ page }) => {
   await page.goto('/')
   await waitHydrated(page)
   await page.locator('#decline-settings').click()
@@ -133,9 +133,10 @@ test('reselecting the active receipt reveals a filtered store', async ({ page })
 
 for (const route of ['/', '/docs', '/blog', '/benchmarks', '/releases', '/product', '/community', '/demo/#overview']) {
   test('both search shortcuts open one usable dialog on ' + route, async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('ibex-preferences', 'decline'))
+    await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
     await page.goto(route)
     await waitHydrated(page)
+    await expect(page.locator('[data-search-ready="true"]')).toBeVisible()
     const dialog = page.getByRole('dialog')
     for (const key of ['Control+k', 'Meta+k']) {
       await page.keyboard.press(key)
@@ -152,3 +153,27 @@ for (const route of ['/', '/docs', '/blog', '/benchmarks', '/releases', '/produc
     }
   })
 }
+
+test('the Console tour follows scroll in both directions and lets visitors opt out', async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  await waitHydrated(page)
+  const track = page.locator('#tour .track')
+  const seek = (ratio: number) => track.evaluate((el, fraction) => {
+    const panel = el.querySelector<HTMLElement>('.tour-panel')
+    if (!panel) throw new Error('Missing tour panel')
+    const top = el.getBoundingClientRect().top + window.scrollY - Number.parseFloat(getComputedStyle(panel).top)
+    window.scrollTo({ top: top + (el.clientHeight - panel.offsetHeight) * fraction, behavior: 'instant' })
+  }, ratio)
+  await seek(0.95)
+  await expect(page.locator('#tour-5')).toHaveAttribute('aria-selected', 'true')
+  await seek(0.4)
+  await expect(page.locator('#tour-2')).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('button', { name: 'Skip scroll tour' }).click()
+  await expect(track).toHaveClass(/manual/)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(page.locator('.scroll-toggle')).toBeHidden()
+  await expect(page.locator('.assembly .packet')).toHaveCSS('animation-name', 'none')
+})

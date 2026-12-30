@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from '#imports'
+import { copyExample } from '~/utils/siteInteractions'
 import { nextTabIndex } from '~/utils/tabNavigation'
 import { requiredSample } from '~/data/samples'
 
@@ -34,16 +35,16 @@ const example = [
   '-H "Authorization: Bearer $IBEX_TEST_PAT"',
   '-H "X-IBEX-Agent-ID: $IBEX_TEST_AGENT_ID"',
   '-H "Content-Type: application/json"',
-  `-d '{"model":"gpt-4.1","messages":[{"role":"user","content":"Can you send it to my office instead? Same address as last time."}]}'`,
+  `-d '{"model":"gpt-4o","messages":[{"role":"user","content":"Can you send it to my office instead? Same address as last time."}]}'`,
 ].join(' ')
 const selected = ref(0)
-const current = computed(() => requiredSample(views[selected.value]))
+const current = computed(() => requiredSample(views.at(selected.value)))
 const copyState = ref('Copy request')
 const tabs = ref<HTMLButtonElement[]>([])
 function select(index: number) {
   selected.value = index
   copyState.value = 'Copy request'
-  nextTick(() => tabs.value[index]?.focus())
+  nextTick(() => { tabs.value.at(index)?.focus() })
 }
 function move(event: KeyboardEvent) {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -51,12 +52,7 @@ function move(event: KeyboardEvent) {
   select(nextTabIndex(event.key, selected.value, views.length))
 }
 async function copyRequest() {
-  try {
-    await navigator.clipboard.writeText(example)
-    copyState.value = 'Copied'
-  } catch {
-    copyState.value = 'Copy failed'
-  }
+  copyState.value = await copyExample(() => navigator.clipboard.writeText(example))
 }
 </script>
 <template>
@@ -98,7 +94,7 @@ async function copyRequest() {
         </div>
       </div>
     </div>
-    <p class="sample-note">Synthetic records. The copied request sends the message only. Your local data determines recall.</p>
+    <p class="sample-note">Synthetic records. The local example uses the mock provider’s gpt-4o model. Your local data determines recall.</p>
   </section>
 </template>
 <style scoped>

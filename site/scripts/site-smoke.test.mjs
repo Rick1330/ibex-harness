@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('../../.github/scripts/site-smoke.sh', import.meta.url))
 function check(input) {
-  return spawnSync('bash', [script, '--check-home'], { input, encoding: 'utf8' }).status
+  return spawnSync('/bin/bash', [script, '--check-home'], { input, encoding: 'utf8' }).status
 }
 test('home smoke check accepts inline emphasis and line breaks', () => {
   assert.equal(check('<h1 data-v-abc>Agent memory,<br>scoped to each <em>tenant</em>.</h1>'), 0)

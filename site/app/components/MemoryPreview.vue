@@ -16,55 +16,54 @@ const stages = [
     link: 'memory-lineage/8e2c4a1f', action: 'View lineage',
   },
   {
-    name: 'Recalled later', meta: '90d4c1b8 · T1',
+    name: 'Packed into context', meta: '90d4c1b8 · T1',
     body: 'Included in the request for order #47790',
     note: 'The preference scored 0.82 for relevance and fit the available context budget.',
     link: 'memory-retrievals/8e2c4a1f', action: 'Inspect retrievals',
   },
 ]
 const index = ref(1)
-const current = computed(() => requiredSample(stages[index.value]))
+const paused = ref(false)
+const current = computed(() => requiredSample(stages.at(index.value)))
 </script>
 <template>
-  <section class="preview" aria-label="Explore an example memory">
-    <div class="bar"><strong>Memory lineage</strong><span>Sample session</span></div>
+  <section class="preview" aria-label="Explore a sample memory">
+    <div class="assembly" :style="{ '--motion': paused ? 'paused' : 'running' }">
+      <MemoryAssembly />
+    </div>
     <div class="steps">
       <button v-for="(stage, i) in stages" :key="stage.name" type="button" :aria-pressed="index === i" aria-controls="sample-memory" @click="index = i">
-        <span class="node" aria-hidden="true" />
-        {{ stage.name }} <code>{{ stage.meta }}</code>
+        <span>0{{ i + 1 }}</span> {{ stage.name }}
       </button>
     </div>
     <div id="sample-memory">
-      <div :key="current.name" aria-live="polite">
-        <strong>{{ current.body }}</strong>
-        <p>{{ current.note }}</p>
-      </div>
-      <a :href="'/demo/#' + current.link">{{ current.action }} →</a>
+      <span class="sample">Sample · {{ current.meta }}</span>
+      <span aria-live="polite">{{ current.body }} <span class="detail">{{ current.note }}</span></span>
+      <a :href="'/demo/#' + current.link">{{ current.action }} ↗</a>
+      <button type="button" class="motion" :aria-label="paused ? 'Play memory animation' : 'Pause memory animation'" @click="paused = !paused">{{ paused ? '▷' : 'Ⅱ' }}</button>
     </div>
   </section>
 </template>
 <style scoped>
-.preview { min-width:0; background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 14px 40px #191c1910,0 2px 5px #191c190a; overflow:hidden; font-size:15px }
-.bar,button { display:flex; align-items:center; gap:14px }
-.bar { justify-content:space-between; padding:18px 5%; border-bottom:1px solid var(--line) }
-.bar span,code { font:13px "Geist Mono Variable",monospace; color:var(--muted) }
-.steps { padding:18px 4% }
-button { width:100%; padding:0 4%; height:50px; border-radius:6px; font-weight:530; cursor:pointer; text-align:left }
-button:hover { background:var(--paper) }
-button[aria-pressed=true] { background:color-mix(in srgb,var(--ink) 7%,var(--panel)) }
-code { margin-left:auto }
-.node { position:relative; width:10px; height:10px; border-radius:50%; box-shadow:0 0 0 1px var(--muted); flex:none }
-button:not(:last-child) .node::after { content:""; position:absolute; left:4px; top:14px; height:32px; border-left:1px solid var(--line) }
-button[aria-pressed=true] .node { background:var(--signal); box-shadow:0 0 0 4px color-mix(in srgb,var(--signal) 15%,transparent) }
-#sample-memory { padding:24px 7%; border-top:1px solid var(--line); background:color-mix(in srgb,var(--paper) 60%,var(--panel)) }
-#sample-memory div { min-height:135px }
-#sample-memory strong { font-size:clamp(20px,1.65vw,26px); line-height:1.2; letter-spacing:-.035em; font-weight:550; display:block; max-width:32ch }
-#sample-memory p { font-size:15px; line-height:1.5; margin:12px 0 20px; color:var(--muted) }
-#sample-memory a { font-weight:550; text-decoration:underline; text-underline-offset:4px }
-@media (max-width:480px) {
-  .preview { font-size:14px }
-  button,.bar { gap:9px }
-  code,.bar span { font-size:11px }
-  #sample-memory div { min-height:165px }
+.preview { max-width:1120px; margin:0 auto }
+.assembly { margin:0 auto; pointer-events:none }
+.steps { display:grid; grid-template-columns:30% 40% 30%; margin-top:-14px }
+.steps button { font-weight:550; font-size:16px; min-height:44px; color:var(--muted) }
+.steps button[aria-pressed=true],.steps button:hover { color:var(--ink); text-decoration:underline; text-underline-offset:6px; text-decoration-color:var(--signal) }
+.steps span { font:13px "Geist Mono Variable", monospace; margin-right:5px; color:var(--signal) }
+#sample-memory { display:flex; align-items:center; gap:22px; padding:16px 0; margin-top:20px; min-height:96px; border-top:1px solid var(--line); text-align:left; font-size:15px }
+.sample { color:var(--muted); font:13px "Geist Mono Variable",monospace; min-width:210px }
+.detail { display:block; color:var(--muted); font-size:14px; margin-top:3px }
+#sample-memory a { font-weight:540; margin-left:auto; white-space:nowrap }
+.preview .motion { border:1px solid var(--line); min-width:34px; min-height:34px; border-radius:50% }
+@media (prefers-reduced-motion:reduce) { .preview .motion { display:none } }
+@media (max-width:820px) {
+  #sample-memory { display:grid; grid-template-columns:1fr auto; gap:8px; min-height:178px }
+  #sample-memory a { margin-left:0 }
+  #sample-memory > span:not(.sample) { grid-column:1/-1 }
+  .motion { grid-row:1; grid-column:2 }
+  .steps { margin:0; align-items:start }
+  .steps span { display:block; margin:0 }
+  .steps button { font-size:14px; line-height:1.35; padding:3px }
 }
 </style>

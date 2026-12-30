@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, queryCollection, queryCollectionSearchSections, useContentSearch, useLazyAsyncData, useRoute, watch } from '#imports'
+import { searchShortcut } from '../utils/siteInteractions'
+import { computed, onMounted, onUnmounted, queryCollection, queryCollectionSearchSections, useContentSearch, useState, useLazyAsyncData, useRoute, watch } from '#imports'
 import type { ContentNavigationItem } from '@nuxt/content'
 
 interface SearchLink {
@@ -29,15 +30,15 @@ const scope = computed<SearchScope>(() => {
 // The built-in shortcut maps Meta to one platform modifier. Accept both
 // modifiers and prevent the component from toggling the dialog twice.
 const { open } = useContentSearch()
+const ready = useState("contentSearchReady", () => false)
 function openSearch(event: KeyboardEvent) {
-  if (scope.value === 'landing' || event.altKey || event.shiftKey) return
-  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
+  if (scope.value === 'landing' || !searchShortcut(event)) return
   event.preventDefault()
   event.stopPropagation()
   open.value = true
 }
-onMounted(() => { window.addEventListener('keydown', openSearch, true) })
-onUnmounted(() => { window.removeEventListener('keydown', openSearch, true) })
+onMounted(() => { window.addEventListener('keydown', openSearch, true); ready.value = true })
+onUnmounted(() => { window.removeEventListener('keydown', openSearch, true); ready.value = false })
 watch(() => route.path, () => { open.value = false })
 
 const { data: files } = useLazyAsyncData(

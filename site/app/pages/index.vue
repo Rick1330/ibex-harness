@@ -17,13 +17,13 @@ defineOptions({ name: "IndexPage" });
         <a class="release-link" :href="releaseLink">
           <b>v{{ release.version }}</b> Release notes ↗
         </a>
-        <h1 id="intro-title">Agent memory,<br>scoped to<br>each tenant.</h1>
-        <p>Give agents memory across sessions. Trace each preference from the original conversation to the request that used it.</p>
+        <h1 id="intro-title">Agent memory,<br>scoped to each tenant.</h1>
+        <p>Give agents memory across sessions. Follow a fact from the conversation that created it to the model request that used it.</p>
         <div class="actions">
           <a class="primary" href="#quickstart">Run locally →</a>
           <a href="#tour">Explore the Console ↓</a>
         </div>
-        <div class="hero-meta">Self-hosted &nbsp; / &nbsp; Apache-2.0 &nbsp; / &nbsp; OpenAI-compatible</div>
+
         </div>
         <MemoryPreview />
       </section>
@@ -55,27 +55,14 @@ defineOptions({ name: "IndexPage" });
 </template>
 
 <style scoped>
-.summit {
-  display:grid;
-  grid-template-columns: minmax(0,1fr) minmax(0,1.04fr);
-  align-items:center;
-  gap:6%;
-  padding:clamp(52px,6vw,100px) 0;
-  border-bottom:1px solid var(--line);
-}
-.summit h1 {
-  font-weight:570;
-  font-size:clamp(50px,5.8vw,86px);
-  line-height:1.01;
-  letter-spacing:-.065em;
-  margin:24px 0;
-}
-.summit p { max-width:43ch; font-size:clamp(17px,1.4vw,21px); line-height:1.55 }
-.summit .actions { display:flex; flex-wrap:wrap; margin-top:28px; gap:12px }
-.summit .actions a { padding:13px 18px; font-size:16px }
-@media (max-width:900px) {
-  .summit { grid-template-columns:minmax(0,1fr); gap:36px; padding:38px 0 }
-  .summit h1 { font-size:clamp(38px,10.9vw,70px) }
-  .summit .actions a { padding:11px 12px; font-size:14px }
+.summit { text-align:center; padding-top:clamp(44px,5vw,80px); border-bottom:1px solid var(--line) }
+.summit h1 { font-size:clamp(48px,5.6vw,84px); line-height:1.015; font-weight:560; letter-spacing:-.06em; margin:22px 0 }
+.summit p { font-size:clamp(17px,1.45vw,21px); max-width:55ch; margin:0 auto; line-height:1.45; color:var(--muted) }
+.summit .actions { display:flex; justify-content:center; flex-wrap:wrap; gap:12px; margin:24px 0 4px }
+.summit .actions a { padding:12px 18px; font-size:16px }
+@media (max-width:760px) {
+  .summit h1 { font-size:clamp(35px,8.7vw,54px) }
+  .summit .actions a { font-size:14px; padding:10px }
+  .summit .actions { margin-bottom:24px }
 }
 </style>

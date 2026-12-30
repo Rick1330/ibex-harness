@@ -5,6 +5,7 @@ import {
   onUnmounted,
   ref,
   useRoute,
+  useState,
   watch,
 } from "#imports";
 import {
@@ -15,6 +16,7 @@ import {
   repo,
 } from "../data/navigation";
 const route = useRoute();
+const ready = useState("contentSearchReady", () => false);
 const contentSearch = computed(() =>
   /^\/(docs|blog|benchmarks|releases)(\/|$)/.test(route.path),
 );
@@ -140,13 +142,13 @@ onUnmounted(() => {
       <a :href="docs">Docs</a><a href="/blog">Blog</a><a :href="releasePage">Releases</a
       ><NuxtLink to="/community">Community</NuxtLink>
       <a class="mobile" :href="repo">
-        <SocialMark name="GitHub" />Star on GitHub ↗</a
+        <SocialMark name="GitHub" />GitHub ↗</a
       ><a class="mobile" href="/demo/#overview">Console demo →</a>
     </nav>
-    <UContentSearchButton v-if="contentSearch" aria-label="Search" label="Search" :collapsed="false" class="docs-find" />
+    <UContentSearchButton v-if="contentSearch" :data-search-ready="ready" aria-label="Search" label="Search" :collapsed="false" class="docs-find" />
     <QuickSearch v-else :items="destinations" placeholder="Search the site" />
-    <a :href="repo" class="git" aria-label="Star IBEX Harness on GitHub">
-      <SocialMark name="GitHub" /> Star</a
+    <a :href="repo" class="git" aria-label="IBEX Harness on GitHub">
+      <SocialMark name="GitHub" /></a
     >
     <ThemeSwitch />
     <a class="demo" href="/demo/#overview">Console demo →</a>
@@ -173,11 +175,15 @@ onUnmounted(() => {
 }
 .marketing header :deep(.docs-find) { padding: 0 10px; min-height: 36px; justify-content: center; }
 .marketing header .brand { margin-right: clamp(8px, 2.3vw, 38px); white-space: nowrap; }
+@media (min-width: 961px) {
 .marketing header .git {
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 7px 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 40px;
   white-space: nowrap;
+}
 }
 .marketing header .demo { white-space: nowrap; border-radius: 7px; }
 @media (max-width: 1110px) and (min-width: 961px) {
@@ -187,7 +193,7 @@ onUnmounted(() => {
 }
 @media (max-width: 960px) {
   .marketing header :deep(.docs-find [data-slot="label"]), .marketing header :deep(.docs-find [data-slot="trailing"]) { display: none; }
-  .marketing header { height: 62px; }
+  .marketing header { height: auto; min-height: 62px; }
   .marketing header .brand { margin-right: auto; }
 }
 .docs-menu summary {

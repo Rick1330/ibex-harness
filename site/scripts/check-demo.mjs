@@ -302,7 +302,7 @@ try {
   const hero = page.locator(".summit");
   await hero.getByRole("button", { name: /Source turn/ }).click();
   assert.match(await text("#sample-memory"), /original card/);
-  await hero.getByRole("button", { name: /Recalled later/ }).click();
+  await hero.getByRole("button", { name: /Packed into context/ }).click();
   assert.match(await text("#sample-memory"), /0.82/);
   await hero.getByRole("link", { name: "Explore the Console ↓" }).click();
   await page.waitForURL("**/#tour");

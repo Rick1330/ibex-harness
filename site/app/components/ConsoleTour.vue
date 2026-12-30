@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { tourStep } from "../utils/siteInteractions";
 import { requiredSample } from "../data/samples";
-import { computed, ref, useState, onBeforeUnmount } from "#imports";
+import { computed, ref, useState, onBeforeUnmount, onMounted } from "#imports";
 const views = [
   {
     name: "Sessions",
@@ -55,33 +56,60 @@ function source(width: number) {
     `../assets/tour/${current.value.screen}-${width}-${theme.value}.png`
   ];
 }
-const playing = ref(false);
-let timer: ReturnType<typeof setInterval> | undefined;
-function stop() {
-  clearInterval(timer);
-  playing.value = false;
+const track = ref<HTMLElement>();
+const panel = ref<HTMLElement>();
+const manual = ref(false);
+let previous = -1;
+let frame = 0;
+function updatePosition() {
+  frame = 0;
+  if (!track.value || !panel.value) return;
+  if (manual.value) return;
+  const distance = track.value.offsetHeight - panel.value.offsetHeight;
+  if (distance <= 1) return;
+  const offset = Number.parseFloat(getComputedStyle(panel.value).top);
+  if (!Number.isFinite(offset)) return;
+  const progress = (offset - track.value.getBoundingClientRect().top) / distance;
+  const step = tourStep(progress, views.length);
+  if (step === previous) return;
+  previous = step;
+  if (panel.value.querySelector(":focus-visible")) return;
+  selected.value = step;
 }
-onBeforeUnmount(stop);
-function toggleTour() {
-  if (playing.value) return stop();
-  playing.value = true;
-  timer = setInterval(() => {
-    selected.value = (selected.value + 1) % views.length;
-  }, 6500);
+function schedule() {
+  if (!frame) frame = requestAnimationFrame(updatePosition);
+}
+onMounted(() => {
+  window.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("resize", schedule);
+  schedule();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("scroll", schedule);
+  window.removeEventListener("resize", schedule);
+  cancelAnimationFrame(frame);
+});
+function toggleScroll() {
+  manual.value = !manual.value;
+  track.value?.scrollIntoView({ block: "start" });
+  if (manual.value) return;
+  previous = -1;
+  schedule();
 }
 function move(index: number) {
-  stop();
   selected.value = (index + views.length) % views.length;
-  document.getElementById("tour-" + selected.value)?.focus();
+  document.getElementById("tour-" + selected.value)?.focus({ preventScroll: true });
 }
 </script>
 <template>
   <section id="tour" aria-labelledby="tour-title">
+    <h2 id="tour-title">Follow a request through the Console.</h2>
+    <div ref="track" class="track" :class="{ manual }">
+    <div ref="panel" class="tour-panel">
     <div class="tour-tools">
       <small>Sample workspace · {{ selected + 1 }} / {{ views.length }}</small>
-      <button type="button" @click="toggleTour">{{ playing ? 'Ⅱ Pause tour' : '▷ Play tour' }}</button>
+      <button type="button" class="scroll-toggle" @click="toggleScroll">{{ manual ? 'Enable scroll tour' : 'Skip scroll tour ↓' }}</button>
     </div>
-    <h2 id="tour-title">Follow a request through the Console.</h2>
     <div class="browser">
       <div
         class="tabs"
@@ -128,11 +156,12 @@ function move(index: number) {
         ></a>
       </div>
     </div>
-    <div class="legend">Illustrative demo · sample data</div>
+    </div>
+    </div>
   </section>
 </template>
 <style scoped>
-.tour-tools { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.tour-tools { padding:10px 0; display:flex; align-items:center; justify-content:space-between; gap:12px }
 .tour-tools button { border:1px solid var(--line); border-radius:6px; padding:7px 12px; font-size:14px; cursor:pointer }
 .tour-tools button:hover { background:var(--panel) }
 #tour {
@@ -208,12 +237,15 @@ img {
   max-width: none;
   margin: -4.52% 0 0 -16.13%;
 }
-.legend {
-  font:
-    13px "Geist Mono Variable",
-    monospace;
-  color: var(--muted);
-  margin-top: 14px;
+.tour-panel { background:var(--paper) }
+.track { scroll-margin-top:76px }
+.scroll-toggle { display:none }
+@media (prefers-reduced-motion:no-preference) and (min-height:680px) {
+  .track:not(.manual) { height:calc(270svh - 75px) }
+  .track:not(.manual) .tour-panel { position:sticky; top:76px }
+  .tour-tools .scroll-toggle { display:block; min-height:34px; font-size:13px }
+  .track:not(.manual) picture { max-height:calc(100svh - 325px); width:100% }
+  .track:not(.manual) .caption { min-height:78px }
 }
 @media (prefers-reduced-motion: no-preference) {
   picture {
@@ -251,6 +283,9 @@ img {
   .caption {
     padding-inline: 14px;
   }
+  .tour-tools small { font-size:11px; letter-spacing:0 }
+  .tour-tools .scroll-toggle { padding:5px; font-size:12px }
+  .track:not(.manual) picture { max-height:calc(100svh - 425px) }
   .tabs {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
