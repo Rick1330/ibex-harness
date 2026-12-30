@@ -71,6 +71,9 @@ type finishProviderArgs struct {
 }
 
 func (h chatCompletionHandler) forwardChatCompletion(p chatForwardParams) {
+	if h.rejectResponseBoundStream(p) {
+		return
+	}
 	p.r = h.resolveSessionForRequest(p.r, p.parsed, p.prov.Name())
 	claim, cont := h.resolveIdempotency(p.w, p.r, p.parsed)
 	if !cont {
@@ -78,6 +81,9 @@ func (h chatCompletionHandler) forwardChatCompletion(p chatForwardParams) {
 	}
 	if claim != nil && claim.Replay {
 		replayIdempotency(p.w, claim.Hit)
+		return
+	}
+	if h.responseBoundEvidenceEnabled(p.parsed) && !h.preflightResponseBoundEvidence(p, claim) {
 		return
 	}
 	h.dispatchProviderCompletion(p, claim)
@@ -378,6 +384,10 @@ func (h chatCompletionHandler) writeToolEgressRefusal(p providerSuccessParams, b
 }
 
 func (h chatCompletionHandler) writeJSONSuccess(p providerSuccessParams, out []byte) {
+	if h.responseBoundEvidenceEnabled(p.parsed) {
+		h.writeResponseBoundSuccess(p, out)
+		return
+	}
 	setSessionResponseHeader(p.w, p.r.Context())
 	setContextAssembleResponseHeaders(p.w, p.r.Context())
 	p.w.Header().Set("Content-Type", "application/json")

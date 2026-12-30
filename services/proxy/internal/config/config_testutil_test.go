@@ -22,6 +22,8 @@ var ambientProxyEnvVars = []string{
 	"IBEX_WORKER_ENQUEUE_API_TOKEN",
 	"IBEX_WORKER_ENQUEUE_CLAIM_KEY",
 	"IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE",
+	"IBEX_PROXY_EVIDENCE_MODE",
+	"IBEX_PROXY_EVIDENCE_TIMEOUT",
 }
 
 // TestMain clears ambient proxy variables before any test runs. Some defaults

@@ -293,3 +293,28 @@ the profile actually starts, not on merge of this record.
 > digests remain under the retired/excluded Kubernetes profile (§10) and the reference-only TEI file remains
 > outside the supported profile; neither is a supported artifact. The supported tags are unchanged; the
 > pinned references are now identical across artifacts.
+
+---
+
+> **Amendment 2026-12-30 — operator-directed gated response-bound evidence mode.** The default
+> evidence acknowledgement boundary is unchanged: `IBEX_PROXY_EVIDENCE_MODE=post_response`
+> acknowledges evidence after the response on the durable outbox commit. An operator may explicitly
+> opt into `IBEX_PROXY_EVIDENCE_MODE=response_bound`, which supersedes §10's "Response-bound
+> evidence acknowledgement" exclusion **only for the gated, non-streaming chat path**:
+> - Non-streaming chat acknowledges success (`200`, normal provider body/status) only after the
+>   certified durable evidence write or replay succeeds; otherwise it fails closed with
+>   `503 EVIDENCE_UNAVAILABLE` and no provider completion body.
+> - Streaming remains denied in this mode (`400 VALIDATION_ERROR`, field `stream`, code
+>   `UNSUPPORTED`); there is no streaming response-bound path.
+> - There is no uncertified `202` path in this slice. Checkpointing remains post-response.
+> - When the provider was already called and billed before evidence acknowledgement fails, the
+>   budget hold is settled (never released) and the deterministic `503` is committed under
+>   `Idempotency-Key`: a same-key retry replays that `503`, and a new key is required to retry.
+>   Requests without an idempotency key are not deduped.
+> - Pre-provider session/fence preflight fails closed before budget admission or the provider call
+>   and releases any pending idempotency claim. Logging records only outcome, request_id, and
+>   org_id.
+> This amendment adds no `required_evidence` gate and closes neither D11 nor D4. It makes no hosted
+> or HA claim and does not change the `v1-single-node` profile. Contract-registry and status
+> truth-sync for this change is a follow-up because `03-contract-registry`, `00-status-and-evidence`
+> and `18-gap-register` are owned by open PRs.

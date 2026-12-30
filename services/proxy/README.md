@@ -107,6 +107,8 @@ See [.env.example](.env.example).
 | `IBEX_IDEMPOTENCY_TTL` | `24h` | Idempotency-Key Redis TTL (non-streaming chat) |
 | `IBEX_IDEMPOTENCY_REDIS_TIMEOUT` | `50ms` | Idempotency Redis budget |
 | `IBEX_PROXY_IDEMPOTENCY_LEDGER_LEASE` | `2m` | Durable idempotency claim lease; heartbeat interval is `max(1s, lease/3)`; minimum 3s (ADR-0104) |
+| `IBEX_PROXY_EVIDENCE_MODE` | `post_response` | Evidence acknowledgement boundary: `post_response` (default, fail-open finalizer) or `response_bound` (synchronous certified write before the chat response; requires `POSTGRES_DSN`; streaming rejected with `400`) |
+| `IBEX_PROXY_EVIDENCE_TIMEOUT` | `2s` | Bounds the synchronous response-bound evidence preflight and write (`100ms`..`30s`) |
 | `IBEX_TOKENIZER_MODE` | `local` | `local` only in G2.M1 (`service`/`dual` rejected at validate) |
 | `IBEX_TOKENIZER_ASSET_DIR` | (bundled) | Optional BPE override directory (`o200k_base.tiktoken`, etc.) |
 | `CLICKHOUSE_DSN` | (empty) | Optional `llm_traces` writer |
@@ -160,6 +162,29 @@ fields remain non-authority. The hop is still loopback-only plaintext with a sha
 per-user token validation, no live key-revocation propagation (restart/recreate both containers),
 and a valid snapshot can be replayed within its freshness window. Tenant isolation remains a
 proxy-side property of the verified auth claims.
+
+## Response-bound evidence (gated)
+
+`IBEX_PROXY_EVIDENCE_MODE=response_bound` is an operator-directed, gated mode (ADR-0097 amendment
+2026-12-30). The default remains `post_response`.
+
+- A durable 200 returns the normal provider body/status only after the certified evidence write or
+  replay succeeds. Checkpointing remains post-response.
+- If evidence cannot be certified, the proxy fails closed with `503 EVIDENCE_UNAVAILABLE`
+  (`Evidence is temporarily unavailable`), without the provider completion body.
+- Streaming (`stream=true`) is rejected with `400 VALIDATION_ERROR` (field `stream`, code
+  `UNSUPPORTED`) before session resolve, idempotency, or provider work.
+- The provider has already served and been billed on a `503`: the budget hold is settled (never
+  released), and the deterministic `503` is committed under `Idempotency-Key`. A same-key retry
+  replays that `503` instead of calling the provider again; use a new key to retry. Requests without
+  an `Idempotency-Key` are not deduped.
+- Pre-provider session/fence preflight fails closed before budget admission or the provider call,
+  and releases any pending idempotency claim.
+- There is no uncertified `202` path in this slice. No `required_evidence` gate is added, and the
+  relay/evidence-acknowledgement and tenant-isolation gaps remain open.
+- Logging records only outcome, request_id, and org_id; no evidence payload or provider body is
+  logged.
+- `post_response` behavior is unchanged.
 
 ## Next (Phase 2.5+) — remaining planning baseline
 

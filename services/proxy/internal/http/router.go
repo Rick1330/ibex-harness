@@ -306,6 +306,8 @@ type chatCompletionHandler struct {
 	checkpointPool           *asyncpool.Pool
 	getOrCreateTimeout       time.Duration
 	evidenceStore            httpsession.EvidencePersister
+	evidenceMode             string
+	evidenceTimeout          time.Duration
 	traceWriter              TraceWriter
 	usageFactWriter          *billing.UsageFactWriter
 	budgetCache              *billing.Cache

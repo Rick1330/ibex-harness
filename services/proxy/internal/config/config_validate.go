@@ -47,7 +47,24 @@ func (c Config) Validate() error {
 		c.validatePolicySnapshot,
 		c.validateAuthGRPCCACert,
 		c.validateWorkerEnqueue,
+		c.validateEvidence,
 	)
+}
+
+func (c Config) validateEvidence() error {
+	mode := strings.ToLower(strings.TrimSpace(c.EvidenceMode))
+	switch mode {
+	case EvidenceModePostResponse, EvidenceModeResponseBound:
+	default:
+		return fmt.Errorf("IBEX_PROXY_EVIDENCE_MODE must be post_response or response_bound")
+	}
+	if c.EvidenceTimeout < minEvidenceTimeout || c.EvidenceTimeout > maxEvidenceTimeout {
+		return fmt.Errorf("IBEX_PROXY_EVIDENCE_TIMEOUT must be between %s and %s", minEvidenceTimeout, maxEvidenceTimeout)
+	}
+	if mode == EvidenceModeResponseBound && strings.TrimSpace(c.PostgresDSN) == "" {
+		return fmt.Errorf("IBEX_PROXY_EVIDENCE_MODE=response_bound requires POSTGRES_DSN")
+	}
+	return nil
 }
 
 // validateWorkerEnqueue enforces the proxy→worker claim-key contract whenever
