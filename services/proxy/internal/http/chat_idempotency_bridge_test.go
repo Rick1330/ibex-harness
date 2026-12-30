@@ -362,18 +362,30 @@ func assertIdempotencyRedisErrorMetric(t *testing.T, reg *metrics.ProxyRegistry)
 	if err != nil {
 		t.Fatalf("gather metrics: %v", err)
 	}
+	if !idempotencyMetricIncremented(families, metrics.IdempotencyRedisError) {
+		t.Fatalf("idempotency metric %q was not incremented", metrics.IdempotencyRedisError)
+	}
+}
+
+func idempotencyMetricIncremented(families []*dto.MetricFamily, result string) bool {
 	for _, family := range families {
 		if family.GetName() != "ibex_proxy_idempotency_total" {
 			continue
 		}
-		for _, metric := range family.GetMetric() {
-			if metricHasLabel(metric, "result", metrics.IdempotencyRedisError) &&
-				metric.GetCounter().GetValue() >= 1 {
-				return
-			}
+		if metricFamilyHasResult(family, result) {
+			return true
 		}
 	}
-	t.Fatalf("idempotency metric %q was not incremented", metrics.IdempotencyRedisError)
+	return false
+}
+
+func metricFamilyHasResult(family *dto.MetricFamily, result string) bool {
+	for _, metric := range family.GetMetric() {
+		if metricHasLabel(metric, "result", result) && metric.GetCounter().GetValue() >= 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func metricHasLabel(metric *dto.Metric, name, value string) bool {
