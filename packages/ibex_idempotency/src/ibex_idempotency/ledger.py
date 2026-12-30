@@ -5,7 +5,11 @@ claims, finalizes, and releases rows in ``ibex_core.idempotency_ledger`` with th
 same concurrency semantics:
 
 * ``claim`` inserts a ``claimed`` row (or loads the existing row under a row
-  lock), returning ``owned`` / ``replay`` / ``conflict`` / ``in_progress``.
+  lock), returning ``owned`` / ``replay`` / ``conflict`` / ``in_progress`` /
+  ``terminal_failed``. A reconciling row is always ``in_progress`` (never
+  reclaimed or replayed) with a retry hint from ``reconcile_next_attempt_at``;
+  a ``failed_terminal`` row is always ``terminal_failed`` (never reclaimed or
+  replayed). A non-empty ``operation`` is persisted as ``operation_scope``.
 * an expired ``claimed`` lease may be reclaimed; the previous owner's token
   version then fails ``finalize`` / ``release`` with ``LedgerConflictError``.
 * ``finalize`` stores the terminal status and response for replay.
@@ -45,6 +49,7 @@ LEDGER_LEASE_SECONDS = 120.0
 
 _NIL_UUID = UUID(int=0)
 _MAX_KEY_CHARS = 256
+_MAX_OPERATION_CHARS = 128
 
 # PostgreSQL SQLSTATE: the referenced agent (or org) does not exist.
 _FOREIGN_KEY_VIOLATION = "23503"
@@ -53,6 +58,7 @@ KIND_OWNED = "owned"
 KIND_REPLAY = "replay"
 KIND_CONFLICT = "conflict"
 KIND_IN_PROGRESS = "in_progress"
+KIND_TERMINAL_FAILED = "terminal_failed"
 
 # Terminal mutations share the same version/state fence, so they only differ in
 # the statement and parameters.
@@ -93,7 +99,11 @@ _INSPECT_ORG_SQL = text(
     SELECT count(*) FILTER (WHERE state='claimed') AS claimed,
            count(*) FILTER (WHERE state='claimed' AND lease_expires_at <= NOW()) AS claimed_expired,
            count(*) FILTER (WHERE state='finalized') AS finalized,
-           count(*) FILTER (WHERE state NOT IN ('claimed','finalized')) AS unsupported
+           count(*) FILTER (WHERE state='reconciling') AS reconciling,
+           count(*) FILTER (WHERE state='failed_terminal') AS failed_terminal,
+           count(*) FILTER (
+               WHERE state NOT IN ('claimed','finalized','reconciling','failed_terminal')
+           ) AS unsupported
     FROM ibex_core.idempotency_ledger
     WHERE organization_id = :org_id
     """
@@ -124,6 +134,24 @@ class LedgerValidationError(LedgerError):
 
 class LedgerConflictError(LedgerError):
     """Raised when a stale owner attempts to finalize or release a claim."""
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimPrincipal:
+    """Tenant and agent scope for one ledger claim."""
+
+    org_id: UUID
+    agent_id: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimRequest:
+    """Input for one claim: principal, dedupe key, request hash, optional scope."""
+
+    principal: ClaimPrincipal
+    key: str
+    request_hash: str
+    operation: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,10 +190,11 @@ class ClaimOutcome:
 class LedgerInspection:
     """Read-only state counts for one org's ledger rows.
 
-    ``unsupported`` covers every state the runtime adapters reject
-    (``reconciling``, ``failed_terminal``): the schema admits them, but nothing
-    writes or resolves them yet. ``held`` reports an active legal hold for the
-    org, which the retention sweep honours.
+    ``reconciling`` and ``failed_terminal`` are reported separately because the
+    runtime resolves them to in-progress and terminal-failure outcomes rather
+    than rejecting them. ``unsupported`` counts only states the adapters do not
+    recognise. ``held`` reports an active legal hold for the org, which the
+    retention sweep honours.
     """
 
     claimed: int
@@ -173,6 +202,8 @@ class LedgerInspection:
     finalized: int
     unsupported: int
     held: bool
+    reconciling: int = 0
+    failed_terminal: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +214,7 @@ class _ResolveContext:
     request_hash: str
     lease: timedelta
     session: AsyncSession
+    operation: str | None = None
 
 
 class PostgresIdempotencyLedger:
@@ -261,13 +293,16 @@ class PostgresIdempotencyLedger:
             finalized=int(row["finalized"]),
             unsupported=int(row["unsupported"]),
             held=bool(held_row["held"]),
+            reconciling=int(row["reconciling"]),
+            failed_terminal=int(row["failed_terminal"]),
         )
 
-    async def claim(
-        self, *, org_id: UUID, agent_id: UUID, key: str, request_hash: str
-    ) -> ClaimOutcome:
-        key = key.strip()
-        request_hash = request_hash.strip()
+    async def claim(self, request: ClaimRequest) -> ClaimOutcome:
+        org_id = request.principal.org_id
+        agent_id = request.principal.agent_id
+        key = request.key.strip()
+        request_hash = request.request_hash.strip()
+        operation = _normalize_operation(request.operation)
         _validate_claim(org_id, agent_id, key, request_hash)
         lease = self._lease_interval()
         try:
@@ -279,6 +314,7 @@ class PostgresIdempotencyLedger:
                     request_hash=request_hash,
                     lease=lease,
                     session=session,
+                    operation=operation,
                 )
                 row, fresh = await self._insert_or_load(context)
                 if row is None:
@@ -297,12 +333,14 @@ class PostgresIdempotencyLedger:
                         """
                     INSERT INTO ibex_core.idempotency_ledger
                       (organization_id, agent_id, dedupe_key, request_hash,
-                       state, lease_expires_at)
+                       state, lease_expires_at, operation_scope)
                     VALUES (:org_id, :agent_id, :key, :request_hash,
-                            'claimed', NOW() + CAST(:lease AS interval))
+                            'claimed', NOW() + CAST(:lease AS interval),
+                            :operation_scope)
                     ON CONFLICT (organization_id, agent_id, dedupe_key) DO NOTHING
                     RETURNING id, request_hash, state, status_code,
-                              response_payload, lease_expires_at, version
+                              response_payload, lease_expires_at, version,
+                              reconcile_next_attempt_at
                     """
                     ),
                     {
@@ -311,6 +349,7 @@ class PostgresIdempotencyLedger:
                         "key": context.key,
                         "request_hash": context.request_hash,
                         "lease": context.lease,
+                        "operation_scope": context.operation,
                     },
                 )
             )
@@ -325,7 +364,8 @@ class PostgresIdempotencyLedger:
                     text(
                         """
                     SELECT id, request_hash, state, status_code,
-                           response_payload, lease_expires_at, version
+                           response_payload, lease_expires_at, version,
+                           reconcile_next_attempt_at
                     FROM ibex_core.idempotency_ledger
                     WHERE organization_id=:org_id AND agent_id=:agent_id
                       AND dedupe_key=:key
@@ -361,20 +401,34 @@ class PostgresIdempotencyLedger:
     async def _resolve_existing_row(
         self, row: Any, claim: ClaimToken, context: _ResolveContext
     ) -> ClaimOutcome:
-        if row["state"] == "finalized":
+        state = row["state"]
+        if state == "finalized":
             return ClaimOutcome(
                 kind=KIND_REPLAY,
                 claim=claim,
                 status=int(row["status_code"]),
                 response=bytes(row["response_payload"]),
             )
+        if state == "reconciling":
+            return ClaimOutcome(
+                kind=KIND_IN_PROGRESS,
+                claim=claim,
+                retry_after=_retry_after(row["reconcile_next_attempt_at"]),
+            )
+        if state == "failed_terminal":
+            return ClaimOutcome(kind=KIND_TERMINAL_FAILED, claim=claim)
+        if state != "claimed" or row["lease_expires_at"] is None:
+            raise LedgerError(f"unsupported ledger state {state!r}")
+        return await self._resolve_claimed_row(row, claim, context)
+
+    async def _resolve_claimed_row(
+        self, row: Any, claim: ClaimToken, context: _ResolveContext
+    ) -> ClaimOutcome:
         expires = row["lease_expires_at"]
-        if row["state"] != "claimed" or expires is None:
-            raise LedgerError(f"unsupported ledger state {row['state']!r}")
         remaining = expires.timestamp() - time.time()
         if remaining > 0:
             return ClaimOutcome(
-                kind=KIND_IN_PROGRESS, claim=claim, retry_after=max(1, int(remaining) + 1)
+                kind=KIND_IN_PROGRESS, claim=claim, retry_after=_retry_after(expires)
             )
         return await self._reclaim(row, claim, context)
 
@@ -549,6 +603,28 @@ def _unavailable_error(exc: BaseException) -> LedgerError:
     return LedgerError(f"idempotency ledger unavailable: {type(exc).__name__}")
 
 
+def _retry_after(deadline: Any) -> int:
+    """Seconds until ``deadline``, at least 1, or 1 when it is missing/past."""
+    if deadline is None:
+        return 1
+    remaining = deadline.timestamp() - time.time()
+    if remaining <= 0:
+        return 1
+    return max(1, int(remaining) + 1)
+
+
+def _normalize_operation(operation: str | None) -> str | None:
+    """Trim an optional server-assigned operation scope, mapping blank to NULL."""
+    if operation is None:
+        return None
+    normalized = operation.strip()
+    if not normalized:
+        return None
+    if len(normalized) > _MAX_OPERATION_CHARS:
+        raise LedgerValidationError("invalid idempotency operation scope")
+    return normalized
+
+
 def _valid_claim(org_id: UUID, agent_id: UUID, key: str, request_hash: str) -> bool:
     """Mirror the Go ledger's ``validClaim``: non-nil ids and bounded, non-blank text."""
     return (
@@ -607,8 +683,11 @@ __all__ = [
     "KIND_IN_PROGRESS",
     "KIND_OWNED",
     "KIND_REPLAY",
+    "KIND_TERMINAL_FAILED",
     "LEDGER_LEASE_SECONDS",
     "ClaimOutcome",
+    "ClaimPrincipal",
+    "ClaimRequest",
     "ClaimToken",
     "FinalizeSpec",
     "LedgerConflictError",

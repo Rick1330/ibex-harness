@@ -71,8 +71,8 @@ class _RecordingLedger:
         self.release_calls = 0
         self.started = asyncio.Event()
 
-    async def claim(self, *, org_id, agent_id, key, request_hash):
-        del org_id, agent_id, key, request_hash
+    async def claim(self, request):
+        del request
         self.events.append("claim")
         return self.outcome
 
