@@ -85,21 +85,115 @@ func responseBoundEvidenceInputE2E(orgID, agentID, sessionID uuid.UUID, reqID st
 	return snap, meta, extras
 }
 
-func countResponseBoundEvidenceRowsE2E(
-	t *testing.T, ctx context.Context, db *sql.DB, orgID uuid.UUID, requestID string,
-) (runs int, outbox int) {
-	t.Helper()
-	if err := db.QueryRowContext(ctx, `
+type responseBoundDBQuery struct {
+	t         *testing.T
+	ctx       context.Context
+	db        *sql.DB
+	orgID     uuid.UUID
+	requestID string
+}
+
+type responseBoundPersistRequestE2E struct {
+	ctx    context.Context
+	fx     *responseBoundEvidencePGFixtureE2E
+	snap   httptrace.AssembleInput
+	meta   SnapshotMeta
+	extras EvidenceExtras
+}
+
+type responseBoundDeniedCase struct {
+	t         *testing.T
+	ctx       context.Context
+	fx        *responseBoundEvidencePGFixtureE2E
+	orgID     uuid.UUID
+	agentID   uuid.UUID
+	sessionID uuid.UUID
+}
+
+func persistResponseBoundEvidenceE2E(req responseBoundPersistRequestE2E) EvidencePersistOutcome {
+	return PersistResponseBoundEvidence(req.ctx, PersistResponseBoundInput{
+		Persister: req.fx.store, FenceStore: req.fx.fenceRead,
+		Snap: req.snap, Meta: req.meta, Extras: req.extras,
+		Profile: EvidenceAckProfile{Required: true},
+	})
+}
+
+func countResponseBoundEvidenceRowsE2E(q responseBoundDBQuery) (runs int, outbox int) {
+	q.t.Helper()
+	if err := q.db.QueryRowContext(q.ctx, `
 SELECT count(*) FROM ibex_core.evidence_runs WHERE org_id = $1 AND request_id = $2`,
-		orgID, requestID).Scan(&runs); err != nil {
-		t.Fatalf("count evidence_runs: %v", err)
+		q.orgID, q.requestID).Scan(&runs); err != nil {
+		q.t.Fatalf("count evidence_runs: %v", err)
 	}
-	if err := db.QueryRowContext(ctx, `
+	if err := q.db.QueryRowContext(q.ctx, `
 SELECT count(*) FROM ibex_core.evidence_outbox WHERE org_id = $1 AND aggregate_id = $2`,
-		orgID, requestID).Scan(&outbox); err != nil {
-		t.Fatalf("count evidence_outbox: %v", err)
+		q.orgID, q.requestID).Scan(&outbox); err != nil {
+		q.t.Fatalf("count evidence_outbox: %v", err)
 	}
 	return runs, outbox
+}
+
+func assertResponseBoundRowCountE2E(q responseBoundDBQuery, wantRuns, wantOutbox int, where string) {
+	q.t.Helper()
+	runs, outbox := countResponseBoundEvidenceRowsE2E(q)
+	if runs != wantRuns {
+		q.t.Fatalf("rows %s runs=%d outbox=%d want %d/%d", where, runs, outbox, wantRuns, wantOutbox)
+	}
+	if outbox != wantOutbox {
+		q.t.Fatalf("rows %s runs=%d outbox=%d want %d/%d", where, runs, outbox, wantRuns, wantOutbox)
+	}
+}
+
+func preflightActiveSessionE2E(t *testing.T, ctx context.Context, fx *responseBoundEvidencePGFixtureE2E, tenant seededTenantE2E) {
+	t.Helper()
+	err := PreflightResponseBoundEvidence(ctx, PreflightInput{
+		Persister: fx.store, FenceStore: fx.fenceRead,
+		OrgID: tenant.orgID, SessionID: tenant.sessionID,
+	})
+	if err != nil {
+		t.Fatalf("preflight active session: %v", err)
+	}
+}
+
+func assertFirstPersistDurableE2E(t *testing.T, first EvidencePersistOutcome) {
+	t.Helper()
+	if first.Status != EvidenceAckDurable {
+		t.Fatalf("first persist outcome=%+v want durable", first)
+	}
+	if first.Err != nil {
+		t.Fatalf("first persist outcome=%+v want durable", first)
+	}
+	if first.Result.RunID == uuid.Nil {
+		t.Fatalf("first persist result=%+v want non-nil run id and one outbox id", first.Result)
+	}
+	if len(first.Result.OutboxIDs) != 1 {
+		t.Fatalf("first persist result=%+v want non-nil run id and one outbox id", first.Result)
+	}
+	if first.Result.Replayed {
+		t.Fatalf("first persist unexpectedly replayed result=%+v", first.Result)
+	}
+}
+
+func assertReplayMatchesFirstE2E(t *testing.T, replay, first EvidencePersistOutcome) {
+	t.Helper()
+	if replay.Status != EvidenceAckReplay {
+		t.Fatalf("replay outcome=%+v want replayed", replay)
+	}
+	if replay.Err != nil {
+		t.Fatalf("replay outcome=%+v want replayed", replay)
+	}
+	if !replay.Result.Replayed {
+		t.Fatalf("replay result=%+v want replay of run %s", replay.Result, first.Result.RunID)
+	}
+	if replay.Result.RunID != first.Result.RunID {
+		t.Fatalf("replay result=%+v want replay of run %s", replay.Result, first.Result.RunID)
+	}
+	if len(replay.Result.OutboxIDs) != 1 {
+		t.Fatalf("replay outbox ids=%v want %v", replay.Result.OutboxIDs, first.Result.OutboxIDs)
+	}
+	if replay.Result.OutboxIDs[0] != first.Result.OutboxIDs[0] {
+		t.Fatalf("replay outbox ids=%v want %v", replay.Result.OutboxIDs, first.Result.OutboxIDs)
+	}
 }
 
 func TestIntegration_ResponseBoundEvidencePersistsAndReplays(t *testing.T) {
@@ -108,68 +202,78 @@ func TestIntegration_ResponseBoundEvidencePersistsAndReplays(t *testing.T) {
 	ctx := context.Background()
 	reqID := "req-e2e-response-bound-" + uuid.NewString()
 
-	if err := PreflightResponseBoundEvidence(ctx, fx.store, fx.fenceRead, tenant.orgID, tenant.sessionID); err != nil {
-		t.Fatalf("preflight active session: %v", err)
-	}
+	preflightActiveSessionE2E(t, ctx, fx, tenant)
 
 	snap, meta, extras := responseBoundEvidenceInputE2E(
 		tenant.orgID, tenant.agentID, tenant.sessionID, reqID,
 	)
-	first := PersistResponseBoundEvidence(
-		ctx, fx.store, fx.fenceRead, snap, meta, extras, EvidenceAckProfile{Required: true},
-	)
-	if first.Status != EvidenceAckDurable || first.Err != nil {
-		t.Fatalf("first persist outcome=%+v want durable", first)
-	}
-	if first.Result.RunID == uuid.Nil || len(first.Result.OutboxIDs) != 1 {
-		t.Fatalf("first persist result=%+v want non-nil run id and one outbox id", first.Result)
-	}
-	if first.Result.Replayed {
-		t.Fatalf("first persist unexpectedly replayed result=%+v", first.Result)
-	}
-	runs, outbox := countResponseBoundEvidenceRowsE2E(t, ctx, fx.admin, tenant.orgID, reqID)
-	if runs != 1 || outbox != 1 {
-		t.Fatalf("rows after first persist runs=%d outbox=%d want 1/1", runs, outbox)
-	}
-	assertResponseBoundPersistedRowIDsE2E(t, ctx, fx.admin, tenant.orgID, reqID, first.Result)
+	req := responseBoundPersistRequestE2E{ctx: ctx, fx: fx, snap: snap, meta: meta, extras: extras}
+	first := persistResponseBoundEvidenceE2E(req)
+	assertFirstPersistDurableE2E(t, first)
+	q := responseBoundDBQuery{t: t, ctx: ctx, db: fx.admin, orgID: tenant.orgID, requestID: reqID}
+	assertResponseBoundRowCountE2E(q, 1, 1, "after first persist")
+	assertResponseBoundPersistedRowIDsE2E(q, first.Result)
 
-	replay := PersistResponseBoundEvidence(
-		ctx, fx.store, fx.fenceRead, snap, meta, extras, EvidenceAckProfile{Required: true},
-	)
-	if replay.Status != EvidenceAckReplay || replay.Err != nil {
-		t.Fatalf("replay outcome=%+v want replayed", replay)
+	replay := persistResponseBoundEvidenceE2E(req)
+	assertReplayMatchesFirstE2E(t, replay, first)
+	assertResponseBoundRowCountE2E(q, 1, 1, "after replay")
+}
+
+func assertResponseBoundPersistedRowIDsE2E(q responseBoundDBQuery, result evidenceoutbox.PersistResult) {
+	q.t.Helper()
+	var runID, outboxID uuid.UUID
+	if err := q.db.QueryRowContext(q.ctx, `
+SELECT id FROM ibex_core.evidence_runs WHERE org_id = $1 AND request_id = $2`,
+		q.orgID, q.requestID).Scan(&runID); err != nil {
+		q.t.Fatalf("load evidence_run id: %v", err)
 	}
-	if !replay.Result.Replayed || replay.Result.RunID != first.Result.RunID {
-		t.Fatalf("replay result=%+v want replay of run %s", replay.Result, first.Result.RunID)
+	if err := q.db.QueryRowContext(q.ctx, `
+SELECT id FROM ibex_core.evidence_outbox WHERE org_id = $1 AND aggregate_id = $2 AND id = $3`,
+		q.orgID, q.requestID, result.OutboxIDs[0]).Scan(&outboxID); err != nil {
+		q.t.Fatalf("load evidence_outbox id: %v", err)
 	}
-	if len(replay.Result.OutboxIDs) != 1 || replay.Result.OutboxIDs[0] != first.Result.OutboxIDs[0] {
-		t.Fatalf("replay outbox ids=%v want %v", replay.Result.OutboxIDs, first.Result.OutboxIDs)
+	if runID != result.RunID {
+		q.t.Fatalf("persisted rows run=%s outbox=%s want run=%s outbox=%s",
+			runID, outboxID, result.RunID, result.OutboxIDs[0])
 	}
-	runs, outbox = countResponseBoundEvidenceRowsE2E(t, ctx, fx.admin, tenant.orgID, reqID)
-	if runs != 1 || outbox != 1 {
-		t.Fatalf("rows after replay runs=%d outbox=%d want unchanged 1/1", runs, outbox)
+	if outboxID != result.OutboxIDs[0] {
+		q.t.Fatalf("persisted rows run=%s outbox=%s want run=%s outbox=%s",
+			runID, outboxID, result.RunID, result.OutboxIDs[0])
 	}
 }
 
-func assertResponseBoundPersistedRowIDsE2E(
-	t *testing.T, ctx context.Context, db *sql.DB, orgID uuid.UUID, requestID string,
-	result evidenceoutbox.PersistResult,
-) {
+func assertResponseBoundFailsClosedE2E(c responseBoundDeniedCase) {
+	c.t.Helper()
+	reqID := "req-e2e-response-bound-denied-" + uuid.NewString()
+	err := PreflightResponseBoundEvidence(c.ctx, PreflightInput{
+		Persister: c.fx.store, FenceStore: c.fx.fenceRead,
+		OrgID: c.orgID, SessionID: c.sessionID,
+	})
+	if err == nil {
+		c.t.Fatalf("preflight org=%s session=%s unexpectedly succeeded", c.orgID, c.sessionID)
+	}
+	snap, meta, extras := responseBoundEvidenceInputE2E(c.orgID, c.agentID, c.sessionID, reqID)
+	out := persistResponseBoundEvidenceE2E(responseBoundPersistRequestE2E{
+		ctx: c.ctx, fx: c.fx, snap: snap, meta: meta, extras: extras,
+	})
+	assertDeniedPersistOutcome(c.t, out)
+	q := responseBoundDBQuery{t: c.t, ctx: c.ctx, db: c.fx.admin, orgID: c.orgID, requestID: reqID}
+	assertResponseBoundRowCountE2E(q, 0, 0, "requested under denied session")
+}
+
+func assertDeniedPersistOutcome(t *testing.T, out EvidencePersistOutcome) {
 	t.Helper()
-	var runID, outboxID uuid.UUID
-	if err := db.QueryRowContext(ctx, `
-SELECT id FROM ibex_core.evidence_runs WHERE org_id = $1 AND request_id = $2`,
-		orgID, requestID).Scan(&runID); err != nil {
-		t.Fatalf("load evidence_run id: %v", err)
+	if out.Status != EvidenceAckUnavailable {
+		t.Fatalf("persist outcome=%+v want evidence_unavailable with error", out)
 	}
-	if err := db.QueryRowContext(ctx, `
-SELECT id FROM ibex_core.evidence_outbox WHERE org_id = $1 AND aggregate_id = $2 AND id = $3`,
-		orgID, requestID, result.OutboxIDs[0]).Scan(&outboxID); err != nil {
-		t.Fatalf("load evidence_outbox id: %v", err)
+	if out.Err == nil {
+		t.Fatalf("persist outcome=%+v want evidence_unavailable with error", out)
 	}
-	if runID != result.RunID || outboxID != result.OutboxIDs[0] {
-		t.Fatalf("persisted rows run=%s outbox=%s want run=%s outbox=%s",
-			runID, outboxID, result.RunID, result.OutboxIDs[0])
+	if out.Result.RunID != uuid.Nil {
+		t.Fatalf("persist result=%+v want no durable result", out.Result)
+	}
+	if len(out.Result.OutboxIDs) != 0 {
+		t.Fatalf("persist result=%+v want no durable result", out.Result)
 	}
 }
 
@@ -177,19 +281,21 @@ func TestIntegration_ResponseBoundEvidenceTombstonedSessionFailsClosed(t *testin
 	fx := newResponseBoundEvidencePGFixtureE2E(t)
 	tenant := fx.seedTenant(t)
 	ctx := context.Background()
-	if err := PreflightResponseBoundEvidence(ctx, fx.store, fx.fenceRead, tenant.orgID, tenant.sessionID); err != nil {
-		t.Fatalf("preflight active session: %v", err)
-	}
+	preflightActiveSessionE2E(t, ctx, fx, tenant)
 	softDeleteSessionE2E(t, ctx, fx.admin, tenant)
 	assertTombstonedSessionFenceE2E(t, ctx, fx.admin, tenant)
-	assertResponseBoundFailsClosedE2E(t, ctx, fx, tenant.orgID, tenant.agentID, tenant.sessionID)
+	assertResponseBoundFailsClosedE2E(responseBoundDeniedCase{
+		t: t, ctx: ctx, fx: fx, orgID: tenant.orgID, agentID: tenant.agentID, sessionID: tenant.sessionID,
+	})
 }
 
 func TestIntegration_ResponseBoundEvidenceMissingSessionFailsClosed(t *testing.T) {
 	fx := newResponseBoundEvidencePGFixtureE2E(t)
 	tenant := fx.seedTenant(t)
 	ctx := context.Background()
-	assertResponseBoundFailsClosedE2E(t, ctx, fx, tenant.orgID, tenant.agentID, uuid.New())
+	assertResponseBoundFailsClosedE2E(responseBoundDeniedCase{
+		t: t, ctx: ctx, fx: fx, orgID: tenant.orgID, agentID: tenant.agentID, sessionID: uuid.New(),
+	})
 }
 
 func TestIntegration_ResponseBoundEvidenceCrossTenantSessionFailsClosed(t *testing.T) {
@@ -199,32 +305,7 @@ func TestIntegration_ResponseBoundEvidenceCrossTenantSessionFailsClosed(t *testi
 	ctx := context.Background()
 	// Tenant B cannot read or certify Tenant A's session even when it presents
 	// the exact session id.
-	assertResponseBoundFailsClosedE2E(t, ctx, fx, tenantB.orgID, tenantB.agentID, tenantA.sessionID)
-}
-
-func assertResponseBoundFailsClosedE2E(
-	t *testing.T,
-	ctx context.Context,
-	fx *responseBoundEvidencePGFixtureE2E,
-	orgID, agentID, sessionID uuid.UUID,
-) {
-	t.Helper()
-	reqID := "req-e2e-response-bound-denied-" + uuid.NewString()
-	if err := PreflightResponseBoundEvidence(ctx, fx.store, fx.fenceRead, orgID, sessionID); err == nil {
-		t.Fatalf("preflight org=%s session=%s unexpectedly succeeded", orgID, sessionID)
-	}
-	snap, meta, extras := responseBoundEvidenceInputE2E(orgID, agentID, sessionID, reqID)
-	out := PersistResponseBoundEvidence(
-		ctx, fx.store, fx.fenceRead, snap, meta, extras, EvidenceAckProfile{Required: true},
-	)
-	if out.Status != EvidenceAckUnavailable || out.Err == nil {
-		t.Fatalf("persist outcome=%+v want evidence_unavailable with error", out)
-	}
-	if out.Result.RunID != uuid.Nil || len(out.Result.OutboxIDs) != 0 {
-		t.Fatalf("persist result=%+v want no durable result", out.Result)
-	}
-	runs, outbox := countResponseBoundEvidenceRowsE2E(t, ctx, fx.admin, orgID, reqID)
-	if runs != 0 || outbox != 0 {
-		t.Fatalf("rows requested under denied session runs=%d outbox=%d want 0/0", runs, outbox)
-	}
+	assertResponseBoundFailsClosedE2E(responseBoundDeniedCase{
+		t: t, ctx: ctx, fx: fx, orgID: tenantB.orgID, agentID: tenantB.agentID, sessionID: tenantA.sessionID,
+	})
 }

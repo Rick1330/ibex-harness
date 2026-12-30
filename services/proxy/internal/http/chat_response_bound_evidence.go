@@ -36,7 +36,7 @@ func (h chatCompletionHandler) responseBoundEvidenceTimeout() time.Duration {
 // rejectResponseBoundStream refuses streaming before session, idempotency, or
 // provider work: this slice has no streaming response-bound path.
 func (h chatCompletionHandler) rejectResponseBoundStream(p chatForwardParams) bool {
-	if h.evidenceMode != config.EvidenceModeResponseBound || p.parsed == nil || !p.parsed.Stream {
+	if !responseBoundStreamRequested(h.evidenceMode, p.parsed) {
 		return false
 	}
 	apierror.WriteStatus(p.w, http.StatusBadRequest, apierror.CodeValidationError,
@@ -51,6 +51,16 @@ func (h chatCompletionHandler) rejectResponseBoundStream(p chatForwardParams) bo
 			Detail: responseBoundStreamUnsupportedMessage,
 		})
 	return true
+}
+
+func responseBoundStreamRequested(mode string, parsed *llm.ChatCompletionRequest) bool {
+	if mode != config.EvidenceModeResponseBound {
+		return false
+	}
+	if parsed == nil {
+		return false
+	}
+	return parsed.Stream
 }
 
 // preflightResponseBoundEvidence verifies the evidence prerequisites before
@@ -70,9 +80,10 @@ func (h chatCompletionHandler) preflightResponseBoundEvidence(
 	if !ok {
 		sessionID = uuid.Nil
 	}
-	if err := httpsession.PreflightResponseBoundEvidence(
-		ctx, h.evidenceStore, h.sessionStore, orgID, sessionID,
-	); err != nil {
+	if err := httpsession.PreflightResponseBoundEvidence(ctx, httpsession.PreflightInput{
+		Persister: h.evidenceStore, FenceStore: h.sessionStore,
+		OrgID: orgID, SessionID: sessionID,
+	}); err != nil {
 		h.abandonIdempotency(claim)
 		setSessionResponseHeader(p.w, p.r.Context())
 		apierror.WriteStatus(p.w, http.StatusServiceUnavailable, apierror.CodeEvidenceUnavailable,
@@ -119,10 +130,11 @@ func (h chatCompletionHandler) persistResponseBoundEvidence(
 		context.WithoutCancel(p.r.Context()), h.responseBoundEvidenceTimeout(),
 	)
 	defer cancel()
-	return httpsession.PersistResponseBoundEvidence(
-		ctx, job.Deps.Evidence, job.Deps.Store, job.Snap, job.Meta, job.EvidenceExtras,
-		httpsession.EvidenceAckProfile{Required: true, AllowUncertified: false},
-	)
+	return httpsession.PersistResponseBoundEvidence(ctx, httpsession.PersistResponseBoundInput{
+		Persister: job.Deps.Evidence, FenceStore: job.Deps.Store,
+		Snap: job.Snap, Meta: job.Meta, Extras: job.EvidenceExtras,
+		Profile: httpsession.EvidenceAckProfile{Required: true, AllowUncertified: false},
+	})
 }
 
 func (h chatCompletionHandler) writeResponseBoundDurable(

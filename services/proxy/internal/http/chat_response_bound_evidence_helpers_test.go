@@ -149,14 +149,18 @@ type observedIdempotencyStore struct {
 	releases int
 }
 
+func (s *observedIdempotencyStore) record(counter *int) {
+	s.mu.Lock()
+	(*counter)++
+	s.mu.Unlock()
+}
+
 func (s *observedIdempotencyStore) Claim(
 	ctx context.Context,
 	tok idempotency.Token,
 	fp idempotency.Fingerprint,
 ) (idempotency.Outcome, error) {
-	s.mu.Lock()
-	s.claims++
-	s.mu.Unlock()
+	s.record(&s.claims)
 	return s.inner.Claim(ctx, tok, fp)
 }
 
@@ -165,9 +169,7 @@ func (s *observedIdempotencyStore) Commit(
 	tok idempotency.Token,
 	rec idempotency.Record,
 ) error {
-	s.mu.Lock()
-	s.commits++
-	s.mu.Unlock()
+	s.record(&s.commits)
 	return s.inner.Commit(ctx, tok, rec)
 }
 
@@ -176,9 +178,7 @@ func (s *observedIdempotencyStore) Release(
 	tok idempotency.Token,
 	fp idempotency.Fingerprint,
 ) error {
-	s.mu.Lock()
-	s.releases++
-	s.mu.Unlock()
+	s.record(&s.releases)
 	return s.inner.Release(ctx, tok, fp)
 }
 
