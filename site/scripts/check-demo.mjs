@@ -96,11 +96,13 @@ try {
     ),
     null,
   );
+  await Promise.all(pending);
   await page.reload();
   await page.locator("footer button").scrollIntoViewIfNeeded();
   await click("footer button");
   await click("#allow-settings");
   await click("#theme");
+  await Promise.all(pending);
   await page.reload();
   await page.locator('html[data-theme="dark"]').waitFor();
   assert.equal(await page.locator(".preference-panel").count(), 0);
@@ -299,10 +301,14 @@ try {
     ),
     preference,
   );
-  for (const label of ["Token budget", "Model request", "Tenant memory"])
-    await page.locator(".cutaway").getByText(label).waitFor();
-  await page.locator(".cutaway").hover();
-  assert.match(await text("figcaption"), /tenant memory to model context/);
+  const hero = page.locator(".summit");
+  assert.deepEqual(
+    await hero.locator("#how-it-works a").evaluateAll(links => links.map(link => link.getAttribute("href"))),
+    ["/docs/proxy/authentication", "/docs/context/ranking-and-packing", "/demo/#run-detail/c41d09aa"],
+  );
+  await hero.getByRole("link", { name: "Explore the Console ↓" }).click();
+  await page.waitForURL("**/#tour");
+  assert.match(await text("#tour-title"), /Follow a request/);
   await page.keyboard.press("Control+k");
   await page
     .getByRole("searchbox", { name: "Search the site" })
@@ -310,9 +316,9 @@ try {
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "Build with IBEX." }).waitFor();
   await page.goto(url + "/product");
-  await page.getByRole("button", { name: /02.*Memory/ }).hover();
-  assert.match(await text(".example"), /14 Pine St, Floor 3/);
-  await click(".example a");
+  await page.getByRole("tab", { name: "Context", exact: true }).click();
+  assert.match(await text("#stage-detail"), /14 Pine St, Floor 3/);
+  await click("#stage-detail a");
   await view("memory-lineage");
   assert.match(await text(".view"), /2b70d9e3/);
   await click('.inspector a[href="#session-conversation/7c3f9e21/turn-2"]');
@@ -349,7 +355,7 @@ try {
   await go("analytics");
   assert.equal(await page.locator(".trend").count(), 2);
   for (const width of [320, 390, 768, 1024, 1280, 1440, 2560]) {
-    const desktopImage = width <= 1100 ? 768 : 1440;
+    const desktopImage = width <= 1100 ? 768 : 1200;
     await page.setViewportSize({ width, height: 940 });
     await page.goto(url + "/");
     await page.locator("#tour img").scrollIntoViewIfNeeded();
@@ -358,7 +364,7 @@ try {
         await img.decode();
         return img.naturalWidth;
       }),
-      width <= 600 ? 390 : desktopImage,
+      2 * (width <= 600 ? 390 : desktopImage),
     );
     assert.equal(
       await page.evaluate(
@@ -389,12 +395,12 @@ try {
     await page.evaluate(() => globalThis.document.fonts.ready);
     await page.screenshot({
       path: new URL(
-        "../app/assets/tour/" + id + "-" + width + "-" + theme + ".png",
+        "../test-results/tour/" + id + "-" + width + "-" + theme + ".png",
         import.meta.url,
       ).pathname,
     });
   }
-  for (const width of [1440, 390, 320, 768, 1024, 1280, 2560]) {
+  for (const width of [1440, 390, 320, 768, 1024, 1200, 1280, 2560]) {
     const desktopHeight = width === 2560 ? 1360 : 960;
     await page.setViewportSize({
       width,
@@ -410,6 +416,22 @@ try {
       await page.locator('html[data-theme="' + theme + '"]').waitFor();
       for (const id of screens) {
         await go(id);
+        if (id === "agent-detail") {
+          const metrics = page.locator(".agent-kpis strong");
+          assert.equal(await metrics.count(), 6);
+          const wrapped = await metrics.evaluateAll((values) =>
+            values.some((value) =>
+              value.offsetHeight > Math.ceil(Number.parseFloat(globalThis.getComputedStyle(value).lineHeight))
+            ),
+          );
+          assert.equal(wrapped, false, "Wrapped agent metric at " + width);
+        }
+        if (id === "session-timeline" && width === 1200) {
+          const clipped = await page.locator(".lane-scroll").evaluate(
+            (lane) => lane.scrollWidth > lane.clientWidth,
+          );
+          assert.equal(clipped, false, "Clipped desktop timeline preview");
+        }
         const issue = await page.evaluate(() => {
           if (
             globalThis.document.documentElement.scrollWidth >

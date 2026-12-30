@@ -370,8 +370,8 @@ const turn = computed(() => requiredSample(turns.at(current.value)));
             <FieldList
               :fields="{
                 '21 Nov · 11:46': 'Inserted from turn 3',
-                '21 Nov · 14:02': 'Confidence increased from 0.88 to 0.92',
-                '22 Nov · 16:31': 'Pinned by refund preference rule',
+                '21 Nov · 11:47': 'Confidence increased from 0.88 to 0.92',
+                '21 Nov · 11:48': 'Pinned by refund preference rule',
               }"
             />
             <FieldList
@@ -395,7 +395,7 @@ const turn = computed(() => requiredSample(turns.at(current.value)));
           >Source session · {{ title(source) }} →</a
         >
       </article>
-      <article v-else-if="page === 'agent-detail'">
+      <article v-else-if="page === 'agent-detail'" class="agent-behavior">
         <h2>Behavior · {{ f.Model }}</h2>
         <div class="summary-grid agent-kpis">
           <div
@@ -649,8 +649,22 @@ const turn = computed(() => requiredSample(turns.at(current.value)));
 .turn-steps b {
   margin-right: 6px;
 }
+.agent-behavior {
+  container-type: inline-size;
+}
 .console .agent-kpis {
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-auto-flow: row;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@container (min-width: 830px) {
+  .console .agent-kpis {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@container (max-width: 399px) {
+  .console .agent-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .console .transcript {
   border-radius: 6px;

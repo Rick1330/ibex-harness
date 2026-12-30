@@ -3095,6 +3095,7 @@ jobs:
           pnpm --filter site check:claims
           pnpm --filter site check:links
           pnpm --filter site check:redirects
+          bash .github/scripts/site-smoke.sh --check-home < site/.output/public/index.html
 
       - name: Prepare Chromium for site browser gates
         # Playwright browser download via package CLI — not an npm lifecycle install.

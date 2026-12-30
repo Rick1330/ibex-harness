@@ -18,7 +18,7 @@ const metrics = [
         This warm-path run excludes model provider time. The pass criterion uses
         the mean. The p99 shown here describes this run only.
       </p>
-      <a :href="benchmarkPage">Explore benchmark results →</a>
+      <NuxtLink :to="benchmarkPage">Explore benchmark results →</NuxtLink>
     </div>
     <div class="plot">
       <div class="plot-title">
