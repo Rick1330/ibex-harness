@@ -97,7 +97,7 @@ does not re-enter or store a PAT; issuance is service-to-AuthService only.
 
 Step-up TOTP verification also enforces RFC 6238 §5.2 replay protection. Each accepted TOTP time
 step is recorded in `last_used_step` on `ibex_core.user_totp_secrets` (migration
-`000094_user_totp_last_used_step`, separate from the audit-wrapper migration in §5) with an atomic
+`000097_user_totp_last_used_step`, separate from the audit-wrapper migration in §5) with an atomic
 conditional update; a replayed code or a code from an older step is refused as an invalid TOTP
 code and counts as a failed attempt.
 
@@ -109,7 +109,7 @@ same database transaction, through a narrow `SECURITY DEFINER` wrapper
 use the next free migration number at merge time; on main at 2026-12-29 `000089` through `000092`
 are occupied by relay cleanup migrations, so the implementation slot is `000093`). The
 wrapper is not a broad grant on `privacy_audit_append`. TOTP replay protection is a separate
-additive migration, `000094_user_totp_last_used_step` (§4), not part of this audit migration.
+additive migration, `000097_user_totp_last_used_step` (§4), not part of this audit migration.
 
 Audit metadata records the operator subject, organization, action, agent identity, and result
 metadata only; it does not store credentials or raw secrets. Replaying an idempotent request does
