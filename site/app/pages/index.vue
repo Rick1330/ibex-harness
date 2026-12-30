@@ -14,9 +14,9 @@ defineOptions({ name: "IndexPage" });
     <main id="page-home">
       <section class="summit" aria-labelledby="intro-title">
         <div class="intro">
-        <a class="release-link" :href="releaseLink">
+        <NuxtLink class="release-link" :to="releaseLink">
           <b>v{{ release.version }}</b> Release notes ↗
-        </a>
+        </NuxtLink>
         <h1 id="intro-title">Agent memory,<br>scoped to each tenant.</h1>
         <p>Give agents memory across sessions. Follow a fact from the conversation that created it to the model request that used it.</p>
         <div class="actions">
@@ -29,13 +29,12 @@ defineOptions({ name: "IndexPage" });
       </section>
       <ConsoleTour />
       <div id="proof" class="ledger">
-        <a :href="statusPage"><strong>Evidence ledger ↗</strong></a>
-        <a :href="statusPage">Auth &amp; proxy <b>Implemented locally</b></a>
-        <a :href="statusPage">Context assembly <b>Provisional</b></a>
-        <a :href="releaseLink"
+        <NuxtLink :to="statusPage"><strong>Evidence ledger ↗</strong></NuxtLink>
+        <NuxtLink :to="statusPage">Auth &amp; proxy <b>Implemented locally</b></NuxtLink>
+        <NuxtLink :to="statusPage">Context assembly <b>Provisional</b></NuxtLink>
+        <NuxtLink :to="releaseLink"
           >Latest release · v{{ release.version }}
-          <b>{{ release.date }} ↗</b></a
-        >
+          <b>{{ release.date }} ↗</b></NuxtLink>
       </div>
       <div id="how-it-works"><RequestPath /></div>
       <ContextDemo />
@@ -44,8 +43,7 @@ defineOptions({ name: "IndexPage" });
       <section class="closing">
         <h2>Questions before you start?</h2>
         <div class="actions">
-          <a class="primary" :href="quick">Setup guide ↗</a
-          ><a :href="socials.Discord">
+          <NuxtLink class="primary" :to="quick">Setup guide ↗</NuxtLink><a :href="socials.Discord">
             <SocialMark name="Discord" />Ask the community ↗</a
           >
         </div>

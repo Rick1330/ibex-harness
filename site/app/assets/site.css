@@ -4,7 +4,7 @@
   --ink: rgb(24 27 25);
   --muted: rgb(82 89 87);
   --line: rgb(204 206 198);
-  --signal: rgb(91 69 163);
+  --signal: var(--ink);
   --mark: url(/brand/ibex-mark-light.png);
 }
 [data-theme="dark"] {
@@ -14,7 +14,7 @@
   --ink: rgb(247 246 238);
   --muted: rgb(183 189 184);
   --line: rgb(66 72 66);
-  --signal: rgb(191 177 244);
+  --signal: var(--ink);
   --mark: url(/brand/ibex-mark-dark.png);
 }
 @scope (.marketing) {

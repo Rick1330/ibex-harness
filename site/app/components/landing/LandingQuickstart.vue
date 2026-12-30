@@ -64,7 +64,7 @@ const feedback = computed(() => {
       <h2 id="local-title">Try a mock completion.</h2>
       <p>Use a disposable development database. These commands start the infrastructure and workers, apply migrations and seed test credentials.</p>
       <p>Start auth and proxy in separate terminals with the same environment. The guide includes the test token and agent ID for your first request.</p>
-      <a href="/docs/getting-started/quickstart">Follow the local setup →</a>
+      <NuxtLink to="/docs/getting-started/quickstart">Follow the local setup →</NuxtLink>
     </div>
         <div class="landing-code quickstart-code">
           <div class="landing-code-bar">

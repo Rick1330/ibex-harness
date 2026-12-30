@@ -4,8 +4,8 @@
 @theme {
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
-  --color-signal: #c0b4ef;
-  --color-signal-soft: #eae6f7;
+  --color-signal: #e8e8e2;
+  --color-signal-soft: #e7e7e2;
   --color-graphite: #0a0b0c;
   --color-graphite-2: #111316;
   --color-graphite-3: #191c20;
@@ -28,7 +28,7 @@
   --site-line-strong: #b9bab2;
   --site-signal: var(--signal);
   --site-signal-ink: var(--paper);
-  --site-landing-field: #c0b4ef;
+  --site-landing-field: #e8e8e2;
   --site-landing-field-ink: #0a0b0c;
   --site-code-bg: #e8e8e1;
   --site-grid: rgba(10, 11, 12, 0.055);
@@ -53,7 +53,7 @@
   --site-line-strong: #3a3f42;
   --site-signal: var(--signal);
   --site-signal-ink: var(--paper);
-  --site-landing-field: #c0b4ef;
+  --site-landing-field: #e8e8e2;
   --site-landing-field-ink: #0a0b0c;
   --site-code-bg: #141719;
   --site-grid: rgba(255, 255, 255, 0.055);
@@ -681,7 +681,7 @@ pre.shiki {
   min-width: 0;
   overflow: hidden;
   border: 1px solid rgb(255 255 255 / 0.12);
-  border-left: 2px solid #c0b4ef;
+  border-left: 2px solid #e8e8e2;
   border-radius: 12px;
   background: #0b0e0f;
   color: #eef2e9;
@@ -739,8 +739,8 @@ pre.shiki {
 }
 
 .landing-code-tab.is-active {
-  background: #242135;
-  color: #c0b4ef;
+  background: #292b2a;
+  color: #e8e8e2;
 }
 
 .landing-code-tab.is-active::after {
@@ -751,13 +751,13 @@ pre.shiki {
   left: 0.8rem;
   height: 2px;
   border-radius: 2px 2px 0 0;
-  background: #c0b4ef;
+  background: #e8e8e2;
 }
 
 .landing-code-tab:focus-visible,
 .landing-code-copy:focus-visible,
 .landing-code-body:focus-visible {
-  outline: 2px solid #c0b4ef;
+  outline: 2px solid #e8e8e2;
   outline-offset: -2px;
 }
 
@@ -772,7 +772,7 @@ pre.shiki {
 }
 
 .landing-code-label svg {
-  color: #c0b4ef;
+  color: #e8e8e2;
 }
 
 .landing-code-copy {
@@ -796,15 +796,15 @@ pre.shiki {
 }
 
 .landing-code-copy:hover {
-  border-color: #c0b4ef;
-  background: #1e1c2a;
+  border-color: #e8e8e2;
+  background: #202221;
   color: #f4f1e8;
 }
 
 .landing-code-copy.is-copied {
-  border-color: #c0b4ef;
-  background: #292440;
-  color: #c0b4ef;
+  border-color: #e8e8e2;
+  background: #333635;
+  color: #e8e8e2;
 }
 
 .landing-code-body {
@@ -886,7 +886,7 @@ pre.shiki {
 }
 
 .landing-code-foot a:hover {
-  color: #c0b4ef;
+  color: #e8e8e2;
 }
 
 .landing-code-sr {

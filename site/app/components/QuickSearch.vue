@@ -62,12 +62,13 @@ onUnmounted(() => { window.removeEventListener("keydown", keys); });
         ><button @click="dialog?.close()">Esc</button>
       </div>
       <div v-if="showing" class="results">
-        <a
+        <NuxtLink
           v-for="item in filtered"
           :key="item.name + item.href"
-          :href="item.href"
+          :to="item.href"
+          :external="item.href.startsWith('#') || item.href.startsWith('/demo/')"
           @click="dialog?.close()"
-          >{{ item.name }} <span>↗</span></a
+          >{{ item.name }} <span>↗</span></NuxtLink
         >
         <p v-if="!filtered.length">No matches. Try a shorter search.</p>
       </div>

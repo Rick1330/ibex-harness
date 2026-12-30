@@ -92,7 +92,7 @@ async function copy(i: number) {
         Choose a task and paste its prompt into your agent. You can review each
         step before it changes your workspace.
       </p>
-      <a :href="quick">Read the quickstart ↗</a>
+      <NuxtLink :to="quick">Read the quickstart ↗</NuxtLink>
     </div>
     <div class="setup">
       <div class="modes">
@@ -173,7 +173,7 @@ async function copy(i: number) {
       <template v-else>
         <p>
           Start Auth and Proxy with the
-          <a :href="quick">manual quickstart ↗</a>. Set the two test variables
+          <NuxtLink :to="quick">manual quickstart ↗</NuxtLink>. Set the two test variables
           from the guide before sending this request.
         </p>
         <div class="snippet">

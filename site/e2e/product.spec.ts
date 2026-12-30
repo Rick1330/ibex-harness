@@ -201,3 +201,35 @@ test('pausing and resuming controls the moving memory and both highlights', asyn
   await expect(control).toHaveAccessibleName('Pause memory animation')
   for (const effect of await effects.all()) await expect(effect).toHaveCSS('animation-play-state', 'running')
 })
+
+test('the site header keeps the document and theme when switching sections', async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'allow'); localStorage.setItem('ibex-theme', 'dark') })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await waitHydrated(page)
+  const start = await page.evaluate(() => performance.timeOrigin)
+  for (const path of ['/docs', '/blog', '/releases', '/community', '/']) {
+    await page.locator(`.site-top header a[href="${path}"]`).first().click()
+    await expect.poll(() => new URL(page.url()).pathname).toBe(path)
+    await expect(page.locator('.site-top header')).toHaveCount(1)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(start)
+  }
+  await expect(page.locator('#tour .transcript')).toContainText('14 Pine St')
+})
+
+test('selecting a turn updates the transcript and its deep link together', async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/#tour')
+  await waitHydrated(page)
+  const view = page.locator('#tour-view')
+  await view.getByRole('button', { name: 'Turn 3' }).click()
+  await expect(view.locator('.transcript')).toContainText('original card')
+  await expect(view.getByRole('link')).toHaveAttribute('href', '/demo/#session-conversation/7c3f9e21/turn-3')
+  await page.locator('#tour-4').click()
+  await expect(view.locator('.inspect')).toContainText('model_timeout')
+  await page.locator('#tour-0').click()
+  await expect(view.locator('.recall')).toContainText('14 Pine St')
+})

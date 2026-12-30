@@ -10,7 +10,7 @@
         <dt>X-IBEX-Agent-ID</dt>
         <dd>Provide the agent UUID associated with that tenant.</dd>
       </dl>
-      <a href="/docs/proxy/authentication">See authentication requirements →</a>
+      <NuxtLink to="/docs/proxy/authentication">See authentication requirements →</NuxtLink>
     </div>
     <div class="client"><LandingCodeTabs /></div>
   </section>

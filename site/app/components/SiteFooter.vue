@@ -10,7 +10,7 @@ const open = useState("preferencesOpen", () => false);
 <template>
   <footer class="footer">
     <div class="strip">
-      <a class="brand" href="/"><i />IBEX Harness</a>
+      <NuxtLink class="brand" to="/"><i />IBEX Harness</NuxtLink>
       <nav class="networks" aria-label="Community channels">
         <a
           v-for="(href, name) in socials"
@@ -24,7 +24,7 @@ const open = useState("preferencesOpen", () => false);
     </div>
     <div v-for="(group, heading) in sections" :key="heading">
       <strong>{{ heading }}</strong>
-      <a v-for="(href, name) in group" :key="href" :href="href">{{ name }}</a>
+      <NuxtLink v-for="(href, name) in group" :key="href" :to="href" :external="href === '/demo/#overview'">{{ name }}</NuxtLink>
     </div>
     <div class="privacy">
       <button :disabled="!hydrated" @click="open = true">

@@ -46,7 +46,7 @@ const THEME_TOKEN_FALLBACKS: Record<keyof ThemeTokens, [cssVar: string, dark: st
   surfaceStrong: ['--site-surface-strong', '#15181b', '#ffffff'],
   background: ['--site-bg', '#090a0b', '#f1f1ec'],
   codeBackground: ['--site-code-bg', '#141719', '#e8e8e1'],
-  signal: ['--site-signal', '#bfb1f4', '#5b45a3'],
+  signal: ['--site-signal', '#f7f6ee', '#181b19'],
 }
 
 function readThemeTokens(isDark: boolean): ThemeTokens {

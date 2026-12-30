@@ -73,13 +73,14 @@ const selected = shallowRef(requiredSample(routes[0]));
                 >{{ name }}<code>{{ selected.steps[i] }}</code>
               </div>
               <p>{{ selected.note }}</p>
-              <a
-                :href="
+              <NuxtLink
+:external="Boolean(selected.link)"
+                :to="
                   selected.link
                     ? '/demo/#' + selected.link
                     : '/docs/proxy/authentication'
                 "
-                >{{ selected.cta }} →</a
+                >{{ selected.cta }} →</NuxtLink
               >
             </div>
           </div>
@@ -96,7 +97,7 @@ const selected = shallowRef(requiredSample(routes[0]));
             <details v-for="(item, index) in failures.cases" :key="item.title" :open="index === 0">
               <summary>{{ item.title }}</summary>
               <p>{{ item.description }}</p>
-              <a :href="item.href">{{ item.label }}</a>
+              <NuxtLink :to="item.href">{{ item.label }}</NuxtLink>
             </details>
           </div>
         </section>

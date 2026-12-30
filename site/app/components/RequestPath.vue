@@ -26,7 +26,7 @@ const stages = [
     <small>Request lifecycle</small>
     <h2 id="path-title">How a request works.</h2>
     <div class="stages">
-      <a v-for="(stage, i) in stages" :key="stage.title" :href="stage.href">
+      <NuxtLink v-for="(stage, i) in stages" :key="stage.title" :to="stage.href" :external="stage.href.startsWith('/demo/')">
         <svg
           viewBox="0 0 340 140"
           aria-hidden="true"
@@ -110,7 +110,7 @@ const stages = [
         <h3>{{ stage.title }}</h3>
         <p>{{ stage.body }}</p>
         <span>{{ stage.action }} ↗</span>
-      </a>
+      </NuxtLink>
     </div>
   </section>
 </template>

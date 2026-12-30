@@ -149,15 +149,18 @@ try {
     "run-detail",
     "evidence",
   ]) {
-    const shot = page.locator("#tour img");
-    await shot.scrollIntoViewIfNeeded();
-    await shot.evaluate((img) => img.decode());
+    const workspace = page.locator("#tour-view [data-screen]");
+    assert.equal(await workspace.getAttribute("data-screen"), id);
+    const detail = workspace.locator(".inspect");
+    const before = await detail.innerText();
+    await workspace.locator("button[aria-pressed=false]").first().click();
+    assert.notEqual(await detail.innerText(), before);
+    await page.locator('#tour [aria-selected=true]').focus();
     assert.ok(
       (
         await page.locator("#tour-view a").first().getAttribute("href")
       ).startsWith("/demo/#" + id),
     );
-    assert.ok((await shot.getAttribute("src")).includes(id));
     await page.keyboard.press("ArrowRight");
   }
   assert.match(await text(".result"), /3 of 4 packed/);
@@ -309,7 +312,7 @@ try {
   assert.equal(await hero.locator("#memory-insight a").getAttribute("href"), "/demo/#memory-retrievals/8e2c4a1f");
   await hero.getByRole("link", { name: "Explore the Console ↓" }).click();
   await page.waitForURL("**/#tour");
-  assert.match(await text("#tour-title"), /Follow a request/);
+  assert.match(await text("#tour-title"), /Inside the Console/);
   await page.keyboard.press("Control+k");
   await page
     .getByRole("searchbox", { name: "Search the site" })
@@ -356,17 +359,14 @@ try {
   await go("analytics");
   assert.equal(await page.locator(".trend").count(), 2);
   for (const width of [320, 390, 768, 1024, 1280, 1440, 2560]) {
-    const desktopImage = width <= 1100 ? 768 : 1440;
     await page.setViewportSize({ width, height: 940 });
     await page.goto(url + "/");
-    await page.locator("#tour img").scrollIntoViewIfNeeded();
-    assert.equal(
-      await page.locator("#tour img").evaluate(async (img) => {
-        await img.decode();
-        return img.naturalWidth;
-      }),
-      width <= 600 ? 390 : desktopImage,
-    );
+    const transcript = page.locator("#tour .transcript p").first();
+    await transcript.waitFor();
+    assert.ok(await transcript.evaluate((el) =>
+      Number.parseFloat(globalThis.getComputedStyle(el).fontSize) >= 16 &&
+      el.scrollWidth <= el.clientWidth
+    ));
     assert.equal(
       await page.evaluate(
         () => globalThis.document.documentElement.scrollWidth,
@@ -396,7 +396,7 @@ try {
     await page.evaluate(() => globalThis.document.fonts.ready);
     await page.screenshot({
       path: new URL(
-        "../app/assets/tour/" + id + "-" + width + "-" + theme + ".png",
+        "../test-results/tour/" + id + "-" + width + "-" + theme + ".png",
         import.meta.url,
       ).pathname,
     });

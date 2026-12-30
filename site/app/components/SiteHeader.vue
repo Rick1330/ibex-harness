@@ -87,13 +87,13 @@ onUnmounted(() => {
         </button>
         <div v-show="expanded" id="products">
           <div>
-            <a v-for="(href, name) in product" :key="href" :href="href"
-              >{{ name }} <span>→</span></a
+            <NuxtLink v-for="(href, name) in product" :key="href" :to="href"
+              >{{ name }} <span>→</span></NuxtLink
             >
           </div>
-          <a
+          <NuxtLink
             class="tour-link"
-            href="/#tour"
+            to="/#tour"
             @click="
               expanded = false;
               open = false;
@@ -131,7 +131,7 @@ onUnmounted(() => {
               </g>
             </svg>
             <strong>Console tour ↗</strong>
-            <span>Explore sessions, memory lineage and traces.</span></a
+            <span>Explore sessions, memory lineage and traces.</span></NuxtLink
           >
         </div>
       </div>
@@ -139,7 +139,7 @@ onUnmounted(() => {
         <summary>Browse documentation</summary>
         <AppHeaderBody />
       </details>
-      <a :href="docs">Docs</a><a href="/blog">Blog</a><a :href="releasePage">Releases</a
+      <NuxtLink :to="docs">Docs</NuxtLink><NuxtLink to="/blog">Blog</NuxtLink><NuxtLink :to="releasePage">Releases</NuxtLink
       ><NuxtLink to="/community">Community</NuxtLink>
       <a class="mobile" :href="repo">
         <SocialMark name="GitHub" />GitHub ↗</a
