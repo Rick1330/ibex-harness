@@ -25,8 +25,7 @@ type capturingWriter = chat.CapturingWriter
 var evidenceCertifiedReplayPrefix = []byte("\x00IBEX-EVIDENCE-CERTIFIED-V1\n")
 
 func markEvidenceCertified(body []byte) []byte {
-	marked := make([]byte, 0, len(evidenceCertifiedReplayPrefix)+len(body))
-	marked = append(marked, evidenceCertifiedReplayPrefix...)
+	marked := append([]byte(nil), evidenceCertifiedReplayPrefix...)
 	return append(marked, body...)
 }
 
