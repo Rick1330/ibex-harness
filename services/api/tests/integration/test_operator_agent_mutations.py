@@ -20,10 +20,18 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.auth.client import StaticTokenValidator, ValidateResult
-from app.config import Settings
+from app.config import Settings, secret_or_none
 from app.db import create_engine, create_session_factory
 from app.main import ApiRuntimeOverrides, create_app
 from app.revocation_publish import RecordingOrgSuspendPublisher
+from app.session_stub import (
+    SESSION_KIND_ACCESS,
+    SESSION_KIND_STEP_UP,
+    TokenIssueOpts,
+    TokenVerifyOpts,
+    issue_token_opts,
+    verify_token_opts,
+)
 from tests.integration.conftest import (
     OPERATOR_CURSOR_SECRET,
     OPERATOR_HMAC_SECRET,
@@ -219,31 +227,101 @@ def _login(client: TestClient, org_id: UUID) -> str:
 
 
 @dataclass(frozen=True)
+class _StepUpOptions:
+    action: str
+    subject: str | None = None
+    session_id: str | None = None
+    org_id: UUID | None = None
+    ttl_seconds: int = 300
+
+
+@dataclass(frozen=True)
 class _Session:
     client: TestClient
     csrf: str
+    settings: Settings
+    access_token: str
+
+    def mint_step_up(self, action: str, **overrides: object) -> str:
+        return _mint_step_up(
+            self.settings,
+            self.access_token,
+            _StepUpOptions(action=action, **overrides),  # type: ignore[arg-type]
+        )
+
+
+def _mint_step_up(
+    settings: Settings,
+    access_token: str,
+    options: _StepUpOptions,
+) -> str:
+    claims = verify_token_opts(
+        access_token,
+        TokenVerifyOpts(
+            secret=secret_or_none(settings.jwt_hmac_secret) or OPERATOR_HMAC_SECRET,
+            issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience,
+            expect_kind=SESSION_KIND_ACCESS,
+        ),
+    )
+    return issue_token_opts(
+        TokenIssueOpts(
+            secret=secret_or_none(settings.jwt_hmac_secret) or OPERATOR_HMAC_SECRET,
+            issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience,
+            org_id=options.org_id or claims.org_id,
+            permissions=ORG_SETTINGS_WRITE,
+            subject=options.subject or claims.sub,
+            session_kind=SESSION_KIND_STEP_UP,
+            ttl_seconds=options.ttl_seconds,
+            session_id=options.session_id or claims.session_id,
+            action=options.action,
+        )
+    )
 
 
 @contextmanager
 def _session_client(
     tenant: _Tenant, *, permissions: int
 ) -> Iterator[_Session]:
+    settings = _settings()
     with _operator_client(
         tenant.org_id, tenant.user_id, permissions=permissions
     ) as client:
-        yield _Session(client=client, csrf=_login(client, tenant.org_id))
+        csrf = _login(client, tenant.org_id)
+        access_token = client.cookies.get(settings.dashboard_session_cookie_name) or ""
+        assert access_token
+        yield _Session(
+            client=client,
+            csrf=csrf,
+            settings=settings,
+            access_token=access_token,
+        )
+
+
+@dataclass(frozen=True)
+class _PostOptions:
+    key: str | None = None
+    step_up: str | None = None
 
 
 def _post_lifecycle(
     session: _Session,
     agent_id: UUID,
     action: str,
-    *,
-    key: str | None = None,
+    options: _PostOptions | None = None,
 ):
+    opts = options or _PostOptions()
     headers = {"X-CSRF-Token": session.csrf}
-    if key is not None:
-        headers["Idempotency-Key"] = key
+    if opts.key is not None:
+        headers["Idempotency-Key"] = opts.key
+    if opts.step_up != "":
+        proof = (
+            opts.step_up
+            if opts.step_up is not None
+            else session.mint_step_up(f"operator.agent.{action}")
+        )
+        headers["X-IBEX-Step-Up"] = proof
     return session.client.post(
         f"/v1/operator/agents/{agent_id}/{action}",
         headers=headers,
@@ -305,9 +383,11 @@ async def test_foreign_agent_is_404_without_mutation_or_existence_leak(
         key = f"foreign-{uuid4().hex}"
         missing_key = f"missing-{uuid4().hex}"
         with _session_client(caller, permissions=ADMIN_WRITE) as session:
-            denied = _post_lifecycle(session, foreign_agent, "pause", key=key)
+            denied = _post_lifecycle(
+                session, foreign_agent, "pause", _PostOptions(key=key)
+            )
             missing = _post_lifecycle(
-                session, uuid4(), "pause", key=missing_key
+                session, uuid4(), "pause", _PostOptions(key=missing_key)
             )
 
         assert denied.status_code == 404, denied.text
@@ -324,29 +404,79 @@ async def test_foreign_agent_is_404_without_mutation_or_existence_leak(
         assert await _ledger_count(factory, missing_key) == 0
 
 
-@pytest.mark.parametrize(
-    ("role", "permissions", "message"),
-    [
-        ("member", ADMIN_WRITE, "Insufficient role"),
-        ("admin", READ_ONLY, "Insufficient permissions"),
-    ],
-    ids=["member-role", "missing-org-settings-write"],
+@dataclass(frozen=True)
+class _DeniedMutationCase:
+    role: str
+    permissions: int
+    message: str
+    action: str = "pause"
+    key_prefix: str = "denied"
+    omit_step_up: bool = False
+    proof_action: str | None = None
+
+
+_DENIED_MUTATION_CASES = (
+    pytest.param(
+        _DeniedMutationCase(
+            role="member",
+            permissions=ADMIN_WRITE,
+            message="Insufficient role",
+        ),
+        id="member-role",
+    ),
+    pytest.param(
+        _DeniedMutationCase(
+            role="admin",
+            permissions=READ_ONLY,
+            message="Insufficient permissions",
+        ),
+        id="missing-org-settings-write",
+    ),
+    pytest.param(
+        _DeniedMutationCase(
+            role="admin",
+            permissions=ADMIN_WRITE,
+            message="Step-up authentication required",
+            key_prefix="no-step-up",
+            omit_step_up=True,
+        ),
+        id="missing-step-up-proof",
+    ),
+    pytest.param(
+        _DeniedMutationCase(
+            role="owner",
+            permissions=ADMIN_WRITE,
+            message="Step-up authentication required",
+            action="archive",
+            key_prefix="wrong-action",
+            proof_action="operator.agent.activate",
+        ),
+        id="wrong-action-step-up",
+    ),
 )
-async def test_denied_caller_is_403_without_claim_or_mutation(
+
+
+@pytest.mark.parametrize("case", _DENIED_MUTATION_CASES)
+async def test_denied_mutation_is_403_without_claim_or_mutation(
     factory: async_sessionmaker[AsyncSession],
-    role: str,
-    permissions: int,
-    message: str,
+    case: _DeniedMutationCase,
 ) -> None:
-    async with _tenant(factory, role=role) as tenant:
+    async with _tenant(factory, role=case.role) as tenant:
         agent_id = await _insert_agent(factory, tenant.org_id, "active")
-        key = f"denied-{uuid4().hex}"
-        with _session_client(tenant, permissions=permissions) as session:
-            response = _post_lifecycle(session, agent_id, "pause", key=key)
+        key = f"{case.key_prefix}-{uuid4().hex}"
+        with _session_client(tenant, permissions=case.permissions) as session:
+            options = _PostOptions(key=key)
+            if case.omit_step_up:
+                options = _PostOptions(key=key, step_up="")
+            elif case.proof_action is not None:
+                options = _PostOptions(
+                    key=key, step_up=session.mint_step_up(case.proof_action)
+                )
+            response = _post_lifecycle(session, agent_id, case.action, options)
 
         assert response.status_code == 403, response.text
         error = response.json()["error"]
         assert error["code"] == "INSUFFICIENT_PERMISSIONS"
-        assert error["message"] == message
+        assert error["message"] == case.message
         assert await _agent_status(factory, agent_id) == "active"
         assert await _ledger_count(factory, key) == 0

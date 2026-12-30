@@ -314,3 +314,23 @@ def test_operator_agent_mutation_routes_require_admin_write_dependency() -> None
     for action in ("activate", "pause", "archive"):
         key = ("POST", f"/v1/operator/agents/{{agent_id}}/{action}")
         assert dependencies[key] is require_operator_agent_write
+
+
+def test_auth_source_marks_session_step_up_issuance_as_operator_session() -> None:
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[2] / "scripts/generate_route_policy.py"
+    spec = importlib.util.spec_from_file_location("generate_route_policy_session_step_up", script)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    path = "/v1/auth/step-up/session"
+    assert module._auth_source(path, frozenset(), "POST") == "operator_session"
+    row = next(
+        row for row in ROUTE_POLICY if row["method"] == "POST" and row["path"] == path
+    )
+    assert row["auth_source"] == "operator_session"
+    assert row["csrf_origin_required"] is True
+    assert row["cache_control"] == "no-store"
+    assert row["endpoint"] == "app.routers.step_up.create_session_step_up_proof"

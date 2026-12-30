@@ -5331,6 +5331,29 @@
         "title": "StepUpResponse",
         "type": "object"
       },
+      "StepUpSessionRequest": {
+        "description": "What a verified operator session asks to elevate to, and its TOTP code.\n\nThe organization, subject, session, and raw access token the proof binds to\ncome from the verified session and its cookie, never from the body.",
+        "properties": {
+          "action": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Action",
+            "type": "string"
+          },
+          "code": {
+            "maxLength": 64,
+            "minLength": 6,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "code"
+        ],
+        "title": "StepUpSessionRequest",
+        "type": "object"
+      },
       "StoreReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -6765,7 +6788,7 @@
     },
     "/v1/auth/step-up": {
       "post": {
-        "description": "Mint a short-lived proof for one action, bound to the bearer's own identity.\n\nThe caller must already hold the permission the action needs; the proof only\nproves a second factor was presented just now, never a grant the caller did\nnot have. Only a user-scoped bearer can obtain one: the sole registered\naction, ``org.delete``, is owner-role gated, and AuthService issues no proof\nfor a caller with no user.",
+        "description": "Mint a short-lived proof for one action, bound to the bearer's own identity.\n\nThe caller must already hold the permission the action needs; the proof only\nproves a second factor was presented just now, never a grant the caller did\nnot have. Only a user-scoped bearer can obtain one: the sole registered\naction this bearer route accepts, ``org.delete``, is owner-role gated, and\nAuthService issues no proof for a caller with no user. The three\n``operator.agent.*`` actions are session-only and are refused here.",
         "operationId": "create_step_up_proof_v1_auth_step_up_post",
         "parameters": [
           {
@@ -6818,6 +6841,48 @@
           }
         },
         "summary": "Create Step Up Proof",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/step-up/session": {
+      "post": {
+        "description": "Mint a short-lived proof bound to the verified operator session.\n\nThe caller must already be an active owner/admin for the session\norganization with ``ORG_SETTINGS_WRITE``, and the code must prove TOTP\npossession. The closed action set is the three ``operator.agent.*``\nlifecycle actions; ``org.delete`` stays on the bearer route. The raw access\ncookie is forwarded to AuthService but never logged or returned.\n\nDevelopment HMAC operator sessions cannot be validated by AuthService,\nwhich verifies RS256 sessions only: this route fails closed with 503 before\ncalling AuthService rather than reporting the session as an invalid code.",
+        "operationId": "create_session_step_up_proof_v1_auth_step_up_session_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepUpSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Session Step Up Proof",
         "tags": [
           "auth"
         ]
