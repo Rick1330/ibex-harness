@@ -106,12 +106,24 @@ def test_writer_selects_exact_scoped_token() -> None:
     assert seen == [f"Bearer {scoped}"]
 
 
-def test_writer_unmapped_pair_uses_legacy_token() -> None:
+def test_writer_unmapped_pair_with_nonempty_map_fails_before_http() -> None:
     legacy = _pat("l")
     seen: list[str] = []
     writer = _scoped_writer(
         _capture_auth(seen), legacy=legacy, entries=[(uuid4(), uuid4(), _pat("m"))]
     )
+    request = _request_for(uuid4(), uuid4())
+    with pytest.raises(MemoryCredentialUnavailable):
+        writer.require_credential(request.org_id, request.agent_id)
+    with pytest.raises(MemoryCredentialUnavailable):
+        writer.write(request)
+    assert seen == []
+
+
+def test_writer_uses_legacy_token_when_credentials_map_is_empty() -> None:
+    legacy = _pat("l")
+    seen: list[str] = []
+    writer = _scoped_writer(_capture_auth(seen), legacy=legacy, entries=[])
     writer.write(_request_for(uuid4(), uuid4()))
     assert seen == [f"Bearer {legacy}"]
 
@@ -127,16 +139,18 @@ def test_writer_missing_credential_without_legacy_fails_before_http() -> None:
     assert seen == []
 
 
-def test_writer_lookup_requires_both_org_and_agent() -> None:
+def test_writer_nonempty_map_requires_both_org_and_agent() -> None:
     org, agent, other_agent, other_org = uuid4(), uuid4(), uuid4(), uuid4()
     scoped, legacy = _pat("s"), _pat("l")
     seen: list[str] = []
     writer = _scoped_writer(
         _capture_auth(seen), legacy=legacy, entries=[(org, agent, scoped)]
     )
-    writer.write(_request_for(org, other_agent))
-    writer.write(_request_for(other_org, agent))
-    assert seen == [f"Bearer {legacy}", f"Bearer {legacy}"]
+    with pytest.raises(MemoryCredentialUnavailable):
+        writer.write(_request_for(org, other_agent))
+    with pytest.raises(MemoryCredentialUnavailable):
+        writer.write(_request_for(other_org, agent))
+    assert seen == []
 
 
 def test_writer_posts_labels_and_temporal_fields() -> None:

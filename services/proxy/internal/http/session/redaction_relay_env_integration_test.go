@@ -5,8 +5,6 @@ package session
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -14,13 +12,11 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	migratepg "github.com/Rick1330/ibex-harness/infra/migrations/postgres"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	"github.com/google/uuid"
 )
 
-const (
-	defaultProducerRedactionPGDSN = "postgres://ibex:ibex@localhost:5433/ibex_test?sslmode=disable"
-	relayRoleForE2E               = "ibex_evidence_relay"
-)
+const defaultProducerRedactionPGDSN = "postgres://ibex:ibex@localhost:5433/ibex_test?sslmode=disable"
 
 func postgresTestDSNE2E() string {
 	pgDSN := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
@@ -36,44 +32,6 @@ func clickHouseNativeDSNE2E() string {
 
 type postgresDSNConfigE2E struct {
 	dsn string
-}
-
-type relayRoleURLConfigE2E struct {
-	dsn    string
-	option string
-}
-
-// Test-local copy of services/relay/internal/bootstrap/wire.go pinRelayRole.
-// This package cannot import services/relay/internal/...; the copy only pins a
-// test connection and is not evidence about production wiring.
-func pinRelayRoleE2E(cfg postgresDSNConfigE2E) (string, error) {
-	dsn := strings.TrimSpace(cfg.dsn)
-	if dsn == "" {
-		return "", fmt.Errorf("producer redaction e2e: postgres DSN is empty")
-	}
-	option := "-c role=" + relayRoleForE2E
-	if strings.Contains(dsn, "://") {
-		return pinRelayRoleURLDSNE2E(relayRoleURLConfigE2E{dsn: dsn, option: option})
-	}
-	if strings.Contains(dsn, "options=") {
-		return "", fmt.Errorf("producer redaction e2e: keyword-form DSN with options is not supported")
-	}
-	return dsn + " options='-c role=" + relayRoleForE2E + "'", nil
-}
-
-func pinRelayRoleURLDSNE2E(cfg relayRoleURLConfigE2E) (string, error) {
-	u, err := url.Parse(cfg.dsn)
-	if err != nil {
-		return "", fmt.Errorf("producer redaction e2e: invalid postgres DSN")
-	}
-	q := u.Query()
-	if existing := strings.TrimSpace(q.Get("options")); existing != "" {
-		q.Set("options", existing+" "+cfg.option)
-	} else {
-		q.Set("options", cfg.option)
-	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
 }
 
 func ensurePostgresEvidenceSchemaE2E(t *testing.T, cfg postgresDSNConfigE2E, db *sql.DB) {
@@ -146,26 +104,19 @@ func ensureClickHouseEvidenceTableE2E(t *testing.T, conn driver.Conn) {
 
 func openPinnedRelayDBE2E(t *testing.T, cfg postgresDSNConfigE2E) *sql.DB {
 	t.Helper()
-	pinned, err := pinRelayRoleE2E(cfg)
-	if err != nil {
-		t.Fatalf("pin relay role: %v", err)
-	}
-	db, err := sql.Open("postgres", pinned)
-	if err != nil {
-		t.Fatalf("open relay postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("relay postgres ping: %v", err)
+	db, err := relayfence.OpenDB(ctx, cfg.dsn, 5*time.Second)
+	if err != nil {
+		t.Fatalf("open pinned relay postgres: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	var currentUser string
 	if err := db.QueryRowContext(ctx, `SELECT current_user`).Scan(&currentUser); err != nil {
 		t.Fatalf("select current_user: %v", err)
 	}
-	if currentUser != relayRoleForE2E {
-		t.Fatalf("current_user=%q want %q", currentUser, relayRoleForE2E)
+	if currentUser != relayfence.RoleName {
+		t.Fatalf("current_user=%q want %q", currentUser, relayfence.RoleName)
 	}
 	return db
 }

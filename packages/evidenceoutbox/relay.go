@@ -410,6 +410,22 @@ func isHexDigest(value string) bool {
 	return err == nil
 }
 
+// CleanupBacklog returns the number of outbox rows in this relay's allowlist
+// whose durable projection_cleanup_pending obligation is still set and whose
+// evidence run/agent binding passes the same allowlist predicate as claim,
+// recover, and mark. It is read-only and does not include obligations not yet
+// persisted as the flag.
+func (r *Relay) CleanupBacklog(ctx context.Context) (int64, error) {
+	var n int64
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT ibex_core.evidence_outbox_count_cleanup_pending($1, $2)`,
+		pq.Array(r.allowlist.orgIDStrings()), pq.Array(r.allowlist.agentIDStrings()),
+	).Scan(&n); err != nil {
+		return 0, fmt.Errorf("evidenceoutbox: cleanup backlog: %w", err)
+	}
+	return n, nil
+}
+
 // RecoverInFlight returns stale in_flight rows to pending for crash/replay.
 func (r *Relay) RecoverInFlight(ctx context.Context, olderThan time.Duration) (int64, error) {
 	if olderThan <= 0 {
