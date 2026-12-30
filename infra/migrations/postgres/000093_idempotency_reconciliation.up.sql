@@ -2,26 +2,32 @@
 --
 -- Additive on ibex_core.idempotency_ledger: the server-assigned
 -- operation_scope and the reconcile fields the reconciliation worker reads,
--- the named CHECK invariants on those fields, and the partial index for due
--- reconciling rows. Existing claimed/finalized rows are valid unchanged:
--- operation_scope and the reconcile timestamp/reason/error columns stay NULL,
--- and reconcile_attempts defaults to 0. A legacy row whose operation_scope is
--- NULL is never auto-reconciled by the worker policy.
+-- plus the named CHECK invariants on those fields. The partial index for due
+-- reconciling rows is built CONCURRENTLY in 000095 and guarded by 000096.
+-- Existing claimed/finalized rows are valid unchanged: operation_scope and the
+-- reconcile timestamp/reason/error columns stay NULL, and reconcile_attempts
+-- defaults to 0. A legacy row whose operation_scope is NULL is never
+-- auto-reconciled by the worker policy.
 --
 -- A legacy row already in reconciling/failed_terminal would violate the new
 -- state invariants; those states are schema-only before this migration (no
--- adapter writes them), so the validated CHECKs fail the migration loudly
+-- adapter writes them), so 000094's validation fails the migration loudly
 -- instead of inventing a schedule for a row that should not exist.
 --
--- The whole file is one implicit transaction (golang-migrate sends it through
--- one ExecContext), so CREATE INDEX CONCURRENTLY is illegal here; a plain
--- CREATE INDEX is atomic with the ALTERs and rolls back with them on failure.
+-- Every CHECK constraint is added NOT VALID: it takes only a brief catalog
+-- lock, is enforced for new writes immediately, and does not scan the table.
+-- Validation runs in 000094, deliberately a separate migration: one file is
+-- one implicit transaction, so validating here would hold an ACCESS EXCLUSIVE
+-- lock for the whole scan (000060/000061 use the same split). This file is one
+-- transaction that does brief catalog work only.
+-- The partial index is not created here; 000095 builds it CONCURRENTLY because
+-- CREATE INDEX CONCURRENTLY is illegal inside this file's implicit transaction.
 -- lock_timeout is SET/RESET as in 000080 so a waiting ALTER fails fast instead
 -- of queueing readers behind a long-lived writer.
 --
 -- This is the schema slice only. The least-privilege worker capability role,
 -- the SECURITY DEFINER reconcile functions, and hold-aware failed_terminal
--- retention land in the M2b worker migration 000094.
+-- retention land in a later worker migration (M2b).
 
 SET lock_timeout = '5s';
 
@@ -36,15 +42,15 @@ ALTER TABLE ibex_core.idempotency_ledger
 ALTER TABLE ibex_core.idempotency_ledger
     ADD CONSTRAINT idempotency_ledger_operation_scope_check
         CHECK (operation_scope IS NULL
-            OR char_length(operation_scope) BETWEEN 1 AND 128),
+            OR char_length(operation_scope) BETWEEN 1 AND 128) NOT VALID,
     ADD CONSTRAINT idempotency_ledger_reconcile_attempts_check
-        CHECK (reconcile_attempts >= 0),
+        CHECK (reconcile_attempts >= 0) NOT VALID,
     ADD CONSTRAINT idempotency_ledger_reconcile_reason_check
         CHECK (reconcile_reason IS NULL
-            OR char_length(reconcile_reason) <= 128),
+            OR char_length(reconcile_reason) <= 128) NOT VALID,
     ADD CONSTRAINT idempotency_ledger_reconcile_last_error_check
         CHECK (reconcile_last_error IS NULL
-            OR char_length(reconcile_last_error) <= 256),
+            OR char_length(reconcile_last_error) <= 256) NOT VALID,
     ADD CONSTRAINT idempotency_ledger_reconcile_state_check
         CHECK (
             CASE state
@@ -55,11 +61,7 @@ ALTER TABLE ibex_core.idempotency_ledger
                     lease_expires_at IS NULL
                 ELSE TRUE
             END
-        );
-
-CREATE INDEX idx_idempotency_ledger_reconcile_due
-    ON ibex_core.idempotency_ledger (reconcile_next_attempt_at)
-    WHERE state = 'reconciling';
+        ) NOT VALID;
 
 COMMENT ON COLUMN ibex_core.idempotency_ledger.operation_scope IS
     'Server-assigned operation identity from the fixed registry (chat.completion, session.terminate, worker.extraction.enqueue, memory.create, management.agent.mutation); NULL on legacy rows, which are never auto-reconciled.';

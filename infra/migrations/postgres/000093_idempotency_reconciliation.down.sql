@@ -7,9 +7,10 @@
 -- reconcile_attempts to 0. Claimed and finalized rows do not block the
 -- rollback and keep their original columns.
 --
--- Drops the index, constraints, and columns in the reverse order 000093 up
--- created them. The whole file is one implicit transaction, so a refusal
--- leaves the schema and data exactly at head.
+-- Drops the constraints and columns in the reverse order 000093 up created
+-- them. The whole file is one implicit transaction, so a refusal leaves the
+-- schema and data exactly at head. The partial index is owned by 000095: its
+-- down migration drops it, and down runs 000096 -> 000095 -> 000094 -> 000093.
 --
 -- Follows 000080's guard conventions. `idempotency_ledger` is ENABLE and FORCE
 -- row level security with `USING rls_org_visible(organization_id)`, and a
@@ -52,8 +53,6 @@ END;
 $$;
 
 RESET row_security;
-
-DROP INDEX IF EXISTS ibex_core.idx_idempotency_ledger_reconcile_due;
 
 ALTER TABLE ibex_core.idempotency_ledger
     DROP CONSTRAINT IF EXISTS idempotency_ledger_reconcile_state_check,
