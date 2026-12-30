@@ -410,6 +410,26 @@ func BenchmarkHeartbeatFastPath(b *testing.B) {
 	}
 }
 
+func TestHeartbeatIntervalForLeaseDefaults(t *testing.T) {
+	cases := []struct {
+		name  string
+		lease time.Duration
+		want  time.Duration
+	}{
+		{name: "zero lease uses default", lease: 0, want: 40 * time.Second},
+		{name: "negative lease uses default", lease: -time.Second, want: 40 * time.Second},
+		{name: "short lease floors at one second", lease: 150 * time.Millisecond, want: time.Second},
+		{name: "nine seconds", lease: 9 * time.Second, want: 3 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HeartbeatIntervalForLease(tc.lease); got != tc.want {
+				t.Fatalf("HeartbeatIntervalForLease(%s)=%s want %s", tc.lease, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPostgresLedger_LeaseAndHeartbeatInterval(t *testing.T) {
 	cases := []struct {
 		name         string

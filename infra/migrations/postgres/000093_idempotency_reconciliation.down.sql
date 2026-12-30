@@ -10,8 +10,26 @@
 -- Drops the index, constraints, and columns in the reverse order 000093 up
 -- created them. The whole file is one implicit transaction, so a refusal
 -- leaves the schema and data exactly at head.
+--
+-- Follows 000080's guard conventions. `idempotency_ledger` is ENABLE and FORCE
+-- row level security with `USING rls_org_visible(organization_id)`, and a
+-- migration session sets neither the tenant GUC nor the `ibex_service` role, so
+-- a role subject to the policy would read zero rows here. `row_security = off`
+-- makes such a read raise instead of returning zero rows, failing closed rather
+-- than dropping columns whose contents it could not see.
+--
+-- The ACCESS EXCLUSIVE lock is taken before the guard so an in-flight writer
+-- that commits a reconciling/failed_terminal row is waited on and visible to
+-- the guard's READ COMMITTED snapshot, instead of the guard reading a stale
+-- verdict and DROP COLUMN waiting behind that writer. `SET`, not `SET LOCAL`:
+-- the file is one implicit multi-statement transaction, and the driver reuses
+-- the connection, so both settings are RESET before the file ends. lock_timeout
+-- is set first so it also bounds the LOCK wait.
 
 SET lock_timeout = '5s';
+SET row_security = off;
+
+LOCK TABLE ibex_core.idempotency_ledger IN ACCESS EXCLUSIVE MODE;
 
 DO $$
 DECLARE
@@ -33,11 +51,12 @@ BEGIN
 END;
 $$;
 
+RESET row_security;
+
 DROP INDEX IF EXISTS ibex_core.idx_idempotency_ledger_reconcile_due;
 
 ALTER TABLE ibex_core.idempotency_ledger
-    DROP CONSTRAINT IF EXISTS idempotency_ledger_reconciling_next_attempt_check,
-    DROP CONSTRAINT IF EXISTS idempotency_ledger_terminal_state_lease_check,
+    DROP CONSTRAINT IF EXISTS idempotency_ledger_reconcile_state_check,
     DROP CONSTRAINT IF EXISTS idempotency_ledger_reconcile_last_error_check,
     DROP CONSTRAINT IF EXISTS idempotency_ledger_reconcile_reason_check,
     DROP CONSTRAINT IF EXISTS idempotency_ledger_reconcile_attempts_check,

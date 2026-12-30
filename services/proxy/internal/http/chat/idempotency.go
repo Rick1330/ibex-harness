@@ -298,7 +298,7 @@ func (id Idempotency) applyLedgerOutcome(w http.ResponseWriter, r *http.Request,
 		}
 		apierror.WriteStatus(w, http.StatusConflict, apierror.CodeIdempotencyInProgress, "A request with this Idempotency-Key is still in progress", reqID(r.Context()), apierror.WriteOpts{DocsBase: id.DocsBase})
 	case idempotency.ClaimTerminalFailed:
-		id.Metrics.IncIdempotency(metrics.IdempotencyConflict)
+		id.Metrics.IncIdempotency(metrics.IdempotencyTerminalFailure)
 		apierror.WriteStatus(w, http.StatusConflict, apierror.CodeIdempotencyTerminalFailure, "A previous request with this Idempotency-Key reached a terminal failure", reqID(r.Context()), apierror.WriteOpts{DocsBase: id.DocsBase})
 	default:
 		id.Metrics.IncIdempotency(metrics.IdempotencyRedisError)

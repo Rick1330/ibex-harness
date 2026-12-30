@@ -20,6 +20,10 @@ const IdempotencyRedisError = "redis_error"
 // IdempotencySkipped counts requests with no Idempotency-Key or no store configured.
 const IdempotencySkipped = "skipped"
 
+// IdempotencyTerminalFailure counts requests refused because the key already
+// reached a terminal failure and must not be reclaimed or replayed.
+const IdempotencyTerminalFailure = "terminal_failure"
+
 func (r *ProxyRegistry) initIdempotencyMetrics() {
 	r.idempotencyTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "ibex_proxy_idempotency_total",
@@ -33,6 +37,7 @@ func (r *ProxyRegistry) initIdempotencyMetrics() {
 	for _, result := range []string{
 		IdempotencyHit, IdempotencyMiss, IdempotencyConflict,
 		IdempotencyInProgress, IdempotencyRedisError, IdempotencySkipped,
+		IdempotencyTerminalFailure,
 	} {
 		r.idempotencyTotal.WithLabelValues(result)
 	}
@@ -58,7 +63,8 @@ func (r *ProxyRegistry) ObserveIdempotencyDurationSeconds(seconds float64) {
 func boundIdempotencyResult(result string) string {
 	switch result {
 	case IdempotencyHit, IdempotencyMiss, IdempotencyConflict,
-		IdempotencyInProgress, IdempotencyRedisError, IdempotencySkipped:
+		IdempotencyInProgress, IdempotencyRedisError, IdempotencySkipped,
+		IdempotencyTerminalFailure:
 		return result
 	default:
 		return IdempotencyRedisError

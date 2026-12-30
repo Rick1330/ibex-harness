@@ -275,6 +275,20 @@ type ledgerRefusalCase struct {
 	wantBody   string
 	wantHeader string
 	wantValue  string
+	wantStatus int
+}
+
+type ledgerRefusalResult struct {
+	rec   *httptest.ResponseRecorder
+	claim *Claim
+	cont  bool
+}
+
+func ledgerRefusalStatus(tc ledgerRefusalCase) int {
+	if tc.wantStatus != 0 {
+		return tc.wantStatus
+	}
+	return http.StatusConflict
 }
 
 func runLedgerRefusalCase(t *testing.T, tc ledgerRefusalCase) {
@@ -285,21 +299,21 @@ func runLedgerRefusalCase(t *testing.T, tc ledgerRefusalCase) {
 	req, parsed := durableChatRequest(org, agent, "chat-key")
 	rec := httptest.NewRecorder()
 	claim, cont := id.Resolve(rec, req, parsed)
-	assertLedgerRefusalOutcome(t, rec, claim, cont)
+	assertLedgerRefusalOutcome(t, ledgerRefusalResult{rec: rec, claim: claim, cont: cont}, tc)
 	assertLedgerRefusalDetails(t, rec, tc)
 	assertChatMetric(t, id.Metrics, tc.metric)
 }
 
-func assertLedgerRefusalOutcome(t *testing.T, rec *httptest.ResponseRecorder, claim *Claim, cont bool) {
+func assertLedgerRefusalOutcome(t *testing.T, result ledgerRefusalResult, tc ledgerRefusalCase) {
 	t.Helper()
-	if cont {
-		t.Fatalf("claim=%#v cont=%v status=%d", claim, cont, rec.Code)
+	if result.cont {
+		t.Fatalf("claim=%#v cont=%v status=%d", result.claim, result.cont, result.rec.Code)
 	}
-	if claim != nil {
-		t.Fatalf("claim=%#v cont=%v status=%d", claim, cont, rec.Code)
+	if result.claim != nil {
+		t.Fatalf("claim=%#v cont=%v status=%d", result.claim, result.cont, result.rec.Code)
 	}
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("claim=%#v cont=%v status=%d", claim, cont, rec.Code)
+	if want := ledgerRefusalStatus(tc); result.rec.Code != want {
+		t.Fatalf("claim=%#v cont=%v status=%d want %d", result.claim, result.cont, result.rec.Code, want)
 	}
 }
 
@@ -339,8 +353,16 @@ func TestDurableChatLedgerInProgressReturnsRetryAfter(t *testing.T) {
 func TestDurableChatLedgerTerminalFailureReturnsConflict(t *testing.T) {
 	runLedgerRefusalCase(t, ledgerRefusalCase{
 		outcome:  idempotency.ClaimOutcome{Kind: idempotency.ClaimTerminalFailed},
-		metric:   metrics.IdempotencyConflict,
+		metric:   metrics.IdempotencyTerminalFailure,
 		wantBody: "IDEMPOTENCY_TERMINAL_FAILURE",
+	})
+}
+
+func TestDurableChatLedgerUnknownOutcomeFailsClosed(t *testing.T) {
+	runLedgerRefusalCase(t, ledgerRefusalCase{
+		outcome:    idempotency.ClaimOutcome{Kind: idempotency.ClaimKind("mystery")},
+		metric:     metrics.IdempotencyRedisError,
+		wantStatus: http.StatusServiceUnavailable,
 	})
 }
 
