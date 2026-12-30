@@ -20,6 +20,7 @@ func TestServiceMethodPurpose(t *testing.T) {
 		{"/ibex.auth.v1.AuthService/ValidateOperatorSession", token.ServiceCredentialPurposeLifecycle, true},
 		{"/ibex.auth.v1.AuthService/RevokeOperatorSession", token.ServiceCredentialPurposeLifecycle, true},
 		{"/ibex.auth.v1.AuthService/ConsumeStepUp", token.ServiceCredentialPurposeLifecycle, true},
+		{"/ibex.auth.v1.AuthService/CreateSessionStepUpToken", token.ServiceCredentialPurposeLifecycle, true},
 		{"/ibex.auth.v1.AuthService/ValidateToken", "", false},
 		{"/ibex.auth.v1.AuthService/CreateToken", "", false},
 	}

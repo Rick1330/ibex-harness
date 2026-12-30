@@ -19,6 +19,7 @@ type TotpSecretRow struct {
 	WrappedDEK      []byte
 	EncryptionKeyID string
 	ConfirmedAt     sql.NullTime
+	LastUsedStep    sql.NullInt64
 }
 
 // ConfirmCiphertextParams scopes a compare-and-set enrollment confirmation.
@@ -54,6 +55,7 @@ func (r *TotpSecretRepo) UpsertPending(ctx context.Context, row TotpSecretRow) e
 				wrapped_dek = EXCLUDED.wrapped_dek,
 				encryption_key_id = EXCLUDED.encryption_key_id,
 				confirmed_at = NULL,
+				last_used_step = NULL,
 				updated_at = NOW()
 		`, row.OrgID, row.UserID, row.Ciphertext, row.WrappedDEK, row.EncryptionKeyID)
 		return err
@@ -68,17 +70,49 @@ func (r *TotpSecretRepo) Get(ctx context.Context, orgID, userID string) (TotpSec
 	var out TotpSecretRow
 	err := withTenant(ctx, r.db, orgID, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `
-			SELECT org_id, user_id, ciphertext, wrapped_dek, encryption_key_id, confirmed_at
+			SELECT org_id, user_id, ciphertext, wrapped_dek, encryption_key_id, confirmed_at, last_used_step
 			FROM ibex_core.user_totp_secrets
 			WHERE org_id = $1 AND user_id = $2
 		`, orgID, userID).Scan(
 			&out.OrgID, &out.UserID, &out.Ciphertext, &out.WrappedDEK, &out.EncryptionKeyID, &out.ConfirmedAt,
+			&out.LastUsedStep,
 		)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return TotpSecretRow{}, ErrTotpSecretNotFound
 	}
 	return out, err
+}
+
+// ConsumeStep atomically records step as the last accepted TOTP time step for
+// a confirmed enrollment. It returns true when this call advanced the stored
+// step, and false when the step was already used or is older (a replay or an
+// out-of-window code). The conditional UPDATE makes concurrent calls for the
+// same step serialize on the row so only one returns true.
+func (r *TotpSecretRepo) ConsumeStep(ctx context.Context, orgID, userID string, step int64) (bool, error) {
+	if r == nil || r.db == nil {
+		return false, fmt.Errorf("totp repo: nil db")
+	}
+	var consumed bool
+	err := withTenant(ctx, r.db, orgID, func(tx *sql.Tx) error {
+		res, execErr := tx.ExecContext(ctx, `
+			UPDATE ibex_core.user_totp_secrets
+			SET last_used_step = $3, updated_at = NOW()
+			WHERE org_id = $1 AND user_id = $2
+			  AND confirmed_at IS NOT NULL
+			  AND (last_used_step IS NULL OR last_used_step < $3)
+		`, orgID, userID, step)
+		if execErr != nil {
+			return execErr
+		}
+		affected, rowsErr := res.RowsAffected()
+		if rowsErr != nil {
+			return rowsErr
+		}
+		consumed = affected == 1
+		return nil
+	})
+	return consumed, err
 }
 
 // Confirm marks enrollment confirmed.
