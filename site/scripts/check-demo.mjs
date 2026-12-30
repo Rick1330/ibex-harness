@@ -401,7 +401,7 @@ try {
       ).pathname,
     });
   }
-  for (const width of [1440, 390, 320, 768, 1024, 1280, 2560]) {
+  for (const width of [1440, 390, 320, 768, 1024, 1200, 1280, 2560]) {
     const desktopHeight = width === 2560 ? 1360 : 960;
     await page.setViewportSize({
       width,
@@ -417,6 +417,22 @@ try {
       await page.locator('html[data-theme="' + theme + '"]').waitFor();
       for (const id of screens) {
         await go(id);
+        if (id === "agent-detail") {
+          const metrics = page.locator(".agent-kpis strong");
+          assert.equal(await metrics.count(), 6);
+          const wrapped = await metrics.evaluateAll((values) =>
+            values.some((value) =>
+              value.offsetHeight > Math.ceil(Number.parseFloat(globalThis.getComputedStyle(value).lineHeight))
+            ),
+          );
+          assert.equal(wrapped, false, "Wrapped agent metric at " + width);
+        }
+        if (id === "session-timeline" && width === 1200) {
+          const clipped = await page.locator(".lane-scroll").evaluate(
+            (lane) => lane.scrollWidth > lane.clientWidth,
+          );
+          assert.equal(clipped, false, "Clipped desktop timeline preview");
+        }
         const issue = await page.evaluate(() => {
           if (
             globalThis.document.documentElement.scrollWidth >
