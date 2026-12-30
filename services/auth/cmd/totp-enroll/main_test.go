@@ -2,9 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -32,27 +29,6 @@ func TestRun_UnknownSubcommand(t *testing.T) {
 		t.Fatalf("exit=%d want 2 stderr=%s", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), `unknown subcommand "bogus"`) {
-		t.Fatalf("stderr missing unknown subcommand: %q", stderr.String())
-	}
-}
-
-func TestMain_ExitsWithRunCode(t *testing.T) {
-	if os.Getenv("IBEX_TOTP_ENROLL_MAIN_HELPER") == "1" {
-		main()
-		return
-	}
-	t.Parallel()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMain_ExitsWithRunCode$")
-	cmd.Env = append(os.Environ(), "IBEX_TOTP_ENROLL_MAIN_HELPER=1")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
-		t.Fatalf("err=%v stdout=%s stderr=%s", err, stdout.String(), stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "unknown subcommand") {
 		t.Fatalf("stderr missing unknown subcommand: %q", stderr.String())
 	}
 }

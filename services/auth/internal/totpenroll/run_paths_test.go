@@ -184,7 +184,7 @@ func TestCLI_AuthServiceAndStdoutErrors(t *testing.T) {
 			if tc.subcommand == subcommandBegin {
 				argv = beginArgv(patPath, filepath.Join(t.TempDir(), "out"))
 			}
-			var stdout io.Writer = io.Discard
+			stdout := io.Writer(io.Discard)
 			if tc.failStdout {
 				stdout = failingWriter{err: errors.New("stdout closed")}
 			}
