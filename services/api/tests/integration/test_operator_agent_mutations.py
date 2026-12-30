@@ -303,6 +303,7 @@ def _session_client(
 class _PostOptions:
     key: str | None = None
     step_up: str | None = None
+    request_id: str | None = None
 
 
 def _post_lifecycle(
@@ -315,6 +316,8 @@ def _post_lifecycle(
     headers = {"X-CSRF-Token": session.csrf}
     if opts.key is not None:
         headers["Idempotency-Key"] = opts.key
+    if opts.request_id is not None:
+        headers["X-Request-ID"] = opts.request_id
     if opts.step_up != "":
         proof = (
             opts.step_up

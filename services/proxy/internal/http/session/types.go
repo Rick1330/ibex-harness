@@ -120,6 +120,7 @@ type UsageFactWriter interface {
 type PostResponseJob struct {
 	Deps            LifecycleDeps
 	In              CheckpointInput
+	Meta            SnapshotMeta
 	Snap            httptrace.AssembleInput
 	SnapOK          bool
 	DoCheckpoint    bool

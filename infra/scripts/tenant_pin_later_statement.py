@@ -28,12 +28,17 @@ from tenant_pin_later_helpers import (
     _word_in,
 )
 from tenant_pin_later_merge import _merge_statement_ok
+from tenant_pin_setop import (
+    QUERY_TERM_STARTERS,
+    _contains_setop,
+    query_expression_ok,
+)
 
-StatementParser = Callable[[list[tuple[str, str]], int], bool]
+StatementParser = Callable[[list[tuple[str, str]], int], bool | None]
 TailParser = Callable[[list[tuple[str, str]], int, int], bool]
 
 _EXPLAIN_OPTIONS = frozenset({"analyze", "analyse", "verbose"})
-_PAREN_QUERY_STARTS = frozenset({"select", "with", "values", "table"})
+_PAREN_QUERY_STARTS = QUERY_TERM_STARTERS
 _EXPLAIN_NESTED_STARTERS = _PAREN_QUERY_STARTS | {
     "insert", "update", "delete", "merge",
 }
@@ -106,11 +111,21 @@ def _conflict_target_end(
 ) -> int:
     if _is_punct(tokens, cursor, "("):
         return _parse_paren_group(tokens, cursor + 1, open_case)
-    if _is_word(tokens, cursor, "on") and _is_word(tokens, cursor + 1, "constraint"):
-        if _is_ident_token(tokens, cursor + 2):
-            return cursor + 3
+    if not _is_word(tokens, cursor, "on"):
+        return cursor
+    if not _is_word(tokens, cursor + 1, "constraint"):
+        return cursor
+    if not _is_ident_token(tokens, cursor + 2):
         return -1
-    return cursor
+    return cursor + 3
+
+
+def _conflict_target_where_end(
+    tokens: list[tuple[str, str]], cursor: int, open_case: int
+) -> int:
+    if not _is_word(tokens, cursor, "where"):
+        return cursor
+    return _parse_expr_from_operand(tokens, cursor + 1, open_case)
 
 
 def _conflict_update_where_end(
@@ -146,6 +161,9 @@ def _on_conflict_end(
     if not _is_word(tokens, cursor + 1, "conflict"):
         return -1
     cursor = _conflict_target_end(tokens, cursor + 2, open_case)
+    if cursor == -1:
+        return -1
+    cursor = _conflict_target_where_end(tokens, cursor, open_case)
     if cursor == -1:
         return -1
     return _conflict_action_end(tokens, cursor, open_case)
@@ -217,13 +235,12 @@ def _paren_query_ok(
 ) -> bool:
     if not _is_punct(tokens, 0, "("):
         return False
-    if _is_word(tokens, 1, "table"):
-        if _relation_target_end(tokens, 2, allow_alias=False) != len(tokens) - 1:
-            return False
-        return _is_punct(tokens, len(tokens) - 1, ")")
-    if not _word_in(tokens, 1, _PAREN_QUERY_STARTS):
+    close = _matching_paren_index(tokens, 1)
+    if close != len(tokens) - 1:
         return False
-    return _parse_paren_group(tokens, 1, open_case) == len(tokens)
+    from tenant_pin_tail_clause import _later_source_statement_ok
+
+    return _later_source_statement_ok(tokens[1:close], open_case)
 
 
 def _insert_query_ok(
@@ -349,6 +366,21 @@ def _explain_ok(
     return _grouped_query_ok(tokens[cursor:], open_case, parse_statement)
 
 
+def _prepare_query_status(
+    tokens: list[tuple[str, str]],
+    open_case: int,
+    parse_statement: StatementParser,
+) -> bool | None:
+    status = _grouped_query_ok(
+        tokens, open_case, parse_statement, _PAREN_QUERY_STARTS
+    )
+    if status is not False:
+        return status
+    if _contains_setop(tokens):
+        return False
+    return _grouped_query_ok(tokens, open_case, parse_statement)
+
+
 def _prepare_ok(
     tokens: list[tuple[str, str]],
     open_case: int,
@@ -364,22 +396,18 @@ def _prepare_ok(
         return False
     if not _is_word(tokens, cursor, "as"):
         return False
-    return _grouped_query_ok(tokens[cursor + 1:], open_case, parse_statement)
+    return _prepare_query_status(tokens[cursor + 1:], open_case, parse_statement)
 
 
 def _grouped_query_ok(
     tokens: list[tuple[str, str]],
     open_case: int,
     parse_statement: StatementParser,
-) -> bool:
-    if parse_statement(tokens, open_case):
-        return True
-    if not _is_punct(tokens, 0, "("):
-        return False
-    close = _matching_paren_index(tokens, 1)
-    if close != len(tokens) - 1:
-        return False
-    return _grouped_query_ok(tokens[1:close], open_case, parse_statement)
+    allowed_starters: frozenset[str] | None = None,
+) -> bool | None:
+    return query_expression_ok(
+        tokens, open_case, parse_statement, allowed_starters
+    )
 
 
 def _create_ok(
@@ -392,7 +420,9 @@ def _create_ok(
     start = _create_query_start(tokens)
     if start == -1:
         return False
-    return _grouped_query_ok(tokens[start:], open_case, parse_statement)
+    return _grouped_query_ok(
+        tokens[start:], open_case, parse_statement, _PAREN_QUERY_STARTS
+    )
 
 
 def _declare_ok(
@@ -405,7 +435,9 @@ def _declare_ok(
     start = _declare_query_start(tokens)
     if start == -1:
         return False
-    return _grouped_query_ok(tokens[start:], open_case, parse_statement)
+    return _grouped_query_ok(
+        tokens[start:], open_case, parse_statement, _PAREN_QUERY_STARTS
+    )
 
 
 def _later_non_select_ok(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -249,35 +250,142 @@ func setOrgRLS(ctx context.Context, tx *sql.Tx, orgID uuid.UUID) error {
 	return nil
 }
 
-func findExistingRun(ctx context.Context, tx *sql.Tx, in RunInput) (PersistResult, bool, error) {
-	var runID uuid.UUID
-	var requestID string
-	var outboxIDs []string
+// ErrReplayMismatch means a request_id already has durable evidence whose
+// content binding differs from the current call, so replaying it would serve
+// stale evidence. Callers must fail closed.
+var ErrReplayMismatch = errors.New("evidenceoutbox: replay mismatch")
+
+// runReplayBinding is the deterministic subset of evidence_runs compared on
+// replay. Timestamps are excluded because legitimate retries may differ.
+type runReplayBinding struct {
+	agentID        string
+	sessionID      string
+	traceID        string
+	status         string
+	errorCode      string
+	completeness   string
+	modelID        string
+	inputTokens    int64
+	outputTokens   int64
+	totalTokens    int64
+	captureMode    string
+	sampleDecision string
+}
+
+type existingRunRow struct {
+	runID                                    uuid.UUID
+	requestID                                string
+	agentRaw, sessionRaw, errorRaw, modelRaw sql.NullString
+	traceID, status, completeness            string
+	captureMode, sampleDecision              string
+	inputTokens, outputTokens, totalTokens   int64
+	outboxIDs                                []string
+}
+
+func (r existingRunRow) binding() runReplayBinding {
+	return runReplayBinding{
+		agentID:        normalizedNullUUIDString(r.agentRaw),
+		sessionID:      normalizedNullUUIDString(r.sessionRaw),
+		traceID:        r.traceID,
+		status:         r.status,
+		errorCode:      r.errorRaw.String,
+		completeness:   r.completeness,
+		modelID:        r.modelRaw.String,
+		inputTokens:    r.inputTokens,
+		outputTokens:   r.outputTokens,
+		totalTokens:    r.totalTokens,
+		captureMode:    r.captureMode,
+		sampleDecision: r.sampleDecision,
+	}
+}
+
+func queryExistingRun(ctx context.Context, tx *sql.Tx, in RunInput) (existingRunRow, error) {
+	var row existingRunRow
 	err := tx.QueryRowContext(ctx, `
-SELECT r.id, r.request_id,
+SELECT r.id, r.request_id, r.agent_id::text, r.session_id::text, r.trace_id,
+       r.status, r.error_code, r.completeness, r.model_id,
+       r.input_tokens, r.output_tokens, r.total_tokens,
+       r.capture_mode, r.sample_decision,
        COALESCE(array_agg(o.id ORDER BY o.aggregate_seq)::text[], ARRAY[]::text[])
 FROM ibex_core.evidence_runs AS r
 LEFT JOIN ibex_core.evidence_outbox AS o
   ON o.org_id = r.org_id AND o.aggregate_id = r.request_id
 WHERE r.org_id = $1 AND r.request_id = $2
 GROUP BY r.id, r.request_id`, in.OrgID, in.RequestID).
-		Scan(&runID, &requestID, pq.Array(&outboxIDs))
-	if err == sql.ErrNoRows {
+		Scan(&row.runID, &row.requestID, &row.agentRaw, &row.sessionRaw, &row.traceID,
+			&row.status, &row.errorRaw, &row.completeness, &row.modelRaw,
+			&row.inputTokens, &row.outputTokens, &row.totalTokens,
+			&row.captureMode, &row.sampleDecision, pq.Array(&row.outboxIDs))
+	return row, err
+}
+
+func findExistingRun(ctx context.Context, tx *sql.Tx, in RunInput) (PersistResult, bool, error) {
+	row, err := queryExistingRun(ctx, tx, in)
+	if errors.Is(err, sql.ErrNoRows) {
 		return PersistResult{}, false, nil
 	}
 	if err != nil {
 		return PersistResult{}, false, fmt.Errorf("evidenceoutbox: find existing run: %w", err)
 	}
+	if row.binding() != expectedReplayBinding(in) {
+		return PersistResult{}, false, fmt.Errorf("%w for request %q", ErrReplayMismatch, in.RequestID)
+	}
+	ids, err := parseOutboxIDs(row.outboxIDs)
+	if err != nil {
+		return PersistResult{}, false, err
+	}
+	return PersistResult{RunID: row.runID, OutboxIDs: ids, AggregateID: row.requestID, Replayed: true}, true, nil
+}
 
-	ids := make([]uuid.UUID, 0, len(outboxIDs))
-	for _, rawID := range outboxIDs {
-		id, parseErr := uuid.Parse(rawID)
-		if parseErr != nil {
-			return PersistResult{}, false, fmt.Errorf("evidenceoutbox: parse existing outbox id: %w", parseErr)
+func parseOutboxIDs(rawIDs []string) ([]uuid.UUID, error) {
+	ids := make([]uuid.UUID, 0, len(rawIDs))
+	for _, rawID := range rawIDs {
+		id, err := uuid.Parse(rawID)
+		if err != nil {
+			return nil, fmt.Errorf("evidenceoutbox: parse existing outbox id: %w", err)
 		}
 		ids = append(ids, id)
 	}
-	return PersistResult{RunID: runID, OutboxIDs: ids, AggregateID: requestID, Replayed: true}, true, nil
+	return ids, nil
+}
+
+func expectedReplayBinding(in RunInput) runReplayBinding {
+	inputTokens, outputTokens, totalTokens := tokenUsageValues(in.TokenUsage)
+	return runReplayBinding{
+		agentID:        normalizedUUIDPtr(in.AgentID),
+		sessionID:      normalizedUUIDPtr(in.SessionID),
+		traceID:        in.TraceID,
+		status:         defaultString(in.Status, "ok"),
+		errorCode:      in.ErrorCode,
+		completeness:   defaultCompleteness(in.Completeness),
+		modelID:        in.ModelID,
+		inputTokens:    inputTokens,
+		outputTokens:   outputTokens,
+		totalTokens:    totalTokens,
+		captureMode:    defaultString(in.CaptureMode, "metadata"),
+		sampleDecision: defaultString(in.SampleDecision, "sampled"),
+	}
+}
+
+func normalizedUUIDPtr(id *uuid.UUID) string {
+	if id == nil || *id == uuid.Nil {
+		return ""
+	}
+	return id.String()
+}
+
+func normalizedNullUUIDString(value sql.NullString) string {
+	if !value.Valid || value.String == uuid.Nil.String() {
+		return ""
+	}
+	return value.String
+}
+
+func defaultString(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
 }
 
 func marshalJSONObject(v any) ([]byte, error) {
@@ -573,18 +681,9 @@ func insertRun(ctx context.Context, tx *sql.Tx, in RunInput) (uuid.UUID, error) 
 	if !in.EndedAt.IsZero() {
 		ended = in.EndedAt.UTC()
 	}
-	capture := in.CaptureMode
-	if capture == "" {
-		capture = "metadata"
-	}
-	sample := in.SampleDecision
-	if sample == "" {
-		sample = "sampled"
-	}
-	status := in.Status
-	if status == "" {
-		status = "ok"
-	}
+	capture := defaultString(in.CaptureMode, "metadata")
+	sample := defaultString(in.SampleDecision, "sampled")
+	status := defaultString(in.Status, "ok")
 	digest := deployImageDigestOrNull(in.DeployImageDigest)
 	inputTokens, outputTokens, totalTokens := tokenUsageValues(in.TokenUsage)
 	_, err := tx.ExecContext(ctx, `
