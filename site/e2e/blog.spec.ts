@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 const articles = [
+  '/blog/successful-response-missing-evidence',
   '/blog/proxy-before-memory',
   '/blog/memory-write-path',
   '/blog/context-assembly-budget',
@@ -14,6 +15,7 @@ test.describe('blog index', () => {
     const cards = page.locator('a[href^="/blog/"]').filter({ has: page.locator('.blog-cover') })
     const featured = cards.first()
     await expect(featured).toBeVisible()
+    await expect(featured.locator("p").first()).toBeVisible()
 
     const before = await featured.boundingBox()
     expect(before).not.toBeNull()
@@ -56,6 +58,7 @@ test.describe('blog index', () => {
 
     const featured = page.locator('a[href^="/blog/"]').filter({ has: page.locator('.blog-cover') }).first()
     await expect(featured).toBeVisible()
+    await expect(featured.locator("p").first()).toBeVisible()
 
     const box = await featured.boundingBox()
     expect(box).not.toBeNull()

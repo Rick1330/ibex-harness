@@ -32,7 +32,7 @@ This section takes you from zero to a verified local request without hiding the 
 
 ## What you need
 
-- Go 1.25+ and GNU Make for the Go services.
+- Go 1.26.12 and GNU Make for the Go services.
 - Python 3.12+ with `uv` for the Python services.
 - Docker Compose v2 for PostgreSQL, Redis, ClickHouse, and MinIO.
 - No provider key for mock mode. Live mode requires an OpenAI, Anthropic, or self-hosted endpoint.

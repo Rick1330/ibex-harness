@@ -1,9 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { waitHydrated } from './helpers'
 
-test.describe('landing hero console', () => {
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
+})
+
+test.describe('request inspector', () => {
   test('switches between request, context, and trace panels', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/product')
     await waitHydrated(page)
 
     const harness = page.locator('.harness-console')
@@ -26,7 +30,7 @@ test.describe('landing hero console', () => {
   })
 
   test('supports keyboard navigation between tabs', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/product')
     await waitHydrated(page)
 
     const harness = page.locator('.harness-console')
@@ -43,7 +47,7 @@ test.describe('landing hero console', () => {
   })
 
   test('code examples expose readable syntax highlighting and copy controls', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/product')
     await waitHydrated(page)
 
     const code = page.locator('#drop-in .landing-code')
@@ -59,10 +63,12 @@ test.describe('landing hero console', () => {
     await expect(code.locator('.landing-code-token--keyword').first()).toHaveText('const')
     await expect(code.locator('.landing-code-token--function').first()).toHaveText('fetch')
   })
+})
 
+test.describe('copy controls', () => {
   test('copies the request example', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-    await page.goto('/')
+    await page.goto('/product')
     await waitHydrated(page)
 
     const button = page.locator('.console-copy')
@@ -77,7 +83,7 @@ test.describe('landing hero console', () => {
   })
 
   test('announces when quickstart commands cannot be copied', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/product')
     await waitHydrated(page)
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', {
@@ -104,18 +110,20 @@ test.describe('landing hero console', () => {
     await expect(button).toContainText('Copied')
     await expect(button).toHaveAttribute('aria-label', 'Copied quickstart commands')
   })
+})
 
+test.describe('landing page', () => {
   test('landing field stays on the landing page only', async ({ page }) => {
     await page.goto('/')
 
     await expect(page.locator('body')).toHaveClass(/landing-page/)
-    await expect(page.locator('header')).toHaveCSS('background-color', 'rgb(216, 255, 79)')
+    await expect(page.locator('.site-top header')).toHaveCSS('background-color', 'rgb(248, 247, 242)')
 
     await page.getByRole('link', { name: 'Docs' }).first().click()
     await expect(page).toHaveURL(/\/docs/)
 
     await expect(page.locator('body')).not.toHaveClass(/landing-page/)
-    await expect(page.locator('header')).not.toHaveCSS('background-color', 'rgb(216, 255, 79)')
+    await expect(page.locator('.site-top header')).toBeVisible()
   })
 
   test('search is scoped to the landing page', async ({ page }) => {
@@ -125,13 +133,13 @@ test.describe('landing hero console', () => {
 
     await page.getByRole('button', { name: /search/i }).first().click()
 
-    const dialog = page.getByRole('dialog')
+    const dialog = page.getByRole('dialog', {name:'Search the site'})
     await expect(dialog).toBeVisible()
 
     const background = await dialog.evaluate(el => getComputedStyle(el).backgroundColor)
     expect(background).not.toBe('rgb(216, 255, 79)')
 
-    await dialog.getByRole('textbox').fill('quickstart')
+    await dialog.getByRole('searchbox').fill('quickstart')
     await expect(dialog.getByText('Run it locally')).toBeVisible()
     await expect(dialog.getByText('Architecture overview')).toHaveCount(0)
   })
@@ -140,7 +148,7 @@ test.describe('landing hero console', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/')
 
-    await expect(page.locator('.harness-console')).toBeVisible()
+    await expect(page.locator('#tour')).toBeVisible()
 
     const overflow = await page.evaluate(() =>
       document.documentElement.scrollWidth - document.documentElement.clientWidth,

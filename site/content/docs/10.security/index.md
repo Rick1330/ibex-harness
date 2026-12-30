@@ -45,7 +45,7 @@ Security is an invariant of the request path, not a feature flag. This section d
 
 ::
 
-- Hosted HA and restore drills are not evidenced.
+- Recovery evidence covers targeted restore on the same host. Hosted failover and clean-cluster recovery remain open.
 - The ClickHouse guard is narrower than older documentation implied: there is no global enforcement switch. Some packages reject empty org IDs or require org predicates; every query still needs an explicit filter.
 - Context assembly requires a shared caller token and, in protected profiles, independently verifies the forwarded signed policy snapshot; per-user authentication, TLS, and live revocation remain open.
 - Operator policy evaluation is partially wired.
