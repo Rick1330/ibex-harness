@@ -258,3 +258,69 @@ func assertEvidenceAckEnvelope(t *testing.T, response *httptest.ResponseRecorder
 		t.Fatalf("success envelope=%+v want outcome=%q run_id=%q", body.Data, tc.wantOutcome, tc.wantRunID)
 	}
 }
+
+func TestUnit_PersistEvidenceForProfile_MismatchedProofFailsClosed(t *testing.T) {
+	t.Parallel()
+	agentID, sessionID := uuid.New(), uuid.New()
+	in := evidenceoutbox.RunInput{
+		OrgID: uuid.New(), AgentID: &agentID, SessionID: &sessionID,
+		RequestID: "req-mismatched-proof", TraceID: "trace-mismatched-proof",
+	}
+	rowID := uuid.New()
+	proof := evidenceoutbox.ReconciliationProof{
+		OrgID: in.OrgID, AgentID: &agentID, SessionID: &sessionID,
+		RequestID: in.RequestID, TraceID: "other-trace", RunID: uuid.New(),
+		OutboxIDs: []uuid.UUID{rowID}, RetryableOutboxIDs: []uuid.UUID{rowID},
+	}
+	store := &fakeEvidenceStore{err: errors.New("db down"), proof: &proof}
+	out := PersistEvidenceForProfile(context.Background(), store, in, EvidenceAckProfile{Required: true, AllowUncertified: true})
+	if out.Status != EvidenceAckUnavailable {
+		t.Fatalf("status=%q want unavailable for mismatched proof", out.Status)
+	}
+	if out.Proof != nil {
+		t.Fatalf("proof=%+v want nil for mismatched proof", out.Proof)
+	}
+	if store.reconcileCalls != 1 {
+		t.Fatalf("reconcile calls=%d want 1", store.reconcileCalls)
+	}
+	if status, code := EvidenceAckHTTP(out); status != http.StatusServiceUnavailable || code != apierror.CodeEvidenceUnavailable {
+		t.Fatalf("status=%d code=%q want 503 EVIDENCE_UNAVAILABLE", status, code)
+	}
+}
+
+func TestUnit_EvidenceAckHTTP_UncertifiedRequiresDurableRetryAndMatchingRun(t *testing.T) {
+	t.Parallel()
+	agentID, sessionID := uuid.New(), uuid.New()
+	in := evidenceoutbox.RunInput{
+		OrgID: uuid.New(), AgentID: &agentID, SessionID: &sessionID,
+		RequestID: "req-uncertified-proof", TraceID: "trace-uncertified-proof",
+	}
+	runID, outboxID := uuid.New(), uuid.New()
+	baseProof := evidenceoutbox.ReconciliationProof{
+		OrgID: in.OrgID, AgentID: &agentID, SessionID: &sessionID,
+		RequestID: in.RequestID, TraceID: in.TraceID, RunID: runID,
+		OutboxIDs: []uuid.UUID{outboxID}, RetryableOutboxIDs: []uuid.UUID{outboxID},
+	}
+	result := evidenceoutbox.PersistResult{RunID: runID, OutboxIDs: []uuid.UUID{outboxID}}
+	withoutRetry := baseProof
+	withoutRetry.RetryableOutboxIDs = nil
+	runMismatch := baseProof
+	runMismatch.RunID = uuid.New()
+	for _, tc := range []struct {
+		name  string
+		proof *evidenceoutbox.ReconciliationProof
+	}{
+		{name: "no durable retry", proof: &withoutRetry},
+		{name: "run id mismatch", proof: &runMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := EvidencePersistOutcome{
+				Status: EvidenceAckUncertified, Input: in, Result: result, Proof: tc.proof,
+			}
+			status, code := EvidenceAckHTTP(out)
+			if status != http.StatusServiceUnavailable || code != apierror.CodeEvidenceUnavailable {
+				t.Fatalf("status=%d code=%q want 503 EVIDENCE_UNAVAILABLE", status, code)
+			}
+		})
+	}
+}

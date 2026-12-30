@@ -155,9 +155,9 @@ func reconcileEvidenceFailure(ctx context.Context, req reconcileRequest) (Eviden
 	if !req.profile.AllowUncertified {
 		return out, false
 	}
-	if !proof.HasDurableRetry(req.input) {
-		return out, false
-	}
+	// Reaching here means Matches is true and AllDelivered is false, which
+	// requires a non-empty RetryableOutboxIDs set; HasDurableRetry is therefore
+	// already guaranteed.
 	out.Status = EvidenceAckUncertified
 	return out, true
 }

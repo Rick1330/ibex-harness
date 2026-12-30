@@ -122,8 +122,5 @@ func effectiveFenceLookup(store any) (evidenceFenceLookup, error) {
 	if !ok {
 		return nil, errResponseBoundFenceUnavailable
 	}
-	if lookup == nil {
-		return nil, errResponseBoundFenceUnavailable
-	}
 	return lookup, nil
 }

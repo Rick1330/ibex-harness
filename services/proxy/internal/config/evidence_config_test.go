@@ -152,3 +152,16 @@ func TestUnit_Config_ApplyDefaultsEvidencePreservesExplicitZeroFromEnv(t *testin
 		t.Fatalf("validateEvidence() error=%v, want timeout error naming IBEX_PROXY_EVIDENCE_TIMEOUT", err)
 	}
 }
+
+func TestValidate_RejectsInvalidEvidenceMode(t *testing.T) {
+	t.Parallel()
+	cfg := validProxyConfig()
+	cfg.EvidenceMode = "invalid"
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("Validate() error=<nil> want invalid evidence mode error")
+	}
+	if !strings.Contains(err.Error(), "IBEX_PROXY_EVIDENCE_MODE") {
+		t.Fatalf("Validate() error=%v, want error naming IBEX_PROXY_EVIDENCE_MODE", err)
+	}
+}
