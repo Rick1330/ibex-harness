@@ -1,32 +1,41 @@
 <script setup lang="ts">
+import { ref } from "vue";
 import { docs } from "../data/navigation";
+const paused = ref(false);
 const stages = [
   {
     title: "Verify the caller",
-    body: "The proxy checks the credential and agent before looking up memories. Missing tenant scope stops the request.",
+    body: "The proxy checks the agent’s credentials and tenant before it looks up memories.",
     href: docs + "/proxy/authentication",
     action: "Authentication",
   },
   {
     title: "Build the context",
-    body: "The context service looks up the directive, cached memories and semantic matches in parallel. It ranks what comes back.",
+    body: "IBEX ranks relevant memories and fits them into the model’s token budget.",
     href: docs + "/context/ranking-and-packing",
     action: "Ranking and packing",
   },
   {
     title: "Trace the response",
-    body: "Follow a model call back to the session. For governed requests, check whether the evidence write succeeded.",
+    body: "See which memories reached the model and how long each step took.",
     href: "/demo/#run-detail/c41d09aa",
     action: "Inspect a sample trace",
   },
 ];
 </script>
 <template>
-  <section class="path" aria-labelledby="path-title">
-    <small>Request lifecycle</small>
-    <h2 id="path-title">How a request works.</h2>
+  <section id="how-it-works" class="path" :class="{ paused }" aria-labelledby="path-title">
+    <div class="caption">
+      <h2 id="path-title">How a request works</h2>
+      <button type="button" class="motion" :aria-label="(paused ? 'Play' : 'Pause') + ' request animation'" @click="paused = !paused">
+        <svg viewBox="0 0 12 12" width="12" height="12" fill="currentColor" aria-hidden="true">
+          <path :d="paused ? 'M2 1v10l9-5Z' : 'M2 1h3v10H2ZM7 1h3v10H7Z'" />
+        </svg>
+
+      </button>
+    </div>
     <div class="stages">
-      <a v-for="(stage, i) in stages" :key="stage.title" :href="stage.href">
+      <NuxtLink v-for="(stage, i) in stages" :key="stage.title" :to="stage.href" :external="stage.href.startsWith('/demo/')">
         <svg
           viewBox="0 0 340 140"
           aria-hidden="true"
@@ -37,9 +46,10 @@ const stages = [
         >
           <g v-if="i === 0">
             <path
-              d="M12 42h54q12 0 12 12v4q0 12 12 12h60m-138 28h54q12 0 12-12v-4q0-12 12-12M190 70h130"
+              d="M12 42h54q12 0 12 12v4q0 12 12 12h60m-138 28h54q12 0 12-12v-4q0-12 12-12M190 70h150"
               stroke-dasharray="4 5"
             />
+            <path class="effect pulse" pathLength="100" d="M65 42q13 0 13 12v4q0 12 12 12h230" />
             <rect
               v-for="y in [30, 86]"
               :key="y"
@@ -57,7 +67,7 @@ const stages = [
               stroke-width="1.5"
             />
             <path
-              d="M155 68l10 11 20-23"
+              class="effect check" pathLength="100" d="M155 68l10 11 20-23"
               stroke="var(--signal)"
               stroke-width="3"
             />
@@ -65,14 +75,16 @@ const stages = [
           </g>
           <g v-else-if="i === 1">
             <path
-              d="M12 70h120m76 0h113M302 64l8 6-8 6"
+              d="M0 70h132m76 0h132"
               stroke-dasharray="4 4"
             />
+            <path d="M302 64l8 6-8 6" />
             <g
-              v-for="y in [46, 23, 0]"
+              v-for="(y, layer) in [46, 23, 0]"
               :key="y"
               :transform="'translate(0 ' + y + ')'"
             >
+              <g class="effect layer" :style="{ animationDelay: layer * 0.36 + 's' }">
               <path
                 d="M109 48l61-29 61 29v5l-61 29-61-29Z"
                 fill="var(--panel)"
@@ -83,11 +95,12 @@ const stages = [
                 fill="var(--signal)"
                 stroke="var(--signal)"
               />
+              </g>
             </g>
           </g>
           <g v-else>
             <path
-              d="M12 70h65m0-41v82m0-41h38m-38-41h108m-108 82h136"
+              d="M0 70h77m0-41v82m0-41h38m-38-41h108m-108 82h136"
               stroke-dasharray="4 4"
             />
             <g
@@ -99,6 +112,8 @@ const stages = [
             >
               <rect y="-10" :width="w" height="20" rx="3" fill="var(--panel)" />
               <path
+                class="effect span" pathLength="100"
+                :style="{ animationDelay: j * 0.36 + 's' }"
                 :d="'M8 0h' + (w - 16)"
                 :stroke="j === 1 ? 'var(--signal)' : 'currentColor'"
                 stroke-width="3"
@@ -110,68 +125,86 @@ const stages = [
         <h3>{{ stage.title }}</h3>
         <p>{{ stage.body }}</p>
         <span>{{ stage.action }} ↗</span>
-      </a>
+      </NuxtLink>
     </div>
   </section>
 </template>
 <style scoped>
 .path {
-  padding: clamp(44px, 5vw, 80px) 0 0;
+  position: relative;
+  scroll-margin-top: 86px;
+  max-width: 1080px;
+  margin: clamp(44px, 6.5vh, 80px) auto clamp(48px, 7vh, 88px);
 }
-h2 {
-  font-size: clamp(34px, 4vw, 62px);
-  line-height: 1.07;
-  letter-spacing: -0.045em;
-  margin: 18px 0 34px;
-  font-weight: 560;
-}
-.stages {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 14px;
-}
-.stages a {
-  display: flex;
-  flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 9px;
+.caption h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-.stages a:hover {
-  border-color: var(--signal);
-  color: var(--ink);
+.motion {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  cursor: pointer;
 }
-svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  background: radial-gradient(var(--line) 0.7px, transparent 0.9px) center/13px
-    13px;
-  border-bottom: 1px solid var(--line);
+.motion:hover { color: var(--ink); border-color: currentColor }
+.stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.stages a { display: flex; flex-direction: column; align-items: center; color: var(--ink) }
+.stages a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px }
+.stages a:is(:hover,:focus-visible) span { text-decoration: underline; text-underline-offset: 4px }
+.stages svg { display: block; width: 100%; height: auto }
+.stages h3 { font-size: 19px; letter-spacing: -.03em; font-weight: 570; margin: 10px 0 6px }
+.stages p { font-size: 15px; line-height: 1.5; max-width: min(35ch, 90%); margin: 0 auto 13px; color: var(--muted) }
+.stages span { font-size: 14px; margin-top: auto; font-weight: 560 }
+.pulse { opacity: 0; stroke-width: 4; stroke-dasharray: 5 100 }
+@media (prefers-reduced-motion: no-preference) {
+  .pulse { animation: travel 8s linear infinite }
+  .check { stroke-dasharray: 100; animation: verify 8s ease infinite }
+  .layer { animation: stack 8s ease infinite }
+  .span { stroke-dasharray: 100; animation: draw 8s ease infinite }
+  .paused .effect { animation-play-state: paused }
 }
-h3 {
-  font-size: clamp(22px, 1.8vw, 27px);
-  letter-spacing: -0.04em;
-  font-weight: 570;
-  margin: 22px 24px 8px;
+@keyframes travel {
+  0% { stroke-dashoffset: 5; opacity: 0 }
+  3%, 28% { opacity: 1 }
+  30%, 100% { stroke-dashoffset: -100; opacity: 0 }
 }
-p {
-  font-size: 16px;
-  margin: 0 24px 22px;
+@keyframes verify {
+  0%, 9% { stroke-dashoffset: 100 }
+  16%, 96% { stroke-dashoffset: 0 }
+  100% { stroke-dashoffset: -100 }
 }
-span {
-  font-size: 14px;
-  margin: auto 24px 23px;
-  font-weight: 560;
-  color: var(--signal);
+@keyframes stack {
+  0%, 30% { transform: translateY(-12px); opacity: .65 }
+  40%, 84% { transform: translateY(0); opacity: 1 }
+  94%, 100% { transform: translateY(-12px); opacity: .65 }
 }
+@keyframes draw {
+  0%, 59% { stroke-dashoffset: 100 }
+  71%, 86% { stroke-dashoffset: 0 }
+  95%, 100% { stroke-dashoffset: -100 }
+}
+@media (prefers-reduced-motion: reduce) { .motion { display: none } }
 @media (max-width: 800px) {
-  .stages {
-    grid-template-columns: 1fr;
-  }
-  svg {
-    max-height: 145px;
-  }
+  .path { max-width: 500px; margin-block: 42px }
+  .caption { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px }
+  .caption h2 { position: static; clip-path: none; width: auto; height: auto; font-size: 18px; font-weight: 560 }
+  .motion { position: static }
+  .stages { grid-template-columns: 1fr; gap: 28px; text-align: left }
+  .stages a { display: grid; grid-template-columns: 29% 1fr; column-gap: 14px }
+  .stages svg { grid-row: 1 / 4; align-self: start; margin-top: 3px; stroke-width: 2.5 }
+  .stages h3 { font-size: 17px; margin: 0 0 5px }
+  .stages p { max-width: none; margin: 0 0 8px; font-size: 14px }
 }
 </style>

@@ -8,10 +8,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent_lifecycle import run_agent_lifecycle
+from app.agent_lifecycle import LifecycleRequest, run_agent_lifecycle
 from app.authz import require_operator_metadata_session
 from app.deps import operator_org_session
 from app.idempotency import IdempotencyGate, OperatorIdempotency
+from app.operator_agent_audit import operator_agent_audit_context
 from app.operator_session_auth import OperatorSessionAuthorization
 from app.pagination import CursorPage
 from app.schemas.agents import AgentListQuery
@@ -71,10 +72,15 @@ async def _operator_lifecycle(
     action: LifecycleAction,
     agent_id: UUID,
 ) -> OperatorAgent | Response:
+    audit = operator_agent_audit_context(
+        idempotency.request,
+        org_id=idempotency.token.org_id,
+        agent_id=agent_id,
+        actor_user_id=idempotency.token.user_id or "",
+    )
     return await run_agent_lifecycle(
         idempotency,
-        action,
-        agent_id,
+        LifecycleRequest(action=action, agent_id=agent_id, audit=audit),
         OperatorAgent.from_agent,
     )
 

@@ -5,6 +5,7 @@ import {
   onUnmounted,
   ref,
   useRoute,
+  useState,
   watch,
 } from "#imports";
 import {
@@ -15,6 +16,7 @@ import {
   repo,
 } from "../data/navigation";
 const route = useRoute();
+const ready = useState("contentSearchReady", () => false);
 const contentSearch = computed(() =>
   /^\/(docs|blog|benchmarks|releases)(\/|$)/.test(route.path),
 );
@@ -23,13 +25,16 @@ const expanded = ref(false);
 const menu = ref<HTMLButtonElement>();
 const toggle = ref<HTMLButtonElement>();
 const header = ref<HTMLElement>();
-watch(
-  () => route.fullPath,
-  () => {
-    open.value = false;
-    expanded.value = false;
-  },
-);
+function dismissMenus() {
+  open.value = false;
+  expanded.value = false;
+}
+watch(() => route.fullPath, dismissMenus);
+function onHeaderClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest("a")) {
+    dismissMenus();
+  }
+}
 function close() {
   if (expanded.value) {
     expanded.value = false;
@@ -41,8 +46,7 @@ function close() {
 }
 function outside(e: Event) {
   if (!header.value?.contains(e.target as Node)) {
-    expanded.value = false;
-    open.value = false;
+    dismissMenus();
   }
 }
 onMounted(() => {
@@ -53,7 +57,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <header ref="header" @keydown.esc="close">
+  <header ref="header" @click="onHeaderClick" @keydown.esc="close">
     <NuxtLink class="brand" to="/"><i />IBEX Harness</NuxtLink>
     <nav id="links" :class="{ open }" aria-label="Main">
       <div
@@ -85,17 +89,13 @@ onUnmounted(() => {
         </button>
         <div v-show="expanded" id="products">
           <div>
-            <a v-for="(href, name) in product" :key="href" :href="href"
-              >{{ name }} <span>→</span></a
+            <NuxtLink v-for="(href, name) in product" :key="href" :to="href"
+              >{{ name }} <span>→</span></NuxtLink
             >
           </div>
-          <a
+          <NuxtLink
             class="tour-link"
-            href="/#tour"
-            @click="
-              expanded = false;
-              open = false;
-            "
+            to="/#tour"
           >
             <svg
               viewBox="0 0 250 84"
@@ -129,7 +129,7 @@ onUnmounted(() => {
               </g>
             </svg>
             <strong>Console tour ↗</strong>
-            <span>Explore sessions, memory lineage and traces.</span></a
+            <span>Explore sessions, memory lineage and traces.</span></NuxtLink
           >
         </div>
       </div>
@@ -137,16 +137,16 @@ onUnmounted(() => {
         <summary>Browse documentation</summary>
         <AppHeaderBody />
       </details>
-      <a :href="docs">Docs</a><a :href="releasePage">Releases</a
+      <NuxtLink :to="docs">Docs</NuxtLink><NuxtLink to="/blog">Blog</NuxtLink><NuxtLink :to="releasePage">Releases</NuxtLink
       ><NuxtLink to="/community">Community</NuxtLink>
       <a class="mobile" :href="repo">
-        <SocialMark name="GitHub" />Star on GitHub ↗</a
+        <SocialMark name="GitHub" />GitHub ↗</a
       ><a class="mobile" href="/demo/#overview">Console demo →</a>
     </nav>
-    <UContentSearchButton v-if="contentSearch" label="Search" />
+    <UContentSearchButton v-if="contentSearch" :data-search-ready="ready" aria-label="Search" label="Search" :collapsed="false" class="docs-find" />
     <QuickSearch v-else :items="destinations" placeholder="Search the site" />
-    <a :href="repo" class="git">
-      <SocialMark name="GitHub" />Star on GitHub ↗</a
+    <a :href="repo" class="git" aria-label="IBEX Harness on GitHub">
+      <SocialMark name="GitHub" /></a
     >
     <ThemeSwitch />
     <a class="demo" href="/demo/#overview">Console demo →</a>
@@ -166,6 +166,34 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.marketing header {
+  height: 70px;
+  border: 0;
+  width: min(92%, 1280px);
+}
+.marketing header :deep(.docs-find) { padding: 0 10px; min-height: 36px; justify-content: center; }
+.marketing header .brand { margin-right: clamp(8px, 2.3vw, 38px); white-space: nowrap; }
+@media (min-width: 961px) {
+.marketing header .git {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 40px;
+  white-space: nowrap;
+}
+}
+.marketing header .demo { white-space: nowrap; border-radius: 7px; }
+@media (max-width: 1110px) and (min-width: 961px) {
+  .marketing header { gap: 10px; width: 96%; }
+  .marketing header nav { gap: 13px; }
+  .marketing header .brand { margin-right: 0; font-size: 18px; }
+}
+@media (max-width: 960px) {
+  .marketing header :deep(.docs-find [data-slot="label"]), .marketing header :deep(.docs-find [data-slot="trailing"]) { display: none; }
+  .marketing header { height: auto; min-height: 62px; }
+  .marketing header .brand { margin-right: auto; }
+}
 .docs-menu summary {
   cursor: pointer;
   padding-block: 12px;

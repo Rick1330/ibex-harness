@@ -49,6 +49,9 @@ const (
 	defaultIdempotencyTTL         = 24 * time.Hour
 	defaultIdempotencyRedisTO     = 50 * time.Millisecond
 	defaultIdempotencyLedgerLease = 2 * time.Minute
+	defaultEvidenceTimeout        = 2 * time.Second
+	minEvidenceTimeout            = 100 * time.Millisecond
+	maxEvidenceTimeout            = 30 * time.Second
 	// minIdempotencyLedgerLease keeps lease/3 at or above the 1s heartbeat
 	// floor so the first renewal can fire before the claim expires.
 	minIdempotencyLedgerLease     = 3 * time.Second
@@ -61,6 +64,9 @@ const (
 	envProduction  = "production"
 	envLLMModeMock = "mock"
 	envLLMModeLive = "live"
+
+	EvidenceModePostResponse  = "post_response"
+	EvidenceModeResponseBound = "response_bound"
 )
 
 // RateLimitConfig holds org-level and global rate limit settings (Phase 4.B.1).
@@ -202,6 +208,12 @@ type Config struct {
 	WorkerEnqueueBaseURL   string
 	WorkerEnqueueAPIToken  string
 	WorkerEnqueueClaimKey  string
+	// EvidenceMode selects the evidence acknowledgement boundary:
+	// post_response (default, fail-open finalizer) or response_bound (synchronous
+	// certified write before the chat response is committed).
+	EvidenceMode string
+	// EvidenceTimeout bounds the synchronous response-bound evidence write.
+	EvidenceTimeout time.Duration
 }
 
 // ApplyDefaults fills zero-valued fields so httptest and partial Config literals behave like Load().
@@ -215,6 +227,21 @@ func (c *Config) ApplyDefaults() {
 	c.applySessionDefaults()
 	c.applyClickHouseDefaults()
 	c.applyIdempotencyDefaults()
+	c.applyEvidenceDefaults()
+}
+
+func (c *Config) applyEvidenceDefaults() {
+	mode := strings.ToLower(strings.TrimSpace(c.EvidenceMode))
+	if mode == "" {
+		mode = EvidenceModePostResponse
+	}
+	c.EvidenceMode = mode
+	// Match the ledger-lease rule: an explicitly configured env value (including
+	// zero or negative) survives ApplyDefaults so Validate rejects it instead of
+	// silently defaulting. An empty ambient variable counts as unset.
+	if strings.TrimSpace(os.Getenv("IBEX_PROXY_EVIDENCE_TIMEOUT")) == "" {
+		applyDurationDefaultZeroOnly(&c.EvidenceTimeout, defaultEvidenceTimeout)
+	}
 }
 
 func (c *Config) applyIdempotencyDefaults() {

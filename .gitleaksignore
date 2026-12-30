@@ -2,3 +2,8 @@
 # Later commits use --oauth2-bearer. These fingerprints ignore only these two findings.
 99a147fa47591c33e4169634c61aab4214b97bb4:infra/scripts/bundle-smoke.sh:curl-auth-header:122
 99a147fa47591c33e4169634c61aab4214b97bb4:infra/scripts/bundle-smoke.sh:curl-auth-header:162
+
+# PR #1682 uses the public RFC 6238 Appendix B SHA-1 test vector in both
+# revisions. Only these exact historical lines match the published fixture.
+29ab9b75da480eba3ed59d8d9cac44f4924279c5:services/console/e2e/real-stack-totp.test.mjs:generic-api-key:20
+b52357850511bf268666f3b3caa28a82786c7d1b:services/console/e2e/real-stack-totp.test.mjs:generic-api-key:20

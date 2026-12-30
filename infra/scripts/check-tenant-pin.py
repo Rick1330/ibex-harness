@@ -178,12 +178,13 @@ they stay visible; the rest are recorded here:
 * GUC-write detection recognises statements opening with ``SELECT``,
   ``WITH ... AS (``, ``VALUES (``, ``INSERT``, ``UPDATE``, ``DELETE``,
   ``MERGE``, ``EXPLAIN``, ``CREATE [TEMP|TEMPORARY|UNLOGGED] TABLE ... AS
-  SELECT``, ``COPY (SELECT ...) TO ...`` (query bodies may open with
-  ``SELECT``/``WITH``/``VALUES``/``TABLE``/``MERGE``), ``PREPARE name (types?)
-  AS SELECT``, and ``DECLARE name ... CURSOR FOR SELECT`` (including ``EXPLAIN
-  (`` and optional bounded leading ``(`` grouping before a query starter for
-  these forms, such as ``CREATE TABLE t AS (SELECT ...)`` and ``COPY ((SELECT
-  ...))``),
+  SELECT``, ``COPY (query) TO ...`` (query bodies may open with
+  ``SELECT``/``WITH``/``VALUES``/``TABLE``/``MERGE``/``INSERT INTO``,
+  optionally wrapped in up to 16 extra grouping paren pairs), ``PREPARE name
+  (types?) AS SELECT``, and ``DECLARE name ... CURSOR FOR SELECT`` (including
+  ``EXPLAIN (`` and optional bounded leading ``(`` grouping before a query
+  starter for these forms, such as ``CREATE TABLE t AS (SELECT ...)`` and
+  ``COPY ((SELECT ...))``),
   a bare ``set_config(`` (optionally ``pg_catalog.``), and standalone ``SET
   [LOCAL | SESSION] app.current_org_id = <value>`` with a bounded single value
   (single-quoted, quoted identifier, ``$N`` bind, signed/number, or bare word
@@ -196,9 +197,11 @@ they stay visible; the rest are recorded here:
   ``VALUES``/``SELECT``/``WITH``/``TABLE``; ``DELETE`` requires ``FROM`` and a
   target; ``MERGE`` requires ``INTO`` target, ``USING`` source (relation or
   parenthesized query), ``ON`` condition, and one or more ``WHEN [NOT] MATCHED
-  [BY TARGET|SOURCE] [AND condition] THEN`` clauses with ``UPDATE SET``,
-  ``INSERT`` (optional columns and ``VALUES``/``DEFAULT VALUES``), ``DELETE``,
-  or ``DO NOTHING`` actions, optional ``RETURNING``; ``EXPLAIN`` requires a
+  [BY TARGET|SOURCE] [AND condition] THEN`` clauses with ``UPDATE SET``
+  (optional bounded action ``WHERE`` expression), ``INSERT`` (optional
+  columns and ``VALUES``/``DEFAULT VALUES``), ``DELETE`` (optional bounded
+  action ``WHERE`` expression), or ``DO NOTHING`` actions, optional
+  ``RETURNING``; ``EXPLAIN`` requires a
   nested statement starter after optional
   ``ANALYZE``/``ANALYSE``/``VERBOSE`` or a validated parenthesized option
   list; ``COPY (query)`` requires a closing query paren and a bounded ``TO``
@@ -239,10 +242,13 @@ they stay visible; the rest are recorded here:
   accepts ``text``/``json``/``xml``/``yaml``, ``SERIALIZE`` accepts
   ``text``/``binary``, and options require comma separators), ``MERGE``
   (target, ``USING`` source, ``ON`` condition, ``WHEN`` clauses with ``UPDATE
-  SET``/``INSERT``/``DELETE``/``DO NOTHING`` actions, optional ``RETURNING``),
+  SET``/``INSERT``/``DELETE``/``DO NOTHING`` actions including optional
+  bounded action ``WHERE`` expressions, optional ``RETURNING``),
   later ``CREATE [GLOBAL|LOCAL] [TEMP|TEMPORARY|UNLOGGED] TABLE ... AS
   <query>`` and ``DECLARE ... CURSOR FOR <query>`` (including grouped
-  ``(SELECT ...)``, ``(TABLE ...)``, and ``(VALUES ...)`` queries), and
+  ``(SELECT ...)``, ``(TABLE ...)``, and ``(VALUES ...)`` queries, bounded
+  set-operator chains over those queries, and optional bounded
+  ``ORDER BY``/``LIMIT``/``OFFSET``/``FETCH`` tails), and
   transaction commands (including ``START``/``END``/``ABORT``). A GUC-write
   literal opening with ``WITH`` validates bounded data-modifying CTE bodies
   (``INSERT``/``UPDATE``/``DELETE``/``MERGE``) with the same later-statement
@@ -253,7 +259,12 @@ they stay visible; the rest are recorded here:
   consume a valid expression (for example ``ARRAY[1]``); if wrapper validation
   exhausts recursion, the literal is indeterminate: write evidence is accepted
   but certified pin credit is denied. ``COPY`` query bodies opening with
-  ``MERGE`` are validated by the bounded ``MERGE`` grammar.
+  ``MERGE`` are validated by the bounded ``MERGE`` grammar, and ``COPY``
+  query bodies opening with ``INSERT INTO`` are validated by the bounded
+  later-statement insert grammar (including ``RETURNING``, ``DEFAULT
+  VALUES``, parenthesized ``SELECT``/``VALUES`` sources, ``ON CONFLICT [ON
+  CONSTRAINT name] [WHERE index_predicate] DO UPDATE|NOTHING``, and up to 16
+  extra grouped body-parenthesis pairs).
   ``COPY`` options accept a bounded known option-name set in parenthesized
   form and legacy
   ``WITH CSV HEADER``-style words; unknown option names and invalid ``FORMAT``
@@ -272,27 +283,57 @@ they stay visible; the rest are recorded here:
   ``MERGE`` remains outside ``CREATE ... AS`` and ``DECLARE ... FOR`` query
   contexts, and ``EXPLAIN``/``PREPARE``-wrapped ``MERGE`` retains the same
   bounded ``WHEN``-clause grammar as standalone ``MERGE``. PostgreSQL 17
-  action-level ``WHERE`` clauses on ``MERGE`` actions (``WHEN MATCHED THEN
-  UPDATE SET ... WHERE ...`` or ``DELETE WHERE ...``) are not parsed and stay
-  non-evidence; a grouped query tail followed by a set operator outside a
-  single parenthesized group (for example ``CREATE TABLE t AS (SELECT 1) UNION
-  SELECT 2``) is conservatively rejected, while a set operation inside the
-  parenthesized group (``CREATE TABLE t AS (SELECT 1 UNION SELECT 2)``) is
-  accepted.
+  action-level ``WHERE`` clauses on ``MERGE`` UPDATE/DELETE actions use the
+  bounded expression parser and remain non-evidence when malformed or prose.
+  Grouped query tails followed by ``UNION``/``INTERSECT``/``EXCEPT``
+  (optionally ``ALL``/``DISTINCT``) outside one parenthesized group, such as
+  ``CREATE TABLE t AS (SELECT 1) UNION SELECT 2``, are accepted for
+  ``CREATE``/``PREPARE``/``DECLARE`` queries with bounded set-operator depth
+  (16 grouped levels), term count (32 terms), and trailing clauses (8), plus
+  optional ``ORDER BY``/``LIMIT <expr>``/``OFFSET <expr> [ROW|ROWS]``/
+  ``FETCH [FIRST|NEXT] [<expr>] [PERCENT] ROW|ROWS ONLY|WITH TIES`` tails
+  (the numeric operands are bounded expressions such as ``LIMIT 1 + 2`` and
+  ``OFFSET 1 + 2 ROWS``). The same bounds apply to root statement set-op
+  tails for ``CREATE``/``DECLARE``/``EXPLAIN`` (with a synthetic first term
+  counted and closing-paren depth threaded); root ``PREPARE`` keeps its
+  legacy set-op tail behavior. Bound exhaustion (depth
+  17, 33 terms, more than 8 trailing clauses, deep RHS parens, or parser
+  recursion) is indeterminate: write evidence is retained while certified pin
+  credit is denied. Malformed chains (consecutive operators, duplicate or
+  trailing modifiers, clause keywords before an operator, or non-query DML
+  terms) are not write evidence and cannot grant pin credit. Set-op terms in
+  ``CREATE``/``PREPARE``/``DECLARE`` accept only ``SELECT``/``WITH``/
+  ``VALUES``/``TABLE`` (including parenthesized queries); DML/MERGE/INSERT/
+  UPDATE/DELETE terms are rejected there, while single ``PREPARE ... AS
+  MERGE``, DML CTE bodies, and ``EXPLAIN`` retain the DML-allowing grammar.
+  ``CREATE`` column lists allow bounded nested parentheses scanned iteratively:
+  the outer column-list paren counts, 64 total opens are accepted and 65 are
+  rejected; malformed or deeper column lists stay non-evidence. Boundary
+  fixtures: ``S08_LATER_GRAMMAR_DEEP_UNPINNED`` pins depth 16/32-term valid
+  writes plus depth 17, 33-term, 200-paren RHS, and 1200-paren indeterminate
+  writes; ``S08_LATER_GRAMMAR_DEEP_CLEAN`` pins the remaining clean deep
+  shapes (excess column depth and no-GUC literals);
+  ``S08_CREATE_COLUMN_DEPTH_BOUNDARY_UNPINNED``/``_CLEAN`` pin 64/65 opens.
 * Additional bounded known-limit shapes, asserted clean by the
   ``GUC_KNOWN_LIMIT_SHAPES_CLEAN`` fixture: a ``COPY``-leading literal whose
   later ``;``-statement contains ``set_config`` (``COPY (SELECT 1) TO STDOUT;
-  SELECT set_config(...)``) is not write evidence; a ``CREATE`` column list
-  with nested parentheses such as ``DEFAULT ((1))`` is beyond the bounded
-  column-list matcher; quoted enum forms (``EXPLAIN (FORMAT 'json')``,
-  ``COPY ... WITH (FORMAT 'csv')``), legacy ``DELIMITER AS ','``, and interval
-  field precision (``INTERVAL '1' SECOND(3)``) are not matched. Known
-  prose-noise accepted shape: ``COPY ... WITH (DELIMITER failed)`` is accepted
-  as write evidence because known value options take a bounded simple value
-  token; ``SET failed = bar`` is rejected by the parameter-position prose
-  check. A ``COPY (INSERT ...)`` query body is not recognised as a GUC-write
-  shape (``COPY`` query bodies cover ``SELECT``/``WITH``/``VALUES``/``TABLE``/
-  ``MERGE``).
+  SELECT set_config(...)``) is not write evidence; ``COPY`` bodies starting
+  with ``SELECT``/``WITH``/``VALUES``/``TABLE`` (possibly grouped) fall through
+  to the inside-tail validator, while ``INSERT``/``MERGE`` bodies are
+  classified structurally up to 16 extra grouping-paren levels and grouped,
+  unclassifiable, or over-bound DML bodies are indeterminate (write evidence
+  retained, certified pin credit denied) rather than certified; quoted enum
+  forms (``EXPLAIN (FORMAT 'json')``, ``COPY ... WITH (FORMAT 'csv')``),
+  legacy ``DELIMITER AS ','``, and interval field precision (``INTERVAL '1'
+  SECOND(3)``) are not matched. Known prose-noise accepted shape: ``COPY ...
+  WITH (DELIMITER failed)`` is accepted as write evidence because known value
+  options take a bounded simple value token; ``SET failed = bar`` is rejected
+  by the parameter-position prose check. Accepted residuals: ``FETCH FIRST
+  <expr> PERCENT ROWS`` accepts any bounded expression before ``PERCENT``
+  (including an identifier named ``percent``), though malformed ``PERCENT``
+  forms without ``ROWS`` or ``ONLY``/``WITH TIES`` are rejected; ``ON
+  CONFLICT ... WHERE`` without a conflict target is accepted even though
+  PostgreSQL requires an index predicate target.
 * A log or error literal that is exactly a SQL-looking ``set_config`` statement
   is indistinguishable from executed SQL and can be reported as a GUC write;
   likewise a log literal that is exactly a valid pin statement can satisfy a pin.

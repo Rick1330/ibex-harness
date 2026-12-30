@@ -20,12 +20,12 @@ test.describe('request inspector', () => {
 
     await context.click()
     await expect(context).toHaveAttribute('aria-selected', 'true')
-    await expect(harness.getByText('Assemble before forward')).toBeVisible()
-    await expect(harness.getByText('Example allocation')).toBeVisible()
+    await expect(harness.getByText('14 Pine St, Floor 3')).toBeVisible()
+    await expect(harness.getByText('2,310 / 4,096 context tokens')).toBeVisible()
 
     await trace.click()
     await expect(trace).toHaveAttribute('aria-selected', 'true')
-    await expect(harness.getByText('One request, inspectable')).toBeVisible()
+    await expect(harness.getByText('From recall to reroute')).toBeVisible()
     await expect(harness.getByText('trace.write')).toBeVisible()
   })
 
@@ -78,8 +78,8 @@ test.describe('copy controls', () => {
     await expect(button).toHaveAttribute('aria-label', 'Request example copied')
 
     const copied = await page.evaluate(() => navigator.clipboard.readText())
-    expect(copied).toContain('Authorization: Bearer $IBEX_TOKEN')
-    expect(copied).toContain('X-IBEX-Agent-ID: agent_support')
+    expect(copied).toContain('Authorization: Bearer $IBEX_TEST_PAT')
+    expect(copied).toContain('X-IBEX-Agent-ID: $IBEX_TEST_AGENT_ID')
   })
 
   test('announces when quickstart commands cannot be copied', async ({ page }) => {
