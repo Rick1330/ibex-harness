@@ -370,8 +370,8 @@ const turn = computed(() => requiredSample(turns.at(current.value)));
             <FieldList
               :fields="{
                 '21 Nov · 11:46': 'Inserted from turn 3',
-                '21 Nov · 14:02': 'Confidence increased from 0.88 to 0.92',
-                '22 Nov · 16:31': 'Pinned by refund preference rule',
+                '21 Nov · 11:47': 'Confidence increased from 0.88 to 0.92',
+                '21 Nov · 11:48': 'Pinned by refund preference rule',
               }"
             />
             <FieldList

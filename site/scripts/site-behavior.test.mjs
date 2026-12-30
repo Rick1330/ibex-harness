@@ -87,3 +87,27 @@ test('covers use one-based positions and workload links stay on known sections',
   for (const id of sectionIds) assert.equal(workloadHash('#' + id), '#' + id)
   for (const value of ['proxy', '#missing', '']) assert.equal(workloadHash(value), '')
 })
+
+test('packed customer memories follow the same customer across sessions', () => {
+  for (const memory of tables.memories.rows) {
+    const origin = tables.sessions.rows.find(row => memory.fields['Extracted from'].includes(row.id))
+    if (!origin) continue
+    for (const event of retrievals(memory).filter(item => item.packed)) {
+      assert.equal(event.session.fields.User, origin.fields.User, memory.id)
+    }
+  }
+})
+
+test('the hero refund session follows the source and asks before issuing the refund', () => {
+  const source = tables.sessions.rows.find(row => row.id === '7c3f9e21')
+  const preference = tables.memories.rows.find(row => row.id === '8e2c4a1f')
+  const uses = retrievals(preference)
+  assert.ok(uses.length > 0)
+  for (const { session } of uses) assert.ok(session.fields.When > source.fields.When)
+  const refund = uses.find(event => event.session.id === '90d4c1b8')
+  assert.equal(refund.score, '0.82')
+  const turns = exchanges(refund.session)
+  assert.match(turns[1][1], /original card\. Proceed\?/)
+  assert.equal(turns[2][0], 'Yes, refund the original card.')
+  assert.equal(turns[2][2], 'issue_refund')
+})
