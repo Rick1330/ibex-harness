@@ -44,7 +44,7 @@ router = APIRouter(prefix="/v1/auth", tags=["auth"])
 _STEP_UP_ACTIONS: dict[str, int] = {"org.delete": ORG_SETTINGS_WRITE}
 
 _INVALID_CODE = "invalid step-up code"
-_INVALID_TOKEN_MESSAGE = "invalid or revoked token"
+_INVALID_TOKEN_MESSAGE = "invalid or revoked token"  # nosec B105 — user-facing error text, not a credential
 _AUTH_UNAVAILABLE = "auth unavailable"
 _USER_SCOPED = "User-scoped token required"
 
