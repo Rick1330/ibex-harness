@@ -107,6 +107,13 @@
   button:hover {
     color: var(--signal);
   }
+  header nav > a:hover,
+  header .product-menu > button:hover,
+  footer a:hover,
+  footer button:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
   :focus-visible {
     outline: 3px solid var(--signal);
     outline-offset: 3px;

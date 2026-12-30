@@ -25,13 +25,16 @@ const expanded = ref(false);
 const menu = ref<HTMLButtonElement>();
 const toggle = ref<HTMLButtonElement>();
 const header = ref<HTMLElement>();
-watch(
-  () => route.fullPath,
-  () => {
-    open.value = false;
-    expanded.value = false;
-  },
-);
+function dismissMenus() {
+  open.value = false;
+  expanded.value = false;
+}
+watch(() => route.fullPath, dismissMenus);
+function onHeaderClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest("a")) {
+    dismissMenus();
+  }
+}
 function close() {
   if (expanded.value) {
     expanded.value = false;
@@ -43,8 +46,7 @@ function close() {
 }
 function outside(e: Event) {
   if (!header.value?.contains(e.target as Node)) {
-    expanded.value = false;
-    open.value = false;
+    dismissMenus();
   }
 }
 onMounted(() => {
@@ -55,7 +57,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <header ref="header" @keydown.esc="close">
+  <header ref="header" @click="onHeaderClick" @keydown.esc="close">
     <NuxtLink class="brand" to="/"><i />IBEX Harness</NuxtLink>
     <nav id="links" :class="{ open }" aria-label="Main">
       <div
@@ -94,10 +96,6 @@ onUnmounted(() => {
           <NuxtLink
             class="tour-link"
             to="/#tour"
-            @click="
-              expanded = false;
-              open = false;
-            "
           >
             <svg
               viewBox="0 0 250 84"

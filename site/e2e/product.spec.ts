@@ -247,3 +247,22 @@ test('the Console keeps the explanation beside the preview on desktop', async ({
   expect.soft(await preview.evaluate(el => el.clientWidth)).toBeLessThan(1000)
   await expect.soft(page.getByRole('link', { name: 'Read the conversation' })).toHaveAttribute('href', '/demo/#session-conversation/7c3f9e21/turn-2')
 })
+
+test.describe('same-page navigation', () => {
+  for (const width of [390, 1440]) {
+    test(`selecting the current product closes menus at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.addInitScript(() => localStorage.setItem('ibex-preferences', 'decline'))
+      await page.goto('/product')
+      await waitHydrated(page)
+      const menu = page.locator('#menu')
+      if (width === 390) await menu.click()
+      const product = page.locator('button[aria-controls="products"]')
+      await product.click()
+      await page.locator('#products a[href="/product"]').click()
+      await expect(product).toHaveAttribute('aria-expanded', 'false')
+      await expect(menu).toHaveAttribute('aria-expanded', 'false')
+      await expect(page.locator('#products')).toBeHidden()
+    })
+  }
+})
