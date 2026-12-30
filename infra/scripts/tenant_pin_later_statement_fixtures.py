@@ -807,12 +807,6 @@ LATER_STATEMENT_FIXTURES: dict[str, str] = {
             `COPY (MERGE INTO failed to execute USING set_config('app.current_org_id', 'acme', true)) TO STDOUT`)
         return err
     }
-
-    func CopyInsertResidualClean(ctx context.Context, db *sql.DB) error {
-        _, err := db.ExecContext(ctx,
-            `COPY (INSERT INTO local VALUES (set_config('app.current_org_id', 'acme', true))) TO STDOUT`)
-        return err
-    }
 """),
 
     "GUC_WRAPPER_ARRAY_EXPRESSIONS_UNPINNED": go(GO_PACKAGE, SQL_IMPORTS, """

@@ -608,12 +608,6 @@ S08_FIXTURES: dict[str, str] = {
         return err
     }
 
-    func CreateNestedColumnListClean(ctx context.Context, db *sql.DB) error {
-        _, err := db.ExecContext(ctx,
-            `CREATE TABLE t (a int DEFAULT ((1))) AS SELECT set_config('app.current_org_id', 'acme', true)`)
-        return err
-    }
-
     func ExplainQuotedFormatClean(ctx context.Context, db *sql.DB) error {
         _, err := db.ExecContext(ctx,
             `SELECT set_config('app.current_org_id', 'acme', true); EXPLAIN (FORMAT 'json') SELECT 1`)

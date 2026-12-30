@@ -99,14 +99,12 @@ GUC_WRITE = re.compile(
 _QUERY_STARTER_ALTERNATIVES = r"SELECT\b|WITH\b|VALUES\s*\(|TABLE\b"
 _QUERY_STARTER_PATTERN = r"(?:" + _QUERY_STARTER_ALTERNATIVES + r")"
 _GROUPED_QUERY_STARTER_PATTERN = r"(?:\(\s*)*" + _QUERY_STARTER_PATTERN
-_CREATE_AS_SELECT_PATTERN = (
+_CREATE_TABLE_PATTERN = (
     r"CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?"
     r"(?:(?:TEMP(?:ORARY)?|UNLOGGED)\s+)?TABLE\s+"
     r"(?:IF\s+NOT\s+EXISTS\s+)?"
     r"(?:\"[^\"]+\"|[^\W\d]\w*)"
     r"(?:\s*\.\s*(?:\"[^\"]+\"|[^\W\d]\w*))?"
-    r"(?:\s*\((?:[^()]|\([^()]*\))*\))?\s+AS\s+"
-    + _GROUPED_QUERY_STARTER_PATTERN
 )
 _PREPARE_AS_SELECT_PATTERN = (
     r"PREPARE\s+(?:\"[^\"]+\"|[^\W\d]\w*)"
@@ -125,7 +123,8 @@ _DECLARE_CURSOR_PATTERN = (
 )
 _COPY_QUERY_PATTERN = (
     r"COPY\s*\(\s*(?:\(\s*)*"
-    r"(?:" + _QUERY_STARTER_ALTERNATIVES + r"|MERGE\s+INTO\b)"
+    r"(?:" + _QUERY_STARTER_ALTERNATIVES + r"|MERGE\s+INTO\b|"
+    r"INSERT\s+INTO\b)"
 )
 GUC_WRITE_STATEMENT = re.compile(
     r"(?is)^\s*(?:;\s*)*(?:"
@@ -137,7 +136,7 @@ GUC_WRITE_STATEMENT = re.compile(
     r"(?:INSERT|UPDATE|DELETE|EXPLAIN)\b|"
     r"MERGE\s+INTO\b|"
     rf"{_SET_CONFIG_CALL}|"
-    rf"{_CREATE_AS_SELECT_PATTERN}|"
+    rf"{_CREATE_TABLE_PATTERN}|"
     rf"{_COPY_QUERY_PATTERN}|"
     rf"{_PREPARE_AS_SELECT_PATTERN}|"
     rf"{_PREPARE_AS_MERGE_PATTERN}|"
@@ -416,6 +415,7 @@ def _set_local_tail_status(
 
 
 _MERGE_WRAPPER_WORDS = frozenset({"merge", "with", "explain", "prepare"})
+_PRIMARY_SETOP_WORDS = frozenset({"create", "declare", "explain"})
 _NOT_WRAPPER = object()
 
 
@@ -432,7 +432,9 @@ def _merge_tail_status(
     if result is None:
         return _NOT_WRAPPER
     valid, merge_shaped = result
-    if valid:
+    if valid is None:
+        return None
+    if valid is True:
         return True
     if merge_shaped:
         return False
@@ -457,6 +459,7 @@ def _guc_tail_status(text: str, call: re.Match[str]) -> bool | None:
         stripped,
         _statement_select_head(text, call),
         _open_case_depth(text, call.start()),
+        _statement_first_word(text) in _PRIMARY_SETOP_WORDS,
     )
 
 
