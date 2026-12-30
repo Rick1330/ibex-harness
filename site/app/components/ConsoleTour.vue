@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { requiredSample } from "../data/samples";
-import { computed, ref, useState } from "#imports";
+import { computed, ref, useState, onBeforeUnmount } from "#imports";
 const views = [
   {
     name: "Sessions",
@@ -55,15 +55,33 @@ function source(width: number) {
     `../assets/tour/${current.value.screen}-${width}-${theme.value}.png`
   ];
 }
+const playing = ref(false);
+let timer: ReturnType<typeof setInterval> | undefined;
+function stop() {
+  clearInterval(timer);
+  playing.value = false;
+}
+onBeforeUnmount(stop);
+function toggleTour() {
+  if (playing.value) return stop();
+  playing.value = true;
+  timer = setInterval(() => {
+    selected.value = (selected.value + 1) % views.length;
+  }, 6500);
+}
 function move(index: number) {
+  stop();
   selected.value = (index + views.length) % views.length;
   document.getElementById("tour-" + selected.value)?.focus();
 }
 </script>
 <template>
   <section id="tour" aria-labelledby="tour-title">
-    <small>02 / Console tour</small>
-    <h2 id="tour-title">See what shaped the reply.</h2>
+    <div class="tour-tools">
+      <small>Sample workspace · {{ selected + 1 }} / {{ views.length }}</small>
+      <button type="button" @click="toggleTour">{{ playing ? 'Ⅱ Pause tour' : '▷ Play tour' }}</button>
+    </div>
+    <h2 id="tour-title">Follow a request through the Console.</h2>
     <div class="browser">
       <div
         class="tabs"
@@ -82,7 +100,7 @@ function move(index: number) {
           aria-controls="tour-view"
           :aria-selected="selected === i"
           :tabindex="selected === i ? 0 : -1"
-          @click="selected = i"
+          @click="move(i)"
         >
           {{ view.name }}
         </button>
@@ -114,16 +132,19 @@ function move(index: number) {
   </section>
 </template>
 <style scoped>
+.tour-tools { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.tour-tools button { border:1px solid var(--line); border-radius:6px; padding:7px 12px; font-size:14px; cursor:pointer }
+.tour-tools button:hover { background:var(--panel) }
 #tour {
-  padding: clamp(42px, 5vw, 78px) 0;
+  padding: clamp(38px, 4vw, 60px) 0;
   border-bottom: 1px solid var(--line);
   scroll-margin-top: 80px;
 }
 h2 {
-  font-size: clamp(34px, 4vw, 62px);
+  font-size: clamp(32px, 3.4vw, 52px);
   line-height: 1.06;
   letter-spacing: -0.055em;
-  margin: 16px 0 34px;
+  margin: 10px 0 28px;
   font-weight: 570;
 }
 .browser {

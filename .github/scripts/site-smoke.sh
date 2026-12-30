@@ -7,12 +7,36 @@ BASE_URL="${BASE_URL%/}"
 CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-10}"
 CURL_MAX_TIME="${CURL_MAX_TIME:-30}"
 
+check_home() {
+  # Compare visible heading text even when the designer changes inline markup.
+  local heading
+  heading="$(node -e '
+    const html = require("node:fs").readFileSync(0, "utf8")
+    const heading = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? ""
+    console.log(heading.replace(/<br\b[^>]*>/gi, " ").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim())
+  ')"
+  if [[ "$heading" != 'Agent memory, scoped to each tenant.' ]]; then
+    echo "smoke failed: / does not include the current landing headline"
+    return 1
+  fi
+  echo "ok: / includes the current landing headline"
+}
+
+if [[ "$BASE_URL" == "--check-home" ]]; then
+  check_home
+  exit
+fi
+
 curl_smoke() {
   curl -fsS --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time "$CURL_MAX_TIME" "$@"
 }
 
 paths=(
   "/"
+  "/product"
+  "/product/console"
+  "/demo"
+  "/community"
   "/benchmarks"
   "/releases"
   "/blog"
@@ -43,11 +67,7 @@ for path in "${paths[@]}"; do
 done
 
 home="$(curl_smoke "${BASE_URL}/")"
-if ! grep -qF 'Memory for agents.' <<<"$home" || ! grep -qF 'Control for you.' <<<"$home"; then
-  echo "smoke failed: / does not include the current landing headline"
-  exit 1
-fi
-echo "ok: / includes the current landing headline"
+check_home <<<"$home"
 
 status_page="$(curl_smoke "${BASE_URL}/docs/architecture/status-and-evidence")"
 if ! grep -qi 'not.*production' <<<"$status_page"; then

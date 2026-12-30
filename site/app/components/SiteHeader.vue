@@ -137,16 +137,16 @@ onUnmounted(() => {
         <summary>Browse documentation</summary>
         <AppHeaderBody />
       </details>
-      <a :href="docs">Docs</a><a :href="releasePage">Releases</a
+      <a :href="docs">Docs</a><a href="/blog">Blog</a><a :href="releasePage">Releases</a
       ><NuxtLink to="/community">Community</NuxtLink>
       <a class="mobile" :href="repo">
         <SocialMark name="GitHub" />Star on GitHub ↗</a
       ><a class="mobile" href="/demo/#overview">Console demo →</a>
     </nav>
-    <UContentSearchButton v-if="contentSearch" label="Search" />
+    <UContentSearchButton v-if="contentSearch" aria-label="Search" label="Search" :collapsed="false" class="docs-find" />
     <QuickSearch v-else :items="destinations" placeholder="Search the site" />
-    <a :href="repo" class="git">
-      <SocialMark name="GitHub" />Star on GitHub ↗</a
+    <a :href="repo" class="git" aria-label="Star IBEX Harness on GitHub">
+      <SocialMark name="GitHub" /> Star</a
     >
     <ThemeSwitch />
     <a class="demo" href="/demo/#overview">Console demo →</a>
@@ -166,6 +166,30 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.marketing header {
+  height: 70px;
+  border: 0;
+  width: min(92%, 1280px);
+}
+.marketing header :deep(.docs-find) { padding: 0 10px; min-height: 36px; justify-content: center; }
+.marketing header .brand { margin-right: clamp(8px, 2.3vw, 38px); white-space: nowrap; }
+.marketing header .git {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 11px;
+  white-space: nowrap;
+}
+.marketing header .demo { white-space: nowrap; border-radius: 7px; }
+@media (max-width: 1110px) and (min-width: 961px) {
+  .marketing header { gap: 10px; width: 96%; }
+  .marketing header nav { gap: 13px; }
+  .marketing header .brand { margin-right: 0; font-size: 18px; }
+}
+@media (max-width: 960px) {
+  .marketing header :deep(.docs-find [data-slot="label"]), .marketing header :deep(.docs-find [data-slot="trailing"]) { display: none; }
+  .marketing header { height: 62px; }
+  .marketing header .brand { margin-right: auto; }
+}
 .docs-menu summary {
   cursor: pointer;
   padding-block: 12px;

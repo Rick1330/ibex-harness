@@ -299,10 +299,14 @@ try {
     ),
     preference,
   );
-  for (const label of ["Token budget", "Model request", "Tenant memory"])
-    await page.locator(".cutaway").getByText(label).waitFor();
-  await page.locator(".cutaway").hover();
-  assert.match(await text("figcaption"), /tenant memory to model context/);
+  const hero = page.locator(".summit");
+  await hero.getByRole("button", { name: /Source turn/ }).click();
+  assert.match(await text("#sample-memory"), /original card/);
+  await hero.getByRole("button", { name: /Recalled later/ }).click();
+  assert.match(await text("#sample-memory"), /0.82/);
+  await hero.getByRole("link", { name: "Explore the Console ↓" }).click();
+  await page.waitForURL("**/#tour");
+  assert.match(await text("#tour-title"), /Follow a request/);
   await page.keyboard.press("Control+k");
   await page
     .getByRole("searchbox", { name: "Search the site" })
@@ -310,9 +314,9 @@ try {
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "Build with IBEX." }).waitFor();
   await page.goto(url + "/product");
-  await page.getByRole("button", { name: /02.*Memory/ }).hover();
-  assert.match(await text(".example"), /14 Pine St, Floor 3/);
-  await click(".example a");
+  await page.getByRole("tab", { name: "Context", exact: true }).click();
+  assert.match(await text("#stage-detail"), /14 Pine St, Floor 3/);
+  await click("#stage-detail a");
   await view("memory-lineage");
   assert.match(await text(".view"), /2b70d9e3/);
   await click('.inspector a[href="#session-conversation/7c3f9e21/turn-2"]');

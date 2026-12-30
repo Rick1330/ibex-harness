@@ -84,24 +84,12 @@ const selected = shallowRef(requiredSample(routes[0]));
             </div>
           </div>
         </section>
+        <LandingConsole />
+        <LandingDropIn />
+        <LandingQuickstart />
         <section class="feature">
           <div>
-            <small>01 / Inspect a request</small>
-            <h2>What reaches the model?</h2>
-            <p>
-              Switch between the incoming message, its context budget and the
-              trace. These examples use synthetic data.
-            </p>
-            <a href="/docs/architecture/request-lifecycle"
-              >Request architecture ↗</a
-            >
-          </div>
-          <div class="embedded"><LandingConsole /></div>
-        </section>
-        <RequestStory />
-        <section class="feature">
-          <div>
-            <small>03 / Failure modes</small>
+            <small>Failure modes</small>
             <h2>When a dependency fails.</h2>
           </div>
           <div>
@@ -114,7 +102,6 @@ const selected = shallowRef(requiredSample(routes[0]));
         </section>
       </main>
     </div>
-    <LandingDropIn /><LandingQuickstart />
   </div>
 </template>
 <style scoped>

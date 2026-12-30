@@ -95,6 +95,8 @@ export default defineNuxtConfig({
       inline: ["@iconify/utils"],
     },
     prerender: {
+      // Bound parallel social-card renders on memory-constrained builders.
+      concurrency: 3,
       routes: [
         "/fixtures/snapshot.json",
         "/product",

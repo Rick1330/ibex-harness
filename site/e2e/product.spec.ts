@@ -130,3 +130,25 @@ test('reselecting the active receipt reveals a filtered store', async ({ page })
   await page.locator('.stores').getByRole('link', { name: /Postgres/ }).click()
   await expect(page.locator('.inspector')).toContainText('14 memories')
 })
+
+for (const route of ['/', '/docs', '/blog', '/benchmarks', '/releases', '/product', '/community', '/demo/#overview']) {
+  test('both search shortcuts open one usable dialog on ' + route, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ibex-preferences', 'decline'))
+    await page.goto(route)
+    await waitHydrated(page)
+    const dialog = page.getByRole('dialog')
+    for (const key of ['Control+k', 'Meta+k']) {
+      await page.keyboard.press(key)
+      await expect(dialog).toBeVisible()
+      await expect(dialog.locator('input').first()).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+    }
+    if (route === '/docs') {
+      await page.keyboard.press('Control+k')
+      await dialog.locator('input').first().fill('quickstart')
+      await dialog.getByText(/quickstart/i).first().click()
+      await expect(page).toHaveURL(/getting-started\/quickstart/)
+    }
+  })
+}

@@ -14,8 +14,8 @@
   --ix-accent: var(--ix-fg-1);
   --ix-accent-tint: var(--ix-raised);
   --ix-signal: var(--ix-accent);
-  --ix-ok: oklch(0.78 0.15 150);
-  --ix-ok-tint: oklch(0.26 0.05 150);
+  --ix-ok: oklch(0.78 0.105 169);
+  --ix-ok-tint: oklch(0.26 0.038 169);
   --ix-warn: oklch(0.83 0.14 85);
   --ix-warn-tint: oklch(0.27 0.05 85);
   --ix-crit: oklch(0.7 0.18 25);
@@ -1097,13 +1097,13 @@
   --ix-fg-off: oklch(0.66 0.008 155);
   --ix-accent: var(--ix-fg-1);
   --ix-memory: oklch(0.52 0.17 300);
-  --ix-ok: oklch(0.52 0.14 150);
+  --ix-ok: oklch(0.48 0.10 169);
   --ix-warn: oklch(0.53 0.14 70);
   --ix-crit: oklch(0.55 0.2 25);
   --ix-info: oklch(0.55 0.15 245);
   --ix-viz-1: oklch(0.62 0.15 245);
   --ix-accent-tint: var(--ix-raised);
-  --ix-ok-tint: oklch(0.94 0.05 150);
+  --ix-ok-tint: oklch(0.95 0.032 169);
   --ix-warn-tint: oklch(0.95 0.06 85);
   --ix-crit-tint: oklch(0.94 0.05 25);
   --ix-info-tint: oklch(0.93 0.04 245);
