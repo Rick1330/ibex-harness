@@ -163,6 +163,11 @@ func TestUnit_PersistEvidenceForProfile_ReplayMismatchNeverReconciles(t *testing
 	}
 	store := &replayMismatchReconcilePersister{proof: proof}
 	out := PersistEvidenceForProfile(context.Background(), store, in, EvidenceAckProfile{Required: true})
+	assertReplayMismatchOutcome(t, out, store)
+}
+
+func assertReplayMismatchOutcome(t *testing.T, out EvidencePersistOutcome, store *replayMismatchReconcilePersister) {
+	t.Helper()
 	if out.Status != EvidenceAckUnavailable {
 		t.Fatalf("status=%q want unavailable for replay mismatch", out.Status)
 	}

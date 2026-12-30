@@ -265,14 +265,18 @@ func TestIntegration_PersistRun_ReplayBindingMatchesOrFailsClosed(t *testing.T) 
 		t.Fatal("first persist unexpectedly replayed")
 	}
 	wantOutbox := len(first.OutboxIDs)
-	assertEvidenceRowCounts(t, db, orgID, in.RequestID, 1, wantOutbox)
+	assertEvidenceRowCounts(t, db, evidenceRowCounts{
+		orgID: orgID, requestID: in.RequestID, wantRuns: 1, wantOutbox: wantOutbox,
+	})
 
 	replay, err := store.PersistRun(ctx, in)
 	if err != nil {
 		t.Fatalf("same-input replay: %v", err)
 	}
 	assertSameReplayResult(t, replay, first)
-	assertEvidenceRowCounts(t, db, orgID, in.RequestID, 1, wantOutbox)
+	assertEvidenceRowCounts(t, db, evidenceRowCounts{
+		orgID: orgID, requestID: in.RequestID, wantRuns: 1, wantOutbox: wantOutbox,
+	})
 
 	mismatches := []struct {
 		name   string
@@ -305,7 +309,9 @@ func TestIntegration_PersistRun_ReplayBindingMatchesOrFailsClosed(t *testing.T) 
 			if !errors.Is(err, evidenceoutbox.ErrReplayMismatch) {
 				t.Fatalf("mismatch err=%v want ErrReplayMismatch", err)
 			}
-			assertEvidenceRowCounts(t, db, orgID, in.RequestID, 1, wantOutbox)
+			assertEvidenceRowCounts(t, db, evidenceRowCounts{
+				orgID: orgID, requestID: in.RequestID, wantRuns: 1, wantOutbox: wantOutbox,
+			})
 		})
 	}
 }
@@ -328,10 +334,17 @@ func assertSameReplayResult(t *testing.T, replay, first evidenceoutbox.PersistRe
 	}
 }
 
-func assertEvidenceRowCounts(t *testing.T, db *sql.DB, orgID uuid.UUID, requestID string, wantRuns, wantOutbox int) {
+type evidenceRowCounts struct {
+	orgID      uuid.UUID
+	requestID  string
+	wantRuns   int
+	wantOutbox int
+}
+
+func assertEvidenceRowCounts(t *testing.T, db *sql.DB, want evidenceRowCounts) {
 	t.Helper()
-	assertIntegrationCount(t, "evidence runs", countEvidenceRunsForRequest(t, db, orgID, requestID), wantRuns)
-	assertIntegrationCount(t, "evidence outbox rows", countOutboxTotal(t, db, orgID, requestID), wantOutbox)
+	assertIntegrationCount(t, "evidence runs", countEvidenceRunsForRequest(t, db, want.orgID, want.requestID), want.wantRuns)
+	assertIntegrationCount(t, "evidence outbox rows", countOutboxTotal(t, db, want.orgID, want.requestID), want.wantOutbox)
 }
 
 func countEvidenceRunsForRequest(t *testing.T, db *sql.DB, orgID uuid.UUID, requestID string) int {

@@ -67,17 +67,37 @@ func (h chatCompletionHandler) replayIdempotency(
 	rec idempotency.Record,
 ) {
 	body, certified := stripEvidenceCertified(rec.Body)
-	if h.evidenceMode == config.EvidenceModeResponseBound &&
-		rec.Status >= http.StatusOK && rec.Status < http.StatusMultipleChoices && !certified {
-		setSessionResponseHeader(w, r.Context())
-		setContextAssembleResponseHeaders(w, r.Context())
-		apierror.WriteStatus(w, http.StatusServiceUnavailable, apierror.CodeEvidenceUnavailable,
-			responseBoundEvidenceUnavailableMessage, requestIDFromContext(r.Context()),
-			apierror.WriteOpts{DocsBase: h.docsBase})
+	if h.replayNeedsCertifiedEvidence(rec, certified) {
+		h.writeUncertifiedReplayUnavailable(w, r)
 		return
 	}
 	rec.Body = body
 	chat.Replay(w, rec)
+}
+
+func (h chatCompletionHandler) replayNeedsCertifiedEvidence(rec idempotency.Record, certified bool) bool {
+	if h.evidenceMode != config.EvidenceModeResponseBound {
+		return false
+	}
+	if !isSuccessfulStatus(rec.Status) {
+		return false
+	}
+	return !certified
+}
+
+func isSuccessfulStatus(status int) bool {
+	if status < http.StatusOK {
+		return false
+	}
+	return status < http.StatusMultipleChoices
+}
+
+func (h chatCompletionHandler) writeUncertifiedReplayUnavailable(w http.ResponseWriter, r *http.Request) {
+	setSessionResponseHeader(w, r.Context())
+	setContextAssembleResponseHeaders(w, r.Context())
+	apierror.WriteStatus(w, http.StatusServiceUnavailable, apierror.CodeEvidenceUnavailable,
+		responseBoundEvidenceUnavailableMessage, requestIDFromContext(r.Context()),
+		apierror.WriteOpts{DocsBase: h.docsBase})
 }
 
 func idempotencyCASHTimeout(claimBudget time.Duration) time.Duration {
