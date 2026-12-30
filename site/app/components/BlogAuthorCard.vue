@@ -10,8 +10,6 @@ const props = defineProps<{
 const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
-const avatar = 'https://github.com/Rick1330.png?size=160'
-
 async function copyLink() {
   let ok = false
   try {
@@ -45,14 +43,6 @@ onBeforeUnmount(() => clearTimeout(copiedTimer))
 <template>
   <aside class="border-t border-[var(--site-line)] pt-5 lg:border-t-0 lg:pt-1">
     <div class="flex items-center gap-3.5">
-      <img
-        :src="avatar"
-        :alt="props.name"
-        width="56"
-        height="56"
-        class="size-14 shrink-0 rounded-full border border-[var(--site-line-strong)] object-cover"
-        loading="lazy"
-      >
       <div class="min-w-0">
         <p class="m-0 text-sm font-medium tracking-[-0.01em]">{{ props.name }}</p>
         <p class="m-0 mt-1 text-xs leading-relaxed text-[var(--site-muted)]">{{ props.role }}</p>

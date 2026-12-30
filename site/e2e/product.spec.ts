@@ -1,0 +1,132 @@
+import { expect, test } from '@playwright/test'
+import { waitHydrated } from './helpers'
+
+test('display choice survives navigation and the star link opens the project', async ({ page }) => {
+  await page.goto('/')
+  await waitHydrated(page)
+  await page.locator('#decline-settings').click()
+  await expect(page.locator('header .git')).toHaveAttribute('href', 'https://github.com/Rick1330/ibex-harness')
+  await page.goto('/docs')
+  await waitHydrated(page)
+  await expect(page.locator('#preference-heading')).toBeHidden()
+  expect(await page.evaluate(() => localStorage.getItem('ibex-theme'))).toBeNull()
+})
+
+test('switching coding agents closes the previous instructions', async ({ page }) => {
+  await page.goto('/')
+  await waitHydrated(page)
+  await page.locator('#allow-settings').click()
+  for (const name of ['Codex', 'Cursor', 'Claude Code']) {
+    await page.locator('.modes').getByRole('button', { name }).click()
+    await expect(page.locator('#task-0')).toBeHidden()
+    await page.locator('.task .expand').first().click()
+    await expect(page.locator('#task-0')).toContainText(name)
+  }
+  await page.reload()
+  await waitHydrated(page)
+  await expect(page.locator('#preference-heading')).toBeHidden()
+})
+
+test('small screens can browse documentation without horizontal scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/docs')
+  await waitHydrated(page)
+  await page.locator('#decline-settings').click()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  await page.locator('#menu').click()
+  await page.getByText('Browse documentation').click()
+  await expect(page.locator('.docs-menu a[href="/docs/getting-started/quickstart"]').first()).toBeVisible()
+})
+
+test('a failed display save remains visible until a successful retry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const write = Object.getOwnPropertyDescriptor(Storage.prototype, 'setItem')
+    if (!write) throw new Error('Storage.setItem is unavailable')
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'ibex-theme') {
+        Object.defineProperty(Storage.prototype, 'setItem', write)
+        throw new DOMException('Storage blocked', 'QuotaExceededError')
+      }
+      Reflect.apply(write.value, this, [key, value])
+    }
+  })
+  await page.goto('/')
+  await waitHydrated(page)
+  await page.locator('#allow-settings').click()
+  await expect(page.locator('.preference-panel output')).toContainText('blocked')
+  await page.locator('#allow-settings').click()
+  await expect(page.locator('#preference-heading')).toBeHidden()
+  expect(await page.evaluate(() => localStorage.getItem('ibex-preferences'))).toBe('allow')
+})
+
+test('group separators do not trap keyboard navigation', async ({ page }) => {
+  await page.goto('/demo/#sessions')
+  await waitHydrated(page)
+  await page.getByLabel('Group by', { exact: true }).selectOption('Status')
+  const before = page.locator('a.line:has(+ .group-label)').first()
+  const after = page.locator('a.line + .group-label + a.line').first()
+  await before.press('ArrowDown')
+  await expect(after).toBeFocused()
+  await after.press('ArrowUp')
+  await expect(before).toBeFocused()
+})
+
+test('a turn link reveals the requested message even after filtering', async ({ page }) => {
+  await page.goto('/demo/#session-conversation/7c3f9e21')
+  await waitHydrated(page)
+  await page.getByLabel('Find in conversation').fill('absent phrase')
+  await expect(page.getByText('No matching turns.', { exact: false })).toBeVisible()
+  await page.evaluate(() => { location.hash = 'session-conversation/7c3f9e21/turn-3' })
+  await expect(page.locator('#turn-2')).toBeFocused()
+})
+
+test('evidence separates traces, delivery failures and store receipts', async ({ page }) => {
+  await page.goto('/demo/#evidence')
+  await waitHydrated(page)
+  await expect(page.getByRole('link', { name: 'Inspect trace' })).toHaveAttribute('href', '#run-detail/c41d09aa')
+  await page.getByRole('link', { name: 'Investigate delivery' }).click()
+  await expect(page.locator('.inspector')).toContainText('schema mismatch')
+  await page.locator('.tabs a[href="#erasure-receipt"]').click()
+  await expect(page.locator('.receipt')).toContainText('3 of 4 stores confirmed')
+  await expect(page.locator('.inspector')).toContainText('212 analytics rows')
+  await page.locator('.stores a[href$="/postgres"]').click()
+  await expect(page.locator('.inspector')).toContainText('14 memories')
+  await expect(page.locator('.inspector')).not.toContainText('212 analytics rows')
+  await page.reload()
+  await expect(page.locator('.inspector')).toContainText('14 memories')
+})
+
+test('the Docs keyboard shortcut keeps the shared and saved theme in sync', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.goto('/docs')
+  await waitHydrated(page)
+  await page.locator('#allow-settings').click()
+  await page.keyboard.press('d')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  await page.reload()
+  await waitHydrated(page)
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+})
+
+test('closing preferences restores keyboard focus to the footer', async ({ page }) => {
+  await page.goto('/')
+  await waitHydrated(page)
+  await page.locator('#decline-settings').click()
+  const opener = page.getByRole('button', { name: 'Privacy & browser storage' })
+  await opener.scrollIntoViewIfNeeded()
+  await expect(opener).toBeEnabled()
+  await opener.press('Enter')
+  await expect(page.locator('.preference-panel')).toBeFocused()
+  await page.locator('#allow-settings').press('Enter')
+  await expect(opener).toBeFocused()
+})
+
+test('reselecting the active receipt reveals a filtered store', async ({ page }) => {
+  await page.goto('/demo/#erasure-receipt/postgres')
+  await waitHydrated(page)
+  await page.getByRole('searchbox', { name: 'Search erasure-receipt' }).fill('ClickHouse')
+  await expect(page.locator('.inspector')).toContainText('212 analytics rows')
+  await page.locator('.stores').getByRole('link', { name: /Postgres/ }).click()
+  await expect(page.locator('.inspector')).toContainText('14 memories')
+})

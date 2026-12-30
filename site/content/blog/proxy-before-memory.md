@@ -12,7 +12,7 @@ tags:
   - security
   - proxy
 readingTime: 9 min read
-excerpt: >
+description: >
   Persistent memory is a retrieval system, and every retrieval is a
   cross-tenant read waiting to happen. The request path has to establish who is
   asking before it decides what the agent remembers.

@@ -4,22 +4,11 @@ description: Build, operate, and verify IBEX Harness — an authenticated LLM pr
 audience: integrator
 status: IMPLEMENTED
 scope: shipped-local
-verifiedDate: "2026-10-22"
+verifiedDate: "2026-12-30"
 sourceOfTruth: engineering/architecture-v2/00-status-and-evidence.md
 ---
 
-IBEX Harness sits between agents and language models. It authenticates the caller, scopes every operation to one tenant, injects a bounded context package, persists durable memory, and records evidence about what happened.
-
-The project is **implemented locally** and deliberately narrow about production claims. Hosted HA, measured p99 SLOs, restore drills, and end-to-end tenant-isolation acceptance remain open. Read [Status and evidence](/docs/architecture/status-and-evidence) before you treat any page as a production guarantee.
-
-::callout
----
-{"type":"info","title":"The one rule"}
----
-
-  A capability is either evidenced in the repository or it is not. Local tests are not hosted acceptance. Design intent is not runtime behavior. Every page carries a status banner for this reason.
-
-::
+Start with a local model request or [explore a sample session](/product/console) without installing anything. The public demo uses fictional data. Your own Console reads from the services you run.
 
 ## Choose your path
 
@@ -28,7 +17,7 @@ The project is **implemented locally** and deliberately narrow about production 
 ---
 {"title":"Run it locally","to":"/docs/getting-started/quickstart","icon":"i-lucide-terminal"}
 ---
-Boot dependencies, migrate, seed a PAT, and send a mock completion in about five minutes.
+Boot dependencies, migrate, seed a PAT, and send a mock completion with the local provider.
 ::
 
 ::card
@@ -66,6 +55,8 @@ Metrics, traces, health checks, incidents, billing evidence, and limitations.
 
 ## Status at a glance
 
+The single-node profile has a same-host point-in-time recovery rehearsal and a limited upgrade and rollback rehearsal. Hosted failover, clean-cluster recovery, measured recovery objectives and end-to-end tenant isolation still need acceptance evidence.
+
 ::status-badge{status="IMPLEMENTED"} **Implemented locally:** auth, proxy foundations, directives, sessions, idempotency, traces, the memory substrate, the embedder, the Management API, and a default-off read-only MCP operator gateway.
 
 ::status-badge{status="PROVISIONAL"} **Provisional:** context assembly, extraction workers, MCP memory tools, Console live reads, billing evidence, and the relay.
@@ -89,6 +80,8 @@ flowchart LR
   Memory --> PG
   Proxy -->|"mock or live"| Provider["LLM provider"]
   Proxy -.->|async| CH["ClickHouse traces"]
+  Proxy -.->|"configured session evidence"| PG
+  PG -.->|"optional relay"| Sink["Projection sink"]
   Worker["Workers"] --> Memory
 ```
 
