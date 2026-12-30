@@ -419,7 +419,7 @@ func TestUnit_PersistRun_ReplaysExistingDurableRun(t *testing.T) {
 	mock.ExpectExec(`SELECT set_config`).WithArgs(org.String()).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT r\.id, r\.request_id`).WithArgs(org, "req-replay").
 		WillReturnRows(newReplayRows(runID, "req-replay",
-			defaultReplayRunRow("cccccccccccccccccccccccccccccccc"), outboxID))
+			defaultReplayRunRow("cccccccccccccccccccccccccccccccc"), "{"+outboxID.String()+"}"))
 	mock.ExpectCommit()
 
 	result, err := store.PersistRun(context.Background(), RunInput{

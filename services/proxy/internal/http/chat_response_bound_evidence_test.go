@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/Rick1330/ibex-harness/packages/permissions"
 	"github.com/Rick1330/ibex-harness/packages/provider"
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/auth"
+	"github.com/Rick1330/ibex-harness/services/proxy/internal/config"
 	httpchat "github.com/Rick1330/ibex-harness/services/proxy/internal/http/chat"
 	httpsession "github.com/Rick1330/ibex-harness/services/proxy/internal/http/session"
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/llm"
@@ -452,4 +454,32 @@ func TestUnit_ResponseBound_LegacySuccessReplayFailsClosed(t *testing.T) {
 	require.EqualValues(t, 0, prov.calls.Load())
 	require.Equal(t, 0, evidence.callCount())
 	require.NotEmpty(t, rec.Header().Get(httpsession.HeaderSessionID))
+}
+
+func TestUnit_ResponseBound_EvidenceTimeoutDefaults(t *testing.T) {
+	t.Parallel()
+	h := chatCompletionHandler{}
+	require.Equal(t, defaultResponseBoundEvidenceTimeout, h.responseBoundEvidenceTimeout())
+}
+
+func TestUnit_ResponseBound_StreamRequestedNilParsed(t *testing.T) {
+	t.Parallel()
+	require.False(t, responseBoundStreamRequested(config.EvidenceModeResponseBound, nil))
+}
+
+func TestUnit_ResponseBound_PreflightMissingTenantIDsFailsClosed(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	rec := httptest.NewRecorder()
+	h := chatCompletionHandler{}
+	ok := h.preflightResponseBoundEvidence(chatForwardParams{w: rec, r: req}, nil)
+	require.False(t, ok)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Contains(t, rec.Body.String(), "EVIDENCE_UNAVAILABLE")
+}
+
+func TestUnit_ResponseBound_LogUnavailableNilLogIsNoOp(t *testing.T) {
+	t.Parallel()
+	h := chatCompletionHandler{}
+	h.logResponseBoundEvidenceUnavailable(httpsession.PostResponseJob{}, httpsession.EvidencePersistOutcome{})
 }

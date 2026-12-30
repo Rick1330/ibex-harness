@@ -1,15 +1,20 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/idempotency"
+	"github.com/Rick1330/ibex-harness/packages/logger"
+	"github.com/Rick1330/ibex-harness/packages/metrics"
 	"github.com/Rick1330/ibex-harness/services/proxy/internal/validation"
 	"github.com/google/uuid"
+	dto "github.com/prometheus/client_model/go"
 )
 
 type bridgeLedger struct {
@@ -236,4 +241,146 @@ func TestUnit_FinishIdempotencyCommitted_NilClaimIsNoOp(t *testing.T) {
 	if store.released != 0 {
 		t.Fatalf("committed=%d released=%d want 0/0", store.committed, store.released)
 	}
+}
+
+func TestUnit_IsSuccessfulStatus_Bounds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{
+		{status: 199, want: false},
+		{status: 200, want: true},
+		{status: 299, want: true},
+		{status: 300, want: false},
+	} {
+		if got := isSuccessfulStatus(tc.status); got != tc.want {
+			t.Errorf("isSuccessfulStatus(%d)=%v want %v", tc.status, got, tc.want)
+		}
+	}
+}
+
+func TestUnit_FinalizeCommittedLedger_RequiresBothLedgerHandles(t *testing.T) {
+	t.Parallel()
+	ledger := &bridgeLedger{}
+	claimToken := idempotency.ClaimToken{ID: uuid.New(), Key: "k"}
+	claimWithoutLedger := &idempotencyClaim{OrgID: uuid.New(), Key: "k"}
+	withHandlerLedger := chatCompletionHandler{terminationLedger: ledger}
+	if withHandlerLedger.finalizeCommittedLedger(committedIdempotencyInput{
+		id: withHandlerLedger.idemp(), claim: claimWithoutLedger,
+	}) {
+		t.Fatal("finalizeCommittedLedger accepted a claim without a ledger token")
+	}
+	withClaimLedger := &idempotencyClaim{OrgID: uuid.New(), Key: "k", Ledger: &claimToken}
+	emptyHandler := chatCompletionHandler{}
+	if emptyHandler.finalizeCommittedLedger(committedIdempotencyInput{
+		id: emptyHandler.idemp(), claim: withClaimLedger,
+	}) {
+		t.Fatal("finalizeCommittedLedger accepted a handler without a ledger")
+	}
+	if ledger.finalized != 0 || ledger.released != 0 {
+		t.Fatalf("finalized=%d released=%d want 0/0", ledger.finalized, ledger.released)
+	}
+}
+
+func TestUnit_FinishIdempotencyCommitted_NoLedgerNoStoreKeepsClaimBlocked(t *testing.T) {
+	t.Parallel()
+	ledger := &bridgeLedger{}
+	claimToken := idempotency.ClaimToken{ID: uuid.New(), Key: "k"}
+	claim := &idempotencyClaim{
+		OrgID: uuid.New(), Key: "k", FP: "fp", RequestID: "req-1",
+		Heartbeat: idempotency.StartHeartbeat(context.Background(), idempotency.HeartbeatOptions{
+			Ledger: ledger, Claim: claimToken, Interval: time.Hour,
+		}),
+	}
+	t.Cleanup(func() { stopClaimHeartbeat(claim) })
+	emptyHandler := chatCompletionHandler{}
+	emptyHandler.finishIdempotencyCommitted(claim, http.StatusServiceUnavailable, []byte("{}"))
+	if ledger.finalized != 0 || ledger.released != 0 {
+		t.Fatalf("finalized=%d released=%d want 0/0", ledger.finalized, ledger.released)
+	}
+	if claim.Heartbeat == nil {
+		t.Fatal("heartbeat stopped; uncommitted claim must stay blocked")
+	}
+}
+
+func TestUnit_FinishIdempotencyCommitted_OversizeBodyLogsWarning(t *testing.T) {
+	t.Parallel()
+	ledger := &bridgeLedger{}
+	var buf bytes.Buffer
+	log, err := logger.New(logger.Config{Service: "idempotency-bridge-test", Writer: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := chatCompletionHandler{terminationLedger: ledger, log: log}
+	claimToken := idempotency.ClaimToken{ID: uuid.New(), Key: "k"}
+	claim := &idempotencyClaim{
+		OrgID: uuid.New(), Key: "k", FP: "fp", RequestID: "req-x", Ledger: &claimToken,
+		Heartbeat: idempotency.StartHeartbeat(context.Background(), idempotency.HeartbeatOptions{
+			Ledger: ledger, Claim: claimToken, Interval: time.Hour,
+		}),
+	}
+	t.Cleanup(func() { stopClaimHeartbeat(claim) })
+	h.finishIdempotencyCommitted(claim, http.StatusServiceUnavailable, make([]byte, validation.MaxProviderResponseBytes+1))
+	if !strings.Contains(buf.String(), "idempotency commit skipped") {
+		t.Fatalf("log output=%q want oversize commit warning", buf.String())
+	}
+	if ledger.finalized != 0 || ledger.released != 0 {
+		t.Fatalf("finalized=%d released=%d want 0/0", ledger.finalized, ledger.released)
+	}
+	if claim.Heartbeat == nil {
+		t.Fatal("heartbeat stopped; oversize committed response must leave claim blocked")
+	}
+}
+
+func TestUnit_FinishIdempotencyCommitted_FinalizeFailureLogsAndCountsMetric(t *testing.T) {
+	t.Parallel()
+	ledger := &bridgeLedger{finalizeErr: errors.New("ledger down")}
+	reg := metrics.NewProxy("idempotency-bridge-finalize-failure-test")
+	h := chatCompletionHandler{terminationLedger: ledger, log: logger.Discard("idempotency-bridge-test"), metrics: reg}
+	claimToken := idempotency.ClaimToken{ID: uuid.New(), Key: "k"}
+	claim := &idempotencyClaim{
+		OrgID: uuid.New(), Key: "k", FP: "fp", RequestID: "req-1", Ledger: &claimToken,
+		Heartbeat: idempotency.StartHeartbeat(context.Background(), idempotency.HeartbeatOptions{
+			Ledger: ledger, Claim: claimToken, Interval: time.Hour,
+		}),
+	}
+	t.Cleanup(func() { stopClaimHeartbeat(claim) })
+	h.finishIdempotencyCommitted(claim, http.StatusServiceUnavailable, []byte("{}"))
+	if ledger.finalized != 1 || ledger.released != 0 {
+		t.Fatalf("finalized=%d released=%d want 1/0", ledger.finalized, ledger.released)
+	}
+	if claim.Heartbeat == nil {
+		t.Fatal("heartbeat stopped; finalize failure must keep claim blocked")
+	}
+	assertIdempotencyRedisErrorMetric(t, reg)
+}
+
+func assertIdempotencyRedisErrorMetric(t *testing.T, reg *metrics.ProxyRegistry) {
+	t.Helper()
+	families, err := reg.Gatherer().Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() != "ibex_proxy_idempotency_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			if metricHasLabel(metric, "result", metrics.IdempotencyRedisError) &&
+				metric.GetCounter().GetValue() >= 1 {
+				return
+			}
+		}
+	}
+	t.Fatalf("idempotency metric %q was not incremented", metrics.IdempotencyRedisError)
+}
+
+func metricHasLabel(metric *dto.Metric, name, value string) bool {
+	for _, label := range metric.GetLabel() {
+		if label.GetName() == name {
+			return label.GetValue() == value
+		}
+	}
+	return false
 }
