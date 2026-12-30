@@ -25,7 +25,7 @@ from uuid import UUID
 
 import httpx
 
-from app.clients.memory_credentials import MemoryCredentialLookup
+from app.clients.memory_credentials import MemoryCredentialLookup, ServedScope
 
 # Header carrying the org the assembly is scoped to; memory compares it to the
 # token's org and answers 403 on a mismatch (never a silent re-scope).
@@ -59,7 +59,30 @@ class MemoryCredentialUnavailable(MemoryHttpError):
 
     Raised before any HTTP request is sent, so the branch reports a typed
     ``memory_credential_unavailable`` outcome instead of a memory 401/403.
+    The same error is raised for a pair outside this process's served scope,
+    so the two failures are indistinguishable.
     """
+
+
+def _credential_unavailable() -> MemoryCredentialUnavailable:
+    return MemoryCredentialUnavailable(
+        "memory credential unavailable for the requested org and agent"
+    )
+
+
+def _effective_scope(config: MemoryHttpConfig) -> ServedScope | None:
+    """Resolve the client's served scope, defaulting to the map keys."""
+    if config.scope is not None:
+        return config.scope
+    if config.credentials:
+        return ServedScope.from_pairs(config.credentials.keys())
+    return None
+
+
+def _scope_allows(scope: ServedScope | None, call: _MemoryCall) -> bool:
+    if scope is None:
+        return True
+    return scope.allows(call.org_id, call.agent_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +93,7 @@ class MemoryHttpConfig:
         default_factory=MemoryCredentialLookup.empty,
         repr=False,
     )
+    scope: ServedScope | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +188,7 @@ class MemoryHttpClient:
                 "memory_api_token or memory_credentials is required for retrieval"
             )
         self._config = config
+        self._scope = _effective_scope(config)
         self._client = client or httpx.AsyncClient()
         self._owns_client = client is None
 
@@ -192,17 +217,18 @@ class MemoryHttpClient:
 
         A non-empty credential map is exact-key-only: a miss never falls back
         to the legacy single token. The legacy token is used only when the map
-        is empty or absent, preserving single-org installations. No credential
-        raises before the request is sent.
+        is empty or absent, preserving single-org installations. A pair outside
+        the process's served scope fails with the same generic unavailable
+        error before any credential lookup or HTTP request.
         """
+        if not _scope_allows(self._scope, call):
+            raise _credential_unavailable()
         credentials = self._config.credentials
         token = credentials.resolve(call.org_id, call.agent_id)
         if token is None and not credentials:
             token = self._config.token if self._config.token.strip() else None
         if not token:
-            raise MemoryCredentialUnavailable(
-                "memory credential unavailable for the requested org and agent"
-            )
+            raise _credential_unavailable()
         return token
 
     def _headers(self, call: _MemoryCall, token: str) -> dict[str, str]:

@@ -12,9 +12,10 @@ import (
 )
 
 // Service credential purposes. Each purpose is accepted for a disjoint set of
-// AuthService RPCs (ADR-0103): lifecycle credentials authenticate
-// ValidateOperatorSession, RevokeOperatorSession and ConsumeStepUp; issue
-// credentials authenticate IssueOperatorSession.
+// AuthService RPCs (ADR-0103, amended by ADR-0107): lifecycle credentials
+// authenticate ValidateOperatorSession, RevokeOperatorSession, ConsumeStepUp
+// and CreateSessionStepUpToken; issue credentials authenticate
+// IssueOperatorSession.
 const (
 	ServiceCredentialPurposeLifecycle = "auth_lifecycle"
 	ServiceCredentialPurposeIssue     = "auth_issue"

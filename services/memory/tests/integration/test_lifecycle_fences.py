@@ -12,7 +12,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from ibex_idempotency import FinalizeSpec, PostgresIdempotencyLedger
+from ibex_idempotency import (
+    ClaimPrincipal,
+    ClaimRequest,
+    FinalizeSpec,
+    PostgresIdempotencyLedger,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -498,10 +503,11 @@ async def test_finalize_after_forget_stores_the_erased_marker(
     )
     claim = (
         await ledger.claim(
-            org_id=org_id,
-            agent_id=agent_id,
-            key=case.key,
-            request_hash=case.hash_seed * 64,
+            ClaimRequest(
+                principal=ClaimPrincipal(org_id=org_id, agent_id=agent_id),
+                key=case.key,
+                request_hash=case.hash_seed * 64,
+            )
         )
     ).claim
     assert claim is not None
@@ -578,10 +584,11 @@ async def test_forget_waits_for_a_finalization_holding_the_sharing_lock(
     )
     claim = (
         await ledger.claim(
-            org_id=org_id,
-            agent_id=agent_id,
-            key="overlap-create",
-            request_hash="d" * 64,
+            ClaimRequest(
+                principal=ClaimPrincipal(org_id=org_id, agent_id=agent_id),
+                key="overlap-create",
+                request_hash="d" * 64,
+            )
         )
     ).claim
     assert claim is not None

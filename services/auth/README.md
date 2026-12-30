@@ -14,6 +14,7 @@ Go service for IBEX Harness authentication. Exposes HTTP health/metrics and gRPC
 | gRPC `CreateToken` / `RevokeToken` / `ListTokens` | PAT lifecycle (caller bearer required) |
 | gRPC `CreateProviderCredential` / `GetProviderCredential` / `DeleteProviderCredential` / `ListProviderCredentials` | Organization-scoped BYO-provider credential lifecycle; secrets are sealed at rest and responses expose metadata, not plaintext |
 | Operator session/TOTP methods | Session issuance/refresh/logout and TOTP primitives owned by AuthService; API/Console integration remains a separate readiness gate |
+| gRPC `CreateSessionStepUpToken` | Session-bound step-up issuance: requires the per-org `auth_lifecycle` service credential and `x-ibex-expected-org`, validates the operator access session with live revocation, verifies TOTP against confirmed enrollment, and returns an existing step-up JWT bound to the session. PAT callers are refused ([ADR-0107](../../engineering/adr/0107-console-agent-lifecycle-mutations.md)) |
 | gRPC `IssuePolicySnapshot` | Mints an RS256 `policy-snapshot.v1` envelope binding caller org/subject, selected agent, permissions, epoch, and issue/expiry times (GAP-002); fails closed with `FailedPrecondition` when `IBEX_AUTH_POLICY_SIGNING_KEY_PEM` is unset. The proxy verifies the envelope and forwards it unchanged to context assembly, which independently verifies it in protected profiles against the same generated public key set (`policy_public_keys.json`; no second keyset) and binds the principal fields (ADR-0102) |
 
 ## Configuration
@@ -111,6 +112,41 @@ grpcurl -plaintext \
   -d '{"org_id":"<org-uuid>","token_id":"<token-uuid>"}' \
   localhost:9091 ibex.auth.v1.AuthService/RevokeToken
 ```
+
+## TOTP enrollment CLI
+
+Step-up requires a confirmed TOTP enrollment. There is no Console or public API enrollment route;
+use the internal CLI (`services/auth/cmd/totp-enroll`):
+
+### Before you start
+
+`begin` and `confirm` call Auth over gRPC, so Auth must be running with:
+
+- `IBEX_AUTH_TOTP_ENABLED=true`; otherwise `begin` returns `FailedPrecondition` (`totp disabled`);
+- a valid `IBEX_CREDENTIALS_MASTER_KEY` (base64 of 32 bytes; optional `IBEX_CREDENTIALS_MASTER_KEY_ID`,
+  default `v1`); otherwise `begin` returns `totp not ready`;
+- session JWT signing configured (`JWT_PRIVATE_KEY_FILE` or `JWT_PRIVATE_KEY_PEM`, plus the issuer/audience);
+- `REDIS_URL`, required when TOTP is enabled for the shared attempt gate that enrollment and step-up rely on;
+- the gRPC TLS cert/key (`IBEX_AUTH_GRPC_TLS_CERT_FILE` / `IBEX_AUTH_GRPC_TLS_KEY_FILE`) outside `development`.
+
+```bash
+# Begin: writes the otpauth:// URI to a 0600 file and prints only the path.
+go run ./services/auth/cmd/totp-enroll begin \
+  -addr auth:9091 -ca-file /path/to/ca.crt \
+  -pat-file /run/ibex/operator.pat -org-id <org-uuid> -user-id <user-uuid> \
+  -out /run/ibex/totp-enroll.uri
+
+# Confirm: read the 6-digit code from stdin (or -code-file), never argv.
+read -rs -p 'TOTP code: ' code && printf '%s\n' "$code" | go run ./services/auth/cmd/totp-enroll confirm \
+  -addr auth:9091 -ca-file /path/to/ca.crt \
+  -pat-file /run/ibex/operator.pat -org-id <org-uuid> -user-id <user-uuid>
+unset code
+```
+
+The PAT file (and `-code-file`, if used) must be a restricted regular file with no group/world
+permissions. `-org-id` and `-user-id` must match the PAT owner. `-cert-file`/`-key-file` add client
+mTLS; `-insecure` is an explicit development-only plaintext option. The CLI never logs the PAT, TOTP
+code, or `otpauth://` URI.
 
 ## Tests
 

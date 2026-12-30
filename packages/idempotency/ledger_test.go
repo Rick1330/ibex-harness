@@ -70,6 +70,10 @@ func expectScopedBegin(mock sqlmock.Sqlmock, orgID uuid.UUID) {
 	mock.ExpectExec(`SELECT set_config`).WithArgs(orgID.String()).WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
+func ledgerRowColumns() []string {
+	return []string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version", "reconcile_next_attempt_at"}
+}
+
 func TestPostgresLedgerReclaimsExpiredLease(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -83,14 +87,14 @@ func TestPostgresLedgerReclaimsExpiredLease(t *testing.T) {
 	org, agent, id := uuid.New(), uuid.New(), uuid.New()
 	hash := HashRequest([]byte("body"))
 	expectScopedBegin(mock, org)
-	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, "termination-key", hash, "60.000000 seconds").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}))
+	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, "termination-key", hash, "60.000000 seconds", "").
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()))
 	mock.ExpectQuery(`SELECT id, request_hash, state`).WithArgs(org, agent, "termination-key").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).
-			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(-time.Second), int64(1)))
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()).
+			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(-time.Second), int64(1), nil))
 	mock.ExpectQuery(`UPDATE ibex_core\.idempotency_ledger`).WithArgs("60.000000 seconds", id, org, agent, "termination-key", hash).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).
-			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(time.Minute), int64(2)))
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()).
+			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(time.Minute), int64(2), nil))
 	mock.ExpectCommit()
 	out, err := ledger.Claim(context.Background(), Principal{OrgID: org, AgentID: agent}, "termination-key", hash)
 	if err != nil {
@@ -123,14 +127,14 @@ func TestPostgresLedgerFinalizeFailureCanBeRecoveredByReclaim(t *testing.T) {
 		t.Fatalf("finalize error=%v want conflict for lost claim", err)
 	}
 	expectScopedBegin(mock, org)
-	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, claim.Key, hash, "60.000000 seconds").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}))
+	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, claim.Key, hash, "60.000000 seconds", "").
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()))
 	mock.ExpectQuery(`SELECT id, request_hash, state`).WithArgs(org, agent, claim.Key).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).
-			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(-time.Second), int64(1)))
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()).
+			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(-time.Second), int64(1), nil))
 	mock.ExpectQuery(`UPDATE ibex_core\.idempotency_ledger`).WithArgs("60.000000 seconds", id, org, agent, claim.Key, hash).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).
-			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(time.Minute), int64(2)))
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()).
+			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(time.Minute), int64(2), nil))
 	mock.ExpectCommit()
 	out, err := ledger.Claim(context.Background(), claim.Principal, claim.Key, hash)
 	if err != nil || out.Kind != ClaimOwned {
@@ -160,9 +164,9 @@ func TestPostgresLedgerCrossTenantIsolation(t *testing.T) {
 	orgA, orgB, agent := uuid.New(), uuid.New(), uuid.New()
 	id, hash := uuid.New(), HashRequest([]byte("tenant-a"))
 	expectScopedBegin(mock, orgA)
-	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(orgA, agent, "shared-key", hash, "60.000000 seconds").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).
-			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(time.Minute), int64(1)))
+	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(orgA, agent, "shared-key", hash, "60.000000 seconds", "").
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()).
+			AddRow(id, hash, "claimed", nil, nil, time.Now().UTC().Add(time.Minute), int64(1), nil))
 	mock.ExpectCommit()
 	if out, err := ledger.Claim(context.Background(), Principal{OrgID: orgA, AgentID: agent}, "shared-key", hash); err != nil || out.Kind != ClaimOwned {
 		t.Fatalf("tenant A claim=%+v err=%v", out, err)
@@ -170,8 +174,8 @@ func TestPostgresLedgerCrossTenantIsolation(t *testing.T) {
 
 	otherHash := HashRequest([]byte("tenant-b"))
 	expectScopedBegin(mock, orgB)
-	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(orgB, agent, "shared-key", otherHash, "60.000000 seconds").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}))
+	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(orgB, agent, "shared-key", otherHash, "60.000000 seconds", "").
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns()))
 	mock.ExpectQuery(`SELECT id, request_hash, state`).WithArgs(orgB, agent, "shared-key").WillReturnError(sql.ErrNoRows)
 	if _, err := ledger.Claim(context.Background(), Principal{OrgID: orgB, AgentID: agent}, "shared-key", otherHash); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("cross-tenant claim error=%v want no visible row", err)
@@ -253,7 +257,7 @@ var claimFailureProbes = []claimFailureProbe{
 		name: "commit failure",
 		expect: func(mock sqlmock.Sqlmock, org, agent uuid.UUID) {
 			expectScopedBegin(mock, org)
-			mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, "k", HashRequest([]byte("b")), "120.000000 seconds").WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).AddRow(uuid.New(), HashRequest([]byte("b")), "claimed", nil, nil, time.Now().Add(time.Minute), 1))
+			mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, "k", HashRequest([]byte("b")), "120.000000 seconds", "").WillReturnRows(sqlmock.NewRows(ledgerRowColumns()).AddRow(uuid.New(), HashRequest([]byte("b")), "claimed", nil, nil, time.Now().Add(time.Minute), 1, nil))
 			mock.ExpectCommit().WillReturnError(errors.New("commit failed"))
 		},
 		want: "commit failed",
@@ -296,77 +300,6 @@ func assertClaimFailureProbe(t *testing.T, probe claimFailureProbe) {
 	}
 }
 
-func TestPostgresLedgerClaimStates(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	ledger, _ := NewPostgresLedger(db, time.Minute)
-	org, agent, id := uuid.New(), uuid.New(), uuid.New()
-	key := "state-key"
-	row := func(hash, state string, status any, response any, expires any, version int64) *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).AddRow(id, hash, state, status, response, expires, version)
-	}
-	claim := func(hash string, rows *sqlmock.Rows, commit bool) (ClaimOutcome, error) {
-		expectScopedBegin(mock, org)
-		mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, key, hash, "60.000000 seconds").WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}))
-		mock.ExpectQuery(`SELECT id, request_hash, state`).WithArgs(org, agent, key).WillReturnRows(rows)
-		if commit {
-			mock.ExpectCommit()
-		}
-		out, err := ledger.Claim(context.Background(), Principal{OrgID: org, AgentID: agent}, key, hash)
-		return out, err
-	}
-	hash := HashRequest([]byte("same"))
-	out, err := claim(HashRequest([]byte("other")), row(hash, "claimed", nil, nil, time.Now().Add(time.Minute), 1), true)
-	if err != nil || out.Kind != ClaimConflict {
-		t.Fatalf("conflict outcome=%+v err=%v", out, err)
-	}
-	out, err = claim(hash, row(hash, "finalized", 200, []byte(`{"ok":true}`), nil, 1), true)
-	if err != nil || out.Kind != ClaimReplay || out.Status != 200 {
-		t.Fatalf("replay outcome=%+v err=%v", out, err)
-	}
-	out, err = claim(hash, row(hash, "claimed", nil, nil, time.Now().Add(time.Minute), 1), true)
-	if err != nil || out.Kind != ClaimInProgress {
-		t.Fatalf("in-progress outcome=%+v err=%v", out, err)
-	}
-	out, err = claim(hash, row(hash, "failed_terminal", nil, nil, time.Now().Add(time.Minute), 1), false)
-	if err == nil || out.Kind != "" {
-		t.Fatalf("unsupported state outcome=%+v err=%v", out, err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-	assertExpiredLeaseReclaimProbes(t, ledger, mock, org, agent, key)
-}
-
-func assertExpiredLeaseReclaimProbes(t *testing.T, ledger *PostgresLedger, mock sqlmock.Sqlmock, org, agent uuid.UUID, key string) {
-	hash := HashRequest([]byte("same"))
-	row := func(state string, expires any) *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}).AddRow(uuid.New(), hash, state, nil, nil, expires, 1)
-	}
-	expectScopedBegin(mock, org)
-	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, key, hash, "60.000000 seconds").WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}))
-	mock.ExpectQuery(`SELECT id, request_hash, state`).WithArgs(org, agent, key).WillReturnRows(row("claimed", time.Now().Add(-time.Minute)))
-	mock.ExpectQuery(`UPDATE ibex_core\.idempotency_ledger`).WillReturnError(errors.New("reclaim failed"))
-	if _, err := ledger.Claim(context.Background(), Principal{OrgID: org, AgentID: agent}, key, hash); err == nil || !strings.Contains(err.Error(), "reclaim failed") {
-		t.Fatalf("reclaim error=%v", err)
-	}
-	expectScopedBegin(mock, org)
-	mock.ExpectQuery(`INSERT INTO ibex_core\.idempotency_ledger`).WithArgs(org, agent, key, hash, "60.000000 seconds").WillReturnRows(sqlmock.NewRows([]string{"id", "request_hash", "state", "status_code", "response_payload", "lease_expires_at", "version"}))
-	mock.ExpectQuery(`SELECT id, request_hash, state`).WithArgs(org, agent, key).WillReturnRows(row("claimed", time.Now().Add(-time.Minute)))
-	mock.ExpectQuery(`UPDATE ibex_core\.idempotency_ledger`).WillReturnError(sql.ErrNoRows)
-	mock.ExpectCommit()
-	out, err := ledger.Claim(context.Background(), Principal{OrgID: org, AgentID: agent}, key, hash)
-	if err != nil || out.Kind != ClaimInProgress || out.RetryAfter <= 0 {
-		t.Fatalf("clock-race outcome=%+v err=%v", out, err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestPostgresLedgerFinalizeFailures(t *testing.T) {
 	claim := ClaimToken{ID: uuid.New(), Principal: Principal{OrgID: uuid.New(), AgentID: uuid.New()}, Key: "k", RequestHash: HashRequest([]byte("b")), Version: 1}
 	db, mock, err := sqlmock.New()
@@ -403,6 +336,10 @@ func TestPostgresLedgerFinalizeFailures(t *testing.T) {
 	}
 }
 
+func inspectionColumns() []string {
+	return []string{"claimed", "claimed_expired", "finalized", "reconciling", "failed_terminal", "unsupported"}
+}
+
 func TestPostgresLedgerInspect(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -419,8 +356,8 @@ func TestPostgresLedgerInspect(t *testing.T) {
 	org := uuid.New()
 	expectScopedBegin(mock, org)
 	mock.ExpectQuery(`SELECT count\(\*\) FILTER`).WithArgs(org).
-		WillReturnRows(sqlmock.NewRows([]string{"claimed", "claimed_expired", "finalized", "unsupported"}).
-			AddRow(int64(2), int64(1), int64(3), int64(1)))
+		WillReturnRows(sqlmock.NewRows(inspectionColumns()).
+			AddRow(int64(2), int64(1), int64(3), int64(4), int64(5), int64(6)))
 	mock.ExpectQuery(`SELECT EXISTS`).WithArgs(org).
 		WillReturnRows(sqlmock.NewRows([]string{"held"}).AddRow(true))
 	mock.ExpectCommit()
@@ -428,7 +365,7 @@ func TestPostgresLedgerInspect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 3, Unsupported: 1, Held: true}); got != want {
+	if want := (LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 3, Reconciling: 4, FailedTerminal: 5, Unsupported: 6, Held: true}); got != want {
 		t.Fatalf("inspection=%+v want %+v", got, want)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -447,8 +384,8 @@ type ClaimCall struct {
 func TestPostgresLedgerInspectFailures(t *testing.T) {
 	org := uuid.New()
 	rows := func() *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"claimed", "claimed_expired", "finalized", "unsupported"}).
-			AddRow(int64(1), int64(0), int64(2), int64(0))
+		return sqlmock.NewRows(inspectionColumns()).
+			AddRow(int64(1), int64(0), int64(2), int64(0), int64(0), int64(0))
 	}
 	heldRows := func() *sqlmock.Rows {
 		return sqlmock.NewRows([]string{"held"}).AddRow(false)

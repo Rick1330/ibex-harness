@@ -74,9 +74,11 @@ ibex-idempotency = { path = "../../packages/ibex_idempotency" }
 
 - **Scope:** every claim is scoped to `(organization_id, agent_id, dedupe_key)`.
 - **States:** the schema admits `claimed`, `finalized`, `reconciling`, and
-  `failed_terminal`, but both adapters handle only `claimed` and `finalized`.
-  A row in `reconciling` or `failed_terminal` is rejected as an unsupported
-  state; nothing writes or resolves those states yet.
+  `failed_terminal`, and both adapters handle all four. A `reconciling` row
+  returns an in-progress outcome whose Retry-After is derived from
+  `reconcile_next_attempt_at` (at least 1 second, or 1 when unset/past); a
+  `failed_terminal` row returns a terminal-failure outcome. Neither is
+  reclaimed or replayed. Unknown states fail closed as an unsupported state.
 - **Lease:** a `claimed` row carries `lease_expires_at` (default 120s). An expired
   claim may be reclaimed by any caller; the previous owner's token version then
   fails to finalize or release. The management API heartbeats the claim lease
@@ -87,8 +89,9 @@ ibex-idempotency = { path = "../../packages/ibex_idempotency" }
   `response_payload`; a matching key with a different `request_hash` is a
   conflict.
 - **Inspection:** `inspect_org` is read-only: it reports per-org counts
-  (`claimed`, expired `claimed`, `finalized`, unsupported) and whether the org
-  has an active legal hold, through the same org-pinned session and an explicit
+  (`claimed`, expired `claimed`, `finalized`, `reconciling`, `failed_terminal`,
+  and `unsupported` for only unrecognized states) plus whether the org has an
+  active legal hold, through the same org-pinned session and an explicit
   organization predicate. It never deletes or reconciles an expired claim.
 - **Retention:** the worker retention sweep deletes only `finalized` rows past
   the ledger window, except rows whose organization has an active legal hold

@@ -42,7 +42,14 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from ibex_idempotency import KIND_OWNED, KIND_REPLAY, LedgerError, PostgresIdempotencyLedger
+from ibex_idempotency import (
+    KIND_OWNED,
+    KIND_REPLAY,
+    ClaimPrincipal,
+    ClaimRequest,
+    LedgerError,
+    PostgresIdempotencyLedger,
+)
 from ibex_idempotency.sessions import service_org_session
 
 if not os.getenv("POSTGRES_TEST_DSN"):
@@ -330,22 +337,31 @@ async def test_default_ledger_scopes_claim_and_replay_within_one_tenant(
 
     try:
         claimed = await ledger.claim(
-            org_id=tenants.org_a,
-            agent_id=tenants.agent_a,
-            key="pinned-a",
-            request_hash=_CLAIM_HASH,
+            ClaimRequest(
+                principal=ClaimPrincipal(
+                    org_id=tenants.org_a, agent_id=tenants.agent_a
+                ),
+                key="pinned-a",
+                request_hash=_CLAIM_HASH,
+            )
         )
         replay = await ledger.claim(
-            org_id=tenants.org_b,
-            agent_id=tenants.agent_b,
-            key="seed-b",
-            request_hash=_HASH_B,
+            ClaimRequest(
+                principal=ClaimPrincipal(
+                    org_id=tenants.org_b, agent_id=tenants.agent_b
+                ),
+                key="seed-b",
+                request_hash=_HASH_B,
+            )
         )
         cross_tenant = await ledger.claim(
-            org_id=tenants.org_a,
-            agent_id=tenants.agent_a,
-            key="seed-b",
-            request_hash=_HASH_B,
+            ClaimRequest(
+                principal=ClaimPrincipal(
+                    org_id=tenants.org_a, agent_id=tenants.agent_a
+                ),
+                key="seed-b",
+                request_hash=_HASH_B,
+            )
         )
     except LedgerError as exc:
         _require_no_permission_denied(exc, "default ledger claim")

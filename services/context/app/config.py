@@ -145,6 +145,18 @@ class ContextSettings(BaseSettings):
             "(ADR-0103 / #1148)."
         ),
     )
+    served_scopes: str = Field(
+        default="",
+        validation_alias="IBEX_CONTEXT_SERVED_SCOPES",
+        description=(
+            "Optional JSON list of per-org/per-agent served scopes "
+            "[{\"org_id\":\"<uuid>\",\"agent_id\":\"<uuid>\"}]. Unset "
+            "defaults to the exact keys of IBEX_CONTEXT_MEMORY_CREDENTIALS "
+            "when that map is configured, or legacy single-token mode when it "
+            "is empty. An explicit list restricts selection; an explicit empty "
+            "list is refused at startup."
+        ),
+    )
     grpc_service_token: SecretStr = Field(
         default_factory=lambda: SecretStr(""),
         validation_alias="IBEX_CONTEXT_GRPC_SERVICE_TOKEN",

@@ -274,6 +274,221 @@ func TestIntegration_PostgresLedger_RLSCrossOrgIsolation(t *testing.T) {
 	assertSharedKeyVisible(t, db, orgB.OrgID, 1)
 }
 
+// ledgerReconciliationUpdate models the state a future reconciliation worker
+// leaves behind. Each variable holds a literal statement so the fixture keeps
+// the repo rule against computed SQL; the comment maps the state to its update.
+type ledgerReconciliationUpdate struct {
+	state string
+	sql   string
+}
+
+// ledgerReconcilingUpdate writes reconciling, a null claim lease, and the
+// required next-attempt schedule.
+var ledgerReconcilingUpdate = ledgerReconciliationUpdate{
+	state: "reconciling",
+	sql: `UPDATE ibex_core.idempotency_ledger
+		    SET state='reconciling', lease_expires_at=NULL,
+		        reconcile_next_attempt_at=NOW() + interval '30 seconds', updated_at=NOW()
+		  WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3
+		    AND request_hash=$4 AND state='claimed'`,
+}
+
+// ledgerFailedTerminalUpdate writes a terminal reconciliation outcome.
+var ledgerFailedTerminalUpdate = ledgerReconciliationUpdate{
+	state: "failed_terminal",
+	sql: `UPDATE ibex_core.idempotency_ledger
+		    SET state='failed_terminal', lease_expires_at=NULL, updated_at=NOW()
+		  WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3
+		    AND request_hash=$4 AND state='claimed'`,
+}
+
+func markLedgerState(t *testing.T, db *sql.DB, claim ClaimToken, update ledgerReconciliationUpdate) {
+	t.Helper()
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
+	res, err := db.ExecContext(context.Background(), update.sql,
+		claim.Principal.OrgID, claim.Principal.AgentID, claim.Key, claim.RequestHash)
+	if err != nil {
+		t.Fatalf("mark %s: %v", update.state, err)
+	}
+	requireRowsAffected(t, res, 1)
+}
+
+func requireRowsAffected(t *testing.T, res sql.Result, want int64) {
+	t.Helper()
+	got, err := res.RowsAffected()
+	if err != nil {
+		t.Fatalf("rows affected: %v", err)
+	}
+	if got != want {
+		t.Fatalf("rows affected = %d, want %d", got, want)
+	}
+}
+
+// ledgerStateSnapshot reads a row's state and version to prove a claim
+// resolution did not mutate it.
+func ledgerStateSnapshot(t *testing.T, ctx context.Context, db *sql.DB, claim ClaimToken) (string, int64) {
+	t.Helper()
+	var state string
+	var version int64
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
+	if err := db.QueryRowContext(ctx,
+		`SELECT state, version FROM ibex_core.idempotency_ledger
+		  WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3`,
+		claim.Principal.OrgID, claim.Principal.AgentID, claim.Key).Scan(&state, &version); err != nil {
+		t.Fatalf("snapshot ledger row: %v", err)
+	}
+	return state, version
+}
+
+func TestIntegration_PostgresLedger_ClaimStoresOperationScope(t *testing.T) {
+	f := newLedgerFixture(t, 2*time.Minute)
+	hash := HashRequest([]byte("operation"))
+	out, err := f.ledger.ClaimWithOperation(context.Background(), ClaimRequest{
+		Principal: f.org, Key: "k-operation", RequestHash: hash, Operation: "chat.completion",
+	})
+	if err != nil || out.Kind != ClaimOwned {
+		t.Fatalf("outcome=%+v err=%v want owned", out, err)
+	}
+	var scope sql.NullString
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
+	if err := f.ledger.db.QueryRowContext(context.Background(),
+		`SELECT operation_scope FROM ibex_core.idempotency_ledger
+		  WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3`,
+		f.org.OrgID, f.org.AgentID, "k-operation").Scan(&scope); err != nil {
+		t.Fatalf("read operation scope: %v", err)
+	}
+	if !scope.Valid || scope.String != "chat.completion" {
+		t.Fatalf("operation_scope = %+v, want chat.completion", scope)
+	}
+	legacy := f.claim("k-legacy-operation", HashRequest([]byte("legacy")))
+	f.requireKind(legacy, ClaimOwned)
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
+	if err := f.ledger.db.QueryRowContext(context.Background(),
+		`SELECT operation_scope FROM ibex_core.idempotency_ledger
+		  WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3`,
+		f.org.OrgID, f.org.AgentID, "k-legacy-operation").Scan(&scope); err != nil {
+		t.Fatalf("read legacy operation scope: %v", err)
+	}
+	if scope.Valid {
+		t.Fatalf("legacy operation_scope = %q, want NULL", scope.String)
+	}
+}
+
+type reconciliationStateCase struct {
+	key           string
+	hashInput     string
+	update        ledgerReconciliationUpdate
+	wantKind      ClaimKind
+	wantRetry     bool
+	wantEmptyBody bool
+}
+
+var ledgerReconcilingNotReclaimedCase = reconciliationStateCase{
+	key: "k-reconciling", hashInput: "reconciling",
+	update: ledgerReconcilingUpdate, wantKind: ClaimInProgress, wantRetry: true,
+}
+
+var ledgerFailedTerminalNotReclaimedCase = reconciliationStateCase{
+	key: "k-failed-terminal", hashInput: "failed",
+	update: ledgerFailedTerminalUpdate, wantKind: ClaimTerminalFailed, wantEmptyBody: true,
+}
+
+func runReconciliationNotReclaimedCase(t *testing.T, tc reconciliationStateCase) {
+	t.Helper()
+	f := newLedgerFixture(t, 2*time.Minute)
+	hash := HashRequest([]byte(tc.hashInput))
+	owned := f.claim(tc.key, hash)
+	markLedgerState(t, f.ledger.db, owned.Claim, tc.update)
+
+	out := f.claim(tc.key, hash)
+	f.requireKind(out, tc.wantKind)
+	assertReconciliationDetails(t, tc, out)
+	assertReconciliationRowUnchanged(t, f, tc, owned.Claim)
+	f.requireKind(f.claim(tc.key, HashRequest([]byte("other"))), ClaimConflict)
+	f.requireConflict(f.ledger.Finalize(context.Background(), owned.Claim, 200, []byte("stale")))
+}
+
+func assertReconciliationDetails(t *testing.T, tc reconciliationStateCase, out ClaimOutcome) {
+	t.Helper()
+	if tc.wantRetry {
+		assertPositiveRetryAfter(t, out.RetryAfter)
+	}
+	if tc.wantEmptyBody {
+		assertNoTerminalBody(t, out)
+	}
+}
+
+func assertPositiveRetryAfter(t *testing.T, retryAfter time.Duration) {
+	t.Helper()
+	if retryAfter <= 0 {
+		t.Fatalf("retry_after = %v, want positive", retryAfter)
+	}
+}
+
+func assertNoTerminalBody(t *testing.T, out ClaimOutcome) {
+	t.Helper()
+	if out.Status != 0 {
+		t.Fatalf("terminal outcome carried status/body: %+v", out)
+	}
+	if len(out.Response) != 0 {
+		t.Fatalf("terminal outcome carried status/body: %+v", out)
+	}
+}
+
+func assertReconciliationRowUnchanged(t *testing.T, f ledgerFixture, tc reconciliationStateCase, claim ClaimToken) {
+	t.Helper()
+	state, version := ledgerStateSnapshot(t, context.Background(), f.ledger.db, claim)
+	if state != tc.update.state {
+		t.Fatalf("row mutated to state=%s version=%d", state, version)
+	}
+	if version != claim.Version {
+		t.Fatalf("row mutated to state=%s version=%d", state, version)
+	}
+}
+
+func TestIntegration_PostgresLedger_ReconcilingIsNotReclaimed(t *testing.T) {
+	runReconciliationNotReclaimedCase(t, ledgerReconcilingNotReclaimedCase)
+}
+
+func TestIntegration_PostgresLedger_FailedTerminalIsNotReclaimed(t *testing.T) {
+	runReconciliationNotReclaimedCase(t, ledgerFailedTerminalNotReclaimedCase)
+}
+
+func TestIntegration_PostgresLedger_ReconciliationRLSIsolation(t *testing.T) {
+	db := openLedgerDB(t)
+	orgA, orgB := seedPrincipal(t, db)
+	t.Cleanup(func() { cleanupLedgerOrgs(t, db, orgA, orgB) })
+	ctx := context.Background()
+	hash := HashRequest([]byte("isolated"))
+	fA := newLedgerFixtureFor(t, db, orgA, 2*time.Minute)
+	owned := fA.claim("k-isolated", hash)
+	markLedgerState(t, db, owned.Claim, ledgerReconcilingUpdate)
+
+	fB := newLedgerFixtureFor(t, db, orgB, 2*time.Minute)
+	fB.requireKind(fB.claim("k-isolated", hash), ClaimOwned)
+	fA.requireKind(fA.claim("k-isolated", hash), ClaimInProgress)
+
+	err := withAppRole(ctx, db, orgB.OrgID, func(tx *sql.Tx) error {
+		// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
+		res, err := tx.ExecContext(ctx,
+			`UPDATE ibex_core.idempotency_ledger
+			    SET state='failed_terminal', lease_expires_at=NULL
+			  WHERE organization_id=$1 AND dedupe_key=$2`,
+			orgA.OrgID, "k-isolated")
+		if err != nil {
+			return err
+		}
+		requireRowsAffected(t, res, 0)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("cross-tenant update under ibex_app: %v", err)
+	}
+	if state, _ := ledgerStateSnapshot(t, ctx, db, owned.Claim); state != "reconciling" {
+		t.Fatalf("org A row state = %s, want reconciling", state)
+	}
+}
+
 // cleanupLedgerOrgs removes a test's fixture rows so repeated runs against one
 // database do not accumulate orgs.
 func cleanupLedgerOrgs(t *testing.T, db *sql.DB, principals ...Principal) {
@@ -304,7 +519,7 @@ func TestIntegration_PostgresLedger_InspectClassifiesStates(t *testing.T) {
 	seedInspectStates(t, ctx, db, orgA)
 
 	inspect := newTestLedger(t, db, time.Minute)
-	want := LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 1, Unsupported: 1, Held: true}
+	want := LedgerInspection{Claimed: 2, ClaimedExpired: 1, Finalized: 1, Reconciling: 1, FailedTerminal: 1, Held: true}
 	if got := inspectOrgSnapshot(t, ctx, inspect, orgA); got != want {
 		t.Fatalf("org A inspection = %+v, want %+v", got, want)
 	}
@@ -318,8 +533,9 @@ func TestIntegration_PostgresLedger_InspectClassifiesStates(t *testing.T) {
 }
 
 // seedInspectStates seeds one ledger row per inspectable bucket for orgA and an
-// active legal hold: a live claim, a finalized row, an expired claim, and a
-// directly inserted 'reconciling' row (no adapter writes that state).
+// active legal hold: a live claim, a finalized row, an expired claim, and
+// directly updated reconciling and failed_terminal rows (no Go adapter writes
+// those states until M2b's reconciler lands).
 func seedInspectStates(t *testing.T, ctx context.Context, db *sql.DB, orgA Principal) {
 	t.Helper()
 	long := newLedgerFixtureFor(t, db, orgA, 2*time.Minute)
@@ -331,17 +547,10 @@ func seedInspectStates(t *testing.T, ctx context.Context, db *sql.DB, orgA Princ
 	short.requireKind(short.claim("inspect-expiring", HashRequest([]byte("expiring"))), ClaimOwned)
 	time.Sleep(250 * time.Millisecond)
 
-	// No adapter writes 'reconciling'; insert it as the owner to model a row a
-	// future reconciler would leave behind.
-	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: the statement is a literal with $n placeholders and every value is a bound argument.
-	if _, err := db.ExecContext(ctx,
-		`INSERT INTO ibex_core.idempotency_ledger
-		 (organization_id, agent_id, dedupe_key, request_hash, state)
-		 VALUES ($1, $2, $3, $4, 'reconciling')`,
-		orgA.OrgID, orgA.AgentID, "inspect-reconciling", HashRequest([]byte("reconciling")),
-	); err != nil {
-		t.Fatalf("insert reconciling row: %v", err)
-	}
+	reconciling := long.claim("inspect-reconciling", HashRequest([]byte("reconciling")))
+	markLedgerState(t, db, reconciling.Claim, ledgerReconcilingUpdate)
+	failed := long.claim("inspect-failed", HashRequest([]byte("failed")))
+	markLedgerState(t, db, failed.Claim, ledgerFailedTerminalUpdate)
 
 	// An active legal hold (cleared_at IS NULL) for org A only: inspection must
 	// report it for A and never for B.

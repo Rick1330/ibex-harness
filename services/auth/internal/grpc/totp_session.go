@@ -130,6 +130,143 @@ func (s *Server) CreateStepUpToken(
 	}, nil
 }
 
+// CreateSessionStepUpToken verifies TOTP for a verified operator access
+// session and mints a step-up proof bound to that session. It is an
+// org-scoped auth_lifecycle service-credential path: a PAT caller has no
+// expected-org assertion and is refused before any session or TOTP lookup.
+func (s *Server) CreateSessionStepUpToken(
+	ctx context.Context,
+	req *authv1.CreateSessionStepUpTokenRequest,
+) (*authv1.CreateSessionStepUpTokenResponse, error) {
+	issuer, expectedOrg, err := s.sessionStepUpIssuer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := assertExpectedOrg(ctx, req.GetOrgId()); err != nil {
+		return nil, err
+	}
+	accessToken, totpCode, action, err := validateSessionStepUpRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := validateSessionStepUpToken(ctx, issuer, accessToken, expectedOrg)
+	if err != nil {
+		return nil, err
+	}
+	token, exp, err := s.totpService.CreateStepUp(ctx, service.CreateStepUpParams{
+		OrgID: service.OrgID(req.GetOrgId()), UserID: service.UserID(claims.Subject),
+		Code: totpCode, Permissions: claims.Permissions,
+		SessionID: claims.SessionID, Action: action,
+	})
+	if err != nil {
+		return nil, mapTotpErr(err)
+	}
+	return &authv1.CreateSessionStepUpTokenResponse{
+		StepUpToken: token,
+		ExpiresAt:   timestamppb.New(exp),
+	}, nil
+}
+
+func (s *Server) sessionStepUpIssuer(ctx context.Context) (lifecycleIssuerPort, string, error) {
+	if s.totpService == nil {
+		return nil, "", status.Error(codes.FailedPrecondition, errMsgTOTPNotConfigured)
+	}
+	if s.sessionIssuer == nil {
+		return nil, "", status.Error(codes.FailedPrecondition, errMsgSessionJWTNotReady)
+	}
+	issuer, ok := s.sessionIssuer.(lifecycleIssuerPort)
+	if !ok {
+		return nil, "", status.Error(codes.FailedPrecondition, errMsgLifecycleNotReady)
+	}
+	expectedOrg, ok := ExpectedOrgFromContext(ctx)
+	if !ok {
+		return nil, "", status.Error(codes.PermissionDenied, errMsgForbidden)
+	}
+	return issuer, expectedOrg, nil
+}
+
+func validateSessionStepUpToken(
+	ctx context.Context,
+	issuer lifecycleIssuerPort,
+	accessToken, expectedOrg string,
+) (sessionjwt.Claims, error) {
+	claims, err := issuer.ValidateAccess(ctx, sessionjwt.RawToken(accessToken))
+	if err != nil {
+		return sessionjwt.Claims{}, mapSessionValidationErr(err)
+	}
+	if err := validateSessionStepUpClaims(claims, expectedOrg); err != nil {
+		return sessionjwt.Claims{}, err
+	}
+	return claims, nil
+}
+
+const (
+	// RS256 operator access JWTs exceed 128 characters; the request bound is
+	// deliberately larger for the token while the user-supplied action and
+	// TOTP code keep the tighter bound.
+	maxSessionStepUpAccessTokenLen = 4096
+	maxSessionStepUpCodeLen        = 128
+	maxSessionStepUpActionLen      = 128
+)
+
+func validateSessionStepUpRequest(
+	req *authv1.CreateSessionStepUpTokenRequest,
+) (accessToken, totpCode, action string, err error) {
+	accessToken = strings.TrimSpace(req.GetAccessToken())
+	if !validSessionStepUpField(accessToken, maxSessionStepUpAccessTokenLen) {
+		return "", "", "", invalidSessionStepUpRequest()
+	}
+	totpCode = strings.TrimSpace(req.GetTotpCode())
+	if !validSessionStepUpField(totpCode, maxSessionStepUpCodeLen) {
+		return "", "", "", invalidSessionStepUpRequest()
+	}
+	action = strings.TrimSpace(req.GetAction())
+	if !validSessionStepUpField(action, maxSessionStepUpActionLen) {
+		return "", "", "", invalidSessionStepUpRequest()
+	}
+	return accessToken, totpCode, action, nil
+}
+
+func invalidSessionStepUpRequest() error {
+	return status.Error(codes.InvalidArgument, errMsgInvalidRequest)
+}
+
+func validSessionStepUpField(value string, maxLen int) bool {
+	if !hasBoundedLength(value, maxLen) {
+		return false
+	}
+	return hasOnlyAllowedStepUpChars(value)
+}
+
+func hasBoundedLength(value string, maxLen int) bool {
+	return value != "" && len(value) <= maxLen
+}
+
+func hasOnlyAllowedStepUpChars(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if !isAllowedStepUpChar(value[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+const allowedStepUpChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+
+func isAllowedStepUpChar(c byte) bool {
+	return strings.IndexByte(allowedStepUpChars, c) >= 0
+}
+
+func validateSessionStepUpClaims(claims sessionjwt.Claims, expectedOrg string) error {
+	if claims.OrgID != expectedOrg {
+		return status.Error(codes.PermissionDenied, errMsgForbidden)
+	}
+	if claims.Subject == "" || claims.SessionID == "" {
+		return status.Error(codes.Unauthenticated, "invalid session")
+	}
+	return nil
+}
+
 func (s *Server) IssueOperatorSession(
 	ctx context.Context,
 	req *authv1.IssueOperatorSessionRequest,
