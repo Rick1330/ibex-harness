@@ -24,27 +24,54 @@ func totpLastUsedStepDataType(t *testing.T, db *sql.DB) (string, error) {
 
 const totpLastUsedStepMigrationVersion uint = 97
 
+// migrationStateAt reports the current migration version after confirming the
+// schema is not in a dirty state.
+func migrationStateAt(t *testing.T, dsn string) uint {
+	t.Helper()
+	version, dirty, err := Version(dsn)
+	if err != nil {
+		t.Fatalf("version: %v", err)
+	}
+	if dirty {
+		t.Fatalf("migration state is dirty at version %d", version)
+	}
+	return version
+}
+
+func requireTotpLastUsedStepColumnBigint(t *testing.T, db *sql.DB, after string) {
+	t.Helper()
+	dataType, err := totpLastUsedStepDataType(t, db)
+	if err != nil {
+		t.Fatalf("last_used_step column %s: %v", after, err)
+	}
+	if dataType != "bigint" {
+		t.Fatalf("last_used_step data_type %s = %q, want bigint", after, dataType)
+	}
+}
+
+func requireNoTotpLastUsedStepColumn(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := totpLastUsedStepDataType(t, db)
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("last_used_step column after down: err=%v, want sql.ErrNoRows", err)
+	}
+}
+
 // rollDownTo moves the schema back to the target migration version so the
 // 000097 down migration can be exercised regardless of later migrations.
 func rollDownTo(t *testing.T, dsn string, target uint) {
 	t.Helper()
 	for {
-		version, dirty, err := Version(dsn)
-		if err != nil {
-			t.Fatalf("version: %v", err)
-		}
-		if dirty {
-			t.Fatalf("migration state is dirty at version %d", version)
-		}
+		version := migrationStateAt(t, dsn)
 		if version <= target {
-			if version != target {
-				t.Fatalf("rolled past target version %d to %d", target, version)
-			}
-			return
+			break
 		}
 		if err := Down(dsn); err != nil {
 			t.Fatalf("down from version %d: %v", version, err)
 		}
+	}
+	if version := migrationStateAt(t, dsn); version != target {
+		t.Fatalf("rolled past target version %d to %d", target, version)
 	}
 }
 
@@ -55,34 +82,20 @@ func TestUserTotpSecretsLastUsedStepColumn(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 	resetSchema(t, db)
+
 	if err := Up(dsn); err != nil {
 		t.Fatalf("up: %v", err)
 	}
-
-	dataType, err := totpLastUsedStepDataType(t, db)
-	if err != nil {
-		t.Fatalf("last_used_step column after up: %v", err)
-	}
-	if dataType != "bigint" {
-		t.Fatalf("last_used_step data_type = %q, want bigint", dataType)
-	}
+	requireTotpLastUsedStepColumnBigint(t, db, "after up")
 
 	rollDownTo(t, dsn, totpLastUsedStepMigrationVersion)
 	if err := Down(dsn); err != nil {
 		t.Fatalf("down: %v", err)
 	}
-	if _, err := totpLastUsedStepDataType(t, db); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("last_used_step column after down: err=%v, want sql.ErrNoRows", err)
-	}
+	requireNoTotpLastUsedStepColumn(t, db)
 
 	if err := Up(dsn); err != nil {
 		t.Fatalf("re-up: %v", err)
 	}
-	dataType, err = totpLastUsedStepDataType(t, db)
-	if err != nil {
-		t.Fatalf("last_used_step column after re-up: %v", err)
-	}
-	if dataType != "bigint" {
-		t.Fatalf("last_used_step data_type after re-up = %q, want bigint", dataType)
-	}
+	requireTotpLastUsedStepColumnBigint(t, db, "after re-up")
 }
