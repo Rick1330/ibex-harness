@@ -295,7 +295,7 @@ func PreparePostResponse(in PreparePostResponseInput) PostResponseJob {
 	doBuffer := wantExtractionBuffer(in)
 	doUsageFact := in.UsageFact != nil && in.UsageFactWriter != nil
 	job := PostResponseJob{
-		Deps: in.Deps, In: in.In, Snap: snap, SnapOK: snapOK,
+		Deps: in.Deps, In: in.In, Meta: in.Meta, Snap: snap, SnapOK: snapOK,
 		DoCheckpoint: doCheckpoint, DoTrace: doTrace, DoEvidence: doEvidence, DoBuffer: doBuffer,
 		DoUsageFact: doUsageFact,
 		TraceWriter: in.Writer, UsageFactWriter: in.UsageFactWriter, Log: in.Log,

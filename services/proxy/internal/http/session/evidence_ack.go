@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"time"
 
 	apierror "github.com/Rick1330/ibex-harness/packages/apierror"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
@@ -14,8 +15,10 @@ import (
 
 // EvidenceAckProfile is selected by an operation's capture policy. A profile
 // may permit an explicitly uncertified 202 only when PostgreSQL reconciliation
-// proves a durable retryable outbox row. Required remains descriptive; the zero
-// value never turns a missing/unknown write into success.
+// proves a durable retryable outbox row. Required remains descriptive;
+// synchronous response-bound calls always treat persistence as required and
+// fail closed regardless of Required, and a failed/unknown write is never a
+// 200.
 type EvidenceAckProfile struct {
 	Required         bool
 	AllowUncertified bool
@@ -46,9 +49,7 @@ func PersistEvidenceForProfile(ctx context.Context, p EvidencePersister, in evid
 		err = errors.New("evidence commit outcome is unknown")
 	}
 	out.Err = err
-	reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CheckpointTaskTimeout)
-	defer cancel()
-	if reconciled, ok := reconcileEvidenceFailure(reconcileCtx, p, in, profile, out); ok {
+	if reconciled, ok := reconcileBounded(ctx, p, in, profile, out); ok {
 		return reconciled
 	}
 	if unknown {
@@ -57,6 +58,35 @@ func PersistEvidenceForProfile(ctx context.Context, p EvidencePersister, in evid
 		out.Status = EvidenceAckUnavailable
 	}
 	return out
+}
+
+// reconcileBounded caps reconciliation by the remaining parent deadline so a
+// response-bound request never outlives its own budget by a full
+// CheckpointTaskTimeout.
+func reconcileBounded(ctx context.Context, p EvidencePersister, in evidenceoutbox.RunInput, profile EvidenceAckProfile, out EvidencePersistOutcome) (EvidencePersistOutcome, bool) {
+	timeout, ok := reconciliationTimeout(ctx)
+	if !ok {
+		return out, false
+	}
+	reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	return reconcileEvidenceFailure(reconcileCtx, p, in, profile, out)
+}
+
+func reconciliationTimeout(ctx context.Context) (time.Duration, bool) {
+	timeout := CheckpointTaskTimeout
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		return timeout, true
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return 0, false
+	}
+	if remaining < timeout {
+		timeout = remaining
+	}
+	return timeout, true
 }
 
 func isDurablePersistResult(result evidenceoutbox.PersistResult, err error) bool {

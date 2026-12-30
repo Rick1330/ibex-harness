@@ -219,6 +219,8 @@ func newChatCompletionHandler(deps protectedRouteDeps) chatCompletionHandler {
 		checkpointPool:           deps.checkpointPool,
 		getOrCreateTimeout:       deps.getOrCreateTimeout,
 		evidenceStore:            deps.evidenceStore,
+		evidenceMode:             deps.cfg.EvidenceMode,
+		evidenceTimeout:          deps.cfg.EvidenceTimeout,
 		traceWriter:              deps.traceWriter,
 		usageFactWriter:          deps.usageFactWriter,
 		budgetCache:              deps.budgetCache,

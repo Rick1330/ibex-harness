@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	apierror "github.com/Rick1330/ibex-harness/packages/apierror"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
@@ -112,6 +114,58 @@ type plainEvidencePersister struct{}
 
 func (plainEvidencePersister) PersistRun(context.Context, evidenceoutbox.RunInput) (evidenceoutbox.PersistResult, error) {
 	return evidenceoutbox.PersistResult{}, errors.New("db down")
+}
+
+type blockingReconcilePersister struct {
+	reconcileCalls atomic.Int32
+}
+
+func (*blockingReconcilePersister) PersistRun(context.Context, evidenceoutbox.RunInput) (evidenceoutbox.PersistResult, error) {
+	return evidenceoutbox.PersistResult{}, errors.New("db down")
+}
+
+func (p *blockingReconcilePersister) ReconcileRun(ctx context.Context, _ evidenceoutbox.RunInput) (evidenceoutbox.ReconciliationProof, error) {
+	p.reconcileCalls.Add(1)
+	<-ctx.Done()
+	return evidenceoutbox.ReconciliationProof{}, ctx.Err()
+}
+
+func TestUnit_PersistEvidenceForProfile_ReconcileBoundedByParentDeadline(t *testing.T) {
+	t.Parallel()
+	in := evidenceoutbox.RunInput{OrgID: uuid.New(), RequestID: "req-short", TraceID: "trace"}
+	store := &blockingReconcilePersister{}
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	out := PersistEvidenceForProfile(ctx, store, in, EvidenceAckProfile{Required: true})
+	elapsed := time.Since(start)
+	if elapsed >= time.Second {
+		t.Fatalf("reconciliation returned after %s, want bounded by short parent deadline", elapsed)
+	}
+	if out.Status != EvidenceAckUnavailable || out.Err == nil {
+		t.Fatalf("outcome=%+v want unavailable with error", out)
+	}
+	if status, _ := EvidenceAckHTTP(out); status != http.StatusServiceUnavailable {
+		t.Fatalf("http status=%d want 503", status)
+	}
+	if store.reconcileCalls.Load() != 1 {
+		t.Fatalf("reconcile calls=%d want 1", store.reconcileCalls.Load())
+	}
+}
+
+func TestUnit_PersistEvidenceForProfile_SkipsReconcileWhenDeadlineExpired(t *testing.T) {
+	t.Parallel()
+	in := evidenceoutbox.RunInput{OrgID: uuid.New(), RequestID: "req-expired", TraceID: "trace"}
+	store := &blockingReconcilePersister{}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	out := PersistEvidenceForProfile(ctx, store, in, EvidenceAckProfile{Required: true})
+	if out.Status != EvidenceAckUnavailable {
+		t.Fatalf("status=%q want unavailable", out.Status)
+	}
+	if store.reconcileCalls.Load() != 0 {
+		t.Fatalf("reconcile calls=%d want 0 with expired parent deadline", store.reconcileCalls.Load())
+	}
 }
 
 func assertEvidenceAckEnvelope(t *testing.T, response *httptest.ResponseRecorder, in evidenceoutbox.RunInput, tc struct {
