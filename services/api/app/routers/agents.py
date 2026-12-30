@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent_lifecycle import run_agent_lifecycle, token_publisher
+from app.agent_lifecycle import LifecycleRequest, run_agent_lifecycle, token_publisher
 from app.auth.client import ValidateResult
 from app.authz import RequireMetadataRead, RequireOrgSettings
 from app.deps import org_session, require_token
@@ -145,14 +145,20 @@ async def delete_agent(agent_id: UUID, request: Request, idempotency: Idempotenc
 
 @router.post("/{agent_id}/activate")
 async def activate_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await run_agent_lifecycle(idempotency, "activate", agent_id)
+    return await run_agent_lifecycle(
+        idempotency, LifecycleRequest(action="activate", agent_id=agent_id)
+    )
 
 
 @router.post("/{agent_id}/pause")
 async def pause_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await run_agent_lifecycle(idempotency, "pause", agent_id)
+    return await run_agent_lifecycle(
+        idempotency, LifecycleRequest(action="pause", agent_id=agent_id)
+    )
 
 
 @router.post("/{agent_id}/archive")
 async def archive_agent(agent_id: UUID, idempotency: Idempotency) -> AgentResponse:
-    return await run_agent_lifecycle(idempotency, "archive", agent_id)
+    return await run_agent_lifecycle(
+        idempotency, LifecycleRequest(action="archive", agent_id=agent_id)
+    )

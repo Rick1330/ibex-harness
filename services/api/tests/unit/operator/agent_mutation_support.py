@@ -28,6 +28,7 @@ from tests.unit.operator.conftest import (
 
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 PAT = "ibex_pat_operator_agent_mutations"
+USER_ID = "3f0c4e18-6a0b-4d5e-9a71-2b8c0d1e2f3a"
 ACTIONS = ("activate", "pause", "archive")
 
 
@@ -83,12 +84,24 @@ class _RoleSession:
 
 
 class _MutationSession:
-    """Session double that records commit/rollback ordering."""
+    """Session double that records audit calls and commit/rollback ordering."""
 
     def __init__(self, events: list[str]) -> None:
         self.events = events
+        self.audit_calls: list[tuple[str, dict[str, object]]] = []
+        self.audit_error: BaseException | None = None
+        self.execute = AsyncMock(side_effect=self._execute)
         self.commit = AsyncMock(side_effect=self._commit)
         self.rollback = AsyncMock(side_effect=self._rollback)
+
+    async def _execute(
+        self, statement: object, params: dict[str, object] | None = None
+    ) -> object:
+        self.audit_calls.append((str(statement), dict(params or {})))
+        self.events.append("audit")
+        if self.audit_error is not None:
+            raise self.audit_error
+        return object()
 
     async def _commit(self) -> None:
         self.events.append("commit")
@@ -114,6 +127,7 @@ class _HarnessOptions:
     ledger: object | None = None
     settings: object | None = None
     org_id: UUID | None = None
+    audit_error: BaseException | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +136,7 @@ class _PostOptions:
     csrf: str | None = None
     # None mints a valid proof for the request's action; "" omits the header.
     step_up: str | None = None
+    request_id: str | None = None
 
 
 @dataclass
@@ -157,6 +172,8 @@ class _Harness:
             headers["X-CSRF-Token"] = token
         if opts.key is not None:
             headers[IDEMPOTENCY_HEADER] = opts.key
+        if opts.request_id is not None:
+            headers["X-Request-ID"] = opts.request_id
         if opts.step_up != "":
             proof = (
                 opts.step_up
@@ -209,9 +226,10 @@ def _harness(
     org = opts.org_id or uuid4()
     events: list[str] = []
     session = _MutationSession(events)
+    session.audit_error = opts.audit_error
     publisher = _RecordingPublisher(events)
     validator = StaticTokenValidator(
-        {PAT: ValidateResult(org_id=org, permissions=opts.permissions, user_id="user-1")}
+        {PAT: ValidateResult(org_id=org, permissions=opts.permissions, user_id=USER_ID)}
     )
     settings_obj = opts.settings or operator_settings()
     with create_operator_app(settings=settings_obj, validator=validator) as (  # type: ignore[arg-type]
