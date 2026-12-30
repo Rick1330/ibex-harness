@@ -29,6 +29,9 @@ const (
 	maxIdempotencyKeyLen = 256
 	msgInternalError     = "Internal error"
 	msgLedgerUnavailable = "Idempotency ledger unavailable"
+	// operationChatCompletion is the server-assigned ledger operation scope for
+	// durable chat completion claims.
+	operationChatCompletion = "chat.completion"
 )
 
 var marshalFingerprintJSON = json.Marshal
@@ -235,7 +238,9 @@ func (id Idempotency) claimLedger(w http.ResponseWriter, r *http.Request, parsed
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), id.Timeout)
 	defer cancel()
-	out, err := id.Ledger.Claim(ctx, principal, key, string(fp))
+	out, err := id.Ledger.ClaimWithOperation(ctx, idempotency.ClaimRequest{
+		Principal: principal, Key: key, RequestHash: string(fp), Operation: operationChatCompletion,
+	})
 	if err != nil {
 		id.Metrics.IncIdempotency(metrics.IdempotencyRedisError)
 		id.writeLedgerUnavailable(w, r)
@@ -292,6 +297,12 @@ func (id Idempotency) applyLedgerOutcome(w http.ResponseWriter, r *http.Request,
 			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(out.RetryAfter.Seconds())+1))
 		}
 		apierror.WriteStatus(w, http.StatusConflict, apierror.CodeIdempotencyInProgress, "A request with this Idempotency-Key is still in progress", reqID(r.Context()), apierror.WriteOpts{DocsBase: id.DocsBase})
+	case idempotency.ClaimTerminalFailed:
+		id.Metrics.IncIdempotency(metrics.IdempotencyTerminalFailure)
+		apierror.WriteStatus(w, http.StatusConflict, apierror.CodeIdempotencyTerminalFailure, "A previous request with this Idempotency-Key reached a terminal failure", reqID(r.Context()), apierror.WriteOpts{DocsBase: id.DocsBase})
+	default:
+		id.Metrics.IncIdempotency(metrics.IdempotencyRedisError)
+		id.writeLedgerUnavailable(w, r)
 	}
 	return nil, false
 }

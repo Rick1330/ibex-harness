@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	ibexcrypto "github.com/Rick1330/ibex-harness/packages/crypto"
 	"github.com/Rick1330/ibex-harness/services/auth/internal/repository"
 	"github.com/Rick1330/ibex-harness/services/auth/internal/sessionjwt"
+	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -31,15 +33,25 @@ var (
 )
 
 const (
-	totpMaxFailures = 5
-	totpLockTTL     = 15 * time.Minute
+	totpMaxFailures   = 5
+	totpLockTTL       = 15 * time.Minute
+	totpPeriodSeconds = 30
+	totpSkewSteps     = 1
 )
+
+var totpValidateOpts = totp.ValidateOpts{
+	Period:    totpPeriodSeconds,
+	Skew:      totpSkewSteps,
+	Digits:    otp.DigitsSix,
+	Algorithm: otp.AlgorithmSHA1,
+}
 
 // totpStore persists sealed TOTP secrets.
 type totpStore interface {
 	UpsertPending(ctx context.Context, row repository.TotpSecretRow) error
 	Get(ctx context.Context, orgID, userID string) (repository.TotpSecretRow, error)
 	ConfirmCiphertext(ctx context.Context, p repository.ConfirmCiphertextParams) error
+	ConsumeStep(ctx context.Context, orgID, userID string, step int64) (bool, error)
 }
 
 // OrgID and UserID reduce primitive string coupling in TOTP APIs.
@@ -244,11 +256,40 @@ func (s *TotpService) verifyConfirmedCode(ctx context.Context, p CreateStepUpPar
 	if !row.ConfirmedAt.Valid {
 		return ErrTOTPNotEnrolled
 	}
-	if !totp.Validate(strings.TrimSpace(p.Code), secret) {
+	step, ok := matchedTOTPStep(p.Code, secret, time.Now().UTC())
+	if !ok {
+		s.attempts.Fail(ref)
+		return ErrTOTPInvalidCode
+	}
+	consumed, err := s.repo.ConsumeStep(ctx, orgID, userID, step)
+	if err != nil {
+		return mapTotpStoreErr(err)
+	}
+	if !consumed {
 		s.attempts.Fail(ref)
 		return ErrTOTPInvalidCode
 	}
 	return nil
+}
+
+// matchedTOTPStep returns the time step whose code matches code. It checks the
+// same current and skew steps pquerna/totp Validate accepts, so the step
+// recorded for replay protection is the one the code actually came from.
+func matchedTOTPStep(code, secret string, now time.Time) (int64, bool) {
+	code = strings.TrimSpace(code)
+	current := now.Unix() / totpPeriodSeconds
+	for _, step := range []int64{current, current + 1, current - 1} {
+		want, err := totp.GenerateCodeCustom(
+			secret, time.Unix(step*totpPeriodSeconds, 0).UTC(), totpValidateOpts,
+		)
+		if err != nil {
+			return 0, false
+		}
+		if subtle.ConstantTimeCompare([]byte(code), []byte(want)) == 1 {
+			return step, true
+		}
+	}
+	return 0, false
 }
 
 func (s *TotpService) loadPendingSecret(ctx context.Context, orgID, userID string) (string, repository.TotpSecretRow, error) {

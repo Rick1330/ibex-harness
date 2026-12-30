@@ -118,6 +118,17 @@ grpcurl -plaintext \
 Step-up requires a confirmed TOTP enrollment. There is no Console or public API enrollment route;
 use the internal CLI (`services/auth/cmd/totp-enroll`):
 
+### Before you start
+
+`begin` and `confirm` call Auth over gRPC, so Auth must be running with:
+
+- `IBEX_AUTH_TOTP_ENABLED=true`; otherwise `begin` returns `FailedPrecondition` (`totp disabled`);
+- a valid `IBEX_CREDENTIALS_MASTER_KEY` (base64 of 32 bytes; optional `IBEX_CREDENTIALS_MASTER_KEY_ID`,
+  default `v1`); otherwise `begin` returns `totp not ready`;
+- session JWT signing configured (`JWT_PRIVATE_KEY_FILE` or `JWT_PRIVATE_KEY_PEM`, plus the issuer/audience);
+- `REDIS_URL`, required when TOTP is enabled for the shared attempt gate that enrollment and step-up rely on;
+- the gRPC TLS cert/key (`IBEX_AUTH_GRPC_TLS_CERT_FILE` / `IBEX_AUTH_GRPC_TLS_KEY_FILE`) outside `development`.
+
 ```bash
 # Begin: writes the otpauth:// URI to a 0600 file and prints only the path.
 go run ./services/auth/cmd/totp-enroll begin \

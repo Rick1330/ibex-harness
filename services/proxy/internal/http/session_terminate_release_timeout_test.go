@@ -20,9 +20,13 @@ type blockingReleaseLedger struct {
 	releaseErr atomic.Value // error
 }
 
-func (l *blockingReleaseLedger) Claim(_ context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+func (l *blockingReleaseLedger) Claim(ctx context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+	return l.ClaimWithOperation(ctx, idempotency.ClaimRequest{Principal: p, Key: key, RequestHash: hash})
+}
+
+func (l *blockingReleaseLedger) ClaimWithOperation(_ context.Context, request idempotency.ClaimRequest) (idempotency.ClaimOutcome, error) {
 	return idempotency.ClaimOutcome{Kind: idempotency.ClaimOwned, Claim: idempotency.ClaimToken{
-		ID: uuid.New(), Principal: p, Key: key, RequestHash: hash, Version: 1,
+		ID: uuid.New(), Principal: request.Principal, Key: request.Key, RequestHash: request.RequestHash, Version: 1,
 	}}, nil
 }
 

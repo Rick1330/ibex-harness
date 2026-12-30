@@ -62,18 +62,12 @@ _WRAPPER_CALL = """
         CAST(:keyed AS boolean), CAST(:req AS text)
     )
 """
-_PRIVILEGE_SQL = (
-    "SELECT "
-    "has_function_privilege('ibex_app', '"
-    + WRAPPER_SIG
-    + "', 'EXECUTE'), "
-    "has_function_privilege('ibex_app', '"
-    + APPEND_SIG
-    + "', 'EXECUTE'), "
-    "has_function_privilege('ibex_purge', '"
-    + WRAPPER_SIG
-    + "', 'EXECUTE')"
-)
+_PRIVILEGE_SQL = """
+    SELECT
+      has_function_privilege('ibex_app', 'ibex_core.operator_agent_audit_append(uuid,uuid,text,uuid,text,text,boolean,text)', 'EXECUTE'),
+      has_function_privilege('ibex_app', 'ibex_core.privacy_audit_append(uuid,uuid,text,text,text,text,text,text[],text,text,text,text,text,jsonb)', 'EXECUTE'),
+      has_function_privilege('ibex_purge', 'ibex_core.operator_agent_audit_append(uuid,uuid,text,uuid,text,text,boolean,text)', 'EXECUTE')
+"""
 _CAPABILITY_ROLES = (
     "ibex_app",
     "ibex_runtime",
@@ -392,11 +386,7 @@ async def _assert_wrapper_privileges(
     factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with factory() as session:
-        privilege = await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text -- module-level static privilege-matrix SQL constant, no user input
-                _PRIVILEGE_SQL
-            )
-        )
+        privilege = await session.execute(text(_PRIVILEGE_SQL))
         app_wrapper, app_append, purge_wrapper = privilege.one()
     assert app_wrapper is True
     assert app_append is False

@@ -15,6 +15,9 @@ from ibex_idempotency import (
     KIND_IN_PROGRESS,
     KIND_OWNED,
     KIND_REPLAY,
+    KIND_TERMINAL_FAILED,
+    ClaimPrincipal,
+    ClaimRequest,
     ClaimToken,
     FinalizeSpec,
     LedgerConflictError,
@@ -93,6 +96,7 @@ def _row(state: str, request_hash: str, **overrides: object) -> _Row:
         status_code=None,
         response_payload=b'{"ok":true}' if state == "finalized" else None,
         lease_expires_at=None,
+        reconcile_next_attempt_at=None,
         version=1,
     )
     row.update(overrides)
@@ -116,9 +120,23 @@ _DRIVER_ERRORS = [
 ]
 
 
+def _claim_request(
+    *,
+    key: str = "k",
+    request_hash: str = _HASH,
+    operation: str | None = None,
+) -> ClaimRequest:
+    return ClaimRequest(
+        principal=ClaimPrincipal(org_id=uuid4(), agent_id=uuid4()),
+        key=key,
+        request_hash=request_hash,
+        operation=operation,
+    )
+
+
 async def _claim(session: _FakeSession, *, key: str = "k", request_hash: str = _HASH):
     return await _ledger(session).claim(
-        org_id=uuid4(), agent_id=uuid4(), key=key, request_hash=request_hash
+        _claim_request(key=key, request_hash=request_hash)
     )
 
 
@@ -127,7 +145,16 @@ async def test_inspect_org_maps_state_counts() -> None:
     org_id = uuid4()
     session = _FakeSession(
         [
-            _Result(_Row(claimed=3, claimed_expired=1, finalized=4, unsupported=2)),
+            _Result(
+                _Row(
+                    claimed=3,
+                    claimed_expired=1,
+                    finalized=4,
+                    reconciling=5,
+                    failed_terminal=6,
+                    unsupported=2,
+                )
+            ),
             _Result(_Row(held=False)),
         ]
     )
@@ -135,9 +162,13 @@ async def test_inspect_org_maps_state_counts() -> None:
     assert inspection.claimed == 3
     assert inspection.claimed_expired == 1
     assert inspection.finalized == 4
+    assert inspection.reconciling == 5
+    assert inspection.failed_terminal == 6
     assert inspection.unsupported == 2
     assert inspection.held is False
     assert "organization_id = :org_id" in session.executed[0]
+    assert "state='reconciling'" in session.executed[0]
+    assert "state='failed_terminal'" in session.executed[0]
     assert session.calls[0][1] == {"org_id": org_id}
 
 
@@ -151,7 +182,16 @@ async def test_inspect_org_reports_active_legal_hold(held: bool, want: bool) -> 
     org_id = uuid4()
     session = _FakeSession(
         [
-            _Result(_Row(claimed=0, claimed_expired=0, finalized=0, unsupported=0)),
+            _Result(
+                _Row(
+                    claimed=0,
+                    claimed_expired=0,
+                    finalized=0,
+                    reconciling=0,
+                    failed_terminal=0,
+                    unsupported=0,
+                )
+            ),
             _Result(_Row(held=held)),
         ]
     )
@@ -228,8 +268,9 @@ async def test_claim_reports_positive_retry_hint_within_lease() -> None:
 @pytest.mark.asyncio
 async def test_claim_rejects_invalid_claim() -> None:
     ledger = _ledger(_FakeSession([]))
+    request = _claim_request(key="", request_hash="x")
     with pytest.raises(LedgerError):
-        await ledger.claim(org_id=uuid4(), agent_id=uuid4(), key="", request_hash="x")
+        await ledger.claim(request)
 
 
 @pytest.mark.asyncio
@@ -396,12 +437,95 @@ async def test_ping_fails_closed_when_privilege_missing() -> None:
 @pytest.mark.asyncio
 async def test_claim_binds_lease_as_timedelta() -> None:
     session = _FakeSession([_Result(_row("claimed", _HASH))])
-    await _ledger(session, lease_seconds=30).claim(
-        org_id=uuid4(), agent_id=uuid4(), key="k", request_hash=_HASH
-    )
+    await _ledger(session, lease_seconds=30).claim(_claim_request())
     _, params = session.calls[0]
     assert params is not None
     assert params["lease"] == timedelta(seconds=30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "stored"),
+    [
+        ("memory.create", "memory.create"),
+        ("  memory.create  ", "memory.create"),
+        (None, None),
+        ("", None),
+        ("   ", None),
+    ],
+    ids=["set", "trimmed", "none", "empty", "blank"],
+)
+async def test_claim_persists_operation_scope(operation: str | None, stored: str | None) -> None:
+    session = _FakeSession([_Result(_row("claimed", _HASH))])
+    await _ledger(session).claim(
+        _claim_request(key="k", request_hash=_HASH, operation=operation)
+    )
+    statement, params = session.calls[0]
+    assert "operation_scope" in statement
+    assert ":operation_scope" in statement
+    assert params is not None
+    assert params["operation_scope"] == stored
+
+
+@pytest.mark.asyncio
+async def test_claim_rejects_oversized_operation_before_session() -> None:
+    session = _FakeSession([])
+    ledger = _ledger(session)
+    request = _claim_request(operation="o" * 129)
+    with pytest.raises(LedgerValidationError):
+        await ledger.claim(request)
+    assert session.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("next_attempt", "want_retry"),
+    [
+        (datetime.now(tz=UTC) + timedelta(seconds=30), True),
+        (datetime.now(tz=UTC) - timedelta(seconds=30), False),
+        (None, False),
+    ],
+    ids=["future", "past", "null"],
+)
+async def test_claim_reconciling_is_in_progress_never_reclaimed(
+    next_attempt: datetime | None, want_retry: bool
+) -> None:
+    row = _row("reconciling", _HASH, reconcile_next_attempt_at=next_attempt)
+    session = _FakeSession([_Result(None), _Result(row)])
+    outcome = await _claim(session)
+    assert outcome.kind == KIND_IN_PROGRESS
+    assert outcome.claim is not None
+    assert outcome.status is None
+    assert outcome.response is None
+    if want_retry:
+        assert outcome.retry_after is not None
+        assert outcome.retry_after >= 1
+    else:
+        assert outcome.retry_after == 1
+
+
+@pytest.mark.asyncio
+async def test_claim_failed_terminal_is_terminal_failed_never_replayed() -> None:
+    session = _FakeSession(
+        [
+            _Result(None),
+            _Result(_row("failed_terminal", _HASH, status_code=500, response_payload=b"err")),
+        ]
+    )
+    outcome = await _claim(session)
+    assert outcome.kind == KIND_TERMINAL_FAILED
+    assert outcome.claim is not None
+    assert outcome.status is None
+    assert outcome.response is None
+    assert outcome.retry_after is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["reconciling", "failed_terminal"], ids=["reconciling", "failed"])
+async def test_claim_hash_conflict_precedes_special_states(state: str) -> None:
+    session = _FakeSession([_Result(None), _Result(_row(state, "b" * 64))])
+    outcome = await _claim(session)
+    assert outcome.kind == KIND_CONFLICT
 
 
 @pytest.mark.asyncio
@@ -438,15 +562,17 @@ async def test_claim_lost_reclaim_race_reports_in_progress() -> None:
 @pytest.mark.asyncio
 async def test_claim_missing_row_raises() -> None:
     ledger = _ledger(_FakeSession([_Result(None), _Result(None)]))
+    request = _claim_request()
     with pytest.raises(LedgerError, match="disappeared"):
-        await ledger.claim(org_id=uuid4(), agent_id=uuid4(), key="k", request_hash=_HASH)
+        await ledger.claim(request)
 
 
 @pytest.mark.asyncio
 async def test_claim_unsupported_state_raises() -> None:
-    ledger = _ledger(_FakeSession([_Result(None), _Result(_row("failed_terminal", _HASH))]))
+    ledger = _ledger(_FakeSession([_Result(None), _Result(_row("mystery_state", _HASH))]))
+    request = _claim_request()
     with pytest.raises(LedgerError, match="unsupported"):
-        await ledger.claim(org_id=uuid4(), agent_id=uuid4(), key="k", request_hash=_HASH)
+        await ledger.claim(request)
 
 
 @pytest.mark.asyncio
@@ -461,8 +587,9 @@ async def test_release_raises_conflict_when_not_owned() -> None:
 @pytest.mark.asyncio
 async def test_claim_maps_driver_error_to_ledger_error(error: Exception) -> None:
     ledger = _ledger(_FailingSession(error))
+    request = _claim_request()
     with pytest.raises(LedgerError):
-        await ledger.claim(org_id=uuid4(), agent_id=uuid4(), key="k", request_hash=_HASH)
+        await ledger.claim(request)
 
 
 @pytest.mark.parametrize("error", _DRIVER_ERRORS)

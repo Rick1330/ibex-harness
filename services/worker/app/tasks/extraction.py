@@ -11,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.budget_ledger import PostgresBudgetLedger
 from app.celery_app import celery_app
 from app.config import Settings, get_settings
-from app.credentials.memory_credentials import parse_memory_credentials
+from app.credentials.memory_credentials import (
+    parse_memory_credentials,
+    resolve_served_scope,
+)
 from app.db import create_engine, create_session_factory
 from app.extraction.batch import BatchJob, BatchRunResult, parse_turns, run_batch_extraction
 from app.extraction.factory import load_active_extraction_provider
@@ -38,9 +41,15 @@ def _memory_writer(settings: Settings) -> HttpMemoryWriter:
     token = _legacy_memory_token(settings)
     credentials = _configured_memory_credentials(settings)
     _require_distinct_memory_tokens(token, credentials)
+    scope = resolve_served_scope(
+        getattr(settings, "served_scopes", None) or "", credentials
+    )
     return HttpMemoryWriter(
         MemoryHttpConfig(
-            base_url=settings.memory_base_url, token=token, credentials=credentials
+            base_url=settings.memory_base_url,
+            token=token,
+            credentials=credentials,
+            scope=scope,
         )
     )
 

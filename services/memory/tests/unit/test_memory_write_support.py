@@ -16,6 +16,7 @@ from ibex_idempotency import (
     KIND_IN_PROGRESS,
     KIND_OWNED,
     KIND_REPLAY,
+    KIND_TERMINAL_FAILED,
     ClaimOutcome,
     ClaimToken,
     LedgerError,
@@ -170,6 +171,17 @@ async def test_begin_idempotency_owned_returns_active_handle() -> None:
     handle = await _begin(ledger)
     assert handle.active
     assert handle.claim is not None
+    assert ledger.claim.await_args.args[0].operation == "memory.create"
+
+
+@pytest.mark.asyncio
+async def test_begin_idempotency_terminal_failed_is_409() -> None:
+    ledger = AsyncMock()
+    ledger.claim = AsyncMock(return_value=ClaimOutcome(kind=KIND_TERMINAL_FAILED))
+    with pytest.raises(HTTPException) as exc:
+        await _begin(ledger)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "IDEMPOTENCY_TERMINAL_FAILURE"
 
 
 @pytest.mark.asyncio

@@ -28,24 +28,30 @@ type terminationHeartbeatLedger struct {
 	heartbeatFn func(context.Context) (bool, error)
 	finalizeErr error
 	releaseErr  error
+	operation   string
 }
 
 func (l *terminationHeartbeatLedger) record(event string) {
 	l.events = append(l.events, event)
 }
 
-func (l *terminationHeartbeatLedger) Claim(_ context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+func (l *terminationHeartbeatLedger) Claim(ctx context.Context, p idempotency.Principal, key, hash string) (idempotency.ClaimOutcome, error) {
+	return l.ClaimWithOperation(ctx, idempotency.ClaimRequest{Principal: p, Key: key, RequestHash: hash})
+}
+
+func (l *terminationHeartbeatLedger) ClaimWithOperation(_ context.Context, request idempotency.ClaimRequest) (idempotency.ClaimOutcome, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.record("claim")
+	l.operation = request.Operation
 	out := l.outcome
 	if out.Kind == idempotency.ClaimOwned {
 		if out.Claim.ID == uuid.Nil {
 			out.Claim.ID = uuid.New()
 		}
-		out.Claim.Principal = p
-		out.Claim.Key = key
-		out.Claim.RequestHash = hash
+		out.Claim.Principal = request.Principal
+		out.Claim.Key = request.Key
+		out.Claim.RequestHash = request.RequestHash
 		if out.Claim.Version == 0 {
 			out.Claim.Version = 1
 		}

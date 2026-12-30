@@ -42,8 +42,8 @@ class _RecordingLedger:
         self.finalize_calls = 0
         self.started = asyncio.Event()
 
-    async def claim(self, *, org_id, agent_id, key, request_hash):
-        del org_id, agent_id, key, request_hash
+    async def claim(self, request):
+        assert request.operation == "worker.extraction.enqueue"
         self.events.append("claim")
         return self.outcome
 
@@ -311,23 +311,45 @@ async def test_replay_and_conflict_never_start_a_heartbeat() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stop_heartbeat_none_is_noop() -> None:
-    await enqueue_http._stop_heartbeat(None)
-
-
-@pytest.mark.asyncio
-async def test_owned_outcome_without_claim_is_unavailable() -> None:
+@pytest.mark.parametrize(
+    ("claim_outcome", "expected_status", "expected_body"),
+    [
+        pytest.param(
+            ClaimOutcome(kind="terminal_failed"),
+            409,
+            b'{"error":"idempotency_terminal_failure"}',
+            id="terminal-failed",
+        ),
+        pytest.param(
+            ClaimOutcome(kind="owned", claim=None),
+            503,
+            b'{"error":"idempotency_unavailable"}',
+            id="owned-without-claim",
+        ),
+    ],
+)
+async def test_claim_rejection_without_heartbeat(
+    claim_outcome: ClaimOutcome,
+    expected_status: int,
+    expected_body: bytes,
+) -> None:
     kwargs, claim = _enqueue_request()
-    ledger = _RecordingLedger(ClaimOutcome(kind="owned", claim=None), interval=0.01)
+    ledger = _RecordingLedger(claim_outcome, interval=0.01)
     outcome, heartbeat, response = await _claim_or_response(
         ledger, kwargs, "idem-key", claim
     )
     assert outcome is None
     assert heartbeat is None
     assert response is not None
-    assert response.status_code == 503
+    assert response.status_code == expected_status
+    assert response.body == expected_body
     assert ledger.heartbeat_calls == 0
     assert _pending_heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_stop_heartbeat_none_is_noop() -> None:
+    await enqueue_http._stop_heartbeat(None)
 
 
 @pytest.mark.asyncio

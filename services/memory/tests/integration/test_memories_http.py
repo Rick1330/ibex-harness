@@ -52,8 +52,8 @@ class _FinalizeFailingLedger:
         self._inner = inner
         self.finalize_calls = 0
 
-    async def claim(self, **kwargs):
-        return await self._inner.claim(**kwargs)  # type: ignore[attr-defined]
+    async def claim(self, request):
+        return await self._inner.claim(request)  # type: ignore[attr-defined]
 
     async def release(self, claim):
         return await self._inner.release(claim)  # type: ignore[attr-defined]

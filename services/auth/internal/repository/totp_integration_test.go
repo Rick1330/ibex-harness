@@ -5,6 +5,7 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,6 +133,181 @@ func TestIntegration_TotpSecretRepo_ReEnroll(t *testing.T) {
 	if err := repo.Confirm(ctx, orgID, userID, at); err != nil {
 		t.Fatalf("legacy confirm: %v", err)
 	}
+}
+
+func seedConfirmedTotp(t *testing.T, repo *repository.TotpSecretRepo, orgID, userID string) {
+	t.Helper()
+	ctx := context.Background()
+	ct := []byte("cipher-" + uuid.NewString())
+	if err := repo.UpsertPending(ctx, repository.TotpSecretRow{
+		OrgID: orgID, UserID: userID,
+		Ciphertext: ct, WrappedDEK: []byte("dek"), EncryptionKeyID: "v1",
+	}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := repo.ConfirmCiphertext(ctx, repository.ConfirmCiphertextParams{
+		OrgID: orgID, UserID: userID, Ciphertext: ct, At: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+}
+
+type totpTarget struct {
+	repo   *repository.TotpSecretRepo
+	orgID  string
+	userID string
+}
+
+func (target totpTarget) consumeStep(step int64) (bool, error) {
+	return target.repo.ConsumeStep(context.Background(), target.orgID, target.userID, step)
+}
+
+func mustConsumeStep(t *testing.T, target totpTarget, step int64, want bool) {
+	t.Helper()
+	got, err := target.consumeStep(step)
+	if err != nil {
+		t.Fatalf("ConsumeStep(%d): %v", step, err)
+	}
+	if got != want {
+		t.Fatalf("ConsumeStep(%d) = %v, want %v", step, got, want)
+	}
+}
+
+func TestIntegration_TotpSecretRepo_ConsumeStep(t *testing.T) {
+	t.Parallel()
+	repo, orgID, userID := newTotpRepo(t)
+	seedConfirmedTotp(t, repo, orgID, userID)
+	target := totpTarget{repo: repo, orgID: orgID, userID: userID}
+
+	const first int64 = 1_000_000
+	mustConsumeStep(t, target, first, true)
+	mustConsumeStep(t, target, first, false) // same step replayed
+	mustConsumeStep(t, target, first+1, true)
+	mustConsumeStep(t, target, first, false) // older step
+	mustConsumeStep(t, target, first+1, false)
+
+	got := mustGet(t, repo, orgID, userID)
+	if !got.LastUsedStep.Valid || got.LastUsedStep.Int64 != first+1 {
+		t.Fatalf("last_used_step = %+v, want %d", got.LastUsedStep, first+1)
+	}
+
+	if err := repo.UpsertPending(context.Background(), repository.TotpSecretRow{
+		OrgID: orgID, UserID: userID,
+		Ciphertext: []byte("cipher-new"), WrappedDEK: []byte("dek-new"), EncryptionKeyID: "v1",
+	}); err != nil {
+		t.Fatalf("re-enroll: %v", err)
+	}
+	got = mustGet(t, repo, orgID, userID)
+	if got.LastUsedStep.Valid {
+		t.Fatalf("re-enrollment kept last_used_step: %+v", got.LastUsedStep)
+	}
+}
+
+func TestIntegration_TotpSecretRepo_ConsumeStepRequiresConfirmed(t *testing.T) {
+	t.Parallel()
+	repo, orgID, userID := newTotpRepo(t)
+	ctx := context.Background()
+	if err := repo.UpsertPending(ctx, repository.TotpSecretRow{
+		OrgID: orgID, UserID: userID,
+		Ciphertext: []byte("pending"), WrappedDEK: []byte("dek"), EncryptionKeyID: "v1",
+	}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	mustConsumeStep(t, totpTarget{repo: repo, orgID: orgID, userID: userID}, 123, false)
+	got := mustGet(t, repo, orgID, userID)
+	if got.LastUsedStep.Valid {
+		t.Fatalf("pending row got last_used_step: %+v", got.LastUsedStep)
+	}
+}
+
+func TestIntegration_TotpSecretRepo_ConsumeStepConcurrent(t *testing.T) {
+	t.Parallel()
+	repo, orgID, userID := newTotpRepo(t)
+	seedConfirmedTotp(t, repo, orgID, userID)
+
+	const step int64 = 777_777
+	const workers = 8
+	results, errs := runConcurrentConsumes(totpTarget{repo: repo, orgID: orgID, userID: userID}, step, workers)
+	if len(errs) != 0 {
+		t.Fatalf("concurrent ConsumeStep errors: %v", errs)
+	}
+	if winners := countTrue(results); winners != 1 {
+		t.Fatalf("concurrent ConsumeStep winners = %d, want exactly 1", winners)
+	}
+	got := mustGet(t, repo, orgID, userID)
+	if !got.LastUsedStep.Valid || got.LastUsedStep.Int64 != step {
+		t.Fatalf("last_used_step = %+v, want %d", got.LastUsedStep, step)
+	}
+}
+
+type consumeRun struct {
+	target  totpTarget
+	step    int64
+	results chan<- bool
+	errs    chan<- error
+	wg      *sync.WaitGroup
+}
+
+func (run consumeRun) worker() {
+	defer run.wg.Done()
+	ok, err := run.target.consumeStep(run.step)
+	if err != nil {
+		run.errs <- err
+		return
+	}
+	run.results <- ok
+}
+
+func runConcurrentConsumes(target totpTarget, step int64, workers int) ([]bool, []error) {
+	results := make(chan bool, workers)
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	run := consumeRun{target: target, step: step, results: results, errs: errs, wg: &wg}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go run.worker()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	return collectChan(results), collectChan(errs)
+}
+
+func collectChan[T any](ch <-chan T) []T {
+	out := make([]T, 0, cap(ch))
+	for v := range ch {
+		out = append(out, v)
+	}
+	return out
+}
+
+func countTrue(results []bool) int {
+	counts := make(map[bool]int, 2)
+	for _, ok := range results {
+		counts[ok]++
+	}
+	return counts[true]
+}
+
+func TestIntegration_TotpSecretRepo_ConsumeStepCrossTenantDenied(t *testing.T) {
+	t.Parallel()
+	dsn, cleanup := testutil.SetupPostgres(t)
+	t.Cleanup(cleanup)
+	db := testutil.OpenDB(t, dsn)
+	t.Cleanup(func() { _ = db.Close() })
+
+	orgA := testutil.SeedOrganization(t, db, "TOTP Consume A", "totp-ca-"+uuid.NewString()[:8])
+	userA := testutil.SeedUser(t, db, orgA, "totp-ca-"+uuid.NewString()[:8]+"@example.com", "User A")
+	orgB := testutil.SeedOrganization(t, db, "TOTP Consume B", "totp-cb-"+uuid.NewString()[:8])
+	repo := repository.NewTotpSecretRepo(db)
+	seedConfirmedTotp(t, repo, orgA, userA)
+
+	mustConsumeStep(t, totpTarget{repo: repo, orgID: orgB, userID: userA}, 55, false)
+	got := mustGet(t, repo, orgA, userA)
+	if got.LastUsedStep.Valid {
+		t.Fatalf("cross-tenant consume advanced org A row: %+v", got.LastUsedStep)
+	}
+	mustConsumeStep(t, totpTarget{repo: repo, orgID: orgA, userID: userA}, 55, true)
 }
 
 func TestIntegration_TotpSecretRepo_CrossTenantDenied(t *testing.T) {

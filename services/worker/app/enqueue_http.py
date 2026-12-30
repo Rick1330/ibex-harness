@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from ibex_idempotency import HeartbeatOptions, LeaseHeartbeat, start_lease_heartbeat
+from ibex_idempotency import (
+    KIND_TERMINAL_FAILED,
+    HeartbeatOptions,
+    LeaseHeartbeat,
+    start_lease_heartbeat,
+)
 from redis.exceptions import RedisError
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -26,6 +31,8 @@ from app.extraction.batch import TurnPayload, parse_turns
 from app.idempotency_ledger import (
     CanonicalizationError,
     ClaimOutcome,
+    ClaimPrincipal,
+    ClaimRequest,
     PostgresIdempotencyLedger,
     fingerprint_enqueue,
 )
@@ -395,10 +402,15 @@ async def _claim_or_response(
         # The verified claim, not the body, names the tenant. Verification has
         # already proved the two agree, so a body org can never reach the scope.
         outcome: ClaimOutcome = await ledger.claim(
-            org_id=UUID(claim.org_id),
-            agent_id=UUID(claim.agent_id),
-            key=idem_key,
-            request_hash=request_hash,
+            ClaimRequest(
+                principal=ClaimPrincipal(
+                    org_id=UUID(claim.org_id),
+                    agent_id=UUID(claim.agent_id),
+                ),
+                key=idem_key,
+                request_hash=request_hash,
+                operation="worker.extraction.enqueue",
+            )
         )
     except Exception:
         logger.exception("worker_enqueue_idempotency_claim_failed")
@@ -458,6 +470,8 @@ def _claim_outcome_response(outcome: ClaimOutcome) -> Response | None:
             status_code=409,
             headers={"Retry-After": str(outcome.retry_after or 1)},
         )
+    if outcome.kind == KIND_TERMINAL_FAILED:
+        return JSONResponse({"error": "idempotency_terminal_failure"}, status_code=409)
     return None
 
 
