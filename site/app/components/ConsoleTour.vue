@@ -80,8 +80,8 @@ function updatePosition() {
   const progress = (offset - track.value.getBoundingClientRect().top) / distance;
   const step = tourStep(progress, views.length);
   if (step === previous) return;
-  previous = step;
   if (panel.value.querySelector(":focus-visible")) return;
+  previous = step;
   selected.value = step;
 }
 function schedule() {
@@ -113,7 +113,7 @@ function move(index: number) {
   <section id="tour" aria-labelledby="tour-title">
     <h2 id="tour-title">Follow a request through the Console.</h2>
     <div ref="track" class="track" :class="{ manual }">
-    <div ref="panel" class="tour-panel">
+    <div ref="panel" class="tour-panel" @focusout="schedule">
     <div class="tour-tools">
       <small>Sample workspace · {{ selected + 1 }} / {{ views.length }}</small>
       <button type="button" class="scroll-toggle" @click="toggleScroll">{{ manual ? 'Enable scroll tour' : 'Skip scroll tour ↓' }}</button>

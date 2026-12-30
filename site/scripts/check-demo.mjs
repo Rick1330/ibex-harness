@@ -301,9 +301,12 @@ try {
   );
   const hero = page.locator(".summit");
   await hero.getByRole("button", { name: /Source turn/ }).click();
-  assert.match(await text("#sample-memory"), /original card/);
+  assert.equal(await hero.getByRole("button", { name: /Source turn/ }).getAttribute("aria-pressed"), "true");
+  assert.match(await text("#memory-insight"), /Turn 3/);
+  assert.equal(await hero.locator("#memory-insight a").getAttribute("href"), "/demo/#session-conversation/7c3f9e21/turn-3");
   await hero.getByRole("button", { name: /Packed into context/ }).click();
-  assert.match(await text("#sample-memory"), /0.82/);
+  assert.match(await text("#memory-insight"), /0\.82/);
+  assert.equal(await hero.locator("#memory-insight a").getAttribute("href"), "/demo/#memory-retrievals/8e2c4a1f");
   await hero.getByRole("link", { name: "Explore the Console ↓" }).click();
   await page.waitForURL("**/#tour");
   assert.match(await text("#tour-title"), /Follow a request/);
