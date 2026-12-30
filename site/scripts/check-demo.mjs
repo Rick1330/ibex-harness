@@ -96,11 +96,13 @@ try {
     ),
     null,
   );
+  await Promise.all(pending);
   await page.reload();
   await page.locator("footer button").scrollIntoViewIfNeeded();
   await click("footer button");
   await click("#allow-settings");
   await click("#theme");
+  await Promise.all(pending);
   await page.reload();
   await page.locator('html[data-theme="dark"]').waitFor();
   assert.equal(await page.locator(".preference-panel").count(), 0);

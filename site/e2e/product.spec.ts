@@ -252,7 +252,7 @@ test.describe('same-page navigation', () => {
   for (const width of [390, 1440]) {
     test(`selecting the current product closes menus at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
-      await page.addInitScript(() => localStorage.setItem('ibex-preferences', 'decline'))
+      await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
       await page.goto('/product')
       await waitHydrated(page)
       const menu = page.locator('#menu')
