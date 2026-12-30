@@ -70,8 +70,8 @@ const published = computed(() => {
         <h1 class="site-display mt-4 text-4xl sm:text-6xl">
           {{ post.title }}
         </h1>
-        <p v-if="post.excerpt" class="mt-5 text-lg leading-relaxed text-[var(--site-muted)]">
-          {{ post.excerpt }}
+        <p v-if="post.description || post.excerpt" class="mt-5 text-lg leading-relaxed text-[var(--site-muted)]">
+          {{ post.description || post.excerpt }}
         </p>
         <div v-if="post.tags?.length" class="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--site-line)] pt-4 text-xs text-[var(--site-muted)]">
           <span v-for="tag in post.tags" :key="tag" class="site-mono border border-[var(--site-line)] px-2 py-0.5">
@@ -82,7 +82,8 @@ const published = computed(() => {
 
       <div class="mt-10 grid gap-8 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start lg:gap-14">
         <BlogAuthorCard
-          class="lg:sticky lg:top-24"
+          v-if="authorName === AUTHOR_NAME"
+          class="order-last lg:order-first lg:sticky lg:top-24"
           :name="authorName"
           :role="AUTHOR_ROLE"
           :github-url="AUTHOR_GITHUB"
@@ -90,13 +91,12 @@ const published = computed(() => {
           :share-url="shareUrl"
         />
 
-        <div class="min-w-0 max-w-3xl">
-          <BlogCover
-            :post="post"
-            :index="data.index + 1"
-            featured
-          />
+        <aside v-else class="text-sm leading-6 lg:sticky lg:top-24">
+          <strong>{{ authorName }}</strong>
+          <NuxtLink class="site-link mt-3 block" to="/docs/architecture/status-and-evidence">Status and evidence ↗</NuxtLink>
+        </aside>
 
+        <div class="min-w-0 max-w-3xl">
           <Callout
             v-if="post.historical"
             type="note"
@@ -107,7 +107,7 @@ const published = computed(() => {
             This post reflects the project at the time it was written. Current capability claims are maintained in the status ledger, not here.
           </Callout>
 
-          <div class="site-prose mt-10">
+          <div class="site-prose">
             <ContentRenderer :value="post" />
           </div>
 

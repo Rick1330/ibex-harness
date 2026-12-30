@@ -90,6 +90,11 @@ go:
   - 'infra/scripts/**'
 site:
   - 'site/**'
+  # The static demo imports Console schemas and sample records during prerender.
+  - 'services/console/shared/operator/generated/**'
+  - 'services/console/app/lib/audit-preview.*'
+  - 'services/console/app/lib/incident-preview.*'
+  - 'services/console/app/lib/govern-format.*'
   - 'engineering/**'
   # The site build copies these into /licenses, so a licence-only edit changes the deployed
   # text. Without them run_site stayed false and visitors kept the previous licence until an

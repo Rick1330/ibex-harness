@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sortSections } from "../data/presentation";
 import releasesJson from '~/data/releases.json'
 
 // The JSON is generated from CHANGELOG.md; issue references are optional per
@@ -25,7 +26,10 @@ interface ReleaseEntry {
   sections: ReleaseSection[]
 }
 
-const releases = releasesJson as ReleaseEntry[]
+const releases = (releasesJson as ReleaseEntry[]).map(release => ({
+  ...release,
+  sections: sortSections(release.sections),
+}));
 
 useSeoMeta({
   title: 'Releases',
@@ -95,10 +99,10 @@ onBeforeUnmount(() => {
       <div>
         <p class="site-kicker mb-5">Now / changelog</p>
         <h1 class="site-display max-w-3xl text-5xl sm:text-7xl">
-          Changes, with a receipt.
+          IBEX Harness v{{latest?.version}}
         </h1>
         <p class="mt-6 max-w-2xl text-base leading-relaxed text-[var(--site-muted)]">
-          Human-readable summaries of user-visible changes, security fixes, and migrations. Generated from the repository changelog, with issue and commit links kept attached.
+          Released {{latest && formatReleaseDate(latest.date)}}. Review upgrade notes, fixes and the commits behind each release.
         </p>
       </div>
       <div class="grid grid-cols-2 gap-px overflow-hidden border border-[var(--site-line)] bg-[var(--site-line)] sm:grid-cols-3">

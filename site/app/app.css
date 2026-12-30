@@ -18,16 +18,16 @@
 
 :root {
   --ui-container: 84rem;
-  --ui-primary: #5f8f00;
-  --site-bg: #f1f1ec;
-  --site-surface: #f8f8f4;
+  --ui-primary: var(--signal);
+  --site-bg: var(--paper);
+  --site-surface: var(--panel);
   --site-surface-strong: #ffffff;
-  --site-ink: #0a0b0c;
-  --site-muted: #5c605d;
-  --site-line: #d8d8d0;
+  --site-ink: var(--ink);
+  --site-muted: var(--muted);
+  --site-line: var(--line);
   --site-line-strong: #b9bab2;
-  --site-signal: #5f8f00;
-  --site-signal-ink: #0a0b0c;
+  --site-signal: var(--signal);
+  --site-signal-ink: var(--paper);
   --site-landing-field: #d8ff4f;
   --site-landing-field-ink: #0a0b0c;
   --site-code-bg: #e8e8e1;
@@ -43,16 +43,16 @@
 }
 
 .dark {
-  --ui-primary: #d8ff4f;
-  --site-bg: #090a0b;
-  --site-surface: #101214;
+  --ui-primary: var(--signal);
+  --site-bg: var(--paper);
+  --site-surface: var(--panel);
   --site-surface-strong: #15181b;
-  --site-ink: #f2f2ed;
-  --site-muted: #9a9d98;
-  --site-line: #262a2d;
+  --site-ink: var(--ink);
+  --site-muted: var(--muted);
+  --site-line: var(--line);
   --site-line-strong: #3a3f42;
-  --site-signal: #d8ff4f;
-  --site-signal-ink: #0a0b0c;
+  --site-signal: var(--signal);
+  --site-signal-ink: var(--paper);
   --site-landing-field: #d8ff4f;
   --site-landing-field-ink: #0a0b0c;
   --site-code-bg: #141719;
@@ -125,8 +125,8 @@ button {
 .site-display {
   font-family: var(--font-sans);
   font-weight: 560;
-  letter-spacing: -0.055em;
-  line-height: 0.92;
+  letter-spacing: -0.04em;
+  line-height: 1.06;
   text-wrap: balance;
 }
 

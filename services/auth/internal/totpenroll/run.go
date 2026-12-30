@@ -52,10 +52,16 @@ func defaultDial(target string, creds credentials.TransportCredentials) (*grpc.C
 	return grpc.NewClient(target, grpc.WithTransportCredentials(creds))
 }
 
+// writeLine writes one newline-terminated line and reports the write error so
+// CLI output failures are never silently discarded.
+func writeLine(w io.Writer, format string, args ...any) error {
+	_, err := fmt.Fprintf(w, format+"\n", args...)
+	return err
+}
+
 func (r *runner) run(args commandArgs) int {
 	if len(args.argv) == 0 {
-		fmt.Fprintln(r.stderr, "usage: totp-enroll <begin|confirm> [flags]")
-		return 2
+		return r.writeToStderrOr(2, "usage: totp-enroll <begin|confirm> [flags]")
 	}
 	subcommand, rest := args.argv[0], commandArgs{argv: args.argv[1:]}
 	switch subcommand {
@@ -64,9 +70,18 @@ func (r *runner) run(args commandArgs) int {
 	case subcommandConfirm:
 		return r.runConfirm(rest)
 	default:
-		fmt.Fprintf(r.stderr, "totp-enroll: unknown subcommand %q\n", subcommand)
-		return 2
+		return r.writeToStderrOr(2, "totp-enroll: unknown subcommand %q", subcommand)
 	}
+}
+
+// writeToStderrOr writes one diagnostic line to stderr and returns code unless
+// the write itself fails, in which case it returns 1 so output errors are
+// never silently discarded.
+func (r *runner) writeToStderrOr(code int, format string, args ...any) int {
+	if err := writeLine(r.stderr, format, args...); err != nil {
+		return 1
+	}
+	return code
 }
 
 type commonFlags struct {
@@ -189,7 +204,9 @@ func (r *runner) runBegin(args commandArgs) int {
 	if err := writeSecretFile(secretOutput{path: outFile, value: uri}); err != nil {
 		return r.fail(1, err)
 	}
-	fmt.Fprintf(r.stdout, "TOTP enrollment URI written to %s\n", outFile)
+	if err := writeLine(r.stdout, "TOTP enrollment URI written to %s", outFile); err != nil {
+		return r.fail(1, fmt.Errorf("write standard output: %w", err))
+	}
 	return 0
 }
 
@@ -237,7 +254,9 @@ func (r *runner) runConfirm(args commandArgs) int {
 	}); err != nil {
 		return r.fail(1, fmt.Errorf("confirm TOTP enrollment: %w", err))
 	}
-	fmt.Fprintln(r.stdout, "TOTP enrollment confirmed")
+	if err := writeLine(r.stdout, "TOTP enrollment confirmed"); err != nil {
+		return r.fail(1, fmt.Errorf("write standard output: %w", err))
+	}
 	return 0
 }
 
@@ -261,7 +280,9 @@ func (r *runner) parseArgs(fs *flag.FlagSet, args commandArgs) (int, bool) {
 		return 2, false
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(r.stderr, "totp-enroll: unexpected positional arguments")
+		if err := writeLine(r.stderr, "totp-enroll: unexpected positional arguments"); err != nil {
+			return 1, false
+		}
 		return 2, false
 	}
 	return 0, true
@@ -313,6 +334,8 @@ func transportCredentials(c commonFlags) (credentials.TransportCredentials, erro
 }
 
 func (r *runner) fail(code int, err error) int {
-	fmt.Fprintf(r.stderr, "totp-enroll: %v\n", err)
+	if writeErr := writeLine(r.stderr, "totp-enroll: %v", err); writeErr != nil {
+		return 1
+	}
 	return code
 }
