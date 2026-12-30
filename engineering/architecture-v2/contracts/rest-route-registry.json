@@ -692,6 +692,14 @@
       "evidence": "packages/proto/proto/ibex/auth/v1/auth.proto"
     },
     {
+      "key": "ibex.auth.v1.AuthService.CreateSessionStepUpToken",
+      "contract_id": "grpc.auth.create-session-step-up-token.v1",
+      "owner": "auth",
+      "stability": "beta",
+      "status": "shipped",
+      "evidence": "packages/proto/proto/ibex/auth/v1/auth.proto"
+    },
+    {
       "key": "ibex.auth.v1.AuthService.CreateStepUpToken",
       "contract_id": "grpc.auth.create-step-up-token.v1",
       "owner": "auth",
