@@ -100,14 +100,9 @@ def _assert_same_rejection(out, invalid) -> None:
     assert out.json()["error"]["message"] == invalid.json()["error"]["message"]
 
 
-def test_require_token_scope_enforcement_and_legacy_unrestricted() -> None:
-    in_org, out_org = uuid4(), uuid4()
-    settings = Settings(
-        database_url=None,
-        auth_served_orgs_raw=json.dumps([str(in_org)]),
-    )
-    validator = _scoped_validator(in_org=in_org, out_org=out_org)
-    client, session = _tenant_client(settings, validator, in_org)
+def _assert_require_token_scope_sequence(
+    client: TestClient, session: _FakeSession
+) -> None:
     with client:
         invalid = _ping(client, "bad-token")
         out = _ping(client, "out-of-scope-token")
@@ -118,6 +113,17 @@ def test_require_token_scope_enforcement_and_legacy_unrestricted() -> None:
         ok = _ping(client, "in-scope-token")
         assert ok.status_code == 200
         assert session.calls == 1
+
+
+def test_require_token_scope_enforcement_and_legacy_unrestricted() -> None:
+    in_org, out_org = uuid4(), uuid4()
+    settings = Settings(
+        database_url=None,
+        auth_served_orgs_raw=json.dumps([str(in_org)]),
+    )
+    validator = _scoped_validator(in_org=in_org, out_org=out_org)
+    client, session = _tenant_client(settings, validator, in_org)
+    _assert_require_token_scope_sequence(client, session)
 
     legacy = Settings(database_url=None)
     assert legacy.auth_served_orgs is None
@@ -140,16 +146,7 @@ def test_require_token_map_derived_scope_rejects_other_org() -> None:
     assert settings.auth_served_orgs == frozenset({str(in_org)})
     validator = _scoped_validator(in_org=in_org, out_org=out_org)
     client, session = _tenant_client(settings, validator, in_org)
-    with client:
-        invalid = _ping(client, "bad-token")
-        out = _ping(client, "out-of-scope-token")
-        assert out.status_code == invalid.status_code == 401
-        assert out.json()["error"]["code"] == invalid.json()["error"]["code"]
-        assert out.json()["error"]["message"] == invalid.json()["error"]["message"]
-        assert session.calls == 0
-        ok = _ping(client, "in-scope-token")
-        assert ok.status_code == 200
-        assert session.calls == 1
+    _assert_require_token_scope_sequence(client, session)
 
 
 def test_login_pat_out_of_scope_matches_invalid_and_sets_no_cookie() -> None:

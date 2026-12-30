@@ -74,8 +74,9 @@ def test_resolve_served_scope_accepts_superset_and_rejects_map_outside() -> None
     assert scope is not None
     assert scope.allows(org_b, agent_b)
 
+    raw_outside = json.dumps([_pair(org_b, agent_b)])
     with pytest.raises(ValueError) as exc:
-        resolve_served_scope(json.dumps([_pair(org_b, agent_b)]), credentials)
+        resolve_served_scope(raw_outside, credentials)
     message = str(exc.value)
     assert "IBEX_CONTEXT_MEMORY_CREDENTIALS entry 0" in message
     assert "IBEX_CONTEXT_SERVED_SCOPES" in message
@@ -93,33 +94,35 @@ def test_resolve_served_scope_accepts_superset_and_rejects_map_outside() -> None
     ],
 )
 def test_resolve_served_scope_rejects_malformed_and_empty(raw: str, match: str) -> None:
+    credentials = parse_memory_credentials("")
     with pytest.raises(ValueError, match=match) as exc:
-        resolve_served_scope(raw, parse_memory_credentials(""))
+        resolve_served_scope(raw, credentials)
     assert "IBEX_CONTEXT_SERVED_SCOPES" in str(exc.value)
 
 
 def test_resolve_served_scope_rejects_duplicate_pairs() -> None:
     org, agent = uuid4(), uuid4()
     raw = json.dumps([_pair(org, agent), _pair(org, agent)])
+    credentials = parse_memory_credentials("")
     with pytest.raises(ValueError, match="entry 1 repeats an org_id/agent_id pair"):
-        resolve_served_scope(raw, parse_memory_credentials(""))
+        resolve_served_scope(raw, credentials)
 
 
 def test_startup_rejects_malformed_scope_and_map_outside_scope() -> None:
     org, agent = uuid4(), uuid4()
     token = _pat("m")
+    malformed_settings = _settings(
+        grpc_service_token=SecretStr("x" * 40), served_scopes="not json"
+    )
     with pytest.raises(ValueError, match="valid JSON"):
-        _startup_service_token(
-            _settings(grpc_service_token=SecretStr("x" * 40), served_scopes="not json")
-        )
+        _startup_service_token(malformed_settings)
+    outside_settings = _settings(
+        grpc_service_token=SecretStr("x" * 40),
+        memory_credentials=SecretStr(json.dumps([_entry(org, agent, token)])),
+        served_scopes=json.dumps([_pair(uuid4(), uuid4())]),
+    )
     with pytest.raises(ValueError, match="outside IBEX_CONTEXT_SERVED_SCOPES") as exc:
-        _startup_service_token(
-            _settings(
-                grpc_service_token=SecretStr("x" * 40),
-                memory_credentials=SecretStr(json.dumps([_entry(org, agent, token)])),
-                served_scopes=json.dumps([_pair(uuid4(), uuid4())]),
-            )
-        )
+        _startup_service_token(outside_settings)
     assert token not in str(exc.value)
 
 

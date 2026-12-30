@@ -24,7 +24,7 @@ from app.errors import ApiError
 from app.operator_session_auth import OperatorSessionAuthorization, require_operator_session
 from app.rate_limit_enforcement import enforce_management_rate_limit
 
-_INVALID_TOKEN_MESSAGE = "invalid or revoked token"
+_INVALID_TOKEN_MESSAGE = "invalid or revoked token"  # nosec B105 — user-facing error text, not a credential
 
 
 def _require_api_component(request: Request, attr: str, *, message: str):

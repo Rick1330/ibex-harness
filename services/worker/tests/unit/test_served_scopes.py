@@ -47,10 +47,9 @@ def test_resolve_served_scope_rejects_map_outside_scope_without_token() -> None:
     other_org, other_agent = uuid4(), uuid4()
     token = _pat("m")
     credentials = parse_memory_credentials(json.dumps([_entry(org, agent, token)]))
+    raw_outside = json.dumps([_pair(other_org, other_agent)])
     with pytest.raises(ValueError) as exc:
-        resolve_served_scope(
-            json.dumps([_pair(other_org, other_agent)]), credentials
-        )
+        resolve_served_scope(raw_outside, credentials)
     message = str(exc.value)
     assert "IBEX_WORKER_MEMORY_CREDENTIALS entry 0" in message
     assert "IBEX_WORKER_SERVED_SCOPES" in message
@@ -59,36 +58,37 @@ def test_resolve_served_scope_rejects_map_outside_scope_without_token() -> None:
     assert str(agent) not in message
 
 
-@pytest.mark.parametrize(
-    ("raw", "match"),
-    [
+def test_resolve_served_scope_rejects_malformed_and_empty() -> None:
+    malformed_cases = (
         ("[]", "at least one"),
         ("not json", "valid JSON"),
         (json.dumps([{"org_id": str(uuid4())}]), "exactly org_id and agent_id"),
         (json.dumps([_pair(str(uuid4()).upper(), uuid4())]), "canonical UUID"),
-    ],
-)
-def test_resolve_served_scope_rejects_malformed_and_empty(raw: str, match: str) -> None:
-    with pytest.raises(ValueError, match=match) as exc:
-        resolve_served_scope(raw, parse_memory_credentials(""))
-    assert "IBEX_WORKER_SERVED_SCOPES" in str(exc.value)
+    )
+    for raw, match in malformed_cases:
+        credentials = parse_memory_credentials("")
+        with pytest.raises(ValueError, match=match) as exc:
+            resolve_served_scope(raw, credentials)
+        assert "IBEX_WORKER_SERVED_SCOPES" in str(exc.value)
 
 
 def test_resolve_served_scope_rejects_duplicate_pairs() -> None:
     org, agent = uuid4(), uuid4()
     raw = json.dumps([_pair(org, agent), _pair(org, agent)])
+    credentials = parse_memory_credentials("")
     with pytest.raises(ValueError, match="entry 1 repeats an org_id/agent_id pair"):
-        resolve_served_scope(raw, parse_memory_credentials(""))
+        resolve_served_scope(raw, credentials)
 
 
 def test_settings_validates_scope_at_startup_without_echoing_token() -> None:
     org, agent = uuid4(), uuid4()
     token = _pat("m")
     raw_map = json.dumps([_entry(org, agent, token)])
-    default = Settings(memory_credentials=SecretStr(raw_map))
+    secret_map = SecretStr(raw_map)
+    default = Settings(memory_credentials=secret_map)
     assert default.served_scopes is None
     scoped = Settings(
-        memory_credentials=SecretStr(raw_map),
+        memory_credentials=secret_map,
         served_scopes=json.dumps([_pair(org, agent), _pair(uuid4(), uuid4())]),
     )
     assert scoped.served_scopes is not None
@@ -97,10 +97,11 @@ def test_settings_validates_scope_at_startup_without_echoing_token() -> None:
         Settings(served_scopes="not json")
     with pytest.raises(ValueError, match="at least one"):
         Settings(served_scopes="[]")
+    outside_scope = json.dumps([_pair(uuid4(), uuid4())])
     with pytest.raises(ValueError, match="outside IBEX_WORKER_SERVED_SCOPES") as exc:
         Settings(
-            memory_credentials=SecretStr(raw_map),
-            served_scopes=json.dumps([_pair(uuid4(), uuid4())]),
+            memory_credentials=secret_map,
+            served_scopes=outside_scope,
         )
     assert token not in str(exc.value)
 
