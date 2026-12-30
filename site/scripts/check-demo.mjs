@@ -300,13 +300,10 @@ try {
     preference,
   );
   const hero = page.locator(".summit");
-  await hero.getByRole("button", { name: /Source turn/ }).click();
-  assert.equal(await hero.getByRole("button", { name: /Source turn/ }).getAttribute("aria-pressed"), "true");
-  assert.match(await text("#memory-insight"), /Turn 3/);
-  assert.equal(await hero.locator("#memory-insight a").getAttribute("href"), "/demo/#session-conversation/7c3f9e21/turn-3");
-  await hero.getByRole("button", { name: /Next conversation/ }).click();
-  assert.match(await text("#memory-insight"), /0\.82/);
-  assert.equal(await hero.locator("#memory-insight a").getAttribute("href"), "/demo/#memory-retrievals/8e2c4a1f");
+  assert.deepEqual(
+    await hero.locator("#how-it-works a").evaluateAll(links => links.map(link => link.getAttribute("href"))),
+    ["/docs/proxy/authentication", "/docs/context/ranking-and-packing", "/demo/#run-detail/c41d09aa"],
+  );
   await hero.getByRole("link", { name: "Explore the Console ↓" }).click();
   await page.waitForURL("**/#tour");
   assert.match(await text("#tour-title"), /Follow a request/);

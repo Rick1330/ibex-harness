@@ -98,7 +98,7 @@ test('packed customer memories follow the same customer across sessions', () => 
   }
 })
 
-test('the hero refund session follows the source and asks before issuing the refund', () => {
+test('the sample refund session follows the source and asks before issuing the refund', () => {
   const source = tables.sessions.rows.find(row => row.id === '7c3f9e21')
   const preference = tables.memories.rows.find(row => row.id === '8e2c4a1f')
   const uses = retrievals(preference)
