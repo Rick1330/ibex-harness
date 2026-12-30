@@ -67,32 +67,66 @@ func (h chatCompletionHandler) finishIdempotencyCommitted(claim *idempotencyClai
 	if claim == nil {
 		return
 	}
-	if claim.Heartbeat != nil {
-		claim.Heartbeat.Stop()
-		claim.Heartbeat = nil
-	}
-	id := h.idemp()
+	stopClaimHeartbeat(claim)
+	in := committedIdempotencyInput{id: h.idemp(), claim: claim, status: status, body: body}
 	if int64(len(body)) > validation.MaxProviderResponseBytes {
 		h.logCommittedIdempotencyWarning(claim, "idempotency commit skipped: response body exceeds limit")
 		return
 	}
-	if id.Ledger != nil && claim.Ledger != nil {
-		ctx, cancel := committedIdempotencyContext(claim, id.CommitTimeout, id.Timeout)
-		defer cancel()
-		if err := id.Ledger.Finalize(ctx, *claim.Ledger, status, body); err != nil {
-			h.logCommittedIdempotencyFailure(ctx, claim, id.Metrics, "idempotency ledger finalize failed", err)
-		}
+	if h.finalizeCommittedLedger(in) {
 		return
 	}
-	if id.Store != nil {
-		ctx, cancel := committedIdempotencyContext(claim, id.CommitTimeout, id.Timeout)
-		defer cancel()
-		err := id.Store.Commit(ctx, idempotency.Token{OrgID: claim.OrgID, Key: claim.Key}, idempotency.Record{
-			Fingerprint: claim.FP, Status: status, Body: body,
+	h.commitIdempotencyRecord(in)
+}
+
+type committedIdempotencyInput struct {
+	id     chat.Idempotency
+	claim  *idempotencyClaim
+	status int
+	body   []byte
+}
+
+func stopClaimHeartbeat(claim *idempotencyClaim) {
+	if claim.Heartbeat == nil {
+		return
+	}
+	claim.Heartbeat.Stop()
+	claim.Heartbeat = nil
+}
+
+func (h chatCompletionHandler) finalizeCommittedLedger(in committedIdempotencyInput) bool {
+	if in.id.Ledger == nil {
+		return false
+	}
+	if in.claim.Ledger == nil {
+		return false
+	}
+	ctx, cancel := committedIdempotencyContext(in.claim, in.id.CommitTimeout, in.id.Timeout)
+	defer cancel()
+	err := in.id.Ledger.Finalize(ctx, *in.claim.Ledger, in.status, in.body)
+	if err != nil {
+		h.logCommittedIdempotencyFailure(committedFailureLog{
+			ctx: ctx, claim: in.claim, registry: in.id.Metrics,
+			message: "idempotency ledger finalize failed", err: err,
 		})
-		if err != nil {
-			h.logCommittedIdempotencyFailure(ctx, claim, id.Metrics, "idempotency commit failed", err)
-		}
+	}
+	return true
+}
+
+func (h chatCompletionHandler) commitIdempotencyRecord(in committedIdempotencyInput) {
+	if in.id.Store == nil {
+		return
+	}
+	ctx, cancel := committedIdempotencyContext(in.claim, in.id.CommitTimeout, in.id.Timeout)
+	defer cancel()
+	err := in.id.Store.Commit(ctx, idempotency.Token{OrgID: in.claim.OrgID, Key: in.claim.Key}, idempotency.Record{
+		Fingerprint: in.claim.FP, Status: in.status, Body: in.body,
+	})
+	if err != nil {
+		h.logCommittedIdempotencyFailure(committedFailureLog{
+			ctx: ctx, claim: in.claim, registry: in.id.Metrics,
+			message: "idempotency commit failed", err: err,
+		})
 	}
 }
 
@@ -121,17 +155,20 @@ func (h chatCompletionHandler) logCommittedIdempotencyWarning(claim *idempotency
 	h.log.WarnCtx(ctx, message, "org_id", claim.OrgID.String(), "key_len", len(claim.Key))
 }
 
-func (h chatCompletionHandler) logCommittedIdempotencyFailure(
-	ctx context.Context,
-	claim *idempotencyClaim,
-	registry *metrics.ProxyRegistry,
-	message string,
-	err error,
-) {
+type committedFailureLog struct {
+	ctx      context.Context
+	claim    *idempotencyClaim
+	registry *metrics.ProxyRegistry
+	message  string
+	err      error
+}
+
+func (h chatCompletionHandler) logCommittedIdempotencyFailure(entry committedFailureLog) {
 	if h.log != nil {
-		h.log.WarnCtx(ctx, message, "org_id", claim.OrgID.String(), "key_len", len(claim.Key), "error", err.Error())
+		h.log.WarnCtx(entry.ctx, entry.message,
+			"org_id", entry.claim.OrgID.String(), "key_len", len(entry.claim.Key), "error", entry.err.Error())
 	}
-	if registry != nil {
-		registry.IncIdempotency(metrics.IdempotencyRedisError)
+	if entry.registry != nil {
+		entry.registry.IncIdempotency(metrics.IdempotencyRedisError)
 	}
 }

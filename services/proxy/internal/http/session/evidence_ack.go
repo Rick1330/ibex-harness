@@ -49,7 +49,8 @@ func PersistEvidenceForProfile(ctx context.Context, p EvidencePersister, in evid
 		err = errors.New("evidence commit outcome is unknown")
 	}
 	out.Err = err
-	if reconciled, ok := reconcileBounded(ctx, p, in, profile, out); ok {
+	req := reconcileRequest{persister: p, input: in, profile: profile, outcome: out}
+	if reconciled, ok := reconcileBounded(ctx, req); ok {
 		return reconciled
 	}
 	if unknown {
@@ -60,17 +61,24 @@ func PersistEvidenceForProfile(ctx context.Context, p EvidencePersister, in evid
 	return out
 }
 
+type reconcileRequest struct {
+	persister EvidencePersister
+	input     evidenceoutbox.RunInput
+	profile   EvidenceAckProfile
+	outcome   EvidencePersistOutcome
+}
+
 // reconcileBounded caps reconciliation by the remaining parent deadline so a
 // response-bound request never outlives its own budget by a full
 // CheckpointTaskTimeout.
-func reconcileBounded(ctx context.Context, p EvidencePersister, in evidenceoutbox.RunInput, profile EvidenceAckProfile, out EvidencePersistOutcome) (EvidencePersistOutcome, bool) {
+func reconcileBounded(ctx context.Context, req reconcileRequest) (EvidencePersistOutcome, bool) {
 	timeout, ok := reconciliationTimeout(ctx)
 	if !ok {
-		return out, false
+		return req.outcome, false
 	}
 	reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	return reconcileEvidenceFailure(reconcileCtx, p, in, profile, out)
+	return reconcileEvidenceFailure(reconcileCtx, req)
 }
 
 func reconciliationTimeout(ctx context.Context) (time.Duration, bool) {
@@ -93,13 +101,17 @@ func isDurablePersistResult(result evidenceoutbox.PersistResult, err error) bool
 	return err == nil && result.RunID != uuid.Nil && len(result.OutboxIDs) != 0
 }
 
-func reconcileEvidenceFailure(ctx context.Context, p EvidencePersister, in evidenceoutbox.RunInput, profile EvidenceAckProfile, out EvidencePersistOutcome) (EvidencePersistOutcome, bool) {
-	source, ok := p.(evidenceoutbox.ReconciliationSource)
+func reconcileEvidenceFailure(ctx context.Context, req reconcileRequest) (EvidencePersistOutcome, bool) {
+	out := req.outcome
+	source, ok := req.persister.(evidenceoutbox.ReconciliationSource)
 	if !ok {
 		return out, false
 	}
-	proof, err := source.ReconcileRun(ctx, in)
-	if err != nil || !proof.Matches(in) {
+	proof, err := source.ReconcileRun(ctx, req.input)
+	if err != nil {
+		return out, false
+	}
+	if !proof.Matches(req.input) {
 		return out, false
 	}
 	out.Proof = &proof
@@ -107,16 +119,19 @@ func reconcileEvidenceFailure(ctx context.Context, p EvidencePersister, in evide
 		RunID: proof.RunID, OutboxIDs: append([]uuid.UUID(nil), proof.OutboxIDs...),
 		AggregateID: proof.RequestID, Replayed: true,
 	}
-	if proof.AllDelivered(in) {
+	if proof.AllDelivered(req.input) {
 		out.Status = EvidenceAckReplay
 		out.Err = nil
 		return out, true
 	}
-	if profile.AllowUncertified && proof.HasDurableRetry(in) {
-		out.Status = EvidenceAckUncertified
-		return out, true
+	if !req.profile.AllowUncertified {
+		return out, false
 	}
-	return out, false
+	if !proof.HasDurableRetry(req.input) {
+		return out, false
+	}
+	out.Status = EvidenceAckUncertified
+	return out, true
 }
 
 // EvidenceAckHTTP implements the owner-approved mapping. Uncertified is 202
@@ -129,12 +144,24 @@ func EvidenceAckHTTP(out EvidencePersistOutcome) (int, apierror.Code) {
 			return http.StatusOK, ""
 		}
 	case EvidenceAckUncertified:
-		if out.Proof != nil && out.Proof.HasDurableRetry(out.Input) &&
-			out.Proof.RunID == out.Result.RunID && sameUUIDList(out.Proof.OutboxIDs, out.Result.OutboxIDs) {
+		if uncertifiedAccepted(out) {
 			return http.StatusAccepted, ""
 		}
 	}
 	return http.StatusServiceUnavailable, apierror.CodeEvidenceUnavailable
+}
+
+func uncertifiedAccepted(out EvidencePersistOutcome) bool {
+	if out.Proof == nil {
+		return false
+	}
+	if !out.Proof.HasDurableRetry(out.Input) {
+		return false
+	}
+	if out.Proof.RunID != out.Result.RunID {
+		return false
+	}
+	return sameUUIDList(out.Proof.OutboxIDs, out.Result.OutboxIDs)
 }
 
 // WriteEvidenceAck writes the stable success/accepted body or payload-free 503
@@ -160,7 +187,10 @@ func WriteEvidenceAck(w http.ResponseWriter, out EvidencePersistOutcome, request
 }
 
 func validPersistResult(result evidenceoutbox.PersistResult) bool {
-	if result.RunID == uuid.Nil || len(result.OutboxIDs) == 0 {
+	if result.RunID == uuid.Nil {
+		return false
+	}
+	if len(result.OutboxIDs) == 0 {
 		return false
 	}
 	for _, id := range result.OutboxIDs {

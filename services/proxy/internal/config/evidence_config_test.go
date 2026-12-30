@@ -6,40 +6,35 @@ import (
 	"time"
 )
 
-func TestLoad_EvidenceModeDefaults(t *testing.T) {
-	withProxyEnv(t, map[string]string{
-		"IBEX_ENV":                 "development",
-		"POSTGRES_DSN":             "",
-		"IBEX_PROXY_EVIDENCE_MODE": "",
-	})
+func assertEvidenceModeLoad(t *testing.T, env map[string]string, wantMode string) {
+	t.Helper()
+	withProxyEnv(t, env)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.EvidenceMode != EvidenceModePostResponse {
-		t.Fatalf("EvidenceMode = %q, want %q", cfg.EvidenceMode, EvidenceModePostResponse)
+	if cfg.EvidenceMode != wantMode {
+		t.Fatalf("EvidenceMode = %q, want %q", cfg.EvidenceMode, wantMode)
 	}
 	if cfg.EvidenceTimeout != defaultEvidenceTimeout {
 		t.Fatalf("EvidenceTimeout = %s, want %s", cfg.EvidenceTimeout, defaultEvidenceTimeout)
 	}
 }
 
+func TestLoad_EvidenceModeDefaults(t *testing.T) {
+	assertEvidenceModeLoad(t, map[string]string{
+		"IBEX_ENV":                 "development",
+		"POSTGRES_DSN":             "",
+		"IBEX_PROXY_EVIDENCE_MODE": "",
+	}, EvidenceModePostResponse)
+}
+
 func TestLoad_EvidenceModeResponseBoundRequiresPostgresDSN(t *testing.T) {
-	withProxyEnv(t, map[string]string{
+	assertEvidenceModeLoad(t, map[string]string{
 		"IBEX_ENV":                 "development",
 		"IBEX_PROXY_EVIDENCE_MODE": "  RESPONSE_BOUND  ",
 		"POSTGRES_DSN":             "postgres://user:pass@db:5432/ibex",
-	})
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.EvidenceMode != EvidenceModeResponseBound {
-		t.Fatalf("EvidenceMode = %q, want %q", cfg.EvidenceMode, EvidenceModeResponseBound)
-	}
-	if cfg.EvidenceTimeout != defaultEvidenceTimeout {
-		t.Fatalf("EvidenceTimeout = %s, want %s", cfg.EvidenceTimeout, defaultEvidenceTimeout)
-	}
+	}, EvidenceModeResponseBound)
 }
 
 func TestLoad_EvidenceModeResponseBoundWithoutPostgresDSNRejected(t *testing.T) {
@@ -52,7 +47,10 @@ func TestLoad_EvidenceModeResponseBoundWithoutPostgresDSNRejected(t *testing.T) 
 	if err == nil {
 		t.Fatal("expected Load to reject response_bound without POSTGRES_DSN")
 	}
-	if !strings.Contains(err.Error(), "IBEX_PROXY_EVIDENCE_MODE") || !strings.Contains(err.Error(), "POSTGRES_DSN") {
+	if !strings.Contains(err.Error(), "IBEX_PROXY_EVIDENCE_MODE") {
+		t.Fatalf("Load() error=%v, want error naming IBEX_PROXY_EVIDENCE_MODE and POSTGRES_DSN", err)
+	}
+	if !strings.Contains(err.Error(), "POSTGRES_DSN") {
 		t.Fatalf("Load() error=%v, want error naming IBEX_PROXY_EVIDENCE_MODE and POSTGRES_DSN", err)
 	}
 }
@@ -146,7 +144,11 @@ func TestUnit_Config_ApplyDefaultsEvidencePreservesExplicitZeroFromEnv(t *testin
 	if cfg.EvidenceTimeout != 0 {
 		t.Fatalf("EvidenceTimeout = %s, want 0 preserved for Validate", cfg.EvidenceTimeout)
 	}
-	if err := cfg.validateEvidence(); err == nil || !strings.Contains(err.Error(), "IBEX_PROXY_EVIDENCE_TIMEOUT") {
+	err := cfg.validateEvidence()
+	if err == nil {
+		t.Fatal("validateEvidence() error=<nil> want timeout error naming IBEX_PROXY_EVIDENCE_TIMEOUT")
+	}
+	if !strings.Contains(err.Error(), "IBEX_PROXY_EVIDENCE_TIMEOUT") {
 		t.Fatalf("validateEvidence() error=%v, want timeout error naming IBEX_PROXY_EVIDENCE_TIMEOUT", err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 
+	pkgsession "github.com/Rick1330/ibex-harness/packages/session"
 	httptrace "github.com/Rick1330/ibex-harness/services/proxy/internal/http/trace"
 	"github.com/google/uuid"
 )
@@ -15,6 +16,25 @@ var (
 	errResponseBoundFenceInvalid         = errors.New("session evidence: invalid authoritative session fence")
 )
 
+// PersistResponseBoundInput carries the inputs for a synchronous response-bound
+// evidence write.
+type PersistResponseBoundInput struct {
+	Persister  EvidencePersister
+	FenceStore any
+	Snap       httptrace.AssembleInput
+	Meta       SnapshotMeta
+	Extras     EvidenceExtras
+	Profile    EvidenceAckProfile
+}
+
+// PreflightInput carries the inputs for a response-bound evidence preflight.
+type PreflightInput struct {
+	Persister  EvidencePersister
+	FenceStore any
+	OrgID      uuid.UUID
+	SessionID  uuid.UUID
+}
+
 // PersistResponseBoundEvidence builds certified evidence from the authoritative
 // session fence and persists it synchronously. Response-bound callers pass
 // EvidenceAckProfile{Required: true, AllowUncertified: false} and must write
@@ -22,28 +42,20 @@ var (
 //
 // fenceStore may be any value that implements LookupEvidenceFence (for example
 // the session store); missing, non-conforming, or typed-nil stores fail closed.
-func PersistResponseBoundEvidence(
-	ctx context.Context,
-	persister EvidencePersister,
-	fenceStore any,
-	snap httptrace.AssembleInput,
-	meta SnapshotMeta,
-	extras EvidenceExtras,
-	profile EvidenceAckProfile,
-) EvidencePersistOutcome {
-	p := EffectiveEvidence(persister)
+func PersistResponseBoundEvidence(ctx context.Context, input PersistResponseBoundInput) EvidencePersistOutcome {
+	p := EffectiveEvidence(input.Persister)
 	if p == nil {
-		return responseBoundUnavailable(snap, meta, extras, errResponseBoundPersisterUnavailable)
+		return responseBoundUnavailable(input.Snap, input.Meta, input.Extras, errResponseBoundPersisterUnavailable)
 	}
-	store, err := effectiveFenceLookup(fenceStore)
+	store, err := effectiveFenceLookup(input.FenceStore)
 	if err != nil {
-		return responseBoundUnavailable(snap, meta, extras, err)
+		return responseBoundUnavailable(input.Snap, input.Meta, input.Extras, err)
 	}
-	in, err := BuildCertifiedEvidenceRun(ctx, store, snap, meta, extras)
+	run, err := BuildCertifiedEvidenceRun(ctx, store, input.Snap, input.Meta, input.Extras)
 	if err != nil {
-		return responseBoundUnavailable(snap, meta, extras, err)
+		return responseBoundUnavailable(input.Snap, input.Meta, input.Extras, err)
 	}
-	return PersistEvidenceForProfile(ctx, p, in, profile)
+	return PersistEvidenceForProfile(ctx, p, run, input.Profile)
 }
 
 func responseBoundUnavailable(snap httptrace.AssembleInput, meta SnapshotMeta, extras EvidenceExtras, err error) EvidencePersistOutcome {
@@ -57,34 +69,42 @@ func responseBoundUnavailable(snap httptrace.AssembleInput, meta SnapshotMeta, e
 // PreflightResponseBoundEvidence verifies the response-bound prerequisites
 // before the provider is called: a usable persister, a fence-capable store,
 // tenant/session identity, and a valid authoritative session fence.
-func PreflightResponseBoundEvidence(
-	ctx context.Context,
-	persister EvidencePersister,
-	fenceStore any,
-	orgID, sessionID uuid.UUID,
-) error {
-	if EffectiveEvidence(persister) == nil {
+func PreflightResponseBoundEvidence(ctx context.Context, input PreflightInput) error {
+	if EffectiveEvidence(input.Persister) == nil {
 		return errResponseBoundPersisterUnavailable
 	}
-	store, err := effectiveFenceLookup(fenceStore)
+	store, err := effectiveFenceLookup(input.FenceStore)
 	if err != nil {
 		return err
 	}
-	return verifySessionFence(ctx, store, orgID, sessionID)
+	return verifySessionFence(ctx, store, input.OrgID, input.SessionID)
 }
 
 func verifySessionFence(ctx context.Context, store evidenceFenceLookup, orgID, sessionID uuid.UUID) error {
-	if orgID == uuid.Nil || sessionID == uuid.Nil {
+	if orgID == uuid.Nil {
+		return errResponseBoundFenceUnavailable
+	}
+	if sessionID == uuid.Nil {
 		return errResponseBoundFenceUnavailable
 	}
 	fence, err := store.LookupEvidenceFence(ctx, orgID, sessionID)
 	if err != nil {
 		return errResponseBoundFenceUnavailable
 	}
-	if fence.ResourceType != "session" || fence.ResourceID != sessionID || fence.ResourceVersion <= 0 {
+	if !validSessionFence(fence, sessionID) {
 		return errResponseBoundFenceInvalid
 	}
 	return nil
+}
+
+func validSessionFence(fence pkgsession.EvidenceFence, sessionID uuid.UUID) bool {
+	if fence.ResourceType != "session" {
+		return false
+	}
+	if fence.ResourceID != sessionID {
+		return false
+	}
+	return fence.ResourceVersion > 0
 }
 
 func effectiveFenceLookup(store any) (evidenceFenceLookup, error) {
@@ -99,7 +119,10 @@ func effectiveFenceLookup(store any) (evidenceFenceLookup, error) {
 		}
 	}
 	lookup, ok := store.(evidenceFenceLookup)
-	if !ok || lookup == nil {
+	if !ok {
+		return nil, errResponseBoundFenceUnavailable
+	}
+	if lookup == nil {
 		return nil, errResponseBoundFenceUnavailable
 	}
 	return lookup, nil
