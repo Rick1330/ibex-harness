@@ -66,7 +66,7 @@ const proxyPercentiles = computed(() => [
   { label: 'p50', value: latestProxy.k6.p50_ms, display: `${formatNumber(latestProxy.k6.p50_ms, 3)} ms`, note: 'median', color: 'var(--chart-lime)' },
   { label: 'p95', value: latestProxy.k6.p95_ms, display: `${formatNumber(latestProxy.k6.p95_ms, 3)} ms`, color: 'var(--chart-blue)' },
   { label: 'p99', value: latestProxy.k6.p99_ms, display: `${formatNumber(latestProxy.k6.p99_ms, 3)} ms`, color: 'var(--chart-pink)' },
-  { label: 'p999', value: latestProxy.k6.p999_ms, display: `${formatNumber(latestProxy.k6.p999_ms, 3)} ms`, note: 'extreme tail', color: 'var(--chart-violet)' },
+  { label: 'p999', value: latestProxy.k6.p999_ms, display: `${formatNumber(latestProxy.k6.p999_ms, 3)} ms`, note: 'extreme tail', color: 'var(--chart-graphite)' },
 ])
 
 const stageRows = computed(() => [
@@ -579,7 +579,7 @@ function proxyLatencyModal(row: number): GraphModalState {
       { label: 'p50', values: proxyHistory.value.map(item => item.k6.p50_ms), color: 'var(--chart-lime)', suffix: ' ms', digits: 3 },
       { label: 'p95', values: proxyHistory.value.map(item => item.k6.p95_ms), color: 'var(--chart-blue)', suffix: ' ms', digits: 3 },
       { label: 'p99', values: proxyHistory.value.map(item => item.k6.p99_ms), color: 'var(--chart-pink)', suffix: ' ms', digits: 3 },
-      { label: 'p999', values: proxyHistory.value.map(item => item.k6.p999_ms), color: 'var(--chart-violet)', suffix: ' ms', digits: 3 },
+      { label: 'p999', values: proxyHistory.value.map(item => item.k6.p999_ms), color: 'var(--chart-graphite)', suffix: ' ms', digits: 3 },
     ],
     lineLabels: proxyModalLabels.value,
     selectable: true,
@@ -589,7 +589,7 @@ function proxyLatencyModal(row: number): GraphModalState {
       { label: 'p50', value: `${formatNumber(k6.p50_ms, 3)} ms`, note: 'median', color: 'var(--chart-lime)' },
       { label: 'p95', value: `${formatNumber(k6.p95_ms, 3)} ms`, note: 'warm path', color: 'var(--chart-blue)' },
       { label: 'p99', value: `${formatNumber(k6.p99_ms, 3)} ms`, note: 'tail', color: 'var(--chart-pink)' },
-      { label: 'p999', value: `${formatNumber(k6.p999_ms, 3)} ms`, note: 'extreme tail', color: 'var(--chart-violet)' },
+      { label: 'p999', value: `${formatNumber(k6.p999_ms, 3)} ms`, note: 'extreme tail', color: 'var(--chart-graphite)' },
     ], {
       p50: compareMetric('p50', k6.p50_ms, older?.k6.p50_ms, { digits: 3, unit: ' ms' }),
       p95: compareMetric('p95', k6.p95_ms, older?.k6.p95_ms, { digits: 3, unit: ' ms' }),
@@ -759,7 +759,7 @@ function rankingModal(row: number): GraphModalState {
       { label: 'P@5', value: formatPercent(metrics.precision_at_5), note: 'precision', color: 'var(--chart-lime)' },
       { label: 'R@10', value: formatPercent(metrics.recall_at_10), note: 'recall', color: 'var(--chart-blue)' },
       { label: 'MRR', value: formatPercent(metrics.mrr), note: 'rank', color: 'var(--chart-pink)' },
-      { label: 'Order', value: formatPercent(metrics.expected_order_match), note: 'sequence', color: 'var(--chart-violet)' },
+      { label: 'Order', value: formatPercent(metrics.expected_order_match), note: 'sequence', color: 'var(--chart-graphite)' },
     ], {
       'P@5': compareMetric('P@5', metrics.precision_at_5 * 100, older ? older.metrics.precision_at_5 * 100 : undefined, { digits: 1, unit: '%', higherIsBetter: true }),
       'R@10': compareMetric('R@10', metrics.recall_at_10 * 100, older ? older.metrics.recall_at_10 * 100 : undefined, { digits: 1, unit: '%', higherIsBetter: true }),
@@ -817,7 +817,7 @@ function writeModal(kind: 'history' | 'latest' | 'gate', row: number): GraphModa
       { label: 'p50', value: `${formatNumber(metrics.latency_ms_p50, 1)} ms`, note: 'median', color: 'var(--chart-lime)' },
       { label: 'p95', value: `${formatNumber(metrics.latency_ms_p95, 1)} ms`, note: 'gate 200 ms', color: 'var(--chart-blue)' },
       { label: 'p99', value: `${formatNumber(metrics.latency_ms_p99, 1)} ms`, note: `${formatNumber(metrics.latency_ms_p99 / metrics.latency_ms_p95, 1)}× p95`, color: 'var(--chart-pink)' },
-      { label: 'p99/p95', value: `${formatNumber(metrics.latency_ms_p99 / metrics.latency_ms_p95, 1)}×`, note: 'tail spread', color: 'var(--chart-violet)' },
+      { label: 'p99/p95', value: `${formatNumber(metrics.latency_ms_p99 / metrics.latency_ms_p95, 1)}×`, note: 'tail spread', color: 'var(--chart-graphite)' },
     ], {
       p50: compareMetric('p50', metrics.latency_ms_p50, older?.metrics.latency_ms_p50, { digits: 1, unit: ' ms' }),
       p95: compareMetric('p95', metrics.latency_ms_p95, older?.metrics.latency_ms_p95, { digits: 1, unit: ' ms' }),
@@ -877,7 +877,7 @@ function extractionModal(kind: 'categories' | 'summary', row: number): GraphModa
       { label: 'Macro precision', value: formatPercent(run.metrics.precision_macro), note: 'precision', color: 'var(--chart-lime)' },
       { label: 'Macro recall', value: formatPercent(run.metrics.recall_macro), note: 'recall', color: 'var(--chart-blue)' },
       { label: 'Category', value: formatPercent(run.metrics.category_assignment_accuracy), note: 'assignment', color: 'var(--chart-pink)' },
-      { label: 'Temporal', value: formatPercent(run.metrics.temporal_field_accuracy), note: 'fields', color: 'var(--chart-violet)' },
+      { label: 'Temporal', value: formatPercent(run.metrics.temporal_field_accuracy), note: 'fields', color: 'var(--chart-graphite)' },
     ], {
       'Macro precision': compareMetric('Macro precision', run.metrics.precision_macro * 100, older ? older.metrics.precision_macro * 100 : undefined, { digits: 1, unit: '%', higherIsBetter: true }),
       'Macro recall': compareMetric('Macro recall', run.metrics.recall_macro * 100, older ? older.metrics.recall_macro * 100 : undefined, { digits: 1, unit: '%', higherIsBetter: true }),

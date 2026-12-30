@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { searchShortcut } from '../utils/siteInteractions'
 import { computed, onMounted, onUnmounted, ref } from "#imports";
 const { items, placeholder } = defineProps<{
   items: { name: string; href: string }[];
   placeholder: string;
 }>();
 const dialog = ref<HTMLDialogElement>();
+const ready = ref(false);
 const query = ref("");
 const showing = ref(false);
 const filtered = computed(() =>
@@ -18,17 +20,16 @@ function open() {
   dialog.value?.showModal();
 }
 function keys(e: KeyboardEvent) {
-  if (e.key.toLowerCase() !== "k") return;
-  if (e.metaKey || e.ctrlKey) {
+  if (searchShortcut(e)) {
     e.preventDefault();
     open();
   }
 }
-onMounted(() => { window.addEventListener("keydown", keys); });
+onMounted(() => { window.addEventListener("keydown", keys); ready.value = true; });
 onUnmounted(() => { window.removeEventListener("keydown", keys); });
 </script>
 <template>
-  <button class="find" :aria-label="placeholder" @click="open">
+  <button :data-search-ready="ready" class="find" :aria-label="placeholder" @click="open">
     <svg
       width="17"
       height="17"
@@ -61,12 +62,13 @@ onUnmounted(() => { window.removeEventListener("keydown", keys); });
         ><button @click="dialog?.close()">Esc</button>
       </div>
       <div v-if="showing" class="results">
-        <a
+        <NuxtLink
           v-for="item in filtered"
           :key="item.name + item.href"
-          :href="item.href"
+          :to="item.href"
+          :external="item.href.startsWith('#') || item.href.startsWith('/demo/')"
           @click="dialog?.close()"
-          >{{ item.name }} <span>↗</span></a
+          >{{ item.name }} <span>↗</span></NuxtLink
         >
         <p v-if="!filtered.length">No matches. Try a shorter search.</p>
       </div>

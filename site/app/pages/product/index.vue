@@ -73,48 +73,36 @@ const selected = shallowRef(requiredSample(routes[0]));
                 >{{ name }}<code>{{ selected.steps[i] }}</code>
               </div>
               <p>{{ selected.note }}</p>
-              <a
-                :href="
+              <NuxtLink
+:external="Boolean(selected.link)"
+                :to="
                   selected.link
                     ? '/demo/#' + selected.link
                     : '/docs/proxy/authentication'
                 "
-                >{{ selected.cta }} →</a
+                >{{ selected.cta }} →</NuxtLink
               >
             </div>
           </div>
         </section>
+        <LandingConsole />
+        <LandingDropIn />
+        <LandingQuickstart />
         <section class="feature">
           <div>
-            <small>01 / Inspect a request</small>
-            <h2>What reaches the model?</h2>
-            <p>
-              Switch between the incoming message, its context budget and the
-              trace. These examples use synthetic data.
-            </p>
-            <a href="/docs/architecture/request-lifecycle"
-              >Request architecture ↗</a
-            >
-          </div>
-          <div class="embedded"><LandingConsole /></div>
-        </section>
-        <RequestStory />
-        <section class="feature">
-          <div>
-            <small>03 / Failure modes</small>
+            <small>Failure modes</small>
             <h2>When a dependency fails.</h2>
           </div>
           <div>
             <details v-for="(item, index) in failures.cases" :key="item.title" :open="index === 0">
               <summary>{{ item.title }}</summary>
               <p>{{ item.description }}</p>
-              <a :href="item.href">{{ item.label }}</a>
+              <NuxtLink :to="item.href">{{ item.label }}</NuxtLink>
             </details>
           </div>
         </section>
       </main>
     </div>
-    <LandingDropIn /><LandingQuickstart />
   </div>
 </template>
 <style scoped>

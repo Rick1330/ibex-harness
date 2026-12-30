@@ -367,7 +367,7 @@
           "Conversation": "Reroute parcel to my office address",
           "Agent": "Order Triage",
           "Status": "active",
-          "User": "u_91c0…3e",
+          "User": "u_4f2a…91",
           "Tools": "reroute_parcel",
           "Recall / writes": "↓4 ↑1",
           "Turns": "2",
@@ -399,13 +399,13 @@
           "Conversation": "Refund for a damaged blender, order #47790",
           "Agent": "Refund Reviewer",
           "Status": "completed",
-          "User": "u_22be…c4",
+          "User": "u_4f2a…91",
           "Tools": "lookup_order issue_refund",
           "Recall / writes": "↓7 ↑2",
           "Turns": "3",
           "Tokens": "27.0k",
           "Latency": "3.4 s",
-          "When": "11:41",
+          "When": "11:49",
           "Last event": "I’ve issued the refund to your original card."
         }
       },
@@ -447,7 +447,7 @@
           "Conversation": "Do you ship to Norway?",
           "Agent": "Support Concierge",
           "Status": "abandoned",
-          "User": "u_a7d3…58",
+          "User": "u_4f2a…91",
           "Tools": "none",
           "Recall / writes": "↓2 ↑0",
           "Turns": "2",
@@ -463,7 +463,7 @@
           "Conversation": "Is my package stuck in customs?",
           "Agent": "Order Triage",
           "Status": "completed",
-          "User": "u_22be…c4",
+          "User": "u_4f2a…91",
           "Tools": "track_parcel",
           "Recall / writes": "↓5 ↑1",
           "Turns": "3",
@@ -501,7 +501,7 @@
           "Turns": "4",
           "Tokens": "32.3k",
           "Latency": "4.1 s",
-          "When": "11:39",
+          "When": "11:50",
           "Last event": "I’ve opened claim W-2291 for you."
         }
       },
@@ -527,7 +527,7 @@
           "Conversation": "Change the delivery address on a placed order",
           "Agent": "Support Concierge",
           "Status": "completed",
-          "User": "u_22be…c4",
+          "User": "u_4f2a…91",
           "Tools": "lookup_order update_address",
           "Recall / writes": "↓5 ↑1",
           "Turns": "3",
@@ -559,13 +559,13 @@
           "Conversation": "Return label for the wrong-size jacket",
           "Agent": "Refund Reviewer",
           "Status": "completed",
-          "User": "u_6e10…07",
+          "User": "u_4f2a…91",
           "Tools": "issue_label",
           "Recall / writes": "↓6 ↑2",
           "Turns": "5",
           "Tokens": "41.6k",
           "Latency": "5.2 s",
-          "When": "11:28",
+          "When": "11:51",
           "Last event": "Here is your prepaid return label."
         }
       }
@@ -1260,7 +1260,7 @@
           "Destination": "clickhouse.turns",
           "Attempts": "1",
           "Last error": "—",
-          "When": "11:41"
+          "When": "11:49"
         }
       }
     ],

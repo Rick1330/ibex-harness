@@ -150,9 +150,16 @@ const active = shallowRef(requiredSample(actions[0]));
 .feature button {
   justify-content: space-between;
 }
-.feature button[aria-pressed="true"],
+.feature button[aria-pressed="true"] {
+  text-decoration: underline;
+  text-underline-offset: 5px;
+  text-decoration-thickness: 2px;
+}
+.feature button[aria-pressed="false"] span {
+  visibility: hidden;
+}
 .marketing .feature .channels a:hover {
-  color: var(--signal);
+  background: var(--panel);
 }
 .answer {
   background: var(--panel);

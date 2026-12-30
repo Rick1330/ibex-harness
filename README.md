@@ -8,62 +8,44 @@
 <h1 align="center">IBEX Harness</h1>
 
 <p align="center">
-  <strong>Give agents memory across sessions. See what reached the model.</strong>
+  <a href="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://codecov.io/gh/Rick1330/ibex-harness"><img alt="codecov" src="https://codecov.io/gh/Rick1330/ibex-harness/graph/badge.svg"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Rick1330/ibex-harness&platform=github.com"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/Rick1330/ibex-harness/badge"></a>
+  <a href="https://www.bestpractices.dev/projects/13590"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/13590/badge"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a></p>
+
+<p align="center">
+  <strong>Self-hosted memory and context for multi-tenant AI agents.</strong>
 </p>
 
 <p align="center">
-  <a href="https://ibexharness.com/demo/#session-timeline/7c3f9e21"><strong>Open interactive demo</strong></a> ·
-  <a href="#quick-start">Self-host</a> ·
-  <a href="https://ibexharness.com/docs/getting-started/quickstart">Developer quickstart</a> ·
-  <a href="https://ibexharness.com/docs">Documentation</a>
+  <a href="#quick-start">Run locally</a> ·
+  <a href="https://ibexharness.com/demo/#session-conversation/7c3f9e21/turn-2">Try the Console</a> ·
+  <a href="https://ibexharness.com/docs">Documentation</a> ·
+  <a href="#status-and-evidence">Project status</a>
 </p>
-
-IBEX Harness is a self-hosted memory and context layer for multi-tenant agents.
-Point your OpenAI-compatible client at the proxy. IBEX checks the caller and agent,
-retrieves memories within their scope and fits the selected context into the model’s token budget.
-
-<a href="https://ibexharness.com/demo/#session-timeline/7c3f9e21">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/app/assets/tour/session-timeline-1440-dark.png">
-    <img src="site/app/assets/tour/session-timeline-1440-light.png" width="100%" alt="Sample session timeline showing the memories selected for a parcel reroute, the model request and the tool result">
-  </picture>
-</a>
-
-*Sample Console · Order #48213 · All records are synthetic. No account required.*
-
-## Follow one decision
-
-A customer asks, “Can you send it to my office instead?” Two addresses appear in memory.
-Which one reaches the model, and how can an operator check?
-
-1. **[Read turn two](https://ibexharness.com/demo/#session-conversation/7c3f9e21/turn-2).**
-   Compare the customer’s request with the `reroute_parcel` call.
-2. **[Inspect recall](https://ibexharness.com/demo/#session-memories/7c3f9e21).**
-   The office on Pine Street is included. The older Harbor Road address is excluded.
-3. **[Trace the source](https://ibexharness.com/demo/#memory-lineage/2b70d9e3).**
-   Follow the office address back to the conversation where the customer supplied it.
 
 ## Between your agent and the model
 
-```mermaid
-flowchart LR
-    A[Agent] --> P[IBEX proxy]
-    P -->|Verify caller| I[Auth service]
-    P -->|Tenant and budget| C[Context assembly]
-    C <-->|Scoped retrieval| M[(Memory)]
-    C -->|Selected context| P
-    P -->|Forward request| L[Model provider]
-    P -.->|After response| E[(Evidence outbox)]
-```
+A customer changes their delivery address on Monday. On Friday they ask your agent to
+“send it to my office.” Which address does the model see?
 
-**Identity comes first.** The proxy verifies the caller and the agent before retrieving memory.
-If retrieval misses its deadline, the request can continue with the directive alone.
-For direct search and write operations, see the [MCP memory server](services/mcp-memory/README.md).
+IBEX Harness sits behind your OpenAI-compatible client. The proxy verifies the caller and
+agent, retrieves memories within the tenant, and fits the relevant context into a token
+budget before forwarding the request. If retrieval times out, the directive alone can
+still guide the model.
 
-**Capture is best effort.** The dotted path applies to governed sessions with evidence configured.
-A successful reply alone cannot prove that a trace was saved.
-[Read the failure walkthrough](https://ibexharness.com/blog/successful-response-missing-evidence)
-or check the [evidence boundaries](#status-and-evidence).
+The [sample Console](https://ibexharness.com/demo/) opens directly on synthetic records.
+Try these investigations without an account.
+
+| Question | Where to look |
+| --- | --- |
+| Why did the agent use Pine Street? | [Compare the selected and superseded addresses](https://ibexharness.com/demo/#session-memories/7c3f9e21) |
+| Who supplied the new address? | [Follow the memory back to its source turn](https://ibexharness.com/demo/#memory-lineage/2b70d9e3) |
+| Did the provider answer? | [Find the timeout in a separate run](https://ibexharness.com/demo/#run-detail/c41d09aa) |
+
+Evidence capture is best effort. A successful response [can leave an incomplete trace](https://ibexharness.com/blog/successful-response-missing-evidence).
+For direct memory reads and writes, see the [MCP server](services/mcp-memory/README.md).
 
 ## Quick start
 
@@ -191,13 +173,6 @@ before relying on a capability.
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md). Every commit needs a DCO sign-off
 (`git commit -s`), and every pull request must link a tracking issue. Conventional Commits are enforced by CI.
-
-<p align="center">
-  <a href="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Rick1330/ibex-harness/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://codecov.io/gh/Rick1330/ibex-harness"><img alt="codecov" src="https://codecov.io/gh/Rick1330/ibex-harness/graph/badge.svg"></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/Rick1330/ibex-harness&platform=github.com"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/Rick1330/ibex-harness/badge"></a>
-  <a href="https://www.bestpractices.dev/projects/13590"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/13590/badge"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a></p>
 
 ## License
 
