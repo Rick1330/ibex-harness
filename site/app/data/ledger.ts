@@ -142,7 +142,7 @@ const evidenceFactRows: readonly EvidenceFactRow[] = [
   ['G0 contract shapes', '5', 'accepted 2026-10-10'],
   ['Open gaps', '12', '6 partial, 6 open'],
   ['Published p99 SLO', '—', 'no hosted/reference run'],
-  ['License', 'MIT', 'self-hosted source'],
+  ['License', 'Apache-2.0', 'self-hosted source'],
 ]
 
 export const evidenceFacts = evidenceFactRows.map(([label, value, note]) => ({ label, value, note }))

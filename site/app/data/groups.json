@@ -1,0 +1,124 @@
+[
+  {
+    "title": "Lifecycle",
+    "items": [
+      {
+        "key": "overview",
+        "icon": "grid"
+      },
+      {
+        "key": "agents",
+        "icon": "bot"
+      },
+      {
+        "key": "sessions",
+        "icon": "chat"
+      },
+      {
+        "key": "memories",
+        "icon": "brain"
+      },
+      {
+        "key": "evidence",
+        "icon": "receipt"
+      }
+    ]
+  },
+  {
+    "title": "Context",
+    "items": [
+      {
+        "key": "directives",
+        "icon": "file"
+      },
+      {
+        "key": "policies",
+        "icon": "shield"
+      }
+    ]
+  },
+  {
+    "title": "Investigate",
+    "items": [
+      {
+        "key": "explore",
+        "icon": "compass"
+      }
+    ]
+  },
+  {
+    "title": "Operate",
+    "items": [
+      {
+        "key": "platform",
+        "icon": "pulse"
+      },
+      {
+        "key": "coverage",
+        "icon": "layers"
+      },
+      {
+        "key": "settings",
+        "icon": "gear"
+      }
+    ]
+  },
+  {
+    "title": "Operations preview",
+    "items": [
+      {
+        "key": "audit-log",
+        "icon": "history"
+      },
+      {
+        "key": "incidents",
+        "icon": "alarm"
+      },
+      {
+        "key": "drift",
+        "icon": "branch"
+      },
+      {
+        "key": "budgets",
+        "icon": "gauge"
+      },
+      {
+        "key": "analytics",
+        "icon": "bar"
+      },
+      {
+        "key": "providers",
+        "icon": "server"
+      },
+      {
+        "key": "mcp-tools",
+        "icon": "tool"
+      },
+      {
+        "key": "access",
+        "icon": "key"
+      }
+    ]
+  },
+  {
+    "title": "Sign-in illustrations",
+    "items": [
+      {
+        "key": "login",
+        "icon": "lock"
+      },
+      {
+        "key": "login-states",
+        "icon": "info"
+      },
+      {
+        "key": "session-lifecycle",
+        "icon": "repeat"
+      },
+      {
+        "key": "auth-in-console",
+        "icon": "eye"
+      }
+    ]
+  }
+]
