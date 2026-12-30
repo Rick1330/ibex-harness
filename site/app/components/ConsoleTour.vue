@@ -1,22 +1,15 @@
 <script setup lang="ts">
 import { tourStep } from "../utils/siteInteractions";
 import { requiredSample } from "../data/samples";
-import {
-  computed,
-  ref,
-  watch,
-  useFetch,
-  onBeforeUnmount,
-  onMounted,
-} from "#imports";
+import { computed, ref, useState, onBeforeUnmount, onMounted } from "#imports";
 const views = [
   {
     name: "Sessions",
     screen: "session-conversation",
-    record: "/7c3f9e21",
+    record: "/7c3f9e21/turn-2",
     title: "How did the agent know the address?",
     detail:
-      "The customer said “my office.” A saved address gave the agent what it needed to reroute order #48213. Select a turn to see the exchange.",
+      "In turn two, Support Concierge recalls the office address and sends it to the carrier.",
     action: "Read the conversation",
   },
   {
@@ -25,16 +18,16 @@ const views = [
     record: "/7c3f9e21",
     title: "Where did the time go?",
     detail:
-      "The second turn took 1.3 seconds. Only 41 milliseconds went to memory retrieval. Compare the time and context used by each turn.",
+      "Compare recall, context packing and model time across four turns of order #48213.",
     action: "Inspect the timeline",
   },
   {
     name: "Memory lineage",
     screen: "memory-lineage",
     record: "/8e2c4a1f",
-    title: "Who supplied that preference?",
+    title: "Where did the refund preference come from?",
     detail:
-      "A customer asked for a refund to their original card. Follow that sentence to the saved preference and see where it appeared again.",
+      "Follow the customer’s exact words to the saved memory and the next request that used it.",
     action: "Trace the memory",
   },
   {
@@ -43,7 +36,7 @@ const views = [
     record: "/support-concierge",
     title: "Which instructions were active?",
     detail:
-      "Open Support Concierge to compare its sessions and memories with the directive that guided its replies.",
+      "Compare the agent’s sessions and memories with the directive that guided its replies.",
     action: "Inspect the agent",
   },
   {
@@ -52,7 +45,7 @@ const views = [
     record: "/c41d09aa",
     title: "What failed at checkout?",
     detail:
-      "The discount request reached the provider and timed out. Find the failed call and check which parts of the trace survived.",
+      "The model timed out. Inspect the failed call and the spans that completed before it.",
     action: "Find the timeout",
   },
   {
@@ -61,57 +54,34 @@ const views = [
     record: "",
     title: "Was the run captured?",
     detail:
-      "The failed checkout left a partial record. Compare it with published runs to see what was captured and where delivery stopped.",
+      "Compare complete and partial records, then check which deliveries need attention.",
     action: "Check the evidence",
   },
 ];
-const {
-  data: sample,
-  error,
-  refresh,
-} = useFetch("/fixtures/snapshot.json", {
-  key: "console-tour",
-  transform(snapshot) {
-    const { agents, sessions, memories } = snapshot.illustrations;
-    return {
-      session: requiredSample(
-        sessions.rows.find((row) => row.id === "7c3f9e21"),
-      ).fields,
-      agent: requiredSample(
-        agents.rows.find((row) => row.id === "support-concierge"),
-      ).fields,
-      memory: requiredSample(memories.rows.find((row) => row.id === "8e2c4a1f"))
-        .fields,
-      traces: snapshot.traces.slice(0, 4),
-    };
-  },
-});
+const shots = import.meta.glob<string>(
+  "../assets/tour/{session-conversation,session-timeline,memory-lineage,agent-detail,run-detail,evidence}-{1440,768,390}-{light,dark}.png",
+  { eager: true, query: "?url", import: "default" },
+);
+const theme = useState<string>("theme");
 const selected = ref(0);
 const current = computed(() => requiredSample(views.at(selected.value)));
-const initial = new Map([
-  ["session-conversation", 1],
-  ["session-timeline", 1],
-  ["run-detail", 2],
-]);
-const rowIndex = ref(initial.get(current.value.screen) ?? 0);
-watch(current, (view) => {
-  rowIndex.value = initial.get(view.screen) ?? 0;
-});
-const destination = computed(() => {
-  const { screen, record } = current.value;
-  const turn =
-    screen === "session-conversation" ? "/turn-" + (rowIndex.value + 1) : "";
-  return "/demo/#" + screen + record + turn;
-});
+function source(width: number) {
+  return shots[
+    `../assets/tour/${current.value.screen}-${width}-${theme.value}.png`
+  ];
+}
+const enlarged = ref(false);
+const zoom = ref<HTMLDialogElement>();
 const track = ref<HTMLElement>();
 const panel = ref<HTMLElement>();
 const manual = ref(false);
+const paused = computed(() => manual.value || enlarged.value);
 let previous = -1;
 let frame = 0;
 function updatePosition() {
   frame = 0;
   if (!track.value || !panel.value) return;
-  if (manual.value) return;
+  if (paused.value) return;
   const distance = track.value.offsetHeight - panel.value.offsetHeight;
   if (distance <= 1) return;
   const offset = Number.parseFloat(getComputedStyle(panel.value).top);
@@ -140,7 +110,7 @@ onBeforeUnmount(() => {
 function toggleScroll() {
   manual.value = !manual.value;
   track.value?.scrollIntoView({ block: "start" });
-  if (manual.value) return;
+  if (paused.value) return;
   previous = -1;
   schedule();
 }
@@ -153,10 +123,10 @@ function move(index: number) {
 </script>
 <template>
   <section id="tour" aria-labelledby="tour-title">
+    <h2 id="tour-title">Follow a request through the Console.</h2>
     <div ref="track" class="track" :class="{ manual }">
       <div ref="panel" class="tour-panel" @focusout="schedule">
         <div class="tour-tools">
-          <h2 id="tour-title">Inside the Console</h2>
           <small
             >Sample workspace · {{ selected + 1 }} / {{ views.length }}</small
           >
@@ -189,28 +159,60 @@ function move(index: number) {
           </div>
           <div
             id="tour-view"
-            :class="{ reverse: selected % 2 === 1 }"
             role="tabpanel"
             :aria-labelledby="'tour-' + selected"
           >
             <div :key="current.name" class="caption">
-              <small>0{{ selected + 1 }} / {{ current.name }}</small>
-              <h3>{{ current.title }}</h3>
-              <p>{{ current.detail }}</p>
-              <a :href="destination">{{ current.action }} →</a>
+              <div>
+                <h3>{{ current.title }}</h3>
+                <p>{{ current.detail }}</p>
+              </div>
+              <a :href="'/demo/#' + current.screen + current.record"
+                >{{ current.action }} →</a
+              >
             </div>
-            <TourWorkspace
-              v-if="sample"
-              :key="current.screen"
-              v-model="rowIndex"
+            <button
+              type="button"
               class="frame"
-              :screen="current.screen"
-              :sample="sample"
-            />
-            <button v-else-if="error" class="frame" @click="refresh()">
-              Sample unavailable. Try again
+              :aria-label="'Enlarge ' + current.name + ' preview'"
+              aria-haspopup="dialog"
+              @click="
+                enlarged = true;
+                zoom?.showModal();
+              "
+            >
+              <picture :key="current.screen">
+                <source media="(max-width: 600px)" :srcset="source(390)" >
+                <source media="(max-width: 1100px)" :srcset="source(768)" >
+                <img
+                  loading="lazy"
+                  :src="source(1440)"
+                  :alt="current.name + ' · IBEX Console sample'"
+                >
+              </picture>
             </button>
-            <span v-else class="frame" role="status">Loading sample…</span>
+            <dialog
+              ref="zoom"
+              :aria-label="current.name + ' preview'"
+              @click.self="zoom?.close()"
+              @close="
+                enlarged = false;
+                schedule();
+              "
+            >
+              <div class="zoom-tools">
+                <b>{{ current.name }}</b
+                ><button type="button" autofocus @click="zoom?.close()">
+                  Close ×
+                </button>
+              </div>
+              <div v-if="enlarged" class="enlarged">
+                <img
+                  :src="source(1440)"
+                  :alt="current.name + ' · Full sample Console'"
+                >
+              </div>
+            </dialog>
           </div>
         </div>
       </div>
@@ -219,53 +221,52 @@ function move(index: number) {
 </template>
 <style scoped>
 #tour {
-  width: min(92vw, 1640px);
-  margin-inline: calc((100% - min(92vw, 1640px)) / 2);
-  padding: clamp(28px, 3vw, 54px) 0;
+  width: min(92vw, 1620px);
+  margin-inline: calc((100% - min(92vw, 1620px)) / 2);
+  padding: clamp(32px, 4vw, 68px) 0;
   border-bottom: 1px solid var(--line);
-  scroll-margin-top: max(76px, calc(50svh - 410px));
+  scroll-margin-top: 76px;
 }
 h2 {
   font-size: clamp(32px, 3.5vw, 54px);
   line-height: 1.06;
   letter-spacing: -0.052em;
-  margin: 0 0 6px;
+  margin: 0 0 20px;
   font-weight: 560;
 }
 .track {
-  scroll-margin-top: max(76px, calc(50svh - 410px));
+  scroll-margin-top: 76px;
 }
 .tour-panel {
+  position: relative;
   background: var(--paper);
 }
 .tour-tools {
   display: flex;
-  justify-content: flex-start;
-  gap: 1em;
-  flex-wrap: wrap;
-  padding-bottom: 1em;
   align-items: center;
-  min-height: 54px;
+  gap: 20px;
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 56px;
 }
-.tour-tools small,
-.caption small {
+.tour-tools small {
   font-size: 12px;
 }
-.tour-tools .scroll-toggle {
+.scroll-toggle {
   display: none;
-  margin-left: auto;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 .tabs {
   display: flex;
-  gap: clamp(12px, 2.6vw, 38px);
+  gap: clamp(16px, 2.6vw, 42px);
   border-block: 1px solid var(--line);
 }
 .tabs button {
   color: var(--muted);
   min-height: 54px;
-  font-size: 16px;
+  font-size: clamp(16px, 1.1vw, 19px);
   letter-spacing: -0.02em;
   font-weight: 510;
 }
@@ -273,59 +274,118 @@ h2 {
   box-shadow: inset 0 -2px var(--ink);
   color: var(--ink);
 }
-#tour-view {
-  display: grid;
-  grid-template-columns: minmax(0, 30fr) minmax(0, 66fr);
-  gap: 4%;
+.caption,
+.zoom-tools {
+  display: flex;
   align-items: center;
-  padding: clamp(20px, 2vw, 36px) 0;
+  justify-content: space-between;
+  gap: 20px;
+  padding: clamp(18px, 1.7vw, 26px) 0;
 }
 .caption h3 {
-  font-size: clamp(30px, 3.15vw, 48px);
-  font-weight: 540;
-  line-height: 1.06;
-  letter-spacing: -0.05em;
-  margin: 16px 0;
+  font-size: clamp(24px, 2vw, 36px);
+  font-weight: 560;
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+  margin: 0 0 6px;
 }
 .caption p {
-  font-size: clamp(16px, 1.25vw, 19px);
-  line-height: 1.5;
+  font-size: clamp(16px, 1.2vw, 20px);
+  line-height: 1.45;
   color: var(--muted);
-  margin-bottom: 22px;
+  margin: 0;
+  max-width: none;
 }
 .caption a {
   text-decoration: underline;
   text-underline-offset: 5px;
   font-weight: 520;
+  white-space: nowrap;
+  font-size: clamp(16px, 1.1vw, 19px);
 }
-@media (min-width: 901px) {
-  #tour-view.reverse {
-    grid-template-columns: minmax(0, 66fr) minmax(0, 30fr);
+.frame {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 12px 32px #00000012;
+  cursor: zoom-in;
+  overflow: hidden;
+  position: relative;
+}
+.frame::after {
+  content: "⤢  Enlarge";
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  padding: 7px 12px;
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 550;
+}
+picture {
+  display: block;
+  aspect-ratio: 1240/904;
+  overflow: hidden;
+}
+img {
+  display: block;
+  width: 116.13%;
+  max-width: none;
+  margin: -4.52% 0 0 -16.13%;
+}
+dialog {
+  margin: auto;
+  width: 96vw;
+  max-width: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 12px;
+  max-height: 94svh;
+}
+dialog::backdrop {
+  background: #000a;
+}
+.zoom-tools {
+  height: 54px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.enlarged {
+  max-height: calc(94svh - 58px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.enlarged img {
+  width: 100%;
+  min-width: 1580px;
+  margin: 0;
+}
+@media (max-width: 1200px) {
+  .tour-tools small {
+    display: none;
   }
-  .reverse .frame {
-    grid-column: 1;
-    grid-row: 1;
+}
+@media (max-width: 1100px) {
+  picture {
+    aspect-ratio: 768/904;
   }
-  .reverse .caption {
-    grid-column: 2;
-    grid-row: 1;
+  img {
+    margin: -7.29% 0 0;
+    width: 100%;
   }
 }
 @media (max-width: 900px) {
-  #tour-view {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 22px;
-    padding: 24px 0;
-  }
-  .caption small {
-    display: none;
-  }
-  .caption h3 {
-    margin: 0 0 10px;
-    font-size: 28px;
+  .caption {
+    display: block;
+    padding: 18px 0;
   }
   .caption p {
-    font-size: 15px;
     margin: 0 0 10px;
   }
   .tabs {
@@ -333,76 +393,44 @@ h2 {
     flex-wrap: wrap;
   }
   .tabs button {
-    font-size: 14px;
+    font-size: 15px;
     min-height: 44px;
   }
 }
 @media (max-width: 650px) {
-  .tour-tools {
-    gap: 2px;
-  }
-  .tour-tools h2 {
-    width: 100%;
-  }
   .tabs {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 0 6px;
   }
   .tabs button {
-    font-size: 13px;
-  }
-  .tour-tools small {
-    font-size: 10px;
-    letter-spacing: 0;
-  }
-  .tour-tools .scroll-toggle {
-    font-size: 12px;
+    font-size: 14px;
   }
 }
-@media (min-height: 1080px) and (min-width: 1500px) {
-  #tour-view {
-    padding-block: 52px;
+@media (max-width: 600px) {
+  picture {
+    aspect-ratio: 390/788;
   }
-  .tabs button,
-  .caption a {
-    font-size: 19px;
-  }
-  .caption p {
-    font-size: 21px;
-  }
-  .caption h3 {
-    font-size: 54px;
-  }
-  .tour-tools {
-    padding-bottom: 26px;
+  img {
+    margin-top: -14.35%;
   }
 }
-@media (prefers-reduced-motion: no-preference) and (min-height: 880px) and (min-width: 1160px) {
-  .track:not(.manual) {
-    display: flow-root;
-  }
+@media (prefers-reduced-motion: no-preference) and (min-height: 840px) and (min-width: 1101px) {
   .track:not(.manual)::after {
     content: "";
     display: block;
-    height: clamp(820px, 105svh, 1250px);
+    height: clamp(1150px, 150svh, 2100px);
   }
   .track:not(.manual) .tour-panel {
     position: sticky;
-    top: max(76px, calc(50svh - 410px));
+    top: 76px;
   }
   .tour-tools .scroll-toggle {
     display: block;
   }
-  .caption,
-  .frame {
-    animation: reveal 0.2s ease-out;
-  }
-  @keyframes reveal {
-    from {
-      opacity: 0.65;
-      transform: translateY(4px);
-    }
+  .track:not(.manual) picture {
+    max-height: calc(100svh - 300px);
+    width: 100%;
   }
 }
 </style>
