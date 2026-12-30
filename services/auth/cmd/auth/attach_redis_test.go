@@ -30,6 +30,10 @@ func (nopTotpRepo) ConfirmCiphertext(context.Context, repository.ConfirmCipherte
 	return nil
 }
 
+func (nopTotpRepo) ConsumeStep(context.Context, string, string, int64) (bool, error) {
+	return false, nil
+}
+
 func mustTestIssuer(t *testing.T) *sessionjwt.Issuer {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)

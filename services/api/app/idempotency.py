@@ -44,6 +44,10 @@ races a terminal ledger write, including when the request is cancelled while
 waiting for that shutdown: the mutation is rolled back, the claim is released,
 and the request's ``CancelledError`` propagates instead of being swallowed.
 
+A ``reconciling`` ledger row is reported as 409 ``IDEMPOTENCY_IN_PROGRESS``
+(with ``Retry-After``) and a ``failed_terminal`` row as 409
+``IDEMPOTENCY_TERMINAL_FAILURE``; neither is reclaimed or replayed here.
+
 Remaining honest limit: the heartbeat shares the request's event loop, so a
 synchronous event-loop block in a handler still stalls lease refresh. No
 reconciliation/reaper worker exists yet, and there is still no request-level
@@ -67,7 +71,12 @@ from apierror_py import (
     VALIDATION_ERROR,
     FieldError,
 )
-from apierror_py.codes import IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_KEY_REUSE, NOT_FOUND
+from apierror_py.codes import (
+    IDEMPOTENCY_IN_PROGRESS,
+    IDEMPOTENCY_KEY_REUSE,
+    IDEMPOTENCY_TERMINAL_FAILURE,
+    NOT_FOUND,
+)
 from fastapi import Depends, Header, Request, Response
 from fastapi.encoders import jsonable_encoder
 from ibex_idempotency import (
@@ -76,8 +85,11 @@ from ibex_idempotency import (
     KIND_IN_PROGRESS,
     KIND_OWNED,
     KIND_REPLAY,
+    KIND_TERMINAL_FAILED,
     CanonicalizationError,
     ClaimOutcome,
+    ClaimPrincipal,
+    ClaimRequest,
     ClaimToken,
     FinalizeSpec,
     HeartbeatOptions,
@@ -255,10 +267,14 @@ class IdempotencyGate:
             return await observed_ledger(
                 "claim",
                 ledger.claim(
-                    org_id=self.token.org_id,
-                    agent_id=self.agent_id,
-                    key=key,
-                    request_hash=request_hash,
+                    ClaimRequest(
+                        principal=ClaimPrincipal(
+                            org_id=self.token.org_id, agent_id=self.agent_id
+                        ),
+                        key=key,
+                        request_hash=request_hash,
+                        operation="management.agent.mutation",
+                    )
                 ),
             )
         except LedgerError as exc:
@@ -433,6 +449,11 @@ def _raise_claim_rejection(outcome: ClaimOutcome) -> None:
         if outcome.retry_after is not None:
             error.headers = (("Retry-After", str(outcome.retry_after)),)
         raise error
+    if outcome.kind == KIND_TERMINAL_FAILED:
+        raise ApiError(
+            code=IDEMPOTENCY_TERMINAL_FAILURE,
+            message="A previous request with this Idempotency-Key reached a terminal failure",
+        )
 
 
 @dataclass(frozen=True, slots=True)

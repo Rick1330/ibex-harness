@@ -208,6 +208,7 @@ async def _enforce_auth_step_up(proof: _StepUpProof) -> None:
         max(proof.settings.auth_timeout_ms / 1000.0, 0.2),
         proof.settings.auth_grpc_ca_file or "",
         org_credentials=proof.settings.auth_credentials,
+        served_orgs=proof.settings.auth_served_orgs,
     )
     params = ConsumeStepUpParams(
         proof.raw,

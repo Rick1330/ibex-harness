@@ -61,6 +61,10 @@ type terminateEnqueueFlight struct {
 
 const sessionTerminateValidationMessage = "Request validation failed"
 
+// operationSessionTerminate is the server-assigned ledger operation scope for
+// durable session termination claims.
+const operationSessionTerminate = "session.terminate"
+
 // sessionTerminateReleaseTimeout bounds the detached ledger release on the
 // failed-termination path. The request context may already be cancelled, but a
 // saturated database pool must not hang the handler or leave cleanup unbounded.
@@ -265,7 +269,10 @@ func (h sessionTerminateHandler) admitTermination(w http.ResponseWriter, r *http
 			msgInternalError, id.requestID, apierror.WriteOpts{DocsBase: h.docsBase})
 		return idempotency.ClaimOutcome{}, true
 	}
-	claim, err := h.ledger.Claim(r.Context(), idempotency.Principal{OrgID: id.orgID, AgentID: id.agentID}, key, string(requestHash))
+	claim, err := h.ledger.ClaimWithOperation(r.Context(), idempotency.ClaimRequest{
+		Principal: idempotency.Principal{OrgID: id.orgID, AgentID: id.agentID},
+		Key:       key, RequestHash: string(requestHash), Operation: operationSessionTerminate,
+	})
 	if err != nil {
 		apierror.WriteStatus(w, http.StatusServiceUnavailable, apierror.CodeServiceDegraded, "Idempotency ledger unavailable", id.requestID,
 			apierror.WriteOpts{DocsBase: h.docsBase})
@@ -291,6 +298,9 @@ func terminateRequestFingerprint(id terminateIdentity, body terminateRequestBody
 }
 
 func (h sessionTerminateHandler) writeClaimOutcome(w http.ResponseWriter, r *http.Request, id terminateIdentity, claim idempotency.ClaimOutcome) bool {
+	if h.ledger == nil {
+		return false
+	}
 	switch claim.Kind {
 	case idempotency.ClaimReplay:
 		h.recoverReplayEnqueue(r.Context(), id)
@@ -309,8 +319,16 @@ func (h sessionTerminateHandler) writeClaimOutcome(w http.ResponseWriter, r *htt
 		apierror.WriteStatus(w, http.StatusConflict, apierror.CodeIdempotencyInProgress, "A request with this Idempotency-Key is still in progress", id.requestID,
 			apierror.WriteOpts{DocsBase: h.docsBase})
 		return true
-	default:
+	case idempotency.ClaimTerminalFailed:
+		apierror.WriteStatus(w, http.StatusConflict, apierror.CodeIdempotencyTerminalFailure, "A previous request with this Idempotency-Key reached a terminal failure", id.requestID,
+			apierror.WriteOpts{DocsBase: h.docsBase})
+		return true
+	case idempotency.ClaimOwned:
 		return false
+	default:
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, apierror.CodeServiceDegraded, "Idempotency ledger unavailable", id.requestID,
+			apierror.WriteOpts{DocsBase: h.docsBase})
+		return true
 	}
 }
 

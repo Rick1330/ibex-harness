@@ -457,6 +457,10 @@ services:
       # Optional JSON list of per-org AuthService credential pairs (ADR-0103).
       # A non-empty map is exact-org-only and ignores the legacy token pair above.
       IBEX_API_AUTH_CREDENTIALS: ${IBEX_API_AUTH_CREDENTIALS:-}
+      # Optional JSON list of canonical org UUIDs this API process serves.
+      # Unset defaults to the credential-map keys; an explicit list restricts
+      # both mapped and legacy selection. Empty/optional pass-through.
+      IBEX_API_SERVED_ORGS: ${IBEX_API_SERVED_ORGS:-}
       IBEX_API_AUTH_TIMEOUT_MS: "2000"
       IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE: "${IBEX_API_RATE_LIMIT_LOGIN_PER_MINUTE:-30}"
       IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE: "${IBEX_API_RATE_LIMIT_MANAGEMENT_PER_MINUTE:-600}"
@@ -620,6 +624,9 @@ services:
       # (#1148); a non-empty map is exact-key-only and ignores the legacy token
       # above. Include every served (org, agent) key.
       IBEX_WORKER_MEMORY_CREDENTIALS: ${IBEX_WORKER_MEMORY_CREDENTIALS:-}
+      # Optional JSON list of served scope objects for worker extraction:
+      # [{"org_id":"<uuid>","agent_id":"<uuid>"}]. Unset defaults to map keys.
+      IBEX_WORKER_SERVED_SCOPES: ${IBEX_WORKER_SERVED_SCOPES:-}
       IBEX_ORG_DELETION_DEPLOYED_STORES: postgres,redis
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     healthcheck:
@@ -671,6 +678,9 @@ services:
       # A non-empty map is exact-key-only and ignores the legacy token above;
       # include every served (org, agent) key.
       IBEX_CONTEXT_MEMORY_CREDENTIALS: ${IBEX_CONTEXT_MEMORY_CREDENTIALS:-}
+      # Optional JSON list of served scope objects for retrieval:
+      # [{"org_id":"<uuid>","agent_id":"<uuid>"}]. Unset defaults to map keys.
+      IBEX_CONTEXT_SERVED_SCOPES: ${IBEX_CONTEXT_SERVED_SCOPES:-}
       IBEX_CONTEXT_GRPC_SERVICE_TOKEN: ${IBEX_CONTEXT_GRPC_SERVICE_TOKEN:?IBEX_CONTEXT_GRPC_SERVICE_TOKEN is required; run make v1-secrets}
       # Keep server-side retrieval inside the proxy's 2 s client budget. The
       # cold branch embeds the query through CPU TEI, so it dominates.

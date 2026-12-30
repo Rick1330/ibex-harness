@@ -69,6 +69,8 @@ const (
 	CodeIdempotencyKeyReuse Code = "IDEMPOTENCY_KEY_REUSE"
 	// CodeIdempotencyInProgress tells clients a request with this Idempotency-Key is still in flight.
 	CodeIdempotencyInProgress Code = "IDEMPOTENCY_IN_PROGRESS"
+	// CodeIdempotencyTerminalFailure tells clients the Idempotency-Key already reached a terminal failure.
+	CodeIdempotencyTerminalFailure Code = "IDEMPOTENCY_TERMINAL_FAILURE"
 	// CodeLegalHoldScopeConflict tells clients an active legal hold already exists for the scope.
 	CodeLegalHoldScopeConflict Code = "LEGAL_HOLD_SCOPE_CONFLICT"
 	// CodeLegalHoldActive tells clients org deletion is blocked by an uncleared legal hold.

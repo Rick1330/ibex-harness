@@ -135,6 +135,7 @@ class ApiClientOpts:
     environment: str = "development"
     operator_feature_enabled: bool = True
     idempotency_ledger: object | None = None
+    auth_served_orgs_raw: str | None = None
 
 
 @contextmanager
@@ -157,6 +158,7 @@ def api_client(
         # the opaque proof to AuthService instead, so no local key is set there.
         jwt_hmac_secret=_hmac_secret_for(cfg.environment),
         auth_grpc_ca_file=_ca_file_for(cfg.environment),
+        auth_served_orgs_raw=cfg.auth_served_orgs_raw,
     )
     app = create_app(
         settings=settings,

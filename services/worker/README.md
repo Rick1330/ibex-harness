@@ -112,13 +112,15 @@ Or use Makefile targets: `make worker-dev`, `make worker-beat-dev`, `make test-w
 | `IBEX_WORKER_MEMORY_BASE_URL` | (none) | Memory service origin |
 | `IBEX_WORKER_MEMORY_API_TOKEN` | (none) | Bearer with `memory:write`; used only when `IBEX_WORKER_MEMORY_CREDENTIALS` is empty or absent (ignored, with a startup warning, when the map is non-empty) |
 | `IBEX_WORKER_MEMORY_CREDENTIALS` | (none) | Optional JSON list of exact per-org/per-agent memory tokens; a non-empty map is exact-key-only and a miss never falls back to the legacy token |
+| `IBEX_WORKER_SERVED_SCOPES` | (none) | Optional JSON list of exact served `(org_id, agent_id)` pairs; unset defaults to the credential-map keys (or unrestricted legacy mode when the map is empty). An explicit list requires every configured map key to be inside it (a map key outside the scope or an explicit `[]` fails startup) and restricts a legacy token to its listed pairs. Out-of-scope tasks fail before provider work or HTTP with the same `MemoryCredentialUnavailable` as a missing credential |
 | `CLICKHOUSE_DSN` | (none) | Empty skips `llm_traces` insert |
 
 Bootstrap-managed per-agent memory tokens (`memory-agent-service`) are minted with
 `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` and reconciled from
 `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`; put the same token values in
-`IBEX_WORKER_MEMORY_CREDENTIALS`. Removing a bootstrap-map entry does not revoke the row;
-revoke explicitly.
+`IBEX_WORKER_MEMORY_CREDENTIALS` and, when you want the worker to serve only a subset of
+those pairs, declare that subset in `IBEX_WORKER_SERVED_SCOPES`. Removing a bootstrap-map
+entry does not revoke the row; revoke explicitly.
 
 Global default: `task_ignore_result=True` (fire-and-forget). Opt in per task for retry
 visibility.

@@ -27,8 +27,14 @@ func TestUnit_TotpSecretRepo_NilDB(t *testing.T) {
 	}); err == nil {
 		t.Fatal("ConfirmCiphertext nil db")
 	}
+	if _, err := repo.ConsumeStep(ctx, "o", "u", 1); err == nil {
+		t.Fatal("ConsumeStep nil db")
+	}
 	var nilRepo *repository.TotpSecretRepo
 	if err := nilRepo.UpsertPending(ctx, row); err == nil {
 		t.Fatal("nil receiver UpsertPending")
+	}
+	if _, err := nilRepo.ConsumeStep(ctx, "o", "u", 1); err == nil {
+		t.Fatal("nil receiver ConsumeStep")
 	}
 }

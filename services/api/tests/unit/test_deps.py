@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.auth.client import StaticTokenValidator, ValidateResult
+from app.config import Settings
 from app.deps import (
     get_session_factory,
     get_validator,
@@ -44,6 +45,7 @@ async def test_deps_require_token_and_org_session() -> None:
     validator = StaticTokenValidator({"t": token})
     request = MagicMock()
     request.state = SimpleNamespace()
+    request.app.state.settings = Settings(database_url=None)
     request.app.state.api.rate_limiter = InMemoryRateLimiter()
     result = await require_token(request, authorization="Bearer t", validator=validator)
     assert result.org_id == org

@@ -17,6 +17,7 @@ from app.auth.credentials import (
     OrgAuthCredentials,
     parse_auth_credentials,
 )
+from app.auth.served_orgs import resolve_served_orgs
 
 CookieSameSite = Literal["lax", "strict", "none"]
 _MIN_HMAC_SECRET_BYTES = 32
@@ -92,10 +93,20 @@ class Settings(BaseSettings):
         "non-empty map ignores the legacy pair and never falls back to it; "
         "never logged or echoed in an error (ADR-0103).",
     )
+    auth_served_orgs_raw: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_API_SERVED_ORGS"),
+        description="Optional JSON list of canonical lowercase org UUIDs this API "
+        "process serves. Defaults to the exact keys of IBEX_API_AUTH_CREDENTIALS "
+        "when configured; unset in legacy single-token mode allows the legacy "
+        "pair for any org, while an explicit list restricts legacy and mapped "
+        "selection. An explicit empty list is refused (fail-closed).",
+    )
 
     # Set by the operator-session boundary validator; a private attribute, so
     # it never appears in the model repr or dump.
     _auth_credentials: dict[str, OrgAuthCredentials]
+    _auth_served_orgs: frozenset[str] | None
 
     redis_url: str | None = Field(
         default=None,
@@ -423,6 +434,9 @@ class Settings(BaseSettings):
         self._auth_credentials = parse_auth_credentials(
             secret_or_none(self.auth_credentials_raw) or ""
         )
+        self._auth_served_orgs = resolve_served_orgs(
+            self.auth_served_orgs_raw or "", self._auth_credentials
+        )
         _warn_mixed_auth_credentials(self, self._auth_credentials)
 
     @model_validator(mode="after")
@@ -441,6 +455,11 @@ class Settings(BaseSettings):
         supplied explicitly.
         """
         return getattr(self, "_auth_credentials", {})
+
+    @property
+    def auth_served_orgs(self) -> frozenset[str] | None:
+        """Effective served org set; ``None`` means unrestricted legacy mode."""
+        return getattr(self, "_auth_served_orgs", None)
 
     def cors_origin_list(self) -> list[str]:
         return [part.strip() for part in self.allowed_origins.split(",") if part.strip()]
