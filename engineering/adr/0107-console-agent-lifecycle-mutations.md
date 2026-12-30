@@ -95,14 +95,20 @@ path (attempt gate/lockout and confirmed enrollment). It issues the existing ses
 JWT bound to the session. `ConsumeStepUp` remains single-use in staging and production. The Console
 does not re-enter or store a PAT; issuance is service-to-AuthService only.
 
+Step-up TOTP verification also enforces RFC 6238 §5.2 replay protection. Each accepted TOTP time
+step is recorded in `last_used_step` on `ibex_core.user_totp_secrets` (migration
+`000097_user_totp_last_used_step`, separate from the audit-wrapper migration in §5) with an atomic
+conditional update; a replayed code or a code from an older step is refused as an invalid TOTP
+code and counts as a failed attempt.
+
 ### 5. Audit
 
 Every applied operator mutation appends exactly one row to `ibex_core.privacy_audit_ledger` in the
 same database transaction, through a narrow `SECURITY DEFINER` wrapper
-`ibex_core.operator_agent_audit_append` introduced by a dedicated migration (the implementation must
-use the next free migration number at merge time; on main at 2026-12-29 `000089` through `000092`
-are occupied by relay cleanup migrations, so the implementation slot is `000093`). The
-wrapper is not a broad grant on `privacy_audit_append`.
+`ibex_core.operator_agent_audit_append` introduced by migration
+`000098_operator_agent_lifecycle_audit` (`000093` through `000096` hold the idempotency
+reconciliation migrations and `000097_user_totp_last_used_step` holds TOTP replay protection from
+§4). The wrapper is not a broad grant on `privacy_audit_append`.
 
 Audit metadata records the operator subject, organization, action, agent identity, and result
 metadata only; it does not store credentials or raw secrets. Replaying an idempotent request does
@@ -162,10 +168,6 @@ after runtime evidence exists; this record does not promote them.
 - Privacy audit chain purpose mixing is accepted.
 - Retries require a fresh TOTP proof.
 - TOTP enrollment requires the internal CLI.
-- Session-bound step-up issuance requires a non-development AuthService-validated session. API
-development HMAC sessions cannot be validated by AuthService (RS256 only), and
-`POST /v1/auth/step-up/session` returns `503 SERVICE_DEGRADED` there; local development proof
-tests mint HMAC step-up proofs directly.
 
 ## Rollback
 

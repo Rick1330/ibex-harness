@@ -23,7 +23,10 @@ from ibex_idempotency import (
     KIND_IN_PROGRESS,
     KIND_OWNED,
     KIND_REPLAY,
+    KIND_TERMINAL_FAILED,
     ClaimOutcome,
+    ClaimPrincipal,
+    ClaimRequest,
     ClaimToken,
     HeartbeatOptions,
     LeaseHeartbeat,
@@ -188,6 +191,14 @@ def _reject_idempotency_conflict(outcome: ClaimOutcome) -> None:
             },
             headers=headers,
         )
+    if outcome.kind == KIND_TERMINAL_FAILED:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "IDEMPOTENCY_TERMINAL_FAILURE",
+                "message": "A previous request with this idempotency key reached a terminal failure",
+            },
+        )
 
 
 def _finalize_idempotency_claim(
@@ -218,10 +229,14 @@ async def _claim_idempotency_slot(
     """
     try:
         return await ledger.claim(
-            org_id=target.org_id,
-            agent_id=target.agent_id,
-            key=target.key,
-            request_hash=target.request_hash,
+            ClaimRequest(
+                principal=ClaimPrincipal(
+                    org_id=target.org_id, agent_id=target.agent_id
+                ),
+                key=target.key,
+                request_hash=target.request_hash,
+                operation="memory.create",
+            )
         )
     except LedgerValidationError as exc:
         logger.warning("idempotency claim rejected error_class=%s", type(exc).__name__)

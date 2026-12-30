@@ -93,7 +93,6 @@ func TestCreateSessionStepUpToken_ValidatesInputs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			if _, err := srv.CreateSessionStepUpToken(ctx, tc.req); status.Code(err) != codes.InvalidArgument {
 				t.Fatalf("code: got %v want InvalidArgument", status.Code(err))
 			}

@@ -13,7 +13,11 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from ibex_idempotency import KIND_OWNED
+from ibex_idempotency import (
+    KIND_OWNED,
+    ClaimPrincipal,
+    ClaimRequest,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -68,10 +72,11 @@ async def test_heartbeat_revives_lease_without_changing_state_or_version(
             ledger = client.app.state.api.idempotency_ledger
             assert ledger is not None
             outcome = await ledger.claim(
-                org_id=org.org_id,
-                agent_id=agent,
-                key=key,
-                request_hash=request_hash,
+                ClaimRequest(
+                    principal=ClaimPrincipal(org_id=org.org_id, agent_id=agent),
+                    key=key,
+                    request_hash=request_hash,
+                )
             )
             assert outcome.kind == KIND_OWNED
             assert outcome.claim is not None
@@ -111,10 +116,11 @@ async def test_heartbeat_fences_wrong_identity_fields(
             ledger = client.app.state.api.idempotency_ledger
             assert ledger is not None
             owned = await ledger.claim(
-                org_id=org_a.org_id,
-                agent_id=agent,
-                key=key,
-                request_hash=request_hash,
+                ClaimRequest(
+                    principal=ClaimPrincipal(org_id=org_a.org_id, agent_id=agent),
+                    key=key,
+                    request_hash=request_hash,
+                )
             )
             assert owned.kind == KIND_OWNED
             assert owned.claim is not None
@@ -142,8 +148,11 @@ async def test_heartbeat_fences_finalize_release_and_reclaim(
 
             # Finalize bumps version/state, so the same token no longer matches.
             owned = await ledger.claim(
-                org_id=org_a.org_id, agent_id=agent,
-                key=f"hb-fin-{uuid4().hex}", request_hash=request_hash,
+                ClaimRequest(
+                    principal=ClaimPrincipal(org_id=org_a.org_id, agent_id=agent),
+                    key=f"hb-fin-{uuid4().hex}",
+                    request_hash=request_hash,
+                )
             )
             assert owned.kind == KIND_OWNED
             assert owned.claim is not None
@@ -152,8 +161,11 @@ async def test_heartbeat_fences_finalize_release_and_reclaim(
 
             # Released rows are gone.
             released = await ledger.claim(
-                org_id=org_a.org_id, agent_id=agent,
-                key=f"hb-release-{uuid4().hex}", request_hash=request_hash,
+                ClaimRequest(
+                    principal=ClaimPrincipal(org_id=org_a.org_id, agent_id=agent),
+                    key=f"hb-release-{uuid4().hex}",
+                    request_hash=request_hash,
+                )
             )
             assert released.kind == KIND_OWNED
             assert released.claim is not None
@@ -163,8 +175,11 @@ async def test_heartbeat_fences_finalize_release_and_reclaim(
             # A reclaim bumps version: stale owner misses, new owner matches.
             reclaim_key = f"hb-reclaim-{uuid4().hex}"
             original = await ledger.claim(
-                org_id=org_a.org_id, agent_id=agent,
-                key=reclaim_key, request_hash=request_hash,
+                ClaimRequest(
+                    principal=ClaimPrincipal(org_id=org_a.org_id, agent_id=agent),
+                    key=reclaim_key,
+                    request_hash=request_hash,
+                )
             )
             assert original.kind == KIND_OWNED
             assert original.claim is not None
@@ -176,8 +191,11 @@ async def test_heartbeat_fences_finalize_release_and_reclaim(
                 {"key": reclaim_key},
             )
             reclaimed = await ledger.claim(
-                org_id=org_a.org_id, agent_id=agent,
-                key=reclaim_key, request_hash=request_hash,
+                ClaimRequest(
+                    principal=ClaimPrincipal(org_id=org_a.org_id, agent_id=agent),
+                    key=reclaim_key,
+                    request_hash=request_hash,
+                )
             )
             assert reclaimed.kind == KIND_OWNED
             assert reclaimed.claim is not None

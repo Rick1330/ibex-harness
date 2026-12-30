@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
+from app import operator_session_validation as session_validation
 from app.auth.client import (
     AuthFailedError,
     AuthUnavailableError,
@@ -57,10 +58,7 @@ router = APIRouter(
     responses=OPERATOR_ERROR_RESPONSES,
 )
 
-_AUTH_UNAVAILABLE = "auth unavailable"
 _ALG_RS256 = "RS256"
-_INVALID_TOKEN_MESSAGE = INVALID_TOKEN.lower().replace("_", " ")
-_SESSION_PUBLIC_KEYS_UNCONFIGURED = "session public keys not configured"
 _INVALID_REFRESH_MESSAGE = "invalid refresh token"
 
 
@@ -83,42 +81,6 @@ class CookieParams:
 
 def _settings(request: Request) -> Settings:
     return request.app.state.settings
-
-
-def _require_operator_enabled(settings: Settings) -> None:
-    if not settings.operator_feature_enabled:
-        raise ApiError(
-            code=SERVICE_DEGRADED,
-            message="operator feature disabled",
-            detail="IBEX_OPERATOR_FEATURE_ENABLED=false",
-        )
-
-
-def _require_me_verify_material(settings: Settings) -> None:
-    if _non_dev_missing_public_keys(settings):
-        raise ApiError(
-            code=SERVICE_DEGRADED,
-            message=_SESSION_PUBLIC_KEYS_UNCONFIGURED,
-            detail="set DASHBOARD_JWT_PUBLIC_KEYS_PEM",
-        )
-    if _dev_missing_all_verify_material(settings):
-        raise ApiError(
-            code=SERVICE_DEGRADED,
-            message="session signing secret not configured",
-            detail="set JWT_HMAC_SECRET and/or DASHBOARD_JWT_PUBLIC_KEYS_PEM",
-        )
-
-
-def _non_dev_missing_public_keys(settings: Settings) -> bool:
-    return settings.environment != "development" and not settings.jwt_public_keys_pem
-
-
-def _dev_missing_all_verify_material(settings: Settings) -> bool:
-    return (
-        settings.environment == "development"
-        and not secret_or_none(settings.jwt_hmac_secret)
-        and not settings.jwt_public_keys_pem
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,8 +109,8 @@ class SessionLogoutGate:
 def require_session_me(request: Request) -> SessionMeGate:
     """Executable session dependency for /me — feature + verify material + cookie peek."""
     settings = _settings(request)
-    _require_operator_enabled(settings)
-    _require_me_verify_material(settings)
+    session_validation.require_operator_enabled(settings)
+    session_validation.require_me_verify_material(settings)
     access_cookie = request.cookies.get(settings.dashboard_session_cookie_name)
     return SessionMeGate(settings=settings, access_cookie=access_cookie)
 
@@ -156,7 +118,7 @@ def require_session_me(request: Request) -> SessionMeGate:
 def require_session_refresh(request: Request) -> SessionRefreshGate:
     """Executable session dependency for /refresh — feature + refresh cookie present."""
     settings = _settings(request)
-    _require_operator_enabled(settings)
+    session_validation.require_operator_enabled(settings)
     raw = request.cookies.get(settings.dashboard_refresh_cookie_name)
     if not raw:
         raise ApiError(code=INVALID_TOKEN, message="missing refresh cookie")
@@ -166,7 +128,7 @@ def require_session_refresh(request: Request) -> SessionRefreshGate:
 def require_session_logout(request: Request) -> SessionLogoutGate:
     """Executable session dependency for /logout — feature enabled before cookie clear/revoke."""
     settings = _settings(request)
-    _require_operator_enabled(settings)
+    session_validation.require_operator_enabled(settings)
     return SessionLogoutGate(settings=settings)
 
 
@@ -320,8 +282,9 @@ async def login(
 ) -> OperatorSessionLoginResponse:
     """PROVISIONAL: PAT → HttpOnly access+refresh cookies. 4.P.1 moves issuance to auth."""
     settings = _settings(request)
-    _require_operator_enabled(settings)
-    result = await _validate_pat(validator, body.pat.strip())
+    session_validation.require_operator_enabled(settings)
+    result = await session_validation.validate_credential(validator, body.pat.strip())
+    session_validation.require_served_org(settings, result.org_id)
     if settings.environment != "development":
         return await _login_via_auth(response, settings, result, body.pat.strip())
     return _login_via_hmac(response, settings, result)
@@ -337,13 +300,14 @@ async def _login_via_auth(
                 secret_or_none(settings.auth_lifecycle_token) or "",
                 max(settings.auth_timeout_ms / 1000.0, 0.2),
                 settings.auth_grpc_ca_file or "",
+                served_orgs=settings.auth_served_orgs,
             ),
             pat=pat,
         )
     except AuthFailedError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=_INVALID_TOKEN_MESSAGE) from exc
+        raise ApiError(code=INVALID_TOKEN, message=session_validation.INVALID_TOKEN_MESSAGE) from exc
     except AuthUnavailableError as exc:
-        raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
+        raise ApiError(code=SERVICE_DEGRADED, message=session_validation.AUTH_UNAVAILABLE) from exc
     _apply_session_cookies(
         response, settings=settings, access=pair.access_token, refresh=pair.refresh_token
     )
@@ -378,15 +342,6 @@ def _login_via_hmac(
     }
 
 
-async def _validate_pat(validator: TokenValidator, pat: str) -> ValidateResult:
-    try:
-        return await validator.validate(pat)
-    except AuthFailedError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=_INVALID_TOKEN_MESSAGE) from exc
-    except AuthUnavailableError as exc:
-        raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
-
-
 def _auth_owned_refresh(alg: str, settings: Settings) -> bool:
     # RS256 refresh is always Auth-owned (even when HMAC is also configured).
     # Non-HS256 headers with public keys also go to Auth (matches verify_token_opts).
@@ -397,7 +352,7 @@ async def _refresh_via_auth(
     *, response: Response, settings: Settings, refresh_token: str
 ) -> dict[str, object]:
     if not settings.jwt_public_keys_pem:
-        raise ApiError(code=SERVICE_DEGRADED, message=_SESSION_PUBLIC_KEYS_UNCONFIGURED)
+        raise ApiError(code=SERVICE_DEGRADED, message=session_validation.SESSION_PUBLIC_KEYS_UNCONFIGURED)
     pair = await _refresh_pair_from_auth(settings, refresh_token)
     _apply_session_cookies(
         response, settings=settings, access=pair.access_token, refresh=pair.refresh_token
@@ -417,13 +372,14 @@ async def _refresh_pair_from_auth(settings: Settings, refresh_token: str):
                 # behind its own credential (finding S04).
                 issue_token=secret_or_none(settings.auth_issue_token) or "",
                 org_credentials=settings.auth_credentials,
+                served_orgs=settings.auth_served_orgs,
             ),
             refresh_token=refresh_token,
         )
     except AuthFailedError as exc:
         raise ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_MESSAGE) from exc
     except AuthUnavailableError as exc:
-        raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
+        raise ApiError(code=SERVICE_DEGRADED, message=session_validation.AUTH_UNAVAILABLE) from exc
 
 
 def _maybe_mint_csrf(response: Response, settings: Settings) -> str:
@@ -497,7 +453,7 @@ def _verified_cookie_org(
 def _require_refresh_verify_material(alg: str, settings: Settings) -> None:
     if alg == _ALG_RS256:
         if not settings.jwt_public_keys_pem:
-            raise ApiError(code=SERVICE_DEGRADED, message=_SESSION_PUBLIC_KEYS_UNCONFIGURED)
+            raise ApiError(code=SERVICE_DEGRADED, message=session_validation.SESSION_PUBLIC_KEYS_UNCONFIGURED)
         return
     if alg == "HS256" and settings.environment == "development":
         _require_hmac(settings)
@@ -525,7 +481,7 @@ def _refresh_verify_error(exc: SessionStubError) -> ApiError:
     if detail == "key id mismatch":
         return ApiError(code=SERVICE_DEGRADED, message="session verification key mismatch")
     if detail in {"no public keys", "bad public key"}:
-        return ApiError(code=SERVICE_DEGRADED, message=_SESSION_PUBLIC_KEYS_UNCONFIGURED)
+        return ApiError(code=SERVICE_DEGRADED, message=session_validation.SESSION_PUBLIC_KEYS_UNCONFIGURED)
     return ApiError(code=INVALID_TOKEN, message=_INVALID_REFRESH_MESSAGE)
 
 
@@ -667,6 +623,7 @@ async def _revoke_logout_session(settings: Settings, proofs: _LogoutProofs) -> R
                 max(settings.auth_timeout_ms / 1000.0, 0.2),
                 settings.auth_grpc_ca_file or "",
                 org_credentials=settings.auth_credentials,
+                served_orgs=settings.auth_served_orgs,
             ),
             RevokeSessionParams(
                 session_id=proofs.claims.session_id,
@@ -679,7 +636,7 @@ async def _revoke_logout_session(settings: Settings, proofs: _LogoutProofs) -> R
     except AuthFailedError:
         return _logout_error(settings, INVALID_TOKEN, "invalid session")
     except AuthUnavailableError:
-        return _logout_error(settings, SERVICE_DEGRADED, _AUTH_UNAVAILABLE)
+        return _logout_error(settings, SERVICE_DEGRADED, session_validation.AUTH_UNAVAILABLE)
     return None
 
 
@@ -767,13 +724,14 @@ async def _me_auth(request: Request, raw: str, settings: Settings) -> dict[str, 
                 max(settings.auth_timeout_ms / 1000.0, 0.2),
                 settings.auth_grpc_ca_file or "",
                 org_credentials=settings.auth_credentials,
+                served_orgs=settings.auth_served_orgs,
             ),
             access_token=raw,
         )
     except AuthFailedError as exc:
         raise ApiError(code=INVALID_TOKEN, message="invalid session") from exc
     except AuthUnavailableError as exc:
-        raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
+        raise ApiError(code=SERVICE_DEGRADED, message=session_validation.AUTH_UNAVAILABLE) from exc
     org = _session_org_uuid(claims.org_id)
     await enforce_management_rate_limit(request, org)
     return {
@@ -811,15 +769,6 @@ async def _me_cookie(
     }
 
 
-async def _validate_bearer(validator: TokenValidator, bearer: str) -> ValidateResult:
-    try:
-        return await validator.validate(bearer)
-    except AuthFailedError as exc:
-        raise ApiError(code=INVALID_TOKEN, message=_INVALID_TOKEN_MESSAGE) from exc
-    except AuthUnavailableError as exc:
-        raise ApiError(code=SERVICE_DEGRADED, message=_AUTH_UNAVAILABLE) from exc
-
-
 async def _me_bearer(request: Request) -> dict[str, object]:
     try:
         bearer = parse_authorization_header(request.headers.get("Authorization"))
@@ -828,7 +777,8 @@ async def _me_bearer(request: Request) -> dict[str, object]:
     validator = request.app.state.api.validator
     if validator is None:
         raise ApiError(code=SERVICE_DEGRADED, message="validator unavailable")
-    result = await _validate_bearer(validator, bearer)
+    result = await session_validation.validate_credential(validator, bearer)
+    session_validation.require_served_org(_settings(request), result.org_id)
     org = _session_org_uuid(result.org_id)
     await enforce_management_rate_limit(request, org)
     return {

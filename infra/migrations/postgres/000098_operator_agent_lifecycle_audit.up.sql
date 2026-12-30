@@ -12,7 +12,7 @@
 -- fixed payload containing identifiers and result metadata only (no request
 -- body, token, TOTP, PAT, config, or memory content).
 --
--- Ordering: 000093 sorts after 000092. Rollback: apply 000093 down, which drops
+-- Ordering: 000098 sorts after 000097. Rollback: apply 000098 down, which drops
 -- the wrapper only; existing audit rows are preserved (the ledger is
 -- append-only). The API must be reverted before the wrapper is dropped.
 --

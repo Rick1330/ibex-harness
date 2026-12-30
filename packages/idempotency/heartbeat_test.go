@@ -16,7 +16,11 @@ type heartbeatLedger struct {
 	fn    func(context.Context, ClaimToken) (bool, error)
 }
 
-func (l *heartbeatLedger) Claim(context.Context, Principal, string, string) (ClaimOutcome, error) {
+func (l *heartbeatLedger) Claim(ctx context.Context, p Principal, key, requestHash string) (ClaimOutcome, error) {
+	return l.ClaimWithOperation(ctx, ClaimRequest{Principal: p, Key: key, RequestHash: requestHash})
+}
+
+func (l *heartbeatLedger) ClaimWithOperation(context.Context, ClaimRequest) (ClaimOutcome, error) {
 	return ClaimOutcome{}, nil
 }
 
@@ -403,6 +407,26 @@ func BenchmarkHeartbeatFastPath(b *testing.B) {
 	b.StopTimer()
 	if got := ledger.calls.Load(); got != 0 {
 		b.Fatalf("heartbeat calls=%d want 0 on fast path", got)
+	}
+}
+
+func TestHeartbeatIntervalForLeaseDefaults(t *testing.T) {
+	cases := []struct {
+		name  string
+		lease time.Duration
+		want  time.Duration
+	}{
+		{name: "zero lease uses default", lease: 0, want: 40 * time.Second},
+		{name: "negative lease uses default", lease: -time.Second, want: 40 * time.Second},
+		{name: "short lease floors at one second", lease: 150 * time.Millisecond, want: time.Second},
+		{name: "nine seconds", lease: 9 * time.Second, want: 3 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HeartbeatIntervalForLease(tc.lease); got != tc.want {
+				t.Fatalf("HeartbeatIntervalForLease(%s)=%s want %s", tc.lease, got, tc.want)
+			}
+		})
 	}
 }
 

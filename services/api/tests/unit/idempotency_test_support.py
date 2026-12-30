@@ -13,6 +13,7 @@ from ibex_idempotency import (
     KIND_IN_PROGRESS,
     KIND_OWNED,
     KIND_REPLAY,
+    KIND_TERMINAL_FAILED,
     ClaimOutcome,
     ClaimToken,
 )
@@ -82,6 +83,10 @@ def _in_progress(claim: ClaimToken, *, retry_after: int) -> ClaimOutcome:
     return ClaimOutcome(
         kind=KIND_IN_PROGRESS, claim=claim, retry_after=retry_after
     )
+
+
+def _terminal_failed(claim: ClaimToken | None = None) -> ClaimOutcome:
+    return ClaimOutcome(kind=KIND_TERMINAL_FAILED, claim=claim)
 
 
 def _patch_client(

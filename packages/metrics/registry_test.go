@@ -208,6 +208,28 @@ func TestUnit_BoundSessionResult(t *testing.T) {
 	}
 }
 
+func TestUnit_BoundIdempotencyResult(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: IdempotencyHit, want: IdempotencyHit},
+		{in: IdempotencyMiss, want: IdempotencyMiss},
+		{in: IdempotencyConflict, want: IdempotencyConflict},
+		{in: IdempotencyInProgress, want: IdempotencyInProgress},
+		{in: IdempotencyRedisError, want: IdempotencyRedisError},
+		{in: IdempotencySkipped, want: IdempotencySkipped},
+		{in: IdempotencyTerminalFailure, want: IdempotencyTerminalFailure},
+		{in: "not-a-real-result", want: IdempotencyRedisError},
+	}
+	for _, tc := range cases {
+		if got := boundIdempotencyResult(tc.in); got != tc.want {
+			t.Fatalf("boundIdempotencyResult(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestProxyRegistry_AsyncBackpressureMetricsRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewProxy("test-proxy")

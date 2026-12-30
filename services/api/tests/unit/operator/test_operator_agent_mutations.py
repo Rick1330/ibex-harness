@@ -279,7 +279,7 @@ def test_keyed_archive_finalizes_projection_then_commits_and_publishes(
     async def _finalize(_session: object, _claim_token: object, spec: object) -> None:
         events.append("finalize")
 
-    async def _claim_side_effect(**_kwargs: object) -> object:
+    async def _claim_side_effect(_request: object) -> object:
         return _owned(claim)
 
     ledger.claim = AsyncMock(side_effect=_claim_side_effect)
@@ -479,17 +479,17 @@ def test_keyed_mutation_claim_binds_operator_route_org_and_agent(
     assert response.status_code == 200
     claim_call = ledger.claim.await_args
     assert claim_call is not None
-    assert claim_call.kwargs == {
-        "org_id": org_id,
-        "agent_id": agent.id,
-        "key": "operator-key",
-        "request_hash": fingerprint_request(
-            contract=IDEMPOTENCY_CONTRACT,
-            method="POST",
-            path="/v1/operator/agents/{agent_id}/pause",
-            payload={},
-        ),
-    }
+    request = claim_call.args[0]
+    assert request.principal.org_id == org_id
+    assert request.principal.agent_id == agent.id
+    assert request.key == "operator-key"
+    assert request.request_hash == fingerprint_request(
+        contract=IDEMPOTENCY_CONTRACT,
+        method="POST",
+        path="/v1/operator/agents/{agent_id}/pause",
+        payload={},
+    )
+    assert request.operation == "management.agent.mutation"
     spec = ledger.finalize_in_transaction.await_args.args[2]
     assert json.loads(spec.response) == OperatorAgent.from_agent(updated).model_dump(
         mode="json"
