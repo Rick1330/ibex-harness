@@ -10,6 +10,7 @@ const panel = ref<HTMLElement>();
 function load() {
   try {
     const choice = localStorage.getItem("ibex-preferences");
+    warning.value = "";
     remember.value = choice === "allow";
     decided.value = remember.value || choice === "decline";
     open.value = !decided.value;
@@ -24,37 +25,40 @@ function load() {
       "Browser storage is unavailable. Your choice will last for this visit.";
   }
 }
-function save() {
-  if (!remember.value) return;
+function persist(action: () => void) {
   try {
-    if (localStorage.getItem("ibex-preferences") !== "allow") return;
-    localStorage.setItem("ibex-theme", theme.value);
-    localStorage.setItem(
-      "ibex-density",
-      compact.value ? "compact" : "comfortable",
-    );
+    action();
+    warning.value = "";
   } catch {
     remember.value = false;
-    warning.value =
-      "Your browser blocked saving. Changes apply to this visit only.";
+    open.value = true;
+    warning.value = "Your browser blocked saving. Changes apply to this visit only.";
   }
+}
+function save(key: string, value: string) {
+  if (!remember.value) return;
+  persist(() => {
+    if (localStorage.getItem("ibex-preferences") === "allow")
+      localStorage.setItem(key, value);
+  });
+}
+function density() {
+  return compact.value ? "compact" : "comfortable";
 }
 function choose(allow: boolean) {
   decided.value = true;
   remember.value = allow;
-  try {
-    localStorage.setItem("ibex-preferences", allow ? "allow" : "decline");
-    if (allow) save();
-    else {
+  persist(() => {
+    if (allow) {
+      localStorage.setItem("ibex-theme", theme.value);
+      localStorage.setItem("ibex-density", density());
+    } else {
       localStorage.removeItem("ibex-theme");
       localStorage.removeItem("ibex-density");
     }
-  } catch {
-    remember.value = false;
-    warning.value =
-      "Your browser blocked saving. Changes apply to this visit only.";
-  }
-  open.value = false;
+    localStorage.setItem("ibex-preferences", allow ? "allow" : "decline");
+    open.value = false;
+  });
 }
 function syncChoice(e: StorageEvent) {
   if (!e.key || e.key === "ibex-preferences") load();
@@ -66,7 +70,8 @@ onMounted(() => {
     : "light";
   load();
   window.addEventListener("storage", syncChoice);
-  watch([theme, compact], save);
+  watch(theme, (value) => { save("ibex-theme", value); });
+  watch(compact, () => { save("ibex-density", density()); });
   watch(open, async (visible) => {
     if (visible) {
       await nextTick();
@@ -104,6 +109,7 @@ onMounted(() => {
       </p>
     </details>
     <output v-if="warning">{{ warning }}</output>
+    <button v-if="warning" @click="open = false">Continue for this visit</button>
     <div>
       <button id="decline-settings" @click="choose(false)">Don’t save</button
       ><button id="allow-settings" @click="choose(true)">Save settings</button>

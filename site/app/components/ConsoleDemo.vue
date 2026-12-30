@@ -268,7 +268,7 @@ onUnmounted(() => {
               :kind="child"
               :agent="row"
             />
-            <RecordDetail v-else :key="page + row.id" :page="page" :row="row" />
+            <RecordDetail v-else :key="page + row.id + targetTurn" :page="page" :row="row" />
           </template>
           <template
             v-else-if="

@@ -637,7 +637,7 @@
           "Category": "factual",
           "Status": "superseded",
           "Agent": "Support Concierge",
-          "Extracted from": "session 5e1a7c39 · T1",
+          "Extracted from": "session 5e1a7c39 · T2",
           "Confidence": "0.71",
           "Retrieved": "12",
           "Created": "04 Sep",
@@ -665,7 +665,7 @@
           "Category": "preference",
           "Status": "merged",
           "Agent": "Support Concierge",
-          "Extracted from": "session b3158f6c · T1",
+          "Extracted from": "session b3158f6c · T3",
           "Confidence": "0.83",
           "Retrieved": "22",
           "Created": "09 Oct",
@@ -735,7 +735,7 @@
           "Category": "factual",
           "Status": "active",
           "Agent": "Onboarding Guide",
-          "Extracted from": "session 5ae3f8b2 · T1",
+          "Extracted from": "session 5ae3f8b2 · T2",
           "Confidence": "0.90",
           "Retrieved": "46",
           "Created": "14 Oct",
@@ -1485,8 +1485,8 @@
       ],
       [
         "Dependencies ok",
-        "8 of 9",
-        "1 degraded"
+        "7 of 9",
+        "1 degraded · 1 offline"
       ],
       [
         "Last backup",

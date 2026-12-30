@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sectionIds, workloadHash } from "../data/presentation";
 import {
   benchmarkMeta,
   formatDate,
@@ -344,9 +345,12 @@ function updateViewport() {
   isCompact.value = window.innerWidth < 640
 }
 
-const sectionIds = ['proxy', 'retrieval', 'ranking', 'writes', 'extraction', 'method', 'raw-data']
+
 const activeSection = ref('proxy')
-function selectWorkload(event:Event){window.location.hash=(event.target as HTMLSelectElement).value}
+function selectWorkload(event: Event) {
+  const hash = workloadHash((event.target as HTMLSelectElement).value);
+  if (hash) window.location.hash = hash;
+}
 
 interface ModalSummaryItem {
   label: string

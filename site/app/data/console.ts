@@ -1,5 +1,5 @@
-import { requiredSample, ownValue } from "./samples";
-import groups from "./groups.json";
+import { requiredSample, ownValue } from "./samples.ts";
+import groups from "./groups.json" with { type: "json" };
 export type Sample = { id: string; fields: Record<string, string> };
 export const tables: Record<
   string,

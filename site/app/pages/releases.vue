@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sortSections } from "../data/presentation";
 import releasesJson from '~/data/releases.json'
 
 // The JSON is generated from CHANGELOG.md; issue references are optional per
@@ -25,13 +26,10 @@ interface ReleaseEntry {
   sections: ReleaseSection[]
 }
 
-const releases = (releasesJson as ReleaseEntry[]).map(release=>({...release,sections:[...release.sections].sort((a,b)=>priority(a.title)-priority(b.title))}))
-function priority(title:string){
- if(/breaking|migration|upgrade/i.test(title))return 0
- if(/security/i.test(title))return 1
- if(/features/i.test(title))return 2
- return 3
-}
+const releases = (releasesJson as ReleaseEntry[]).map(release => ({
+  ...release,
+  sections: sortSections(release.sections),
+}));
 
 useSeoMeta({
   title: 'Releases',

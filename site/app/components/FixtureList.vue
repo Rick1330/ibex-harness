@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { blank, presets, matches, saveView, toggleFacet } from "../data/filters";
 import { ownValue } from "../data/samples";
 import { computed, ref, toRaw, useState, watch } from "#imports";
 import {
@@ -63,73 +64,14 @@ const firstFacet = facets.values().next().value;
 const primary = ["sessions", "memories", "explore"].includes(props.kind);
 const filtersOpen = ref(primary && matchMedia("(min-width:1141px)").matches);
 const listKey = props.kind + "-" + (props.agent?.id || "all");
-const blank = () => ({
-  query: "",
-  facet: {} as Record<string, string[]>,
-  preset: "",
-  group: "",
-});
 const state = useState("filters-" + listKey, blank);
 const hovered = useState("selected-" + listKey, () => "");
 const saved = useState<ReturnType<typeof blank>[]>(
   "saved-" + listKey,
   () => [],
 );
-const presets: Record<string, Record<string, (r: Sample) => boolean>> = {
-  "audit-log": {
-    "Needs attention": (r) => r.fields.Outcome !== "applied",
-    Denied: (r) => r.fields.Outcome === "rejected",
-    "Policy changes": (r) => ownValue(r.fields, "Action")?.includes("policy") ?? false,
-  },
-  incidents: {
-    Open: (r) => r.fields.State !== "resolved",
-    Unassigned: (r) => r.fields.Owner === "Unassigned",
-  },
-  agents: {
-    Active: (r) => r.fields.Status === "active",
-    Inactive: (r) => r.fields.Status !== "active",
-    "Error rate ≥ 1%": (r) =>
-      Number.parseFloat(r.fields["Error rate"] ?? "") >= 1,
-  },
-  sessions: {
-    Errored: (r) => r.fields.Status === "errored",
-    "Slow (>10 s)": (r) => Number.parseFloat(ownValue(r.fields, "Latency") ?? "") > 10,
-    "Memory extracted": (r) => /↑[1-9]/.test(r.fields["Recall / writes"] ?? ""),
-  },
-  memories: {
-    "Never retrieved": (r) => r.fields.Retrieved === "0",
-    Quarantined: (r) => r.fields.Status === "quarantined",
-    "Contains PII": (r) => ownValue(r.fields, "Tags")?.includes("PII") ?? false,
-    Superseded: (r) => r.fields.Status === "superseded",
-    Imported: (r) => r.fields["Extracted from"] === "import",
-  },
-  explore: {
-    "Partial evidence": (r) => r.fields.Evidence === "partial",
-    "Slow (>5 s)": (r) => Number.parseFloat(ownValue(r.fields, "Duration") ?? "") > 5,
-  },
-};
-function matches(row: Sample) {
-  const { query, preset, facet } = state.value;
-  if (preset) {
-    const test = ownValue(ownValue(presets, props.kind) ?? {}, preset);
-    if (!test?.(row)) return false;
-  }
-  const haystack = [row.id, ...Object.values(row.fields)]
-    .join(" ")
-    .toLowerCase();
-  return (
-    query
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .every((word) => haystack.includes(word)) &&
-    Object.entries(facet).every(
-      ([k, v]) => !v.length || v.includes(ownValue(row.fields, k) ?? ""),
-    )
-  );
-}
 const visible = computed(() => {
-  const found = rows.filter(matches);
+  const found = rows.filter((row) => matches(row, state.value, props.kind));
   const group = state.value.group;
   return group
     ? found.sort((a, b) =>
@@ -146,22 +88,14 @@ function reset() {
   state.value = blank();
 }
 function save() {
-  const copy = structuredClone(toRaw(state.value));
-  if (
-    !saved.value.some((item) => JSON.stringify(item) === JSON.stringify(copy))
-  )
-    saved.value.push(copy);
+  saveView(saved.value, toRaw(state.value));
 }
 function restore(item: ReturnType<typeof blank>) {
   state.value = structuredClone(toRaw(item));
 }
 function toggle(key: string, value: string) {
   if (!facets.has(key)) return;
-  const picked = ownValue(state.value.facet, key) ?? [];
-  const next = picked.includes(value)
-    ? picked.filter((item) => item !== value)
-    : [...picked, value];
-  state.value.facet = { ...state.value.facet, [key]: next };
+  state.value.facet = toggleFacet(state.value.facet, key, value);
 }
 function choices(key: string) {
   return [...new Set(rows.map((r) => ownValue(r.fields, key) ?? ""))];
@@ -181,9 +115,11 @@ watch(
 function move(event: KeyboardEvent, delta: number) {
   const current = event.currentTarget;
   if (!(current instanceof HTMLAnchorElement)) return;
-  const sibling =
-    delta > 0 ? current.nextElementSibling : current.previousElementSibling;
-  if (sibling instanceof HTMLAnchorElement) sibling.focus();
+  let sibling: Element | null = current;
+  do {
+    sibling = delta > 0 ? sibling.nextElementSibling : sibling.previousElementSibling;
+  } while (sibling && !(sibling instanceof HTMLAnchorElement));
+  sibling?.focus();
 }
 const explanations: Record<string, string> = {
   active: "Available for recall when the scope and token budget allow it.",
@@ -524,9 +460,8 @@ const explanations: Record<string, string> = {
             ><h3>Configured agents</h3>
             <a
               v-for="item in related('agents').filter((a) =>
-                selected?.fields['Provider and model']?.includes(
-                  a.fields.Model!,
-                ),
+                selected?.fields['Provider and model']?.split(' ').slice(0, 3).join(' ') ===
+                  a.fields.Provider + ' · ' + a.fields.Model,
               )"
               :key="item.id"
               class="related-link"

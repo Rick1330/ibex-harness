@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { coverDiagram } from "../data/presentation";
 import { computed } from "#imports";
 const props = defineProps<{
   post: { coverLabel?: string; coverIndex?: number; path: string };
@@ -6,15 +7,7 @@ const props = defineProps<{
   featured?: boolean;
 }>();
 
-const diagrams = [
-  ["Request", "Verify caller", "Retrieve", "Denied"],
-  ["Candidate", "Compare", "Store", "Duplicate"],
-  ["Memories", "Pack to fit", "Context", "Over budget"],
-  ["Request", "Proxy", "Reply sent", "Pending"],
-];
-const nodes = computed(
-  () => diagrams[(props.post.coverIndex ?? props.index) - 1] ?? diagrams[0],
-);
+const nodes = computed(() => coverDiagram(props.post.coverIndex ?? props.index));
 </script>
 
 <template>

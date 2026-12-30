@@ -1,5 +1,5 @@
-import { requiredSample, ownValue } from "./samples";
-import { title, type Sample } from "./console";
+import { requiredSample, ownValue } from "./samples.ts";
+import { title, type Sample } from "./console.ts";
 
 // Each exchange supplies the next user message and the preceding reply.
 // The list fixture owns the opening message and final outcome.
@@ -116,14 +116,27 @@ const conversations: Record<string, Exchange[]> = {
     ],
   ],
 };
+// Tool calls belong to specific turns, including the final confirmation.
+const calls: Record<string, Record<string, string>> = {
+  "1b72d0a9": { 2: "reroute_parcel" },
+  "5e1a7c39": { 1: "lookup_cart", 4: "Model timeout" },
+  "90d4c1b8": { 1: "lookup_order", 3: "issue_refund" },
+  d02a6c58: { 1: "lookup_plan", 2: "cancel_plan" },
+  "5ae3f8b2": { 5: "create_checklist" },
+  f60b7a24: { 2: "track_parcel" },
+  e07b3c15: { 2: "search_catalog" },
+  "3a9d54e7": { 3: "lookup_order", 4: "open_claim" },
+  c58e1f02: { 2: "lookup_charges" },
+  b3158f6c: { 1: "lookup_order", 3: "update_address" },
+  "41ba97c0": { 5: "issue_label" },
+};
 export function exchanges(row: Sample) {
+  const tools = ownValue(calls, row.id) ?? {};
   const messages = ownValue(conversations, row.id) ?? [];
   return Array.from({ length: messages.length + 1 }, (_, i) => [
     i ? requiredSample(messages.at(i - 1))[0] : title(row),
     messages.at(i)?.[1] ?? requiredSample(row.fields["Last event"]),
-    row.id === "5e1a7c39" && i === 3
-      ? "Model timeout"
-      : ownValue(row.fields, "Tools")?.split(" ").at(i) || "none",
+    ownValue(tools, String(i + 1)) ?? "none",
     "",
     "",
   ]);

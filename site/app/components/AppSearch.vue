@@ -20,8 +20,8 @@ type SearchScope = 'landing' | 'docs' | 'blog' | 'benchmarks' | 'releases'
 const scope = computed<SearchScope>(() => {
   if (route.path === '/docs' || route.path.startsWith('/docs/')) return 'docs'
   if (route.path === '/blog' || route.path.startsWith('/blog/')) return 'blog'
-  if (route.path === '/benchmarks') return 'benchmarks'
-  if (route.path === '/releases') return 'releases'
+  if (route.path === '/benchmarks' || route.path === '/benchmarks/') return 'benchmarks'
+  if (route.path === '/releases' || route.path === '/releases/') return 'releases'
   return 'landing'
 })
 

@@ -1,26 +1,9 @@
 <script setup lang="ts">
-import { requiredSample } from "../data/samples";
+import { memories, packForBudget } from "../data/packing";
 import { computed, ref } from "#imports";
 import { docs } from "../data/navigation";
-const memories = [
-  { name: "Deployment runbook", tokens: 384, score: 96 },
-  { name: "Last incident summary", tokens: 256, score: 89 },
-  { name: "Release checklist", tokens: 160, score: 81 },
-  { name: "Team preferences", tokens: 96, score: 62 },
-];
-// Enumerate the 16 possible packs for this fixed illustration.
-const packs = memories
-  .reduce((sets, item) => [...sets, ...sets.map((set) => [...set, item])], [
-    [],
-  ] as (typeof memories)[])
-  .map((items) => ({
-    items,
-    score: items.reduce((n, m) => n + m.score, 0),
-    tokens: items.reduce((n, m) => n + m.tokens, 0),
-  }))
-  .sort((a, b) => b.score - a.score || a.tokens - b.tokens);
 const budget = ref(512);
-const pack = computed(() => requiredSample(packs.find((p) => p.tokens <= budget.value)));
+const pack = computed(() => packForBudget(budget.value));
 </script>
 <template>
   <section id="context" class="assembly">

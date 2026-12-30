@@ -62,20 +62,24 @@ const prompts = computed(() =>
     ].join("\n\n"),
   ),
 );
+let latestCopy: symbol | undefined;
 function reset() {
+  latestCopy = undefined;
   copied.value = failed.value = expanded.value = -1;
 }
 async function copy(i: number) {
+  const attempt = Symbol();
+  latestCopy = attempt;
   const value = manual.value
     ? ownValue(examples, language.value)
     : prompts.value.at(i);
   copied.value = failed.value = -1;
   try {
     await navigator.clipboard.writeText(requiredSample(value));
-    copied.value = i;
+    if (latestCopy === attempt) copied.value = i;
   } catch (error) {
     if (!(error instanceof Error)) throw error;
-    failed.value = expanded.value = i;
+    if (latestCopy === attempt) failed.value = expanded.value = i;
   }
 }
 </script>

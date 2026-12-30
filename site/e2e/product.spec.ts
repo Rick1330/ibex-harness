@@ -37,3 +37,44 @@ test('small screens can browse documentation without horizontal scrolling', asyn
   await page.getByText('Browse documentation').click()
   await expect(page.locator('.docs-menu a[href="/docs/getting-started/quickstart"]').first()).toBeVisible()
 })
+
+test('a failed display save remains visible until a successful retry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const write = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'ibex-theme') {
+        Storage.prototype.setItem = write
+        throw new DOMException('Storage blocked', 'QuotaExceededError')
+      }
+      write.call(this, key, value)
+    }
+  })
+  await page.goto('/')
+  await waitHydrated(page)
+  await page.locator('#allow-settings').click()
+  await expect(page.locator('.preference-panel output')).toContainText('blocked')
+  await page.locator('#allow-settings').click()
+  await expect(page.locator('#preference-heading')).toBeHidden()
+  expect(await page.evaluate(() => localStorage.getItem('ibex-preferences'))).toBe('allow')
+})
+
+test('group separators do not trap keyboard navigation', async ({ page }) => {
+  await page.goto('/demo/#sessions')
+  await waitHydrated(page)
+  await page.getByLabel('Group by', { exact: true }).selectOption('Status')
+  const before = page.locator('a.line:has(+ .group-label)').first()
+  const after = page.locator('a.line + .group-label + a.line').first()
+  await before.press('ArrowDown')
+  await expect(after).toBeFocused()
+  await after.press('ArrowUp')
+  await expect(before).toBeFocused()
+})
+
+test('a turn link reveals the requested message even after filtering', async ({ page }) => {
+  await page.goto('/demo/#session-conversation/7c3f9e21')
+  await waitHydrated(page)
+  await page.getByLabel('Find in conversation').fill('absent phrase')
+  await expect(page.getByText('No matching turns.', { exact: false })).toBeVisible()
+  await page.evaluate(() => { location.hash = 'session-conversation/7c3f9e21/turn-3' })
+  await expect(page.locator('#turn-2')).toBeFocused()
+})

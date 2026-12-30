@@ -49,7 +49,7 @@ export const screens = [
   "mcp-tools",
   "access",
 ];
-const url = process.env.REVIEW_URL || "http://127.0.0.1:3282";
+const url = new URL(process.env.REVIEW_URL || "http://127.0.0.1:3282").origin;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({

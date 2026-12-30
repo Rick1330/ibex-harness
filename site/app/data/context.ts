@@ -1,5 +1,5 @@
-import { requiredSample, ownValue } from "./samples";
-import { related, type Sample } from "./console";
+import { requiredSample, ownValue } from "./samples.ts";
+import { related, type Sample } from "./console.ts";
 
 // Illustrative excerpts and retrievals. IDs point to the same records as the lists.
 export const sources: Record<string, string> = {

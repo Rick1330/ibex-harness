@@ -35,9 +35,7 @@ const events = computed(() => retrievals(row));
         Confidence: f.Confidence!,
         Retrieved: f.Retrieved + ' times',
         Created: f.Created!,
-        Visibility: events.some((e) => e.session.fields.Agent !== f.Agent)
-          ? 'Shared across agents'
-          : 'Agent-private',
+        Visibility: f.Visibility === 'org' ? 'Organization-wide' : (f.Visibility ?? 'Unknown'),
       }"
     />
   </template>

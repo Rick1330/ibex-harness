@@ -63,7 +63,7 @@ onUnmounted(() => { window.removeEventListener("keydown", keys); });
       <div v-if="showing" class="results">
         <a
           v-for="item in filtered"
-          :key="item.href"
+          :key="item.name + item.href"
           :href="item.href"
           @click="dialog?.close()"
           >{{ item.name }} <span>↗</span></a

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import failures from "../../../content/product/failures.json";
 import { requiredSample } from "../../data/samples";
 import { definePageMeta, shallowRef, useSeoMeta } from "#imports";
 definePageMeta({ layout: false });
@@ -104,33 +105,10 @@ const selected = shallowRef(requiredSample(routes[0]));
             <h2>When a dependency fails.</h2>
           </div>
           <div>
-            <details open>
-              <summary>Memory retrieval misses its deadline</summary>
-              <p>
-                Completed branches can still supply context. If only the
-                directive is available, the request can continue with that
-                directive alone.
-              </p>
-              <a href="/docs/context/ranking-and-packing"
-                >Read about deadlines →</a
-              >
-            </details>
-            <details>
-              <summary>Evidence delivery falls behind</summary>
-              <p>
-                For governed sessions with evidence configured, IBEX attempts a
-                best-effort outbox write after the response. The relay is off by
-                default. Check capture and delivery separately.
-              </p>
-              <a href="/demo/#evidence">Inspect sample captures →</a>
-            </details>
-            <details>
-              <summary>The model call times out</summary>
-              <p>
-                Compare the trace with the conversation. A missing assistant
-                reply and a completed memory lookup can belong to the same turn.
-              </p>
-              <a href="/product/console">Investigate in the Console guide →</a>
+            <details v-for="(item, index) in failures.cases" :key="item.title" :open="index === 0">
+              <summary>{{ item.title }}</summary>
+              <p>{{ item.description }}</p>
+              <a :href="item.href">{{ item.label }}</a>
             </details>
           </div>
         </section>
