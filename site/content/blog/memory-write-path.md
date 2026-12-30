@@ -11,7 +11,7 @@ tags:
   - architecture
   - data
 readingTime: 11 min read
-excerpt: >
+description: >
   Deduplication, conflict detection, PII redaction, and temporal validity are
   not cleanup tasks. They are the write path. Here is the sequence, the failure
   modes, and the evidence behind it.

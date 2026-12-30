@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sectionIds, workloadHash } from "../data/presentation";
 import {
   benchmarkMeta,
   formatDate,
@@ -344,9 +345,12 @@ function updateViewport() {
   isCompact.value = window.innerWidth < 640
 }
 
-const sectionIds = ['proxy', 'retrieval', 'ranking', 'writes', 'extraction', 'method', 'raw-data']
+
 const activeSection = ref('proxy')
-const mobileNav = ref<HTMLElement | null>(null)
+function selectWorkload(event: Event) {
+  const hash = workloadHash((event.target as HTMLSelectElement).value);
+  if (hash) window.location.hash = hash;
+}
 
 interface ModalSummaryItem {
   label: string
@@ -974,18 +978,6 @@ function openExtraction(kind: 'categories' | 'summary') {
   openGraph(kind === 'categories' ? 'extraction-categories' : 'extraction-summary')
 }
 
-watch(activeSection, async (id) => {
-  await nextTick()
-  const nav = mobileNav.value
-  const link = nav?.querySelector<HTMLElement>(`a[href="#${id}"]`)
-  if (!nav || !link) return
-
-  const navRect = nav.getBoundingClientRect()
-  const linkRect = link.getBoundingClientRect()
-  const target = nav.scrollLeft + linkRect.left - navRect.left - (nav.clientWidth - linkRect.width) / 2
-  nav.scrollTo({ left: Math.max(0, target), behavior: 'smooth' })
-})
-
 function updateActiveSection() {
   const threshold = 160
   let current = 'proxy'
@@ -1036,11 +1028,12 @@ function compactNs(value: number) {
         Benchmarks
       </p>
       <h1 class="site-display mt-6 max-w-4xl text-5xl sm:text-6xl lg:text-7xl">
-        Every number carries its workload.
+        How much time does IBEX add?
       </h1>
+      <p class="mt-5 max-w-2xl text-lg text-[var(--site-muted)]">Compare local proxy overhead, retrieval, ranking, writes and extraction. The proxy gate measures the mean and excludes model provider time.</p>
     </section>
 
-    <div class="mt-16 grid gap-10 xl:grid-cols-[14.5rem_minmax(0,1fr)] xl:gap-12">
+    <div class="mt-10 grid gap-10 xl:grid-cols-[14.5rem_minmax(0,1fr)] xl:gap-12">
       <aside class="hidden xl:block">
         <div class="sticky top-24">
           <BenchmarkNav :suites="navSuites" :active="activeSection" />
@@ -1049,20 +1042,10 @@ function compactNs(value: number) {
 
       <div class="min-w-0">
         <div class="sticky top-[65px] z-20 -mx-4 mb-8 border-y border-[var(--site-line)] bg-[color-mix(in_srgb,var(--site-bg)_92%,transparent)] px-4 py-2 backdrop-blur-xl xl:hidden">
-          <div ref="mobileNav" class="site-scrollbar flex gap-1 overflow-x-auto">
-            <a
-              v-for="item in mobileNavItems"
-              :key="item.href"
-              :href="item.href"
-              class="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-2 font-mono text-[0.56rem] uppercase tracking-[0.08em] transition-colors"
-              :class="activeSection === item.href.slice(1)
-                ? 'bg-[color-mix(in_srgb,var(--site-signal)_12%,transparent)] text-[var(--site-signal)]'
-                : 'text-[var(--site-muted)]'"
-            >
-              <UIcon :name="item.icon" class="size-3.5" />
-              {{ item.shortTitle }}
-            </a>
-          </div>
+          <label class="flex items-center gap-4 text-sm">Workload
+<select class="min-w-0 flex-1 rounded border bg-[var(--site-surface)] p-3" :value="'#'+activeSection" @change="selectWorkload">
+<option v-for="item in mobileNavItems" :key="item.href" :value="item.href">{{item.title}}</option>
+</select></label>
         </div>
 
         <section id="proxy" class="scroll-mt-28">
