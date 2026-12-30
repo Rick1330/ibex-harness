@@ -124,7 +124,7 @@ Every `rpc` declared under `packages/proto/proto` has exactly one row in the sam
 grpc.<package-leaf>.<rpc-kebab>.v1
 ```
 
-`package-leaf` is the last segment of the protobuf package once a trailing `v1` is dropped (`ibex.auth.v1` → `auth`, `ibex.context.v1` → `context`); `rpc-kebab` is the rpc name in kebab case (`ValidateToken` → `validate-token`, `BeginTotpEnrollment` → `begin-totp-enrollment`). Examples: `grpc.auth.validate-token.v1`, `grpc.context.assemble-context.v1`. The file carries 20 rows. A protobuf service is either represented by method rows, registered as a service index in `out_of_scope.grpc.registered_services`, or explicitly opted out in `out_of_scope.grpc.declared_out`; the check fails on a service that is none of those, on an rpc with no row, on a row whose method no longer exists, and on a service with method rows that is not in `registered_services`.
+`package-leaf` is the last segment of the protobuf package once a trailing `v1` is dropped (`ibex.auth.v1` → `auth`, `ibex.context.v1` → `context`); `rpc-kebab` is the rpc name in kebab case (`ValidateToken` → `validate-token`, `BeginTotpEnrollment` → `begin-totp-enrollment`). Examples: `grpc.auth.validate-token.v1`, `grpc.context.assemble-context.v1`. The file carries 21 rows. A protobuf service is either represented by method rows, registered as a service index in `out_of_scope.grpc.registered_services`, or explicitly opted out in `out_of_scope.grpc.declared_out`; the check fails on a service that is none of those, on an rpc with no row, on a row whose method no longer exists, and on a service with method rows that is not in `registered_services`.
 
 ## MCP tool registry (`mcp_tools`)
 

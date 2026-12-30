@@ -46,6 +46,7 @@ func (m *memTOTPStore) UpsertPending(_ context.Context, row repository.TotpSecre
 		m.rows = map[string]repository.TotpSecretRow{}
 	}
 	row.ConfirmedAt = sql.NullTime{}
+	row.LastUsedStep = sql.NullInt64{}
 	m.rows[m.key(service.TenantRef{Org: service.OrgID(row.OrgID), User: service.UserID(row.UserID)})] = row
 	return nil
 }
@@ -74,6 +75,22 @@ func (m *memTOTPStore) ConfirmCiphertext(_ context.Context, p repository.Confirm
 	row.ConfirmedAt = sql.NullTime{Time: p.At, Valid: true}
 	m.rows[key] = row
 	return nil
+}
+
+func (m *memTOTPStore) ConsumeStep(_ context.Context, orgID, userID string, step int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := m.key(service.TenantRef{Org: service.OrgID(orgID), User: service.UserID(userID)})
+	row, ok := m.rows[key]
+	if !ok || !row.ConfirmedAt.Valid {
+		return false, nil
+	}
+	if row.LastUsedStep.Valid && row.LastUsedStep.Int64 >= step {
+		return false, nil
+	}
+	row.LastUsedStep = sql.NullInt64{Int64: step, Valid: true}
+	m.rows[key] = row
+	return true, nil
 }
 
 func (m *memTOTPStore) plaintext(t *testing.T, ref service.TenantRef) string {

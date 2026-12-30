@@ -278,6 +278,10 @@ func tenantCaptureCases() []tenantCaptureCase {
 				Ciphertext: []byte("totp-cipher-2"), At: time.Now().UTC(),
 			})
 		}},
+		{"Totp.ConsumeStep", "UPDATE ibex_core.user_totp_secrets", func(ctx context.Context, r *captureRepos) error {
+			_, err := r.totp.ConsumeStep(ctx, r.env.orgID, r.env.userID, 123)
+			return err
+		}},
 		{"ProviderCredentials.Upsert", "INSERT INTO ibex_core.provider_credentials", func(ctx context.Context, r *captureRepos) error {
 			_, err := r.creds.Upsert(ctx, repository.ProviderCredentialRow{
 				OrgID: r.env.orgID, ProviderName: "anthropic",
