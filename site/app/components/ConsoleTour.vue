@@ -9,7 +9,7 @@ const views = [
     record: "/7c3f9e21/turn-2",
     title: "How did the agent know the address?",
     detail:
-      "In turn two, Support Concierge recalls the office address and sends it to the carrier.",
+      "“Can you send it to my office instead?” The customer never typed an address in this exchange. Support Concierge recalled 14 Pine St and passed it to the carrier.",
     action: "Read the conversation",
   },
   {
@@ -18,16 +18,16 @@ const views = [
     record: "/7c3f9e21",
     title: "Where did the time go?",
     detail:
-      "Compare recall, context packing and model time across four turns of order #48213.",
+      "The reroute took 1.3 seconds. Memory retrieval accounted for 41 milliseconds. Compare all four turns to see when the model, tool calls and memory writes happened.",
     action: "Inspect the timeline",
   },
   {
     name: "Memory lineage",
     screen: "memory-lineage",
     record: "/8e2c4a1f",
-    title: "Where did the refund preference come from?",
+    title: "Who supplied that preference?",
     detail:
-      "Follow the customer’s exact words to the saved memory and the next request that used it.",
+      "The customer asked for a refund to their original card. Follow that sentence from the delivery conversation to the saved preference and its use on a later refund.",
     action: "Trace the memory",
   },
   {
@@ -36,7 +36,7 @@ const views = [
     record: "/support-concierge",
     title: "Which instructions were active?",
     detail:
-      "Compare the agent’s sessions and memories with the directive that guided its replies.",
+      "Support Concierge ran with directive v4. Open the agent to see the refund rules it received, the sessions it handled and the memories it could recall.",
     action: "Inspect the agent",
   },
   {
@@ -45,7 +45,7 @@ const views = [
     record: "/c41d09aa",
     title: "What failed at checkout?",
     detail:
-      "The model timed out. Inspect the failed call and the spans that completed before it.",
+      "The customer’s discount request reached the model. The trace shows that context assembly finished in 126 ms before the provider timed out.",
     action: "Find the timeout",
   },
   {
@@ -54,12 +54,12 @@ const views = [
     record: "",
     title: "Was the run captured?",
     detail:
-      "Compare complete and partial records, then check which deliveries need attention.",
+      "The checkout timeout left a partial record. Compare it with a completed run, then check whether each record reached its destination.",
     action: "Check the evidence",
   },
 ];
 const shots = import.meta.glob<string>(
-  "../assets/tour/{session-conversation,session-timeline,memory-lineage,agent-detail,run-detail,evidence}-{1440,768,390}-{light,dark}.png",
+  "../assets/tour/{session-conversation,session-timeline,memory-lineage,agent-detail,run-detail,evidence}-{1200,768,390}-{light,dark}.png",
   { eager: true, query: "?url", import: "default" },
 );
 const theme = useState<string>("theme");
@@ -159,11 +159,13 @@ function move(index: number) {
           </div>
           <div
             id="tour-view"
+            :class="{ reverse: selected % 2 === 1 }"
             role="tabpanel"
             :aria-labelledby="'tour-' + selected"
           >
             <div :key="current.name" class="caption">
               <div>
+                <small>0{{ selected + 1 }} / {{ current.name }}</small>
                 <h3>{{ current.title }}</h3>
                 <p>{{ current.detail }}</p>
               </div>
@@ -186,7 +188,7 @@ function move(index: number) {
                 <source media="(max-width: 1100px)" :srcset="source(768)" >
                 <img
                   loading="lazy"
-                  :src="source(1440)"
+                  :src="source(1200)"
                   :alt="current.name + ' · IBEX Console sample'"
                 >
               </picture>
@@ -194,7 +196,7 @@ function move(index: number) {
             <dialog
               ref="zoom"
               :aria-label="current.name + ' preview'"
-              @click.self="zoom?.close()"
+              closedby="any"
               @close="
                 enlarged = false;
                 schedule();
@@ -208,7 +210,7 @@ function move(index: number) {
               </div>
               <div v-if="enlarged" class="enlarged">
                 <img
-                  :src="source(1440)"
+                  :src="source(1200)"
                   :alt="current.name + ' · Full sample Console'"
                 >
               </div>
@@ -221,14 +223,14 @@ function move(index: number) {
 </template>
 <style scoped>
 #tour {
-  width: min(92vw, 1620px);
-  margin-inline: calc((100% - min(92vw, 1620px)) / 2);
+  width: min(92vw, 1500px);
+  margin-inline: calc((100% - min(92vw, 1500px)) / 2);
   padding: clamp(32px, 4vw, 68px) 0;
   border-bottom: 1px solid var(--line);
   scroll-margin-top: 76px;
 }
 h2 {
-  font-size: clamp(32px, 3.5vw, 54px);
+  font-size: clamp(30px, 3vw, 46px);
   line-height: 1.06;
   letter-spacing: -0.052em;
   margin: 0 0 20px;
@@ -274,7 +276,19 @@ h2 {
   box-shadow: inset 0 -2px var(--ink);
   color: var(--ink);
 }
-.caption,
+#tour-view {
+  display: grid;
+  grid-template-columns: minmax(0, 29fr) minmax(0, 67fr);
+  gap: 4%;
+  align-items: center;
+  padding: clamp(28px, 3vw, 48px) 0;
+}
+@media (min-width: 901px) {
+  #tour-view.reverse { grid-template-columns: minmax(0, 67fr) minmax(0, 29fr); }
+  .reverse .frame { grid-column:1; grid-row:1; }
+  .reverse .caption { grid-column:2; grid-row:1; }
+}
+.caption small { font-size: 12px; }
 .zoom-tools {
   display: flex;
   align-items: center;
@@ -283,18 +297,18 @@ h2 {
   padding: clamp(18px, 1.7vw, 26px) 0;
 }
 .caption h3 {
-  font-size: clamp(24px, 2vw, 36px);
+  font-size: clamp(29px, 2.65vw, 42px);
   font-weight: 560;
   line-height: 1.15;
   letter-spacing: -0.04em;
-  margin: 0 0 6px;
+  margin: 14px 0 16px;
 }
 .caption p {
-  font-size: clamp(16px, 1.2vw, 20px);
-  line-height: 1.45;
+  font-size: clamp(16px, 1.26vw, 19px);
+  line-height: 1.56;
   color: var(--muted);
-  margin: 0;
-  max-width: none;
+  margin: 0 0 24px;
+  max-width: 40ch;
 }
 .caption a {
   text-decoration: underline;
@@ -328,18 +342,18 @@ h2 {
 }
 picture {
   display: block;
-  aspect-ratio: 1240/904;
+  aspect-ratio: 1028/746;
   overflow: hidden;
 }
 img {
   display: block;
-  width: 116.13%;
+  width: 116.73%;
   max-width: none;
-  margin: -4.52% 0 0 -16.13%;
+  margin: -5.45% 0 0 -16.73%;
 }
 dialog {
   margin: auto;
-  width: 96vw;
+  width: min(96vw, 1540px);
   max-width: none;
   padding: 0;
   border: 1px solid var(--line);
@@ -363,7 +377,7 @@ dialog::backdrop {
 }
 .enlarged img {
   width: 100%;
-  min-width: 1580px;
+  min-width: 1320px;
   margin: 0;
 }
 @media (max-width: 1200px) {
@@ -381,6 +395,10 @@ dialog::backdrop {
   }
 }
 @media (max-width: 900px) {
+  #tour-view { grid-template-columns: minmax(0,1fr); gap: 16px; padding:0; }
+  .caption small { display:none }
+  .caption p { max-width: none; }
+  .caption h3 { margin: 0 0 10px; font-size:26px; }
   .caption {
     display: block;
     padding: 18px 0;
@@ -423,13 +441,13 @@ dialog::backdrop {
   }
   .track:not(.manual) .tour-panel {
     position: sticky;
-    top: 76px;
+    top: max(76px, calc(50svh - 406px));
   }
   .tour-tools .scroll-toggle {
     display: block;
   }
   .track:not(.manual) picture {
-    max-height: calc(100svh - 300px);
+    max-height: calc(100svh - 235px);
     width: 100%;
   }
 }

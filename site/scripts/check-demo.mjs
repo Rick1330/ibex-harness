@@ -356,7 +356,7 @@ try {
   await go("analytics");
   assert.equal(await page.locator(".trend").count(), 2);
   for (const width of [320, 390, 768, 1024, 1280, 1440, 2560]) {
-    const desktopImage = width <= 1100 ? 768 : 1440;
+    const desktopImage = width <= 1100 ? 768 : 1200;
     await page.setViewportSize({ width, height: 940 });
     await page.goto(url + "/");
     await page.locator("#tour img").scrollIntoViewIfNeeded();

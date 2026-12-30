@@ -219,14 +219,12 @@ test('the site header keeps the document and theme when switching sections', asy
   await expect(page.locator('#tour picture')).toBeVisible()
 })
 
-test('the full-width Console preview opens a detailed view and returns focus', async ({ page }) => {
+test('the Console preview opens a detailed view and returns focus', async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/#tour')
   await waitHydrated(page)
   const preview = page.getByRole('button', { name: 'Enlarge Sessions preview' })
-  await expect(preview).toBeVisible()
-  expect(await preview.evaluate(el => el.clientWidth)).toBeGreaterThan(1250)
   await preview.click()
   const dialog = page.getByRole('dialog', { name: 'Sessions preview' })
   await expect(dialog).toBeVisible()
@@ -234,5 +232,18 @@ test('the full-width Console preview opens a detailed view and returns focus', a
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
   await expect(preview).toBeFocused()
-  await expect(page.getByRole('link', { name: 'Read the conversation' })).toHaveAttribute('href', '/demo/#session-conversation/7c3f9e21/turn-2')
+})
+
+test('the Console keeps the explanation beside the preview on desktop', async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('ibex-preferences', 'decline') })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/#tour')
+  await waitHydrated(page)
+  const preview = page.getByRole('button', { name: 'Enlarge Sessions preview' })
+  const heading = page.getByRole('heading', { name: 'How did the agent know the address?' })
+  const left = await preview.evaluate(el => el.getBoundingClientRect().left)
+  expect.soft(await heading.evaluate(el => el.getBoundingClientRect().right)).toBeLessThan(left)
+  expect.soft(await preview.evaluate(el => el.clientWidth)).toBeGreaterThan(880)
+  expect.soft(await preview.evaluate(el => el.clientWidth)).toBeLessThan(1000)
+  await expect.soft(page.getByRole('link', { name: 'Read the conversation' })).toHaveAttribute('href', '/demo/#session-conversation/7c3f9e21/turn-2')
 })
