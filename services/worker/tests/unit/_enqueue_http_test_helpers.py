@@ -52,6 +52,7 @@ class _Ledger:
         self.ping_error: Exception | None = None
         self.heartbeat_interval_seconds = 120.0
         self.heartbeat_calls = 0
+        self.claim_operations: list[str | None] = []
 
     async def ping(self) -> None:
         if self.ping_error is not None:
@@ -66,28 +67,36 @@ class _Ledger:
             self.ping_error = None
             self.heartbeat_interval_seconds = 120.0
             self.heartbeat_calls = 0
+            self.claim_operations.clear()
 
     async def heartbeat(self, claim) -> bool:
         self.heartbeat_calls += 1
         with self._lock:
             return (str(claim.org_id), str(claim.agent_id), claim.key) in self.records
 
-    async def claim(self, *, org_id, agent_id, key, request_hash) -> ClaimOutcome:
+    async def claim(self, request) -> ClaimOutcome:
         if self.claim_error is not None:
             raise self.claim_error
+        org_id = request.principal.org_id
+        agent_id = request.principal.agent_id
+        key = request.key
+        request_hash = request.request_hash
         with self._lock:
+            self.claim_operations.append(request.operation)
             record_key = (str(org_id), str(agent_id), key)
             existing = self.records.get(record_key)
-            if existing is not None:
-                old_hash, claim, status, response = existing
-                if old_hash != request_hash:
-                    return ClaimOutcome(kind="conflict", claim=claim)
-                if response is not None:
-                    return ClaimOutcome(kind="replay", claim=claim, status=status, response=response)
-                return ClaimOutcome(kind="in_progress", claim=claim, retry_after=1)
-            claim = ClaimToken(uuid4(), org_id, agent_id, key, request_hash, 1)
-            self.records[record_key] = (request_hash, claim, 0, None)
-            return ClaimOutcome(kind="owned", claim=claim)
+            if existing is None:
+                claim = ClaimToken(uuid4(), org_id, agent_id, key, request_hash, 1)
+                self.records[record_key] = (request_hash, claim, 0, None)
+                return ClaimOutcome(kind="owned", claim=claim)
+            old_hash, claim, status, response = existing
+            if old_hash != request_hash:
+                return ClaimOutcome(kind="conflict", claim=claim)
+            if response is not None:
+                return ClaimOutcome(
+                    kind="replay", claim=claim, status=status, response=response
+                )
+            return ClaimOutcome(kind="in_progress", claim=claim, retry_after=1)
 
     async def finalize(self, claim, *, status, response) -> None:
         if self.finalize_error is not None:

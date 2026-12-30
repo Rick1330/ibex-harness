@@ -29,7 +29,12 @@ from app.db import session_as_app, session_unpinned
 from app.enqueue_http import create_enqueue_app
 from app.extraction import session_store as session_store_module
 from app.extraction.session_store import PostgresSessionStore
-from app.idempotency_ledger import LedgerError, PostgresIdempotencyLedger
+from app.idempotency_ledger import (
+    ClaimPrincipal,
+    ClaimRequest,
+    LedgerError,
+    PostgresIdempotencyLedger,
+)
 from app.repositories.failed_tasks import insert_failed_task
 from app.task_names import TASK_MAINTENANCE_RETENTION_SWEEP
 from tests.integration.tenant_pinning_support import (
@@ -201,7 +206,11 @@ async def test_idempotency_ledger_ping_and_claim_with_injected_scopes(
     ledger = pinned_ledger(worker_factory)
     await ledger.ping()
     claim = await ledger.claim(
-        org_id=org_id, agent_id=agent_id, key="pinned-key", request_hash="f" * 64
+        ClaimRequest(
+            principal=ClaimPrincipal(org_id=org_id, agent_id=agent_id),
+            key="pinned-key",
+            request_hash="f" * 64,
+        )
     )
     assert claim.kind == "owned"
     assert claim.claim is not None

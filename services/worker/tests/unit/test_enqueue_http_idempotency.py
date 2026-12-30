@@ -19,6 +19,12 @@ from app.idempotency_ledger import fingerprint_enqueue
 def _reset_enqueue_state() -> None:
     reset_enqueue_state()
 
+
+def test_enqueue_claim_passes_server_assigned_operation() -> None:
+    response = _post_enqueue(_client(apply_async=lambda _kwargs: SimpleNamespace(id="x")), _valid_body())
+    assert response.status_code == 202
+    assert _ledger.claim_operations == ["worker.extraction.enqueue"]
+
 def test_enqueue_out_of_domain_payload_is_400_without_dispatch() -> None:
     calls: list[dict] = []
     body = _valid_body(
