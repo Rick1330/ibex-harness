@@ -240,6 +240,7 @@ func (l *PostgresLedger) insertOrLoad(ctx context.Context, tx *sql.Tx, req Claim
 	if !errors.Is(err, sql.ErrNoRows) {
 		return ledgerRow{}, false, err
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- selectLedgerForUpdateSQL is a static literal with $1-$3 placeholders; every value is a bound argument.
 	row, err = scanLedgerRow(tx.QueryRowContext(ctx, selectLedgerForUpdateSQL, req.Principal.OrgID, req.Principal.AgentID, req.Key))
 	return row, false, err
 }
@@ -303,6 +304,7 @@ func (l *PostgresLedger) resolveClaimed(ctx context.Context, tx *sql.Tx, pending
 		out.Kind, out.RetryAfter = ClaimInProgress, time.Until(row.expires.Time)
 		return out, nil
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- reclaimExpiredClaimSQL is a static literal with $1-$7 placeholders; every value is a bound argument.
 	row, err := scanLedgerRow(tx.QueryRowContext(ctx, reclaimExpiredClaimSQL, pending.leaseArg, row.id, pending.Principal.OrgID, pending.Principal.AgentID, pending.Key, pending.RequestHash))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

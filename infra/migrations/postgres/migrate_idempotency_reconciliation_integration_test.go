@@ -279,6 +279,7 @@ func reconciliationConstraintMetadata(
 ) reconciliationConstraintInfo {
 	t.Helper()
 	var info reconciliationConstraintInfo
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with $1 bind parameter; no concatenation or formatting.
 	err := db.QueryRowContext(ctx, `
 		SELECT convalidated
 		  FROM pg_constraint
@@ -388,6 +389,7 @@ func requireLedgerDefaults(
 	var attempts int
 	var scope sql.NullString
 	err := withServiceAccount(ctx, db, func(tx *sql.Tx) error {
+		// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with $1 bind parameter; no concatenation or formatting.
 		return tx.QueryRowContext(ctx, `
 			SELECT reconcile_attempts, operation_scope
 			  FROM ibex_core.idempotency_ledger
