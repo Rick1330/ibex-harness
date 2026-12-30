@@ -41,9 +41,9 @@ func TestUserTotpSecretsLastUsedStepColumn(t *testing.T) {
 		t.Fatalf("last_used_step data_type = %q, want bigint", dataType)
 	}
 
-	if err := Down(dsn); err != nil {
-		t.Fatalf("down: %v", err)
-	}
+	// Roll back to the version just before 000097 explicitly. A single Down
+	// removes whichever migration is newest, which need not be 000097.
+	downToVersion(t, dsn, 96)
 	if _, err := totpLastUsedStepDataType(t, db); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("last_used_step column after down: err=%v, want sql.ErrNoRows", err)
 	}

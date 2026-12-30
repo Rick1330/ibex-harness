@@ -447,28 +447,48 @@ func TestIdempotencyReconciliation_SchemaShape(t *testing.T) {
 	requireReconciliationIndex(t, f.ctx, f.db, true)
 }
 
-// applyMigrationStepsTo advances from the clean current version to target,
-// letting a test observe the schema between individual migration files.
-func applyMigrationStepsTo(t *testing.T, dsn string, target uint) {
+func cleanMigrationVersion(t *testing.T, dsn string) uint {
 	t.Helper()
 	current, dirty, err := Version(dsn)
 	if err != nil {
-		t.Fatalf("version before steps to %d: %v", target, err)
+		t.Fatalf("version: %v", err)
 	}
 	if dirty {
-		t.Fatalf("dirty at v%d before steps to %d", current, target)
+		t.Fatalf("dirty at v%d", current)
 	}
-	if current >= target {
-		t.Fatalf("version = %d, cannot step up to %d", current, target)
-	}
+	return current
+}
+
+func stepOneMigration(t *testing.T, dsn string) {
+	t.Helper()
 	m, err := newMigrate(dsn)
 	if err != nil {
 		t.Fatalf("migrate instance: %v", err)
 	}
-	err = m.Steps(int(target - current))
+	err = m.Steps(1)
 	closeMigrate(m)
 	if err != nil {
-		t.Fatalf("steps to v%d: %v", target, err)
+		t.Fatalf("step migration: %v", err)
+	}
+}
+
+// applyMigrationStepsTo advances from the clean current version to target,
+// letting a test observe the schema between individual migration files.
+func applyMigrationStepsTo(t *testing.T, dsn string, target uint) {
+	t.Helper()
+	current := cleanMigrationVersion(t, dsn)
+	if current >= target {
+		t.Fatalf("version = %d, cannot step up to %d", current, target)
+	}
+	// Step one migration at a time: migration version numbers are not
+	// guaranteed contiguous, so Steps(target-current) under-counts when a
+	// version is absent.
+	for current != target {
+		if current > target {
+			t.Fatalf("version overshot target %d at v%d", target, current)
+		}
+		stepOneMigration(t, dsn)
+		current = cleanMigrationVersion(t, dsn)
 	}
 	requireVersion(t, dsn, target)
 }
