@@ -743,6 +743,7 @@ func TestIdempotencyReconciliation_IndexGuardRefusesInvalidIndex(t *testing.T) {
 		}
 	}
 
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with no bind parameters or concatenation.
 	if _, err := f.db.ExecContext(f.ctx,
 		`DROP INDEX CONCURRENTLY ibex_core.idx_idempotency_ledger_reconcile_due`); err != nil {
 		t.Fatalf("repair drop invalid index: %v", err)
@@ -764,6 +765,7 @@ func TestIdempotencyReconciliation_IndexGuardRefusesNonIndex(t *testing.T) {
 	t.Cleanup(func() { resetSchema(t, f.db) })
 	downToVersion(t, f.dsn, idempotencyReconciliationValidateVersion)
 
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with no bind parameters or concatenation.
 	if _, err := f.db.ExecContext(f.ctx, `
 		CREATE TABLE ibex_core.idx_idempotency_ledger_reconcile_due (org_id uuid)`); err != nil {
 		t.Fatalf("create non-index relation: %v", err)
@@ -784,6 +786,7 @@ func TestIdempotencyReconciliation_IndexGuardRefusesNonIndex(t *testing.T) {
 		}
 	}
 
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with no bind parameters or concatenation.
 	if _, err := f.db.ExecContext(f.ctx,
 		`DROP TABLE ibex_core.idx_idempotency_ledger_reconcile_due`); err != nil {
 		t.Fatalf("drop non-index relation: %v", err)
@@ -811,6 +814,7 @@ func createInvalidReconciliationIndex(
 	}
 	defer func() { _ = holder.Rollback() }()
 	var count int
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with no bind parameters or concatenation.
 	if err := holder.QueryRowContext(ctx,
 		`SELECT count(*) FROM ibex_core.idempotency_ledger`).Scan(&count); err != nil {
 		t.Fatalf("snapshot holder query: %v", err)
@@ -821,9 +825,11 @@ func createInvalidReconciliationIndex(
 		t.Fatalf("acquire builder connection: %v", err)
 	}
 	defer func() { _ = builder.Close() }()
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with no bind parameters or concatenation.
 	if _, err := builder.ExecContext(ctx, `SET statement_timeout = '150ms'`); err != nil {
 		t.Fatalf("set statement_timeout: %v", err)
 	}
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with no bind parameters or concatenation.
 	_, err = builder.ExecContext(ctx, `
 		CREATE INDEX CONCURRENTLY idx_idempotency_ledger_reconcile_due
 		    ON ibex_core.idempotency_ledger (reconcile_next_attempt_at)
