@@ -393,7 +393,7 @@ async def _assert_wrapper_privileges(
 ) -> None:
     async with factory() as session:
         privilege = await session.execute(
-            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text -- module-level static privilege-matrix SQL constant, no user input
+            text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 _PRIVILEGE_SQL
             )
         )
