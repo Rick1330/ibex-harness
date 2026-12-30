@@ -45,12 +45,17 @@ ALTER TABLE ibex_core.idempotency_ledger
     ADD CONSTRAINT idempotency_ledger_reconcile_last_error_check
         CHECK (reconcile_last_error IS NULL
             OR char_length(reconcile_last_error) <= 256),
-    ADD CONSTRAINT idempotency_ledger_terminal_state_lease_check
-        CHECK (state NOT IN ('reconciling', 'failed_terminal')
-            OR lease_expires_at IS NULL),
-    ADD CONSTRAINT idempotency_ledger_reconciling_next_attempt_check
-        CHECK (state <> 'reconciling'
-            OR reconcile_next_attempt_at IS NOT NULL);
+    ADD CONSTRAINT idempotency_ledger_reconcile_state_check
+        CHECK (
+            CASE state
+                WHEN 'reconciling' THEN
+                    lease_expires_at IS NULL
+                    AND reconcile_next_attempt_at IS NOT NULL
+                WHEN 'failed_terminal' THEN
+                    lease_expires_at IS NULL
+                ELSE TRUE
+            END
+        );
 
 CREATE INDEX idx_idempotency_ledger_reconcile_due
     ON ibex_core.idempotency_ledger (reconcile_next_attempt_at)

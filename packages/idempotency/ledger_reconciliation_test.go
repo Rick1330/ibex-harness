@@ -58,6 +58,11 @@ func ledgerClaimStateCases(hash string) []ledgerClaimStateCase {
 			wantKind: ClaimInProgress, wantRetry: true, wantExact1s: true,
 		},
 		{
+			name: "reconciling past schedule floors at one second", requestHash: hash,
+			row:      ledgerClaimStateRow{rowHash: hash, state: "reconciling", reconcileNext: time.Now().UTC().Add(-time.Minute)},
+			wantKind: ClaimInProgress, wantRetry: true, wantExact1s: true,
+		},
+		{
 			name: "failed terminal is not reclaimed or replayed", requestHash: hash,
 			row:      ledgerClaimStateRow{rowHash: hash, state: "failed_terminal"},
 			wantKind: ClaimTerminalFailed,
@@ -66,6 +71,11 @@ func ledgerClaimStateCases(hash string) []ledgerClaimStateCase {
 			name: "active claimed is in progress", requestHash: hash,
 			row:      ledgerClaimStateRow{rowHash: hash, state: "claimed", expires: time.Now().UTC().Add(time.Minute)},
 			wantKind: ClaimInProgress, wantRetry: true,
+		},
+		{
+			name: "claimed without expiry fails closed", requestHash: hash,
+			row:     ledgerClaimStateRow{rowHash: hash, state: "claimed"},
+			wantErr: true,
 		},
 		{
 			name: "unknown state fails closed", requestHash: hash,

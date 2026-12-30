@@ -132,6 +132,10 @@ func terminateOutcomeCases() []terminateOutcomeCase {
 			wantCode: http.StatusConflict, wantContains: "IDEMPOTENCY_TERMINAL_FAILURE",
 		},
 		{
+			name: "unknown outcome fails closed", key: "unknown-outcome", outcomeKind: idempotency.ClaimKind("mystery"),
+			wantCode: http.StatusServiceUnavailable,
+		},
+		{
 			name: "owned records operation", key: "owned-operation", outcomeKind: idempotency.ClaimOwned,
 			wantCode: http.StatusOK, wantCalls: 1, wantOperation: operationSessionTerminate,
 		},
@@ -286,6 +290,15 @@ func TestSessionTerminateFingerprintBindsSessionAndBody(t *testing.T) {
 	}
 	if otherBody == first {
 		t.Fatal("body must change the fingerprint")
+	}
+}
+
+func TestSessionTerminateWriteClaimOutcomeWithoutLedgerIsNoop(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/ext/terminate", nil)
+	handled := (sessionTerminateHandler{}).writeClaimOutcome(rec, req, terminateIdentity{}, idempotency.ClaimOutcome{Kind: idempotency.ClaimReplay})
+	if handled || rec.Body.Len() != 0 {
+		t.Fatalf("handled=%v body=%q want no-op without ledger", handled, rec.Body.String())
 	}
 }
 

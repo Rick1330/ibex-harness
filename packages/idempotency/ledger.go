@@ -148,7 +148,17 @@ VALUES ($1, $2, $3, $4, 'claimed', NOW() + $5::interval, NULLIF($6, ''))
 ON CONFLICT (organization_id, agent_id, dedupe_key) DO NOTHING
 RETURNING id, request_hash, state, status_code, response_payload, lease_expires_at, version, reconcile_next_attempt_at`
 
-const selectedLedgerColumns = `id, request_hash, state, status_code, response_payload, lease_expires_at, version, reconcile_next_attempt_at`
+const selectLedgerForUpdateSQL = `
+SELECT id, request_hash, state, status_code, response_payload, lease_expires_at, version, reconcile_next_attempt_at
+  FROM ibex_core.idempotency_ledger
+ WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3 FOR UPDATE`
+
+const reclaimExpiredClaimSQL = `
+UPDATE ibex_core.idempotency_ledger
+   SET lease_expires_at=NOW()+$1::interval, version=version+1, updated_at=NOW()
+ WHERE id=$2 AND organization_id=$3 AND agent_id=$4 AND dedupe_key=$5
+   AND request_hash=$6 AND state='claimed' AND lease_expires_at <= NOW()
+RETURNING id, request_hash, state, status_code, response_payload, lease_expires_at, version, reconcile_next_attempt_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -230,10 +240,7 @@ func (l *PostgresLedger) insertOrLoad(ctx context.Context, tx *sql.Tx, req Claim
 	if !errors.Is(err, sql.ErrNoRows) {
 		return ledgerRow{}, false, err
 	}
-	row, err = scanLedgerRow(tx.QueryRowContext(ctx, `
-SELECT `+selectedLedgerColumns+`
-  FROM ibex_core.idempotency_ledger
- WHERE organization_id=$1 AND agent_id=$2 AND dedupe_key=$3 FOR UPDATE`, req.Principal.OrgID, req.Principal.AgentID, req.Key))
+	row, err = scanLedgerRow(tx.QueryRowContext(ctx, selectLedgerForUpdateSQL, req.Principal.OrgID, req.Principal.AgentID, req.Key))
 	return row, false, err
 }
 
@@ -296,12 +303,7 @@ func (l *PostgresLedger) resolveClaimed(ctx context.Context, tx *sql.Tx, pending
 		out.Kind, out.RetryAfter = ClaimInProgress, time.Until(row.expires.Time)
 		return out, nil
 	}
-	row, err := scanLedgerRow(tx.QueryRowContext(ctx, `
-UPDATE ibex_core.idempotency_ledger
-   SET lease_expires_at=NOW()+$1::interval, version=version+1, updated_at=NOW()
- WHERE id=$2 AND organization_id=$3 AND agent_id=$4 AND dedupe_key=$5
-   AND request_hash=$6 AND state='claimed' AND lease_expires_at <= NOW()
-RETURNING `+selectedLedgerColumns, pending.leaseArg, row.id, pending.Principal.OrgID, pending.Principal.AgentID, pending.Key, pending.RequestHash))
+	row, err := scanLedgerRow(tx.QueryRowContext(ctx, reclaimExpiredClaimSQL, pending.leaseArg, row.id, pending.Principal.OrgID, pending.Principal.AgentID, pending.Key, pending.RequestHash))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			out.Kind, out.RetryAfter = ClaimInProgress, time.Second

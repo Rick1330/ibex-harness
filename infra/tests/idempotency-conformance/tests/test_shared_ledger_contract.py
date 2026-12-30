@@ -414,10 +414,10 @@ async def test_claim_persists_operation_scope(
 ) -> None:
     org_id, agent_id = principal
     set_outcome = await ledger.claim(
-        _req((org_id, agent_id), "operation-set", _hash("g"), operation="memory.create")
+        _req((org_id, agent_id), "operation-set", _hash("7"), operation="memory.create")
     )
     null_outcome = await ledger.claim(
-        _req((org_id, agent_id), "operation-null", _hash("h"))
+        _req((org_id, agent_id), "operation-null", _hash("8"))
     )
     assert set_outcome.kind == KIND_OWNED
     assert null_outcome.kind == KIND_OWNED
@@ -455,23 +455,23 @@ async def test_reconciling_and_failed_terminal_states_are_never_reclaimed(
             {
                 "org": org_id,
                 "agent": agent_id,
-                "hash_r": _hash("i"),
-                "hash_f": _hash("j"),
+                "hash_r": _hash("9"),
+                "hash_f": _hash("a"),
             },
         )
 
-    reconciling = await ledger.claim(_req((org_id, agent_id), "reconciling-row", _hash("i")))
+    reconciling = await ledger.claim(_req((org_id, agent_id), "reconciling-row", _hash("9")))
     assert reconciling.kind == KIND_IN_PROGRESS
     assert reconciling.retry_after is not None
     assert reconciling.retry_after >= 1
     assert reconciling.response is None
 
-    failed = await ledger.claim(_req((org_id, agent_id), "failed-row", _hash("j")))
+    failed = await ledger.claim(_req((org_id, agent_id), "failed-row", _hash("a")))
     assert failed.kind == KIND_TERMINAL_FAILED
     assert failed.status is None
     assert failed.response is None
 
-    conflict = await ledger.claim(_req((org_id, agent_id), "reconciling-row", _hash("z")))
+    conflict = await ledger.claim(_req((org_id, agent_id), "reconciling-row", _hash("b")))
     assert conflict.kind == KIND_CONFLICT
 
 

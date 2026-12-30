@@ -268,8 +268,9 @@ async def test_claim_reports_positive_retry_hint_within_lease() -> None:
 @pytest.mark.asyncio
 async def test_claim_rejects_invalid_claim() -> None:
     ledger = _ledger(_FakeSession([]))
+    request = _claim_request(key="", request_hash="x")
     with pytest.raises(LedgerError):
-        await ledger.claim(_claim_request(key="", request_hash="x"))
+        await ledger.claim(request)
 
 
 @pytest.mark.asyncio
@@ -469,8 +470,10 @@ async def test_claim_persists_operation_scope(operation: str | None, stored: str
 @pytest.mark.asyncio
 async def test_claim_rejects_oversized_operation_before_session() -> None:
     session = _FakeSession([])
+    ledger = _ledger(session)
+    request = _claim_request(operation="o" * 129)
     with pytest.raises(LedgerValidationError):
-        await _ledger(session).claim(_claim_request(operation="o" * 129))
+        await ledger.claim(request)
     assert session.calls == []
 
 
@@ -559,15 +562,17 @@ async def test_claim_lost_reclaim_race_reports_in_progress() -> None:
 @pytest.mark.asyncio
 async def test_claim_missing_row_raises() -> None:
     ledger = _ledger(_FakeSession([_Result(None), _Result(None)]))
+    request = _claim_request()
     with pytest.raises(LedgerError, match="disappeared"):
-        await ledger.claim(_claim_request())
+        await ledger.claim(request)
 
 
 @pytest.mark.asyncio
 async def test_claim_unsupported_state_raises() -> None:
     ledger = _ledger(_FakeSession([_Result(None), _Result(_row("mystery_state", _HASH))]))
+    request = _claim_request()
     with pytest.raises(LedgerError, match="unsupported"):
-        await ledger.claim(_claim_request())
+        await ledger.claim(request)
 
 
 @pytest.mark.asyncio
@@ -582,8 +587,9 @@ async def test_release_raises_conflict_when_not_owned() -> None:
 @pytest.mark.asyncio
 async def test_claim_maps_driver_error_to_ledger_error(error: Exception) -> None:
     ledger = _ledger(_FailingSession(error))
+    request = _claim_request()
     with pytest.raises(LedgerError):
-        await ledger.claim(_claim_request())
+        await ledger.claim(request)
 
 
 @pytest.mark.parametrize("error", _DRIVER_ERRORS)

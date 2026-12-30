@@ -54,8 +54,7 @@ var reconciliationConstraintNames = []string{
 	"idempotency_ledger_reconcile_attempts_check",
 	"idempotency_ledger_reconcile_reason_check",
 	"idempotency_ledger_reconcile_last_error_check",
-	"idempotency_ledger_terminal_state_lease_check",
-	"idempotency_ledger_reconciling_next_attempt_check",
+	"idempotency_ledger_reconcile_state_check",
 }
 
 type reconciliationColumnWant struct {
@@ -123,6 +122,7 @@ func seedReconciliationTenant(t *testing.T, ctx context.Context, db *sql.DB) (st
 		}); err != nil {
 			return err
 		}
+		// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with $N bind parameters; no concatenation or formatting.
 		return tx.QueryRowContext(ctx, `
 			SELECT id::text FROM ibex_core.agents
 			WHERE org_id = $1::uuid AND slug = $2`, orgID, slug).Scan(&agentID)
@@ -221,6 +221,7 @@ func reconciliationColumnMetadata(
 ) reconciliationColumnInfo {
 	t.Helper()
 	var info reconciliationColumnInfo
+	// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with $N bind parameters; no concatenation or formatting.
 	err := db.QueryRowContext(ctx, `
 		SELECT data_type, is_nullable, COALESCE(column_default, '')
 		  FROM information_schema.columns
@@ -367,6 +368,7 @@ func (f idempotencyReconciliationFixture) requireLedgerState(
 	t.Helper()
 	var state string
 	err := withServiceAccount(f.ctx, f.db, func(tx *sql.Tx) error {
+		// nosemgrep: go_sql_rule-concat-sqli -- static SQL literal with $N bind parameters; no concatenation or formatting.
 		return tx.QueryRowContext(f.ctx, `
 			SELECT state FROM ibex_core.idempotency_ledger
 			WHERE id = $1::uuid`, id).Scan(&state)
