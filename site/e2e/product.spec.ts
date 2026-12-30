@@ -40,13 +40,14 @@ test('small screens can browse documentation without horizontal scrolling', asyn
 
 test('a failed display save remains visible until a successful retry', async ({ page }) => {
   await page.addInitScript(() => {
-    const write = Storage.prototype.setItem
+    const write = Object.getOwnPropertyDescriptor(Storage.prototype, 'setItem')
+    if (!write) throw new Error('Storage.setItem is unavailable')
     Storage.prototype.setItem = function (key, value) {
       if (key === 'ibex-theme') {
-        Storage.prototype.setItem = write
+        Object.defineProperty(Storage.prototype, 'setItem', write)
         throw new DOMException('Storage blocked', 'QuotaExceededError')
       }
-      write.call(this, key, value)
+      Reflect.apply(write.value, this, [key, value])
     }
   })
   await page.goto('/')
