@@ -14,9 +14,7 @@ from tenant_pin_tail_expr import (  # noqa: F401
     _is_word,
     _is_word_token,
     _matching_paren_index,
-    _parse_expr_from_operand,
     _parse_expr_list,
-    _parse_operand,
     _parse_paren_group,
     _parse_tail_expression,
     _parse_with_lead,
@@ -30,6 +28,12 @@ from tenant_pin_later_statement import _later_non_select_ok
 from tenant_pin_tail_window import (
     _parse_order_items,
     _parse_window_body,
+)
+from tenant_pin_setop import (
+    _fetch_clause_end,
+    _limit_expression_end,
+    _offset_clause_end,
+    setop_tail_expression_ok,
 )
 
 _MAX_TAIL_DEPTH = 32
@@ -54,7 +58,7 @@ _ALIAS_BARE = 2
 _ALLOW_EXPR = 4
 
 def _continue_parsed(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     parsed: int,
     depth: int,
     mode: int,
@@ -64,29 +68,29 @@ def _continue_parsed(
     return _tail_remainder_after(run, parsed, depth, mode)
 
 def _parse_expression_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     parsed = _parse_tail_expression(tokens, index, open_case)
     return _continue_parsed(run, parsed, depth, _ALIAS_AS)
 
 def _parse_comma_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     parsed = _parse_expr_list(tokens, index + 1, open_case)
     return _continue_parsed(run, parsed, depth, _ALIAS_AS | _ALIAS_BARE)
 
 def _parse_alias_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, _open_case, select_head = run
+    tokens, _open_case, select_head, _bounded = run
     cursor = index
     if _is_word(tokens, cursor, "as"):
         cursor += 1
@@ -99,11 +103,11 @@ def _parse_alias_tail(
     return _tail_remainder_after(run, cursor + 1, depth, 0)
 
 def _is_alias_start(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     mode: int,
 ) -> bool:
-    tokens, _open_case, select_head = run
+    tokens, _open_case, select_head, _bounded = run
     if not _is_word_token(tokens, index):
         return False
     word = tokens[index][1]
@@ -125,16 +129,16 @@ def _is_clause_start(tokens: list[tuple[str, str]], index: int) -> bool:
     return tokens[index][1] in _CLAUSE_TAIL_WORDS
 
 def _after_closing_parens(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
     mode: int,
 ) -> bool:
     cursor = _skip_closing_parens(run[0], index)
-    return _after_closing_token(run, cursor, depth, mode)
+    return _after_closing_token(run, cursor, depth + cursor - index, mode)
 
 def _after_closing_token(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     cursor: int,
     depth: int,
     mode: int,
@@ -151,7 +155,7 @@ def _after_closing_token(
     return _after_closing_expression(run, cursor, depth, mode)
 
 def _after_closing_expression(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     cursor: int,
     depth: int,
     mode: int,
@@ -164,11 +168,11 @@ def _after_closing_expression(
     return _expression_tail_allowed(run, cursor, depth, mode)
 
 def _parse_select_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     cursor = _skip_select_modifiers(tokens, index, open_case)
     if cursor == -1:
         return False
@@ -273,11 +277,11 @@ def _is_join_modifier(tokens: list[tuple[str, str]], index: int) -> bool:
     return tokens[index][1] in _JOIN_MODIFIERS
 
 def _after_from_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     cursor = index
     while cursor < len(tokens):
         if _is_punct(tokens, cursor, ","):
@@ -313,11 +317,11 @@ def _parse_join_condition(
     return index
 
 def _parse_for_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, _open_case, _select_head = run
+    tokens, _open_case, _select_head, _bounded = run
     cursor = index + 1
     if not _is_for_mode(tokens, cursor):
         return False
@@ -369,11 +373,11 @@ def _parse_ident_list(tokens: list[tuple[str, str]], index: int) -> int:
         cursor += 1
 
 def _parse_window_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     cursor = index + 1
     while cursor < len(tokens):
         if not _is_ident_token(tokens, cursor):
@@ -396,16 +400,15 @@ _SIMPLE_CLAUSES = {
     "having": (_parse_expr_list, 1),
     "returning": (_returning_end, 1),
     "order": (_parse_order_items, 2),
-    "limit": (_parse_operand, 1),
-    "offset": (_parse_operand, 1),
+    "limit": (_limit_expression_end, 1),
 }
 
 def _parse_simple_clause(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     word = tokens[index][1]
     parser, offset = _SIMPLE_CLAUSES[word]
     if offset == 2 and not _is_word(tokens, index + 1, "by"):
@@ -418,11 +421,11 @@ def _parse_simple_clause(
     return _tail_remainder_after(run, parsed, depth, 0)
 
 def _clause_group(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
 ) -> bool:
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     if not _is_word(tokens, index + 1, "by"):
         return False
     if _is_grouping_sets(tokens, index + 2):
@@ -455,12 +458,14 @@ def _is_setop_modifier(tokens: list[tuple[str, str]], index: int) -> bool:
 
 
 def _clause_setop(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
     _mode: int,
-) -> bool:
-    tokens, _open_case, _select_head = run
+) -> bool | None:
+    tokens, open_case, _select_head, bounded = run
+    if bounded:
+        return setop_tail_expression_ok(tokens, index, open_case, depth)
     cursor = index + 1
     if _is_setop_modifier(tokens, cursor):
         cursor += 1
@@ -472,8 +477,8 @@ _SPECIAL_CLAUSES = frozenset({"union", "except", "intersect", "for", "window"})
 
 def _later_select_ok(
     tokens: list[tuple[str, str]], open_case: int
-) -> bool:
-    return _parse_select_tail((tokens, open_case, True), 1, 0)
+) -> bool | None:
+    return _parse_select_tail((tokens, open_case, True, False), 1, 0)
 
 
 _LATER_SOURCE_WORDS = frozenset(
@@ -483,7 +488,7 @@ _LATER_SOURCE_WORDS = frozenset(
 
 def _later_source_statement_ok(
     tokens: list[tuple[str, str]], open_case: int
-) -> bool:
+) -> bool | None:
     if not tokens:
         return False
     if not _is_word_token(tokens, 0):
@@ -502,7 +507,7 @@ def _later_source_statement_ok(
 
 def _later_with_ok(
     tokens: list[tuple[str, str]], open_case: int
-) -> bool:
+) -> bool | None:
     cursor = _parse_with_lead(tokens, open_case)
     if cursor == -1:
         return False
@@ -511,8 +516,8 @@ def _later_with_ok(
 
 def _later_tail_ok(
     tokens: list[tuple[str, str]], open_case: int, index: int
-) -> bool:
-    run = (tokens, open_case, False)
+) -> bool | None:
+    run = (tokens, open_case, False, False)
     if _is_word(tokens, index, "using"):
         parsed = _parse_table_factor(tokens, index + 1, open_case)
         if parsed == -1:
@@ -523,7 +528,7 @@ def _later_tail_ok(
 
 def _later_statement_ok(
     tokens: list[tuple[str, str]], open_case: int
-) -> bool:
+) -> bool | None:
     if not tokens:
         return False
     if not _is_word_token(tokens, 0):
@@ -539,10 +544,10 @@ def _later_statement_ok(
 
 
 def _after_semicolon(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
-) -> bool:
-    tokens, open_case, _select_head = run
+) -> bool | None:
+    tokens, open_case, _select_head, _bounded = run
     while index < len(tokens):
         while _is_punct(tokens, index, ";"):
             index += 1
@@ -551,13 +556,16 @@ def _after_semicolon(
         end = index
         while end < len(tokens) and not _is_punct(tokens, end, ";"):
             end += 1
-        if not _later_statement_ok(tokens[index:end], open_case):
+        status = _later_statement_ok(tokens[index:end], open_case)
+        if status is None:
+            return None
+        if not status:
             return False
         index = end
     return True
 
 def _parse_clause_tail(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
     mode: int,
@@ -573,10 +581,38 @@ def _parse_clause_tail(
         return _parse_for_tail(run, index, depth)
     if word == "window":
         return _parse_window_tail(run, index, depth)
+    if word == "fetch":
+        return _parse_fetch_tail(run, index, depth)
+    if word == "offset":
+        return _parse_offset_tail(run, index, depth)
     return False
 
+
+def _parse_fetch_tail(
+    run: tuple[list[tuple[str, str]], int, bool, bool],
+    index: int,
+    depth: int,
+) -> bool:
+    tokens, open_case, _select_head, _bounded = run
+    parsed = _fetch_clause_end(tokens, index, open_case)
+    if parsed == -1:
+        return False
+    return _tail_remainder_after(run, parsed, depth, 0)
+
+
+def _parse_offset_tail(
+    run: tuple[list[tuple[str, str]], int, bool, bool],
+    index: int,
+    depth: int,
+) -> bool:
+    tokens, open_case, _select_head, _bounded = run
+    parsed = _offset_clause_end(tokens, index, open_case)
+    if parsed == -1:
+        return False
+    return _tail_remainder_after(run, parsed, depth, 0)
+
 def _punct_tail_remainder(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
     mode: int,
@@ -585,13 +621,13 @@ def _punct_tail_remainder(
     if text == ";":
         return _after_semicolon(run, index + 1)
     if text == ")":
-        return _after_closing_parens(run, index, depth + 1, mode)
+        return _after_closing_parens(run, index, depth, mode)
     if text == ",":
         return _parse_comma_tail(run, index, depth)
     return _expression_tail_allowed(run, index, depth, mode)
 
 def _word_tail_remainder(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
     mode: int,
@@ -604,25 +640,25 @@ def _word_tail_remainder(
     return _expression_tail_allowed(run, index, depth, mode)
 
 def _expression_tail_allowed(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
     mode: int,
 ) -> bool:
     if not (mode & _ALLOW_EXPR):
         return False
-    tokens, open_case, _select_head = run
+    tokens, open_case, _select_head, _bounded = run
     if not _tail_expression_start(tokens, index, open_case):
         return False
     return _parse_expression_tail(run, index, depth)
 
 def _tail_remainder_after(
-    run: tuple[list[tuple[str, str]], int, bool],
+    run: tuple[list[tuple[str, str]], int, bool, bool],
     index: int,
     depth: int,
     mode: int,
 ) -> bool:
-    tokens, _open_case, _select_head = run
+    tokens, _open_case, _select_head, _bounded = run
     if index >= len(tokens):
         return True
     if depth > _MAX_TAIL_DEPTH:

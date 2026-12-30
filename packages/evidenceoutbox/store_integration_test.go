@@ -248,6 +248,116 @@ func TestIntegration_PersistRun_WritesEvidenceAndOutbox(t *testing.T) {
 	assertPersistedModelTokenMetadata(t, db, res.RunID, "gpt-4o-mini", 120, 45, 165)
 }
 
+func TestIntegration_PersistRun_ReplayBindingMatchesOrFailsClosed(t *testing.T) {
+	db := openTestDB(t)
+	defer func() { _ = db.Close() }()
+	orgID := seedOrg(t, db)
+	sessionID := seedSession(t, db, orgID)
+	store := mustStore(t, db)
+	ctx := context.Background()
+	in := fullPersistRunInput(orgID, sessionID)
+
+	first, err := store.PersistRun(ctx, in)
+	if err != nil {
+		t.Fatalf("first PersistRun: %v", err)
+	}
+	if first.Replayed {
+		t.Fatal("first persist unexpectedly replayed")
+	}
+	wantOutbox := len(first.OutboxIDs)
+	assertEvidenceRowCounts(t, db, evidenceRowCounts{
+		orgID: orgID, requestID: in.RequestID, wantRuns: 1, wantOutbox: wantOutbox,
+	})
+
+	replay, err := store.PersistRun(ctx, in)
+	if err != nil {
+		t.Fatalf("same-input replay: %v", err)
+	}
+	assertSameReplayResult(t, replay, first)
+	assertEvidenceRowCounts(t, db, evidenceRowCounts{
+		orgID: orgID, requestID: in.RequestID, wantRuns: 1, wantOutbox: wantOutbox,
+	})
+
+	mismatches := []struct {
+		name   string
+		mutate func(*evidenceoutbox.RunInput)
+	}{
+		{
+			name: "trace_id",
+			mutate: func(run *evidenceoutbox.RunInput) {
+				run.TraceID = strings.ReplaceAll(uuid.NewString(), "-", "")
+			},
+		},
+		{
+			name: "model_id",
+			mutate: func(run *evidenceoutbox.RunInput) {
+				run.ModelID = "other-model"
+			},
+		},
+		{
+			name: "token_usage",
+			mutate: func(run *evidenceoutbox.RunInput) {
+				run.TokenUsage = &evidenceoutbox.TokenUsage{InputTokens: 999, OutputTokens: 1, TotalTokens: 1000}
+			},
+		},
+	}
+	for _, tc := range mismatches {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := in
+			tc.mutate(&bad)
+			_, err := store.PersistRun(ctx, bad)
+			if !errors.Is(err, evidenceoutbox.ErrReplayMismatch) {
+				t.Fatalf("mismatch err=%v want ErrReplayMismatch", err)
+			}
+			assertEvidenceRowCounts(t, db, evidenceRowCounts{
+				orgID: orgID, requestID: in.RequestID, wantRuns: 1, wantOutbox: wantOutbox,
+			})
+		})
+	}
+}
+
+func assertSameReplayResult(t *testing.T, replay, first evidenceoutbox.PersistResult) {
+	t.Helper()
+	if !replay.Replayed {
+		t.Fatal("same-input replay did not report Replayed")
+	}
+	if replay.RunID != first.RunID || replay.AggregateID != first.AggregateID {
+		t.Fatalf("replay result=%+v want run=%s request=%s", replay, first.RunID, first.AggregateID)
+	}
+	if len(replay.OutboxIDs) != len(first.OutboxIDs) {
+		t.Fatalf("replay outbox ids=%v want %v", replay.OutboxIDs, first.OutboxIDs)
+	}
+	for i := range first.OutboxIDs {
+		if replay.OutboxIDs[i] != first.OutboxIDs[i] {
+			t.Fatalf("replay outbox ids=%v want %v", replay.OutboxIDs, first.OutboxIDs)
+		}
+	}
+}
+
+type evidenceRowCounts struct {
+	orgID      uuid.UUID
+	requestID  string
+	wantRuns   int
+	wantOutbox int
+}
+
+func assertEvidenceRowCounts(t *testing.T, db *sql.DB, want evidenceRowCounts) {
+	t.Helper()
+	assertIntegrationCount(t, "evidence runs", countEvidenceRunsForRequest(t, db, want.orgID, want.requestID), want.wantRuns)
+	assertIntegrationCount(t, "evidence outbox rows", countOutboxTotal(t, db, want.orgID, want.requestID), want.wantOutbox)
+}
+
+func countEvidenceRunsForRequest(t *testing.T, db *sql.DB, orgID uuid.UUID, requestID string) int {
+	t.Helper()
+	var n int
+	const q = `SELECT COUNT(*) FROM ibex_core.evidence_runs WHERE org_id = $1 AND request_id = $2`
+	// nosemgrep: go_sql_rule-concat-sqli -- test fixture: q is a literal with $n placeholders and both flagged values are bound arguments.
+	if err := db.QueryRowContext(context.Background(), q, orgID, requestID).Scan(&n); err != nil {
+		t.Fatalf("count evidence runs: %v", err)
+	}
+	return n
+}
+
 func assertPersistedModelTokenMetadata(t *testing.T, db *sql.DB, runID uuid.UUID, wantModel string, wantInput, wantOutput, wantTotal int64) {
 	t.Helper()
 	tx := beginServiceTx(t, db)

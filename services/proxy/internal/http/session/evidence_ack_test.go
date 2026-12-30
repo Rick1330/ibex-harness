@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	apierror "github.com/Rick1330/ibex-harness/packages/apierror"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
@@ -114,6 +117,112 @@ func (plainEvidencePersister) PersistRun(context.Context, evidenceoutbox.RunInpu
 	return evidenceoutbox.PersistResult{}, errors.New("db down")
 }
 
+type blockingReconcilePersister struct {
+	reconcileCalls atomic.Int32
+}
+
+func (*blockingReconcilePersister) PersistRun(context.Context, evidenceoutbox.RunInput) (evidenceoutbox.PersistResult, error) {
+	return evidenceoutbox.PersistResult{}, errors.New("db down")
+}
+
+func (p *blockingReconcilePersister) ReconcileRun(ctx context.Context, _ evidenceoutbox.RunInput) (evidenceoutbox.ReconciliationProof, error) {
+	p.reconcileCalls.Add(1)
+	<-ctx.Done()
+	return evidenceoutbox.ReconciliationProof{}, ctx.Err()
+}
+
+type replayMismatchReconcilePersister struct {
+	reconcileCalls atomic.Int32
+	proof          evidenceoutbox.ReconciliationProof
+}
+
+func (p *replayMismatchReconcilePersister) PersistRun(context.Context, evidenceoutbox.RunInput) (evidenceoutbox.PersistResult, error) {
+	return evidenceoutbox.PersistResult{}, fmt.Errorf("%w for request", evidenceoutbox.ErrReplayMismatch)
+}
+
+func (p *replayMismatchReconcilePersister) ReconcileRun(context.Context, evidenceoutbox.RunInput) (evidenceoutbox.ReconciliationProof, error) {
+	p.reconcileCalls.Add(1)
+	return p.proof, nil
+}
+
+func TestUnit_PersistEvidenceForProfile_ReplayMismatchNeverReconciles(t *testing.T) {
+	t.Parallel()
+	agentID, sessionID := uuid.New(), uuid.New()
+	in := evidenceoutbox.RunInput{
+		OrgID: uuid.New(), AgentID: &agentID, SessionID: &sessionID,
+		RequestID: "req-mismatch", TraceID: "trace-mismatch",
+	}
+	runID, outboxID := uuid.New(), uuid.New()
+	proof := evidenceoutbox.ReconciliationProof{
+		OrgID: in.OrgID, AgentID: &agentID, SessionID: &sessionID,
+		RequestID: in.RequestID, TraceID: in.TraceID, RunID: runID,
+		OutboxIDs: []uuid.UUID{outboxID},
+	}
+	if !proof.Matches(in) || !proof.AllDelivered(in) {
+		t.Fatalf("test proof is not an otherwise-matching delivered proof: %+v", proof)
+	}
+	store := &replayMismatchReconcilePersister{proof: proof}
+	out := PersistEvidenceForProfile(context.Background(), store, in, EvidenceAckProfile{Required: true})
+	assertReplayMismatchOutcome(t, out, store)
+}
+
+func assertReplayMismatchOutcome(t *testing.T, out EvidencePersistOutcome, store *replayMismatchReconcilePersister) {
+	t.Helper()
+	if out.Status != EvidenceAckUnavailable {
+		t.Fatalf("status=%q want unavailable for replay mismatch", out.Status)
+	}
+	if !errors.Is(out.Err, evidenceoutbox.ErrReplayMismatch) {
+		t.Fatalf("err=%v want ErrReplayMismatch", out.Err)
+	}
+	if out.Result.RunID != uuid.Nil || len(out.Result.OutboxIDs) != 0 {
+		t.Fatalf("result=%+v want no reconciled result", out.Result)
+	}
+	if store.reconcileCalls.Load() != 0 {
+		t.Fatalf("reconcile calls=%d want 0 for replay mismatch", store.reconcileCalls.Load())
+	}
+	if status, _ := EvidenceAckHTTP(out); status != http.StatusServiceUnavailable {
+		t.Fatalf("http status=%d want 503", status)
+	}
+}
+
+func TestUnit_PersistEvidenceForProfile_ReconcileBoundedByParentDeadline(t *testing.T) {
+	t.Parallel()
+	in := evidenceoutbox.RunInput{OrgID: uuid.New(), RequestID: "req-short", TraceID: "trace"}
+	store := &blockingReconcilePersister{}
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	out := PersistEvidenceForProfile(ctx, store, in, EvidenceAckProfile{Required: true})
+	elapsed := time.Since(start)
+	if elapsed >= time.Second {
+		t.Fatalf("reconciliation returned after %s, want bounded by short parent deadline", elapsed)
+	}
+	if out.Status != EvidenceAckUnavailable || out.Err == nil {
+		t.Fatalf("outcome=%+v want unavailable with error", out)
+	}
+	if status, _ := EvidenceAckHTTP(out); status != http.StatusServiceUnavailable {
+		t.Fatalf("http status=%d want 503", status)
+	}
+	if store.reconcileCalls.Load() != 1 {
+		t.Fatalf("reconcile calls=%d want 1", store.reconcileCalls.Load())
+	}
+}
+
+func TestUnit_PersistEvidenceForProfile_SkipsReconcileWhenDeadlineExpired(t *testing.T) {
+	t.Parallel()
+	in := evidenceoutbox.RunInput{OrgID: uuid.New(), RequestID: "req-expired", TraceID: "trace"}
+	store := &blockingReconcilePersister{}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	out := PersistEvidenceForProfile(ctx, store, in, EvidenceAckProfile{Required: true})
+	if out.Status != EvidenceAckUnavailable {
+		t.Fatalf("status=%q want unavailable", out.Status)
+	}
+	if store.reconcileCalls.Load() != 0 {
+		t.Fatalf("reconcile calls=%d want 0 with expired parent deadline", store.reconcileCalls.Load())
+	}
+}
+
 func assertEvidenceAckEnvelope(t *testing.T, response *httptest.ResponseRecorder, in evidenceoutbox.RunInput, tc struct {
 	name          string
 	out           EvidencePersistOutcome
@@ -147,5 +256,71 @@ func assertEvidenceAckEnvelope(t *testing.T, response *httptest.ResponseRecorder
 	}
 	if body.Data.Outcome != tc.wantOutcome || body.Data.RunID != tc.wantRunID {
 		t.Fatalf("success envelope=%+v want outcome=%q run_id=%q", body.Data, tc.wantOutcome, tc.wantRunID)
+	}
+}
+
+func TestUnit_PersistEvidenceForProfile_MismatchedProofFailsClosed(t *testing.T) {
+	t.Parallel()
+	agentID, sessionID := uuid.New(), uuid.New()
+	in := evidenceoutbox.RunInput{
+		OrgID: uuid.New(), AgentID: &agentID, SessionID: &sessionID,
+		RequestID: "req-mismatched-proof", TraceID: "trace-mismatched-proof",
+	}
+	rowID := uuid.New()
+	proof := evidenceoutbox.ReconciliationProof{
+		OrgID: in.OrgID, AgentID: &agentID, SessionID: &sessionID,
+		RequestID: in.RequestID, TraceID: "other-trace", RunID: uuid.New(),
+		OutboxIDs: []uuid.UUID{rowID}, RetryableOutboxIDs: []uuid.UUID{rowID},
+	}
+	store := &fakeEvidenceStore{err: errors.New("db down"), proof: &proof}
+	out := PersistEvidenceForProfile(context.Background(), store, in, EvidenceAckProfile{Required: true, AllowUncertified: true})
+	if out.Status != EvidenceAckUnavailable {
+		t.Fatalf("status=%q want unavailable for mismatched proof", out.Status)
+	}
+	if out.Proof != nil {
+		t.Fatalf("proof=%+v want nil for mismatched proof", out.Proof)
+	}
+	if store.reconcileCalls != 1 {
+		t.Fatalf("reconcile calls=%d want 1", store.reconcileCalls)
+	}
+	if status, code := EvidenceAckHTTP(out); status != http.StatusServiceUnavailable || code != apierror.CodeEvidenceUnavailable {
+		t.Fatalf("status=%d code=%q want 503 EVIDENCE_UNAVAILABLE", status, code)
+	}
+}
+
+func TestUnit_EvidenceAckHTTP_UncertifiedRequiresDurableRetryAndMatchingRun(t *testing.T) {
+	t.Parallel()
+	agentID, sessionID := uuid.New(), uuid.New()
+	in := evidenceoutbox.RunInput{
+		OrgID: uuid.New(), AgentID: &agentID, SessionID: &sessionID,
+		RequestID: "req-uncertified-proof", TraceID: "trace-uncertified-proof",
+	}
+	runID, outboxID := uuid.New(), uuid.New()
+	baseProof := evidenceoutbox.ReconciliationProof{
+		OrgID: in.OrgID, AgentID: &agentID, SessionID: &sessionID,
+		RequestID: in.RequestID, TraceID: in.TraceID, RunID: runID,
+		OutboxIDs: []uuid.UUID{outboxID}, RetryableOutboxIDs: []uuid.UUID{outboxID},
+	}
+	result := evidenceoutbox.PersistResult{RunID: runID, OutboxIDs: []uuid.UUID{outboxID}}
+	withoutRetry := baseProof
+	withoutRetry.RetryableOutboxIDs = nil
+	runMismatch := baseProof
+	runMismatch.RunID = uuid.New()
+	for _, tc := range []struct {
+		name  string
+		proof *evidenceoutbox.ReconciliationProof
+	}{
+		{name: "no durable retry", proof: &withoutRetry},
+		{name: "run id mismatch", proof: &runMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := EvidencePersistOutcome{
+				Status: EvidenceAckUncertified, Input: in, Result: result, Proof: tc.proof,
+			}
+			status, code := EvidenceAckHTTP(out)
+			if status != http.StatusServiceUnavailable || code != apierror.CodeEvidenceUnavailable {
+				t.Fatalf("status=%d code=%q want 503 EVIDENCE_UNAVAILABLE", status, code)
+			}
+		})
 	}
 }

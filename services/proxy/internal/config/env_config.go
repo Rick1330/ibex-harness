@@ -95,6 +95,8 @@ type envConfig struct {
 	WorkerEnqueueBaseURL      string            `env:"IBEX_WORKER_ENQUEUE_BASE_URL"`
 	WorkerEnqueueAPIToken     ibexconfig.Secret `env:"IBEX_WORKER_ENQUEUE_API_TOKEN" secret:"true"`
 	WorkerEnqueueClaimKey     ibexconfig.Secret `env:"IBEX_WORKER_ENQUEUE_CLAIM_KEY" secret:"true"`
+	EvidenceMode              string            `env:"IBEX_PROXY_EVIDENCE_MODE"`
+	EvidenceTimeoutRaw        string            `env:"IBEX_PROXY_EVIDENCE_TIMEOUT"`
 	TokenizerMode             string            `env:"IBEX_TOKENIZER_MODE" envDefault:"local"`
 	TokenizerAssetDir         string            `env:"IBEX_TOKENIZER_ASSET_DIR"`
 }
@@ -334,7 +336,47 @@ func applyProxyEnvOverrides(cfg *Config, envCfg envConfig) error {
 	if err := applyAuthCacheEnv(cfg, envCfg); err != nil {
 		return err
 	}
+	if err := applyEvidenceEnv(cfg, envCfg); err != nil {
+		return err
+	}
 	return applyRateLimitOverrides(cfg, envCfg.RateLimitOrgOverrides)
+}
+
+func applyEvidenceEnv(cfg *Config, envCfg envConfig) error {
+	mode, err := parseEvidenceMode(envCfg.EvidenceMode)
+	if err != nil {
+		return err
+	}
+	cfg.EvidenceMode = mode
+	timeout, err := parseEvidenceTimeout(envCfg.EvidenceTimeoutRaw)
+	if err != nil {
+		return err
+	}
+	cfg.EvidenceTimeout = timeout
+	return nil
+}
+
+func parseEvidenceTimeout(raw string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, nil
+	}
+	timeout, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("IBEX_PROXY_EVIDENCE_TIMEOUT: invalid duration %q: %w", raw, err)
+	}
+	return timeout, nil
+}
+
+func parseEvidenceMode(raw string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(raw)); mode {
+	case "", EvidenceModePostResponse:
+		return EvidenceModePostResponse, nil
+	case EvidenceModeResponseBound:
+		return EvidenceModeResponseBound, nil
+	default:
+		return "", fmt.Errorf("IBEX_PROXY_EVIDENCE_MODE: unsupported mode %q (want post_response or response_bound)", raw)
+	}
 }
 
 func applyProxyNumericEnv(cfg *Config, envCfg envConfig) {

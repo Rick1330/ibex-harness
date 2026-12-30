@@ -105,9 +105,19 @@ func (h chatCompletionHandler) enqueuePostResponse(
 	in checkpointInput,
 	outcome requestOutcome,
 ) {
+	h.enqueuePreparedPostResponse(h.preparePostResponse(ctx, in, outcome))
+}
+
+// preparePostResponse builds the deferred job without enqueueing it so a
+// response-bound caller can persist evidence from the same snapshot first.
+func (h chatCompletionHandler) preparePostResponse(
+	ctx context.Context,
+	in checkpointInput,
+	outcome requestOutcome,
+) httpsession.PostResponseJob {
 	rs, _ := ResolvedSessionFromContext(ctx)
 	meta := snapshotMetaFromContext(ctx)
-	job := httpsession.PreparePostResponse(httpsession.PreparePostResponseInput{
+	return httpsession.PreparePostResponse(httpsession.PreparePostResponseInput{
 		Deps:            h.lifecycle(),
 		Writer:          httptrace.EffectiveWriter(h.traceWriter),
 		UsageFactWriter: h.usageFactWriter,
@@ -118,6 +128,9 @@ func (h chatCompletionHandler) enqueuePostResponse(
 		In:              in,
 		Outcome:         outcome,
 	})
+}
+
+func (h chatCompletionHandler) enqueuePreparedPostResponse(job httpsession.PostResponseJob) {
 	httpsession.EnqueuePostResponse(job)
 }
 
