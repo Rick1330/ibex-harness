@@ -6,6 +6,8 @@ Tenant/evidence-scoped transactional outbox and durable evidence writer contract
 
 This is a shared package, not a deployable process. Consumers must preserve its tenant, authorization, error, and fail-closed boundaries; do not copy security-sensitive helpers into a service. Current implementation entry points include `doc.go`, `relay.go`, `relay_backoff_test.go`, `relay_cleanup_backlog_test.go`, `relay_unit_test.go`, `schema_compat_test.go`, `store.go`.
 
+The `relayfence/` subpackage owns the evidence relay's shared PostgreSQL role-pinning (`RoleName`, `PinRole`, `AssertRole`, `OpenDB`) and authoritative session fence checker (`SessionResourceType`, `NewSessionFenceChecker`, `CheckFence`) extracted verbatim from `services/relay`. It is the single implementation consumed by relay bootstrap and proxy session integration fixtures; services must import it rather than copy these helpers.
+
 Status is **implemented in this repository** when source and tests are present; this README does not claim hosted production readiness. Changes that alter a cross-service contract require an ADR, consumer updates, and negative/tenant-isolation tests.
 
 Before a claimed row reaches a projection sink, the relay validates its tenant, event, aggregate, schema, payload, and digest identity. Invalid rows are not delivered; they enter the existing failed/poison path so integrity failures remain observable and recoverable rather than becoming silent sink writes.
@@ -26,6 +28,7 @@ From the repository root:
 
 ```bash
 go test ./packages/evidenceoutbox/...
+go test -race -count=1 ./packages/evidenceoutbox/relayfence/...
 ```
 
 If this package has no direct Go test files, run the owning service’s prescribed test target and keep the package contract covered by a consumer test.

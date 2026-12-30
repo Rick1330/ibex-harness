@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
 	"github.com/Rick1330/ibex-harness/services/relay/internal/relaytest"
 	"github.com/google/uuid"
 )
@@ -140,9 +141,9 @@ func newRowIsolationRelay(
 	allowlist evidenceoutbox.RelayAllowlist,
 ) *evidenceoutbox.Relay {
 	t.Helper()
-	pinned, err := openRelayDB(ctx, relaytest.DSN(), 5*time.Second)
+	pinned, err := relayfence.OpenDB(ctx, relaytest.DSN(), 5*time.Second)
 	if err != nil {
-		t.Fatalf("openRelayDB: %v", err)
+		t.Fatalf("OpenDB: %v", err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
 	relay, err := evidenceoutbox.NewRelay(pinned, deliverer, evidenceoutbox.RelayConfig{

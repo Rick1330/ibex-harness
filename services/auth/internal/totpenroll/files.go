@@ -9,8 +9,6 @@ import (
 	"strings"
 )
 
-const secretFileMode = 0o600
-
 type restrictedFile struct {
 	path  string
 	label string

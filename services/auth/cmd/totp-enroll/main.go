@@ -4,11 +4,16 @@
 package main
 
 import (
+	"io"
 	"os"
 
 	"github.com/Rick1330/ibex-harness/services/auth/internal/totpenroll"
 )
 
 func main() {
-	os.Exit(totpenroll.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return totpenroll.Run(args, stdin, stdout, stderr)
 }

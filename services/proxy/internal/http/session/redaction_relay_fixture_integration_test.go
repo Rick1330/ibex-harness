@@ -12,6 +12,8 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/clickhousesink"
+	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox/relayfence"
+	ibexmetrics "github.com/Rick1330/ibex-harness/packages/metrics"
 	pkgsession "github.com/Rick1330/ibex-harness/packages/session"
 	"github.com/Rick1330/ibex-harness/packages/telemetry"
 	"github.com/google/uuid"
@@ -109,7 +111,11 @@ func mustEvidenceStoreE2E(t *testing.T, db *sql.DB) *evidenceoutbox.Store {
 
 func mustClickHouseSinkE2E(t *testing.T, chDSN string, relayDB *sql.DB) *clickhousesink.Sink {
 	t.Helper()
-	sink, err := clickhousesink.Open(context.Background(), chDSN, localSessionFenceCheckerE2E{db: relayDB})
+	checker, err := relayfence.NewSessionFenceChecker(relayDB, ibexmetrics.NewRelay("proxy-session-e2e"))
+	if err != nil {
+		t.Fatalf("new session fence checker: %v", err)
+	}
+	sink, err := clickhousesink.Open(context.Background(), chDSN, checker)
 	if err != nil {
 		t.Fatalf("open clickhouse sink: %v", err)
 	}

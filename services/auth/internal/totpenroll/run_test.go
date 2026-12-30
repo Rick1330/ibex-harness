@@ -14,6 +14,7 @@ import (
 	authv1 "github.com/Rick1330/ibex-harness/packages/proto/gen/go/ibex/auth/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/test/bufconn"
 )
@@ -28,10 +29,12 @@ type recordedCall struct {
 
 type fakeAuthServer struct {
 	authv1.UnimplementedAuthServiceServer
-	mu       sync.Mutex
-	begin    recordedCall
-	confirm  recordedCall
-	beginURI string
+	mu         sync.Mutex
+	begin      recordedCall
+	confirm    recordedCall
+	beginURI   string
+	beginErr   error
+	confirmErr error
 }
 
 func (f *fakeAuthServer) BeginTotpEnrollment(ctx context.Context, req *authv1.BeginTotpEnrollmentRequest) (*authv1.BeginTotpEnrollmentResponse, error) {
@@ -41,6 +44,9 @@ func (f *fakeAuthServer) BeginTotpEnrollment(ctx context.Context, req *authv1.Be
 	f.begin.auth = incomingAuth(ctx)
 	f.begin.orgID = req.GetOrgId()
 	f.begin.userID = req.GetUserId()
+	if f.beginErr != nil {
+		return nil, f.beginErr
+	}
 	return &authv1.BeginTotpEnrollmentResponse{OtpauthUri: f.beginURI}, nil
 }
 
@@ -52,6 +58,9 @@ func (f *fakeAuthServer) ConfirmTotpEnrollment(ctx context.Context, req *authv1.
 	f.confirm.orgID = req.GetOrgId()
 	f.confirm.userID = req.GetUserId()
 	f.confirm.code = req.GetTotpCode()
+	if f.confirmErr != nil {
+		return nil, f.confirmErr
+	}
 	return &authv1.ConfirmTotpEnrollmentResponse{}, nil
 }
 
@@ -70,8 +79,7 @@ func incomingAuth(ctx context.Context) string {
 func startFakeAuth(t *testing.T, fake *fakeAuthServer) dialFunc {
 	t.Helper()
 	lis := bufconn.Listen(1024 * 1024)
-	// nosemgrep: go.grpc.security.grpc-server-insecure-connection -- bufconn test transport; test-only loopback listener, no network socket
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(grpc.Creds(insecure.NewCredentials()))
 	authv1.RegisterAuthServiceServer(srv, fake)
 	go func() { _ = srv.Serve(lis) }() //nolint:errcheck // test server stopped via cleanup
 	t.Cleanup(srv.Stop)
