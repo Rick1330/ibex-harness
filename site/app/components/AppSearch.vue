@@ -13,15 +13,15 @@ const props = defineProps<{
 }>()
 
 const route = useRoute()
-const { forced: forcedColorMode } = useDocusColorMode()
+
 
 type SearchScope = 'landing' | 'docs' | 'blog' | 'benchmarks' | 'releases'
 
 const scope = computed<SearchScope>(() => {
   if (route.path === '/docs' || route.path.startsWith('/docs/')) return 'docs'
   if (route.path === '/blog' || route.path.startsWith('/blog/')) return 'blog'
-  if (route.path === '/benchmarks') return 'benchmarks'
-  if (route.path === '/releases') return 'releases'
+  if (route.path === '/benchmarks' || route.path === '/benchmarks/') return 'benchmarks'
+  if (route.path === '/releases' || route.path === '/releases/') return 'releases'
   return 'landing'
 })
 
@@ -38,26 +38,15 @@ const { data: files } = useLazyAsyncData(
 const { data: blogPosts } = useLazyAsyncData(
   'search_blog_navigation',
   async () => {
+    if (scope.value !== 'blog') return []
     const posts = await queryCollection('blog').order('date', 'DESC').all()
     return posts.map(post => ({
       title: String(post.title || post.path),
       path: String(post.path),
     })) as ContentNavigationItem[]
   },
-  { server: false, default: () => [] },
+  { server: false, default: () => [], watch: [scope] },
 )
-
-const landingLinks: SearchLink[] = [
-  { label: 'Overview', description: 'Memory for agents. Control for you. The self-hosted boundary between your agent and the model.', to: '/', icon: 'i-lucide-house' },
-  { label: 'How it works', description: 'One boundary. Six jobs: identity, tenant-scoped recall, context budget, provider routing, streaming, and evidence.', to: '/#how-it-works', icon: 'i-lucide-workflow' },
-  { label: 'Drop-in proxy', description: 'Keep the OpenAI-compatible request. Change where memory and context are assembled.', to: '/#drop-in', icon: 'i-lucide-arrow-right-left' },
-  { label: 'Evidence and status', description: 'What works today and what we do not claim. Every capability keeps a status, scope, and date.', to: '/#proof', icon: 'i-lucide-list-checks' },
-  { label: 'Run it locally', description: 'Quickstart commands for Docker Compose, migrations, and the local stack.', to: '/#quickstart', icon: 'i-lucide-terminal' },
-  { label: 'Benchmarks', description: 'Published proxy, retrieval, write, and extraction measurements with methodology.', to: '/benchmarks', icon: 'i-lucide-chart-no-axes-column' },
-  { label: 'Releases', description: 'Human-readable release notes generated from the repository changelog.', to: '/releases', icon: 'i-lucide-tag' },
-  { label: 'Engineering notes', description: 'Technical essays on agent memory, request-path security, and context assembly.', to: '/blog', icon: 'i-lucide-notebook-pen' },
-  { label: 'Documentation', description: 'Architecture, auth, proxy, memory, context, API reference, and operations.', to: '/docs', icon: 'i-lucide-book-open' },
-]
 
 const benchmarkLinks: SearchLink[] = [
   { label: 'Benchmarks overview', description: 'Published measurements, methodology, and evidence boundaries.', to: '/benchmarks', icon: 'i-lucide-chart-no-axes-column' },
@@ -78,7 +67,6 @@ const releaseLinks: SearchLink[] = [
 ]
 
 const links = computed<SearchLink[] | undefined>(() => {
-  if (scope.value === 'landing') return landingLinks
   if (scope.value === 'benchmarks') return benchmarkLinks
   if (scope.value === 'releases') return releaseLinks
   return undefined
@@ -93,9 +81,10 @@ const navigation = computed<ContentNavigationItem[] | undefined>(() => {
 
 <template>
   <LazyUContentSearch
+v-if="scope!=='landing'"
     :files="files"
     :navigation="navigation"
     :links="links"
-    :color-mode="!forcedColorMode"
+    :color-mode="false"
   />
 </template>

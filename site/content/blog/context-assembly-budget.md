@@ -11,7 +11,7 @@ tags:
   - retrieval
   - architecture
 readingTime: 10 min read
-excerpt: >
+description: >
   Context assembly is a bounded selection problem. The interesting engineering
   is not retrieving more memories; it is deciding what to leave out before a
   model ever sees the request.

@@ -1,0 +1,843 @@
+:root {
+  --paper: rgb(248 247 242);
+  --panel: rgb(255 254 250);
+  --ink: rgb(24 27 25);
+  --muted: rgb(82 89 87);
+  --line: rgb(204 206 198);
+  --signal: rgb(183 52 16);
+  --mark: url(/brand/ibex-mark-light.png);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: rgb(19 22 21);
+  --panel: rgb(33 37 34);
+  --ink: rgb(247 246 238);
+  --muted: rgb(183 189 184);
+  --line: rgb(66 72 66);
+  --signal: rgb(255 139 99);
+  --mark: url(/brand/ibex-mark-dark.png);
+}
+@scope (.marketing) {
+  .mobile {
+    display: none;
+  }
+  footer {
+    width: min(89%, 1280px);
+    margin: auto;
+    display: flex;
+    gap: 24px;
+    flex-wrap: wrap;
+    padding: 40px 0;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  footer strong {
+    margin-right: auto;
+  }
+  * {
+    box-sizing: border-box;
+  }
+  #menu {
+    display: none;
+  }
+  :scope,
+  figure,
+  h1,
+  h2,
+  p,
+  ol {
+    margin: 0;
+  }
+  :scope {
+    background: var(--paper);
+    color: var(--ink);
+    font:
+      16px/1.5 "Geist Variable",
+      sans-serif;
+  }
+  header,
+  :scope > main {
+    width: min(89%, 1280px);
+    margin: auto;
+  }
+  header,
+  .brand,
+  nav,
+  .actions,
+  .ledger,
+  figcaption {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+  }
+  header {
+    height: 84px;
+    border-bottom: 1px solid var(--line);
+    font-size: 15px;
+    font-weight: 550;
+  }
+  .brand {
+    font-size: 21px;
+    font-weight: 660;
+    letter-spacing: -0.045em;
+    gap: 8px;
+    margin-right: auto;
+  }
+  i {
+    background: var(--mark) center/contain no-repeat;
+    width: 38px;
+    height: 38px;
+  }
+  a,
+  button {
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  button {
+    font: inherit;
+    background: none;
+    border: 0;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+
+  a:hover,
+  button:hover {
+    color: var(--signal);
+  }
+  :focus-visible {
+    outline: 3px solid var(--signal);
+    outline-offset: 3px;
+  }
+  h1:focus {
+    outline: none;
+  }
+  .demo,
+  .primary,
+  .actions a {
+    padding: 13px 20px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-weight: 550;
+    display: inline-block;
+  }
+  .demo,
+  .primary {
+    color: var(--paper);
+    background: var(--ink);
+    border-color: var(--ink);
+  }
+  .demo:hover,
+  .primary:hover {
+    background: var(--ink);
+    text-decoration: underline;
+    color: var(--paper);
+  }
+  .hero,
+  .flow {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4vw;
+    align-items: center;
+    padding: clamp(52px, 6vw, 104px) 0;
+  }
+  small,
+  figcaption,
+  .ledger b,
+  pre,
+  svg text {
+    font:
+      14px/1.5 "Geist Mono Variable",
+      monospace;
+  }
+  small {
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.075em;
+  }
+  small:before {
+    content: "";
+    display: inline-block;
+    background: currentColor;
+    width: 10px;
+    height: 10px;
+    margin-right: 12px;
+  }
+  h1 {
+    font-size: clamp(56px, 6.2vw, 92px);
+    letter-spacing: -0.071em;
+    font-weight: 560;
+    line-height: 1.01;
+    margin: 24px 0;
+  }
+  em {
+    color: var(--signal);
+    font-style: normal;
+  }
+  p {
+    font-size: clamp(18px, 1.45vw, 22px);
+    max-width: 42ch;
+    color: var(--muted);
+    letter-spacing: -0.02em;
+  }
+  .actions {
+    gap: 12px;
+    margin-top: 34px;
+    flex-wrap: wrap;
+  }
+  figure svg {
+    width: 100%;
+    display: block;
+  }
+  svg text {
+    font-size: 16px;
+  }
+  figcaption,
+  .ledger {
+    justify-content: space-between;
+  }
+  figcaption {
+    padding-top: 20px;
+    color: var(--muted);
+    gap: 10px;
+  }
+  figcaption a,
+  .ledger a {
+    color: var(--ink);
+    font-family: "Geist Variable", sans-serif;
+    font-weight: 550;
+  }
+  .ledger {
+    padding: 28px 0;
+    border-block: 1px solid var(--line);
+  }
+  .ledger strong {
+    font-size: 22px;
+    letter-spacing: -0.04em;
+  }
+  .ledger b {
+    display: block;
+    color: var(--muted);
+    margin-top: 5px;
+  }
+  #page-product {
+    padding: 64px 0;
+  }
+  .flow {
+    align-items: start;
+    padding: 28px 0;
+    gap: 8vw;
+  }
+  pre {
+    padding: 24px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--ink);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    margin: 24px 0;
+  }
+  ol {
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+  }
+  li {
+    border-top: 1px solid var(--line);
+    padding: 18px 0 20px 56px;
+    color: var(--muted);
+  }
+  li:before {
+    counter-increment: step;
+    content: counter(step, decimal-leading-zero);
+    float: left;
+    margin-left: -56px;
+    color: var(--muted);
+    font: 16px "Geist Mono Variable", monospace;
+  }
+  h2 {
+    font-size: 22px;
+    letter-spacing: -0.035em;
+    color: var(--ink);
+    margin-bottom: 5px;
+  }
+  @media (max-width: 1100px) {
+    header,
+    nav {
+      gap: 16px;
+    }
+    .ledger {
+      flex-wrap: wrap;
+    }
+    .hero {
+      gap: 24px;
+    }
+    figcaption {
+      flex-wrap: wrap;
+    }
+  }
+  @media (max-width: 960px) {
+    .mobile,
+    #menu {
+      display: block;
+    }
+    #links,
+    .demo {
+      display: none;
+    }
+    #links.open {
+      display: grid;
+      order: 10;
+      width: 100%;
+      background: var(--paper);
+      padding: 10px 0 18px;
+      border-bottom: 1px solid var(--line);
+      gap: 0;
+      z-index: 1;
+    }
+    #links > a {
+      padding: 12px 0;
+    }
+    header {
+      height: auto;
+      min-height: 68px;
+      flex-wrap: wrap;
+    }
+    .hero,
+    .flow,
+    .shell {
+      grid-template-columns: 1fr;
+    }
+    .hero {
+      padding: 44px 0;
+      gap: 40px;
+    }
+    figure {
+      max-width: 600px;
+    }
+    .ledger {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+  @media (max-width: 640px) {
+    h1 {
+      font-size: clamp(40px, 12.2vw, 70px);
+      margin: 18px 0;
+    }
+    small,
+    figcaption,
+    .ledger b {
+      font-size: 13px;
+    }
+    svg text {
+      font-size: 20px;
+    }
+    .brand {
+      font-size: 18px;
+      gap: 4px;
+    }
+    i {
+      width: 30px;
+      height: 30px;
+    }
+    header {
+      gap: 8px;
+    }
+    .hero {
+      padding: 32px 0;
+    }
+    .actions {
+      margin-top: 22px;
+      gap: 6px;
+    }
+    .actions a {
+      font-size: 14px;
+      padding: 12px 10px;
+    }
+    .ledger {
+      grid-template-columns: 1fr;
+      gap: 18px;
+    }
+    #page-product {
+      padding-top: 32px;
+    }
+    .flow {
+      display: block;
+    }
+    ol {
+      margin-top: 28px;
+    }
+    pre {
+      font-size: 13px;
+      padding: 14px;
+    }
+  }
+
+  [hidden] {
+    display: none;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+}
+.marketing .story {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 8%;
+  padding: clamp(42px, 7vw, 100px) 0;
+  border-bottom: 1px solid var(--line);
+}
+.marketing .story h2 {
+  font-size: clamp(32px, 4vw, 60px);
+  letter-spacing: -0.055em;
+  line-height: 1.1;
+  margin: 16px 0 32px;
+}
+.marketing .story button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  padding: 15px 0;
+  font-weight: 550;
+}
+.marketing .story span {
+  float: right;
+}
+.marketing .story [aria-pressed="true"],
+.marketing .story a {
+  color: var(--signal);
+}
+.marketing .example {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: clamp(20px, 3vw, 48px);
+  border-radius: 8px;
+}
+.marketing .example h3 {
+  font-size: clamp(26px, 2.7vw, 42px);
+  letter-spacing: -0.045em;
+  line-height: 1.12;
+  font-weight: 540;
+  margin: 24px 0;
+}
+.marketing .example p {
+  margin: 0 0 30px;
+  font-size: 17px;
+}
+@media (max-width: 720px) {
+  .marketing .story {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+}
+.marketing header {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  z-index: 5;
+  gap: clamp(10px, 1.45vw, 24px);
+  width: min(92%, 1340px);
+  font-size: 14px;
+}
+.marketing header nav {
+  gap: clamp(14px, 1.8vw, 30px);
+  margin-right: auto;
+}
+.marketing .demo {
+  padding: 10px 16px;
+}
+.marketing .product-menu {
+  position: relative;
+}
+.marketing #products {
+  position: absolute;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 8%);
+  padding: 8px;
+  border-radius: 9px;
+  width: 255px;
+  top: 100%;
+  left: -12px;
+}
+.marketing #products a {
+  display: flex;
+  justify-content: space-between;
+  padding: 12px;
+}
+.marketing #products a:hover {
+  background: var(--paper);
+}
+.marketing .footer {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 28px;
+  padding: 0 0 48px;
+}
+.marketing .footer strong,
+.marketing .footer a {
+  display: block;
+  margin-bottom: 12px;
+}
+.marketing .footer strong,
+.marketing .footer .brand {
+  color: var(--ink);
+}
+.marketing .footer .brand {
+  display: flex;
+}
+.marketing .footer p {
+  font-size: 15px;
+  max-width: 25ch;
+}
+@media (max-width: 960px) {
+  .marketing .git {
+    display: none;
+  }
+  .marketing header nav {
+    gap: 0;
+  }
+  .marketing .product-menu button {
+    width: 100%;
+    text-align: left;
+  }
+  .marketing #products {
+    position: static;
+    box-shadow: none;
+    width: 100%;
+    margin-bottom: 10px;
+  }
+  .marketing .footer {
+    grid-template-columns: 1fr 1fr;
+  }
+  .marketing .footer > div:first-child {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 480px) {
+  .marketing header {
+    gap: 4px;
+  }
+  .marketing header .brand {
+    font-size: 16px;
+  }
+  .marketing header .find {
+    min-width: 32px;
+  }
+}
+.marketing .release-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 520;
+}
+.marketing .release-link b {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 8px;
+  background: var(--panel);
+  font:
+    13px "Geist Mono Variable",
+    monospace;
+}
+.marketing .hero-meta {
+  margin-top: 21px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.marketing .feature,
+.marketing .closing {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 8%;
+  align-items: center;
+  padding: clamp(48px, 7vw, 102px) 0;
+  border-bottom: 1px solid var(--line);
+}
+.marketing .feature h2,
+.marketing .closing h2 {
+  font-size: clamp(34px, 3.7vw, 58px);
+  line-height: 1.06;
+  letter-spacing: -0.055em;
+  margin: 18px 0;
+  font-weight: 570;
+}
+.marketing .feature p,
+.marketing .story p {
+  font-size: 18px;
+  margin-bottom: 28px;
+}
+.marketing .feature .aside {
+  font-size: 14px;
+  margin: 22px 0 0;
+}
+.marketing .feature a:not(.primary) {
+  font-weight: 550;
+  color: var(--signal);
+}
+.marketing .snippet {
+  color: rgb(240 241 235);
+  background: rgb(24 28 27);
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.marketing .switches,
+.marketing .plot-title {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 20px;
+  font-size: 14px;
+}
+.marketing .switches {
+  border-color: rgb(61 68 65);
+  padding-block: 4px;
+}
+.marketing .switches button {
+  color: rgb(188 195 193);
+}
+.marketing .switches button:hover,
+.marketing .switches [aria-pressed="true"] {
+  color: white;
+  box-shadow: inset 0 -2px currentColor;
+}
+.marketing .copy {
+  margin-left: auto;
+}
+.marketing .snippet pre {
+  margin: 0;
+  border: none;
+  padding: 26px 20px;
+  background: none;
+  max-height: 340px;
+  overflow: auto;
+  font:
+    14px/1.8 "Geist Mono Variable",
+    monospace;
+}
+.marketing code {
+  font-family: "Geist Mono Variable", monospace;
+  font-size: 0.91em;
+  overflow-wrap: anywhere;
+}
+.marketing .note {
+  color: rgb(183 194 190);
+  border-top: 1px solid rgb(61 68 65);
+  padding: 15px 20px;
+  font-size: 13px;
+}
+.marketing .example .plot-title {
+  margin-bottom: 26px;
+  padding: 0 0 16px;
+}
+.marketing .plot-title {
+  padding: 0 0 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.marketing .plot-title span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.marketing .facts {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin: 24px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.marketing .facts b {
+  display: block;
+  color: var(--ink);
+  font:
+    14px/1.8 "Geist Mono Variable",
+    monospace;
+}
+.marketing .plot {
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.marketing .plot-row {
+  display: grid;
+  grid-template-columns: 40px 1fr 80px;
+  gap: 16px;
+  align-items: center;
+  margin: 24px 0;
+}
+.marketing .plot-row strong {
+  text-align: right;
+  font-weight: 550;
+}
+.marketing .plot-row > div {
+  background: var(--line);
+}
+.marketing .plot-row > div > div {
+  height: 14px;
+  background: repeating-linear-gradient(
+    120deg,
+    var(--ink) 0 3px,
+    transparent 3px 5px
+  );
+}
+.marketing .plot a {
+  font:
+    13px "Geist Mono Variable",
+    monospace;
+}
+.marketing .closing {
+  grid-template-columns: 1fr auto;
+}
+.marketing .closing .actions {
+  margin: 0;
+}
+.marketing .guide {
+  padding-top: 75px;
+}
+.marketing .channel {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 16px 0;
+}
+@media (max-width: 800px) {
+  .marketing .feature,
+  .marketing .closing {
+    grid-template-columns: 100%;
+    gap: 24px;
+  }
+  .marketing .switches {
+    padding-inline: 12px;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .marketing .snippet pre {
+    font-size: 13px;
+  }
+  .marketing .ledger {
+    gap: 18px;
+  }
+  .marketing .hero-meta {
+    font-size: 12px;
+  }
+}
+
+.marketing header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: 0 0 0 100vmax var(--paper);
+  clip-path: inset(0 -100vmax);
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.marketing .product-menu button svg,
+.social-mark {
+  display: inline-block;
+  vertical-align: middle;
+}
+.marketing .product-menu button svg {
+  margin-left: 4px;
+}
+.marketing .primary .social-mark {
+  vertical-align: middle;
+}
+.marketing h1,
+.marketing h2 {
+  text-wrap: balance;
+}
+.marketing .hero h1 {
+  text-wrap: initial;
+}
+.marketing :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 3px;
+}
+.marketing .guide,
+.marketing #page-product {
+  padding-bottom: 0;
+}
+.marketing .guide .feature:last-child {
+  border-bottom: 0;
+}
+:root[data-theme] {
+  --site-bg: var(--paper);
+  --site-ink: var(--ink);
+  --site-muted: var(--muted);
+  --site-surface: var(--panel);
+  --site-line: var(--line);
+  --site-signal: var(--signal);
+  --ui-primary: var(--signal);
+  scroll-padding-top: 84px;
+}
+html:has(.console) {
+  scroll-behavior: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+@media (max-width: 420px) {
+  .site-top .marketing {
+    min-width: 0;
+  }
+  .marketing header .find {
+    width: 32px;
+  }
+}
+@media (max-width: 640px) {
+  main :where(table).w-full {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
+.marketing .find svg,
+.marketing .git svg,
+.marketing .brand svg,
+.marketing .actions svg,
+.marketing .social-mark {
+  display: inline-block;
+}
+.marketing dialog {
+  margin: auto;
+}
+.marketing .product-menu button {
+  white-space: nowrap;
+}
+.marketing .lead .primary {
+  color: var(--paper);
+}
+.marketing .feature .primary:hover {
+  color: var(--paper);
+}
+.marketing .feature button,
+.marketing .feature a {
+  cursor: pointer;
+}
+main [data-slot="linkText"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  main [data-slot="container"]:has(a[href*="/issues/new/choose"]) {
+    white-space: normal;
+    min-width: 0;
+  }
+}

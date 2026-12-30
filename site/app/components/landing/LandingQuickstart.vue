@@ -56,7 +56,7 @@ onBeforeUnmount(() => clearTimeout(copiedTimer))
     <div class="quickstart-inner site-shell">
       <div class="quickstart-topline">
         <span>04 / Run it</span>
-        <span>Local stack · MIT</span>
+        <span>Local stack · Apache-2.0</span>
       </div>
 
       <div class="quickstart-grid">
@@ -156,7 +156,7 @@ onBeforeUnmount(() => clearTimeout(copiedTimer))
       </div>
 
       <div class="quickstart-foot">
-        <span>MIT licensed · self-hosted · no hosted control plane</span>
+        <span>Apache-2.0 licensed · self-hosted · no hosted control plane</span>
         <div class="quickstart-foot-links">
           <NuxtLink to="/docs/getting-started/quickstart">Quickstart</NuxtLink>
           <NuxtLink to="/docs/architecture/overview">Architecture</NuxtLink>
