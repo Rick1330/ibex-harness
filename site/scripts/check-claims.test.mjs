@@ -26,6 +26,7 @@ const roots = [
   'app/pages',
   'content/docs',
   'content/blog',
+  'content/product',
   'app/components',
   'app/data',
   'public/benchmarks',
@@ -675,6 +676,14 @@ describe('a scanned site tree', () => {
     // `guaranteed` and `uptime` sit in two elements and then in two script strings.
     // Neither pair renders as one sentence, so neither is a claim.
     await assertNothingReported(component(splitAcrossNodes.join('\n')))
+  })
+
+  it('checks nested product copy with the same prose rules as the rendered page', async () => {
+    const file = 'content/product/failures.json'
+    const source = JSON.stringify({ cases: [{ description: 'Enterprise-grade software.' }] })
+    assert.deepEqual(await claimRows({ [file]: source }, fileOf), [
+      [file, 1, 'unsupported enterprise-grade claim'],
+    ])
   })
 
   it('finds a claim in a published benchmark artifact, on the line it sits on', async () => {

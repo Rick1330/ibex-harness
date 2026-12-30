@@ -304,7 +304,6 @@ onUnmounted(() => {
                 >{{ label(item) }}</a
               >
             </nav>
-            <ErasureSummary v-if="page === 'erasure-receipt'" />
             <FixtureList
               :key="page"
               :kind="page"

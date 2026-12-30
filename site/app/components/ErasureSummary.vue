@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { related } from "../data/console";
+const emit = defineEmits<{ select: [id: string] }>();
 const stores = related("erasure-receipt");
 const confirmed = stores.filter(row => row.fields.State === "succeeded").length;
 </script>
@@ -12,8 +13,12 @@ const confirmed = stores.filter(row => row.fields.State === "succeeded").length;
     </div>
     <div class="stores">
       <a
-v-for="row in stores" :key="row.id"
-        :href="'#erasure-receipt/' + row.id" :class="{ failed: row.fields.State === 'failed' }">
+        v-for="row in stores"
+        :key="row.id"
+        :href="'#erasure-receipt/' + row.id"
+        :class="{ failed: row.fields.State === 'failed' }"
+        @click.exact="emit('select', row.id)"
+      >
         <strong>{{ row.fields.Store }}</strong>
         <span>{{ row.fields.State }} · {{ row.fields.At }}</span>
       </a>

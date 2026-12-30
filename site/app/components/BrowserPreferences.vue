@@ -72,10 +72,17 @@ onMounted(() => {
   window.addEventListener("storage", syncChoice);
   watch(theme, (value) => { save("ibex-theme", value); });
   watch(compact, () => { save("ibex-density", density()); });
+  let opener: HTMLElement | undefined;
   watch(open, async (visible) => {
     if (visible) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body) opener = active;
       await nextTick();
       panel.value?.focus();
+    } else {
+      await nextTick();
+      if (opener?.isConnected) opener.focus();
+      opener = undefined;
     }
   });
 });

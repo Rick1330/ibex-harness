@@ -101,18 +101,12 @@ function toggle(key: string, value: string) {
 function choices(key: string) {
   return [...new Set(rows.map((r) => ownValue(r.fields, key) ?? ""))];
 }
-watch(
-  () => props.selectedId,
-  (id) => {
-    if (id) {
-      hovered.value = id;
-      if (!visible.value.some((r) => r.id === id)) {
-        reset();
-      }
-    }
-  },
-  { immediate: true },
-);
+function selectRow(id?: string) {
+  if (!id) return;
+  hovered.value = id;
+  if (!visible.value.some((row) => row.id === id)) reset();
+}
+watch(() => props.selectedId, selectRow, { immediate: true });
 function move(event: KeyboardEvent, delta: number) {
   const current = event.currentTarget;
   if (!(current instanceof HTMLAnchorElement)) return;
@@ -168,6 +162,7 @@ const explanations: Record<string, string> = {
         ><small>sample events</small>
       </div>
     </div>
+    <ErasureSummary v-if="kind === 'erasure-receipt'" @select="selectRow" />
     <div class="tools toolbar">
       <input
         v-model="state.query"
@@ -520,12 +515,12 @@ const explanations: Record<string, string> = {
           <template v-if="kind === 'evidence'">
             <a class="related-link" :href="'#run-detail/' + selected.id">Inspect trace →</a>
             <a
-v-if="selected.fields.Publication === 'poison'" class="related-link"
+              v-if="selected.fields.Publication === 'poison'" class="related-link"
               href="#deliveries/5e1a7c39">Investigate delivery →</a>
           </template>
           <template v-if="kind === 'erasure-receipt'">
             <a
-v-if="selected.fields.State === 'failed'" class="related-link"
+              v-if="selected.fields.State === 'failed'" class="related-link"
               href="#incidents/clickhouse-mutation-timeouts-delaying-erasure">Inspect ClickHouse incident →</a>
             <a class="related-link" href="#audit-log/erasure">View erasure request →</a>
           </template>

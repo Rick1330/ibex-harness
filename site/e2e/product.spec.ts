@@ -108,3 +108,25 @@ test('the Docs keyboard shortcut keeps the shared and saved theme in sync', asyn
   await waitHydrated(page)
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
 })
+
+test('closing preferences restores keyboard focus to the footer', async ({ page }) => {
+  await page.goto('/')
+  await waitHydrated(page)
+  await page.locator('#decline-settings').click()
+  const opener = page.getByRole('button', { name: 'Privacy & browser storage' })
+  await opener.scrollIntoViewIfNeeded()
+  await expect(opener).toBeEnabled()
+  await opener.press('Enter')
+  await expect(page.locator('.preference-panel')).toBeFocused()
+  await page.locator('#allow-settings').press('Enter')
+  await expect(opener).toBeFocused()
+})
+
+test('reselecting the active receipt reveals a filtered store', async ({ page }) => {
+  await page.goto('/demo/#erasure-receipt/postgres')
+  await waitHydrated(page)
+  await page.getByRole('searchbox', { name: 'Search erasure-receipt' }).fill('ClickHouse')
+  await expect(page.locator('.inspector')).toContainText('212 analytics rows')
+  await page.locator('.stores').getByRole('link', { name: /Postgres/ }).click()
+  await expect(page.locator('.inspector')).toContainText('14 memories')
+})
