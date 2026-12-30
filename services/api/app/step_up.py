@@ -18,6 +18,7 @@ from app.session_stub import (
     SessionClaims,
     SessionStubError,
     TokenVerifyOpts,
+    peek_token_jti,
     verify_token_opts,
 )
 
@@ -170,14 +171,22 @@ async def enforce_step_up(
     *,
     action: StepUpAction,
 ) -> None:
-    """Verify and atomically consume the action-bound step-up immediately before mutation."""
+    """Verify and atomically consume the action-bound step-up immediately before mutation.
+
+    On success the accepted action and proof id are exposed on ``request.state``
+    (``ibex_step_up_action`` / ``ibex_step_up_jti``) for same-transaction audit.
+    The proof id is derived only after the proof is accepted.
+    """
     proof = _resolve_step_up_proof(request, token, action)
     if str(proof.settings.environment) not in {"staging", "production"}:
-        _enforce_local_step_up(proof)
+        jti: str | None = _enforce_local_step_up(proof).jti
     else:
         await _enforce_auth_step_up(proof)
+        jti = peek_token_jti(proof.raw.strip())
     request.state.ibex_step_up_ok = True
     request.state.ibex_step_up_action = action.action
+    if jti:
+        request.state.ibex_step_up_jti = jti
 
 
 def _identity_matches(proof: _StepUpProof, claims: SessionClaims) -> bool:
@@ -195,10 +204,11 @@ def _action_matches(proof: _StepUpProof, claims: SessionClaims) -> bool:
     )
 
 
-def _enforce_local_step_up(proof: _StepUpProof) -> None:
+def _enforce_local_step_up(proof: _StepUpProof) -> SessionClaims:
     claims = _verify_step_up_token(proof.raw, proof.settings)
     if not _identity_matches(proof, claims) or not _action_matches(proof, claims):
         raise _deny_step_up()
+    return claims
 
 
 async def _enforce_auth_step_up(proof: _StepUpProof) -> None:
