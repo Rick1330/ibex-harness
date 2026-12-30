@@ -44,6 +44,7 @@ func TestAuthProtoAuthServiceMethods(t *testing.T) {
 		"BeginTotpEnrollment",
 		"ConfirmTotpEnrollment",
 		"CreateStepUpToken",
+		"CreateSessionStepUpToken",
 		"IssueOperatorSession",
 		"ValidateOperatorSession",
 		"RevokeOperatorSession",
@@ -144,5 +145,33 @@ func TestAuthProtoForbidsRESTErrorEnvelope(t *testing.T) {
 				t.Errorf("forbidden envelope message %q present", name)
 			}
 		}
+	}
+}
+
+func TestAuthProtoCreateSessionStepUpTokenFields(t *testing.T) {
+	fd := compileProto(t, "ibex/auth/v1/auth.proto")
+	req := findMessage(fd, "CreateSessionStepUpTokenRequest")
+	if req == nil {
+		t.Fatal("CreateSessionStepUpTokenRequest not found")
+	}
+	reqFields := []validateFieldSpec{
+		{1, "org_id", protoreflect.StringKind, false, ""},
+		{2, "access_token", protoreflect.StringKind, false, ""},
+		{3, "totp_code", protoreflect.StringKind, false, ""},
+		{4, "action", protoreflect.StringKind, false, ""},
+	}
+	for _, spec := range reqFields {
+		assertOneValidateField(t, req, spec)
+	}
+	resp := findMessage(fd, "CreateSessionStepUpTokenResponse")
+	if resp == nil {
+		t.Fatal("CreateSessionStepUpTokenResponse not found")
+	}
+	respFields := []validateFieldSpec{
+		{1, "step_up_token", protoreflect.StringKind, false, ""},
+		{2, "expires_at", protoreflect.MessageKind, false, "google.protobuf.Timestamp"},
+	}
+	for _, spec := range respFields {
+		assertOneValidateField(t, resp, spec)
 	}
 }

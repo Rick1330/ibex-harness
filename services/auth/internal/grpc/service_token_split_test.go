@@ -15,9 +15,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Finding S04 / ADR-0103: per-org, purpose-bound service credentials. These
-// tests pin purpose separation, the org binding and the org assertion on all
-// four service-path methods.
+// Finding S04 / ADR-0103 (amended by ADR-0107): per-org, purpose-bound service
+// credentials. These tests pin purpose separation, the org binding and the org
+// assertion on all five service-path methods.
 const (
 	testLifecycleToken         = "lifecycle-credential-0123456789abcdef0123456789"
 	testIssueToken             = "issue-credential-0123456789abcdef0123456789abcd"
@@ -31,6 +31,7 @@ var orgScopedMethods = []string{
 	"/ibex.auth.v1.AuthService/ValidateOperatorSession",
 	"/ibex.auth.v1.AuthService/RevokeOperatorSession",
 	"/ibex.auth.v1.AuthService/ConsumeStepUp",
+	"/ibex.auth.v1.AuthService/CreateSessionStepUpToken",
 }
 
 type stubServiceCredentialValidator struct {
