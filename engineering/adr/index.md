@@ -6,12 +6,13 @@ audience: contributor
 
 # Architecture Decision Records
 
-Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0106.
+Each ADR captures a decision, its context, consequences, and its own status. Browse the records in this directory through ADR-0107.
 
 Decision records are not implementation evidence. A record can be **Proposed**, **Accepted**, **Rejected**, or **Superseded** while the runtime remains provisional or absent. The authoritative runtime claim is the [status ledger](../architecture-v2/00-status-and-evidence.md).
 
 Notable records:
 
+- [ADR-0107](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0107-console-agent-lifecycle-mutations.md) — authorize only Console agent activate/pause/archive mutations: verified operator session, owner/admin role, `ORG_SETTINGS_WRITE`, session-bound TOTP step-up, CSRF, and same-transaction append-only audit. **Accepted**; amends ADR-0091 and ADR-0103's lifecycle purpose scope.
 - [ADR-0106](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0106-gap-006-usage-export-dispositions.md) — GAP-006 usage-export dispositions: permanently exclude legacy reservations without provenance, anchor extraction export to durable `hard_cap` reservations, defer provider-invoice actuals, pin the disjoint proxy/worker key schemes, and keep proxy usage on the legacy writer. **Accepted**.
 - [ADR-0105](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0105-worker-enqueue-durable-outbox.md) — atomically finalize the worker-enqueue idempotency ledger with a durable PostgreSQL outbox row and dispatch asynchronously; at-least-once dispatch with explicit uncertain-effects limits. **Accepted**.
 - [ADR-0104](https://github.com/Rick1330/ibex-harness/blob/main/engineering/adr/0104-idempotency-lease-heartbeat-and-reconciliation.md) — shared claim-lease heartbeat capability, configurable proxy ledger lease, server-assigned operation scopes, and the reconciling/failed_terminal expiry policy with a scoped reconciliation worker. **Accepted**.

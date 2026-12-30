@@ -32,9 +32,10 @@ const (
 // state. A service credential may call them only for the org it is bound to
 // and only with an explicit org assertion.
 var orgScopedServiceMethods = map[string]struct{}{
-	"/ibex.auth.v1.AuthService/ValidateOperatorSession": {},
-	"/ibex.auth.v1.AuthService/RevokeOperatorSession":   {},
-	"/ibex.auth.v1.AuthService/ConsumeStepUp":           {},
+	"/ibex.auth.v1.AuthService/ValidateOperatorSession":  {},
+	"/ibex.auth.v1.AuthService/RevokeOperatorSession":    {},
+	"/ibex.auth.v1.AuthService/ConsumeStepUp":            {},
+	"/ibex.auth.v1.AuthService/CreateSessionStepUpToken": {},
 }
 
 // serviceCredentialValidator is the per-org service credential authority
@@ -72,11 +73,12 @@ func AuthzUnaryInterceptor(validator tokenValidator) grpc.UnaryServerInterceptor
 }
 
 // AuthzUnaryInterceptorWithServiceCredentials authenticates management RPCs
-// with PATs and admits the four API-to-AuthService methods only with a
+// with PATs and admits the five API-to-AuthService methods only with a
 // per-org, purpose-bound service credential:
 //
-//   - ValidateOperatorSession, RevokeOperatorSession and ConsumeStepUp require
-//     the auth_lifecycle credential for the org named by x-ibex-expected-org;
+//   - ValidateOperatorSession, RevokeOperatorSession, ConsumeStepUp and
+//     CreateSessionStepUpToken require the auth_lifecycle credential for the
+//     org named by x-ibex-expected-org;
 //   - IssueOperatorSession requires the auth_issue credential for that org.
 //
 // A service credential never authorizes any other management RPC, is never

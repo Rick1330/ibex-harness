@@ -85,6 +85,12 @@ func (m *mockAuthServiceClient) CreateStepUpToken(
 	return nil, status.Error(codes.Unimplemented, "not used")
 }
 
+func (m *mockAuthServiceClient) CreateSessionStepUpToken(
+	context.Context, *authv1.CreateSessionStepUpTokenRequest, ...grpc.CallOption,
+) (*authv1.CreateSessionStepUpTokenResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "not used")
+}
+
 func (m *mockAuthServiceClient) IssueOperatorSession(
 	context.Context, *authv1.IssueOperatorSessionRequest, ...grpc.CallOption,
 ) (*authv1.IssueOperatorSessionResponse, error) {
