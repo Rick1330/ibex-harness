@@ -22,7 +22,7 @@ from uuid import UUID, uuid5
 
 import httpx
 
-from app.credentials.memory_credentials import MemoryCredentialLookup
+from app.credentials.memory_credentials import MemoryCredentialLookup, ServedScope
 from app.extraction.provider import ExtractionLifecycleConflict, ExtractionTransportError
 from app.extraction.schema import ExtractedMemory
 
@@ -61,28 +61,56 @@ class MemoryCredentialUnavailable(RuntimeError):
     """No memory credential for the requested (org, agent) under the active mode."""
 
 
+_MEMORY_CREDENTIAL_UNAVAILABLE = (
+    "memory credential unavailable for the requested org and agent"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryHttpConfig:
     base_url: str
     token: str
     timeout_seconds: float = 30.0
     credentials: MemoryCredentialLookup | None = None
+    scope: ServedScope | None = None
 
     def token_for(self, org_id: UUID, agent_id: UUID) -> str:
-        """Exact scoped token; legacy only when the credential map is empty."""
-        if self.credentials is not None:
-            token = self.credentials.resolve(org_id, agent_id)
-            if token is not None:
-                return token
-            if self.credentials:
-                raise MemoryCredentialUnavailable(
-                    "memory credential unavailable for the requested org and agent"
-                )
+        """Exact scoped token; legacy only when the credential map is empty.
+
+        A pair outside the worker's served scope fails with the same generic
+        unavailable error as a missing credential, before any HTTP request.
+        """
+        if not self._scope_allows(org_id, agent_id):
+            raise MemoryCredentialUnavailable(_MEMORY_CREDENTIAL_UNAVAILABLE)
+        return self._selected_token(org_id, agent_id)
+
+    def _scope_allows(self, org_id: UUID, agent_id: UUID) -> bool:
+        scope = self.scope
+        if scope is None:
+            scope = self._default_scope()
+        if scope is None:
+            return True
+        return scope.allows(org_id, agent_id)
+
+    def _default_scope(self) -> ServedScope | None:
+        if not self.credentials:
+            return None
+        return ServedScope.from_pairs(self.credentials.keys())
+
+    def _selected_token(self, org_id: UUID, agent_id: UUID) -> str:
+        if self.credentials is None:
+            return self._legacy_token()
+        token = self.credentials.resolve(org_id, agent_id)
+        if token is not None:
+            return token
+        if self.credentials:
+            raise MemoryCredentialUnavailable(_MEMORY_CREDENTIAL_UNAVAILABLE)
+        return self._legacy_token()
+
+    def _legacy_token(self) -> str:
         if self.token.strip():
             return self.token
-        raise MemoryCredentialUnavailable(
-            "memory credential unavailable for the requested org and agent"
-        )
+        raise MemoryCredentialUnavailable(_MEMORY_CREDENTIAL_UNAVAILABLE)
 
 
 class MemoryWriter(Protocol):

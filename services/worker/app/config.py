@@ -11,7 +11,10 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.credentials.memory_credentials import parse_memory_credentials
+from app.credentials.memory_credentials import (
+    parse_memory_credentials,
+    resolve_served_scope,
+)
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/0"
 
@@ -85,6 +88,7 @@ class Settings(BaseSettings):
         super().__init__(**data)
         raw = self.memory_credentials.get_secret_value() if self.memory_credentials else ""
         credentials = parse_memory_credentials(raw)
+        resolve_served_scope(self.served_scopes or "", credentials)
         legacy = (
             self.memory_api_token.get_secret_value().strip()
             if self.memory_api_token is not None
@@ -333,6 +337,15 @@ class Settings(BaseSettings):
         description="Optional JSON list of per-org/per-agent memory tokens; "
         "a non-empty map is exact-key-only and a lookup miss never falls back "
         "to the legacy token (ADR-0103 / #1148).",
+    )
+    served_scopes: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_WORKER_SERVED_SCOPES"),
+        description="Optional JSON list of per-org/per-agent served scopes "
+        '[{"org_id":"<uuid>","agent_id":"<uuid>"}]. Unset defaults to the '
+        "exact keys of IBEX_WORKER_MEMORY_CREDENTIALS when that map is "
+        "configured, or legacy single-token mode when it is empty. An "
+        "explicit list restricts selection; an explicit empty list is refused.",
     )
     clickhouse_dsn: str | None = Field(
         default=None,

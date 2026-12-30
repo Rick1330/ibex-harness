@@ -29,6 +29,7 @@ def test_shared_contract_accepts() -> None:
     for case in _cases()["accepted"]:
         lookup = parse_memory_credentials(case["raw"], _ENV)
         assert lookup.resolve(UUID(case["org_id"]), UUID(case["agent_id"])) == case["token"]
+        assert lookup.keys() == ((UUID(case["org_id"]), UUID(case["agent_id"])),)
         assert case["token"] not in repr(lookup)
 
 
