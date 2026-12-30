@@ -126,6 +126,17 @@ def test_issue_step_up_refuses_an_unknown_action_without_calling_auth() -> None:
     rpc.assert_not_awaited()
 
 
+def test_issue_step_up_refuses_session_only_operator_agent_action() -> None:
+    rpc = AsyncMock(return_value=_issued())
+
+    with patch("app.routers.step_up.create_step_up", new=rpc):
+        resp = _post(_result(), _body(action="operator.agent.pause"))
+
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "INVALID_REQUEST"
+    rpc.assert_not_awaited()
+
+
 def test_issue_step_up_requires_the_permission_the_action_needs() -> None:
     rpc = AsyncMock(return_value=_issued())
 

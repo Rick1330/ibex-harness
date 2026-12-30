@@ -34,6 +34,7 @@ _VALIDATE_METHOD = "/ibex.auth.v1.AuthService/ValidateOperatorSession"
 _REVOKE_METHOD = "/ibex.auth.v1.AuthService/RevokeOperatorSession"
 _CONSUME_STEP_UP_METHOD = "/ibex.auth.v1.AuthService/ConsumeStepUp"
 _CREATE_STEP_UP_METHOD = "/ibex.auth.v1.AuthService/CreateStepUpToken"
+_CREATE_SESSION_STEP_UP_METHOD = "/ibex.auth.v1.AuthService/CreateSessionStepUpToken"
 _SERVICE_TOKEN_HEADER = "x-ibex-service-token"  # nosec B105 — HTTP metadata key name, not a credential
 _EXPECTED_ORG_HEADER = "x-ibex-expected-org"
 _INVALID_SESSION_CREDENTIAL = "invalid session credential"
@@ -112,6 +113,19 @@ class CreateStepUpParams:
 
 
 @dataclass(frozen=True, slots=True)
+class CreateSessionStepUpParams:
+    """Caller-supplied fields for CreateSessionStepUpTokenRequest.
+
+    The session access token and organization come from the verified operator
+    session on the request, never from this body, and are passed separately so
+    neither is carried in a ``repr``.
+    """
+
+    action: str
+    code: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class IssuedStepUp:
     token: str
     expires_at: datetime | None = None
@@ -122,6 +136,17 @@ class StepUpAttemptLimitError(AuthFailedError):
 
     A separate class so the route can answer 429 instead of 401 without
     re-reading the gRPC status, and without widening what a failed code reveals.
+    """
+
+
+class StepUpTOTPUnavailableError(AuthFailedError):
+    """The caller cannot complete TOTP (not configured or not enrolled).
+
+    AuthService reports these expected caller states as FAILED_PRECONDITION.
+    They are a refused step-up, not a degraded dependency, so session routes can
+    answer with the same policy refusal as an invalid code without an oracle.
+    Service misconfiguration (missing session JWT issuer or lifecycle) stays an
+    AuthUnavailableError and is reported as a degraded dependency.
     """
 
 
@@ -374,20 +399,29 @@ async def consume_step_up(rpc: AuthRPC, params: ConsumeStepUpParams) -> None:
     )
 
 
+_TOTP_CALLER_PRECONDITIONS = frozenset({"totp not configured", "totp not enrolled"})
+
+
 def _map_step_up_error(exc: grpc.aio.AioRpcError) -> AuthFailedError | AuthUnavailableError:
     """Map an issuance failure without adding an oracle: a refusal is one 401.
 
     Only the statuses AuthService uses to refuse the caller or the code itself
-    are a failed step-up. Everything else — ``INTERNAL``, ``UNKNOWN``,
-    ``UNAVAILABLE``, ``DEADLINE_EXCEEDED`` — is a degraded dependency: a caller
-    who typed the correct code during an Auth blip must be told to retry, not
-    told the code is wrong.
+    are a failed step-up. ``FAILED_PRECONDITION`` carries both expected caller
+    states (TOTP not configured or not enrolled, mapped to
+    StepUpTOTPUnavailableError) and service misconfiguration (missing session
+    JWT issuer or lifecycle, which stays AuthUnavailableError). Everything else
+    — ``INTERNAL``, ``UNKNOWN``, ``UNAVAILABLE``, ``DEADLINE_EXCEEDED`` — is a
+    degraded dependency: a caller who typed the correct code during an Auth blip
+    must be told to retry, not told the code is wrong.
     """
     code = exc.code()
     if code == grpc.StatusCode.RESOURCE_EXHAUSTED:
         return StepUpAttemptLimitError("step-up attempt limit exceeded")
     if code == grpc.StatusCode.FAILED_PRECONDITION:
-        return AuthUnavailableError("totp not configured")
+        details = exc.details() or ""
+        if details in _TOTP_CALLER_PRECONDITIONS:
+            return StepUpTOTPUnavailableError(details)
+        return AuthUnavailableError("auth unavailable")
     if code in (
         grpc.StatusCode.UNAUTHENTICATED,
         grpc.StatusCode.PERMISSION_DENIED,
@@ -406,6 +440,40 @@ def _parse_issued_step_up(raw: bytes) -> IssuedStepUp:
     if not token:
         raise AuthUnavailableError("auth step-up returned no token")
     return IssuedStepUp(token=token, expires_at=expires_at)
+
+
+async def create_session_step_up(
+    rpc: AuthRPC,
+    params: CreateSessionStepUpParams,
+    *,
+    access_token: str,
+    org_id: str,
+) -> IssuedStepUp:
+    """Verify TOTP against a verified operator access session and mint a proof.
+
+    This is an org-scoped ``auth_lifecycle`` service-credential path: the call
+    carries the lifecycle credential and ``x-ibex-expected-org`` so AuthService
+    validates the access token, asserts its organization matches, and binds the
+    issued proof to that session. The raw access token and TOTP code are never
+    logged.
+    """
+    call = _UnaryCall(
+        method=_CREATE_SESSION_STEP_UP_METHOD,
+        payload=encode_string_fields(
+            {
+                1: org_id,
+                2: access_token,
+                3: params.code,
+                4: params.action,
+            }
+        ),
+        metadata=_lifecycle_metadata(rpc, org_id),
+    )
+    try:
+        raw = await _unary_with_channel(rpc, call, timeout_message="auth step-up timeout")
+    except grpc.aio.AioRpcError as exc:
+        raise _map_step_up_error(exc) from exc
+    return _parse_issued_step_up(raw)
 
 
 async def create_step_up(
