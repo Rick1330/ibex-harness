@@ -216,6 +216,18 @@ describe("agent mutation BFF validation", () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it("rejects a missing Origin header with valid cookies, CSRF, and body", async () => {
+    const fetchMock = stubFetch(() => upstream(AGENT))
+    const { event, req } = mutationEvent()
+    delete req.headers.origin
+
+    await expect(pauseHandler(event)).rejects.toMatchObject({
+      statusCode: 403,
+      data: { error: { code: "ORIGIN_REJECTED" } },
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it("requires the CSRF header and never falls back to the CSRF cookie", async () => {
     const fetchMock = stubFetch(() => upstream(AGENT))
     const { event } = mutationEvent({ headers: { "x-csrf-token": "" } })

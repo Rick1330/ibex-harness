@@ -141,6 +141,30 @@ describe("agent mutation error mapping", () => {
     ).toMatchObject({ kind: "insufficient-role" })
   })
 
+  it("maps CSRF and origin refusals to actionable non-role messages", () => {
+    const csrfFailed = describeAgentMutationError(bffError(403, "csrf_failed", "missing or mismatched CSRF token"))
+    const originFailed = describeAgentMutationError(bffError(403, "origin_failed", "origin is not allowed"))
+    const bffOriginRejected = describeAgentMutationError(
+      bffError(403, "ORIGIN_REJECTED", "Request origin is not allowed."),
+    )
+    const misconfigured = describeAgentMutationError(
+      bffError(503, "csrf_misconfigured", "CSRF secret not configured"),
+    )
+
+    for (const view of [csrfFailed, originFailed, bffOriginRejected]) {
+      expect(view.kind).toBe("error")
+      expect(view.message).toContain("Reload the page")
+      expect(view.message).not.toContain("owner or admin")
+      expect(view.message).not.toContain("settings-write permission")
+    }
+    expect(csrfFailed.message).toBe(originFailed.message)
+    expect(bffOriginRejected.message).toBe(originFailed.message)
+    expect(misconfigured.kind).toBe("unavailable")
+    expect(misconfigured.message).toContain("security configuration is unavailable")
+    expect(misconfigured.message).not.toBe(csrfFailed.message)
+    expect(misconfigured.code).toBe("csrf_misconfigured")
+  })
+
   it("maps 404, 409, 429 and 503 to distinct outcomes", () => {
     expect(describeAgentMutationError(bffError(404, "NOT_FOUND"))).toMatchObject({
       kind: "not-found",

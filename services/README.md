@@ -23,11 +23,11 @@ The public documentation site lives in [`site/`](../site/). The current capabili
 | [`embedder/`](embedder/README.md) | Python embedding service with deterministic CPU stub, TEI GPU backend, hosted backend, probes, and cache | **Shipped/experimental by profile**; backend readiness depends on external service configuration |
 | [`mcp-memory/`](mcp-memory/README.md) | Python MCP memory resource server with AuthService boundary, memory tools, metrics, and optional audit sink | **Shipped/partial**; default audit is logging-only unless ClickHouse is configured |
 | [`worker/`](worker/README.md) | Python Celery extraction, organization deletion, billing reconciliation/rollups, dead-letter handling, maintenance, and scheduled tasks | **Mixed:** implemented task families are registered with no no-op/probe skeleton tasks; `embedding` and `mcp_audit` queues are reserved topology without registered default tasks |
-| [`console/`](console/README.md) | Canonical Nuxt 4 + Nitro operator application and server-only BFF boundary | **Mounted-but-provisional:** 8 of 10 core read surfaces live across D1/D2/D3/D5; production identity and mutations remain gated |
+| [`console/`](console/README.md) | Canonical Nuxt 4 + Nitro operator application and server-only BFF boundary | **Mounted-but-provisional:** 8 of 10 core read surfaces live across D1/D2/D3/D5 plus three agent lifecycle mutation routes; production identity and broader mutations remain gated |
 
 ### Current Console read inventory
 
-The Console currently exposes **8 of 10 core surfaces as live**, all read-only and still provisional:
+The Console currently exposes **8 of 10 core surfaces as live** reads, still provisional:
 
 | Domain | Live core reads |
 | --- | --- |
@@ -35,6 +35,14 @@ The Console currently exposes **8 of 10 core surfaces as live**, all read-only a
 | D2 | Agents, Memories, Evidence, and metadata-only Explore/Trace |
 | D3 | Session index and turn-to-trace ledger |
 | D5 | Directive version timeline, live pointer, and per-version usage metadata |
+
+The only Console writes are the three agent lifecycle mutation routes
+(`POST /api/operator/agents/{agentId}/{activate,pause,archive}`), each guarded by an owner/admin session with
+`ORG_SETTINGS_WRITE`, a per-action TOTP step-up via `POST /v1/auth/step-up/session`, CSRF/Origin checks, and an
+optional `Idempotency-Key`; the API records a same-transaction operator audit event. Every other Console data route
+remains read-only. [ADR-0107](../engineering/adr/0107-console-agent-lifecycle-mutations.md) amends ADR-0091;
+`CONSOLE_READ_ONLY` stays reserved and ignored (no runtime flag), and P0-05 remains open pending real
+two-organization mutation journey evidence.
 
 Directive metadata reads are mounted, but directive text, diffs, promotion history, and directive
 mutation/CRUD routes do not exist. Policies and Settings remain preview core surfaces; incidents, drift,

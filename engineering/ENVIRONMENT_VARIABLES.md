@@ -1049,7 +1049,7 @@ The Console has one public, non-secret browser setting: `NUXT_PUBLIC_IBEX_ENV`, 
 | `IBEX_OPERATOR_API_ORIGIN` | Yes | (none) | Server-only API origin used by the Console BFF; never exposed to the browser | Must be HTTPS when the request carries a session cookie |
 | `IBEX_OPERATOR_API_INTERNAL_ORIGIN` | No | (empty) | Server-only internal API origin used only by the Console `/ready` probe | Never exposed to the browser. Empty means liveness only (`upstream:"unchecked"`); the probe is credential-free |
 | `IBEX_OPERATOR_SESSION_COOKIE_NAME` | No | `ibex_session` | Access cookie the BFF forwards to the API |
-| `CONSOLE_READ_ONLY` | No | unset | Reserved and ignored by the Console; read-only behavior is structural (ADR-0091) |
+| `CONSOLE_READ_ONLY` | No | unset | Reserved and ignored by the Console; there is no runtime flag. The structural read-only boundary (ADR-0091) is amended by [ADR-0107](adr/0107-console-agent-lifecycle-mutations.md) for exactly the three agent lifecycle mutation routes (`POST /api/operator/agents/{agentId}/{activate,pause,archive}`); every other Console data route remains read-only |
 
 ### Cookie / CSRF / provisional JWT (set on **`services/api`**, not in the browser bundle)
 

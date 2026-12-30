@@ -161,6 +161,14 @@ export function describeAgentMutationError(error: unknown): AgentMutationErrorVi
   }
 
   if (status === 403) {
+    if (code === "csrf_failed" || code === "origin_failed" || code === "ORIGIN_REJECTED") {
+      return {
+        kind: "error",
+        message:
+          "Your session's security token is stale or the request origin was rejected. Reload the page and try again.",
+        code,
+      }
+    }
     if (code === "PERMISSION_ELEVATION_DENIED") {
       return {
         kind: "invalid-code",
@@ -205,6 +213,13 @@ export function describeAgentMutationError(error: unknown): AgentMutationErrorVi
   }
 
   if (status === 503) {
+    if (code === "csrf_misconfigured") {
+      return {
+        kind: "unavailable",
+        message: "Console mutation security configuration is unavailable. Try again later.",
+        code,
+      }
+    }
     const auditUnavailable = `${code ?? ""} ${upstreamMessage ?? ""}`.toLowerCase().includes("audit")
     return {
       kind: "unavailable",

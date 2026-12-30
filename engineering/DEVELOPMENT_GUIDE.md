@@ -254,7 +254,13 @@ make db-seed          # fixed local org, user, agent, and PAT; never against a s
 
 Memory requires AuthService gRPC and the Embedder, plus PostgreSQL with pgvector and applied migrations. Console live
 reads require `IBEX_OPERATOR_API_ORIGIN` and an operator session cookie; without them the live surfaces fail closed.
-The Console is read-only and exposes no mutation routes.
+The Console exposes exactly three agent lifecycle mutation routes —
+`POST /api/operator/agents/{agentId}/{activate,pause,archive}` — each guarded by an owner/admin session with
+`ORG_SETTINGS_WRITE`, a per-action TOTP step-up via `POST /v1/auth/step-up/session`, CSRF/Origin checks, and an
+optional `Idempotency-Key`; the API records a same-transaction operator audit event. Every other Console data route
+remains read-only. [ADR-0107](adr/0107-console-agent-lifecycle-mutations.md) amends ADR-0091; P0-05 remains open
+pending real two-organization mutation journey evidence, and `CONSOLE_READ_ONLY` stays reserved and ignored (no
+runtime flag).
 
 ### 4.5 Health checks
 

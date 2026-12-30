@@ -275,7 +275,7 @@ export async function mutateAgentLifecycle(
   if (!agentId || !AGENT_ID_RE.test(agentId)) agentNotFound()
 
   const origin = getHeader(event, "origin")
-  if (origin && origin !== getRequestURL(event).origin) originRejected()
+  if (!origin || origin !== getRequestURL(event).origin) originRejected()
 
   const csrfHeader = getHeader(event, "x-csrf-token")?.trim() ?? ""
   if (!csrfHeader) invalidRequest("X-CSRF-Token header is required.")
