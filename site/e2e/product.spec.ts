@@ -175,5 +175,5 @@ test('the Console tour follows scroll in both directions and lets visitors opt o
   await expect(track).toHaveClass(/manual/)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(page.locator('.scroll-toggle')).toBeHidden()
-  await expect(page.locator('.assembly .packet')).toHaveCSS('animation-name', 'none')
+  await expect(page.locator('.assembly .packet').first()).toHaveCSS('animation-name', 'none')
 })

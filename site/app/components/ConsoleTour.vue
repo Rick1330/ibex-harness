@@ -7,41 +7,49 @@ const views = [
     name: "Sessions",
     screen: "session-conversation",
     record: "/7c3f9e21/turn-2",
-    detail:
-      "See which address the agent recalled before it rerouted order #48213.",
+    title: "What did the customer mean?",
+    detail: "“Can you send it to my office instead?” Open the second turn to see how Support Concierge found the address and called the carrier.",
+    action: "Read the conversation",
   },
   {
     name: "Timeline",
     screen: "session-timeline",
     record: "/7c3f9e21",
-    detail: "Compare all four turns, from the first lookup to the final reply.",
+    title: "Where did the time go?",
+    detail: "Compare the four turns of order #48213. Select a turn to separate memory retrieval, the model call and the carrier response.",
+    action: "Inspect the timeline",
   },
   {
     name: "Memory lineage",
     screen: "memory-lineage",
     record: "/8e2c4a1f",
-    detail:
-      "Trace a refund preference back to the conversation where the customer shared it.",
+    title: "Who supplied that preference?",
+    detail: "A customer asked for a refund to their original card. Follow that sentence to the saved preference and see where it appeared again.",
+    action: "Trace the memory",
   },
   {
     name: "Agents",
     screen: "agent-detail",
     record: "/support-concierge",
-    detail: "Inspect Support Concierge’s activity, model and active directive.",
+    title: "Which instructions were active?",
+    detail: "Open Support Concierge to compare its sessions and memories with the directive that guided its replies.",
+    action: "Inspect the agent",
   },
   {
     name: "Traces",
     screen: "run-detail",
     record: "/c41d09aa",
-    detail:
-      "Find the model call that timed out and see which evidence survived.",
+    title: "What failed at checkout?",
+    detail: "The discount request reached the provider and timed out. Find the failed call and check which parts of the trace survived.",
+    action: "Find the timeout",
   },
   {
     name: "Evidence",
     screen: "evidence",
     record: "",
-    detail:
-      "Check which runs have complete captures and which deliveries still need attention.",
+    title: "Was the run captured?",
+    detail: "A successful reply can still leave a gap in the evidence. Compare complete and partial records, then inspect delivery attempts.",
+    action: "Check the evidence",
   },
 ];
 const shots = import.meta.glob<string>(
@@ -133,12 +141,12 @@ function move(index: number) {
           {{ view.name }}
         </button>
       </div>
-      <div id="tour-view" role="tabpanel" :aria-labelledby="'tour-' + selected">
-        <div class="caption">
-          <span>{{ current.detail }}</span
-          ><a :href="'/demo/#' + current.screen + current.record"
-            >Open in Console →</a
-          >
+      <div id="tour-view" :class="{ reverse: selected % 2 === 1 }" role="tabpanel" :aria-labelledby="'tour-' + selected">
+        <div :key="current.name" class="caption">
+          <small>0{{ selected + 1 }} / {{ current.name }}</small>
+          <h3>{{ current.title }}</h3>
+          <p>{{ current.detail }}</p>
+          <a :href="'/demo/#' + current.screen + current.record">{{ current.action }} →</a>
         </div>
         <a
           class="frame"
@@ -161,150 +169,59 @@ function move(index: number) {
   </section>
 </template>
 <style scoped>
-.tour-tools { padding:10px 0; display:flex; align-items:center; justify-content:space-between; gap:12px }
-.tour-tools button { border:1px solid var(--line); border-radius:6px; padding:7px 12px; font-size:14px; cursor:pointer }
-.tour-tools button:hover { background:var(--panel) }
-#tour {
-  padding: clamp(38px, 4vw, 60px) 0;
-  border-bottom: 1px solid var(--line);
-  scroll-margin-top: 80px;
-}
-h2 {
-  font-size: clamp(32px, 3.4vw, 52px);
-  line-height: 1.06;
-  letter-spacing: -0.055em;
-  margin: 10px 0 28px;
-  font-weight: 570;
-}
-.browser {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-}
-.tabs,
-.caption {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0 clamp(18px, 2.6vw, 42px);
-  padding: 0 2.2%;
-  border-bottom: 1px solid var(--line);
-}
-.tabs button {
-  font-size: 17px;
-  letter-spacing: -0.02em;
-  font-weight: 520;
-  color: var(--muted);
-  min-height: 62px;
-}
-.tabs button[aria-selected="true"] {
-  color: var(--ink);
-  box-shadow: inset 0 -3px var(--signal);
-}
-.caption {
-  justify-content: space-between;
-  padding-block: 17px;
-  color: var(--muted);
-  gap: 10px;
-}
-.caption a {
-  color: var(--signal);
-  font-weight: 580;
-}
-.frame {
-  display: block;
-  padding: 2%;
-  background:
-    repeating-linear-gradient(
-      135deg,
-      transparent 0 5px,
-      color-mix(in srgb, var(--line) 45%, transparent) 5px 6px
-    ),
-    var(--paper);
-  border-radius: 0 0 10px 10px;
-}
-picture {
-  display: block;
-  overflow: hidden;
-  aspect-ratio: 1240/720;
-  box-shadow: 0 8px 18px #0001;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-}
-img {
-  display: block;
-  width: 116.13%;
-  max-width: none;
-  margin: -4.52% 0 0 -16.13%;
-}
-.tour-panel { background:var(--paper) }
+#tour { padding:clamp(40px,5vw,84px) 0; border-bottom:1px solid var(--line); scroll-margin-top:76px }
+h2 { font-size:clamp(32px,3.5vw,54px); line-height:1.06; letter-spacing:-.052em; margin:0 0 30px; font-weight:560 }
 .track { scroll-margin-top:76px }
-.scroll-toggle { display:none }
+.tour-panel { background:var(--paper) }
+.tour-tools { display:flex; justify-content:space-between; align-items:center; min-height:54px }
+.tour-tools small,.caption small { font-size:12px }
+.tour-tools .scroll-toggle { display:none; color:var(--muted); font-size:13px }
+.tabs { display:flex; gap:clamp(12px,2.6vw,38px); border-block:1px solid var(--line) }
+.tabs button { color:var(--muted); min-height:54px; font-size:16px; letter-spacing:-.02em; font-weight:510 }
+.tabs button[aria-selected=true] { box-shadow:inset 0 -2px var(--ink); color:var(--ink) }
+#tour-view { display:grid; grid-template-columns: minmax(0,29fr) minmax(0,66fr); gap:5%; align-items:center; padding:clamp(30px,4vw,60px) 0 }
+.caption h3 { font-size:clamp(30px,3.15vw,48px); font-weight:540; line-height:1.06; letter-spacing:-.05em; margin:16px 0 }
+.caption p { font-size:clamp(16px,1.25vw,19px); line-height:1.5; color:var(--muted); margin-bottom:22px }
+.caption a { text-decoration:underline; text-underline-offset:5px; font-weight:520 }
+.frame { display:block; padding:1.4%; border-radius:12px; border:1px solid var(--line); background:var(--panel); box-shadow:0 15px 32px #0000000c }
+picture { display:block; aspect-ratio:1240/790; overflow:hidden; border-radius:6px; border:1px solid var(--line) }
+img { display:block; width:116.13%; max-width:none; margin:-4.52% 0 0 -16.13% }
+@media (min-width:901px) {
+  #tour-view.reverse { grid-template-columns:minmax(0,66fr) minmax(0,29fr) }
+  .reverse .frame { grid-column:1; grid-row:1 }
+  .reverse .caption { grid-column:2; grid-row:1 }
+}
+@media (max-width:1100px) {
+  picture { aspect-ratio:768/640 }
+  img { margin:0; width:100% }
+}
+@media (max-width:900px) {
+  #tour-view { grid-template-columns:minmax(0,1fr); gap:22px; padding:24px 0 }
+  .caption small { display:none }
+  .caption h3 { margin:0 0 10px; font-size:28px }
+  .caption p { font-size:15px; margin:0 0 10px }
+  .tabs { gap:0 20px; flex-wrap:wrap }
+  .tabs button { font-size:14px; min-height:44px }
+}
+@media (max-width:650px) {
+  .tabs { display:grid; grid-template-columns:repeat(3,1fr); gap:0 6px }
+  .tabs button { font-size:13px }
+  .tour-tools small { font-size:10px; letter-spacing:0 }
+  .tour-tools .scroll-toggle { font-size:12px }
+}
+@media (max-width:600px) {
+  picture { aspect-ratio:390/620; max-width:390px; margin:auto }
+  img { margin-top:-14.35% }
+}
 @media (prefers-reduced-motion:no-preference) and (min-height:680px) {
   .track:not(.manual) { height:calc(270svh - 75px) }
   .track:not(.manual) .tour-panel { position:sticky; top:76px }
-  .tour-tools .scroll-toggle { display:block; min-height:34px; font-size:13px }
-  .track:not(.manual) picture { max-height:calc(100svh - 325px); width:100% }
-  .track:not(.manual) .caption { min-height:78px }
+  .tour-tools .scroll-toggle { display:block }
+  .track:not(.manual) picture { max-height:calc(100svh - 350px); width:100% }
+  .caption,picture { animation:reveal .28s ease-out }
+  @keyframes reveal { from { opacity:.35; transform:translateY(5px) } }
 }
-@media (prefers-reduced-motion: no-preference) {
-  picture {
-    animation: reveal 0.32s ease-out;
-  }
-  @keyframes reveal {
-    from {
-      opacity: 0.6;
-      transform: translateY(5px);
-    }
-  }
-}
-@media (max-width: 1000px) {
-  .tabs button {
-    font-size: 15px;
-    min-height: 48px;
-  }
-  .caption {
-    font-size: 15px;
-  }
-}
-@media (max-width: 1100px) {
-  picture {
-    aspect-ratio: 768/620;
-    max-width: 768px;
-    margin: auto;
-  }
-  img {
-    margin: 0;
-    width: 100%;
-  }
-}
-@media (max-width: 720px) {
-  .tabs,
-  .caption {
-    padding-inline: 14px;
-  }
-  .tour-tools small { font-size:11px; letter-spacing:0 }
-  .tour-tools .scroll-toggle { padding:5px; font-size:12px }
-  .track:not(.manual) picture { max-height:calc(100svh - 425px) }
-  .tabs {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 0 8px;
-  }
-  .tabs button {
-    text-align: left;
-    font-size: 14px;
-  }
-}
-@media (max-width: 600px) {
-  picture {
-    max-width: 390px;
-    margin: auto;
-    aspect-ratio: 390/665;
-  }
-  img {
-    margin: -14.35% 0 0;
-    width: 100%;
-  }
+@media (prefers-reduced-motion:no-preference) and (min-height:680px) and (max-width:900px) {
+  .track:not(.manual) picture { max-height:calc(100svh - 485px) }
 }
 </style>

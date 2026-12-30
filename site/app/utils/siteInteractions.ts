@@ -8,11 +8,6 @@ export function tourStep(progress: number, count: number) {
   return Math.min(count - 1, Math.max(0, Math.floor(progress * count)))
 }
 
-export async function copyExample(write: () => Promise<void>) {
-  try {
-    await write()
-    return 'Copied'
-  } catch {
-    return 'Copy failed'
-  }
+export function copyExample(write: () => Promise<void>) {
+  return Promise.resolve().then(write).then(() => 'Copied').catch(() => 'Copy failed')
 }

@@ -51,8 +51,10 @@ function move(event: KeyboardEvent) {
   event.preventDefault()
   select(nextTabIndex(event.key, selected.value, views.length))
 }
-async function copyRequest() {
-  copyState.value = await copyExample(() => navigator.clipboard.writeText(example))
+function copyRequest() {
+  return copyExample(() => navigator.clipboard.writeText(example)).then(status => {
+    copyState.value = status
+  })
 }
 </script>
 <template>
