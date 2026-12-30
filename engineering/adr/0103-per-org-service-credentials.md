@@ -252,3 +252,18 @@ map; `tokens` and `service_credentials` store only hashes), legacy single-token 
 unmapped pairs, single-process selection of any served credential, atomic-replace rotation with no
 zero-overlap window or automatic rotation, and best-effort revocation publish with the bounded
 validation-cache window. S04, S05, and #1148 stay partial until these are dispositioned.
+
+## Served-scope implementation note (2026-12-31)
+
+Merged #1666 (feature `ee44648aa`, merge `956d387a3`) implements per-process served credential
+scopes. The API declares `IBEX_API_SERVED_ORGS` (`services/api/app/auth/served_orgs.py`), and the
+context and worker declare exact `(org_id, agent_id)` scopes through `IBEX_CONTEXT_SERVED_SCOPES`
+and `IBEX_WORKER_SERVED_SCOPES` using the shared `ibex_credentials.scope` parser. Out-of-scope
+requests fail with the same generic invalid-token or `MemoryCredentialUnavailable` outcome as a
+missing or invalid credential. This narrows the earlier "single-process selection of any served
+credential" residual: a process is limited to its declared served scope, and operators can assign
+disjoint scopes to separate processes as an operational compartmentalisation model. It does not
+change the honest scope above: a process still holds the credentials configured for it, so this is
+not workload isolation. DB-distributed credential lookup, legacy fallback for unmapped pairs,
+zero-overlap/automatic rotation, and the best-effort revocation window remain open; S04, S05,
+and #1148 stay partial.
