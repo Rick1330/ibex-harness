@@ -37,37 +37,56 @@ func PersistEvidenceForProfile(ctx context.Context, p EvidencePersister, in evid
 	}
 	result, err := p.PersistRun(ctx, in)
 	if isDurablePersistResult(result, err) {
-		out.Result = result
-		out.Status = EvidenceAckDurable
-		if result.Replayed {
-			out.Status = EvidenceAckReplay
-		}
-		return out
+		return durableOutcome(out, result)
 	}
-	unknown := err == nil
+	return resolvePersistFailure(ctx, persistFailure{p: p, in: in, profile: profile, out: out, err: err})
+}
+
+type persistFailure struct {
+	p       EvidencePersister
+	in      evidenceoutbox.RunInput
+	profile EvidenceAckProfile
+	out     EvidencePersistOutcome
+	err     error
+}
+
+func durableOutcome(out EvidencePersistOutcome, result evidenceoutbox.PersistResult) EvidencePersistOutcome {
+	out.Result = result
+	out.Status = EvidenceAckDurable
+	if result.Replayed {
+		out.Status = EvidenceAckReplay
+	}
+	return out
+}
+
+func resolvePersistFailure(ctx context.Context, f persistFailure) EvidencePersistOutcome {
+	unknown := f.err == nil
 	if unknown {
-		err = errors.New("evidence commit outcome is unknown")
+		f.err = errors.New("evidence commit outcome is unknown")
 	}
-	out.Err = err
-	if errors.Is(err, evidenceoutbox.ErrReplayMismatch) {
+	f.out.Err = f.err
+	if errors.Is(f.err, evidenceoutbox.ErrReplayMismatch) {
 		// A replay mismatch means durable evidence already exists for this
 		// org/request/trace with a different binding (model, tokens, session,
 		// etc). Reconciliation matches only the identity subset and could
 		// otherwise report the stale run as a successful replay, so fail
 		// closed without reconciling.
-		out.Status = EvidenceAckUnavailable
-		return out
+		f.out.Status = EvidenceAckUnavailable
+		return f.out
 	}
-	req := reconcileRequest{persister: p, input: in, profile: profile, outcome: out}
+	req := reconcileRequest{persister: f.p, input: f.in, profile: f.profile, outcome: f.out}
 	if reconciled, ok := reconcileBounded(ctx, req); ok {
 		return reconciled
 	}
+	f.out.Status = failureAckStatus(unknown)
+	return f.out
+}
+
+func failureAckStatus(unknown bool) EvidenceAckStatus {
 	if unknown {
-		out.Status = EvidenceAckUnknown
-	} else {
-		out.Status = EvidenceAckUnavailable
+		return EvidenceAckUnknown
 	}
-	return out
+	return EvidenceAckUnavailable
 }
 
 type reconcileRequest struct {
